@@ -44,7 +44,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/ticker"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/trade"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
-	testutils "github.com/thrasher-corp/gocryptotrader/internal/testing/utils"
+	"github.com/thrasher-corp/gocryptotrader/internal/testing/logtest"
 	"github.com/thrasher-corp/gocryptotrader/portfolio/withdraw"
 	"github.com/thrasher-corp/gocryptotrader/types"
 	"github.com/thrasher-corp/gocryptotrader/types/decimal"
@@ -1286,7 +1286,7 @@ func TestGetActiveOrders(t *testing.T) {
 					Exchange:        "Binance",
 					OrderID:         "2",
 					ClientOrderID:   "myOrder2",
-					Type:            order.StopLimit,
+					Type:            order.TrailingStopLimit,
 					Side:            order.Sell,
 					Status:          order.New,
 					AssetType:       asset.Spot,
@@ -1330,7 +1330,7 @@ func TestGetActiveOrders(t *testing.T) {
 					Exchange:        "Binance",
 					OrderID:         "2",
 					ClientOrderID:   "myOrder2",
-					Type:            order.StopLimit,
+					Type:            order.TrailingStopLimit,
 					Side:            order.Sell,
 					Status:          order.New,
 					AssetType:       asset.Spot,
@@ -1796,6 +1796,31 @@ func TestGetActiveOrders(t *testing.T) {
 			})
 		}
 	})
+
+	// The second half of each side's orders are its stop orders
+	for side, exp := range map[order.Side][]string{
+		order.Buy: {"5", "7"}, order.Bid: {"5", "7"}, order.Long: {"5", "7"},
+		order.Sell: {"6", "8"}, order.Ask: {"6", "8"}, order.Short: {"6", "8"},
+		order.AnySide: {"5", "6", "7", "8"},
+	} {
+		t.Run("orders asked for as "+side.String(), func(t *testing.T) {
+			t.Parallel()
+			ex := newTradingTestExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+				_, err := w.Write([]byte(`[{"symbol":"BTCUSDT","orderId":5,"status":"NEW","timeInForce":"GTC","type":"LIMIT","side":"BUY"},` +
+					`{"symbol":"BTCUSDT","orderId":6,"status":"NEW","timeInForce":"GTC","type":"LIMIT","side":"SELL"},` +
+					`{"symbol":"BTCUSDT","orderId":7,"status":"NEW","timeInForce":"GTC","type":"STOP_LOSS_LIMIT","side":"BUY"},` +
+					`{"symbol":"BTCUSDT","orderId":8,"status":"NEW","timeInForce":"GTC","type":"STOP_LOSS_LIMIT","side":"SELL"}]`))
+				assert.NoError(t, err, "Write should not error")
+			})
+			for orderType, exp := range map[order.Type][]string{order.AnyType: exp, order.Stop: exp[len(exp)/2:]} {
+				req := &order.MultiOrderRequest{AssetType: asset.Spot, Side: side, Type: orderType, Pairs: currency.Pairs{currency.NewBTCUSDT()}}
+				orders, err := ex.GetActiveOrders(t.Context(), req)
+				require.NoErrorf(t, err, "GetActiveOrders must not error for %s orders", orderType)
+				assert.Equalf(t, exp, orderIDs(orders), "GetActiveOrders should return the %s orders of the side, whichever name it has", orderType)
+				assert.Equal(t, side, req.Side, "GetActiveOrders should leave the request's side as given")
+			}
+		})
+	}
 }
 
 // listedOrder is an order in a listing's reply and the order it must be listed as, besides its exchange. A listing must
@@ -2101,20 +2126,27 @@ func (l *orderListing) run(t *testing.T, cases ...listingCase) {
 	}
 }
 
-// checkWarnings calls the listing for tc, whose orders must be logged as those that warned names. The log hook it takes
+// checkWarnings calls the listing for tc, whose orders must be logged as those that warned names. The logger it captures
 // is process-wide, so it must run before its test calls t.Parallel
 func (l *orderListing) checkWarnings(t *testing.T, tc *listingCase, warned ...string) {
 	t.Helper()
 	t.Run("warnings", func(t *testing.T) {
-		logged := testutils.CaptureLogs(t, t.Name()+" ")
+		logged := logtest.CaptureText(t, t.Name()+" ")
 		l.check(t, tc)
-		warnings := logged()
-		for i, message := range warnings {
-			name, _, _ := strings.Cut(message, ":")
-			warnings[i] = strings.TrimPrefix(name, "[WARN] EXCHANGE "+t.Name()+" ")
+		lines := logged()
+		warnings := make([]string, len(lines))
+		for i, line := range lines {
+			assert.Equal(t, logtest.Line{Header: "[WARN]", SubLogger: "EXCHANGE", Message: line.Message}, line, "the listing should log only exchange warnings")
+			name, _, _ := strings.Cut(line.Message, ":")
+			warnings[i] = strings.TrimPrefix(name, t.Name()+" ")
 		}
 		assert.Equal(t, warned, warnings, "the listing should log the orders it cannot convert by their IDs")
 	})
+}
+
+// exchangeWarning returns what is captured of an exchange logging message as its one warning
+func exchangeWarning(message string) []logtest.Line {
+	return []logtest.Line{{Header: "[WARN]", SubLogger: "EXCHANGE", Message: message}}
 }
 
 // listedOrdersReply returns the reply that lists orders
@@ -2241,7 +2273,7 @@ func TestSpotActiveOrders(t *testing.T) {
 				Exchange:        "Binance",
 				OrderID:         "2",
 				ClientOrderID:   "myOrder2",
-				Type:            order.StopLimit,
+				Type:            order.TrailingStopLimit,
 				Side:            order.Sell,
 				Status:          order.New,
 				AssetType:       asset.Spot,
@@ -2799,6 +2831,27 @@ func TestGetOrderHistory(t *testing.T) {
 	req.AssetType = asset.Futures
 	_, err = e.GetOrderHistory(t.Context(), req)
 	require.ErrorIs(t, err, asset.ErrNotSupported, "GetOrderHistory must reject an unsupported asset")
+
+	for _, tc := range []struct {
+		a            asset.Item
+		pair         currency.Pair
+		path, symbol string
+	}{
+		{asset.Spot, currency.NewBTCUSDT(), "/api/v3/allOrders", "BTCUSDT"},
+		{asset.Margin, currency.NewBTCUSDT(), "/sapi/v1/margin/allOrders", "BTCUSDT"},
+		{asset.USDTMarginedFutures, currency.NewBTCUSDT(), "/fapi/v1/allOrders", "BTCUSDT"},
+		{asset.CoinMarginedFutures, testCoinMarginedFuturesPair, "/dapi/v1/allOrders", "BTCUSD_PERP"},
+		{asset.Options, testOptionsPair, "/eapi/v1/historyOrders", "BTC-261030-85000-C"},
+	} {
+		t.Run(tc.a.String()+" history refused", func(t *testing.T) {
+			t.Parallel()
+			ex, sent := newCancelStepsExchange(t, []cancelStep{{http.MethodGet, tc.path, map[string]string{"symbol": tc.symbol}, `{"code":-1021,"msg":"Timestamp for this request is outside of the recvWindow."}`}})
+			history, err := ex.GetOrderHistory(t.Context(), &order.MultiOrderRequest{AssetType: tc.a, Pairs: currency.Pairs{tc.pair}, Type: order.Limit, Side: order.AnySide})
+			require.ErrorIs(t, err, errAPIResponse, "GetOrderHistory must return Binance's refusal")
+			assert.Nil(t, history, "GetOrderHistory should return no history for a refused request")
+			assert.Equal(t, 1, sent(), "GetOrderHistory should request the history once")
+		})
+	}
 
 	t.Run("orders by asset", func(t *testing.T) {
 		t.Parallel()
@@ -3551,6 +3604,26 @@ func TestGetOrderHistory(t *testing.T) {
 			})
 		}
 	})
+
+	for side, exp := range map[order.Side][]string{
+		order.Buy: {"5"}, order.Bid: {"5"}, order.Long: {"5"},
+		order.Sell: {"6"}, order.Ask: {"6"}, order.Short: {"6"},
+		order.AnySide: {"5", "6"},
+	} {
+		t.Run("orders asked for as "+side.String(), func(t *testing.T) {
+			t.Parallel()
+			ex := newTradingTestExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+				_, err := w.Write([]byte(`[{"symbol":"BTCUSDT","orderId":5,"status":"FILLED","timeInForce":"GTC","type":"LIMIT","side":"BUY"},` +
+					`{"symbol":"BTCUSDT","orderId":6,"status":"FILLED","timeInForce":"GTC","type":"LIMIT","side":"SELL"}]`))
+				assert.NoError(t, err, "Write should not error")
+			})
+			req := &order.MultiOrderRequest{AssetType: asset.USDTMarginedFutures, Side: side, Type: order.Limit, Pairs: currency.Pairs{currency.NewBTCUSDT()}}
+			orders, err := ex.GetOrderHistory(t.Context(), req)
+			require.NoError(t, err, "GetOrderHistory must not error")
+			assert.Equal(t, exp, orderIDs(orders), "GetOrderHistory should return the orders of the side, whichever name it has")
+			assert.Equal(t, side, req.Side, "GetOrderHistory should leave the request's side as given")
+		})
+	}
 }
 
 // orderPages is a kind of order that a listing requests in pages
@@ -5329,10 +5402,7 @@ func TestSubmitOrder(t *testing.T) {
 					require.NoError(t, err, "SubmitOrder must not error")
 					exp := *tc.exp
 					exp.Exchange, exp.Pair = ex.Name, submit.Pair
-					exp.Trades = slices.Clone(tc.exp.Trades)
-					for i := range exp.Trades {
-						exp.Trades[i].Exchange = ex.Name
-					}
+					exp.Trades = tradesOn(ex.Name, tc.exp.Trades)
 					assert.Equal(t, &exp, resp, "SubmitOrder should report the order Binance placed")
 				}
 				t.Run("REST", func(t *testing.T) {
@@ -5914,10 +5984,7 @@ func TestSubmitSpotOrder(t *testing.T) {
 				ctx, ex := newOrderRouteExchange(t, websocketAPI, orderRouteRequest{method, tc.params, tc.reply})
 				submit, exp := tc.submit, tc.exp
 				submit.Exchange, exp.Exchange = ex.Name, ex.Name
-				exp.Trades = slices.Clone(tc.exp.Trades)
-				for i := range exp.Trades {
-					exp.Trades[i].Exchange = ex.Name
-				}
+				exp.Trades = tradesOn(ex.Name, tc.exp.Trades)
 				resp, err := ex.submitSpotOrder(ctx, &submit)
 				require.NoError(t, err, "submitSpotOrder must not error")
 				assert.Equal(t, &exp, resp, "submitSpotOrder should return the order as Binance placed it")
@@ -6082,10 +6149,7 @@ func TestSubmitMarginOrder(t *testing.T) {
 				ctx, ex := newOrderRouteExchange(t, websocketAPI, orderRouteRequest{"POST /sapi/v1/margin/order", tc.params, tc.reply})
 				submit, exp := tc.submit, tc.exp
 				submit.Exchange, exp.Exchange = ex.Name, ex.Name
-				exp.Trades = slices.Clone(tc.exp.Trades)
-				for i := range exp.Trades {
-					exp.Trades[i].Exchange = ex.Name
-				}
+				exp.Trades = tradesOn(ex.Name, tc.exp.Trades)
 				resp, err := ex.submitMarginOrder(ctx, &submit)
 				require.NoError(t, err, "submitMarginOrder must not error")
 				assert.Equal(t, &exp, resp, "submitMarginOrder should return the order as Binance placed it")
@@ -6371,7 +6435,7 @@ func TestSubmitMarginOneCancelsTheOtherOrder(t *testing.T) {
 }
 
 func TestOrderListSubmitResponse(t *testing.T) {
-	// Not parallel: exchangeLogs takes the process-wide log hook
+	// Not parallel: the logger captured is process-wide
 	placed := time.UnixMilli(1791284813456)
 	submit := order.Submit{
 		Exchange: "gct", AssetType: asset.Margin, Pair: currency.NewBTCUSDT(), Type: order.OCO, Side: order.Sell, TimeInForce: order.ImmediateOrCancel, ReduceOnly: true, Leverage: 1, Price: 90000, TriggerPrice: 70000,
@@ -6386,18 +6450,18 @@ func TestOrderListSubmitResponse(t *testing.T) {
 		orderListID                              uint64
 		expOrderID                               string
 		expStatus                                order.Status
-		expLogs                                  []string
+		expLogs                                  []logtest.Line
 	}{
 		{"executing list", "gct-oco", "EXECUTING", math.MaxUint64, "list-18446744073709551615", order.Active, nil},
 		{"finished list numbered 0", "gct-oco", "ALL_DONE", 0, "list-0", order.Closed, nil},
 		{"refused list", "gct-oco", "REJECT", 5, "list-5", order.Rejected, nil},
 		{"list Binance named", "Ci4nT6aNYQ9xOq4VBxJcVS", "EXECUTING", 6, "list-6", order.Active, nil},
-		{"list with a status GCT does not know", "gct-oco", "MYSTERY", 7, "list-7", order.UnknownStatus, []string{"[WARN] EXCHANGE " + t.Name() + ` margin order list-7: unknown order status: "MYSTERY"`}},
-		{"list without a client order ID or status", "", "", 8, "list-8", order.UnknownStatus, []string{"[WARN] EXCHANGE " + t.Name() + ` margin order list-8: unknown order status: ""`}},
+		{"list with a status GCT does not know", "gct-oco", "MYSTERY", 7, "list-7", order.UnknownStatus, exchangeWarning(t.Name() + ` margin order list-7: unknown order status: "MYSTERY"`)},
+		{"list without a client order ID or status", "", "", 8, "list-8", order.UnknownStatus, exchangeWarning(t.Name() + ` margin order list-8: unknown order status: ""`)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ex := &Exchange{Name: strings.SplitN(t.Name(), "/", 2)[0]}
-			logged := testutils.CaptureLogs(t, ex.Name+" ")
+			logged := logtest.CaptureText(t, ex.Name+" ")
 			resp, err := ex.orderListSubmitResponse(&submit, tc.orderListID, tc.listClientOrderID, tc.listOrderStatus, placed)
 			require.NoError(t, err, "orderListSubmitResponse must not error, as the order list is placed")
 			want := exp
@@ -7128,7 +7192,7 @@ func TestSubmitUSDTMarginedOrder(t *testing.T) {
 	})
 }
 
-func TestSubmitFuturesAlgoOrder(t *testing.T) { //nolint:tparallel // the case reading the process-wide log hook runs alone, before the parallel cases
+func TestSubmitFuturesAlgoOrder(t *testing.T) { //nolint:tparallel // the case capturing the process-wide logger runs alone, before the parallel cases
 	created, updated, expires := time.UnixMilli(1750485492576), time.UnixMilli(1750485493123), time.UnixMilli(1893456000123)
 	delivery := currency.NewPairWithDelimiter("BTCUSD", "261225", currency.UnderscoreDelimiter)
 	paths := map[asset.Item]string{asset.USDTMarginedFutures: "POST /fapi/v1/algoOrder", asset.CoinMarginedFutures: "POST /dapi/v1/algoOrder"}
@@ -7139,7 +7203,7 @@ func TestSubmitFuturesAlgoOrder(t *testing.T) { //nolint:tparallel // the case r
 	t.Run("status GCT does not know", func(t *testing.T) {
 		ctx, ex := newOrderRouteExchange(t, false, orderRouteRequest{paths[asset.USDTMarginedFutures], stopParams, `{"algoId":2146780,"clientAlgoId":"Lm8xQ2wE5rT7yU1iO3pAsD","algoStatus":"MYSTERY","createTime":1750485492576,"updateTime":1750485493123}`})
 		ex.Name = t.Name()
-		logged := testutils.CaptureLogs(t, ex.Name+" ")
+		logged := logtest.CaptureText(t, ex.Name+" ")
 		submit := stop
 		submit.Exchange, submit.AssetType, submit.Pair = ex.Name, asset.USDTMarginedFutures, currency.NewBTCUSDT()
 		resp, err := ex.submitFuturesAlgoOrder(ctx, &submit, &stopValues)
@@ -7148,7 +7212,7 @@ func TestSubmitFuturesAlgoOrder(t *testing.T) { //nolint:tparallel // the case r
 			Exchange: ex.Name, AssetType: asset.USDTMarginedFutures, Pair: currency.NewBTCUSDT(), Type: order.StopMarket, Side: order.Sell, TriggerPrice: 70000, Amount: 1,
 			ClientOrderID: "Lm8xQ2wE5rT7yU1iO3pAsD", OrderID: "algo-2146780", Date: created, LastUpdated: updated,
 		}, resp, "submitFuturesAlgoOrder should return the placed order without a status")
-		assert.Equal(t, []string{"[WARN] EXCHANGE " + ex.Name + ` usdtmarginedfutures order algo-2146780: unknown order status: "MYSTERY"`}, logged(), "submitFuturesAlgoOrder should log the status it cannot convert")
+		assert.Equal(t, exchangeWarning(ex.Name+` usdtmarginedfutures order algo-2146780: unknown order status: "MYSTERY"`), logged(), "submitFuturesAlgoOrder should log the status it cannot convert")
 	})
 
 	for _, tc := range []struct {
@@ -7528,7 +7592,7 @@ func TestSubmitCoinMarginedOrder(t *testing.T) {
 }
 
 func TestFuturesSubmitResponse(t *testing.T) {
-	// Not parallel: exchangeLogs takes the process-wide log hook
+	// Not parallel: the logger captured is process-wide
 	placed := time.UnixMilli(1744118500123)
 	submit := order.Submit{
 		Exchange: "gct", AssetType: asset.CoinMarginedFutures, Pair: testCoinMarginedFuturesPair, Type: order.Limit, Side: order.Short, TimeInForce: order.ImmediateOrCancel, ReduceOnly: true, Leverage: 1, Price: 90000,
@@ -7545,7 +7609,7 @@ func TestFuturesSubmitResponse(t *testing.T) {
 		expOrderID                  string
 		expStatus                   order.Status
 		expRemaining                float64
-		expLogs                     []string
+		expLogs                     []logtest.Line
 	}{
 		{"working order", "gct-cm-limit", "NEW", math.MaxUint64, 0.3, 0, "18446744073709551615", order.New, 0.3, nil},
 		// 0.3 less 0.1 is not 0.2 in binary floating point
@@ -7557,11 +7621,11 @@ func TestFuturesSubmitResponse(t *testing.T) {
 		{"rejected order", "gct-cm-limit", "REJECTED", 6, 0.3, 0, "6", order.Rejected, 0.3, nil},
 		{"cancelled order Binance named", "Zx1cV2bN3mA4sD5fG6hJ7k", "CANCELED", 7, 0.3, 0, "7", order.Cancelled, 0.3, nil},
 		{"auto-deleveraging order", "adl_autoclose", "NEW_ADL", 9, 0.3, 0.1, "9", order.AutoDeleverage, 0.2, nil},
-		{"order with a status GCT does not know", "gct-cm-limit", "MYSTERY", 8, 0.3, 0.1, "8", order.UnknownStatus, 0.2, []string{"[WARN] EXCHANGE " + t.Name() + ` coinmarginedfutures order 8: unknown order status: "MYSTERY"`}},
+		{"order with a status GCT does not know", "gct-cm-limit", "MYSTERY", 8, 0.3, 0.1, "8", order.UnknownStatus, 0.2, exchangeWarning(t.Name() + ` coinmarginedfutures order 8: unknown order status: "MYSTERY"`)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ex := &Exchange{Name: strings.SplitN(t.Name(), "/", 2)[0]}
-			logged := testutils.CaptureLogs(t, ex.Name+" ")
+			logged := logtest.CaptureText(t, ex.Name+" ")
 			resp, err := ex.futuresSubmitResponse(&submit, tc.orderID, tc.clientOrderID, tc.status, placed, tc.original, tc.executed)
 			require.NoError(t, err, "futuresSubmitResponse must not error, as the order is placed")
 			want := exp
@@ -7631,7 +7695,7 @@ func TestReportExecutedPlacementNew(t *testing.T) {
 	}
 }
 
-func TestSubmitOptionsOrder(t *testing.T) { //nolint:tparallel // the case reading the process-wide log hook runs alone, before the parallel cases
+func TestSubmitOptionsOrder(t *testing.T) { //nolint:tparallel // the case capturing the process-wide logger runs alone, before the parallel cases
 	created, updated := time.UnixMilli(1744121000123), time.UnixMilli(1744121000456)
 	buy := order.Submit{AssetType: asset.Options, Pair: testOptionsPair, Type: order.Limit, Side: order.Buy, Price: 0.00000001, Amount: 123456789.12345678}
 	buyParams := url.Values{"symbol": {"BTC-261030-85000-C"}, "side": {"BUY"}, "type": {"LIMIT"}, "timeInForce": {"GTC"}, "quantity": {"123456789.12345678"}, "price": {"0.00000001"}, "newOrderRespType": {"RESULT"}}
@@ -7642,7 +7706,7 @@ func TestSubmitOptionsOrder(t *testing.T) { //nolint:tparallel // the case readi
 			`{"orderId":61,"symbol":"BTC-261030-85000-C","price":"0.00000001","quantity":"123456789.12345678","executedQty":"0","fee":"0","side":"BUY","type":"LIMIT","timeInForce":"GTC","createTime":1744121000123,"updateTime":1744121000456,"status":"MYSTERY","avgPrice":"0","clientOrderId":"kJ8hG5fD2sA6pO9iU3yT7r","quoteAsset":"USDT"}`,
 		})
 		ex.Name = t.Name()
-		logged := testutils.CaptureLogs(t, ex.Name+" ")
+		logged := logtest.CaptureText(t, ex.Name+" ")
 		submit := buy
 		submit.Exchange = ex.Name
 		resp, err := ex.submitOptionsOrder(ctx, &submit)
@@ -7651,7 +7715,7 @@ func TestSubmitOptionsOrder(t *testing.T) { //nolint:tparallel // the case readi
 			Exchange: ex.Name, AssetType: asset.Options, Pair: testOptionsPair, Type: order.Limit, Side: order.Buy, Price: 0.00000001, Amount: 123456789.12345678, RemainingAmount: 123456789.12345678,
 			ClientOrderID: "kJ8hG5fD2sA6pO9iU3yT7r", OrderID: "61", FeeAsset: currency.USDT, Date: created, LastUpdated: updated,
 		}, resp, "submitOptionsOrder should return the placed order without a status")
-		assert.Equal(t, []string{"[WARN] EXCHANGE " + ex.Name + ` options order 61: unknown order status: "MYSTERY"`}, logged(), "submitOptionsOrder should log the status it cannot convert")
+		assert.Equal(t, exchangeWarning(ex.Name+` options order 61: unknown order status: "MYSTERY"`), logged(), "submitOptionsOrder should log the status it cannot convert")
 	})
 
 	for _, tc := range []struct {
@@ -7978,6 +8042,31 @@ func TestCancelAllOrders(t *testing.T) {
 				},
 			},
 			{
+				name:   "margin cross",
+				cancel: &order.Cancel{AssetType: asset.Margin, MarginType: margin.Multi},
+				exp: order.CancelAllResponse{
+					Status: map[string]string{
+						"28459": "CANCELED",
+						"28460": "CANCELED",
+						"28461": "CANCELED",
+					},
+				},
+			},
+			{
+				name:   "margin cross and isolated",
+				cancel: &order.Cancel{AssetType: asset.Margin},
+				exp: order.CancelAllResponse{
+					Status: map[string]string{
+						"28459": "CANCELED",
+						"28460": "CANCELED",
+						"28461": "CANCELED",
+						"11":    "CANCELED",
+						"20":    "CANCELED",
+						"21":    "CANCELED",
+					},
+				},
+			},
+			{
 				name:      "margin every symbol",
 				cancel:    &order.Cancel{AssetType: asset.Margin},
 				everyPair: true,
@@ -7986,6 +8075,9 @@ func TestCancelAllOrders(t *testing.T) {
 						"28459": "CANCELED",
 						"28460": "CANCELED",
 						"28461": "CANCELED",
+						"11":    "CANCELED",
+						"20":    "CANCELED",
+						"21":    "CANCELED",
 					},
 				},
 			},
@@ -8071,6 +8163,40 @@ func TestCancelAllOrders(t *testing.T) {
 		})
 	})
 
+	for _, tc := range []struct {
+		name, isolated string
+		exp            map[string]string
+		msgs           []string
+	}{
+		{
+			name:     "a refusal of the cross margin account leaves no isolated order open",
+			isolated: `[{"symbol":"BTCUSDT","isIsolated":true,"orderId":11,"status":"CANCELED"}]`,
+			exp:      map[string]string{"11": "CANCELED"},
+			msgs:     []string{"Margin account does not exist."},
+		},
+		{
+			name:     "refusals of the cross and isolated margin accounts are both returned",
+			isolated: `{"code":-1003,"msg":"Too many requests."}`,
+			exp:      map[string]string{},
+			msgs:     []string{"Margin account does not exist.", "Too many requests."},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, ex := newVenueStepsExchange(t, false,
+				venueStep{"DELETE api.test/sapi/v1/margin/openOrders?symbol=BTCUSDT", sapiDefaultRate, `{"code":-3003,"msg":"Margin account does not exist."}`},
+				venueStep{"GET api.test/sapi/v1/margin/isolated/account", getIsolatedMarginAccountInfoRate, `{"assets":[{"symbol":"ETHUSDT","enabled":true},{"symbol":"BTCUSDT","enabled":true}]}`},
+				venueStep{"DELETE api.test/sapi/v1/margin/openOrders?isIsolated=TRUE&symbol=BTCUSDT", sapiDefaultRate, tc.isolated},
+			)
+			resp, err := ex.CancelAllOrders(ctx, &order.Cancel{AssetType: asset.Margin, Pair: currency.NewBTCUSDT()})
+			require.ErrorIs(t, err, errAPIResponse, "CancelAllOrders must return Binance's refusals")
+			for _, msg := range tc.msgs {
+				assert.ErrorContains(t, err, msg, "CancelAllOrders should return each account's refusal")
+			}
+			assert.Equal(t, tc.exp, resp.Status, "CancelAllOrders should cancel the orders of each account that accepts")
+		})
+	}
+
 	t.Run("without open orders", func(t *testing.T) {
 		t.Parallel()
 		// Binance rejects cancelling every open order of a symbol that has none
@@ -8081,7 +8207,7 @@ func TestCancelAllOrders(t *testing.T) {
 			path   string
 		}{
 			{"spot", &order.Cancel{AssetType: asset.Spot, Pair: currency.NewBTCUSDT()}, "/api/v3/openOrders"},
-			{"cross margin", &order.Cancel{AssetType: asset.Margin, Pair: currency.NewBTCUSDT()}, "/sapi/v1/margin/openOrders"},
+			{"cross margin", &order.Cancel{AssetType: asset.Margin, MarginType: margin.Multi, Pair: currency.NewBTCUSDT()}, "/sapi/v1/margin/openOrders"},
 			{"isolated margin", &order.Cancel{AssetType: asset.Margin, MarginType: margin.Isolated, Pair: currency.NewBTCUSDT()}, "/sapi/v1/margin/openOrders"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -8245,6 +8371,14 @@ func TestCancelAllOrders(t *testing.T) {
 		_, err := ex.CancelAllOrders(t.Context(), &order.Cancel{AssetType: asset.CoinMarginedFutures})
 		require.NoError(t, err, "CancelAllOrders must cancel every symbol's orders and algo orders")
 		assert.Equal(t, 4, sent(), "CancelAllOrders should send every expected request")
+	})
+
+	t.Run("options orders of a pair", func(t *testing.T) {
+		t.Parallel()
+		ex, sent := newCancelStepsExchange(t, []cancelStep{{http.MethodDelete, "/eapi/v1/allOpenOrders", map[string]string{"symbol": "BTC-261030-85000-C"}, `{"code":0,"msg":"success"}`}})
+		_, err := ex.CancelAllOrders(t.Context(), &order.Cancel{AssetType: asset.Options, Pair: testOptionsPair})
+		require.NoError(t, err, "CancelAllOrders must cancel the pair's options orders")
+		assert.Equal(t, 1, sent(), "CancelAllOrders should send the pair's cancellation alone")
 	})
 }
 
@@ -8607,6 +8741,80 @@ func TestCancelAllMarginOrders(t *testing.T) {
 					assert.Equal(t, tc.exp, resp.Status, "cancelAllMarginOrders should report the status of each cancelled order")
 				}
 			})
+		}
+	})
+}
+
+func TestCancelAllIsolatedAccountOrders(t *testing.T) {
+	t.Parallel()
+	accountsStep := venueStep{"GET api.test/sapi/v1/margin/isolated/account", getIsolatedMarginAccountInfoRate, `{"assets":[{"symbol":"BTCUSDT","enabled":true},{"symbol":"LTCUSDT","enabled":false},{"symbol":"ETHUSDT","enabled":true}]}`}
+	cancelStep := func(symbol, reply string) venueStep {
+		return venueStep{"DELETE api.test/sapi/v1/margin/openOrders?isIsolated=TRUE&symbol=" + symbol, sapiDefaultRate, reply}
+	}
+	for _, tc := range []struct {
+		name  string
+		pair  currency.Pair
+		steps []venueStep
+		exp   map[string]string
+		err   error
+		msg   string
+	}{
+		{
+			name:  "every enabled account",
+			steps: []venueStep{accountsStep, cancelStep("BTCUSDT", `[{"orderId":11,"status":"CANCELED"}]`), cancelStep("ETHUSDT", `[{"orderId":12,"status":"CANCELED"}]`)},
+			exp:   map[string]string{"11": "CANCELED", "12": "CANCELED"},
+		},
+		{
+			name:  "one account refused",
+			steps: []venueStep{accountsStep, cancelStep("BTCUSDT", `{"code":-1003,"msg":"Too many requests."}`), cancelStep("ETHUSDT", `[{"orderId":12,"status":"CANCELED"}]`)},
+			exp:   map[string]string{"12": "CANCELED"},
+			err:   errAPIResponse, msg: "error cancelling BTC-USDT orders: ",
+		},
+		{
+			name: "a pair's account", pair: currency.NewPair(currency.ETH, currency.USDT),
+			steps: []venueStep{accountsStep, cancelStep("ETHUSDT", `[{"orderId":12,"status":"CANCELED"}]`)},
+			exp:   map[string]string{"12": "CANCELED"},
+		},
+		{name: "a pair without an enabled account", pair: currency.NewPair(currency.LTC, currency.USDT), steps: []venueStep{accountsStep}},
+		{name: "a pair without an account whose symbol starts another's", pair: currency.NewPair(currency.BTC, currency.NewCode("U")), steps: []venueStep{accountsStep}},
+		{
+			name:  "accounts not listed",
+			steps: []venueStep{{accountsStep.request, accountsStep.limit, `{"code":-1000,"msg":"An unknown error occurred while processing the request."}`}},
+			err:   errAPIResponse, msg: "error listing the isolated margin accounts",
+		},
+		{
+			name:  "an account's symbol too short to name a pair",
+			steps: []venueStep{{accountsStep.request, accountsStep.limit, `{"assets":[{"symbol":"BTCUSDT","enabled":true},{"symbol":"BT","enabled":true}]}`}},
+			err:   currency.ErrCreatingPair,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, ex := newVenueStepsExchange(t, false, tc.steps...)
+			resp := new(order.CancelAllResponse)
+			err := ex.cancelAllIsolatedAccountOrders(ctx, tc.pair, resp)
+			require.ErrorIs(t, err, tc.err, "cancelAllIsolatedAccountOrders must return the expected error")
+			if tc.msg != "" {
+				assert.ErrorContains(t, err, tc.msg, "cancelAllIsolatedAccountOrders should say what it could not do")
+			}
+			assert.Equal(t, tc.exp, resp.Status, "cancelAllIsolatedAccountOrders should report the status of each cancelled order")
+		})
+	}
+
+	t.Run("a pair without a format", func(t *testing.T) {
+		t.Parallel()
+		ctx, ex := newVenueStepsExchange(t, false)
+		ex.CurrencyPairs.Delete(asset.Margin)
+		require.ErrorIs(t, ex.cancelAllIsolatedAccountOrders(ctx, currency.NewBTCUSDT(), new(order.CancelAllResponse)), currency.ErrAssetNotFound, "cancelAllIsolatedAccountOrders must return the expected error")
+	})
+
+	t.Run("the accounts' open orders", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+		resp := new(order.CancelAllResponse)
+		require.NoError(t, e.cancelAllIsolatedAccountOrders(t.Context(), currency.EMPTYPAIR, resp), "cancelAllIsolatedAccountOrders must not error")
+		if mockTests && !e.HTTPRecording {
+			assert.Equal(t, map[string]string{"11": "CANCELED", "20": "CANCELED", "21": "CANCELED"}, resp.Status, "cancelAllIsolatedAccountOrders should report the status of each cancelled order")
 		}
 	})
 }
@@ -8993,8 +9201,118 @@ func TestSymbolPairs(t *testing.T) {
 	}
 }
 
-func TestUpdateAccountBalances(t *testing.T) {
-	t.Parallel()
+// pollWithoutWaiting returns the balances of a poll that must ask again at once if it does, as one behind the stream alone
+// waits. Any wait outlasts the poll's context
+func pollWithoutWaiting(t *testing.T, ex *Exchange, a asset.Item) accounts.SubAccounts {
+	t.Helper()
+	ex.balanceRefresh.interval = time.Hour
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	got, err := ex.UpdateAccountBalances(ctx, a)
+	require.NoError(t, err, "UpdateAccountBalances must not error")
+	return got
+}
+
+// scriptedExchange is an exchange whose balance requests each wait for the test to answer them, in any order
+type scriptedExchange struct {
+	*Exchange
+	arrived chan struct{}
+	// answers takes the reply to each request yet to arrive
+	answers []chan string
+}
+
+// newScriptedExchange returns a scripted exchange that expects a number of requests at most
+func newScriptedExchange(t *testing.T, requests int) *scriptedExchange {
+	t.Helper()
+	answers := make([]chan string, requests)
+	for i := range answers {
+		answers[i] = make(chan string, 1)
+	}
+	arrived := make(chan struct{}, requests)
+	var made atomic.Int32
+	return &scriptedExchange{arrived: arrived, answers: answers, Exchange: newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+		n := int(made.Add(1))
+		if !assert.LessOrEqual(t, n, requests, "no further request should be made") {
+			return
+		}
+		arrived <- struct{}{}
+		select {
+		case reply := <-answers[n-1]:
+			if reply == "" {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			_, err := w.Write([]byte(reply))
+			assert.NoError(t, err, "Write should not error")
+		case <-r.Context().Done():
+		}
+	})}
+}
+
+// scriptedCall is a poll or a refresh of a scripted exchange, whose latest request answer is for
+type scriptedCall struct {
+	ex     *scriptedExchange
+	answer chan<- string
+	done   chan error
+}
+
+// call runs a poll or a refresh and returns once its request has arrived
+func (s *scriptedExchange) call(t *testing.T, run func() error) *scriptedCall {
+	t.Helper()
+	c := &scriptedCall{ex: s, done: make(chan error, 1)}
+	go func() { c.done <- run() }()
+	c.arrives(t, "the balances must be requested")
+	return c
+}
+
+func (s *scriptedExchange) poll(t *testing.T, a asset.Item) *scriptedCall {
+	t.Helper()
+	return s.call(t, func() error {
+		_, err := s.UpdateAccountBalances(t.Context(), a)
+		return err
+	})
+}
+
+func (s *scriptedExchange) refresh(t *testing.T, a asset.Item) *scriptedCall {
+	t.Helper()
+	return s.call(t, func() error {
+		_, err := s.refreshAvailableBalances(t.Context(), a)
+		return err
+	})
+}
+
+// arrives waits for the next request, which must be c's
+func (c *scriptedCall) arrives(t *testing.T, msg string) {
+	t.Helper()
+	waitFor(t, c.ex.arrived, msg)
+	c.answer, c.ex.answers = c.ex.answers[0], c.ex.answers[1:]
+}
+
+// ends answers c's request, refusing it when reply is empty, and returns once c has ended without an error
+func (c *scriptedCall) ends(t *testing.T, reply string) {
+	t.Helper()
+	c.answer <- reply
+	receiveNoError(t, c.done, "a poll or a refresh that is answered must end without an error")
+}
+
+// asksAgain answers c's request with a reply that contradicts the store and returns once c has made another
+func (c *scriptedCall) asksAgain(t *testing.T, reply string) {
+	t.Helper()
+	c.answer <- reply
+	c.arrives(t, "a poll whose reply contradicts the store must ask again")
+}
+
+// currencyBalances returns the balances stored for an asset, without when each was stored
+func (s *scriptedExchange) currencyBalances(a asset.Item) accounts.CurrencyBalances {
+	balances := s.storedBalances(s.GetDefaultCredentials(), a, "")
+	for code, balance := range balances {
+		balance.UpdatedAt = time.Time{}
+		balances[code] = balance
+	}
+	return balances
+}
+
+func TestUpdateAccountBalances(t *testing.T) { //nolint:tparallel // the cases capturing the process-wide logger run alone, before the parallel cases
 	t.Run("REST snapshot ordering", func(t *testing.T) {
 		t.Parallel()
 		testRESTBalanceSnapshotOrdering(t, false)
@@ -9031,23 +9349,27 @@ func TestUpdateAccountBalances(t *testing.T) {
 		}
 		everySnapshotBehind := func(t *testing.T, tc *balanceEvent) {
 			t.Helper()
-			var requests atomic.Int32
-			ex := newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
-				if !assert.Equal(t, tc.path, r.URL.Path, "only the balance endpoint should be requested") {
-					return
-				}
-				requests.Add(1)
-				_, err := w.Write([]byte(tc.flatReply))
-				assert.NoError(t, err, "Write should not error")
+			synctest.Test(t, func(t *testing.T) {
+				var requests atomic.Int32
+				ex := newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+					if !assert.Equal(t, tc.path, r.URL.Path, "only the balance endpoint should be requested") {
+						return
+					}
+					requests.Add(1)
+					_, err := w.Write([]byte(tc.flatReply))
+					assert.NoError(t, err, "Write should not error")
+				})
+				require.NoError(t, tc.processedBy(ex)(t.Context(), tc.walletEvent(tc.eventTotal)), "processing the balance event must not error")
+				streamed := storedBalance(t, ex, tc.a, tc.code)
+				started := time.Now()
+				got, err := ex.UpdateAccountBalances(t.Context(), tc.a)
+				require.ErrorIs(t, err, errBalancesBehindStream, "the poll must report a snapshot that stays behind the stream")
+				assert.Equal(t, (balanceRefreshAttempts-1)*balanceRefreshInterval, time.Since(started), "the poll should wait an interval each time before it asks again")
+				assert.ErrorContains(t, err, tc.a.String(), "the error should name the asset")
+				assert.Nil(t, got, "the poll should return no balances that are behind the stream")
+				assert.Equal(t, int32(balanceRefreshAttempts), requests.Load(), "the poll should ask up to the refresh attempts")
+				assert.Equal(t, streamed, storedBalance(t, ex, tc.a, tc.code), "a snapshot behind the stream should leave its balance stored")
 			})
-			ex.balanceRefresh.interval = time.Millisecond
-			require.NoError(t, tc.processedBy(ex)(t.Context(), tc.walletEvent(tc.eventTotal)), "processing the balance event must not error")
-			streamed := storedBalance(t, ex, tc.a, tc.code)
-			_, err := ex.UpdateAccountBalances(t.Context(), tc.a)
-			require.ErrorIs(t, err, errBalancesBehindStream, "the poll must report a snapshot that stays behind the stream")
-			assert.ErrorContains(t, err, tc.a.String(), "the error should name the asset")
-			assert.Equal(t, int32(balanceRefreshAttempts), requests.Load(), "the poll should ask up to the refresh attempts")
-			assert.Equal(t, streamed, storedBalance(t, ex, tc.a, tc.code), "a snapshot behind the stream should leave its balance stored")
 		}
 		cancelledOnLastAttempt := func(t *testing.T, tc *balanceEvent) {
 			t.Helper()
@@ -9225,18 +9547,14 @@ func TestUpdateAccountBalances(t *testing.T) {
 		}
 		credentialsChangedBeforeRetry := func(t *testing.T, tc *balanceEvent) {
 			t.Helper()
-			var mu sync.Mutex
-			var signers []string
+			var requests atomic.Int32
 			ex := newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
 				if !assert.Equal(t, tc.path, r.URL.Path, "only the balance endpoint should be requested") {
 					return
 				}
-				key := r.Header.Get("X-MBX-APIKEY")
-				mu.Lock()
-				signers = append(signers, key)
-				mu.Unlock()
+				assert.Equal(t, "test-key", r.Header.Get("X-MBX-APIKEY"), "each request should be signed for the account the poll started with")
 				reply := tc.flatReply
-				if key == "other-key" {
+				if requests.Add(1) == 2 {
 					reply = strings.ReplaceAll(balanceRefreshReplies[tc.path], "1791300000000", "1791300000001")
 				}
 				_, err := w.Write([]byte(reply))
@@ -9244,23 +9562,15 @@ func TestUpdateAccountBalances(t *testing.T) {
 			})
 			ex.balanceRefresh.interval = time.Millisecond
 			require.NoError(t, tc.processedBy(ex)(t.Context(), tc.walletEvent(tc.eventTotal)), "processing the balance event must not error")
-			streamed := storedBalance(t, ex, tc.a, tc.code)
-			var stores atomic.Int32
-			ex.Accounts.Exchange = &storeWatchingExchange{Exchange: ex, beforeStore: func() {
-				if stores.Add(1) == 1 {
-					ex.SetCredentials(&accounts.Credentials{Key: "other-key", Secret: "other-secret"})
-				}
-			}}
+			ex.Accounts.Exchange = &storeWatchingExchange{Exchange: ex, beforeStore: sync.OnceFunc(func() {
+				ex.SetCredentials(&accounts.Credentials{Key: "other-key", Secret: "other-secret"})
+			})}
 			resp, err := ex.UpdateAccountBalances(t.Context(), tc.a)
-			require.NoError(t, err, "UpdateAccountBalances must not error once the new account's snapshot is current")
-			mu.Lock()
-			assert.Equal(t, []string{"test-key", "other-key"}, signers, "each attempt should sign with the credentials it starts with")
-			mu.Unlock()
+			require.NoError(t, err, "UpdateAccountBalances must not error once the snapshot is current")
+			assert.Equal(t, int32(2), requests.Load(), "the poll should ask again once")
 			require.Len(t, resp, 1, "UpdateAccountBalances must return the asset's balances")
-			assert.Equal(t, tc.restTotal, resp[0].Balances[tc.code].Total, "the poll should return the balances of the account its last attempt signed for")
-			kept, err := ex.Accounts.GetBalance("", &accounts.Credentials{Key: "test-key", Secret: "test-secret"}, tc.a, tc.code)
-			require.NoError(t, err, "GetBalance must not error for the account the first attempt signed for")
-			assert.Equal(t, streamed, kept, "the first account should keep the balance its stream reported, which its snapshot predates")
+			assert.Equal(t, tc.restTotal, resp[0].Balances[tc.code].Total, "the poll should return the balances of the account it started with")
+			assertStoredForSigner(t, ex, tc.a, tc.code, tc.restTotal)
 		}
 		for _, c := range []struct {
 			name string
@@ -9293,12 +9603,6 @@ func TestUpdateAccountBalances(t *testing.T) {
 		// The websocket can stream another account's balances than the configured one's: a program can subscribe an account
 		// of its own, and a stream stays subscribed when the configured account changes
 		const start int64 = 1791300000000
-		reply := func(a asset.Item, code currency.Code, total float64, at int64) string {
-			if a == asset.Spot {
-				return fmt.Sprintf(`{"updateTime":%d,"balances":[{"asset":%q,"free":"%g","locked":"0"}]}`, at, code, total)
-			}
-			return balanceReply(&balanceEvent{a: a, code: code}, total, total, at)
-		}
 		spot := balanceEvent{
 			a: asset.Spot, code: currency.USDT, path: "/api/v3/account",
 			walletEvent: walletBalanceEvent(`{"e":"outboundAccountPosition","E":1791300000001,"u":1791300000000,"B":[{"a":"USDT","f":%[1]q,"l":"0"}]}`),
@@ -9325,12 +9629,11 @@ func TestUpdateAccountBalances(t *testing.T) {
 						streamed, polled = polled, streamed
 					}
 					event := func(at int64, total float64) {
-						data := strings.ReplaceAll(string(tc.walletEvent(total)), strconv.FormatInt(start, 10), strconv.FormatInt(start+at, 10))
-						require.NoError(t, tc.processedBy(ex)(accounts.DeployCredentialsToContext(t.Context(), streamed), []byte(data)), "processing the balance event must not error")
+						require.NoError(t, tc.processedBy(ex)(accounts.DeployCredentialsToContext(t.Context(), streamed), tc.walletEventAt(total, start+at)), "processing the balance event must not error")
 					}
 					poll := func(creds *accounts.Credentials, at int64, total float64) error {
 						mu.Lock()
-						replies[creds.Key] = reply(tc.a, tc.code, total, start+at)
+						replies[creds.Key] = balanceReply(&tc, total, total, start+at)
 						mu.Unlock()
 						_, err := ex.UpdateAccountBalances(accounts.DeployCredentialsToContext(t.Context(), creds), tc.a)
 						return err
@@ -9492,6 +9795,997 @@ func TestUpdateAccountBalances(t *testing.T) {
 		}
 	})
 
+	// Two replies can show different balances with the same update time, or with none, and nothing then tells which is the
+	// later: a request made first is answered last with the later balances when it waited on the rate limiter, was sent
+	// again or was slow to arrive
+	overlapping := append([]balanceEvent{
+		{a: asset.Spot, code: currency.BTC, path: "/api/v3/account"},
+		{a: asset.Margin, code: currency.BTC, path: "/sapi/v1/margin/account"},
+	}, balanceEvents...)
+	const snapshotTime int64 = 1791300000000
+	t.Run("another reply stored during its request", func(t *testing.T) {
+		t.Parallel()
+		// The poll's request is answered once another request, made after it, has been. REST then reports 55 available. An
+		// account has 100 in all while any of it is available
+		const since = 55.0
+		total := func(free float64) float64 {
+			if free == 0 {
+				return 0
+			}
+			return 100
+		}
+		for _, tc := range overlapping {
+			derivatives := tc.a != asset.Spot && tc.a != asset.Margin
+			for _, c := range []struct {
+				name string
+				// polled and stored are the balances available in the poll's reply and in the other one
+				polled, stored float64
+				// later is by how many milliseconds the poll's reply shows a later update time
+				later int64
+				// sentAgain refuses the poll's request once the other reply is stored, so that it is sent again, and refreshed has
+				// a refresh make the other request
+				sentAgain, refreshed bool
+				requests             int32
+				exp                  float64
+			}{
+				{name: "older balances", polled: 100, stored: 60, requests: 3, exp: since},
+				{name: "older balances than a refresh's", polled: 100, stored: 60, refreshed: true, requests: 3, exp: since},
+				{name: "later balances", polled: 60, stored: 100, requests: 3, exp: since},
+				{name: "later balances in reply to a request sent again", polled: 60, stored: 100, sentAgain: true, requests: 4, exp: since},
+				{name: "the same balances", polled: 60, stored: 60, requests: 2, exp: 60},
+				{name: "a later update time", polled: 60, stored: 100, later: 1, requests: 2, exp: 60},
+				{name: "an earlier update time", polled: 100, stored: 60, later: -1, requests: 2, exp: 60},
+				{name: "a balance of zero", stored: 60, requests: 3, exp: since},
+				{name: "another balance than zero", polled: 60, requests: 3, exp: since},
+				{name: "an earlier update time than a balance of zero", polled: 60, later: -1, requests: 2},
+			} {
+				if c.refreshed && !derivatives || c.later != 0 && tc.a == asset.Margin {
+					continue
+				}
+				t.Run(tc.a.String()+" "+c.name, func(t *testing.T) {
+					t.Parallel()
+					var requests atomic.Int32
+					var ex *Exchange
+					ex = newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+						if !assert.Equal(t, tc.path, r.URL.Path, "only the balance endpoint should be requested") {
+							return
+						}
+						n := requests.Add(1)
+						if n == 1 {
+							var err error
+							if c.refreshed {
+								_, err = ex.refreshAvailableBalances(t.Context(), tc.a)
+							} else {
+								_, err = ex.UpdateAccountBalances(t.Context(), tc.a)
+							}
+							assert.NoError(t, err, "the other request should not error")
+							if c.sentAgain {
+								w.WriteHeader(http.StatusTooManyRequests)
+								return
+							}
+						}
+						reply := balanceReply(&tc, total(since), since, snapshotTime+c.later)
+						switch {
+						case n == 2:
+							reply = balanceReply(&tc, total(c.stored), c.stored, snapshotTime)
+						case n == 1, n == 3 && c.sentAgain:
+							reply = balanceReply(&tc, total(c.polled), c.polled, snapshotTime+c.later)
+						default:
+							balance, err := ex.Accounts.GetBalance("", ex.GetDefaultCredentials(), tc.a, tc.code)
+							assert.NoError(t, err, "GetBalance should not error")
+							assert.Equal(t, c.stored, balance.Free, "a reply that may be the older one should not be stored")
+						}
+						_, err := w.Write([]byte(reply))
+						assert.NoError(t, err, "Write should not error")
+					})
+					got := pollWithoutWaiting(t, ex, tc.a)
+					assert.Equal(t, c.requests, requests.Load(), "the poll should ask again only when neither reply shows a later update")
+					stored := storedBalance(t, ex, tc.a, tc.code)
+					assert.Equal(t, c.exp, stored.Free, "the later available balance should be stored")
+					assert.Equal(t, total(c.exp)-c.exp, stored.Hold, "the later held balance should be stored")
+					require.Len(t, got, 1, "UpdateAccountBalances must return the asset's balances")
+					assert.Equal(t, stored, got[0].Balances[tc.code], "the poll should return the balance stored")
+				})
+			}
+		}
+	})
+	t.Run("an older reply arriving during its request", func(t *testing.T) {
+		t.Parallel()
+		// The older poll's reply isn't stored, so the last poll, asked once the balance was stored, still shows the later one
+		for _, tc := range overlapping {
+			if tc.a == asset.Margin {
+				continue // Nothing tells the older of two replies
+			}
+			t.Run(tc.a.String(), func(t *testing.T) {
+				t.Parallel()
+				requested, answer, polled := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+				var requests atomic.Int32
+				ex := newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+					free, updateTime := 60.0, snapshotTime
+					switch requests.Add(1) {
+					case 1:
+						close(requested)
+						select {
+						case <-answer:
+						case <-r.Context().Done():
+							return
+						}
+						free, updateTime = 100, snapshotTime-1
+					case 2:
+						free = 80
+					case 3:
+						close(answer)
+						assert.NoError(t, <-polled, "the older poll should not error")
+					}
+					_, err := w.Write([]byte(balanceReply(&tc, 100, free, updateTime)))
+					assert.NoError(t, err, "Write should not error")
+				})
+				go func() {
+					_, err := ex.UpdateAccountBalances(t.Context(), tc.a)
+					polled <- err
+				}()
+				waitFor(t, requested, "the older poll must request its snapshot")
+				for range 2 {
+					_, err := ex.UpdateAccountBalances(t.Context(), tc.a)
+					require.NoError(t, err, "UpdateAccountBalances must not error")
+				}
+				assert.Equal(t, int32(3), requests.Load(), "no poll should ask again for a reply that wasn't stored")
+				assert.Equal(t, 60.0, storedBalance(t, ex, tc.a, tc.code).Free, "the last poll's balance should be stored")
+			})
+		}
+	})
+	t.Run("an older reply once other credentials are set", func(t *testing.T) {
+		t.Parallel()
+		// The reply, which lists the currency or none, belongs to the account that signed its request
+		for i := range 2 * len(overlapping) {
+			tc, empty := overlapping[i/2], i%2 == 1
+			if tc.a == asset.Margin {
+				continue // Nothing tells the older of two replies
+			}
+			t.Run(tc.a.String()+map[bool]string{true: " that lists no currency"}[empty], func(t *testing.T) {
+				t.Parallel()
+				var requests atomic.Int32
+				var ex *Exchange
+				ex = newTradingTestExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+					reply := balanceReply(&tc, 100, 60, snapshotTime)
+					if requests.Add(1) > 1 {
+						ex.SetCredentials(&accounts.Credentials{Key: "other-key", Secret: "other-secret"})
+						if reply = balanceReply(&tc, 200, 80, snapshotTime-1); empty {
+							reply = emptyBalanceReply(tc.a, snapshotTime-1)
+						}
+					}
+					_, err := w.Write([]byte(reply))
+					assert.NoError(t, err, "Write should not error")
+				})
+				for range 2 {
+					got, err := ex.UpdateAccountBalances(t.Context(), tc.a)
+					require.NoError(t, err, "UpdateAccountBalances must not error")
+					require.Len(t, got, 1, "UpdateAccountBalances must return the asset's balances")
+					assert.Equal(t, 60.0, got[0].Balances[tc.code].Free, "the poll should return the later balance")
+				}
+				assert.Equal(t, int32(2), requests.Load(), "the poll should not ask again for an older reply")
+				assertStoredForSigner(t, ex, tc.a, tc.code, 100)
+			})
+		}
+	})
+	t.Run("another reply stored during its request, and other credentials set during this one and the next", func(t *testing.T) {
+		t.Parallel()
+		// The account whose stored balance the reply contradicts is the one to ask again, whatever credentials are set by then
+		for i := range 2 * len(overlapping) {
+			tc, refused, exp := overlapping[i/2], i%2 == 1, 90.0
+			if refused {
+				exp = 100
+			}
+			t.Run(tc.a.String()+map[bool]string{true: ", its next one refused"}[refused], func(t *testing.T) {
+				t.Parallel()
+				var requests atomic.Int32
+				var ex *Exchange
+				ex = newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+					assert.Equal(t, "test-key", r.Header.Get("X-MBX-APIKEY"), "each request should be signed for the account the poll started with")
+					total := 90.0
+					switch requests.Add(1) {
+					case 1:
+						_, err := ex.UpdateAccountBalances(t.Context(), tc.a)
+						assert.NoError(t, err, "the other poll should not error")
+						ex.SetCredentials(&accounts.Credentials{Key: "other-key", Secret: "other-secret"})
+						total = 110
+					case 2:
+						total = 100
+					case 3:
+						ex.SetCredentials(&accounts.Credentials{Key: "third-key", Secret: "third-secret"})
+						if refused {
+							w.WriteHeader(http.StatusBadRequest)
+							return
+						}
+					}
+					_, err := w.Write([]byte(balanceReply(&tc, total, 60, snapshotTime)))
+					assert.NoError(t, err, "Write should not error")
+				})
+				got, err := ex.UpdateAccountBalances(t.Context(), tc.a)
+				require.NoError(t, err, "UpdateAccountBalances must not error")
+				assert.Equal(t, int32(3), requests.Load(), "the poll should ask again once")
+				require.Len(t, got, 1, "UpdateAccountBalances must return the asset's balances")
+				assert.Equal(t, exp, got[0].Balances[tc.code].Total, "the poll should return the last balance stored for the account it started with")
+				assertStoredForSigner(t, ex, tc.a, tc.code, exp)
+			})
+		}
+	})
+	t.Run("another reply stored during every request", func(t *testing.T) {
+		t.Parallel()
+		for i := range 2 * len(overlapping) {
+			tc, butTheLast := overlapping[i/2], i%2 == 1
+			exp := 50 + float64(balanceRefreshAttempts)
+			if butTheLast {
+				exp = 10 + float64(balanceRefreshAttempts)
+			}
+			t.Run(tc.a.String()+map[bool]string{true: " but the last"}[butTheLast], func(t *testing.T) {
+				t.Parallel()
+				var polls, others atomic.Int32
+				var other atomic.Bool
+				var ex *Exchange
+				ex = newTradingTestExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+					var free float64
+					if other.Load() {
+						free = 50 + float64(others.Add(1))
+					} else {
+						n := polls.Add(1)
+						if n < balanceRefreshAttempts || !butTheLast {
+							other.Store(true)
+							_, err := ex.UpdateAccountBalances(t.Context(), tc.a)
+							assert.NoError(t, err, "the other poll should not error")
+							other.Store(false)
+						}
+						free = 10 + float64(n)
+					}
+					_, err := w.Write([]byte(balanceReply(&tc, 100, free, snapshotTime)))
+					assert.NoError(t, err, "Write should not error")
+				})
+				got := pollWithoutWaiting(t, ex, tc.a)
+				assert.Equal(t, int32(balanceRefreshAttempts), polls.Load(), "the poll should ask up to the refresh attempts")
+				stored := storedBalance(t, ex, tc.a, tc.code)
+				assert.Equal(t, exp, stored.Free, "the last reply should be stored only when no other was during its request")
+				require.Len(t, got, 1, "UpdateAccountBalances must return the asset's balances")
+				assert.Equal(t, stored, got[0].Balances[tc.code], "the poll should return the balance stored")
+			})
+		}
+	})
+	t.Run("several polls at once", func(t *testing.T) {
+		t.Parallel()
+		// Two polls contradict the reply stored first. Neither stores the balance it asks again for, or counts as leaving out
+		// a currency that it lists, so it contradicts nothing in the other's next reply
+		for _, tc := range overlapping {
+			listing := func(code currency.Code) string {
+				listed := tc
+				listed.code = code
+				return balanceReply(&listed, 5, 5, snapshotTime)
+			}
+			other := listing(currency.ETH)
+			// Enough balances for the polls to keep that one of them nearly always comes after the one they set aside
+			several := other
+			for _, code := range []currency.Code{currency.LTC, currency.XRP, currency.SOL, currency.DOGE, currency.ADA} {
+				several = joinBalanceReplies(several, listing(code))
+			}
+			for _, c := range []struct {
+				name, first string
+				// both has the two polls' replies list the other currency too
+				both bool
+			}{
+				{"", balanceReply(&tc, 100, 60, snapshotTime), false},
+				{" after a reply that lists no currency", emptyBalanceReply(tc.a, snapshotTime), false},
+				{" after a reply that lists other currencies", several, false},
+				{" after a reply that lists only one of the two currencies in theirs", other, true},
+				{" after a reply that lists neither of the two currencies in theirs", emptyBalanceReply(tc.a, snapshotTime), true},
+			} {
+				t.Run(tc.a.String()+c.name, func(t *testing.T) {
+					t.Parallel()
+					reply := func(free float64) string {
+						if c.both {
+							return joinBalanceReplies(balanceReply(&tc, 100, free, snapshotTime), other)
+						}
+						return balanceReply(&tc, 100, free, snapshotTime)
+					}
+					ex := newScriptedExchange(t, 5)
+					first, others := ex.poll(t, tc.a), []*scriptedCall{ex.poll(t, tc.a), ex.poll(t, tc.a)}
+					first.ends(t, c.first)
+					stored := ex.currencyBalances(tc.a)
+					for _, poll := range others {
+						poll.asksAgain(t, reply(100))
+					}
+					assert.Equal(t, stored, ex.currencyBalances(tc.a), "the reply stored first should stand while the others ask again")
+					for _, poll := range others {
+						poll.ends(t, reply(55))
+					}
+					assert.Equal(t, 55.0, storedBalance(t, ex.Exchange, tc.a, tc.code).Free, "the balance REST reports when asked again should be stored")
+				})
+			}
+		}
+	})
+	t.Run("two currencies", func(t *testing.T) {
+		t.Parallel()
+		// The poll's reply contradicts the other one for one currency, and for another it shows either a later update or a
+		// contradiction too. Asked again, REST answers from a copy that lags the later update
+		const restOnlyTime int64 = 1791200000000
+		for i := range balanceEvents {
+			tc := &balanceEvents[i]
+			for _, c := range []struct {
+				name string
+				// first and second are by how many milliseconds the poll's replies show later updates of the other currency, which
+				// has the meanwhile balance as the poll asks again and the exp one in the end
+				first, second  int64
+				meanwhile, exp float64
+			}{
+				{name: "another currency's later balance", first: 2, second: 1, meanwhile: 0.75, exp: 0.75},
+				{name: "both balances at the same update time", meanwhile: tc.restOnlyTotal, exp: 0.25},
+			} {
+				if c.first != 0 && tc.a == asset.Options {
+					continue // The account's update time is every currency's
+				}
+				t.Run(tc.a.String()+" "+c.name, func(t *testing.T) {
+					t.Parallel()
+					reply := func(free, restOnlyTotal float64, later int64) string {
+						return strings.NewReplacer(quotedNumber(tc.restFree), quotedNumber(free), quotedNumber(tc.restOnlyTotal), quotedNumber(restOnlyTotal), strconv.FormatInt(restOnlyTime, 10), strconv.FormatInt(restOnlyTime+later, 10)).Replace(balanceRefreshReplies[tc.path])
+					}
+					const free = 0.3
+					var requests atomic.Int32
+					var ex *Exchange
+					ex = newTradingTestExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+						var body string
+						switch requests.Add(1) {
+						case 1:
+							_, err := ex.UpdateAccountBalances(t.Context(), tc.a)
+							assert.NoError(t, err, "the other poll should not error")
+							body = reply(free, 0.75, c.first)
+						case 2:
+							body = reply(tc.restFree, tc.restOnlyTotal, 0)
+						default:
+							assert.Equal(t, tc.restFree, storedBalance(t, ex, tc.a, tc.code).Free, "a balance that may be the older one should not be stored")
+							assert.Equal(t, c.meanwhile, storedBalance(t, ex, tc.a, tc.restOnly).Total, "the other currency's balance should be stored at once only when it is the later one")
+							body = reply(free, 0.25, c.second)
+						}
+						_, err := w.Write([]byte(body))
+						assert.NoError(t, err, "Write should not error")
+					})
+					got, err := ex.UpdateAccountBalances(t.Context(), tc.a)
+					require.NoError(t, err, "UpdateAccountBalances must not error")
+					assert.Equal(t, int32(3), requests.Load(), "the poll should ask again once")
+					assert.Equal(t, free, storedBalance(t, ex, tc.a, tc.code).Free, "the balance REST reports when asked again should be stored")
+					stored := storedBalance(t, ex, tc.a, tc.restOnly)
+					assert.Equal(t, c.exp, stored.Total, "a lagging reply should not replace the other currency's later balance")
+					require.Len(t, got, 1, "UpdateAccountBalances must return the asset's balances")
+					assert.Equal(t, stored, got[0].Balances[tc.restOnly], "the poll should return the balance stored")
+				})
+			}
+		}
+	})
+	t.Run("another currency refreshed during its request", func(t *testing.T) {
+		t.Parallel()
+		// REST shows a wallet balance that no event reported, so the refresh leaves that currency alone and the poll, asked
+		// before the refresh, contradicts nothing that it stored
+		for i := range balanceEvents {
+			tc := &balanceEvents[i]
+			t.Run(tc.a.String(), func(t *testing.T) {
+				t.Parallel()
+				var requests atomic.Int32
+				var ex *Exchange
+				ex = newTradingTestExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+					reply := balanceRefreshReplies[tc.path]
+					switch requests.Add(1) {
+					case 1:
+					case 2:
+						_, err := ex.refreshAvailableBalances(t.Context(), tc.a)
+						assert.NoError(t, err, "refreshAvailableBalances should not error")
+						assert.Equal(t, tc.restTotal, storedBalance(t, ex, tc.a, tc.code).Total, "the refresh should leave a wallet balance that differs alone")
+						assert.Equal(t, map[*currency.Item]uint64{tc.code.Item: 1, tc.restOnly.Item: 2}, ex.balanceRefresh.stateOf(ex.GetDefaultCredentials(), tc.a).currencySnapshotNumbers, "the refresh should be recorded for the other currency alone")
+						fallthrough
+					default:
+						reply = strings.ReplaceAll(reply, quotedNumber(tc.restTotal), quotedNumber(tc.eventTotal))
+					}
+					_, err := w.Write([]byte(reply))
+					assert.NoError(t, err, "Write should not error")
+				})
+				for range 2 {
+					_, err := ex.UpdateAccountBalances(t.Context(), tc.a)
+					require.NoError(t, err, "UpdateAccountBalances must not error")
+				}
+				assert.Equal(t, int32(3), requests.Load(), "the poll should not ask again for a currency nothing stored since its request")
+				assert.Equal(t, tc.eventTotal, storedBalance(t, ex, tc.a, tc.code).Total, "the poll's balance should be stored")
+			})
+		}
+	})
+	t.Run("a currency its reply leaves out", func(t *testing.T) {
+		t.Parallel()
+		// Another poll stores the currency during the request. Only a reply to a later request shows that it has been emptied
+		for _, tc := range overlapping {
+			if tc.a == asset.USDTMarginedFutures || tc.a == asset.CoinMarginedFutures {
+				continue // Nothing dates what an empty reply leaves out, so its currency stays stored
+			}
+			t.Run(tc.a.String(), func(t *testing.T) {
+				t.Parallel()
+				var requests atomic.Int32
+				var ex *Exchange
+				ex = newTradingTestExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+					reply := emptyBalanceReply(tc.a, snapshotTime)
+					switch requests.Add(1) {
+					case 1:
+						_, err := ex.UpdateAccountBalances(t.Context(), tc.a)
+						assert.NoError(t, err, "the other poll should not error")
+					case 2:
+						reply = balanceReply(&tc, 100, 60, snapshotTime)
+					default:
+						assert.Equal(t, 60.0, storedBalance(t, ex, tc.a, tc.code).Free, "a reply that may be the older one should not remove a currency")
+					}
+					_, err := w.Write([]byte(reply))
+					assert.NoError(t, err, "Write should not error")
+				})
+				got, err := ex.UpdateAccountBalances(t.Context(), tc.a)
+				require.NoError(t, err, "UpdateAccountBalances must not error")
+				assert.Equal(t, int32(3), requests.Load(), "the poll should ask again once")
+				assert.Empty(t, ex.storedBalances(ex.GetDefaultCredentials(), tc.a, ""), "the later reply should remove the currency")
+				require.Len(t, got, 1, "UpdateAccountBalances must return the asset's balances")
+				assert.Empty(t, got[0].Balances, "the poll should return the balances stored")
+			})
+		}
+	})
+	t.Run("storing its balances ends in an error", func(t *testing.T) {
+		t.Parallel()
+		// The store can fail to publish balances that it has stored
+		for _, tc := range overlapping {
+			t.Run(tc.a.String(), func(t *testing.T) {
+				t.Parallel()
+				ex := newTradingTestExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+					_, err := w.Write([]byte(balanceReply(&tc, 100, 60, snapshotTime)))
+					assert.NoError(t, err, "Write should not error")
+				})
+				storeAheadOfClock(t, ex, &tc, 100)
+				got, err := ex.UpdateAccountBalances(t.Context(), tc.a)
+				require.ErrorContains(t, err, "out of sequence", "UpdateAccountBalances must return the store's error")
+				require.Len(t, got, 1, "UpdateAccountBalances must return the asset's balances with the error")
+				assert.Equal(t, 60.0, got[0].Balances[tc.code].Free, "the poll should return the balance REST reports")
+				assert.Equal(t, uint64(1), ex.balanceUpdatesRecorded(), "the poll should be recorded, as the store may hold its balances")
+			})
+		}
+	})
+	t.Run("asking again fails", func(t *testing.T) {
+		for i, tc := range overlapping {
+			for _, c := range []struct {
+				name string
+				// emptied has the other reply list no currency, behind has an event overtake the poll's next reply, so that it waits,
+				// lagged has one overtake its first reply, overtaken has a later balance stored before its last request is refused,
+				// and cancelled has the poll cancelled rather than refused: with behind, as it goes to store the reply behind the
+				// stream, or 200 milliseconds after that with waiting
+				emptied, behind, lagged, overtaken, cancelled, waiting bool
+			}{
+				{},
+				{name: " and the other reply lists no currency", emptied: true},
+				{name: " once a later balance is stored", overtaken: true},
+				{name: " once a later balance is stored for a currency the other reply doesn't list", emptied: true, overtaken: true},
+				{name: " as the poll is cancelled", cancelled: true},
+				{name: " as the poll is cancelled once a later balance is stored", overtaken: true, cancelled: true},
+				{name: " after a reply behind the stream", lagged: true},
+				{name: " once behind the stream", behind: true},
+				{name: " as the poll is cancelled when it goes to store a reply behind the stream", behind: true, cancelled: true},
+				{name: " as the poll is cancelled a little after it goes to store a reply behind the stream", behind: true, cancelled: true, waiting: true},
+			} {
+				if (c.behind || c.lagged) && (tc.a == asset.Spot || tc.a == asset.Margin) {
+					continue // Their polls don't wait
+				}
+				t.Run(tc.a.String()+c.name, func(t *testing.T) {
+					ctx, cancel := context.WithCancel(t.Context())
+					defer cancel()
+					var requests atomic.Int32
+					var cancelOnStore atomic.Bool
+					var ex *Exchange
+					ex = newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+						reply := balanceReply(&tc, 100, 60, snapshotTime)
+						n := requests.Add(1)
+						if c.lagged {
+							n--
+						}
+						switch {
+						case n == 0:
+							assert.NoError(t, tc.processedBy(ex)(t.Context(), tc.walletEventAt(90, snapshotTime-1)), "processing the balance event should not error")
+							reply = balanceReply(&tc, 80, 80, snapshotTime-2)
+						case n == 1:
+							_, err := ex.UpdateAccountBalances(t.Context(), tc.a)
+							assert.NoError(t, err, "the other poll should not error")
+							reply = balanceReply(&tc, 100, 100, snapshotTime)
+						case n == 2 && c.emptied:
+							reply = emptyBalanceReply(tc.a, snapshotTime)
+						case n == 3 && c.behind:
+							assert.NoError(t, tc.processedBy(ex)(t.Context(), tc.walletEventAt(103, snapshotTime+1)), "processing the balance event should not error")
+							cancelOnStore.Store(c.cancelled)
+						case n == 4 && c.overtaken:
+							reply = balanceReply(&tc, 100, 40, snapshotTime+1)
+						case n >= 3:
+							if c.overtaken {
+								_, err := ex.UpdateAccountBalances(t.Context(), tc.a)
+								assert.NoError(t, err, "the last poll should not error")
+							}
+							if c.cancelled {
+								cancel()
+								<-r.Context().Done()
+								return
+							}
+							w.WriteHeader(http.StatusBadRequest)
+							return
+						}
+						_, err := w.Write([]byte(reply))
+						assert.NoError(t, err, "Write should not error")
+					})
+					ex.Accounts.Exchange = &storeWatchingExchange{Exchange: ex, beforeStore: func() {
+						switch {
+						case !cancelOnStore.CompareAndSwap(true, false):
+						case c.waiting:
+							time.AfterFunc(200*time.Millisecond, cancel) // A poll that doesn't wait asks again before that
+						default:
+							cancel()
+						}
+					}}
+					expRequests, exp := int32(3), 60.0
+					switch {
+					case c.behind && c.cancelled:
+						exp, ex.balanceRefresh.interval = 63, time.Hour // The event adds 3 to the wallet balance
+					case c.behind:
+						expRequests, exp, ex.balanceRefresh.interval = 4, 63, time.Millisecond
+					case c.lagged:
+						expRequests, ex.balanceRefresh.interval = 4, time.Millisecond
+					case c.overtaken:
+						expRequests, exp = 4, 40
+					}
+					another := accounts.NewSubAccount(overlapping[(i+1)%len(overlapping)].a, "")
+					another.Balances.Set(tc.code, accounts.Balance{Total: 1, Free: 1})
+					require.NoError(t, ex.Accounts.Save(t.Context(), accounts.SubAccounts{another}, true), "Save must not error for another asset")
+					logged := logtest.CaptureText(t, ex.Name+" ")
+					var got accounts.SubAccounts
+					poll := func() (err error) {
+						got, err = ex.UpdateAccountBalances(ctx, tc.a)
+						return err
+					}
+					var err error
+					if c.cancelled {
+						err = returnWithin(poll)
+					} else {
+						err = poll()
+					}
+					require.NoError(t, err, "a poll that Binance answered must not error when asking again does")
+					warnings := logged()
+					require.Len(t, warnings, 1, "the poll must log one line")
+					var reason string
+					warnings[0].Message, reason, _ = strings.Cut(warnings[0].Message, ":")
+					assert.Equal(t, exchangeWarning(ex.Name+" "+tc.a.String()+" balances kept as stored, as the request to tell which are the latest failed"), warnings, "the poll should warn that the balances may not be the latest")
+					assert.Contains(t, reason, map[bool]string{false: strconv.Itoa(http.StatusBadRequest), true: context.Canceled.Error()}[c.cancelled], "the poll should warn why the request failed")
+					assert.Equal(t, expRequests, requests.Load(), "the poll should ask again until it fails")
+					stored := accounts.NewSubAccount(tc.a, "")
+					if c.emptied && !c.overtaken {
+						assert.Empty(t, ex.storedBalances(ex.GetDefaultCredentials(), tc.a, ""), "a reply that may be the older one should not bring a currency back")
+					} else {
+						stored.Balances.Set(tc.code, storedBalance(t, ex, tc.a, tc.code))
+						assert.Equal(t, exp, stored.Balances[tc.code].Free, "a reply that may be the older one should not be stored")
+					}
+					assert.Equal(t, accounts.SubAccounts{stored}, got, "the poll should return the balances stored for its asset alone")
+				})
+			}
+		}
+	})
+	t.Run("a margin balance that another poll stored in part", func(t *testing.T) {
+		t.Parallel()
+		// The other poll's reply is the latest, but it was asked first, so it contradicts the BTC loan stored since and stores
+		// USDT alone. REST then refuses it, which leaves its USDT balance to the poll asked in between
+		requested, answer, polled := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+		var requests atomic.Int32
+		var ex *Exchange
+		ex = newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+			btc, usdt := 0, 30
+			switch requests.Add(1) {
+			case 1:
+				_, err := ex.UpdateAccountBalances(t.Context(), asset.Margin)
+				assert.NoError(t, err, "the poll that stores the BTC loan should not error")
+				go func() {
+					_, err := ex.UpdateAccountBalances(t.Context(), asset.Margin)
+					polled <- err
+				}()
+				select {
+				case <-requested:
+				case <-r.Context().Done():
+					return
+				}
+				btc = 100
+			case 3:
+				close(requested)
+				select {
+				case <-answer:
+				case <-r.Context().Done():
+					return
+				}
+				usdt = 10
+			case 4:
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			_, err := fmt.Fprintf(w, `{"userAssets":[{"asset":"BTC","free":"%d","borrowed":"10"},{"asset":"USDT","free":"%d"}]}`, btc, usdt)
+			assert.NoError(t, err, "Fprintf should not error")
+		})
+		got, err := ex.UpdateAccountBalances(t.Context(), asset.Margin)
+		require.NoError(t, err, "a poll that Binance answered must not error when asking again does")
+		loan := storedBalance(t, ex, asset.Margin, currency.BTC)
+		assert.True(t, sameBalance(&accounts.Balance{Borrowed: 10, AvailableWithoutBorrow: -10}, &loan), "a loan with no funds left should stay stored as it was")
+		require.Len(t, got, 1, "UpdateAccountBalances must return the asset's balances")
+		assert.Equal(t, ex.storedBalances(ex.GetDefaultCredentials(), asset.Margin, ""), got[0].Balances, "the poll should return the balances stored")
+		close(answer)
+		receiveNoError(t, polled, "UpdateAccountBalances must not error for the poll asked in between")
+		assert.Equal(t, int32(5), requests.Load(), "the poll asked in between should ask again")
+		assert.Equal(t, 30.0, storedBalance(t, ex, asset.Margin, currency.USDT).Free, "the older reply's balance should not be stored")
+	})
+	t.Run("a currency left out since its request", func(t *testing.T) {
+		t.Parallel()
+		// The poll's reply is an older one that lists LTC too. One request alone has shown since that LTC is gone, though its
+		// reply keeps a balance stored since its own request or an earlier one contradicted the store
+		for _, tc := range overlapping {
+			ltc, eth := tc, tc
+			ltc.code, eth.code = currency.LTC, currency.ETH
+			older, latest := balanceReply(&tc, 100, 60, snapshotTime), balanceReply(&tc, 100, 50, snapshotTime+2)
+			withETH := joinBalanceReplies(older, balanceReply(&eth, 1, 1, snapshotTime))
+			withLTC := func(reply string) string {
+				return joinBalanceReplies(reply, balanceReply(&ltc, 5, 5, snapshotTime))
+			}
+			for _, c := range []struct {
+				name     string
+				requests int
+				// refreshes marks what only an asset with refreshes can show
+				refreshes bool
+				// listed is the poll's reply
+				listed string
+				// before makes the requests before the poll's, and returns what leaves LTC out once the poll's has arrived
+				before func(t *testing.T, ex *scriptedExchange) (leaveOut func())
+			}{
+				{"by a poll contradicting another balance", 5, false, withLTC(older), func(t *testing.T, ex *scriptedExchange) func() {
+					t.Helper()
+					first := ex.poll(t, tc.a)
+					ex.poll(t, tc.a).ends(t, older)
+					return func() {
+						first.asksAgain(t, balanceReply(&tc, 100, 50, snapshotTime))
+						first.ends(t, "")
+					}
+				}},
+				{"by a poll asking again as its first reply lists it", 5, false, withLTC(older), func(t *testing.T, ex *scriptedExchange) func() {
+					t.Helper()
+					first := ex.poll(t, tc.a)
+					ex.poll(t, tc.a).ends(t, older)
+					first.asksAgain(t, withLTC(older))
+					return func() { first.ends(t, older) }
+				}},
+				{"by a refresh that leaves out a balance stored since its request too", 4, true, withLTC(older), func(t *testing.T, ex *scriptedExchange) func() {
+					t.Helper()
+					refresh := ex.refresh(t, tc.a)
+					ex.poll(t, tc.a).ends(t, older)
+					return func() { refresh.ends(t, emptyBalanceReply(tc.a, snapshotTime)) }
+				}},
+				// The refresh doesn't count as leaving LTC out, as it leaves the other wallet balance that REST shows unstored
+				{"by a poll keeping a refresh's later balance", 6, true, withLTC(withETH), func(t *testing.T, ex *scriptedExchange) func() {
+					t.Helper()
+					ex.poll(t, tc.a).ends(t, withETH)
+					return func() {
+						poll := ex.poll(t, tc.a)
+						ex.refresh(t, tc.a).ends(t, joinBalanceReplies(balanceReply(&tc, 100, 55, snapshotTime+1), balanceReply(&eth, 2, 2, snapshotTime+1)))
+						poll.ends(t, withETH)
+					}
+				}},
+			} {
+				if c.refreshes && (tc.a == asset.Spot || tc.a == asset.Margin) {
+					continue
+				}
+				t.Run(tc.a.String()+" "+c.name, func(t *testing.T) {
+					t.Parallel()
+					ex := newScriptedExchange(t, c.requests)
+					leaveOut := c.before(t, ex)
+					poll := ex.poll(t, tc.a)
+					leaveOut()
+					stored := ex.currencyBalances(tc.a)
+					poll.asksAgain(t, c.listed)
+					assert.Equal(t, stored, ex.currencyBalances(tc.a), "an older reply should change no balance, nor store a currency that a later one leaves out")
+					poll.ends(t, latest)
+					assert.Equal(t, map[string]float64{tc.code.String(): 100}, balanceTotals(ex.currencyBalances(tc.a)), "a currency that the latest reply leaves out should not be stored")
+					assert.Equal(t, 50.0, storedBalance(t, ex.Exchange, tc.a, tc.code).Free, "the latest balance should be stored")
+				})
+			}
+		}
+	})
+	t.Run("a currency that the last of three requests' replies leaves out", func(t *testing.T) {
+		t.Parallel()
+		// The reply to the last request arrives first. That to the first, a poll or a refresh, then lists ETH with a balance of
+		// zero, and that to the second, the last to arrive, with one of 5
+		for i := range 2 * len(overlapping) {
+			tc, refreshed := overlapping[i/2], i%2 == 1
+			if refreshed && (tc.a == asset.Spot || tc.a == asset.Margin) {
+				continue // Their balances aren't refreshed
+			}
+			t.Run(tc.a.String()+map[bool]string{true: " after a refresh"}[refreshed], func(t *testing.T) {
+				t.Parallel()
+				eth := tc
+				eth.code = currency.ETH
+				reply := func(ethTotal float64, later int64) string {
+					return joinBalanceReplies(balanceReply(&tc, 100, 60, snapshotTime+later), balanceReply(&eth, ethTotal, ethTotal, snapshotTime+later))
+				}
+				ex := newScriptedExchange(t, 4)
+				start := ex.poll
+				if refreshed {
+					start = ex.refresh
+				}
+				first, second, last := start(t, tc.a), ex.poll(t, tc.a), ex.poll(t, tc.a)
+				last.ends(t, balanceReply(&tc, 100, 60, snapshotTime+2))
+				first.ends(t, reply(0, 0))
+				if tc.a == asset.Spot || tc.a == asset.Options {
+					second.ends(t, reply(5, 1)) // The account's update time shows it to be older
+				} else {
+					second.asksAgain(t, reply(5, 1))
+					second.ends(t, "")
+				}
+				assert.NotContains(t, ex.currencyBalances(tc.a), currency.ETH, "an older reply should not bring back a currency that a later one leaves out")
+			})
+		}
+	})
+	t.Run("a balance of zero, asked before a refresh that lists no currency", func(t *testing.T) {
+		t.Parallel()
+		// A refresh removes no currency, so the balance that it keeps is older than either reply. Only the options refresh has
+		// a time, which is later than the poll's
+		for _, tc := range balanceEvents {
+			t.Run(tc.a.String(), func(t *testing.T) {
+				t.Parallel()
+				ex := newScriptedExchange(t, 3)
+				ex.poll(t, tc.a).ends(t, balanceReply(&tc, 100, 60, snapshotTime))
+				poll := ex.poll(t, tc.a)
+				ex.refresh(t, tc.a).ends(t, emptyBalanceReply(tc.a, snapshotTime+2))
+				require.Equal(t, 100.0, storedBalance(t, ex.Exchange, tc.a, tc.code).Total, "the refresh must keep the balance")
+				poll.ends(t, balanceReply(&tc, 0, 0, snapshotTime+1))
+				balance := ex.currencyBalances(tc.a)[tc.code]
+				assert.True(t, sameBalance(&accounts.Balance{}, &balance), "the balance should not outlast two later replies that show none")
+			})
+		}
+	})
+	t.Run("a margin currency that another poll stored in part removed", func(t *testing.T) {
+		t.Parallel()
+		// The poll that removes BTC lists another USDT balance than the first poll's reply has stored since its request, and
+		// ETH, which that reply left out. It counts as removing BTC all the same, though not as leaving ETH out
+		const older, latest = `{"userAssets":[{"asset":"BTC","free":"100"},{"asset":"USDT","free":"50"}]}`, `{"userAssets":[{"asset":"USDT","free":"60"},{"asset":"ETH","free":"7"}]}`
+		ex := newScriptedExchange(t, 7)
+		first := ex.poll(t, asset.Margin)
+		ex.poll(t, asset.Margin).ends(t, older)
+		removing := ex.poll(t, asset.Margin)
+		first.asksAgain(t, strings.Replace(older, "100", "90", 1))
+		first.ends(t, "")
+		between := ex.poll(t, asset.Margin)
+		removing.asksAgain(t, latest)
+		removing.ends(t, "")
+		require.Equal(t, map[string]float64{"USDT": 50}, balanceTotals(ex.currencyBalances(asset.Margin)), "the poll must remove BTC and not store the balances that may be the older ones")
+		between.asksAgain(t, older)
+		between.ends(t, latest)
+		assert.Equal(t, map[string]float64{"USDT": 60, "ETH": 7}, balanceTotals(ex.currencyBalances(asset.Margin)), "the older reply should not bring BTC back")
+	})
+	t.Run("a spot balance kept from an event of its reply's time", func(t *testing.T) {
+		t.Parallel()
+		// A poll asked before the event keeps its balance, so it stores none for a poll asked after the event to contradict
+		spot := overlapping[0]
+		for _, c := range []struct {
+			name string
+			// polledAt is the update time that an earlier poll shows, zero for none, and free and reply are what the event and
+			// the reply to the request made before it show available
+			polledAt    int64
+			free, reply float64
+		}{
+			{"another balance with no earlier poll", 0, 80, 100},
+			{"another balance", snapshotTime - 1, 80, 100},
+			{"the same balance", snapshotTime - 1, 80, 80},
+			{"a balance wholly held", snapshotTime - 1, 0, 100},
+			{"another balance after an earlier poll of that time", snapshotTime, 80, 100},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				t.Parallel()
+				polls := 3
+				if c.polledAt == 0 {
+					polls = 2
+				}
+				ex := newScriptedExchange(t, polls)
+				if c.polledAt != 0 {
+					ex.poll(t, spot.a).ends(t, balanceReply(&spot, 100, 15, c.polledAt))
+				}
+				before := ex.poll(t, spot.a)
+				event := fmt.Appendf(nil, `{"e":"outboundAccountPosition","E":%[1]d,"u":%[1]d,"B":[{"a":"BTC","f":%[2]s,"l":%[3]s}]}`, snapshotTime, quotedNumber(c.free), quotedNumber(100-c.free))
+				require.NoError(t, ex.processAccountPosition(t.Context(), spot.a, event), "processAccountPosition must not error")
+				after := ex.poll(t, spot.a)
+				before.ends(t, balanceReply(&spot, 100, c.reply, snapshotTime))
+				require.Equal(t, c.free, storedBalance(t, ex.Exchange, spot.a, spot.code).Free, "the event's balance must stand")
+				after.ends(t, balanceReply(&spot, 100, 60, snapshotTime))
+				assert.Equal(t, 60.0, storedBalance(t, ex.Exchange, spot.a, spot.code).Free, "the balance of the poll asked after the event should be stored")
+			})
+		}
+	})
+	t.Run("another reply stored as an earlier request's arrives", func(t *testing.T) {
+		t.Parallel()
+		// A poll compares its reply under the balance store lock, as it stores it, so no other is stored between the two
+		for _, tc := range overlapping {
+			t.Run(tc.a.String(), func(t *testing.T) {
+				t.Parallel()
+				requested, answer := make(chan struct{}), make(chan struct{})
+				var requests atomic.Int32
+				ex := newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+					free := 55.0
+					switch requests.Add(1) {
+					case 1:
+						close(requested)
+						select {
+						case <-answer:
+						case <-r.Context().Done():
+							return
+						}
+						free = 100
+					case 2:
+						free = 60
+					}
+					_, err := w.Write([]byte(balanceReply(&tc, 100, free, snapshotTime)))
+					assert.NoError(t, err, "Write should not error")
+				})
+				ex.Accounts.Exchange = &storeWatchingExchange{Exchange: ex, beforeStore: sync.OnceFunc(func() {
+					assert.Equal(t, uint64(1), ex.balanceUpdatesRecorded(), "a reply should be recorded before it is stored, as storing it can end in an error")
+					close(answer)
+					time.Sleep(50 * time.Millisecond) // For a poll that doesn't wait for the lock to compare its reply
+				})}
+				polled := make(chan error, 1)
+				go func() {
+					_, err := ex.UpdateAccountBalances(t.Context(), tc.a)
+					polled <- err
+				}()
+				waitFor(t, requested, "the poll must request its snapshot")
+				_, err := ex.UpdateAccountBalances(t.Context(), tc.a)
+				require.NoError(t, err, "UpdateAccountBalances must not error for the later poll")
+				receiveNoError(t, polled, "UpdateAccountBalances must not error for the earlier poll")
+				assert.Equal(t, 55.0, storedBalance(t, ex, tc.a, tc.code).Free, "the earlier poll should ask again rather than store its reply")
+			})
+		}
+	})
+	t.Run("another reply stored while behind the stream", func(t *testing.T) {
+		t.Parallel()
+		// The poll's first reply predates an event of one currency, and shows another currency's balance as another at the
+		// time a refresh stored it. REST lags, so the poll waits before it asks again
+		const interval = 50 * time.Millisecond
+		for i := range 2 * len(balanceEvents) {
+			tc, refused := &balanceEvents[i/2], i%2 == 1
+			t.Run(tc.a.String()+map[bool]string{true: " and REST then refuses the poll"}[refused], func(t *testing.T) {
+				t.Parallel()
+				current := balanceRefreshReplies[tc.path]
+				behind := strings.ReplaceAll(current, strconv.FormatInt(snapshotTime, 10), strconv.FormatInt(snapshotTime-1, 10))
+				var requests atomic.Int32
+				var answered time.Time
+				var ex *Exchange
+				ex = newTradingTestExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+					reply := current
+					switch requests.Add(1) {
+					case 1:
+						_, err := ex.refreshAvailableBalances(t.Context(), tc.a)
+						assert.NoError(t, err, "refreshAvailableBalances should not error")
+						reply = strings.ReplaceAll(behind, quotedNumber(tc.restOnlyTotal), `"0.25"`)
+						defer func() { answered = time.Now() }()
+					case 2:
+						reply = behind
+					case 3:
+						assert.GreaterOrEqual(t, time.Since(answered), interval, "a poll behind the stream should wait before it asks again")
+						balance, err := ex.Accounts.GetBalance("", ex.GetDefaultCredentials(), tc.a, tc.restOnly)
+						assert.NoError(t, err, "GetBalance should not error")
+						assert.Equal(t, tc.restOnlyTotal, balance.Total, "a reply that may be the older one should not be stored")
+						if refused {
+							w.WriteHeader(http.StatusBadRequest)
+							return
+						}
+					}
+					_, err := w.Write([]byte(reply))
+					assert.NoError(t, err, "Write should not error")
+				})
+				ex.balanceRefresh.interval = interval
+				require.NoError(t, tc.processedBy(ex)(t.Context(), tc.walletEvent(tc.restTotal)), "processing the balance event must not error")
+				_, err := ex.UpdateAccountBalances(t.Context(), tc.a)
+				if refused {
+					require.ErrorIs(t, err, request.ErrBadStatus, "a poll still behind the stream must return the refusal")
+					return
+				}
+				require.NoError(t, err, "UpdateAccountBalances must not error once the snapshot catches up")
+				assert.Equal(t, int32(3), requests.Load(), "the poll should ask again once")
+				assert.Equal(t, tc.restFree, storedBalance(t, ex, tc.a, tc.code).Free, "the caught-up snapshot should be stored")
+			})
+		}
+	})
+
+	t.Run("another reply stored during every request while behind the stream", func(t *testing.T) {
+		t.Parallel()
+		// Each of the poll's replies predates an event of one currency, and shows another currency's balance as another at the
+		// time a refresh stored it
+		for i := range balanceEvents {
+			tc := &balanceEvents[i]
+			t.Run(tc.a.String(), func(t *testing.T) {
+				t.Parallel()
+				current := balanceRefreshReplies[tc.path]
+				behind := strings.NewReplacer(strconv.FormatInt(snapshotTime, 10), strconv.FormatInt(snapshotTime-1, 10), quotedNumber(tc.restOnlyTotal), `"0.25"`).Replace(current)
+				if tc.a == asset.Options { // The account's update time is every currency's
+					current = strings.ReplaceAll(current, strconv.FormatInt(snapshotTime, 10), strconv.FormatInt(snapshotTime-1, 10))
+				}
+				var requests atomic.Int32
+				var ex *Exchange
+				ex = newTradingTestExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+					reply := current
+					if requests.Add(1)%2 == 1 {
+						_, err := ex.refreshAvailableBalances(t.Context(), tc.a)
+						assert.NoError(t, err, "refreshAvailableBalances should not error")
+						reply = behind
+					}
+					_, err := w.Write([]byte(reply))
+					assert.NoError(t, err, "Write should not error")
+				})
+				ex.balanceRefresh.interval = time.Millisecond
+				require.NoError(t, tc.processedBy(ex)(t.Context(), tc.walletEvent(tc.restTotal)), "processing the balance event must not error")
+				got, err := ex.UpdateAccountBalances(t.Context(), tc.a)
+				require.ErrorIs(t, err, errBalancesBehindStream, "a poll whose last reply is behind the stream must return an error, whatever else it contradicts")
+				assert.Nil(t, got, "the poll should return no balances that are behind the stream")
+				assert.Equal(t, int32(2*balanceRefreshAttempts), requests.Load(), "the poll should ask up to the refresh attempts")
+			})
+		}
+	})
+
+	t.Run("its request fails after another poll", func(t *testing.T) {
+		for _, tc := range overlapping {
+			t.Run(tc.a.String(), func(t *testing.T) {
+				ex := newScriptedExchange(t, 2)
+				ex.poll(t, tc.a).ends(t, balanceReply(&tc, 100, 60, snapshotTime))
+				ex.answers[0] <- ""
+				logged := logtest.CaptureText(t, ex.Name+" ")
+				got, err := ex.UpdateAccountBalances(t.Context(), tc.a)
+				require.ErrorIs(t, err, request.ErrBadStatus, "a poll without an answer must return its request's error")
+				assert.Nil(t, got, "the poll should return no balances")
+				assert.Empty(t, logged(), "a poll that returns its error should not log it too")
+			})
+		}
+	})
+	t.Run("behind the stream after a reply that wasn't", func(t *testing.T) {
+		t.Parallel()
+		// The poll's first reply contradicts one stored since its request. An event then overtakes each later reply, so none
+		// tells which balance is the latest, but the poll has been answered all the same. Or REST catches up with the first
+		// event
+		for i := range 2 * len(balanceEvents) {
+			tc, catchesUp := &balanceEvents[i/2], i%2 == 1
+			t.Run(tc.a.String()+map[bool]string{true: " until REST catches up"}[catchesUp], func(t *testing.T) {
+				t.Parallel()
+				var requests atomic.Int32
+				var ex *Exchange
+				ex = newTradingTestExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+					total, free, updateTime := 100.0, 60.0, snapshotTime
+					switch n := requests.Add(1); {
+					case n == 1:
+						_, err := ex.UpdateAccountBalances(t.Context(), tc.a)
+						assert.NoError(t, err, "the other poll should not error")
+						free = 80
+					case n == 4 && catchesUp:
+						total, updateTime = 103, snapshotTime+3
+					case n > 2:
+						updateTime += int64(n)
+						assert.NoError(t, tc.processedBy(ex)(t.Context(), tc.walletEventAt(total+float64(n), updateTime)), "processing the balance event should not error")
+						updateTime--
+					}
+					_, err := w.Write([]byte(balanceReply(tc, total, free, updateTime)))
+					assert.NoError(t, err, "Write should not error")
+				})
+				ex.balanceRefresh.interval = time.Millisecond
+				got, err := ex.UpdateAccountBalances(t.Context(), tc.a)
+				require.NoError(t, err, "a poll that Binance answered must not error when asking again does not help")
+				expRequests, expTotal, expFree := int32(balanceRefreshAttempts+1), 101.0+balanceRefreshAttempts, 61.0+balanceRefreshAttempts // With the other poll's request
+				if catchesUp {
+					expRequests, expTotal, expFree = 4, 103, 60
+				}
+				assert.Equal(t, expRequests, requests.Load(), "the poll should ask up to the refresh attempts, or until REST catches up")
+				stored := storedBalance(t, ex, tc.a, tc.code)
+				assert.Equal(t, expTotal, stored.Total, "the last event's balance should stand")
+				assert.Equal(t, expFree, stored.Free, "the available balance should follow the wallet balance until REST catches up")
+				require.Len(t, got, 1, "UpdateAccountBalances must return the asset's balances")
+				assert.Equal(t, ex.storedBalances(ex.GetDefaultCredentials(), tc.a, ""), got[0].Balances, "the poll should return the balances stored")
+			})
+		}
+	})
 	t.Run("keeps omitted streamed currency", func(t *testing.T) {
 		t.Parallel()
 		// A snapshot that leaves out a currency the stream reported removes it only when it shows an update at or after the
@@ -9544,20 +10838,11 @@ func TestUpdateAccountBalances(t *testing.T) {
 			for _, snapshotTime := range []int64{eventTime - 1, eventTime, eventTime + 1} {
 				t.Run(fmt.Sprintf("%s %+d ms", tc.a, snapshotTime-eventTime), func(t *testing.T) {
 					t.Parallel()
-					var reply string
-					switch tc.a {
-					case asset.USDTMarginedFutures:
-						reply = `[]`
-					case asset.CoinMarginedFutures:
-						reply = `{"assets":[],"positions":[],"canTrade":true}`
-					default:
-						reply = fmt.Sprintf(`{"asset":[],"time":%d}`, snapshotTime)
-					}
 					ex := newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
 						if !assert.Equal(t, tc.path, r.URL.Path, "only the balance endpoint should be requested") {
 							return
 						}
-						_, err := w.Write([]byte(reply))
+						_, err := w.Write([]byte(emptyBalanceReply(tc.a, snapshotTime)))
 						assert.NoError(t, err, "Write should not error")
 					})
 					require.NoError(t, tc.processedBy(ex)(t.Context(), tc.walletEvent(tc.eventTotal)), "processing the balance event must not error")
@@ -9785,13 +11070,13 @@ func TestAccountBalances(t *testing.T) {
 					currency.USDT: {Currency: currency.USDT, Total: 1, Free: 1, AvailableWithoutBorrow: -1.5, Borrowed: 2.5},
 					currency.ETH:  {Currency: currency.ETH},
 				}},
-				updated: map[*currency.Item]time.Time{},
+				updated: map[*currency.Item]time.Time{currency.BTC.Item: {}, currency.USDT.Item: {}, currency.ETH.Item: {}},
 			},
 			mocked: snapshot{
 				subAccount: &accounts.SubAccount{AssetType: asset.Margin, Balances: accounts.CurrencyBalances{
 					currency.BTC: {Currency: currency.BTC, Total: 6.82728457, Hold: 0.01, Free: 6.81728457, AvailableWithoutBorrow: 6.2309524199999995, Borrowed: 0.58633215},
 				}},
-				updated: map[*currency.Item]time.Time{},
+				updated: map[*currency.Item]time.Time{currency.BTC.Item: {}},
 			},
 		},
 		{
@@ -9990,6 +11275,37 @@ func TestCancelOrder(t *testing.T) {
 	cancel.AssetType = asset.Futures
 	require.ErrorIs(t, e.CancelOrder(t.Context(), cancel), asset.ErrNotSupported, "CancelOrder must reject an unsupported asset")
 
+	for _, tc := range []struct {
+		name   string
+		cancel *order.Cancel
+		path   string
+		params map[string]string
+	}{
+		{"spot order list", &order.Cancel{AssetType: asset.Spot, Type: order.OCO, ClientOrderID: "gct-list"}, "/api/v3/orderList", map[string]string{"listClientOrderId": "gct-list", "orderListId": ""}},
+		{"USDⓈ-M order", &order.Cancel{AssetType: asset.USDTMarginedFutures, Type: order.Limit, ClientOrderID: "gct-order"}, "/fapi/v1/order", map[string]string{"origClientOrderId": "gct-order", "orderId": ""}},
+	} {
+		t.Run(tc.name+" by its client ID alone", func(t *testing.T) {
+			t.Parallel()
+			ex, sent := newCancelStepsExchange(t, []cancelStep{{http.MethodDelete, tc.path, tc.params, `{}`}})
+			tc.cancel.Pair = currency.NewBTCUSDT()
+			require.NoError(t, ex.CancelOrder(t.Context(), tc.cancel), "CancelOrder must cancel what the client ID names")
+			assert.Equal(t, 1, sent(), "CancelOrder should send the cancellation once")
+		})
+	}
+
+	t.Run("options order cancelled, then gone", func(t *testing.T) {
+		t.Parallel()
+		named := map[string]string{"symbol": "BTC-261030-85000-C", "orderId": "42"}
+		ex, sent := newCancelStepsExchange(t, []cancelStep{
+			{http.MethodDelete, "/eapi/v1/order", named, `{"orderId":42,"symbol":"BTC-261030-85000-C","status":"CANCELLED"}`},
+			{http.MethodDelete, "/eapi/v1/order", named, `{"code":-2013,"msg":"Order does not exist."}`},
+		})
+		cancel := &order.Cancel{AssetType: asset.Options, Pair: testOptionsPair, OrderID: "42"}
+		require.NoError(t, ex.CancelOrder(t.Context(), cancel), "CancelOrder must cancel the options order")
+		require.ErrorIs(t, ex.CancelOrder(t.Context(), cancel), order.ErrOrderNotFound, "CancelOrder must return Binance's refusal")
+		assert.Equal(t, 2, sent(), "CancelOrder should send each cancellation")
+	})
+
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	ensureTradablePairs(t)
 	for _, tc := range []struct {
@@ -10088,7 +11404,7 @@ func newCancelStepsExchange(t *testing.T, steps []cancelStep) (ex *Exchange, sen
 
 func TestCancelOrderUntyped(t *testing.T) {
 	t.Parallel()
-	// The RPC server and order manager cancel without a type, and orders drop their margin type, while SubmitOrder
+	// The RPC server cancels without a type, and an order's derived cancellation has no margin type, while SubmitOrder
 	// identifies OCO orders by order list ID and USDⓈ-M conditional orders by algo ID
 	const (
 		unknownOrder  = `{"code":-2011,"msg":"Unknown order sent."}`
@@ -10096,6 +11412,8 @@ func TestCancelOrderUntyped(t *testing.T) {
 		notFound      = `{"code":-2013,"msg":"Order does not exist."}`
 		restricted    = `{"code":-2011,"msg":"Order was not canceled due to cancel restrictions."}`
 		outsideWindow = `{"code":-1021,"msg":"Timestamp for this request is outside of the recvWindow."}`
+		unauthorised  = `{"code":-1002,"msg":"Not authorised."}`
+		cutShort      = `{"symbol":`
 		cancelled     = `{"symbol":"BTCUSDT","orderId":28,"status":"CANCELED"}`
 		listCancelled = `{"orderListId":1930,"contingencyType":"OCO","listStatusType":"ALL_DONE","listOrderStatus":"ALL_DONE","symbol":"BTCUSDT"}`
 		algoCancelled = `{"algoId":3000000123,"clientAlgoId":"gct-algo","code":"200","msg":"success"}`
@@ -10225,6 +11543,12 @@ func TestCancelOrderUntyped(t *testing.T) {
 			errMsg: "error fetching order",
 		},
 		{
+			name:   "spot order list found then an order lookup cut short",
+			cancel: order.Cancel{AssetType: asset.Spot, OrderID: "1930"},
+			steps:  []cancelStep{spotListLookup(nil, spotListFound), spotOrderLookup(nil, cutShort)},
+			errMsg: "error fetching order",
+		},
+		{
 			name:   "spot order list gone before its cancellation",
 			cancel: order.Cancel{AssetType: asset.Spot, OrderID: "1930"},
 			steps:  []cancelStep{spotListLookup(nil, spotListFound), spotOrderLookup(nil, notFound), spotList(nil, unknownList)},
@@ -10259,10 +11583,31 @@ func TestCancelOrderUntyped(t *testing.T) {
 			errMsg: "cancel restrictions",
 		},
 		{
+			// The ID may still name an order list, so it is not reported as unknown
 			name:   "spot order list lookup failure",
 			cancel: order.Cancel{AssetType: asset.Spot, OrderID: "1930"},
-			steps:  []cancelStep{spotListLookup(nil, outsideWindow)},
-			errMsg: "outside of the recvWindow",
+			steps:  []cancelStep{spotListLookup(nil, outsideWindow), spotOrder(nil, unknownOrder)},
+			errMsg: "cannot look up which kind of order the ID names: error fetching order list: API error response: code -1021",
+			err:    errUntaggedLookupFailed,
+		},
+		{
+			name:   "spot order whose order list lookup fails",
+			cancel: order.Cancel{AssetType: asset.Spot, OrderID: "1930"},
+			steps:  []cancelStep{spotListLookup(nil, outsideWindow), spotOrder(map[string]string{"orderId": "1930"}, cancelled)},
+		},
+		{
+			name:   "spot order cancellation restricted after its order list lookup fails",
+			cancel: order.Cancel{AssetType: asset.Spot, OrderID: "1930"},
+			steps:  []cancelStep{spotListLookup(nil, outsideWindow), spotOrder(nil, restricted)},
+			errMsg: "cancel restrictions",
+			err:    errUntaggedLookupFailed,
+		},
+		{
+			name:   "spot unknown ID whose order list lookup is answered with code -2018",
+			cancel: order.Cancel{AssetType: asset.Spot, OrderID: "1930"},
+			steps:  []cancelStep{spotListLookup(nil, `{"code":-2018,"msg":"Order list does not exist."}`), spotOrder(nil, unknownOrder)},
+			errMsg: "Unknown order sent.",
+			err:    order.ErrOrderNotFound,
 		},
 		{
 			name:   "margin isolated order",
@@ -10297,6 +11642,12 @@ func TestCancelOrderUntyped(t *testing.T) {
 			errMsg: "error fetching cross margin order",
 		},
 		{
+			name:   "margin cross order list found then an order lookup cut short",
+			cancel: order.Cancel{AssetType: asset.Margin, OrderID: "28"},
+			steps:  []cancelStep{marginListLookup("", marginListFound(false)), marginOrderLookup("", cutShort)},
+			errMsg: "error fetching cross margin order",
+		},
+		{
 			name:   "margin cross order list gone before its cancellation",
 			cancel: order.Cancel{AssetType: asset.Margin, OrderID: "28"},
 			steps:  []cancelStep{marginListLookup("", marginListFound(false)), marginOrderLookup("", notFound), marginOrderLookup("TRUE", notFound), marginList("", unknownList)},
@@ -10315,8 +11666,22 @@ func TestCancelOrderUntyped(t *testing.T) {
 		{
 			name:   "margin order list lookup failure",
 			cancel: order.Cancel{AssetType: asset.Margin, OrderID: "28"},
-			steps:  []cancelStep{marginListLookup("", unknownList), {http.MethodGet, "/sapi/v1/margin/orderList", map[string]string{"orderListId": "28", "isIsolated": "TRUE"}, `{"orderListId":`}},
+			steps: []cancelStep{
+				marginListLookup("", unknownList),
+				marginListLookup("TRUE", cutShort), marginOrder("", unknownOrder), marginOrder("TRUE", unknownOrder),
+			},
 			errMsg: "error fetching isolated margin order list",
+		},
+		{
+			// Binance's answer for the missing account does not hide that the ID may name an order list
+			name:   "margin order list lookup failure without an isolated margin account",
+			cancel: order.Cancel{AssetType: asset.Margin, OrderID: "28"},
+			steps: []cancelStep{
+				marginListLookup("", outsideWindow), marginListLookup("TRUE", noMarginAccount),
+				marginOrder("", unknownOrder), marginOrder("TRUE", noMarginAccount),
+			},
+			errMsg: "Margin account does not exist.",
+			err:    errUntaggedLookupFailed,
 		},
 		{
 			name:   "margin isolated OCO without a margin type",
@@ -10376,8 +11741,49 @@ func TestCancelOrderUntyped(t *testing.T) {
 		{
 			name:   "margin failure",
 			cancel: order.Cancel{AssetType: asset.Margin, OrderID: "28"},
-			steps:  []cancelStep{marginListLookup("", outsideWindow), marginListLookup("TRUE", unknownList)},
+			steps:  []cancelStep{marginListLookup("", outsideWindow), marginListLookup("TRUE", unknownList), marginOrder("", unknownOrder), marginOrder("TRUE", unknownOrder)},
 			errMsg: "outside of the recvWindow",
+		},
+		{
+			name:   "margin isolated order whose order list lookup fails",
+			cancel: order.Cancel{AssetType: asset.Margin, OrderID: "28"},
+			steps:  []cancelStep{marginListLookup("", outsideWindow), marginListLookup("TRUE", unknownList), marginOrder("", unknownOrder), marginOrder("TRUE", cancelled)},
+		},
+		{
+			name:   "margin cross order by its margin type whose order list lookup is refused",
+			cancel: order.Cancel{AssetType: asset.Margin, OrderID: "28", MarginType: margin.Multi},
+			steps:  []cancelStep{marginListLookup("", unauthorised), marginOrder("", cancelled)},
+		},
+		{
+			name:   "margin isolated order by its margin type whose order list lookup fails",
+			cancel: order.Cancel{AssetType: asset.Margin, OrderID: "28", MarginType: margin.Isolated},
+			steps:  []cancelStep{marginListLookup("TRUE", outsideWindow), marginOrder("TRUE", cancelled)},
+		},
+		{
+			name:   "margin order by client order ID whose order list lookup fails",
+			cancel: order.Cancel{AssetType: asset.Margin, ClientOrderID: "gct-margin"},
+			steps: []cancelStep{
+				{http.MethodGet, "/sapi/v1/margin/orderList", map[string]string{"origClientOrderId": "gct-margin", "isIsolated": ""}, outsideWindow},
+				{http.MethodDelete, "/sapi/v1/margin/order", map[string]string{"origClientOrderId": "gct-margin", "isIsolated": ""}, cancelled},
+			},
+		},
+		{
+			name:   "spot order by client order ID whose order list lookup is cut short",
+			cancel: order.Cancel{AssetType: asset.Spot, ClientOrderID: "gct-order"},
+			steps:  []cancelStep{spotListLookup(map[string]string{"origClientOrderId": "gct-order"}, cutShort), spotOrder(map[string]string{"origClientOrderId": "gct-order"}, cancelled)},
+		},
+		{
+			name:   "spot order by both its IDs whose order list lookup fails",
+			cancel: order.Cancel{AssetType: asset.Spot, OrderID: "1930", ClientOrderID: "gct-order"},
+			steps:  []cancelStep{spotListLookup(nil, outsideWindow), spotOrder(map[string]string{"orderId": "1930", "origClientOrderId": "gct-order"}, cancelled)},
+		},
+		{
+			name:   "margin order by both its IDs whose order list lookup fails",
+			cancel: order.Cancel{AssetType: asset.Margin, OrderID: "28", ClientOrderID: "gct-margin", MarginType: margin.Multi},
+			steps: []cancelStep{
+				marginListLookup("", outsideWindow),
+				{http.MethodDelete, "/sapi/v1/margin/order", map[string]string{"orderId": "28", "origClientOrderId": "gct-margin", "isIsolated": ""}, cancelled},
+			},
 		},
 		{
 			name:   "USDⓈ-M algo order",
@@ -10420,6 +11826,17 @@ func TestCancelOrderUntyped(t *testing.T) {
 			err:    order.ErrOrderNotFound,
 		},
 		{
+			// The algo order with the order ID is not cancelled, as the client order ID is not its own
+			name:   "USDⓈ-M unknown order by both its IDs, its order ID an algo order's",
+			cancel: order.Cancel{AssetType: asset.USDTMarginedFutures, OrderID: "3000000123", ClientOrderID: "gct-order"},
+			steps: []cancelStep{
+				{http.MethodGet, "/fapi/v1/algoOrder", byAlgoID, algo("BTCUSDT", 3000000123)},
+				usdtMarginedOrder(map[string]string{"orderId": "3000000123", "origClientOrderId": "gct-order"}, unknownOrder),
+			},
+			errMsg: "Unknown order sent.",
+			err:    order.ErrOrderNotFound,
+		},
+		{
 			name:   "USDⓈ-M unknown ID",
 			cancel: order.Cancel{AssetType: asset.USDTMarginedFutures, OrderID: "3000000123"},
 			steps:  []cancelStep{{http.MethodGet, "/fapi/v1/algoOrder", nil, notFound}, usdtMarginedOrder(byID, unknownOrder)},
@@ -10455,14 +11872,42 @@ func TestCancelOrderUntyped(t *testing.T) {
 		{
 			name:   "USDⓈ-M algo order lookup failure",
 			cancel: order.Cancel{AssetType: asset.USDTMarginedFutures, OrderID: "3000000123"},
-			steps:  []cancelStep{{http.MethodGet, "/fapi/v1/algoOrder", nil, outsideWindow}},
+			steps:  []cancelStep{{http.MethodGet, "/fapi/v1/algoOrder", nil, outsideWindow}, usdtMarginedOrder(byID, unknownOrder)},
 			errMsg: "outside of the recvWindow",
+		},
+		{
+			name:   "USDⓈ-M algo order lookup cut short",
+			cancel: order.Cancel{AssetType: asset.USDTMarginedFutures, OrderID: "3000000123"},
+			steps:  []cancelStep{{http.MethodGet, "/fapi/v1/algoOrder", byAlgoID, cutShort}, usdtMarginedOrder(byID, unknownOrder)},
+			errMsg: "error fetching algo order",
+			err:    errUntaggedLookupFailed,
+		},
+		{
+			name:   "USDⓈ-M order by client order ID whose algo order lookup is cut short",
+			cancel: order.Cancel{AssetType: asset.USDTMarginedFutures, ClientOrderID: "gct-order"},
+			steps: []cancelStep{
+				{http.MethodGet, "/fapi/v1/algoOrder", map[string]string{"clientAlgoId": "gct-order", "algoId": ""}, cutShort},
+				usdtMarginedOrder(map[string]string{"origClientOrderId": "gct-order", "orderId": ""}, cancelled),
+			},
+		},
+		{
+			name:   "USDⓈ-M order cancellation restricted after its algo order lookup fails",
+			cancel: order.Cancel{AssetType: asset.USDTMarginedFutures, OrderID: "3000000123"},
+			steps:  []cancelStep{{http.MethodGet, "/fapi/v1/algoOrder", nil, outsideWindow}, usdtMarginedOrder(byID, restricted)},
+			errMsg: "cancel restrictions",
+			err:    errUntaggedLookupFailed,
 		},
 		{
 			name:   "USDⓈ-M algo order found then an order lookup failure",
 			cancel: order.Cancel{AssetType: asset.USDTMarginedFutures, OrderID: "3000000123"},
 			steps:  []cancelStep{{http.MethodGet, "/fapi/v1/algoOrder", byAlgoID, algo("BTCUSDT", 3000000123)}, usdtMarginedOrderLookup(byID, outsideWindow)},
 			errMsg: "outside of the recvWindow",
+		},
+		{
+			name:   "USDⓈ-M algo order found then an order lookup cut short",
+			cancel: order.Cancel{AssetType: asset.USDTMarginedFutures, OrderID: "3000000123"},
+			steps:  []cancelStep{{http.MethodGet, "/fapi/v1/algoOrder", byAlgoID, algo("BTCUSDT", 3000000123)}, usdtMarginedOrderLookup(byID, cutShort)},
+			errMsg: "error fetching order",
 		},
 		{
 			name:   "COIN-M limit order",
@@ -10482,6 +11927,19 @@ func TestCancelOrderUntyped(t *testing.T) {
 			err:    order.ErrOrderNotFound,
 		},
 		{
+			name:   "COIN-M algo order lookup failure",
+			cancel: order.Cancel{AssetType: asset.CoinMarginedFutures, OrderID: "3000000123"},
+			steps:  []cancelStep{{http.MethodGet, "/dapi/v1/algoOrder", nil, outsideWindow}, {http.MethodDelete, "/dapi/v1/order", byID, unknownOrder}},
+			errMsg: "outside of the recvWindow",
+		},
+		{
+			name:   "COIN-M order cancellation restricted after its algo order lookup fails",
+			cancel: order.Cancel{AssetType: asset.CoinMarginedFutures, OrderID: "3000000123"},
+			steps:  []cancelStep{{http.MethodGet, "/dapi/v1/algoOrder", nil, outsideWindow}, {http.MethodDelete, "/dapi/v1/order", byID, restricted}},
+			errMsg: "cancel restrictions",
+			err:    errUntaggedLookupFailed,
+		},
+		{
 			name:   "COIN-M algo order by algo order ID",
 			cancel: order.Cancel{AssetType: asset.CoinMarginedFutures, OrderID: "algo-3000000123"},
 			steps:  []cancelStep{{http.MethodDelete, "/dapi/v1/algoOrder", byAlgoID, algoCancelled}},
@@ -10499,9 +11957,8 @@ func TestCancelOrderUntyped(t *testing.T) {
 			}
 			if tc.err != nil {
 				assert.ErrorIs(t, err, tc.err, "CancelOrder should return the expected error")
-			} else {
-				assert.NotErrorIs(t, err, order.ErrOrderNotFound, "CancelOrder should not report a rejection for another reason as no order having the ID")
 			}
+			assert.Equal(t, errors.Is(tc.err, order.ErrOrderNotFound), errors.Is(err, order.ErrOrderNotFound), "CancelOrder should report no order having the ID only where Binance does")
 			assert.Equal(t, len(tc.steps), sent(), "CancelOrder should send every expected request")
 		})
 	}
@@ -10531,9 +11988,20 @@ func TestCancelOrderUntyped(t *testing.T) {
 		},
 		{
 			name:    "order list lookup failure",
-			methods: []string{"orderList.status"},
-			replies: []string{outsideWindow},
+			methods: []string{"orderList.status", "order.cancel"},
+			replies: []string{outsideWindow, unknownOrder},
 			errMsg:  "outside of the recvWindow",
+		},
+		{
+			name:    "order whose order list lookup fails",
+			methods: []string{"orderList.status", "order.cancel"},
+			replies: []string{outsideWindow, cancelled},
+		},
+		{
+			name:    "order by both its IDs whose order list lookup fails",
+			cancel:  order.Cancel{ClientOrderID: "gct-order"},
+			methods: []string{"orderList.status", "order.cancel"},
+			replies: []string{outsideWindow, cancelled},
 		},
 		{
 			name:    "order list by its tagged order list ID",
@@ -10562,6 +12030,11 @@ func TestCancelOrderUntyped(t *testing.T) {
 				var req struct {
 					ID     string `json:"id"`
 					Method string `json:"method"`
+					Params struct {
+						OrderID           uint64 `json:"orderId"`
+						OrderListID       uint64 `json:"orderListId"`
+						OrigClientOrderID string `json:"origClientOrderId"`
+					} `json:"params"`
 				}
 				require.NoError(tb, json.Unmarshal(msg, &req), "request must decode")
 				i := int(sent.Add(1)) - 1
@@ -10570,13 +12043,26 @@ func TestCancelOrderUntyped(t *testing.T) {
 					assert.Equalf(tb, tc.methods[i], req.Method, "request %d should be the expected one", i)
 					reply = tc.replies[i]
 				}
+				if req.Method == "order.cancel" {
+					assert.Equal(tb, uint64(1930), req.Params.OrderID, "the cancellation should name the order ID")
+					assert.Equal(tb, tc.cancel.ClientOrderID, req.Params.OrigClientOrderID, "the cancellation should name the client order ID")
+				} else {
+					assert.Equalf(tb, uint64(1930), req.Params.OrderListID, "%s should name the order list ID", req.Method)
+				}
+				if !strings.HasPrefix(reply, `{"code":`) {
+					return w.WriteMessage(gws.TextMessage, fmt.Appendf(nil, `{"id":%q,"status":200,"result":%s}`, req.ID, reply))
+				}
 				return w.WriteMessage(gws.TextMessage, fmt.Appendf(nil, `{"id":%q,"status":400,"error":%s}`, req.ID, reply))
 			})
 			require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
 			ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
 			tc.cancel.AssetType, tc.cancel.OrderID, tc.cancel.Pair = asset.Spot, cmp.Or(tc.cancel.OrderID, "1930"), currency.NewBTCUSDT()
 			err := ex.CancelOrder(t.Context(), &tc.cancel)
-			assert.ErrorContains(t, err, tc.errMsg, "CancelOrder should return the cancellation error over the WebSocket API")
+			if tc.errMsg == "" {
+				assert.NoError(t, err, "CancelOrder should cancel the order over the WebSocket API")
+			} else {
+				assert.ErrorContains(t, err, tc.errMsg, "CancelOrder should return the cancellation error over the WebSocket API")
+			}
 			if tc.err != nil {
 				assert.ErrorIs(t, err, tc.err, "CancelOrder should return the expected error over the WebSocket API")
 			} else {
@@ -10807,6 +12293,8 @@ func TestIsUnknownOrder(t *testing.T) {
 		{"wrapped order not found", fmt.Errorf("error fetching order list: %w", order.ErrOrderNotFound), true},
 		{"unknown order", unknownOrder, true},
 		{"unknown order list", unknownList, true},
+		{"unknown order list as Spot Testnet answers its lookup", &APIError{Code: -2018, Message: "Order list does not exist."}, true},
+		{"insufficient balance, which has that code on futures and options", &APIError{Code: -2018, Message: "Balance is insufficient."}, false},
 		{"order that does not exist", &APIError{Code: -2013, Message: "Order does not exist."}, true},
 		{"cancellation restrictions", restricted, false},
 		{"rejected cancellation without a message", &APIError{Code: -2011}, false},
@@ -10828,6 +12316,75 @@ func TestIsUnknownOrder(t *testing.T) {
 			assert.Equal(t, tc.exp, isUnknownOrder(tc.err), "isUnknownOrder should report only answers that Binance knows no such order or order list")
 		})
 	}
+}
+
+func TestIsUnprocessedRequest(t *testing.T) {
+	t.Parallel()
+	busy := &APIError{Code: -1008, Message: "Spot server is currently overloaded with other requests. Please try again in a few minutes."}
+	for _, tc := range []struct {
+		name string
+		err  error
+		exp  bool
+	}{
+		{"no error", nil, false},
+		{"unknown error", &APIError{Code: -1000, Message: "An unknown error occurred while processing the request."}, true},
+		{"internal error", &APIError{Code: -1001, Message: "Internal error; unable to process your request. Please try again."}, true},
+		{"too many requests", &APIError{Code: -1003, Message: "Too many requests queued."}, true},
+		{"busy server", &APIError{Code: -1004, Message: "Server is busy, please wait and try again"}, true},
+		{"unexpected reply within Binance", &APIError{Code: -1006, Message: "An unexpected response was received from the message bus. Execution status unknown."}, true},
+		{"timeout within Binance", &APIError{Code: -1007, Message: "Timeout waiting for response from backend server. Send status unknown; execution status unknown."}, true},
+		{"overloaded server", busy, true},
+		{"service shutting down", &APIError{Code: -1016, Message: "This service is no longer available."}, true},
+		{"timestamp outside of the window", &APIError{Code: -1021, Message: "Timestamp for this request is outside of the recvWindow."}, true},
+		{"internal error of a margin request", &APIError{Code: -3000, Message: "Internal server error."}, true},
+		{"margin accounts being settled", &APIError{Code: -3037, Message: "PNL is clearing. Wait a second."}, true},
+		{"busy system of a margin request", &APIError{Code: -3044, Message: "System busy."}, true},
+		{"wrapped with its HTTP status", fmt.Errorf("error fetching order: %w", fmt.Errorf("%w: %w", busy, request.ErrBadStatus)), true},
+		{"unauthorised request", &APIError{Code: -1002, Message: "You are not authorized to execute this request."}, false},
+		{"not found or not authorised", &APIError{Code: -1099, Message: "Not found, authenticated, or authorized"}, false},
+		{"order that does not exist", &APIError{Code: -2013, Message: "Order does not exist."}, false},
+		{"no margin account", &APIError{Code: -3003, Message: "Margin account does not exist."}, false},
+		{"message without Binance's error", errors.New("Internal server error"), false},
+		{"lost reply", io.EOF, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.exp, isUnprocessedRequest(tc.err), "isUnprocessedRequest should report only answers that Binance could not process the request")
+		})
+	}
+}
+
+func TestUntaggedOrderError(t *testing.T) {
+	t.Parallel()
+	unknownOrder := &APIError{Code: -2011, Message: "Unknown order sent."}
+	restricted := &APIError{Code: -2011, Message: "Order was not canceled due to cancel restrictions."}
+	lookupErr := fmt.Errorf("%w: %w", errUntaggedLookupFailed, io.EOF)
+	for _, tc := range []struct {
+		name                string
+		err, lookupErr, exp error
+	}{
+		{"order found", nil, nil, nil},
+		{"order found after a failed lookup", nil, lookupErr, nil},
+		{"unknown order", unknownOrder, nil, unknownOrder},
+		{"unknown order after a failed lookup", unknownOrder, lookupErr, lookupErr},
+		{"order not found after a failed lookup", order.ErrOrderNotFound, lookupErr, lookupErr},
+		{"rejection for another reason", restricted, nil, restricted},
+		{"request cut short after a failed lookup", context.DeadlineExceeded, lookupErr, fmt.Errorf("%w, %w", context.DeadlineExceeded, lookupErr)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.exp, untaggedOrderError(tc.err, tc.lookupErr), "untaggedOrderError should return the expected error")
+		})
+	}
+	t.Run("rejection for another reason after a refused lookup", func(t *testing.T) {
+		t.Parallel()
+		err := untaggedOrderError(restricted, fmt.Errorf("%w: %w", errUntaggedLookupFailed, &APIError{Code: -1003, Message: "Too many requests."}))
+		require.ErrorIs(t, err, errUntaggedLookupFailed, "untaggedOrderError must return the failed lookup")
+		assert.ErrorContains(t, err, "Too many requests.", "untaggedOrderError should return why the lookup failed")
+		var apiErr *APIError
+		require.ErrorAs(t, err, &apiErr, "untaggedOrderError must return Binance's error")
+		assert.Same(t, restricted, apiErr, "the request's error should be found ahead of the lookup's")
+	})
 }
 
 func TestCancelSpotOrder(t *testing.T) {
@@ -10853,6 +12410,44 @@ func TestCancelSpotOrder(t *testing.T) {
 			assert.ErrorIs(t, err, order.ErrOrderNotFound, "cancelSpotOrder should report no order having the ID")
 			assert.Equal(t, len(tc.steps), sent(), "cancelSpotOrder should send every expected request")
 		})
+	}
+
+	for _, tc := range []struct {
+		name, lookup string
+		found        bool
+		steps        []cancelStep
+	}{
+		{
+			name:   "an order's",
+			lookup: `{"code":-1021,"msg":"Timestamp for this request is outside of the recvWindow."}`,
+			steps:  []cancelStep{{http.MethodDelete, "/api/v3/order", map[string]string{"orderId": "1930"}, `{"symbol":"BTCUSDT","orderId":1930,"status":"CANCELED"}`}},
+		},
+		{
+			name:   "an order list's",
+			lookup: `{"orderListId":1930,"contingencyType":"OCO","listStatusType":"EXEC_STARTED","listOrderStatus":"EXECUTING","symbol":"BTCUSDT"}`,
+			found:  true,
+			steps: []cancelStep{
+				{http.MethodGet, "/api/v3/order", map[string]string{"orderId": "1930"}, `{"code":-2013,"msg":"Order does not exist."}`},
+				{http.MethodDelete, "/api/v3/orderList", map[string]string{"orderListId": "1930"}, `{"orderListId":1930,"listStatusType":"ALL_DONE","listOrderStatus":"ALL_DONE","symbol":"BTCUSDT"}`},
+			},
+		},
+	} {
+		for lost, lose := range map[string]func(*Exchange){
+			"connection":     func(ex *Exchange) { ex.wsAPI.retire(ex.wsAPI.get()) },
+			"authentication": func(ex *Exchange) { ex.Websocket.SetCanUseAuthenticatedEndpoints(false) },
+		} {
+			t.Run("websocket API "+lost+" lost while looking up "+tc.name+" ID", func(t *testing.T) {
+				t.Parallel()
+				ex, sent := newCancelStepsExchange(t, tc.steps)
+				useFakeVenueWebsocketAPI(t, ex, func(string, func(string) string) {}, func(method string, _ func(string) string) (string, bool) {
+					assert.Equal(t, "orderList.status", method, "the first lookup alone should go over the WebSocket API")
+					lose(ex)
+					return tc.lookup, tc.found
+				})
+				require.NoError(t, ex.cancelSpotOrder(t.Context(), &order.Cancel{AssetType: asset.Spot, Pair: currency.NewBTCUSDT(), OrderID: "1930"}, 1930, false), "cancelSpotOrder must cancel over REST once the WebSocket API is lost")
+				assert.Equal(t, len(tc.steps), sent(), "cancelSpotOrder should send the rest of its requests over REST")
+			})
+		}
 	}
 }
 
@@ -11044,7 +12639,7 @@ func TestUntaggedOrderList(t *testing.T) {
 		{
 			name: "refused spot order list lookup", a: asset.Spot, orderID: 28,
 			requests: []orderRouteRequest{spotList(timestamp, url.Values{"orderListId": {"28"}})},
-			errs:     []error{errAPIResponse}, errText: "error fetching order list: ",
+			errs:     []error{errUntaggedLookupFailed, errAPIResponse}, errText: errUntaggedLookupFailed.Error() + ": error fetching order list: ",
 		},
 		{
 			name: "refused spot order lookup", a: asset.Spot, orderID: 28,
@@ -11114,7 +12709,15 @@ func TestUntaggedOrderList(t *testing.T) {
 		{
 			name: "refused margin order list lookup", a: asset.Margin, orderID: 28, isolated: []bool{true},
 			requests: []orderRouteRequest{isolatedList(timestamp, url.Values{"orderListId": {"28"}})},
-			errs:     []error{errAPIResponse}, errText: "error fetching isolated margin order list: ",
+			errs:     []error{errUntaggedLookupFailed, errAPIResponse}, errText: errUntaggedLookupFailed.Error() + ": error fetching isolated margin order list: ",
+		},
+		{
+			name: "refused isolated margin order list lookup after the cross margin account has none", a: asset.Margin, orderID: 28, isolated: []bool{false, true},
+			requests: []orderRouteRequest{
+				crossList(unknownList, url.Values{"orderListId": {"28"}}),
+				isolatedList(timestamp, url.Values{"orderListId": {"28"}}),
+			},
+			errs: []error{errUntaggedLookupFailed, errAPIResponse}, errText: errUntaggedLookupFailed.Error() + ": error fetching isolated margin order list: ",
 		},
 		{
 			name: "refused margin order lookup", a: asset.Margin, orderID: 28, isolated: []bool{false},
@@ -11123,6 +12726,15 @@ func TestUntaggedOrderList(t *testing.T) {
 				crossOrder(timestamp, url.Values{"orderId": {"28"}}),
 			},
 			errs: []error{errAPIResponse}, errText: "error fetching cross margin order: ",
+		},
+		{
+			name: "refused isolated margin order lookup after the cross margin account has none", a: asset.Margin, orderID: 28, isolated: []bool{false, true},
+			requests: []orderRouteRequest{
+				crossList(list("28", "gct-margin-oco", "false"), url.Values{"orderListId": {"28"}}),
+				crossOrder(unknownOrder, url.Values{"orderId": {"28"}}),
+				isolatedOrder(timestamp, url.Values{"orderId": {"28"}}),
+			},
+			errs: []error{errAPIResponse}, errText: "error fetching isolated margin order: ",
 		},
 		{
 			name: "margin order in the account without the order list", a: asset.Margin, orderID: 28, isolated: []bool{false, true},
@@ -11311,8 +12923,23 @@ func TestCancelFuturesOrder(t *testing.T) {
 		{
 			name:   "USDⓈ-M untyped algo order lookup failure",
 			cancel: order.Cancel{AssetType: asset.USDTMarginedFutures},
-			steps:  []cancelStep{{http.MethodGet, "/fapi/v1/algoOrder", byAlgoID, outsideWindow}},
+			steps:  []cancelStep{{http.MethodGet, "/fapi/v1/algoOrder", byAlgoID, outsideWindow}, {http.MethodDelete, "/fapi/v1/order", byID, unknownOrder}},
 			errMsg: "outside of the recvWindow",
+		},
+		{
+			name:   "USDⓈ-M untyped order whose algo order lookup fails",
+			cancel: order.Cancel{AssetType: asset.USDTMarginedFutures},
+			steps:  []cancelStep{{http.MethodGet, "/fapi/v1/algoOrder", byAlgoID, outsideWindow}, {http.MethodDelete, "/fapi/v1/order", byID, cancelled}},
+		},
+		{
+			name:   "COIN-M stop placed as an order whose algo order lookup fails",
+			cancel: order.Cancel{AssetType: asset.CoinMarginedFutures, Type: order.StopMarket},
+			steps:  []cancelStep{{http.MethodGet, "/dapi/v1/algoOrder", byAlgoID, outsideWindow}, {http.MethodDelete, "/dapi/v1/order", byID, cancelled}},
+		},
+		{
+			name:   "COIN-M untyped order whose algo order lookup fails",
+			cancel: order.Cancel{AssetType: asset.CoinMarginedFutures},
+			steps:  []cancelStep{{http.MethodGet, "/dapi/v1/algoOrder", byAlgoID, outsideWindow}, {http.MethodDelete, "/dapi/v1/order", byID, cancelled}},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -11613,7 +13240,14 @@ func TestUntaggedAlgoOrder(t *testing.T) {
 		{
 			name: "algo order lookup failure", a: asset.USDTMarginedFutures, orderID: 77,
 			steps:  []cancelStep{{http.MethodGet, "/fapi/v1/algoOrder", byAlgoID, outsideWindow}},
-			errMsg: "error fetching algo order",
+			err:    errUntaggedLookupFailed,
+			errMsg: errUntaggedLookupFailed.Error() + ": error fetching algo order: API error response: code -1021",
+		},
+		{
+			name: "algo order lookup refused with an unknown order's code", a: asset.USDTMarginedFutures, orderID: 77,
+			steps:  []cancelStep{{http.MethodGet, "/fapi/v1/algoOrder", byAlgoID, `{"code":-2011,"msg":"Order was not canceled due to cancel restrictions."}`}},
+			err:    errUntaggedLookupFailed,
+			errMsg: "cancel restrictions",
 		},
 		{
 			name: "algo order alone", a: asset.USDTMarginedFutures, orderID: 77,
@@ -11624,6 +13258,15 @@ func TestUntaggedAlgoOrder(t *testing.T) {
 			name: "algo order alone by client ID", a: asset.USDTMarginedFutures, clientOrderID: "gct-algo",
 			steps: []cancelStep{{http.MethodGet, "/fapi/v1/algoOrder", byClientAlgoID, algoReply("BTCUSDT")}, {http.MethodGet, "/fapi/v1/order", byClientID, notFound}},
 			algo:  true,
+		},
+		{
+			name: "algo order alone by both its IDs", a: asset.USDTMarginedFutures, orderID: 77, clientOrderID: "gct-algo",
+			steps: []cancelStep{{http.MethodGet, "/fapi/v1/algoOrder", byAlgoID, algoReply("BTCUSDT")}, {http.MethodGet, "/fapi/v1/order", byID, notFound}},
+			algo:  true,
+		},
+		{
+			name: "algo order with another client ID", a: asset.USDTMarginedFutures, orderID: 77, clientOrderID: "gct-order",
+			steps: []cancelStep{{http.MethodGet, "/fapi/v1/algoOrder", byAlgoID, algoReply("BTCUSDT")}},
 		},
 		{
 			name: "algo order and order", a: asset.USDTMarginedFutures, orderID: 77,
@@ -11646,6 +13289,10 @@ func TestUntaggedAlgoOrder(t *testing.T) {
 			name: "COIN-M algo order alone", a: asset.CoinMarginedFutures, orderID: 77,
 			steps: []cancelStep{{http.MethodGet, "/dapi/v1/algoOrder", byAlgoID, algoReply("BTCUSD_PERP")}, {http.MethodGet, "/dapi/v1/order", byID, notFound}},
 			algo:  true,
+		},
+		{
+			name: "COIN-M algo order whose client ID differs in case", a: asset.CoinMarginedFutures, orderID: 77, clientOrderID: "GCT-ALGO",
+			steps: []cancelStep{{http.MethodGet, "/dapi/v1/algoOrder", byAlgoID, algoReply("BTCUSD_PERP")}},
 		},
 		{
 			name: "COIN-M algo order and order", a: asset.CoinMarginedFutures, orderID: 77,
@@ -12474,8 +14121,8 @@ func TestCancelOrderOrderListLookups(t *testing.T) {
 // TestListedOrderListWarningsNameOrderListID ensures that the warning a listing logs for an OCO order list it cannot
 // convert names the list by the order list ID the listings report
 func TestListedOrderListWarningsNameOrderListID(t *testing.T) {
-	// Not parallel: the log config and hook CaptureLogs sets are process-wide
-	logged := testutils.CaptureLogs(t, t.Name()+" ")
+	// Not parallel: the logger captured is process-wide
+	logged := logtest.CaptureText(t, t.Name()+" ")
 	// The symbol ends in the quote currency of no available pair, so each listing warns that the order list has no pair
 	ex := newTestServerExchange(t, func(w http.ResponseWriter, _ *http.Request) {
 		_, err := w.Write([]byte(`[{"orderListId":5,"contingencyType":"OCO","listStatusType":"EXEC_STARTED","listOrderStatus":"EXECUTING","listClientOrderId":"gct-oco","transactionTime":1791284812300,"symbol":"XYZABC"}]`))
@@ -12494,14 +14141,22 @@ func TestListedOrderListWarningsNameOrderListID(t *testing.T) {
 		assert.Emptyf(t, history, "GetOrderHistory should leave out the %s order list of an unknown symbol", a)
 	}
 	warnings := logged()
-	for i, message := range warnings {
-		warnings[i], _, _ = strings.Cut(message, ":")
+	for i := range warnings {
+		warnings[i].Message, _, _ = strings.Cut(warnings[i].Message, ":")
 	}
-	prefix := "[WARN] EXCHANGE " + ex.Name
-	assert.Equal(t, []string{
-		prefix + " spot order list-5", prefix + " spot order list-5", prefix + " spot order list-5",
-		prefix + " margin order list-5", prefix + " margin order list-5", prefix + " margin order list-5",
-	}, warnings, "each listing should name the order list by its order list ID")
+	assert.Equal(t, append(
+		slices.Repeat(exchangeWarning(ex.Name+" spot order list-5"), 3),
+		slices.Repeat(exchangeWarning(ex.Name+" margin order list-5"), 3)...,
+	), warnings, "each listing should name the order list by its order list ID")
+}
+
+// tradesOn returns a copy of an expected order's trades on the named exchange
+func tradesOn(name string, trades []order.TradeHistory) []order.TradeHistory {
+	trades = slices.Clone(trades)
+	for i := range trades {
+		trades[i].Exchange = name
+	}
+	return trades
 }
 
 // orderIDs returns the IDs of orders
@@ -12832,8 +14487,9 @@ func TestCoinMarginedAlgoOrders(t *testing.T) {
 
 	t.Run("conditional orders placed as orders cancelled as listed", func(t *testing.T) {
 		t.Parallel()
-		// A stop, take profit or trailing stop placed through New Order is listed by its order ID and type, which cancel
-		// it, while another symbol's algo order with that number is left alone and the pair's is refused as ambiguous
+		// A stop, take profit or trailing stop placed through New Order is listed by both its IDs and its type, which cancel
+		// it, while an algo order with that number is left alone, being another symbol's or having another client ID. Named
+		// by its order ID alone, the order can't be told from the pair's algo order with that number, so it is refused
 		plainStop := func(orderType, status string) string {
 			return fmt.Sprintf(`{"orderId":1573346966,"clientOrderId":"gct-cm-plain-stop","symbol":"BTCUSD_PERP","side":"SELL","type":%q,"origType":%q,"status":%q,"timeInForce":"GTC","origQty":"1","executedQty":"0","price":"0","stopPrice":"71000","time":1744120700000,"updateTime":1744120700000}`, orderType, orderType, status)
 		}
@@ -12849,17 +14505,20 @@ func TestCoinMarginedAlgoOrders(t *testing.T) {
 		}
 		for _, orderType := range []string{"STOP", "STOP_MARKET", "TAKE_PROFIT", "TAKE_PROFIT_MARKET", "TRAILING_STOP_MARKET"} {
 			for _, tc := range []struct {
-				name  string
-				batch bool
-				steps []cancelStep
-				err   error
+				name         string
+				batch        bool
+				orderIDAlone bool // the cancellation leaves out the client order ID the order is listed with
+				steps        []cancelStep
+				err          error
 			}{
 				{name: "no algo order has the ID", steps: []cancelStep{algoLookup(notFound), plainStopRequest(http.MethodDelete, orderType, "CANCELED")}},
 				{name: "another symbol's algo order has the ID", steps: []cancelStep{algoLookup(algo("ETHUSD_PERP", 1573346966)), plainStopRequest(http.MethodDelete, orderType, "CANCELED")}},
-				{name: "the pair's algo order has the ID too", steps: []cancelStep{algoLookup(algo("BTCUSD_PERP", 1573346966)), plainStopRequest(http.MethodGet, orderType, "NEW")}, err: errAmbiguousOrderID},
+				{name: "the pair's algo order has the order ID with another client ID", steps: []cancelStep{algoLookup(algo("BTCUSD_PERP", 1573346966)), plainStopRequest(http.MethodDelete, orderType, "CANCELED")}},
+				{name: "the pair's algo order has the ID too", orderIDAlone: true, steps: []cancelStep{algoLookup(algo("BTCUSD_PERP", 1573346966)), plainStopRequest(http.MethodGet, orderType, "NEW")}, err: errAmbiguousOrderID},
 				{name: "batch, no algo order has the ID", batch: true, steps: []cancelStep{algoLookup(notFound), batchCancel(orderType)}},
 				{name: "batch, another symbol's algo order has the ID", batch: true, steps: []cancelStep{algoLookup(algo("ETHUSD_PERP", 1573346966)), batchCancel(orderType)}},
-				{name: "batch, the pair's algo order has the ID too", batch: true, steps: []cancelStep{algoLookup(algo("BTCUSD_PERP", 1573346966)), plainStopRequest(http.MethodGet, orderType, "NEW")}, err: errAmbiguousOrderID},
+				{name: "batch, the pair's algo order has the order ID with another client ID", batch: true, steps: []cancelStep{algoLookup(algo("BTCUSD_PERP", 1573346966)), batchCancel(orderType)}},
+				{name: "batch, the pair's algo order has the ID too", batch: true, orderIDAlone: true, steps: []cancelStep{algoLookup(algo("BTCUSD_PERP", 1573346966)), plainStopRequest(http.MethodGet, orderType, "NEW")}, err: errAmbiguousOrderID},
 			} {
 				t.Run(orderType+" "+tc.name, func(t *testing.T) {
 					t.Parallel()
@@ -12874,6 +14533,9 @@ func TestCoinMarginedAlgoOrders(t *testing.T) {
 					require.Truef(t, isConditionalOrderType(listed[0].Type), "GetActiveOrders must list the %s order with its conditional type", orderType)
 					cancel, err := listed[0].DeriveCancel()
 					require.NoError(t, err, "DeriveCancel must not error")
+					if tc.orderIDAlone {
+						cancel.ClientOrderID = ""
+					}
 					if tc.batch {
 						resp, err := ex.CancelBatchOrders(t.Context(), []order.Cancel{*cancel})
 						require.ErrorIs(t, err, tc.err, "CancelBatchOrders must return the expected error")
@@ -13095,6 +14757,23 @@ func TestGetOrderInfo(t *testing.T) {
 	require.ErrorIs(t, err, errInvalidOrderID, "GetOrderInfo must reject an invalid algo order ID")
 	_, err = e.GetOrderInfo(t.Context(), "1", currency.NewBTCUSDT(), asset.Futures)
 	require.ErrorIs(t, err, asset.ErrNotSupported, "GetOrderInfo must reject an unsupported asset")
+
+	for _, tc := range []struct {
+		name, reply string
+		err         error
+	}{
+		{"options order that does not exist", `{"code":-2013,"msg":"Order does not exist."}`, order.ErrOrderNotFound},
+		{"options order with an unknown status", `{"orderId":42,"symbol":"BTC-261030-85000-C","price":"500","quantity":"1","executedQty":"0","side":"BUY","type":"LIMIT","timeInForce":"GTC","status":"HALTED"}`, errUnknownOrderStatus},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex, sent := newCancelStepsExchange(t, []cancelStep{{http.MethodGet, "/eapi/v1/order", map[string]string{"symbol": "BTC-261030-85000-C", "orderId": "42"}, tc.reply}})
+			got, err := ex.GetOrderInfo(t.Context(), "42", testOptionsPair, asset.Options)
+			require.ErrorIs(t, err, tc.err, "GetOrderInfo must return the expected error")
+			assert.Nil(t, got, "GetOrderInfo should return no order with an error")
+			assert.Equal(t, 1, sent(), "GetOrderInfo should look the order up once")
+		})
+	}
 
 	for _, tc := range []struct {
 		name    string
@@ -13488,7 +15167,7 @@ func TestGetOrderInfo(t *testing.T) {
 			name:    "spot order and an order list lookup failure",
 			a:       asset.Spot,
 			replies: map[string]string{"/api/v3/order": spotOrder, "/api/v3/orderList": outsideWindow},
-			errMsg:  "error fetching order list",
+			exp:     &order.Detail{TimeInForce: order.GoodTillCancel, Price: 3000, Amount: 0.01, RemainingAmount: 0.01, Exchange: "TestGetOrderInfo/spot_order_and_an_order_list_lookup_failure", OrderID: "1930", ClientOrderID: "gct-order", Type: order.Limit, Side: order.Buy, Status: order.New, AssetType: asset.Spot, Date: time.UnixMilli(1791284812300), LastUpdated: time.UnixMilli(1791284812400), Pair: currency.NewBTCUSDT()},
 		},
 		{
 			name:    "margin order list ID",
@@ -13547,7 +15226,7 @@ func TestGetOrderInfo(t *testing.T) {
 			name:    "margin order and an order list lookup failure",
 			a:       asset.Margin,
 			replies: map[string]string{"/sapi/v1/margin/order": marginOrder, "/sapi/v1/margin/orderList": outsideWindow},
-			errMsg:  "error fetching cross margin order list",
+			exp:     &order.Detail{TimeInForce: order.GoodTillCancel, Price: 3000, Amount: 0.01, RemainingAmount: 0.01, Exchange: "TestGetOrderInfo/margin_order_and_an_order_list_lookup_failure", OrderID: "1930", ClientOrderID: "gct-order", Type: order.Limit, Side: order.Buy, Status: order.New, AssetType: asset.Margin, Date: time.UnixMilli(1791284812300), LastUpdated: time.UnixMilli(1791284812400), Pair: currency.NewBTCUSDT(), MarginType: margin.Multi},
 		},
 		{
 			name:    "margin order with an unknown status",
@@ -13671,7 +15350,7 @@ func TestGetOrderInfo(t *testing.T) {
 			name:    "USDⓈ-M order and an algo order lookup failure",
 			a:       asset.USDTMarginedFutures,
 			replies: map[string]string{"/fapi/v1/order": usdtOrder, "/fapi/v1/algoOrder": outsideWindow},
-			errMsg:  "error fetching algo order",
+			exp:     &order.Detail{TimeInForce: order.GoodTillCancel, Price: 3000, Amount: 0.01, RemainingAmount: 0.01, CostAsset: currency.USDT, Exchange: "TestGetOrderInfo/USDⓈ-M_order_and_an_algo_order_lookup_failure", OrderID: "1930", ClientOrderID: "gct-order", Type: order.Limit, Side: order.Buy, Status: order.New, AssetType: asset.USDTMarginedFutures, Date: time.UnixMilli(1791284812300), LastUpdated: time.UnixMilli(1791284812400), Pair: currency.NewBTCUSDT()},
 		},
 		{
 			name:    "USDⓈ-M order lookup failure",
@@ -13796,12 +15475,15 @@ func TestFuturesOrderInfo(t *testing.T) {
 				{"an algo order", id, notFound, algoOrder, &expAlgo, nil, ""},
 				{"an order and an algo order", id, venue.order, algoOrder, nil, errAmbiguousOrderID, both},
 				{"neither", id, notFound, notFound, nil, order.ErrOrderNotFound, "API error response"},
+				{"neither, the algo order lookup refused as an unknown order", id, notFound, unknownOrder, nil, order.ErrOrderNotFound, "API error response"},
 				{"a refused order lookup", id, outsideWindow, "", nil, errAPIResponse, refused},
-				{"an order whose algo order lookup is refused", id, venue.order, outsideWindow, nil, errAPIResponse, "error fetching algo order: " + refused},
+				{"an order whose algo order lookup is refused", id, venue.order, outsideWindow, &venue.exp, nil, ""},
+				{"an order whose algo order lookup gets no answer", id, venue.order, "null", &venue.exp, nil, ""},
 				{"no order and a refused algo order lookup", id, notFound, outsideWindow, nil, errAPIResponse, "error fetching algo order: " + refused},
+				{"no order and an algo order lookup without an answer", id, notFound, "null", nil, common.ErrNoResponse, "error fetching algo order: "},
 				{"an order that cannot be converted", id, oddOrder, notFound, nil, errUnknownOrderStatus, "error converting " + venue.a.String() + " order " + id + ": "},
 				{"an order that cannot be converted and an algo order", id, oddOrder, algoOrder, nil, errAmbiguousOrderID, both},
-				{"an order that cannot be converted and a refused algo order lookup", id, oddOrder, outsideWindow, nil, errAPIResponse, "error fetching algo order: " + refused},
+				{"an order that cannot be converted and a refused algo order lookup", id, oddOrder, outsideWindow, nil, errUnknownOrderStatus, "error converting " + venue.a.String() + " order " + id + ": "},
 				{"no order and an algo order that cannot be converted", id, notFound, oddAlgoOrder, nil, errUnknownOrderStatus, "error converting " + venue.a.String() + " order algo-" + id + ": "},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
@@ -14019,11 +15701,13 @@ func TestSpotOrderInfo(t *testing.T) {
 				{"an order and an order list", id, spotOrder, orderList, nil, errAmbiguousOrderListID, both},
 				{"neither", id, notFound, noList, nil, order.ErrOrderNotFound, route.refused},
 				{"a refused order lookup", id, outsideWindow, "", nil, errAPIResponse, route.refused},
-				{"an order whose order list lookup is refused", id, spotOrder, outsideWindow, nil, errAPIResponse, "error fetching order list: " + route.refused},
+				{"an order whose order list lookup is refused", id, spotOrder, outsideWindow, &expOrder, nil, ""},
+				{"an order whose order list lookup gets no answer", id, spotOrder, "null", &expOrder, nil, ""},
 				{"no order and a refused order list lookup", id, notFound, outsideWindow, nil, errAPIResponse, "error fetching order list: " + route.refused},
+				{"no order and an order list lookup without an answer", id, notFound, "null", nil, common.ErrNoResponse, "error fetching order list: "},
 				{"an order that cannot be converted", id, oddOrder, noList, nil, errUnknownOrderStatus, "error converting spot order " + id + ": "},
 				{"an order that cannot be converted and an order list", id, oddOrder, orderList, nil, errAmbiguousOrderListID, both},
-				{"an order that cannot be converted and a refused order list lookup", id, oddOrder, outsideWindow, nil, errAPIResponse, "error fetching order list: " + route.refused},
+				{"an order that cannot be converted and a refused order list lookup", id, oddOrder, outsideWindow, nil, errUnknownOrderStatus, "error converting spot order " + id + ": "},
 				{"no order and an order list that cannot be converted", id, notFound, oddList, nil, errUnknownOrderStatus, "error converting spot order list " + id + ": "},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
@@ -14157,11 +15841,13 @@ func TestMarginOrderInfo(t *testing.T) {
 		{"an isolated margin order and a cross margin order list", id, []string{notFound, isolatedOrder}, []string{crossList}, nil, margin.Unset, errAmbiguousOrderListID, both},
 		{"neither", id, []string{notFound, notFound}, []string{noList, noList}, nil, margin.Unset, order.ErrOrderNotFound, "error fetching cross margin order: "},
 		{"a refused order lookup", id, []string{outsideWindow, notFound}, nil, nil, margin.Unset, errAPIResponse, "error fetching cross margin order: " + refused},
-		{"an order whose order list lookup is refused", id, []string{crossOrder}, []string{outsideWindow, noList}, nil, margin.Unset, errAPIResponse, "error fetching cross margin order list: " + refused},
+		{"an order whose order list lookup is refused", id, []string{crossOrder}, []string{outsideWindow, noList}, &expOrder, margin.Multi, nil, ""},
+		{"an order whose order list lookup gets no answer", id, []string{crossOrder}, []string{"null"}, &expOrder, margin.Multi, nil, ""},
 		{"no order and a refused order list lookup", id, []string{notFound, notFound}, []string{outsideWindow, noList}, nil, margin.Unset, errAPIResponse, "error fetching cross margin order list: " + refused},
+		{"no order and an order list lookup without an answer", id, []string{notFound, notFound}, []string{"null"}, nil, margin.Unset, common.ErrNoResponse, "error fetching cross margin order list: "},
 		{"an order that cannot be converted", id, []string{oddOrder}, []string{noList, noList}, nil, margin.Unset, errUnknownOrderStatus, "error converting margin order " + id + ": "},
 		{"an order that cannot be converted and an order list", id, []string{oddOrder}, []string{crossList}, nil, margin.Unset, errAmbiguousOrderListID, both},
-		{"an order that cannot be converted and a refused order list lookup", id, []string{oddOrder}, []string{outsideWindow, noList}, nil, margin.Unset, errAPIResponse, "error fetching cross margin order list: " + refused},
+		{"an order that cannot be converted and a refused order list lookup", id, []string{oddOrder}, []string{outsideWindow, noList}, nil, margin.Unset, errUnknownOrderStatus, "error converting margin order " + id + ": "},
 		{"no order and an order list that cannot be converted", id, []string{notFound, notFound}, []string{oddList}, nil, margin.Unset, errUnknownOrderStatus, "error converting margin order list " + id + ": "},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -14741,18 +16427,20 @@ func TestCheckSubmitSettings(t *testing.T) {
 	setting := order.RiskManagement{Enabled: true, Price: 1}
 	stopLoss := func(s *order.Submit) { s.RiskManagementModes.StopLoss = setting }
 	everyAsset := []asset.Item{asset.Spot, asset.Margin, asset.USDTMarginedFutures, asset.CoinMarginedFutures, asset.Options}
+	endTime := time.Now().Add(time.Hour)
 	const (
 		riskManagement = "take profit, stop loss or stop entry"
 		bothAmounts    = "both an amount and a quote amount"
 		unusedTrigger  = "trigger price for an order type without one"
+		unusedEndTime  = "an end time without good till day"
 		risingTrigger  = "a rising trigger on a sell stop, sell OCO or buy take profit"
 	)
 	// everything returns an order of an asset that checkSubmitSettings accepts, with its other settings filled in
 	everything := func(a asset.Item) order.Submit {
 		s := order.Submit{
-			Exchange: "Binance", AssetType: a, Pair: currency.NewBTCUSDT(), Type: order.StopLimit, Side: order.Buy, TimeInForce: order.GoodTillCancel, Leverage: 1, Price: 1, Amount: 1,
+			Exchange: "Binance", AssetType: a, Pair: currency.NewBTCUSDT(), Type: order.StopLimit, Side: order.Buy, TimeInForce: order.GoodTillDay, Leverage: 1, Price: 1, Amount: 1,
 			TriggerPrice: 1, StopDirection: order.StopUp, ClientID: "gct-client", ClientOrderID: "gct-order", AutoBorrow: true, AutoRepay: true, RetrieveFees: true, RetrieveFeeDelay: 1,
-			EndTime: time.UnixMilli(1791300000000), TrackingMode: order.Percentage, TrackingValue: 1, LimitTrackingMode: order.Distance, LimitTrackingValue: 1, RFQDisabled: true,
+			EndTime: endTime, TrackingMode: order.Percentage, TrackingValue: 1, LimitTrackingMode: order.Distance, LimitTrackingValue: 1, RFQDisabled: true,
 		}
 		switch a {
 		case asset.Spot:
@@ -14794,6 +16482,57 @@ func TestCheckSubmitSettings(t *testing.T) {
 		{name: "market order with a trigger price", assets: everyAsset, set: func(s *order.Submit) { s.Type, s.TriggerPrice = order.Market, 1 }, err: common.ErrFunctionNotSupported, names: unusedTrigger},
 		{name: "trailing stop with an activation price", assets: everyAsset, set: func(s *order.Submit) { s.Type, s.TriggerPrice = order.TrailingStop, 1 }},
 		{name: "OCO with a trigger price", assets: everyAsset, set: func(s *order.Submit) { s.Type, s.TriggerPrice = order.OCO, 1 }},
+		{name: "stop limit order with an end time and no time in force", assets: everyAsset, set: func(s *order.Submit) { s.TimeInForce, s.EndTime = order.UnknownTIF, endTime }, err: common.ErrFunctionNotSupported, names: unusedEndTime},
+		{name: "good till cancel stop limit order with an end time", assets: everyAsset, set: func(s *order.Submit) { s.TimeInForce, s.EndTime = order.GoodTillCancel, endTime }, err: common.ErrFunctionNotSupported, names: unusedEndTime},
+		{name: "limit order with an end time and no time in force", assets: everyAsset, set: func(s *order.Submit) {
+			s.Type, s.TriggerPrice, s.TimeInForce, s.EndTime = order.Limit, 0, order.UnknownTIF, endTime
+		}, err: common.ErrFunctionNotSupported, names: unusedEndTime},
+		{name: "good till cancel limit order with an end time", assets: everyAsset, set: func(s *order.Submit) {
+			s.Type, s.TriggerPrice, s.TimeInForce, s.EndTime = order.Limit, 0, order.GoodTillCancel, endTime
+		}, err: common.ErrFunctionNotSupported, names: unusedEndTime},
+		{name: "post only limit order with an end time", assets: everyAsset, set: func(s *order.Submit) {
+			s.Type, s.TriggerPrice, s.TimeInForce, s.EndTime = order.Limit, 0, order.PostOnly, endTime
+		}, err: common.ErrFunctionNotSupported, names: unusedEndTime},
+		{name: "limit maker order with an end time", assets: everyAsset, set: func(s *order.Submit) {
+			s.Type, s.TriggerPrice, s.TimeInForce, s.EndTime = order.LimitMaker, 0, order.GoodTillCancel, endTime
+		}, err: common.ErrFunctionNotSupported, names: unusedEndTime},
+		{name: "OCO with an end time", assets: everyAsset, set: func(s *order.Submit) {
+			s.Type, s.TriggerPrice, s.TimeInForce, s.EndTime = order.OCO, 0, order.GoodTillCancel, endTime
+		}, err: common.ErrFunctionNotSupported, names: unusedEndTime},
+		{name: "good till day order with an end time", assets: everyAsset, set: func(s *order.Submit) { s.TimeInForce, s.EndTime = order.GoodTillDay, endTime }},
+		{name: "market order with an end time", assets: everyAsset, set: func(s *order.Submit) {
+			s.Type, s.TriggerPrice, s.TimeInForce, s.EndTime = order.Market, 0, order.UnknownTIF, endTime
+		}},
+		{name: "immediate or cancel order with an end time", assets: everyAsset, set: func(s *order.Submit) {
+			s.Type, s.TriggerPrice, s.TimeInForce, s.EndTime = order.Limit, 0, order.ImmediateOrCancel, endTime
+		}},
+		{name: "fill or kill order with an end time", assets: everyAsset, set: func(s *order.Submit) {
+			s.Type, s.TriggerPrice, s.TimeInForce, s.EndTime = order.Limit, 0, order.FillOrKill, endTime
+		}},
+		{name: "limit order with an end time that has passed", assets: everyAsset, set: func(s *order.Submit) {
+			s.Type, s.TriggerPrice, s.TimeInForce, s.EndTime = order.Limit, 0, order.GoodTillCancel, endTime.AddDate(0, 0, -1)
+		}, err: common.ErrFunctionNotSupported, names: unusedEndTime},
+		{name: "trailing stop with an end time", assets: everyAsset, set: func(s *order.Submit) {
+			s.Type, s.TimeInForce, s.EndTime = order.TrailingStop, order.UnknownTIF, endTime
+		}, err: common.ErrFunctionNotSupported, names: unusedEndTime},
+		{name: "stop market order with an end time", assets: everyAsset, set: func(s *order.Submit) {
+			s.Type, s.TimeInForce, s.EndTime = order.StopMarket, order.UnknownTIF, endTime
+		}, err: common.ErrFunctionNotSupported, names: unusedEndTime},
+		{name: "take profit market order with an end time", assets: everyAsset, set: func(s *order.Submit) {
+			s.Type, s.TimeInForce, s.EndTime = order.TakeProfitMarket, order.UnknownTIF, endTime
+		}, err: common.ErrFunctionNotSupported, names: unusedEndTime},
+		{name: "immediate or cancel stop limit order with an end time", assets: everyAsset, set: func(s *order.Submit) {
+			s.Type, s.TimeInForce, s.EndTime = order.StopLimit, order.ImmediateOrCancel, endTime
+		}, err: common.ErrFunctionNotSupported, names: unusedEndTime},
+		{name: "fill or kill stop limit order with an end time", assets: everyAsset, set: func(s *order.Submit) {
+			s.Type, s.TimeInForce, s.EndTime = order.StopLimit, order.FillOrKill, endTime
+		}, err: common.ErrFunctionNotSupported, names: unusedEndTime},
+		{name: "immediate or cancel take profit limit order with an end time", assets: everyAsset, set: func(s *order.Submit) {
+			s.Type, s.TimeInForce, s.EndTime = order.TakeProfitLimit, order.ImmediateOrCancel, endTime
+		}, err: common.ErrFunctionNotSupported, names: unusedEndTime},
+		{name: "fill or kill take profit limit order with an end time", assets: everyAsset, set: func(s *order.Submit) {
+			s.Type, s.TimeInForce, s.EndTime = order.TakeProfitLimit, order.FillOrKill, endTime
+		}, err: common.ErrFunctionNotSupported, names: unusedEndTime},
 		{name: "reduce only", assets: []asset.Item{asset.Spot, asset.Margin}, set: func(s *order.Submit) { s.ReduceOnly = true }, err: common.ErrFunctionNotSupported, names: "reduce only"},
 		{name: "trigger on the mark price", assets: []asset.Item{asset.Spot, asset.Margin}, set: func(s *order.Submit) {
 			s.Type, s.TriggerPrice, s.TriggerPriceType = order.StopLimit, 1, order.MarkPrice
@@ -14874,6 +16613,44 @@ func TestModifyOrder(t *testing.T) {
 	_, err = e.ModifyOrder(t.Context(), modify)
 	require.ErrorIs(t, err, order.ErrSideIsInvalid, "ModifyOrder must reject a modification without a side")
 
+	for _, a := range []asset.Item{asset.USDTMarginedFutures, asset.CoinMarginedFutures} {
+		path, pair := "/fapi/v1/order", testUSDTMarginedFuturesPair
+		if a == asset.CoinMarginedFutures {
+			path, pair = "/dapi/v1/order", testCoinMarginedFuturesPair
+		}
+		for _, tc := range []struct {
+			status, executed        string
+			exp                     order.Status
+			expAmount, expRemaining float64
+		}{
+			{"NEW", "0", order.New, 2, 2},
+			{"PARTIALLY_FILLED", "1", order.PartiallyFilled, 2, 1},
+			{"FILLED", "2", order.UnknownStatus, 0, 0},
+			{"CANCELED", "0.5", order.UnknownStatus, 0, 1.5},
+			{"EXPIRED", "1", order.UnknownStatus, 0, 1},
+			{"EXPIRED_IN_MATCH", "1", order.UnknownStatus, 0, 1},
+			{"CANCELED", "0", order.Cancelled, 2, 2},
+			{"EXPIRED", "0", order.Expired, 2, 2},
+			{"XYZ", "1", order.UnknownStatus, 2, 1},
+		} {
+			t.Run(a.String()+" "+tc.status+" with "+tc.executed+" of 2 executed", func(t *testing.T) {
+				t.Parallel()
+				ex, sent := newCancelStepsExchange(t, []cancelStep{{
+					http.MethodPut, path,
+					map[string]string{"orderId": "20072994037"},
+					`{"orderId":20072994037,"status":"` + tc.status + `","price":"30005","origQty":"2","executedQty":"` + tc.executed + `","type":"LIMIT","timeInForce":"GTC"}`,
+				}})
+				resp, err := ex.ModifyOrder(t.Context(), &order.Modify{AssetType: a, Pair: pair, OrderID: "20072994037", Type: order.Limit, Side: order.Buy, Amount: 2, Price: 30005})
+				require.NoError(t, err, "ModifyOrder must not error")
+				assert.Equal(t, tc.exp, resp.Status, "ModifyOrder should report no status for an order that ended after executing")
+				assert.Equal(t, tc.expAmount, resp.Amount, "ModifyOrder should report no amount for an order that ended after executing")
+				assert.Equal(t, tc.expRemaining, resp.RemainingAmount, "ModifyOrder should report the amount left")
+				assert.Equal(t, 30005.0, resp.Price, "ModifyOrder should report the price Binance replies with")
+				assert.Equal(t, 1, sent(), "ModifyOrder should send one request")
+			})
+		}
+	}
+
 	for name, action := range map[string]order.Modify{
 		"trigger price":               {TriggerPrice: 1},
 		"negative trigger price":      {TriggerPrice: -1},
@@ -14953,6 +16730,38 @@ func TestModifyOrder(t *testing.T) {
 		}
 	})
 
+	for _, tc := range []struct {
+		a    asset.Item
+		pair currency.Pair
+		api  string
+	}{
+		{asset.USDTMarginedFutures, currency.NewBTCUSDT(), "/fapi/v1/"},
+		{asset.CoinMarginedFutures, testCoinMarginedFuturesPair, "/dapi/v1/"},
+	} {
+		t.Run(tc.a.String()+" order named by its client order ID alone", func(t *testing.T) {
+			t.Parallel()
+			ex, sent := newCancelStepsExchange(t, []cancelStep{
+				{http.MethodGet, tc.api + "algoOrder", map[string]string{"clientAlgoId": "gct-order", "algoId": ""}, `{"code":-2013,"msg":"Order does not exist."}`},
+				{http.MethodPut, tc.api + "order", map[string]string{"origClientOrderId": "gct-order", "orderId": ""}, `{"orderId":20072994037,"status":"NEW","clientOrderId":"gct-order","price":"30005","origQty":"1","executedQty":"0","type":"LIMIT","timeInForce":"GTX","side":"BUY","updateTime":1629182711600}`},
+			})
+			resp, err := ex.ModifyOrder(t.Context(), &order.Modify{AssetType: tc.a, Pair: tc.pair, ClientOrderID: "gct-order", Side: order.Buy, Price: 30005, Amount: 1})
+			require.NoError(t, err, "ModifyOrder must modify the order")
+			assert.Equal(t, "20072994037", resp.OrderID, "ModifyOrder should return the order ID Binance replies with")
+			assert.Equal(t, order.PostOnly, resp.TimeInForce, "ModifyOrder should return the time in force Binance replies with")
+			assert.Equal(t, 2, sent(), "ModifyOrder should look the ID up as an algo order's, then send the modification")
+		})
+		t.Run(tc.a.String()+" modification refused", func(t *testing.T) {
+			t.Parallel()
+			ex, sent := newCancelStepsExchange(t, []cancelStep{{http.MethodPut, tc.api + "order", map[string]string{"orderId": "1234"}, `{"code":-5027,"msg":"No need to modify the order."}`}})
+			resp, err := ex.ModifyOrder(t.Context(), &order.Modify{AssetType: tc.a, Pair: tc.pair, Type: order.Limit, OrderID: "1234", Side: order.Buy, Price: 30005, Amount: 1})
+			var refusal *APIError
+			require.ErrorAs(t, err, &refusal, "ModifyOrder must return Binance's refusal")
+			assert.Equal(t, int64(-5027), refusal.Code, "ModifyOrder should return the refusal's code")
+			assert.Nil(t, resp, "ModifyOrder should return no order for a refused modification")
+			assert.Equal(t, 1, sent(), "ModifyOrder should send the modification once")
+		})
+	}
+
 	// An algo order, which Binance cannot modify, is refused before any modification is sent, whether it is named by its
 	// algo order ID, by a stop, take profit or trailing stop type, or by an untyped request's untagged ID that is the
 	// pair's algo order's alone; an untagged ID of an order and an algo order is refused
@@ -14961,11 +16770,13 @@ func TestModifyOrder(t *testing.T) {
 		const (
 			notFound      = `{"code":-2013,"msg":"Order does not exist."}`
 			outsideWindow = `{"code":-1021,"msg":"Timestamp for this request is outside of the recvWindow."}`
+			unchanged     = `{"code":-5027,"msg":"No need to modify the order."}`
 			algoOrder     = `{"algoId":20072994037,"clientAlgoId":"gct-algo","algoType":"CONDITIONAL","orderType":"STOP_MARKET","symbol":"BTCUSDT","side":"BUY","algoStatus":"NEW"}`
 			usdtOrder     = `{"orderId":20072994037,"symbol":"BTCUSDT","status":"NEW","clientOrderId":"gct-order","price":"30000","origQty":"1","executedQty":"0","type":"LIMIT","side":"BUY","time":1629182711600,"updateTime":1629182711600}`
 			modified      = `{"orderId":20072994037,"symbol":"BTCUSDT","status":"NEW","clientOrderId":"gct-order","price":"30005","origQty":"1","executedQty":"0","type":"LIMIT","side":"BUY","updateTime":1629182711600}`
 		)
 		byAlgoID, byID := map[string]string{"algoId": "20072994037"}, map[string]string{"orderId": "20072994037"}
+		byBothIDs := map[string]string{"orderId": "20072994037", "origClientOrderId": "gct-order"}
 		for _, tc := range []struct {
 			name        string
 			modify      order.Modify
@@ -14993,10 +16804,75 @@ func TestModifyOrder(t *testing.T) {
 				err:    errAmbiguousOrderID,
 			},
 			{
+				name:   "untyped algo order whose order lookup fails",
+				modify: order.Modify{OrderID: "20072994037"},
+				steps:  []cancelStep{{http.MethodGet, "/fapi/v1/algoOrder", byAlgoID, algoOrder}, {http.MethodGet, "/fapi/v1/order", byID, outsideWindow}},
+				err:    errAPIResponse,
+				errMsg: "error fetching order: ",
+			},
+			{
+				name:    "untyped order by both its IDs, its order ID an algo order's",
+				modify:  order.Modify{OrderID: "20072994037", ClientOrderID: "gct-order"},
+				steps:   []cancelStep{{http.MethodGet, "/fapi/v1/algoOrder", byAlgoID, algoOrder}, {http.MethodPut, "/fapi/v1/order", byBothIDs, modified}},
+				success: true,
+			},
+			{
 				name:   "untyped lookup failure",
 				modify: order.Modify{OrderID: "20072994037"},
-				steps:  []cancelStep{{http.MethodGet, "/fapi/v1/algoOrder", byAlgoID, outsideWindow}},
+				steps:  []cancelStep{{http.MethodGet, "/fapi/v1/algoOrder", byAlgoID, outsideWindow}, {http.MethodPut, "/fapi/v1/order", byID, notFound}},
+				err:    errUntaggedLookupFailed,
 				errMsg: "error fetching algo order",
+			},
+			{
+				name:   "COIN-M untyped lookup failure",
+				modify: order.Modify{AssetType: asset.CoinMarginedFutures, OrderID: "20072994037"},
+				steps:  []cancelStep{{http.MethodGet, "/dapi/v1/algoOrder", byAlgoID, outsideWindow}, {http.MethodPut, "/dapi/v1/order", byID, notFound}},
+				err:    errUntaggedLookupFailed,
+				errMsg: "error fetching algo order",
+			},
+			{
+				name:   "untyped order whose algo order lookup fails",
+				modify: order.Modify{OrderID: "20072994037"},
+				steps: []cancelStep{
+					{http.MethodGet, "/fapi/v1/algoOrder", byAlgoID, outsideWindow},
+					{http.MethodPut, "/fapi/v1/order", map[string]string{"orderId": "20072994037", "origClientOrderId": ""}, modified},
+				},
+				success: true,
+			},
+			{
+				name:    "untyped order by both its IDs whose algo order lookup fails",
+				modify:  order.Modify{OrderID: "20072994037", ClientOrderID: "gct-order"},
+				steps:   []cancelStep{{http.MethodGet, "/fapi/v1/algoOrder", byAlgoID, outsideWindow}, {http.MethodPut, "/fapi/v1/order", byBothIDs, modified}},
+				success: true,
+			},
+			{
+				name:    "COIN-M untyped order by both its IDs whose algo order lookup fails",
+				modify:  order.Modify{AssetType: asset.CoinMarginedFutures, OrderID: "20072994037", ClientOrderID: "gct-order"},
+				steps:   []cancelStep{{http.MethodGet, "/dapi/v1/algoOrder", byAlgoID, outsideWindow}, {http.MethodPut, "/dapi/v1/order", byBothIDs, modified}},
+				success: true,
+			},
+			{
+				name:   "untyped order by client order ID whose algo order lookup fails",
+				modify: order.Modify{ClientOrderID: "gct-order"},
+				steps: []cancelStep{
+					{http.MethodGet, "/fapi/v1/algoOrder", map[string]string{"clientAlgoId": "gct-order", "algoId": ""}, outsideWindow},
+					{http.MethodPut, "/fapi/v1/order", map[string]string{"origClientOrderId": "gct-order", "orderId": ""}, modified},
+				},
+				success: true,
+			},
+			{
+				name:   "untyped order modification refused after its algo order lookup fails",
+				modify: order.Modify{OrderID: "20072994037"},
+				steps:  []cancelStep{{http.MethodGet, "/fapi/v1/algoOrder", byAlgoID, outsideWindow}, {http.MethodPut, "/fapi/v1/order", byID, unchanged}},
+				err:    errUntaggedLookupFailed,
+				errMsg: "No need to modify the order.",
+			},
+			{
+				name:   "COIN-M untyped order modification refused after its algo order lookup fails",
+				modify: order.Modify{AssetType: asset.CoinMarginedFutures, OrderID: "20072994037"},
+				steps:  []cancelStep{{http.MethodGet, "/dapi/v1/algoOrder", byAlgoID, outsideWindow}, {http.MethodPut, "/dapi/v1/order", byID, unchanged}},
+				err:    errUntaggedLookupFailed,
+				errMsg: "No need to modify the order.",
 			},
 			{
 				name:    "untyped order",
@@ -15027,7 +16903,8 @@ func TestModifyOrder(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
 				ex, sent := newCancelStepsExchange(t, tc.steps)
-				tc.modify.AssetType, tc.modify.Pair, tc.modify.Side, tc.modify.Price, tc.modify.Amount = asset.USDTMarginedFutures, currency.NewBTCUSDT(), order.Buy, 30005, 1
+				tc.modify.AssetType = cmp.Or(tc.modify.AssetType, asset.USDTMarginedFutures)
+				tc.modify.Pair, tc.modify.Side, tc.modify.Price, tc.modify.Amount = currency.NewBTCUSDT(), order.Buy, 30005, 1
 				resp, err := ex.ModifyOrder(t.Context(), &tc.modify)
 				if tc.errMsg != "" {
 					assert.ErrorContains(t, err, tc.errMsg, "ModifyOrder should return the expected error")
@@ -15039,6 +16916,7 @@ func TestModifyOrder(t *testing.T) {
 					assert.Equal(t, tc.timeInForce, resp.TimeInForce, "ModifyOrder should report the time in force Binance replies with")
 				case tc.err != nil:
 					assert.ErrorIs(t, err, tc.err, "ModifyOrder should return the expected error")
+					assert.NotErrorIs(t, err, order.ErrOrderNotFound, "ModifyOrder should not report an ID that may name an algo order as not found")
 				}
 				assert.Equal(t, len(tc.steps), sent(), "ModifyOrder should send every expected request")
 			})
@@ -15069,6 +16947,11 @@ func TestCancelBatchOrders(t *testing.T) {
 		{AssetType: asset.CoinMarginedFutures, Pair: p, OrderID: "2"},
 	})
 	require.ErrorIs(t, err, errBatchCancelRequiresSamePair, "CancelBatchOrders must reject a batch of several assets")
+	_, err = e.CancelBatchOrders(t.Context(), []order.Cancel{
+		{AssetType: asset.USDTMarginedFutures, Pair: p, OrderID: "1"},
+		{AssetType: asset.USDTMarginedFutures, Pair: currency.NewPair(currency.ETH, currency.USDT), OrderID: "2"},
+	})
+	require.ErrorIs(t, err, errBatchCancelRequiresSamePair, "CancelBatchOrders must reject a batch of several pairs")
 	_, err = e.CancelBatchOrders(t.Context(), []order.Cancel{{AssetType: asset.USDTMarginedFutures, Pair: p}})
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "CancelBatchOrders must reject an order without an ID")
 	_, err = e.CancelBatchOrders(t.Context(), []order.Cancel{{AssetType: asset.USDTMarginedFutures, Pair: p, OrderID: "abc"}})
@@ -15180,27 +17063,69 @@ func TestCancelBatchOrders(t *testing.T) {
 			return cancelStep{http.MethodGet, path, params, reply}
 		}
 
-		// The RPC server reports every entry cancelled unless the call errors, so a failed lookup is returned
+		// An entry whose lookup fails is cancelled as an order's, and the failed lookup is returned when no order was
+		// cancelled by the ID
 		t.Run("query failure", func(t *testing.T) {
 			t.Parallel()
 			const failure = `{"code":-1002,"msg":"Not authorised."}`
 			steps := []cancelStep{
-				lookup("/fapi/v1/algoOrder", map[string]string{"algoId": "1"}, notFound),
+				lookup("/fapi/v1/algoOrder", map[string]string{"algoId": "1"}, failure),
 				lookup("/fapi/v1/algoOrder", map[string]string{"algoId": "2"}, failure),
-				{http.MethodDelete, "/fapi/v1/batchOrders", map[string]string{"orderIdList": "[1]"}, `[{"orderId":1,"symbol":"BTCUSDT","status":"CANCELED"}]`},
+				lookup("/fapi/v1/algoOrder", map[string]string{"algoId": "3"}, `{"algoId":`),
+				{http.MethodDelete, "/fapi/v1/batchOrders", map[string]string{"orderIdList": "[1,2,2,3]"}, `[{"orderId":1,"symbol":"BTCUSDT","status":"CANCELED"},{"code":-2011,"msg":"Unknown order sent."},{"code":-2011,"msg":"Unknown order sent."},{"code":-2011,"msg":"Order was not canceled due to cancel restrictions."}]`},
 			}
 			ex, sent := newCancelStepsExchange(t, steps)
 			resp, err := ex.CancelBatchOrders(t.Context(), []order.Cancel{
 				{AssetType: asset.USDTMarginedFutures, Pair: currency.NewBTCUSDT(), OrderID: "1"},
 				{AssetType: asset.USDTMarginedFutures, Pair: currency.NewBTCUSDT(), OrderID: "2"},
+				{AssetType: asset.USDTMarginedFutures, Pair: currency.NewBTCUSDT(), OrderID: "2"},
+				{AssetType: asset.USDTMarginedFutures, Pair: currency.NewBTCUSDT(), OrderID: "3"},
 			})
 			require.ErrorIs(t, err, errAPIResponse, "CancelBatchOrders must return the failure")
-			assert.ErrorContains(t, err, "error cancelling order 2: error fetching algo order", "CancelBatchOrders should identify the failed entry")
+			assert.ErrorContains(t, err, "error cancelling order 2: "+errUntaggedLookupFailed.Error()+": error fetching algo order", "CancelBatchOrders should identify the failed entry")
+			assert.ErrorContains(t, err, "; cancelling it as an order's: Unknown order sent.", "CancelBatchOrders should return the entry's rejection")
 			require.NotNil(t, resp, "CancelBatchOrders must retain the partial response")
 			assert.Equal(t, "CANCELED", resp.Status["1"], "CancelBatchOrders should retain the successful cancellation")
 			assert.Contains(t, resp.Status["2"], "Not authorised.", "CancelBatchOrders should retain the failure")
+			assert.Contains(t, resp.Status["2"], "; cancelling it as an order's: Unknown order sent.", "CancelBatchOrders should retain the entry's rejection")
+			assert.Equal(t, 1, strings.Count(resp.Status["2"], errUntaggedLookupFailed.Error()), "the status of an ID named twice should hold the failure once")
+			assert.Contains(t, resp.Status["3"], "; cancelling it as an order's: Order was not canceled due to cancel restrictions.", "CancelBatchOrders should retain each entry's own rejection")
 			assert.Equal(t, len(steps), sent(), "CancelBatchOrders should send the expected requests")
 		})
+
+		for _, tc := range []struct {
+			name, api, lookupParam, idsParam, ids, reply string
+			cancel                                       order.Cancel
+			rejection                                    string // why the entry was not cancelled, if it wasn't
+		}{
+			{"USDⓈ-M order", "/fapi", "algoId", "orderIdList", "[2]", `[{"orderId":2,"clientOrderId":"order-2","symbol":"BTCUSDT","status":"CANCELED"}]`, order.Cancel{AssetType: asset.USDTMarginedFutures, OrderID: "2"}, ""},
+			{"USDⓈ-M order by client order ID", "/fapi", "clientAlgoId", "origClientOrderIdList", `["2"]`, `[{"orderId":7,"clientOrderId":"2","symbol":"BTCUSDT","status":"CANCELED"}]`, order.Cancel{AssetType: asset.USDTMarginedFutures, ClientOrderID: "2"}, ""},
+			{"COIN-M order", "/dapi", "algoId", "orderIdList", "[2]", `[{"orderId":2,"clientOrderId":"order-2","symbol":"BTCUSDT","status":"CANCELED"}]`, order.Cancel{AssetType: asset.CoinMarginedFutures, OrderID: "2"}, ""},
+			{"COIN-M stop placed as an order", "/dapi", "algoId", "orderIdList", "[2]", `[{"orderId":2,"clientOrderId":"order-2","symbol":"BTCUSDT","status":"CANCELED"}]`, order.Cancel{AssetType: asset.CoinMarginedFutures, Type: order.StopMarket, OrderID: "2"}, ""},
+			{"restricted USDⓈ-M order", "/fapi", "algoId", "orderIdList", "[2]", `[{"code":-2011,"msg":"Order was not canceled due to cancel restrictions."}]`, order.Cancel{AssetType: asset.USDTMarginedFutures, OrderID: "2"}, "cancel restrictions"},
+			{"restricted USDⓈ-M order by client order ID", "/fapi", "clientAlgoId", "origClientOrderIdList", `["2"]`, `[{"code":-2011,"msg":"Order was not canceled due to cancel restrictions."}]`, order.Cancel{AssetType: asset.USDTMarginedFutures, ClientOrderID: "2"}, "cancel restrictions"},
+			{"USDⓈ-M order of a refused batch", "/fapi", "algoId", "orderIdList", "[2]", `{"code":-1021,"msg":"Timestamp for this request is outside of the recvWindow."}`, order.Cancel{AssetType: asset.USDTMarginedFutures, OrderID: "2"}, "outside of the recvWindow"},
+		} {
+			t.Run("query failure for a "+tc.name, func(t *testing.T) {
+				t.Parallel()
+				ex, sent := newCancelStepsExchange(t, []cancelStep{
+					lookup(tc.api+"/v1/algoOrder", map[string]string{tc.lookupParam: "2"}, `{"code":-1002,"msg":"Not authorised."}`),
+					{http.MethodDelete, tc.api + "/v1/batchOrders", map[string]string{tc.idsParam: tc.ids}, tc.reply},
+				})
+				tc.cancel.Pair = currency.NewBTCUSDT()
+				resp, err := ex.CancelBatchOrders(t.Context(), []order.Cancel{tc.cancel})
+				require.NotNil(t, resp, "CancelBatchOrders must return the entry's outcome")
+				if tc.rejection == "" {
+					require.NoError(t, err, "CancelBatchOrders must not error")
+					assert.Equal(t, map[string]string{"2": "CANCELED"}, resp.Status, "CancelBatchOrders should report the order cancelled")
+				} else {
+					require.ErrorIs(t, err, errUntaggedLookupFailed, "CancelBatchOrders must return the failed lookup of an entry it did not cancel")
+					assert.Contains(t, resp.Status["2"], "Not authorised.", "CancelBatchOrders should retain the failed lookup")
+					assert.Contains(t, resp.Status["2"], tc.rejection, "CancelBatchOrders should retain the entry's rejection")
+				}
+				assert.Equal(t, 2, sent(), "CancelBatchOrders should send the expected requests")
+			})
+		}
 
 		t.Run("cancel failure", func(t *testing.T) {
 			t.Parallel()
@@ -15222,19 +17147,36 @@ func TestCancelBatchOrders(t *testing.T) {
 
 		t.Run("lookup failure beside a cancellation of the same text", func(t *testing.T) {
 			t.Parallel()
-			// The other entry's cancellation, keyed by the same text, must not hide the failed lookup
+			// Both entries are cancelled as the order's, so the failed lookup no longer matters
 			ex, sent := newCancelStepsExchange(t, []cancelStep{
 				lookup("/fapi/v1/algoOrder", map[string]string{"algoId": "77"}, `{"code":-1002,"msg":"Not authorised."}`),
+				{http.MethodDelete, "/fapi/v1/batchOrders", map[string]string{"orderIdList": "[77,77]"}, `[{"orderId":77,"symbol":"BTCUSDT","status":"CANCELED"},{"code":-2011,"msg":"Unknown order sent."}]`},
+			})
+			resp, err := ex.CancelBatchOrders(t.Context(), []order.Cancel{
+				{AssetType: asset.USDTMarginedFutures, Pair: currency.NewBTCUSDT(), OrderID: "77"},
+				{AssetType: asset.USDTMarginedFutures, Pair: currency.NewBTCUSDT(), Type: order.Limit, OrderID: "77"},
+			})
+			require.NoError(t, err, "CancelBatchOrders must not error")
+			assert.Equal(t, map[string]string{"77": "CANCELED"}, resp.Status, "CancelBatchOrders should report the order cancelled")
+			assert.Equal(t, 2, sent(), "CancelBatchOrders should send the expected requests")
+		})
+
+		t.Run("ID of an order and an algo order beside a cancellation of the same text", func(t *testing.T) {
+			t.Parallel()
+			// The other entry's cancellation, keyed by the same text, must not hide the refusal
+			ex, sent := newCancelStepsExchange(t, []cancelStep{
+				lookup("/fapi/v1/algoOrder", map[string]string{"algoId": "77"}, algo(77, "gct-algo")),
+				lookup("/fapi/v1/order", map[string]string{"orderId": "77"}, `{"orderId":77,"symbol":"BTCUSDT","status":"NEW","clientOrderId":"gct-order","price":"3000","origQty":"0.01","executedQty":"0","type":"LIMIT","side":"BUY","time":1791284980615,"updateTime":1791284980615}`),
 				{http.MethodDelete, "/fapi/v1/batchOrders", map[string]string{"orderIdList": "[77]"}, `[{"orderId":77,"symbol":"BTCUSDT","status":"CANCELED"}]`},
 			})
 			resp, err := ex.CancelBatchOrders(t.Context(), []order.Cancel{
 				{AssetType: asset.USDTMarginedFutures, Pair: currency.NewBTCUSDT(), OrderID: "77"},
 				{AssetType: asset.USDTMarginedFutures, Pair: currency.NewBTCUSDT(), Type: order.Limit, OrderID: "77"},
 			})
-			require.ErrorIs(t, err, errAPIResponse, "CancelBatchOrders must return the failed lookup")
+			require.ErrorIs(t, err, errAmbiguousOrderID, "CancelBatchOrders must return the refusal")
 			require.NotNil(t, resp, "CancelBatchOrders must return each entry's outcome")
-			assert.Contains(t, resp.Status["77"], "Not authorised.", "CancelBatchOrders should report the failed lookup")
-			assert.Equal(t, 2, sent(), "CancelBatchOrders should send the expected requests")
+			assert.Contains(t, resp.Status["77"], "the algo order as algo-77", "CancelBatchOrders should report the refusal")
+			assert.Equal(t, 3, sent(), "CancelBatchOrders should send the expected requests")
 		})
 
 		// A batch with an entry naming an algo order, by an algo order ID, a USDⓈ-M stop type or an untagged ID its lookup
@@ -15245,7 +17187,9 @@ func TestCancelBatchOrders(t *testing.T) {
 			entries []order.Cancel
 			steps   []cancelStep
 			exp     map[string]string
-			refused string // the entry refused for naming both an order and an algo order
+			// Why entry 77 alone is not cancelled, and what its status says
+			err    error
+			errMsg string
 		}{
 			{
 				name:    "algo ID named twice",
@@ -15267,6 +17211,25 @@ func TestCancelBatchOrders(t *testing.T) {
 				name:    "client algo ID sent beside another algo order's algo ID",
 				entries: []order.Cancel{{OrderID: "77", ClientOrderID: "other-algo"}, {ClientOrderID: "other-algo"}},
 				steps: []cancelStep{
+					lookup("/fapi/v1/algoOrder", map[string]string{"algoId": "77", "clientAlgoId": ""}, algo(77, "gct-algo")),
+					lookup("/fapi/v1/algoOrder", map[string]string{"algoId": "", "clientAlgoId": "other-algo"}, algo(78, "other-algo")),
+					lookup("/fapi/v1/order", map[string]string{"orderId": "", "origClientOrderId": "other-algo"}, notFound),
+				},
+			},
+			{
+				name:    "order by both its IDs, its order ID an algo order's",
+				entries: []order.Cancel{{OrderID: "77", ClientOrderID: "gct-order"}},
+				steps: []cancelStep{
+					lookup("/fapi/v1/algoOrder", map[string]string{"algoId": "77", "clientAlgoId": ""}, algo(77, "gct-algo")),
+					{http.MethodDelete, "/fapi/v1/batchOrders", map[string]string{"orderIdList": "[77]"}, `[{"orderId":77,"clientOrderId":"gct-order","symbol":"BTCUSDT","status":"CANCELED"}]`},
+				},
+				exp: map[string]string{"77": "CANCELED"},
+			},
+			{
+				name:    "algo ID after an order's entry with both its IDs, its order ID the same",
+				entries: []order.Cancel{{OrderID: "77", ClientOrderID: "gct-order"}, {OrderID: "77"}},
+				steps: []cancelStep{
+					lookup("/fapi/v1/algoOrder", map[string]string{"algoId": "77", "clientAlgoId": ""}, algo(77, "gct-algo")),
 					lookup("/fapi/v1/algoOrder", map[string]string{"algoId": "77", "clientAlgoId": ""}, algo(77, "gct-algo")),
 					lookup("/fapi/v1/order", map[string]string{"orderId": "77", "origClientOrderId": ""}, notFound),
 				},
@@ -15296,8 +17259,23 @@ func TestCancelBatchOrders(t *testing.T) {
 					lookup("/fapi/v1/algoOrder", map[string]string{"algoId": "1"}, notFound),
 					{http.MethodDelete, "/fapi/v1/batchOrders", map[string]string{"orderIdList": "[1]"}, `[{"orderId":1,"symbol":"BTCUSDT","status":"CANCELED"}]`},
 				},
-				exp:     map[string]string{"1": "CANCELED"},
-				refused: "77",
+				exp:    map[string]string{"1": "CANCELED"},
+				err:    errAmbiguousOrderID,
+				errMsg: "the algo order as algo-77",
+			},
+			{
+				// The ID may still be an order's too, so neither kind is cancelled by it
+				name:    "ID of an algo order whose order lookup fails",
+				entries: []order.Cancel{{OrderID: "77"}, {OrderID: "1"}},
+				steps: []cancelStep{
+					lookup("/fapi/v1/algoOrder", map[string]string{"algoId": "77"}, algo(77, "gct-algo")),
+					lookup("/fapi/v1/order", map[string]string{"orderId": "77"}, `{"code":-1002,"msg":"Not authorised."}`),
+					lookup("/fapi/v1/algoOrder", map[string]string{"algoId": "1"}, notFound),
+					{http.MethodDelete, "/fapi/v1/batchOrders", map[string]string{"orderIdList": "[1]"}, `[{"orderId":1,"symbol":"BTCUSDT","status":"CANCELED"}]`},
+				},
+				exp:    map[string]string{"1": "CANCELED"},
+				err:    errAPIResponse,
+				errMsg: "error fetching order: ",
 			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -15311,11 +17289,11 @@ func TestCancelBatchOrders(t *testing.T) {
 				case tc.exp == nil:
 					assert.ErrorIs(t, err, common.ErrFunctionNotSupported, "CancelBatchOrders should refuse the batch naming an algo order")
 					assert.Nil(t, resp, "CancelBatchOrders should return no response for the refused batch")
-				case tc.refused != "":
-					require.ErrorIs(t, err, errAmbiguousOrderID, "CancelBatchOrders must refuse the ID")
+				case tc.err != nil:
+					require.ErrorIs(t, err, tc.err, "CancelBatchOrders must return why it did not cancel the entry")
 					require.NotNil(t, resp, "CancelBatchOrders must return each entry's outcome")
-					assert.Contains(t, resp.Status[tc.refused], "the algo order as algo-77", "CancelBatchOrders should report the refusal")
-					delete(resp.Status, tc.refused)
+					assert.Contains(t, resp.Status["77"], tc.errMsg, "CancelBatchOrders should report why it did not cancel the entry")
+					delete(resp.Status, "77")
 					assert.Equal(t, tc.exp, resp.Status, "CancelBatchOrders should report each entry's outcome")
 				default:
 					require.NoError(t, err, "CancelBatchOrders must not error")
@@ -15479,12 +17457,13 @@ func TestCancelBatchOrders(t *testing.T) {
 				exp: map[string]string{"gct-order": "CANCELED"},
 			},
 			{
-				// The lookup goes by the order ID, so a second lookup that could fail and report the order otherwise is
-				// not sent
+				// Each entry has a lookup of its own, as an algo order counts only with both of its IDs, but the second's
+				// failure does not hide the order's cancellation
 				name: "COIN-M stop's order ID named twice with different client order IDs", a: asset.CoinMarginedFutures, pair: testCoinMarginedFuturesPair,
 				entries: []order.Cancel{{Type: order.StopMarket, OrderID: "77", ClientOrderID: "gct-first"}, {Type: order.StopMarket, OrderID: "77", ClientOrderID: "gct-second"}},
 				steps: []cancelStep{
 					noAlgoOrder("/dapi/v1/algoOrder", map[string]string{"algoId": "77", "clientAlgoId": ""}),
+					{http.MethodGet, "/dapi/v1/algoOrder", map[string]string{"algoId": "77", "clientAlgoId": ""}, `{"code":-1002,"msg":"Not authorised."}`},
 					{http.MethodDelete, "/dapi/v1/batchOrders", map[string]string{"orderIdList": "[77,77]"}, `[{"orderId":77,"symbol":"BTCUSD_PERP","status":"CANCELED"},` + unknownOrder + `]`},
 				},
 				exp: map[string]string{"77": "CANCELED"},
@@ -15683,13 +17662,14 @@ func TestCancelBatchOrders(t *testing.T) {
 			// Statuses are keyed by the parsed order ID, as the entries cancelled are
 			ex, sent := newCancelStepsExchange(t, []cancelStep{
 				{http.MethodGet, "/fapi/v1/algoOrder", map[string]string{"algoId": "7"}, `{"code":-1002,"msg":"Not authorised."}`},
+				{http.MethodDelete, "/fapi/v1/batchOrders", map[string]string{"orderIdList": "[7]"}, `[` + unknownOrder + `]`},
 			})
 			resp, err := ex.CancelBatchOrders(t.Context(), []order.Cancel{{AssetType: asset.USDTMarginedFutures, Pair: currency.NewBTCUSDT(), OrderID: "0007"}})
 			assert.ErrorIs(t, err, errAPIResponse, "CancelBatchOrders should return the failed lookup")
 			require.NotNil(t, resp, "CancelBatchOrders must return each entry's outcome")
 			assert.Len(t, resp.Status, 1, "CancelBatchOrders should report the entry once")
 			assert.Contains(t, resp.Status["7"], "Not authorised.", "CancelBatchOrders should key the failed lookup by the parsed order ID")
-			assert.Equal(t, 1, sent(), "CancelBatchOrders should send the lookup alone")
+			assert.Equal(t, 2, sent(), "CancelBatchOrders should send the lookup and the cancellation")
 		})
 
 		t.Run("COIN-M stop whose ID cannot be parsed sharing its text with a client order ID whose lookup fails", func(t *testing.T) {
@@ -16361,13 +18341,30 @@ func TestRecordBatchStatuses(t *testing.T) {
 
 func TestGetAccountFundingHistory(t *testing.T) {
 	t.Parallel()
+	const refused = `{"code":-1121,"msg":"Invalid symbol."}`
+	deposits, withdrawals := "/sapi/v1/capital/deposit/hisrec", "/sapi/v1/capital/withdraw/history"
+	for name, steps := range map[string][]cancelStep{
+		"deposits refused":    {{http.MethodGet, deposits, nil, refused}},
+		"withdrawals refused": {{http.MethodGet, deposits, nil, `[]`}, {http.MethodGet, withdrawals, nil, refused}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ex, sent := newCancelStepsExchange(t, steps)
+			_, err := ex.GetAccountFundingHistory(t.Context())
+			require.ErrorIs(t, err, currency.ErrPairNotFound, "GetAccountFundingHistory must return Binance's refusal")
+			assert.Equal(t, len(steps), sent(), "GetAccountFundingHistory should stop at the refused request")
+		})
+	}
 	t.Run("pages", func(t *testing.T) {
 		t.Parallel()
 		prefixes := map[string]string{"/sapi/v1/capital/deposit/hisrec": "deposit-", "/sapi/v1/capital/withdraw/history": "withdrawal-"}
+		var mu sync.Mutex
 		var requests []string
 		ex := newTestServerExchange(t, func(w http.ResponseWriter, r *http.Request) {
 			offset := r.URL.Query().Get("offset")
+			mu.Lock()
 			requests = append(requests, prefixes[r.URL.Path]+offset)
+			mu.Unlock()
 			// The second page lists the first's last transfer again, completed since
 			first, last, status := 0, fundingHistoryPageLimit-1, 0
 			if offset != "" {
@@ -16382,6 +18379,8 @@ func TestGetAccountFundingHistory(t *testing.T) {
 		})
 		result, err := ex.GetAccountFundingHistory(t.Context())
 		require.NoError(t, err, "GetAccountFundingHistory must not error")
+		mu.Lock()
+		defer mu.Unlock()
 		assert.Equal(t, []string{"deposit-", "deposit-1000", "withdrawal-", "withdrawal-1000"}, requests, "GetAccountFundingHistory should request each history until a page is not full")
 		require.Len(t, result, 2*(fundingHistoryPageLimit+1), "GetAccountFundingHistory must return each transfer once")
 		for i := range result {
@@ -16682,6 +18681,24 @@ func TestWithdrawCryptocurrencyFunds(t *testing.T) {
 	t.Parallel()
 	_, err := e.WithdrawCryptocurrencyFunds(t.Context(), nil)
 	require.ErrorIs(t, err, withdraw.ErrRequestCannotBeNil, "WithdrawCryptocurrencyFunds must reject a nil request")
+	t.Run("address tag and refusal", func(t *testing.T) {
+		t.Parallel()
+		params := map[string]string{"coin": "XRP", "network": "XRP", "address": "rEb8TK3gBgk5auZkwc6sHnwrGVJH8DuaLh", "addressTag": "104505392", "amount": "25", "withdrawOrderId": "gct-withdrawal-2"}
+		ex, sent := newCancelStepsExchange(t, []cancelStep{
+			{http.MethodPost, "/sapi/v1/capital/withdraw/apply", params, `{"id":"7213fea8e94b4a5593d507237e5a555b"}`},
+			{http.MethodPost, "/sapi/v1/capital/withdraw/apply", params, `{"code":-4026,"msg":"User has insufficient balance"}`},
+		})
+		req := &withdraw.Request{
+			Exchange: ex.Name, Currency: currency.XRP, Amount: 25, Type: withdraw.Crypto, ClientOrderID: "gct-withdrawal-2",
+			Crypto: withdraw.CryptoRequest{Address: "rEb8TK3gBgk5auZkwc6sHnwrGVJH8DuaLh", AddressTag: "104505392", Chain: "XRP"},
+		}
+		_, err := ex.WithdrawCryptocurrencyFunds(t.Context(), req)
+		require.NoError(t, err, "WithdrawCryptocurrencyFunds must not error")
+		var refusal *APIError
+		_, err = ex.WithdrawCryptocurrencyFunds(t.Context(), req)
+		require.ErrorAs(t, err, &refusal, "WithdrawCryptocurrencyFunds must return Binance's refusal")
+		assert.Equal(t, 2, sent(), "WithdrawCryptocurrencyFunds should send each withdrawal")
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.WithdrawCryptocurrencyFunds(t.Context(), &withdraw.Request{
@@ -16706,6 +18723,21 @@ func TestWithdrawCryptocurrencyFunds(t *testing.T) {
 
 func TestGetWithdrawalsHistory(t *testing.T) {
 	t.Parallel()
+	t.Run("transaction ID and refusal", func(t *testing.T) {
+		t.Parallel()
+		params := map[string]string{"coin": "ETH"}
+		ex, sent := newCancelStepsExchange(t, []cancelStep{
+			{http.MethodGet, "/sapi/v1/capital/withdraw/history", params, `[{"id":"b6ae22b3aa844210a7041aee7589627c","coin":"ETH","txId":"0xb5ef8c13b968a406cc62a93a8bd80f9e9a906ef1b3fcf20a2e48573c17659268"}]`},
+			{http.MethodGet, "/sapi/v1/capital/withdraw/history", params, `{"code":-1121,"msg":"Invalid symbol."}`},
+		})
+		result, err := ex.GetWithdrawalsHistory(t.Context(), currency.ETH, asset.Spot)
+		require.NoError(t, err, "GetWithdrawalsHistory must not error")
+		require.Len(t, result, 1, "GetWithdrawalsHistory must return the withdrawal")
+		assert.Equal(t, "0xb5ef8c13b968a406cc62a93a8bd80f9e9a906ef1b3fcf20a2e48573c17659268", result[0].CryptoTxID, "GetWithdrawalsHistory should return the withdrawal's transaction ID")
+		_, err = ex.GetWithdrawalsHistory(t.Context(), currency.ETH, asset.Spot)
+		require.ErrorIs(t, err, currency.ErrPairNotFound, "GetWithdrawalsHistory must return Binance's refusal")
+		assert.Equal(t, 2, sent(), "GetWithdrawalsHistory should send each request")
+	})
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetWithdrawalsHistory(t.Context(), currency.ETH, asset.Spot)
 	require.NoError(t, err, "GetWithdrawalsHistory must not error")
@@ -18359,6 +20391,9 @@ func TestLatestFundingRate(t *testing.T) {
 		t.Parallel()
 		ex := new(Exchange)
 		require.NoError(t, ex.CurrencyPairs.StorePairs(asset.USDTMarginedFutures, currency.Pairs{btcusdt}, false), "StorePairs must not error")
+		// The first match indexes the pairs, so the symbol is still found once they are gone
+		_, err := ex.MatchSymbolWithAvailablePairs("BTCUSDT", asset.USDTMarginedFutures, true)
+		require.NoError(t, err, "MatchSymbolWithAvailablePairs must not error")
 		ex.CurrencyPairs.Pairs = nil
 		result, ok, err := ex.latestFundingRate(&fundingrate.LatestRateRequest{Asset: asset.USDTMarginedFutures}, "BTCUSDT", -0.0000349, next, checked, intervals)
 		require.ErrorIs(t, err, currency.ErrPairManagerNotInitialised, "latestFundingRate must return the error checking the pair")
@@ -18469,7 +20504,7 @@ func TestIsDeliveryDate(t *testing.T) {
 	}
 }
 
-func TestGetCollateralMode(t *testing.T) { //nolint:tparallel // the rejections run in order before the GetCollateralMode request
+func TestGetCollateralMode(t *testing.T) {
 	t.Parallel()
 	// The rejections run first, in order, so the GetCollateralMode request below also checks they leave nothing behind
 	for _, a := range []asset.Item{asset.Spot, asset.Margin, asset.CoinMarginedFutures, asset.Options} {
@@ -18478,6 +20513,20 @@ func TestGetCollateralMode(t *testing.T) { //nolint:tparallel // the rejections 
 			require.ErrorIsf(t, err, asset.ErrNotSupported, "GetCollateralMode must reject %s", a)
 		})
 	}
+	t.Run("Single-Asset Mode and refusal", func(t *testing.T) {
+		t.Parallel()
+		ex, sent := newCancelStepsExchange(t, []cancelStep{
+			{http.MethodGet, "/fapi/v1/multiAssetsMargin", nil, `{"multiAssetsMargin":false}`},
+			{http.MethodGet, "/fapi/v1/multiAssetsMargin", nil, `{"code":-1121,"msg":"Invalid symbol."}`},
+		})
+		mode, err := ex.GetCollateralMode(t.Context(), asset.USDTMarginedFutures)
+		require.NoError(t, err, "GetCollateralMode must not error")
+		assert.Equal(t, collateral.SingleMode, mode, "GetCollateralMode should return Single-Asset Mode")
+		mode, err = ex.GetCollateralMode(t.Context(), asset.USDTMarginedFutures)
+		require.ErrorIs(t, err, currency.ErrPairNotFound, "GetCollateralMode must return Binance's refusal")
+		assert.Equal(t, collateral.UnknownMode, mode, "GetCollateralMode should return no mode for a refused request")
+		assert.Equal(t, 2, sent(), "GetCollateralMode should send each request")
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetCollateralMode(t.Context(), asset.USDTMarginedFutures)
@@ -18631,6 +20680,31 @@ func TestChangePositionMargin(t *testing.T) {
 	require.ErrorIs(t, err, errMarginAmountRequired, "ChangePositionMargin must reject an unchanged margin")
 	_, err = new(Exchange).ChangePositionMargin(t.Context(), &margin.PositionChangeRequest{Pair: currency.NewBTCUSDT(), Asset: asset.USDTMarginedFutures, MarginType: margin.Isolated, OriginalAllocatedMargin: 10, NewAllocatedMargin: 15})
 	require.ErrorIs(t, err, currency.ErrPairManagerNotInitialised, "ChangePositionMargin must return the error changing the margin")
+	for _, tc := range []struct {
+		a      asset.Item
+		pair   currency.Pair
+		path   string
+		symbol string
+	}{
+		{asset.USDTMarginedFutures, currency.NewBTCUSDT(), "/fapi/v1/positionMargin", "BTCUSDT"},
+		{asset.CoinMarginedFutures, testCoinMarginedFuturesPair, "/dapi/v1/positionMargin", "BTCUSD_PERP"},
+	} {
+		t.Run(tc.a.String()+" request", func(t *testing.T) {
+			t.Parallel()
+			ex, sent := newCancelStepsExchange(t, []cancelStep{
+				{http.MethodPost, tc.path, map[string]string{"symbol": tc.symbol, "positionSide": "LONG", "amount": "5", "type": "1"}, `{"code":200,"msg":"Successfully modify position margin.","amount":5,"type":1}`},
+				{http.MethodPost, tc.path, map[string]string{"symbol": tc.symbol, "positionSide": "LONG", "amount": "4", "type": "2"}, `{"code":-4051,"msg":"Isolated balance insufficient."}`},
+			})
+			req := &margin.PositionChangeRequest{Pair: tc.pair, Asset: tc.a, MarginType: margin.Isolated, MarginSide: "long", OriginalAllocatedMargin: 10, NewAllocatedMargin: 15}
+			_, err := ex.ChangePositionMargin(t.Context(), req)
+			require.NoError(t, err, "ChangePositionMargin must not error")
+			req.NewAllocatedMargin = 6
+			var refusal *APIError
+			_, err = ex.ChangePositionMargin(t.Context(), req)
+			require.ErrorAs(t, err, &refusal, "ChangePositionMargin must return Binance's refusal")
+			assert.Equal(t, 2, sent(), "ChangePositionMargin should send each change")
+		})
+	}
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	ensureTradablePairs(t)
@@ -19667,31 +21741,89 @@ func TestPagedOrderHistory(t *testing.T) {
 	assert.Equal(t, []testOrder{{1, now}}, got, "pagedOrderHistory should return the orders up to now")
 	assert.Equal(t, []window{{now.Add(-time.Hour).Truncate(time.Millisecond), now.Add(23 * time.Hour).Truncate(time.Millisecond)}}, requests, "pagedOrderHistory should request no span starting after now")
 
+	t.Run("orders dated after now", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name    string
+			end     time.Duration   // from now, none when zero
+			latency time.Duration   // time each reply takes
+			orders  []time.Duration // from now
+		}{
+			{"start alone, one on a full page", 0, 0, []time.Duration{-time.Hour, 800 * time.Millisecond}},
+			{"start alone, a full page of them", 0, 0, []time.Duration{-time.Hour, 700 * time.Millisecond, 800 * time.Millisecond}},
+			{"start alone, more than a page of them", 0, 300 * time.Millisecond, []time.Duration{-time.Hour, 700 * time.Millisecond, 800 * time.Millisecond, 800 * time.Millisecond}},
+			{"end after now, one on a full page", time.Hour, 0, []time.Duration{-time.Hour, 800 * time.Millisecond}},
+			{"end after now, a full page of them", time.Hour, 0, []time.Duration{-time.Hour, 700 * time.Millisecond, 800 * time.Millisecond}},
+			{"end after now, more than a page of them", time.Hour, 300 * time.Millisecond, []time.Duration{-time.Hour, 700 * time.Millisecond, 800 * time.Millisecond, 800 * time.Millisecond}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				synctest.Test(t, func(t *testing.T) {
+					// The bubble's clock starts on a whole second, and orders are dated and requested in whole milliseconds
+					time.Sleep(300 * time.Microsecond)
+					now := time.Now().Truncate(time.Millisecond)
+					var end time.Time
+					if tc.end != 0 {
+						end = now.Add(tc.end)
+					}
+					orders := make([]testOrder, len(tc.orders))
+					for i, d := range tc.orders {
+						orders[i] = testOrder{uint64(i) + 1, now.Add(d)}
+					}
+					var requests int
+					got, err := pagedOrderHistory(now.Add(-2*time.Hour), end, 0, 24*time.Hour, 2, func(_ uint64, from, to time.Time) ([]testOrder, error) {
+						requests++
+						require.LessOrEqual(t, requests, 10, "pagedOrderHistory must stop requesting")
+						assert.Equal(t, from.Truncate(time.Millisecond), from, "pagedOrderHistory should request each page from a whole millisecond")
+						if err := common.StartEndTimeCheck(from, to); err != nil {
+							return nil, err
+						}
+						time.Sleep(tc.latency)
+						var page []testOrder
+						for _, o := range orders {
+							if len(page) < 2 && !o.time.Before(from) && !o.time.After(to) {
+								page = append(page, o)
+							}
+						}
+						return page, nil
+					}, timeOf, idOf)
+					require.NoError(t, err, "pagedOrderHistory must request no page starting after now")
+					assert.Equal(t, orders, got, "pagedOrderHistory should return the orders dated after now")
+				})
+			})
+		}
+	})
+
 	t.Run("start alone", func(t *testing.T) {
 		t.Parallel()
 		for _, tc := range []struct {
 			name     string
 			start    time.Duration // from now
+			maxSpan  time.Duration
 			requests [][2]time.Duration
 			err      error
 		}{
-			{name: "paged up to now", start: -50 * time.Hour, requests: [][2]time.Duration{{-50 * time.Hour, -26 * time.Hour}, {-26 * time.Hour, -2 * time.Hour}, {-2 * time.Hour, 0}}},
-			{name: "at now", requests: [][2]time.Duration{{}}},
+			{name: "paged up to now without a longest span", start: -50 * time.Hour, requests: [][2]time.Duration{{-50 * time.Hour, defaultRecvWindow}}},
+			{name: "span ending just after now", start: 2*time.Second - 24*time.Hour, maxSpan: 24 * time.Hour, requests: [][2]time.Duration{{2*time.Second - 24*time.Hour, 0}, {0, defaultRecvWindow}}},
+			{name: "paged up to now", start: -50 * time.Hour, maxSpan: 24 * time.Hour, requests: [][2]time.Duration{{-50 * time.Hour, -26 * time.Hour}, {-26 * time.Hour, -2 * time.Hour}, {-2 * time.Hour, defaultRecvWindow}}},
+			{name: "at now", maxSpan: 24 * time.Hour, requests: [][2]time.Duration{{0, defaultRecvWindow}}},
 			{name: "after now", start: 1, err: common.ErrStartAfterTimeNow},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
 				synctest.Test(t, func(t *testing.T) {
-					time.Sleep(250 * time.Millisecond) // The bubble's clock starts on a whole second
-					now := time.Now()
+					// The bubble's clock starts on a whole second, and the requests' times are cut to whole milliseconds
+					time.Sleep(250*time.Millisecond + 300*time.Microsecond)
+					startTime := time.Now().Add(tc.start)
+					now := time.Now().Truncate(time.Millisecond)
 					var requests [][2]time.Duration
-					got, err := pagedOrderHistory(now.Add(tc.start), time.Time{}, 0, 24*time.Hour, 2, func(_ uint64, from, to time.Time) ([]testOrder, error) {
+					got, err := pagedOrderHistory(startTime, time.Time{}, 0, tc.maxSpan, 2, func(_ uint64, from, to time.Time) ([]testOrder, error) {
 						requests = append(requests, [2]time.Duration{from.Sub(now), to.Sub(now)})
 						require.LessOrEqual(t, len(requests), len(tc.requests), "pagedOrderHistory must stop requesting")
 						return []testOrder{{uint64(len(requests)), from}}, nil
 					}, timeOf, idOf)
 					assert.ErrorIs(t, err, tc.err, "pagedOrderHistory should return the expected error")
-					assert.Equal(t, tc.requests, requests, "pagedOrderHistory should request the time up to now")
+					assert.Equal(t, tc.requests, requests, "pagedOrderHistory should request the time up to a receive window past now, as Binance's clock may be ahead")
 					var exp []testOrder
 					for i, w := range tc.requests {
 						exp = append(exp, testOrder{uint64(i) + 1, now.Add(w[0])})
@@ -19703,20 +21835,26 @@ func TestPagedOrderHistory(t *testing.T) {
 	})
 
 	// A spot history longer than Binance's 24 hours is requested in spans it accepts
+	var mu sync.Mutex
 	var spans []time.Duration
 	ex := newTestServerExchange(t, func(w http.ResponseWriter, r *http.Request) {
 		startTime, err := strconv.ParseInt(r.URL.Query().Get("startTime"), 10, 64)
 		assert.NoError(t, err, "startTime should be a number")
 		endTime, err := strconv.ParseInt(r.URL.Query().Get("endTime"), 10, 64)
 		assert.NoError(t, err, "endTime should be a number")
+		mu.Lock()
 		spans = append(spans, time.Duration(endTime-startTime)*time.Millisecond)
+		mu.Unlock()
 		_, err = w.Write([]byte("[]"))
 		assert.NoError(t, err, "Write should not error")
 	})
 	_, err = ex.GetOrderHistory(t.Context(), &order.MultiOrderRequest{AssetType: asset.Spot, Pairs: currency.Pairs{currency.NewBTCUSDT()}, Type: order.AnyType, Side: order.AnySide, StartTime: start, EndTime: start.Add(50 * time.Hour)})
 	require.NoError(t, err, "GetOrderHistory must not error")
-	require.Len(t, spans, 3, "GetOrderHistory must request three spans")
-	for _, span := range spans {
+	mu.Lock()
+	requested := slices.Clone(spans)
+	mu.Unlock()
+	require.Len(t, requested, 3, "GetOrderHistory must request three spans")
+	for _, span := range requested {
 		assert.LessOrEqual(t, span, spotOrderHistorySpan, "GetOrderHistory should request spans Binance accepts")
 	}
 
@@ -19791,17 +21929,23 @@ func TestFilterOrders(t *testing.T) {
 		{order.Stop, order.AnySide, []string{"1", "2"}},
 		{order.TakeProfit, order.AnySide, []string{"3", "4"}},
 		{order.TakeProfit, order.Sell, []string{"3"}},
+		{order.TakeProfit, order.Ask, []string{"3"}},
 		{order.StopLimit, order.AnySide, []string{"1"}},
 		{order.Limit, order.AnySide, []string{"6"}},
 		{order.AnyType, order.AnySide, []string{"1", "2", "3", "4", "5", "6"}},
+		{order.AnyType, order.Buy, []string{"4"}},
+		{order.AnyType, order.Bid, []string{"4"}},
+		{order.AnyType, order.Long, []string{"4"}},
+		{order.AnyType, order.Sell, []string{"1", "2", "3", "5", "6"}},
+		{order.AnyType, order.Ask, []string{"1", "2", "3", "5", "6"}},
+		{order.AnyType, order.Short, []string{"1", "2", "3", "5", "6"}},
+		{order.AnyType, order.ClosePosition, []string{}},
 	} {
 		t.Run(tc.orderType.String()+" "+tc.side.String(), func(t *testing.T) {
-			got := e.filterOrders(&order.MultiOrderRequest{Type: tc.orderType, Side: tc.side}, orders)
-			ids := make([]string, len(got))
-			for i := range got {
-				ids[i] = got[i].OrderID
-			}
-			assert.Equalf(t, tc.exp, ids, "filterOrders should keep the %s %s orders", tc.orderType, tc.side)
+			req := order.MultiOrderRequest{Type: tc.orderType, Side: tc.side}
+			got := e.filterOrders(&req, orders)
+			assert.Equalf(t, tc.exp, orderIDs(got), "filterOrders should keep the %s %s orders", tc.orderType, tc.side)
+			assert.Equal(t, order.MultiOrderRequest{Type: tc.orderType, Side: tc.side}, req, "filterOrders should leave the request as given")
 		})
 	}
 	assert.Len(t, orders, 6, "filterOrders should leave the listed orders alone")
@@ -19815,12 +21959,46 @@ func TestFilterOrders(t *testing.T) {
 		assert.Equal(t, []order.Detail{{OrderID: "1"}, {OrderID: "2", Pair: pair}}, listed, "filterOrders should leave the listed orders alone")
 	})
 
+	t.Run("requested times beside a side", func(t *testing.T) {
+		t.Parallel()
+		start := time.UnixMilli(1791300000000)
+		listed := []order.Detail{
+			{OrderID: "1", Side: order.Sell, Date: start.Add(-time.Hour)},
+			{OrderID: "2", Side: order.Sell, Date: start.Add(time.Minute)},
+			{OrderID: "3", Side: order.Sell, Date: start.Add(2 * time.Hour)},
+			{OrderID: "4", Side: order.Buy, Date: start.Add(time.Minute)},
+		}
+		got := e.filterOrders(&order.MultiOrderRequest{Type: order.AnyType, Side: order.Ask, StartTime: start, EndTime: start.Add(time.Hour)}, listed)
+		assert.Equal(t, []string{"2"}, orderIDs(got), "filterOrders should keep the side's orders of the requested times")
+	})
+
 	t.Run("an empty pair", func(t *testing.T) {
 		t.Parallel()
 		listed := []order.Detail{{OrderID: "1"}, {OrderID: "2", Pair: currency.NewBTCUSDT()}}
 		got := e.filterOrders(&order.MultiOrderRequest{Type: order.AnyType, Side: order.AnySide, Pairs: currency.Pairs{currency.EMPTYPAIR}}, listed)
 		assert.Equal(t, order.FilteredOrders(listed), got, "filterOrders should keep every order for the empty pair an RPC request names every pair with")
 	})
+
+	// Spot trailing stops are stop loss orders with a trailing delta, while the futures have a trailing stop order type
+	trailing := []order.Detail{
+		{OrderID: "1", AssetType: asset.Spot, Type: order.StopLimit},
+		{OrderID: "2", AssetType: asset.Spot, Type: order.TrailingStop},
+		{OrderID: "3", AssetType: asset.Spot, Type: order.TrailingStopLimit},
+		{OrderID: "4", AssetType: asset.USDTMarginedFutures, Type: order.TrailingStop},
+	}
+	for orderType, exp := range map[order.Type][]string{
+		order.Stop:              {"1", "2", "3"},
+		order.StopLimit:         {"1"},
+		order.TrailingStop:      {"2", "4"},
+		order.TrailingStopLimit: {"3"},
+		order.TakeProfit:        {},
+	} {
+		t.Run("trailing stops for "+orderType.String(), func(t *testing.T) {
+			t.Parallel()
+			got := e.filterOrders(&order.MultiOrderRequest{Type: orderType, Side: order.AnySide}, trailing)
+			assert.Equal(t, exp, orderIDs(got), "filterOrders should keep the orders the type covers")
+		})
+	}
 }
 
 func TestKlineCandles(t *testing.T) {
@@ -20002,6 +22180,37 @@ func TestGetFuturesPositionOrders(t *testing.T) {
 		}
 	})
 
+	start = start.Truncate(time.Millisecond)
+	end := start.Add(time.Hour)
+	for _, tc := range []struct {
+		a              asset.Item
+		pair           currency.Pair
+		api            string
+		symbol         string
+		positionParams map[string]string
+	}{
+		{asset.USDTMarginedFutures, currency.NewBTCUSDT(), "/fapi", "BTCUSDT", map[string]string{"symbol": "BTCUSDT"}},
+		{asset.CoinMarginedFutures, coinmPair, "/dapi", "BTCUSD_PERP", map[string]string{"pair": "BTCUSD"}},
+	} {
+		t.Run(tc.a.String()+" window and refusal", func(t *testing.T) {
+			t.Parallel()
+			positions := map[string]string{"/fapi": "/fapi/v2/positionRisk", "/dapi": "/dapi/v1/positionRisk"}[tc.api]
+			window := map[string]string{"symbol": tc.symbol, "startTime": strconv.FormatInt(start.UnixMilli(), 10), "endTime": strconv.FormatInt(end.UnixMilli(), 10)}
+			ex, sent := newCancelStepsExchange(t, []cancelStep{
+				{http.MethodGet, positions, tc.positionParams, `[]`},
+				{http.MethodGet, tc.api + "/v1/allOrders", window, `[]`},
+				{http.MethodGet, positions, tc.positionParams, `{"code":-1121,"msg":"Invalid symbol."}`},
+			})
+			req := &futures.PositionsRequest{Asset: tc.a, Pairs: currency.Pairs{tc.pair}, StartDate: start, EndDate: end}
+			_, err := ex.GetFuturesPositionOrders(t.Context(), req)
+			require.NoError(t, err, "GetFuturesPositionOrders must not error")
+			resp, err := ex.GetFuturesPositionOrders(t.Context(), req)
+			require.ErrorIs(t, err, currency.ErrPairNotFound, "GetFuturesPositionOrders must return Binance's refusal")
+			assert.Nil(t, resp, "GetFuturesPositionOrders should return no positions for a refused request")
+			assert.Equal(t, 3, sent(), "GetFuturesPositionOrders should send every expected request")
+		})
+	}
+
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
 		if mockTests {
@@ -20020,8 +22229,7 @@ func TestGetFuturesPositionOrders(t *testing.T) {
 }
 
 func TestPositionMarginType(t *testing.T) {
-	// Not parallel: the log config and hook CaptureLogs sets are process-wide
-	logged := testutils.CaptureLogs(t, t.Name()+" ")
+	// Not parallel: the logger captured is process-wide
 	ex := new(Exchange)
 	ex.Name = t.Name()
 	for _, tc := range []struct {
@@ -20039,12 +22247,13 @@ func TestPositionMarginType(t *testing.T) {
 		{asset.CoinMarginedFutures, testCoinMarginedFuturesPair, "isolated ", margin.Unknown, " coinmarginedfutures BTCUSD_PERP position: invalid margin type isolated "},
 	} {
 		t.Run(tc.a.String()+" "+subtestName(tc.marginType), func(t *testing.T) {
+			logged := logtest.CaptureText(t, ex.Name+" ")
 			assert.Equal(t, tc.exp, ex.positionMarginType(tc.a, tc.pair, tc.marginType), "positionMarginType should convert the margin type")
 			if tc.warning == "" {
 				assert.Empty(t, logged(), "positionMarginType should log nothing about a margin type it converts")
 				return
 			}
-			assert.Equal(t, []string{"[WARN] EXCHANGE " + ex.Name + tc.warning}, logged(), "positionMarginType should log the margin type it cannot convert")
+			assert.Equal(t, exchangeWarning(ex.Name+tc.warning), logged(), "positionMarginType should log the margin type it cannot convert")
 		})
 	}
 }
@@ -20440,7 +22649,7 @@ func TestIsMarginTypeAlreadySet(t *testing.T) {
 	}
 }
 
-func TestGetLeverage(t *testing.T) { //nolint:tparallel // the cases share e, so they run in order while the test runs in parallel
+func TestGetLeverage(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetLeverage(t.Context(), asset.USDTMarginedFutures, currency.EMPTYPAIR, margin.Unset, order.UnknownSide)
 	require.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "GetLeverage must reject an empty pair")
@@ -20449,6 +22658,32 @@ func TestGetLeverage(t *testing.T) { //nolint:tparallel // the cases share e, so
 		t.Run(a.String(), func(t *testing.T) {
 			_, err = e.GetLeverage(t.Context(), a, currency.NewBTCUSDT(), margin.Multi, order.UnknownSide)
 			require.ErrorIsf(t, err, asset.ErrNotSupported, "GetLeverage must reject %s, whose leverage Binance does not report", a)
+		})
+	}
+
+	for _, tc := range []struct {
+		a       asset.Item
+		pair    currency.Pair
+		path    string
+		params  map[string]string
+		replied string
+	}{
+		{asset.USDTMarginedFutures, currency.NewBTCUSDT(), "/fapi/v2/positionRisk", map[string]string{"symbol": "BTCUSDT"}, `[{"symbol":"BTCUSDT","leverage":"3"}]`},
+		// Binance lists the positions of each of the pair's contracts
+		{asset.CoinMarginedFutures, testCoinMarginedFuturesPair, "/dapi/v1/positionRisk", map[string]string{"pair": "BTCUSD"}, `[{"symbol":"BTCUSD_261225","leverage":"20"},{"symbol":"BTCUSD_PERP","leverage":"3"}]`},
+	} {
+		t.Run(tc.a.String()+" request", func(t *testing.T) {
+			t.Parallel()
+			ex, sent := newCancelStepsExchange(t, []cancelStep{
+				{http.MethodGet, tc.path, tc.params, tc.replied},
+				{http.MethodGet, tc.path, tc.params, `{"code":-1121,"msg":"Invalid symbol."}`},
+			})
+			leverage, err := ex.GetLeverage(t.Context(), tc.a, tc.pair, margin.Unset, order.UnknownSide)
+			require.NoError(t, err, "GetLeverage must not error")
+			assert.Equal(t, 3.0, leverage, "GetLeverage should return the symbol's leverage")
+			_, err = ex.GetLeverage(t.Context(), tc.a, tc.pair, margin.Unset, order.UnknownSide)
+			require.ErrorIs(t, err, currency.ErrPairNotFound, "GetLeverage must return Binance's refusal")
+			assert.Equal(t, 2, sent(), "GetLeverage should send each request")
 		})
 	}
 
@@ -20485,7 +22720,7 @@ func TestGetLeverage(t *testing.T) { //nolint:tparallel // the cases share e, so
 	}
 }
 
-func TestSetLeverage(t *testing.T) { //nolint:tparallel // the rejections, then the account's leverage changes, run in order
+func TestSetLeverage(t *testing.T) {
 	t.Parallel()
 	// The rejections run first, in order, so the SetLeverage calls below also check they leave nothing behind
 	for _, a := range []asset.Item{asset.Spot, asset.Options} {
@@ -20501,6 +22736,29 @@ func TestSetLeverage(t *testing.T) { //nolint:tparallel // the rejections, then 
 		t.Run(strconv.FormatFloat(amount, 'f', -1, 64), func(t *testing.T) {
 			err = e.SetLeverage(t.Context(), asset.USDTMarginedFutures, currency.NewBTCUSDT(), margin.Multi, amount, order.UnknownSide)
 			require.ErrorIsf(t, err, errInvalidLeverage, "SetLeverage must reject a leverage of %v", amount)
+		})
+	}
+
+	for _, tc := range []struct {
+		a      asset.Item
+		pair   currency.Pair
+		path   string
+		params map[string]string
+	}{
+		{asset.USDTMarginedFutures, currency.NewBTCUSDT(), "/fapi/v1/leverage", map[string]string{"symbol": "BTCUSDT", "leverage": "3"}},
+		{asset.CoinMarginedFutures, testCoinMarginedFuturesPair, "/dapi/v1/leverage", map[string]string{"symbol": "BTCUSD_PERP", "leverage": "3"}},
+		{asset.Margin, currency.NewBTCUSDT(), "/sapi/v1/margin/max-leverage", map[string]string{"maxLeverage": "3"}},
+	} {
+		t.Run(tc.a.String()+" request", func(t *testing.T) {
+			t.Parallel()
+			ex, sent := newCancelStepsExchange(t, []cancelStep{
+				{http.MethodPost, tc.path, tc.params, `{"leverage":3,"success":true}`},
+				{http.MethodPost, tc.path, tc.params, `{"code":-4028,"msg":"Leverage 3 is not valid"}`},
+			})
+			require.NoError(t, ex.SetLeverage(t.Context(), tc.a, tc.pair, margin.Unset, 3, order.UnknownSide), "SetLeverage must not error")
+			var refusal *APIError
+			require.ErrorAs(t, ex.SetLeverage(t.Context(), tc.a, tc.pair, margin.Unset, 3, order.UnknownSide), &refusal, "SetLeverage must return Binance's refusal")
+			assert.Equal(t, 2, sent(), "SetLeverage should send each change")
 		})
 	}
 
@@ -20808,6 +23066,12 @@ func TestCallsKeepOneAccount(t *testing.T) {
 		replies      []string // To the signed requests, in order
 		call         func(context.Context, *Exchange) error
 	}{
+		{name: "UpdateAccountBalances, behind the stream", replies: []string{`[{"asset":"USDT","updateTime":1791300000000}]`, `[{"asset":"USDT","updateTime":1791300000001}]`}, call: func(ctx context.Context, ex *Exchange) error {
+			ex.balanceRefresh.interval = time.Millisecond
+			ex.recordBalanceEvent(&accounts.Credentials{Key: "first", Secret: "secret"}, usdtm, time.UnixMilli(1791300000001), currency.USDT)
+			_, err := ex.UpdateAccountBalances(ctx, usdtm)
+			return err
+		}},
 		{name: "GetAccountFundingHistory", replies: []string{`[]`, `[]`}, call: func(ctx context.Context, ex *Exchange) error {
 			_, err := ex.GetAccountFundingHistory(ctx)
 			return err
@@ -20829,7 +23093,7 @@ func TestCallsKeepOneAccount(t *testing.T) {
 			return err
 		}},
 		{name: "CancelAllOrders, spot", websocketAPI: true, replies: []string{`[{"symbol":"BTCUSDT"}]`, `[]`}, call: cancelAll(asset.Spot, currency.EMPTYPAIR)},
-		{name: "CancelAllOrders, margin", replies: []string{`[{"symbol":"BTCUSDT"}]`, `[]`}, call: cancelAll(asset.Margin, currency.EMPTYPAIR)},
+		{name: "CancelAllOrders, margin", replies: []string{`[{"symbol":"BTCUSDT"}]`, `[]`, `{"assets":[{"symbol":"BTCUSDT","enabled":true}]}`, `[]`}, call: cancelAll(asset.Margin, currency.EMPTYPAIR)},
 		{name: "CancelAllOrders, USDⓈ-M", replies: []string{`{"code":200}`, `{"code":"200"}`}, call: cancelAll(usdtm, pairs[0])},
 		{name: "CancelAllOrders, every USDⓈ-M symbol", replies: []string{`[{"symbol":"BTCUSDT"}]`, `[{"symbol":"BTCUSDT"}]`, `{"code":200}`, `{"code":"200"}`}, call: cancelAll(usdtm, currency.EMPTYPAIR)},
 		{name: "CancelAllOrders, COIN-M", replies: []string{`{"code":200}`, `{"code":"200"}`}, call: cancelAll(asset.CoinMarginedFutures, coinm)},
@@ -20951,10 +23215,9 @@ func TestCanUseWebsocketAPIForOrders(t *testing.T) {
 }
 
 func TestLogOrderIssue(t *testing.T) {
-	// Not parallel: the log config and hook CaptureLogs sets are process-wide
+	// Not parallel: the logger captured is process-wide
 	ex := new(Exchange)
 	ex.Name = t.Name()
-	logged := testutils.CaptureLogs(t, ex.Name)
 	for _, tc := range []struct {
 		name    string
 		a       asset.Item
@@ -20968,8 +23231,9 @@ func TestLogOrderIssue(t *testing.T) {
 		{"COIN-M order", asset.CoinMarginedFutures, "28", fmt.Errorf("%w %q", order.ErrSideIsInvalid, "BOTH"), "coinmarginedfutures order 28: " + order.ErrSideIsInvalid.Error() + ` "BOTH"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			logged := logtest.CaptureText(t, ex.Name+" ")
 			ex.logOrderIssue(tc.a, tc.orderID, tc.err)
-			assert.Equal(t, []string{"[WARN] EXCHANGE " + ex.Name + " " + tc.exp}, logged(), "logOrderIssue should warn once of the order and its error")
+			assert.Equal(t, exchangeWarning(ex.Name+" "+tc.exp), logged(), "logOrderIssue should warn once of the order and its error")
 		})
 	}
 }
@@ -21126,6 +23390,7 @@ func TestMarginLookup(t *testing.T) {
 	unknownList := &APIError{Code: -2011, Message: "Order list does not exist."}
 	noAccount := &APIError{Code: -3003, Message: "Margin account does not exist."}
 	outsideWindow := &APIError{Code: -1021, Message: "Timestamp for this request is outside of the recvWindow."}
+	rejectedKey := &APIError{Code: -2015, Message: "Invalid API-key, IP, or permissions for action."}
 	connectionFailure := errors.New("connection reset")
 	// An answer that is not what the lookup looks for, such as an order list without each ID it names
 	notNamed := fmt.Errorf("%w: no BTCUSDT OCO order list has each ID", order.ErrOrderNotFound)
@@ -21145,7 +23410,9 @@ func TestMarginLookup(t *testing.T) {
 		{name: "unknown order list without an isolated margin account", isolated: []bool{false, true}, answers: []error{unknownList, noAccount}, err: order.ErrOrderNotFound, errMsg: "Margin account does not exist."},
 		{name: "isolated margin order after a cross margin failure", isolated: []bool{false, true}, answers: []error{outsideWindow, nil}, found: true},
 		{name: "cross margin failure", isolated: []bool{false, true}, answers: []error{outsideWindow, notFound}, errMsg: "error fetching cross margin order: "},
+		{name: "key the cross margin account rejects", isolated: []bool{false, true}, answers: []error{rejectedKey, notFound}, errMsg: "error fetching cross margin order: "},
 		{name: "cross margin connection failure", isolated: []bool{false, true}, answers: []error{connectionFailure}, errMsg: "connection reset"},
+		{name: "isolated margin failure", isolated: []bool{false, true}, answers: []error{notFound, outsideWindow}, errMsg: "error fetching isolated margin order: "},
 		{name: "isolated margin connection failure", isolated: []bool{false, true}, answers: []error{notFound, connectionFailure}, errMsg: "error fetching isolated margin order: connection reset"},
 		{name: "isolated margin account alone without one", isolated: []bool{true}, answers: []error{noAccount}, errMsg: "Margin account does not exist."},
 		{name: "unknown in the isolated margin account alone", isolated: []bool{true}, answers: []error{notFound}, err: order.ErrOrderNotFound},
@@ -21340,9 +23607,7 @@ func TestSpotSubmitResponse(t *testing.T) {
 			ex := new(Exchange)
 			ex.Name = "Binance"
 			tc.submit.Exchange, tc.exp.Exchange = ex.Name, ex.Name
-			for i := range tc.exp.Trades {
-				tc.exp.Trades[i].Exchange = ex.Name
-			}
+			tc.exp.Trades = tradesOn(ex.Name, tc.exp.Trades)
 			resp, err := ex.spotSubmitResponse(&tc.submit, &o)
 			require.NoError(t, err, "spotSubmitResponse must not error")
 			assert.Equal(t, &tc.exp, resp, "spotSubmitResponse should report the placed order with its remaining amount")
@@ -21357,9 +23622,7 @@ func TestSubmitSpotOrderWebsocket(t *testing.T) {
 			t.Parallel()
 			ex := newTestExchange(t)
 			tc.submit.Exchange, tc.exp.Exchange = ex.Name, ex.Name
-			for i := range tc.exp.Trades {
-				tc.exp.Trades[i].Exchange = ex.Name
-			}
+			tc.exp.Trades = tradesOn(ex.Name, tc.exp.Trades)
 			ex.SkipAuthCheck = true
 			ex.SetCredentials(&accounts.Credentials{Key: "mock-api-key", Secret: "mock-api-secret"})
 			useMockWebsocket(t, ex, ex.spotWebsocketAPIConnectionSetup(ex.Config), func(tb testing.TB, msg []byte, w *gws.Conn) error {
@@ -21659,6 +23922,30 @@ func TestSpotOrderDetail(t *testing.T) {
 				Date: time.UnixMilli(1741682807892), LastUpdated: time.UnixMilli(1741682816376),
 			},
 		},
+		{
+			name:  "trailing stop loss not yet tracking the price",
+			reply: `{"symbol":"BTCUSDT","orderId":31,"orderListId":-1,"clientOrderId":"trailing","price":"0.00000000","origQty":"1.00000000","executedQty":"0.00000000","cummulativeQuoteQty":"0.00000000","status":"NEW","timeInForce":"GTC","type":"STOP_LOSS","side":"SELL","stopPrice":"0.00000000","icebergQty":"0.00000000","time":1741682807892,"updateTime":1741682807892,"isWorking":false,"trailingDelta":100,"trailingTime":-1,"origQuoteOrderQty":"0.00000000","selfTradePreventionMode":"NONE"}`,
+			exp: order.Detail{
+				Amount: 1, RemainingAmount: 1, OrderID: "31", ClientOrderID: "trailing", Type: order.TrailingStop, Side: order.Sell, Status: order.New,
+				Date: time.UnixMilli(1741682807892), LastUpdated: time.UnixMilli(1741682807892),
+			},
+		},
+		{
+			name:  "trailing stop loss limit tracking the price",
+			reply: `{"symbol":"BTCUSDT","orderId":32,"orderListId":-1,"clientOrderId":"trailing-limit","price":"1.90000000","origQty":"1.00000000","executedQty":"0.00000000","cummulativeQuoteQty":"0.00000000","status":"NEW","timeInForce":"GTC","type":"STOP_LOSS_LIMIT","side":"SELL","stopPrice":"2.00000000","icebergQty":"0.00000000","time":1741682807892,"updateTime":1741682816376,"isWorking":false,"trailingDelta":100,"trailingTime":1741682816376,"origQuoteOrderQty":"0.00000000","selfTradePreventionMode":"NONE"}`,
+			exp: order.Detail{
+				Price: 1.9, Amount: 1, RemainingAmount: 1, TriggerPrice: 2, OrderID: "32", ClientOrderID: "trailing-limit", Type: order.TrailingStopLimit, Side: order.Sell,
+				Status: order.New, Date: time.UnixMilli(1741682807892), LastUpdated: time.UnixMilli(1741682816376),
+			},
+		},
+		{
+			name:  "filled trailing stop loss",
+			reply: `{"symbol":"BTCUSDT","orderId":33,"orderListId":-1,"clientOrderId":"trailing-filled","price":"0.00000000","origQty":"1.00000000","executedQty":"1.00000000","cummulativeQuoteQty":"2.00000000","status":"FILLED","timeInForce":"GTC","type":"STOP_LOSS","side":"SELL","stopPrice":"2.00000000","icebergQty":"0.00000000","time":1741682807892,"updateTime":1741682820000,"isWorking":true,"trailingDelta":100,"trailingTime":1741682816376,"origQuoteOrderQty":"0.00000000","selfTradePreventionMode":"NONE"}`,
+			exp: order.Detail{
+				Amount: 1, ExecutedAmount: 1, AverageExecutedPrice: 2, Cost: 2, CostAsset: currency.USDT, TriggerPrice: 2, OrderID: "33", ClientOrderID: "trailing-filled", Type: order.TrailingStop,
+				Side: order.Sell, Status: order.Filled, Date: time.UnixMilli(1741682807892), LastUpdated: time.UnixMilli(1741682820000), CloseTime: time.UnixMilli(1741682820000),
+			},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -21872,8 +24159,7 @@ func TestOrderPair(t *testing.T) {
 }
 
 func TestAppendListedOrder(t *testing.T) {
-	// Not parallel: the log config and hook CaptureLogs sets are process-wide
-	logged := testutils.CaptureLogs(t, t.Name())
+	// Not parallel: the logger captured is process-wide
 	errOddStatus := errors.New("odd status")
 	available, requested := currency.NewPairWithDelimiter("BTC", "USDT", "/"), currency.NewPairWithDelimiter("ETH", "USDT", "_")
 	for _, tc := range []struct {
@@ -21914,6 +24200,7 @@ func TestAppendListedOrder(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			logged := logtest.CaptureText(t, t.Name())
 			ex := newTestExchange(t)
 			require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Spot, currency.Pairs{available}, false), "StorePairs must not error")
 			require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Margin, currency.Pairs{requested}, false), "StorePairs must not error")
@@ -21924,9 +24211,9 @@ func TestAppendListedOrder(t *testing.T) {
 			})
 			assert.Equal(t, tc.exp, got, "appendListedOrder should add the order last")
 			assert.Equal(t, tc.converted, converted, "appendListedOrder should convert the order once, with its pair")
-			var warnings []string
+			var warnings []logtest.Line
 			if tc.warning != "" {
-				warnings = []string{"[WARN] EXCHANGE " + ex.Name + " " + tc.warning}
+				warnings = exchangeWarning(ex.Name + " " + tc.warning)
 			}
 			assert.Equal(t, warnings, logged(), "appendListedOrder should log what it left out")
 		})
@@ -22051,6 +24338,22 @@ func TestSetFilledCost(t *testing.T) {
 			}
 			setFilledCost(&d, tc.cumulativeQuote, tc.executed)
 			assert.Equal(t, exp, d, "setFilledCost should set the cost, its currency and the average price alone, and only from known fills")
+		})
+	}
+}
+
+func TestTrailingOrderType(t *testing.T) {
+	t.Parallel()
+	for orderType, exp := range map[order.Type]order.Type{
+		order.StopMarket:       order.TrailingStop,
+		order.StopLimit:        order.TrailingStopLimit,
+		order.TakeProfitMarket: order.TakeProfitMarket,
+		order.TakeProfitLimit:  order.TakeProfitLimit,
+	} {
+		t.Run(orderType.String(), func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, exp, trailingOrderType(orderType, 1), "trailingOrderType should return the type of an order with a trailing delta")
+			assert.Equal(t, orderType, trailingOrderType(orderType, 0), "trailingOrderType should keep the type of an order without one")
 		})
 	}
 }
@@ -23199,6 +25502,27 @@ func TestFuturesOrdersInWindow(t *testing.T) {
 		return nil, errAPIResponse
 	})
 	assert.ErrorIs(t, err, errAPIResponse, "futuresOrdersInWindow should return the request error")
+
+	// The first request's full reply splits its window, whose halves are the second and third requests
+	for refused, name := range map[int]string{2: "first half refused", 3: "second half refused"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var requests int
+			got, err := futuresOrdersInWindow(start, start.Add(time.Hour), 1, func(windowStart, _ time.Time) ([]time.Time, error) {
+				requests++
+				switch requests {
+				case 1:
+					return []time.Time{windowStart}, nil
+				case refused:
+					return nil, errAPIResponse
+				default:
+					return nil, nil
+				}
+			})
+			require.ErrorIs(t, err, errAPIResponse, "futuresOrdersInWindow must return the error of a refused half")
+			assert.Nil(t, got, "futuresOrdersInWindow should return no orders without those of the refused half")
+		})
+	}
 }
 
 func TestPositionSideFor(t *testing.T) {

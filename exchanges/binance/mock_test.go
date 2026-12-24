@@ -24,6 +24,9 @@ func TestMain(m *testing.M) {
 	if useTestNet {
 		log.Fatal("cannot use testnet with mock tests")
 	}
+	if err := limitParallelTests(); err != nil {
+		log.Fatalf("Binance test flags error: %s", err)
+	}
 	e = new(Exchange)
 	if err := setupMockExchange(e); err != nil {
 		log.Fatalf("Binance mock setup error: %s", err)

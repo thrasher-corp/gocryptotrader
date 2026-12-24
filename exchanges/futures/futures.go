@@ -1,6 +1,7 @@
 package futures
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -39,6 +40,22 @@ func (c *PositionController) TrackNewOrder(d *order.Detail) error {
 	d.Exchange, err = checkTrackerPrerequisitesLowerExchange(d.Exchange, d.AssetType, d.Pair)
 	if err != nil {
 		return err
+	}
+	// A bracket order is left out, as its limit rests on the order book from the start like any other
+	switch d.Type {
+	case order.Stop, order.StopLimit, order.StopMarket, order.TakeProfit, order.TakeProfitLimit, order.TakeProfitMarket, order.TrailingStop, order.TrailingStopLimit:
+		if d.ExecutedAmount == 0 && d.Status != order.PartiallyFilled && d.Status != order.Filled {
+			// It changes no position until it executes. The order manager stores it all the same, so it still has to be
+			// an order whose executions could be tracked
+			return checkOrderTrackable(d)
+		}
+		if d.TriggeredOrderID != "" {
+			// The order it placed carries the executions and can be reported too, so both are tracked as that order. It
+			// counts for what it reports as executed, or else for its amount, as one that closes a whole position has none
+			d = d.CopyToPointer()
+			d.OrderID = d.TriggeredOrderID
+			d.Amount = cmp.Or(d.ExecutedAmount, d.Amount)
+		}
 	}
 	c.m.Lock()
 	defer c.m.Unlock()
@@ -745,15 +762,8 @@ func (p *PositionTracker) TrackNewOrder(d *order.Detail, isInitialOrder bool) er
 			errOrderNotEqualToTracker, d.AssetType, p.asset)
 	}
 
-	if d.Side == order.UnknownSide {
-		return order.ErrSideIsInvalid
-	}
-	if d.OrderID == "" {
-		return order.ErrOrderIDNotSet
-	}
-	if d.Date.IsZero() {
-		return fmt.Errorf("%w for %v %v %v order ID: %v unset",
-			errTimeUnset, d.Exchange, d.AssetType, d.Pair, d.OrderID)
+	if err := checkOrderTrackable(d); err != nil {
+		return err
 	}
 	if len(p.shortPositions) == 0 && len(p.longPositions) == 0 {
 		p.openingPrice = decimal.MustFromFloat(d.Price)
@@ -1080,4 +1090,18 @@ func checkTrackerPrerequisitesLowerExchange(exch string, item asset.Item, cp cur
 		return exch, fmt.Errorf("%w %v %v", order.ErrPairIsEmpty, exch, item)
 	}
 	return exch, nil
+}
+
+// checkOrderTrackable returns an error when an order lacks a side, an exchange
+// order ID or a date, which a position tracks its orders by
+func checkOrderTrackable(d *order.Detail) error {
+	switch {
+	case d.Side == order.UnknownSide:
+		return order.ErrSideIsInvalid
+	case d.OrderID == "":
+		return order.ErrOrderIDNotSet
+	case d.Date.IsZero():
+		return fmt.Errorf("%w for %v %v %v order ID: %v unset", errTimeUnset, d.Exchange, d.AssetType, d.Pair, d.OrderID)
+	}
+	return nil
 }

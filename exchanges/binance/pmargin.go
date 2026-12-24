@@ -236,9 +236,6 @@ func (e *Exchange) portfolioMarginIncomeHistory(ctx context.Context, path string
 	if err := setTimeRangeParams(params, arg.StartTime, arg.EndTime); err != nil {
 		return nil, err
 	}
-	if arg.Page > 0 {
-		params.Set("page", strconv.FormatUint(arg.Page, 10))
-	}
 	if arg.Limit > 0 {
 		params.Set("limit", strconv.FormatUint(arg.Limit, 10))
 	}

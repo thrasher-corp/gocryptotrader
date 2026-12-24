@@ -120,7 +120,7 @@ func TestCoinMarginedFuturesIncomeHistory(t *testing.T) {
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	ensureTradablePairs(t)
-	result, err := e.CoinMarginedFuturesIncomeHistory(t.Context(), &CoinMarginedFuturesIncomeHistoryRequest{Symbol: coinmTradablePair, IncomeType: "COMMISSION", StartTime: startTime, EndTime: endTime, Page: 1, Limit: 5})
+	result, err := e.CoinMarginedFuturesIncomeHistory(t.Context(), &CoinMarginedFuturesIncomeHistoryRequest{Symbol: coinmTradablePair, IncomeType: "COMMISSION", StartTime: startTime, EndTime: endTime, Limit: 5})
 	require.NoError(t, err, "CoinMarginedFuturesIncomeHistory must not error")
 	if mockTests && !e.HTTPRecording {
 		exp := []CoinMarginedFuturesIncomeHistoryResponse{
@@ -1757,6 +1757,12 @@ func TestCoinMarginedFuturesAutoCancelAllOpenOrders(t *testing.T) {
 	t.Parallel()
 	_, err := e.CoinMarginedFuturesAutoCancelAllOpenOrders(t.Context(), currency.EMPTYPAIR, 30*time.Second)
 	require.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "CoinMarginedFuturesAutoCancelAllOpenOrders must reject an empty symbol")
+	t.Run("a countdown that would be sent as 0", func(t *testing.T) {
+		t.Parallel()
+		ctx, ex := newVenueStepsExchange(t, false)
+		_, err := ex.CoinMarginedFuturesAutoCancelAllOpenOrders(ctx, currency.NewPairWithDelimiter("BTCUSD", "PERP", "_"), 30000)
+		assert.ErrorIs(t, err, errDurationTooShort, "CoinMarginedFuturesAutoCancelAllOpenOrders should refuse the countdown")
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	ensureTradablePairs(t)
@@ -3369,6 +3375,14 @@ func TestCoinMarginedFuturesPositionsAutoDeleveragingEstimate(t *testing.T) {
 
 func TestCoinMarginedFuturesPositionsInfo(t *testing.T) {
 	t.Parallel()
+	t.Run("own request weight", func(t *testing.T) {
+		t.Parallel()
+		ex, sent := newCancelStepsExchange(t, []cancelStep{{http.MethodGet, "/dapi/v1/positionRisk", map[string]string{"pair": "BTCUSD"}, "[]"}})
+		limitRequestsTo(t, ex, coinMarginedFuturesPositionRiskRate)
+		_, err := ex.CoinMarginedFuturesPositionsInfo(t.Context(), currency.EMPTYCODE, currency.NewCode("btcusd"))
+		require.NoError(t, err, "CoinMarginedFuturesPositionsInfo must not error")
+		assert.Equal(t, 1, sent(), "CoinMarginedFuturesPositionsInfo should send one request")
+	})
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.CoinMarginedFuturesPositionsInfo(t.Context(), currency.BTC, currency.EMPTYCODE)
 	require.NoError(t, err, "CoinMarginedFuturesPositionsInfo must not error")

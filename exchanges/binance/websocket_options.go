@@ -326,9 +326,9 @@ func (e *Exchange) processOptionsBalancePositionUpdate(ctx context.Context, data
 }
 
 // processOptionsOrderTradeUpdate relays an order update as an order detail. The event carries no creation time, so the
-// order is dated by the update, which order stores keep from the first update they see. A fill's commission is that
-// fill's alone, so it is reported with the fill as the order's trade rather than as the order's fee. An update changing
-// the margin open orders hold refreshes the options balances, as no balance event reports that change
+// order is dated by the update, which order stores keep from the first update they see. A fill's commission is reported
+// as the update's fee too: see docs/WS_ORDER_EVENTS.md. An update changing the margin open orders hold refreshes the
+// options balances, as no balance event reports that change
 func (e *Exchange) processOptionsOrderTradeUpdate(ctx context.Context, data []byte) error {
 	var resp OptionsOrderTradeUpdate
 	if err := json.Unmarshal(data, &resp); err != nil {
@@ -383,10 +383,11 @@ func (e *Exchange) processOptionsOrderTradeUpdate(ctx context.Context, data []by
 		Pair:                 pair,
 	}
 	if o.ExecutionType == "TRADE" {
+		d.Fee = -o.Commission.Float64() // Options report a charged fee as a negative commission
 		d.Trades = []order.TradeHistory{{
 			Price:     o.LastFilledPrice.Float64(),
 			Amount:    o.OrderLastFilledQuantity.Float64(),
-			Fee:       -o.Commission.Float64(), // Options report a charged fee as a negative commission
+			Fee:       d.Fee,
 			Exchange:  e.Name,
 			TID:       strconv.FormatUint(o.TradeID, 10),
 			Type:      orderType,

@@ -61,9 +61,6 @@ func (e *Exchange) CoinMarginedFuturesIncomeHistory(ctx context.Context, req *Co
 	if req.IncomeType != "" {
 		params.Set("incomeType", string(req.IncomeType))
 	}
-	if req.Page != 0 {
-		params.Set("page", strconv.FormatUint(req.Page, 10))
-	}
 	if req.Limit != 0 {
 		params.Set("limit", strconv.FormatUint(req.Limit, 10))
 	}
@@ -633,7 +630,9 @@ func (e *Exchange) CoinMarginedFuturesAutoCancelAllOpenOrders(ctx context.Contex
 	}
 	params := url.Values{}
 	params.Set("symbol", s)
-	params.Set("countdownTime", strconv.FormatInt(countdown.Milliseconds(), 10))
+	if err := setMillisecondsParam(params, "countdownTime", countdown); err != nil {
+		return nil, err
+	}
 	var resp *CoinMarginedFuturesAutoCancelAllOpenOrdersResponse
 	return resp, e.sendOnShare(ctx, coinMarginedFuturesCountdownCancelRate, coinMarginedFuturesHeartbeatOverflowRate, func(ctx context.Context, f request.EndpointLimit) error {
 		return e.SendAuthHTTPRequest(ctx, exchange.RestCoinMargined, http.MethodPost, "/dapi/v1/countdownCancelAll", params, f, &resp)
@@ -1232,7 +1231,7 @@ func (e *Exchange) CoinMarginedFuturesPositionsInfo(ctx context.Context, marginA
 		params.Set("pair", pair.Upper().String())
 	}
 	var resp []CoinMarginedFuturesPositionInformationResponse
-	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestCoinMargined, http.MethodGet, "/dapi/v1/positionRisk", params, coinMarginedFuturesDefaultRate, &resp)
+	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestCoinMargined, http.MethodGet, "/dapi/v1/positionRisk", params, coinMarginedFuturesPositionRiskRate, &resp)
 }
 
 // CoinMarginedFuturesOpenOrderData returns an open coin margined futures order through Query Current Open Order

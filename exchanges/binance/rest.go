@@ -724,7 +724,8 @@ func (e *Exchange) CancelExistingOrderAndSendNewOrder(ctx context.Context, req *
 		params.Set("pegOffsetType", string(req.PegOffsetType))
 	}
 	var resp *CancelAndReplaceResponse
-	err = e.SendAuthHTTPRequest(ctx, exchange.RestSpotSupplementary, http.MethodPost, "/api/v3/order/cancelReplace", params, spotOrderRate, &resp)
+	// Past the unfilled order limit, Binance reports the outcome of both halves with a 429, which a retry would lose
+	err = e.SendAuthHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpotSupplementary, http.MethodPost, "/api/v3/order/cancelReplace", params, spotOrderRate, &resp)
 	return cancelReplaceOutcome(resp, err)
 }
 
@@ -1326,6 +1327,16 @@ func setTimeRangeParams(params url.Values, startTime, endTime time.Time) error {
 	if !endTime.IsZero() {
 		params.Set("endTime", strconv.FormatInt(endTime.UnixMilli(), 10))
 	}
+	return nil
+}
+
+// setMillisecondsParam sets a parameter to a duration in milliseconds. It refuses one short enough to be sent as 0,
+// which stops an auto-cancel countdown and keeps market maker protection triggered until it is reset
+func setMillisecondsParam(params url.Values, name string, d time.Duration) error {
+	if d != 0 && d.Milliseconds() == 0 {
+		return fmt.Errorf("%w: %s of %s", errDurationTooShort, name, d)
+	}
+	params.Set(name, strconv.FormatInt(d.Milliseconds(), 10))
 	return nil
 }
 

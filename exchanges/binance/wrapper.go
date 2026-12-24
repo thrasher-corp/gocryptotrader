@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"maps"
 	"math"
 	"net/url"
 	"slices"
@@ -744,66 +745,86 @@ func (e *Exchange) UpdateOrderbook(ctx context.Context, p currency.Pair, a asset
 	return orderbook.Get(e.Name, p, a)
 }
 
-// UpdateAccountBalances retrieves an account's currency balances. A currency the snapshot reports as last updated
-// before the account's latest user data stream event to report it keeps its stored balance, as does one the snapshot
-// leaves out while its latest event is newer than every update the snapshot shows and than the snapshot's own time,
-// where Binance gives one, or one whose latest event, at the time the snapshot shows, was stored since the request or
-// precedes a later snapshot already stored. While a USDⓈ-M, COIN-M or options snapshot is behind the stream, it asks
-// REST again after balanceRefreshInterval, up to balanceRefreshAttempts requests in all, and returns the first snapshot
-// that has caught up, or errBalancesBehindStream if the last is still behind. Spot snapshots show the account's update
-// time, which spot events are ordered against too. Each attempt signs its request with the credentials it starts with
-// and stores the balances for that account
+// UpdateAccountBalances retrieves an account's currency balances over REST and stores them. A currency keeps its stored
+// balance, which is returned in place of the reply's, when a user data stream event or another REST reply stored a later
+// one, as keepStreamedBalances and, for spot, keepStreamedSpotBalances judge by their update times. It makes up to
+// balanceRefreshAttempts attempts, another one when:
+//   - A USDⓈ-M, COIN-M or options reply is behind the stream. REST is asked again after balanceRefreshInterval.
+//   - Another REST reply recorded for a currency since the request shows a different balance of it, and nothing tells
+//     which of the two is the later. A currency that either leaves out counts as zero there. The store is left as it is
+//     for that currency and REST asked again, at once unless the reply is behind the stream too.
+//
+// A request that fails ends the poll with its error, unless an earlier reply wasn't behind the stream: the balances
+// stored by then are returned instead. After the last attempt, the balances it stored are returned even if its reply
+// still contradicts another or is behind the stream, but if every reply was behind the stream, only
+// errBalancesBehindStream is. An error from storing them is always returned.
+//
+// Every request is signed with the credentials the poll starts with, and the balances are stored for that account
 func (e *Exchange) UpdateAccountBalances(ctx context.Context, assetType asset.Item) (accounts.SubAccounts, error) {
+	ctx = e.signingContext(ctx)
 	interval := cmp.Or(e.balanceRefresh.interval, balanceRefreshInterval)
-	for attempt := range balanceRefreshAttempts {
-		if attempt > 0 {
+	var subAccts accounts.SubAccounts
+	var behind, answered bool
+	for range balanceRefreshAttempts {
+		if behind {
 			select {
-			case <-ctx.Done():
-				return nil, ctx.Err()
+			case <-ctx.Done(): // The request returns its error
 			case <-time.After(interval):
 			}
 		}
-		attemptCtx := e.signingContext(ctx)
-		// Each attempt counts the events recorded before its request, so an event recorded during an earlier attempt is not
-		// taken as recorded during this one
-		eventsBefore := e.balanceEventsRecorded()
-		subAccount, updated, asOf, err := e.accountBalances(attemptCtx, assetType)
+		// Each attempt counts the events and snapshots recorded before its request, so one recorded during an earlier
+		// attempt is not taken as recorded during this one
+		updatesBefore := e.balanceUpdatesRecorded()
+		subAccount, updated, asOf, err := e.accountBalances(ctx, assetType)
 		if err != nil {
+			if answered {
+				log.Warnf(log.ExchangeSys, "%s %s balances kept as stored, as the request to tell which are the latest failed: %v", e.Name, assetType, err)
+				// Another request may have stored later balances since this poll did
+				return e.GetCachedSubAccounts(ctx, assetType)
+			}
 			return nil, err
 		}
-		subAccts := accounts.SubAccounts{subAccount}
-		var behind bool
+		subAccts = accounts.SubAccounts{subAccount}
+		var contradicted, partial bool
 		err = e.withBalanceStore(func() error {
-			if assetType != asset.Spot {
-				behind = e.keepStreamedBalances(attemptCtx, assetType, subAccount, updated, asOf, eventsBefore)
-				if err := e.Accounts.Save(attemptCtx, subAccts, true); err != nil {
-					return err
+			if assetType == asset.Spot {
+				e.keepStreamedSpotBalances(ctx, subAccount, updated, asOf, updatesBefore)
+			} else {
+				behind = e.keepStreamedBalances(ctx, assetType, subAccount, updated, asOf, updatesBefore)
+			}
+			kept := e.contradictedBalances(ctx, assetType, subAccount, updated, asOf, updatesBefore)
+			for c, stored := range kept {
+				delete(updated, c.Item)
+				if stored.Currency.IsEmpty() {
+					// Recorded whole, the reply would count as one that leaves out the currency
+					delete(subAccount.Balances, c)
+					partial = true
+				} else {
+					subAccount.Balances[c] = stored
 				}
-				e.recordBalanceSnapshot(attemptCtx, assetType, asOf, updated)
-				return nil
 			}
-			ordered := e.keepStreamedSpotBalances(attemptCtx, subAccount, asOf, eventsBefore)
-			if err := e.Accounts.Save(attemptCtx, subAccts, true); err != nil {
-				return err
-			}
-			if ordered {
-				e.recordBalanceSnapshot(attemptCtx, assetType, asOf, nil)
-			}
-			return nil
+			contradicted = len(kept) > 0
+			// Recorded first, as Save can fail to publish balances that it has stored
+			e.recordBalanceSnapshot(ctx, assetType, asOf, updated, partial)
+			return e.Accounts.Save(ctx, subAccts, true)
 		})
 		if err != nil {
 			return subAccts, err
 		}
-		if !behind {
+		if !behind && !contradicted {
 			return subAccts, nil
 		}
+		answered = answered || !behind
 	}
-	return nil, fmt.Errorf("%w: %s", errBalancesBehindStream, assetType)
+	if !answered {
+		return nil, fmt.Errorf("%w: %s", errBalancesBehindStream, assetType)
+	}
+	return subAccts, nil
 }
 
-// accountBalances fetches an asset's balances over REST, with the time Binance last updated each currency's balance
-// where it reports one, and the snapshot's own time where it gives one: USDⓈ-M and COIN-M report the update time by
-// currency, while spot gives the account's update time and options the snapshot's time, which stand for every currency
+// accountBalances fetches an asset's balances over REST, with the time Binance last updated each currency's balance and
+// the snapshot's own time, each zero where it gives none: USDⓈ-M and COIN-M report the update time by currency, while spot
+// gives the account's update time and options the snapshot's time, which stand for every currency, and margin gives none
 func (e *Exchange) accountBalances(ctx context.Context, assetType asset.Item) (subAccount *accounts.SubAccount, updated map[*currency.Item]time.Time, asOf time.Time, err error) {
 	subAccount = accounts.NewSubAccount(assetType, "")
 	updated = make(map[*currency.Item]time.Time)
@@ -847,6 +868,7 @@ func (e *Exchange) accountBalances(ctx context.Context, assetType asset.Item) (s
 				AvailableWithoutBorrow: free - borrowed,
 				Borrowed:               borrowed,
 			})
+			updated[resp.UserAssets[i].Asset.Item] = time.Time{}
 		}
 	case asset.USDTMarginedFutures:
 		resp, err := e.USDTMarginedFuturesAccountBalanceV3(ctx)
@@ -1198,6 +1220,7 @@ var (
 	errAmbiguousOrderID               = errors.New("ID names both an order and an algo order")
 	errAmbiguousOrderListID           = errors.New("ID names both an order and an order list")
 	errOrderListIDRequiresOCOType     = errors.New("an order list ID pages order lists, which only the OCO type lists")
+	errUntaggedLookupFailed           = errors.New("cannot look up which kind of order the ID names")
 	errTriggerPriceRequired           = errors.New("trigger price is required")
 	errTrailingStopPercentageRequired = errors.New("trailing stop orders need a percentage tracking value, their callback rate")
 	errBatchCancelResultMissing       = errors.New("cancellation result missing from the reply")
@@ -1725,8 +1748,9 @@ func (e *Exchange) SubmitOrder(ctx context.Context, s *order.Submit) (*order.Sub
 // checkSubmitSettings returns an error for a setting the order would be placed without: a margin type its asset's
 // orders do not take, a take profit, stop loss or stop entry, though an OCO order list may enable its stop loss and
 // give its limit price, a slippage tolerance, a quote amount beside an amount, a trigger price for a type without one,
-// on spot and margin reduce only and a trigger on another price than the last, and a rising trigger for a stop loss or
-// take profit order that triggers as the price falls
+// an end time for an order that could rest past it, as only a good till day order ends at one, on spot and margin
+// reduce only and a trigger on another price than the last, and a rising trigger for a stop loss or take profit order
+// that triggers as the price falls
 func checkSubmitSettings(s *order.Submit) error {
 	modes := s.RiskManagementModes
 	if s.Type == order.OCO {
@@ -1734,6 +1758,7 @@ func checkSubmitSettings(s *order.Submit) error {
 	}
 	isSpotOrMargin := s.AssetType == asset.Spot || s.AssetType == asset.Margin
 	triggersOnFall := s.Side.IsShort() && (s.Type.Is(order.Stop) || s.Type == order.OCO) || s.Side.IsLong() && s.Type.Is(order.TakeProfit)
+	neverRests := s.Type == order.Market || s.Type == order.Limit && (s.TimeInForce.Is(order.ImmediateOrCancel) || s.TimeInForce.Is(order.FillOrKill))
 	var setting string
 	switch {
 	case !takesMarginType(s.AssetType, s.MarginType):
@@ -1747,6 +1772,8 @@ func checkSubmitSettings(s *order.Submit) error {
 	case s.TriggerPrice != 0 && s.Type != order.OCO && !isConditionalOrderType(s.Type):
 		// The order would be live at once
 		setting = "trigger price for an order type without one"
+	case !s.EndTime.IsZero() && !neverRests && !s.TimeInForce.Is(order.GoodTillDay):
+		setting = "an end time without good till day"
 	case isSpotOrMargin && s.ReduceOnly:
 		setting = "reduce only"
 	case isSpotOrMargin && s.TriggerPrice != 0 && s.TriggerPriceType != order.LastPrice:
@@ -2324,9 +2351,11 @@ func (e *Exchange) submitOptionsOrder(ctx context.Context, s *order.Submit) (*or
 // ModifyOrder modifies a USDⓈ-M or COIN-M limit order's price and amount, which Binance modifies in place on its
 // futures alone; the order moves to the back of the matching queue. Binance modifies no algo order, so an algo order ID
 // or a stop, take profit or trailing stop type is refused, as is an untyped request's untagged ID of the pair's algo
-// order, which untaggedAlgoOrder looks up. A trigger price, a trigger on another price than the last, a new client order
-// ID, a slippage tolerance and risk management modes, which Binance does not modify, are refused too, but not a time in
-// force, as the order manager repeats its stored order's: the response reports the one Binance replies with
+// order, which untaggedAlgoOrder looks up; the ID is taken as an order's when that lookup fails. A trigger price, a
+// trigger on another price than the last, a new client order ID, a slippage tolerance and risk management modes, which
+// Binance does not modify, are refused too, but not a time in force, as the order manager repeats its stored order's:
+// the response reports the one Binance replies with. An order that ended after executing any of it is returned without a
+// status or an amount, as the response cannot say how much it executed; GetOrderInfo reports that
 func (e *Exchange) ModifyOrder(ctx context.Context, action *order.Modify) (*order.ModifyResponse, error) {
 	if err := action.Validate(); err != nil {
 		return nil, err
@@ -2350,12 +2379,15 @@ func (e *Exchange) ModifyOrder(ctx context.Context, action *order.Modify) (*orde
 		return nil, err
 	}
 	ctx = e.signingContext(ctx)
+	var lookupErr error
 	if isUntypedRequest(action.Type) {
 		algo, err := e.untaggedAlgoOrder(ctx, action.AssetType, action.Pair, orderID, action.ClientOrderID)
-		if err != nil {
+		switch {
+		case errors.Is(err, errUntaggedLookupFailed):
+			lookupErr = err
+		case err != nil:
 			return nil, err
-		}
-		if algo != nil {
+		case algo != nil:
 			return nil, fmt.Errorf("%w: the ID names algo order %s, which Binance cannot modify", order.ErrUnsupportedOrderType, formatAlgoOrderID(algo.AlgoID))
 		}
 	}
@@ -2377,7 +2409,7 @@ func (e *Exchange) ModifyOrder(ctx context.Context, action *order.Modify) (*orde
 			Price:             action.Price,
 		})
 		if err != nil {
-			return nil, err
+			return nil, untaggedOrderError(err, lookupErr)
 		}
 		modifiedID, clientOrderID, orderType, timeInForce, status = modified.OrderID, modified.ClientOrderID, modified.Type, modified.TimeInForce, modified.Status
 		price, originalQuantity, executed, updated = modified.Price, modified.OriginalQuantity, modified.ExecutedQuantity, modified.UpdateTime
@@ -2391,7 +2423,7 @@ func (e *Exchange) ModifyOrder(ctx context.Context, action *order.Modify) (*orde
 			Price:             action.Price,
 		})
 		if err != nil {
-			return nil, err
+			return nil, untaggedOrderError(err, lookupErr)
 		}
 		modifiedID, clientOrderID, orderType, timeInForce, status = modified.OrderID, modified.ClientOrderID, modified.OrderType, modified.TimeInForce, modified.Status
 		price, originalQuantity, executed, updated = modified.Price, modified.OriginalQuantity, modified.ExecutedQuantity, modified.UpdateTime
@@ -2415,17 +2447,25 @@ func (e *Exchange) ModifyOrder(ctx context.Context, action *order.Modify) (*orde
 	if resp.Status, err = derivativesOrderStatus(status); err != nil {
 		e.logOrderIssue(action.AssetType, resp.OrderID, err)
 	}
+	if executed > 0 && resp.Status.IsInactive() {
+		// The response has no field for what the order executed, so one that ended after executing any of it is given no
+		// status: the order manager keeps the status it has, the stream's if that came first, or looks the order up. It
+		// is given no amount either, as one no greater than the executed amount the order manager holds would stop that
+		// lookup
+		resp.Status, resp.Amount = order.UnknownStatus, 0
+	}
 	return resp, nil
 }
 
-// CancelOrder cancels an order by its order ID or client order ID. OCO order lists are cancelled by their order list ID,
-// tagged as an order list's, or list client order ID, and USDⓈ-M and COIN-M stop, take profit and trailing stop orders
-// by their algo order ID or client algo ID. A request without a type, as the RPC server and order manager send, with an
-// untagged ID is cancelled as the pair's order or OCO order list with it on spot and margin, as untaggedOrderList finds,
-// and as the pair's order or algo order with it on USDⓈ-M and COIN-M, as is the untagged ID of a COIN-M request with a
-// stop, take profit or trailing stop type: COIN-M also takes such orders through New Order until Binance's announced
-// cut-over. A margin request without a margin type is tried in the cross margin account, then in the isolated one when
-// it names an order ID, and one with a margin type other than cross or isolated is refused
+// CancelOrder cancels an order by its order ID or client order ID. OCO order lists are cancelled by their order list
+// ID, tagged as an order list's, or list client order ID, and USDⓈ-M and COIN-M stop, take profit and trailing stop
+// orders by their algo order ID or client algo ID. A request without a type, as the RPC server sends, with an untagged
+// ID is cancelled as the pair's order or OCO order list with it on spot and margin, as untaggedOrderList finds, and as
+// the pair's order or algo order with it on USDⓈ-M and COIN-M, as is the untagged ID of a COIN-M request with a stop,
+// take profit or trailing stop type: COIN-M also takes such orders through New Order until Binance's announced
+// cut-over. When that lookup fails, the ID is cancelled as an order's. A margin request without a margin type is tried
+// in the cross margin account, then in the isolated one when it names an order ID, and one with a margin type other
+// than cross or isolated is refused
 func (e *Exchange) CancelOrder(ctx context.Context, o *order.Cancel) error {
 	ctx = e.signingContext(ctx)
 	if err := o.Validate(o.PairAssetRequired()); err != nil {
@@ -2464,21 +2504,41 @@ func (e *Exchange) CancelOrder(ctx context.Context, o *order.Cancel) error {
 	}
 }
 
-// isUntypedRequest reports whether a cancellation or modification names no order type, as the RPC server's and the
-// order manager's do, so its ID may be an order list's or an algo order's
+// isUntypedRequest reports whether a cancellation or modification names no order type, as the RPC server's do, so its
+// ID may be an order list's or an algo order's
 func isUntypedRequest(t order.Type) bool {
 	return t == order.UnknownType || t == order.AnyType
 }
 
-// isUnknownOrder reports whether Binance rejected a cancellation because no order or order list of the request has its
-// ID, as it answers an ID of another kind of order or of another margin account
+// isUnknownOrder reports whether Binance rejected a cancellation or lookup because no order or order list of the request
+// has its ID, as it answers an ID of another kind of order or of another margin account. Spot has answered the lookup of
+// an unknown order list with -2018, which futures and options use for an insufficient balance, so the message tells
 func isUnknownOrder(err error) bool {
 	if errors.Is(err, order.ErrOrderNotFound) {
 		return true
 	}
 	var apiErr *APIError
-	return errors.As(err, &apiErr) && apiErr.Code == -2011 &&
-		(strings.HasPrefix(apiErr.Message, "Unknown order") || strings.HasPrefix(apiErr.Message, "Order list does not exist"))
+	if !errors.As(err, &apiErr) {
+		return false
+	}
+	return apiErr.Code == -2011 && strings.HasPrefix(apiErr.Message, "Unknown order") ||
+		(apiErr.Code == -2011 || apiErr.Code == -2018) && strings.HasPrefix(apiErr.Message, "Order list does not exist")
+}
+
+// isUnprocessedRequest reports whether Binance answered that it could not process a request, as when it is busy or the
+// request breaks a rate limit or arrives outside of its receive window, or that it does not know whether it did, which
+// says nothing about the order it names
+func isUnprocessedRequest(err error) bool {
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) {
+		return false
+	}
+	switch apiErr.Code {
+	case -1000, -1001, -1003, -1004, -1006, -1007, -1008, -1016, -1021, -3000, -3037, -3044:
+		return true
+	default:
+		return false
+	}
 }
 
 // cancelFirstFound runs cancellation attempts until one succeeds or returns an error which isn't isUnknownOrder.
@@ -2506,14 +2566,30 @@ func cancelError(err error) error {
 	return err
 }
 
+// untaggedOrderError returns err, the outcome of a request naming an order by an untagged ID, with lookupErr when the
+// request failed after the ID's lookup did, or lookupErr alone when Binance has no such order, as the ID may then name
+// the order list or algo order that could not be looked up. err comes first, so that errors.As finds its APIError rather
+// than the lookup's
+func untaggedOrderError(err, lookupErr error) error {
+	switch {
+	case err == nil || lookupErr == nil:
+		return err
+	case isUnknownOrder(err):
+		return lookupErr
+	default:
+		return fmt.Errorf("%w, %w", err, lookupErr)
+	}
+}
+
 // cancelSpotOrder cancels a spot order, or an OCO order list, through the WebSocket API when it can be used for orders
 // and REST otherwise. An order list ID or the OCO type names an order list, and an untyped request's untagged ID is
-// cancelled as the pair's order or order list with it, as untaggedOrderList finds
+// cancelled as the pair's order or order list with it, as untaggedOrderList finds, or as an order's when that lookup
+// fails
 func (e *Exchange) cancelSpotOrder(ctx context.Context, o *order.Cancel, orderID uint64, isList bool) error {
-	useWebsocket := e.canUseWebsocketAPIForOrders()
+	// Each cancellation checks the WebSocket API itself, as the connection can drop during the lookup before it
 	cancelList := func(orderListID uint64, listClientOrderID string) error {
 		var err error
-		if useWebsocket {
+		if e.canUseWebsocketAPIForOrders() {
 			_, err = e.WebsocketCancelOneCancelsTheOtherOrder(ctx, &WebsocketCancelOrderListRequest{Symbol: o.Pair, OrderListID: orderListID, ListClientOrderID: listClientOrderID})
 		} else {
 			_, err = e.CancelOneCancelsTheOtherOrder(ctx, &CancelOrderListRequest{Symbol: o.Pair, OrderListID: orderListID, ListClientOrderID: listClientOrderID})
@@ -2523,12 +2599,15 @@ func (e *Exchange) cancelSpotOrder(ctx context.Context, o *order.Cancel, orderID
 	if isList || o.Type == order.OCO {
 		return cancelList(orderID, o.ClientOrderID)
 	}
+	var lookupErr error
 	if isUntypedRequest(o.Type) {
 		list, err := e.untaggedOrderList(ctx, asset.Spot, o.Pair, orderID, o.ClientOrderID, nil)
-		if err != nil {
+		switch {
+		case errors.Is(err, errUntaggedLookupFailed):
+			lookupErr = err
+		case err != nil:
 			return err
-		}
-		if list != nil {
+		case list != nil:
 			if err := cancelList(list.orderListID, list.listClientOrderID); err != nil {
 				return fmt.Errorf("error cancelling order list: %w", err)
 			}
@@ -2536,20 +2615,20 @@ func (e *Exchange) cancelSpotOrder(ctx context.Context, o *order.Cancel, orderID
 		}
 	}
 	var err error
-	if useWebsocket {
+	if e.canUseWebsocketAPIForOrders() {
 		_, err = e.WebsocketCancelExistingOrder(ctx, &WebsocketCancelOrderRequest{Symbol: o.Pair, OrderID: orderID, OriginalClientOrderID: o.ClientOrderID})
 	} else {
 		_, err = e.CancelExistingOrder(ctx, &CancelOrderRequest{Symbol: o.Pair, OrderID: orderID, OriginalClientOrderID: o.ClientOrderID})
 	}
-	return cancelError(err)
+	return untaggedOrderError(cancelError(err), lookupErr)
 }
 
 // cancelMarginOrder cancels a margin order, or an OCO order list, of the account MarginType names. A request naming no
-// account, as the order manager's do since orders drop their margin type, is tried in the cross margin account, then
-// in the isolated one when it names an order ID: a client order ID is unique only among an account's open orders, so
-// in the other account it may name an order the caller did not mean. An order list ID or the OCO type names an order
-// list, and an untyped request's untagged ID is cancelled as the pair's order or order list with it in those accounts,
-// as untaggedOrderList finds. A margin type naming neither account is refused
+// account, as the order manager's do, is tried in the cross margin account, then in the isolated one when it names an
+// order ID: a client order ID is unique only among an account's open orders, so in the other account it may name an
+// order the caller did not mean. An order list ID or the OCO type names an order list, and an untyped request's
+// untagged ID is cancelled as the pair's order or order list with it in those accounts, as untaggedOrderList finds, or
+// as an order's when that lookup fails. A margin type naming neither account is refused
 func (e *Exchange) cancelMarginOrder(ctx context.Context, o *order.Cancel, orderID uint64, isList bool) error {
 	if !takesMarginType(asset.Margin, o.MarginType) {
 		return fmt.Errorf("%w: %s on %s orders", margin.ErrMarginTypeUnsupported, o.MarginType, asset.Margin)
@@ -2569,12 +2648,15 @@ func (e *Exchange) cancelMarginOrder(ctx context.Context, o *order.Cancel, order
 		}
 		return cancelFirstFound(attempts...)
 	}
+	var lookupErr error
 	if isUntypedRequest(o.Type) {
 		list, err := e.untaggedOrderList(ctx, asset.Margin, o.Pair, orderID, o.ClientOrderID, isolated)
-		if err != nil {
+		switch {
+		case errors.Is(err, errUntaggedLookupFailed):
+			lookupErr = err
+		case err != nil:
 			return err
-		}
-		if list != nil {
+		case list != nil:
 			if err := cancelList(list.isIsolated, list.orderListID, list.listClientOrderID); err != nil {
 				return fmt.Errorf("error cancelling order list: %w", err)
 			}
@@ -2587,7 +2669,7 @@ func (e *Exchange) cancelMarginOrder(ctx context.Context, o *order.Cancel, order
 			return cancelError(err)
 		})
 	}
-	return cancelFirstFound(attempts...)
+	return untaggedOrderError(cancelFirstFound(attempts...), lookupErr)
 }
 
 // foundOrderList identifies the OCO order list untaggedOrderList found by what cancels it: its order list ID or, for an
@@ -2611,8 +2693,9 @@ func newFoundOrderList(orderListID uint64, listClientOrderID string, isIsolated 
 // ID, which has no order list ID prefix, as the order list ID and its client order ID as the list client order ID, or
 // nil when pair has none; margin lookups are of the accounts isolated names. Binance numbers order lists apart from
 // orders and callers can hold its order list IDs, so such an ID may name either kind, and errAmbiguousOrderListID is
-// returned when pair has an order with it too, naming the order's other ID as what tells the two apart. Spot lookups
-// draw on the cancel pool, so the request they precede does not wait on market data
+// returned when pair has an order with it too, naming the order's other ID as what tells the two apart. A failed order
+// list lookup returns errUntaggedLookupFailed. Spot lookups draw on the cancel pool, so the request they precede does
+// not wait on market data
 func (e *Exchange) untaggedOrderList(ctx context.Context, a asset.Item, pair currency.Pair, orderID uint64, clientOrderID string, isolated []bool) (*foundOrderList, error) {
 	var found foundOrderList
 	var err error
@@ -2631,7 +2714,7 @@ func (e *Exchange) untaggedOrderList(ctx context.Context, a asset.Item, pair cur
 		return nil, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", errUntaggedLookupFailed, err)
 	}
 	// The order is looked up by the ID the order list was: the order ID when there is one
 	id, otherID := strconv.FormatUint(orderID, 10), "client order ID alone"
@@ -2661,18 +2744,21 @@ func (e *Exchange) untaggedOrderList(ctx context.Context, a asset.Item, pair cur
 // cancelFuturesOrder cancels a USDⓈ-M or COIN-M order, or an algo order by its algo order ID, its client algo ID or,
 // with a USDⓈ-M stop, take profit or trailing stop type, its algo ID. An untyped request's untagged ID, and a COIN-M
 // stop, take profit or trailing stop's, is cancelled as the pair's order or algo order with it, as untaggedAlgoOrder
-// finds
+// finds, or as an order's when that lookup fails
 func (e *Exchange) cancelFuturesOrder(ctx context.Context, o *order.Cancel, orderID uint64, isAlgo bool) error {
 	if isAlgo || isAlgoOrderType(o.AssetType, o.Type) {
 		_, err := e.cancelConditionalOrder(ctx, o.AssetType, orderID, o.ClientOrderID)
 		return cancelError(err)
 	}
+	var lookupErr error
 	if namesOrderOrAlgoOrder(o.AssetType, o.Type) {
 		algo, err := e.untaggedAlgoOrder(ctx, o.AssetType, o.Pair, orderID, o.ClientOrderID)
-		if err != nil {
+		switch {
+		case errors.Is(err, errUntaggedLookupFailed):
+			lookupErr = err
+		case err != nil:
 			return err
-		}
-		if algo != nil {
+		case algo != nil:
 			if _, err := e.cancelConditionalOrder(ctx, o.AssetType, algo.AlgoID, ""); err != nil {
 				return fmt.Errorf("error cancelling algo order: %w", cancelError(err))
 			}
@@ -2685,7 +2771,7 @@ func (e *Exchange) cancelFuturesOrder(ctx context.Context, o *order.Cancel, orde
 	} else {
 		_, err = e.USDTMarginedFuturesCancelOrder(ctx, o.Pair, orderID, o.ClientOrderID)
 	}
-	return cancelError(err)
+	return untaggedOrderError(cancelError(err), lookupErr)
 }
 
 // isAlgoOrderType reports whether a USDⓈ-M or COIN-M request's type alone says its untagged ID is an algo order's: a
@@ -2733,12 +2819,12 @@ func (e *Exchange) pairAlgoOrder(ctx context.Context, a asset.Item, pair currenc
 	return algo, nil
 }
 
-// untaggedAlgoOrder returns pair's USDⓈ-M or COIN-M algo order with the ID or, when orderID is 0, the client ID a
-// cancellation or modification names without the algo order ID prefix where namesOrderOrAlgoOrder holds, or nil when
-// pair has none. Binance numbers algo orders apart from other orders and callers can hold its algo IDs, so such an ID
-// may name either kind, and errAmbiguousOrderID is returned when pair has an order with it too, naming the order's
-// other ID as what tells the two apart, which a type does not on COIN-M. The lookups draw on the cancel pool, so the
-// request they precede does not wait on market data
+// untaggedAlgoOrder returns pair's USDⓈ-M or COIN-M algo order with each ID a cancellation or modification names
+// without the algo order ID prefix where namesOrderOrAlgoOrder holds, or nil when pair has none. Binance numbers algo
+// orders apart from other orders and callers can hold its algo IDs, so such an ID may name either kind, and
+// errAmbiguousOrderID is returned when pair has an order with it too, naming the order's other ID as what tells the two
+// apart, which a type does not on COIN-M. A failed algo order lookup returns errUntaggedLookupFailed. The lookups draw
+// on the cancel pool, so the request they precede does not wait on market data
 func (e *Exchange) untaggedAlgoOrder(ctx context.Context, a asset.Item, pair currency.Pair, orderID uint64, clientOrderID string) (*USDTMarginedFuturesAlgoOrderResponse, error) {
 	if orderID == 0 && clientOrderID == "" {
 		// Zero names no order, so there is nothing to look up by it
@@ -2753,7 +2839,11 @@ func (e *Exchange) untaggedAlgoOrder(ctx context.Context, a asset.Item, pair cur
 		return nil, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", errUntaggedLookupFailed, err)
+	}
+	if clientOrderID != "" && algo.ClientAlgoID != clientOrderID {
+		// The lookup went by the order ID, which the algo order shares with the order the client order ID names
+		return nil, nil
 	}
 	// The order is looked up by the ID the algo order was: the order ID when there is one
 	id, otherID := strconv.FormatUint(orderID, 10), "client order ID alone"
@@ -2781,13 +2871,13 @@ func (e *Exchange) untaggedAlgoOrder(ctx context.Context, a asset.Item, pair cur
 // request for the entries naming an order ID and one for those naming a client order ID alone; each order's status is
 // its cancelled status or why its cancellation failed, keyed by the ID it was requested with. An untyped USDⓈ-M or COIN-M
 // entry's untagged ID, and a COIN-M stop, take profit or trailing stop entry's, is looked up before any order is
-// cancelled, as it may name the pair's algo order, which untaggedAlgoOrder reports. A batch of more than ten entries is
-// refused, and so is one with a USDⓈ-M or COIN-M entry naming an algo order, which Cancel Multiple Orders does not take:
-// an algo order ID, a USDⓈ-M stop, take profit or trailing stop type, a TWAP type, or an untagged ID the lookup finds
-// naming the pair's algo order alone; CancelOrder cancels such a conditional order, and CancelFuturesAlgoOrder a TWAP
-// order. A batch naming one entry by a client order ID alone that has the text of another's order ID is refused too, as
-// one status could not report both outcomes. A refused batch cancels nothing. Errors of whole requests are returned with
-// the response
+// cancelled, as it may name the pair's algo order, which untaggedAlgoOrder reports, and is cancelled as an order's when
+// that lookup fails. A batch of more than ten entries is refused, and so is one with a USDⓈ-M or COIN-M entry naming an
+// algo order, which Cancel Multiple Orders does not take: an algo order ID, a USDⓈ-M stop, take profit or trailing stop
+// type, a TWAP type, or an untagged ID the lookup finds naming the pair's algo order alone; CancelOrder cancels such a
+// conditional order, and CancelFuturesAlgoOrder a TWAP order. A batch naming one entry by a client order ID alone that
+// has the text of another's order ID is refused too, as one status could not report both outcomes. A refused batch
+// cancels nothing. Errors of whole requests are returned with the response
 func (e *Exchange) CancelBatchOrders(ctx context.Context, o []order.Cancel) (*order.CancelBatchResponse, error) {
 	if len(o) == 0 {
 		return nil, order.ErrCancelOrderIsNil
@@ -2809,8 +2899,8 @@ func (e *Exchange) CancelBatchOrders(ctx context.Context, o []order.Cancel) (*or
 	ctx = e.signingContext(ctx)
 	hasAlgoOrders := a != asset.Options
 	parsedIDs := make([]uint64, len(o))
-	// A COIN-M stop, take profit or trailing stop entry is looked up by a request of its own, so an ID that cannot be
-	// parsed fails that entry alone, as a failed lookup does
+	// A COIN-M stop, take profit or trailing stop entry is looked up by requests of its own, so an ID that cannot be
+	// parsed fails that entry alone
 	parseErrs := make([]error, len(o))
 	for i := range o {
 		if o[i].AssetType != a || !o[i].Pair.Equal(pair) {
@@ -2843,10 +2933,10 @@ func (e *Exchange) CancelBatchOrders(ctx context.Context, o []order.Cancel) (*or
 	var orderIDs []uint64
 	var clientOrderIDs []string
 	// unparsed holds the entries whose IDs cannot be parsed, keyed by their order IDs, and failed those whose lookups
-	// failed, each keyed by its order ID, as the entries cancelled are, or by its client order ID when it names no order
-	// ID
+	// returned an error, each keyed by its order ID, as the entries cancelled are, or by its client order ID when it names
+	// no order ID
 	var unparsed, failed []untaggedEntry
-	// An untagged ID is looked up once however many entries name it
+	// Entries naming the same order ID and client order ID share one lookup
 	lookups := make(map[untaggedLookup]untaggedEntry)
 	// Whether each status key is an order ID rather than a client order ID
 	isOrderID := make(map[string]bool, len(o))
@@ -2864,22 +2954,19 @@ func (e *Exchange) CancelBatchOrders(ctx context.Context, o []order.Cancel) (*or
 			continue
 		}
 		if hasAlgoOrders && namesOrderOrAlgoOrder(a, o[i].Type) {
-			// untaggedAlgoOrder goes by the order ID when there is one, so entries naming it share its lookup whatever
-			// client order IDs they carry
-			lookup := untaggedLookup{orderID: parsedIDs[i]}
-			if parsedIDs[i] == 0 {
-				lookup.clientOrderID = o[i].ClientOrderID
-			}
+			lookup := untaggedLookup{orderID: parsedIDs[i], clientOrderID: o[i].ClientOrderID}
 			entry, ok := lookups[lookup]
 			if !ok {
-				entry.algo, entry.err = e.untaggedAlgoOrder(ctx, a, pair, parsedIDs[i], o[i].ClientOrderID)
+				entry.algo, entry.err = e.untaggedAlgoOrder(ctx, a, pair, lookup.orderID, lookup.clientOrderID)
 				lookups[lookup] = entry
 			}
 			switch {
 			case entry.err != nil:
 				entry.statusKey = statusKey
 				failed = append(failed, entry)
-				continue
+				if !errors.Is(entry.err, errUntaggedLookupFailed) {
+					continue
+				}
 			case entry.algo != nil:
 				return nil, fmt.Errorf("%w: batch cancellation of %s algo order %s, which %s names", common.ErrFunctionNotSupported, a, formatAlgoOrderID(entry.algo.AlgoID), statusKey)
 			}
@@ -2907,16 +2994,23 @@ func (e *Exchange) CancelBatchOrders(ctx context.Context, o []order.Cancel) (*or
 		outcomes, err := e.cancelOrderBatch(ctx, a, pair, nil, clientOrderIDs)
 		errs = common.AppendError(errs, recordBatchStatuses(resp, succeeded, clientOrderIDs, outcomes, err))
 	}
-	// A failed lookup is recorded last, so that a cancellation another entry named by the same ID does not hide it
+	// An ID which an algo order has too is recorded last, so that a cancellation another entry named by the same ID does
+	// not hide it, and a failed algo order lookup only when no order was cancelled by the ID
+	rejections := maps.Clone(resp.Status)
 	for _, entry := range slices.Concat(unparsed, failed) {
+		if errors.Is(entry.err, errUntaggedLookupFailed) {
+			if succeeded[entry.statusKey] {
+				continue
+			}
+			entry.err = fmt.Errorf("%w; cancelling it as an order's: %s", entry.err, rejections[entry.statusKey])
+		}
 		resp.Status[entry.statusKey] = entry.err.Error()
 		errs = common.AppendError(errs, fmt.Errorf("error cancelling order %s: %w", entry.statusKey, entry.err))
 	}
 	return resp, errs
 }
 
-// untaggedLookup is the ID untaggedAlgoOrder looks a batch entry up by: its order ID, or its client order ID when it
-// names no order ID
+// untaggedLookup holds the IDs untaggedAlgoOrder looks a batch entry up by
 type untaggedLookup struct {
 	orderID       uint64
 	clientOrderID string
@@ -3014,8 +3108,9 @@ func recordBatchStatuses(resp *order.CancelBatchResponse, succeeded map[string]b
 // listing at once, so the cancellation does not wait behind market data, and otherwise on whichever of it and the IP
 // pool admits the listing sooner. The spot and margin replies report each cancelled order's status, while the futures
 // and options endpoints only confirm that a symbol's orders were cancelled; errors of individual symbols are returned
-// together after every symbol has been tried. As Binance cancels a symbol's orders whatever their side, type and time
-// in force, a request naming one of these is refused, and so is one naming a margin type the asset's orders do not take
+// together after every symbol has been tried. A margin request without a margin type covers the cross margin account and
+// every isolated one. As Binance cancels a symbol's orders whatever their side, type and time in force, a request naming
+// one of these is refused, and so is one naming a margin type the asset's orders do not take
 func (e *Exchange) CancelAllOrders(ctx context.Context, req *order.Cancel) (order.CancelAllResponse, error) {
 	if err := req.Validate(); err != nil {
 		return order.CancelAllResponse{}, err
@@ -3034,6 +3129,9 @@ func (e *Exchange) CancelAllOrders(ctx context.Context, req *order.Cancel) (orde
 		err = e.cancelAllSpotOrders(ctx, req.Pair, &resp)
 	case asset.Margin:
 		err = e.cancelAllMarginOrders(ctx, req.Pair, req.MarginType == margin.Isolated, &resp)
+		if req.MarginType == margin.Unset {
+			err = common.AppendError(err, e.cancelAllIsolatedAccountOrders(ctx, req.Pair, &resp))
+		}
 	case asset.USDTMarginedFutures:
 		err = e.cancelAllUSDTMarginedOrders(ctx, req.Pair)
 	case asset.CoinMarginedFutures:
@@ -3165,6 +3263,38 @@ func (e *Exchange) cancelAllMarginOrders(ctx context.Context, pair currency.Pair
 				resp.Add(strconv.FormatUint(cancelled[i].OrderReports[j].OrderID, 10), cancelled[i].OrderReports[j].Status)
 			}
 		}
+	}
+	return errs
+}
+
+// cancelAllIsolatedAccountOrders cancels the open orders and order lists of pair's isolated margin account, or of every
+// isolated account when the pair is empty. The accounts Binance lists as enabled say which symbols can have such orders,
+// as it lists those orders by symbol alone
+func (e *Exchange) cancelAllIsolatedAccountOrders(ctx context.Context, pair currency.Pair, resp *order.CancelAllResponse) error {
+	var symbol string
+	if !pair.IsEmpty() {
+		var err error
+		if symbol, err = e.FormatSymbol(pair, asset.Margin); err != nil {
+			return err
+		}
+	}
+	info, err := e.GetIsolatedMarginAccountInfo(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("error listing the isolated margin accounts whose orders to cancel: %w", err)
+	}
+	var symbols []string
+	for i := range info.Assets {
+		if info.Assets[i].Enabled && (symbol == "" || info.Assets[i].Symbol == symbol) {
+			symbols = append(symbols, info.Assets[i].Symbol)
+		}
+	}
+	pairs, err := e.symbolPairs(symbols, asset.Margin)
+	if err != nil {
+		return err
+	}
+	var errs error
+	for _, p := range pairs {
+		errs = common.AppendError(errs, e.cancelAllMarginOrders(ctx, p, true, resp))
 	}
 	return errs
 }
@@ -3346,7 +3476,8 @@ func (e *Exchange) GetOrderInfo(ctx context.Context, orderID string, pair curren
 
 // futuresOrderInfo returns the details of a USDⓈ-M or COIN-M order or algo order. An algo order ID is looked up as an
 // algo order's. Binance numbers algo orders apart from other orders and callers can hold its algo IDs, so an untagged
-// ID is looked up as both, and errAmbiguousOrderID is returned when pair has both
+// ID is looked up as both, and errAmbiguousOrderID is returned when pair has both. An order found is returned when the
+// algo order lookup fails
 func (e *Exchange) futuresOrderInfo(ctx context.Context, orderID string, pair currency.Pair, a asset.Item) (*order.Detail, error) {
 	id, isAlgo, err := parseFuturesOrderID(orderID)
 	if err != nil {
@@ -3381,7 +3512,7 @@ func (e *Exchange) futuresOrderInfo(ctx context.Context, orderID string, pair cu
 	}
 	algo, algoErr := e.pairAlgoOrder(ctx, a, pair, id, "", rate)
 	switch {
-	case algoErr != nil && !isUnknownOrder(algoErr):
+	case orderErr != nil && algoErr != nil && !isUnknownOrder(algoErr):
 		return nil, algoErr
 	case algoErr == nil && orderErr == nil:
 		return nil, fmt.Errorf("%w: %s on %s %s; look the algo order up as %s", errAmbiguousOrderID, orderID, a, pair, formatAlgoOrderID(algo.AlgoID))
@@ -3410,7 +3541,8 @@ func (e *Exchange) algoOrderInfo(a asset.Item, algo *USDTMarginedFuturesAlgoOrde
 
 // spotOrderInfo returns a spot order's or OCO order list's details. An order list ID is looked up as an order list's.
 // Binance numbers order lists apart from orders and callers can hold its order list IDs, so an untagged ID is looked up
-// as both, and errAmbiguousOrderListID is returned when pair has both
+// as both, and errAmbiguousOrderListID is returned when pair has both. An order found is returned when the order list
+// lookup fails
 func (e *Exchange) spotOrderInfo(ctx context.Context, orderID string, pair currency.Pair) (*order.Detail, error) {
 	id, isList, err := parseSpotOrderID(orderID)
 	if err != nil {
@@ -3429,7 +3561,7 @@ func (e *Exchange) spotOrderInfo(ctx context.Context, orderID string, pair curre
 	}
 	list, listErr := e.spotOrderList(ctx, id, "", pair, getOneCancelsTheOtherListRate)
 	switch {
-	case listErr != nil && !errors.Is(listErr, order.ErrOrderNotFound):
+	case orderErr != nil && listErr != nil && !errors.Is(listErr, order.ErrOrderNotFound):
 		return nil, listErr
 	case listErr == nil && orderErr == nil:
 		return nil, fmt.Errorf("%w: %s on %s %s; look the order list up as %s", errAmbiguousOrderListID, orderID, asset.Spot, pair, formatOrderListID(list.OrderListID))
@@ -3448,7 +3580,8 @@ func (e *Exchange) spotOrderInfo(ctx context.Context, orderID string, pair curre
 // marginOrderInfo returns a margin order's or OCO order list's details, looked up in the cross margin account and then
 // the isolated one, since the request carries no margin type. An order list ID is looked up as an order list's. Binance
 // numbers order lists apart from orders and callers can hold its order list IDs, so an untagged ID is looked up as
-// both, and errAmbiguousOrderListID is returned when pair has both
+// both, and errAmbiguousOrderListID is returned when pair has both. An order found is returned when the order list
+// lookup fails
 func (e *Exchange) marginOrderInfo(ctx context.Context, orderID string, pair currency.Pair) (*order.Detail, error) {
 	id, isList, err := parseSpotOrderID(orderID)
 	if err != nil {
@@ -3468,7 +3601,7 @@ func (e *Exchange) marginOrderInfo(ctx context.Context, orderID string, pair cur
 	}
 	list, listErr := e.marginOrderList(ctx, id, "", pair, bothAccounts)
 	switch {
-	case listErr != nil && !errors.Is(listErr, order.ErrOrderNotFound):
+	case orderErr != nil && listErr != nil && !errors.Is(listErr, order.ErrOrderNotFound):
 		return nil, listErr
 	case listErr == nil && orderErr == nil:
 		return nil, fmt.Errorf("%w: %s on %s %s; look the order list up as %s", errAmbiguousOrderListID, orderID, asset.Margin, pair, formatOrderListID(list.OrderListID))
@@ -3547,8 +3680,8 @@ func (e *Exchange) marginOrderList(ctx context.Context, orderListID uint64, list
 // false and the isolated one as true, to have it, trying the next account after an error Binance answered with or one
 // wrapping order.ErrOrderNotFound, as fetch returns for an answer that is not what it looks for. The error wraps
 // order.ErrOrderNotFound only when no account has it: the first reported it unknown and each later one answered with an
-// error, as Binance's answer for a pair without an isolated margin account need not say it is unknown. Otherwise the
-// error is the first answer that cannot rule the account out
+// error which isn't isUnprocessedRequest, as Binance's answer for a pair without an isolated margin account need not say
+// it is unknown. Otherwise the error is the first answer that cannot rule the account out
 func marginLookup[T any](isolated []bool, what string, fetch func(isIsolated bool) (*T, error)) (*T, error) {
 	var errs, inconclusive error
 	for i, isIsolated := range isolated {
@@ -3562,7 +3695,7 @@ func marginLookup[T any](isolated []bool, what string, fetch func(isIsolated boo
 		}
 		err = fmt.Errorf("error fetching %s margin %s: %w", account, what, err)
 		answered := errors.Is(err, errAPIResponse) || errors.Is(err, order.ErrOrderNotFound)
-		if inconclusive == nil && (!answered || i == 0 && !isUnknownOrder(err)) {
+		if inconclusive == nil && (!answered || isUnprocessedRequest(err) || i == 0 && !isUnknownOrder(err)) {
 			inconclusive = err
 		}
 		errs = common.AppendError(errs, err)
@@ -3738,6 +3871,20 @@ func setFilledCost(d *order.Detail, cumulativeQuote, executed types.Number) {
 	d.AverageExecutedPrice = averagePrice(cumulativeQuote, executed)
 }
 
+// trailingOrderType returns t, or its trailing form when it is a stop type and trailingDelta isn't zero. Binance reports a
+// spot trailing stop as the stop loss type it was placed as, with its trailing delta beside it
+func trailingOrderType(t order.Type, trailingDelta uint64) order.Type {
+	if trailingDelta != 0 {
+		switch t {
+		case order.StopMarket:
+			return order.TrailingStop
+		case order.StopLimit:
+			return order.TrailingStopLimit
+		}
+	}
+	return t
+}
+
 // spotTimeInForce returns the time in force of a spot or margin order of type t. Binance reports a LIMIT_MAKER order,
 // its post only type, as good till cancel, which reads as post only, as SubmitOrder reports it
 func spotTimeInForce(t order.Type, tif order.TimeInForce) order.TimeInForce {
@@ -3771,6 +3918,7 @@ func (e *Exchange) spotOrderDetail(o *TradeOrderResponse, pair currency.Pair) (o
 		Pair:           pair,
 	}
 	d.RemainingAmount = spotRemainingAmount(o.OriginalQuantity, o.ExecutedQuantity, o.PreventedQuantity)
+	d.Type = trailingOrderType(d.Type, o.TrailingDeltaInBasisPoints)
 	setFilledCost(&d, o.CumulativeQuoteQuantity, o.ExecutedQuantity)
 	return d, err
 }
@@ -4115,21 +4263,31 @@ func (e *Exchange) GetActiveOrders(ctx context.Context, req *order.MultiOrderReq
 	return e.filterOrders(req, orders), nil
 }
 
-// filterOrders applies req's filters to orders. A bare Stop or TakeProfit type also covers the limit and market forms
-// Binance's stop and take profit orders read back as, since SubmitOrder places a bare type as one of them
+// filterOrders applies req's filters to orders. The side covers every name SubmitOrder takes for it, as Binance lists
+// each order as a buy or a sell. A bare Stop or TakeProfit type also covers the limit and market forms Binance's stop and
+// take profit orders read back as, since SubmitOrder places a bare type as one of them. A bare Stop covers spot trailing
+// stops too, which are stop loss orders with a trailing delta
 func (e *Exchange) filterOrders(req *order.MultiOrderRequest, orders []order.Detail) order.FilteredOrders {
+	filter := *req
+	switch {
+	case req.Side.IsLong():
+		filter.Side = order.Buy
+	case req.Side.IsShort():
+		filter.Side = order.Sell
+	}
 	if slices.ContainsFunc(req.Pairs, func(p currency.Pair) bool { return !p.IsEmpty() }) {
 		// Filter keeps an order without a pair, which is on none of those requested. An RPC request for every pair names
 		// an empty one
 		orders = slices.DeleteFunc(slices.Clone(orders), func(d order.Detail) bool { return d.Pair.IsEmpty() })
 	}
-	if req.Type != order.Stop && req.Type != order.TakeProfit {
-		return req.Filter(e.Name, orders)
+	if req.Type == order.Stop || req.Type == order.TakeProfit {
+		filter.Type = order.AnyType
+		orders = slices.DeleteFunc(slices.Clone(orders), func(d order.Detail) bool {
+			isSpotTrailingStop := d.AssetType == asset.Spot && d.Type.Is(order.TrailingStop)
+			return !d.Type.Is(req.Type) && (req.Type != order.Stop || !isSpotTrailingStop)
+		})
 	}
-	orders = slices.DeleteFunc(slices.Clone(orders), func(d order.Detail) bool { return d.Type&req.Type != req.Type })
-	anyType := *req
-	anyType.Type = order.AnyType
-	return anyType.Filter(e.Name, orders)
+	return filter.Filter(e.Name, orders)
 }
 
 // spotActiveOrders returns open spot orders, or open order lists for the OCO type, through the WebSocket API when it
@@ -4333,10 +4491,10 @@ func (e *Exchange) optionsActiveOrders(ctx context.Context, req *order.MultiOrde
 // GetOrderHistory returns the requested pairs' orders of every status: orders from FromOrderID on, algo orders from a
 // USDⓈ-M or COIN-M algo order ID on, or OCO order lists from a spot or margin order list ID on, which needs the OCO
 // type, filtered to the request's time window, or the orders Binance returns for the request's time window, a start
-// time alone up to now. Without an order ID or a start time, it returns the one page Binance answers each list's
-// request with. OCO order lists are listed when the OCO type is requested, for every symbol at once on spot and
-// cross margin, whose order list queries take no symbol, and USDⓈ-M and COIN-M algo orders unless only limit or market
-// orders are requested
+// time alone up to a receive window past now. Without an order ID or a start time, it returns the one page Binance
+// answers each list's request with. OCO order lists are listed when the OCO type is requested, for every symbol at once
+// on spot and cross margin, whose order list queries take no symbol, and USDⓈ-M and COIN-M algo orders unless only limit
+// or market orders are requested
 func (e *Exchange) GetOrderHistory(ctx context.Context, req *order.MultiOrderRequest) (order.FilteredOrders, error) {
 	ctx = e.signingContext(ctx)
 	if err := req.Validate(); err != nil {
@@ -4402,11 +4560,13 @@ const (
 // before the span's others. Each page starts where the previous one ended, or when paging back ends where it started,
 // inclusive, so orders sharing that millisecond are kept, and orders already fetched are dropped by ID; only orders
 // beyond a full page within one millisecond, or within a span's first or last two, cannot be reached. Spans stop once
-// the next would start after now, which holds no orders yet and fails the requests' validation. A start alone is paged
-// up to now, unless it is after now. Without a start one request returns Binance's default, its most recent orders, up
-// to any end given. The pages from an order ID are requested without a window, which Binance lets override the ID or
-// refuses beside it, so the window is applied to the orders returned, either bound alone included. fetch requests a page
-// from an ID or of a window, and must return a window's in time order
+// the next would start after now, which the requests' validation refuses. A start alone is paged up to a receive window
+// past now, unless it is after now, as Binance dates orders by its own clock, which can be that far ahead of the local
+// one. A page starts no later than now either, so orders beyond a full page of ones dated after now are fetched as the
+// clock reaches them, if each reply takes a millisecond or more. Without a start one request returns Binance's default,
+// its most recent orders, up to any end given. The pages from an order ID are requested without a window, which Binance
+// lets override the ID or refuses beside it, so the window is applied to the orders returned, either bound alone
+// included. fetch requests a page from an ID or of a window, and must return a window's in time order
 func pagedOrderHistory[T any](start, end time.Time, fromID uint64, maxSpan time.Duration, limit int, fetch func(fromID uint64, start, end time.Time) ([]T, error), timeOf func(*T) time.Time, idOf func(*T) uint64) ([]T, error) {
 	if fromID != 0 {
 		if !start.IsZero() && !end.IsZero() && start.After(end) {
@@ -4430,10 +4590,13 @@ func pagedOrderHistory[T any](start, end time.Time, fromID uint64, maxSpan time.
 	if start.IsZero() {
 		return fetch(0, start, end)
 	}
+	var now time.Time // Set for a start alone
 	if end.IsZero() {
-		if end = time.Now(); start.After(end) {
+		now = time.Now()
+		if start.After(now) {
 			return nil, common.ErrStartAfterTimeNow
 		}
+		end, now = now.Add(defaultRecvWindow), now.Truncate(time.Millisecond)
 	}
 	// Binance takes times in milliseconds, so paging works in whole ones, as order times are; a window within one
 	// millisecond cannot be paged and is one request
@@ -4457,6 +4620,10 @@ func pagedOrderHistory[T any](start, end time.Time, fromID uint64, maxSpan time.
 		spanEnd := end
 		if maxSpan > 0 && spanStart.Add(maxSpan).Before(end) {
 			spanEnd = spanStart.Add(maxSpan)
+			if !now.IsZero() && spanEnd.After(now) {
+				// The span after this one reaches end, and may not start after now
+				spanEnd = now
+			}
 		}
 		spanFirst := len(orders)
 		// earliest is the time of a full first page's earliest order; the first full page is the first page, as one that
@@ -4479,9 +4646,16 @@ func pagedOrderHistory[T any](start, end time.Time, fromID uint64, maxSpan time.
 			if next.Before(pageStart) {
 				next = pageStart
 			}
-			if len(fresh) == 0 {
-				// A full page of orders already fetched cannot reach the rest of its millisecond, so paging moves past it
+			if len(fresh) == 0 && !next.After(pageStart) {
+				// A full page of one millisecond's orders already fetched cannot reach the rest of it, so paging moves past it
 				next = next.Add(time.Millisecond)
+			}
+			if latest := time.Now().Truncate(time.Millisecond); next.After(latest) {
+				// A page may not start after now either, so orders dated later are asked for from now
+				if !pageStart.Before(latest) {
+					break
+				}
+				next = latest
 			}
 			if !next.Before(spanEnd) {
 				// A window must start before it ends, so the span's last millisecond gets one more page from the

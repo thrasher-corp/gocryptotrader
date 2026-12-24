@@ -5,6 +5,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"flag"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -51,6 +52,22 @@ const (
 var apiCredentials = &accounts.Credentials{
 	Key:    "",
 	Secret: "",
+}
+
+// limitParallelTests lowers -parallel to the CPUs that -cpu gives the tests. It defaults to the machine's CPUs whatever
+// -cpu is, and tests that wait on the real clock outlast their time limits with many of them to a CPU
+func limitParallelTests() error {
+	flag.Parse()
+	limit, err := strconv.Atoi(flag.Lookup("test.parallel").Value.String())
+	if err != nil {
+		return err
+	}
+	for cpus := range strings.SplitSeq(flag.Lookup("test.cpu").Value.String(), ",") {
+		if n, err := strconv.Atoi(strings.TrimSpace(cpus)); err == nil && n > 0 { // go test itself refuses an invalid value
+			limit = min(limit, n)
+		}
+	}
+	return flag.Set("test.parallel", strconv.Itoa(limit))
 }
 
 // setTestnetURLs points the exchange's futures and spot supplementary REST URLs at Binance's testnets
@@ -2117,6 +2134,47 @@ func TestCancelExistingOrderAndSendNewOrder(t *testing.T) {
 		assert.ErrorIs(t, err, errAPIResponse, "CancelExistingOrderAndSendNewOrder should return the refusal")
 		assert.Equal(t, 1, sent(), "CancelExistingOrderAndSendNewOrder should send the values for Binance to refuse")
 	})
+
+	for _, tc := range []struct {
+		name          string
+		mode          CancelReplaceMode
+		rateLimitMode OrderRateLimitExceededMode
+		reply         string
+		exp           *CancelAndReplaceResponse
+	}{
+		{
+			name: "order cancelled but not replaced past the unfilled order limit", mode: CancelReplaceModeStopOnFailure, rateLimitMode: OrderRateLimitExceededModeCancelOnly,
+			reply: `{"code":-2021,"msg":"Order cancel-replace partially failed.","data":{"cancelResult":"SUCCESS","newOrderResult":"FAILURE","cancelResponse":{"symbol":"BTCUSDT","orderId":9,"status":"CANCELED"},"newOrderResponse":{"code":-1015,"msg":"Too many new orders; current limit is 50 orders per 10 SECOND."}}}`,
+			exp: &CancelAndReplaceResponse{
+				CancelResult:     "SUCCESS",
+				NewOrderResult:   "FAILURE",
+				CancelResponse:   CancelReplaceCancelResponse{CancelOrderResponse: CancelOrderResponse{Symbol: "BTCUSDT", OrderID: 9, Status: "CANCELED"}},
+				NewOrderResponse: CancelReplaceNewOrderResponse{Code: -1015, Message: "Too many new orders; current limit is 50 orders per 10 SECOND."},
+			},
+		},
+		{
+			name: "request refused past the unfilled order limit", mode: CancelReplaceModeAllowFailure,
+			reply: `{"code":-1015,"msg":"Too many new orders; current limit is 50 orders per 10 SECOND."}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var requests atomic.Int64
+			ex := newTestServerExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+				requests.Add(1)
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, err := w.Write([]byte(tc.reply))
+				assert.NoError(t, err, "Write should not error")
+			})
+			resp, err := ex.CancelExistingOrderAndSendNewOrder(t.Context(), &CancelReplaceOrderRequest{
+				Symbol: currency.NewBTCUSDT(), Side: SideBuy, Type: OrderTypeLimit, CancelReplaceMode: tc.mode, TimeInForce: TimeInForceGoodTillCancel,
+				Quantity: 0.04, Price: 84000, CancelOrderID: 9, OrderRateLimitExceededMode: tc.rateLimitMode,
+			})
+			require.ErrorIs(t, err, errAPIResponse, "CancelExistingOrderAndSendNewOrder must return Binance's refusal")
+			assert.Equal(t, tc.exp, resp, "CancelExistingOrderAndSendNewOrder should return the outcome of both halves when Binance gives it")
+			assert.Equal(t, int64(1), requests.Load(), "CancelExistingOrderAndSendNewOrder should send one request whatever its modes")
+		})
+	}
 
 	for _, tc := range []struct {
 		name string
@@ -4917,5 +4975,37 @@ func TestSetTimeRangeParams(t *testing.T) {
 			require.NoError(t, setTimeRangeParams(params, tc.start, tc.end), "setTimeRangeParams must not error")
 			assert.Equal(t, tc.exp, params, "setTimeRangeParams should set only the given bounds")
 		})
+	}
+}
+
+func TestSetMillisecondsParam(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		duration time.Duration
+		exp      string
+		err      error
+	}{
+		{duration: 0, exp: "0"},
+		{duration: time.Millisecond, exp: "1"},
+		{duration: 30*time.Second + 1500*time.Microsecond, exp: "30001"},
+		{duration: -time.Millisecond, exp: "-1"},
+		{duration: 1, err: errDurationTooShort},
+		{duration: time.Millisecond - 1, err: errDurationTooShort},
+		{duration: 1 - time.Millisecond, err: errDurationTooShort},
+	} {
+		for _, key := range []string{"countdownTime", "windowTimeInMilliseconds"} {
+			t.Run(key+" of "+tc.duration.String(), func(t *testing.T) {
+				t.Parallel()
+				params := url.Values{}
+				err := setMillisecondsParam(params, key, tc.duration)
+				require.ErrorIs(t, err, tc.err, "setMillisecondsParam must return the expected error")
+				if tc.err != nil {
+					assert.ErrorContains(t, err, key+" of "+tc.duration.String(), "setMillisecondsParam should name the parameter and its duration")
+					assert.Empty(t, params, "setMillisecondsParam should not set a duration it refuses")
+					return
+				}
+				assert.Equal(t, url.Values{key: {tc.exp}}, params, "setMillisecondsParam should set the duration in milliseconds")
+			})
+		}
 	}
 }

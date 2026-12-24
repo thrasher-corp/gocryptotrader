@@ -383,12 +383,6 @@ func (e *Exchange) resubscribeUserData(ctx, keepAliveCtx context.Context, conn w
 	if err := e.subscribeListenKey(ctx, keepAliveCtx, conn, s); err != nil {
 		return false, err
 	}
-	// Only the websocket manager's connect and flushes record a subscription against its connection, and a flush shuts a
-	// connection recording nothing down. The record is read first, as an unsubscription removes it after the registration
-	if store := conn.Subscriptions(); store.Get(s) == nil && isSubscribedUserDataStream(s) && e.Websocket.GetSubscription(s) == s {
-		// Add refuses only a stream recorded meanwhile, which leaves the connection recording it all the same
-		_ = store.Add(s)
-	}
 	return true, nil
 }
 
@@ -1712,8 +1706,9 @@ func (e *Exchange) saveEventBalances(ctx context.Context, subAccount *accounts.S
 // balance events start, so a burst of events costs one refresh at the end of each interval
 const balanceRefreshInterval = time.Second
 
-// balanceRefreshAttempts bounds the refreshes an asset makes for its latest balance event while REST lags the user data
-// stream, reporting a currency as last updated before that event or with another wallet balance
+// balanceRefreshAttempts bounds the refreshes an asset makes for its latest balance event, and the requests a poll
+// makes, while REST lags the user data stream, reporting a currency as last updated before that event or with another
+// wallet balance, or contradicts a snapshot stored since it was asked
 const balanceRefreshAttempts = 5
 
 // balanceRefresher runs the REST balance refreshes the USDⓈ-M, COIN-M and options user data stream balance events and
@@ -1724,9 +1719,10 @@ type balanceRefresher struct {
 	// states holds the refreshes and update times of each account's balances of an asset, as a user data stream or a
 	// poll can be of an account other than the configured one, whose balances are ordered by their own updates alone
 	states map[assetAccount]*balanceState
-	// recordedEvents counts the stream balance events recorded. A REST poll tells an event recorded since its request by
-	// the count rather than the time, as the clock advances in steps on Windows and can read the same for both
-	recordedEvents uint64
+	// recordedUpdates counts the stream balance events and REST snapshots recorded. A REST request tells one recorded
+	// since it was made by the count rather than the time, as the clock advances in steps on Windows and can read the same
+	// for both
+	recordedUpdates uint64
 	// interval is the time between refreshes of an asset, balanceRefreshInterval when zero
 	interval time.Duration
 	// storeMu keeps a balance event from being stored while a REST snapshot is accepted, by a refresh or a poll, so a
@@ -1743,17 +1739,22 @@ type balanceState struct {
 	// REST snapshots carry no time to show they include, so that refresh is made once more an interval later
 	confirming bool
 	// eventTimes holds, by currency, the latest transaction time of the stream events that reported the currency's
-	// balance, which a REST snapshot must not predate, and eventNumbers the count the last of them recorded brought
-	// recordedEvents to
+	// balance, which a REST snapshot must not predate, and eventNumbers the value that recordedUpdates reached with the
+	// last of them recorded
 	eventTimes   map[*currency.Item]time.Time
 	eventNumbers map[*currency.Item]uint64
-	// snapshotTime is the account update time of the latest REST snapshot stored, where Binance gives one for the whole
-	// account, which an older REST reply must not replace, and which a spot stream event, carrying an account update
+	// snapshotTime is the account update time of the latest REST snapshot recorded whole, where Binance gives one for the
+	// whole account, which an older REST reply must not replace, and which a spot stream event, carrying an account update
 	// time of its own, must not predate
 	snapshotTime time.Time
-	// currencySnapshotTimes holds, by currency, the REST update time of the latest balance a poll or a refresh stored,
+	// currencySnapshotTimes holds, by currency, the latest update time of the REST snapshots recorded for the currency,
 	// which an older REST reply must not replace
 	currencySnapshotTimes map[*currency.Item]time.Time
+	// currencySnapshotNumbers holds, by currency, the value that recordedUpdates reached with the latest REST snapshot
+	// recorded for the currency, and snapshotNumber the value it reached with the latest one recorded whole. A currency
+	// that the store holds goes by its own number alone, and any other by the later of the two
+	snapshotNumber          uint64
+	currencySnapshotNumbers map[*currency.Item]uint64
 }
 
 // stateOf returns the state of an account's balances of an asset, adding it on first use. The caller holds r.mu while
@@ -1763,9 +1764,10 @@ func (r *balanceRefresher) stateOf(creds *accounts.Credentials, a asset.Item) *b
 	state, ok := r.states[account]
 	if !ok {
 		state = &balanceState{
-			eventTimes:            make(map[*currency.Item]time.Time),
-			eventNumbers:          make(map[*currency.Item]uint64),
-			currencySnapshotTimes: make(map[*currency.Item]time.Time),
+			eventTimes:              make(map[*currency.Item]time.Time),
+			eventNumbers:            make(map[*currency.Item]uint64),
+			currencySnapshotTimes:   make(map[*currency.Item]time.Time),
+			currencySnapshotNumbers: make(map[*currency.Item]uint64),
 		}
 		if r.states == nil {
 			r.states = make(map[assetAccount]*balanceState)
@@ -1827,26 +1829,30 @@ func (e *Exchange) recordBalanceEvent(creds *accounts.Credentials, a asset.Item,
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	state := r.stateOf(creds, a)
-	r.recordedEvents++
+	r.recordedUpdates++
 	for _, c := range codes {
 		if transactionTime.After(state.eventTimes[c.Item]) {
 			state.eventTimes[c.Item] = transactionTime
 		}
-		state.eventNumbers[c.Item] = r.recordedEvents
+		state.eventNumbers[c.Item] = r.recordedUpdates
 	}
 }
 
-// balanceEventsRecorded returns the count of user data stream balance events recorded, which each later event exceeds
-func (e *Exchange) balanceEventsRecorded() uint64 {
+// balanceUpdatesRecorded returns the count of user data stream balance events and REST balance snapshots recorded,
+// which each later one exceeds
+func (e *Exchange) balanceUpdatesRecorded() uint64 {
 	r := &e.balanceRefresh
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.recordedEvents
+	return r.recordedUpdates
 }
 
-// recordBalanceSnapshot records the REST update times of an account's balances once they are stored. Account-wide times
-// also cover currencies omitted by a full snapshot; refreshes pass only the currencies they stored.
-func (e *Exchange) recordBalanceSnapshot(ctx context.Context, a asset.Item, asOf time.Time, updated map[*currency.Item]time.Time) {
+// recordBalanceSnapshot numbers a REST snapshot of an account's balances as they are stored. It becomes the latest one of
+// each currency in updated, whose update time it records, except where an earlier snapshot recorded a later update.
+// Unless partial, the snapshot is recorded whole: it also becomes the latest one of every currency that the store doesn't
+// hold, and dates the account by asOf, the account's update time where Binance gives one. A snapshot older than the one
+// that dates the account isn't recorded at all
+func (e *Exchange) recordBalanceSnapshot(ctx context.Context, a asset.Item, asOf time.Time, updated map[*currency.Item]time.Time, partial bool) {
 	creds, err := e.GetCredentials(ctx)
 	if err != nil {
 		return
@@ -1855,13 +1861,17 @@ func (e *Exchange) recordBalanceSnapshot(ctx context.Context, a asset.Item, asOf
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	state := r.stateOf(creds, a)
-	if asOf.After(state.snapshotTime) {
-		state.snapshotTime = asOf
+	if asOf.Before(state.snapshotTime) {
+		return
 	}
+	r.recordedUpdates++
 	for c, updateTime := range updated {
-		if updateTime.After(state.currencySnapshotTimes[c]) {
-			state.currencySnapshotTimes[c] = updateTime
+		if !updateTime.Before(state.currencySnapshotTimes[c]) {
+			state.currencySnapshotNumbers[c], state.currencySnapshotTimes[c] = r.recordedUpdates, updateTime
 		}
+	}
+	if !partial {
+		state.snapshotNumber, state.snapshotTime = r.recordedUpdates, asOf
 	}
 }
 
@@ -1914,9 +1924,9 @@ func (e *Exchange) refreshBalances(ctx context.Context, a asset.Item, confirm bo
 }
 
 // runBalanceRefresh refreshes the available balances of an asset that state belongs to, those of the account ctx
-// carries credentials of, then once more after each interval in which they changed again, or in which REST still lagged
-// the stream, the refresh failed or an order event's refresh awaited confirmation, at most balanceRefreshAttempts times
-// for one event, and once more to confirm an order event's refresh that succeeds without lagging on the last, while the
+// carries credentials of, then once more after each interval in which they changed again, or in which REST still lagged,
+// the refresh failed or an order event's refresh awaited confirmation, at most balanceRefreshAttempts times for one
+// event, and once more to confirm an order event's refresh that succeeds without lagging on the last, while the
 // websocket is connected or connecting; a confirmation the attempts leave unmade is left to the balances' next refresh,
 // and a refresh already under way when it disconnects finishes its request
 func (e *Exchange) runBalanceRefresh(ctx context.Context, state *balanceState, a asset.Item, interval time.Duration) {
@@ -1940,7 +1950,7 @@ func (e *Exchange) runBalanceRefresh(ctx context.Context, state *balanceState, a
 			log.Errorf(log.WebsocketMgr, "%s %s balance refresh after a user data stream event failed: %v", e.Name, a, err)
 		}
 		time.Sleep(interval)
-		// A refresh that failed, or found REST still lagging the stream, cannot confirm an order event
+		// A refresh that failed, or found REST still lagging, cannot confirm an order event
 		current := err == nil && !lagging
 		r.mu.Lock()
 		if confirm && !current {
@@ -1967,19 +1977,28 @@ func (e *Exchange) runBalanceRefresh(ctx context.Context, state *balanceState, a
 	}
 }
 
-// refreshAvailableBalances stores the available balances and margin held that REST reports for an asset, for each
-// currency nothing has stored since the request: a balance an event or a REST poll stored after it is newer. The user
-// data stream reports each wallet balance as it changes, so a currency REST reports as last updated before the latest
-// event to report it, or without an update time, is skipped as predating that event, and REST's available balance is
-// only stored beside the wallet balance REST reports with it: a snapshot that disagrees predates an event, or an event
-// still on its way will start another refresh. A currency without a balance takes REST's. It reports whether a currency
-// the stream reported was skipped as predating its event or for disagreeing, so that REST is asked again. The snapshot
-// is accepted, and the balances stored from it relayed, under the balance store lock, so that relays keep the order of
-// the stores. The balances are stored for the credentials the refresh starts with, which sign its request
+// refreshAvailableBalances stores and relays the available balances and margin held that REST reports for an asset, and
+// returns whether REST lags and should be asked again. The user data stream reports each wallet balance as it changes,
+// so a balance is stored only for a currency without one, or beside the same wallet balance. A reply with another wallet
+// balance can predate an event, or show a change whose event is still to come or was missed. It counts as lagging when
+// the stream has reported the currency before, as asking again can't bring the two together otherwise.
+//
+// A currency is skipped, and counts as lagging, when:
+//   - Its update time is earlier than its latest event's, or than a recorded snapshot's for it or its account. Having
+//     none counts as earlier than any.
+//   - It contradicts a snapshot stored since the request, as contradictedBalances finds, and no event has reported it
+//     since the request.
+//
+// Any other that an event has reported since the request is skipped too, and left to that event's own refresh. Then
+// recordBalanceSnapshot is given each balance that the store holds as the reply shows it, and the snapshot whole when
+// the reply lists no other. Only a poll removes a stored currency that REST leaves out.
+//
+// The balances are stored and relayed under the balance store lock, so that relays keep the order of the stores, and for
+// the credentials the refresh starts with, which sign its request
 func (e *Exchange) refreshAvailableBalances(ctx context.Context, a asset.Item) (lagging bool, err error) {
 	ctx = e.signingContext(ctx)
-	requested := time.Now()
-	subAccount, updated, _, err := e.accountBalances(ctx, a)
+	updatesBefore := e.balanceUpdatesRecorded()
+	subAccount, updated, asOf, err := e.accountBalances(ctx, a)
 	if err != nil {
 		return false, err
 	}
@@ -1991,27 +2010,26 @@ func (e *Exchange) refreshAvailableBalances(ctx context.Context, a asset.Item) (
 		r := &e.balanceRefresh
 		r.mu.Lock()
 		state := r.stateOf(creds, a)
-		eventTimes, snapshotTime, snapshotTimes := maps.Clone(state.eventTimes), state.snapshotTime, maps.Clone(state.currencySnapshotTimes)
+		eventTimes, eventNumbers := maps.Clone(state.eventTimes), maps.Clone(state.eventNumbers)
+		snapshotTime, snapshotTimes := state.snapshotTime, maps.Clone(state.currencySnapshotTimes)
 		r.mu.Unlock()
-		accepted := make(map[*currency.Item]time.Time)
+		contradicted := e.contradictedBalances(ctx, a, subAccount, updated, asOf, updatesBefore)
 		refreshed := accounts.NewSubAccount(a, "")
 		var errs error
 		for c, fetched := range subAccount.Balances {
 			eventTime, streamed := eventTimes[c.Item]
-			if streamed && updated[c.Item].Before(eventTime) {
+			_, contradicts := contradicted[c]
+			eventSince := eventNumbers[c.Item] > updatesBefore
+			switch shown := updated[c.Item]; {
+			case streamed && shown.Before(eventTime), shown.Before(snapshotTimes[c.Item]), shown.Before(snapshotTime), contradicts && !eventSince:
 				lagging = true
+				continue
+			case eventSince:
 				continue
 			}
 			// A balance kept is left as it was, as storing it would stamp it as current
 			var saved bool
 			balance, err := e.Accounts.UpdateBalanceIf(ctx, "", a, c, func(stored *accounts.Balance) bool {
-				if stored.UpdatedAt.After(requested) {
-					return false
-				}
-				if updated[c.Item].Before(snapshotTimes[c.Item]) || updated[c.Item].Before(snapshotTime) {
-					lagging = true
-					return false
-				}
 				if stored.UpdatedAt.IsZero() || stored.Total == fetched.Total {
 					stored.Total, stored.Hold, stored.Free = fetched.Total, fetched.Hold, fetched.Free
 					saved = true
@@ -2021,13 +2039,21 @@ func (e *Exchange) refreshAvailableBalances(ctx context.Context, a asset.Item) (
 				lagging = lagging || streamed
 				return false
 			})
-			if err == nil && saved {
-				accepted[c.Item] = updated[c.Item]
+			if saved && err == nil {
 				refreshed.Balances.Set(c, balance)
 			}
 			errs = common.AppendError(errs, err)
 		}
-		e.recordBalanceSnapshot(ctx, a, time.Time{}, accepted)
+		// Compared with the store, as UpdateBalanceIf can fail to publish a balance that it has stored
+		stored := e.storedBalances(creds, a, subAccount.ID)
+		var partial bool
+		for c, fetched := range subAccount.Balances {
+			if balance, ok := stored[c.Item.Currency()]; !ok || !sameBalance(&balance, &fetched) {
+				delete(updated, c.Item)
+				partial = true
+			}
+		}
+		e.recordBalanceSnapshot(ctx, a, asOf, updated, partial)
 		if len(refreshed.Balances) > 0 {
 			if err := e.Websocket.DataHandler.Send(ctx, accounts.SubAccounts{refreshed}); err != nil {
 				log.Errorf(log.WebsocketMgr, "%s %s balance refresh: %v", e.Name, a, err)
@@ -2038,13 +2064,107 @@ func (e *Exchange) refreshAvailableBalances(ctx context.Context, a asset.Item) (
 	return lagging, err
 }
 
-// keepStreamedBalances replaces a REST poll's snapshot balances with the stored balances of the poll's account
-// where a stream event or a later REST snapshot is newer, or where the snapshot shows a currency at its latest event's
-// time with another wallet balance or with an event recorded since the request. A currency the snapshot leaves out
-// keeps its stored balance while its latest event is newer than every time the snapshot shows.
-// It returns whether the balances are out of date.
+// storedBalances returns the balances stored for a sub-account of an account's asset, or nil when it isn't stored
+func (e *Exchange) storedBalances(creds *accounts.Credentials, a asset.Item, subAccountID string) accounts.CurrencyBalances {
+	subAccounts, err := e.Accounts.SubAccounts(creds, a)
+	if err != nil {
+		return nil
+	}
+	for _, s := range subAccounts {
+		if s.ID == subAccountID {
+			return s.Balances
+		}
+	}
+	return nil
+}
+
+// sameBalance returns whether two balances hold the same amounts, whenever each was stored
+func sameBalance(x, y *accounts.Balance) bool {
+	b := *x
+	b.Currency, b.UpdatedAt = y.Currency, y.UpdatedAt
+	return b == *y
+}
+
+// contradictedBalances returns the stored balances that a REST reply contradicts, for the caller to keep while it asks
+// REST again. Two replies can show different balances with the same update time, or with none, and the request made
+// first can be answered last, as it can wait on the rate limiter, be sent again or be slow on its way. Nothing then
+// tells which reply is the later one, but a request made once a reply is stored is answered after it.
+//
+// Only the currencies that another reply was recorded for since updatesBefore, the count noted before the request, are
+// compared. One that the store holds goes by the latest snapshot recorded for it, and any other by the latest one
+// recorded whole too, which counts as leaving it out.
+//
+// The reply contradicts the store when it shows another balance with the same update time, the later of the currency's
+// and the account's, or when neither has a time. A currency that the reply or the store leaves out has a balance of zero
+// there. Nothing but the account's update time dates a currency that the store leaves out, so without one any balance of
+// it but zero contradicts the store, whatever its own time. The balance returned for such a currency is empty.
+//
+// A zero balance that only the reply lists contradicts nothing. It is taken out of the reply and of updated. Stored, it
+// would be compared by its own time, and an older reply that shows a later one could bring back a balance that a newer
+// reply left out. The caller holds the balance store lock
+func (e *Exchange) contradictedBalances(ctx context.Context, a asset.Item, subAccount *accounts.SubAccount, updated map[*currency.Item]time.Time, asOf time.Time, updatesBefore uint64) accounts.CurrencyBalances {
+	creds, err := e.GetCredentials(ctx)
+	if err != nil {
+		return nil
+	}
+	r := &e.balanceRefresh
+	r.mu.Lock()
+	state := r.stateOf(creds, a)
+	snapshotNumber, snapshotNumbers := state.snapshotNumber, maps.Clone(state.currencySnapshotNumbers)
+	snapshotTime, snapshotTimes := state.snapshotTime, maps.Clone(state.currencySnapshotTimes)
+	r.mu.Unlock()
+	codes, stored := make(map[*currency.Item]currency.Code), make(map[*currency.Item]accounts.Balance)
+	for c, balance := range e.storedBalances(creds, a, subAccount.ID) {
+		codes[c.Item], stored[c.Item] = c, balance
+	}
+	for c := range subAccount.Balances {
+		codes[c.Item] = c
+	}
+	later := func(x, y time.Time) time.Time {
+		if x.After(y) {
+			return x
+		}
+		return y
+	}
+	contradicted := make(accounts.CurrencyBalances)
+	for item, c := range codes {
+		kept, held := stored[item]
+		number := snapshotNumbers[item]
+		if !held {
+			number = max(number, snapshotNumber)
+		}
+		if number <= updatesBefore {
+			continue
+		}
+		shown, undated := subAccount.Balances[c], !held && snapshotTime.IsZero()
+		switch {
+		case sameBalance(&shown, &kept):
+			if !held {
+				delete(subAccount.Balances, c)
+				delete(updated, item)
+			}
+		case undated || later(updated[item], asOf).Equal(later(snapshotTimes[item], snapshotTime)):
+			contradicted[c] = kept
+		}
+	}
+	return contradicted
+}
+
+// keepStreamedBalances replaces a REST poll's snapshot balances with the stored balances of the poll's account where a
+// stream event or a later REST snapshot is newer. One whose latest event has the time that the snapshot shows stands
+// too, when that event was recorded since the request or the snapshot shows another wallet balance.
+//
+// A currency the snapshot leaves out goes by the newest time that the snapshot shows. It keeps its stored balance while
+// its own latest event or snapshot is newer than that, or while its latest event has that time and was recorded since
+// the request. The time of the account's latest snapshot doesn't count for it, as a refresh can move that on and keep a
+// balance that its reply leaves out. A zero balance counts as left out where a later snapshot dates the account.
+//
+// It takes out of updated a currency whose balance it keeps at the event's time, as the snapshot isn't recorded for it,
+// and adds each recorded one that the snapshot removes, with the newest time it shows, or none if it never had one.
+// It returns whether the snapshot is behind the stream: whether it shows a currency as updated before its latest event,
+// or at that event's time with another wallet balance or with the event recorded since the request.
 // The caller holds the balance store lock until the snapshot is stored
-func (e *Exchange) keepStreamedBalances(ctx context.Context, a asset.Item, subAccount *accounts.SubAccount, updated map[*currency.Item]time.Time, asOf time.Time, eventsBefore uint64) bool {
+func (e *Exchange) keepStreamedBalances(ctx context.Context, a asset.Item, subAccount *accounts.SubAccount, updated map[*currency.Item]time.Time, asOf time.Time, updatesBefore uint64) bool {
 	creds, err := e.GetCredentials(ctx)
 	if err != nil {
 		return false
@@ -2053,26 +2173,31 @@ func (e *Exchange) keepStreamedBalances(ctx context.Context, a asset.Item, subAc
 	r.mu.Lock()
 	state := r.stateOf(creds, a)
 	eventTimes, eventNumbers, snapshotTime := maps.Clone(state.eventTimes), maps.Clone(state.eventNumbers), state.snapshotTime
-	latestTimes := maps.Clone(eventTimes)
-	for c, updateTime := range state.currencySnapshotTimes {
-		if updateTime.After(latestTimes[c]) {
-			latestTimes[c] = updateTime
+	latestTimes := maps.Clone(state.currencySnapshotTimes)
+	r.mu.Unlock()
+	for c, eventTime := range eventTimes {
+		if eventTime.After(latestTimes[c]) {
+			latestTimes[c] = eventTime
 		}
 	}
-	r.mu.Unlock()
 	newest := asOf
 	reported := make(map[*currency.Item]currency.Code, len(subAccount.Balances))
 	var behind bool
-	for c := range subAccount.Balances {
-		reported[c.Item] = c
-		if snapshotTime.After(latestTimes[c.Item]) {
-			latestTimes[c.Item] = snapshotTime
-		}
+	for c, balance := range subAccount.Balances {
 		if updated[c.Item].After(newest) {
 			newest = updated[c.Item]
 		}
-		if eventTime, streamed := eventTimes[c.Item]; streamed && (updated[c.Item].Before(eventTime) || (updated[c.Item].Equal(eventTime) && eventNumbers[c.Item] > eventsBefore)) {
+		if eventTime, streamed := eventTimes[c.Item]; streamed && (updated[c.Item].Before(eventTime) || (updated[c.Item].Equal(eventTime) && eventNumbers[c.Item] > updatesBefore)) {
 			behind = true
+		}
+		if asOf.Before(snapshotTime) && sameBalance(&balance, &accounts.Balance{}) {
+			// The later snapshot can be a refresh that left the currency out too and kept an older balance of it
+			delete(subAccount.Balances, c)
+			continue
+		}
+		reported[c.Item] = c
+		if snapshotTime.After(latestTimes[c.Item]) {
+			latestTimes[c.Item] = snapshotTime
 		}
 	}
 	for item, latestTime := range latestTimes {
@@ -2085,16 +2210,12 @@ func (e *Exchange) keepStreamedBalances(ctx context.Context, a asset.Item, subAc
 		}
 		if eventTime, streamed := eventTimes[item]; streamed && eventTime.Equal(shown) {
 			stored, err := e.Accounts.GetBalance("", creds, a, c)
-			if err == nil {
-				if eventNumbers[item] > eventsBefore {
-					subAccount.Balances.Set(c, stored)
-					continue
-				}
-				if ok && stored.Total != subAccount.Balances[c].Total {
-					subAccount.Balances.Set(c, stored)
-					behind = true
-					continue
-				}
+			if err == nil && (eventNumbers[item] > updatesBefore || ok && stored.Total != subAccount.Balances[c].Total) {
+				subAccount.Balances.Set(c, stored)
+				// The snapshot isn't recorded for the event's balance, or a later one of the same time would contradict it
+				delete(updated, item)
+				behind = behind || ok
+				continue
 			}
 		}
 		switch {
@@ -2103,7 +2224,9 @@ func (e *Exchange) keepStreamedBalances(ctx context.Context, a asset.Item, subAc
 		case !ok && !latestTime.After(newest):
 			// The snapshot removes the currency, so its newest update time is recorded for the currency too, and an
 			// older reply that still lists it cannot bring it back
-			updated[item] = newest
+			if updated[item] = newest; latestTime.IsZero() {
+				updated[item] = latestTime
+			}
 			continue
 		}
 		if stored, err := e.Accounts.GetBalance("", creds, a, c); err == nil {
@@ -2142,8 +2265,8 @@ func futuresPosition(exchangeName string, a asset.Item, pair currency.Pair, posi
 
 // processFuturesOrderTradeUpdate relays an order update as an order detail. The event carries no creation time, so
 // the order is dated by the update, which order stores keep from the first update they see. A fill's commission is
-// that fill's alone, so it is reported with the fill as the order's trade rather than as the order's fee. An update
-// changing the margin open orders hold refreshes the asset's balances, as no balance event reports that change
+// reported as the update's fee too: see docs/WS_ORDER_EVENTS.md. An update changing the margin open orders hold
+// refreshes the asset's balances, as no balance event reports that change
 func (e *Exchange) processFuturesOrderTradeUpdate(ctx context.Context, data []byte, a asset.Item) error {
 	var resp FuturesOrderTradeUpdate
 	if err := json.Unmarshal(data, &resp); err != nil {
@@ -2210,10 +2333,11 @@ func (e *Exchange) processFuturesOrderTradeUpdate(ctx context.Context, data []by
 	}
 	// CALCULATED is a liquidation's execution, which fills the order as a trade does
 	if o.ExecutionType == "TRADE" || o.ExecutionType == "CALCULATED" {
+		d.Fee = o.Commission.Float64()
 		d.Trades = []order.TradeHistory{{
 			Price:     o.LastFilledPrice.Float64(),
 			Amount:    o.OrderLastFilledQuantity.Float64(),
-			Fee:       o.Commission.Float64(),
+			Fee:       d.Fee,
 			Exchange:  e.Name,
 			TID:       strconv.FormatUint(o.TradeID, 10),
 			Type:      orderType,

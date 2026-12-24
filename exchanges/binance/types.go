@@ -724,6 +724,7 @@ var (
 	errAddressRequired             = errors.New("address is required")
 	errInvalidSubscriptionCycle    = errors.New("invalid subscription cycle")
 	errDurationRequired            = errors.New("duration is required")
+	errDurationTooShort            = errors.New("duration must be 0 or at least a millisecond")
 	errInvalidTransactionType      = errors.New("invalid transaction type")
 	errPossibleValuesRequired      = errors.New("urgency field is required")
 	errPlanStatusRequired          = errors.New("plan status is required")

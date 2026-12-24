@@ -677,7 +677,7 @@ func TestWebsocketHandleOptionsUserData(t *testing.T) {
 		}},
 		&order.Detail{
 			TimeInForce: order.GoodTillCancel, ReduceOnly: true, Price: 3660, Amount: 0.2, AverageExecutedPrice: 3660, ExecutedAmount: 0.1, Cost: 366, CostAsset: currency.USDT,
-			RemainingAmount: 0.1, FeeAsset: currency.USDT, Exchange: ex.Name, OrderID: "4611869636869226548", ClientOrderID: "TEST",
+			RemainingAmount: 0.1, Fee: 0.0732, FeeAsset: currency.USDT, Exchange: ex.Name, OrderID: "4611869636869226548", ClientOrderID: "TEST",
 			Type: order.Limit, Side: order.Sell, Status: order.PartiallyFilled, AssetType: asset.Options, Date: time.UnixMilli(1762917544206),
 			LastUpdated: time.UnixMilli(1762917544206), Pair: testOptionsPair,
 			Trades: []order.TradeHistory{{
@@ -734,13 +734,13 @@ func TestProcessOptionsOrderTradeUpdate(t *testing.T) {
 		},
 		&order.Detail{
 			TimeInForce: order.GoodTillCancel, Price: 3660, Amount: 0.3, AverageExecutedPrice: 3660, ExecutedAmount: 0.1, Cost: 366, CostAsset: currency.USDT,
-			RemainingAmount: 0.2, FeeAsset: currency.USDT, Exchange: ex.Name, OrderID: "4611869636869226549", ClientOrderID: "two-fills", Type: order.Limit,
+			RemainingAmount: 0.2, Fee: 0.1098, FeeAsset: currency.USDT, Exchange: ex.Name, OrderID: "4611869636869226549", ClientOrderID: "two-fills", Type: order.Limit,
 			Side: order.Sell, Status: order.PartiallyFilled, AssetType: asset.Options, Date: time.UnixMilli(1791300000100),
 			LastUpdated: time.UnixMilli(1791300000100), Pair: testOptionsPair, Trades: trades[:1],
 		},
 		&order.Detail{
 			TimeInForce: order.GoodTillCancel, Price: 3660, Amount: 0.3, AverageExecutedPrice: 3660, ExecutedAmount: 0.3, Cost: 1098, CostAsset: currency.USDT,
-			FeeAsset: currency.USDT, Exchange: ex.Name, OrderID: "4611869636869226549", ClientOrderID: "two-fills", Type: order.Limit, Side: order.Sell,
+			Fee: 0.2196, FeeAsset: currency.USDT, Exchange: ex.Name, OrderID: "4611869636869226549", ClientOrderID: "two-fills", Type: order.Limit, Side: order.Sell,
 			Status: order.Filled, AssetType: asset.Options, Date: time.UnixMilli(1791300000200), LastUpdated: time.UnixMilli(1791300000200),
 			CloseTime: time.UnixMilli(1791300000200), Pair: testOptionsPair, Trades: trades[1:],
 		},
@@ -758,7 +758,7 @@ func TestProcessOptionsOrderTradeUpdate(t *testing.T) {
 		require.NoError(t, stored.UpdateOrderFromDetail(d), "UpdateOrderFromDetail must not error")
 	}
 	assert.Equal(t, trades, stored.Trades, "the stored order should keep every fill with its own fee")
-	assert.Zero(t, stored.Fee, "the stored order should leave the fees to its trades")
+	assert.Equal(t, 0.2196, stored.Fee, "the stored order should keep the fee of its latest trade")
 	assert.Equal(t, 1098.0, stored.Cost, "the stored order should keep the cost of its latest update")
 	assert.Equal(t, time.UnixMilli(1791300000000), stored.Date, "the stored order should be dated when it was placed")
 
@@ -856,6 +856,15 @@ func TestProcessOptionsOrderTradeUpdate(t *testing.T) {
 				exp: order.Detail{
 					AverageExecutedPrice: 3660, ExecutedAmount: 0.1, RemainingAmount: 0.2, Cost: 366, Side: order.Sell, Status: order.PartiallyFilled,
 					TimeInForce: order.PostOnly, Trades: []order.TradeHistory{{Price: 3660, Amount: 0.1, Fee: 0.0732, TID: "477", IsMaker: true}},
+				},
+			},
+			{
+				name:  "maker fill with a rebate",
+				event: sell + `"f":"GTX","x":"TRADE","X":"PARTIALLY_FILLED","l":"0.1","z":"0.1","L":"3660","ap":"3660","n":"0.0366","t":497`,
+				maker: true,
+				exp: order.Detail{
+					AverageExecutedPrice: 3660, ExecutedAmount: 0.1, RemainingAmount: 0.2, Cost: 366, Side: order.Sell, Status: order.PartiallyFilled,
+					TimeInForce: order.PostOnly, Trades: []order.TradeHistory{{Price: 3660, Amount: 0.1, Fee: -0.0366, TID: "497", IsMaker: true}},
 				},
 			},
 			{
@@ -1217,14 +1226,11 @@ func TestProcessOptionsOrderTradeUpdate(t *testing.T) {
 				}
 				exp.Pair = testOptionsPair
 				for i := range exp.Trades {
-					exp.Trades[i].Exchange = ex.Name
-					exp.Trades[i].Type = exp.Type
-					exp.Trades[i].Side = exp.Side
-					exp.Trades[i].Timestamp = exp.LastUpdated
 					if !tc.omitCommission {
 						exp.Trades[i].FeeAsset = "USDT"
 					}
 				}
+				fillTrades(&exp)
 				assert.Equal(t, exp, got, "processOptionsOrderTradeUpdate should relay the update's order with its own fill")
 			})
 		}
@@ -1528,10 +1534,6 @@ func TestProcessOptionsOrderTradeUpdate(t *testing.T) {
 									exp.FeeAsset = currency.USDT
 								}
 								for i := range exp.Trades {
-									exp.Trades[i].Exchange = ex.Name
-									exp.Trades[i].Type = exp.Type
-									exp.Trades[i].Side = exp.Side
-									exp.Trades[i].Timestamp = exp.LastUpdated
 									exp.Trades[i].IsMaker = u.maker
 									if charged {
 										exp.Trades[i].FeeAsset = "USDT"
@@ -1539,6 +1541,7 @@ func TestProcessOptionsOrderTradeUpdate(t *testing.T) {
 										exp.Trades[i].Fee = 0
 									}
 								}
+								fillTrades(&exp)
 								assert.Equal(t, exp, d.Copy(), "processOptionsOrderTradeUpdate should relay the update's order with its own fill")
 							})
 						}

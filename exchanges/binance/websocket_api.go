@@ -550,23 +550,24 @@ func (e *Exchange) processAccountPosition(ctx context.Context, a asset.Item, eve
 	return e.Websocket.DataHandler.Send(ctx, accounts.SubAccounts{subAccount})
 }
 
-// keepStreamedSpotBalances puts the stored balance in place of each currency of a spot REST poll's snapshot that the
-// user data stream reported after asOf, the account update time the snapshot shows, as the snapshot predates that
-// event. A snapshot sharing an event's millisecond may predate the event too, so the event's balance stands when the
-// event was recorded since the poll's request, after eventsBefore events, or a snapshot of a later account update time
-// is stored. Otherwise the snapshot, requested after the event, is taken to hold the event's balance or a later one of
-// its millisecond, as the stream misses the account's changes while it is down. A currency the snapshot leaves out
-// keeps its stored balance in the same cases rather than being removed. A snapshot older than the one stored keeps
-// every stored balance, as the stored snapshot holds its changes and maybe later ones. It reports whether the snapshot
-// carries a time to order it by, leaving any other as it is. The caller holds the balance store lock until the snapshot
-// is stored
-func (e *Exchange) keepStreamedSpotBalances(ctx context.Context, subAccount *accounts.SubAccount, asOf time.Time, eventsBefore uint64) bool {
+// keepStreamedSpotBalances keeps the stored balances that may be later than those of a spot REST poll's snapshot, whose
+// account update time is asOf. A snapshot without one is left as it is. Where a snapshot with a later one is stored, all
+// of the stored balances take the place of this one's, as that snapshot holds its changes and maybe later ones.
+//
+// Otherwise a currency keeps its stored balance when the user data stream reported it after asOf, or in asOf's
+// millisecond and since the poll's request, after updatesBefore updates, as the snapshot may then predate the event. A
+// snapshot requested after an event of its own millisecond is taken to hold that event's balance or a later one, as the
+// stream misses the account's changes while it is down. The same goes for a currency that the snapshot leaves out. One
+// kept for an event is taken out of updated, as the snapshot isn't recorded for it.
+//
+// The caller holds the balance store lock until the snapshot is stored
+func (e *Exchange) keepStreamedSpotBalances(ctx context.Context, subAccount *accounts.SubAccount, updated map[*currency.Item]time.Time, asOf time.Time, updatesBefore uint64) {
 	if asOf.IsZero() {
-		return false
+		return
 	}
 	creds, err := e.GetCredentials(ctx)
 	if err != nil {
-		return false
+		return
 	}
 	reported := make(map[*currency.Item]currency.Code, len(subAccount.Balances))
 	for c := range subAccount.Balances {
@@ -579,17 +580,13 @@ func (e *Exchange) keepStreamedSpotBalances(ctx context.Context, subAccount *acc
 	r.mu.Unlock()
 	laterSnapshotStored := snapshotTime.After(asOf)
 	if laterSnapshotStored {
-		if stored, err := e.Accounts.SubAccounts(creds, asset.Spot); err == nil {
-			for _, s := range stored {
-				if s.ID == subAccount.ID {
-					subAccount.Balances = s.Balances
-					return true
-				}
-			}
+		if stored := e.storedBalances(creds, asset.Spot, subAccount.ID); stored != nil {
+			subAccount.Balances = stored
+			return
 		}
 	}
 	for item, eventTime := range eventTimes {
-		if eventTime.Before(asOf) || eventTime.Equal(asOf) && eventNumbers[item] <= eventsBefore && !laterSnapshotStored {
+		if eventTime.Before(asOf) || eventTime.Equal(asOf) && eventNumbers[item] <= updatesBefore && !laterSnapshotStored {
 			continue
 		}
 		c, ok := reported[item]
@@ -598,9 +595,9 @@ func (e *Exchange) keepStreamedSpotBalances(ctx context.Context, subAccount *acc
 		}
 		if stored, err := e.Accounts.GetBalance("", creds, asset.Spot, c); err == nil {
 			subAccount.Balances.Set(c, stored)
+			delete(updated, item)
 		}
 	}
-	return true
 }
 
 // allocationMatchType is the match type of a fill that smart order routing (SOR) makes by allocation rather than by a
@@ -625,6 +622,10 @@ func (e *Exchange) processExecutionReport(ctx context.Context, a asset.Item, eve
 	oType, err := stringToSpotOrderType(resp.OrderType)
 	if err != nil {
 		return e.Websocket.DataHandler.Send(ctx, order.ClassificationError{Exchange: e.Name, OrderID: orderID, Err: err})
+	}
+	if a == asset.Spot {
+		// Margin's order queries carry no trailing delta, so its trailing stops keep one type here and there
+		oType = trailingOrderType(oType, resp.TrailingDeltaInBasisPoints)
 	}
 	side, err := order.StringToOrderSide(string(resp.Side))
 	if err != nil {
@@ -669,11 +670,12 @@ func (e *Exchange) processExecutionReport(ctx context.Context, a asset.Item, eve
 			// Allocations are not trades: order replies give each one trade ID -1, so its allocation ID tells it apart
 			tid = "alloc-" + strconv.FormatUint(resp.AllocationID, 10)
 		}
-		// The commission is the trade's alone, so it is reported with the trade rather than as the order's fee
+		// An order event's fee is its trade's commission: see docs/WS_ORDER_EVENTS.md
+		detail.Fee = resp.CommissionAmount.Float64()
 		detail.Trades = []order.TradeHistory{{
 			Price:     resp.LastExecutedPrice.Float64(),
 			Amount:    resp.LastExecutedQuantity.Float64(),
-			Fee:       resp.CommissionAmount.Float64(),
+			Fee:       detail.Fee,
 			FeeAsset:  resp.CommissionAsset.String(),
 			Exchange:  e.Name,
 			TID:       tid,

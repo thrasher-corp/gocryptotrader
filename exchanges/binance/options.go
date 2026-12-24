@@ -289,7 +289,9 @@ func (e *Exchange) SetOptionsAutoCancelAllOpenOrders(ctx context.Context, underl
 	}
 	params := url.Values{}
 	params.Set("underlying", underlying)
-	params.Set("countdownTime", strconv.FormatInt(countdown.Milliseconds(), 10))
+	if err := setMillisecondsParam(params, "countdownTime", countdown); err != nil {
+		return nil, err
+	}
 	var resp *OptionsAutoCancelAllOpenOrdersConfigResponse
 	return resp, e.sendOnShare(ctx, optionsAutoCancelAllOpenOrdersConfigRate, optionsDefaultRate, func(ctx context.Context, f request.EndpointLimit) error {
 		return e.SendAuthHTTPRequest(ctx, exchange.RestOptions, http.MethodPost, "/eapi/v1/countdownCancelAll", params, f, &resp)
@@ -337,8 +339,12 @@ func (e *Exchange) SetOptionsMarketMakerProtectionConfig(ctx context.Context, re
 	}
 	params := url.Values{}
 	params.Set("underlying", req.Underlying)
-	params.Set("windowTimeInMilliseconds", strconv.FormatInt(req.WindowTime.Milliseconds(), 10))
-	params.Set("frozenTimeInMilliseconds", strconv.FormatInt(req.FrozenTime.Milliseconds(), 10))
+	if err := setMillisecondsParam(params, "windowTimeInMilliseconds", req.WindowTime); err != nil {
+		return nil, err
+	}
+	if err := setMillisecondsParam(params, "frozenTimeInMilliseconds", req.FrozenTime); err != nil {
+		return nil, err
+	}
 	params.Set("qtyLimit", strconv.FormatFloat(req.QuantityLimit, 'f', -1, 64))
 	params.Set("deltaLimit", strconv.FormatFloat(req.DeltaLimit, 'f', -1, 64))
 	var resp *OptionsMarketMakerProtectionResponse

@@ -78,7 +78,6 @@ type CoinMarginedFuturesIncomeHistoryRequest struct {
 	IncomeType IncomeType
 	StartTime  time.Time
 	EndTime    time.Time
-	Page       uint64
 	Limit      uint64
 }
 

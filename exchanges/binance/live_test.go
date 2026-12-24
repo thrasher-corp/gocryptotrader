@@ -29,6 +29,9 @@ func TestMain(m *testing.M) {
 		log.Printf(livetest.LiveTestingSkipped, "Binance")
 		os.Exit(0)
 	}
+	if err := limitParallelTests(); err != nil {
+		log.Fatalf("Binance test flags error: %s", err)
+	}
 	e = new(Exchange)
 	if err := testexch.Setup(e); err != nil {
 		log.Fatalf("Binance Setup error: %s", err)

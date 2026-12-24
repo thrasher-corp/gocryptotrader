@@ -243,9 +243,6 @@ func (e *Exchange) USDTMarginedFuturesAccountIncomeHistory(ctx context.Context, 
 	if arg.IncomeType != "" {
 		params.Set("incomeType", string(arg.IncomeType))
 	}
-	if arg.Page > 0 {
-		params.Set("page", strconv.FormatUint(arg.Page, 10))
-	}
 	if arg.Limit > 0 {
 		params.Set("limit", strconv.FormatUint(arg.Limit, 10))
 	}
@@ -872,7 +869,9 @@ func (e *Exchange) USDTMarginedFuturesAutoCancelAllOpenOrders(ctx context.Contex
 	}
 	params := url.Values{}
 	params.Set("symbol", symbolValue)
-	params.Set("countdownTime", strconv.FormatInt(countdownTime.Milliseconds(), 10))
+	if err := setMillisecondsParam(params, "countdownTime", countdownTime); err != nil {
+		return nil, err
+	}
 	var resp *USDTMarginedFuturesAutoCancelAllOpenOrdersResponse
 	return resp, e.sendOnShare(ctx, usdtMarginedFuturesCountdownCancelRate, usdtMarginedFuturesHeartbeatOverflowRate, func(ctx context.Context, f request.EndpointLimit) error {
 		return e.SendAuthHTTPRequest(ctx, exchange.RestUSDTMargined, http.MethodPost, "/fapi/v1/countdownCancelAll", params, f, &resp)

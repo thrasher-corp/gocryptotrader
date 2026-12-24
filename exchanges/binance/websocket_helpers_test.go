@@ -16,6 +16,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/orderbook"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
@@ -60,6 +61,16 @@ func newDerivativesTestExchange(tb testing.TB) *Exchange {
 // fetch delay
 func useTestOrderbookSync(ex *Exchange, fetch func(context.Context, currency.Pair, asset.Item) (*orderbook.Book, error)) {
 	ex.orderbookSync = ex.newOrderbookSync(fetch, 0, 30*time.Second)
+}
+
+// fillTrades sets what the trades of an expected order take from the order an event updates, and the order's fee, which
+// is its last trade's
+func fillTrades(d *order.Detail) {
+	for i := range d.Trades {
+		trade := &d.Trades[i]
+		trade.Exchange, trade.Type, trade.Side, trade.Timestamp = d.Exchange, d.Type, d.Side, d.LastUpdated
+		d.Fee = trade.Fee
+	}
 }
 
 // fixtureFrames returns the frames of a websocket fixture file, one per line

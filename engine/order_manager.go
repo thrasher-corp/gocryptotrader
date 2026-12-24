@@ -595,8 +595,8 @@ func (m *OrderManager) GetOrdersFiltered(f *order.Filter) ([]order.Detail, error
 	return m.orderStore.getFilteredOrders(f)
 }
 
-// GetOrdersActive returns a snapshot of all orders in the order store
-// that have a status that indicates it's currently tradable
+// GetOrdersActive returns a snapshot of the orders in the order store that match the filter and are open or have an
+// unknown status
 func (m *OrderManager) GetOrdersActive(f *order.Filter) ([]order.Detail, error) {
 	if m == nil {
 		return nil, fmt.Errorf("order manager %w", ErrNilSubsystem)
@@ -1030,6 +1030,14 @@ func (s *store) modifyExisting(id string, mod *order.ModifyResponse) error {
 		if r[x].OrderID != id {
 			continue
 		}
+		if r[x].Status.IsInactive() {
+			if mod.OrderID == "" || mod.OrderID == id {
+				// A stream can report the order's end before the modification's reply comes, which is then out of date
+				return nil
+			}
+			// The new ID names the order that replaced this one, whose status is unknown when the reply gives none
+			r[x].Status = order.UnknownStatus
+		}
 		r[x].UpdateOrderFromModifyResponse(mod)
 		if !r[x].AssetType.IsFutures() {
 			return nil
@@ -1227,7 +1235,7 @@ func (s *store) getFilteredOrders(f *order.Filter) ([]order.Detail, error) {
 	return os, nil
 }
 
-// getActiveOrders returns copy of the orders that are active
+// getActiveOrders returns copies of the orders that match the filter and are open or have an unknown status
 func (s *store) getActiveOrders(f *order.Filter) []order.Detail {
 	s.m.RLock()
 	defer s.m.RUnlock()
@@ -1237,7 +1245,7 @@ func (s *store) getActiveOrders(f *order.Filter) []order.Detail {
 	case f == nil:
 		for _, e := range s.Orders {
 			for i := range e {
-				if e[i].Status != order.UnknownStatus && !e[i].IsActive() {
+				if e[i].Status != order.UnknownStatus && !isOpen(e[i]) {
 					continue
 				}
 				orders = append(orders, e[i].Copy())
@@ -1247,7 +1255,7 @@ func (s *store) getActiveOrders(f *order.Filter) []order.Detail {
 		// optimisation if Exchange is filtered
 		if e, ok := s.Orders[strings.ToLower(f.Exchange)]; ok {
 			for i := range e {
-				if e[i].Status != order.UnknownStatus && (!e[i].IsActive() || !e[i].MatchFilter(f)) {
+				if !e[i].MatchFilter(f) || (e[i].Status != order.UnknownStatus && !isOpen(e[i])) {
 					continue
 				}
 				orders = append(orders, e[i].Copy())
@@ -1256,7 +1264,7 @@ func (s *store) getActiveOrders(f *order.Filter) []order.Detail {
 	default:
 		for _, e := range s.Orders {
 			for i := range e {
-				if e[i].Status != order.UnknownStatus && (!e[i].IsActive() || !e[i].MatchFilter(f)) {
+				if !e[i].MatchFilter(f) || (e[i].Status != order.UnknownStatus && !isOpen(e[i])) {
 					continue
 				}
 				orders = append(orders, e[i].Copy())
@@ -1265,4 +1273,11 @@ func (s *store) getActiveOrders(f *order.Filter) []order.Detail {
 	}
 
 	return orders
+}
+
+// isOpen returns whether an order can still change on its exchange. A futures stop or take profit market order without
+// an amount closes a whole position when it triggers, so its status alone tells
+func isOpen(d *order.Detail) bool {
+	closesPosition := d.Amount == 0 && d.AssetType.IsFutures() && (d.Type == order.StopMarket || d.Type == order.TakeProfitMarket)
+	return d.IsActive() || (closesPosition && d.Status != order.UnknownStatus && !d.Status.IsInactive())
 }

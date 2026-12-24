@@ -737,7 +737,7 @@ func TestGetPortfolioMarginCoinMarginedIncomeHistory(t *testing.T) {
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	ensureTradablePairs(t)
-	result, err := e.GetPortfolioMarginCoinMarginedIncomeHistory(t.Context(), &PortfolioMarginIncomeHistoryRequest{Symbol: coinmTradablePair, IncomeType: "REALIZED_PNL", StartTime: startTime, EndTime: endTime, Page: 1, Limit: 10})
+	result, err := e.GetPortfolioMarginCoinMarginedIncomeHistory(t.Context(), &PortfolioMarginIncomeHistoryRequest{Symbol: coinmTradablePair, IncomeType: "REALIZED_PNL", StartTime: startTime, EndTime: endTime, Limit: 10})
 	require.NoError(t, err, "GetPortfolioMarginCoinMarginedIncomeHistory must not error")
 	if mockTests && !e.HTTPRecording {
 		exp := []IncomeItemResponse{
@@ -845,7 +845,7 @@ func TestGetPortfolioMarginUSDTMarginedIncomeHistory(t *testing.T) {
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	ensureTradablePairs(t)
-	result, err := e.GetPortfolioMarginUSDTMarginedIncomeHistory(t.Context(), &PortfolioMarginIncomeHistoryRequest{Symbol: usdtmTradablePair, IncomeType: "COMMISSION", StartTime: startTime, EndTime: endTime, Page: 1, Limit: 10})
+	result, err := e.GetPortfolioMarginUSDTMarginedIncomeHistory(t.Context(), &PortfolioMarginIncomeHistoryRequest{Symbol: usdtmTradablePair, IncomeType: "COMMISSION", StartTime: startTime, EndTime: endTime, Limit: 10})
 	require.NoError(t, err, "GetPortfolioMarginUSDTMarginedIncomeHistory must not error")
 	if mockTests && !e.HTTPRecording {
 		exp := []IncomeItemResponse{
@@ -924,17 +924,15 @@ func TestPortfolioMarginIncomeHistory(t *testing.T) {
 				{"no filter", &PortfolioMarginIncomeHistoryRequest{}, url.Values{}},
 				{
 					"every parameter",
-					&PortfolioMarginIncomeHistoryRequest{Symbol: route.pair, IncomeType: route.incomeType, StartTime: startTime, EndTime: endTime, Page: 1, Limit: 10},
-					url.Values{"symbol": {route.symbol}, "incomeType": {string(route.incomeType)}, "startTime": {"1744103854944"}, "endTime": {"1744190254944"}, "page": {"1"}, "limit": {"10"}},
+					&PortfolioMarginIncomeHistoryRequest{Symbol: route.pair, IncomeType: route.incomeType, StartTime: startTime, EndTime: endTime, Limit: 10},
+					url.Values{"symbol": {route.symbol}, "incomeType": {string(route.incomeType)}, "startTime": {"1744103854944"}, "endTime": {"1744190254944"}, "limit": {"10"}},
 				},
 				{"delivery contract", &PortfolioMarginIncomeHistoryRequest{Symbol: route.delivery}, url.Values{"symbol": {route.deliverySymbol}}},
 				{"start time alone", &PortfolioMarginIncomeHistoryRequest{StartTime: startTime}, url.Values{"startTime": {"1744103854944"}}},
 				{"end time alone", &PortfolioMarginIncomeHistoryRequest{EndTime: endTime}, url.Values{"endTime": {"1744190254944"}}},
 				{"income type alone", &PortfolioMarginIncomeHistoryRequest{IncomeType: route.incomeType}, url.Values{"incomeType": {string(route.incomeType)}}},
-				{"page alone", &PortfolioMarginIncomeHistoryRequest{Page: 2}, url.Values{"page": {"2"}}},
 				{"limit alone", &PortfolioMarginIncomeHistoryRequest{Limit: 100}, url.Values{"limit": {"100"}}},
 				{"limit of one", &PortfolioMarginIncomeHistoryRequest{Limit: 1}, url.Values{"limit": {"1"}}},
-				{"page 256 with a limit of one", &PortfolioMarginIncomeHistoryRequest{Page: 256, Limit: 1}, url.Values{"page": {"256"}, "limit": {"1"}}},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					t.Parallel()
@@ -962,7 +960,7 @@ func TestPortfolioMarginIncomeHistory(t *testing.T) {
 				sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 				ensureTradablePairs(t)
 				start, end := getTime()
-				result, err := e.portfolioMarginIncomeHistory(t.Context(), route.path, route.a, &PortfolioMarginIncomeHistoryRequest{Symbol: assetToTradablePairMap[route.a], IncomeType: route.incomeType, StartTime: start, EndTime: end, Page: 1, Limit: 10}, route.limit)
+				result, err := e.portfolioMarginIncomeHistory(t.Context(), route.path, route.a, &PortfolioMarginIncomeHistoryRequest{Symbol: assetToTradablePairMap[route.a], IncomeType: route.incomeType, StartTime: start, EndTime: end, Limit: 10}, route.limit)
 				require.NoError(t, err, "portfolioMarginIncomeHistory must not error")
 				if mockTests && !e.HTTPRecording {
 					assert.Equal(t, route.exp, result, "portfolioMarginIncomeHistory should decode every field")

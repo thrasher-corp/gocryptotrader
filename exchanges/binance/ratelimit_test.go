@@ -432,6 +432,7 @@ func TestEndpointCosts(t *testing.T) { //nolint:tparallel // Each case marks see
 		{coinMarginedFuturesOpenAlgoOrdersAllRate, derivativesIPPool, 40, "GET /dapi/v1/openAlgoOrders, all symbols"},
 		{coinMarginedFuturesAllAlgoOrdersRate, derivativesIPPool, 5, "GET /dapi/v1/allAlgoOrders"},
 		{coinMarginedFuturesAutoDeleveragingQuantileRate, derivativesIPPool, 5, "GET /dapi/v1/adlQuantile"},
+		{coinMarginedFuturesPositionRiskRate, derivativesIPPool, 5, "GET /dapi/v1/positionRisk"},
 		{coinMarginedFuturesSymbolForceOrdersRate, derivativesIPPool, 20, "GET /dapi/v1/forceOrders, one symbol"},
 		{coinMarginedFuturesAllForceOrdersRate, derivativesIPPool, 50, "GET /dapi/v1/forceOrders, all symbols"},
 		// Options /eapi

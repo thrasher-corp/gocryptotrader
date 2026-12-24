@@ -35,7 +35,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/protocol"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
-	testutils "github.com/thrasher-corp/gocryptotrader/internal/testing/utils"
+	"github.com/thrasher-corp/gocryptotrader/internal/testing/logtest"
 	mockws "github.com/thrasher-corp/gocryptotrader/internal/testing/websocket"
 )
 
@@ -208,9 +208,9 @@ func TestReportConnectionRestored(t *testing.T) {
 }
 
 func TestReportOptionalConnectionLost(t *testing.T) {
-	// Reads the process-wide log hook, so it runs alone, before the parallel cases
+	// Captures the process-wide logger, so it runs alone, before the parallel cases
 	t.Run("without room to relay a loss", func(t *testing.T) {
-		logged := testutils.CaptureLogs(t, t.Name())
+		logged := logtest.CaptureText(t, t.Name())
 		m, _, first, _ := newReportingManager(t)
 		m.exchangeName = t.Name()
 		for m.DataHandler.Send(t.Context(), "earlier") == nil { //nolint:revive // each call takes up room
@@ -218,7 +218,7 @@ func TestReportOptionalConnectionLost(t *testing.T) {
 		errFull := m.DataHandler.Send(t.Context(), ConnectionLost{})
 		require.Error(t, errFull, "Send must error for a full relay")
 		m.reportOptionalConnectionLost(t.Context(), first, errDastardlyReason)
-		assert.Equal(t, []string{"[ERROR] WEBSOCKET " + t.Name() + " websocket: reporting connection down: " + errFull.Error()}, logged(), "a loss that cannot be relayed should be logged")
+		assert.Equal(t, []logtest.Line{{Header: "[ERROR]", SubLogger: "WEBSOCKET", Message: t.Name() + " websocket: reporting connection down: " + errFull.Error()}}, logged(), "a loss that cannot be relayed should be logged")
 		assert.False(t, first.downSince.IsZero(), "the setup should be marked down whether or not its loss is relayed")
 	})
 
@@ -3126,7 +3126,7 @@ func returnAtOnce[T any](t *testing.T, fn func() T) <-chan T {
 }
 
 func TestManagerRetryOptional(t *testing.T) {
-	// Not parallel: the log config and hook CaptureLogs sets are process-wide
+	// Not parallel: the logger captured is process-wide
 	// newLockedManager returns a manager marked connected with one setup, whose dials it counts, and with its lock held
 	// until unlock is called. No test using it may be in a synctest bubble, which cannot wait on a lock
 	newLockedManager := func(t *testing.T, optional bool) (m *Manager, dials *atomic.Int32, unlock func()) {
@@ -3180,7 +3180,7 @@ func TestManagerRetryOptional(t *testing.T) {
 
 	for _, verbose := range []bool{false, true} {
 		t.Run("a slow server that refuses a connection, verbose "+strconv.FormatBool(verbose), func(t *testing.T) {
-			logged := testutils.CaptureLogs(t, t.Name())
+			logged := logtest.CaptureText(t, t.Name())
 			synctest.Test(t, func(t *testing.T) {
 				answer := make(chan struct{})
 				ctx, inherits := callerContext(t)
@@ -3192,20 +3192,20 @@ func TestManagerRetryOptional(t *testing.T) {
 				}})
 				m.exchangeName, m.verbose = t.Name(), verbose
 				require.NoError(t, connectRequired(t, m), "connect must not error")
-				logged() // What connecting logs when verbose
+				connecting := len(logged()) // What connecting logs when verbose
 				require.True(t, <-returnAtOnce(t, func() bool {
 					m.retryOptional(ctx)
 					return lockFree(m)
 				}), "retryOptional must release the websocket's lock")
 				require.Equal(t, int32(1), dials.Load(), "the optional connection must be dialled")
-				assert.Empty(t, logged(), "nothing should be logged while the attempt is under way")
+				assert.Len(t, logged(), connecting, "nothing should be logged while the attempt is under way")
 				close(answer)
 				synctest.Wait()
-				var want []string
+				var want []logtest.Line
 				if verbose {
-					want = []string{"[DEBUG] WEBSOCKET " + t.Name() + " websocket: cannot connect to optional [conn:2] [URL:" + m.connectionManager[1].setup.URL + "]: " + common.ErrFatal.Error() + ": " + errDastardlyReason.Error() + ", retrying in 30s"}
+					want = []logtest.Line{{Header: "[DEBUG]", SubLogger: "WEBSOCKET", Message: t.Name() + " websocket: cannot connect to optional [conn:2] [URL:" + m.connectionManager[1].setup.URL + "]: " + common.ErrFatal.Error() + ": " + errDastardlyReason.Error() + ", retrying in 30s"}}
 				}
-				assert.Equal(t, want, logged(), "a failed retry should be logged only when verbose")
+				assert.Equal(t, want, logged()[connecting:], "a failed retry should be logged only when verbose")
 			})
 		})
 	}
@@ -3227,7 +3227,7 @@ func TestManagerRetryOptional(t *testing.T) {
 	})
 
 	t.Run("a connection established logs no failure", func(t *testing.T) {
-		logged := testutils.CaptureLogs(t, t.Name())
+		logged := logtest.CaptureText(t, t.Name())
 		synctest.Test(t, func(t *testing.T) {
 			m, _, _ := newOptionalTestManager(t, &ConnectionSetup{MessageFilter: "optional", Optional: true})
 			m.exchangeName, m.verbose = t.Name(), true
@@ -3236,13 +3236,15 @@ func TestManagerRetryOptional(t *testing.T) {
 			synctest.Wait()
 			conn := requireManagedConnection(t, m, "optional")
 			assert.True(t, conn.IsConnected(), "the optional connection should be up")
-			assert.NotContains(t, strings.Join(logged(), "\n"), "retrying in", "no retry should be logged for a connection that is up")
+			for _, line := range logged() {
+				assert.NotContains(t, line.Message, "retrying in", "no retry should be logged for a connection that is up")
+			}
 		})
 	})
 }
 
 func TestManagerReleaseLostOptional(t *testing.T) {
-	// Not parallel: the log config and hook CaptureLogs sets are process-wide
+	// Not parallel: the logger captured is process-wide
 	errCloseFault := errors.New("close fault")
 	fault := fmt.Errorf("%w: test fault", errConnectionFault)
 	for _, tc := range []struct {
@@ -3265,7 +3267,7 @@ func TestManagerReleaseLostOptional(t *testing.T) {
 		{name: "connection that queues no fault", other: true, logged: "optional connection lost"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			logged := testutils.CaptureLogs(t, t.Name())
+			logged := logtest.CaptureText(t, t.Name())
 			wsURL, dialer, open := newConnectionCountingServer(t)
 			failToClose(dialer, tc.closeErr)
 			m := NewManager()
@@ -3305,9 +3307,9 @@ func TestManagerReleaseLostOptional(t *testing.T) {
 				assert.Equal(t, downSince, ws.downSince, "the setup's outage should be left alone")
 			}
 			requireNoConnectionReport(t, m)
-			var want []string
+			var want []logtest.Line
 			if tc.logged != "" {
-				want = []string{"[WARN] WEBSOCKET " + t.Name() + " websocket: [URL:" + wsURL + "] " + tc.logged}
+				want = []logtest.Line{{Header: "[WARN]", SubLogger: "WEBSOCKET", Message: t.Name() + " websocket: [URL:" + wsURL + "] " + tc.logged}}
 			}
 			assert.Equal(t, want, logged(), "a connection released should be logged once, with its fault and any failure to close it")
 		})
@@ -3708,7 +3710,7 @@ func TestManagerLoginOptional(t *testing.T) {
 }
 
 func TestManagerSettleOptional(t *testing.T) {
-	// Not parallel: the log config and hook CaptureLogs sets are process-wide
+	// Not parallel: the logger captured is process-wide
 	own, next := &connection{subscriptions: subscription.NewStore()}, &connection{subscriptions: subscription.NewStore()}
 	for _, tc := range []struct {
 		name string
@@ -3734,7 +3736,7 @@ func TestManagerSettleOptional(t *testing.T) {
 		{name: "failed with another attempt started since", attempt: next, err: errDastardlyReason},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			logged := testutils.CaptureLogs(t, t.Name())
+			logged := logtest.CaptureText(t, t.Name())
 			m := NewManager()
 			m.exchangeName = t.Name()
 			m.useMultiConnectionManagement = true
@@ -3772,7 +3774,7 @@ func TestManagerSettleOptional(t *testing.T) {
 			}
 			assert.Equal(t, []Connection{own}, ws.connections, "the setup should track the connection")
 			assert.Equal(t, map[Connection]*websocket{own: ws}, m.connections, "the manager should track the connection as the setup's")
-			assert.Equal(t, []string{"[INFO] WEBSOCKET " + t.Name() + " websocket: [URL:wss://optional] optional connection established"}, logged(), "the connection should be logged once")
+			assert.Equal(t, []logtest.Line{{Header: "[INFO]", SubLogger: "WEBSOCKET", Message: t.Name() + " websocket: [URL:wss://optional] optional connection established"}}, logged(), "the connection should be logged once")
 			if tc.downSince {
 				require.Len(t, m.DataHandler.C, 1, "the setup must be reported restored once")
 				payload := <-m.DataHandler.C
@@ -3974,7 +3976,7 @@ func refuseSubscription(setup *ConnectionSetup, err error) {
 }
 
 func TestManagerRestart(t *testing.T) {
-	// Not parallel: the log config and hook CaptureLogs sets are process-wide
+	// Not parallel: the logger captured is process-wide
 	type contextKey struct{}
 
 	// newRestartTestManager returns a manager whose optional connection, once held, waits for answer and is then refused
@@ -4023,7 +4025,7 @@ func TestManagerRestart(t *testing.T) {
 		{name: "optional connection refused", optionalErr: errDastardlyReason},
 	} {
 		t.Run("connected websocket, "+tc.name, func(t *testing.T) {
-			logged := testutils.CaptureLogs(t, "cannot connect")
+			logged := logtest.CaptureText(t, "cannot connect")
 			synctest.Test(t, func(t *testing.T) {
 				m, held, answer, dials := newRestartTestManager(t, tc.optionalErr)
 				require.NoError(t, m.Connect(t.Context()), "Connect must not error")
@@ -4069,7 +4071,7 @@ func TestManagerRestart(t *testing.T) {
 				}
 				_, err = m.GetConnection("optional")
 				assert.ErrorIs(t, err, ErrNotConnected, "a refused optional connection should not be kept")
-				assert.Equal(t, []string{"[ERROR] WEBSOCKET cannot connect to optional [conn:2] [URL:" + m.connectionManager[1].setup.URL + "]: " + common.ErrFatal.Error() + ": " + errDastardlyReason.Error()}, logged(), "the optional connection's failure should be logged once")
+				assert.Equal(t, []logtest.Line{{Header: "[ERROR]", SubLogger: "WEBSOCKET", Message: "cannot connect to optional [conn:2] [URL:" + m.connectionManager[1].setup.URL + "]: " + common.ErrFatal.Error() + ": " + errDastardlyReason.Error()}}, logged(), "the optional connection's failure should be logged once")
 			})
 		})
 	}
@@ -4101,7 +4103,7 @@ func TestManagerRestart(t *testing.T) {
 }
 
 func TestManagerReconnect(t *testing.T) {
-	// Not parallel: the log config and hook CaptureLogs sets are process-wide
+	// Not parallel: the logger captured is process-wide
 	for _, tc := range []struct {
 		name            string
 		requiredErr     error
@@ -4114,7 +4116,7 @@ func TestManagerReconnect(t *testing.T) {
 		{name: "subscription and optional connection refused", subscriptionErr: errors.New("subscription refused"), optionalErr: errDastardlyReason},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			logged := testutils.CaptureLogs(t, "[conn:")
+			logged := logtest.CaptureText(t, "[conn:")
 			synctest.Test(t, func(t *testing.T) {
 				answer := make(chan struct{})
 				ctx, inherits := callerContext(t)
@@ -4154,20 +4156,21 @@ func TestManagerReconnect(t *testing.T) {
 				if tc.requiredErr != nil {
 					assert.False(t, m.IsConnected(), "the websocket should stay disconnected")
 					assert.Zero(t, dials.Load(), "the optional connection should not be dialled for a disconnected websocket")
-					assert.Equal(t, []string{"[ERROR] WEBSOCKET cannot connect to [conn:1]" + failure + " "}, logged(), "the required connection's failure should be logged once")
+					assert.Equal(t, []logtest.Line{{Header: "[ERROR]", SubLogger: "WEBSOCKET", Message: "cannot connect to [conn:1]" + failure + " "}}, logged(), "the required connection's failure should be logged once")
 					return
 				}
 				assert.True(t, requireManagedConnection(t, m, "required").IsConnected(), "the required connection should be up")
 				assert.Equal(t, int32(1), dials.Load(), "the optional connection should be dialled once")
-				var want []string
+				var want []logtest.Line
 				if tc.subscriptionErr != nil {
-					want = []string{"[ERROR] WEBSOCKET subscription error on [conn:1] [URL:" + m.connectionManager[0].setup.URL + "]: " + ErrSubscriptionFailure.Error() + ": " + tc.subscriptionErr.Error() + " "}
+					want = []logtest.Line{{Header: "[ERROR]", SubLogger: "WEBSOCKET", Message: "subscription error on [conn:1] [URL:" + m.connectionManager[0].setup.URL + "]: " + ErrSubscriptionFailure.Error() + ": " + tc.subscriptionErr.Error() + " "}}
 				}
 				assert.Equal(t, want, logged(), "only a refused subscription should be logged while the attempt is under way")
 				close(answer)
 				synctest.Wait()
 				if tc.optionalErr != nil {
-					assert.Equal(t, []string{"[ERROR] WEBSOCKET cannot connect to optional [conn:2]" + failure}, logged(), "the optional connection's failure should be logged once")
+					want = append(want, logtest.Line{Header: "[ERROR]", SubLogger: "WEBSOCKET", Message: "cannot connect to optional [conn:2]" + failure})
+					assert.Equal(t, want, logged(), "the optional connection's failure should be logged once")
 					return
 				}
 				assert.True(t, requireManagedConnection(t, m, "optional").IsConnected(), "the optional connection should be up once its server answers")
@@ -4178,22 +4181,22 @@ func TestManagerReconnect(t *testing.T) {
 }
 
 func TestLogOptionalFailures(t *testing.T) {
-	// Not parallel: the log config and hook CaptureLogs sets are process-wide
+	// Not parallel: the logger captured is process-wide
 	for _, tc := range []struct {
 		name string
 		errs []error // the result of each attempt, which take a minute more each
-		want []string
+		want []logtest.Line
 	}{
 		{name: "no attempt failed", errs: []error{nil}},
-		{name: "an attempt failed", errs: []error{errDastardlyReason}, want: []string{"[ERROR] WEBSOCKET " + errDastardlyReason.Error()}},
-		{name: "an attempt was cancelled", errs: []error{context.Canceled}, want: []string{"[ERROR] WEBSOCKET " + context.Canceled.Error()}},
+		{name: "an attempt failed", errs: []error{errDastardlyReason}, want: []logtest.Line{{Header: "[ERROR]", SubLogger: "WEBSOCKET", Message: errDastardlyReason.Error()}}},
+		{name: "an attempt was cancelled", errs: []error{context.Canceled}, want: []logtest.Line{{Header: "[ERROR]", SubLogger: "WEBSOCKET", Message: context.Canceled.Error()}}},
 		{
 			name: "two attempts failed", errs: []error{errDastardlyReason, nil, errConnectionFault},
-			want: []string{"[ERROR] WEBSOCKET " + common.AppendError(errDastardlyReason, errConnectionFault).Error()},
+			want: []logtest.Line{{Header: "[ERROR]", SubLogger: "WEBSOCKET", Message: common.AppendError(errDastardlyReason, errConnectionFault).Error()}},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			logged := testutils.CaptureLogs(t, "")
+			logged := logtest.Capture(t)
 			synctest.Test(t, func(t *testing.T) {
 				var optional common.ErrorCollector
 				for i, err := range tc.errs {
@@ -4212,7 +4215,7 @@ func TestLogOptionalFailures(t *testing.T) {
 }
 
 func TestManagerDialConnection(t *testing.T) {
-	// Not parallel: the log config and hook CaptureLogs sets are process-wide
+	// Not parallel: the logger captured is process-wide
 	errCloseFault := errors.New("close fault")
 	on, off := true, false
 
@@ -4297,7 +4300,7 @@ func TestManagerDialConnection(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			wsURL, dialer, open := newConnectionCountingServer(t)
 			failToClose(dialer, tc.closeErr)
-			logged := testutils.CaptureLogs(t, t.Name())
+			logged := logtest.CaptureText(t, t.Name())
 			m := NewManager()
 			m.exchangeName = t.Name()
 			m.SetCanUseAuthenticatedEndpoints(true)
@@ -4324,12 +4327,12 @@ func TestManagerDialConnection(t *testing.T) {
 			t.Cleanup(func() { _ = conn.Shutdown() }) // Already closed on the passing path, where closing the socket a second time errors
 			authenticate, err := m.dialConnection(t.Context(), conn, setup)
 			assert.False(t, authenticate, "a connection dialConnection closed should not log in")
-			var warnings []string
+			var warnings []logtest.Line
 			if tc.want == nil {
 				require.ErrorIs(t, err, errAuthenticatedEndpointsUnavailable, "dialConnection must return that authentication cannot be used")
 				assert.Equal(t, errAuthenticatedEndpointsUnavailable, err, "dialConnection should return nothing else, as the setup is left as it was before the dial")
 				if tc.closeErr != nil {
-					warnings = []string{"[WARN] WEBSOCKET " + t.Name() + " websocket: [URL:" + wsURL + "] failed to close a connection that cannot be authenticated: " + tc.closeErr.Error()}
+					warnings = []logtest.Line{{Header: "[WARN]", SubLogger: "WEBSOCKET", Message: t.Name() + " websocket: [URL:" + wsURL + "] failed to close a connection that cannot be authenticated: " + tc.closeErr.Error()}}
 				}
 			}
 			assert.Equal(t, warnings, logged(), "a failure to close the connection should be logged when it is not returned")
@@ -7953,7 +7956,7 @@ func TestMonitorConnection(t *testing.T) {
 }
 
 func TestManagerObserveConnection(t *testing.T) {
-	// Not parallel: the log config and hook CaptureLogs sets are process-wide
+	// Not parallel: the logger captured is process-wide
 	for _, tc := range []struct {
 		name   string
 		holder func(*Manager) error // What the lock's holder does before it releases m.m
@@ -8079,7 +8082,7 @@ func TestManagerObserveConnection(t *testing.T) {
 		{name: "an error that is no fault connects a disconnected websocket", state: disconnectedState, err: errDastardlyReason, up: true, triesOptional: true, relayed: []any{errDastardlyReason}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			logged := testutils.CaptureLogs(t, "")
+			logged := logtest.CaptureText(t, "")
 			synctest.Test(t, func(t *testing.T) {
 				ctx, inherits := callerContext(t)
 				var attempts atomic.Int32
@@ -8108,17 +8111,20 @@ func TestManagerObserveConnection(t *testing.T) {
 				}
 				ctx = request.WithHeaders(ctx, http.Header{"Caller": {"monitor"}})
 				started := time.Now()
-				assert.Equal(t, tc.exit, <-returnAtOnce(t, func() bool { return m.observeConnection(ctx, timer) }), "observeConnection should report whether the monitor ends")
+				assert.Equal(t, tc.exit, <-returnAtOnce(t, func() bool {
+					exit := m.observeConnection(ctx, timer)
+					assert.Equal(t, tc.up, m.IsConnected(), "the websocket should be left as expected when observeConnection returns")
+					return exit
+				}), "observeConnection should report whether the monitor ends")
 				var wantAttempts int32
 				if tc.triesOptional {
 					wantAttempts = 1
 				}
 				assert.Equal(t, wantAttempts, attempts.Load(), "the optional connection should be tried once with the websocket connected, and not without")
 				assert.Equal(t, !tc.exit, m.connectionMonitorRunning.Load(), "the monitor should be marked stopped once it ends")
-				assert.Equal(t, tc.up, m.IsConnected(), "the websocket should be left as expected")
 				assert.Equal(t, tc.connecting, m.IsConnecting(), "only a websocket left alone should still be connecting")
-				for _, message := range logged() {
-					assert.NotContains(t, message, "[ERROR]", "nothing should fail")
+				for _, line := range logged() {
+					assert.NotEqual(t, "[ERROR]", line.Header, "nothing should fail")
 				}
 				var relayed []any
 				for len(m.DataHandler.C) != 0 {
@@ -8152,7 +8158,7 @@ func TestManagerObserveConnection(t *testing.T) {
 	}
 
 	t.Run("an error that is no fault without room to relay it is logged", func(t *testing.T) {
-		logged := testutils.CaptureLogs(t, t.Name())
+		logged := logtest.CaptureText(t, t.Name())
 		m := NewManager()
 		m.exchangeName = t.Name()
 		for m.DataHandler.Send(t.Context(), "earlier") == nil { //nolint:revive // each call takes up room
@@ -8161,7 +8167,7 @@ func TestManagerObserveConnection(t *testing.T) {
 		require.Error(t, errFull, "Send must error for a full relay")
 		m.ReadMessageErrors <- errDastardlyReason
 		assert.False(t, m.observeConnection(t.Context(), time.NewTimer(time.Hour)), "the monitor should carry on")
-		assert.Equal(t, []string{"[ERROR] WEBSOCKET " + t.Name() + " websocket: connectionMonitor data handler err: " + errFull.Error()}, logged(), "an error that cannot be relayed should be logged")
+		assert.Equal(t, []logtest.Line{{Header: "[ERROR]", SubLogger: "WEBSOCKET", Message: t.Name() + " websocket: connectionMonitor data handler err: " + errFull.Error()}}, logged(), "an error that cannot be relayed should be logged")
 	})
 }
 

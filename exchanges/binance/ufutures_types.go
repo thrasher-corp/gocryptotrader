@@ -193,7 +193,6 @@ type USDTMarginedFuturesIncomeHistoryRequest struct {
 	IncomeType IncomeType // TRANSFER, REALIZED_PNL, FUNDING_FEE, COMMISSION and so on; empty for every type
 	StartTime  time.Time
 	EndTime    time.Time
-	Page       uint64
 	Limit      uint64
 }
 

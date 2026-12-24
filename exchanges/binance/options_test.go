@@ -819,6 +819,12 @@ func TestSetOptionsAutoCancelAllOpenOrders(t *testing.T) {
 	t.Parallel()
 	_, err := e.SetOptionsAutoCancelAllOpenOrders(t.Context(), "", 30*time.Second)
 	require.ErrorIs(t, err, errUnderlyingIsRequired, "SetOptionsAutoCancelAllOpenOrders must reject an empty underlying")
+	t.Run("a countdown that would be sent as 0", func(t *testing.T) {
+		t.Parallel()
+		ctx, ex := newVenueStepsExchange(t, false)
+		_, err := ex.SetOptionsAutoCancelAllOpenOrders(ctx, "BTCUSDT", 30000)
+		assert.ErrorIs(t, err, errDurationTooShort, "SetOptionsAutoCancelAllOpenOrders should refuse the countdown")
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.SetOptionsAutoCancelAllOpenOrders(t.Context(), "BTCUSDT", 30*time.Second)
@@ -899,6 +905,18 @@ func TestSetOptionsMarketMakerProtectionConfig(t *testing.T) {
 	require.ErrorIs(t, err, errQuantityLimitRequired, "SetOptionsMarketMakerProtectionConfig must reject an empty quantity limit")
 	_, err = e.SetOptionsMarketMakerProtectionConfig(t.Context(), &OptionsMarketMakerProtectionConfigRequest{Underlying: "BTCUSDT", WindowTime: 3 * time.Second, FrozenTime: 5 * time.Minute, QuantityLimit: 1.5})
 	require.ErrorIs(t, err, errDeltaLimitRequired, "SetOptionsMarketMakerProtectionConfig must reject an empty delta limit")
+	for name, req := range map[string]OptionsMarketMakerProtectionConfigRequest{
+		"window time": {WindowTime: 3000, FrozenTime: 5 * time.Minute},
+		"frozen time": {WindowTime: 3 * time.Second, FrozenTime: 300000},
+	} {
+		t.Run("a "+name+" that would be sent as 0", func(t *testing.T) {
+			t.Parallel()
+			ctx, ex := newVenueStepsExchange(t, false)
+			req.Underlying, req.QuantityLimit, req.DeltaLimit = "BTCUSDT", 1.5, 1.5
+			_, err := ex.SetOptionsMarketMakerProtectionConfig(ctx, &req)
+			assert.ErrorIsf(t, err, errDurationTooShort, "SetOptionsMarketMakerProtectionConfig should refuse the %s", name)
+		})
+	}
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.SetOptionsMarketMakerProtectionConfig(t.Context(), &OptionsMarketMakerProtectionConfigRequest{

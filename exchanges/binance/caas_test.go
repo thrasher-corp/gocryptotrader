@@ -109,6 +109,15 @@ func TestCreateAPIKeyForSubAccount(t *testing.T) {
 	_, err = e.CreateAPIKeyForSubAccount(t.Context(), &BrokerSubAccountAPIKeyRequest{CanTrade: true})
 	require.ErrorIs(t, err, errSubAccountIDMissing, "CreateAPIKeyForSubAccount must reject an empty sub-account ID")
 
+	t.Run("public key", func(t *testing.T) {
+		t.Parallel()
+		// Checked here, as the recorded requests are matched by a key's presence alone
+		ex, sent := newExactRequestsExchange(t, exactRequest{"signed POST sapi.test/sapi/v1/broker/subAccountApi?canTrade=false&publicKey=test-public-key&subAccountId=1", "{}"})
+		_, err := ex.CreateAPIKeyForSubAccount(t.Context(), &BrokerSubAccountAPIKeyRequest{SubAccountID: "1", PublicKey: "test-public-key"})
+		require.NoError(t, err, "CreateAPIKeyForSubAccount must not error")
+		assert.Equal(t, 1, sent(), "one request should be sent")
+	})
+
 	if e.HTTPRecording {
 		t.Skip("recording would write the sub-account's API secret into the fixtures")
 	}

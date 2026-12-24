@@ -5184,7 +5184,7 @@
        "tradeId": "1157458433"
       }
      ],
-     "queryString": "endTime=1744190254944\u0026incomeType=COMMISSION\u0026limit=5\u0026page=1\u0026recvWindow=5000\u0026signature=x\u0026startTime=1744103854944\u0026symbol=BTCUSD_PERP\u0026timestamp=1",
+     "queryString": "endTime=1744190254944\u0026incomeType=COMMISSION\u0026limit=5\u0026recvWindow=5000\u0026signature=x\u0026startTime=1744103854944\u0026symbol=BTCUSD_PERP\u0026timestamp=1",
      "bodyParams": "",
      "headers": {}
     },
@@ -10229,7 +10229,7 @@
        "tradeId": "2059192"
       }
      ],
-     "queryString": "endTime=1744190254944\u0026incomeType=REALIZED_PNL\u0026limit=5\u0026page=1\u0026recvWindow=5000\u0026signature=x\u0026startTime=1744103854944\u0026symbol=BTCUSDT\u0026timestamp=1",
+     "queryString": "endTime=1744190254944\u0026incomeType=REALIZED_PNL\u0026limit=5\u0026recvWindow=5000\u0026signature=x\u0026startTime=1744103854944\u0026symbol=BTCUSDT\u0026timestamp=1",
      "bodyParams": "",
      "headers": {}
     },
@@ -13112,7 +13112,7 @@
        "tradeId": "2059192"
       }
      ],
-     "queryString": "endTime=1744190254944\u0026incomeType=REALIZED_PNL\u0026limit=10\u0026page=1\u0026recvWindow=5000\u0026signature=x\u0026startTime=1744103854944\u0026symbol=BTCUSD_PERP\u0026timestamp=1",
+     "queryString": "endTime=1744190254944\u0026incomeType=REALIZED_PNL\u0026limit=10\u0026recvWindow=5000\u0026signature=x\u0026startTime=1744103854944\u0026symbol=BTCUSD_PERP\u0026timestamp=1",
      "bodyParams": "",
      "headers": {}
     }
@@ -14580,7 +14580,7 @@
        "tradeId": "2059193"
       }
      ],
-     "queryString": "endTime=1744190254944\u0026incomeType=COMMISSION\u0026limit=10\u0026page=1\u0026recvWindow=5000\u0026signature=x\u0026startTime=1744103854944\u0026symbol=BTCUSDT\u0026timestamp=1",
+     "queryString": "endTime=1744190254944\u0026incomeType=COMMISSION\u0026limit=10\u0026recvWindow=5000\u0026signature=x\u0026startTime=1744103854944\u0026symbol=BTCUSDT\u0026timestamp=1",
      "bodyParams": "",
      "headers": {}
     }
@@ -19428,6 +19428,54 @@
       "totalNetAssetOfBtc": "0.02621133"
      },
      "queryString": "recvWindow=5000\u0026signature=x\u0026symbols=BTCUSDT\u0026timestamp=1",
+     "bodyParams": "",
+     "headers": {}
+    },
+    {
+     "data": {
+      "assets": [
+       {
+        "baseAsset": {
+         "asset": "BTC",
+         "borrowEnabled": true,
+         "borrowed": "0.00120000",
+         "free": "0.01500000",
+         "interest": "0.00000081",
+         "locked": "0.00200000",
+         "netAsset": "0.01579919",
+         "netAssetOfBtc": "0.01579919",
+         "repayEnabled": true,
+         "totalAsset": "0.01700000"
+        },
+        "quoteAsset": {
+         "asset": "USDT",
+         "borrowEnabled": true,
+         "borrowed": "150.00000000",
+         "free": "820.50000000",
+         "interest": "0.01250000",
+         "locked": "25.00000000",
+         "netAsset": "695.48750000",
+         "netAssetOfBtc": "0.01041214",
+         "repayEnabled": true,
+         "totalAsset": "845.50000000"
+        },
+        "symbol": "BTCUSDT",
+        "isolatedCreated": true,
+        "enabled": true,
+        "marginLevel": "5.86213150",
+        "marginLevelStatus": "EXCESSIVE",
+        "marginRatio": "10.00000000",
+        "indexPrice": "66798.52000000",
+        "liquidatePrice": "33012.73000000",
+        "liquidateRate": "55.12300000",
+        "tradeEnabled": true
+       }
+      ],
+      "totalAssetOfBtc": "0.02965790",
+      "totalLiabilityOfBtc": "0.00344637",
+      "totalNetAssetOfBtc": "0.02621133"
+     },
+     "queryString": "recvWindow=5000\u0026signature=x\u0026timestamp=1",
      "bodyParams": "",
      "headers": {}
     }

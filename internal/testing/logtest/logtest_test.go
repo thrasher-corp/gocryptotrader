@@ -2,9 +2,12 @@ package logtest
 
 import (
 	"cmp"
+	"errors"
+	"fmt"
 	"reflect"
 	"runtime"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -155,6 +158,89 @@ func TestCapture(t *testing.T) {
 	})
 }
 
+// TestCaptureText is not parallel, as it captures the process-wide logger
+func TestCaptureText(t *testing.T) {
+	t.Run("keeps the lines whose message contains the text", func(t *testing.T) {
+		logged := CaptureText(t, "Captured ")
+		assert.Empty(t, logged(), "CaptureText should return nothing before a line is logged")
+		log.Warnf(log.ExchangeSys, "%s warning", "Captured")
+		log.Infoln(log.ExchangeSys, "another message")
+		log.Infoln(log.ExchangeSys, "captured in another case")
+		log.Infoln(log.ExchangeSys, "Captured: without the space")
+		log.Errorln(log.WebsocketMgr, errors.New("error Captured midway"))
+		for range 2 {
+			log.Infoln(log.ExchangeSys, " Captured 50%% ")
+		}
+		log.Infoln(log.ExchangeSys, "Captur", "ed over\ntwo lines")
+		assert.Equal(t, []Line{
+			{Header: "[WARN]", SubLogger: "EXCHANGE", Message: "Captured warning"},
+			{Header: "[ERROR]", SubLogger: "WEBSOCKET", Message: "error Captured midway"},
+			{Header: "[INFO]", SubLogger: "EXCHANGE", Message: " Captured 50%% "},
+			{Header: "[INFO]", SubLogger: "EXCHANGE", Message: " Captured 50%% "},
+			{Header: "[INFO]", SubLogger: "EXCHANGE", Message: "Captured over\ntwo lines"},
+		}, logged(), "CaptureText should return each line whose message contains the text as it was logged")
+	})
+
+	t.Run("keeps every line for an empty text", func(t *testing.T) {
+		logged := CaptureText(t, "")
+		log.Infoln(log.Global, "first")
+		log.Infoln(log.Global)
+		assert.Equal(t, []Line{
+			{Header: "[INFO]", SubLogger: "LOG", Message: "first"},
+			{Header: "[INFO]", SubLogger: "LOG"},
+		}, logged(), "CaptureText should keep each line, as every message contains no text")
+	})
+
+	for part, text := range map[string]string{"header": "ERROR", "sublogger": "WEBSOCKET"} {
+		t.Run("does not look for the text in the "+part, func(t *testing.T) {
+			logged := CaptureText(t, text)
+			log.Errorln(log.WebsocketMgr, "message")
+			assert.Empty(t, logged(), "CaptureText should drop a line whose message is without the text")
+		})
+	}
+
+	t.Run("keeps every goroutine's lines", func(t *testing.T) {
+		logged := CaptureText(t, "elsewhere")
+		var wg sync.WaitGroup
+		want := make([]Line, 64)
+		for i := range want {
+			want[i] = Line{Header: "[INFO]", SubLogger: "LOG", Message: fmt.Sprintf("elsewhere %d", i)}
+			wg.Add(1)
+			go logNumberElsewhere(&wg, i)
+		}
+		assert.LessOrEqual(t, len(logged()), len(want), "CaptureText should return the lines so far while others are being logged")
+		wg.Wait()
+		assert.ElementsMatch(t, want, logged(), "CaptureText should keep each line logged at the same time once")
+	})
+}
+
+// TestCaptureLines is not parallel, as it captures the process-wide logger
+func TestCaptureLines(t *testing.T) {
+	var asked, formatted int
+	logged := captureLines(t, func() bool {
+		asked++
+		return asked > 1
+	}, "kept")
+	log.Infoln(log.Global, "kept", stringer(func() string {
+		assert.Fail(t, "a line keep refuses should not be formatted")
+		return ""
+	}))
+	log.Warnf(log.Global, "kept %d", 2)
+	log.Infoln(log.Global, "dropped", 3)
+	log.Infoln(log.Global, "kept", stringer(func() string {
+		formatted++
+		return " and formatted"
+	}))
+	// The logger's worker would format a line that the hook lets through, so wait for it
+	require.NoError(t, log.CloseLogger(), "CloseLogger must not error")
+	assert.Equal(t, 4, asked, "captureLines should ask keep about each line")
+	assert.Equal(t, 1, formatted, "captureLines should format a line once")
+	assert.Equal(t, []Line{
+		{Header: "[WARN]", SubLogger: "LOG", Message: "kept 2"},
+		{Header: "[INFO]", SubLogger: "LOG", Message: "kept and formatted"},
+	}, logged(), "captureLines should return the lines keep accepts whose message contains the text")
+}
+
 // TestCaptureFromTopLevelTest is not parallel, as it captures the process-wide logger. It runs the case of TestCapture's
 // captureFromNamedFunction subtest as a top-level test, as the tests that use Capture call it in their top-level test
 // function with that test's T
@@ -162,11 +248,22 @@ func TestCaptureFromTopLevelTest(t *testing.T) {
 	logAroundWorkers(t, Capture(t))
 }
 
+// stringer is part of a line that tells when it is formatted
+type stringer func() string
+
+func (s stringer) String() string { return s() }
+
 // logElsewhere gives the capture test a named function to start with go, so that its log call has no matching frame
 // of the test, like the sync workers that other tests leave running
 func logElsewhere(done chan<- struct{}) {
 	log.Infoln(log.Global, "elsewhere")
 	close(done)
+}
+
+// logNumberElsewhere is logElsewhere with a line for each goroutine, so that one lost or kept twice shows
+func logNumberElsewhere(wg *sync.WaitGroup, n int) {
+	defer wg.Done()
+	log.Infof(log.Global, "elsewhere %d", n)
 }
 
 // logInSubtest gives the capture test a subtest that is a named function rather than one of its function literals, so

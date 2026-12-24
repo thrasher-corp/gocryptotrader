@@ -476,6 +476,7 @@ const (
 	coinMarginedFuturesOpenAlgoOrdersAllRate
 	coinMarginedFuturesAllAlgoOrdersRate
 	coinMarginedFuturesAutoDeleveragingQuantileRate
+	coinMarginedFuturesPositionRiskRate
 	coinMarginedFuturesSymbolForceOrdersRate
 	coinMarginedFuturesAllForceOrdersRate
 
@@ -908,6 +909,7 @@ var endpointCosts = map[request.EndpointLimit]endpointCost{
 	coinMarginedFuturesOpenAlgoOrdersAllRate:        {derivativesIPPool, 40},
 	coinMarginedFuturesAllAlgoOrdersRate:            {derivativesIPPool, 5},
 	coinMarginedFuturesAutoDeleveragingQuantileRate: {derivativesIPPool, 5},
+	coinMarginedFuturesPositionRiskRate:             {derivativesIPPool, 5},
 	coinMarginedFuturesSymbolForceOrdersRate:        {derivativesIPPool, 20},
 	coinMarginedFuturesAllForceOrdersRate:           {derivativesIPPool, 50},
 

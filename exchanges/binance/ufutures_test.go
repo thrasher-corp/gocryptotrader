@@ -861,7 +861,6 @@ func TestUSDTMarginedFuturesAccountIncomeHistory(t *testing.T) {
 		IncomeType: "REALIZED_PNL",
 		StartTime:  startTime,
 		EndTime:    endTime,
-		Page:       1,
 		Limit:      5,
 	})
 	require.NoError(t, err, "USDTMarginedFuturesAccountIncomeHistory must not error")
@@ -2829,6 +2828,12 @@ func TestUSDTMarginedFuturesAutoCancelAllOpenOrders(t *testing.T) {
 	t.Parallel()
 	_, err := e.USDTMarginedFuturesAutoCancelAllOpenOrders(t.Context(), currency.EMPTYPAIR, 30*time.Second)
 	require.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "USDTMarginedFuturesAutoCancelAllOpenOrders must reject an empty symbol")
+	t.Run("a countdown that would be sent as 0", func(t *testing.T) {
+		t.Parallel()
+		ctx, ex := newVenueStepsExchange(t, false)
+		_, err := ex.USDTMarginedFuturesAutoCancelAllOpenOrders(ctx, currency.NewBTCUSDT(), 30000)
+		assert.ErrorIs(t, err, errDurationTooShort, "USDTMarginedFuturesAutoCancelAllOpenOrders should refuse the countdown")
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.USDTMarginedFuturesAutoCancelAllOpenOrders(t.Context(), currency.NewBTCUSDT(), 30*time.Second)

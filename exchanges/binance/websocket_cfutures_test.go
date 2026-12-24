@@ -172,7 +172,7 @@ func TestWebsocketHandleCoinMarginedFuturesUserData(t *testing.T) {
 		}},
 		&order.Detail{
 			TimeInForce: order.PostOnly, ReduceOnly: true, Price: 86000.1, Amount: 2, TriggerPrice: 86100.1, AverageExecutedPrice: 86000.1,
-			ExecutedAmount: 2, FeeAsset: currency.BTC, Exchange: ex.Name, OrderID: "8888888", ClientOrderID: "TEST", Type: order.Limit,
+			ExecutedAmount: 2, Fee: 0.00000116, FeeAsset: currency.BTC, Exchange: ex.Name, OrderID: "8888888", ClientOrderID: "TEST", Type: order.Limit,
 			Side: order.Buy, Status: order.Filled, AssetType: asset.CoinMarginedFutures, Date: time.UnixMilli(1591274595442),
 			LastUpdated: time.UnixMilli(1591274595442), CloseTime: time.UnixMilli(1591274595442), Pair: testCoinMarginedFuturesPair,
 			Trades: []order.TradeHistory{{
