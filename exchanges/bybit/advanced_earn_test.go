@@ -1846,6 +1846,38 @@ func TestAddLiquidity(t *testing.T) {
 	req.BaseAccountType = "UNIFIED"
 	req.Leverage = 2
 
+	for _, tc := range []struct {
+		name string
+		req  *AddLiquidityRequest
+		exp  string
+		err  error
+	}{
+		{name: "a quote amount alone", req: &AddLiquidityRequest{QuoteAmount: 200, QuoteAccountType: "FUND"}, exp: `{"productId":"36","orderLinkId":"lm-002","quoteAmount":"200","quoteAccountType":"FUND"}`},
+		{name: "a base amount alone", req: &AddLiquidityRequest{BaseAmount: 0.5, BaseAccountType: "UNIFIED"}, exp: `{"productId":"36","orderLinkId":"lm-002","baseAmount":"0.5","baseAccountType":"UNIFIED"}`},
+		{name: "a negative base amount beside a quote amount", req: &AddLiquidityRequest{QuoteAmount: 200, QuoteAccountType: "FUND", BaseAmount: -7, BaseAccountType: "UNIFIED"}, exp: `{"productId":"36","orderLinkId":"lm-002","quoteAmount":"200","quoteAccountType":"FUND","baseAmount":"-7","baseAccountType":"UNIFIED"}`},
+		{name: "a negative quote amount beside a base amount", req: &AddLiquidityRequest{QuoteAmount: -7, QuoteAccountType: "FUND", BaseAmount: 0.5, BaseAccountType: "UNIFIED"}, exp: `{"productId":"36","orderLinkId":"lm-002","quoteAmount":"-7","quoteAccountType":"FUND","baseAmount":"0.5","baseAccountType":"UNIFIED"}`},
+		{name: "a NaN base amount alone", req: &AddLiquidityRequest{BaseAmount: math.NaN(), BaseAccountType: "UNIFIED"}, exp: `{"productId":"36","orderLinkId":"lm-002","baseAmount":"NaN","baseAccountType":"UNIFIED"}`},
+		{name: "a NaN quote amount alone", req: &AddLiquidityRequest{QuoteAmount: math.NaN(), QuoteAccountType: "FUND"}, exp: `{"productId":"36","orderLinkId":"lm-002","quoteAmount":"NaN","quoteAccountType":"FUND"}`},
+		{name: "a negative base amount alone", req: &AddLiquidityRequest{BaseAmount: -7, BaseAccountType: "UNIFIED"}, err: errLiquidityMiningAmountNotSet},
+		{name: "a negative quote amount alone", req: &AddLiquidityRequest{QuoteAmount: -7, QuoteAccountType: "FUND"}, err: errLiquidityMiningAmountNotSet},
+		{name: "a negative base amount without its account type", req: &AddLiquidityRequest{QuoteAmount: 200, QuoteAccountType: "FUND", BaseAmount: -7}, err: errMissingAccountType},
+		{name: "a negative quote amount without its account type", req: &AddLiquidityRequest{QuoteAmount: -7, BaseAmount: 0.5, BaseAccountType: "UNIFIED"}, err: errMissingAccountType},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex, sent := newRequestCapture(t, `{"retCode":0,"retMsg":"OK","result":{"orderId":"1","orderLinkId":"lm-002"},"retExtInfo":{},"time":1760000000000}`)
+			tc.req.ProductID, tc.req.OrderLinkID = "36", "lm-002"
+			_, err := ex.AddLiquidity(t.Context(), tc.req)
+			if tc.err != nil {
+				require.ErrorIs(t, err, tc.err, "AddLiquidity must refuse the order")
+				assert.Empty(t, sent(), "AddLiquidity should not send an order it refuses")
+				return
+			}
+			require.NoError(t, err, "AddLiquidity must not error")
+			assert.JSONEq(t, tc.exp, sent(), "AddLiquidity should send every amount that isn't 0, with its account type")
+		})
+	}
+
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.AddLiquidity(t.Context(), req)
 	require.NoError(t, err, "AddLiquidity must not error")

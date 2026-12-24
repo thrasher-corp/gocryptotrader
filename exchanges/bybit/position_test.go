@@ -1,11 +1,8 @@
 package bybit
 
 import (
-	"fmt"
-	"net/http"
 	"slices"
 	"strconv"
-	"sync"
 	"testing"
 	"time"
 
@@ -707,35 +704,24 @@ func TestMovePositions(t *testing.T) {
 
 	t.Run("25 legs", func(t *testing.T) {
 		t.Parallel()
-		var mu sync.Mutex
-		var sent []string
-		ex := newTransportTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
-			var body struct {
-				List []struct {
-					Price string `json:"price"`
-				} `json:"list"`
-			}
-			assert.NoError(t, json.NewDecoder(r.Body).Decode(&body), "the request body should decode")
-			mu.Lock()
-			for _, l := range body.List {
-				sent = append(sent, l.Price)
-			}
-			mu.Unlock()
-			_, err := fmt.Fprint(w, `{"retCode":0,"retMsg":"","result":{"blockTradeId":"e9bb926c95f54cf1ba3e315a58b8597b","status":"Processing","rejectParty":""},"retExtInfo":{},"time":1709864263000}`)
-			assert.NoError(t, err, "writing the reply should not error")
-		})
+		ex, sent := newRequestCapture(t, `{"retCode":0,"retMsg":"","result":{"blockTradeId":"e9bb926c95f54cf1ba3e315a58b8597b","status":"Processing","rejectParty":""},"retExtInfo":{},"time":1709864263000}`)
 		legs := make([]MovePositionLeg, 25)
-		prices := make([]string, len(legs))
 		for i := range legs {
 			legs[i] = leg
 			legs[i].Price = float64(100 + i)
-			prices[i] = strconv.Itoa(100 + i)
 		}
 		_, err := ex.MovePositions(t.Context(), &MovePositionsRequest{FromUID: 100307601, ToUID: 592324, List: legs})
 		require.NoError(t, err, "MovePositions must send the most legs Bybit takes")
-		mu.Lock()
-		defer mu.Unlock()
-		assert.Equal(t, prices, sent, "MovePositions should send every leg in order")
+		var body struct {
+			List []struct {
+				Price string `json:"price"`
+			} `json:"list"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(sent()), &body), "MovePositions must send one request")
+		require.Len(t, body.List, len(legs), "MovePositions must send every leg")
+		for i := range body.List {
+			assert.Equalf(t, strconv.Itoa(100+i), body.List[i].Price, "MovePositions should send leg %d in its place", i+1)
+		}
 	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)

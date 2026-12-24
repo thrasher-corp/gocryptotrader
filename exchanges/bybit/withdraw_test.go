@@ -1,10 +1,6 @@
 package bybit
 
 import (
-	"fmt"
-	"net/http"
-	"slices"
-	"sync"
 	"testing"
 	"time"
 
@@ -244,22 +240,21 @@ func TestWithdrawCurrency(t *testing.T) {
 	require.ErrorIs(t, err, errWalletTypeRequired, "WithdrawCurrency must reject a questionnaire without a wallet type")
 
 	// The timestamp guards against replays, so it goes in milliseconds and is the current time unless one is given
-	var sent map[string]any
-	capture := newTransportTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
-		assert.NoError(t, json.NewDecoder(r.Body).Decode(&sent), "decoding the withdrawal should not error")
-		_, err := fmt.Fprint(w, `{"retCode":0,"retMsg":"success","result":{"id":"10196"},"retExtInfo":{},"time":1672196571239}`)
-		assert.NoError(t, err, "writing the reply should not error")
-	})
+	withdrawal := &WithdrawalRequest{Coin: currency.LTC, Chain: "LTC", Address: "234234234", Amount: 0.1, AccountType: "FUND"}
+	sentTimestamp := func() time.Time {
+		ex, sent := newRequestCapture(t, `{"retCode":0,"retMsg":"success","result":{"id":"10196"},"retExtInfo":{},"time":1672196571239}`)
+		_, err := ex.WithdrawCurrency(t.Context(), withdrawal)
+		require.NoError(t, err, "WithdrawCurrency must not error")
+		var body struct {
+			Timestamp int64 `json:"timestamp"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(sent()), &body), "WithdrawCurrency must send one request, with a numeric timestamp")
+		return time.UnixMilli(body.Timestamp)
+	}
 	before := time.Now().Truncate(time.Millisecond)
-	_, err = capture.WithdrawCurrency(t.Context(), &WithdrawalRequest{Coin: currency.LTC, Chain: "LTC", Address: "234234234", Amount: 0.1, AccountType: "FUND"})
-	require.NoError(t, err, "WithdrawCurrency must not error")
-	sentAt, ok := sent["timestamp"].(float64)
-	require.True(t, ok, "WithdrawCurrency must send a numeric timestamp")
-	assert.WithinRange(t, time.UnixMilli(int64(sentAt)), before, time.Now(), "WithdrawCurrency should send the current time in milliseconds when none is given")
-	given := time.UnixMilli(1760000000123)
-	_, err = capture.WithdrawCurrency(t.Context(), &WithdrawalRequest{Coin: currency.LTC, Chain: "LTC", Address: "234234234", Amount: 0.1, AccountType: "FUND", Timestamp: given})
-	require.NoError(t, err, "WithdrawCurrency must not error for a withdrawal with a timestamp")
-	assert.Equal(t, float64(given.UnixMilli()), sent["timestamp"], "WithdrawCurrency should send the timestamp it is given")
+	assert.WithinRange(t, sentTimestamp(), before, time.Now(), "WithdrawCurrency should send the current time in milliseconds when none is given")
+	withdrawal.Timestamp = time.UnixMilli(1760000000123)
+	assert.Equal(t, withdrawal.Timestamp, sentTimestamp(), "WithdrawCurrency should send the timestamp it is given")
 
 	t.Run("Brazil questionnaires", func(t *testing.T) {
 		t.Parallel()
@@ -359,12 +354,12 @@ func TestWithdrawCurrency(t *testing.T) {
 					return
 				}
 				require.NoError(t, err, "WithdrawCurrency must not error")
-				bodies := sent()
-				require.Len(t, bodies, 1, "WithdrawCurrency must send one request")
-				questionnaire, ok := bodies[0]["questionnaire"].(string)
+				var body map[string]any
+				require.NoError(t, json.Unmarshal([]byte(sent()), &body), "WithdrawCurrency must send one request")
+				questionnaire, ok := body["questionnaire"].(string)
 				require.True(t, ok, "WithdrawCurrency must send the questionnaire as a string")
 				assert.JSONEq(t, tc.exp, questionnaire, "WithdrawCurrency should send the questionnaire")
-				forceChain, ok := bodies[0]["forceChain"]
+				forceChain, ok := body["forceChain"]
 				if tc.forceChain == 0 {
 					assert.False(t, ok, "WithdrawCurrency should leave out the default forceChain")
 					return
@@ -819,27 +814,5 @@ func TestTravelRuleQuestionnaireOwnNonCustodialWallet(t *testing.T) {
 			assert.Equal(t, tc.deposit, tc.q.ownNonCustodialWallet(depositQuestionnaire), "ownNonCustodialWallet should read isSelfWallet on a deposit")
 			assert.Equal(t, tc.withdrawal, tc.q.ownNonCustodialWallet(withdrawalQuestionnaire), "ownNonCustodialWallet should read unhostWalletType on a withdrawal")
 		})
-	}
-}
-
-// newRequestCapture returns an exchange whose signed requests reach a local server answering reply, and a function
-// returning the bodies the server has received
-func newRequestCapture(t *testing.T, reply string) (ex *Exchange, received func() []map[string]any) {
-	t.Helper()
-	var mu sync.Mutex
-	var bodies []map[string]any
-	ex = newTransportTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
-		var body map[string]any
-		assert.NoError(t, json.NewDecoder(r.Body).Decode(&body), "decoding the request should not error")
-		mu.Lock()
-		bodies = append(bodies, body)
-		mu.Unlock()
-		_, err := fmt.Fprint(w, reply)
-		assert.NoError(t, err, "writing the reply should not error")
-	})
-	return ex, func() []map[string]any {
-		mu.Lock()
-		defer mu.Unlock()
-		return slices.Clone(bodies)
 	}
 }

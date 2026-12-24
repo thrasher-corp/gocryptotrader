@@ -268,10 +268,12 @@ func TestResubscribe(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		subscribe func(context.Context, *Manager, Connection, *subscription.Subscription) error
+		weight    func(*subscription.Subscription) int
 		retain    bool
 		again     bool
 	}{
 		{name: "connection subscription", subscribe: connectionSubscription},
+		{name: "connection subscription without a topic that its setup weighs", subscribe: connectionSubscription, weight: func(*subscription.Subscription) int { return 1 }},
 		{name: "direct subscription", subscribe: directSubscription},
 		// Kraken's unsubscriber does not remove a subscription that is resubscribing, so the manager's store still holds it
 		{name: "direct subscription and an unsubscriber keeping it in the manager", subscribe: directSubscription, retain: true},
@@ -281,11 +283,12 @@ func TestResubscribe(t *testing.T) {
 			t.Parallel()
 			m, conn := newManagedSubscriptionTestManager(t)
 			m.MaxSubscriptionsPerConnection = 1
+			setup := m.connections[conn].setup
+			setup.SubscriptionWeight = tc.weight
 			sub := &subscription.Subscription{Channel: "resubTest"}
 			require.NoError(t, tc.subscribe(t.Context(), m, conn, sub), "subscribing must not error")
 			require.Same(t, sub, conn.Subscriptions().Get(sub), "subscription must be recorded against the connection")
 			var calls []string
-			setup := m.connections[conn].setup
 			setup.Unsubscriber = func(_ context.Context, c Connection, subs subscription.List) error {
 				calls = append(calls, "unsubscribe")
 				if tc.retain {
@@ -1018,6 +1021,33 @@ func TestCheckSubscriptions(t *testing.T) {
 		assert.NoError(t, m.checkSubscriptions(conn, subscription.List{sub}), "checkSubscriptions should not count a subscription the connection already holds")
 		assert.ErrorIs(t, m.checkSubscriptions(conn, subscription.List{{Key: 43}}), errSubscriptionsExceedsLimit, "checkSubscriptions should error for a new subscription")
 	})
+
+	bundle := &subscription.Subscription{Channel: "bundle"}
+	for _, tc := range []struct {
+		name string
+		subs subscription.List
+		err  string
+	}{
+		{name: "held subscription", subs: subscription.List{bundle}},
+		{name: "repeated held subscription", subs: subscription.List{bundle, bundle}},
+		{name: "equal subscription with another instance", subs: subscription.List{{Channel: "bundle"}}, err: "current subscriptions: 6, incoming subscriptions: 6, max subscriptions per connection: 10"},
+		{name: "held subscription and a new one", subs: subscription.List{bundle, {Channel: "trade"}}, err: "current subscriptions: 6, incoming subscriptions: 5, max subscriptions per connection: 10"},
+	} {
+		t.Run(tc.name+" without a topic on a weighted connection", func(t *testing.T) {
+			t.Parallel()
+			m, conn := newManagedSubscriptionTestManager(t)
+			setup := m.connections[conn].setup
+			setup.MaxSubscriptions, setup.SubscriptionWeight = 10, func(s *subscription.Subscription) int { return len(s.Channel) }
+			require.NoError(t, conn.Subscriptions().Add(bundle), "Add must not error")
+			err := m.checkSubscriptions(conn, tc.subs)
+			if tc.err == "" {
+				assert.NoError(t, err, "checkSubscriptions should not weigh a subscription the connection holds again")
+				return
+			}
+			require.ErrorIs(t, err, errSubscriptionsExceedsLimit, "checkSubscriptions must refuse a subscription past the weighted limit")
+			assert.ErrorContains(t, err, tc.err, "checkSubscriptions should report the weights held and incoming")
+		})
+	}
 }
 
 func TestUpdateChannelSubscriptions(t *testing.T) {
@@ -4524,19 +4554,22 @@ func TestUnsubscribeAndRelease(t *testing.T) {
 		t.Parallel()
 		m, conn := newManagedSubscriptionTestManager(t)
 		ws := m.connections[conn]
-		sub := &subscription.Subscription{Channel: "book"}
-		require.NoError(t, m.AddSuccessfulSubscriptions(conn, sub), "manager must hold the channel")
-		require.NoError(t, conn.Subscriptions().Add(sub), "connection must hold the channel")
+		sub, other := &subscription.Subscription{Channel: "book"}, &subscription.Subscription{Channel: "trades"}
+		for _, s := range (subscription.List{sub, other}) {
+			require.NoError(t, m.AddSuccessfulSubscriptions(conn, s), "manager must hold the channel")
+			require.NoError(t, conn.Subscriptions().Add(s), "connection must hold the channel")
+		}
 		ws.setup.Unsubscriber = func(_ context.Context, c Connection, subs subscription.List) error {
 			require.NoError(t, m.RemoveSubscriptions(c, subs...), "manager must confirm the unsubscribe")
 			require.NoError(t, c.Subscriptions().Remove(sub), "connection must release the channel before the callback returns")
 			return nil
 		}
 
-		err := m.unsubscribeAndRelease(t.Context(), conn, conn.Subscriptions(), subscription.List{sub})
+		err := m.unsubscribeAndRelease(t.Context(), conn, conn.Subscriptions(), subscription.List{sub, other})
 		assert.ErrorIs(t, err, subscription.ErrNotFound, "release should report that the channel is already gone")
-		assert.Nil(t, ws.subscriptions.Get(sub), "manager should keep the channel removed")
+		assert.Zero(t, ws.subscriptions.Len(), "manager should keep both channels removed")
 		assert.Nil(t, conn.Subscriptions().Get(sub), "connection should keep the channel removed")
+		assert.Nil(t, conn.Subscriptions().Get(other), "connection should release the other channel all the same")
 	})
 }
 

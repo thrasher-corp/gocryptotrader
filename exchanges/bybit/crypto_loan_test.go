@@ -1,6 +1,7 @@
 package bybit
 
 import (
+	"math"
 	"net/url"
 	"testing"
 	"time"
@@ -231,6 +232,11 @@ func TestGetCryptoLoanMaxLoanAmount(t *testing.T) {
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "GetCryptoLoanMaxLoanAmount must reject an empty collateral coin")
 	_, err = e.GetCryptoLoanMaxLoanAmount(t.Context(), currency.BTC, []CryptoLoanCollateral{{Currency: currency.USDT}})
 	require.ErrorIs(t, err, limits.ErrAmountBelowMin, "GetCryptoLoanMaxLoanAmount must reject a zero collateral amount")
+	t.Run("a negative collateral amount", func(t *testing.T) {
+		t.Parallel()
+		_, err := e.GetCryptoLoanMaxLoanAmount(t.Context(), currency.BTC, []CryptoLoanCollateral{{Currency: currency.USDT, Amount: -7}})
+		assert.ErrorIs(t, err, limits.ErrAmountBelowMin, "GetCryptoLoanMaxLoanAmount should refuse a negative collateral amount")
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetCryptoLoanMaxLoanAmount(t.Context(), currency.BTC, []CryptoLoanCollateral{{Currency: currency.USDT, Amount: 10000}})
@@ -1039,6 +1045,12 @@ func TestCollateralListPayload(t *testing.T) {
 	got := collateralListPayload([]CryptoLoanCollateral{{Currency: currency.NewCode("usdt"), Amount: 10000}, {}}, "ccy")
 	exp := []map[string]any{{"ccy": "USDT", "amount": "10000"}, {}}
 	assert.Equal(t, exp, got, "collateralListPayload should name the coin key and leave out unset fields")
+	t.Run("a negative and a NaN amount", func(t *testing.T) {
+		t.Parallel()
+		got := collateralListPayload([]CryptoLoanCollateral{{Currency: currency.BTC, Amount: -7}, {Currency: currency.ETH, Amount: math.NaN()}}, "currency")
+		exp := []map[string]any{{"currency": "BTC", "amount": "-7"}, {"currency": "ETH", "amount": "NaN"}}
+		assert.Equal(t, exp, got, "collateralListPayload should keep every amount that isn't 0")
+	})
 }
 
 func TestCollateralRepaymentBody(t *testing.T) {

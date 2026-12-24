@@ -1,8 +1,7 @@
 package bybit
 
 import (
-	"fmt"
-	"io"
+	"math"
 	"net/http"
 	"testing"
 	"time"
@@ -527,6 +526,7 @@ func TestRedeemPrivateWealthManagementInvestmentPlan(t *testing.T) {
 		needs string
 	}{
 		{name: "an equity fund without shares", req: &PrivateWealthManagementRedeemRequest{PlanID: "10001", Category: "equityFund", ProductID: "2001", Amount: 3000, OrderLinkID: "pwm-redeem-003"}, err: order.ErrAmountIsInvalid, needs: "redeems shares"},
+		{name: "negative shares of an equity fund", req: &PrivateWealthManagementRedeemRequest{PlanID: "10001", Category: "equityFund", ProductID: "2001", Shares: -1, OrderLinkID: "pwm-redeem-025"}, err: order.ErrAmountIsInvalid, needs: "redeems shares"},
 		{name: "a FundPool product without shares or an amount", req: &PrivateWealthManagementRedeemRequest{PlanID: "10001", Category: "fundPool", ProductID: "430", PositionID: "77", OrderLinkID: "pwm-redeem-004"}, err: order.ErrAmountIsInvalid, needs: "redeems an amount"},
 		{name: "a FundPool product without a position ID", req: &PrivateWealthManagementRedeemRequest{PlanID: "10001", Category: "fundPool", ProductID: "430", Amount: 5000, OrderLinkID: "pwm-redeem-005"}, err: errPositionIDRequired, needs: "position ID"},
 		{name: "an On-chain Earn product without a position ID", req: &PrivateWealthManagementRedeemRequest{PlanID: "10001", Category: "onchainEarn", ProductID: "25", Amount: 1, OrderLinkID: "pwm-redeem-006"}, err: errPositionIDRequired, needs: "position ID"},
@@ -557,20 +557,17 @@ func TestRedeemPrivateWealthManagementInvestmentPlan(t *testing.T) {
 		{name: "an amount of an On-chain Earn product", req: &PrivateWealthManagementRedeemRequest{PlanID: "10001", Category: "onchainEarn", ProductID: "25", Amount: 10, PositionID: "77", OrderLinkID: "pwm-redeem-017"}, exp: `{"planId":"10001","category":"onchainEarn","productId":"25","amount":"10","positionId":"77","orderLinkId":"pwm-redeem-017"}`},
 		{name: "part of an equity fund share", req: &PrivateWealthManagementRedeemRequest{PlanID: "10001", Category: "equityFund", ProductID: "2001", Shares: 0.5, OrderLinkID: "pwm-redeem-008"}, exp: `{"planId":"10001","category":"equityFund","productId":"2001","shares":"0.5","orderLinkId":"pwm-redeem-008"}`},
 		{name: "shares of an equity fund position", req: &PrivateWealthManagementRedeemRequest{PlanID: "10001", Category: "equityFund", ProductID: "2001", Shares: 3000, PositionID: "77", OrderLinkID: "pwm-redeem-020"}, exp: `{"planId":"10001","category":"equityFund","productId":"2001","shares":"3000","positionId":"77","orderLinkId":"pwm-redeem-020"}`},
+		{name: "a negative amount beside an equity fund's shares", req: &PrivateWealthManagementRedeemRequest{PlanID: "10001", Category: "equityFund", ProductID: "2001", Shares: 10, Amount: -7, OrderLinkID: "pwm-redeem-021"}, exp: `{"planId":"10001","category":"equityFund","productId":"2001","shares":"10","amount":"-7","orderLinkId":"pwm-redeem-021"}`},
+		{name: "negative shares beside a flexible savings product's amount", req: &PrivateWealthManagementRedeemRequest{PlanID: "10001", Category: "flexibleSavings", ProductID: "430", Shares: -7, Amount: 10, OrderLinkID: "pwm-redeem-022"}, exp: `{"planId":"10001","category":"flexibleSavings","productId":"430","shares":"-7","amount":"10","orderLinkId":"pwm-redeem-022"}`},
+		{name: "NaN shares of an equity fund", req: &PrivateWealthManagementRedeemRequest{PlanID: "10001", Category: "equityFund", ProductID: "2001", Shares: math.NaN(), OrderLinkID: "pwm-redeem-023"}, exp: `{"planId":"10001","category":"equityFund","productId":"2001","shares":"NaN","orderLinkId":"pwm-redeem-023"}`},
+		{name: "a NaN amount of a flexible savings product", req: &PrivateWealthManagementRedeemRequest{PlanID: "10001", Category: "flexibleSavings", ProductID: "430", Amount: math.NaN(), OrderLinkID: "pwm-redeem-024"}, exp: `{"planId":"10001","category":"flexibleSavings","productId":"430","amount":"NaN","orderLinkId":"pwm-redeem-024"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			var sentBody string
-			sent := newTransportTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
-				b, err := io.ReadAll(r.Body)
-				assert.NoError(t, err, "reading the request body should not error")
-				sentBody = string(b)
-				_, err = fmt.Fprint(w, `{"retCode":0,"retMsg":"OK","result":{"orderId":"1","planId":"10001"},"retExtInfo":{},"time":1760000000000}`)
-				assert.NoError(t, err, "writing the reply should not error")
-			})
-			_, err := sent.RedeemPrivateWealthManagementInvestmentPlan(t.Context(), tc.req)
+			ex, sent := newRequestCapture(t, `{"retCode":0,"retMsg":"OK","result":{"orderId":"1","planId":"10001"},"retExtInfo":{},"time":1760000000000}`)
+			_, err := ex.RedeemPrivateWealthManagementInvestmentPlan(t.Context(), tc.req)
 			require.NoErrorf(t, err, "RedeemPrivateWealthManagementInvestmentPlan must send %s", tc.name)
-			assert.JSONEqf(t, tc.exp, sentBody, "RedeemPrivateWealthManagementInvestmentPlan should send %s as given", tc.name)
+			assert.JSONEqf(t, tc.exp, sent(), "RedeemPrivateWealthManagementInvestmentPlan should send %s as given", tc.name)
 		})
 	}
 

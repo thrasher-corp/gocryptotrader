@@ -999,6 +999,10 @@ func (e *Exchange) UpdateAccountBalances(ctx context.Context, assetType asset.It
 	if getCategoryName(assetType) == "" {
 		return nil, fmt.Errorf("%s %w", assetType, asset.ErrNotSupported)
 	}
+	ctx, err := e.pinCredentials(ctx)
+	if err != nil {
+		return nil, err
+	}
 	requested := time.Now()
 	resp, err := e.GetWalletBalance(ctx, &WalletBalanceRequest{AccountType: "UNIFIED"})
 	if err != nil {
@@ -1059,6 +1063,10 @@ func (e *Exchange) GetAccountFundingHistory(_ context.Context) ([]exchange.Fundi
 func (e *Exchange) GetWithdrawalsHistory(ctx context.Context, c currency.Code, a asset.Item) ([]exchange.WithdrawalHistory, error) {
 	if getCategoryName(a) == "" {
 		return nil, fmt.Errorf("%s %w", a, asset.ErrNotSupported)
+	}
+	ctx, err := e.pinCredentials(ctx)
+	if err != nil {
+		return nil, err
 	}
 	var withdrawHistory []exchange.WithdrawalHistory
 	req := &WithdrawalRecordsRequest{Coin: c, WithdrawType: 2}
@@ -1330,6 +1338,9 @@ func (e *Exchange) CancelOrder(ctx context.Context, ord *order.Cancel) error {
 	if err != nil {
 		return err
 	}
+	if ctx, err = e.pinCredentials(ctx); err != nil {
+		return err
+	}
 	return cancelWithStopOrderFallback(ctx, arg, e.CancelTradeOrder)
 }
 
@@ -1346,7 +1357,14 @@ func (e *Exchange) WebsocketCancelOrder(ctx context.Context, ord *order.Cancel) 
 	if err != nil {
 		return err
 	}
-	return cancelWithStopOrderFallback(ctx, arg, e.WebsocketCancelTradeOrder)
+	conn, err := e.Websocket.GetConnection(OutboundTradeConnection)
+	if err != nil {
+		return err
+	}
+	// A second cancellation goes over the same connection, since a newer one may be logged in to another account
+	return cancelWithStopOrderFallback(ctx, arg, func(ctx context.Context, r *CancelOrderRequest) (*OrderResponse, error) {
+		return e.sendWebsocketCancelRequest(ctx, conn, r)
+	})
 }
 
 // cancelWithStopOrderFallback sends a cancellation, and sends it again with the StopOrder filter when Bybit finds no
@@ -1472,6 +1490,10 @@ func (e *Exchange) CancelAllOrders(ctx context.Context, orderCancellation *order
 		filters = spotOrderFilters
 	}
 	resp := order.CancelAllResponse{Status: make(map[string]string)}
+	ctx, err := e.pinCredentials(ctx)
+	if err != nil {
+		return resp, err
+	}
 	for _, filter := range filters {
 		req.OrderFilter = filter
 		for attempt := 1; ; attempt++ {
@@ -1529,6 +1551,9 @@ func (e *Exchange) GetOrderInfo(ctx context.Context, orderID string, pair curren
 	}
 	symbol, err := e.orderSymbol(pair, assetType)
 	if err != nil {
+		return nil, err
+	}
+	if ctx, err = e.pinCredentials(ctx); err != nil {
 		return nil, err
 	}
 	open, err := e.GetOpenOrders(ctx, &OpenOrdersRequest{Category: category, Symbol: symbol, OrderID: orderID})
@@ -1848,6 +1873,10 @@ func (e *Exchange) GetActiveOrders(ctx context.Context, req *order.MultiOrderReq
 	if category == "" {
 		return nil, fmt.Errorf("%s %w", req.AssetType, asset.ErrNotSupported)
 	}
+	ctx, err := e.pinCredentials(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var open []OpenOrder
 	var cursor string
 	for {
@@ -2029,6 +2058,10 @@ func (e *Exchange) GetOrderHistory(ctx context.Context, req *order.MultiOrderReq
 			windows = append(windows, [2]time.Time{start, end})
 		}
 	}
+	ctx, err := e.pinCredentials(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var closed []OpenOrder
 	positions := make(map[string]int)
 	fetch := func(status string, start, end time.Time) error {
@@ -2103,8 +2136,12 @@ func (e *Exchange) GetFeeByType(ctx context.Context, feeBuilder *exchange.FeeBui
 	if feeBuilder.Pair.IsEmpty() {
 		return 0, currency.ErrCurrencyPairEmpty
 	}
-	if (!e.AreCredentialsValid(ctx) || e.SkipAuthCheck) && feeBuilder.FeeType == exchange.CryptocurrencyTradeFee {
-		feeBuilder.FeeType = exchange.OfflineTradeFee
+	if feeBuilder.FeeType == exchange.CryptocurrencyTradeFee {
+		if pinned, err := e.pinCredentials(ctx); err != nil || e.SkipAuthCheck {
+			feeBuilder.FeeType = exchange.OfflineTradeFee
+		} else {
+			ctx = pinned
+		}
 	}
 	switch feeBuilder.FeeType {
 	case exchange.OfflineTradeFee:
@@ -2493,6 +2530,9 @@ func (e *Exchange) SetLeverage(ctx context.Context, item asset.Item, pair curren
 			return fmt.Errorf("%w: %v", errInvalidLeverage, amount)
 		}
 		if marginType == margin.Isolated && orderSide != order.UnknownSide {
+			if ctx, err = e.pinCredentials(ctx); err != nil {
+				return err
+			}
 			current, err := e.GetFuturesLeverage(ctx, params.Category, params.Symbol)
 			if err != nil {
 				return err

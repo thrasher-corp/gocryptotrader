@@ -4,13 +4,11 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
-	"fmt"
 	"net"
 	"net/http"
 	"os"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -22,9 +20,9 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
+	"github.com/thrasher-corp/gocryptotrader/internal/testing/logtest"
 	testsubs "github.com/thrasher-corp/gocryptotrader/internal/testing/subscriptions"
 	mockws "github.com/thrasher-corp/gocryptotrader/internal/testing/websocket"
-	"github.com/thrasher-corp/gocryptotrader/log"
 )
 
 func TestMatchReturnResponses(t *testing.T) {
@@ -171,7 +169,7 @@ func TestSendTimeStamper(t *testing.T) {
 }
 
 func TestConnectionWriteMessage(t *testing.T) {
-	// Not parallel: the verbose cases set the process-wide log config and log hook
+	// Not parallel: the verbose cases capture the process-wide logger
 	type frame struct {
 		messageType int
 		data        []byte
@@ -220,27 +218,7 @@ func TestConnectionWriteMessage(t *testing.T) {
 		}
 	}
 
-	type logEntry struct{ header, subLogger, message string }
-	var logMu sync.Mutex
-	var logged []logEntry
-	require.NoError(t, log.SetGlobalLogConfig(log.GenDefaultSettings()), "SetGlobalLogConfig must not error")
-	require.NoError(t, log.SetupGlobalLogger(t.Name(), false), "SetupGlobalLogger must not error")
-	log.SetCustomLogHook(func(header, subLogger string, a ...any) bool {
-		logMu.Lock()
-		logged = append(logged, logEntry{header, subLogger, fmt.Sprint(a...)})
-		logMu.Unlock()
-		return true
-	})
-	t.Cleanup(func() {
-		log.SetCustomLogHook(nil)
-		assert.NoError(t, log.SetGlobalLogConfig(&log.Config{}), "SetGlobalLogConfig should not error")
-	})
-	logs := func() []logEntry {
-		logMu.Lock()
-		defer logMu.Unlock()
-		return slices.Clone(logged)
-	}
-
+	logged := logtest.Capture(t)
 	for _, tc := range []struct {
 		name           string
 		messageType    int
@@ -255,7 +233,7 @@ func TestConnectionWriteMessage(t *testing.T) {
 	} {
 		// The cases share the connection and the log, so they run in order
 		t.Run(tc.name, func(t *testing.T) {
-			before := len(logs())
+			before := len(logged())
 			wc.Verbose = tc.verbose
 			ctx := t.Context()
 			if tc.verboseRequest {
@@ -264,9 +242,9 @@ func TestConnectionWriteMessage(t *testing.T) {
 			want := frame{tc.messageType, slices.Clone(tc.data)}
 			require.NoError(t, wc.writeMessage(ctx, tc.messageType, tc.data), "writeMessage must not error")
 			assert.Equal(t, want, received(t), "writeMessage should write the message as given")
-			written := logs()[before:]
+			written := logged()[before:]
 			if tc.verbose || tc.verboseRequest {
-				assert.Equal(t, []logEntry{{"[DEBUG]", "WEBSOCKET", exchangeName + " " + streamURL + ": Sending message: " + string(want.data)}}, written, "writeMessage should log a verbose write's message as text to the websocket logger, naming the connection's URL without its query")
+				assert.Equal(t, []logtest.Line{{Header: "[DEBUG]", SubLogger: "WEBSOCKET", Message: exchangeName + " " + streamURL + ": Sending message: " + string(want.data)}}, written, "writeMessage should log a verbose write's message as text to the websocket logger, naming the connection's URL without its query")
 			} else {
 				assert.Empty(t, written, "writeMessage should not log a write that is not verbose")
 			}

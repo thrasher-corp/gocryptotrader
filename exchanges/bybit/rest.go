@@ -20,6 +20,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
+	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
@@ -192,6 +193,17 @@ func (e *Exchange) SendAuthHTTPRequest(ctx context.Context, ePath exchange.URL, 
 			HTTPMockDataSliceLimit: e.HTTPMockDataSliceLimit,
 		}, nil
 	})
+}
+
+// pinCredentials returns ctx carrying the credentials a request under it signs with. A call that sends several signed
+// requests sends them all under the returned context, so that they act on one account, and what their replies report is
+// stored for that account, should the exchange's credentials or those in ctx's store change meanwhile
+func (e *Exchange) pinCredentials(ctx context.Context) (context.Context, error) {
+	creds, err := e.GetCredentials(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return accounts.DeployCredentialsToContext(ctx, creds), nil
 }
 
 // sendRequest sends the request newItem builds and decodes the envelope's result into result. A *RestResponse result

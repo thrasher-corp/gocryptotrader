@@ -1,9 +1,6 @@
 package bybit
 
 import (
-	"fmt"
-	"io"
-	"net/http"
 	"testing"
 	"time"
 
@@ -75,21 +72,14 @@ func TestCreateSubUIDAPIKey(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			var sent string
-			ex := newTransportTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
-				b, err := io.ReadAll(r.Body)
-				assert.NoError(t, err, "reading the request body should not error")
-				sent += string(b)
-				_, err = fmt.Fprint(w, `{"retCode":0,"retMsg":"","result":{},"retExtInfo":{},"time":1760000000000}`)
-				assert.NoError(t, err, "writing the reply should not error")
-			})
+			ex, sent := newRequestCapture(t, `{"retCode":0,"retMsg":"","result":{},"retExtInfo":{},"time":1760000000000}`)
 			_, err := ex.CreateSubUIDAPIKey(t.Context(), &CreateSubUIDAPIKeyRequest{SubUID: 100000002, ReadOnly: tc.readOnly, Permissions: CreateSubUIDAPIKeyPermissionsRequest{Spot: []string{"SpotTrade"}, FiatBitPay: tc.bybitPay}})
 			assert.ErrorIs(t, err, tc.err, "CreateSubUIDAPIKey should return the expected error")
 			if tc.exp == "" {
-				assert.Empty(t, sent, "CreateSubUIDAPIKey should not send a grant Bybit rejects")
+				assert.Empty(t, sent(), "CreateSubUIDAPIKey should not send a grant Bybit rejects")
 				return
 			}
-			assert.JSONEq(t, tc.exp, sent, "CreateSubUIDAPIKey should send the settings once, as given")
+			assert.JSONEq(t, tc.exp, sent(), "CreateSubUIDAPIKey should send the settings once, as given")
 		})
 	}
 
@@ -465,21 +455,14 @@ func TestModifySubAPIKey(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			var sent string
-			ex := newTransportTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
-				b, err := io.ReadAll(r.Body)
-				assert.NoError(t, err, "reading the request body should not error")
-				sent += string(b)
-				_, err = fmt.Fprint(w, `{"retCode":0,"retMsg":"","result":{},"retExtInfo":{},"time":1760000000000}`)
-				assert.NoError(t, err, "writing the reply should not error")
-			})
+			ex, sent := newRequestCapture(t, `{"retCode":0,"retMsg":"","result":{},"retExtInfo":{},"time":1760000000000}`)
 			_, err := ex.ModifySubAPIKey(t.Context(), &ModifySubAPIKeyRequest{ReadOnly: tc.readOnly, Permissions: ModifySubAPIKeyPermissionsRequest{Spot: []string{"SpotTrade"}, FiatBitPay: tc.bybitPay}})
 			assert.ErrorIs(t, err, tc.err, "ModifySubAPIKey should return the expected error")
 			if tc.exp == "" {
-				assert.Empty(t, sent, "ModifySubAPIKey should not send a grant Bybit rejects")
+				assert.Empty(t, sent(), "ModifySubAPIKey should not send a grant Bybit rejects")
 				return
 			}
-			assert.JSONEq(t, tc.exp, sent, "ModifySubAPIKey should send the settings once, as given")
+			assert.JSONEq(t, tc.exp, sent(), "ModifySubAPIKey should send the settings once, as given")
 		})
 	}
 

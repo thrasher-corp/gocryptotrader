@@ -81,7 +81,7 @@ func (e *Exchange) WebsocketCreateOrder(ctx context.Context, r *PlaceOrderReques
 	if err != nil {
 		return nil, err
 	}
-	return e.sendWebsocketOrderRequest(ctx, "order.create", payload, epl)
+	return e.sendWebsocketOrderRequest(ctx, nil, "order.create", payload, epl)
 }
 
 // WebsocketAmendOrder amends an order over the trade connection (Websocket Trade Guideline: Amend Order). It returns once Bybit
@@ -98,7 +98,7 @@ func (e *Exchange) WebsocketAmendOrder(ctx context.Context, r *AmendOrderRequest
 	if err != nil {
 		return nil, err
 	}
-	return e.sendWebsocketOrderRequest(ctx, "order.amend", payload, epl)
+	return e.sendWebsocketOrderRequest(ctx, nil, "order.amend", payload, epl)
 }
 
 // WebsocketCancelTradeOrder cancels an order over the trade connection (Websocket Trade Guideline: Cancel Order). It returns once
@@ -107,6 +107,12 @@ func (e *Exchange) WebsocketCancelTradeOrder(ctx context.Context, r *CancelOrder
 	if err := common.NilGuard(r); err != nil {
 		return nil, err
 	}
+	return e.sendWebsocketCancelRequest(ctx, nil, r)
+}
+
+// sendWebsocketCancelRequest sends a cancellation over conn, or over the current trade connection when conn is nil, and
+// returns the order IDs from Bybit's acceptance of it
+func (e *Exchange) sendWebsocketCancelRequest(ctx context.Context, conn websocket.Connection, r *CancelOrderRequest) (*OrderResponse, error) {
 	epl, err := websocketOrderEPL("order.cancel", r.Category)
 	if err != nil {
 		return nil, err
@@ -115,7 +121,7 @@ func (e *Exchange) WebsocketCancelTradeOrder(ctx context.Context, r *CancelOrder
 	if err != nil {
 		return nil, err
 	}
-	return e.sendWebsocketOrderRequest(ctx, "order.cancel", payload, epl)
+	return e.sendWebsocketOrderRequest(ctx, conn, "order.cancel", payload, epl)
 }
 
 // WebsocketCreateBatchOrders places a batch of orders over the trade connection (Websocket Trade Guideline: Batch Create
@@ -185,12 +191,14 @@ func websocketOrderEPL(operation, category string) (request.EndpointLimit, error
 	return 0, fmt.Errorf("%w: websocket order entry for category %q", common.ErrFunctionNotSupported, category)
 }
 
-// sendWebsocketOrderRequest sends an order request over the trade connection and returns the order IDs from Bybit's
-// acceptance of it
-func (e *Exchange) sendWebsocketOrderRequest(ctx context.Context, op string, args any, epl request.EndpointLimit) (*OrderResponse, error) {
-	conn, err := e.Websocket.GetConnection(OutboundTradeConnection)
-	if err != nil {
-		return nil, err
+// sendWebsocketOrderRequest sends an order request over conn, or over the current trade connection when conn is nil, and
+// returns the order IDs from Bybit's acceptance of it
+func (e *Exchange) sendWebsocketOrderRequest(ctx context.Context, conn websocket.Connection, op string, args any, epl request.EndpointLimit) (*OrderResponse, error) {
+	if common.NilGuard(conn) != nil {
+		var err error
+		if conn, err = e.Websocket.GetConnection(OutboundTradeConnection); err != nil {
+			return nil, err
+		}
 	}
 	resp, err := sendWebsocketTradeRequest[OrderResponse](ctx, e, conn, op, args, epl)
 	if err != nil {

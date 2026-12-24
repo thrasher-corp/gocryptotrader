@@ -445,20 +445,20 @@ func (e *Exchange) AddLiquidity(ctx context.Context, req *AddLiquidityRequest) (
 		return nil, errOrderLinkIDMissing
 	case req.QuoteAmount <= 0 && req.BaseAmount <= 0:
 		return nil, errLiquidityMiningAmountNotSet
-	case req.QuoteAmount > 0 && req.QuoteAccountType == "":
+	case req.QuoteAmount != 0 && req.QuoteAccountType == "":
 		return nil, fmt.Errorf("%w: quoteAccountType", errMissingAccountType)
-	case req.BaseAmount > 0 && req.BaseAccountType == "":
+	case req.BaseAmount != 0 && req.BaseAccountType == "":
 		return nil, fmt.Errorf("%w: baseAccountType", errMissingAccountType)
 	}
 	body := map[string]any{
 		"productId":   req.ProductID,
 		"orderLinkId": req.OrderLinkID,
 	}
-	if req.QuoteAmount > 0 {
+	if req.QuoteAmount != 0 {
 		body["quoteAmount"] = strconv.FormatFloat(req.QuoteAmount, 'f', -1, 64)
 		body["quoteAccountType"] = req.QuoteAccountType
 	}
-	if req.BaseAmount > 0 {
+	if req.BaseAmount != 0 {
 		body["baseAmount"] = strconv.FormatFloat(req.BaseAmount, 'f', -1, 64)
 		body["baseAccountType"] = req.BaseAccountType
 	}

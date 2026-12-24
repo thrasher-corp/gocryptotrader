@@ -1,6 +1,7 @@
 package bybit
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net/http/httptest"
@@ -123,6 +124,32 @@ func newTradeStreamExchange(t *testing.T, m *tradeStreamMock) *Exchange {
 	ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
 	t.Cleanup(func() { stopWebsocket(t, ex) })
 	// The connections outlive the test context until the cleanup stops them, so its end sets off no reconnection
+	require.NoError(t, ex.Websocket.Connect(context.WithoutCancel(t.Context())), "Connect must not error")
+	return ex
+}
+
+// newTradeOnlyExchange returns an exchange whose websocket holds only an authenticated trade connection, which m serves.
+// configure changes the exchange, or the connection's setup, before it connects
+func newTradeOnlyExchange(t *testing.T, m *tradeStreamMock, configure func(*Exchange, *websocket.ConnectionSetup)) *Exchange {
+	t.Helper()
+	s := httptest.NewTestServer(t, mockws.CurryWsMockUpgrader(t, m.handle))
+	s.Start()
+	ex := newStreamInstance(t, func(ex *Exchange) *websocket.ConnectionSetup {
+		setup := &websocket.ConnectionSetup{
+			URL:              "ws" + strings.TrimPrefix(s.URL, "http"),
+			ResponseMaxLimit: ex.WebsocketResponseMaxLimit,
+			Connector:        ex.WebsocketConnect,
+			Handler: func(_ context.Context, conn websocket.Connection, resp []byte) error {
+				return ex.wsHandleTradeData(conn, resp)
+			},
+			Authenticate:             ex.WebsocketAuthenticateTradeConnection,
+			MessageFilter:            OutboundTradeConnection,
+			SubscriptionsNotRequired: true,
+		}
+		configure(ex, setup)
+		return setup
+	}, nil)
+	withMockCredentials(ex).Websocket.SetCanUseAuthenticatedEndpoints(true)
 	require.NoError(t, ex.Websocket.Connect(context.WithoutCancel(t.Context())), "Connect must not error")
 	return ex
 }
@@ -343,6 +370,28 @@ func TestWebsocketCancelTradeOrder(t *testing.T) {
 	require.ErrorIs(t, err, order.ErrOrderNotFound, "WebsocketCancelTradeOrder must map Bybit's order not found code")
 }
 
+func TestSendWebsocketCancelRequest(t *testing.T) {
+	t.Parallel()
+	ex := websocketTestInstance(t)
+	_, err := ex.sendWebsocketCancelRequest(t.Context(), nil, &CancelOrderRequest{})
+	require.ErrorIs(t, err, errCategoryNotSet, "sendWebsocketCancelRequest must require a category")
+	_, err = ex.sendWebsocketCancelRequest(t.Context(), nil, &CancelOrderRequest{Category: cSpot, Symbol: "BTCUSDT"})
+	require.ErrorIs(t, err, errEitherOrderIDOROrderLinkIDRequired, "sendWebsocketCancelRequest must validate the request")
+	cancel := &CancelOrderRequest{Category: cSpot, Symbol: "BTCUSDT", OrderLinkID: "spot-buy-001"}
+	_, err = ex.sendWebsocketCancelRequest(t.Context(), nil, cancel)
+	require.ErrorIs(t, err, websocket.ErrNotConnected, "sendWebsocketCancelRequest must look for the trade connection when it is given none")
+
+	conn := &FixtureConnection{sendMessageReturnResponseOverride: []byte(`{"reqId":"1","retCode":0,"retMsg":"OK","op":"order.cancel","data":{"orderId":"2290000000123456789","orderLinkId":"spot-buy-001"}}`)}
+	got, err := ex.sendWebsocketCancelRequest(t.Context(), conn, cancel)
+	require.NoError(t, err, "sendWebsocketCancelRequest must send over the connection it is given")
+	assert.Equal(t, &OrderResponse{OrderID: "2290000000123456789", OrderLinkID: "spot-buy-001"}, got, "sendWebsocketCancelRequest should return the order IDs Bybit accepted")
+	require.Len(t, conn.sent, 1, "sendWebsocketCancelRequest must send one request")
+	req, ok := conn.sent[0].(timedTradeRequest)
+	require.True(t, ok, "the request must be stamped when it is sent")
+	assert.Equal(t, "order.cancel", req.Operation, "request operation should be order.cancel")
+	assert.Equal(t, []any{map[string]any{"category": cSpot, "symbol": "BTCUSDT", "orderLinkId": "spot-buy-001"}}, req.Arguments, "request should carry the Cancel Order body")
+}
+
 // batchReply returns a reply to a batch order request listing two orders, the second rejected
 func batchReply(req *mockTradeRequest, createAt string) string {
 	return `{"reqId":"` + req.RequestID + `","retCode":0,"retMsg":"OK","op":"` + req.Operation + `","data":{"list":[{"category":"linear","symbol":"BTCUSDT","orderId":"0f2a4c6e-8b1d-4f3a-9c5e-7d9b1f3a5c7e","orderLinkId":"batch-000","createAt":"` + createAt + `"},{"category":"linear","symbol":"BTCUSDT","orderId":"","orderLinkId":"batch-001","createAt":""}]},"retExtInfo":{"list":[{"code":0,"msg":"OK"},{"code":10001,"msg":"position idx not match position mode"}]},"header":{"Timenow":"1740453408556","X-Bapi-Limit":"150","X-Bapi-Limit-Status":"147","X-Bapi-Limit-Reset-Timestamp":"1740453408555","Traceid":"0e32b551b3e17aae77651aadf6a5be80"},"connId":"cupviqn88smf24t2kpb0-536o"}`
@@ -528,14 +577,24 @@ func TestWebsocketOrderEPL(t *testing.T) {
 func TestSendWebsocketOrderRequest(t *testing.T) {
 	t.Parallel()
 	payload := map[string]any{"category": cLinear, "symbol": "BTCUSDT", "orderId": "c1956690-b731-4191-97c0-94b00422231b"}
-	_, err := websocketTestInstance(t).sendWebsocketOrderRequest(t.Context(), "order.cancel", payload, wsCancelOrderEPL)
-	require.ErrorIs(t, err, websocket.ErrNotConnected, "sendWebsocketOrderRequest must error without a trade connection")
+	disconnected := websocketTestInstance(t)
+	for name, conn := range map[string]websocket.Connection{"nil": nil, "typed nil": (*FixtureConnection)(nil)} {
+		t.Run(name+" connection", func(t *testing.T) {
+			t.Parallel()
+			_, err := disconnected.sendWebsocketOrderRequest(t.Context(), conn, "order.cancel", payload, wsCancelOrderEPL)
+			require.ErrorIs(t, err, websocket.ErrNotConnected, "sendWebsocketOrderRequest must look for the trade connection when it is given none")
+		})
+	}
+	conn := &FixtureConnection{sendMessageReturnResponseOverride: []byte(`{"reqId":"1","retCode":0,"retMsg":"OK","op":"order.cancel","data":{"orderId":"c1956690-b731-4191-97c0-94b00422231b"}}`)}
+	got, err := disconnected.sendWebsocketOrderRequest(t.Context(), conn, "order.cancel", payload, wsCancelOrderEPL)
+	require.NoError(t, err, "sendWebsocketOrderRequest must send over the connection it is given")
+	assert.Equal(t, &OrderResponse{OrderID: "c1956690-b731-4191-97c0-94b00422231b"}, got, "sendWebsocketOrderRequest should return the order ID accepted over the connection it is given")
 
 	m := &tradeStreamMock{reply: func(req *mockTradeRequest) (string, string) {
 		return orderReply(req, `{"orderId":"c1956690-b731-4191-97c0-94b00422231b","orderLinkId":"linear-tp-001"}`), ""
 	}}
 	ex := newTradeStreamExchange(t, m)
-	got, err := ex.sendWebsocketOrderRequest(t.Context(), "order.cancel", payload, wsCancelOrderEPL)
+	got, err = ex.sendWebsocketOrderRequest(t.Context(), nil, "order.cancel", payload, wsCancelOrderEPL)
 	require.NoError(t, err, "sendWebsocketOrderRequest must not error")
 	assert.Equal(t, &OrderResponse{OrderID: "c1956690-b731-4191-97c0-94b00422231b", OrderLinkID: "linear-tp-001"}, got, "sendWebsocketOrderRequest should return the order IDs Bybit accepted")
 	requests := m.received()
@@ -546,7 +605,7 @@ func TestSendWebsocketOrderRequest(t *testing.T) {
 	m.setReply(func(req *mockTradeRequest) (string, string) {
 		return `{"reqId":"` + req.RequestID + `","retCode":110001,"retMsg":"Order does not exist","op":"order.cancel","connId":"cnt5leec0hvan15eukcg-2v"}`, ""
 	})
-	got, err = ex.sendWebsocketOrderRequest(t.Context(), "order.cancel", payload, wsCancelOrderEPL)
+	got, err = ex.sendWebsocketOrderRequest(t.Context(), nil, "order.cancel", payload, wsCancelOrderEPL)
 	require.ErrorIs(t, err, errAPIResponse, "sendWebsocketOrderRequest must report Bybit's error")
 	require.ErrorIs(t, err, order.ErrOrderNotFound, "sendWebsocketOrderRequest must map Bybit's order not found code")
 	assert.Nil(t, got, "sendWebsocketOrderRequest should return no order IDs for a refused request")
@@ -599,13 +658,19 @@ func TestSendWebsocketBatchOrderRequest(t *testing.T) { //nolint:tparallel // Su
 	// and its mock, which the calls after the loop use too, so they run in order
 	m.setReply(func(req *mockTradeRequest) (string, string) { return batchReply(req, "1740453408555"), "" })
 	ctx := t.Context()
-	for _, orders := range []int{1, 3} {
+	for _, orders := range []int{1, 6} {
 		t.Run("a batch of "+strconv.Itoa(orders), func(t *testing.T) {
 			got, err = ex.sendWebsocketBatchOrderRequest(ctx, "order.create-batch", cLinear, orders, payload, wsCreateBatchOrderEPL)
 			require.ErrorIsf(t, err, errBatchOutcomeMismatch, "sendWebsocketBatchOrderRequest must not report two results for a batch of %d orders", orders)
 			assert.Nilf(t, got, "sendWebsocketBatchOrderRequest should return no results for a batch of %d orders", orders)
 		})
 	}
+	// An options batch counts once against a budget, whatever its size
+	t.Run("an options batch of more orders than the budget", func(t *testing.T) {
+		batch := map[string]any{"category": cOption, "request": slices.Repeat([]any{map[string]any{"symbol": "BTC-26NOV24-92000-C", "side": "Buy", "orderType": "Market", "qty": "1"}}, 11)}
+		_, err := ex.sendWebsocketBatchOrderRequest(ctx, "order.create-batch", cOption, 11, batch, wsCreateBatchOrderEPL)
+		require.ErrorIs(t, err, errBatchOutcomeMismatch, "sendWebsocketBatchOrderRequest must send the batch, and find too few results in the reply")
+	})
 
 	m.setReply(func(req *mockTradeRequest) (string, string) {
 		return `{"reqId":"` + req.RequestID + `","retCode":10404,"retMsg":"category is not correct/supported","op":"order.create-batch","connId":"cupviqn88smf24t2kpb0-536o"}`, ""
@@ -986,7 +1051,33 @@ func TestWebsocketCancelOrder(t *testing.T) {
 	mu.Lock()
 	assert.Equal(t, []string{"tpslOrder", "StopOrder"}, filters, "WebsocketCancelOrder should look for a spot stop order among TP/SL orders and then conditional orders")
 	mu.Unlock()
+
+	t.Run("a spot stop order whose trade connection is replaced between its two cancellations", func(t *testing.T) {
+		t.Parallel()
+		m := &tradeStreamMock{reply: func(req *mockTradeRequest) (string, string) {
+			return `{"reqId":"` + req.RequestID + `","retCode":170213,"retMsg":"Order does not exist.","op":"order.cancel"}`, ""
+		}}
+		ex := newTradeOnlyExchange(t, m, func(ex *Exchange, setup *websocket.ConnectionSetup) {
+			reconnect := sync.OnceFunc(func() {
+				assert.NoError(t, ex.Websocket.Shutdown(), "Shutdown should not error")
+				assert.NoError(t, ex.Websocket.Connect(context.WithoutCancel(t.Context())), "Connect should not error")
+			})
+			setup.ConnectionLevelReporter = replyReporter(func(req []byte) {
+				if bytes.Contains(req, []byte("order.cancel")) {
+					reconnect()
+				}
+			})
+		})
+		err := ex.WebsocketCancelOrder(t.Context(), stop)
+		require.ErrorContains(t, err, "websocket connection is disconnected", "WebsocketCancelOrder must report that the connection it began with is gone")
+		assert.Len(t, m.received(), 1, "WebsocketCancelOrder should send nothing over the new connection, which another account may be logged in to")
+	})
 }
+
+// replyReporter is a websocket.Reporter that is called with a request once its reply is in, before its sender goes on
+type replyReporter func(req []byte)
+
+func (r replyReporter) Latency(_ string, req []byte, _ time.Duration) { r(req) }
 
 // getWebsocketInstance returns a websocket instance copy for live bi-directional testing
 func getWebsocketInstance(t *testing.T) *Exchange {

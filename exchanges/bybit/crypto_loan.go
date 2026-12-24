@@ -618,7 +618,7 @@ func collateralListPayload(collateral []CryptoLoanCollateral, coinKey string) []
 		if !collateral[i].Currency.IsEmpty() {
 			entry[coinKey] = collateral[i].Currency.Upper().String()
 		}
-		if collateral[i].Amount > 0 {
+		if collateral[i].Amount != 0 {
 			entry["amount"] = strconv.FormatFloat(collateral[i].Amount, 'f', -1, 64)
 		}
 		list[i] = entry

@@ -1,9 +1,6 @@
 package bybit
 
 import (
-	"fmt"
-	"io"
-	"net/http"
 	"strconv"
 	"testing"
 	"time"
@@ -1490,19 +1487,12 @@ func TestGetPredictionSportsMatchList(t *testing.T) {
 	r.PageIndex = 1
 
 	// Upcoming matches start in the future, so a window that starts after now is sent
-	var body string
-	upcoming := newTransportTestExchange(t, func(w http.ResponseWriter, req *http.Request) {
-		b, err := io.ReadAll(req.Body)
-		assert.NoError(t, err, "reading the request body should not error")
-		body = string(b)
-		_, err = fmt.Fprint(w, `{"retCode":0,"retMsg":"success","result":{"list":[],"total":0,"pageIndex":1,"pageSize":20},"retExtInfo":{},"time":1792143027943}`)
-		assert.NoError(t, err, "writing the response should not error")
-	})
+	upcoming, sent := newRequestCapture(t, `{"retCode":0,"retMsg":"success","result":{"list":[],"total":0,"pageIndex":1,"pageSize":20},"retExtInfo":{},"time":1792143027943}`)
 	start, end := time.Now().Add(24*time.Hour), time.Now().Add(8*24*time.Hour)
 	_, err = upcoming.GetPredictionSportsMatchList(t.Context(), &PredictionSportsMatchListRequest{EventType: 1, Status: 2, StartTime: start, EndTime: end})
 	require.NoError(t, err, "GetPredictionSportsMatchList must send a window of upcoming matches")
 	expBody := `{"endTime":` + strconv.FormatInt(end.UnixMilli(), 10) + `,"eventType":1,"startTime":` + strconv.FormatInt(start.UnixMilli(), 10) + `,"status":2}`
-	assert.Equal(t, expBody, body, "GetPredictionSportsMatchList should send both bounds of a window of upcoming matches")
+	assert.Equal(t, expBody, sent(), "GetPredictionSportsMatchList should send both bounds of a window of upcoming matches")
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetPredictionSportsMatchList(t.Context(), r)

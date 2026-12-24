@@ -277,10 +277,10 @@ func (e *Exchange) RedeemPrivateWealthManagementInvestmentPlan(ctx context.Conte
 	body["category"] = req.Category
 	body["productId"] = req.ProductID
 	body["orderLinkId"] = req.OrderLinkID
-	if req.Shares > 0 {
+	if req.Shares != 0 {
 		body["shares"] = strconv.FormatFloat(req.Shares, 'f', -1, 64)
 	}
-	if req.Amount > 0 {
+	if req.Amount != 0 {
 		body["amount"] = strconv.FormatFloat(req.Amount, 'f', -1, 64)
 	}
 	if req.PositionID != "" {

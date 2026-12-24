@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -21,6 +23,7 @@ import (
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/mock"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 )
 
@@ -33,6 +36,13 @@ func TestMain(m *testing.M) {
 	usdcMarginedTradablePair = currency.NewPair(currency.ETH, currency.PERP)
 	inverseTradablePair = currency.NewPair(currency.ADA, currency.USD)
 	optionsTradablePair = currency.NewPairWithDelimiter(currency.BTC.String(), "26NOV24-92000-C", currency.DashDelimiter)
+	// Local replies need no throttling, so the limits every exchange shares are lifted. The linear batch budget keeps its
+	// size, over a window too short to wait for, as TestSendWebsocketBatchOrderRequest checks that a larger batch is
+	// refused. Tests of the limits themselves build their own
+	for epl := range rateLimits {
+		rateLimits[epl] = request.NewRateLimitWithWeight(0, 0, 1)
+	}
+	rateLimits[wsCreateBatchOrderEPL] = request.GetRateLimiterWithWindowBudget(request.NewWindowBudget(time.Nanosecond, endpointBudgets[createBatchOrderEPL].requests), 1)
 	e = new(Exchange)
 	if err := setupMockExchange(e); err != nil {
 		log.Fatalf("Bybit mock setup error: %s", err)
@@ -49,6 +59,9 @@ func setupMockExchange(ex *Exchange) error {
 	if err := testexch.MockHTTPInstance(withMockCredentials(ex)); err != nil {
 		return err
 	}
+	// MockHTTPInstance turns the limits off, and the mock README's recording lines turn them back on for requests that
+	// reach Bybit, so they are Bybit's own rather than the shared ones TestMain lifts
+	request.WithLimiter(rateLimitDefinitions())(ex.Requester)
 	for a, p := range map[asset.Item]currency.Pair{
 		asset.Spot:                spotTradablePair,
 		asset.USDTMarginedFutures: usdtMarginedTradablePair,
@@ -81,6 +94,18 @@ func testInstance(tb testing.TB) *Exchange {
 	ex := new(Exchange)
 	require.NoError(tb, setupMockExchange(ex), "setupMockExchange must not error")
 	return ex
+}
+
+// TestSetupMockExchange checks that a recording, which turns the exchange's limits back on, is held to Bybit's
+func TestSetupMockExchange(t *testing.T) {
+	t.Parallel()
+	ex := testInstance(t)
+	require.NoError(t, ex.EnableRateLimiter(), "EnableRateLimiter must not error")
+	synctest.Test(t, func(t *testing.T) { //nolint:thelper,nolintlint // false positive
+		ctx := request.WithDelayNotAllowed(t.Context())
+		require.NoError(t, ex.InitiateRateLimit(ctx, getCoinInfoEPL), "InitiateRateLimit must not hold back a recording's first request")
+		assert.ErrorIs(t, ex.InitiateRateLimit(ctx, getCoinInfoEPL), request.ErrDelayNotAllowed, "InitiateRateLimit should hold back a request beyond Bybit's limit")
+	})
 }
 
 // ensureTradablePairs is a no-op for mock tests, which use the fixed pairs their fixtures record

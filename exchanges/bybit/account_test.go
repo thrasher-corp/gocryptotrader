@@ -989,6 +989,36 @@ func TestSetMarketMakerProtection(t *testing.T) {
 	err = e.SetMarketMakerProtection(t.Context(), req)
 	require.ErrorIs(t, err, errDeltaLimitRequired, "SetMarketMakerProtection must reject a missing delta limit")
 
+	for _, tc := range []struct {
+		name         string
+		window       time.Duration
+		frozenPeriod time.Duration
+		vegaLimit    float64
+		exp          string
+		err          error
+	}{
+		{name: "a window and a frozen period of a millisecond", window: time.Millisecond, frozenPeriod: time.Millisecond, exp: `{"baseCoin":"ETH","window":"1","frozenPeriod":"1","qtyLimit":"50","deltaLimit":"20"}`},
+		{name: "frozen until a reset", window: 5 * time.Second, exp: `{"baseCoin":"ETH","window":"5000","frozenPeriod":"0","qtyLimit":"50","deltaLimit":"20"}`},
+		{name: "a window under a millisecond", window: time.Millisecond - 1, err: errTimeWindowRequired},
+		{name: "a negative window", window: -time.Millisecond, err: errTimeWindowRequired},
+		{name: "a window under a millisecond and every other field set", window: time.Millisecond - 1, frozenPeriod: time.Second, vegaLimit: 400000, err: errTimeWindowRequired},
+		{name: "a frozen period under a millisecond", window: 5 * time.Second, frozenPeriod: time.Millisecond - 1, err: errInvalidFrozenPeriod},
+		{name: "a negative frozen period and every other field set", window: 5 * time.Second, frozenPeriod: -time.Second, vegaLimit: 400000, err: errInvalidFrozenPeriod},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex, sent := newRequestCapture(t, `{"retCode":0,"retMsg":"OK","result":{},"retExtInfo":{},"time":1760000000000}`)
+			err := ex.SetMarketMakerProtection(t.Context(), &SetMarketMakerProtectionRequest{BaseCoin: currency.ETH, Window: tc.window, FrozenPeriod: tc.frozenPeriod, QuantityLimit: 50, DeltaLimit: 20, VegaLimit: tc.vegaLimit})
+			if tc.err != nil {
+				require.ErrorIs(t, err, tc.err, "SetMarketMakerProtection must refuse the settings")
+				assert.Empty(t, sent(), "SetMarketMakerProtection should not send settings it refuses")
+				return
+			}
+			require.NoError(t, err, "SetMarketMakerProtection must not error")
+			assert.JSONEq(t, tc.exp, sent(), "SetMarketMakerProtection should send both periods in milliseconds")
+		})
+	}
+
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	req.FrozenPeriod = 100 * time.Second
 	req.DeltaLimit = 20

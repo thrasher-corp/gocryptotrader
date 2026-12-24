@@ -187,17 +187,19 @@ func stopWebsocket(t *testing.T, ex *Exchange) {
 }
 
 // newStreamInstance returns an exchange of its own whose websocket holds only the connection setup returns, registered
-// as Setup registers it, with subs configured
+// as Setup registers it, with subs configured. The connection keeps to the exchange's rate limits, which setup may change
 func newStreamInstance(t *testing.T, setup func(*Exchange) *websocket.ConnectionSetup, subs subscription.List) *Exchange {
 	t.Helper()
 	ex := websocketTestInstance(t)
 	ex.Websocket = websocket.NewManager()
+	connection := setup(ex)
 	require.NoError(t, ex.Websocket.Setup(&websocket.ManagerSetup{
 		ExchangeConfig:               ex.Config,
 		Features:                     &ex.Features.Supports.WebsocketCapabilities,
 		UseMultiConnectionManagement: true,
+		RateLimitDefinitions:         ex.GetRateLimiterDefinitions(),
 	}), "Websocket.Setup must not error")
-	require.NoError(t, ex.Websocket.SetupNewConnection(setup(ex)), "SetupNewConnection must not error")
+	require.NoError(t, ex.Websocket.SetupNewConnection(connection), "SetupNewConnection must not error")
 	ex.Features.Subscriptions = subs
 	t.Cleanup(func() { stopWebsocket(t, ex) })
 	return ex

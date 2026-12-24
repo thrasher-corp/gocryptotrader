@@ -12,7 +12,9 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"runtime"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -26,6 +28,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/margin"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
@@ -163,6 +166,27 @@ func newTransportTestExchange(t *testing.T, handler http.HandlerFunc) *Exchange 
 	require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestSpot.String(), server.URL), "SetRunningURL must not error")
 	sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: "key", Secret: "secret"})
 	return ex
+}
+
+// newRequestCapture returns an exchange whose signed requests reach a local server answering reply, and a function
+// returning the bodies the server has received, one after another, so that two requests don't read as valid JSON
+func newRequestCapture(t *testing.T, reply string) (ex *Exchange, sent func() string) {
+	t.Helper()
+	var mu sync.Mutex
+	var bodies strings.Builder
+	ex = newTransportTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		_, err := io.Copy(&bodies, r.Body)
+		assert.NoError(t, err, "reading the request body should not error")
+		_, err = fmt.Fprint(w, reply)
+		assert.NoError(t, err, "writing the reply should not error")
+	})
+	return ex, func() string {
+		mu.Lock()
+		defer mu.Unlock()
+		return bodies.String()
+	}
 }
 
 // newPagingTestExchange returns an exchange whose server answers the first request for each cursor in pages with that
@@ -567,6 +591,145 @@ func TestSendAuthHTTPRequest(t *testing.T) {
 	ex.SetCredentials(&accounts.Credentials{})
 	err = ex.SendAuthHTTPRequest(t.Context(), exchange.RestSpot, http.MethodGet, "/v5/order/realtime", nil, nil, &result, defaultEPL)
 	assert.ErrorIs(t, err, exchange.ErrCredentialsAreEmpty, "SendAuthHTTPRequest should require credentials")
+}
+
+func TestPinCredentials(t *testing.T) {
+	t.Parallel()
+	first, second := &accounts.Credentials{Key: "first", Secret: "secret"}, &accounts.Credentials{Key: "second", Secret: "secret"}
+
+	t.Run("without credentials", func(t *testing.T) {
+		t.Parallel()
+		ex := newTransportTestExchange(t, func(http.ResponseWriter, *http.Request) {})
+		ex.SetCredentials(&accounts.Credentials{})
+		_, err := ex.pinCredentials(t.Context())
+		assert.ErrorIs(t, err, exchange.ErrCredentialsAreEmpty, "pinCredentials should require credentials")
+	})
+
+	t.Run("cancelled with the caller's context", func(t *testing.T) {
+		t.Parallel()
+		ex := newTransportTestExchange(t, func(http.ResponseWriter, *http.Request) {})
+		ctx, cancel := context.WithCancel(t.Context())
+		pinned, err := ex.pinCredentials(ctx)
+		require.NoError(t, err, "pinCredentials must not error")
+		cancel()
+		assert.ErrorIs(t, pinned.Err(), context.Canceled, "cancelling the caller's context should cancel the pinned one")
+	})
+
+	// A call sends every signed request for the account it began with, and stores balances for it, though the exchange's
+	// credentials, or those in the caller's context, change as the reply to its first request is written
+	ok := func(result string) string { return `{"retCode":0,"result":` + result + `}` }
+	const openOrder = `{"orderId":"1","symbol":"BTCUSDT","side":"Buy","orderType":"Limit","orderStatus":"New"}`
+	option := currency.NewPairWithDelimiter("BTC", "26NOV24-92000-C", "-")
+	orders := func() *order.MultiOrderRequest {
+		return &order.MultiOrderRequest{AssetType: asset.Spot, Side: order.AnySide, Type: order.AnyType}
+	}
+	for _, tc := range []struct {
+		name      string
+		replies   []string // To the signed requests, in order
+		estimates bool     // The call answers without an account
+		call      func(context.Context, *Exchange) error
+	}{
+		{name: "UpdateAccountBalances", replies: []string{ok(`{"list":[{"coin":[{"coin":"BTC","walletBalance":"0.5"}]}]}`)}, call: func(ctx context.Context, ex *Exchange) error {
+			if _, err := ex.UpdateAccountBalances(ctx, asset.Spot); err != nil {
+				return err
+			}
+			_, err := ex.Accounts.CurrencyBalances(first, asset.Spot)
+			return err
+		}},
+		{name: "GetWithdrawalsHistory", replies: []string{ok(`{"rows":[{}],"nextPageCursor":"2"}`), ok(`{"rows":[{}]}`)}, call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.GetWithdrawalsHistory(ctx, currency.BTC, asset.Spot)
+			return err
+		}},
+		{name: "CancelOrder", replies: []string{`{"retCode":170213}`, ok(`{}`)}, call: func(ctx context.Context, ex *Exchange) error {
+			return ex.CancelOrder(ctx, &order.Cancel{AssetType: asset.Spot, Pair: currency.NewBTCUSDT(), ClientOrderID: "a", Type: order.Stop})
+		}},
+		{name: "CancelAllOrders of spot", replies: slices.Repeat([]string{ok(`{"success":"1"}`)}, len(spotOrderFilters)), call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.CancelAllOrders(ctx, &order.Cancel{AssetType: asset.Spot, Pair: currency.NewBTCUSDT()})
+			return err
+		}},
+		{name: "CancelAllOrders of futures", replies: []string{ok(`{"success":"1","list":[{"orderId":"1"}` + strings.Repeat(`,{"orderId":"1"}`, cancelAllLimit-1) + `]}`), ok(`{"success":"1"}`)}, call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.CancelAllOrders(ctx, &order.Cancel{AssetType: asset.USDTMarginedFutures})
+			return err
+		}},
+		{name: "GetOrderInfo", replies: []string{ok(`{}`), ok(`{}`), ok(`{"list":[` + openOrder + `]}`)}, call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.GetOrderInfo(ctx, "1", currency.NewBTCUSDT(), asset.Spot)
+			return err
+		}},
+		{name: "GetActiveOrders", replies: []string{ok(`{"list":[` + openOrder + `],"nextPageCursor":"2"}`), ok(`{}`)}, call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.GetActiveOrders(ctx, orders())
+			return err
+		}},
+		{name: "GetOrderHistory", replies: []string{ok(`{"list":[` + openOrder + `],"nextPageCursor":"2"}`), ok(`{}`), ok(`{}`)}, call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.GetOrderHistory(ctx, orders())
+			return err
+		}},
+		{name: "GetFeeByType", estimates: true, replies: []string{ok(`{"list":[{"baseCoin":"BTC","takerFeeRate":"0.0003"}]}`), ok(`{"vipLevel":"PRO-5"}`)}, call: func(ctx context.Context, ex *Exchange) error {
+			if err := ex.CurrencyPairs.StorePairs(asset.Options, currency.Pairs{option}, false); err != nil {
+				return err
+			}
+			_, err := ex.GetFeeByType(ctx, &exchange.FeeBuilder{FeeType: exchange.CryptocurrencyTradeFee, Pair: option, Amount: 1, PurchasePrice: 1})
+			return err
+		}},
+		{name: "SetLeverage of the buy side", replies: []string{ok(`{}`), ok(`{}`)}, call: func(ctx context.Context, ex *Exchange) error {
+			return ex.SetLeverage(ctx, asset.USDTMarginedFutures, currency.NewBTCUSDT(), margin.Isolated, 5, order.Buy)
+		}},
+		{name: "SetLeverage of the sell side", replies: []string{ok(`{}`), ok(`{}`)}, call: func(ctx context.Context, ex *Exchange) error {
+			return ex.SetLeverage(ctx, asset.USDTMarginedFutures, currency.NewBTCUSDT(), margin.Isolated, 5, order.Sell)
+		}},
+	} {
+		for _, own := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, exchange's own account %t", tc.name, own), func(t *testing.T) {
+				t.Parallel()
+				store := new(accounts.ContextCredentialsStore)
+				store.Load(first)
+				var mu sync.Mutex
+				var signed []string
+				var ex *Exchange
+				ex = newTransportTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+					// The option's ticker is the one request that is not signed
+					reply := ok(`{"list":[{"indexPrice":"80000"}]}`)
+					if key := r.Header.Get("X-BAPI-API-KEY"); key != "" {
+						mu.Lock()
+						signed = append(signed, key)
+						reply = `{"retCode":10001,"retMsg":"a signed request too many"}`
+						if n := len(signed); n <= len(tc.replies) {
+							reply = tc.replies[n-1]
+						}
+						mu.Unlock()
+						ex.SetCredentials(second)
+						store.Load(second)
+					}
+					_, err := fmt.Fprint(w, reply)
+					assert.NoError(t, err, "writing the reply should not error")
+				})
+				require.NoError(t, ex.DisableRateLimiter(), "DisableRateLimiter must not error")
+				ctx := t.Context()
+				if own {
+					ex.SetCredentials(first)
+				} else {
+					ex.SetCredentials(second)
+					ctx = context.WithValue(ctx, accounts.ContextCredentialsFlag, store)
+				}
+				require.NoError(t, tc.call(ctx, ex), "the call must not error")
+				mu.Lock()
+				defer mu.Unlock()
+				assert.Equal(t, slices.Repeat([]string{"first"}, len(tc.replies)), signed, "every signed request should be for the account the call began with")
+			})
+		}
+		t.Run(tc.name+" without an account", func(t *testing.T) {
+			t.Parallel()
+			ex := newTransportTestExchange(t, func(http.ResponseWriter, *http.Request) {
+				assert.Fail(t, "no request should be sent without an account")
+			})
+			ex.SetCredentials(&accounts.Credentials{})
+			err := tc.call(t.Context(), ex)
+			if tc.estimates {
+				assert.NoError(t, err, "the call should answer without an account")
+				return
+			}
+			assert.ErrorIs(t, err, exchange.ErrCredentialsAreEmpty, "the call should require an account")
+		})
+	}
 }
 
 var errRequestItem = errors.New("request item cannot be built")

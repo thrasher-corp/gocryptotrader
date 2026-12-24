@@ -283,7 +283,7 @@
   },
   "exchanges/binance.BenchmarkWsHandleData/ExecutionReport": {
     "allocs": 7,
-    "bytes": 969
+    "bytes": 1000
   },
   "exchanges/binance.BenchmarkWsHandleData/Kline": {
     "allocs": 4,

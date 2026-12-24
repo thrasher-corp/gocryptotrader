@@ -28,7 +28,7 @@ var (
 	errConnectionNotFound        = errors.New("connection not found")
 )
 
-// UnsubscribeChannels unsubscribes from a list of websocket channel
+// UnsubscribeChannels unsubscribes from a list of websocket channels.
 // On a managed connection the subscriptions are also removed from the connection's store
 func (m *Manager) UnsubscribeChannels(ctx context.Context, conn Connection, channels subscription.List) error {
 	if _, ok := m.managedWebsocket(conn); ok && len(channels) != 0 {
@@ -314,6 +314,10 @@ func (m *Manager) checkSubscriptions(conn Connection, subs subscription.List) er
 			load := newConnectionLoad(ws, capacityStore.List())
 			usedCapacity, incoming = load.weight, 0
 			for _, s := range subs {
+				// A resubscribe can leave the subscription on the connection, and one without a topic would be weighed again
+				if s.QualifiedChannel == "" && capacityStore.Get(s) == s {
+					continue
+				}
 				incoming += min(load.adds(s), math.MaxInt-incoming)
 				load.add(s)
 			}

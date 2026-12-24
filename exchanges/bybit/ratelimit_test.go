@@ -26,6 +26,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
+	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
@@ -725,6 +726,14 @@ func TestRateLimitDefinitions(t *testing.T) {
 	})
 }
 
+// orderCall returns call as a func of the exchange it is made on, with r as its request
+func orderCall[R, T any](call func(*Exchange, context.Context, *R) (T, error), r *R) func(context.Context, *Exchange) error {
+	return func(ctx context.Context, ex *Exchange) error {
+		_, err := call(ex, ctx, r)
+		return err
+	}
+}
+
 func TestOrderEntryBudgets(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -759,6 +768,52 @@ func TestOrderEntryBudgets(t *testing.T) {
 		"order.amend-batch":  amendBatchOrderBudgets,
 		"order.cancel-batch": cancelBatchOrderBudgets,
 	}, websocketOrderBudgets, "each websocket order entry operation should draw on its REST operation's budgets")
+
+	place := &PlaceOrderRequest{Category: cSpot, Symbol: "BTCUSDT", Side: "Buy", OrderType: "Market", Quantity: 1}
+	amend := &AmendOrderRequest{Category: cSpot, Symbol: "BTCUSDT", OrderID: "1", Quantity: 1}
+	cancel := &CancelOrderRequest{Category: cSpot, Symbol: "BTCUSDT", OrderID: "1"}
+	placeBatch := &BatchPlaceOrderRequest{Category: cSpot, Request: []BatchPlaceOrderItem{{Symbol: "BTCUSDT", Side: "Buy", OrderType: "Market", Quantity: 1}}}
+	amendBatch := &BatchAmendOrderRequest{Category: cSpot, Request: []BatchAmendOrderItem{{Symbol: "BTCUSDT", OrderID: "1", Quantity: 1}}}
+	cancelBatch := &BatchCancelOrderRequest{Category: cSpot, Request: []BatchCancelOrderItem{{Symbol: "BTCUSDT", OrderID: "1"}}}
+	for _, tc := range []struct {
+		name string
+		epl  request.EndpointLimit
+		call func(context.Context, *Exchange) error
+	}{
+		{"PlaceOrder", createSpotOrderEPL, orderCall((*Exchange).PlaceOrder, place)},
+		{"AmendOrder", amendSpotOrderEPL, orderCall((*Exchange).AmendOrder, amend)},
+		{"CancelTradeOrder", cancelSpotOrderEPL, orderCall((*Exchange).CancelTradeOrder, cancel)},
+		{"CancelAllTradeOrders", cancelAllSpotOrdersEPL, orderCall((*Exchange).CancelAllTradeOrders, &CancelAllOrdersRequest{Category: cSpot})},
+		{"PlaceBatchOrder", createSpotBatchOrderEPL, orderCall((*Exchange).PlaceBatchOrder, placeBatch)},
+		{"BatchAmendOrder", amendSpotBatchOrderEPL, orderCall((*Exchange).BatchAmendOrder, amendBatch)},
+		{"CancelBatchOrder", cancelSpotBatchOrderEPL, orderCall((*Exchange).CancelBatchOrder, cancelBatch)},
+		{"PreCheckOrder", preCheckSpotOrderEPL, orderCall((*Exchange).PreCheckOrder, place)},
+		{"WebsocketCreateOrder", wsCreateSpotOrderEPL, orderCall((*Exchange).WebsocketCreateOrder, place)},
+		{"WebsocketAmendOrder", wsAmendSpotOrderEPL, orderCall((*Exchange).WebsocketAmendOrder, amend)},
+		{"WebsocketCancelTradeOrder", wsCancelSpotOrderEPL, orderCall((*Exchange).WebsocketCancelTradeOrder, cancel)},
+		{"WebsocketCreateBatchOrders", wsCreateSpotBatchOrderEPL, orderCall((*Exchange).WebsocketCreateBatchOrders, placeBatch)},
+		{"WebsocketAmendBatchOrders", wsAmendSpotBatchOrderEPL, orderCall((*Exchange).WebsocketAmendBatchOrders, amendBatch)},
+		{"WebsocketCancelBatchTradeOrders", wsCancelSpotBatchOrderEPL, orderCall((*Exchange).WebsocketCancelBatchTradeOrders, cancelBatch)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			// The exchange has no other limit, so it refuses a request held to one
+			limits := request.RateLimitDefinitions{tc.epl: request.NewRateLimitWithWeight(time.Minute, 1, 1)}
+			var ex *Exchange
+			if websocketOrderLimits()[tc.epl] {
+				// This one admits the connection's authentication and nothing after it
+				limits[wsSubscriptionEPL] = request.NewRateLimitWithWeight(time.Minute, 1, 1)
+				m := &tradeStreamMock{reply: func(req *mockTradeRequest) (string, string) {
+					return `{"reqId":"` + req.RequestID + `","retCode":0,"data":{"list":[{}]},"retExtInfo":{"list":[{}]}}`, ""
+				}}
+				ex = newTradeOnlyExchange(t, m, func(ex *Exchange, _ *websocket.ConnectionSetup) { request.WithLimiter(limits)(ex.Requester) })
+			} else {
+				ex, _ = newRequestCapture(t, `{"retCode":0,"result":{"list":[{}]},"retExtInfo":{"list":[{}]}}`)
+				request.WithLimiter(limits)(ex.Requester)
+			}
+			assert.NoErrorf(t, tc.call(request.WithDelayNotAllowed(t.Context()), ex), "%s should be held to its operation's budget for spot orders", tc.name)
+		})
+	}
 }
 
 func TestOrderEntryBudgetsForCategory(t *testing.T) {
@@ -980,16 +1035,33 @@ func TestBatchOrderSendTimes(t *testing.T) {
 	// orderWindow is an order entry budget's window, Bybit's rolling second and the margin kept in hand
 	const orderWindow = time.Second + orderBudgetMargin
 	t.Parallel()
+	place := func(ctx context.Context, ex *Exchange, orders int) error {
+		item := BatchPlaceOrderItem{Symbol: "BTCUSDT", Side: "Buy", OrderType: "Limit", Quantity: 0.01, Price: 60000}
+		_, err := ex.PlaceBatchOrder(ctx, &BatchPlaceOrderRequest{Category: cLinear, Request: slices.Repeat([]BatchPlaceOrderItem{item}, orders)})
+		return err
+	}
+	amend := func(ctx context.Context, ex *Exchange, orders int) error {
+		item := BatchAmendOrderItem{Symbol: "BTCUSDT", OrderID: "1", Price: 61000}
+		_, err := ex.BatchAmendOrder(ctx, &BatchAmendOrderRequest{Category: cLinear, Request: slices.Repeat([]BatchAmendOrderItem{item}, orders)})
+		return err
+	}
+	cancel := func(ctx context.Context, ex *Exchange, orders int) error {
+		_, err := ex.CancelBatchOrder(ctx, linearCancellations(orders))
+		return err
+	}
 	for _, tc := range []struct {
 		name       string
+		send       func(context.Context, *Exchange, int) error
 		sizes      []int
 		concurrent bool
 		exp        []batchSend
 	}{
-		{"a batch after one of the whole budget waits a window", []int{10, 1}, false, []batchSend{{0, 10}, {orderWindow, 1}}},
-		{"concurrent batches of the whole budget go a window apart", []int{10, 10}, true, []batchSend{{0, 10}, {orderWindow, 10}}},
-		{"a batch fitting the room the second has left goes at once", []int{1, 1, 1, 1, 1, 1, 1, 3}, false, []batchSend{{0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 3}}},
-		{"a batch larger than the room the second has left waits for room for all of it", []int{1, 1, 1, 1, 1, 1, 1, 1, 3}, false, []batchSend{{0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {orderWindow, 3}}},
+		{"an order placed after a batch of the whole budget waits a window", place, []int{10, 1}, false, []batchSend{{0, 10}, {orderWindow, 1}}},
+		{"an amendment after a batch of the whole budget waits a window", amend, []int{10, 1}, false, []batchSend{{0, 10}, {orderWindow, 1}}},
+		{"a batch after one of the whole budget waits a window", cancel, []int{10, 1}, false, []batchSend{{0, 10}, {orderWindow, 1}}},
+		{"concurrent batches of the whole budget go a window apart", cancel, []int{10, 10}, true, []batchSend{{0, 10}, {orderWindow, 10}}},
+		{"a batch fitting the room the second has left goes at once", cancel, []int{1, 1, 1, 1, 1, 1, 1, 3}, false, []batchSend{{0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 3}}},
+		{"a batch larger than the room the second has left waits for room for all of it", cancel, []int{1, 1, 1, 1, 1, 1, 1, 1, 3}, false, []batchSend{{0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {orderWindow, 3}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -998,16 +1070,12 @@ func TestBatchOrderSendTimes(t *testing.T) {
 				var errs common.ErrorCollector
 				for _, orders := range tc.sizes {
 					if tc.concurrent {
-						errs.Go(func() error {
-							_, err := ex.CancelBatchOrder(t.Context(), linearCancellations(orders))
-							return err
-						})
+						errs.Go(func() error { return tc.send(t.Context(), ex, orders) })
 						continue
 					}
-					_, err := ex.CancelBatchOrder(t.Context(), linearCancellations(orders))
-					require.NoError(t, err, "CancelBatchOrder must not error")
+					require.NoError(t, tc.send(t.Context(), ex, orders), "sending a batch must not error")
 				}
-				require.NoError(t, errs.Collect(), "CancelBatchOrder must not error")
+				require.NoError(t, errs.Collect(), "sending a batch must not error")
 				assert.Equal(t, tc.exp, transport.recorded(), "each batch should be sent once no second holding it holds more than the budget's 10 orders")
 			})
 		})
@@ -1120,7 +1188,7 @@ var senderLimitArguments = map[bool]map[string]int{
 	true: {
 		"SendMessageReturnResponse": 1, "SendMessageReturnResponses": 1, "SendMessageReturnResponsesWithInspector": 1,
 		"SendRawMessage": 1, "SendJSONMessage": 1, "SetupPingHandler": 0,
-		"sendWebsocketTradeRequest": 5, "sendWebsocketOrderRequest": 4, "sendWebsocketBatchOrderRequest": 3,
+		"sendWebsocketTradeRequest": 5, "sendWebsocketOrderRequest": 4, "sendWebsocketBatchOrderRequest": 5,
 	},
 }
 

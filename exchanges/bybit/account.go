@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
@@ -18,6 +19,7 @@ import (
 var (
 	errNoCollateralCoins      = errors.New("no collateral coins provided")
 	errDeltaLimitRequired     = errors.New("delta limit required")
+	errInvalidFrozenPeriod    = errors.New("frozen period must be zero or at least a millisecond")
 	errRepayAmountWithoutCoin = errors.New("repay amount cannot be set without a coin")
 	errRepayCoinRequired      = errors.New("repay coin is required unless the repayment type is ALL")
 )
@@ -352,8 +354,13 @@ func (e *Exchange) SetMarketMakerProtection(ctx context.Context, req *SetMarketM
 	if req.BaseCoin.IsEmpty() {
 		return errBaseNotSet
 	}
-	if req.Window <= 0 {
-		return errTimeWindowRequired
+	if req.Window < time.Millisecond {
+		return fmt.Errorf("%w: at least a millisecond, not %s", errTimeWindowRequired, req.Window)
+	}
+	// Bybit reads a frozen period of 0 ms as frozen until ResetMarketMakerProtection, so a positive one under a
+	// millisecond would not end by itself
+	if req.FrozenPeriod != 0 && req.FrozenPeriod < time.Millisecond {
+		return fmt.Errorf("%w: %s", errInvalidFrozenPeriod, req.FrozenPeriod)
 	}
 	if req.QuantityLimit <= 0 {
 		return errQuantityLimitRequired

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -1056,6 +1057,12 @@ func TestDeriveCancelOrderArguments(t *testing.T) {
 
 func TestSetDefaults(t *testing.T) {
 	t.Parallel()
+	t.Run("rate limits", func(t *testing.T) {
+		t.Parallel()
+		ex := new(Exchange)
+		ex.SetDefaults()
+		assert.Same(t, rateLimits[defaultEPL], ex.GetRateLimiterDefinitions()[defaultEPL], "SetDefaults should hold REST requests to the limits every exchange shares")
+	})
 	t.Run("kline intervals", func(t *testing.T) {
 		t.Parallel()
 		ex := new(Exchange)
@@ -1255,6 +1262,9 @@ func TestSetup(t *testing.T) {
 				conn, err := ex.Websocket.CreateTestConnection(filter)
 				require.NoErrorf(t, err, "CreateTestConnection must not error for %v", filter)
 				assert.Equalf(t, url, conn.GetURL(), "Setup should connect %v to its stream", filter)
+				// The connection's type is not exported, so its limits are read by name
+				definitions := reflect.ValueOf(conn).Elem().FieldByName("RateLimitDefinitions")
+				assert.Equalf(t, reflect.ValueOf(rateLimits).Pointer(), definitions.Pointer(), "Setup should hold requests over %v to the limits every exchange shares", filter)
 			})
 		}
 	})
@@ -3079,24 +3089,11 @@ func TestSubmitOrder(t *testing.T) {
 		})
 	}
 	// A spot order trading cash, as every spot order that does not borrow does, may say so
-	var cashMu sync.Mutex
-	var cashBodies []string
-	cash := newTransportTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
-		body, err := io.ReadAll(r.Body)
-		assert.NoError(t, err, "reading the order should not error")
-		cashMu.Lock()
-		cashBodies = append(cashBodies, string(body))
-		cashMu.Unlock()
-		_, err = fmt.Fprint(w, `{"retCode":0,"retMsg":"OK","result":{"orderId":"1321003749386327577","orderLinkId":""},"retExtInfo":{},"time":1760000000000}`)
-		assert.NoError(t, err, "writing the reply should not error")
-	})
-	require.NoError(t, cash.DisableRateLimiter(), "DisableRateLimiter must not error")
+	cash, sentCash := newRequestCapture(t, `{"retCode":0,"retMsg":"OK","result":{"orderId":"1321003749386327577","orderLinkId":""},"retExtInfo":{},"time":1760000000000}`)
 	placedCash, err := cash.SubmitOrder(t.Context(), &order.Submit{Exchange: cash.Name, Pair: currency.NewBTCUSDT(), AssetType: asset.Spot, Side: order.Buy, Type: order.Limit, Price: 1, Amount: 1, MarginType: margin.NoMargin})
 	require.NoError(t, err, "SubmitOrder must not error for a spot order trading cash")
 	assert.Equal(t, margin.NoMargin, placedCash.MarginType, "SubmitOrder should report the cash margin type it placed the order with")
-	cashMu.Lock()
-	assert.Equal(t, []string{`{"category":"spot","orderType":"Limit","price":"1","qty":"1","side":"Buy","symbol":"BTCUSDT","timeInForce":"GTC"}`}, cashBodies, "SubmitOrder should place a spot order trading cash without borrowing")
-	cashMu.Unlock()
+	assert.JSONEq(t, `{"category":"spot","orderType":"Limit","price":"1","qty":"1","side":"Buy","symbol":"BTCUSDT","timeInForce":"GTC"}`, sentCash(), "SubmitOrder should place a spot order trading cash without borrowing")
 	noOrderID := restReplyTestInstance(t, map[string]string{"/v5/order/create": `{"retCode":0,"retMsg":"OK","result":{"orderId":"","orderLinkId":"spot-test-10"},"retExtInfo":{},"time":1760000000000}`})
 	_, err = noOrderID.SubmitOrder(t.Context(), &order.Submit{Exchange: noOrderID.Name, Pair: currency.NewBTCUSDT(), AssetType: asset.Spot, Side: order.Buy, Type: order.Limit, Price: 1, Amount: 1, ClientOrderID: "spot-test-10"})
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "SubmitOrder must not report an order placed without Bybit's order ID")
@@ -3114,26 +3111,15 @@ func TestSubmitOrder(t *testing.T) {
 	require.NoError(t, err, "deriveCancelOrderArguments must not error")
 	assert.Equal(t, "tpslOrder", cancelArg.OrderFilter, "the cancellation of a stored spot conditional order should name the TP/SL filter")
 	// Bybit requires a client order ID on every options order, so SubmitOrder returns the one it generated and sent
-	var mu sync.Mutex
-	var sentLinkID string
-	generated := newTransportTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
-		var body struct {
-			OrderLinkID string `json:"orderLinkId"`
-		}
-		assert.NoError(t, json.NewDecoder(r.Body).Decode(&body), "decoding the order should not error")
-		mu.Lock()
-		sentLinkID = body.OrderLinkID
-		mu.Unlock()
-		_, err := fmt.Fprint(w, `{"retCode":0,"retMsg":"OK","result":{"orderId":"9f1a3b5c-7d9e-4f1a-8b3c-5d7e9f1a3b5d","orderLinkId":""},"retExtInfo":{},"time":1760000000000}`)
-		assert.NoError(t, err, "writing the reply should not error")
-	})
-	require.NoError(t, generated.DisableRateLimiter(), "DisableRateLimiter must not error")
+	generated, sentGenerated := newRequestCapture(t, `{"retCode":0,"retMsg":"OK","result":{"orderId":"9f1a3b5c-7d9e-4f1a-8b3c-5d7e9f1a3b5d","orderLinkId":""},"retExtInfo":{},"time":1760000000000}`)
 	placed, err := generated.SubmitOrder(t.Context(), &order.Submit{Exchange: generated.Name, Pair: currency.NewPairWithDelimiter("BTC", "26NOV24-92000-C", "-"), AssetType: asset.Options, Side: order.Sell, Type: order.Limit, Price: 500, Amount: 0.01})
 	require.NoError(t, err, "SubmitOrder must not error for an options order without a client order ID")
-	mu.Lock()
-	assert.NotEmpty(t, sentLinkID, "SubmitOrder should send a client order ID with an options order")
-	assert.Equal(t, sentLinkID, placed.ClientOrderID, "SubmitOrder should return the client order ID it sent")
-	mu.Unlock()
+	var optionsOrder struct {
+		OrderLinkID string `json:"orderLinkId"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(sentGenerated()), &optionsOrder), "SubmitOrder must send one request")
+	assert.NotEmpty(t, optionsOrder.OrderLinkID, "SubmitOrder should send a client order ID with an options order")
+	assert.Equal(t, optionsOrder.OrderLinkID, placed.ClientOrderID, "SubmitOrder should return the client order ID it sent")
 
 	if !mockTests || e.HTTPRecording {
 		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
@@ -3580,15 +3566,12 @@ func TestModifyOrder(t *testing.T) {
 	for name, tc := range unpricedChanges() {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			var sent map[string]any
-			ex := newTransportTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
-				assert.NoError(t, json.NewDecoder(r.Body).Decode(&sent), "decoding the amendment should not error")
-				_, err := fmt.Fprint(w, `{"retCode":0,"retMsg":"OK","result":{"orderId":"c1956690-b731-4191-97c0-94b00422231b","orderLinkId":""},"retExtInfo":{},"time":1760000000000}`)
-				assert.NoError(t, err, "writing the reply should not error")
-			})
+			ex, sent := newRequestCapture(t, `{"retCode":0,"retMsg":"OK","result":{"orderId":"c1956690-b731-4191-97c0-94b00422231b","orderLinkId":""},"retExtInfo":{},"time":1760000000000}`)
 			_, err := ex.ModifyOrder(t.Context(), tc.change)
 			require.NoError(t, err, "ModifyOrder must not error")
-			assert.Equal(t, tc.sent, sent, "ModifyOrder should send the mode and trigger types without their prices")
+			var body map[string]any
+			require.NoError(t, json.Unmarshal([]byte(sent()), &body), "ModifyOrder must send one request")
+			assert.Equal(t, tc.sent, body, "ModifyOrder should send the mode and trigger types without their prices")
 		})
 	}
 
@@ -5506,25 +5489,21 @@ func TestWithdrawCryptocurrencyFunds(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			var sent map[string]any
-			ex := newTransportTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
-				assert.NoError(t, json.NewDecoder(r.Body).Decode(&sent), "decoding the withdrawal should not error")
-				_, err := fmt.Fprint(w, `{"retCode":0,"retMsg":"success","result":{"id":"10196"},"retExtInfo":{},"time":1672196571239}`)
-				assert.NoError(t, err, "writing the reply should not error")
-			})
-			withdrawal := &withdraw.Request{Exchange: ex.Name, Amount: 25, Currency: currency.XRP, IdempotencyToken: tc.token, Crypto: withdraw.CryptoRequest{Chain: currency.XRP.String(), Address: "XXXXXX", AddressTag: tc.tag}}
+			withdrawal := &withdraw.Request{Exchange: e.Name, Amount: 25, Currency: currency.XRP, IdempotencyToken: tc.token, Crypto: withdraw.CryptoRequest{Chain: currency.XRP.String(), Address: "XXXXXX", AddressTag: tc.tag}}
 			// Sent twice, as a retry has to repeat the token for Bybit to see that it is the same withdrawal
 			for range 2 {
-				sent = nil
+				ex, sent := newRequestCapture(t, `{"retCode":0,"retMsg":"success","result":{"id":"10196"},"retExtInfo":{},"time":1672196571239}`)
 				before := time.Now().Truncate(time.Millisecond)
 				_, err := ex.WithdrawCryptocurrencyFunds(t.Context(), withdrawal)
 				require.NoError(t, err, "WithdrawCryptocurrencyFunds must not error")
+				var body map[string]any
+				require.NoError(t, json.Unmarshal([]byte(sent()), &body), "WithdrawCryptocurrencyFunds must send one request")
 				// The current time in milliseconds, which Bybit uses against withdrawal replays
-				sentAt, ok := sent["timestamp"].(float64)
+				sentAt, ok := body["timestamp"].(float64)
 				require.True(t, ok, "WithdrawCryptocurrencyFunds must send a numeric timestamp")
 				assert.WithinRange(t, time.UnixMilli(int64(sentAt)), before, time.Now(), "WithdrawCryptocurrencyFunds should send the current time")
-				delete(sent, "timestamp")
-				assert.Equal(t, tc.exp, sent, "WithdrawCryptocurrencyFunds should send only the optional fields it is given")
+				delete(body, "timestamp")
+				assert.Equal(t, tc.exp, body, "WithdrawCryptocurrencyFunds should send only the optional fields it is given")
 			}
 		})
 	}
@@ -6178,6 +6157,10 @@ func TestGetOrderHistory(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			if tc.err == nil {
+				// A range yet to start sends nothing, but needs an account like any other
+				sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+			}
 			req := &order.MultiOrderRequest{AssetType: tc.asset, FromOrderID: tc.orderID, Side: order.AnySide, Type: order.AnyType, StartTime: tc.start, EndTime: tc.end}
 			got, err := e.GetOrderHistory(t.Context(), req)
 			require.ErrorIsf(t, err, tc.err, "GetOrderHistory must return the expected error for a %s", tc.name)
@@ -6191,6 +6174,15 @@ func TestGetOrderHistory(t *testing.T) {
 			assert.Equalf(t, tc.end, req.EndTime, "GetOrderHistory should leave the end time of a %s as given", tc.name)
 		})
 	}
+	t.Run("range yet to start, without an account", func(t *testing.T) {
+		t.Parallel()
+		ex := newTransportTestExchange(t, func(http.ResponseWriter, *http.Request) {
+			assert.Fail(t, "no request should be sent without an account")
+		})
+		ex.SetCredentials(&accounts.Credentials{})
+		_, err := ex.GetOrderHistory(t.Context(), &order.MultiOrderRequest{AssetType: asset.Spot, Side: order.AnySide, Type: order.AnyType, StartTime: future})
+		assert.ErrorIs(t, err, exchange.ErrCredentialsAreEmpty, "GetOrderHistory should require an account for a range yet to start")
+	})
 	_, err = restReplyTestInstance(t, nil).GetOrderHistory(t.Context(), &order.MultiOrderRequest{AssetType: asset.Spot, Side: order.AnySide, Type: order.AnyType})
 	require.ErrorIs(t, err, errAPIResponse, "GetOrderHistory must return Bybit's refusal")
 	// An order it cannot interpret fails the request rather than being reported wrongly
@@ -6995,17 +6987,22 @@ func TestGetFeeByType(t *testing.T) {
 	// Without credentials, or when told to skip them, the fee is a worst case estimate of 1%
 	offline := testInstance(t)
 	offline.SkipAuthCheck = true
+	noAccount := testInstance(t)
+	noAccount.SkipAuthCheck = false
+	noAccount.SetCredentials(&accounts.Credentials{})
 	ctx := t.Context()
 	for _, tc := range []struct {
 		name    string
+		ex      *Exchange
 		feeType exchange.FeeType
 	}{
-		{name: "offline trade fee", feeType: exchange.OfflineTradeFee},
-		{name: "cryptocurrency trade fee", feeType: exchange.CryptocurrencyTradeFee},
+		{name: "offline trade fee", ex: offline, feeType: exchange.OfflineTradeFee},
+		{name: "cryptocurrency trade fee", ex: offline, feeType: exchange.CryptocurrencyTradeFee},
+		{name: "cryptocurrency trade fee without credentials", ex: noAccount, feeType: exchange.CryptocurrencyTradeFee},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			fee, err := offline.GetFeeByType(ctx, &exchange.FeeBuilder{FeeType: tc.feeType, Pair: currency.NewBTCUSDT(), Amount: 2, PurchasePrice: 30000})
+			fee, err := tc.ex.GetFeeByType(ctx, &exchange.FeeBuilder{FeeType: tc.feeType, Pair: currency.NewBTCUSDT(), Amount: 2, PurchasePrice: 30000})
 			require.NoErrorf(t, err, "GetFeeByType must not error for fee type %v", tc.feeType)
 			assert.Equalf(t, 600.0, fee, "GetFeeByType should estimate the offline fee for fee type %v", tc.feeType)
 		})

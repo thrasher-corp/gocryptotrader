@@ -27,6 +27,8 @@ var (
 	errStrategyPercentageOfVolumeStopConditionRequired = errors.New("POV strategy needs a duration, size, position value or one-time interval")
 	errStrategyReferenceWindowRequired                 = errors.New("POV strategy reference window required for TradedVolume mode")
 	errStrategyDepthReferenceRequired                  = errors.New("POV strategy depth reference required for liquidity modes")
+	errInvalidStrategyDuration                         = errors.New("strategy duration must be zero or at least a second")
+	errInvalidStrategyInterval                         = errors.New("strategy interval must be zero or at least a second")
 )
 
 // errStrategyOrderFailed is returned when Bybit accepts a strategy order request but reports that the strategy was not
@@ -72,7 +74,7 @@ func (e *Exchange) CreateStrategyOrder(ctx context.Context, arg *CreateStrategyO
 		if arg.Size > 0 && arg.PositionValue > 0 {
 			return nil, errStrategySizeWithPositionValue
 		}
-		oneTime := arg.Interval != nil && *arg.Interval < time.Second
+		oneTime := arg.Interval != nil && *arg.Interval == 0
 		if arg.Duration < time.Second && arg.Size <= 0 && arg.PositionValue <= 0 && !oneTime {
 			return nil, errStrategyPercentageOfVolumeStopConditionRequired
 		}
@@ -86,6 +88,14 @@ func (e *Exchange) CreateStrategyOrder(ctx context.Context, arg *CreateStrategyO
 				return nil, errStrategyDepthReferenceRequired
 			}
 		}
+	}
+	// Bybit executes a POV order with an interval of 0 seconds once, and stops one by time only for a duration above 0,
+	// so one under a second would ask for another order
+	if arg.Duration != 0 && arg.Duration < time.Second {
+		return nil, fmt.Errorf("%w: %s", errInvalidStrategyDuration, arg.Duration)
+	}
+	if arg.Interval != nil && *arg.Interval != 0 && *arg.Interval < time.Second {
+		return nil, fmt.Errorf("%w: %s", errInvalidStrategyInterval, *arg.Interval)
 	}
 	body := make(map[string]any)
 	body["category"] = arg.Category

@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
+	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
@@ -451,9 +452,9 @@ func TestSubmitDepositOriginatorInfo(t *testing.T) {
 					return
 				}
 				require.NoError(t, err, "SubmitDepositOriginatorInfo must not error")
-				bodies := sent()
-				require.Len(t, bodies, 1, "SubmitDepositOriginatorInfo must send one request")
-				questionnaire, ok := bodies[0]["questionnaire"].(string)
+				var body map[string]any
+				require.NoError(t, json.Unmarshal([]byte(sent()), &body), "SubmitDepositOriginatorInfo must send one request")
+				questionnaire, ok := body["questionnaire"].(string)
 				require.True(t, ok, "SubmitDepositOriginatorInfo must send the questionnaire as a string")
 				assert.JSONEq(t, tc.exp, questionnaire, "SubmitDepositOriginatorInfo should send the questionnaire")
 			})

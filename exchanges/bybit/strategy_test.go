@@ -73,6 +73,31 @@ func TestCreateStrategyOrder(t *testing.T) {
 			require.NoErrorf(t, err, "CreateStrategyOrder must accept a %s POV order with its smallest reference", p.Mode)
 		})
 	}
+	tradedVolume := &StrategyPercentageOfVolumeParametersRequest{Mode: "TradedVolume", ParticipationRate: 25.1, ReferenceWindow: time.Minute}
+	full := CreateStrategyOrderRequest{StrategyType: "pov", PositionValue: 5000, Duration: time.Hour, Interval: new(time.Minute), ReduceOnly: true, PositionIndex: 1, LeverageType: 1, IsRandom: true, TriggerPrice: 75000, MaxChasePrice: 83564.5, ChaseDistance: 0.5, ChasePercentScaledBy1E4: 100, SubSize: 0.02, OrderCount: 18, SubPositionValue: 1500, PostOnly: new(uint64(1)), LimitPrice: 80000, PercentageOfVolumeParameters: tradedVolume}
+	negativeInterval, negativeDuration := full, full
+	negativeInterval.Interval, negativeDuration.Duration = new(-time.Second), -time.Second
+	for _, tc := range []struct {
+		name string
+		req  *CreateStrategyOrderRequest
+		err  error
+	}{
+		{name: "POV with an interval of 0 and no other stop condition", req: &CreateStrategyOrderRequest{StrategyType: "pov", Interval: new(time.Duration(0)), PercentageOfVolumeParameters: tradedVolume}},
+		{name: "POV with an interval and a duration of a second", req: &CreateStrategyOrderRequest{StrategyType: "pov", Duration: time.Second, Interval: new(time.Second), PercentageOfVolumeParameters: tradedVolume}},
+		{name: "POV with an interval under a second and no stop condition", req: &CreateStrategyOrderRequest{StrategyType: "pov", Interval: new(time.Second - 1), PercentageOfVolumeParameters: tradedVolume}, err: errStrategyPercentageOfVolumeStopConditionRequired},
+		{name: "POV with an interval under a second", req: &CreateStrategyOrderRequest{StrategyType: "pov", Size: 1, Interval: new(time.Second - 1), PercentageOfVolumeParameters: tradedVolume}, err: errInvalidStrategyInterval},
+		{name: "POV with a negative interval in a full request", req: &negativeInterval, err: errInvalidStrategyInterval},
+		{name: "POV with a duration under a second", req: &CreateStrategyOrderRequest{StrategyType: "pov", Size: 1, Duration: time.Second - 1, PercentageOfVolumeParameters: tradedVolume}, err: errInvalidStrategyDuration},
+		{name: "POV with a negative duration in a full request", req: &negativeDuration, err: errInvalidStrategyDuration},
+		{name: "TWAP with an interval under a second", req: &CreateStrategyOrderRequest{StrategyType: "twap", Size: 1, Duration: time.Hour, Interval: new(time.Second - 1)}, err: errInvalidStrategyInterval},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tc.req.Category, tc.req.Symbol, tc.req.Side = "UTA_USDT", "BTCUSDT", "Buy"
+			_, err := created.CreateStrategyOrder(ctx, tc.req)
+			require.ErrorIs(t, err, tc.err, "CreateStrategyOrder must return the expected error")
+		})
+	}
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	for _, tc := range []struct {

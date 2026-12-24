@@ -1,8 +1,6 @@
 package bybit
 
 import (
-	"fmt"
-	"net/http"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -76,31 +74,16 @@ func TestGetFileUploadSign(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
-				sent := make(chan map[string]any, 1)
-				ex := newTransportTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
-					var body map[string]any
-					assert.NoError(t, json.NewDecoder(r.Body).Decode(&body), "decoding the request should not error")
-					select {
-					case sent <- body:
-					default:
-						assert.Fail(t, "GetFileUploadSign should send the upload's details once")
-					}
-					_, err := fmt.Fprint(w, `{"retCode":0,"retMsg":"success","result":{"resourceId":"f1e8a33e-67cb-4683-803f-bb61238e435c","urlSign":"https://testnet-pay-security-xxx.s3.ap-southeast-1.amazonaws.com/user/appeal/2026-09-07f1e8a33e-67cb-4683-803f-bb61238e435c.png"},"retExtInfo":{},"time":1787053595200}`)
-					assert.NoError(t, err, "writing the reply should not error")
-				})
+				ex, sent := newRequestCapture(t, `{"retCode":0,"retMsg":"success","result":{"resourceId":"f1e8a33e-67cb-4683-803f-bb61238e435c","urlSign":"https://testnet-pay-security-xxx.s3.ap-southeast-1.amazonaws.com/user/appeal/2026-09-07f1e8a33e-67cb-4683-803f-bb61238e435c.png"},"retExtInfo":{},"time":1787053595200}`)
 				req := tc.req
 				result, err := ex.GetFileUploadSign(t.Context(), &req)
 				require.NoError(t, err, "GetFileUploadSign must not error")
 				assert.Equal(t, tc.req, req, "GetFileUploadSign should leave the caller's request as it was")
 				assert.Equal(t, fileTestResourceID, result.ResourceID, "GetFileUploadSign should return the reply's resource ID")
 				exp := map[string]any{"fileType": tc.req.FileType, "fileMd5": tc.req.FileMD5, "fileLen": float64(tc.req.FileLength), "fileName": tc.req.FileName, "fileMimeType": tc.req.FileMimeType}
-				// The server takes the request before it replies
-				select {
-				case body := <-sent:
-					assert.Equal(t, exp, body, "GetFileUploadSign should send the upload's details unchanged")
-				default:
-					assert.Fail(t, "GetFileUploadSign should send the upload's details")
-				}
+				var body map[string]any
+				require.NoError(t, json.Unmarshal([]byte(sent()), &body), "GetFileUploadSign must send one request")
+				assert.Equal(t, exp, body, "GetFileUploadSign should send the upload's details unchanged")
 			})
 		}
 	})
