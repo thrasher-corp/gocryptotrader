@@ -88,6 +88,8 @@ func TestReader(t *testing.T) {
 	t.Run("reports each handler's processing time and error", func(t *testing.T) {
 		t.Parallel()
 		synctest.Test(t, func(t *testing.T) {
+			// Start between microseconds so truncating the read time inflates the reported duration.
+			time.Sleep(123_456_789 * time.Nanosecond)
 			manager := NewManager()
 			reporter := new(readerReporter)
 			manager.SetProcessReporterManager(reporter)
