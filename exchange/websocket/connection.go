@@ -119,7 +119,8 @@ type ConnectionSetup struct {
 	// received from the exchange's websocket server. This function should
 	// handle the incoming message and pass it to the appropriate data handler.
 	Handler func(ctx context.Context, conn Connection, incoming []byte) error
-	// Authenticate will be called to authenticate the connection
+	// Authenticate will be called to authenticate the connection. It must not shut the connection down itself: one that is
+	// disconnected when its login fails counts as lost, so it is left for the connection monitor to recover
 	Authenticate func(ctx context.Context, conn Connection) error
 	// OnDisconnect is called once for each connection whose Connector succeeded, when its reader stops, whether the
 	// connection dropped or was shut down, and before a shutdown returns, or straight away when the connection closed

@@ -512,8 +512,8 @@ func (m *Manager) SubscribeToSetup(ctx context.Context, messageFilter any, subs 
 }
 
 // UnsubscribeFromSetup unsubscribes from subscriptions held by the setup with the given message filter, for
-// subscriptions removed at runtime under multi-connection management. Connections left without subscriptions are closed,
-// but a setup whose subscriptions are not required keeps one
+// subscriptions removed at runtime under multi-connection management. Connections that are idle then are closed, but a
+// setup whose subscriptions are not required keeps one. None is closed if one that already had no subscriptions is lost
 func (m *Manager) UnsubscribeFromSetup(ctx context.Context, messageFilter any, subs subscription.List) error {
 	if slices.Contains(subs, nil) {
 		return fmt.Errorf("%w: List parameter contains an nil element", common.ErrNilPointer)
@@ -539,10 +539,21 @@ func (m *Manager) UnsubscribeFromSetup(ctx context.Context, messageFilter any, s
 			return fmt.Errorf("%w: %s", subscription.ErrNotFound, s)
 		}
 	}
+	idle := slices.DeleteFunc(m.snapshotManagedConnections(ws), func(conn Connection) bool { return conn.Subscriptions().Len() != 0 })
 	if err := m.unsubscribeFromSetup(ctx, ws, subs); err != nil {
 		return err
 	}
-	return m.closeIdleConnections(ctx, ws)
+	// A lost connection that was already idle may never have got the subscriptions it was dialled for. The connection
+	// monitor reconnects its setup, but ignores the loss of a connection closed here
+	if slices.ContainsFunc(idle, isLost) {
+		return nil
+	}
+	// Closing a lost connection can restore a setup that was reported lost
+	defer m.reportConnectionsRestored(ctx)
+	return m.closeIdleConnections(ctx, ws, func(resubscribing *subscription.Store) subscription.List {
+		_, others := resubscribing.Diff(subs)
+		return others
+	})
 }
 
 // connectedSetup returns the setup with the given message filter while the manager is connected; the caller must hold
@@ -683,7 +694,9 @@ func (m *Manager) scaleConnectionsToSubscriptions(ctx context.Context, ws *webso
 			return err
 		}
 	}
-	return m.closeIdleConnections(ctx, ws)
+	return m.closeIdleConnections(ctx, ws, func(resubscribing *subscription.Store) subscription.List {
+		return resubscribing.Contained(incoming)
+	})
 }
 
 // unsubscribeFromSetup unsubscribes from subscriptions held by a setup across its connections
@@ -717,6 +730,7 @@ func (m *Manager) unsubscribeFromSetup(ctx context.Context, ws *websocket, unsub
 
 // subscribeToSetup subscribes to subscriptions on a setup's existing connections, then on new connections
 func (m *Manager) subscribeToSetup(ctx context.Context, ws *websocket, subs subscription.List) error {
+	subs = m.copyResubscribing(subs)
 	// First, absorb subscriptions that should be tracked on existing
 	// connections (e.g. OKX spot/margin equivalents) before the
 	// generic capacity-based routing can misplace them.
@@ -757,9 +771,10 @@ func (m *Manager) subscribeToSetup(ctx context.Context, ws *websocket, subs subs
 	return nil
 }
 
-// closeIdleConnections closes a setup's connections that hold no subscriptions, to reduce resource usage; a setup whose
-// subscriptions are not required keeps one, and gets one if it has none and may be connected
-func (m *Manager) closeIdleConnections(ctx context.Context, ws *websocket) error {
+// closeIdleConnections closes a setup's idle connections, to reduce resource usage; a setup whose subscriptions are not
+// required keeps one, and gets one if it has none and may be connected. wanted returns which of the subscriptions being
+// resubscribed on a connection the setup is to keep
+func (m *Manager) closeIdleConnections(ctx context.Context, ws *websocket, wanted func(resubscribing *subscription.Store) subscription.List) error {
 	connections := m.snapshotManagedConnections(ws)
 	if len(connections) == 0 {
 		if ws.setup.SubscriptionsNotRequired && m.canUseSetup(ws.setup) {
@@ -767,35 +782,103 @@ func (m *Manager) closeIdleConnections(ctx context.Context, ws *websocket) error
 		}
 		return nil
 	}
-	clean := make([]Connection, 0, len(connections))
+	// Held until the idle connections are shut down, so a resubscription that starts or ends on one meanwhile finds it closed.
+	// Their readers aren't awaited under it, as one may be waiting for it
+	m.resubscribingMu.Lock()
 	stale := make([]Connection, 0, len(connections))
 	for _, conn := range connections {
-		if conn.Subscriptions().Len() != 0 {
-			clean = append(clean, conn)
-			continue
+		if m.isIdle(ws, connections, conn, wanted) {
+			stale = append(stale, conn)
 		}
-		stale = append(stale, conn)
 	}
-	if ws.setup.SubscriptionsNotRequired && len(clean) == 0 {
+	if ws.setup.SubscriptionsNotRequired && len(stale) == len(connections) {
 		stale = stale[1:]
 	}
-	if len(stale) == 0 {
-		return nil
+	err := shutdownConnections(stale)
+	for resubscribing, conn := range m.resubscribing {
+		if slices.Contains(stale, conn) {
+			m.resubscribing[resubscribing] = nil
+		}
 	}
-	if err := m.retireConnections(ws, stale); err != nil {
+	m.resubscribingMu.Unlock()
+	if err != nil {
 		log.Warnf(log.WebsocketMgr, "%v websocket: failed to shutdown connection: %v", m.exchangeName, err)
 	}
+	m.unregisterConnections(ws, stale)
 	return nil
 }
 
-// ResubscribeFromConnection unsubscribes and resubscribes to a subscription on a connection
+// isIdle reports whether one of a setup's connections holds no subscriptions and waits for none. A resubscription takes
+// its subscriptions off their connection until they are back, so an empty connection waits for those that wanted returns,
+// but not for one that the setup has on another connection meanwhile. The caller must hold m.resubscribingMu
+func (m *Manager) isIdle(ws *websocket, connections []Connection, conn Connection, wanted func(resubscribing *subscription.Store) subscription.List) bool {
+	if conn.Subscriptions().Len() != 0 {
+		return false
+	}
+	for subs, on := range m.resubscribing {
+		if on != conn {
+			continue
+		}
+		for _, s := range wanted(subs) {
+			// A failed removal can leave an old record on another connection, which isn't what the setup holds
+			held := ws.subscriptions.Get(s)
+			if held == nil || !slices.ContainsFunc(connections, func(other Connection) bool { return other != conn && other.Subscriptions().Get(s) == held }) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// copyResubscribing returns subscriptions with a copy in place of each one that is being resubscribed. A generator can return
+// the same instances each time, and only the instance tells what a resubscription has made from what the caller makes
+func (m *Manager) copyResubscribing(subs subscription.List) subscription.List {
+	m.resubscribingMu.Lock()
+	defer m.resubscribingMu.Unlock()
+	subs = slices.Clone(subs)
+	for resubscribing := range m.resubscribing {
+		held := resubscribing.List()
+		for i, s := range subs {
+			if slices.Contains(held, s) {
+				subs[i] = s.Clone()
+				subs[i].SetKey(s.EnsureKeyed())
+				_ = subs[i].SetState(subscription.InactiveState) // Clone copies the state
+			}
+		}
+	}
+	return subs
+}
+
+// trackResubscription records that subscriptions are being resubscribed on a connection until done is called
+func (m *Manager) trackResubscription(conn Connection, subs *subscription.Store) (done func()) {
+	m.resubscribingMu.Lock()
+	defer m.resubscribingMu.Unlock()
+	if m.resubscribing == nil {
+		m.resubscribing = make(map[*subscription.Store]Connection)
+	}
+	m.resubscribing[subs] = conn
+	return func() {
+		m.resubscribingMu.Lock()
+		defer m.resubscribingMu.Unlock()
+		delete(m.resubscribing, subs)
+	}
+}
+
+// ResubscribeFromConnection unsubscribes and resubscribes to a subscription on a connection, which isn't closed as idle
+// meanwhile if the subscription is still wanted and no other connection has it. It fails if the connection is closed
 func (m *Manager) ResubscribeFromConnection(ctx context.Context, conn Connection, subs subscription.List) error {
 	if err := common.NilGuard(conn, subs); err != nil {
+		return err
+	}
+	resubscribing, err := subscription.NewStoreFromList(subs)
+	if err != nil {
 		return err
 	}
 	if err := subs.SetStates(subscription.ResubscribingState); err != nil {
 		return err
 	}
+	defer m.trackResubscription(conn, resubscribing)()
+	setupStore := m.subscriptionStore(conn)
 	missing, err := m.unsubscribeFromConnection(ctx, conn, subs)
 	if err != nil {
 		return err
@@ -804,13 +887,31 @@ func (m *Manager) ResubscribeFromConnection(ctx context.Context, conn Connection
 		return fmt.Errorf("%w: %q", ErrSubscriptionsNotRemoved, missing)
 	}
 	remaining, err := m.subscribeToConnection(ctx, conn, subs)
-	if err != nil {
+	if err := common.AppendError(err, m.releaseIfClosed(setupStore, resubscribing)); err != nil {
 		return err
 	}
 	if len(remaining) > 0 {
 		return fmt.Errorf("%w: %q", ErrSubscriptionsNotAdded, remaining)
 	}
 	return nil
+}
+
+// releaseIfClosed returns an error if a resubscription's connection was closed as idle, once it has taken the subscriptions
+// made on it out of the setup's store, which the next flush would otherwise take for ones that are on
+func (m *Manager) releaseIfClosed(setupStore, resubscribing *subscription.Store) error {
+	m.resubscribingMu.Lock()
+	open := m.resubscribing[resubscribing] != nil
+	m.resubscribingMu.Unlock()
+	if open {
+		return nil
+	}
+	err := errWebsocketIsDisconnected
+	for _, s := range resubscribing.List() {
+		if setupStore.Get(s) == s {
+			err = common.AppendError(err, common.AppendError(s.SetState(subscription.UnsubscribedState), setupStore.Remove(s)))
+		}
+	}
+	return err
 }
 
 // unsubscribeFromConnection unsubscribes for a connection and removes subscriptions from the connection's store

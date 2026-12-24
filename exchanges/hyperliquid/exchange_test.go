@@ -146,6 +146,30 @@ func agentCredentials() *accounts.Credentials {
 	return &accounts.Credentials{Key: testAccountAddress, Secret: testAgentPrivateKey}
 }
 
+// newOrderActionTestExchange returns an exchange acting for a subaccount whose signed actions receive response over REST
+// and the websocket, and a function returning the action it sent, which must have left the other transport unused
+func newOrderActionTestExchange(t *testing.T, response string, overWebsocket bool) (ex *Exchange, sentAction func() *SignedActionRequest) {
+	t.Helper()
+	captured := new(SignedActionRequest)
+	ex = newActionServerExchange(t, subAccountCredentials(), captured, response)
+	connection := &websocketConnectionFixture{exchange: ex, reply: replyToPost(`{"type":"action","payload":` + response + `}`)}
+	ex.websocketPostConnection = connection
+	return ex, func() *SignedActionRequest {
+		t.Helper()
+		sent := connection.sentRequests()
+		if !overWebsocket {
+			assert.Empty(t, sent, "The websocket should be unused for REST actions")
+			return captured
+		}
+		assert.Nil(t, captured.Action, "The REST endpoint should be unused for websocket actions")
+		require.Len(t, sent, 1, "one websocket action must be posted")
+		var post websocketVenueRequest
+		require.NoError(t, json.Unmarshal([]byte(sent[0]), &post), "Unmarshal must decode the websocket post")
+		require.NoError(t, json.Unmarshal(post.Request.Payload, captured), "Unmarshal must decode the signed action")
+		return captured
+	}
+}
+
 // capturedAction returns a captured request's action as JSON, and clears it for the next one
 func capturedAction(t *testing.T, captured *SignedActionRequest) string {
 	t.Helper()
@@ -153,6 +177,106 @@ func capturedAction(t *testing.T, captured *SignedActionRequest) string {
 	require.NoError(t, err, "Marshal must not error")
 	captured.Action = nil
 	return string(encoded)
+}
+
+// testActionSent checks the action and vault send's exchange signs for the subaccount subAccountCredentials configures,
+// with an expiry and without
+func testActionSent(t *testing.T, action, vault string, send func(ctx context.Context, ex *Exchange, expiresAfter time.Time) error) {
+	t.Helper()
+	expiresAfter := time.Now().Add(time.Hour)
+	for _, tc := range []struct {
+		name         string
+		expiresAfter time.Time
+		exp          *uint64
+	}{
+		{name: "an action sent"},
+		{name: "an expiring action sent", expiresAfter: expiresAfter, exp: new(uint64(expiresAfter.UnixMilli()))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var captured SignedActionRequest
+			ex := newActionServerExchange(t, subAccountCredentials(), &captured, defaultActionResponse)
+			require.NoError(t, send(t.Context(), ex, tc.expiresAfter), "The action must not error")
+			assert.JSONEq(t, action, capturedAction(t, &captured), "The request should send the action")
+			assert.Equal(t, vault, captured.VaultAddress, "The action should act for the subaccount only where Hyperliquid lets it")
+			assert.Equal(t, tc.exp, captured.ExpiresAfter, "The action should send the expiry it was given")
+		})
+	}
+}
+
+// testCancelAnswers checks what send returns for each answer to a cancel action, sent over REST or the websocket for the
+// subaccount newOrderActionTestExchange configures, and the action and expiry the exchange sends
+func testCancelAnswers(t *testing.T, action string, overWebsocket bool, send func(t *testing.T, ex *Exchange, expiresAfter time.Time) ([]CancelActionStatusResponse, error)) {
+	t.Helper()
+	for _, tc := range []struct {
+		name     string
+		response string
+		expected []CancelActionStatusResponse
+		err      error
+	}{
+		{name: "mixed statuses", response: statusesResponse("cancel", `"success"`, `{"error":"Order not found"}`), expected: []CancelActionStatusResponse{{}, {Error: "Order not found"}}},
+		{name: "rejected action", response: rejectedActionResponse, err: errActionResponse},
+		{name: "missing statuses", response: statusesResponse("cancel"), err: errActionStatusCount},
+	} {
+		t.Run(tc.name+"/websocket="+strconv.FormatBool(overWebsocket), func(t *testing.T) {
+			t.Parallel()
+			ex, sentAction := newOrderActionTestExchange(t, tc.response, overWebsocket)
+			expires := time.Now().Add(time.Hour)
+			statuses, err := send(t, ex, expires)
+			require.ErrorIs(t, err, tc.err, "The cancel must return the action result")
+			assert.Equal(t, tc.expected, statuses, "The cancel should preserve status order")
+			captured := sentAction()
+			assert.JSONEq(t, action, capturedAction(t, captured), "The cancel should send every order, normalised, and the fast flag")
+			assert.Equal(t, testSubAccountAddress, captured.VaultAddress, "The cancel should act for the configured subaccount")
+			assert.Equal(t, new(uint64(expires.UnixMilli())), captured.ExpiresAfter, "The cancel should preserve the expiry")
+		})
+	}
+}
+
+// testAccountSignedAction checks that send refuses the refused argument for a configured subaccount, and that the account
+// signs action for the accepted one, whose NONCE is the nonce send returns
+func testAccountSignedAction[T any](t *testing.T, send func(*Exchange, context.Context, T) (uint64, error), refused, accepted T, action string) {
+	t.Helper()
+	_, err := send(newActionServerExchange(t, subAccountCredentials(), new(SignedActionRequest), defaultActionResponse), t.Context(), refused)
+	require.ErrorIs(t, err, errSubAccountUnsupported, "The action must reject a configured subaccount")
+	var captured SignedActionRequest
+	nonce, err := send(newActionServerExchange(t, signingCredentials(), &captured, defaultActionResponse), t.Context(), accepted)
+	require.NoError(t, err, "The action must not error")
+	assert.JSONEq(t, strings.Replace(action, "NONCE", strconv.FormatUint(nonce, 10), 1), capturedAction(t, &captured), "The request should send the action with its nonce")
+}
+
+// testUSDCAmounts checks that send sends a USDC amount of up to eight decimals as written, with suffix after it, and
+// refuses one with more, sending nothing; prefix starts the cases' names
+func testUSDCAmounts(t *testing.T, credentials *accounts.Credentials, prefix, suffix string, send func(t *testing.T, ex *Exchange, amount float64) error) {
+	t.Helper()
+	// Summed at run time, as constants would sum exactly, so the sum carries its binary residue
+	tenth, fifth := 0.1, 0.2
+	for _, tc := range []struct {
+		name   string
+		amount float64
+		exp    string
+		err    string
+	}{
+		// Eight places of this amount would end in its binary residue, 0.00000001 short of the amount written
+		{name: "amount with its binary residue in eight places", amount: 100000000.1, exp: "100000000.1"},
+		{name: "amount with nine decimals", amount: 0.123456789, err: "invalid transfer amount: amount is not divisible by its step: 0.123456789 has more than 8 decimal places"},
+		{name: "sum with more than eight decimals", amount: tenth + fifth, err: "invalid transfer amount: amount is not divisible by its step: 0.30000000000000004 has more than 8 decimal places"},
+	} {
+		t.Run(prefix+tc.name, func(t *testing.T) {
+			var captured SignedActionRequest
+			err := send(t, newActionServerExchange(t, credentials, &captured, defaultActionResponse), tc.amount)
+			if tc.err != "" {
+				require.ErrorIsf(t, err, limits.ErrAmountExceedsStep, "The action must refuse %v", tc.amount)
+				assert.EqualErrorf(t, err, tc.err, "The action should say why it refuses %v", tc.amount)
+				assert.Zerof(t, captured, "The action should not be sent for %v", tc.amount)
+				return
+			}
+			require.NoErrorf(t, err, "The action must not error for %v", tc.amount)
+			action, ok := captured.Action.(map[string]any)
+			require.Truef(t, ok, "The request must send an action object for %v", tc.amount)
+			assert.Equalf(t, tc.exp+suffix, action["amount"], "The request should send %v as written", tc.amount)
+		})
+	}
 }
 
 func testRefusedAction(t *testing.T, send func(ctx context.Context, ex *Exchange, expiresAfter time.Time) error) {
@@ -165,6 +289,19 @@ func testRefusedAction(t *testing.T, send func(ctx context.Context, ex *Exchange
 		assert.ErrorIs(t, send(t.Context(), ex, expiresAfter), errActionResponse, "The action should return Hyperliquid's refusal")
 		assert.Equal(t, new(uint64(expiresAfter.UnixMilli())), captured.ExpiresAfter, "The action should send its expiry")
 	})
+}
+
+// newRefusingActionTestExchange returns the exchange a test of an action Hyperliquid refuses acts through, and the request
+// a stand-in answering response captures; the live test acts through e, and skips unless its credentials can sign
+func newRefusingActionTestExchange(t *testing.T, response string) (*Exchange, *SignedActionRequest) {
+	t.Helper()
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+	captured := new(SignedActionRequest)
+	if mockTests {
+		return newActionServerExchange(t, signingCredentials(), captured, response), captured
+	}
+	skipLiveWithoutPrivateKey(t, e)
+	return e, captured
 }
 
 // useFixtureNonce makes ex's next nonce mockUserSignedNonce, the one the user-signed action fixtures carry, when ex
@@ -205,6 +342,21 @@ func skipLiveUnlessAccountSigner(t *testing.T, ex *Exchange) {
 		t.Skip("Live user-signed action tests need the account's own private key in apiCredentials, and no subaccount or vault")
 	}
 	require.NoError(t, err, "getAccountSigningCredentials must not error")
+}
+
+// newUserSignedActionTestExchange returns the exchange a user-signed action test acts through, with the fixtures' nonce
+// next, and whether the action reaches Hyperliquid, which skips the test unless the tester allows real orders and the
+// credentials hold the account's own private key
+func newUserSignedActionTestExchange(t *testing.T) (ex *Exchange, live bool) {
+	t.Helper()
+	ex = newUserSignedTestExchange(t)
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, ex, mockTests, canManipulateRealOrders)
+	useFixtureNonce(ex)
+	live = !mockTests || ex.HTTPRecording
+	if live {
+		skipLiveUnlessAccountSigner(t, ex)
+	}
+	return ex, live
 }
 
 // skipLiveWithoutTransferDestination skips a live transfer test unless liveTransferDestination is set, as live
@@ -522,13 +674,7 @@ func TestCancelOrders(t *testing.T) {
 	})
 	t.Run("orders Hyperliquid does not know", func(t *testing.T) {
 		t.Parallel()
-		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-		ex, captured := e, new(SignedActionRequest)
-		if mockTests {
-			ex = newActionServerExchange(t, signingCredentials(), captured, statusesResponse("cancel", `{"error":"`+unknownOrderRefusal+` asset=0"}`, `{"error":"`+unknownOrderRefusal+` asset=1"}`))
-		} else {
-			skipLiveWithoutPrivateKey(t, e)
-		}
+		ex, captured := newRefusingActionTestExchange(t, statusesResponse("cancel", `{"error":"`+unknownOrderRefusal+` asset=0"}`, `{"error":"`+unknownOrderRefusal+` asset=1"}`))
 		statuses, err := ex.CancelOrders(t.Context(), &CancelOrdersRequest{Cancels: []CancelRequest{{Asset: 0, OrderID: 1}, {Asset: 1, OrderID: 2}}, Fast: true})
 		require.NoError(t, err, "CancelOrders must not error")
 		require.Len(t, statuses, 2, "CancelOrders must return each cancel's status")
@@ -595,13 +741,7 @@ func TestCancelOrdersByClientOrderID(t *testing.T) {
 	})
 	t.Run("orders Hyperliquid does not know", func(t *testing.T) {
 		t.Parallel()
-		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-		ex, captured := e, new(SignedActionRequest)
-		if mockTests {
-			ex = newActionServerExchange(t, signingCredentials(), captured, statusesResponse("cancel", `{"error":"`+unknownOrderRefusal+` asset=0"}`, `{"error":"`+unknownOrderRefusal+` asset=1"}`))
-		} else {
-			skipLiveWithoutPrivateKey(t, e)
-		}
+		ex, captured := newRefusingActionTestExchange(t, statusesResponse("cancel", `{"error":"`+unknownOrderRefusal+` asset=0"}`, `{"error":"`+unknownOrderRefusal+` asset=1"}`))
 		statuses, err := ex.CancelOrdersByClientOrderID(t.Context(), &CancelOrdersByClientOrderIDRequest{Cancels: []CancelByClientOrderIDRequest{{Asset: 0, ClientOrderID: unusedClientOrderID}, {Asset: 1, ClientOrderID: secondUnusedClientOrderID}}, Fast: true})
 		require.NoError(t, err, "CancelOrdersByClientOrderID must not error")
 		require.Len(t, statuses, 2, "CancelOrdersByClientOrderID must return each cancel's status")
@@ -766,13 +906,7 @@ func TestModifySingleOrder(t *testing.T) {
 	})
 	t.Run("an order Hyperliquid does not know", func(t *testing.T) {
 		t.Parallel()
-		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-		ex, captured := e, new(SignedActionRequest)
-		if mockTests {
-			ex = newActionServerExchange(t, signingCredentials(), captured, `{"status":"err","response":"`+finishedOrderAmendRefusal+`"}`)
-		} else {
-			skipLiveWithoutPrivateKey(t, e)
-		}
+		ex, captured := newRefusingActionTestExchange(t, `{"status":"err","response":"`+finishedOrderAmendRefusal+`"}`)
 		// Without always place, Hyperliquid places the replacement only once it has cancelled the order
 		err := ex.ModifySingleOrder(t.Context(), &ModifyOrderRequest{OrderID: 1, Order: unknownOrderReplacement(t)})
 		require.ErrorIs(t, err, errActionResponse, "ModifySingleOrder must return Hyperliquid's refusal")
@@ -824,13 +958,7 @@ func TestModifyOrders(t *testing.T) {
 	})
 	t.Run("orders Hyperliquid does not know", func(t *testing.T) {
 		t.Parallel()
-		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-		ex, captured := e, new(SignedActionRequest)
-		if mockTests {
-			ex = newActionServerExchange(t, signingCredentials(), captured, statusesResponse("order", `{"error":"`+finishedOrderAmendRefusal+`"}`, `{"error":"`+unknownOrderRefusal+`"}`))
-		} else {
-			skipLiveWithoutPrivateKey(t, e)
-		}
+		ex, captured := newRefusingActionTestExchange(t, statusesResponse("order", `{"error":"`+finishedOrderAmendRefusal+`"}`, `{"error":"`+unknownOrderRefusal+`"}`))
 		// Without always place, Hyperliquid places a replacement only once it has cancelled the order
 		unknown := unknownOrderReplacement(t)
 		statuses, err := ex.ModifyOrders(t.Context(), &ModifyOrdersRequest{Modifies: []OrderModification{{OrderID: 1, Order: unknown}, {ClientOrderID: unusedClientOrderID, Order: unknown}}})
@@ -881,41 +1009,10 @@ func TestCancelOrdersInternal(t *testing.T) {
 				assert.Nil(t, statuses, "cancelOrders should return no statuses for invalid requests")
 			})
 		}
-		for _, tc := range []struct {
-			name     string
-			response string
-			expected []CancelActionStatusResponse
-			err      error
-		}{
-			{name: "mixed statuses", response: statusesResponse("cancel", `"success"`, `{"error":"Order not found"}`), expected: []CancelActionStatusResponse{{}, {Error: "Order not found"}}},
-			{name: "rejected action", response: rejectedActionResponse, err: errActionResponse},
-			{name: "missing statuses", response: statusesResponse("cancel"), err: errActionStatusCount},
-		} {
-			t.Run(tc.name+"/websocket="+strconv.FormatBool(overWebsocket), func(t *testing.T) {
-				t.Parallel()
-				var captured SignedActionRequest
-				ex := newActionServerExchange(t, subAccountCredentials(), &captured, tc.response)
-				connection := &websocketConnectionFixture{exchange: ex, reply: replyToPost(`{"type":"action","payload":` + tc.response + `}`)}
-				ex.websocketPostConnection = connection
-				expires := time.Now().Add(time.Hour)
-				statuses, err := ex.cancelOrders(t.Context(), &CancelOrdersRequest{Cancels: []CancelRequest{{Asset: 0, OrderID: 1}, {Asset: 1, OrderID: 2}}, Fast: true, ExpiresAfter: expires}, overWebsocket)
-				require.ErrorIs(t, err, tc.err, "cancelOrders must return the action result")
-				assert.Equal(t, tc.expected, statuses, "cancelOrders should preserve status order")
-				if overWebsocket {
-					assert.Nil(t, captured.Action, "cancelOrders should leave the REST endpoint unused for websocket actions")
-					sent := connection.sentRequests()
-					require.Len(t, sent, 1, "cancelOrders must post one websocket action")
-					var post websocketVenueRequest
-					require.NoError(t, json.Unmarshal([]byte(sent[0]), &post), "Unmarshal must decode the websocket post")
-					require.NoError(t, json.Unmarshal(post.Request.Payload, &captured), "Unmarshal must decode the signed action")
-				} else {
-					assert.Empty(t, connection.sentRequests(), "cancelOrders should leave the websocket unused for REST actions")
-				}
-				assert.JSONEq(t, `{"type":"cancel","cancels":[{"a":0,"o":1},{"a":1,"o":2}],"f":true}`, capturedAction(t, &captured), "cancelOrders should send every order and the fast flag")
-				assert.Equal(t, testSubAccountAddress, captured.VaultAddress, "cancelOrders should act for the configured subaccount")
-				assert.Equal(t, new(uint64(expires.UnixMilli())), captured.ExpiresAfter, "cancelOrders should preserve the expiry")
-			})
-		}
+		testCancelAnswers(t, `{"type":"cancel","cancels":[{"a":0,"o":1},{"a":1,"o":2}],"f":true}`, overWebsocket, func(t *testing.T, ex *Exchange, expiresAfter time.Time) ([]CancelActionStatusResponse, error) {
+			t.Helper()
+			return ex.cancelOrders(t.Context(), &CancelOrdersRequest{Cancels: []CancelRequest{{Asset: 0, OrderID: 1}, {Asset: 1, OrderID: 2}}, Fast: true, ExpiresAfter: expiresAfter}, overWebsocket)
+		})
 	}
 }
 
@@ -940,43 +1037,13 @@ func TestCancelOrdersByClientOrderIDInternal(t *testing.T) {
 				assert.Nil(t, statuses, "cancelOrdersByClientOrderID should return no statuses for invalid requests")
 			})
 		}
-		for _, tc := range []struct {
-			name     string
-			response string
-			expected []CancelActionStatusResponse
-			err      error
-		}{
-			{name: "mixed statuses", response: statusesResponse("cancel", `"success"`, `{"error":"Order not found"}`), expected: []CancelActionStatusResponse{{}, {Error: "Order not found"}}},
-			{name: "rejected action", response: rejectedActionResponse, err: errActionResponse},
-			{name: "missing statuses", response: statusesResponse("cancel"), err: errActionStatusCount},
-		} {
-			t.Run(tc.name+"/websocket="+strconv.FormatBool(overWebsocket), func(t *testing.T) {
-				t.Parallel()
-				var captured SignedActionRequest
-				ex := newActionServerExchange(t, subAccountCredentials(), &captured, tc.response)
-				connection := &websocketConnectionFixture{exchange: ex, reply: replyToPost(`{"type":"action","payload":` + tc.response + `}`)}
-				ex.websocketPostConnection = connection
-				expires := time.Now().Add(time.Hour)
-				arg := &CancelOrdersByClientOrderIDRequest{Cancels: []CancelByClientOrderIDRequest{{Asset: 0, ClientOrderID: strings.ToUpper(testClientOrderID)}, {Asset: 1, ClientOrderID: testPriorityClientOrderID}}, Fast: true, ExpiresAfter: expires}
-				statuses, err := ex.cancelOrdersByClientOrderID(t.Context(), arg, overWebsocket)
-				require.ErrorIs(t, err, tc.err, "cancelOrdersByClientOrderID must return the action result")
-				assert.Equal(t, tc.expected, statuses, "cancelOrdersByClientOrderID should preserve status order")
-				assert.Equal(t, strings.ToUpper(testClientOrderID), arg.Cancels[0].ClientOrderID, "cancelOrdersByClientOrderID should preserve the caller's identifier")
-				if overWebsocket {
-					assert.Nil(t, captured.Action, "cancelOrdersByClientOrderID should leave the REST endpoint unused for websocket actions")
-					sent := connection.sentRequests()
-					require.Len(t, sent, 1, "cancelOrdersByClientOrderID must post one websocket action")
-					var post websocketVenueRequest
-					require.NoError(t, json.Unmarshal([]byte(sent[0]), &post), "Unmarshal must decode the websocket post")
-					require.NoError(t, json.Unmarshal(post.Request.Payload, &captured), "Unmarshal must decode the signed action")
-				} else {
-					assert.Empty(t, connection.sentRequests(), "cancelOrdersByClientOrderID should leave the websocket unused for REST actions")
-				}
-				assert.JSONEq(t, `{"type":"cancelByCloid","cancels":[{"asset":0,"cloid":"`+testClientOrderID+`"},{"asset":1,"cloid":"`+testPriorityClientOrderID+`"}],"f":true}`, capturedAction(t, &captured), "cancelOrdersByClientOrderID should normalise identifiers and send the fast flag")
-				assert.Equal(t, testSubAccountAddress, captured.VaultAddress, "cancelOrdersByClientOrderID should act for the configured subaccount")
-				assert.Equal(t, new(uint64(expires.UnixMilli())), captured.ExpiresAfter, "cancelOrdersByClientOrderID should preserve the expiry")
-			})
-		}
+		testCancelAnswers(t, `{"type":"cancelByCloid","cancels":[{"asset":0,"cloid":"`+testClientOrderID+`"},{"asset":1,"cloid":"`+testPriorityClientOrderID+`"}],"f":true}`, overWebsocket, func(t *testing.T, ex *Exchange, expiresAfter time.Time) ([]CancelActionStatusResponse, error) {
+			t.Helper()
+			arg := &CancelOrdersByClientOrderIDRequest{Cancels: []CancelByClientOrderIDRequest{{Asset: 0, ClientOrderID: strings.ToUpper(testClientOrderID)}, {Asset: 1, ClientOrderID: testPriorityClientOrderID}}, Fast: true, ExpiresAfter: expiresAfter}
+			statuses, err := ex.cancelOrdersByClientOrderID(t.Context(), arg, overWebsocket)
+			assert.Equal(t, strings.ToUpper(testClientOrderID), arg.Cancels[0].ClientOrderID, "cancelOrdersByClientOrderID should preserve the caller's identifier")
+			return statuses, err
+		})
 	}
 }
 
@@ -1019,24 +1086,12 @@ func TestModifySingleOrderInternal(t *testing.T) {
 		} {
 			t.Run(tc.name+"/websocket="+strconv.FormatBool(overWebsocket), func(t *testing.T) {
 				t.Parallel()
-				var captured SignedActionRequest
-				ex := newActionServerExchange(t, subAccountCredentials(), &captured, tc.response)
-				connection := &websocketConnectionFixture{exchange: ex, reply: replyToPost(`{"type":"action","payload":` + tc.response + `}`)}
-				ex.websocketPostConnection = connection
+				ex, sentAction := newOrderActionTestExchange(t, tc.response, overWebsocket)
 				expires := time.Now().Add(time.Hour)
 				err := ex.modifySingleOrder(t.Context(), &ModifyOrderRequest{OrderID: tc.orderID, ClientOrderID: tc.clientOrderID, Order: replacement, AlwaysPlace: tc.alwaysPlace, ExpiresAfter: expires}, overWebsocket)
 				require.ErrorIs(t, err, tc.err, "modifySingleOrder must return the action result")
-				if overWebsocket {
-					assert.Nil(t, captured.Action, "modifySingleOrder should leave the REST endpoint unused for websocket actions")
-					sent := connection.sentRequests()
-					require.Len(t, sent, 1, "modifySingleOrder must post one websocket action")
-					var post websocketVenueRequest
-					require.NoError(t, json.Unmarshal([]byte(sent[0]), &post), "Unmarshal must decode the websocket post")
-					require.NoError(t, json.Unmarshal(post.Request.Payload, &captured), "Unmarshal must decode the signed action")
-				} else {
-					assert.Empty(t, connection.sentRequests(), "modifySingleOrder should leave the websocket unused for REST actions")
-				}
-				assert.JSONEq(t, tc.action, capturedAction(t, &captured), "modifySingleOrder should serialise the identifier and replacement")
+				captured := sentAction()
+				assert.JSONEq(t, tc.action, capturedAction(t, captured), "modifySingleOrder should serialise the identifier and replacement")
 				assert.Equal(t, testSubAccountAddress, captured.VaultAddress, "modifySingleOrder should act for the configured subaccount")
 				assert.Equal(t, new(uint64(expires.UnixMilli())), captured.ExpiresAfter, "modifySingleOrder should preserve the expiry")
 			})
@@ -1083,25 +1138,13 @@ func TestModifyOrdersInternal(t *testing.T) {
 		} {
 			t.Run(tc.name+"/websocket="+strconv.FormatBool(overWebsocket), func(t *testing.T) {
 				t.Parallel()
-				var captured SignedActionRequest
-				ex := newActionServerExchange(t, subAccountCredentials(), &captured, tc.response)
-				connection := &websocketConnectionFixture{exchange: ex, reply: replyToPost(`{"type":"action","payload":` + tc.response + `}`)}
-				ex.websocketPostConnection = connection
+				ex, sentAction := newOrderActionTestExchange(t, tc.response, overWebsocket)
 				expires := time.Now().Add(time.Hour)
 				statuses, err := ex.modifyOrders(t.Context(), &ModifyOrdersRequest{Modifies: []OrderModification{{OrderID: 1, Order: replacement}, {ClientOrderID: strings.ToUpper(testClientOrderID), Order: replacement}}, AlwaysPlace: true, ExpiresAfter: expires}, overWebsocket)
 				require.ErrorIs(t, err, tc.err, "modifyOrders must return the action result")
 				assert.Equal(t, tc.expected, statuses, "modifyOrders should preserve replacement status order")
-				if overWebsocket {
-					assert.Nil(t, captured.Action, "modifyOrders should leave the REST endpoint unused for websocket actions")
-					sent := connection.sentRequests()
-					require.Len(t, sent, 1, "modifyOrders must post one websocket action")
-					var post websocketVenueRequest
-					require.NoError(t, json.Unmarshal([]byte(sent[0]), &post), "Unmarshal must decode the websocket post")
-					require.NoError(t, json.Unmarshal(post.Request.Payload, &captured), "Unmarshal must decode the signed action")
-				} else {
-					assert.Empty(t, connection.sentRequests(), "modifyOrders should leave the websocket unused for REST actions")
-				}
-				assert.JSONEq(t, `{"type":"batchModify","modifies":[{"oid":1,"order":{"a":0,"b":false,"p":"79500","s":"0.001","r":true,"t":{"trigger":{"isMarket":true,"triggerPx":"80500","tpsl":"sl"}}}},{"oid":"`+testClientOrderID+`","order":{"a":0,"b":false,"p":"79500","s":"0.001","r":true,"t":{"trigger":{"isMarket":true,"triggerPx":"80500","tpsl":"sl"}}}}],"a":true}`, capturedAction(t, &captured), "modifyOrders should serialise every identifier and replacement")
+				captured := sentAction()
+				assert.JSONEq(t, `{"type":"batchModify","modifies":[{"oid":1,"order":{"a":0,"b":false,"p":"79500","s":"0.001","r":true,"t":{"trigger":{"isMarket":true,"triggerPx":"80500","tpsl":"sl"}}}},{"oid":"`+testClientOrderID+`","order":{"a":0,"b":false,"p":"79500","s":"0.001","r":true,"t":{"trigger":{"isMarket":true,"triggerPx":"80500","tpsl":"sl"}}}}],"a":true}`, capturedAction(t, captured), "modifyOrders should serialise every identifier and replacement")
 				assert.Equal(t, testSubAccountAddress, captured.VaultAddress, "modifyOrders should act for the configured subaccount")
 				assert.Equal(t, new(uint64(expires.UnixMilli())), captured.ExpiresAfter, "modifyOrders should preserve the expiry")
 			})
@@ -1147,19 +1190,10 @@ func TestModifyWholePositionInternal(t *testing.T) {
 			for _, overWebsocket := range []bool{false, true} {
 				t.Run(tc.name+"/market="+strconv.FormatBool(trigger.IsMarket)+"/"+trigger.TakeProfitStopLoss+"/websocket="+strconv.FormatBool(overWebsocket), func(t *testing.T) {
 					t.Parallel()
-					var captured SignedActionRequest
-					ex := newActionServerExchange(t, subAccountCredentials(), &captured, tc.response)
-					connection := &websocketConnectionFixture{exchange: ex, reply: replyToPost(`{"type":"action","payload":` + tc.response + `}`)}
-					ex.websocketPostConnection = connection
+					ex, sentAction := newOrderActionTestExchange(t, tc.response, overWebsocket)
 					require.NoError(t, tc.send(t.Context(), ex, overWebsocket), "the modify must send a whole-position replacement")
-					if overWebsocket {
-						sent := connection.sentRequests()
-						require.Len(t, sent, 1, "the modify must post one websocket action")
-						var post websocketVenueRequest
-						require.NoError(t, json.Unmarshal([]byte(sent[0]), &post), "Unmarshal must decode the websocket post")
-						require.NoError(t, json.Unmarshal(post.Request.Payload, &captured), "Unmarshal must decode the signed action")
-					}
-					assert.JSONEq(t, tc.action, capturedAction(t, &captured), "the modify should keep the replacement's zero size")
+					captured := sentAction()
+					assert.JSONEq(t, tc.action, capturedAction(t, captured), "the modify should keep the replacement's zero size")
 				})
 			}
 		}
@@ -1220,10 +1254,7 @@ func TestPlaceOrdersInternal(t *testing.T) {
 				if response == "" {
 					response = statusesResponse("order", `{"filled":{"totalSz":"0.001","avgPx":"85000","oid":1}}`, `{"error":"Insufficient margin"}`)
 				}
-				var captured SignedActionRequest
-				ex := newActionServerExchange(t, subAccountCredentials(), &captured, response)
-				connection := &websocketConnectionFixture{exchange: ex, reply: replyToPost(`{"type":"action","payload":` + response + `}`)}
-				ex.websocketPostConnection = connection
+				ex, sentAction := newOrderActionTestExchange(t, response, overWebsocket)
 				expires := time.Now().Add(time.Hour)
 				statuses, err := ex.placeOrders(t.Context(), &PlaceOrdersRequest{Orders: []OrderRequest{limit, limit}, Grouping: tc.grouping, PriorityRate: tc.priorityRate, Builder: tc.builder, ExpiresAfter: expires}, overWebsocket)
 				require.ErrorIs(t, err, tc.err, "placeOrders must return the action result")
@@ -1232,21 +1263,12 @@ func TestPlaceOrdersInternal(t *testing.T) {
 				} else {
 					assert.Nil(t, statuses, "placeOrders should return no statuses for an invalid response")
 				}
-				if overWebsocket {
-					assert.Nil(t, captured.Action, "placeOrders should leave the REST endpoint unused for websocket actions")
-					sent := connection.sentRequests()
-					require.Len(t, sent, 1, "placeOrders must post one websocket action")
-					var post websocketVenueRequest
-					require.NoError(t, json.Unmarshal([]byte(sent[0]), &post), "Unmarshal must decode the websocket post")
-					require.NoError(t, json.Unmarshal(post.Request.Payload, &captured), "Unmarshal must decode the signed action")
-				} else {
-					assert.Empty(t, connection.sentRequests(), "placeOrders should leave the websocket unused for REST actions")
-				}
+				captured := sentAction()
 				expected := `{"type":"order","orders":[{"a":0,"b":true,"p":"85000","s":"0.001","r":false,"t":{"limit":{"tif":"Ioc"}}},{"a":0,"b":true,"p":"85000","s":"0.001","r":false,"t":{"limit":{"tif":"Ioc"}}}],"grouping":` + tc.wireGrouping
 				if tc.builder != nil {
 					expected += `,"builder":{"b":"` + testBuilderAddress + `","f":100}`
 				}
-				assert.JSONEq(t, expected+`}`, capturedAction(t, &captured), "placeOrders should serialise every order and its grouping and builder")
+				assert.JSONEq(t, expected+`}`, capturedAction(t, captured), "placeOrders should serialise every order and its grouping and builder")
 				assert.Equal(t, testSubAccountAddress, captured.VaultAddress, "placeOrders should act for the configured subaccount")
 				assert.Equal(t, new(uint64(expires.UnixMilli())), captured.ExpiresAfter, "placeOrders should preserve the expiry")
 			})
@@ -1254,20 +1276,11 @@ func TestPlaceOrdersInternal(t *testing.T) {
 		t.Run("whole position TP SL/websocket="+strconv.FormatBool(overWebsocket), func(t *testing.T) {
 			t.Parallel()
 			response := statusesResponse("order", `"waitingForTrigger"`)
-			var captured SignedActionRequest
-			ex := newActionServerExchange(t, subAccountCredentials(), &captured, response)
-			connection := &websocketConnectionFixture{exchange: ex, reply: replyToPost(`{"type":"action","payload":` + response + `}`)}
-			ex.websocketPostConnection = connection
+			ex, sentAction := newOrderActionTestExchange(t, response, overWebsocket)
 			_, err := ex.placeOrders(t.Context(), &PlaceOrdersRequest{Orders: []OrderRequest{wholePosition}, Grouping: GroupingPositionTPSL}, overWebsocket)
 			require.NoError(t, err, "placeOrders must place a whole-position TP/SL order")
-			if overWebsocket {
-				sent := connection.sentRequests()
-				require.Len(t, sent, 1, "placeOrders must post one websocket action")
-				var post websocketVenueRequest
-				require.NoError(t, json.Unmarshal([]byte(sent[0]), &post), "Unmarshal must decode the websocket post")
-				require.NoError(t, json.Unmarshal(post.Request.Payload, &captured), "Unmarshal must decode the signed action")
-			}
-			assert.JSONEq(t, `{"type":"order","orders":[{"a":0,"b":false,"p":"73800","s":"0","r":true,"t":{"trigger":{"isMarket":true,"triggerPx":"82000","tpsl":"tp"}}}],"grouping":"positionTpsl"}`, capturedAction(t, &captured), "placeOrders should send a whole-position TP/SL order with a zero size")
+			captured := sentAction()
+			assert.JSONEq(t, `{"type":"order","orders":[{"a":0,"b":false,"p":"73800","s":"0","r":true,"t":{"trigger":{"isMarket":true,"triggerPx":"82000","tpsl":"tp"}}}],"grouping":"positionTpsl"}`, capturedAction(t, captured), "placeOrders should send a whole-position TP/SL order with a zero size")
 		})
 	}
 }
@@ -1303,11 +1316,9 @@ func TestUpdateIsolatedMargin(t *testing.T) {
 	require.ErrorIs(t, e.UpdateIsolatedMargin(t.Context(), nil), common.ErrNilPointer, "UpdateIsolatedMargin must reject a nil request")
 	require.ErrorIs(t, e.UpdateIsolatedMargin(t.Context(), &UpdateIsolatedMarginRequest{}), errMarginChangeInvalid, "UpdateIsolatedMargin must reject a zero margin change")
 
-	var captured SignedActionRequest
-	ex := newActionServerExchange(t, subAccountCredentials(), &captured, defaultActionResponse)
-	require.NoError(t, ex.UpdateIsolatedMargin(t.Context(), &UpdateIsolatedMarginRequest{Asset: 1, SignedNotional: -1000000}), "UpdateIsolatedMargin must not error")
-	assert.JSONEq(t, `{"type":"updateIsolatedMargin","asset":1,"isBuy":true,"ntli":-1000000}`, capturedAction(t, &captured), "UpdateIsolatedMargin should send a signed margin change")
-	assert.Equal(t, testSubAccountAddress, captured.VaultAddress, "UpdateIsolatedMargin should act for the configured subaccount")
+	testActionSent(t, `{"type":"updateIsolatedMargin","asset":1,"isBuy":true,"ntli":-1000000}`, testSubAccountAddress, func(ctx context.Context, ex *Exchange, expiresAfter time.Time) error {
+		return ex.UpdateIsolatedMargin(ctx, &UpdateIsolatedMarginRequest{Asset: 1, SignedNotional: -1000000, ExpiresAfter: expiresAfter})
+	})
 	testRefusedAction(t, func(ctx context.Context, ex *Exchange, expiresAfter time.Time) error {
 		return ex.UpdateIsolatedMargin(ctx, &UpdateIsolatedMarginRequest{Asset: 1, SignedNotional: 1000000, ExpiresAfter: expiresAfter})
 	})
@@ -1335,14 +1346,11 @@ func TestTopUpIsolatedOnlyMargin(t *testing.T) {
 		})
 	}
 
-	var captured SignedActionRequest
-	ex := newActionServerExchange(t, subAccountCredentials(), &captured, defaultActionResponse)
-	require.NoError(t, ex.TopUpIsolatedOnlyMargin(t.Context(), &TopUpIsolatedOnlyMarginRequest{Asset: 3, Leverage: 0.5}), "TopUpIsolatedOnlyMargin must not error")
-	assert.JSONEq(t, `{"type":"topUpIsolatedOnlyMargin","asset":3,"leverage":"0.5"}`, capturedAction(t, &captured), "TopUpIsolatedOnlyMargin should send the target leverage as a decimal string")
-	assert.Equal(t, testSubAccountAddress, captured.VaultAddress, "TopUpIsolatedOnlyMargin should act for the configured subaccount")
-	testRefusedAction(t, func(ctx context.Context, ex *Exchange, expiresAfter time.Time) error {
+	send := func(ctx context.Context, ex *Exchange, expiresAfter time.Time) error {
 		return ex.TopUpIsolatedOnlyMargin(ctx, &TopUpIsolatedOnlyMarginRequest{Asset: 3, Leverage: 0.5, ExpiresAfter: expiresAfter})
-	})
+	}
+	testActionSent(t, `{"type":"topUpIsolatedOnlyMargin","asset":3,"leverage":"0.5"}`, testSubAccountAddress, send)
+	testRefusedAction(t, send)
 
 	arg := &TopUpIsolatedOnlyMarginRequest{Asset: 3, Leverage: 1.5}
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
@@ -1402,11 +1410,8 @@ func TestSendAsset(t *testing.T) {
 	assert.Empty(t, captured.VaultAddress, "SendAsset should not send a vault address")
 
 	arg := &SendAssetRequest{Destination: testWithdrawalAddress, DestinationDEX: "spot", Token: currency.USDC, Amount: 10}
-	userSigned := newUserSignedTestExchange(t)
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, userSigned, mockTests, canManipulateRealOrders)
-	useFixtureNonce(userSigned)
-	if !mockTests || userSigned.HTTPRecording {
-		skipLiveUnlessAccountSigner(t, userSigned)
+	userSigned, live := newUserSignedActionTestExchange(t)
+	if live {
 		// Funds sent to the mock responses' placeholder would be lost, so the live test moves 1 USDC between the account's
 		// own perpetual and spot balances
 		arg.Destination, arg.Amount = liveAccountAddress(t, userSigned), 1
@@ -1561,11 +1566,8 @@ func TestSendToEVMWithData(t *testing.T) {
 
 	arg := valid
 	arg.Data = []byte{0xde, 0xad, 0xbe, 0xef}
-	userSigned := newUserSignedTestExchange(t)
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, userSigned, mockTests, canManipulateRealOrders)
-	useFixtureNonce(userSigned)
-	if !mockTests || userSigned.HTTPRecording {
-		skipLiveUnlessAccountSigner(t, userSigned)
+	userSigned, live := newUserSignedActionTestExchange(t)
+	if live {
 		// Hyperliquid passes the recipient to coreReceiveWithData on the token's linked contract, so only the tester can
 		// choose a recipient that is safe to receive the funds
 		if liveEVMDataRecipient == "" {
@@ -1597,53 +1599,23 @@ func TestSendCoreUSDC(t *testing.T) {
 			assert.ErrorIsf(t, err, tc.err, "SendCoreUSDC should reject a request with %s", tc.name)
 		})
 	}
-	// Summed at run time, as constants would sum exactly, so the sum carries its binary residue
-	tenth, fifth := 0.1, 0.2
-	for _, tc := range []struct {
-		name   string
-		amount float64
-		exp    string
-		err    string
-	}{
-		// Eight places of this amount would end in its binary residue, 0.00000001 short of the amount written
-		{name: "amount with its binary residue in eight places", amount: 100000000.1, exp: "100000000.1"},
-		{name: "amount with nine decimals", amount: 0.123456789, err: "invalid transfer amount: amount is not divisible by its step: 0.123456789 has more than 8 decimal places"},
-		{name: "sum with more than eight decimals", amount: tenth + fifth, err: "invalid transfer amount: amount is not divisible by its step: 0.30000000000000004 has more than 8 decimal places"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var captured SignedActionRequest
-			_, err := newActionServerExchange(t, signingCredentials(), &captured, defaultActionResponse).SendCoreUSDC(t.Context(), &SendCoreUSDCRequest{Destination: testWithdrawalAddress, Amount: tc.amount})
-			if tc.err != "" {
-				require.ErrorIsf(t, err, limits.ErrAmountExceedsStep, "SendCoreUSDC must refuse %v", tc.amount)
-				assert.EqualErrorf(t, err, tc.err, "SendCoreUSDC should say why it refuses %v", tc.amount)
-				assert.Zerof(t, captured, "SendCoreUSDC should send nothing for %v", tc.amount)
-				return
-			}
-			require.NoErrorf(t, err, "SendCoreUSDC must not error for %v", tc.amount)
-			action, ok := captured.Action.(map[string]any)
-			require.Truef(t, ok, "SendCoreUSDC must send an action object for %v", tc.amount)
-			assert.Equalf(t, tc.exp, action["amount"], "SendCoreUSDC should send %v as written", tc.amount)
-		})
-	}
-	_, err := newActionServerExchange(t, subAccountCredentials(), new(SignedActionRequest), defaultActionResponse).SendCoreUSDC(t.Context(), &SendCoreUSDCRequest{Destination: testWithdrawalAddress, Amount: 1})
-	require.ErrorIs(t, err, errSubAccountUnsupported, "SendCoreUSDC must reject a configured subaccount")
-
-	var captured SignedActionRequest
-	nonce, err := newActionServerExchange(t, signingCredentials(), &captured, defaultActionResponse).SendCoreUSDC(t.Context(), &SendCoreUSDCRequest{Destination: testWithdrawalAddress, Amount: 1.5})
-	require.NoError(t, err, "SendCoreUSDC must not error")
-	exp := `{"type":"usdSend","signatureChainId":"0x66eee","hyperliquidChain":"Mainnet","destination":"` + testWithdrawalAddress + `","amount":"1.5","time":` + strconv.FormatUint(nonce, 10) + `}`
-	assert.JSONEq(t, exp, capturedAction(t, &captured), "SendCoreUSDC should send the transfer with a time nonce")
+	testUSDCAmounts(t, signingCredentials(), "", "", func(t *testing.T, ex *Exchange, amount float64) error {
+		t.Helper()
+		_, err := ex.SendCoreUSDC(t.Context(), &SendCoreUSDCRequest{Destination: testWithdrawalAddress, Amount: amount})
+		return err
+	})
+	testAccountSignedAction(t, (*Exchange).SendCoreUSDC,
+		&SendCoreUSDCRequest{Destination: testWithdrawalAddress, Amount: 1},
+		&SendCoreUSDCRequest{Destination: testWithdrawalAddress, Amount: 1.5},
+		`{"type":"usdSend","signatureChainId":"0x66eee","hyperliquidChain":"Mainnet","destination":"`+testWithdrawalAddress+`","amount":"1.5","time":NONCE}`)
 
 	arg := &SendCoreUSDCRequest{Destination: testWithdrawalAddress, Amount: 25}
-	userSigned := newUserSignedTestExchange(t)
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, userSigned, mockTests, canManipulateRealOrders)
-	useFixtureNonce(userSigned)
-	if !mockTests || userSigned.HTTPRecording {
-		skipLiveUnlessAccountSigner(t, userSigned)
+	userSigned, live := newUserSignedActionTestExchange(t)
+	if live {
 		skipLiveWithoutTransferDestination(t)
 		arg = &SendCoreUSDCRequest{Destination: liveTransferDestination, Amount: 1}
 	}
-	nonce, err = userSigned.SendCoreUSDC(t.Context(), arg)
+	nonce, err := userSigned.SendCoreUSDC(t.Context(), arg)
 	require.NoError(t, err, "SendCoreUSDC must not error")
 	assertUserSignedNonce(t, userSigned, nonce)
 }
@@ -1670,27 +1642,21 @@ func TestSendCoreSpot(t *testing.T) {
 	_, err := e.SendCoreSpot(t.Context(), &SendCoreSpotRequest{Destination: testWithdrawalAddress, Amount: 1})
 	require.ErrorIs(t, err, errTransferTokenInvalid, "SendCoreSpot must reject an empty token")
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "SendCoreSpot must report the empty token")
-	_, err = newActionServerExchange(t, subAccountCredentials(), new(SignedActionRequest), defaultActionResponse).SendCoreSpot(t.Context(), &SendCoreSpotRequest{Destination: testWithdrawalAddress, Token: currency.HYPE, Amount: 1})
-	require.ErrorIs(t, err, errSubAccountUnsupported, "SendCoreSpot must reject a configured subaccount")
 	_, err = newActionServerExchange(t, signingCredentials(), new(SignedActionRequest), defaultActionResponse).SendCoreSpot(t.Context(), &SendCoreSpotRequest{Destination: testWithdrawalAddress, Token: currency.BTC, Amount: 1})
 	require.ErrorIs(t, err, errTransferTokenInvalid, "SendCoreSpot must reject an unknown token")
 
-	var captured SignedActionRequest
-	nonce, err := newActionServerExchange(t, signingCredentials(), &captured, defaultActionResponse).SendCoreSpot(t.Context(), &SendCoreSpotRequest{Destination: testWithdrawalAddress, Token: currency.HYPE, Amount: 1.5})
-	require.NoError(t, err, "SendCoreSpot must not error")
-	exp := `{"type":"spotSend","signatureChainId":"0x66eee","hyperliquidChain":"Mainnet","destination":"` + testWithdrawalAddress + `","token":"HYPE:0x0d01dc56dcaaca66ad901c959b4011ec","amount":"1.5","time":` + strconv.FormatUint(nonce, 10) + `}`
-	assert.JSONEq(t, exp, capturedAction(t, &captured), "SendCoreSpot should send the token by its NAME:TOKEN_ID identifier with a time nonce")
+	testAccountSignedAction(t, (*Exchange).SendCoreSpot,
+		&SendCoreSpotRequest{Destination: testWithdrawalAddress, Token: currency.HYPE, Amount: 1},
+		&SendCoreSpotRequest{Destination: testWithdrawalAddress, Token: currency.HYPE, Amount: 1.5},
+		`{"type":"spotSend","signatureChainId":"0x66eee","hyperliquidChain":"Mainnet","destination":"`+testWithdrawalAddress+`","token":"HYPE:0x0d01dc56dcaaca66ad901c959b4011ec","amount":"1.5","time":NONCE}`)
 
 	arg := &SendCoreSpotRequest{Destination: testWithdrawalAddress, Token: currency.HYPE, Amount: 2.5}
-	userSigned := newUserSignedTestExchange(t)
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, userSigned, mockTests, canManipulateRealOrders)
-	useFixtureNonce(userSigned)
-	if !mockTests || userSigned.HTTPRecording {
-		skipLiveUnlessAccountSigner(t, userSigned)
+	userSigned, live := newUserSignedActionTestExchange(t)
+	if live {
 		skipLiveWithoutTransferDestination(t)
 		arg = &SendCoreSpotRequest{Destination: liveTransferDestination, Token: currency.HYPE, Amount: 0.01}
 	}
-	nonce, err = userSigned.SendCoreSpot(t.Context(), arg)
+	nonce, err := userSigned.SendCoreSpot(t.Context(), arg)
 	require.NoError(t, err, "SendCoreSpot must not error")
 	assertUserSignedNonce(t, userSigned, nonce)
 }
@@ -1712,37 +1678,13 @@ func TestTransferUSDCBetweenSpotAndPerp(t *testing.T) {
 			assert.ErrorIsf(t, err, tc.err, "TransferUSDCBetweenSpotAndPerp should reject a request with %s", tc.name)
 		})
 	}
-	// Summed at run time, as constants would sum exactly, so the sum carries its binary residue
-	tenth, fifth := 0.1, 0.2
-	for _, tc := range []struct {
-		name        string
-		credentials *accounts.Credentials
-		amount      float64
-		exp         string
-		err         string
-	}{
-		// Eight places of this amount would end in its binary residue, 0.00000001 short of the amount written
-		{name: "amount with its binary residue in eight places", credentials: signingCredentials(), amount: 100000000.1, exp: "100000000.1"},
-		{name: "subaccount amount with its binary residue in eight places", credentials: subAccountCredentials(), amount: 100000000.1, exp: "100000000.1 subaccount:" + testSubAccountAddress},
-		{name: "amount with nine decimals", credentials: signingCredentials(), amount: 0.123456789, err: "invalid transfer amount: amount is not divisible by its step: 0.123456789 has more than 8 decimal places"},
-		{name: "sum with more than eight decimals", credentials: signingCredentials(), amount: tenth + fifth, err: "invalid transfer amount: amount is not divisible by its step: 0.30000000000000004 has more than 8 decimal places"},
-		{name: "subaccount sum with more than eight decimals", credentials: subAccountCredentials(), amount: tenth + fifth, err: "invalid transfer amount: amount is not divisible by its step: 0.30000000000000004 has more than 8 decimal places"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var captured SignedActionRequest
-			_, err := newActionServerExchange(t, tc.credentials, &captured, defaultActionResponse).TransferUSDCBetweenSpotAndPerp(t.Context(), &TransferUSDCBetweenSpotAndPerpRequest{Amount: tc.amount, ToPerpetual: true})
-			if tc.err != "" {
-				require.ErrorIsf(t, err, limits.ErrAmountExceedsStep, "TransferUSDCBetweenSpotAndPerp must refuse %v", tc.amount)
-				assert.EqualErrorf(t, err, tc.err, "TransferUSDCBetweenSpotAndPerp should say why it refuses %v", tc.amount)
-				assert.Zerof(t, captured, "TransferUSDCBetweenSpotAndPerp should send nothing for %v", tc.amount)
-				return
-			}
-			require.NoErrorf(t, err, "TransferUSDCBetweenSpotAndPerp must not error for %v", tc.amount)
-			action, ok := captured.Action.(map[string]any)
-			require.Truef(t, ok, "TransferUSDCBetweenSpotAndPerp must send an action object for %v", tc.amount)
-			assert.Equalf(t, tc.exp, action["amount"], "TransferUSDCBetweenSpotAndPerp should send %v as written", tc.amount)
-		})
+	transfer := func(t *testing.T, ex *Exchange, amount float64) error {
+		t.Helper()
+		_, err := ex.TransferUSDCBetweenSpotAndPerp(t.Context(), &TransferUSDCBetweenSpotAndPerpRequest{Amount: amount, ToPerpetual: true})
+		return err
 	}
+	testUSDCAmounts(t, signingCredentials(), "", "", transfer)
+	testUSDCAmounts(t, subAccountCredentials(), "subaccount ", " subaccount:"+testSubAccountAddress, transfer)
 	valid := &TransferUSDCBetweenSpotAndPerpRequest{Amount: 1}
 	_, err := newActionServerExchange(t, agentCredentials(), new(SignedActionRequest), defaultActionResponse).TransferUSDCBetweenSpotAndPerp(t.Context(), valid)
 	assert.ErrorIs(t, err, errUserSignedMasterRequired, "TransferUSDCBetweenSpotAndPerp should require the account's own key")
@@ -1757,11 +1699,8 @@ func TestTransferUSDCBetweenSpotAndPerp(t *testing.T) {
 	assert.JSONEq(t, exp, capturedAction(t, &captured), "TransferUSDCBetweenSpotAndPerp should name the subaccount in the amount")
 
 	arg := &TransferUSDCBetweenSpotAndPerpRequest{Amount: 100, ToPerpetual: true}
-	userSigned := newUserSignedTestExchange(t)
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, userSigned, mockTests, canManipulateRealOrders)
-	useFixtureNonce(userSigned)
-	if !mockTests || userSigned.HTTPRecording {
-		skipLiveUnlessAccountSigner(t, userSigned)
+	userSigned, live := newUserSignedActionTestExchange(t)
+	if live {
 		// The live test moves 1 USDC between the account's own perpetual and spot balances
 		arg = &TransferUSDCBetweenSpotAndPerpRequest{Amount: 1}
 	}
@@ -1774,23 +1713,14 @@ func TestDepositIntoStaking(t *testing.T) {
 	t.Parallel()
 	_, err := e.DepositIntoStaking(t.Context(), 0)
 	require.ErrorIs(t, err, errStakeAmountInvalid, "DepositIntoStaking must reject a zero amount")
-	_, err = newActionServerExchange(t, subAccountCredentials(), new(SignedActionRequest), defaultActionResponse).DepositIntoStaking(t.Context(), 1)
-	require.ErrorIs(t, err, errSubAccountUnsupported, "DepositIntoStaking must reject a configured subaccount")
-
-	var captured SignedActionRequest
-	nonce, err := newActionServerExchange(t, signingCredentials(), &captured, defaultActionResponse).DepositIntoStaking(t.Context(), 1)
-	require.NoError(t, err, "DepositIntoStaking must not error")
-	assert.JSONEq(t, `{"type":"cDeposit","signatureChainId":"0x66eee","hyperliquidChain":"Mainnet","wei":1,"nonce":`+strconv.FormatUint(nonce, 10)+`}`, capturedAction(t, &captured), "DepositIntoStaking should send the amount in wei")
+	testAccountSignedAction(t, (*Exchange).DepositIntoStaking, 1, 1, `{"type":"cDeposit","signatureChainId":"0x66eee","hyperliquidChain":"Mainnet","wei":1,"nonce":NONCE}`)
 
 	wei := uint64(100000000)
-	userSigned := newUserSignedTestExchange(t)
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, userSigned, mockTests, canManipulateRealOrders)
-	useFixtureNonce(userSigned)
-	if !mockTests || userSigned.HTTPRecording {
-		skipLiveUnlessAccountSigner(t, userSigned)
+	userSigned, live := newUserSignedActionTestExchange(t)
+	if live {
 		wei = 1000000
 	}
-	nonce, err = userSigned.DepositIntoStaking(t.Context(), wei)
+	nonce, err := userSigned.DepositIntoStaking(t.Context(), wei)
 	require.NoError(t, err, "DepositIntoStaking must not error")
 	assertUserSignedNonce(t, userSigned, nonce)
 }
@@ -1801,11 +1731,8 @@ func TestWithdrawFromStaking(t *testing.T) {
 	require.ErrorIs(t, err, errStakeAmountInvalid, "WithdrawFromStaking must reject a zero amount")
 
 	wei := uint64(50000000)
-	userSigned := newUserSignedTestExchange(t)
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, userSigned, mockTests, canManipulateRealOrders)
-	useFixtureNonce(userSigned)
-	if !mockTests || userSigned.HTTPRecording {
-		skipLiveUnlessAccountSigner(t, userSigned)
+	userSigned, live := newUserSignedActionTestExchange(t)
+	if live {
 		// Withdrawn HYPE passes through a 7 day unstaking queue before it reaches spot
 		wei = 1000000
 	}
@@ -1833,26 +1760,19 @@ func TestDelegateStake(t *testing.T) {
 			assert.ErrorIsf(t, err, tc.err, "DelegateStake should reject a request with %s", tc.name)
 		})
 	}
-	_, err := newActionServerExchange(t, subAccountCredentials(), new(SignedActionRequest), defaultActionResponse).DelegateStake(t.Context(), &DelegateStakeRequest{Validator: testValidatorAddress, AmountInWei: 1})
-	require.ErrorIs(t, err, errSubAccountUnsupported, "DelegateStake must reject a configured subaccount")
-
-	var captured SignedActionRequest
-	nonce, err := newActionServerExchange(t, signingCredentials(), &captured, defaultActionResponse).DelegateStake(t.Context(), &DelegateStakeRequest{Validator: "0X" + strings.ToUpper(testValidatorAddress[2:]), AmountInWei: 2, IsUndelegate: true})
-	require.NoError(t, err, "DelegateStake must not error")
-	exp := `{"type":"tokenDelegate","signatureChainId":"0x66eee","hyperliquidChain":"Mainnet","validator":"` + testValidatorAddress + `","wei":2,"isUndelegate":true,"nonce":` + strconv.FormatUint(nonce, 10) + `}`
-	assert.JSONEq(t, exp, capturedAction(t, &captured), "DelegateStake should send the lower-case validator")
+	testAccountSignedAction(t, (*Exchange).DelegateStake,
+		&DelegateStakeRequest{Validator: testValidatorAddress, AmountInWei: 1},
+		&DelegateStakeRequest{Validator: "0X" + strings.ToUpper(testValidatorAddress[2:]), AmountInWei: 2, IsUndelegate: true},
+		`{"type":"tokenDelegate","signatureChainId":"0x66eee","hyperliquidChain":"Mainnet","validator":"`+testValidatorAddress+`","wei":2,"isUndelegate":true,"nonce":NONCE}`)
 
 	arg := &DelegateStakeRequest{Validator: testValidatorAddress, AmountInWei: 100000000}
-	userSigned := newUserSignedTestExchange(t)
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, userSigned, mockTests, canManipulateRealOrders)
-	useFixtureNonce(userSigned)
-	if !mockTests || userSigned.HTTPRecording {
-		skipLiveUnlessAccountSigner(t, userSigned)
+	userSigned, live := newUserSignedActionTestExchange(t)
+	if live {
 		// The mock validator is a placeholder, so the live test delegates a little HYPE to a real validator, where it stays
 		// the account's own stake, locked for a day
 		arg = &DelegateStakeRequest{Validator: testFoundationValidatorAddress, AmountInWei: 1000000}
 	}
-	nonce, err = userSigned.DelegateStake(t.Context(), arg)
+	nonce, err := userSigned.DelegateStake(t.Context(), arg)
 	require.NoError(t, err, "DelegateStake must not error")
 	assertUserSignedNonce(t, userSigned, nonce)
 }
@@ -1880,14 +1800,11 @@ func TestTransferVaultUSDC(t *testing.T) {
 		})
 	}
 
-	var captured SignedActionRequest
-	ex := newActionServerExchange(t, subAccountCredentials(), &captured, defaultActionResponse)
-	require.NoError(t, ex.TransferVaultUSDC(t.Context(), &VaultTransferRequest{VaultAddress: testVaultAddress, AmountInMicroUSDC: 1000000}), "TransferVaultUSDC must not error")
-	assert.JSONEq(t, `{"type":"vaultTransfer","vaultAddress":"`+testVaultAddress+`","isDeposit":false,"usd":1000000}`, capturedAction(t, &captured), "TransferVaultUSDC should send the vault inside the action")
-	assert.Empty(t, captured.VaultAddress, "TransferVaultUSDC should not act for the configured subaccount")
-	testRefusedAction(t, func(ctx context.Context, ex *Exchange, expiresAfter time.Time) error {
+	send := func(ctx context.Context, ex *Exchange, expiresAfter time.Time) error {
 		return ex.TransferVaultUSDC(ctx, &VaultTransferRequest{VaultAddress: testVaultAddress, AmountInMicroUSDC: 1000000, ExpiresAfter: expiresAfter})
-	})
+	}
+	testActionSent(t, `{"type":"vaultTransfer","vaultAddress":"`+testVaultAddress+`","isDeposit":false,"usd":1000000}`, "", send)
+	testRefusedAction(t, send)
 
 	arg := &VaultTransferRequest{VaultAddress: testVaultAddress, IsDeposit: true, AmountInMicroUSDC: 5000000}
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
@@ -1921,12 +1838,10 @@ func TestTransferHIP3BackstopLiquidator(t *testing.T) {
 		})
 	}
 
-	var captured SignedActionRequest
-	ex := newActionServerExchange(t, subAccountCredentials(), &captured, defaultActionResponse)
-	require.ErrorIs(t, ex.TransferHIP3BackstopLiquidator(t.Context(), &HIP3LiquidatorTransferRequest{DEX: "abc", NotionalInMicroQuoteTokens: liquidatorTransferStep}), errTransferDEXInvalid, "TransferHIP3BackstopLiquidator must reject an unregistered DEX")
-	require.NoError(t, ex.TransferHIP3BackstopLiquidator(t.Context(), &HIP3LiquidatorTransferRequest{DEX: "xyz", NotionalInMicroQuoteTokens: 2 * liquidatorTransferStep}), "TransferHIP3BackstopLiquidator must not error")
-	assert.JSONEq(t, `{"type":"hip3LiquidatorTransfer","dex":"xyz","ntl":2000000000,"isDeposit":false}`, capturedAction(t, &captured), "TransferHIP3BackstopLiquidator should send the transfer")
-	assert.Empty(t, captured.VaultAddress, "TransferHIP3BackstopLiquidator should not act for the configured subaccount")
+	require.ErrorIs(t, newActionServerExchange(t, subAccountCredentials(), new(SignedActionRequest), defaultActionResponse).TransferHIP3BackstopLiquidator(t.Context(), &HIP3LiquidatorTransferRequest{DEX: "abc", NotionalInMicroQuoteTokens: liquidatorTransferStep}), errTransferDEXInvalid, "TransferHIP3BackstopLiquidator must reject an unregistered DEX")
+	testActionSent(t, `{"type":"hip3LiquidatorTransfer","dex":"xyz","ntl":2000000000,"isDeposit":false}`, "", func(ctx context.Context, ex *Exchange, expiresAfter time.Time) error {
+		return ex.TransferHIP3BackstopLiquidator(ctx, &HIP3LiquidatorTransferRequest{DEX: "xyz", NotionalInMicroQuoteTokens: 2 * liquidatorTransferStep, ExpiresAfter: expiresAfter})
+	})
 	testRefusedAction(t, func(ctx context.Context, ex *Exchange, expiresAfter time.Time) error {
 		return ex.TransferHIP3BackstopLiquidator(ctx, &HIP3LiquidatorTransferRequest{DEX: "xyz", NotionalInMicroQuoteTokens: liquidatorTransferStep, ExpiresAfter: expiresAfter})
 	})
@@ -1964,28 +1879,21 @@ func TestApproveAgent(t *testing.T) {
 			assert.ErrorIsf(t, err, tc.err, "ApproveAgent should reject a request with %s", tc.name)
 		})
 	}
-	_, err := newActionServerExchange(t, subAccountCredentials(), new(SignedActionRequest), defaultActionResponse).ApproveAgent(t.Context(), &ApproveAgentRequest{AgentAddress: testAgentAddress})
-	require.ErrorIs(t, err, errSubAccountUnsupported, "ApproveAgent must reject a configured subaccount")
-
-	var captured SignedActionRequest
 	validUntil := time.Now().Add(time.Hour)
-	nonce, err := newActionServerExchange(t, signingCredentials(), &captured, defaultActionResponse).ApproveAgent(t.Context(), &ApproveAgentRequest{AgentAddress: testAgentAddress, AgentName: strings.Repeat("é", maximumAgentNameLength), ValidUntil: validUntil})
-	require.NoError(t, err, "ApproveAgent must not error for an expiring agent")
-	exp := `{"type":"approveAgent","signatureChainId":"0x66eee","hyperliquidChain":"Mainnet","agentAddress":"` + testAgentAddress + `","agentName":"` + strings.Repeat("é", maximumAgentNameLength) + ` valid_until ` + strconv.FormatInt(validUntil.UnixMilli(), 10) + `","nonce":` + strconv.FormatUint(nonce, 10) + `}`
-	assert.JSONEq(t, exp, capturedAction(t, &captured), "ApproveAgent should append the expiry to the agent name")
+	testAccountSignedAction(t, (*Exchange).ApproveAgent,
+		&ApproveAgentRequest{AgentAddress: testAgentAddress},
+		&ApproveAgentRequest{AgentAddress: testAgentAddress, AgentName: strings.Repeat("é", maximumAgentNameLength), ValidUntil: validUntil},
+		`{"type":"approveAgent","signatureChainId":"0x66eee","hyperliquidChain":"Mainnet","agentAddress":"`+testAgentAddress+`","agentName":"`+strings.Repeat("é", maximumAgentNameLength)+` valid_until `+strconv.FormatInt(validUntil.UnixMilli(), 10)+`","nonce":NONCE}`)
 
 	arg := &ApproveAgentRequest{AgentAddress: testAgentAddress, AgentName: "gct"}
-	userSigned := newUserSignedTestExchange(t)
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, userSigned, mockTests, canManipulateRealOrders)
-	useFixtureNonce(userSigned)
-	if !mockTests || userSigned.HTTPRecording {
-		skipLiveUnlessAccountSigner(t, userSigned)
+	userSigned, live := newUserSignedActionTestExchange(t)
+	if live {
 		// testAgentAddress's private key is published, so the live test approves a fresh key nobody holds, under a fresh
 		// name and with a short expiry, which leaves the account's own API wallets in place
 		agent := newAgentAddress(t)
 		arg = &ApproveAgentRequest{AgentAddress: agent, AgentName: "gct" + agent[2:10], ValidUntil: time.Now().Add(time.Hour)}
 	}
-	nonce, err = userSigned.ApproveAgent(t.Context(), arg)
+	nonce, err := userSigned.ApproveAgent(t.Context(), arg)
 	require.NoError(t, err, "ApproveAgent must not error")
 	assertUserSignedNonce(t, userSigned, nonce)
 }
@@ -2008,24 +1916,17 @@ func TestApproveBuilderFee(t *testing.T) {
 			assert.ErrorIsf(t, err, tc.err, "ApproveBuilderFee should reject a request with %s", tc.name)
 		})
 	}
-	_, err := newActionServerExchange(t, subAccountCredentials(), new(SignedActionRequest), defaultActionResponse).ApproveBuilderFee(t.Context(), &ApproveBuilderFeeRequest{Builder: testBuilderAddress})
-	require.ErrorIs(t, err, errSubAccountUnsupported, "ApproveBuilderFee must reject a configured subaccount")
-
-	var captured SignedActionRequest
-	nonce, err := newActionServerExchange(t, signingCredentials(), &captured, defaultActionResponse).ApproveBuilderFee(t.Context(), &ApproveBuilderFeeRequest{Builder: testBuilderAddress, MaxFee: 1})
-	require.NoError(t, err, "ApproveBuilderFee must not error")
-	exp := `{"type":"approveBuilderFee","signatureChainId":"0x66eee","hyperliquidChain":"Mainnet","maxFeeRate":"0.001%","builder":"` + testBuilderAddress + `","nonce":` + strconv.FormatUint(nonce, 10) + `}`
-	assert.JSONEq(t, exp, capturedAction(t, &captured), "ApproveBuilderFee should send the rate as a percentage")
+	testAccountSignedAction(t, (*Exchange).ApproveBuilderFee,
+		&ApproveBuilderFeeRequest{Builder: testBuilderAddress},
+		&ApproveBuilderFeeRequest{Builder: testBuilderAddress, MaxFee: 1},
+		`{"type":"approveBuilderFee","signatureChainId":"0x66eee","hyperliquidChain":"Mainnet","maxFeeRate":"0.001%","builder":"`+testBuilderAddress+`","nonce":NONCE}`)
 
 	arg := &ApproveBuilderFeeRequest{Builder: testBuilderAddress, MaxFee: 10}
-	userSigned := newUserSignedTestExchange(t)
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, userSigned, mockTests, canManipulateRealOrders)
-	useFixtureNonce(userSigned)
-	if !mockTests || userSigned.HTTPRecording {
-		skipLiveUnlessAccountSigner(t, userSigned)
+	userSigned, live := newUserSignedActionTestExchange(t)
+	if live {
 		arg = liveApprovedBuilderFee(t, userSigned)
 	}
-	nonce, err = userSigned.ApproveBuilderFee(t.Context(), arg)
+	nonce, err := userSigned.ApproveBuilderFee(t.Context(), arg)
 	require.NoError(t, err, "ApproveBuilderFee must not error")
 	assertUserSignedNonce(t, userSigned, nonce)
 }
@@ -2147,13 +2048,7 @@ func TestCancelTWAPOrder(t *testing.T) {
 	})
 	t.Run("a TWAP order Hyperliquid does not know", func(t *testing.T) {
 		t.Parallel()
-		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-		ex, captured := e, new(SignedActionRequest)
-		if mockTests {
-			ex = newActionServerExchange(t, signingCredentials(), captured, `{"status":"ok","response":{"type":"twapCancel","data":{"status":{"error":"`+unknownTWAPRefusal+`"}}}}`)
-		} else {
-			skipLiveWithoutPrivateKey(t, e)
-		}
+		ex, captured := newRefusingActionTestExchange(t, `{"status":"ok","response":{"type":"twapCancel","data":{"status":{"error":"`+unknownTWAPRefusal+`"}}}}`)
 		err := ex.CancelTWAPOrder(t.Context(), &TWAPCancelRequest{Asset: 0, TWAPID: 1})
 		require.ErrorIs(t, err, errActionResponse, "CancelTWAPOrder must return Hyperliquid's refusal")
 		assertRefusedFor(t, []string{err.Error()}, []string{unknownTWAPRefusal}, "CancelTWAPOrder")
@@ -2260,19 +2155,17 @@ func TestReserveRequestWeight(t *testing.T) {
 		})
 	}
 
-	var captured SignedActionRequest
-	require.NoError(t, newActionServerExchange(t, subAccountCredentials(), &captured, defaultActionResponse).ReserveRequestWeight(t.Context(), &ReserveRequestWeightRequest{Weight: 10}), "ReserveRequestWeight must not error")
-	assert.JSONEq(t, `{"type":"reserveRequestWeight","weight":10}`, capturedAction(t, &captured), "ReserveRequestWeight should omit an unset destination")
-	assert.Empty(t, captured.VaultAddress, "ReserveRequestWeight should not act for the configured subaccount")
+	send := func(ctx context.Context, ex *Exchange, expiresAfter time.Time) error {
+		return ex.ReserveRequestWeight(ctx, &ReserveRequestWeightRequest{Weight: 10, ExpiresAfter: expiresAfter})
+	}
+	testActionSent(t, `{"type":"reserveRequestWeight","weight":10}`, "", send)
+	testRefusedAction(t, send)
 	t.Run("weight for another user", func(t *testing.T) {
 		t.Parallel()
 		var captured SignedActionRequest
 		ex := newActionServerExchange(t, signingCredentials(), &captured, defaultActionResponse)
 		require.NoError(t, ex.ReserveRequestWeight(t.Context(), &ReserveRequestWeightRequest{Weight: 10, Destination: testWithdrawalAddress}), "ReserveRequestWeight must not error")
 		assert.JSONEq(t, `{"type":"reserveRequestWeight","weight":10,"destination":"`+testWithdrawalAddress+`"}`, capturedAction(t, &captured), "ReserveRequestWeight should send the user it pays for")
-	})
-	testRefusedAction(t, func(ctx context.Context, ex *Exchange, expiresAfter time.Time) error {
-		return ex.ReserveRequestWeight(ctx, &ReserveRequestWeightRequest{Weight: 10, ExpiresAfter: expiresAfter})
 	})
 
 	arg := &ReserveRequestWeightRequest{Weight: 1000, Destination: testWithdrawalAddress}
@@ -2372,11 +2265,8 @@ func TestSetUserAbstraction(t *testing.T) {
 	assert.JSONEq(t, exp, capturedAction(t, &captured), "SetUserAbstraction should default to the configured subaccount")
 
 	arg := &SetUserAbstractionRequest{Abstraction: AccountAbstractionUnifiedAccount}
-	userSigned := newUserSignedTestExchange(t)
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, userSigned, mockTests, canManipulateRealOrders)
-	useFixtureNonce(userSigned)
-	if !mockTests || userSigned.HTTPRecording {
-		skipLiveUnlessAccountSigner(t, userSigned)
+	userSigned, live := newUserSignedActionTestExchange(t)
+	if live {
 		// Setting the account's current mode leaves it as it was
 		arg.Abstraction = liveSettableAbstraction(t, userSigned)
 	}
@@ -2425,15 +2315,11 @@ func TestSplitOutcome(t *testing.T) {
 		})
 	}
 
-	var captured SignedActionRequest
-	expiresAfter := time.Now().Add(time.Hour)
-	require.NoError(t, newActionServerExchange(t, subAccountCredentials(), &captured, defaultActionResponse).SplitOutcome(t.Context(), &SplitOutcomeRequest{Outcome: 3, Amount: 4, ExpiresAfter: expiresAfter}), "SplitOutcome must not error")
-	assert.JSONEq(t, `{"type":"userOutcome","splitOutcome":{"outcome":3,"amount":"4"}}`, capturedAction(t, &captured), "SplitOutcome should send the split")
-	assert.Empty(t, captured.VaultAddress, "SplitOutcome should not act for the configured subaccount")
-	assert.Equal(t, new(uint64(expiresAfter.UnixMilli())), captured.ExpiresAfter, "SplitOutcome should send the expiry")
-	testRefusedAction(t, func(ctx context.Context, ex *Exchange, expiresAfter time.Time) error {
+	send := func(ctx context.Context, ex *Exchange, expiresAfter time.Time) error {
 		return ex.SplitOutcome(ctx, &SplitOutcomeRequest{Outcome: 3, Amount: 4, ExpiresAfter: expiresAfter})
-	})
+	}
+	testActionSent(t, `{"type":"userOutcome","splitOutcome":{"outcome":3,"amount":"4"}}`, "", send)
+	testRefusedAction(t, send)
 
 	outcome := uint64(9015)
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
@@ -2453,21 +2339,17 @@ func TestMergeOutcome(t *testing.T) {
 	require.ErrorIs(t, e.MergeOutcome(t.Context(), nil), common.ErrNilPointer, "MergeOutcome must reject a nil request")
 	assert.ErrorIs(t, e.MergeOutcome(t.Context(), &MergeOutcomeRequest{Amount: -1}), errOutcomeAmountInvalid, "MergeOutcome should reject a negative amount")
 
-	var captured SignedActionRequest
-	expiresAfter := time.Now().Add(time.Hour)
-	require.NoError(t, newActionServerExchange(t, subAccountCredentials(), &captured, defaultActionResponse).MergeOutcome(t.Context(), &MergeOutcomeRequest{Outcome: 1, ExpiresAfter: expiresAfter}), "MergeOutcome must not error")
-	assert.JSONEq(t, `{"type":"userOutcome","mergeOutcome":{"outcome":1,"amount":null}}`, capturedAction(t, &captured), "MergeOutcome should send a null amount to merge the maximum")
-	assert.Empty(t, captured.VaultAddress, "MergeOutcome should not act for the configured subaccount")
-	assert.Equal(t, new(uint64(expiresAfter.UnixMilli())), captured.ExpiresAfter, "MergeOutcome should send the expiry")
+	send := func(ctx context.Context, ex *Exchange, expiresAfter time.Time) error {
+		return ex.MergeOutcome(ctx, &MergeOutcomeRequest{Outcome: 1, ExpiresAfter: expiresAfter})
+	}
+	testActionSent(t, `{"type":"userOutcome","mergeOutcome":{"outcome":1,"amount":null}}`, "", send)
+	testRefusedAction(t, send)
 	t.Run("a set amount", func(t *testing.T) {
 		t.Parallel()
 		var captured SignedActionRequest
 		ex := newActionServerExchange(t, signingCredentials(), &captured, defaultActionResponse)
 		require.NoError(t, ex.MergeOutcome(t.Context(), &MergeOutcomeRequest{Outcome: 1, Amount: 4}), "MergeOutcome must not error")
 		assert.JSONEq(t, `{"type":"userOutcome","mergeOutcome":{"outcome":1,"amount":"4"}}`, capturedAction(t, &captured), "MergeOutcome should send the amount to merge")
-	})
-	testRefusedAction(t, func(ctx context.Context, ex *Exchange, expiresAfter time.Time) error {
-		return ex.MergeOutcome(ctx, &MergeOutcomeRequest{Outcome: 1, ExpiresAfter: expiresAfter})
 	})
 
 	arg := &MergeOutcomeRequest{Outcome: 9015}
@@ -2487,15 +2369,11 @@ func TestMergeQuestion(t *testing.T) {
 	require.ErrorIs(t, e.MergeQuestion(t.Context(), nil), common.ErrNilPointer, "MergeQuestion must reject a nil request")
 	assert.ErrorIs(t, e.MergeQuestion(t.Context(), &MergeQuestionRequest{Amount: -1}), errOutcomeAmountInvalid, "MergeQuestion should reject a negative amount")
 
-	var captured SignedActionRequest
-	expiresAfter := time.Now().Add(time.Hour)
-	require.NoError(t, newActionServerExchange(t, subAccountCredentials(), &captured, defaultActionResponse).MergeQuestion(t.Context(), &MergeQuestionRequest{Question: 2, Amount: 3, ExpiresAfter: expiresAfter}), "MergeQuestion must not error")
-	assert.JSONEq(t, `{"type":"userOutcome","mergeQuestion":{"question":2,"amount":"3"}}`, capturedAction(t, &captured), "MergeQuestion should send the merge")
-	assert.Empty(t, captured.VaultAddress, "MergeQuestion should not act for the configured subaccount")
-	assert.Equal(t, new(uint64(expiresAfter.UnixMilli())), captured.ExpiresAfter, "MergeQuestion should send the expiry")
-	testRefusedAction(t, func(ctx context.Context, ex *Exchange, expiresAfter time.Time) error {
+	send := func(ctx context.Context, ex *Exchange, expiresAfter time.Time) error {
 		return ex.MergeQuestion(ctx, &MergeQuestionRequest{Question: 2, Amount: 3, ExpiresAfter: expiresAfter})
-	})
+	}
+	testActionSent(t, `{"type":"userOutcome","mergeQuestion":{"question":2,"amount":"3"}}`, "", send)
+	testRefusedAction(t, send)
 
 	arg := &MergeQuestionRequest{Question: 198, Amount: 5}
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
@@ -2521,15 +2399,11 @@ func TestNegateOutcome(t *testing.T) {
 		})
 	}
 
-	var captured SignedActionRequest
-	expiresAfter := time.Now().Add(time.Hour)
-	require.NoError(t, newActionServerExchange(t, subAccountCredentials(), &captured, defaultActionResponse).NegateOutcome(t.Context(), &NegateOutcomeRequest{Question: 5, Outcome: 6, Amount: 7, ExpiresAfter: expiresAfter}), "NegateOutcome must not error")
-	assert.JSONEq(t, `{"type":"userOutcome","negateOutcome":{"question":5,"outcome":6,"amount":"7"}}`, capturedAction(t, &captured), "NegateOutcome should send the negation")
-	assert.Empty(t, captured.VaultAddress, "NegateOutcome should not act for the configured subaccount")
-	assert.Equal(t, new(uint64(expiresAfter.UnixMilli())), captured.ExpiresAfter, "NegateOutcome should send the expiry")
-	testRefusedAction(t, func(ctx context.Context, ex *Exchange, expiresAfter time.Time) error {
+	send := func(ctx context.Context, ex *Exchange, expiresAfter time.Time) error {
 		return ex.NegateOutcome(ctx, &NegateOutcomeRequest{Question: 5, Outcome: 6, Amount: 7, ExpiresAfter: expiresAfter})
-	})
+	}
+	testActionSent(t, `{"type":"userOutcome","negateOutcome":{"question":5,"outcome":6,"amount":"7"}}`, "", send)
+	testRefusedAction(t, send)
 
 	arg := &NegateOutcomeRequest{Question: 198, Outcome: 1473, Amount: 2}
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
@@ -2589,10 +2463,9 @@ func TestBidGossipPriority(t *testing.T) {
 		})
 	}
 
-	var captured SignedActionRequest
-	require.NoError(t, newActionServerExchange(t, subAccountCredentials(), &captured, defaultActionResponse).BidGossipPriority(t.Context(), &GossipPriorityBidRequest{IP: netip.MustParseAddr("::ffff:1.2.3.4"), MaxGasInWei: 100000000}), "BidGossipPriority must not error")
-	assert.JSONEq(t, `{"type":"gossipPriorityBid","slotId":0,"ip":"1.2.3.4","maxGas":100000000}`, capturedAction(t, &captured), "BidGossipPriority should send an IPv4-mapped address as IPv4")
-	assert.Empty(t, captured.VaultAddress, "BidGossipPriority should not act for the configured subaccount")
+	testActionSent(t, `{"type":"gossipPriorityBid","slotId":0,"ip":"1.2.3.4","maxGas":100000000}`, "", func(ctx context.Context, ex *Exchange, expiresAfter time.Time) error {
+		return ex.BidGossipPriority(ctx, &GossipPriorityBidRequest{IP: netip.MustParseAddr("::ffff:1.2.3.4"), MaxGasInWei: 100000000, ExpiresAfter: expiresAfter})
+	})
 	t.Run("the third slot", func(t *testing.T) {
 		t.Parallel()
 		var thirdSlot SignedActionRequest
@@ -2789,29 +2662,35 @@ func TestParseActionStatus(t *testing.T) {
 	assert.Equal(t, &TWAPOrderStatusResponse{Running: &TWAPRunningStatus{TWAPID: 2}}, status, "parseActionStatus should decode the status")
 }
 
+// testDecoding decodes each valid document as the value beside it, and has each invalid one refused with err
+func testDecoding[T any](t *testing.T, valid map[string]T, invalid []string, err error) {
+	t.Helper()
+	for data, exp := range valid {
+		t.Run(subtestName(data), func(t *testing.T) {
+			t.Parallel()
+			var decoded T
+			require.NoErrorf(t, json.Unmarshal([]byte(data), &decoded), "Unmarshal must not error for %s", data)
+			assert.Equalf(t, exp, decoded, "Unmarshal should decode %s", data)
+		})
+	}
+	for _, data := range invalid {
+		t.Run(subtestName(data), func(t *testing.T) {
+			t.Parallel()
+			var decoded T
+			assert.ErrorIsf(t, json.Unmarshal([]byte(data), &decoded), err, "Unmarshal should reject %s", data)
+		})
+	}
+}
+
 func TestOrderActionStatusResponseUnmarshalJSON(t *testing.T) {
 	t.Parallel()
-	for data, exp := range map[string]OrderActionStatusResponse{
+	testDecoding(t, map[string]OrderActionStatusResponse{
 		`"waitingForFill"`:    {Waiting: orderStatusWaitingForFill},
 		`"waitingForTrigger"`: {Waiting: orderStatusWaitingForTrigger},
 		`{"resting":{"oid":1,"cloid":"` + testClientOrderID + `"}}`:                                  {Resting: &RestingOrderStatus{OrderID: 1, ClientOrderID: testClientOrderID}},
 		`{"filled":{"totalSz":"0.02","avgPx":"1891.4","oid":2,"cloid":"` + testClientOrderID + `"}}`: {Filled: &FilledOrderStatus{TotalSize: 0.02, AveragePrice: 1891.4, OrderID: 2, ClientOrderID: testClientOrderID}},
 		`{"error":"Order must have minimum value of $10."}`:                                          {Error: "Order must have minimum value of $10."},
-	} {
-		t.Run(subtestName(data), func(t *testing.T) {
-			t.Parallel()
-			var status OrderActionStatusResponse
-			require.NoErrorf(t, json.Unmarshal([]byte(data), &status), "Unmarshal must not error for %s", data)
-			assert.Equalf(t, exp, status, "OrderActionStatus should decode %s", data)
-		})
-	}
-	for _, data := range []string{`"unknown"`, `{}`, `{"resting":{"oid":0}}`, `{"filled":{"oid":0}}`, `{"resting":{"oid":1},"error":"e"}`} {
-		t.Run(subtestName(data), func(t *testing.T) {
-			t.Parallel()
-			var status OrderActionStatusResponse
-			assert.ErrorIsf(t, json.Unmarshal([]byte(data), &status), errActionStatusMalformed, "OrderActionStatus should reject %s", data)
-		})
-	}
+	}, []string{`"unknown"`, `{}`, `{"resting":{"oid":0}}`, `{"filled":{"oid":0}}`, `{"resting":{"oid":1},"error":"e"}`}, errActionStatusMalformed)
 	// Unmarshal rejects an unterminated string before calling the method, so the method is called directly
 	assert.Error(t, new(OrderActionStatusResponse).UnmarshalJSON([]byte(`"`)), "OrderActionStatus should reject an unterminated status string")
 	var status OrderActionStatusResponse
@@ -2840,24 +2719,10 @@ func TestCancelActionStatusResponseUnmarshalJSON(t *testing.T) {
 
 func TestTWAPOrderStatusResponseUnmarshalJSON(t *testing.T) {
 	t.Parallel()
-	for data, exp := range map[string]TWAPOrderStatusResponse{
+	testDecoding(t, map[string]TWAPOrderStatusResponse{
 		`{"running":{"twapId":77738308}}`:             {Running: &TWAPRunningStatus{TWAPID: 77738308}},
 		`{"error":"Invalid TWAP duration: 1 min(s)"}`: {Error: "Invalid TWAP duration: 1 min(s)"},
-	} {
-		t.Run(subtestName(data), func(t *testing.T) {
-			t.Parallel()
-			var status TWAPOrderStatusResponse
-			require.NoErrorf(t, json.Unmarshal([]byte(data), &status), "Unmarshal must not error for %s", data)
-			assert.Equalf(t, exp, status, "TWAPOrderStatus should decode %s", data)
-		})
-	}
-	for _, data := range []string{`{}`, `{"running":{"twapId":0}}`, `{"running":{"twapId":1},"error":"e"}`} {
-		t.Run(subtestName(data), func(t *testing.T) {
-			t.Parallel()
-			var status TWAPOrderStatusResponse
-			assert.ErrorIsf(t, json.Unmarshal([]byte(data), &status), errActionStatusMalformed, "TWAPOrderStatus should reject %s", data)
-		})
-	}
+	}, []string{`{}`, `{"running":{"twapId":0}}`, `{"running":{"twapId":1},"error":"e"}`}, errActionStatusMalformed)
 	var status TWAPOrderStatusResponse
 	assert.Error(t, json.Unmarshal([]byte(`[]`), &status), "TWAPOrderStatus should reject an array")
 }

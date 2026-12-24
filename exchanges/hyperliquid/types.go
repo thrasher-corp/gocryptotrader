@@ -582,10 +582,11 @@ type UserFeesResponse struct {
 	// Trial's shape is undocumented; Hyperliquid has only been seen sending null
 	Trial json.RawMessage `json:"trial"`
 	// TokenToFeeTrialEscrow lists every token with an escrowed fee trial amount
-	TokenToFeeTrialEscrow       []TokenAmount       `json:"tokenToFeeTrialEscrow"`
-	NextTrialAvailableTimestamp types.Time          `json:"nextTrialAvailableTimestamp"`
-	StakingLink                 *StakingLink        `json:"stakingLink"`
-	ActiveStakingDiscount       StakingDiscountTier `json:"activeStakingDiscount"`
+	TokenToFeeTrialEscrow []TokenAmount `json:"tokenToFeeTrialEscrow"`
+	// LastFinishedTrial's shape is undocumented; Hyperliquid has only been seen sending null
+	LastFinishedTrial     json.RawMessage     `json:"lastFinishedTrial"`
+	StakingLink           *StakingLink        `json:"stakingLink"`
+	ActiveStakingDiscount StakingDiscountTier `json:"activeStakingDiscount"`
 }
 
 // DailyUserVolume contains an account's taker and maker volume for one day, alongside the exchange's total volume

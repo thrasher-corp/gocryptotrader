@@ -2,7 +2,6 @@ package hyperliquid
 
 import (
 	"math"
-	"net/http"
 	"testing"
 	"time"
 
@@ -368,13 +367,10 @@ func TestGetSettledOutcome(t *testing.T) {
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetSettledOutcome should return the request failure")
 
 	var body map[string]any
-	ex := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&body), "Decoding the info request should not error") {
-			return
-		}
-		_, err := w.Write([]byte(`null`))
-		assert.NoError(t, err, "Writing the response should not error")
-	}))
+	ex := newInfoAnswerExchange(t, func(sent *map[string]any) string {
+		body = *sent
+		return `null`
+	})
 	_, err = ex.GetSettledOutcome(t.Context(), 0)
 	assert.ErrorIs(t, err, common.ErrNoResponse, "GetSettledOutcome should report an unsettled outcome's null response")
 	assert.Equal(t, map[string]any{"type": "settledOutcome", "outcome": float64(0)}, body, "GetSettledOutcome should send outcome 0, which Hyperliquid requires")
@@ -505,41 +501,19 @@ func TestExistingTokenBalanceUnmarshalJSON(t *testing.T) {
 
 func TestQuestionStateUnmarshalJSON(t *testing.T) {
 	t.Parallel()
-	for data, exp := range map[string]QuestionState{
+	testDecoding(t, map[string]QuestionState{
 		`{"active":823}`:  {Question: 823, State: QuestionStateActive},
 		`{"settled":390}`: {Question: 390, State: QuestionStateSettled},
-	} {
-		t.Run(subtestName(data), func(t *testing.T) {
-			t.Parallel()
-			var state QuestionState
-			require.NoErrorf(t, json.Unmarshal([]byte(data), &state), "Unmarshal must not error for %s", data)
-			assert.Equalf(t, exp, state, "QuestionState should decode %s", data)
-		})
-	}
-	for _, data := range []string{`{}`, `{"active":1,"settled":2}`, `[]`, `{"active":"1"}`} {
-		t.Run(subtestName(data), func(t *testing.T) {
-			t.Parallel()
-			var state QuestionState
-			assert.ErrorIsf(t, json.Unmarshal([]byte(data), &state), errInvalidQuestionState, "QuestionState should reject %s", data)
-		})
-	}
+	}, []string{`{}`, `{"active":1,"settled":2}`, `[]`, `{"active":"1"}`}, errInvalidQuestionState)
 }
 
 func TestOutcomeTemplateRoleUnmarshalJSON(t *testing.T) {
 	t.Parallel()
-	for data, exp := range map[string]OutcomeTemplateRole{
+	testDecoding(t, map[string]OutcomeTemplateRole{
 		`"question"`: {Question: true},
 		`{"standaloneOutcome":{"sideNames":["{shortNameA}","{shortNameB}"]}}`: {StandaloneOutcome: &StandaloneOutcomeRole{SideNames: []string{"{shortNameA}", "{shortNameB}"}}},
 		`{"questionOutcome":{"parent":"sportsTournamentWinner"}}`:             {QuestionOutcome: &QuestionOutcomeRole{Parent: "sportsTournamentWinner"}},
-	} {
-		t.Run(subtestName(data), func(t *testing.T) {
-			t.Parallel()
-			var role OutcomeTemplateRole
-			require.NoErrorf(t, json.Unmarshal([]byte(data), &role), "Unmarshal must not error for %s", data)
-			assert.Equalf(t, exp, role, "OutcomeTemplateRole should decode %s", data)
-		})
-	}
-	for _, data := range []string{
+	}, []string{
 		`"standaloneOutcome"`,
 		`null`,
 		`1`,
@@ -550,13 +524,7 @@ func TestOutcomeTemplateRoleUnmarshalJSON(t *testing.T) {
 		`{"questionOutcome":"sportsTournamentWinner"}`,
 		`{"standaloneOutcome":{"sideNames":["Yes","No"]},"questionOutcome":{"parent":"sportsTournamentWinner"}}`,
 		`{"standaloneOutcome":{"sideNames":["Yes","No"]},"unknown":{}}`,
-	} {
-		t.Run(subtestName(data), func(t *testing.T) {
-			t.Parallel()
-			var role OutcomeTemplateRole
-			assert.ErrorIsf(t, json.Unmarshal([]byte(data), &role), errInvalidOutcomeTemplateRole, "OutcomeTemplateRole should reject %s", data)
-		})
-	}
+	}, errInvalidOutcomeTemplateRole)
 }
 
 func TestOutcomeTemplateKeywordUnmarshalJSON(t *testing.T) {

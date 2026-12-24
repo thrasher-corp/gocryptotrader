@@ -1426,7 +1426,7 @@
         "1.5"
        ]
       ],
-      "nextTrialAvailableTimestamp": 1791360000000,
+      "lastFinishedTrial": null,
       "stakingLink": {
        "type": "tradingUser",
        "stakingUser": "0x0000000000000000000000000000000000000011"

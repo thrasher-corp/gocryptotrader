@@ -2,6 +2,7 @@ package hyperliquid
 
 import (
 	"cmp"
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -123,6 +124,30 @@ func newTestServerExchange(t *testing.T, handler http.Handler) *Exchange {
 	return ex
 }
 
+// infoUnavailable, returned to newInfoAnswerExchange, fails an info request as an unavailable server does
+const infoUnavailable = "unavailable"
+
+// newInfoAnswerExchange returns an exchange whose info requests answer receives decoded, replying with what it returns, or
+// refusing them for nothing
+func newInfoAnswerExchange[T any](t *testing.T, answer func(*T) string) *Exchange {
+	t.Helper()
+	return newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body T
+		if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&body), "Decoding the info request should not error") {
+			return
+		}
+		switch response := answer(&body); response {
+		case "":
+			http.Error(w, "unexpected info request", http.StatusBadRequest)
+		case infoUnavailable:
+			http.Error(w, response, http.StatusServiceUnavailable)
+		default:
+			_, err := w.Write([]byte(response))
+			assert.NoError(t, err, "Writing the response should not error")
+		}
+	}))
+}
+
 // newResponseServerExchange returns an exchange whose REST requests all receive one fixed response body
 func newResponseServerExchange(t *testing.T, body string) *Exchange {
 	t.Helper()
@@ -149,6 +174,17 @@ func subtestName(s string) string {
 		return "empty"
 	}
 	return s
+}
+
+// testCoinRequired checks that send refuses an empty and a blank coin
+func testCoinRequired(t *testing.T, send func(ctx context.Context, coin string) error) {
+	t.Helper()
+	for _, tc := range []struct{ name, coin string }{{"no coin", ""}, {"a blank coin", " "}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.ErrorIs(t, send(t.Context(), tc.coin), errCoinRequired, "The request should require a coin")
+		})
+	}
 }
 
 // testOpenOrder is the open order the mock responses return for testTraderAddress
@@ -310,6 +346,52 @@ func TestSendHTTPRequest(t *testing.T) {
 				assert.ErrorIs(t, err, tc.err, "SendHTTPRequest should return the expected error")
 			}
 			assert.Equal(t, tc.exp, tc.result, "SendHTTPRequest should leave the expected result")
+		})
+	}
+}
+
+func TestSendUserInfoRequest(t *testing.T) {
+	t.Parallel()
+	exp := InfoRequest{Type: "openOrders", DEX: "xyz", Coin: "BTC", User: testAccountAddress, OrderID: "id", StartTime: 1, EndTime: 2, AggregateByTime: true, Builder: "builder"}
+	ex := newInfoAnswerExchange(t, func(body *InfoRequest) string {
+		assert.Equal(t, &exp, body, "sendUserInfoRequest should send the payload with its address normalised")
+		return `[{"coin":"BTC"}]`
+	})
+
+	t.Run("sent with its address normalised", func(t *testing.T) {
+		t.Parallel()
+		payload := exp
+		payload.User = strings.ToUpper(exp.User)
+		var result []BasicOrderResponse
+		require.NoError(t, ex.sendUserInfoRequest(t.Context(), infoStandardEPL, &payload, &result), "sendUserInfoRequest must not error")
+		assert.Equal(t, exp, payload, "sendUserInfoRequest should normalise the payload's address in place")
+		assert.Equal(t, []BasicOrderResponse{{Coin: "BTC"}}, result, "sendUserInfoRequest should decode the response")
+	})
+
+	for _, tc := range []struct {
+		name      string
+		ex        *Exchange
+		limit     request.EndpointLimit
+		user      string
+		cancelled bool
+		err       error
+	}{
+		{name: "empty address", ex: ex, limit: infoStandardEPL, err: errInvalidAddress},
+		{name: "blank address", ex: ex, limit: infoStandardEPL, user: " ", err: errInvalidAddress},
+		{name: "invalid address", ex: ex, limit: infoStandardEPL, user: "invalid", err: errInvalidAddress},
+		{name: "undefined rate limit", ex: ex, limit: request.Unset, user: testAccountAddress, err: common.ErrNilPointer},
+		{name: "unavailable server", ex: newUnavailableServerExchange(t), limit: infoStandardEPL, user: testAccountAddress, err: request.ErrBadStatus},
+		{name: "cancelled context", ex: ex, limit: infoStandardEPL, user: testAccountAddress, cancelled: true, err: context.Canceled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if tc.cancelled {
+				cancel()
+			}
+			err := tc.ex.sendUserInfoRequest(ctx, tc.limit, &InfoRequest{Type: "openOrders", User: tc.user, DEX: "xyz"}, new([]BasicOrderResponse))
+			assert.ErrorIs(t, err, tc.err, "sendUserInfoRequest should return the expected error")
 		})
 	}
 }
@@ -999,6 +1081,7 @@ func TestGetCandleSnapshot(t *testing.T) {
 	}{
 		{name: "nil", err: common.ErrNilPointer},
 		{name: "no coin", arg: &CandleSnapshotRequest{Interval: kline.OneHour, StartTime: start, EndTime: end}, err: errCoinRequired},
+		{name: "a blank coin", arg: &CandleSnapshotRequest{Coin: " ", Interval: kline.OneHour, StartTime: start, EndTime: end}, err: errCoinRequired},
 		{name: "an unsupported interval", arg: &CandleSnapshotRequest{Coin: "BTC", Interval: kline.TenMin, StartTime: start, EndTime: end}, err: kline.ErrUnsupportedInterval},
 		{name: "a start at the Unix epoch", arg: &CandleSnapshotRequest{Coin: "BTC", Interval: kline.OneHour, StartTime: time.Unix(0, 0), EndTime: end}, err: common.ErrDateUnset},
 		{name: "a start after the end", arg: &CandleSnapshotRequest{Coin: "BTC", Interval: kline.OneHour, StartTime: end, EndTime: start}, err: common.ErrStartAfterEnd},
@@ -1038,6 +1121,7 @@ func TestGetCandleSnapshot(t *testing.T) {
 	hour := time.Now().Truncate(time.Hour).Add(-100 * time.Hour)
 	_, err = limited.GetCandleSnapshot(t.Context(), &CandleSnapshotRequest{Coin: "BTC", Interval: kline.OneHour, StartTime: hour.Add(30 * time.Minute), EndTime: hour.Add(60 * time.Hour)})
 	require.NoError(t, err, "GetCandleSnapshot must weigh the candle holding the start of a range starting within an interval")
+	assert.JSONEq(t, `{"type":"candleSnapshot","req":{"coin":"BTC","interval":"1h","startTime":`+strconv.FormatInt(hour.Add(30*time.Minute).UnixMilli(), 10)+`,"endTime":`+strconv.FormatInt(hour.Add(60*time.Hour).UnixMilli(), 10)+`}}`, string(requestBody), "GetCandleSnapshot should send the end time it is given")
 
 	exp := []CandleResponse{
 		{OpenTime: milli(1791252000000), CloseTime: milli(1791255599999), Coin: "BTC", Interval: "1h", Open: 85641, Close: 85513, High: 85739, Low: 85433, Volume: 526.02537, NumberOfTrades: 7830},
@@ -1072,11 +1156,30 @@ func TestGetMaxBuilderFee(t *testing.T) {
 	_, err = e.GetMaxBuilderFee(t.Context(), testTraderAddress, "invalid")
 	require.ErrorIs(t, err, errInvalidAddress, "GetMaxBuilderFee must reject an invalid builder address")
 
-	result, err := e.GetMaxBuilderFee(t.Context(), testTraderAddress, "0x0000000000000000000000000000000000000016")
-	require.NoError(t, err, "GetMaxBuilderFee must not error")
-	if mockTests && !e.HTTPRecording {
-		assert.Equal(t, TenthsOfABasisPoint(1000), result, "GetMaxBuilderFee should return the approved fee in tenths of a basis point")
+	for _, tc := range []struct{ name, user, builder string }{
+		{name: "lower-case addresses", user: testTraderAddress, builder: "0x0000000000000000000000000000000000000016"},
+		{name: "upper-case addresses", user: strings.ToUpper(testTraderAddress), builder: "0X0000000000000000000000000000000000000016"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			result, err := e.GetMaxBuilderFee(t.Context(), tc.user, tc.builder)
+			require.NoError(t, err, "GetMaxBuilderFee must not error")
+			if mockTests && !e.HTTPRecording {
+				assert.Equal(t, TenthsOfABasisPoint(1000), result, "GetMaxBuilderFee should return the approved fee in tenths of a basis point")
+			}
+		})
 	}
+	// The recorded builder's address holds no letters
+	t.Run("an upper-case builder with letters", func(t *testing.T) {
+		t.Parallel()
+		ex := newInfoAnswerExchange(t, func(body *InfoRequest) string {
+			assert.Equal(t, &InfoRequest{Type: "maxBuilderFee", User: testTraderAddress, Builder: testVaultAddress}, body, "GetMaxBuilderFee should send both addresses in lower case")
+			return `1000`
+		})
+		result, err := ex.GetMaxBuilderFee(t.Context(), testTraderAddress, strings.ToUpper(testVaultAddress))
+		require.NoError(t, err, "GetMaxBuilderFee must not error")
+		assert.Equal(t, TenthsOfABasisPoint(1000), result, "GetMaxBuilderFee should return the fee answered")
+	})
 
 	_, err = newResponseServerExchange(t, `null`).GetMaxBuilderFee(t.Context(), testTraderAddress, "0x0000000000000000000000000000000000000016")
 	assert.ErrorIs(t, err, common.ErrNoResponse, "GetMaxBuilderFee should reject a null response")
@@ -1232,15 +1335,30 @@ func TestGetVaultDetails(t *testing.T) {
 		AlwaysCloseOnWithdraw: true,
 	}
 	// The requests after the loop call GetVaultDetails too, so the cases run in order before them
-	for _, user := range []string{"", testTraderAddress} {
-		t.Run(subtestName(user), func(t *testing.T) {
-			result, err := e.GetVaultDetails(t.Context(), testVaultAddress, user)
-			require.NoErrorf(t, err, "GetVaultDetails must not error for user %q", user)
+	for _, tc := range []struct{ name, vault, user string }{
+		{name: "no user", vault: testVaultAddress},
+		{name: "a user", vault: testVaultAddress, user: testTraderAddress},
+		{name: "an upper-case vault without a user", vault: strings.ToUpper(testVaultAddress)},
+		{name: "an upper-case user", vault: testVaultAddress, user: strings.ToUpper(testTraderAddress)},
+		{name: "upper-case addresses", vault: strings.ToUpper(testVaultAddress), user: strings.ToUpper(testTraderAddress)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result, err := e.GetVaultDetails(t.Context(), tc.vault, tc.user)
+			require.NoError(t, err, "GetVaultDetails must not error")
 			if mockTests && !e.HTTPRecording {
-				assert.Equalf(t, exp, result, "GetVaultDetails should decode every field for user %q", user)
+				assert.Equal(t, exp, result, "GetVaultDetails should decode every field")
 			} else {
-				assert.Equalf(t, testVaultAddress, result.VaultAddress, "GetVaultDetails should return the vault for user %q", user)
+				assert.Equal(t, testVaultAddress, result.VaultAddress, "GetVaultDetails should return the vault")
 			}
+
+			// The recorded reply is the same with a user and without one
+			ex := newInfoAnswerExchange(t, func(body *InfoRequest) string {
+				assert.Equal(t, &InfoRequest{Type: "vaultDetails", VaultAddress: testVaultAddress, User: strings.ToLower(tc.user)}, body, "GetVaultDetails should send both addresses in lower case")
+				return `{"name":"vault"}`
+			})
+			result, err = ex.GetVaultDetails(t.Context(), tc.vault, tc.user)
+			require.NoError(t, err, "GetVaultDetails must not error")
+			assert.Equal(t, &VaultDetailsResponse{Name: "vault"}, result, "GetVaultDetails should return the vault answered")
 		})
 	}
 
@@ -1425,16 +1543,16 @@ func TestGetUserFees(t *testing.T) {
 				ReferralDiscount:     0.04,
 				StakingDiscountTiers: []StakingDiscountTier{{BPSOfMaxSupply: 0.0001, Discount: 0.05}},
 			},
-			UserTakerFeeRate:            0.000315,
-			UserMakerFeeRate:            0.000105,
-			UserSpotTakerFeeRate:        0.00049,
-			UserSpotMakerFeeRate:        0.00028,
-			ActiveReferralDiscount:      0.04,
-			Trial:                       json.RawMessage(`null`),
-			TokenToFeeTrialEscrow:       []TokenAmount{{Amount: 1.5}},
-			NextTrialAvailableTimestamp: milli(1791360000000),
-			StakingLink:                 &StakingLink{Type: "tradingUser", StakingUser: "0x0000000000000000000000000000000000000011"},
-			ActiveStakingDiscount:       StakingDiscountTier{BPSOfMaxSupply: 4.7577998927, Discount: 0.3},
+			UserTakerFeeRate:       0.000315,
+			UserMakerFeeRate:       0.000105,
+			UserSpotTakerFeeRate:   0.00049,
+			UserSpotMakerFeeRate:   0.00028,
+			ActiveReferralDiscount: 0.04,
+			Trial:                  json.RawMessage(`null`),
+			TokenToFeeTrialEscrow:  []TokenAmount{{Amount: 1.5}},
+			LastFinishedTrial:      json.RawMessage(`null`),
+			StakingLink:            &StakingLink{Type: "tradingUser", StakingUser: "0x0000000000000000000000000000000000000011"},
+			ActiveStakingDiscount:  StakingDiscountTier{BPSOfMaxSupply: 4.7577998927, Discount: 0.3},
 		}
 		assert.Equal(t, exp, result, "GetUserFees should decode every field")
 	} else {
@@ -1607,13 +1725,10 @@ func TestGetBorrowLendReserveState(t *testing.T) {
 	}
 
 	var body map[string]any
-	captured := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&body), "Decoding the info request should not error") {
-			return
-		}
-		_, err := w.Write([]byte(`null`))
-		assert.NoError(t, err, "Writing the response should not error")
-	}))
+	captured := newInfoAnswerExchange(t, func(sent *map[string]any) string {
+		body = *sent
+		return `null`
+	})
 	_, err = captured.GetBorrowLendReserveState(t.Context(), 0)
 	assert.ErrorIs(t, err, common.ErrNoResponse, "GetBorrowLendReserveState should reject a null response")
 	assert.Equal(t, map[string]any{"type": "borrowLendReserveState", "token": float64(0)}, body, "GetBorrowLendReserveState should send token 0 rather than omit it")
@@ -1674,8 +1789,10 @@ func TestGetExchangeStatus(t *testing.T) {
 
 func TestGetRecentTradesForCoin(t *testing.T) {
 	t.Parallel()
-	_, err := e.GetRecentTradesForCoin(t.Context(), "")
-	require.ErrorIs(t, err, errCoinRequired, "GetRecentTradesForCoin must require a coin")
+	testCoinRequired(t, func(ctx context.Context, coin string) error {
+		_, err := e.GetRecentTradesForCoin(ctx, coin)
+		return err
+	})
 
 	result, err := e.GetRecentTradesForCoin(t.Context(), "BTC")
 	require.NoError(t, err, "GetRecentTradesForCoin must not error")
@@ -1764,12 +1881,10 @@ func TestGetUserTWAPSliceFillsByTime(t *testing.T) {
 	}
 	t.Run("a refused request", func(t *testing.T) {
 		t.Parallel()
-		ex := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			var body InfoRequest
-			assert.NoError(t, json.NewDecoder(r.Body).Decode(&body), "Decoding the info request should not error")
-			assert.Equal(t, InfoRequest{Type: "userTwapSliceFillsByTime", User: testTraderAddress, StartTime: uint64(start.UnixMilli()), EndTime: uint64(end.UnixMilli())}, body, "GetUserTWAPSliceFillsByTime should ask for the range given")
-			http.Error(w, "unavailable", http.StatusServiceUnavailable)
-		}))
+		ex := newInfoAnswerExchange(t, func(body *InfoRequest) string {
+			assert.Equal(t, &InfoRequest{Type: "userTwapSliceFillsByTime", User: testTraderAddress, StartTime: uint64(start.UnixMilli()), EndTime: uint64(end.UnixMilli())}, body, "GetUserTWAPSliceFillsByTime should ask for the range given")
+			return infoUnavailable
+		})
 		_, err := ex.GetUserTWAPSliceFillsByTime(t.Context(), &UserTWAPSliceFillsByTimeRequest{User: testTraderAddress, StartTime: start, EndTime: end})
 		assert.ErrorIs(t, err, request.ErrBadStatus, "GetUserTWAPSliceFillsByTime should return the request failure")
 	})

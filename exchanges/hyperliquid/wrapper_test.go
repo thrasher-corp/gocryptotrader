@@ -1,7 +1,9 @@
 package hyperliquid
 
 import (
+	"cmp"
 	"context"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"maps"
@@ -27,7 +29,6 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
-	"github.com/thrasher-corp/gocryptotrader/exchange/order/limits"
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
@@ -161,7 +162,8 @@ type balanceObserver struct {
 // GetCredentials records the stored USDC total, as Save requests credentials before it stores anything. A store
 // holding no balances is recorded as no USDC, since a reader then sees none
 func (o *balanceObserver) GetCredentials(ctx context.Context) (*accounts.Credentials, error) {
-	if balances, err := o.Accounts.CurrencyBalances(nil, asset.All); err == nil || errors.Is(err, accounts.ErrNoBalances) {
+	// Not nil, as an error's text would take a memory fault, which can end this binary on some Windows hosts (golang/go#81238)
+	if balances, err := o.Accounts.CurrencyBalances(new(accounts.Credentials), asset.All); err == nil || errors.Is(err, accounts.ErrNoBalances) {
 		o.usdcTotals = append(o.usdcTotals, balances[currency.USDC].Total)
 	}
 	return o.Exchange.GetCredentials(ctx)
@@ -195,7 +197,8 @@ func TestLogDefaultError(t *testing.T) {
 		{name: "a nil error"},
 		{name: "an error", err: assert.AnError, exp: []logtest.Line{{Header: "[ERROR]", SubLogger: "EXCHANGE", Message: assert.AnError.Error()}}},
 		{name: "several errors", err: several, exp: []logtest.Line{{Header: "[ERROR]", SubLogger: "EXCHANGE", Message: several.Error()}}},
-		{name: "a typed-nil error", err: (*os.PathError)(nil), exp: []logtest.Line{{Header: "[ERROR]", SubLogger: "EXCHANGE", Message: "<nil>"}}},
+		// A type whose nil panics without a memory fault, which can end this binary on some Windows hosts (golang/go#81238)
+		{name: "a typed-nil error", err: (*x509.SystemRootsError)(nil), exp: []logtest.Line{{Header: "[ERROR]", SubLogger: "EXCHANGE", Message: "<nil>"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			logged := logtest.Capture(t)
@@ -1024,19 +1027,14 @@ func TestLookupPairMapping(t *testing.T) {
 func TestFetchPairMapping(t *testing.T) {
 	t.Parallel()
 	var fetches atomic.Int32
-	ex := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body InfoRequest
-		if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&body), "Decoding the info request should not error") {
-			return
-		}
+	ex := newInfoAnswerExchange(t, func(body *InfoRequest) string {
 		fetches.Add(1)
 		response := `{"universe":[{"name":"BTC","szDecimals":5,"maxLeverage":40}]}`
 		if body.Type == "perpDexs" {
 			response = `[null]`
 		}
-		_, err := w.Write([]byte(response))
-		assert.NoError(t, err, "Writing the response should not error")
-	}))
+		return response
+	})
 	ex.setPairMappings(asset.PerpetualContract, []pairMapping{testPerpetualMapping})
 	mapping, err := ex.fetchPairMapping(t.Context(), perpetualPair, asset.PerpetualContract)
 	require.NoError(t, err, "fetchPairMapping must not error for a mapping cached while waiting")
@@ -1140,6 +1138,18 @@ func TestLoadPairMappings(t *testing.T) {
 		require.NoError(t, ex.loadPairMappings(t.Context()), "loadPairMappings must not error")
 		assert.True(t, ex.isDelistedPair(testDelistedMapping.pair, asset.PerpetualContract), "loadPairMappings should cache the delisted perpetual markets with the active ones")
 	})
+	// loadWhileFetching fetches a's pairs while loadPairMappings waits for its held reply, and returns the load's error
+	loadWhileFetching := func(t *testing.T, ex *Exchange, a asset.Item, held, release chan struct{}) error {
+		t.Helper()
+		loadErr, fetchErr := raceHeldReply(t, held, release,
+			func() error { return ex.loadPairMappings(t.Context()) },
+			func() error {
+				_, err := ex.FetchTradablePairs(t.Context(), a)
+				return err
+			})
+		require.NoError(t, fetchErr, "FetchTradablePairs must not error")
+		return loadErr
+	}
 	t.Run("spot markets a pair update caches while they load", func(t *testing.T) {
 		t.Parallel()
 		tokens := `"tokens":[{"name":"USDC","index":0},{"name":"HYPE","index":150,"szDecimals":2},{"name":"USDH","index":360,"szDecimals":2}]`
@@ -1148,14 +1158,7 @@ func TestLoadPairMappings(t *testing.T) {
 			`{"universe":[{"tokens":[150,0],"name":"@107","index":107}],`+tokens+`}`,
 			`{"universe":[{"tokens":[150,0],"name":"@107","index":107},{"tokens":[360,0],"name":"@230","index":230}],`+tokens+`}`,
 			map[string]string{"meta": markets["meta:"]})
-		loadErr, fetchErr := raceHeldReply(t, held, release,
-			func() error { return ex.loadPairMappings(t.Context()) },
-			func() error {
-				_, err := ex.FetchTradablePairs(t.Context(), asset.Spot)
-				return err
-			})
-		require.NoError(t, loadErr, "loadPairMappings must not error")
-		require.NoError(t, fetchErr, "FetchTradablePairs must not error")
+		require.NoError(t, loadWhileFetching(t, ex, asset.Spot, held, release), "loadPairMappings must not error")
 		_, _, err := ex.lookupPairMappingByCoin("@230")
 		assert.NoError(t, err, "loadPairMappings should keep the spot markets a later reply cached while its own was held")
 		_, _, err = ex.lookupPairMappingByCoin("BTC")
@@ -1168,14 +1171,7 @@ func TestLoadPairMappings(t *testing.T) {
 			`{"universe":[{"name":"BTC","szDecimals":5},{"name":"MATIC","szDecimals":1,"maxLeverage":20}]}`,
 			`{"universe":[{"name":"BTC","szDecimals":5},{"name":"MATIC","szDecimals":1,"maxLeverage":20,"isDelisted":true}]}`,
 			map[string]string{"spotMeta": markets["spotMeta"]})
-		loadErr, fetchErr := raceHeldReply(t, held, release,
-			func() error { return ex.loadPairMappings(t.Context()) },
-			func() error {
-				_, err := ex.FetchTradablePairs(t.Context(), asset.PerpetualContract)
-				return err
-			})
-		require.NoError(t, loadErr, "loadPairMappings must not error")
-		require.NoError(t, fetchErr, "FetchTradablePairs must not error")
+		require.NoError(t, loadWhileFetching(t, ex, asset.PerpetualContract, held, release), "loadPairMappings must not error")
 		_, active := ex.lookupPairMapping(testDelistedMapping.pair, asset.PerpetualContract)
 		assert.False(t, active, "loadPairMappings should not restore a market a later reply found delisted")
 		assert.True(t, ex.isDelistedPair(testDelistedMapping.pair, asset.PerpetualContract), "loadPairMappings should keep the delisting a later reply cached while its own was held")
@@ -1187,14 +1183,7 @@ func TestLoadPairMappings(t *testing.T) {
 			`{"universe":[{"name":"BTC","szDecimals":5},{"name":"MATIC","szDecimals":1,"maxLeverage":20}]}`,
 			`{"universe":[{"name":"BTC","szDecimals":5,"isDelisted":true},{"name":"MATIC","szDecimals":1,"maxLeverage":20,"isDelisted":true}]}`,
 			map[string]string{"spotMeta": markets["spotMeta"]})
-		loadErr, fetchErr := raceHeldReply(t, held, release,
-			func() error { return ex.loadPairMappings(t.Context()) },
-			func() error {
-				_, err := ex.FetchTradablePairs(t.Context(), asset.PerpetualContract)
-				return err
-			})
-		require.NoError(t, loadErr, "loadPairMappings must not error")
-		require.NoError(t, fetchErr, "FetchTradablePairs must not error")
+		require.NoError(t, loadWhileFetching(t, ex, asset.PerpetualContract, held, release), "loadPairMappings must not error")
 		_, active := ex.lookupPairMapping(testDelistedMapping.pair, asset.PerpetualContract)
 		assert.False(t, active, "loadPairMappings should not restore a market a later reply left with no active market found delisted")
 		assert.True(t, ex.isDelistedPair(testDelistedMapping.pair, asset.PerpetualContract), "loadPairMappings should keep every delisting a later reply cached while its own was held")
@@ -1203,14 +1192,7 @@ func TestLoadPairMappings(t *testing.T) {
 		t.Parallel()
 		// The held reply fails, as a request the venue refuses would
 		ex, held, release := newHeldReplyServerExchange(t, "spotMeta", "", markets["spotMeta"], map[string]string{"meta": markets["meta:"]})
-		loadErr, fetchErr := raceHeldReply(t, held, release,
-			func() error { return ex.loadPairMappings(t.Context()) },
-			func() error {
-				_, err := ex.FetchTradablePairs(t.Context(), asset.Spot)
-				return err
-			})
-		require.NoError(t, fetchErr, "FetchTradablePairs must not error")
-		assert.NoError(t, loadErr, "loadPairMappings should not fail for spot markets a pair update cached while its own fetch failed")
+		assert.NoError(t, loadWhileFetching(t, ex, asset.Spot, held, release), "loadPairMappings should not fail for spot markets a pair update cached while its own fetch failed")
 		_, _, err := ex.lookupPairMappingByCoin("@107")
 		assert.NoError(t, err, "loadPairMappings should keep the spot markets the pair update cached")
 		_, _, err = ex.lookupPairMappingByCoin("BTC")
@@ -1219,14 +1201,7 @@ func TestLoadPairMappings(t *testing.T) {
 	t.Run("spot markets loading while a fetch caches the perpetual contracts", func(t *testing.T) {
 		t.Parallel()
 		ex, held, release := newHeldReplyServerExchange(t, "spotMeta", markets["spotMeta"], markets["spotMeta"], map[string]string{"meta": markets["meta:"]})
-		loadErr, fetchErr := raceHeldReply(t, held, release,
-			func() error { return ex.loadPairMappings(t.Context()) },
-			func() error {
-				_, err := ex.FetchTradablePairs(t.Context(), asset.PerpetualContract)
-				return err
-			})
-		require.NoError(t, loadErr, "loadPairMappings must not error")
-		require.NoError(t, fetchErr, "FetchTradablePairs must not error")
+		require.NoError(t, loadWhileFetching(t, ex, asset.PerpetualContract, held, release), "loadPairMappings must not error")
 		_, _, err := ex.lookupPairMappingByCoin("@107")
 		assert.NoError(t, err, "loadPairMappings should cache its spot markets when another fetch cached only the perpetual contracts")
 		_, _, err = ex.lookupPairMappingByCoin("BTC")
@@ -1235,13 +1210,7 @@ func TestLoadPairMappings(t *testing.T) {
 	t.Run("spot markets failing to load while a fetch caches the perpetual contracts", func(t *testing.T) {
 		t.Parallel()
 		ex, held, release := newHeldReplyServerExchange(t, "spotMeta", "", markets["spotMeta"], map[string]string{"meta": markets["meta:"]})
-		loadErr, fetchErr := raceHeldReply(t, held, release,
-			func() error { return ex.loadPairMappings(t.Context()) },
-			func() error {
-				_, err := ex.FetchTradablePairs(t.Context(), asset.PerpetualContract)
-				return err
-			})
-		require.NoError(t, fetchErr, "FetchTradablePairs must not error")
+		loadErr := loadWhileFetching(t, ex, asset.PerpetualContract, held, release)
 		require.ErrorIs(t, loadErr, request.ErrBadStatus, "loadPairMappings must return the spot markets' failure when another fetch cached only the perpetual contracts")
 		assert.ErrorContains(t, loadErr, asset.Spot.String()+" markets", "loadPairMappings should name the asset whose markets failed to load")
 	})
@@ -1249,14 +1218,7 @@ func TestLoadPairMappings(t *testing.T) {
 		t.Parallel()
 		// The later reply lists no spot market, so the markets it caches hold no mapping at all
 		ex, held, release := newHeldReplyServerExchange(t, "spotMeta", markets["spotMeta"], `{"universe":[],"tokens":[{"name":"USDC","index":0}]}`, map[string]string{"meta": markets["meta:"]})
-		loadErr, fetchErr := raceHeldReply(t, held, release,
-			func() error { return ex.loadPairMappings(t.Context()) },
-			func() error {
-				_, err := ex.FetchTradablePairs(t.Context(), asset.Spot)
-				return err
-			})
-		require.NoError(t, loadErr, "loadPairMappings must not error")
-		require.NoError(t, fetchErr, "FetchTradablePairs must not error")
+		require.NoError(t, loadWhileFetching(t, ex, asset.Spot, held, release), "loadPairMappings must not error")
 		_, _, err := ex.lookupPairMappingByCoin("@107")
 		assert.ErrorIs(t, err, errPairMappingNotFound, "loadPairMappings should not restore a spot market a later reply no longer lists")
 	})
@@ -1265,14 +1227,7 @@ func TestLoadPairMappings(t *testing.T) {
 		ex, held, release := newHeldReplyServerExchange(t, "meta", "",
 			`{"universe":[{"name":"BTC","szDecimals":5,"isDelisted":true},{"name":"MATIC","szDecimals":1,"maxLeverage":20,"isDelisted":true}]}`,
 			map[string]string{"spotMeta": markets["spotMeta"]})
-		loadErr, fetchErr := raceHeldReply(t, held, release,
-			func() error { return ex.loadPairMappings(t.Context()) },
-			func() error {
-				_, err := ex.FetchTradablePairs(t.Context(), asset.PerpetualContract)
-				return err
-			})
-		require.NoError(t, fetchErr, "FetchTradablePairs must not error")
-		assert.NoError(t, loadErr, "loadPairMappings should not fail for perpetual markets a pair update cached while its own fetch failed, none of them active")
+		assert.NoError(t, loadWhileFetching(t, ex, asset.PerpetualContract, held, release), "loadPairMappings should not fail for perpetual markets a pair update cached while its own fetch failed, none of them active")
 		assert.True(t, ex.isDelistedPair(testDelistedMapping.pair, asset.PerpetualContract), "loadPairMappings should keep the delistings the pair update cached")
 	})
 }
@@ -1345,11 +1300,7 @@ func TestFetchPairMappingByCoin(t *testing.T) {
 	t.Run("coins missing until a refetch is due", func(t *testing.T) {
 		t.Parallel()
 		var fetches atomic.Int32
-		ex := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			var body InfoRequest
-			if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&body), "Decoding the info request should not error") {
-				return
-			}
+		ex := newInfoAnswerExchange(t, func(body *InfoRequest) string {
 			fetches.Add(1)
 			var response string
 			switch body.Type {
@@ -1360,9 +1311,8 @@ func TestFetchPairMappingByCoin(t *testing.T) {
 			case "spotMeta":
 				response = `{"universe":[{"tokens":[150,0],"name":"@107","index":107}],"tokens":[{"name":"USDC","index":0},{"name":"HYPE","index":150,"szDecimals":2}]}`
 			}
-			_, err := w.Write([]byte(response))
-			assert.NoError(t, err, "Writing the response should not error")
-		}))
+			return response
+		})
 		mapping, a, err := ex.fetchPairMappingByCoin(t.Context(), "BTC")
 		require.NoError(t, err, "fetchPairMappingByCoin must not error")
 		assert.Equal(t, testPerpetualMapping, mapping, "fetchPairMappingByCoin should fetch the coin's mapping")
@@ -1483,19 +1433,14 @@ func TestGetPerpetualAssetContexts(t *testing.T) {
 	}
 
 	var requested []string
-	ex := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body InfoRequest
-		if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&body), "Decoding the info request should not error") {
-			return
-		}
+	ex := newInfoAnswerExchange(t, func(body *InfoRequest) string {
 		requested = append(requested, body.DEX)
 		response := `[{"universe":[{"name":"BTC"},{"name":"OLD","isDelisted":true}]},[{"funding":"0.0001"},{"funding":"0.0002"}]]`
 		if body.DEX == "xyz" {
 			response = `[{"universe":[{"name":"xyz:XYZ100"}]},[{"funding":"0.0003"}]]`
 		}
-		_, err := w.Write([]byte(response))
-		assert.NoError(t, err, "Writing the response should not error")
-	}))
+		return response
+	})
 	contexts, err = ex.getPerpetualAssetContexts(t.Context(), []pairMapping{testPerpetualMapping, testBuilderMapping, testPerpetualMapping})
 	require.NoError(t, err, "getPerpetualAssetContexts must not error for repeated DEXs")
 	assert.Equal(t, []PerpetualAssetContext{{Funding: 0.0001}, {Funding: 0.0003}, {Funding: 0.0001}}, contexts, "getPerpetualAssetContexts should return each market's context")
@@ -1626,19 +1571,14 @@ func TestUpdateTickers(t *testing.T) {
 	assert.WithinDuration(t, time.Now(), perpetual.LastUpdated, time.Hour, "UpdateTickers should time the perpetual ticker when it is fetched")
 
 	var requested []string
-	builder := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body InfoRequest
-		if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&body), "Decoding the info request should not error") {
-			return
-		}
+	builder := newInfoAnswerExchange(t, func(body *InfoRequest) string {
 		requested = append(requested, body.DEX)
 		response := `[{"universe":[{"name":"BTC"}]},[{"openInterest":"10","prevDayPx":"99","dayNtlVlm":"1000","oraclePx":"100","markPx":"101","midPx":null,"dayBaseVlm":"10"}]]`
 		if body.DEX == "xyz" {
 			response = `[{"universe":[{"name":"xyz:XYZ100"}]},[{"openInterest":"20","prevDayPx":"49","dayNtlVlm":"2000","oraclePx":"50","markPx":"51","midPx":"50.5","dayBaseVlm":"40"}]]`
 		}
-		_, err := w.Write([]byte(response))
-		assert.NoError(t, err, "Writing the response should not error")
-	}))
+		return response
+	})
 	builder.Name = t.Name()
 	setTestPairs(t, builder, asset.PerpetualContract, testPerpetualMapping, testBuilderMapping)
 	require.NoError(t, builder.UpdateTickers(t.Context(), asset.PerpetualContract), "UpdateTickers must not error across DEXs")
@@ -1966,22 +1906,15 @@ func TestGetHistoricCandles(t *testing.T) {
 					fmt.Fprintf(&days, `{"t":%d,"T":%d,"s":"BTC","i":"1d","o":"1","c":"2","h":"3","l":"0.5","v":"10","n":1}`, open.UnixMilli(), open.AddDate(0, 0, 1).UnixMilli()-1)
 				}
 				days.WriteByte(']')
-				ex := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					var body InfoRequest
-					if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&body), "Decoding the info request should not error") {
-						return
-					}
+				ex := newInfoAnswerExchange(t, func(body *InfoRequest) string {
 					if !assert.Equal(t, "candleSnapshot", body.Type, "GetHistoricCandles should only request candles") || !assert.NotNil(t, body.Request, "GetHistoricCandles should send the candle request") {
-						http.Error(w, "unexpected request", http.StatusBadRequest)
-						return
+						return ""
 					}
 					if !assert.Equal(t, "1d", body.Request.Interval, "GetHistoricCandles should request daily candles") {
-						http.Error(w, "unexpected interval", http.StatusBadRequest)
-						return
+						return ""
 					}
-					_, err := w.Write([]byte(days.String()))
-					assert.NoError(t, err, "Writing the response should not error")
-				}))
+					return days.String()
+				})
 				ex.setPairMappings(asset.PerpetualContract, []pairMapping{testPerpetualMapping})
 				result, err := ex.GetHistoricCandles(t.Context(), perpetualPair, asset.PerpetualContract, tc.interval, tc.start, tc.end)
 				require.NoError(t, err, "GetHistoricCandles must not error")
@@ -2350,11 +2283,7 @@ func TestUpdateAccountBalances(t *testing.T) {
 			}
 			var mu sync.Mutex
 			calls := make(map[string]int)
-			ex := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				var body InfoRequest
-				if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&body), "Decode should read the info request") {
-					return
-				}
+			ex := newInfoAnswerExchange(t, func(body *InfoRequest) string {
 				key := body.Type
 				if key == "meta" || key == "clearinghouseState" {
 					key += ":" + body.DEX
@@ -2363,17 +2292,11 @@ func TestUpdateAccountBalances(t *testing.T) {
 				calls[key]++
 				mu.Unlock()
 				if key == tc.failureKey {
-					http.Error(w, "metadata unavailable", http.StatusServiceUnavailable)
-					return
+					return infoUnavailable
 				}
-				response, ok := responses[key]
-				if !assert.True(t, ok, "UpdateAccountBalances should request only expected info") {
-					http.Error(w, "unexpected request", http.StatusBadRequest)
-					return
-				}
-				_, err := w.Write([]byte(response))
-				assert.NoError(t, err, "Write should return the info response")
-			}))
+				assert.Contains(t, responses, key, "UpdateAccountBalances should request only expected info")
+				return responses[key]
+			})
 			sharedtestvalues.SetTestCredentials(ex, signingCredentials())
 			result, err := ex.UpdateAccountBalances(t.Context(), asset.PerpetualContract)
 			require.ErrorIs(t, err, tc.err, "UpdateAccountBalances must propagate metadata errors")
@@ -2792,21 +2715,17 @@ func TestGetUserNonFundingLedgerUpdatesPaginated(t *testing.T) {
 	// returns the page's updates, whose time, hash, type and USDC amount, or token and amount, the server sends
 	ledgerServerExchange := func(t *testing.T, page func(startTime int64, number int32) []UserLedgerUpdateResponse) *Exchange {
 		t.Helper()
+		// Read signed, as the updates' Unix millisecond times are, so the pages need no conversion
+		type ledgerRequest struct {
+			StartTime int64 `json:"startTime"`
+		}
 		var pages atomic.Int32
-		return newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			// Read signed, as the updates' Unix millisecond times are, so the pages need no conversion
-			var body struct {
-				StartTime int64 `json:"startTime"`
-			}
-			if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&body), "Decoding the info request should not error") {
-				return
-			}
+		return newInfoAnswerExchange(t, func(body *ledgerRequest) string {
 			number := pages.Add(1)
 			// Capped, so a pager that stops advancing fails rather than requesting the same page until go test's timeout
 			if number > 5 {
 				assert.Fail(t, "getUserNonFundingLedgerUpdatesPaginated should not request more than five ledger pages")
-				http.Error(w, "too many ledger requests", http.StatusBadRequest)
-				return
+				return ""
 			}
 			served := page(body.StartTime, number)
 			updates := make([]string, len(served))
@@ -2817,9 +2736,8 @@ func TestGetUserNonFundingLedgerUpdatesPaginated(t *testing.T) {
 				}
 				updates[i] = fmt.Sprintf(`{"time":%d,"hash":%q,"delta":{%s}}`, served[i].Time.Time().UnixMilli(), served[i].Hash, delta)
 			}
-			_, err := w.Write([]byte("[" + strings.Join(updates, ",") + "]"))
-			assert.NoError(t, err, "Writing the ledger page should not error")
-		}))
+			return "[" + strings.Join(updates, ",") + "]"
+		})
 	}
 	// deposit returns a deposit of usdc at a Unix millisecond time
 	deposit := func(timestamp int64, hash string, usdc float64) UserLedgerUpdateResponse {
@@ -3181,11 +3099,7 @@ func newCountingServerExchange(t *testing.T, responses map[string]string) (ex *E
 	t.Helper()
 	var mu sync.Mutex
 	counts := make(map[string]int)
-	ex = newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body InfoRequest
-		if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&body), "Decoding the info request should not error") {
-			return
-		}
+	ex = newInfoAnswerExchange(t, func(body *InfoRequest) string {
 		key := body.Type + ":" + body.DEX
 		mu.Lock()
 		counts[key]++
@@ -3195,15 +3109,10 @@ func newCountingServerExchange(t *testing.T, responses map[string]string) (ex *E
 			response, ok = responses[body.Type]
 		}
 		if !ok && body.Type == "perpDexs" {
-			response, ok = `[null]`, true
+			response = `[null]`
 		}
-		if !ok {
-			http.Error(w, "unexpected info request "+key, http.StatusBadRequest)
-			return
-		}
-		_, err := w.Write([]byte(response))
-		assert.NoError(t, err, "Writing the response should not error")
-	}))
+		return response
+	})
 	ex.Name = t.Name()
 	sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: testAccountAddress})
 	return ex, func() map[string]int {
@@ -3302,21 +3211,26 @@ func liveOrderSize(price float64, sizeDecimals uint64) float64 {
 	return math.Ceil(liveOrderNotional/price*scale) / scale
 }
 
-// restingOrderSubmission returns a resting perpetual buy for perpetualPair: the recorded order when e replays fixtures,
-// or otherwise a minimal order with a fresh client order ID priced at half the mid, far below the market
-func restingOrderSubmission(t *testing.T) *order.Submit {
-	t.Helper()
-	submit := &order.Submit{
-		Exchange:      e.Name,
+// testLimitSubmission returns a limit buy of perpetualPair on the named exchange
+func testLimitSubmission(exchangeName string, amount, price float64) *order.Submit {
+	return &order.Submit{
+		Exchange:      exchangeName,
 		Type:          order.Limit,
 		Side:          order.Buy,
 		Pair:          perpetualPair,
 		AssetType:     asset.PerpetualContract,
 		TimeInForce:   order.GoodTillCancel,
-		Amount:        0.001,
-		Price:         85000,
+		Amount:        amount,
+		Price:         price,
 		ClientOrderID: testClientOrderID,
 	}
+}
+
+// restingOrderSubmission returns a resting perpetual buy for perpetualPair: the recorded order when e replays fixtures,
+// or otherwise a minimal order with a fresh client order ID priced at half the mid, far below the market
+func restingOrderSubmission(t *testing.T) *order.Submit {
+	t.Helper()
+	submit := testLimitSubmission(e.Name, 0.001, 85000)
 	if mockTests && !e.HTTPRecording {
 		return submit
 	}
@@ -3354,17 +3268,7 @@ func TestSubmitOrder(t *testing.T) {
 	_, err := e.SubmitOrder(t.Context(), nil)
 	require.ErrorIs(t, err, order.ErrSubmissionIsNil, "SubmitOrder must reject a nil submission")
 
-	limit := &order.Submit{
-		Exchange:      e.Name,
-		Type:          order.Limit,
-		Side:          order.Buy,
-		Pair:          perpetualPair,
-		AssetType:     asset.PerpetualContract,
-		TimeInForce:   order.GoodTillCancel,
-		Amount:        0.001,
-		Price:         85000,
-		ClientOrderID: testClientOrderID,
-	}
+	limit := testLimitSubmission(e.Name, 0.001, 85000)
 	watchOnly := newTradingServerExchange(t, nil, nil)
 	sharedtestvalues.SetTestCredentials(watchOnly, &accounts.Credentials{Key: testAccountAddress})
 	_, err = watchOnly.SubmitOrder(t.Context(), limit)
@@ -5131,24 +5035,8 @@ func TestGetOrderInfo(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			result, err := e.GetOrderInfo(t.Context(), tc.orderID, tc.pair, tc.a)
 			require.NoErrorf(t, err, "GetOrderInfo must not error for %s", tc.orderID)
-			exp := &order.Detail{
-				TimeInForce:     order.GoodTillCancel,
-				Price:           85000,
-				Amount:          0.002,
-				ExecutedAmount:  0.001,
-				RemainingAmount: 0.001,
-				Exchange:        e.Name,
-				OrderID:         strconv.FormatUint(testOrderID, 10),
-				ClientOrderID:   testClientOrderID,
-				Type:            order.Limit,
-				Side:            order.Buy,
-				Status:          order.PartiallyFilled,
-				AssetType:       asset.PerpetualContract,
-				Date:            time.UnixMilli(1791275926947).UTC(),
-				LastUpdated:     time.UnixMilli(1791275926947).UTC(),
-				Pair:            perpetualPair,
-			}
-			assert.Equalf(t, exp, result, "GetOrderInfo should convert the order for %s", tc.orderID)
+			exp := testOpenOrderDetail(e.Name, time.UnixMilli(1791275926947))
+			assert.Equalf(t, &exp, result, "GetOrderInfo should convert the order for %s", tc.orderID)
 		})
 	}
 }
@@ -5429,39 +5317,31 @@ func TestGetOrderInfoExecution(t *testing.T) {
 		t.Helper()
 		var mu sync.Mutex
 		var fillRequests []InfoRequest
-		ex := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			var body InfoRequest
-			if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&body), "Decoding the info request should not error") {
-				return
-			}
+		ex := newInfoAnswerExchange(t, func(body *InfoRequest) string {
 			response := orderStatus
 			switch body.Type {
 			case "userFillsByTime":
 				mu.Lock()
-				fillRequests = append(fillRequests, body)
+				fillRequests = append(fillRequests, *body)
 				requests := len(fillRequests)
 				mu.Unlock()
 				// Capped, so a pager that stops advancing fails rather than requesting the same page until go test's timeout
 				if requests > 5 {
 					assert.Fail(t, "GetOrderInfo should not request more than five pages of fills")
-					http.Error(w, "too many fills requests", http.StatusBadRequest)
-					return
+					return ""
 				}
 				var ok bool
 				if response, ok = pages[body.StartTime]; !ok {
-					http.Error(w, "unexpected fills request", http.StatusBadRequest)
-					return
+					return ""
 				}
 			case "frontendOpenOrders":
 				response = listedOpenOrder(orderStatus)
 			case "orderStatus":
 			default:
-				http.Error(w, "unexpected info request "+body.Type, http.StatusBadRequest)
-				return
+				return ""
 			}
-			_, err := w.Write([]byte(response))
-			assert.NoError(t, err, "Writing the response should not error")
-		}))
+			return response
+		})
 		ex.Name = t.Name()
 		sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: testAccountAddress, Secret: testPrivateKey})
 		ex.setPairMappings(asset.PerpetualContract, append([]pairMapping{testPerpetualMapping, testBuilderMapping}, capturedMappings...))
@@ -5783,25 +5663,16 @@ func TestAddOrderExecution(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			ex := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				var body InfoRequest
-				if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&body), "Decoding the info request should not error") {
-					return
-				}
+			ex := newInfoAnswerExchange(t, func(body *InfoRequest) string {
 				var response string
-				switch body {
+				switch *body {
 				case InfoRequest{Type: "userFillsByTime", User: testAccountAddress, StartTime: placedAt, EndTime: finishedAt}:
 					response = tc.fills
 				case InfoRequest{Type: "userFillsByTime", User: testAccountAddress, StartTime: 1, EndTime: placedAt - 1}:
 					response = tc.earlier
 				}
-				if response == "" {
-					http.Error(w, "unavailable", http.StatusServiceUnavailable)
-					return
-				}
-				_, err := w.Write([]byte(response))
-				assert.NoError(t, err, "Writing the response should not error")
-			}))
+				return cmp.Or(response, infoUnavailable)
+			})
 			detail := tc.detail
 			err := ex.addOrderExecution(t.Context(), testAccountAddress, &detail, &HistoricalOrderResponse{Order: FrontendOpenOrderResponse{OrderID: 21}, Status: tc.sourceStatus}, 5)
 			require.ErrorIs(t, err, tc.err, "addOrderExecution must return the expected error")
@@ -5830,19 +5701,10 @@ func TestKeepsFillsBefore(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			var sent []InfoRequest
-			ex := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				var body InfoRequest
-				if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&body), "Decoding the info request should not error") {
-					return
-				}
-				sent = append(sent, body)
-				if tc.fills == "" {
-					http.Error(w, "unavailable", http.StatusServiceUnavailable)
-					return
-				}
-				_, err := w.Write([]byte(tc.fills))
-				assert.NoError(t, err, "Writing the response should not error")
-			}))
+			ex := newInfoAnswerExchange(t, func(body *InfoRequest) string {
+				sent = append(sent, *body)
+				return cmp.Or(tc.fills, infoUnavailable)
+			})
 			kept, err := ex.keepsFillsBefore(t.Context(), testAccountAddress, time.UnixMilli(before))
 			require.ErrorIs(t, err, tc.err, "keepsFillsBefore must return the expected error")
 			assert.Equal(t, tc.kept, kept, "keepsFillsBefore should report whether an earlier fill is kept")
@@ -6194,37 +6056,14 @@ func TestWithdrawCryptocurrencyFunds(t *testing.T) {
 			assert.ErrorIsf(t, err, tc.err, "WithdrawCryptocurrencyFunds should reject %s", tc.name)
 		})
 	}
-	// Summed at run time, as constants would sum exactly, so the sum carries its binary residue
-	tenth, fifth := 0.1, 0.2
-	for _, tc := range []struct {
-		name   string
-		amount float64
-		exp    string
-		err    string
-	}{
-		// Eight places of this amount would end in its binary residue, 0.00000001 short of the amount written
-		{name: "amount with its binary residue in eight places", amount: 100000000.1, exp: "100000000.1"},
-		{name: "amount with nine decimals", amount: 0.123456789, err: "invalid transfer amount: amount is not divisible by its step: 0.123456789 has more than 8 decimal places"},
-		{name: "sum with more than eight decimals", amount: tenth + fifth, err: "invalid transfer amount: amount is not divisible by its step: 0.30000000000000004 has more than 8 decimal places"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var captured SignedActionRequest
-			withdrawal := newRequest()
-			withdrawal.Amount = tc.amount
-			response, err := newActionServerExchange(t, signingCredentials(), &captured, defaultActionResponse).WithdrawCryptocurrencyFunds(t.Context(), withdrawal)
-			if tc.err != "" {
-				require.ErrorIsf(t, err, limits.ErrAmountExceedsStep, "WithdrawCryptocurrencyFunds must refuse %v", tc.amount)
-				assert.EqualErrorf(t, err, tc.err, "WithdrawCryptocurrencyFunds should say why it refuses %v", tc.amount)
-				assert.Nilf(t, response, "WithdrawCryptocurrencyFunds should return no response for %v", tc.amount)
-				assert.Zerof(t, captured, "WithdrawCryptocurrencyFunds should send nothing for %v", tc.amount)
-				return
-			}
-			require.NoErrorf(t, err, "WithdrawCryptocurrencyFunds must not error for %v", tc.amount)
-			action, ok := captured.Action.(map[string]any)
-			require.Truef(t, ok, "WithdrawCryptocurrencyFunds must send an action object for %v", tc.amount)
-			assert.Equalf(t, tc.exp, action["amount"], "WithdrawCryptocurrencyFunds should send %v as written", tc.amount)
-		})
-	}
+	testUSDCAmounts(t, signingCredentials(), "", "", func(t *testing.T, ex *Exchange, amount float64) error {
+		t.Helper()
+		withdrawal := newRequest()
+		withdrawal.Amount = amount
+		response, err := ex.WithdrawCryptocurrencyFunds(t.Context(), withdrawal)
+		assert.Equalf(t, err != nil, response == nil, "WithdrawCryptocurrencyFunds should return a response for %v unless it refuses it", amount)
+		return err
+	})
 	_, err = new(Exchange).WithdrawCryptocurrencyFunds(t.Context(), newRequest())
 	require.ErrorIs(t, err, exchange.ErrCredentialsAreEmpty, "WithdrawCryptocurrencyFunds must require credentials")
 	_, err = newUnavailableServerExchange(t).WithdrawCryptocurrencyFunds(t.Context(), newRequest())
@@ -6753,17 +6592,12 @@ func TestGetHistoricalFundingRates(t *testing.T) {
 	pageStart := time.UnixMilli(mockStartTime).Add(-(maximumFundingHistoryCount + 2) * time.Hour)
 	pageEnd := pageStart.Add((maximumFundingHistoryCount + 1) * time.Hour)
 	var pages atomic.Int32
-	paged := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body InfoRequest
-		if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&body), "Decoding the info request should not error") {
-			return
-		}
+	paged := newInfoAnswerExchange(t, func(body *InfoRequest) string {
 		number := pages.Add(1)
 		// Capped, so a pager that stops advancing fails rather than requesting the same page until go test's timeout
 		if number > 5 {
 			assert.Fail(t, "GetHistoricalFundingRates should not request more than five funding pages")
-			http.Error(w, "too many funding requests", http.StatusBadRequest)
-			return
+			return ""
 		}
 		count := 2
 		if number == 1 {
@@ -6773,9 +6607,8 @@ func TestGetHistoricalFundingRates(t *testing.T) {
 		for i := range uint64(count) {
 			records = append(records, fmt.Sprintf(`{"coin":"BTC","fundingRate":"0.0001","premium":"0.0","time":%d}`, body.StartTime+i*uint64(time.Hour/time.Millisecond)))
 		}
-		_, err := w.Write([]byte("[" + strings.Join(records, ",") + "]"))
-		assert.NoError(t, err, "Writing the funding page should not error")
-	}))
+		return "[" + strings.Join(records, ",") + "]"
+	})
 	paged.setPairMappings(asset.PerpetualContract, []pairMapping{testPerpetualMapping})
 	result, err = paged.GetHistoricalFundingRates(t.Context(), &fundingrate.HistoricalRatesRequest{Asset: asset.PerpetualContract, Pair: perpetualPair, StartDate: pageStart, EndDate: pageEnd})
 	require.NoError(t, err, "GetHistoricalFundingRates must not error across pages")
@@ -6795,20 +6628,15 @@ func TestGetHistoricalFundingRates(t *testing.T) {
 		t.Helper()
 		var mu sync.Mutex
 		var received []InfoRequest
-		ex = newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			var body InfoRequest
-			if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&body), "Decoding the info request should not error") {
-				return
-			}
+		ex = newInfoAnswerExchange(t, func(body *InfoRequest) string {
 			mu.Lock()
-			received = append(received, body)
+			received = append(received, *body)
 			number := len(received)
 			mu.Unlock()
 			// Capped, so a pager that stops advancing fails rather than requesting the same page until go test's timeout
 			if number > 5 {
 				assert.Fail(t, "GetHistoricalFundingRates should not request more than five funding pages")
-				http.Error(w, "too many funding requests", http.StatusBadRequest)
-				return
+				return ""
 			}
 			// Funding settles hourly from pageStart, and a page holds the records of the range up to the page size
 			var records []string
@@ -6817,9 +6645,8 @@ func TestGetHistoricalFundingRates(t *testing.T) {
 					records = append(records, fmt.Sprintf(`{"coin":"BTC","fundingRate":"0.0001","premium":"0.0","time":%d}`, recordTime))
 				}
 			}
-			_, err := w.Write([]byte("[" + strings.Join(records, ",") + "]"))
-			assert.NoError(t, err, "Writing the funding page should not error")
-		}))
+			return "[" + strings.Join(records, ",") + "]"
+		})
 		ex.setPairMappings(asset.PerpetualContract, []pairMapping{testPerpetualMapping})
 		return ex, func() []InfoRequest {
 			mu.Lock()
@@ -7168,17 +6995,7 @@ func TestIsMarketTriggerOrder(t *testing.T) {
 func TestBuildOrderRequests(t *testing.T) {
 	t.Parallel()
 	ex := newTradingServerExchange(t, nil, nil)
-	submit := &order.Submit{
-		Exchange:      ex.Name,
-		Type:          order.Limit,
-		Side:          order.Buy,
-		Pair:          perpetualPair,
-		AssetType:     asset.PerpetualContract,
-		TimeInForce:   order.GoodTillCancel,
-		Amount:        0.1,
-		Price:         100,
-		ClientOrderID: testClientOrderID,
-	}
+	submit := testLimitSubmission(ex.Name, 0.1, 100)
 	parent := OrderRequest{IsBuy: true, Price: 100, Size: 0.1, Limit: &LimitOrderType{TimeInForce: TimeInForceGTC}, ClientOrderID: testClientOrderID}
 	orders, mapping, grouping, err := ex.buildOrderRequests(t.Context(), submit)
 	require.NoError(t, err, "buildOrderRequests must not error")
@@ -7393,19 +7210,15 @@ func TestRiskManagementOrderType(t *testing.T) {
 	}
 }
 
-func TestConvertOrder(t *testing.T) {
-	t.Parallel()
-	ex := newTradingServerExchange(t, nil, nil)
-	source := testOpenOrder()
-	result, err := ex.convertOrder(t.Context(), &source, "open", time.UnixMilli(1791275930650))
-	require.NoError(t, err, "convertOrder must not error")
-	exp := order.Detail{
+// testOpenOrderDetail returns testOpenOrder converted on the named exchange, last updated at updated
+func testOpenOrderDetail(exchangeName string, updated time.Time) order.Detail {
+	return order.Detail{
 		TimeInForce:     order.GoodTillCancel,
 		Price:           85000,
 		Amount:          0.002,
 		ExecutedAmount:  0.001,
 		RemainingAmount: 0.001,
-		Exchange:        ex.Name,
+		Exchange:        exchangeName,
 		OrderID:         strconv.FormatUint(testOrderID, 10),
 		ClientOrderID:   testClientOrderID,
 		Type:            order.Limit,
@@ -7413,9 +7226,18 @@ func TestConvertOrder(t *testing.T) {
 		Status:          order.PartiallyFilled,
 		AssetType:       asset.PerpetualContract,
 		Date:            time.UnixMilli(1791275926947).UTC(),
-		LastUpdated:     time.UnixMilli(1791275930650).UTC(),
+		LastUpdated:     updated.UTC(),
 		Pair:            perpetualPair,
 	}
+}
+
+func TestConvertOrder(t *testing.T) {
+	t.Parallel()
+	ex := newTradingServerExchange(t, nil, nil)
+	source := testOpenOrder()
+	result, err := ex.convertOrder(t.Context(), &source, "open", time.UnixMilli(1791275930650))
+	require.NoError(t, err, "convertOrder must not error")
+	exp := testOpenOrderDetail(ex.Name, time.UnixMilli(1791275930650))
 	assert.Equal(t, exp, result, "convertOrder should convert the order")
 	source.Coin = "MISSING"
 	_, err = ex.convertOrder(t.Context(), &source, "open", time.Time{})
@@ -7500,21 +7322,8 @@ func TestConvertWebsocketOrder(t *testing.T) {
 	ex.setPairMappings(asset.PerpetualContract, []pairMapping{testPerpetualMapping})
 	result, err := ex.convertWsOrder(update)
 	require.NoError(t, err, "convertWsOrder must not error")
-	exp := order.Detail{
-		Price:           85000,
-		Amount:          0.002,
-		ExecutedAmount:  0.001,
-		RemainingAmount: 0.001,
-		Exchange:        ex.Name,
-		OrderID:         strconv.FormatUint(testOrderID, 10),
-		ClientOrderID:   testClientOrderID,
-		Side:            order.Buy,
-		Status:          order.PartiallyFilledCancelled,
-		AssetType:       asset.PerpetualContract,
-		Date:            time.UnixMilli(1791275926947).UTC(),
-		LastUpdated:     time.UnixMilli(1791275930650).UTC(),
-		Pair:            perpetualPair,
-	}
+	exp := testOpenOrderDetail(ex.Name, time.UnixMilli(1791275930650))
+	exp.TimeInForce, exp.Type, exp.Status = order.UnknownTIF, order.UnknownType, order.PartiallyFilledCancelled
 	assert.Equal(t, exp, result, "convertWsOrder should convert the update without an order type or time in force")
 }
 

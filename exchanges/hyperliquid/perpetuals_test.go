@@ -1,8 +1,8 @@
 package hyperliquid
 
 import (
+	"context"
 	"math"
-	"net/http"
 	"testing"
 	"time"
 
@@ -344,8 +344,10 @@ func TestGetFundingHistory(t *testing.T) {
 	start, end := getTime()
 	_, err := e.GetFundingHistory(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetFundingHistory must reject a nil request")
-	_, err = e.GetFundingHistory(t.Context(), &FundingHistoryRequest{StartTime: start, EndTime: end})
-	require.ErrorIs(t, err, errCoinRequired, "GetFundingHistory must require a coin")
+	testCoinRequired(t, func(ctx context.Context, coin string) error {
+		_, err := e.GetFundingHistory(ctx, &FundingHistoryRequest{Coin: coin, StartTime: start, EndTime: end})
+		return err
+	})
 	_, err = e.GetFundingHistory(t.Context(), &FundingHistoryRequest{Coin: "BTC", StartTime: time.Unix(0, 0)})
 	require.ErrorIs(t, err, common.ErrDateUnset, "GetFundingHistory must reject a start at the epoch, which would drop the required start time")
 	_, err = e.GetFundingHistory(t.Context(), &FundingHistoryRequest{Coin: "BTC", StartTime: end, EndTime: start})
@@ -406,6 +408,14 @@ func TestGetPerpetualsAtOpenInterestCap(t *testing.T) {
 		assert.Equal(t, []string{"CANTO", "FTM", "JELLY", "LOOM", "RLB", "VINE", "ZEREBRO"}, result, "GetPerpetualsAtOpenInterestCap should return every capped coin")
 	}
 
+	ex := newInfoAnswerExchange(t, func(body *InfoRequest) string {
+		assert.Equal(t, &InfoRequest{Type: "perpsAtOpenInterestCap", DEX: "xyz"}, body, "GetPerpetualsAtOpenInterestCap should ask for the DEX")
+		return `["xyz:XYZ100"]`
+	})
+	result, err = ex.GetPerpetualsAtOpenInterestCap(t.Context(), "xyz")
+	require.NoError(t, err, "GetPerpetualsAtOpenInterestCap must not error for a DEX")
+	assert.Equal(t, []string{"xyz:XYZ100"}, result, "GetPerpetualsAtOpenInterestCap should return the DEX's capped coins")
+
 	_, err = newUnavailableServerExchange(t).GetPerpetualsAtOpenInterestCap(t.Context(), "")
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetPerpetualsAtOpenInterestCap should return the request failure")
 }
@@ -431,8 +441,10 @@ func TestGetActiveAssetData(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetActiveAssetData(t.Context(), "invalid", "BTC")
 	require.ErrorIs(t, err, errInvalidAddress, "GetActiveAssetData must reject an invalid address")
-	_, err = e.GetActiveAssetData(t.Context(), testVaultAddress, "")
-	require.ErrorIs(t, err, errCoinRequired, "GetActiveAssetData must require a coin")
+	testCoinRequired(t, func(ctx context.Context, coin string) error {
+		_, err := e.GetActiveAssetData(ctx, testVaultAddress, coin)
+		return err
+	})
 
 	result, err := e.GetActiveAssetData(t.Context(), testVaultAddress, "BTC")
 	require.NoError(t, err, "GetActiveAssetData must not error")
@@ -501,13 +513,10 @@ func TestGetPerpetualDEXStatus(t *testing.T) {
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetPerpetualDEXStatus should return the request failure")
 
 	var body map[string]any
-	ex := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&body), "Decoding the info request should not error") {
-			return
-		}
-		_, err := w.Write([]byte(`{"totalNetDeposit":"1.5"}`))
-		assert.NoError(t, err, "Writing the response should not error")
-	}))
+	ex := newInfoAnswerExchange(t, func(sent *map[string]any) string {
+		body = *sent
+		return `{"totalNetDeposit":"1.5"}`
+	})
 	_, err = ex.GetPerpetualDEXStatus(t.Context(), "")
 	require.NoError(t, err, "GetPerpetualDEXStatus must not error for the default DEX")
 	assert.Equal(t, map[string]any{"type": "perpDexStatus", "dex": ""}, body, "GetPerpetualDEXStatus should send an empty DEX, which Hyperliquid requires")

@@ -311,11 +311,7 @@ func TestAuthorityLock(t *testing.T) {
 		var once sync.Once
 		release = func() { once.Do(func() { close(released) }) }
 		lookups = new(atomic.Int32)
-		ex = newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			var body InfoRequest
-			if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&body), "Decoding the info request should not error") {
-				return
-			}
+		ex = newInfoAnswerExchange(t, func(body *InfoRequest) string {
 			response := `{"role":"user"}`
 			if body.User == testSubAccountAddress {
 				lookups.Add(1)
@@ -323,9 +319,8 @@ func TestAuthorityLock(t *testing.T) {
 				<-released
 				response = `{"role":"subAccount","data":{"master":"` + testAccountAddress + `"}}`
 			}
-			_, err := w.Write([]byte(response))
-			assert.NoError(t, err, "Writing the info response should not error")
-		}))
+			return response
+		})
 		// Cleanups run last registered first, so a failed test releases the held lookups before the server waits for them
 		t.Cleanup(release)
 		return ex, heldLookups, release, lookups

@@ -297,6 +297,17 @@ func websocketTestConn(t *testing.T, ex *Exchange, account bool) *websocketConne
 	return publicConn(t, ex)
 }
 
+// holdWebsocketFeeds adds count market feeds to those ex holds on connection, each the mid prices of a DEX of its own
+func holdWebsocketFeeds(t *testing.T, ex *Exchange, connection websocket.Connection, count int) {
+	t.Helper()
+	held := make(subscription.List, count)
+	for i := range held {
+		held[i] = &subscription.Subscription{Channel: wsChannelAllMids, QualifiedChannel: wsChannelAllMids, Params: map[string]any{"dex": "d" + strconv.Itoa(i)}}
+	}
+	keyWebsocketSubscriptions(held)
+	require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(connection, held...), "AddSuccessfulSubscriptions must not error")
+}
+
 // subscribeWebsocketTest subscribes to feeds as the manager does: expanded and keyed, then each on the connection its
 // account flag selects
 func subscribeWebsocketTest(t *testing.T, ex *Exchange, subs subscription.List) error {
@@ -542,40 +553,20 @@ func serveLocalWebsocket(t *testing.T, ex *Exchange, configured subscription.Lis
 	require.NoError(t, ex.Websocket.SetAllConnectionURLs("ws"+strings.TrimPrefix(server.URL, "http")), "SetAllConnectionURLs must not error")
 	ex.Features.Subscriptions = configured
 	t.Cleanup(func() {
-		if !ex.Websocket.IsEnabled() {
-			return
-		}
-		// Disabling stops the connection monitor, which would otherwise redial the server after the test
-		assert.NoError(t, ex.Websocket.Disable(), "Disable should not error")
-		if err := shutdownWebsocketWithin(t, ex); err != nil {
-			assert.ErrorIs(t, err, websocket.ErrNotConnected, "Shutdown should only fail when the connection monitor has shut the connection down first")
+		if ex.Websocket.IsEnabled() {
+			stopWebsocket(t, ex)
 		}
 	})
 	return venue
 }
 
-// shutdownWebsocketWithin shuts the websocket down, failing the test once Shutdown has not returned within five seconds:
-// the connection monitor holds the manager's lock while it waits for a lost connection's reader, so a reader that never
-// reports it has stopped would otherwise block the test's cleanup until go test's timeout
-func shutdownWebsocketWithin(t *testing.T, ex *Exchange) error {
+// stopWebsocket disables an exchange's enabled websocket and shuts it down once a test ends. Disabling stops the
+// connection monitor, which would otherwise redial the test's server, and which may shut the connection down first
+func stopWebsocket(t *testing.T, ex *Exchange) {
 	t.Helper()
-	return websocketCallWithin(t, "Shutdown", ex.Websocket.Shutdown)
-}
-
-// websocketCallWithin returns what call returns, failing the test once call has not returned within five seconds: a call
-// that retires a connection waits for its reader while holding the manager's lock, which every later call needing the
-// lock then waits for, so a reader that never reports it has stopped would otherwise block the test until go test's
-// timeout
-func websocketCallWithin(t *testing.T, name string, call func() error) error {
-	t.Helper()
-	result := make(chan error, 1)
-	go func() { result <- call() }()
-	select {
-	case err := <-result:
-		return err
-	case <-time.After(5 * time.Second):
-		assert.Fail(t, name+" should return within five seconds")
-		return nil
+	assert.NoError(t, ex.Websocket.Disable(), "Disable should not error")
+	if err := ex.Websocket.Shutdown(); err != nil {
+		assert.ErrorIs(t, err, websocket.ErrNotConnected, "Shutdown should only fail when the websocket is not connected")
 	}
 }
 
@@ -911,13 +902,7 @@ func newAccountRecoveryTestExchange(t *testing.T, refuse func(attempt int) bool,
 	sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: testAccountAddress})
 	ex.Features.Subscriptions = subscription.List{{Enabled: true, Channel: subscription.MyOrdersChannel, Authenticated: true}}
 	require.NoError(t, ex.Websocket.SetAllConnectionURLs("ws"+strings.TrimPrefix(server.URL, "http")), "SetAllConnectionURLs must not error")
-	t.Cleanup(func() {
-		// Disabling stops the connection monitor, which may then shut the connection down first
-		assert.NoError(t, ex.Websocket.Disable(), "Disable should not error")
-		if err := shutdownWebsocketWithin(t, ex); err != nil {
-			assert.ErrorIs(t, err, websocket.ErrNotConnected, "Shutdown should only fail when the websocket is already shut down")
-		}
-	})
+	t.Cleanup(func() { stopWebsocket(t, ex) })
 	return ex, func() []time.Time {
 		mu.Lock()
 		defer mu.Unlock()
@@ -2079,6 +2064,22 @@ func websocketOrderTrade(exchangeName string, tradeID uint64, price, size float6
 	}
 }
 
+// websocketOrderFillUpdate returns the order update of websocketOrderFillJSON fills relayed without their order's row,
+// for an order dated date
+func websocketOrderFillUpdate(exchangeName, orderID string, date time.Time, trades ...order.TradeHistory) order.Detail {
+	return order.Detail{
+		Exchange:      exchangeName,
+		OrderID:       orderID,
+		ClientOrderID: websocketOrderClientID,
+		Side:          order.Buy,
+		AssetType:     asset.PerpetualContract,
+		Date:          date,
+		LastUpdated:   trades[len(trades)-1].Timestamp,
+		Pair:          perpetualPair,
+		Trades:        trades,
+	}
+}
+
 // websocketOrderUpdatesFrame returns an orderUpdates message holding the rows
 func websocketOrderUpdatesFrame(rows ...string) []byte {
 	return []byte(`{"channel":"orderUpdates","data":[` + strings.Join(rows, ",") + `]}`)
@@ -2218,17 +2219,7 @@ func TestWebsocketOrderEvents(t *testing.T) {
 			websocketOrderUpdatesFrame(websocketOrderRowJSON(1002, "canceled", "0.015", "0.02", websocketOrderPlaced+300)),
 		)
 		price, size := 85010.0, 0.005
-		tradeOnly := order.Detail{
-			Exchange:      ex.Name,
-			OrderID:       "1002",
-			ClientOrderID: websocketOrderClientID,
-			Side:          order.Buy,
-			AssetType:     asset.PerpetualContract,
-			Date:          placed,
-			LastUpdated:   placed,
-			Pair:          perpetualPair,
-			Trades:        []order.TradeHistory{websocketOrderTrade(ex.Name, 21, price, size, websocketOrderPlaced, true)},
-		}
+		tradeOnly := websocketOrderFillUpdate(ex.Name, "1002", placed, websocketOrderTrade(ex.Name, 21, price, size, websocketOrderPlaced, true))
 		ahead := row(ex.Name, "1002")
 		ahead.AverageExecutedPrice, ahead.ExecutedAmount, ahead.RemainingAmount, ahead.Cost = price*size/size, size, originalSize-size, price*size
 		ahead.Fee, ahead.FeeAsset, ahead.Status, ahead.LastUpdated = takerFee, currency.USDC, order.PartiallyFilled, placed
@@ -2354,17 +2345,7 @@ func TestWebsocketOrderEvents(t *testing.T) {
 		ex := newWebsocketOrderEventsExchange(t)
 		require.NoError(t, subscribeWebsocketTest(t, ex, subscription.List{{Channel: wsChannelOrderUpdates, Authenticated: true}}), "Subscribe must not error for orderUpdates")
 		resting := func(orderID string, tradeID uint64, offset int64) order.Detail {
-			return order.Detail{
-				Exchange:      ex.Name,
-				OrderID:       orderID,
-				ClientOrderID: websocketOrderClientID,
-				Side:          order.Buy,
-				AssetType:     asset.PerpetualContract,
-				Date:          at(offset),
-				LastUpdated:   at(offset),
-				Pair:          perpetualPair,
-				Trades:        []order.TradeHistory{websocketOrderTrade(ex.Name, tradeID, 85000, 0.005, websocketOrderPlaced+offset, false)},
-			}
+			return websocketOrderFillUpdate(ex.Name, orderID, at(offset), websocketOrderTrade(ex.Name, tradeID, 85000, 0.005, websocketOrderPlaced+offset, false))
 		}
 		handleWebsocketFrames(t, ex,
 			websocketUserFillsFrame(websocketOrderFillJSON(1018, 181, "85000.0", "0.005", websocketOrderPlaced+100, false)),
@@ -2442,17 +2423,7 @@ func TestWebsocketOrderEvents(t *testing.T) {
 		)
 		partial := row(ex.Name, "1003")
 		partial.ExecutedAmount, partial.RemainingAmount, partial.Status, partial.LastUpdated = originalSize-0.015, 0.015, order.PartiallyFilled, placed
-		tradeOnly := order.Detail{
-			Exchange:      ex.Name,
-			OrderID:       "1003",
-			ClientOrderID: websocketOrderClientID,
-			Side:          order.Buy,
-			AssetType:     asset.PerpetualContract,
-			Date:          placed,
-			LastUpdated:   at(100),
-			Pair:          perpetualPair,
-			Trades:        []order.TradeHistory{websocketOrderTrade(ex.Name, 31, 85000, 0.003, websocketOrderPlaced+100, true)},
-		}
+		tradeOnly := websocketOrderFillUpdate(ex.Name, "1003", placed, websocketOrderTrade(ex.Name, 31, 85000, 0.003, websocketOrderPlaced+100, true))
 		cancelled := row(ex.Name, "1003")
 		cancelled.ExecutedAmount, cancelled.RemainingAmount, cancelled.Status, cancelled.LastUpdated = originalSize-0.012, 0.012, order.PartiallyFilledCancelled, at(300)
 		relayed := slices.Concat(receiveOrderUpdates(t, ex), receiveOrderUpdates(t, ex), receiveOrderUpdates(t, ex))
@@ -2563,17 +2534,7 @@ func TestWebsocketOrderEvents(t *testing.T) {
 		partial.Trades = []order.TradeHistory{websocketOrderTrade(ex.Name, 61, price1, size1, websocketOrderPlaced+100, true)}
 		filledRow := row(ex.Name, "1006")
 		filledRow.ExecutedAmount, filledRow.Status, filledRow.LastUpdated = 0.02, order.Filled, at(300)
-		lagging := order.Detail{
-			Exchange:      ex.Name,
-			OrderID:       "1006",
-			ClientOrderID: websocketOrderClientID,
-			Side:          order.Buy,
-			AssetType:     asset.PerpetualContract,
-			Date:          placed,
-			LastUpdated:   at(250),
-			Pair:          perpetualPair,
-			Trades:        []order.TradeHistory{websocketOrderTrade(ex.Name, 62, price2, size2, websocketOrderPlaced+250, true)},
-		}
+		lagging := websocketOrderFillUpdate(ex.Name, "1006", placed, websocketOrderTrade(ex.Name, 62, price2, size2, websocketOrderPlaced+250, true))
 		completed := filledRow
 		completed.AverageExecutedPrice, completed.Cost, completed.Fee, completed.FeeAsset = cost/executed, cost, takerFee+takerFee+makerFee, currency.USDC
 		completed.Trades = []order.TradeHistory{websocketOrderTrade(ex.Name, 63, price3, size3, websocketOrderPlaced+260, false)}
@@ -2615,17 +2576,7 @@ func TestWebsocketOrderEvents(t *testing.T) {
 		)
 		zeroSized := row(ex.Name, "1008")
 		zeroSized.Amount, zeroSized.Status, zeroSized.LastUpdated = 0, order.Open, placed
-		tradeOnly := order.Detail{
-			Exchange:      ex.Name,
-			OrderID:       "1008",
-			ClientOrderID: websocketOrderClientID,
-			Side:          order.Buy,
-			AssetType:     asset.PerpetualContract,
-			Date:          placed,
-			LastUpdated:   at(100),
-			Pair:          perpetualPair,
-			Trades:        []order.TradeHistory{websocketOrderTrade(ex.Name, 81, 84000, 0.02, websocketOrderPlaced+100, true)},
-		}
+		tradeOnly := websocketOrderFillUpdate(ex.Name, "1008", placed, websocketOrderTrade(ex.Name, 81, 84000, 0.02, websocketOrderPlaced+100, true))
 		assert.Equal(t, []order.Detail{zeroSized, tradeOnly}, slices.Concat(receiveOrderUpdates(t, ex), receiveOrderUpdates(t, ex)), "the order stream should relay a zero sized row as converted and its order's fills alone")
 		assertNoWebsocketData(t, ex)
 	})
@@ -2639,17 +2590,7 @@ func TestWebsocketOrderEvents(t *testing.T) {
 			websocketUserFillsFrame(websocketOrderFillJSON(1009, 91, "85000.0", "0.005", websocketOrderPlaced+100, true)),
 			websocketOrderUpdatesFrame(websocketOrderRowJSON(1009, "canceled", "0.015", "0.02", websocketOrderPlaced+300)),
 		)
-		tradeOnly := order.Detail{
-			Exchange:      ex.Name,
-			OrderID:       "1009",
-			ClientOrderID: websocketOrderClientID,
-			Side:          order.Buy,
-			AssetType:     asset.PerpetualContract,
-			Date:          placed,
-			LastUpdated:   at(100),
-			Pair:          perpetualPair,
-			Trades:        []order.TradeHistory{websocketOrderTrade(ex.Name, 91, 85000, 0.005, websocketOrderPlaced+100, true)},
-		}
+		tradeOnly := websocketOrderFillUpdate(ex.Name, "1009", placed, websocketOrderTrade(ex.Name, 91, 85000, 0.005, websocketOrderPlaced+100, true))
 		cancelled := row(ex.Name, "1009")
 		price, size := 85000.0, 0.005
 		cancelled.AverageExecutedPrice, cancelled.ExecutedAmount, cancelled.RemainingAmount, cancelled.Cost = price*size/size, originalSize-0.015, 0.015, price*size
@@ -2662,19 +2603,6 @@ func TestWebsocketOrderEvents(t *testing.T) {
 	// The fills summing to a final row's executed size are all of the order's fills, however many arrived before the row
 	price1, size1, price2, size2 := 85000.0, 0.005, 85010.0, 0.015
 	cost, executed := float64(price1*size1)+float64(price2*size2), size1+size2
-	fillOnly := func(exchangeName, orderID string, tradeID uint64, price, size float64, offset int64, date time.Time) order.Detail {
-		return order.Detail{
-			Exchange:      exchangeName,
-			OrderID:       orderID,
-			ClientOrderID: websocketOrderClientID,
-			Side:          order.Buy,
-			AssetType:     asset.PerpetualContract,
-			Date:          date,
-			LastUpdated:   at(offset),
-			Pair:          perpetualPair,
-			Trades:        []order.TradeHistory{websocketOrderTrade(exchangeName, tradeID, price, size, websocketOrderPlaced+offset, true)},
-		}
-	}
 	filledRow := func(exchangeName, orderID string) order.Detail {
 		update := row(exchangeName, orderID)
 		update.ExecutedAmount, update.Status, update.LastUpdated = originalSize, order.Filled, at(300)
@@ -2707,7 +2635,7 @@ func TestWebsocketOrderEvents(t *testing.T) {
 		)
 		relayed := slices.Concat(receiveOrderUpdates(t, ex), receiveOrderUpdates(t, ex), receiveOrderUpdates(t, ex))
 		assertNoWebsocketData(t, ex)
-		exp := []order.Detail{filledRow(ex.Name, "1010"), fillOnly(ex.Name, "1010", 101, price1, size1, 100, placed), completed(ex.Name, "1010", 102)}
+		exp := []order.Detail{filledRow(ex.Name, "1010"), websocketOrderFillUpdate(ex.Name, "1010", placed, websocketOrderTrade(ex.Name, 101, price1, size1, websocketOrderPlaced+100, true)), completed(ex.Name, "1010", 102)}
 		assert.Equal(t, exp, relayed, "the order stream should complete the final row of an order first seen in it once its fills arrive")
 		assertCompleted(t, ex, 1010, relayed)
 	})
@@ -2722,7 +2650,7 @@ func TestWebsocketOrderEvents(t *testing.T) {
 		)
 		relayed := slices.Concat(receiveOrderUpdates(t, ex), receiveOrderUpdates(t, ex), receiveOrderUpdates(t, ex))
 		assertNoWebsocketData(t, ex)
-		exp := []order.Detail{fillOnly(ex.Name, "1011", 111, price1, size1, 100, at(100)), filledRow(ex.Name, "1011"), completed(ex.Name, "1011", 112)}
+		exp := []order.Detail{websocketOrderFillUpdate(ex.Name, "1011", at(100), websocketOrderTrade(ex.Name, 111, price1, size1, websocketOrderPlaced+100, true)), filledRow(ex.Name, "1011"), completed(ex.Name, "1011", 112)}
 		assert.Equal(t, exp, relayed, "the order stream should complete a final row that arrived between an order's fills")
 		assertCompleted(t, ex, 1011, relayed)
 	})
@@ -2938,18 +2866,7 @@ func TestApplyWebsocketOrderFill(t *testing.T) {
 		return &FillResponse{Coin: "BTC", Price: types.Number(price), Size: types.Number(size), Side: "B", Time: milli(websocketOrderPlaced + offset), OrderID: orderID, Crossed: taker, Fee: types.Number(fee), TradeID: tradeID, ClientOrderID: websocketOrderClientID, FeeToken: currency.USDC}
 	}
 	tradeOnly := func(orderID string, tradeID uint64, price, size float64, offset int64, taker bool, date time.Time) order.Detail {
-		trade := websocketOrderTrade(ex.Name, tradeID, price, size, websocketOrderPlaced+offset, taker)
-		return order.Detail{
-			Exchange:      ex.Name,
-			OrderID:       orderID,
-			ClientOrderID: websocketOrderClientID,
-			Side:          order.Buy,
-			AssetType:     asset.PerpetualContract,
-			Date:          date,
-			LastUpdated:   trade.Timestamp,
-			Pair:          perpetualPair,
-			Trades:        []order.TradeHistory{trade},
-		}
+		return websocketOrderFillUpdate(ex.Name, orderID, date, websocketOrderTrade(ex.Name, tradeID, price, size, websocketOrderPlaced+offset, taker))
 	}
 
 	update, ok := ex.applyWebsocketOrderFill(source(1, 11, 85000, 0.005, 100, true), &mapping, asset.PerpetualContract, order.Buy, now, false)
@@ -3357,9 +3274,7 @@ func acknowledgeUserFillsLate(t *testing.T, params map[string]any) (*Exchange, *
 	t.Helper()
 	ex := newWebsocketTestExchange(t)
 	account := accountConn(t, ex)
-	account.mu.Lock()
-	account.reply = nil
-	account.mu.Unlock()
+	account.setReply(nil)
 	limit := ex.WebsocketResponseMaxLimit
 	ex.WebsocketResponseMaxLimit = time.Millisecond
 	require.ErrorIs(t, subscribeWebsocketTest(t, ex, subscription.List{{Channel: wsChannelUserFills, Authenticated: true, Params: params}}), websocket.ErrSignatureTimeout, "Subscribe must time out without an acknowledgement")
@@ -3370,9 +3285,7 @@ func acknowledgeUserFillsLate(t *testing.T, params map[string]any) (*Exchange, *
 		require.NoError(t, ex.wsHandleData(t.Context(), account, []byte(frame)), "wsHandleData must not error for the late acknowledgement")
 	}
 	require.Empty(t, ex.Websocket.GetSubscriptions(), "the late acknowledgement must leave the feed unheld")
-	account.mu.Lock()
-	account.reply = acknowledge
-	account.mu.Unlock()
+	account.setReply(acknowledge)
 	return ex, account
 }
 
@@ -3411,9 +3324,7 @@ func TestAggregatesUserFills(t *testing.T) {
 	assert.False(t, stopped.aggregatesUserFills(testAccountAddress), "aggregatesUserFills should forget an aggregated feed acknowledged late once Hyperliquid reports it unsubscribed")
 
 	retried, account := acknowledgeUserFillsLate(t, map[string]any{"aggregateByTime": true})
-	account.mu.Lock()
-	account.reply = nil
-	account.mu.Unlock()
+	account.setReply(nil)
 	retried.WebsocketResponseMaxLimit = time.Millisecond
 	require.ErrorIs(t, subscribeWebsocketTest(t, retried, aggregatedFills), websocket.ErrSignatureTimeout, "Subscribe must time out without an answer")
 	require.NoError(t, retried.wsHandleData(t.Context(), account, websocketErrorFrame(t, wsErrorAlreadySubscribed+aggregatedFeed)), "wsHandleData must not error for a late already subscribed answer")
@@ -3424,14 +3335,12 @@ func TestAggregatesUserFills(t *testing.T) {
 	takenOver, account := acknowledgeUserFillsLate(t, map[string]any{"aggregateByTime": true})
 	// Hyperliquid answers a subscribe of the feed the late acknowledgement left active as already subscribed
 	alreadySubscribed := string(websocketErrorFrame(t, wsErrorAlreadySubscribed+aggregatedFeed))
-	account.mu.Lock()
-	account.reply = func(request []byte) []string {
+	account.setReply(func(request []byte) []string {
 		if strings.Contains(string(request), `"method":"subscribe"`) {
 			return []string{alreadySubscribed}
 		}
 		return acknowledge(request)
-	}
-	account.mu.Unlock()
+	})
 	require.NoError(t, subscribeWebsocketTest(t, takenOver, aggregatedFills), "Subscribe must take over the feed the late acknowledgement left active")
 	require.NoError(t, unsubscribeWebsocketTest(t, takenOver, aggregatedFills), "Unsubscribe must not error")
 	assert.False(t, takenOver.aggregatesUserFills(testAccountAddress), "aggregatesUserFills should forget an aggregated feed acknowledged late once it is unsubscribed")
@@ -3440,9 +3349,7 @@ func TestAggregatesUserFills(t *testing.T) {
 	unsubscribing := newWebsocketTestExchange(t)
 	require.NoError(t, subscribeWebsocketTest(t, unsubscribing, aggregatedFills), "Subscribe must not error")
 	account = accountConn(t, unsubscribing)
-	account.mu.Lock()
-	account.reply = nil
-	account.mu.Unlock()
+	account.setReply(nil)
 	unsubscribing.WebsocketResponseMaxLimit = time.Millisecond
 	require.ErrorIs(t, unsubscribeWebsocketTest(t, unsubscribing, aggregatedFills), websocket.ErrSignatureTimeout, "Unsubscribe must time out without an answer")
 	assert.True(t, unsubscribing.aggregatesUserFills(testAccountAddress), "aggregatesUserFills should report an aggregated feed whose unsubscribe timed out")
@@ -3452,9 +3359,7 @@ func TestAggregatesUserFills(t *testing.T) {
 	plainUnsubscribing := newWebsocketTestExchange(t)
 	require.NoError(t, subscribeWebsocketTest(t, plainUnsubscribing, plainFills), "Subscribe must not error")
 	account = accountConn(t, plainUnsubscribing)
-	account.mu.Lock()
-	account.reply = nil
-	account.mu.Unlock()
+	account.setReply(nil)
 	plainUnsubscribing.WebsocketResponseMaxLimit = time.Millisecond
 	plainFeed := websocketFillsFeed{channel: wsChannelUserFills, user: testAccountAddress}
 	plainUnsubscribing.websocketPendingMu.Lock()
@@ -4235,6 +4140,21 @@ func TestWebsocketAPIPlaceOrders(t *testing.T) {
 	}
 }
 
+// newRecordedOrderWebsocketTestExchange returns newVenueWebsocketTestExchange's exchange and requests to a test acting on
+// the recorded order, which it skips where Hyperliquid would answer, as the order is not the account's
+func newRecordedOrderWebsocketTestExchange(t *testing.T) (*Exchange, *websocketVenueRequests) {
+	t.Helper()
+	const reason = "The recorded order is not the account's, so Hyperliquid would refuse to change it"
+	if !mockTests {
+		t.Skip(reason)
+	}
+	ex, venue := newVenueWebsocketTestExchange(t)
+	if ex.HTTPRecording {
+		t.Skip(reason)
+	}
+	return ex, venue
+}
+
 func TestWebsocketAPICancelOrders(t *testing.T) {
 	t.Parallel()
 	_, err := e.WebsocketAPI().CancelOrders(t.Context(), nil)
@@ -4246,13 +4166,7 @@ func TestWebsocketAPICancelOrders(t *testing.T) {
 
 	t.Run("an order cancelled", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
-			t.Skip("The recorded order is not the account's, so Hyperliquid would refuse to cancel it")
-		}
-		ex, venue := newVenueWebsocketTestExchange(t)
-		if ex.HTTPRecording {
-			t.Skip("The recorded order is not the account's, so Hyperliquid would refuse to cancel it")
-		}
+		ex, venue := newRecordedOrderWebsocketTestExchange(t)
 		statuses, err := ex.WebsocketAPI().CancelOrders(t.Context(), &CancelOrdersRequest{Cancels: []CancelRequest{{Asset: 0, OrderID: testOrderID}}})
 		require.NoError(t, err, "WebsocketAPI.CancelOrders must not error")
 		assert.Equal(t, []CancelActionStatusResponse{{}}, statuses, "WebsocketAPI.CancelOrders should cancel the order")
@@ -4296,13 +4210,7 @@ func TestWebsocketAPICancelOrdersByClientOrderID(t *testing.T) {
 
 	t.Run("an order cancelled", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
-			t.Skip("The recorded order is not the account's, so Hyperliquid would refuse to cancel it")
-		}
-		ex, venue := newVenueWebsocketTestExchange(t)
-		if ex.HTTPRecording {
-			t.Skip("The recorded order is not the account's, so Hyperliquid would refuse to cancel it")
-		}
+		ex, venue := newRecordedOrderWebsocketTestExchange(t)
 		statuses, err := ex.WebsocketAPI().CancelOrdersByClientOrderID(t.Context(), &CancelOrdersByClientOrderIDRequest{Cancels: []CancelByClientOrderIDRequest{{Asset: 0, ClientOrderID: testClientOrderID}}})
 		require.NoError(t, err, "WebsocketAPI.CancelOrdersByClientOrderID must not error")
 		assert.Equal(t, []CancelActionStatusResponse{{}}, statuses, "WebsocketAPI.CancelOrdersByClientOrderID should cancel the order")
@@ -4343,13 +4251,7 @@ func TestWebsocketAPIModifySingleOrder(t *testing.T) {
 
 	t.Run("an order amended", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
-			t.Skip("The recorded order is not the account's, so Hyperliquid would refuse to amend it")
-		}
-		ex, venue := newVenueWebsocketTestExchange(t)
-		if ex.HTTPRecording {
-			t.Skip("The recorded order is not the account's, so Hyperliquid would refuse to amend it")
-		}
+		ex, venue := newRecordedOrderWebsocketTestExchange(t)
 		replacement := OrderRequest{Asset: 0, IsBuy: true, Price: 84500, Size: 0.001, Limit: &LimitOrderType{TimeInForce: TimeInForceGTC}, ClientOrderID: testClientOrderID}
 		require.NoError(t, ex.WebsocketAPI().ModifySingleOrder(t.Context(), &ModifyOrderRequest{OrderID: testOrderID, Order: replacement}), "WebsocketAPI.ModifySingleOrder must not error")
 		assertWebsocketActionPost(t, venue.received(), `{"type":"modify","oid":`+strconv.FormatUint(testOrderID, 10)+`,"order":{"a":0,"b":true,"p":"84500","s":"0.001","r":false,"t":{"limit":{"tif":"Gtc"}},"c":"`+testClientOrderID+`"}}`)
@@ -4379,13 +4281,7 @@ func TestWebsocketAPIModifyOrders(t *testing.T) {
 
 	t.Run("an order amended", func(t *testing.T) {
 		t.Parallel()
-		if !mockTests {
-			t.Skip("The recorded order is not the account's, so Hyperliquid would refuse to amend it")
-		}
-		ex, venue := newVenueWebsocketTestExchange(t)
-		if ex.HTTPRecording {
-			t.Skip("The recorded order is not the account's, so Hyperliquid would refuse to amend it")
-		}
+		ex, venue := newRecordedOrderWebsocketTestExchange(t)
 		replacement := OrderRequest{Asset: 0, IsBuy: true, Price: 84000, Size: 0.001, Limit: &LimitOrderType{TimeInForce: TimeInForceGTC}, ClientOrderID: testClientOrderID}
 		statuses, err := ex.WebsocketAPI().ModifyOrders(t.Context(), &ModifyOrdersRequest{Modifies: []OrderModification{{OrderID: testOrderID, Order: replacement}}})
 		require.NoError(t, err, "WebsocketAPI.ModifyOrders must not error")
@@ -4742,6 +4638,29 @@ func TestCompleteWebsocketPending(t *testing.T) {
 	assert.ErrorIs(t, err, subscription.ErrNotFound, "completeWebsocketPending should return a store error")
 	assert.ErrorIs(t, receivePendingResult(t, pending), subscription.ErrNotFound, "completeWebsocketPending should fail the operation with the store error")
 	assert.Equal(t, subscription.SubscribedState, unstored.State(), "completeWebsocketPending should restore the state of an unsubscribe it cannot complete")
+
+	other := WebsocketSubscription{Type: wsChannelOrderbook, Coin: "ETH"}
+	t.Run("another feed acknowledged while a subscribe is pending", func(t *testing.T) {
+		t.Parallel()
+		ex := newWebsocketTestExchange(t)
+		sub, key := testOrderbookSubscription()
+		pending := addWebsocketPending(t, ex, wsMethodSubscribe, sub, &key)
+		settled, err := ex.completeWebsocketPending(publicConn(t, ex), wsMethodSubscribe, &other)
+		assert.NoError(t, err, "completeWebsocketPending should ignore the acknowledgement of a feed without an operation")
+		assert.False(t, settled, "completeWebsocketPending should not settle another feed's operation")
+		assert.Same(t, pending, pendingWebsocketOperation(ex, &key), "completeWebsocketPending should keep another feed's operation")
+	})
+	t.Run("another feed acknowledged after an unsubscribe is abandoned", func(t *testing.T) {
+		t.Parallel()
+		ex := newWebsocketTestExchange(t)
+		sub, key := testOrderbookSubscription()
+		pending := addWebsocketPending(t, ex, wsMethodUnsubscribe, newSubscribedWebsocketSubscription(t, ex, sub), &key)
+		require.ErrorIs(t, ex.abandonWebsocketPending(&key, pending, errWebsocketFixture), errWebsocketFixture, "abandonWebsocketPending must return the cause")
+		settled, err := ex.completeWebsocketPending(publicConn(t, ex), wsMethodUnsubscribe, &other)
+		assert.NoError(t, err, "completeWebsocketPending should ignore the acknowledgement of a feed without an operation")
+		assert.False(t, settled, "completeWebsocketPending should not settle another feed's abandoned unsubscribe")
+		assert.Len(t, ex.abandonedWebsocketUnsubscribes(), 1, "completeWebsocketPending should keep another feed's abandoned unsubscribe")
+	})
 }
 
 func TestFailWebsocketPendingOperation(t *testing.T) {
@@ -4757,6 +4676,16 @@ func TestFailWebsocketPendingOperation(t *testing.T) {
 	assert.ErrorIs(t, receivePendingResult(t, pending), errWebsocketFixture, "failWebsocketPendingOperation should fail the operation with the cause")
 	assert.Nil(t, ex.Websocket.GetSubscription(sub), "failWebsocketPendingOperation should roll back the subscribe")
 	assert.Nil(t, pendingWebsocketOperation(ex, &key), "failWebsocketPendingOperation should remove the operation")
+
+	t.Run("another feed's error", func(t *testing.T) {
+		t.Parallel()
+		ex := newWebsocketTestExchange(t)
+		sub, key := testOrderbookSubscription()
+		pending := addWebsocketPending(t, ex, wsMethodSubscribe, sub, &key)
+		other := WebsocketSubscription{Type: wsChannelOrderbook, Coin: "ETH"}
+		assert.False(t, ex.failWebsocketPendingOperation(publicConn(t, ex), wsMethodSubscribe, &other, errWebsocketFixture), "failWebsocketPendingOperation should not fail another feed's operation")
+		assert.Same(t, pending, pendingWebsocketOperation(ex, &key), "failWebsocketPendingOperation should keep another feed's operation")
+	})
 }
 
 func TestRollbackWebsocketPending(t *testing.T) {
@@ -5763,12 +5692,7 @@ func TestSubscribeToWebsocketChannels(t *testing.T) {
 	t.Run("a request reaching Hyperliquid's limit", func(t *testing.T) {
 		public, err := ex.Websocket.GetConnection(websocketPublicConnection)
 		require.NoError(t, err, "GetConnection must return the public connection")
-		filler := make(subscription.List, 1000-len(ex.Websocket.GetSubscriptions())-1)
-		for i := range filler {
-			filler[i] = &subscription.Subscription{Channel: wsChannelAllMids, QualifiedChannel: wsChannelAllMids, Params: map[string]any{"dex": "f" + strconv.Itoa(i)}}
-		}
-		keyWebsocketSubscriptions(filler)
-		require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(public, filler...), "AddSuccessfulSubscriptions must not error")
+		holdWebsocketFeeds(t, ex, public, 1000-len(ex.Websocket.GetSubscriptions())-1)
 		last := &subscription.Subscription{Channel: subscription.TickerChannel, Asset: asset.PerpetualContract, Pairs: currency.Pairs{perpetualPair}}
 		require.NoError(t, ex.SubscribeToWebsocketChannels(subscription.List{last}), "SubscribeToWebsocketChannels must send a request reaching Hyperliquid's limit of 1000")
 		assert.Len(t, ex.Websocket.GetSubscriptions(), 1000, "SubscribeToWebsocketChannels should hold 1000 subscriptions")
@@ -5781,12 +5705,7 @@ func TestSubscribeToWebsocketChannels(t *testing.T) {
 		require.NoError(t, full.Websocket.Enable(t.Context()), "Enable must connect to the local websocket")
 		public, err := full.Websocket.GetConnection(websocketPublicConnection)
 		require.NoError(t, err, "GetConnection must return the public connection")
-		held := make(subscription.List, 999)
-		for i := range held {
-			held[i] = &subscription.Subscription{Channel: wsChannelAllMids, QualifiedChannel: wsChannelAllMids, Params: map[string]any{"dex": "h" + strconv.Itoa(i)}}
-		}
-		keyWebsocketSubscriptions(held)
-		require.NoError(t, full.Websocket.AddSuccessfulSubscriptions(public, held...), "AddSuccessfulSubscriptions must not error")
+		holdWebsocketFeeds(t, full, public, 999)
 		// One ticker request for two pairs expands to two subscriptions, which are what count towards the limit
 		twoPairs := &subscription.Subscription{Channel: subscription.TickerChannel, Asset: asset.PerpetualContract, Pairs: currency.Pairs{perpetualPair, testBuilderPair}}
 		assert.ErrorIs(t, full.SubscribeToWebsocketChannels(subscription.List{twoPairs}), errWebsocketSubscriptionsLimit, "SubscribeToWebsocketChannels should refuse a request expanding to two subscriptions beside 999 held")
@@ -6260,9 +6179,7 @@ func TestWebsocketSubscribe(t *testing.T) {
 
 		// An abandoned subscribe may yet be acknowledged, so its feed is treated as held until it is settled
 		connection := publicConn(t, ex)
-		connection.mu.Lock()
-		connection.reply = nil
-		connection.mu.Unlock()
+		connection.setReply(nil)
 		ex.WebsocketResponseMaxLimit = time.Millisecond
 		builderBook := func(levels int) subscription.List {
 			return subscription.List{{Channel: subscription.OrderbookChannel, Asset: asset.PerpetualContract, Pairs: currency.Pairs{testBuilderPair}, Levels: levels}}
@@ -6430,8 +6347,7 @@ func TestSubscribe(t *testing.T) {
 	assert.ErrorIs(t, ex.SubscribeToWebsocketChannels(subs), subscription.ErrNotSupported, "SubscribeToWebsocketChannels should report a subscription it cannot expand and subscribe the rest")
 	subscribed := subs[:2]
 	t.Cleanup(func() {
-		err := websocketCallWithin(t, "UnsubscribeToWebsocketChannels", func() error { return ex.UnsubscribeToWebsocketChannels(subscribed) })
-		assert.NoError(t, err, "UnsubscribeToWebsocketChannels should remove the test's subscriptions")
+		assert.NoError(t, ex.UnsubscribeToWebsocketChannels(subscribed), "UnsubscribeToWebsocketChannels should remove the test's subscriptions")
 	})
 	for _, sub := range subscribed {
 		stored := ex.Websocket.GetSubscription(sub)
@@ -6451,9 +6367,7 @@ func TestSubscribe(t *testing.T) {
 		accountSubs := subscription.List{{Channel: wsChannelUserFills, Authenticated: true, Params: map[string]any{"aggregateByTime": true}}}
 		require.NoError(t, ex.SubscribeToWebsocketChannels(accountSubs), "SubscribeToWebsocketChannels must not error for an account feed")
 		t.Cleanup(func() {
-			// Removing the account connection's only feed retires the connection, which waits for its reader
-			err := websocketCallWithin(t, "UnsubscribeToWebsocketChannels", func() error { return ex.UnsubscribeToWebsocketChannels(accountSubs) })
-			assert.NoError(t, err, "UnsubscribeToWebsocketChannels should remove the account feed")
+			assert.NoError(t, ex.UnsubscribeToWebsocketChannels(accountSubs), "UnsubscribeToWebsocketChannels should remove the account feed")
 		})
 		stored := ex.Websocket.GetSubscription(accountSubs[0])
 		require.NotNil(t, stored, "SubscribeToWebsocketChannels must store the account feed")
@@ -6519,12 +6433,7 @@ func TestManageWebsocketSubscription(t *testing.T) {
 	t.Run("subscription limit", func(t *testing.T) {
 		t.Parallel()
 		ex := newWebsocketTestExchange(t)
-		held := make(subscription.List, maximumWebsocketSubscriptions)
-		for i := range held {
-			held[i] = &subscription.Subscription{Channel: wsChannelAllMids, QualifiedChannel: wsChannelAllMids, Params: map[string]any{"dex": "d" + strconv.Itoa(i)}}
-		}
-		keyWebsocketSubscriptions(held)
-		require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(publicConn(t, ex), held...), "AddSuccessfulSubscriptions must not error")
+		holdWebsocketFeeds(t, ex, publicConn(t, ex), maximumWebsocketSubscriptions)
 		sub := &subscription.Subscription{Channel: wsChannelAllMids, QualifiedChannel: wsChannelAllMids}
 		assert.ErrorIs(t, ex.manageWebsocketSubscription(t.Context(), publicConn(t, ex), wsMethodSubscribe, sub), errWebsocketSubscriptionsLimit, "manageWebsocketSubscription should refuse a subscription past Hyperliquid's limit")
 		assert.Empty(t, publicConn(t, ex).sentRequests(), "manageWebsocketSubscription should send nothing past Hyperliquid's limit")
@@ -6535,12 +6444,7 @@ func TestManageWebsocketSubscription(t *testing.T) {
 		_, err := ex.generatePublicSubscriptions(t.Context())
 		require.NoError(t, err, "generatePublicSubscriptions must not error")
 		// The default account feeds keep two slots, so these market feeds leave room for one more
-		held := make(subscription.List, maximumWebsocketSubscriptions-3)
-		for i := range held {
-			held[i] = &subscription.Subscription{Channel: wsChannelAllMids, QualifiedChannel: wsChannelAllMids, Params: map[string]any{"dex": "d" + strconv.Itoa(i)}}
-		}
-		keyWebsocketSubscriptions(held)
-		require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(publicConn(t, ex), held...), "AddSuccessfulSubscriptions must not error")
+		holdWebsocketFeeds(t, ex, publicConn(t, ex), maximumWebsocketSubscriptions-3)
 		last := &subscription.Subscription{Channel: wsChannelAllMids, QualifiedChannel: wsChannelAllMids}
 		require.NoError(t, ex.manageWebsocketSubscription(t.Context(), publicConn(t, ex), wsMethodSubscribe, last), "manageWebsocketSubscription must subscribe a market feed into the room left beside the account feeds")
 		market := &subscription.Subscription{Channel: wsChannelAllMids, QualifiedChannel: wsChannelAllMids, Params: map[string]any{"dex": "xyz"}}
@@ -6749,6 +6653,7 @@ func TestAwaitWebsocketPending(t *testing.T) {
 func TestAbandonedWebsocketUnsubscribe(t *testing.T) {
 	t.Parallel()
 	trades := subscription.List{{Channel: subscription.AllTradesChannel, Asset: asset.PerpetualContract, Pairs: currency.Pairs{perpetualPair}}}
+	orderUpdates := subscription.List{{Channel: wsChannelOrderUpdates, Authenticated: true}}
 	lateAcknowledgement := `{"channel":"subscriptionResponse","data":{"method":"unsubscribe","subscription":{"type":"trades","coin":"BTC"}}}`
 	replay := func(tradeIDs ...uint64) []byte {
 		entries := make([]string, 0, len(tradeIDs))
@@ -6756,6 +6661,22 @@ func TestAbandonedWebsocketUnsubscribe(t *testing.T) {
 			entries = append(entries, `{"coin":"BTC","side":"B","px":"85000.0","sz":"0.1","time":`+strconv.FormatUint(1791278880000+tradeID, 10)+`,"tid":`+strconv.FormatUint(tradeID, 10)+`}`)
 		}
 		return []byte(`{"channel":"trades","data":[` + strings.Join(entries, ",") + `]}`)
+	}
+	// abandon abandons an unsubscribe on a connection, returning the request sent and the feed it quotes
+	abandon := func(t *testing.T, ex *Exchange, conn *websocketConnectionFixture, subs subscription.List) (sent, feed string) {
+		t.Helper()
+		conn.setReply(nil)
+		ex.WebsocketResponseMaxLimit = time.Millisecond
+		before := len(conn.sentRequests())
+		require.ErrorIs(t, unsubscribeWebsocketTest(t, ex, subs), websocket.ErrSignatureTimeout, "Unsubscribe must time out without an acknowledgement")
+		requests := conn.sentRequests()
+		require.Len(t, requests, before+1, "Unsubscribe must send one request")
+		var unsubscribe WebsocketSubscriptionRequest
+		require.NoError(t, json.Unmarshal([]byte(requests[before]), &unsubscribe), "Unmarshal must not error for the unsubscribe sent")
+		require.Equal(t, "unsubscribe", unsubscribe.Method, "Unsubscribe must send an unsubscribe")
+		quoted, err := json.Marshal(unsubscribe.Subscription)
+		require.NoError(t, err, "Marshal must not error for the unsubscribed feed")
+		return requests[before], string(quoted)
 	}
 	for _, acknowledgedFirst := range []bool{true, false} {
 		t.Run("acknowledged before subscribing again="+strconv.FormatBool(acknowledgedFirst), func(t *testing.T) {
@@ -6765,20 +6686,14 @@ func TestAbandonedWebsocketUnsubscribe(t *testing.T) {
 			require.NoError(t, subscribeWebsocketTest(t, ex, trades), "Subscribe must not error")
 			require.NoError(t, ex.wsHandleData(t.Context(), conn, replay(1)), "wsHandleData must not error for the first replay")
 			assertNoWebsocketData(t, ex)
-			conn.mu.Lock()
-			conn.reply = nil
-			conn.mu.Unlock()
-			ex.WebsocketResponseMaxLimit = time.Millisecond
-			require.ErrorIs(t, unsubscribeWebsocketTest(t, ex, trades), websocket.ErrSignatureTimeout, "Unsubscribe must time out without an acknowledgement")
+			abandon(t, ex, conn, trades)
 			assert.Empty(t, ex.Websocket.GetSubscriptions(), "Unsubscribe should stop holding a feed whose unsubscribe timed out")
-			conn.mu.Lock()
-			conn.reply = func(request []byte) []string {
+			conn.setReply(func(request []byte) []string {
 				if acknowledgedFirst {
 					return acknowledge(request)
 				}
 				return append([]string{lateAcknowledgement}, acknowledge(request)...)
-			}
-			conn.mu.Unlock()
+			})
 			if acknowledgedFirst {
 				require.NoError(t, ex.wsHandleData(t.Context(), conn, []byte(lateAcknowledgement)), "wsHandleData must not error for the late acknowledgement")
 			}
@@ -6808,20 +6723,21 @@ func TestAbandonedWebsocketUnsubscribe(t *testing.T) {
 			}
 			return subscription.List{sub}
 		}
+		// abandonUserFills subscribes a userFills variant and abandons its unsubscribe
+		abandonUserFills := func(t *testing.T, ex *Exchange, conn *websocketConnectionFixture, aggregateByTime bool) (sent, feed string) {
+			t.Helper()
+			require.NoError(t, subscribeWebsocketTest(t, ex, userFills(aggregateByTime)), "Subscribe must not error")
+			return abandon(t, ex, conn, userFills(aggregateByTime))
+		}
+
 		for _, aggregateByTime := range []bool{true, false} {
 			t.Run("abandoned feed aggregated="+strconv.FormatBool(aggregateByTime), func(t *testing.T) {
 				t.Parallel()
 				ex := newWebsocketOrderEventsExchange(t)
 				conn := accountConn(t, ex)
-				require.NoError(t, subscribeWebsocketTest(t, ex, userFills(aggregateByTime)), "Subscribe must not error")
-				conn.mu.Lock()
-				conn.reply = nil
-				conn.mu.Unlock()
-				ex.WebsocketResponseMaxLimit = time.Millisecond
-				require.ErrorIs(t, unsubscribeWebsocketTest(t, ex, userFills(aggregateByTime)), websocket.ErrSignatureTimeout, "Unsubscribe must time out without an acknowledgement")
+				sent, _ := abandonUserFills(t, ex, conn, aggregateByTime)
 				requests := conn.sentRequests()
-				require.NotEmpty(t, requests, "Unsubscribe must send an unsubscribe")
-				lateAcknowledgement := acknowledge([]byte(requests[len(requests)-1]))
+				lateAcknowledgement := acknowledge([]byte(sent))
 				require.Len(t, lateAcknowledgement, 1, "acknowledge must answer the unsubscribe")
 
 				assert.ErrorIs(t, subscribeWebsocketTest(t, ex, userFills(!aggregateByTime)), subscription.ErrExclusiveSubscription, "Subscribe should refuse the other variant while the abandoned unsubscribe is unanswered")
@@ -6838,29 +6754,10 @@ func TestAbandonedWebsocketUnsubscribe(t *testing.T) {
 				}
 
 				require.NoError(t, ex.wsHandleData(t.Context(), conn, []byte(lateAcknowledgement[0])), "wsHandleData must not error for the late acknowledgement")
-				conn.mu.Lock()
-				conn.reply = acknowledge
-				conn.mu.Unlock()
+				conn.setReply(acknowledge)
 				require.NoError(t, subscribeWebsocketTest(t, ex, userFills(!aggregateByTime)), "Subscribe must not error for the other variant once Hyperliquid answered the unsubscribe")
 				assert.Equal(t, !aggregateByTime, ex.aggregatesUserFills(testAccountAddress), "aggregatesUserFills should read the subscribed variant")
 			})
-		}
-
-		// abandon subscribes the aggregated userFills feed and abandons its unsubscribe, returning the unsubscribe sent and
-		// the feed it quotes
-		abandon := func(t *testing.T, ex *Exchange, conn *websocketConnectionFixture) (sent, feed string) {
-			t.Helper()
-			require.NoError(t, subscribeWebsocketTest(t, ex, userFills(true)), "Subscribe must not error")
-			conn.setReply(nil)
-			ex.WebsocketResponseMaxLimit = time.Millisecond
-			require.ErrorIs(t, unsubscribeWebsocketTest(t, ex, userFills(true)), websocket.ErrSignatureTimeout, "Unsubscribe must time out without an acknowledgement")
-			requests := conn.sentRequests()
-			require.NotEmpty(t, requests, "Unsubscribe must send an unsubscribe")
-			var unsubscribe WebsocketSubscriptionRequest
-			require.NoError(t, json.Unmarshal([]byte(requests[len(requests)-1]), &unsubscribe), "Unmarshal must not error for the unsubscribe sent")
-			quoted, err := json.Marshal(unsubscribe.Subscription)
-			require.NoError(t, err, "Marshal must not error for the unsubscribed feed")
-			return requests[len(requests)-1], string(quoted)
 		}
 
 		t.Run("connection lost", func(t *testing.T) {
@@ -6868,14 +6765,11 @@ func TestAbandonedWebsocketUnsubscribe(t *testing.T) {
 			// Hyperliquid sends nothing more on a lost connection, while on one still up the feed may still send
 			ex := newWebsocketOrderEventsExchange(t)
 			conn, public := accountConn(t, ex), publicConn(t, ex)
-			orderUpdates := subscription.List{{Channel: wsChannelOrderUpdates, Authenticated: true}}
-			trades := subscription.List{{Channel: subscription.AllTradesChannel, Asset: asset.PerpetualContract, Pairs: currency.Pairs{perpetualPair}}}
 			require.NoError(t, subscribeWebsocketTest(t, ex, orderUpdates), "Subscribe must not error for orderUpdates")
 			require.NoError(t, subscribeWebsocketTest(t, ex, trades), "Subscribe must not error for trades")
-			abandon(t, ex, conn)
-			public.setReply(nil)
-			require.ErrorIs(t, unsubscribeWebsocketTest(t, ex, orderUpdates), websocket.ErrSignatureTimeout, "Unsubscribe must time out without an acknowledgement for orderUpdates")
-			require.ErrorIs(t, unsubscribeWebsocketTest(t, ex, trades), websocket.ErrSignatureTimeout, "Unsubscribe must time out without an acknowledgement for trades")
+			abandonUserFills(t, ex, conn, true)
+			abandon(t, ex, conn, orderUpdates)
+			abandon(t, ex, public, trades)
 			require.ErrorIs(t, ex.failWebsocketPending(conn, errWebsocketServer), errWebsocketServer, "failWebsocketPending must return its cause")
 			assert.Len(t, ex.abandonedWebsocketUnsubscribes(), 3, "failWebsocketPending should keep the abandoned unsubscribes while their connection is up")
 			require.ErrorIs(t, ex.failWebsocketPending(conn, websocket.ErrNotConnected), websocket.ErrNotConnected, "failWebsocketPending must return its cause")
@@ -6894,7 +6788,7 @@ func TestAbandonedWebsocketUnsubscribe(t *testing.T) {
 			// unsubscribe rather than a subscribe of the feed sent after it, which Hyperliquid answers as already subscribed
 			ex := newWebsocketOrderEventsExchange(t)
 			conn := accountConn(t, ex)
-			_, feed := abandon(t, ex, conn)
+			_, feed := abandonUserFills(t, ex, conn, true)
 			conn.setReply(func([]byte) []string {
 				return []string{string(websocketErrorFrame(t, wsErrorInvalidSubscription+feed)), string(websocketErrorFrame(t, wsErrorAlreadySubscribed+feed))}
 			})
@@ -6912,10 +6806,9 @@ func TestAbandonedWebsocketUnsubscribe(t *testing.T) {
 			// unheld, as after a late acknowledgement, its fills still read as combined
 			ex := newWebsocketOrderEventsExchange(t)
 			conn := accountConn(t, ex)
-			orderUpdates := subscription.List{{Channel: wsChannelOrderUpdates, Authenticated: true}}
 			require.NoError(t, subscribeWebsocketTest(t, ex, orderUpdates), "Subscribe must not error for orderUpdates")
-			sent, _ := abandon(t, ex, conn)
-			require.ErrorIs(t, unsubscribeWebsocketTest(t, ex, orderUpdates), websocket.ErrSignatureTimeout, "Unsubscribe must time out without an acknowledgement for orderUpdates")
+			sent, _ := abandonUserFills(t, ex, conn, true)
+			abandon(t, ex, conn, orderUpdates)
 			subscribe := strings.Replace(sent, `"method":"unsubscribe"`, `"method":"subscribe"`, 1)
 			require.ErrorIs(t, ex.wsHandleData(t.Context(), conn, websocketErrorFrame(t, wsErrorParseFailure+subscribe)), errWebsocketServer, "wsHandleData must report the error")
 			assert.Len(t, ex.abandonedWebsocketUnsubscribes(), 2, "an error quoting a subscribe should not answer an abandoned unsubscribe")
@@ -6931,10 +6824,9 @@ func TestAbandonedWebsocketUnsubscribe(t *testing.T) {
 			// A subscribe of a feed answered after the error shows that feed's abandoned unsubscribe was answered, not another's
 			ex := newWebsocketOrderEventsExchange(t)
 			conn := accountConn(t, ex)
-			orderUpdates := subscription.List{{Channel: wsChannelOrderUpdates, Authenticated: true}}
 			require.NoError(t, subscribeWebsocketTest(t, ex, orderUpdates), "Subscribe must not error for orderUpdates")
-			abandon(t, ex, conn)
-			require.ErrorIs(t, unsubscribeWebsocketTest(t, ex, orderUpdates), websocket.ErrSignatureTimeout, "Unsubscribe must time out without an acknowledgement for orderUpdates")
+			abandonUserFills(t, ex, conn, true)
+			abandon(t, ex, conn, orderUpdates)
 			require.ErrorIs(t, ex.wsHandleData(t.Context(), conn, websocketErrorFrame(t, "Unexpected failure")), errWebsocketServer, "wsHandleData must report the error")
 			require.Len(t, ex.abandonedWebsocketUnsubscribes(), 2, "an error quoting nothing must leave the abandoned unsubscribes")
 			conn.setReply(acknowledge)
@@ -6950,7 +6842,7 @@ func TestAbandonedWebsocketUnsubscribe(t *testing.T) {
 			// nothing takes, still shows the abandoned unsubscribe was answered before it
 			ex := newWebsocketOrderEventsExchange(t)
 			conn := accountConn(t, ex)
-			abandon(t, ex, conn)
+			abandonUserFills(t, ex, conn, true)
 			conn.setReply(func(request []byte) []string {
 				return append([]string{string(websocketErrorFrame(t, "Unexpected failure"))}, acknowledge(request)...)
 			})
@@ -6965,7 +6857,7 @@ func TestAbandonedWebsocketUnsubscribe(t *testing.T) {
 				// was answered, so that a later unsubscribe's acknowledgement is not taken as its own
 				ex := newWebsocketOrderEventsExchange(t)
 				conn := accountConn(t, ex)
-				_, feed := abandon(t, ex, conn)
+				_, feed := abandonUserFills(t, ex, conn, true)
 				require.ErrorIs(t, ex.wsHandleData(t.Context(), conn, websocketErrorFrame(t, "Unexpected failure")), errWebsocketServer, "wsHandleData must report the error")
 				require.Len(t, ex.abandonedWebsocketUnsubscribes(), 1, "an error quoting nothing must leave the abandoned unsubscribe")
 				if abandonSubscribe {
@@ -6999,24 +6891,15 @@ func TestAbandonedWebsocketSubscribe(t *testing.T) {
 		ex := newWebsocketTestExchange(t)
 		conn := publicConn(t, ex)
 		if held != 0 {
-			subs := make(subscription.List, held)
-			for i := range subs {
-				subs[i] = &subscription.Subscription{Channel: wsChannelAllMids, QualifiedChannel: wsChannelAllMids, Params: map[string]any{"dex": "d" + strconv.Itoa(i)}}
-			}
-			keyWebsocketSubscriptions(subs)
-			require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, subs...), "AddSuccessfulSubscriptions must not error")
+			holdWebsocketFeeds(t, ex, conn, held)
 		}
-		conn.mu.Lock()
-		conn.reply = nil
-		conn.mu.Unlock()
+		conn.setReply(nil)
 		ex.WebsocketResponseMaxLimit = time.Millisecond
 		require.ErrorIs(t, subscribeWebsocketTest(t, ex, trades()), websocket.ErrSignatureTimeout, "Subscribe must time out without an acknowledgement")
 		require.Len(t, ex.Websocket.GetSubscriptions(), held, "Subscribe must roll back the subscription it gave up on")
 		key := &websocketPendingKey{connection: conn, subscription: WebsocketSubscription{Type: wsChannelTrades, Coin: "BTC"}}
 		require.NotNil(t, pendingWebsocketOperation(ex, key), "Subscribe must keep the abandoned subscribe pending")
-		conn.mu.Lock()
-		conn.reply = acknowledge
-		conn.mu.Unlock()
+		conn.setReply(acknowledge)
 		return ex, conn, key
 	}
 	t.Run("acknowledged late", func(t *testing.T) {
@@ -7033,9 +6916,7 @@ func TestAbandonedWebsocketSubscribe(t *testing.T) {
 		assert.Empty(t, abandoned.done, "the abandoned operation should not send another result")
 		// Hyperliquid answers a subscribe of the feed the late acknowledgement left active as already subscribed
 		alreadySubscribed := string(websocketErrorFrame(t, wsErrorAlreadySubscribed+feed))
-		conn.mu.Lock()
-		conn.reply = func([]byte) []string { return []string{alreadySubscribed} }
-		conn.mu.Unlock()
+		conn.setReply(func([]byte) []string { return []string{alreadySubscribed} })
 		require.NoError(t, subscribeWebsocketTest(t, ex, trades()), "Subscribe must take over the feed the late acknowledgement left active")
 		assert.Len(t, ex.Websocket.GetSubscriptions(), 1, "Subscribe should hold the feed it took over")
 		require.NoError(t, ex.wsHandleData(t.Context(), conn, acknowledgement(wsMethodUnsubscribe)), "a stale unsubscribe acknowledgement must be ignored")
@@ -7107,17 +6988,10 @@ func TestAbandonedWebsocketSubscribe(t *testing.T) {
 		_, err := ex.generatePublicSubscriptions(t.Context())
 		require.NoError(t, err, "generatePublicSubscriptions must not error")
 		account := accountConn(t, ex)
-		account.mu.Lock()
-		account.reply = nil
-		account.mu.Unlock()
+		account.setReply(nil)
 		ex.WebsocketResponseMaxLimit = time.Millisecond
 		require.ErrorIs(t, subscribeWebsocketTest(t, ex, subscription.List{{Channel: subscription.MyTradesChannel, Authenticated: true}}), websocket.ErrSignatureTimeout, "Subscribe must time out without an acknowledgement")
-		held := make(subscription.List, maximumWebsocketSubscriptions-3)
-		for i := range held {
-			held[i] = &subscription.Subscription{Channel: wsChannelAllMids, QualifiedChannel: wsChannelAllMids, Params: map[string]any{"dex": "d" + strconv.Itoa(i)}}
-		}
-		keyWebsocketSubscriptions(held)
-		require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(publicConn(t, ex), held...), "AddSuccessfulSubscriptions must not error")
+		holdWebsocketFeeds(t, ex, publicConn(t, ex), maximumWebsocketSubscriptions-3)
 		assert.NoError(t, subscribeWebsocketTest(t, ex, trades()), "Subscribe should count the abandoned account feed in its own slot rather than keep another for it")
 		other := subscription.List{{Channel: subscription.AllTradesChannel, Asset: asset.PerpetualContract, Pairs: currency.Pairs{testBuilderPair}}}
 		assert.ErrorIs(t, subscribeWebsocketTest(t, ex, other), errWebsocketSubscriptionsLimit, "Subscribe should keep myOrders' slot")
@@ -7126,34 +7000,23 @@ func TestAbandonedWebsocketSubscribe(t *testing.T) {
 		t.Parallel()
 		ex := newWebsocketTestExchange(t)
 		account := accountConn(t, ex)
-		account.mu.Lock()
-		account.reply = nil
-		account.mu.Unlock()
+		account.setReply(nil)
 		ex.WebsocketResponseMaxLimit = time.Millisecond
 		require.ErrorIs(t, subscribeWebsocketTest(t, ex, subscription.List{{Channel: subscription.MyTradesChannel, Authenticated: true}}), websocket.ErrSignatureTimeout, "Subscribe must time out without an acknowledgement")
 		sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: testOtherAddress})
 		// The default account feeds of the newly watched address, myOrders and myTrades, each keep a slot
 		_, err := ex.generatePublicSubscriptions(t.Context())
 		require.NoError(t, err, "generatePublicSubscriptions must not error")
-		held := make(subscription.List, maximumWebsocketSubscriptions-3)
-		for i := range held {
-			held[i] = &subscription.Subscription{Channel: wsChannelAllMids, QualifiedChannel: wsChannelAllMids, Params: map[string]any{"dex": "d" + strconv.Itoa(i)}}
-		}
-		keyWebsocketSubscriptions(held)
-		require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(publicConn(t, ex), held...), "AddSuccessfulSubscriptions must not error")
+		holdWebsocketFeeds(t, ex, publicConn(t, ex), maximumWebsocketSubscriptions-3)
 		assert.ErrorIs(t, subscribeWebsocketTest(t, ex, trades()), errWebsocketSubscriptionsLimit, "Subscribe should keep the watched address's myTrades slot beside the abandoned feed of the address watched before")
-		account.mu.Lock()
-		account.reply = acknowledge
-		account.mu.Unlock()
+		account.setReply(acknowledge)
 		assert.NoError(t, subscribeWebsocketTest(t, ex, subscription.List{{Channel: subscription.MyTradesChannel, Authenticated: true}}), "Subscribe should subscribe the watched address's myTrades in its slot")
 	})
 	t.Run("cancelled", func(t *testing.T) {
 		t.Parallel()
 		ex := newWebsocketTestExchange(t)
 		conn := publicConn(t, ex)
-		conn.mu.Lock()
-		conn.reply = nil
-		conn.mu.Unlock()
+		conn.setReply(nil)
 		expanded, err := trades().ExpandTemplates(ex)
 		require.NoError(t, err, "ExpandTemplates must not error")
 		ctx, cancel := context.WithCancel(t.Context())

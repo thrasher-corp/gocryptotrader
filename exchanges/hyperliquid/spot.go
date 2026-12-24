@@ -28,23 +28,15 @@ func (e *Exchange) GetSpotMetadataAndAssetContexts(ctx context.Context) (*SpotMe
 
 // GetSpotClearinghouseState returns an account's spot token balances
 func (e *Exchange) GetSpotClearinghouseState(ctx context.Context, user string) (*SpotClearinghouseStateResponse, error) {
-	user, _, err := normaliseAddress(user)
-	if err != nil {
-		return nil, err
-	}
 	var resp *SpotClearinghouseStateResponse
-	return resp, e.SendHTTPRequest(ctx, infoLightEPL, &InfoRequest{Type: "spotClearinghouseState", User: user}, &resp)
+	return resp, e.sendUserInfoRequest(ctx, infoLightEPL, &InfoRequest{Type: "spotClearinghouseState", User: user}, &resp)
 }
 
 // GetSpotDeployState returns a deployer's in-progress spot token deployments and the current spot deploy gas auction;
 // completed deployments are not returned
 func (e *Exchange) GetSpotDeployState(ctx context.Context, user string) (*SpotDeployStateResponse, error) {
-	user, _, err := normaliseAddress(user)
-	if err != nil {
-		return nil, err
-	}
 	var resp *SpotDeployStateResponse
-	return resp, e.SendHTTPRequest(ctx, infoStandardEPL, &InfoRequest{Type: "spotDeployState", User: user}, &resp)
+	return resp, e.sendUserInfoRequest(ctx, infoStandardEPL, &InfoRequest{Type: "spotDeployState", User: user}, &resp)
 }
 
 // GetSpotPairDeployAuctionStatus returns the gas auction for deploying a spot pair between existing tokens

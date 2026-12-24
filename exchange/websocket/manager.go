@@ -100,6 +100,10 @@ type Manager struct {
 	connectionManagerMu          sync.RWMutex
 	downSince                    time.Time
 	connections                  map[Connection]*websocket
+	resubscribingMu              sync.Mutex
+	// resubscribing holds the subscriptions of each call of ResubscribeFromConnection in progress, and their connection, or nil
+	// once that was closed as idle
+	resubscribing map[*subscription.Store]Connection
 	// readersDone holds, for each managed connection, a channel closed once its reader and disconnect hook have finished
 	readersDone                   map[Connection]chan struct{}
 	subscriptions                 *subscription.Store
@@ -698,7 +702,7 @@ func (m *Manager) connectSetup(ctx context.Context, i int, ws *websocket) (subsc
 	}
 
 	// Pre-pass: absorb trackable logical subscriptions onto already-managed connections before batching/capacity routing to avoid misplacement.
-	remainingSubs, err := m.absorbTrackableSubscriptionsAndValidate(ctx, ws, subs)
+	remainingSubs, err := m.absorbTrackableSubscriptionsAndValidate(ctx, ws, m.copyResubscribing(subs))
 	if err != nil {
 		return common.AppendError(subscriptionError, fmt.Errorf("subscription error on [conn:%d] [URL:%s]: %w ", i+1, ws.setup.URL, err)), nil
 	}
@@ -780,14 +784,9 @@ func (m *Manager) isolateConnectionFault(ctx context.Context, err error) bool {
 	if managed && !faulted.setup.Optional {
 		return false
 	}
-	// Connections are retired and shut down under m.m, so a managed connection that is not connected has been lost
-	lost := func(c Connection) bool {
-		status, ok := c.(interface{ IsConnected() bool })
-		return ok && !status.IsConnected()
-	}
 	setups := m.snapshotConnectionManager()
 	for _, ws := range setups {
-		if !ws.setup.Optional && slices.ContainsFunc(m.snapshotManagedConnections(ws), lost) {
+		if !ws.setup.Optional && slices.ContainsFunc(m.snapshotManagedConnections(ws), isLost) {
 			return false
 		}
 	}
@@ -797,12 +796,20 @@ func (m *Manager) isolateConnectionFault(ctx context.Context, err error) bool {
 		case ws == faulted:
 			m.reportSetupLost(ctx, ws, err)
 			log.Warnln(log.WebsocketMgr, m.optionalSetupFailed(i, ws, err))
-		case slices.ContainsFunc(m.snapshotManagedConnections(ws), lost):
+		case slices.ContainsFunc(m.snapshotManagedConnections(ws), isLost):
 			m.reportSetupLost(ctx, ws, ErrNotConnected)
 			log.Warnln(log.WebsocketMgr, m.optionalSetupFailed(i, ws, ErrNotConnected))
 		}
 	}
 	return true
+}
+
+// isLost reports whether a managed connection has been lost. Connections are retired and shut down under m.m, which the
+// caller must hold, so one that is still managed but not connected has been. One that doesn't report its status is taken
+// to be up
+func isLost(conn Connection) bool {
+	status, ok := conn.(interface{ IsConnected() bool })
+	return ok && !status.IsConnected()
 }
 
 // reportSetupLost reports one setup's connections lost, unless it has none or is down already, as an optional setup is
@@ -889,14 +896,15 @@ func (m *Manager) reportConnectionsLost(ctx context.Context, reason error) {
 	}
 }
 
-// reportConnectionsRestored reports every lost setup that has connections again.
+// reportConnectionsRestored reports every lost setup that has connections again, none of which reads as lost, as one lost
+// while it logs in stays registered for the connection monitor.
 // Informs DataHandler consumers of the restoration.
 func (m *Manager) reportConnectionsRestored(ctx context.Context) {
 	now := time.Now()
 	var reports []ConnectionRestored
 	m.connectionManagerMu.Lock()
 	for _, ws := range m.connectionManager {
-		if ws == nil || ws.setup == nil || ws.downSince.IsZero() || len(ws.connections) == 0 {
+		if ws == nil || ws.setup == nil || ws.downSince.IsZero() || len(ws.connections) == 0 || slices.ContainsFunc(ws.connections, isLost) {
 			continue
 		}
 		reports = append(reports, ConnectionRestored{
@@ -977,9 +985,13 @@ func (m *Manager) createConnectAndSubscribe(ctx context.Context, ws *websocket, 
 
 	if ws.setup.Authenticate != nil && m.CanUseAuthenticatedEndpoints() {
 		if err := ws.setup.Authenticate(ctx, conn); err != nil {
-			// The connection is no use to its setup, and a flush keeps the setup's other connections rather than
-			// rolling the setup back, so it is retired here
-			return fmt.Errorf("%w %w: %w", common.ErrFatal, errFailedToAuthenticate, common.AppendError(err, m.retireConnections(ws, []Connection{conn})))
+			// The connection is no use to its setup, and a flush can keep the setup's other connections, so it is
+			// retired here. One already lost stays registered, as the connection monitor ignores the loss of a
+			// retired one
+			if conn.IsConnected() {
+				err = common.AppendError(err, m.retireConnections(ws, []Connection{conn}))
+			}
+			return fmt.Errorf("%w %w: %w", common.ErrFatal, errFailedToAuthenticate, err)
 		}
 	}
 
@@ -1099,11 +1111,7 @@ func (m *Manager) teardown() (nonFatalCloseConnectionErrors, err error) {
 		managed = append(managed, ws.connections...)
 	}
 	m.connectionManagerMu.RUnlock()
-	for _, conn := range managed {
-		if err := conn.Shutdown(); err != nil {
-			nonFatalCloseConnectionErrors = common.AppendError(nonFatalCloseConnectionErrors, err)
-		}
-	}
+	nonFatalCloseConnectionErrors = shutdownConnections(managed)
 
 	if m.Conn != nil {
 		if err := m.Conn.Shutdown(); err != nil {
@@ -1388,16 +1396,28 @@ func (m *Manager) managedReader(ctx context.Context, conn Connection, setup *Con
 	m.read(ctx, conn, setup.Handler)
 }
 
-// retireConnections shuts a setup's connections down, then unregisters them; a setup with a disconnect hook first has its
-// readers awaited, so the hook runs while its connection is still known. Setups without one are not awaited, as a reader
-// whose handler takes the manager's lock would otherwise wait on its own retirement. The caller must hold m.m
+// retireConnections shuts a setup's connections down, then unregisters them. The caller must hold m.m
 func (m *Manager) retireConnections(ws *websocket, connections []Connection) error {
+	err := shutdownConnections(connections)
+	m.unregisterConnections(ws, connections)
+	return err
+}
+
+// shutdownConnections shuts each connection down, whether or not another fails to
+func shutdownConnections(connections []Connection) error {
 	var errs error
 	for _, conn := range connections {
 		if err := conn.Shutdown(); err != nil {
 			errs = common.AppendError(errs, err)
 		}
 	}
+	return errs
+}
+
+// unregisterConnections forgets connections of a setup that have been shut down; a setup with a disconnect hook first has
+// its readers awaited, so the hook runs while its connection is still known. Setups without one are not awaited, as a
+// reader whose handler takes the manager's lock would otherwise wait on its own retirement. The caller must hold m.m
+func (m *Manager) unregisterConnections(ws *websocket, connections []Connection) {
 	for _, conn := range connections {
 		if ws.setup.OnDisconnect == nil {
 			break
@@ -1416,7 +1436,6 @@ func (m *Manager) retireConnections(ws *websocket, connections []Connection) err
 		ws.connections = slices.DeleteFunc(ws.connections, func(c Connection) bool { return c == conn })
 	}
 	m.connectionManagerMu.Unlock()
-	return errs
 }
 
 func (m *Manager) read(ctx context.Context, conn Connection, handler func(ctx context.Context, conn Connection, message []byte) error) {

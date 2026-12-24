@@ -45,12 +45,8 @@ func (e *Exchange) GetPerpetualMetadataAndAssetContexts(ctx context.Context, dex
 // GetClearinghouseState returns an account's perpetual margin summary and positions on one DEX
 // Unified and portfolio margin accounts report their trading balance through GetSpotClearinghouseState instead
 func (e *Exchange) GetClearinghouseState(ctx context.Context, user, dex string) (*ClearinghouseStateResponse, error) {
-	user, _, err := normaliseAddress(user)
-	if err != nil {
-		return nil, err
-	}
 	var resp *ClearinghouseStateResponse
-	return resp, e.SendHTTPRequest(ctx, infoLightEPL, &InfoRequest{Type: "clearinghouseState", User: user, DEX: dex}, &resp)
+	return resp, e.sendUserInfoRequest(ctx, infoLightEPL, &InfoRequest{Type: "clearinghouseState", User: user, DEX: dex}, &resp)
 }
 
 // GetUserFunding returns up to 500 of an account's funding payments across every perpetual DEX over an inclusive time
@@ -61,18 +57,14 @@ func (e *Exchange) GetUserFunding(ctx context.Context, arg *UserFundingRequest) 
 	if err := common.NilGuard(arg); err != nil {
 		return nil, err
 	}
-	user, _, err := normaliseAddress(arg.User)
-	if err != nil {
-		return nil, err
-	}
 	startTime, endTime, err := timeRangeMilli(arg.StartTime, arg.EndTime)
 	if err != nil {
 		return nil, err
 	}
 	var resp []UserFundingUpdateResponse
-	return resp, e.SendHTTPRequest(ctx, infoUserFundingEPL, &InfoRequest{
+	return resp, e.sendUserInfoRequest(ctx, infoUserFundingEPL, &InfoRequest{
 		Type:      "userFunding",
-		User:      user,
+		User:      arg.User,
 		StartTime: startTime,
 		EndTime:   endTime,
 	}, &resp)
@@ -84,18 +76,14 @@ func (e *Exchange) GetUserNonFundingLedgerUpdates(ctx context.Context, arg *User
 	if err := common.NilGuard(arg); err != nil {
 		return nil, err
 	}
-	user, _, err := normaliseAddress(arg.User)
-	if err != nil {
-		return nil, err
-	}
 	startTime, endTime, err := timeRangeMilli(arg.StartTime, arg.EndTime)
 	if err != nil {
 		return nil, err
 	}
 	var resp []UserLedgerUpdateResponse
-	return resp, e.SendHTTPRequest(ctx, infoUserLedgerEPL, &InfoRequest{
+	return resp, e.sendUserInfoRequest(ctx, infoUserLedgerEPL, &InfoRequest{
 		Type:      "userNonFundingLedgerUpdates",
-		User:      user,
+		User:      arg.User,
 		StartTime: startTime,
 		EndTime:   endTime,
 	}, &resp)
@@ -145,15 +133,11 @@ func (e *Exchange) GetPerpetualDeployAuctionStatus(ctx context.Context) (*GasAuc
 // GetActiveAssetData returns an account's leverage and trading capacity for one perpetual market; coin is the market's
 // case-sensitive name, such as BTC, kPEPE or xyz:XYZ100, rather than a currency code
 func (e *Exchange) GetActiveAssetData(ctx context.Context, user, coin string) (*ActiveAssetDataResponse, error) {
-	user, _, err := normaliseAddress(user)
-	if err != nil {
-		return nil, err
-	}
 	if strings.TrimSpace(coin) == "" {
 		return nil, errCoinRequired
 	}
 	var resp *ActiveAssetDataResponse
-	return resp, e.SendHTTPRequest(ctx, infoStandardEPL, &InfoRequest{Type: "activeAssetData", User: user, Coin: coin}, &resp)
+	return resp, e.sendUserInfoRequest(ctx, infoStandardEPL, &InfoRequest{Type: "activeAssetData", User: user, Coin: coin}, &resp)
 }
 
 // GetPerpetualDEXLimits returns a builder-deployed perpetual DEX's open interest and transfer limits
@@ -211,12 +195,8 @@ func (e *Exchange) GetPerpetualConciseAnnotations(ctx context.Context) ([]Perpet
 // GetUserStarState returns an account's approval state on every HIP-3* perpetual DEX that has approved it, including
 // DEXs that have since removed the approval
 func (e *Exchange) GetUserStarState(ctx context.Context, user string) (*UserStarStateResponse, error) {
-	user, _, err := normaliseAddress(user)
-	if err != nil {
-		return nil, err
-	}
 	var resp *UserStarStateResponse
-	return resp, e.SendHTTPRequest(ctx, infoStandardEPL, &InfoRequest{Type: "userStarState", User: user}, &resp)
+	return resp, e.sendUserInfoRequest(ctx, infoStandardEPL, &InfoRequest{Type: "userStarState", User: user}, &resp)
 }
 
 // timeRangeMilli converts an inclusive time range to Unix milliseconds; a zero end time is omitted, which Hyperliquid
