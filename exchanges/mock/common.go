@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 )
 
@@ -31,7 +32,8 @@ func stringValue(s string) string {
 	return s
 }
 
-// MatchURLVals matches url.Value query strings
+// MatchURLVals matches url.Values query strings, comparing only the presence of credential names, whose values
+// recordings filter, and of parameters named exactly nonce, tonce or timestamp
 func MatchURLVals(v1, v2 url.Values) bool {
 	if len(v1) != len(v2) {
 		return false
@@ -42,7 +44,7 @@ func MatchURLVals(v1, v2 url.Values) bool {
 	}
 
 	for key, val := range v1 {
-		if key == "nonce" || key == "signature" || key == "sign" || key == "timestamp" || key == "tonce" || key == "key" || key == "api_key" { // delta values
+		if key == "nonce" || key == "timestamp" || key == "tonce" || isCredentialName(key) { // delta values
 			if _, ok := v2[key]; !ok {
 				return false
 			}
@@ -60,13 +62,20 @@ func MatchURLVals(v1, v2 url.Values) bool {
 }
 
 // DeriveURLValsFromJSONArray converts a JSON array into a slice of url.Values, one per array element: an object's
-// fields, an array's elements keyed by index, or a scalar's JSON text keyed by an empty string, as for a list of IDs
+// fields, an array's elements keyed by index, or a scalar's JSON text keyed by an empty string, as for a list of IDs.
+// Credential values are redacted at any depth, as recordings redact them, and JSON held in any string that carries a
+// credential is compared in one form. An array that filtering refuses, such as one holding a number beyond the float64
+// range, has its scalar elements compared as sent
 func DeriveURLValsFromJSONArray(payload []byte) ([]url.Values, error) {
 	if len(payload) == 0 {
 		return []url.Values{}, nil
 	}
+	document := string(payload)
+	if filtered, err := filterJSONDocument(document, new(Exclusion), true); err == nil {
+		document = filtered
+	}
 	var intermediary []json.RawMessage
-	err := json.Unmarshal(payload, &intermediary)
+	err := json.Unmarshal([]byte(document), &intermediary)
 	if err != nil {
 		return nil, err
 	}
@@ -91,7 +100,9 @@ func DeriveURLValsFromJSONArray(payload []byte) ([]url.Values, error) {
 	return vals, nil
 }
 
-// DeriveURLValsFromJSONMap gets url vals from a map[string]string encoded JSON body
+// DeriveURLValsFromJSONMap gets url vals from a map[string]string encoded JSON body,
+// with credential values redacted at any depth, as recordings redact them, and JSON
+// held in any string that carries a credential compared in one form
 func DeriveURLValsFromJSONMap(payload []byte) (url.Values, error) {
 	vals := url.Values{}
 	if len(payload) == 0 {
@@ -100,12 +111,16 @@ func DeriveURLValsFromJSONMap(payload []byte) (url.Values, error) {
 	if getJSONBodyShape(strings.TrimSpace(string(payload))) == jsonBodyArray {
 		return nil, errJSONMapPayloadMustBeObject
 	}
-	intermediary := make(map[string]any)
-	if err := json.Unmarshal(payload, &intermediary); err != nil {
+	filtered, err := filterJSONDocument(string(payload), new(Exclusion), true)
+	if err != nil {
+		return nil, err
+	}
+	fields := make(map[string]any)
+	if err := json.Unmarshal([]byte(filtered), &fields); err != nil {
 		return nil, err
 	}
 
-	for k, v := range intermediary {
+	for k, v := range fields {
 		switch val := v.(type) {
 		case string:
 			vals.Add(k, stringValue(val))
@@ -128,7 +143,9 @@ func DeriveURLValsFromJSONMap(payload []byte) (url.Values, error) {
 }
 
 // DeriveURLValsFromJSONArrayAsMap converts a JSON array into url.Values,
-// using indices as keys and stringified values
+// using indices as keys and stringified values, with credential values redacted
+// at any depth, as recordings redact them, and JSON held in any string that
+// carries a credential compared in one form
 func DeriveURLValsFromJSONArrayAsMap(payload []byte) (url.Values, error) {
 	vals := url.Values{}
 	if len(payload) == 0 {
@@ -141,8 +158,16 @@ func DeriveURLValsFromJSONArrayAsMap(payload []byte) (url.Values, error) {
 	if err := json.Unmarshal(payload, &intermediary); err != nil {
 		return nil, err
 	}
+	filtered, err := filterJSONValue(intermediary, new(Exclusion), 0, true)
+	if err != nil {
+		return nil, err
+	}
+	elements, ok := filtered.([]any)
+	if !ok {
+		return nil, common.GetTypeAssertError("[]any", filtered)
+	}
 
-	for k, v := range intermediary {
+	for k, v := range elements {
 		switch val := v.(type) {
 		case string:
 			vals.Add(strconv.Itoa(k), stringValue(val))
