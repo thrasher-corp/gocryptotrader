@@ -743,12 +743,13 @@ func TestWsOrderbookUpdate(t *testing.T) {
 			require.NoError(t, ex.Websocket.DataHandler.Send(t.Context(), nil), "prefilling the relay must not error")
 		}
 		conn := newSubscriptionConnection(t, ex)
-		err := ex.wsHandleData(t.Context(), conn, snapshot)
-		assert.Error(t, err, "full relay should be reported")
-		assert.NotErrorIs(t, err, orderbook.ErrOrderbookInvalid, "full relay should leave the book valid")
+		assert.NoError(t, ex.wsHandleData(t.Context(), conn, snapshot), "a snapshot a full relay cannot take should still load")
 		assert.Empty(t, conn.messages, "a loaded book should not be refreshed")
-		_, err = ex.Websocket.Orderbook.GetOrderbook(pair, asset.Spot)
-		assert.NoError(t, err, "loaded book should stay readable")
+		book, err := ex.Websocket.Orderbook.GetOrderbook(pair, asset.Spot)
+		require.NoError(t, err, "loaded book must stay readable")
+		assert.Equal(t, int64(1578512833978000), book.LastUpdateID, "loaded book should be at the snapshot's update ID")
+		require.NotEmpty(t, book.Bids, "loaded book must hold bids")
+		assert.Equal(t, 99.57, book.Bids[0].Price, "loaded book should hold the snapshot's best bid")
 	})
 }
 

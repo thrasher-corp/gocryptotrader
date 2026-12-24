@@ -2903,7 +2903,6 @@ func TestTickerResponse(t *testing.T) {
 		ExchangeName:               "Bitstamp",
 		AssetType:                  asset.Spot,
 		LastUpdated:                time.Unix(1643640186, 123456789),
-		Last:                       1,
 		LastSize:                   2,
 		VolumeWeightedAveragePrice: 3,
 		High:                       4,
@@ -2917,7 +2916,6 @@ func TestTickerResponse(t *testing.T) {
 		Open:                       14,
 		Open24Hour:                 15,
 		PercentChange24Hour:        16,
-		Close:                      17,
 		OpenInterest:               18,
 		OpenInterestValue:          19,
 		MarkPrice:                  20,
@@ -2928,48 +2926,67 @@ func TestTickerResponse(t *testing.T) {
 		FlashReturnRateAmount:      25,
 	}
 
-	want := &gctrpc.TickerResponse{
-		Pair: &gctrpc.CurrencyPair{
-			Base:  "BTC",
-			Quote: "USD",
-		},
-		LastUpdated:                timestamppb.New(price.LastUpdated),
-		CurrencyPair:               "BTCUSD",
-		Last:                       1,
-		LastSize:                   2,
-		VolumeWeightedAveragePrice: 3,
-		High:                       4,
-		Low:                        5,
-		Bid:                        7,
-		BidSize:                    8,
-		Ask:                        10,
-		AskSize:                    11,
-		Volume:                     12,
-		BaseVolume:                 12,
-		QuoteVolume:                13,
-		Open:                       14,
-		Open24Hour:                 15,
-		PercentChange24Hour:        16,
-		Close:                      17,
-		OpenInterest:               18,
-		OpenInterestValue:          19,
-		MarkPrice:                  20,
-		IndexPrice:                 21,
-		ExchangeName:               "Bitstamp",
-		AssetType:                  asset.Spot.String(),
-		FlashReturnRate:            22,
-		BidPeriod:                  23,
-		AskPeriod:                  24,
-		FlashReturnRateAmount:      25,
-	}
-	got := tickerResponse(price)
-	assert.Equal(t, want, got, "ticker RPC response should contain every stored price field")
+	for _, tc := range []struct {
+		name          string
+		last          float64
+		closePrice    float64
+		previousClose float64
+	}{
+		{name: "every price field", last: 1, closePrice: 17, previousClose: 26},
+		{name: "no previous close", last: 1, closePrice: 17},
+		{name: "no close", last: 1, previousClose: 26},
+		{name: "no trade in the window", previousClose: 26},
+		{name: "previous close equal to close", last: 17, closePrice: 17, previousClose: 17},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			p := *price
+			p.Last, p.Close, p.PreviousClose = tc.last, tc.closePrice, tc.previousClose
+			want := &gctrpc.TickerResponse{
+				Pair: &gctrpc.CurrencyPair{
+					Base:  "BTC",
+					Quote: "USD",
+				},
+				LastUpdated:                timestamppb.New(price.LastUpdated),
+				CurrencyPair:               "BTCUSD",
+				Last:                       tc.last,
+				LastSize:                   2,
+				VolumeWeightedAveragePrice: 3,
+				High:                       4,
+				Low:                        5,
+				Bid:                        7,
+				BidSize:                    8,
+				Ask:                        10,
+				AskSize:                    11,
+				Volume:                     12,
+				BaseVolume:                 12,
+				QuoteVolume:                13,
+				Open:                       14,
+				Open24Hour:                 15,
+				PercentChange24Hour:        16,
+				Close:                      tc.closePrice,
+				PreviousClose:              tc.previousClose,
+				OpenInterest:               18,
+				OpenInterestValue:          19,
+				MarkPrice:                  20,
+				IndexPrice:                 21,
+				ExchangeName:               "Bitstamp",
+				AssetType:                  asset.Spot.String(),
+				FlashReturnRate:            22,
+				BidPeriod:                  23,
+				AskPeriod:                  24,
+				FlashReturnRateAmount:      25,
+			}
+			got := tickerResponse(&p)
+			assert.Equal(t, want, got, "ticker RPC response should contain every stored price field")
 
-	encoded, err := proto.Marshal(got)
-	require.NoError(t, err, "ticker RPC response must marshal")
-	var decoded gctrpc.TickerResponse
-	require.NoError(t, proto.Unmarshal(encoded, &decoded), "ticker RPC response must unmarshal")
-	assert.True(t, proto.Equal(want, &decoded), "ticker RPC fields should survive a wire round trip")
+			encoded, err := proto.Marshal(got)
+			require.NoError(t, err, "ticker RPC response must marshal")
+			var decoded gctrpc.TickerResponse
+			require.NoError(t, proto.Unmarshal(encoded, &decoded), "ticker RPC response must unmarshal")
+			assert.True(t, proto.Equal(want, &decoded), "ticker RPC fields should survive a wire round trip")
+		})
+	}
 }
 
 // Not parallel: RPCTestSetup replaces the global database connection, which some database repositories read without its lock

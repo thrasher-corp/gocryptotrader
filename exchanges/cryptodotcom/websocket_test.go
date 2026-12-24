@@ -1639,6 +1639,11 @@ func (c *scriptedConnection) IncomingWithData(signature any, data []byte) bool {
 	return true
 }
 
+// IsConnected reports the connection as connected, as its script never drops it
+func (c *scriptedConnection) IsConnected() bool {
+	return true
+}
+
 // Subscriptions returns the subscriptions stored against the connection, counting the lookups
 func (c *scriptedConnection) Subscriptions() *subscription.Store {
 	c.mu.Lock()
@@ -1922,9 +1927,7 @@ func TestWebsocketConnect(t *testing.T) {
 		require.NoError(t, ex.wsConnect(t.Context(), conn), "wsConnect must dial the connection")
 		t.Cleanup(func() { assert.NoError(t, conn.Shutdown(), "Shutdown should not error") })
 		assert.GreaterOrEqual(t, time.Since(start), ex.websocketConnectDelay, "wsConnect should wait the connect delay once it has dialled")
-		connected, ok := conn.(interface{ IsConnected() bool })
-		require.True(t, ok, "the connection must report whether it is connected")
-		assert.True(t, connected.IsConnected(), "wsConnect should leave the connection connected")
+		assert.True(t, conn.IsConnected(), "wsConnect should leave the connection connected")
 	})
 
 	for _, tc := range []struct {

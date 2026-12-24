@@ -12,6 +12,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchange/stream"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/orderbook"
+	"github.com/thrasher-corp/gocryptotrader/log"
 )
 
 var (
@@ -74,7 +75,8 @@ func (o *Orderbook) LoadSnapshot(ctx context.Context, book *orderbook.Book) erro
 	}
 
 	depth.Publish()
-	return o.dataHandler.Send(ctx, depth)
+	o.relay(ctx, depth)
+	return nil
 }
 
 // Update updates a stored pointer to an orderbook.Depth struct containing bid and ask levels.
@@ -96,7 +98,17 @@ func (o *Orderbook) updateDepth(ctx context.Context, depth *orderbook.Depth, u *
 
 	// Publish all state changes, disregarding verbosity or sync requirements.
 	depth.Publish()
-	return o.dataHandler.Send(ctx, depth)
+	o.relay(ctx, depth)
+	return nil
+}
+
+// relay sends a book the store holds to the data handler. The store keeps the book whether or not the data handler
+// takes it, so a data handler too full to take it is logged rather than returned: callers treat a returned error as the
+// book being out of sync, and would invalidate it and fetch it again and again while the data handler stays full
+func (o *Orderbook) relay(ctx context.Context, depth *orderbook.Depth) {
+	if err := o.dataHandler.Send(ctx, depth); err != nil {
+		log.Errorf(log.WebsocketMgr, "%s websocket orderbook manager: failed to relay orderbook for %v %v: %v", o.exchangeName, depth.Pair(), depth.Asset(), err)
+	}
 }
 
 // GetOrderbook returns an orderbook copy as orderbook.Book
@@ -129,6 +141,16 @@ func (o *Orderbook) LastUpdateID(p currency.Pair, a asset.Item) (int64, error) {
 	o.m.RUnlock()
 	if !ok {
 		return 0, fmt.Errorf("%s %w: %s.%s", o.exchangeName, orderbook.ErrDepthNotFound, a, p)
+	}
+	return depth.LastUpdateID()
+}
+
+// publishedUpdateID returns the update ID of the pair and asset's valid book in the exchange's order book store, which
+// holds a book a REST request published before this manager loaded one
+func (o *Orderbook) publishedUpdateID(p currency.Pair, a asset.Item) (int64, error) {
+	depth, err := orderbook.GetDepth(o.exchangeName, p, a)
+	if err != nil {
+		return 0, err
 	}
 	return depth.LastUpdateID()
 }
