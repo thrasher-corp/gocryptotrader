@@ -2696,7 +2696,7 @@ func TestSetSelfTradingConfig(t *testing.T) {
 func TestSimulatePortfolio(t *testing.T) {
 	t.Parallel()
 	testReplyFields(t, map[string]SimulatePortfolioResponse{
-		`"available_subaccount_transfer_funds":2.5`: {AvailableSubaccountTransferFunds: 2.5},
+		`"available_subaccount_transfer_funds":2.5`: {AccountSummary: AccountSummary{AvailableSubaccountTransferFunds: 2.5}},
 	})
 	_, err := e.SimulatePortfolio(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "SimulatePortfolio must reject a nil request")

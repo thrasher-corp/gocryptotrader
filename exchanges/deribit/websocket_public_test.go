@@ -27,8 +27,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
-func TestWebsocketHandleOrderbook(t *testing.T) {
-	t.Parallel()
+func TestWebsocketHandleOrderbook(t *testing.T) { //nolint:tparallel // Its limits can run out beside other tests, so only its cases run in parallel
 	ex := newTestExchange(t)
 	perp := currency.NewPairWithDelimiter("BTC", "PERPETUAL", currency.DashDelimiter)
 	const channel = "book.BTC-PERPETUAL.100ms"
@@ -333,8 +332,7 @@ func TestOrderbookChangeLevels(t *testing.T) {
 	})
 }
 
-func TestResubscribeChannel(t *testing.T) {
-	t.Parallel()
+func TestResubscribeChannel(t *testing.T) { //nolint:tparallel // Its limits can run out beside other tests, so only its cases run in parallel
 	// Without a held subscription for the channel nothing is sent
 	newTestExchange(t).resubscribeChannel(t.Context(), nil, "book.BTC-PERPETUAL.100ms")
 
@@ -491,8 +489,7 @@ func subscribeLivePriceIndex(t *testing.T) (*Exchange, websocket.Connection, *su
 	return ex, conn, held[0]
 }
 
-func TestResubscribe(t *testing.T) {
-	t.Parallel()
+func TestResubscribe(t *testing.T) { //nolint:tparallel // Its limits can run out beside other tests, so only its cases run in parallel
 	t.Run("live API", func(t *testing.T) {
 		t.Parallel()
 		if mockTests {
@@ -608,8 +605,8 @@ func TestResubscribe(t *testing.T) {
 	})
 
 	t.Run("unsubscribe unanswered", func(t *testing.T) {
-		t.Parallel()
-		// A short response limit, so the unsubscribe whose answer the mock holds back times out quickly
+		// A short response limit, so the unsubscribe whose answer the mock holds back times out quickly. It limits the
+		// answers to the set-up's requests too, so the case runs before the parallel ones
 		ex, venue, conn, sub := newSubscribedTestExchange(t, func(cfg *config.Exchange) { cfg.WebsocketResponseMaxLimit = time.Second })
 		venue.holdNext(t, "public/unsubscribe")
 		markedResubscribing(t, ex, sub)
@@ -769,7 +766,7 @@ func TestResubscribe(t *testing.T) {
 // with the backoff between them; the mock venue never asks for a request to be retried
 func resubscribed(t *testing.T, ex *Exchange, done <-chan error) error {
 	t.Helper()
-	limit := time.Duration(maximumRequestAttempts+1)*ex.WebsocketResponseMaxLimit + time.Duration(maximumRequestAttempts)*time.Second
+	limit := time.Duration(maximumRequestAttempts+1)*ex.Config.WebsocketResponseMaxLimit + time.Duration(maximumRequestAttempts)*time.Second
 	select {
 	case err := <-done:
 		return err

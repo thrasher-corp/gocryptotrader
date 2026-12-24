@@ -948,7 +948,6 @@ type SetSelfTradingConfigRequest struct {
 // SimulatePortfolioResponse contains the simulated portfolio's balances, margins, profit and loss and greeks
 type SimulatePortfolioResponse struct {
 	AccountSummary
-	AvailableSubaccountTransferFunds float64 `json:"available_subaccount_transfer_funds"`
 }
 
 // ToggleNotificationsFromSubaccountRequest enables or disables the notifications of a subaccount

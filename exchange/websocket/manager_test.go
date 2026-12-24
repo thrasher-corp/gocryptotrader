@@ -32,8 +32,8 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/protocol"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
+	"github.com/thrasher-corp/gocryptotrader/internal/testing/logtest"
 	mockws "github.com/thrasher-corp/gocryptotrader/internal/testing/websocket"
-	gctlog "github.com/thrasher-corp/gocryptotrader/log"
 )
 
 const (
@@ -2436,21 +2436,8 @@ func (r *reporter) Latency(name string, payload []byte, t time.Duration) {
 }
 
 func TestVerboseMessagesRedactCredentials(t *testing.T) {
-	// Not parallel: the log hook and log config are process-wide, and cleanup returns both to the package defaults
-	var mu sync.Mutex
-	var logged strings.Builder
-	require.NoError(t, gctlog.SetGlobalLogConfig(gctlog.GenDefaultSettings()), "SetGlobalLogConfig must not error")
-	gctlog.SetCustomLogHook(func(_, _ string, a ...any) bool {
-		mu.Lock()
-		fmt.Fprintln(&logged, a...)
-		mu.Unlock()
-		return true
-	})
-	t.Cleanup(func() {
-		gctlog.SetCustomLogHook(nil)
-		assert.NoError(t, gctlog.SetGlobalLogConfig(&gctlog.Config{}), "SetGlobalLogConfig should not error")
-	})
-
+	// Not parallel: the logger captured is process-wide
+	logs := logtest.Capture(t)
 	mock, dialer := mockws.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { mockws.WsMockUpgrader(t, w, r, mockws.EchoHandler) }))
 	wc := &connection{ExchangeName: "test", Verbose: true, URL: "ws" + mock.URL[len("http"):] + "/ws", ResponseMaxLimit: 5 * time.Second, Match: NewMatch()}
 	require.NoError(t, wc.Dial(t.Context(), dialer, http.Header{}, nil), "Dial must not error")
@@ -2468,11 +2455,12 @@ func TestVerboseMessagesRedactCredentials(t *testing.T) {
 	_, err = wc.SendMessageReturnResponse(request.WithVerbose(t.Context()), request.Unset, int64(7), payload)
 	require.NoError(t, err, "SendMessageReturnResponse must not error")
 
-	mu.Lock()
-	defer mu.Unlock()
+	var logged strings.Builder
+	for _, line := range logs() {
+		fmt.Fprintln(&logged, line.Message)
+	}
 	for name, line := range map[string]string{"sent": "Sending message: ", "received": "Message received: ", "response": "Received response [1/1]: "} {
 		t.Run(name, func(t *testing.T) {
-			// Serial, as the test is: each case reads logged under the lock the test holds until it returns
 			assert.Containsf(t, logged.String(), line+`{"params":{"access_token":"[REDACTED]","authorization_data":"[REDACTED]"},"reqid":7}`, "verbose logging should redact the credentials of each %q line", line)
 		})
 	}

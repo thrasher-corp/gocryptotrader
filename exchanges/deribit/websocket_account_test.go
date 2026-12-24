@@ -1,6 +1,7 @@
 package deribit
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"runtime"
@@ -318,7 +319,7 @@ func TestWebsocketHandlePortfolio(t *testing.T) { //nolint:tparallel // Its fail
 	t.Run("nothing saved", func(t *testing.T) {
 		t.Parallel()
 		ex := newAccountTestExchange(t)
-		require.NoError(t, ex.wsHandleNotification(t.Context(), nil, channel, notification(channel, btcPortfolio)), "wsHandleNotification must not error for a portfolio")
+		require.NoError(t, ex.wsHandlePortfolio(t.Context(), notification(channel, btcPortfolio)), "wsHandlePortfolio must not error")
 		exp := &AccountSummary{
 			Currency:                    currency.BTC,
 			Balance:                     302.60065765,
@@ -351,6 +352,59 @@ func TestWebsocketHandlePortfolio(t *testing.T) { //nolint:tparallel // Its fail
 		balance, err := savedBalance(t, ex, asset.Spot, currency.BTC)
 		require.NoError(t, err, "the balance must be saved under spot")
 		assert.Equal(t, expBalance, balance, "wsHandlePortfolio should replace the balance saved with the one notified")
+	})
+
+	other := &accounts.Credentials{Key: "other-client-id", Secret: "other-client-secret"}
+	for name, change := range map[string]func(context.Context, *Exchange) context.Context{
+		"another account's credentials carried": func(ctx context.Context, _ *Exchange) context.Context {
+			return accounts.DeployCredentialsToContext(ctx, other)
+		},
+		"a sub-account override carried": func(ctx context.Context, _ *Exchange) context.Context {
+			return accounts.DeploySubAccountOverrideToContext(ctx, "sub")
+		},
+		"another account configured since the login": func(ctx context.Context, ex *Exchange) context.Context {
+			ex.SetCredentials(other)
+			return ctx
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ex := newAccountTestExchange(t)
+			login, err := ex.GetCredentials(t.Context())
+			require.NoError(t, err, "GetCredentials must not error")
+			conn := undialledConnection(t, ex)
+			ex.beginLogin(conn)(login)
+			require.NoError(t, ex.wsHandleNotification(change(t.Context(), ex), conn, channel, notification(channel, btcPortfolio)), "wsHandleNotification must not error for a portfolio")
+			balance, err := ex.Accounts.GetBalance("", login, asset.Spot, currency.BTC)
+			require.NoError(t, err, "the balance must be saved for the account the connection logged in as")
+			assert.Equal(t, cashBalance, balance.Total, "wsHandleNotification should save the balance notified")
+			saved, err := ex.Accounts.SubAccounts(nil, asset.All)
+			require.NoError(t, err, "SubAccounts must not error")
+			assert.Len(t, saved, 1, "wsHandleNotification should save the balance for that account alone")
+		})
+	}
+
+	t.Run("a login that is not known", func(t *testing.T) {
+		t.Parallel()
+		ex := newAccountTestExchange(t)
+		require.NoError(t, ex.wsHandleNotification(t.Context(), undialledConnection(t, ex), channel, notification(channel, btcPortfolio)), "wsHandleNotification must not error for a portfolio")
+		summary, ok := relayed(t, ex).(*AccountSummary)
+		require.True(t, ok, "wsHandleNotification must relay the summary")
+		assert.Equal(t, cashBalance, summary.Balance, "wsHandleNotification should relay the balance notified")
+		_, err := ex.Accounts.SubAccounts(nil, asset.All)
+		assert.ErrorIs(t, err, accounts.ErrNoSubAccounts, "wsHandleNotification should not save a balance that may be another account's")
+	})
+
+	t.Run("a login whose secret is not known", func(t *testing.T) {
+		t.Parallel()
+		ex := newAccountTestExchange(t)
+		ex.SkipAuthCheck = false
+		conn := undialledConnection(t, ex)
+		ex.beginLogin(conn)(&accounts.Credentials{Key: other.Key})
+		assert.Error(t, ex.wsHandleNotification(t.Context(), conn, channel, notification(channel, btcPortfolio)), "wsHandleNotification should return a balance it cannot save")
+		_, err := ex.Accounts.SubAccounts(nil, asset.All)
+		assert.ErrorIs(t, err, accounts.ErrNoSubAccounts, "wsHandleNotification should not save another client's balance for the configured account")
+		assertNothingRelayed(t, ex)
 	})
 
 	t.Run("saved under other assets", func(t *testing.T) {

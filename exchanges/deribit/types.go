@@ -10,6 +10,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
+	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
@@ -79,6 +80,11 @@ type Exchange struct {
 	walletSequence uint64
 	walletNotified map[accounts.Credentials]map[*currency.Item]uint64
 	walletUpdated  map[accounts.Credentials]uint64
+	// connectionLogins holds what is known of each websocket connection's login. Deribit answers a connection's private
+	// requests, and sends its notifications, for the account it is logged in as, whatever credentials a request's context
+	// carries. loginMtx guards the records and what a login's end changes, never the login itself, so none waits for another
+	connectionLogins map[websocket.Connection]*websocketLogin
+	loginMtx         sync.Mutex
 }
 
 // JSONRPCRequest is the envelope of every request; requests sent over HTTP leave the ID out, as each HTTP response

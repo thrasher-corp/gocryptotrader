@@ -30,7 +30,6 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
-	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/mock"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
@@ -95,6 +94,10 @@ func TestMain(m *testing.M) {
 // any edits change the configuration the exchange is set up from
 func setupMockExchange(ex *Exchange, edits ...func(*config.Exchange)) error {
 	if err := testexch.SetupWithConfig(ex, func(exchCfg *config.Exchange) {
+		// While other tests use the CPUs, the mock websocket's answer can take longer than the usual 7 seconds to arrive
+		exchCfg.WebsocketResponseMaxLimit = time.Minute
+		// It sends nothing by itself, so a connection whose test waits for a CPU could be taken for a lost one
+		exchCfg.WebsocketTrafficTimeout = time.Hour
 		for _, edit := range edits {
 			edit(exchCfg)
 		}
@@ -281,7 +284,7 @@ func TestRecordingSkipsMockOnlySubtests(t *testing.T) {
 			sent   []string
 			bodies [][]byte
 		)
-		venue := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		serveREST(t, e, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			body, err := io.ReadAll(r.Body)
 			assert.NoError(t, err, "Reading the request body should not error")
 			mu.Lock()
@@ -291,9 +294,6 @@ func TestRecordingSkipsMockOnlySubtests(t *testing.T) {
 			_, err = w.Write([]byte(`{"jsonrpc":"2.0","result":[{"currency":"btc"}]}`))
 			assert.NoError(t, err, "Writing the response should not error")
 		}))
-		t.Cleanup(venue.Close)
-		require.NoError(t, e.SetHTTPClient(venue.Client()), "SetHTTPClient must not error")
-		require.NoError(t, e.API.Endpoints.SetRunningURL(exchange.RestFutures.String(), venue.URL), "SetRunningURL must not error")
 		e.HTTPRecording = true
 		t.Cleanup(func() {
 			e.HTTPRecording = false
@@ -412,7 +412,7 @@ func connectWebsocketTestExchange(t *testing.T, authenticated bool, subs subscri
 	require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must connect to the mock websocket")
 	require.Eventually(t, func() bool {
 		return len(venue.received("public/set_heartbeat")) == venue.connectionCount()
-	}, 5*time.Second, time.Millisecond, "each connection must ask for heartbeats")
+	}, time.Minute, time.Millisecond, "each connection must ask for heartbeats")
 	return ex, venue
 }
 
@@ -435,6 +435,8 @@ type websocketVenue struct {
 	// answers holds the response bodies the mock answers the next requests of a method with, in turn, in place of its
 	// usual answer
 	answers map[string][]string
+	// arrival runs with the method of each request as it arrives, before the mock answers it
+	arrival func(string)
 	// conns holds each connection by its number, once it has sent a request
 	conns map[int]*gws.Conn
 	// writeMu serialises the mock's writes, which a delayed answer makes from its own goroutine
@@ -451,6 +453,8 @@ type venueAnswering struct {
 	delay  time.Duration
 	hold   <-chan struct{}
 	notice []byte
+	// arrival runs before the request is answered
+	arrival func(string)
 }
 
 // restReporter records the Deribit method of each REST request that gets a response, as a requester's reporter
@@ -555,6 +559,13 @@ func (v *websocketVenue) answerNext(method string, bodies ...string) {
 		v.answers = make(map[string][]string)
 	}
 	v.answers[method] = bodies
+}
+
+// onArrival has the mock run a function with the method of each request as it arrives, before answering it
+func (v *websocketVenue) onArrival(arrival func(string)) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.arrival = arrival
 }
 
 // delayNext has the mock answer the next request of a method only after a delay, answering any request it receives
@@ -667,6 +678,11 @@ func startWebsocketVenue(t *testing.T) (string, *websocketVenue) {
 	t.Helper()
 	venue := new(websocketVenue)
 	server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Another program can send its own requests to a port this server has taken over
+		if !gws.IsWebSocketUpgrade(r) {
+			http.NotFound(w, r)
+			return
+		}
 		// Numbered before the upgrade is answered, so the number follows the order the connections are dialled in
 		venue.mu.Lock()
 		venue.connections++
@@ -689,7 +705,7 @@ func (v *websocketVenue) record(req *websocketVenueRequest, conn *gws.Conn) venu
 	}
 	v.conns[req.connection] = conn
 	v.requests = append(v.requests, *req)
-	var answering venueAnswering
+	answering := venueAnswering{arrival: v.arrival}
 	if v.retries[req.Method] > 0 {
 		v.retries[req.Method]--
 		answering.retry = true
@@ -723,6 +739,9 @@ func (v *websocketVenue) answer(connection int, msg []byte, conn *gws.Conn) erro
 	}
 	req.connection = connection
 	answering := v.record(&req, conn)
+	if answering.arrival != nil {
+		answering.arrival(req.Method)
+	}
 	if req.Method == "private/logout" {
 		return conn.Close()
 	}
@@ -738,7 +757,7 @@ func (v *websocketVenue) answer(connection int, msg []byte, conn *gws.Conn) erro
 	case answering.refused:
 		result = json.RawMessage(`{"result":[]}`)
 	case answering.retry:
-		result = json.RawMessage(`{"error":{"code":10040,"message":"retry"}}`)
+		result = json.RawMessage(retryReply)
 	}
 	frame, err := websocketVenueFrame(req.ID, result)
 	if err != nil {

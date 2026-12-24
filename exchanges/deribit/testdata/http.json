@@ -472,7 +472,7 @@
      "queryString": ""
     },
     {
-     "bodyParams": "{\"jsonrpc\":\"2.0\",\"method\":\"private/cancel_all_by_instrument\",\"params\":{\"instrument_name\":\"BTC-PERPETUAL\",\"type\":\"all\",\"detailed\":true}}",
+     "bodyParams": "{\"jsonrpc\":\"2.0\",\"method\":\"private/cancel_all_by_instrument\",\"params\":{\"instrument_name\":\"BTC-PERPETUAL\",\"type\":\"all\",\"detailed\":true,\"include_combos\":true}}",
      "data": {
       "jsonrpc": "2.0",
       "result": [
@@ -1462,6 +1462,44 @@
       ]
      },
      "queryString": ""
+    },
+    {
+     "bodyParams": "{\"jsonrpc\":\"2.0\",\"method\":\"private/edit\",\"params\":{\"order_id\":\"146062\",\"amount\":10,\"price\":0.003}}",
+     "data": {
+      "jsonrpc": "2.0",
+      "result": {
+       "order": {
+        "amount": 150,
+        "api": true,
+        "average_price": 0,
+        "creation_timestamp": 1616155547764,
+        "direction": "buy",
+        "filled_amount": 0,
+        "instrument_name": "BTC-PERPETUAL",
+        "is_liquidation": false,
+        "is_rebalance": false,
+        "label": "i_love_deribit",
+        "last_update_timestamp": 1616155550773,
+        "max_show": 150,
+        "order_id": "94166",
+        "order_state": "open",
+        "order_type": "limit",
+        "post_only": false,
+        "price": 50111,
+        "reduce_only": false,
+        "replaced": true,
+        "time_in_force": "good_til_cancelled",
+        "web": false
+       },
+       "trades": []
+      }
+     },
+     "headers": {
+      "Content-Type": [
+       "application/json"
+      ]
+     },
+     "queryString": ""
     }
    ]
   },
@@ -1538,44 +1576,6 @@
    "POST": [
     {
      "bodyParams": "{\"jsonrpc\":\"2.0\",\"method\":\"private/edit_by_label\",\"params\":{\"label\":\"i_love_deribit\",\"instrument_name\":\"BTC-PERPETUAL\",\"amount\":150,\"price\":50111}}",
-     "data": {
-      "jsonrpc": "2.0",
-      "result": {
-       "order": {
-        "amount": 150,
-        "api": true,
-        "average_price": 0,
-        "creation_timestamp": 1616155547764,
-        "direction": "buy",
-        "filled_amount": 0,
-        "instrument_name": "BTC-PERPETUAL",
-        "is_liquidation": false,
-        "is_rebalance": false,
-        "label": "i_love_deribit",
-        "last_update_timestamp": 1616155550773,
-        "max_show": 150,
-        "order_id": "94166",
-        "order_state": "open",
-        "order_type": "limit",
-        "post_only": false,
-        "price": 50111,
-        "reduce_only": false,
-        "replaced": true,
-        "time_in_force": "good_til_cancelled",
-        "web": false
-       },
-       "trades": []
-      }
-     },
-     "headers": {
-      "Content-Type": [
-       "application/json"
-      ]
-     },
-     "queryString": ""
-    },
-    {
-     "bodyParams": "{\"jsonrpc\":\"2.0\",\"method\":\"private/edit_by_label\",\"params\":{\"label\":\"fooBar\",\"instrument_name\":\"BTC-15FEB19-3250-P\",\"amount\":10,\"price\":0.003}}",
      "data": {
       "jsonrpc": "2.0",
       "result": {

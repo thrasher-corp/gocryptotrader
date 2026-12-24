@@ -17,6 +17,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
+	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
@@ -247,20 +248,80 @@ func (e *Exchange) setWebsocketHeartbeat(ctx context.Context, conn websocket.Con
 }
 
 // connectRequestConnection dials the request connection as WebsocketConnect dials any other. The manager dials it first
-// in every cycle of connections, whether connecting, reconnecting or flushing, so it lets the cycle log its connections
-// in whenever authenticated websocket support is enabled, and a failed login stops authenticated requests only until the
-// websocket connects again
+// in every cycle of connections, whether connecting, reconnecting or flushing, so it forgets the last cycle's logins and
+// lets the cycle log its connections in whenever authenticated websocket support is enabled, and a failed login stops
+// authenticated requests at most until the websocket connects again
 func (e *Exchange) connectRequestConnection(ctx context.Context, conn websocket.Connection) error {
+	e.loginMtx.Lock()
+	clear(e.connectionLogins)
 	e.Websocket.SetCanUseAuthenticatedEndpoints(e.IsWebsocketAuthenticationSupported())
+	e.loginMtx.Unlock()
 	return e.WebsocketConnect(ctx, conn)
 }
 
-// websocketAuthenticate logs in a connection the manager connects while authenticated requests are allowed. A failed
-// login is logged and stops authenticated requests, leaving the connection to serve public requests and channels
+// connectionLogin returns the credentials a websocket connection is known to be logged in with, or nil
+func (e *Exchange) connectionLogin(conn websocket.Connection) *accounts.Credentials {
+	e.loginMtx.Lock()
+	defer e.loginMtx.Unlock()
+	if login := e.connectionLogins[conn]; login != nil {
+		return login.credentials
+	}
+	return nil
+}
+
+// beginLogin forgets a connection's login as a request that can change it starts. The function it returns ends the
+// request and records the credentials the connection is then logged in with, or nil when they are not known. Requests
+// that overlap leave the login unknown until the next one, as either can be the last to take effect
+func (e *Exchange) beginLogin(conn websocket.Connection) func(*accounts.Credentials) {
+	e.loginMtx.Lock()
+	defer e.loginMtx.Unlock()
+	login := e.connectionLogins[conn]
+	if login != nil && login.underWay > 0 {
+		login.overlapped = true
+	} else {
+		if e.connectionLogins == nil {
+			e.connectionLogins = make(map[websocket.Connection]*websocketLogin)
+		}
+		login = new(websocketLogin)
+		e.connectionLogins[conn] = login
+	}
+	login.underWay++
+	return func(creds *accounts.Credentials) {
+		e.loginMtx.Lock()
+		defer e.loginMtx.Unlock()
+		login.underWay--
+		if !login.overlapped {
+			login.credentials = creds
+		}
+	}
+}
+
+// allowPrivateRequests allows or stops private requests over the websocket as a login on a connection ends. A login can
+// end after the manager has disconnected its connection and connected others, whose own logins then decide, so one whose
+// connection has gone changes nothing
+func (e *Exchange) allowPrivateRequests(conn websocket.Connection, allowed bool) {
+	// connectRequestConnection takes the lock too, so the manager's next cycle of connections cannot start between the
+	// check and the change
+	e.loginMtx.Lock()
+	defer e.loginMtx.Unlock()
+	if conn.IsConnected() {
+		e.Websocket.SetCanUseAuthenticatedEndpoints(allowed)
+	}
+}
+
+// configuredAccount returns a context that selects the configured credentials whatever credentials or sub-account ctx
+// carries, as an RPC client that connects the websocket can pass on its own
+func configuredAccount(ctx context.Context) context.Context {
+	return context.WithValue(context.WithValue(ctx, accounts.ContextCredentialsFlag, nil), accounts.ContextSubAccountFlag, nil)
+}
+
+// websocketAuthenticate logs in a connection the manager connects while authenticated requests are allowed, as the
+// configured account whoever connects the websocket. A failed login is logged and, while its connection is up, stops
+// authenticated requests, leaving the connection to serve public requests and channels
 func (e *Exchange) websocketAuthenticate(ctx context.Context, conn websocket.Connection) error {
-	if err := e.wsLogin(ctx, conn); err != nil {
+	if err := e.wsLogin(configuredAccount(ctx), conn); err != nil {
 		log.Errorf(log.WebsocketMgr, "%s websocket authentication failed: %s", e.Name, err)
-		e.Websocket.SetCanUseAuthenticatedEndpoints(false)
+		e.allowPrivateRequests(conn, false)
 	}
 	return nil
 }
@@ -278,8 +339,9 @@ func (e *Exchange) wsLogin(ctx context.Context, conn websocket.Connection) error
 	if err != nil {
 		return err
 	}
-	if _, err := e.authenticateConnection(ctx, conn, arg); err != nil {
-		e.Websocket.SetCanUseAuthenticatedEndpoints(false)
+	// The login is recorded with these credentials, even if others replace them meanwhile
+	if _, err := e.authenticateConnection(accounts.DeployCredentialsToContext(ctx, creds), conn, arg); err != nil {
+		e.allowPrivateRequests(conn, false)
 		return err
 	}
 	return nil
@@ -304,13 +366,17 @@ func (e *Exchange) SendWebsocketRequest(ctx context.Context, epl request.Endpoin
 	if err != nil {
 		return err
 	}
+	// Either method can change the account the connection acts for, even when its reply never arrives
+	if method == "public/auth" || method == "public/exchange_token" {
+		defer e.beginLogin(conn)(nil)
+	}
 	return e.sendWebsocketRequest(ctx, conn, epl, method, params, result)
 }
 
-// sendWebsocketRequest sends a JSON-RPC request over a connection and decodes its result; a private method needs the
-// connection to be authenticated. A nil connection, which a caller of Subscribe or Unsubscribe can pass, as the
-// websocket's Conn is under multi-connection management, is not connected
-func (e *Exchange) sendWebsocketRequest(ctx context.Context, conn websocket.Connection, epl request.EndpointLimit, method string, params, result any) error {
+// checkConnection returns why a connection cannot carry a request: a private method needs it to be authenticated, and a
+// wrapper method's private request to be logged in as its client. A nil connection, which a caller of Subscribe or
+// Unsubscribe can pass, as the websocket's Conn is under multi-connection management, is not connected
+func (e *Exchange) checkConnection(ctx context.Context, conn websocket.Connection, method string) error {
 	private := isPrivateMethod(method)
 	if private && !e.Websocket.CanUseAuthenticatedEndpoints() {
 		return fmt.Errorf("%w: %s", errWebsocketNotAuthenticated, method)
@@ -318,6 +384,17 @@ func (e *Exchange) sendWebsocketRequest(ctx context.Context, conn websocket.Conn
 	if common.NilGuard(conn) != nil || !conn.IsConnected() {
 		return fmt.Errorf("%w: %s", websocket.ErrNotConnected, method)
 	}
+	if clientID, ok := ctx.Value(wrapperClientKey{}).(string); ok && private {
+		if login := e.connectionLogin(conn); login == nil || login.Key != clientID {
+			return fmt.Errorf("%w: %s", errWebsocketNotAuthenticated, method)
+		}
+	}
+	return nil
+}
+
+// sendWebsocketRequest sends a JSON-RPC request over a connection that can carry it and decodes its result
+func (e *Exchange) sendWebsocketRequest(ctx context.Context, conn websocket.Connection, epl request.EndpointLimit, method string, params, result any) error {
+	private := isPrivateMethod(method)
 	if private {
 		var err error
 		if params, err = authorisedParams(ctx, params); err != nil {
@@ -326,10 +403,18 @@ func (e *Exchange) sendWebsocketRequest(ctx context.Context, conn websocket.Conn
 	}
 	limits := attemptRateLimits(epl)
 	return retryRequest(ctx, func() error {
+		// Checked before the rate limits, so an attempt that cannot be sent leaves their capacity, and again after them, as
+		// the connection can drop or another client log in while the attempt waits
+		if err := e.checkConnection(ctx, conn, method); err != nil {
+			return err
+		}
 		if err := e.Requester.InitiateRateLimit(ctx, limits[0]); err != nil {
 			return err
 		}
 		if err := e.initiateRateLimits(ctx, limits[1:]); err != nil {
+			return err
+		}
+		if err := e.checkConnection(ctx, conn, method); err != nil {
 			return err
 		}
 		req := &JSONRPCRequest{JSONRPC: jsonRPCVersion, ID: e.MessageSequence(), Method: method, Params: params}
@@ -432,7 +517,13 @@ func (e *Exchange) wsHandleNotification(ctx context.Context, conn websocket.Conn
 	case ChannelInstrumentCreation:
 		return wsRelay[WebsocketInstrumentCreation](ctx, e, respRaw)
 	case ChannelUserPortfolio:
-		return e.wsHandlePortfolio(ctx, respRaw)
+		// Deribit sends a connection the balances of the account it logged in as, whichever account ctx selects, so they
+		// are only relayed when that account is not known
+		login := e.connectionLogin(conn)
+		if login == nil {
+			return wsRelay[AccountSummary](ctx, e, respRaw)
+		}
+		return e.wsHandlePortfolio(accounts.DeployCredentialsToContext(ctx, login), respRaw)
 	case ChannelUserChanges:
 		return e.wsHandleUserChanges(ctx, respRaw)
 	case ChannelUserAccessLog:

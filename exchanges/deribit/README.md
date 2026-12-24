@@ -92,22 +92,28 @@ sent this way, and the challenge is returned instead.
   contract count with every edit, so when the modification leaves the amount unset, the order is fetched first and
   keeps its amount. A time in force without post only keeps the order's post-only setting. A take profit or stop loss
   attached through `RiskManagementModes` is refused, as Deribit attaches neither with an edit, and so are a slippage
-  tolerance and an index or mark price trigger, which no edit takes. An edit that leaves the order filled or closed
+  tolerance and an index or mark price trigger, which no edit takes. The edit leaves out the order's reduce-only
+  setting, which Deribit documents as false by default, and an advanced option order's type, which it documents as
+  needed again, so edit such an order with `EditOrder`, which takes both. An edit that leaves the order filled or closed
   reports no status, as the response carries no executed amount, so the order manager keeps the order active rather than
   storing it finished with nothing executed. An error is returned when Deribit answers an edit with the order cancelled;
   use `GetOrderInfo` for what the order had filled.
 + `CancelBatchOrders` is not supported, as Deribit cancels no list of order IDs; `CancelOrder` cancels each order.
-  `CancelAllOrders` cancels the orders of a type in a pair, or in every pair of the asset when the pair is empty,
-  whatever their side or time in force, so a cancellation of one side's or one time in force's orders is refused, as is
-  one of a margin type the asset's orders cannot have. Deribit cancels stop and take profit orders only as whole groups,
-  so `order.Stop` cancels every stop order, and stop limit, stop market and take profit types are refused. When Deribit
-  fails to cancel some of the orders, the ones it cancelled are returned beside an error for each part that failed.
+  `CancelAllOrders` cancels the orders of a type in a pair and in the combos that affect its position, or in every pair
+  of the asset when the pair is empty, whatever their side or time in force, so a cancellation of one side's or one time
+  in force's orders is refused, as is one of a margin type the asset's orders cannot have. Deribit cancels stop and take
+  profit orders only as whole groups, so `order.Stop` cancels every stop order, and stop limit, stop market and take
+  profit types are refused. When Deribit fails to cancel some of the orders, the ones it cancelled are returned beside
+  an error for each part that failed.
 + `GetActiveOrders` returns the open orders of the requested pairs, or of every pair of the asset when none are
   requested. `GetOrderHistory` returns the latest 1000 recent and the latest 1000 historical orders of each requested
   pair, each order once, including those that never filled; Deribit keeps an order as a recent record for 30 minutes
   after it closes, and serves older ones only as historical records.
 + `GetOrderInfo` looks an order up by its ID, which Deribit does only until 30 minutes after the order closes, so an
   older order is looked for in the latest 1000 historical orders of the pair given.
++ An order that is listed, looked up or edited is returned under the pair given in the request when that pair and asset
+  name its instrument, so `BTC_USDC-PERPETUAL` can be asked for as `BTC_USDC` and `PERPETUAL` or as `BTC` and
+  `USDC-PERPETUAL`.
 
 ### Balances
 
@@ -188,7 +194,9 @@ Subscriptions are held by their qualified channel, so channels differing only by
 held apart. The websocket manager's `SubscribeToChannels` checks a request for duplicates before Deribit qualifies its
 channels, comparing their channel, asset, pairs, levels and interval but not their parameters, so subscribe to a second
 channel differing only by a parameter, other than a book channel, through `Subscribe`, with one of the websocket's
-subscription connections.
+subscription connections. It also records the subscriptions it is given on their connection, so qualify them with
+`ExpandTemplates` first: one recorded unqualified stays there when the qualified one that `GetSubscriptions` returns is
+unsubscribed, so the next request for it subscribes but returns a duplicate error.
 
 Intervals of 100ms, 1s (Deribit's `agg2`) or, when authenticated, raw set how often a channel notifies, and candles take
 their resolution from the interval. An orderbook change that does not follow the last one applied invalidates the book
@@ -199,7 +207,13 @@ order traffic apart from market data, and spreads subscriptions over subscriptio
 each, the most Deribit takes in one subscribe request. The manager's `GetConnection` returns the request connection by
 `WebsocketRequestConnection`, and the first subscription connection by `WebsocketSubscriptionConnection`. Each
 connection asks Deribit for heartbeats every 15 seconds, answers the test requests among them and, with authenticated
-websocket support, logs in; a failed login stops authenticated requests until the websocket next connects.
+websocket support, logs in as the configured account; if that fails with the connection still up, later connections are
+not logged in, and private requests over the websocket stop until it next connects, or `AuthenticateWebsocket` or
+`WebsocketAPI().Authenticate` logs the request connection in. Deribit answers a connection's private requests for the
+account it is logged in as, so the wrapper sends a private request over REST unless the request connection is known to
+be logged in as the client the request is for. A failed login, `WebsocketAPI().Logout`, a token refreshed or exchanged
+over that connection, or two logins overlapping on it leave its login unknown until a reconnection or one of the two
+methods above logs it in again.
 
 ### Rate limits
 
@@ -213,10 +227,11 @@ which Deribit charges on top of the non-matching engine one, so each attempt to 
 engine limit and then on theirs, the last wait before the attempt is sent. Deribit documents one request a second
 across the three, sustained, with a burst of five, and the limit here is one a second, without the burst.
 
-A request Deribit answers with code 10040, which it sends when it did not process the request, is sent again, up to five
-times in all, unless its context is marked by `request.WithRetryNotAllowed`, which sends it once. A REST request whose
-response times out is also sent again if it only reads, as public methods and private get, list and simulate methods
-do; Deribit may already have carried out any other, such as an order, a cancel, a withdrawal or a transfer.
+A request Deribit answers with code 10040, which it sends when it did not process the request, is tried again, up to
+five times in all, even when the wrapper moves it to REST between attempts. One whose context is marked by
+`request.WithRetryNotAllowed` is sent once. A REST request whose response times out is also sent again if it only reads,
+as public methods and private get, list and simulate methods do; Deribit may already have carried out any other, such as
+an order, a cancel, a withdrawal or a transfer.
 
 ### How to do REST public/private calls
 

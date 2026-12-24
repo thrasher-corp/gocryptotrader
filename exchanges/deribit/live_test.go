@@ -143,6 +143,8 @@ func (*websocketVenue) retryNext(string, int) {}
 
 func (*websocketVenue) answerNext(string, ...string) {}
 
+func (*websocketVenue) onArrival(func(string)) {}
+
 func (*websocketVenue) push(*testing.T, int, []byte) {}
 
 func (*websocketVenue) drop(*testing.T, int) {}

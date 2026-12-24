@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 )
@@ -24,6 +25,9 @@ func (e *Exchange) authenticateConnection(ctx context.Context, conn websocket.Co
 	if err != nil {
 		return nil, err
 	}
+	var login *accounts.Credentials
+	endLogin := e.beginLogin(conn)
+	defer func() { endLogin(login) }()
 	var resp *AccessTokenResponse
 	if err := e.sendWebsocketRequest(ctx, conn, nonMatchingEPL, "public/auth", params, &resp); err != nil {
 		return nil, err
@@ -32,9 +36,17 @@ func (e *Exchange) authenticateConnection(ctx context.Context, conn websocket.Co
 	if err != nil {
 		return nil, err
 	}
+	// Nothing here says which client a refresh token belongs to
+	if arg.GrantType != GrantTypeRefreshToken {
+		login = &accounts.Credentials{Key: arg.ClientID, Secret: arg.ClientSecret}
+		// A client signature leaves out its client's secret, which the credentials ctx selects hold when they are that client's
+		if creds, err := e.GetCredentials(ctx); err == nil && creds.Key == arg.ClientID {
+			login = creds
+		}
+	}
 	// The connection is authenticated now, whether or not authenticated requests were allowed when it connected, so its
 	// private methods are sent
-	e.Websocket.SetCanUseAuthenticatedEndpoints(true)
+	e.allowPrivateRequests(conn, true)
 	return token, nil
 }
 
@@ -52,20 +64,27 @@ func (w WebsocketAPI) ForkToken(ctx context.Context, arg *ForkTokenRequest) (*Ac
 // invalidates the session's tokens when invalidateToken is set; Deribit closes the connection without a response, after
 // which the manager connects the websocket again. Deribit only accepts it over the websocket
 func (w WebsocketAPI) Logout(ctx context.Context, invalidateToken bool) error {
+	const method = "private/logout"
 	if !w.e.Websocket.CanUseAuthenticatedEndpoints() {
-		return fmt.Errorf("%w: private/logout", errWebsocketNotAuthenticated)
+		return fmt.Errorf("%w: %s", errWebsocketNotAuthenticated, method)
 	}
-	conn, err := w.e.requestConnection("private/logout")
+	conn, err := w.e.requestConnection(method)
 	if err != nil {
 		return err
 	}
 	if err := w.e.Requester.InitiateRateLimit(ctx, nonMatchingEPL); err != nil {
 		return err
 	}
+	// Private requests can stop, or the connection drop, while the logout waits
+	if err := w.e.checkConnection(ctx, conn, method); err != nil {
+		return err
+	}
+	// Deribit answers no private request that follows the logout, though the connection takes a moment to close
+	defer w.e.beginLogin(conn)(nil)
 	return conn.SendJSONMessage(ctx, request.Unset, &JSONRPCRequest{
 		JSONRPC: jsonRPCVersion,
 		ID:      w.e.MessageSequence(),
-		Method:  "private/logout",
+		Method:  method,
 		Params:  &LogoutRequest{InvalidateToken: invalidateToken},
 	})
 }

@@ -268,6 +268,38 @@ func (e *Exchange) websocketForWrapper(private bool) bool {
 	return !private || e.Websocket.CanUseAuthenticatedWebsocketForWrapper()
 }
 
+// websocketForAccount reports whether a wrapper method sends a private request made with credentials over the websocket:
+// only when websocketForWrapper allows it and the request connection is known to be logged in as their client, whose
+// account Deribit then answers for
+func (e *Exchange) websocketForAccount(creds *accounts.Credentials) bool {
+	if !e.websocketForWrapper(true) {
+		return false
+	}
+	conn, err := e.Websocket.GetConnection(WebsocketRequestConnection)
+	login := e.connectionLogin(conn)
+	return err == nil && login != nil && login.Key == creds.Key
+}
+
+// wrapperClientKey is the context key of the client a wrapper method makes its private requests for
+type wrapperClientKey struct{}
+
+// withClient returns a context for a wrapper method's private requests made with credentials. It carries them, so that
+// all the requests use them even if others replace them meanwhile, and names their client, so that none is sent over the
+// websocket once another client has logged in
+func withClient(ctx context.Context, creds *accounts.Credentials) context.Context {
+	return context.WithValue(accounts.DeployCredentialsToContext(ctx, creds), wrapperClientKey{}, creds.Key)
+}
+
+// privateCall returns the context and transport for a wrapper method's private requests, made with the credentials ctx
+// selects now
+func (e *Exchange) privateCall(ctx context.Context) (context.Context, bool, error) {
+	creds, err := e.GetCredentials(ctx)
+	if err != nil {
+		return nil, false, fmt.Errorf("%w: %w", request.ErrAuthRequestFailed, err)
+	}
+	return withClient(ctx, creds), e.websocketForAccount(creds), nil
+}
+
 // pairInstrument returns the instrument name of a pair
 func (e *Exchange) pairInstrument(p currency.Pair, a asset.Item) (string, error) {
 	if p.IsEmpty() {
@@ -580,11 +612,13 @@ func (e *Exchange) UpdateAccountBalances(ctx context.Context, a asset.Item) (acc
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", request.ErrAuthRequestFailed, err)
 	}
+	// The balances are saved under the credentials they were requested with, even if others replace them meanwhile
+	ctx = withClient(ctx, creds)
 	e.walletMu.Lock()
 	e.walletSequence++
 	requested := e.walletSequence
 	e.walletMu.Unlock()
-	resp, err := e.getAccountSummaries(ctx, &GetAccountSummariesRequest{}, e.websocketForWrapper(true))
+	resp, err := e.getAccountSummaries(ctx, &GetAccountSummariesRequest{}, e.websocketForAccount(creds))
 	if err != nil {
 		return nil, err
 	}
@@ -697,7 +731,10 @@ func (e *Exchange) GetCachedCurrencyBalances(ctx context.Context, a asset.Item) 
 // GetAccountFundingHistory returns the latest page of deposits and withdrawals in each currency available to the
 // account
 func (e *Exchange) GetAccountFundingHistory(ctx context.Context) ([]exchange.FundingHistory, error) {
-	overWebsocket := e.websocketForWrapper(true)
+	ctx, overWebsocket, err := e.privateCall(ctx)
+	if err != nil {
+		return nil, err
+	}
 	currencies, err := e.getAccountCurrencies(ctx, overWebsocket)
 	if err != nil {
 		return nil, err
@@ -750,7 +787,10 @@ func (e *Exchange) GetAccountFundingHistory(ctx context.Context) ([]exchange.Fun
 // GetWithdrawalsHistory returns the latest page of a currency's withdrawals, or of each currency available to the
 // account when the currency is empty
 func (e *Exchange) GetWithdrawalsHistory(ctx context.Context, c currency.Code, _ asset.Item) ([]exchange.WithdrawalHistory, error) {
-	overWebsocket := e.websocketForWrapper(true)
+	ctx, overWebsocket, err := e.privateCall(ctx)
+	if err != nil {
+		return nil, err
+	}
 	currencies := []currency.Code{c}
 	if c.IsEmpty() {
 		available, err := e.getAccountCurrencies(ctx, overWebsocket)
@@ -969,7 +1009,11 @@ func (e *Exchange) SubmitOrder(ctx context.Context, s *order.Submit) (*order.Sub
 	default:
 		return nil, fmt.Errorf("%w: an order cannot both buy and sell", order.ErrSideIsInvalid)
 	}
-	placed, err := e.placeOrder(ctx, method, req, e.websocketForWrapper(true))
+	ctx, overWebsocket, err := e.privateCall(ctx)
+	if err != nil {
+		return nil, err
+	}
+	placed, err := e.placeOrder(ctx, method, req, overWebsocket)
 	if err != nil {
 		return nil, err
 	}
@@ -983,6 +1027,7 @@ func (e *Exchange) SubmitOrder(ctx context.Context, s *order.Submit) (*order.Sub
 	}
 	resp.Status = placementStatus(detail.Status)
 	resp.Price = detail.Price
+	resp.Amount = detail.Amount
 	// Deribit documents an order's trigger price only for futures trigger orders, so a spot order's reply may leave it out
 	resp.TriggerPrice = cmp.Or(detail.TriggerPrice, req.TriggerPrice)
 	resp.AverageExecutedPrice = detail.AverageExecutedPrice
@@ -1171,10 +1216,12 @@ func tradeHistory(exchangeName string, t *UserTradeResponse) (order.TradeHistory
 // order's amount, as Deribit requires an amount or a contract count with every edit, and a time in force without post
 // only keeps the order's post-only setting. A take profit or stop loss attached through RiskManagementModes is
 // refused, as Deribit attaches neither with an edit, and so are a slippage tolerance and an index or mark price trigger,
-// which no edit takes. An edit that leaves the order filled or closed reports no status, as the response carries no
-// executed amount, so the order manager keeps the order active rather than storing it finished with nothing executed. An
-// edit Deribit answers with the order cancelled, as it can when a post only one would take liquidity, returns an error;
-// use GetOrderInfo for what the order had filled
+// which no edit takes. The edit leaves out the order's reduce-only setting, which Deribit documents as false by default,
+// and an advanced option order's type, which it documents as needed again, so edit such an order with EditOrder, which
+// takes both. An edit that leaves the order filled or closed reports no status, as the response carries no executed
+// amount, so the order manager keeps the order active rather than storing it finished with nothing executed. An edit
+// Deribit answers with the order cancelled, as it can when a post only one would take liquidity, returns an error; use
+// GetOrderInfo for what the order had filled
 func (e *Exchange) ModifyOrder(ctx context.Context, m *order.Modify) (*order.ModifyResponse, error) {
 	if err := m.Validate(); err != nil {
 		return nil, err
@@ -1188,39 +1235,20 @@ func (e *Exchange) ModifyOrder(ctx context.Context, m *order.Modify) (*order.Mod
 	if m.TriggerPriceType != order.LastPrice {
 		return nil, fmt.Errorf("%w: a trigger price type edited with an order, %s", common.ErrFunctionNotSupported, m.TriggerPriceType)
 	}
-	overWebsocket := e.websocketForWrapper(true)
+	ctx, overWebsocket, err := e.privateCall(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var postOnly *bool
 	if m.TimeInForce.Is(order.PostOnly) {
 		postOnly = new(true)
 	}
-	var edited *OrderWithTradesResponse
-	if m.OrderID != "" {
-		amount := m.Amount
-		if amount == 0 {
-			existing, err := e.getOrderState(ctx, m.OrderID, overWebsocket)
-			if err != nil {
-				return nil, err
-			}
-			amount = existing.Amount
-		}
-		var err error
-		edited, err = e.editOrder(ctx, &EditOrderRequest{
-			OrderID:        m.OrderID,
-			Amount:         amount,
-			Price:          m.Price,
-			PostOnly:       postOnly,
-			RejectPostOnly: postOnly != nil,
-			TriggerPrice:   m.TriggerPrice,
-		}, overWebsocket)
-		if err != nil {
+	orderID, amount := m.OrderID, m.Amount
+	var name string
+	if orderID == "" {
+		if name, err = e.pairInstrument(m.Pair, m.AssetType); err != nil {
 			return nil, err
 		}
-	} else {
-		name, err := e.pairInstrument(m.Pair, m.AssetType)
-		if err != nil {
-			return nil, err
-		}
-		amount := m.Amount
 		if amount == 0 {
 			labelCurrency := m.Pair.Base
 			if m.AssetType != asset.Spot {
@@ -1234,8 +1262,27 @@ func (e *Exchange) ModifyOrder(ctx context.Context, m *order.Modify) (*order.Mod
 			if len(existing) != 1 {
 				return nil, fmt.Errorf("%w: %d orders labelled %q in %s", errOrderLabelNotUnique, len(existing), m.ClientOrderID, name)
 			}
-			amount = existing[0].Amount
+			// The order found is edited by its ID, as another order can take the label before the edit arrives
+			orderID, amount = existing[0].OrderID, existing[0].Amount
 		}
+	} else if amount == 0 {
+		existing, err := e.getOrderState(ctx, orderID, overWebsocket)
+		if err != nil {
+			return nil, err
+		}
+		amount = existing.Amount
+	}
+	var edited *OrderWithTradesResponse
+	if orderID != "" {
+		edited, err = e.editOrder(ctx, &EditOrderRequest{
+			OrderID:        orderID,
+			Amount:         amount,
+			Price:          m.Price,
+			PostOnly:       postOnly,
+			RejectPostOnly: postOnly != nil,
+			TriggerPrice:   m.TriggerPrice,
+		}, overWebsocket)
+	} else {
 		edited, err = e.editOrderByLabel(ctx, &EditOrderByLabelRequest{
 			Label:          m.ClientOrderID,
 			InstrumentName: name,
@@ -1245,16 +1292,16 @@ func (e *Exchange) ModifyOrder(ctx context.Context, m *order.Modify) (*order.Mod
 			RejectPostOnly: postOnly != nil,
 			TriggerPrice:   m.TriggerPrice,
 		}, overWebsocket)
-		if err != nil {
-			return nil, err
-		}
+	}
+	if err != nil {
+		return nil, err
 	}
 	// Deribit can cancel an order over its edit, such as a post only one that would take liquidity or one that would match
 	// another of the account's own orders, and reports that in the order rather than as an error
 	if edited.Order.OrderState == "cancelled" {
 		return nil, fmt.Errorf("%w: order %s, %s", errEditCancelledOrder, edited.Order.OrderID, cmp.Or(edited.Order.CancelReason, "no reason given"))
 	}
-	detail, err := e.orderDetail(&edited.Order)
+	detail, err := e.orderDetailForPair(&edited.Order, m.Pair, m.AssetType)
 	if err != nil {
 		return nil, err
 	}
@@ -1264,7 +1311,6 @@ func (e *Exchange) ModifyOrder(ctx context.Context, m *order.Modify) (*order.Mod
 	}
 	resp.Exchange = e.Name
 	resp.OrderID = detail.OrderID
-	// An order ID finds the order whatever pair and asset the modification names
 	resp.Pair = detail.Pair
 	resp.AssetType = detail.AssetType
 	resp.ClientOrderID = detail.ClientOrderID
@@ -1289,7 +1335,11 @@ func (e *Exchange) CancelOrder(ctx context.Context, o *order.Cancel) error {
 	if err := o.Validate(o.StandardCancel()); err != nil {
 		return err
 	}
-	_, err := e.cancelOrderByID(ctx, o.OrderID, e.websocketForWrapper(true))
+	ctx, overWebsocket, err := e.privateCall(ctx)
+	if err != nil {
+		return err
+	}
+	_, err = e.cancelOrderByID(ctx, o.OrderID, overWebsocket)
 	return err
 }
 
@@ -1298,10 +1348,10 @@ func (e *Exchange) CancelBatchOrders(_ context.Context, _ []order.Cancel) (*orde
 	return nil, common.ErrFunctionNotSupported
 }
 
-// CancelAllOrders cancels the orders of a type in a pair, or in every pair of the asset when the pair is empty. Deribit
-// cancels them whatever their side or time in force, so a cancellation of one side's or one time in force's orders is
-// refused, as is one of a margin type the asset's orders cannot have. Deribit can cancel some of the orders and fail to
-// cancel others, so the cancelled orders are returned beside the error
+// CancelAllOrders cancels the orders of a type in a pair and in the combos that affect its position, or in every pair of
+// the asset when the pair is empty. Deribit cancels them whatever their side or time in force, so a cancellation of one
+// side's or one time in force's orders is refused, as is one of a margin type the asset's orders cannot have. Deribit can
+// cancel some of the orders and fail to cancel others, so the cancelled orders are returned beside the error
 func (e *Exchange) CancelAllOrders(ctx context.Context, c *order.Cancel) (order.CancelAllResponse, error) {
 	var resp order.CancelAllResponse
 	if err := c.Validate(); err != nil {
@@ -1320,7 +1370,10 @@ func (e *Exchange) CancelAllOrders(ctx context.Context, c *order.Cancel) (order.
 	if err != nil {
 		return resp, err
 	}
-	overWebsocket := e.websocketForWrapper(true)
+	ctx, overWebsocket, err := e.privateCall(ctx)
+	if err != nil {
+		return resp, err
+	}
 	var cancelled *CancelAllResponse
 	if c.Pair.IsEmpty() {
 		kind, err := e.assetKind(c.AssetType)
@@ -1336,7 +1389,7 @@ func (e *Exchange) CancelAllOrders(ctx context.Context, c *order.Cancel) (order.
 		if err != nil {
 			return resp, err
 		}
-		cancelled, err = e.cancelAllByInstrument(ctx, &CancelAllByInstrumentRequest{InstrumentName: name, Type: orderType, Detailed: true}, overWebsocket)
+		cancelled, err = e.cancelAllByInstrument(ctx, &CancelAllByInstrumentRequest{InstrumentName: name, Type: orderType, Detailed: true, IncludeCombos: true}, overWebsocket)
 		if err != nil {
 			return resp, err
 		}
@@ -1376,14 +1429,17 @@ func cancelOrderTypeParam(t order.Type) (string, error) {
 // when it no longer finds one and a pair is given, the order is looked for in the latest page of the pair's historical
 // orders; Deribit's error is returned when it is not there, together with any error looking for it
 func (e *Exchange) GetOrderInfo(ctx context.Context, orderID string, pair currency.Pair, a asset.Item) (*order.Detail, error) {
-	overWebsocket := e.websocketForWrapper(true)
+	ctx, overWebsocket, err := e.privateCall(ctx)
+	if err != nil {
+		return nil, err
+	}
 	resp, err := e.getOrderState(ctx, orderID, overWebsocket)
 	if err == nil {
 		if resp.Quote {
 			// Deribit reports a quote's remaining amount as its order state's amount
 			resp.Amount += resp.FilledAmount
 		}
-		return e.orderDetail(resp)
+		return e.orderDetailForPair(resp, pair, a)
 	}
 	var apiErr *APIError
 	if pair.IsEmpty() || !errors.As(err, &apiErr) || apiErr.Code != errorCodeOrderNotFound {
@@ -1405,7 +1461,7 @@ func (e *Exchange) GetOrderInfo(ctx context.Context, orderID string, pair curren
 	}
 	for i := range history.Orders {
 		if history.Orders[i].OrderID == orderID {
-			return e.orderDetail(&history.Orders[i])
+			return e.orderDetailForPair(&history.Orders[i], pair, a)
 		}
 	}
 	return nil, err
@@ -1414,7 +1470,11 @@ func (e *Exchange) GetOrderInfo(ctx context.Context, orderID string, pair curren
 // GetDepositAddress returns a currency's current deposit address, on a network for a Coinbase wallet type account. An
 // address Deribit reports on a network other than the one requested is refused, so it is never filed under that network
 func (e *Exchange) GetDepositAddress(ctx context.Context, c currency.Code, _, chain string) (*deposit.Address, error) {
-	resp, err := e.getCurrentDepositAddress(ctx, &GetCurrentDepositAddressRequest{Currency: c, Network: chain}, e.websocketForWrapper(true))
+	ctx, overWebsocket, err := e.privateCall(ctx)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := e.getCurrentDepositAddress(ctx, &GetCurrentDepositAddressRequest{Currency: c, Network: chain}, overWebsocket)
 	if err != nil {
 		return nil, err
 	}
@@ -1461,7 +1521,10 @@ func (e *Exchange) WithdrawCryptocurrencyFunds(ctx context.Context, r *withdraw.
 		Network:  r.Crypto.Chain,
 		Nonce:    r.IdempotencyToken,
 	}
-	overWebsocket := e.websocketForWrapper(true)
+	ctx, overWebsocket, err := e.privateCall(ctx)
+	if err != nil {
+		return nil, err
+	}
 	resp, err := e.withdraw(ctx, arg, overWebsocket)
 	var challenge *SecurityKeyChallengeError
 	if r.OneTimePassword != 0 && errors.As(err, &challenge) {
@@ -1497,17 +1560,25 @@ func (e *Exchange) GetActiveOrders(ctx context.Context, req *order.MultiOrderReq
 	if err != nil {
 		return nil, err
 	}
-	overWebsocket := e.websocketForWrapper(true)
+	ctx, overWebsocket, err := e.privateCall(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var open []OrderResponse
 	if len(req.Pairs) == 0 {
 		if open, err = e.getOpenOrders(ctx, &OpenOrdersRequest{Kind: kind}, overWebsocket); err != nil {
 			return nil, err
 		}
 	}
+	seen := make(common.Seen[string])
 	for _, pair := range req.Pairs {
 		name, err := e.pairInstrument(pair, req.AssetType)
 		if err != nil {
 			return nil, err
+		}
+		// Two pairs can name one instrument, whose orders are listed once
+		if seen.CheckAndRecord(name) {
+			continue
 		}
 		orders, err := e.getOpenOrdersByInstrument(ctx, &OpenOrdersByInstrumentRequest{InstrumentName: name}, overWebsocket)
 		if err != nil {
@@ -1528,7 +1599,10 @@ func (e *Exchange) GetOrderHistory(ctx context.Context, req *order.MultiOrderReq
 	if len(req.Pairs) == 0 {
 		return nil, currency.ErrCurrencyPairsEmpty
 	}
-	overWebsocket := e.websocketForWrapper(true)
+	ctx, overWebsocket, err := e.privateCall(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var history []OrderResponse
 	seen := make(common.Seen[string])
 	for _, pair := range req.Pairs {
@@ -1559,17 +1633,34 @@ func (e *Exchange) GetOrderHistory(ctx context.Context, req *order.MultiOrderReq
 	return e.filteredOrders(req, history)
 }
 
-// filteredOrders converts orders and filters them as requested
+// filteredOrders converts orders and filters them as requested, returning each under the pair requested for its
+// instrument
 func (e *Exchange) filteredOrders(req *order.MultiOrderRequest, orders []OrderResponse) (order.FilteredOrders, error) {
+	requested := make(map[string]currency.Pair, len(req.Pairs))
+	for _, pair := range req.Pairs {
+		name, err := e.pairInstrument(pair, req.AssetType)
+		if err != nil {
+			return nil, err
+		}
+		requested[name] = pair
+	}
 	details := make([]order.Detail, len(orders))
 	for i := range orders {
-		detail, err := e.orderDetail(&orders[i])
+		detail, err := e.orderDetailForPair(&orders[i], requested[orders[i].InstrumentName], req.AssetType)
 		if err != nil {
 			return nil, err
 		}
 		details[i] = *detail
 	}
-	return req.Filter(e.Name, details), nil
+	// Deribit lists orders as buys and sells
+	filter := *req
+	switch {
+	case req.Side.IsLong():
+		filter.Side = order.Buy
+	case req.Side.IsShort():
+		filter.Side = order.Sell
+	}
+	return filter.Filter(e.Name, details), nil
 }
 
 // GetFeeByType returns an estimate of a fee: a trade's at its instrument's standard maker or taker commission, as
@@ -1826,11 +1917,15 @@ func (e *Exchange) GetFuturesPositionSummary(ctx context.Context, r *futures.Pos
 	if err != nil {
 		return nil, err
 	}
+	ctx, overWebsocket, err := e.privateCall(ctx)
+	if err != nil {
+		return nil, err
+	}
 	instrument, err := e.getInstrument(ctx, name, e.websocketForWrapper(false))
 	if err != nil {
 		return nil, err
 	}
-	position, err := e.getPosition(ctx, name, e.websocketForWrapper(true))
+	position, err := e.getPosition(ctx, name, overWebsocket)
 	if err != nil {
 		return nil, err
 	}
@@ -2293,6 +2388,20 @@ func (e *Exchange) orderDetail(o *OrderResponse) (*order.Detail, error) {
 		Date:                 o.CreationTimestamp.Time(),
 		LastUpdated:          o.LastUpdateTimestamp.Time(),
 	}, nil
+}
+
+// orderDetailForPair converts an order as orderDetail does, but keeps the pair given in the request when that pair and
+// asset name the order's instrument, as BTC_USDC-PERPETUAL can be asked for as BTC_USDC and PERPETUAL or as BTC and
+// USDC-PERPETUAL. An order ID finds an order whatever pair and asset are given with it
+func (e *Exchange) orderDetailForPair(o *OrderResponse, p currency.Pair, a asset.Item) (*order.Detail, error) {
+	detail, err := e.orderDetail(o)
+	if err != nil {
+		return nil, err
+	}
+	if name, err := e.pairInstrument(p, a); err == nil && name == o.InstrumentName && a == detail.AssetType {
+		detail.Pair = p
+	}
+	return detail, nil
 }
 
 // userTradeFill converts one of the account's trades to a fill

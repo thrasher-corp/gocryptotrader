@@ -17,6 +17,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/common/crypto"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
+	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/nonce"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
@@ -92,12 +93,14 @@ func (e *Exchange) sendHTTPRequest(ctx context.Context, epl request.EndpointLimi
 	if creds != nil {
 		requestType = request.AuthenticatedRequest
 	}
-	sendCtx := ctx
+	// The HTTP client's transport can send requests of its own with the context it is given, whose attempts must not count
+	// among this request's
+	sendCtx := context.WithValue(ctx, requestAttemptsKey{}, nil)
 	if !resendable(method) {
 		// Deribit may have carried out a request whose response timed out, so the requester must not send it again;
 		// retryRequest still does when Deribit answers that it did not process the request, unless the caller's
 		// context allows no retries
-		sendCtx = request.WithRetryNotAllowed(ctx)
+		sendCtx = request.WithRetryNotAllowed(sendCtx)
 	}
 	limits := attemptRateLimits(epl)
 	return retryRequest(ctx, func() error {
@@ -253,16 +256,27 @@ func signHTTPRequest(creds *accounts.Credentials, path string, body []byte, now 
 	return "deri-hmac-sha256 id=" + creds.Key + ",ts=" + timestamp + ",sig=" + hex.EncodeToString(signature) + ",nonce=" + requestNonce, nil
 }
 
-// sendRequest sends a request over the websocket or HTTP, signing an HTTP request for a private method
+// requestAttemptsKey is the context key of the number of a request's attempts Deribit has asked to retry, an *int that
+// both transports count in, so a request that moves to HTTP gets no more attempts than any other
+type requestAttemptsKey struct{}
+
+// sendRequest sends a request over the websocket or HTTP, signing an HTTP request for a private method. A request that
+// names its client, as a wrapper method's private ones do, goes over HTTP too when the websocket has disconnected or is
+// not known to be logged in as that client
 func (e *Exchange) sendRequest(ctx context.Context, overWebsocket bool, epl request.EndpointLimit, method string, params, result any) error {
-	switch {
-	case overWebsocket:
-		return e.SendWebsocketRequest(ctx, epl, method, params, result)
-	case isPrivateMethod(method):
-		return e.SendAuthenticatedHTTPRequest(ctx, epl, method, params, result)
-	default:
-		return e.SendHTTPRequest(ctx, epl, method, params, result)
+	if overWebsocket {
+		ctx = context.WithValue(ctx, requestAttemptsKey{}, new(int))
+		err := e.SendWebsocketRequest(ctx, epl, method, params, result)
+		// Deribit has carried nothing out when the request fails with either error, so HTTP does not repeat it
+		unsent := errors.Is(err, websocket.ErrNotConnected) || errors.Is(err, errWebsocketNotAuthenticated)
+		if ctx.Value(wrapperClientKey{}) == nil || !unsent {
+			return err
+		}
 	}
+	if isPrivateMethod(method) {
+		return e.SendAuthenticatedHTTPRequest(ctx, epl, method, params, result)
+	}
+	return e.SendHTTPRequest(ctx, epl, method, params, result)
 }
 
 // sendRequestMatchOKResponse sends a non-matching engine request whose result is "ok" when it succeeds
@@ -295,22 +309,30 @@ func resendable(method string) bool {
 		strings.HasPrefix(action, "simulate_")
 }
 
-// retryRequest sends a request until Deribit stops asking for it to be retried, backing off between attempts; a context
-// marked by request.WithRetryNotAllowed sends it once, so a time sensitive caller gets Deribit's answer without the
-// backoff's delay
+// retryRequest sends a request until Deribit stops asking for it to be retried, backing off between attempts and carrying
+// on from any the context counts; a context marked by request.WithRetryNotAllowed sends it once, so a time sensitive
+// caller gets Deribit's answer without the backoff's delay
 func retryRequest(ctx context.Context, send func() error) error {
 	backoff := request.DefaultBackoff()
 	maximumAttempts := maximumRequestAttempts
 	if request.HasRetryNotAllowed(ctx) {
 		maximumAttempts = 1
 	}
-	for attempt := 1; ; attempt++ {
+	attempts, ok := ctx.Value(requestAttemptsKey{}).(*int)
+	if !ok {
+		attempts = new(int)
+	}
+	for {
 		err := send()
 		var apiErr *APIError
-		if attempt == maximumAttempts || !errors.As(err, &apiErr) || apiErr.Code != errorCodeRetry {
+		if !errors.As(err, &apiErr) || apiErr.Code != errorCodeRetry {
 			return err
 		}
-		timer := time.NewTimer(backoff(attempt))
+		*attempts++
+		if *attempts >= maximumAttempts {
+			return err
+		}
+		timer := time.NewTimer(backoff(*attempts))
 		select {
 		case <-ctx.Done():
 			timer.Stop()

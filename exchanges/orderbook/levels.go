@@ -355,8 +355,8 @@ func (l Levels) getMovementByBase(base, refPrice float64, swap bool) (*Movement,
 // given value, brings the average cost to the target. Rounding could put it
 // below zero or above what the level holds when the level's price is close to
 // the target, so it is kept between them.
-func (l *Level) amountAtTarget(targetCost, amount, value float64) float64 {
-	return min(max((targetCost*amount-value)/(l.Price-targetCost), 0), l.Amount)
+func (lvl *Level) amountAtTarget(targetCost, amount, value float64) float64 {
+	return min(max((targetCost*amount-value)/(lvl.Price-targetCost), 0), lvl.Amount)
 }
 
 // bidLevels bid depth specific functionality

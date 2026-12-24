@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -34,6 +35,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/trade"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
+	"github.com/thrasher-corp/gocryptotrader/internal/testing/logtest"
 	testsubs "github.com/thrasher-corp/gocryptotrader/internal/testing/subscriptions"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
@@ -82,6 +84,24 @@ func undialledConnection(t *testing.T, ex *Exchange) websocket.Connection {
 
 // wrappedConnection stands in for a connection wrapping another, which can be a typed nil
 type wrappedConnection struct{ websocket.Connection }
+
+// answeringConnection stands in for a connection, answering each request with answer's reply until it is dropped, or the
+// connection it is given to stand in for goes
+type answeringConnection struct {
+	websocket.Connection
+	answer  func() string
+	dropped bool
+}
+
+// IsConnected reports whether the connection is connected
+func (c *answeringConnection) IsConnected() bool {
+	return !c.dropped && (c.Connection == nil || c.Connection.IsConnected())
+}
+
+// SendMessageReturnResponse returns the answer to a request
+func (c *answeringConnection) SendMessageReturnResponse(context.Context, request.EndpointLimit, any, any) ([]byte, error) {
+	return []byte(c.answer()), nil
+}
 
 // missingConnection is a form of connection a caller can pass without one
 type missingConnection struct {
@@ -148,6 +168,61 @@ func TestSendWebsocketRequest(t *testing.T) {
 				})
 			})
 		}
+	})
+
+	login := &accounts.Credentials{Key: testClientID}
+	for method, kept := range map[string]*accounts.Credentials{
+		"public/auth":           nil,
+		"public/exchange_token": nil,
+		"public/fork_token":     login,
+		"private/get_positions": login,
+	} {
+		t.Run("the connection's login beside "+method, func(t *testing.T) {
+			t.Parallel()
+			if !mockTests {
+				t.Skip("the mock websocket venue's requests are checked in mock mode")
+			}
+			ex, venue := newWebsocketTestExchange(t)
+			conn := requestConnection(t, ex)
+			ex.beginLogin(conn)(login)
+			venue.answerNext(method, `{"result":{}}`)
+			venue.onArrival(func(string) {
+				assert.Equal(t, kept, ex.connectionLogin(conn), "SendWebsocketRequest should forget the login before it sends a request that can change it, and keep it for any other")
+				ex.beginLogin(conn)(login)
+			})
+			require.NoError(t, ex.SendWebsocketRequest(t.Context(), nonMatchingEPL, method, nil, nil), "SendWebsocketRequest must not error")
+			assert.Equal(t, kept, ex.connectionLogin(conn), "SendWebsocketRequest should leave the login unknown when a login overlaps a request that can change it")
+			ex.beginLogin(conn)(login)
+			assert.Equal(t, login, ex.connectionLogin(conn), "SendWebsocketRequest should let the next login be recorded")
+		})
+	}
+
+	t.Run("a token exchange and a login admitted together", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("the mock websocket venue's requests are checked in mock mode")
+		}
+		ex, _ := newWebsocketTestExchange(t)
+		// Neither is admitted before the other arrives, so one that waited for the other to end would hold both up until
+		// the context ends
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		contexts, err := request.NewRateLimitBarrierContexts(ctx, 2)
+		require.NoError(t, err, "NewRateLimitBarrierContexts must not error")
+		arg := testAuthenticateRequest(t)
+		var logins sync.WaitGroup
+		logins.Go(func() {
+			defer request.AbortRateLimitBarrier(contexts[0])
+			_, err := ex.WebsocketAPI().ExchangeToken(contexts[0], &ExchangeTokenRequest{RefreshToken: mockRefreshToken, SubjectID: mockSubjectID})
+			assert.NoError(t, err, "WebsocketAPI.ExchangeToken should not wait for a login")
+		})
+		logins.Go(func() {
+			defer request.AbortRateLimitBarrier(contexts[1])
+			_, err := ex.WebsocketAPI().Authenticate(contexts[1], arg)
+			assert.NoError(t, err, "WebsocketAPI.Authenticate should not wait for a token exchange")
+		})
+		logins.Wait()
+		assert.Nil(t, ex.connectionLogin(requestConnection(t, ex)), "SendWebsocketRequest should leave the login unknown when a token exchange overlaps a login")
 	})
 
 	t.Run("security key challenge", func(t *testing.T) {
@@ -249,6 +324,57 @@ func TestSendWebsocketRequest(t *testing.T) {
 	})
 }
 
+func TestCheckConnection(t *testing.T) {
+	t.Parallel()
+	client, other := &accounts.Credentials{Key: testClientID}, &accounts.Credentials{Key: "other-client-id"}
+	for _, tc := range []struct {
+		name   string
+		method string
+		login  *accounts.Credentials
+		// direct makes the request as a WebsocketAPI method does, for whichever client is logged in
+		direct bool
+		// stopped stops authenticated requests, as a failed login does
+		stopped bool
+		dropped bool
+		err     error
+	}{
+		{name: "a private request, logged in as its client", method: "private/buy", login: client},
+		{name: "a private request, logged in as another client", method: "private/buy", login: other, err: errWebsocketNotAuthenticated},
+		{name: "a private request, its login not known", method: "private/buy", err: errWebsocketNotAuthenticated},
+		{name: "a private request, authenticated requests stopped", method: "private/buy", login: client, stopped: true, err: errWebsocketNotAuthenticated},
+		{name: "a private request, its connection dropped", method: "private/buy", login: client, dropped: true, err: websocket.ErrNotConnected},
+		{name: "a direct private request, logged in as another client", method: "private/buy", login: other, direct: true},
+		{name: "a direct private request, its login not known", method: "private/buy", direct: true},
+		{name: "a direct private request, authenticated requests stopped", method: "private/buy", login: client, direct: true, stopped: true, err: errWebsocketNotAuthenticated},
+		{name: "a public request, logged in as another client", method: "public/ticker", login: other},
+		{name: "a public request, authenticated requests stopped", method: "public/ticker", stopped: true},
+		{name: "a public request, its connection dropped", method: "public/ticker", dropped: true, err: websocket.ErrNotConnected},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newTestExchange(t)
+			ex.Websocket.SetCanUseAuthenticatedEndpoints(!tc.stopped)
+			ctx := t.Context()
+			if !tc.direct {
+				ctx = withClient(ctx, client)
+			}
+			conn := &answeringConnection{dropped: tc.dropped}
+			ex.beginLogin(conn)(tc.login)
+			err := ex.checkConnection(ctx, conn, tc.method)
+			assert.ErrorIsf(t, err, tc.err, "checkConnection should return why the connection cannot carry %s", tc.name)
+			if tc.err != nil {
+				assert.ErrorContains(t, err, tc.method, "checkConnection should name the method it refuses")
+			}
+		})
+	}
+	for _, tc := range missingConnections {
+		t.Run("a "+tc.name+" connection", func(t *testing.T) {
+			t.Parallel()
+			assert.ErrorIsf(t, newTestExchange(t).checkConnection(t.Context(), tc.conn, "public/ticker"), websocket.ErrNotConnected, "checkConnection should report a %s connection as not connected", tc.name)
+		})
+	}
+}
+
 func TestSendWebsocketRequestOverConnection(t *testing.T) {
 	t.Parallel()
 	ex, venue := newWebsocketTestExchange(t)
@@ -314,6 +440,107 @@ func TestSendWebsocketRequestOverConnection(t *testing.T) {
 		})
 	}
 
+	login, other := &accounts.Credentials{Key: testClientID}, &accounts.Credentials{Key: "other-client-id"}
+	for _, tc := range []struct {
+		name string
+		// login is the client the connection is logged in as, and next the one it is once Deribit has asked for a retry
+		login, next *accounts.Credentials
+		// dropped drops the connection, and stopped stops authenticated requests, once Deribit has asked for a retry
+		dropped, stopped bool
+		// direct sends the request as a WebsocketAPI method does, for whichever client is logged in
+		direct bool
+		sent   int
+		err    error
+	}{
+		{name: "logged in as its client", login: login, next: login, sent: 2},
+		{name: "logged in as another client", login: other, next: other, err: errWebsocketNotAuthenticated},
+		{name: "not known to be logged in", err: errWebsocketNotAuthenticated},
+		{name: "logged in as another client before its retry", login: login, next: other, sent: 1, err: errWebsocketNotAuthenticated},
+		{name: "whose login is forgotten before its retry", login: login, sent: 1, err: errWebsocketNotAuthenticated},
+		{name: "dropped before its retry", login: login, next: login, dropped: true, sent: 1, err: websocket.ErrNotConnected},
+		{name: "logged in as another client, for a direct call", login: other, next: other, direct: true, sent: 2},
+		{name: "dropped before its retry, for a direct call", login: other, next: other, dropped: true, direct: true, sent: 1, err: websocket.ErrNotConnected},
+		{name: "whose authenticated requests stop before its retry, for a direct call", login: other, next: other, stopped: true, direct: true, sent: 1, err: errWebsocketNotAuthenticated},
+	} {
+		t.Run("a private request on a connection "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			// The rate limit admits one request more than the connection should be sent, and refuses the next at once
+			ex, noDelay := newLimitedServerExchange(t, http.NotFoundHandler(), map[request.EndpointLimit]int{matchingEPL: tc.sent + 1})
+			ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+			ctx := noDelay
+			if !tc.direct {
+				var err error
+				ctx, _, err = ex.privateCall(ctx)
+				require.NoError(t, err, "privateCall must not error")
+			}
+			var sent int
+			conn := new(answeringConnection)
+			conn.answer = func() string {
+				sent++
+				if sent == 1 {
+					conn.dropped = tc.dropped
+					ex.Websocket.SetCanUseAuthenticatedEndpoints(!tc.stopped)
+					ex.beginLogin(conn)(tc.next)
+					return retryReply
+				}
+				return `{"result":"ok"}`
+			}
+			ex.beginLogin(conn)(tc.login)
+			assert.ErrorIs(t, ex.sendWebsocketRequest(ctx, conn, matchingEPL, "private/buy", nil, nil), tc.err, "sendWebsocketRequest should refuse a request its connection cannot carry")
+			assert.Equal(t, tc.sent, sent, "sendWebsocketRequest should send each attempt only over a connection that can carry it")
+			assert.NoError(t, ex.Requester.InitiateRateLimit(noDelay, matchingEPL), "sendWebsocketRequest should leave the rate limit of an attempt it does not send")
+		})
+	}
+	logInOther := func(ex *Exchange, conn *answeringConnection) { ex.beginLogin(conn)(other) }
+	stopRequests := func(ex *Exchange, _ *answeringConnection) { ex.Websocket.SetCanUseAuthenticatedEndpoints(false) }
+	dropConnection := func(_ *Exchange, conn *answeringConnection) { conn.dropped = true }
+	for _, tc := range []struct {
+		name string
+		// direct makes the request as a WebsocketAPI method does, for whichever client is logged in
+		direct bool
+		change func(*Exchange, *answeringConnection)
+		sent   int
+		err    error
+	}{
+		{name: "another client logs its connection in", err: errWebsocketNotAuthenticated, change: logInOther},
+		{name: "authenticated requests stop", err: errWebsocketNotAuthenticated, change: stopRequests},
+		{name: "its connection drops", err: websocket.ErrNotConnected, change: dropConnection},
+		{name: "another client logs its connection in, for a direct call", direct: true, sent: 1, change: logInOther},
+		{name: "authenticated requests stop, for a direct call", direct: true, err: errWebsocketNotAuthenticated, change: stopRequests},
+		{name: "its connection drops, for a direct call", direct: true, err: websocket.ErrNotConnected, change: dropConnection},
+	} {
+		t.Run("a private request waiting on its rate limit when "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			// The limits are the exchange's own, as the bubble's clock is behind the one the shared limits have counted by
+			ex, _ := newLimitedServerExchange(t, http.NotFoundHandler(), map[request.EndpointLimit]int{matchingEPL: 1})
+			ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+			synctest.Test(t, func(t *testing.T) {
+				var sent int
+				conn := &answeringConnection{answer: func() string {
+					sent++
+					return `{"result":"ok"}`
+				}}
+				ex.beginLogin(conn)(login)
+				// The barrier holds the request at its rate limit until its other participant arrives
+				contexts, err := request.NewRateLimitBarrierContexts(t.Context(), 2)
+				require.NoError(t, err, "NewRateLimitBarrierContexts must not error")
+				ctx := contexts[0]
+				if !tc.direct {
+					ctx, _, err = ex.privateCall(ctx)
+					require.NoError(t, err, "privateCall must not error")
+				}
+				result := make(chan error, 1)
+				go func() { result <- ex.sendWebsocketRequest(ctx, conn, matchingEPL, "private/buy", nil, nil) }()
+				synctest.Wait()
+				require.Empty(t, result, "sendWebsocketRequest must wait on its rate limit")
+				tc.change(ex, conn)
+				require.NoError(t, request.WaitForRateLimitBarrier(contexts[1]), "WaitForRateLimitBarrier must not error")
+				assert.ErrorIs(t, <-result, tc.err, "sendWebsocketRequest should refuse a request its connection can no longer carry")
+				assert.Equal(t, tc.sent, sent, "sendWebsocketRequest should send only a request its connection can still carry")
+			})
+		})
+	}
+
 	unauthenticated := newTestExchange(t)
 	unauthenticated.Websocket.SetCanUseAuthenticatedEndpoints(false)
 	err = unauthenticated.sendWebsocketRequest(t.Context(), undialledConnection(t, unauthenticated), nonMatchingEPL, "private/get_positions", nil, nil)
@@ -353,42 +580,20 @@ func relayed(t *testing.T, ex *Exchange) any {
 // the payload after relaying it fails
 func assertRelayedConcurrently(t *testing.T, ex *Exchange, exp any, msg string, handle func(context.Context) error) {
 	t.Helper()
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	errs, done := make(chan error, 1), make(chan struct{})
+	const end = "the handler returned"
+	handled := make(chan error, 1)
 	go func() {
-		defer close(done)
-		if err := handle(ctx); err != nil {
-			errs <- err
-		}
+		err := handle(t.Context())
+		// Sent once the handler returns, it ends the receive below when the handler relays nothing
+		assert.NoError(t, ex.Websocket.DataHandler.Send(t.Context(), end), "Send should not error")
+		handled <- err
 	}()
-	deadline := time.NewTimer(5 * time.Second)
-	defer deadline.Stop()
 	// Comparing before waiting for the handler to return leaves the comparison unordered with anything it does after
 	// relaying
-	select {
-	case payload := <-ex.Websocket.DataHandler.C:
-		assert.Equal(t, exp, payload.Data, msg)
-	case err := <-errs:
-		require.NoError(t, err, "the handler must not error")
-	case <-deadline.C:
-		select {
-		case <-done:
-			require.Fail(t, "the data handler must hold a payload")
-		default:
-			require.Fail(t, "the handler must return")
-		}
-	}
-	select {
-	case <-done:
-	case <-deadline.C:
-		require.Fail(t, "the handler must return")
-	}
-	select {
-	case err := <-errs:
-		require.NoError(t, err, "the handler must not error")
-	default:
-	}
+	payload := <-ex.Websocket.DataHandler.C
+	assert.Equal(t, exp, payload.Data, msg)
+	require.NoError(t, <-handled, "the handler must not error")
+	assert.Equal(t, end, relayed(t, ex), "the handler should relay one payload")
 }
 
 // assertNothingRelayed checks an exchange's data handler holds no payload
@@ -413,8 +618,7 @@ func TestWebsocketAPI(t *testing.T) {
 	assert.Same(t, other, other.WebsocketAPI().e, "WebsocketAPI should call the methods of the exchange it is taken from")
 }
 
-func TestWebsocketConnect(t *testing.T) {
-	t.Parallel()
+func TestWebsocketConnect(t *testing.T) { //nolint:tparallel // Its limits can run out beside other tests, so only its cases run in parallel
 	ex, venue := newWebsocketTestExchange(t)
 	assert.True(t, requestConnection(t, ex).IsConnected(), "WebsocketConnect should dial the request connection")
 	assert.True(t, subscriptionConnection(t, ex).IsConnected(), "WebsocketConnect should dial the subscription connection")
@@ -518,6 +722,20 @@ func TestWebsocketConnect(t *testing.T) {
 		}
 	})
 
+	t.Run("by a caller with other credentials", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("the live tests share one websocket, which a flush would reconnect")
+		}
+		ex, _ := newWebsocketTestExchange(t)
+		configured, err := ex.GetCredentials(t.Context())
+		require.NoError(t, err, "GetCredentials must not error")
+		ctx := accounts.DeployCredentialsToContext(t.Context(), &accounts.Credentials{Key: "other-client-id", Secret: testClientSecret})
+		require.NoError(t, ex.Websocket.FlushChannels(accounts.DeploySubAccountOverrideToContext(ctx, "sub")), "FlushChannels must connect the websocket again")
+		assert.Equal(t, configured, ex.connectionLogin(requestConnection(t, ex)), "the manager should log the request connection in as the configured account")
+		assert.Equal(t, configured, ex.connectionLogin(subscriptionConnection(t, ex)), "the manager should log the subscription connection in as the configured account")
+	})
+
 	t.Run("heartbeats refused", func(t *testing.T) {
 		t.Parallel()
 		url, venue := startWebsocketVenue(t)
@@ -564,16 +782,206 @@ func TestConnectRequestConnection(t *testing.T) { //nolint:tparallel // Its case
 		t.Run(tc.name, func(t *testing.T) {
 			ex.API.AuthenticatedWebsocketSupport = tc.supported
 			ex.Websocket.SetCanUseAuthenticatedEndpoints(!tc.supported)
+			last := undialledConnection(t, ex)
+			ex.beginLogin(last)(&accounts.Credentials{Key: testClientID})
+			// A wrapper method can look a login up as the manager connects, which the race detector reports without the lock
+			var lookup sync.WaitGroup
+			lookup.Go(func() { ex.connectionLogin(last) })
 			assert.ErrorIs(t, ex.connectRequestConnection(t.Context(), undialledConnection(t, ex)), websocket.ErrWebsocketNotEnabled, "connectRequestConnection should connect as WebsocketConnect does")
+			lookup.Wait()
+			assert.Nil(t, ex.connectionLogin(last), "connectRequestConnection should forget the last cycle's logins")
 			assert.Equalf(t, tc.supported, ex.Websocket.CanUseAuthenticatedEndpoints(), "connectRequestConnection should allow authenticated requests exactly when authenticated websocket support is %t", tc.supported)
 		})
 	}
+	t.Run("as a login on the last cycle's connection fails", func(t *testing.T) {
+		ex.API.AuthenticatedWebsocketSupport = true
+		conn := undialledConnection(t, ex)
+		var connecting sync.WaitGroup
+		ex.allowPrivateRequests(&checkedConnection{checked: func() {
+			connecting.Go(func() {
+				assert.ErrorIs(t, ex.connectRequestConnection(t.Context(), conn), websocket.ErrWebsocketNotEnabled, "connectRequestConnection should connect as WebsocketConnect does")
+			})
+			// The failed login stops authenticated requests after this, by when a reset that did not wait for it is made
+			time.Sleep(10 * time.Millisecond)
+		}}, false)
+		connecting.Wait()
+		assert.True(t, ex.Websocket.CanUseAuthenticatedEndpoints(), "connectRequestConnection should allow authenticated requests again once the login has stopped them")
+	})
 
 	if !mockTests {
 		return
 	}
 	_, venue := newWebsocketTestExchange(t)
 	assert.Len(t, venue.receivedOn(requestVenueConnection, "public/set_heartbeat"), 1, "connectRequestConnection should ask the request connection for heartbeats")
+}
+
+func TestConnectionLogin(t *testing.T) {
+	t.Parallel()
+	ex := newTestExchange(t)
+	conn, login := undialledConnection(t, ex), &accounts.Credentials{Key: testClientID}
+	assert.Nil(t, ex.connectionLogin(nil), "connectionLogin should return nil without a connection")
+	assert.Nil(t, ex.connectionLogin(conn), "connectionLogin should return nil for a connection not logged in")
+	ex.beginLogin(conn)(login)
+	assert.Equal(t, login, ex.connectionLogin(conn), "connectionLogin should return the credentials the connection logged in with")
+	assert.Nil(t, ex.connectionLogin(undialledConnection(t, ex)), "connectionLogin should return nil for a connection when another has logged in")
+}
+
+func TestBeginLogin(t *testing.T) {
+	t.Parallel()
+	first, second := &accounts.Credentials{Key: testClientID}, &accounts.Credentials{Key: "other-client-id"}
+
+	t.Run("one after another", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestExchange(t)
+		conn := undialledConnection(t, ex)
+		for _, login := range []*accounts.Credentials{first, second, nil, first} {
+			end := ex.beginLogin(conn)
+			assert.Nil(t, ex.connectionLogin(conn), "beginLogin should forget the login before it")
+			end(login)
+			assert.Equal(t, login, ex.connectionLogin(conn), "beginLogin should record the credentials a login ends with")
+		}
+	})
+
+	for name, ending := range map[string][]int{
+		"overlapping, the first ending first": {0, 1},
+		"overlapping, the first ending last":  {1, 0},
+		"three overlapping":                   {0, 1, 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ex := newTestExchange(t)
+			conn := undialledConnection(t, ex)
+			logins := []*accounts.Credentials{first, second, first}
+			var ends []func(*accounts.Credentials)
+			for range ending {
+				ends = append(ends, ex.beginLogin(conn))
+			}
+			for _, i := range ending {
+				ends[i](logins[i])
+				assert.Nil(t, ex.connectionLogin(conn), "beginLogin should leave the login unknown after one that overlapped another")
+			}
+			ex.beginLogin(conn)(first)
+			assert.Equal(t, first, ex.connectionLogin(conn), "beginLogin should record the next login, which overlaps none")
+		})
+	}
+
+	t.Run("overlapping in a chain", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestExchange(t)
+		conn := undialledConnection(t, ex)
+		endFirst, endSecond := ex.beginLogin(conn), ex.beginLogin(conn)
+		endFirst(first)
+		endThird := ex.beginLogin(conn)
+		endSecond(second)
+		endThird(first)
+		assert.Nil(t, ex.connectionLogin(conn), "beginLogin should leave the login unknown after a third that overlapped only the second")
+	})
+
+	t.Run("beside another connection's", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestExchange(t)
+		conn, other := undialledConnection(t, ex), undialledConnection(t, ex)
+		endFirst, endSecond := ex.beginLogin(conn), ex.beginLogin(other)
+		endFirst(first)
+		endSecond(second)
+		assert.Equal(t, first, ex.connectionLogin(conn), "beginLogin should record a connection's login beside another connection's")
+		assert.Equal(t, second, ex.connectionLogin(other), "beginLogin should record the other connection's login too")
+	})
+
+	t.Run("from many goroutines", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestExchange(t)
+		conn := undialledConnection(t, ex)
+		// The race detector reports a record read or changed without its lock, which a goroutine that both logs in and looks
+		// a login up could hide
+		var logins sync.WaitGroup
+		for range 8 {
+			logins.Go(func() { ex.beginLogin(conn)(second) })
+			logins.Go(func() { ex.connectionLogin(conn) })
+		}
+		logins.Wait()
+		ex.beginLogin(conn)(first)
+		assert.Equal(t, first, ex.connectionLogin(conn), "beginLogin should record a login once the others have ended")
+	})
+}
+
+func TestAllowPrivateRequests(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name             string
+		dropped, allowed bool
+	}{
+		{name: "allowed by a login on a connection still connected", allowed: true},
+		{name: "stopped by a login on a connection still connected"},
+		{name: "not allowed by a login on a connection that has gone", dropped: true, allowed: true},
+		{name: "not stopped by a login on a connection that has gone", dropped: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newTestExchange(t)
+			ex.Websocket.SetCanUseAuthenticatedEndpoints(!tc.allowed)
+			ex.allowPrivateRequests(&answeringConnection{dropped: tc.dropped}, tc.allowed)
+			assert.Equal(t, tc.allowed != tc.dropped, ex.Websocket.CanUseAuthenticatedEndpoints(), "allowPrivateRequests should change only the setting of a login whose connection is still connected")
+		})
+	}
+
+	t.Run("locked against the manager connecting again", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestExchange(t)
+		// Another goroutine takes the lock as soon as it can once the connection is checked, and must find the change made.
+		// It can still find it made when the lock is released too early, so the test keeps trying for a while
+		for start := time.Now(); time.Since(start) < 100*time.Millisecond; {
+			ex.Websocket.SetCanUseAuthenticatedEndpoints(false)
+			var waiting, waited sync.WaitGroup
+			var allowed bool
+			ex.allowPrivateRequests(&checkedConnection{checked: func() {
+				waiting.Add(1)
+				waited.Go(func() {
+					waiting.Done()
+					// Lock would wake it only after the change
+					for locked := false; !locked; {
+						locked = ex.loginMtx.TryLock()
+					}
+					defer ex.loginMtx.Unlock()
+					allowed = ex.Websocket.CanUseAuthenticatedEndpoints()
+				})
+				waiting.Wait()
+			}}, true)
+			waited.Wait()
+			require.True(t, allowed, "allowPrivateRequests must hold the lock from the connection's check until the change")
+		}
+	})
+}
+
+// checkedConnection is a connected connection that runs a function as it is asked whether it is connected
+type checkedConnection struct {
+	websocket.Connection
+	checked func()
+}
+
+// IsConnected reports the connection as connected
+func (c *checkedConnection) IsConnected() bool {
+	c.checked()
+	return true
+}
+
+func TestConfiguredAccount(t *testing.T) {
+	t.Parallel()
+	ex := newTestExchange(t)
+	configured, err := ex.GetCredentials(t.Context())
+	require.NoError(t, err, "GetCredentials must not error")
+	for name, ctx := range map[string]context.Context{
+		"nothing carried":        t.Context(),
+		"credentials carried":    accounts.DeployCredentialsToContext(t.Context(), &accounts.Credentials{Key: "other-client-id", Secret: "other-client-secret"}),
+		"a sub-account override": accounts.DeploySubAccountOverrideToContext(t.Context(), "sub"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			creds, err := ex.GetCredentials(configuredAccount(ctx))
+			require.NoError(t, err, "GetCredentials must not error")
+			assert.Equal(t, configured, creds, "configuredAccount should select the configured credentials")
+		})
+	}
 }
 
 func TestSetWebsocketHeartbeat(t *testing.T) {
@@ -596,8 +1004,8 @@ func TestSetWebsocketHeartbeat(t *testing.T) {
 	assert.ErrorIs(t, ex.setWebsocketHeartbeat(t.Context(), undialledConnection(t, ex)), websocket.ErrNotConnected, "setWebsocketHeartbeat should error without a connection")
 }
 
+// TestWebsocketHeartbeatAnswered is not parallel, as its limits can run out beside other tests
 func TestWebsocketHeartbeatAnswered(t *testing.T) {
-	t.Parallel()
 	if !mockTests {
 		t.Skip("Deribit sends test requests at the heartbeat interval, which the live tests do not wait for")
 	}
@@ -641,13 +1049,34 @@ func TestWebsocketAuthenticate(t *testing.T) {
 		require.NoError(t, rejected.websocketAuthenticate(t.Context(), subscriptionConnection(t, rejected)), "websocketAuthenticate must leave a connection whose login fails to serve public channels")
 		assert.False(t, rejected.Websocket.CanUseAuthenticatedEndpoints(), "websocketAuthenticate should stop authenticated requests after a failed login")
 		assert.True(t, subscriptionConnection(t, rejected).IsConnected(), "websocketAuthenticate should leave a connection whose login fails connected")
+		assert.Nil(t, rejected.connectionLogin(subscriptionConnection(t, rejected)), "websocketAuthenticate should record no login after a failed one")
 	})
 
-	unsupported := newTestExchange(t)
-	unsupported.API.AuthenticatedWebsocketSupport = false
-	unsupported.Websocket.SetCanUseAuthenticatedEndpoints(true)
-	require.NoError(t, unsupported.websocketAuthenticate(t.Context(), undialledConnection(t, unsupported)), "websocketAuthenticate must not error without authenticated websocket support")
-	assert.False(t, unsupported.Websocket.CanUseAuthenticatedEndpoints(), "websocketAuthenticate should stop authenticated requests without authenticated websocket support")
+	t.Run("mocked, with another account's credentials carried", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("the mock venue refuses another client's login")
+		}
+		ex, _ := newWebsocketTestExchange(t)
+		configured, err := ex.GetCredentials(t.Context())
+		require.NoError(t, err, "GetCredentials must not error")
+		conn := subscriptionConnection(t, ex)
+		ex.beginLogin(conn)(nil)
+		ctx := accounts.DeployCredentialsToContext(t.Context(), &accounts.Credentials{Key: "other-client-id", Secret: testClientSecret})
+		require.NoError(t, ex.websocketAuthenticate(ctx, conn), "websocketAuthenticate must not error")
+		assert.Equal(t, configured, ex.connectionLogin(conn), "websocketAuthenticate should log the connection in as the configured account and record its credentials")
+	})
+
+	for name, gone := range map[string]bool{"still connected": false, "that has gone": true} {
+		t.Run("without authenticated websocket support, on a connection "+name, func(t *testing.T) {
+			t.Parallel()
+			ex := newTestExchange(t)
+			ex.API.AuthenticatedWebsocketSupport = false
+			ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+			require.NoError(t, ex.websocketAuthenticate(t.Context(), &answeringConnection{dropped: gone}), "websocketAuthenticate must not error without authenticated websocket support")
+			assert.Equal(t, gone, ex.Websocket.CanUseAuthenticatedEndpoints(), "websocketAuthenticate should stop authenticated requests after a failed login only while its connection is connected")
+		})
+	}
 }
 
 func TestWebsocketLogin(t *testing.T) {
@@ -670,7 +1099,9 @@ func TestWebsocketLogin(t *testing.T) {
 			t.Skip("the recorded replies are checked in mock mode")
 		}
 		ex, venue := newWebsocketTestExchange(t)
+		before := time.Now().Truncate(time.Millisecond)
 		require.NoError(t, ex.wsLogin(t.Context(), requestConnection(t, ex)), "wsLogin must not error")
+		after := time.Now()
 		assert.True(t, ex.Websocket.CanUseAuthenticatedEndpoints(), "wsLogin should allow authenticated requests")
 		requests := venue.receivedOn(requestVenueConnection, "public/auth")
 		require.Len(t, requests, 2, "the manager and wsLogin must each log the request connection in")
@@ -679,7 +1110,7 @@ func TestWebsocketLogin(t *testing.T) {
 			Nonce     string `json:"nonce"`
 		}
 		require.NoError(t, json.Unmarshal(requests[1].Params, &sent), "the authentication params must decode")
-		assert.WithinDuration(t, time.Now(), time.UnixMilli(sent.Timestamp), time.Minute, "wsLogin should send the current time")
+		assert.WithinRange(t, time.UnixMilli(sent.Timestamp), before, after, "wsLogin should send the current time")
 		assert.NotEmpty(t, sent.Nonce, "wsLogin should send a nonce")
 		signed, err := NewClientSignatureRequest(&accounts.Credentials{Key: testClientID, Secret: testClientSecret}, time.UnixMilli(sent.Timestamp), sent.Nonce, "")
 		require.NoError(t, err, "NewClientSignatureRequest must not error")
@@ -692,6 +1123,50 @@ func TestWebsocketLogin(t *testing.T) {
 		require.ErrorAs(t, rejected.wsLogin(t.Context(), requestConnection(t, rejected)), &apiErr, "wsLogin must return the authentication failure")
 		assert.Equal(t, int64(13004), apiErr.Code, "wsLogin should return Deribit's invalid credentials error")
 		assert.False(t, rejected.Websocket.CanUseAuthenticatedEndpoints(), "wsLogin should stop authenticated requests after a failure")
+	})
+
+	t.Run("refused after the manager replaces its connection", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("the live tests share one websocket, which a flush would reconnect")
+		}
+		ex, _ := newWebsocketTestExchange(t)
+		conn := &answeringConnection{Connection: requestConnection(t, ex), answer: func() string {
+			assert.NoError(t, ex.Websocket.FlushChannels(t.Context()), "FlushChannels should connect the websocket again and log it in")
+			return `{"error":{"code":13004,"message":"invalid_credentials"}}`
+		}}
+		var apiErr *APIError
+		require.ErrorAs(t, ex.wsLogin(t.Context(), conn), &apiErr, "wsLogin must return the authentication failure")
+		assert.True(t, ex.Websocket.CanUseAuthenticatedEndpoints(), "wsLogin should not stop authenticated requests over the connection that replaced its own")
+		require.ErrorIs(t, ex.wsLogin(t.Context(), conn), websocket.ErrNotConnected, "wsLogin must not log a connection in once it has gone")
+		assert.True(t, ex.Websocket.CanUseAuthenticatedEndpoints(), "wsLogin should not stop authenticated requests over the connection that replaced one gone before it")
+	})
+
+	t.Run("cancelled before it is answered", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("the mock websocket venue holds its answer back in mock mode")
+		}
+		ex, venue := newWebsocketTestExchange(t)
+		ctx, cancel := context.WithCancel(t.Context())
+		venue.holdNext(t, "public/auth")
+		venue.onArrival(func(string) { cancel() })
+		require.ErrorIs(t, ex.wsLogin(ctx, requestConnection(t, ex)), context.Canceled, "wsLogin must return the cancellation")
+		assert.False(t, ex.Websocket.CanUseAuthenticatedEndpoints(), "wsLogin should stop authenticated requests after a login Deribit may have refused")
+	})
+
+	t.Run("credentials replaced as it is answered", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestExchange(t)
+		ex.API.AuthenticatedWebsocketSupport = true
+		account := &accounts.Credentials{Key: testClientID, Secret: testClientSecret}
+		ex.SetCredentials(account)
+		conn := &answeringConnection{answer: func() string {
+			ex.SetCredentials(&accounts.Credentials{Key: "other-client-id", Secret: "other-client-secret"})
+			return `{"result":{"access_token":"token"}}`
+		}}
+		require.NoError(t, ex.wsLogin(t.Context(), conn), "wsLogin must not error")
+		assert.Equal(t, account, ex.connectionLogin(conn), "wsLogin should record the credentials it logged the connection in with")
 	})
 
 	unsupported := newTestExchange(t)
@@ -717,8 +1192,7 @@ func TestWebsocketLogin(t *testing.T) {
 	}
 }
 
-func TestWebsocketHandleData(t *testing.T) {
-	t.Parallel()
+func TestWebsocketHandleData(t *testing.T) { //nolint:tparallel // Its limits can run out beside other tests, so only its cases run in parallel
 	ex := newTestExchange(t)
 	conn := undialledConnection(t, ex)
 	assert.ErrorContains(t, ex.wsHandleData(t.Context(), conn, []byte(`{`)), "could not parse websocket data", "wsHandleData should reject malformed JSON")
@@ -1304,8 +1778,7 @@ func testUserChangesFills(exchangeName string) []fill.Data {
 // testWebsocketOrder is an order as a user.orders notification sends it, following Deribit's documented example
 const testWebsocketOrder = `{"time_in_force":"good_til_cancelled","replaced":false,"reduce_only":false,"price":10502.52,"post_only":false,"original_order_type":"market","order_type":"limit","order_state":"open","order_id":"5","max_show":200,"last_update_timestamp":1581507423789,"label":"","is_rebalance":false,"is_liquidation":false,"instrument_name":"BTC-PERPETUAL","filled_amount":0,"direction":"buy","creation_timestamp":1581507423789,"average_price":0,"api":false,"amount":200}`
 
-func TestGenerateSubscriptions(t *testing.T) {
-	t.Parallel()
+func TestGenerateSubscriptions(t *testing.T) { //nolint:tparallel // Its limits can run out beside other tests, so only its cases run in parallel
 	ex := newTestExchange(t)
 	ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
 	subs, err := ex.generateSubscriptions(t.Context())
@@ -1511,8 +1984,8 @@ func TestGenerateSubscriptions(t *testing.T) {
 	})
 }
 
+// TestGenerateSubscriptionsWhileFlushing is not parallel, as its limit can run out beside other tests
 func TestGenerateSubscriptionsWhileFlushing(t *testing.T) {
-	t.Parallel()
 	url, _ := startWebsocketVenue(t)
 	var instrumentRequests atomic.Int32
 	ex := newWrapperServerExchange(t, func(method string, _ json.RawMessage) string {
@@ -1590,7 +2063,7 @@ func TestResetUnsupportedBookDepths(t *testing.T) {
 	configured := make(subscription.List, len(cases))
 	original := make(subscription.List, len(cases))
 	expected := make(subscription.List, len(cases))
-	var warnings []logEntry
+	var warnings []logtest.Line
 	for i, tc := range cases {
 		interval := cmp.Or(tc.interval, kline.HundredMilliseconds)
 		group := cmp.Or(tc.group, "5")
@@ -1598,13 +2071,13 @@ func TestResetUnsupportedBookDepths(t *testing.T) {
 		original[i] = &subscription.Subscription{Enabled: true, Channel: tc.channel, Asset: tc.asset, Pairs: slices.Clone(tc.pairs), Interval: interval, Authenticated: tc.authenticated, Levels: tc.levels, Params: map[string]any{"group": group}}
 		if tc.reset {
 			expected[i] = &subscription.Subscription{Enabled: true, Channel: tc.channel, Asset: tc.asset, Pairs: slices.Clone(tc.pairs), Interval: interval, Authenticated: tc.authenticated, Params: map[string]any{"group": group}}
-			warnings = append(warnings, logEntry{header: "[WARN]", message: "Deribit " + tc.channel + " subscription for asset " + tc.asset.String() + ": levels " + strconv.Itoa(tc.levels) + " is unsupported, as a grouped book sends 1, 10 or 20 levels; using the default, the ungrouped book"})
+			warnings = append(warnings, logtest.Line{Header: "[WARN]", SubLogger: "EXCHANGE", Message: "Deribit " + tc.channel + " subscription for asset " + tc.asset.String() + ": levels " + strconv.Itoa(tc.levels) + " is unsupported, as a grouped book sends 1, 10 or 20 levels; using the default, the ungrouped book"})
 		}
 	}
 	inputs := slices.Clone(configured)
 	ex := new(Exchange)
 	ex.Name = "Deribit"
-	logs := captureLogs(t)
+	logs := logtest.Capture(t)
 	reset := ex.resetUnsupportedBookDepths(configured)
 	assert.Equal(t, warnings, logs(), "resetUnsupportedBookDepths should log one warning for each book it resets, in order, naming its levels and the default it uses")
 	require.Len(t, reset, len(cases), "resetUnsupportedBookDepths must return every subscription")
@@ -2142,8 +2615,7 @@ func heldSubscription(ex *Exchange, channel string) *subscription.Subscription {
 	return nil
 }
 
-func TestSubscribe(t *testing.T) {
-	t.Parallel()
+func TestSubscribe(t *testing.T) { //nolint:tparallel // Its limits can run out beside other tests, so only its cases run in parallel
 	ex, venue := newWebsocketTestExchange(t)
 	conn := subscriptionConnection(t, ex)
 	const channel = "deribit_price_index.sol_usdc"

@@ -3,7 +3,6 @@ package deribit
 import (
 	"errors"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -15,7 +14,6 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
-	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/types"
@@ -809,15 +807,13 @@ func TestGetCoinbaseTransferNetworkID(t *testing.T) {
 			mu   sync.Mutex
 			sent []string
 		)
-		server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		serveREST(t, ex, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			mu.Lock()
 			sent = append(sent, r.Method+" "+r.URL.Path)
 			mu.Unlock()
 			_, err := w.Write([]byte(reply))
 			assert.NoError(t, err, "Writing the response should not error")
 		}))
-		require.NoError(t, ex.SetHTTPClient(server.Client()), "SetHTTPClient must not error")
-		require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestFutures.String(), server.URL), "SetRunningURL must not error")
 		requests := venue.requestCount()
 		result, err := ex.GetCoinbaseTransferNetworkID(t.Context())
 		require.NoError(t, err, "GetCoinbaseTransferNetworkID must not error")

@@ -663,7 +663,7 @@ func TestMatchAndGetResponseNestedJSONBody(t *testing.T) {
 	require.NoError(t, err, "MatchAndGetResponse must match nested body values")
 	assert.JSONEq(t, `{"match":"nested"}`, string(got), "MatchAndGetResponse should return the nested body payload")
 
-	requestVals.Set("trigger", `{"rule":"<=","price":"100","expiration":3600}`)
+	requestVals.Set("trigger", structuredValuePrefix+`{"rule":"<=","price":"100","expiration":3600}`)
 	_, err = MatchAndGetResponse([]HTTPResponse{{BodyParams: body, Data: json.RawMessage(`{"match":"nested"}`)}}, requestVals, false)
 	assert.ErrorIs(t, err, errNoDataMatched, "MatchAndGetResponse should not match a different nested value")
 }

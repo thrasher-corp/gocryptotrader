@@ -9,7 +9,6 @@ import (
 	"maps"
 	"math"
 	"net/http"
-	"net/http/httptest"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -45,6 +44,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/ticker"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/trade"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
+	"github.com/thrasher-corp/gocryptotrader/internal/testing/logtest"
 	testutils "github.com/thrasher-corp/gocryptotrader/internal/testing/utils"
 	"github.com/thrasher-corp/gocryptotrader/portfolio/withdraw"
 	"github.com/thrasher-corp/gocryptotrader/types"
@@ -494,6 +494,46 @@ func TestOrderDetail(t *testing.T) {
 	}
 }
 
+func TestOrderDetailForPair(t *testing.T) {
+	t.Parallel()
+	const dash, slash = currency.DashDelimiter, currency.ForwardSlashDelimiter
+	for _, tc := range []struct {
+		name       string
+		instrument string
+		pair       currency.Pair
+		a          asset.Item
+		// kept is whether the pair given names the instrument with its asset
+		kept bool
+	}{
+		{name: "an inverse perpetual", instrument: "BTC-PERPETUAL", pair: currency.NewPairWithDelimiter("BTC", "PERPETUAL", slash).Lower(), a: asset.Futures, kept: true},
+		{name: "a linear perpetual split at its underscore", instrument: "BTC_USDC-PERPETUAL", pair: currency.NewPairWithDelimiter("BTC", "USDC-PERPETUAL", dash), a: asset.Futures, kept: true},
+		{name: "a linear perpetual split at its dash", instrument: "BTC_USDC-PERPETUAL", pair: currency.NewPairWithDelimiter("BTC_USDC", "PERPETUAL", dash), a: asset.Futures, kept: true},
+		{name: "a linear future split at its dash", instrument: "ETH_USDC-25DEC26", pair: currency.NewPairWithDelimiter("ETH_USDC", "25DEC26", dash), a: asset.Futures, kept: true},
+		{name: "a linear option split at its first dash", instrument: "BTC_USDC-25DEC26-60000-C", pair: currency.NewPairWithDelimiter("BTC_USDC", "25DEC26-60000-C", dash), a: asset.Options, kept: true},
+		{name: "a linear future combo split at its first dash", instrument: "BTC_USDC-FS-25DEC26_PERP", pair: currency.NewPairWithDelimiter("BTC_USDC", "FS-25DEC26_PERP", dash), a: asset.FutureCombo, kept: true},
+		{name: "a linear option combo split at its first dash", instrument: "BTC_USDC-PS-25DEC26-113000_111000", pair: currency.NewPairWithDelimiter("BTC_USDC", "PS-25DEC26-113000_111000", dash), a: asset.OptionCombo, kept: true},
+		{name: "another contract", instrument: "BTC_USDC-PERPETUAL", pair: currency.NewPairWithDelimiter("ETH_USDC", "PERPETUAL", dash), a: asset.Futures},
+		{name: "another asset", instrument: "BTC-FS-25DEC26_PERP", pair: currency.NewPairWithDelimiter("BTC-FS-25DEC26", "PERP", currency.UnderscoreDelimiter), a: asset.Spot},
+		{name: "an asset Deribit does not trade", instrument: "BTC-PERPETUAL", pair: currency.NewPairWithDelimiter("BTC", "PERPETUAL", slash), a: asset.Margin},
+		{name: "no pair", instrument: "BTC-PERPETUAL", a: asset.Futures},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			o := &OrderResponse{OrderID: "1", InstrumentName: tc.instrument, Direction: "buy", OrderType: "limit", OrderState: "open", TimeInForce: "good_til_cancelled", Amount: 10}
+			exp, err := e.orderDetail(o)
+			require.NoError(t, err, "orderDetail must not error")
+			if tc.kept {
+				exp.Pair = tc.pair
+			}
+			detail, err := e.orderDetailForPair(o, tc.pair, tc.a)
+			require.NoError(t, err, "orderDetailForPair must not error")
+			assert.Equal(t, exp, detail, "orderDetailForPair should convert the order as orderDetail does, under the pair given only when it names the order's instrument with its asset")
+		})
+	}
+	_, err := e.orderDetailForPair(&OrderResponse{InstrumentName: "BTC"}, currency.EMPTYPAIR, asset.Futures)
+	assert.ErrorIs(t, err, errUnsupportedInstrumentFormat, "orderDetailForPair should return the error of an order it cannot convert")
+}
+
 func TestUserTradeFill(t *testing.T) {
 	t.Parallel()
 	ex := newTestExchange(t)
@@ -874,6 +914,352 @@ func TestWebsocketForWrapper(t *testing.T) {
 	assert.False(t, ex.websocketForWrapper(true), "websocketForWrapper should send private requests over HTTP without a connection")
 }
 
+func TestWebsocketForAccount(t *testing.T) {
+	t.Parallel()
+	account := &accounts.Credentials{Key: testClientID, Secret: testClientSecret}
+	assert.False(t, newTestExchange(t).websocketForAccount(account), "websocketForAccount should pick HTTP without a connection")
+	for _, tc := range []struct {
+		name string
+		// request and subscription are the credentials the request and the subscription connection are logged in with
+		request, subscription *accounts.Credentials
+		// stopped stops the websocket's authenticated requests, as a failed login does
+		stopped bool
+		exp     bool
+	}{
+		{name: "the request connection logged in as the account", request: account, exp: true},
+		{name: "the request connection logged in as the account's client, its secret not known", request: &accounts.Credentials{Key: testClientID}, exp: true},
+		{name: "the request connection logged in as the account's client before its secret changed", request: &accounts.Credentials{Key: testClientID, Secret: "earlier-client-secret"}, exp: true},
+		{name: "the request connection logged in as another client", request: &accounts.Credentials{Key: "other-client-id", Secret: testClientSecret}, subscription: account},
+		{name: "the subscription connection alone logged in", subscription: account},
+		{name: "authenticated requests stopped", request: account, stopped: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if !mockTests {
+				t.Skip("the live tests share one websocket, whose logins they leave as they are")
+			}
+			ex, _ := newWebsocketTestExchange(t)
+			ex.beginLogin(requestConnection(t, ex))(tc.request)
+			ex.beginLogin(subscriptionConnection(t, ex))(tc.subscription)
+			ex.Websocket.SetCanUseAuthenticatedEndpoints(!tc.stopped)
+			assert.Equal(t, tc.exp, ex.websocketForAccount(account), "websocketForAccount should pick the websocket only when its request connection acts for the account")
+		})
+	}
+}
+
+func TestWithClient(t *testing.T) {
+	t.Parallel()
+	ex := newTestExchange(t)
+	account := &accounts.Credentials{Key: "other-client-id", Secret: "other-client-secret"}
+	ctx := withClient(t.Context(), account)
+	assert.Equal(t, account.Key, ctx.Value(wrapperClientKey{}), "withClient should name the credentials' client")
+	account.Key = "later-client-id"
+	creds, err := ex.GetCredentials(ctx)
+	require.NoError(t, err, "GetCredentials must not error")
+	assert.Equal(t, &accounts.Credentials{Key: "other-client-id", Secret: "other-client-secret"}, creds, "withClient should carry the credentials as they were given")
+}
+
+func TestPrivateCall(t *testing.T) {
+	t.Parallel()
+	configured := &accounts.Credentials{Key: testClientID, Secret: testClientSecret}
+	other := &accounts.Credentials{Key: "other-client-id", Secret: "other-client-secret"}
+	for _, tc := range []struct {
+		name string
+		// login is the account a second login uses once connected, and replaced holds credentials configured after connecting
+		login, replaced *accounts.Credentials
+		// carried and subAccount are the credentials and sub-account override the caller's context carries
+		carried    *accounts.Credentials
+		subAccount string
+		// stopped stops the websocket's authenticated requests, as a failed login does
+		stopped   bool
+		exp       *accounts.Credentials
+		websocket bool
+	}{
+		{name: "the configured account", exp: configured, websocket: true},
+		{name: "the configured account, with authenticated websocket requests stopped", stopped: true, exp: configured},
+		{name: "the configured account's credentials carried", carried: configured, exp: configured, websocket: true},
+		{name: "a sub-account override", subAccount: "sub", exp: &accounts.Credentials{Key: testClientID, Secret: testClientSecret, SubAccount: "sub"}, websocket: true},
+		{name: "another account's credentials carried", carried: other, exp: other},
+		{name: "credentials replaced since the login", replaced: other, exp: other},
+		{name: "a connection logged in as another account", login: other, exp: configured},
+		{name: "a connection logged in as the account whose credentials are carried", login: other, carried: other, exp: other, websocket: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if !mockTests {
+				t.Skip("the mock websocket logs in as either account")
+			}
+			ex, venue := newWebsocketTestExchange(t)
+			if tc.login != nil {
+				venue.answerNext("public/auth", `{"result":{"access_token":"token"}}`)
+				_, err := ex.WebsocketAPI().Authenticate(t.Context(), &AuthenticateRequest{GrantType: GrantTypeClientCredentials, ClientID: tc.login.Key, ClientSecret: tc.login.Secret})
+				require.NoError(t, err, "WebsocketAPI.Authenticate must not error")
+			}
+			if tc.replaced != nil {
+				ex.SetCredentials(tc.replaced)
+			}
+			if tc.stopped {
+				ex.Websocket.SetCanUseAuthenticatedEndpoints(false)
+			}
+			ctx := t.Context()
+			if tc.carried != nil {
+				ctx = accounts.DeployCredentialsToContext(ctx, tc.carried)
+			}
+			if tc.subAccount != "" {
+				ctx = accounts.DeploySubAccountOverrideToContext(ctx, tc.subAccount)
+			}
+			ctx, overWebsocket, err := ex.privateCall(ctx)
+			require.NoError(t, err, "privateCall must not error")
+			assert.Equal(t, tc.websocket, overWebsocket, "privateCall should pick the websocket only for the account it is logged in as")
+			ex.SetCredentials(&accounts.Credentials{Key: "later-client-id", Secret: "later-client-secret"})
+			creds, err := ex.GetCredentials(ctx)
+			require.NoError(t, err, "GetCredentials must not error")
+			assert.Equal(t, tc.exp, creds, "privateCall should keep the credentials the caller's context selected")
+		})
+	}
+
+	ex := newTestExchange(t)
+	_, overWebsocket, err := ex.privateCall(t.Context())
+	require.NoError(t, err, "privateCall must not error without a connection")
+	assert.False(t, overWebsocket, "privateCall should pick HTTP without a connection")
+	ex.SkipAuthCheck = false
+	_, _, err = ex.privateCall(accounts.DeployCredentialsToContext(t.Context(), &accounts.Credentials{Key: testClientID}))
+	assert.ErrorIs(t, err, request.ErrAuthRequestFailed, "privateCall should report credentials the exchange refuses as a failed authenticated request")
+}
+
+// wrapperCall is a call of a wrapper method that sends requests
+type wrapperCall struct {
+	name string
+	// refused is the request the method stops at when Deribit refuses it
+	refused string
+	// private is how many private requests the method makes with the replies TestWrapperSigner gives
+	private int
+	call    func(context.Context, *Exchange) error
+}
+
+// wrapperCalls lists the calls TestWrapperSigner and TestWrapperOverWebsocket make
+func wrapperCalls(t *testing.T) []wrapperCall {
+	t.Helper()
+	btc, eth := wrapperTestPair(t, asset.Futures), currency.NewPairWithDelimiter("ETH", perpString, currency.DashDelimiter)
+	orders := func(pairs ...currency.Pair) *order.MultiOrderRequest {
+		return &order.MultiOrderRequest{AssetType: asset.Futures, Side: order.AnySide, Type: order.AnyType, Pairs: pairs}
+	}
+	tradesStart, tradesEnd := wrapperHistoricTradesWindow()
+	candlesStart, candlesEnd := wrapperCandlesWindow()
+	return []wrapperCall{
+		{name: "FetchTradablePairs", refused: "public/get_instruments", call: func(ctx context.Context, ex *Exchange) error {
+			return errorOf(ex.FetchTradablePairs(ctx, asset.Futures))
+		}},
+		{name: "UpdateTradablePairs", refused: "public/get_instruments", call: func(ctx context.Context, ex *Exchange) error { return ex.UpdateTradablePairs(ctx) }},
+		{name: "UpdateTickers", refused: "public/get_book_summary_by_currency", call: func(ctx context.Context, ex *Exchange) error { return ex.UpdateTickers(ctx, asset.Futures) }},
+		{name: "UpdateTicker", refused: "public/ticker", call: func(ctx context.Context, ex *Exchange) error {
+			return errorOf(ex.UpdateTicker(ctx, btc, asset.Futures))
+		}},
+		{name: "UpdateOrderbook", refused: "public/get_order_book", call: func(ctx context.Context, ex *Exchange) error {
+			return errorOf(ex.UpdateOrderbook(ctx, btc, asset.Futures))
+		}},
+		{name: "GetRecentTrades", refused: "public/get_last_trades_by_instrument", call: func(ctx context.Context, ex *Exchange) error {
+			return errorOf(ex.GetRecentTrades(ctx, btc, asset.Futures))
+		}},
+		{name: "GetHistoricTrades", refused: "public/get_last_trades_by_instrument_and_time", call: func(ctx context.Context, ex *Exchange) error {
+			return errorOf(ex.GetHistoricTrades(ctx, btc, asset.Futures, tradesStart, tradesEnd))
+		}},
+		{name: "GetHistoricCandles", refused: "public/get_tradingview_chart_data", call: func(ctx context.Context, ex *Exchange) error {
+			return errorOf(ex.GetHistoricCandles(ctx, btc, asset.Futures, kline.OneHour, candlesStart, candlesEnd))
+		}},
+		{name: "GetServerTime", refused: "public/get_time", call: func(ctx context.Context, ex *Exchange) error { return errorOf(ex.GetServerTime(ctx, asset.Futures)) }},
+		{name: "GetAvailableTransferChains", refused: "public/get_currencies", call: func(ctx context.Context, ex *Exchange) error {
+			return errorOf(ex.GetAvailableTransferChains(ctx, currency.BTC))
+		}},
+		{name: "GetFeeByType of a trade", refused: "public/get_instrument", call: func(ctx context.Context, ex *Exchange) error {
+			return errorOf(ex.GetFeeByType(ctx, &exchange.FeeBuilder{FeeType: exchange.CryptocurrencyTradeFee, Pair: btc, Amount: 1, PurchasePrice: 1}))
+		}},
+		{name: "GetFuturesContractDetails", refused: "public/get_instruments", call: func(ctx context.Context, ex *Exchange) error {
+			return errorOf(ex.GetFuturesContractDetails(ctx, asset.Futures))
+		}},
+		{name: "UpdateOrderExecutionLimits", refused: "public/get_instruments", call: func(ctx context.Context, ex *Exchange) error {
+			return ex.UpdateOrderExecutionLimits(ctx, asset.Futures)
+		}},
+		{name: "GetOpenInterest", refused: "public/get_book_summary_by_instrument", call: func(ctx context.Context, ex *Exchange) error {
+			return errorOf(ex.GetOpenInterest(ctx, key.PairAsset{Base: btc.Base.Item, Quote: btc.Quote.Item, Asset: asset.Futures}))
+		}},
+		{name: "GetLatestFundingRates", refused: "public/get_funding_rate_history", call: func(ctx context.Context, ex *Exchange) error {
+			return errorOf(ex.GetLatestFundingRates(ctx, &fundingrate.LatestRateRequest{Asset: asset.Futures, Pair: btc}))
+		}},
+		{name: "GetHistoricalFundingRates", refused: "public/get_funding_rate_history", call: func(ctx context.Context, ex *Exchange) error {
+			return errorOf(ex.GetHistoricalFundingRates(ctx, &fundingrate.HistoricalRatesRequest{Asset: asset.Futures, Pair: btc, StartDate: candlesStart, EndDate: candlesEnd}))
+		}},
+		// The recorded reply answers the public request GetFuturesPositionSummary sends first
+		{name: "GetFuturesPositionSummary", refused: "private/get_position", private: 1, call: func(ctx context.Context, ex *Exchange) error {
+			return errorOf(ex.GetFuturesPositionSummary(ctx, &futures.PositionSummaryRequest{Asset: asset.Futures, Pair: btc}))
+		}},
+		{name: "UpdateAccountBalances", refused: "private/get_account_summaries", private: 1, call: func(ctx context.Context, ex *Exchange) error {
+			return errorOf(ex.UpdateAccountBalances(ctx, asset.Futures))
+		}},
+		{name: "GetAccountFundingHistory", refused: "private/get_currencies", private: 5, call: func(ctx context.Context, ex *Exchange) error { return errorOf(ex.GetAccountFundingHistory(ctx)) }},
+		{name: "GetWithdrawalsHistory of every currency", refused: "private/get_currencies", private: 3, call: func(ctx context.Context, ex *Exchange) error {
+			return errorOf(ex.GetWithdrawalsHistory(ctx, currency.EMPTYCODE, asset.Futures))
+		}},
+		{name: "GetWithdrawalsHistory of a currency", refused: "private/get_withdrawals", private: 1, call: func(ctx context.Context, ex *Exchange) error {
+			return errorOf(ex.GetWithdrawalsHistory(ctx, currency.BTC, asset.Futures))
+		}},
+		{name: "SubmitOrder", refused: "private/buy", private: 1, call: func(ctx context.Context, ex *Exchange) error {
+			return errorOf(ex.SubmitOrder(ctx, mockWrapperBuySubmit()))
+		}},
+		{name: "ModifyOrder by order ID", refused: "private/edit", private: 1, call: func(ctx context.Context, ex *Exchange) error {
+			return errorOf(ex.ModifyOrder(ctx, &order.Modify{OrderID: "17", Pair: btc, AssetType: asset.Futures, Amount: 10, Price: 1000}))
+		}},
+		{name: "ModifyOrder by label", refused: "private/edit_by_label", private: 1, call: func(ctx context.Context, ex *Exchange) error {
+			return errorOf(ex.ModifyOrder(ctx, &order.Modify{ClientOrderID: "gct", Pair: btc, AssetType: asset.Futures, Amount: 10, Price: 1000}))
+		}},
+		{name: "ModifyOrder by order ID without an amount", refused: "private/get_order_state", private: 2, call: func(ctx context.Context, ex *Exchange) error {
+			return errorOf(ex.ModifyOrder(ctx, &order.Modify{OrderID: "17", Pair: btc, AssetType: asset.Futures, Price: 1000}))
+		}},
+		{name: "ModifyOrder by label without an amount", refused: "private/get_open_orders_by_label", private: 2, call: func(ctx context.Context, ex *Exchange) error {
+			return errorOf(ex.ModifyOrder(ctx, &order.Modify{ClientOrderID: "gct", Pair: btc, AssetType: asset.Futures, Price: 1000}))
+		}},
+		{name: "CancelOrder", refused: "private/cancel", private: 1, call: func(ctx context.Context, ex *Exchange) error {
+			return ex.CancelOrder(ctx, &order.Cancel{OrderID: "17", Pair: btc, AssetType: asset.Futures})
+		}},
+		{name: "CancelAllOrders of a pair", refused: "private/cancel_all_by_instrument", private: 1, call: func(ctx context.Context, ex *Exchange) error {
+			return errorOf(ex.CancelAllOrders(ctx, &order.Cancel{Pair: btc, AssetType: asset.Futures}))
+		}},
+		{name: "CancelAllOrders of every pair", refused: "private/cancel_all_by_kind_or_type", private: 1, call: func(ctx context.Context, ex *Exchange) error {
+			return errorOf(ex.CancelAllOrders(ctx, &order.Cancel{AssetType: asset.Futures}))
+		}},
+		{name: "GetOrderInfo", refused: "private/get_order_state", private: 2, call: func(ctx context.Context, ex *Exchange) error {
+			return errorOf(ex.GetOrderInfo(ctx, "17", btc, asset.Futures))
+		}},
+		{name: "GetDepositAddress", refused: "private/get_current_deposit_address", private: 1, call: func(ctx context.Context, ex *Exchange) error {
+			return errorOf(ex.GetDepositAddress(ctx, currency.BTC, "", ""))
+		}},
+		{name: "WithdrawCryptocurrencyFunds", refused: "private/withdraw", private: 2, call: func(ctx context.Context, ex *Exchange) error {
+			req := mockWrapperWithdrawRequest()
+			req.OneTimePassword = 602051
+			return errorOf(ex.WithdrawCryptocurrencyFunds(ctx, req))
+		}},
+		{name: "GetActiveOrders of two pairs", refused: "private/get_open_orders_by_instrument", private: 2, call: func(ctx context.Context, ex *Exchange) error {
+			return errorOf(ex.GetActiveOrders(ctx, orders(btc, eth)))
+		}},
+		{name: "GetActiveOrders of every pair", refused: "private/get_open_orders", private: 1, call: func(ctx context.Context, ex *Exchange) error { return errorOf(ex.GetActiveOrders(ctx, orders())) }},
+		{name: "GetOrderHistory", refused: "private/get_order_history_by_instrument", private: 2, call: func(ctx context.Context, ex *Exchange) error { return errorOf(ex.GetOrderHistory(ctx, orders(btc))) }},
+	}
+}
+
+// TestWrapperSigner checks that every private request a wrapper method makes names the client it was called for, though
+// other credentials replace that client's, or another client logs the websocket in, as the first request is answered
+func TestWrapperSigner(t *testing.T) {
+	t.Parallel()
+	const openOrder = `{"order_id":"17","instrument_name":"BTC-PERPETUAL","direction":"buy","order_type":"limit","order_state":"open","time_in_force":"good_til_cancelled","amount":10,"price":1000,"label":"gct"}`
+	results := map[string]string{
+		"private/get_currencies":                  `[{"currency":"BTC"},{"currency":"ETH"}]`,
+		"private/get_deposits":                    `{"count":0,"data":[]}`,
+		"private/get_withdrawals":                 `{"count":0,"data":[]}`,
+		"private/get_order_history_by_instrument": `[` + openOrder + `]`,
+		"private/get_open_orders":                 `[]`,
+		"private/get_open_orders_by_instrument":   `[]`,
+		"private/get_order_state":                 openOrder,
+		"private/get_open_orders_by_label":        `[` + openOrder + `]`,
+		"private/edit":                            `{"order":` + openOrder + `,"trades":[]}`,
+		"private/edit_by_label":                   `{"order":` + openOrder + `,"trades":[]}`,
+		"private/withdraw":                        `{"security_key_authorization_required":true,"challenge":"challenge"}`,
+		"public/get_instrument":                   `{"instrument_name":"BTC-PERPETUAL","settlement_currency":"BTC"}`,
+		"private/get_position":                    `{"instrument_name":"BTC-PERPETUAL","size":10}`,
+		"private/buy":                             `{"order":` + openOrder + `,"trades":[]}`,
+		"private/cancel":                          openOrder,
+		"private/cancel_all_by_instrument":        `[]`,
+		"private/cancel_all_by_kind_or_type":      `[]`,
+		"private/get_current_deposit_address":     `{"address":"address"}`,
+		"private/get_account_summaries":           `{"summaries":[{"currency":"BTC","balance":1,"available_withdrawal_funds":1}]}`,
+	}
+	other := &accounts.Credentials{Key: "other-client-id", Secret: "other-client-secret"}
+	for _, tc := range wrapperCalls(t) {
+		if !isPrivateMethod(tc.refused) {
+			continue
+		}
+		var notFound string
+		var expErr error
+		switch tc.name {
+		case "GetOrderInfo":
+			// An order Deribit no longer finds by its ID is looked for in its pair's history
+			notFound = "private/get_order_state"
+		case "WithdrawCryptocurrencyFunds":
+			// The one-time password is answered with a challenge too
+			expErr = ErrSecurityKeyAuthorisationRequired
+		}
+		signed := slices.Repeat([]string{testClientID}, tc.private)
+		// serve answers a request over HTTP and returns the client that signed it, if any
+		serve := func(t *testing.T, w http.ResponseWriter, r *http.Request) string {
+			t.Helper()
+			method := strings.TrimPrefix(r.URL.Path, apiPath)
+			reply := `{"jsonrpc":"2.0","result":` + results[method] + `}`
+			if method == notFound {
+				reply = orderNotFoundReply
+			}
+			_, err := io.WriteString(w, reply)
+			assert.NoError(t, err, "Writing the response should not error")
+			signer, _, _ := strings.Cut(strings.TrimPrefix(r.Header.Get("Authorization"), "deri-hmac-sha256 id="), ",")
+			return signer
+		}
+		t.Run(tc.name+", another client logged in", func(t *testing.T) {
+			t.Parallel()
+			if !mockTests {
+				t.Skip("the live tests share one websocket, whose logins they leave as they are")
+			}
+			ex, venue := newWebsocketTestExchange(t)
+			var signers []string
+			serveREST(t, ex, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				signers = append(signers, serve(t, w, r))
+			}))
+			// Deribit asks for a retry of the first private request, by when the other client has logged in
+			for method, result := range results {
+				if isPrivateMethod(method) {
+					venue.answerNext(method, retryReply)
+				} else {
+					venue.answerNext(method, `{"result":`+result+`}`)
+				}
+			}
+			conn := requestConnection(t, ex)
+			var private atomic.Int32
+			venue.onArrival(func(method string) {
+				if isPrivateMethod(method) {
+					private.Add(1)
+					ex.beginLogin(conn)(other)
+				}
+			})
+			assert.ErrorIsf(t, tc.call(t.Context(), ex), expErr, "%s should return the result of its last request", tc.name)
+			assert.Equalf(t, int32(1), private.Load(), "%s should send no private request over the websocket once another client has logged in", tc.name)
+			assert.Equalf(t, signed, signers, "%s should sign its private requests over HTTP for the account it was called for", tc.name)
+		})
+		for carried, name := range map[bool]string{false: "configured credentials replaced", true: "carried credentials replaced"} {
+			t.Run(tc.name+", "+name, func(t *testing.T) {
+				t.Parallel()
+				var ex *Exchange
+				var store accounts.ContextCredentialsStore
+				var signers []string
+				ex = newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if carried {
+						store.Load(other)
+					} else {
+						ex.SetCredentials(other)
+					}
+					if signer := serve(t, w, r); signer != "" {
+						signers = append(signers, signer)
+					}
+				}))
+				ctx := t.Context()
+				if carried {
+					store.Load(&accounts.Credentials{Key: testClientID, Secret: testClientSecret})
+					ctx = context.WithValue(ctx, accounts.ContextCredentialsFlag, &store)
+					ex.SetCredentials(other)
+				}
+				assert.ErrorIsf(t, tc.call(ctx, ex), expErr, "%s should return the result of its last request", tc.name)
+				assert.Equalf(t, signed, signers, "%s should sign every private request for the account it was called for", tc.name)
+			})
+		}
+	}
+}
+
 func TestWrapperOverWebsocket(t *testing.T) {
 	t.Parallel()
 	t.Run("live API", func(t *testing.T) {
@@ -908,104 +1294,61 @@ func TestWrapperOverWebsocket(t *testing.T) {
 		assert.False(t, ex.websocketForWrapper(true), "websocketForWrapper should send private requests over HTTP without an authenticated connection")
 	})
 
-	for name, connect := range map[string]func(*testing.T) (*Exchange, *websocketVenue){
-		"each method over an authenticated connection":   newWebsocketTestExchange,
-		"each method over an unauthenticated connection": newUnauthenticatedWebsocketTestExchange,
+	for name, route := range map[string]struct {
+		connect func(*testing.T) (*Exchange, *websocketVenue)
+		// carried holds the credentials the requests carry in place of the configured ones
+		carried *accounts.Credentials
+		// unusable is whether the exchange refuses the credentials carried, which only the private methods need
+		unusable bool
+	}{
+		"each method over an authenticated connection":          {connect: newWebsocketTestExchange},
+		"each method over an unauthenticated connection":        {connect: newUnauthenticatedWebsocketTestExchange},
+		"each method for another account than the connection's": {connect: newWebsocketTestExchange, carried: &accounts.Credentials{Key: "other-client-id", Secret: "other-client-secret"}},
+		"each private method with unusable credentials":         {connect: newWebsocketTestExchange, carried: &accounts.Credentials{Key: "other-client-id"}, unusable: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			if !mockTests {
 				t.Skip("the mock websocket refuses the requests in mock mode")
 			}
-			ex, venue := connect(t)
-			// Each refusal names the request refused and the route it took
+			ex, venue := route.connect(t)
+			ex.SkipAuthCheck = !route.unusable
+			// Each refusal names the request refused, the route it took and, for a private one over HTTP, the client that signed
+			// it
 			refusal := func(method, route string) string {
 				return `"error":{"code":11050,"message":"` + method + ` over ` + route + `"}}`
 			}
-			server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				_, err := io.WriteString(w, `{"jsonrpc":"2.0",`+refusal(strings.TrimPrefix(r.URL.Path, apiPath), "HTTP"))
+			serveREST(t, ex, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				signer, _, _ := strings.Cut(strings.TrimPrefix(r.Header.Get("Authorization"), "deri-hmac-sha256 "), ",")
+				_, err := io.WriteString(w, `{"jsonrpc":"2.0",`+refusal(strings.TrimPrefix(r.URL.Path, apiPath), "HTTP "+signer))
 				assert.NoError(t, err, "Writing the refusal should not error")
 			}))
-			require.NoError(t, ex.SetHTTPClient(server.Client()), "SetHTTPClient must not error")
-			require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestFutures.String(), server.URL), "SetRunningURL must not error")
 			btc := wrapperTestPair(t, asset.Futures)
 			setWrapperTestPairs(t, ex, asset.Futures, btc)
-			everyOrder := &order.MultiOrderRequest{AssetType: asset.Futures, Side: order.AnySide, Type: order.AnyType}
-			btcOrders := &order.MultiOrderRequest{AssetType: asset.Futures, Side: order.AnySide, Type: order.AnyType, Pairs: currency.Pairs{btc}}
-			tradesStart, tradesEnd := wrapperHistoricTradesWindow()
-			candlesStart, candlesEnd := wrapperCandlesWindow()
-			ctx := t.Context()
+			ctx, signer := t.Context(), testClientID
+			if route.carried != nil {
+				ctx, signer = accounts.DeployCredentialsToContext(ctx, route.carried), route.carried.Key
+			}
 			// The methods run in turn, as they share the connection
-			for _, tc := range []struct {
-				name string
-				// refused is the request the method stops at
-				refused string
-				call    func() error
-			}{
-				{name: "FetchTradablePairs", refused: "public/get_instruments", call: func() error { return errorOf(ex.FetchTradablePairs(ctx, asset.Futures)) }},
-				{name: "UpdateTradablePairs", refused: "public/get_instruments", call: func() error { return ex.UpdateTradablePairs(ctx) }},
-				{name: "UpdateTickers", refused: "public/get_book_summary_by_currency", call: func() error { return ex.UpdateTickers(ctx, asset.Futures) }},
-				{name: "UpdateTicker", refused: "public/ticker", call: func() error { return errorOf(ex.UpdateTicker(ctx, btc, asset.Futures)) }},
-				{name: "UpdateOrderbook", refused: "public/get_order_book", call: func() error { return errorOf(ex.UpdateOrderbook(ctx, btc, asset.Futures)) }},
-				{name: "GetRecentTrades", refused: "public/get_last_trades_by_instrument", call: func() error { return errorOf(ex.GetRecentTrades(ctx, btc, asset.Futures)) }},
-				{name: "GetHistoricTrades", refused: "public/get_last_trades_by_instrument_and_time", call: func() error { return errorOf(ex.GetHistoricTrades(ctx, btc, asset.Futures, tradesStart, tradesEnd)) }},
-				{name: "GetHistoricCandles", refused: "public/get_tradingview_chart_data", call: func() error {
-					return errorOf(ex.GetHistoricCandles(ctx, btc, asset.Futures, kline.OneHour, candlesStart, candlesEnd))
-				}},
-				{name: "GetServerTime", refused: "public/get_time", call: func() error { return errorOf(ex.GetServerTime(ctx, asset.Futures)) }},
-				{name: "GetAvailableTransferChains", refused: "public/get_currencies", call: func() error { return errorOf(ex.GetAvailableTransferChains(ctx, currency.BTC)) }},
-				{name: "GetFeeByType of a trade", refused: "public/get_instrument", call: func() error {
-					return errorOf(ex.GetFeeByType(ctx, &exchange.FeeBuilder{FeeType: exchange.CryptocurrencyTradeFee, Pair: btc, Amount: 1, PurchasePrice: 1}))
-				}},
-				{name: "GetFuturesContractDetails", refused: "public/get_instruments", call: func() error { return errorOf(ex.GetFuturesContractDetails(ctx, asset.Futures)) }},
-				{name: "UpdateOrderExecutionLimits", refused: "public/get_instruments", call: func() error { return ex.UpdateOrderExecutionLimits(ctx, asset.Futures) }},
-				{name: "GetOpenInterest", refused: "public/get_book_summary_by_instrument", call: func() error {
-					return errorOf(ex.GetOpenInterest(ctx, key.PairAsset{Base: btc.Base.Item, Quote: btc.Quote.Item, Asset: asset.Futures}))
-				}},
-				{name: "GetLatestFundingRates", refused: "public/get_funding_rate_history", call: func() error {
-					return errorOf(ex.GetLatestFundingRates(ctx, &fundingrate.LatestRateRequest{Asset: asset.Futures, Pair: btc}))
-				}},
-				{name: "GetHistoricalFundingRates", refused: "public/get_funding_rate_history", call: func() error {
-					return errorOf(ex.GetHistoricalFundingRates(ctx, &fundingrate.HistoricalRatesRequest{Asset: asset.Futures, Pair: btc, StartDate: candlesStart, EndDate: candlesEnd}))
-				}},
-				// The recorded reply answers the public request GetFuturesPositionSummary sends first
-				{name: "GetFuturesPositionSummary", refused: "private/get_position", call: func() error {
-					return errorOf(ex.GetFuturesPositionSummary(ctx, &futures.PositionSummaryRequest{Asset: asset.Futures, Pair: btc}))
-				}},
-				{name: "UpdateAccountBalances", refused: "private/get_account_summaries", call: func() error { return errorOf(ex.UpdateAccountBalances(ctx, asset.Futures)) }},
-				{name: "GetAccountFundingHistory", refused: "private/get_currencies", call: func() error { return errorOf(ex.GetAccountFundingHistory(ctx)) }},
-				{name: "GetWithdrawalsHistory of every currency", refused: "private/get_currencies", call: func() error { return errorOf(ex.GetWithdrawalsHistory(ctx, currency.EMPTYCODE, asset.Futures)) }},
-				{name: "GetWithdrawalsHistory of a currency", refused: "private/get_withdrawals", call: func() error { return errorOf(ex.GetWithdrawalsHistory(ctx, currency.BTC, asset.Futures)) }},
-				{name: "SubmitOrder", refused: "private/buy", call: func() error { return errorOf(ex.SubmitOrder(ctx, mockWrapperBuySubmit())) }},
-				{name: "ModifyOrder by order ID", refused: "private/edit", call: func() error {
-					return errorOf(ex.ModifyOrder(ctx, &order.Modify{OrderID: "17", Pair: btc, AssetType: asset.Futures, Amount: 10, Price: 1000}))
-				}},
-				{name: "ModifyOrder by label", refused: "private/edit_by_label", call: func() error {
-					return errorOf(ex.ModifyOrder(ctx, &order.Modify{ClientOrderID: "gct", Pair: btc, AssetType: asset.Futures, Amount: 10, Price: 1000}))
-				}},
-				{name: "CancelOrder", refused: "private/cancel", call: func() error {
-					return ex.CancelOrder(ctx, &order.Cancel{OrderID: "17", Pair: btc, AssetType: asset.Futures})
-				}},
-				{name: "CancelAllOrders of a pair", refused: "private/cancel_all_by_instrument", call: func() error {
-					return errorOf(ex.CancelAllOrders(ctx, &order.Cancel{Pair: btc, AssetType: asset.Futures}))
-				}},
-				{name: "CancelAllOrders of every pair", refused: "private/cancel_all_by_kind_or_type", call: func() error { return errorOf(ex.CancelAllOrders(ctx, &order.Cancel{AssetType: asset.Futures})) }},
-				{name: "GetOrderInfo", refused: "private/get_order_state", call: func() error { return errorOf(ex.GetOrderInfo(ctx, "17", btc, asset.Futures)) }},
-				{name: "GetDepositAddress", refused: "private/get_current_deposit_address", call: func() error { return errorOf(ex.GetDepositAddress(ctx, currency.BTC, "", "")) }},
-				{name: "WithdrawCryptocurrencyFunds", refused: "private/withdraw", call: func() error { return errorOf(ex.WithdrawCryptocurrencyFunds(ctx, mockWrapperWithdrawRequest())) }},
-				{name: "GetActiveOrders of a pair", refused: "private/get_open_orders_by_instrument", call: func() error { return errorOf(ex.GetActiveOrders(ctx, btcOrders)) }},
-				{name: "GetActiveOrders of every pair", refused: "private/get_open_orders", call: func() error { return errorOf(ex.GetActiveOrders(ctx, everyOrder)) }},
-				{name: "GetOrderHistory", refused: "private/get_order_history_by_instrument", call: func() error { return errorOf(ex.GetOrderHistory(ctx, btcOrders)) }},
-			} {
+			for _, tc := range wrapperCalls(t) {
+				if route.unusable && strings.HasPrefix(tc.refused, "public/") {
+					continue
+				}
 				t.Run(tc.name, func(t *testing.T) {
-					route := "HTTP"
-					if strings.HasPrefix(tc.refused, "public/") || ex.Websocket.CanUseAuthenticatedEndpoints() {
-						route = "the websocket"
-						venue.answerNext(tc.refused, "{"+refusal(tc.refused, route))
+					if route.unusable {
+						err := tc.call(ctx, ex)
+						assert.ErrorIsf(t, err, request.ErrAuthRequestFailed, "%s should report the credentials as a failed authenticated request", tc.name)
+						assert.NotErrorAsf(t, err, new(*APIError), "%s should send no private request without usable credentials", tc.name)
+						return
+					}
+					taken := "HTTP id=" + signer
+					if strings.HasPrefix(tc.refused, "public/") || route.carried == nil && ex.Websocket.CanUseAuthenticatedEndpoints() {
+						taken = "the websocket"
+						venue.answerNext(tc.refused, "{"+refusal(tc.refused, taken))
 					}
 					var apiErr *APIError
-					require.ErrorAsf(t, tc.call(), &apiErr, "%s must return Deribit's refusal", tc.name)
-					assert.Equalf(t, tc.refused+" over "+route, apiErr.Message, "%s should send its request over %s", tc.name, route)
+					require.ErrorAsf(t, tc.call(ctx, ex), &apiErr, "%s must return Deribit's refusal", tc.name)
+					assert.Equalf(t, tc.refused+" over "+taken, apiErr.Message, "%s should send its request over %s", tc.name, taken)
 				})
 			}
 		})
@@ -1920,9 +2263,7 @@ func TestOrderBookLevels(t *testing.T) {
 	})
 }
 
-func TestUpdateAccountBalances(t *testing.T) {
-	t.Parallel()
-
+func TestUpdateAccountBalances(t *testing.T) { //nolint:tparallel // Its limits can run out beside other tests, so only its cases run in parallel
 	t.Run("live API", func(t *testing.T) {
 		t.Parallel()
 		if mockTests {
@@ -2076,6 +2417,26 @@ func TestUpdateAccountBalances(t *testing.T) {
 		balance, err := ex.Accounts.GetBalance("", other, asset.Spot, currency.ETH)
 		require.NoError(t, err, "the balance must be saved for the credentials the request was sent with")
 		assert.Equal(t, 2.0, balance.Total, "UpdateAccountBalances should save its reply for credentials no notification saved")
+	})
+
+	t.Run("credentials replaced meanwhile", func(t *testing.T) {
+		t.Parallel()
+		var ex *Exchange
+		other := &accounts.Credentials{Key: "other-client-id", Secret: "other-client-secret"}
+		ex = newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			ex.SetCredentials(other)
+			_, err := w.Write([]byte(`{"jsonrpc":"2.0","result":{"summaries":[{"currency":"ETH","balance":2,"available_withdrawal_funds":2}]}}`))
+			assert.NoError(t, err, "Writing the response should not error")
+		}))
+		creds, err := ex.GetCredentials(t.Context())
+		require.NoError(t, err, "GetCredentials must not error")
+		_, err = ex.UpdateAccountBalances(t.Context(), asset.Futures)
+		require.NoError(t, err, "UpdateAccountBalances must not error")
+		balance, err := ex.Accounts.GetBalance("", creds, asset.Spot, currency.ETH)
+		require.NoError(t, err, "the balance must be saved for the credentials it was requested with")
+		assert.Equal(t, 2.0, balance.Total, "UpdateAccountBalances should save its reply for the credentials it was requested with")
+		_, err = ex.Accounts.GetBalance("", other, asset.Spot, currency.ETH)
+		assert.Error(t, err, "UpdateAccountBalances should save nothing for the credentials replacing them")
 	})
 
 	t.Run("reply requested before another update", func(t *testing.T) {
@@ -2821,8 +3182,7 @@ func TestGetRecentTrades(t *testing.T) {
 	})
 }
 
-func TestGetHistoricTrades(t *testing.T) {
-	t.Parallel()
+func TestGetHistoricTrades(t *testing.T) { //nolint:tparallel // Its limits can run out beside other tests, so only its cases run in parallel
 	pair := wrapperTestPair(t, asset.Futures)
 	start, end := wrapperHistoricTradesWindow()
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute) // Ends a pager that never stops
@@ -2911,7 +3271,7 @@ func TestGetHistoricTrades(t *testing.T) {
 				case 2:
 					return page(false, tradeAt(2, 3), tradeAt(3, 3), tradeAt(4, 3), tradeAt(5, 4))
 				default:
-					return `{"jsonrpc":"2.0","error":{"code":-32602,"message":"unexpected request"}}`
+					return unexpectedRequestReply
 				}
 			})
 			trades, err := ex.GetHistoricTrades(t.Context(), pair, asset.Futures, time.UnixMilli(start), time.UnixMilli(start+60000))
@@ -2931,7 +3291,7 @@ func TestGetHistoricTrades(t *testing.T) {
 				case 2:
 					return page(true)
 				default:
-					return `{"jsonrpc":"2.0","error":{"code":-32602,"message":"unexpected request"}}`
+					return unexpectedRequestReply
 				}
 			})
 			trades, err := ex.GetHistoricTrades(t.Context(), pair, asset.Futures, time.UnixMilli(start), time.UnixMilli(start+60000))
@@ -2942,16 +3302,17 @@ func TestGetHistoricTrades(t *testing.T) {
 
 		t.Run("stops when a page cannot advance", func(t *testing.T) {
 			t.Parallel()
-			var stalledRequests atomic.Int64
+			var requests atomic.Int64
 			stalled := newWrapperServerExchange(t, func(string, json.RawMessage) string {
-				if stalledRequests.Add(1) > 4 {
-					return `{"jsonrpc":"2.0","error":{"code":-32602,"message":"unexpected request"}}`
+				if requests.Add(1) > 1 {
+					return unexpectedRequestReply
 				}
 				return page(true, tradeAt(1, 0), tradeAt(2, 0))
 			})
 			_, err := stalled.GetHistoricTrades(t.Context(), pair, asset.Futures, time.UnixMilli(start), time.UnixMilli(start+60000))
 			require.ErrorIs(t, err, errTradePagingStalled, "GetHistoricTrades must stop when a page cannot advance")
 			assert.ErrorContains(t, err, "BTC-PERPETUAL at "+time.UnixMilli(start).String(), "GetHistoricTrades should say which instrument's trades and when")
+			assert.Equal(t, int64(1), requests.Load(), "GetHistoricTrades should not ask for the page again")
 		})
 
 		t.Run("a last page of one more trade alike in all but its ID", func(t *testing.T) {
@@ -2968,7 +3329,7 @@ func TestGetHistoricTrades(t *testing.T) {
 				case 2:
 					return page(false, blockTrade("2"), blockTrade("10"))
 				default:
-					return `{"jsonrpc":"2.0","error":{"code":-32602,"message":"unexpected request"}}`
+					return unexpectedRequestReply
 				}
 			})
 			trades, err := ex.GetHistoricTrades(t.Context(), pair, asset.Futures, time.UnixMilli(start), time.UnixMilli(start+60000))
@@ -3633,9 +3994,7 @@ func TestSubmitOrder(t *testing.T) {
 						larger.Amount *= 2
 						reduced, err := ex.SubmitOrder(t.Context(), &larger)
 						require.NoError(t, err, "SubmitOrder must accept a reduce-only order capped at the position")
-						capped := exp
-						capped.Amount = larger.Amount
-						assert.Equal(t, &capped, reduced, "SubmitOrder should return Deribit's reply, its unfilled amount from the size Deribit accepted")
+						assert.Equal(t, &exp, reduced, "SubmitOrder should return the size and unfilled amount of Deribit's reply, not the size asked for")
 					})
 				}
 			})
@@ -4713,8 +5072,8 @@ func TestModifyOrder(t *testing.T) {
 			{name: "by order ID without an amount", orderID: "1", lookup: "private/get_order_state", method: "private/edit"},
 			{name: "by order ID without a price", orderID: "1", withAmount: true, withoutPrice: true, method: "private/edit"},
 			{name: "by label", label: "label", withAmount: true, method: "private/edit_by_label"},
-			{name: "by label without an amount", label: "label", lookup: "private/get_open_orders_by_label", method: "private/edit_by_label"},
-			{name: "by label without an amount or a price", label: "label", withoutPrice: true, lookup: "private/get_open_orders_by_label", method: "private/edit_by_label"},
+			{name: "by label without an amount", label: "label", lookup: "private/get_open_orders_by_label", method: "private/edit"},
+			{name: "by label without an amount or a price", label: "label", withoutPrice: true, lookup: "private/get_open_orders_by_label", method: "private/edit"},
 			{name: "by order ID and label", orderID: "1", label: "label", withAmount: true, method: "private/edit"},
 		}
 		timesInForce := []struct {
@@ -4894,7 +5253,7 @@ func TestModifyOrder(t *testing.T) {
 			}
 		})
 		// An edit's reply describes the order after the edit, which another caller can have made post only since the order
-		// was looked up for its amount, or replaced with another order under the same label
+		// was looked up for its amount
 		t.Run("reply over a stale lookup", func(t *testing.T) {
 			t.Parallel()
 			perpetual := instruments[0]
@@ -4907,9 +5266,8 @@ func TestModifyOrder(t *testing.T) {
 			}{
 				{name: "by order ID made post only meanwhile", orderID: "1", lookup: "private/get_order_state", method: "private/edit", reply: goodTillCancel[0], replyPostOnly: true, exp: order.GoodTillCancel | order.PostOnly},
 				{name: "by order ID no longer post only", orderID: "1", lookup: "private/get_order_state", method: "private/edit", lookupPostOnly: true, reply: goodTillCancel[0], exp: order.GoodTillCancel},
-				{name: "by label made post only meanwhile", label: "label", lookup: "private/get_open_orders_by_label", method: "private/edit_by_label", reply: goodTillCancel[0], replyPostOnly: true, exp: order.GoodTillCancel | order.PostOnly},
-				{name: "by label no longer post only", label: "label", lookup: "private/get_open_orders_by_label", method: "private/edit_by_label", lookupPostOnly: true, reply: goodTillCancel[0], exp: order.GoodTillCancel},
-				{name: "by label replaced meanwhile", label: "label", lookup: "private/get_open_orders_by_label", method: "private/edit_by_label", reply: goodTillDay[0], exp: order.GoodTillDay},
+				{name: "by label made post only meanwhile", label: "label", lookup: "private/get_open_orders_by_label", method: "private/edit", reply: goodTillCancel[0], replyPostOnly: true, exp: order.GoodTillCancel | order.PostOnly},
+				{name: "by label no longer post only", label: "label", lookup: "private/get_open_orders_by_label", method: "private/edit", lookupPostOnly: true, reply: goodTillCancel[0], exp: order.GoodTillCancel},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					t.Parallel()
@@ -5082,8 +5440,8 @@ func TestModifyOrder(t *testing.T) {
 		require.NoError(t, err, "ModifyOrder must edit an order by its label")
 		assert.Equal(t, exp, resp, "ModifyOrder should return the order edited by its label")
 		labelLookup := `private/get_open_orders_by_label {"currency":"BTC","label":"fooBar"}`
-		editByLabel := `private/edit_by_label {"label":"fooBar","instrument_name":"BTC-15FEB19-3250-P","amount":10,"price":0.003}`
-		assert.Equal(t, []string{editByID, stateLookup, editWithoutAmount, labelLookup, editByLabel}, sent(), "ModifyOrder should look up the labelled order's amount once and edit the order by its label with it")
+		editLabelled := `private/edit {"order_id":"146062","amount":10,"price":0.003}`
+		assert.Equal(t, []string{editByID, stateLookup, editWithoutAmount, labelLookup, editLabelled}, sent(), "ModifyOrder should look up the labelled order once and edit it by its ID with its amount")
 	})
 
 	t.Run("an order found by its label", func(t *testing.T) {
@@ -5099,7 +5457,7 @@ func TestModifyOrder(t *testing.T) {
 			{
 				name:     "among the label's orders of other instruments",
 				labelled: `{"jsonrpc":"2.0","result":[{"order_id":"2","label":"gct","instrument_name":"BTC-15FEB19-3250-P","amount":40},{"order_id":"1","label":"gct","instrument_name":"BTC-PERPETUAL","amount":30},{"order_id":"3","label":"gct","instrument_name":"BTC-27NOV26","amount":50}]}`,
-				sent:     []string{lookup, `private/edit_by_label {"label":"gct","instrument_name":"BTC-PERPETUAL","amount":30,"price":1000}`},
+				sent:     []string{lookup, `private/edit {"order_id":"1","amount":30,"price":1000}`},
 			},
 			{
 				name:     "when the label's only order is of another instrument",
@@ -5143,6 +5501,43 @@ func TestModifyOrder(t *testing.T) {
 				assert.Equalf(t, tc.sent, sent(), "ModifyOrder should send the requests expected %s", tc.name)
 			})
 		}
+	})
+
+	// The order looked up for its amount fills before the edit arrives, and a smaller one opens under its label
+	t.Run("a label another order takes before the edit", func(t *testing.T) {
+		t.Parallel()
+		m := &order.Modify{ClientOrderID: "gct", Pair: wrapperTestPair(t, asset.Futures), AssetType: asset.Futures, Price: 1000}
+		answers := map[string]string{
+			"private/get_open_orders_by_label": `{"jsonrpc":"2.0","result":[{"order_id":"1","label":"gct","instrument_name":"BTC-PERPETUAL","amount":30}]}`,
+			"private/edit":                     `{"jsonrpc":"2.0","error":{"code":11044,"message":"not_open_order"}}`,
+			"private/edit_by_label":            `{"jsonrpc":"2.0","result":{"order":{"order_id":"2","order_state":"open","order_type":"limit","time_in_force":"good_til_cancelled","instrument_name":"BTC-PERPETUAL","label":"gct","direction":"sell","amount":30,"price":1000},"trades":[]}}`,
+		}
+		const edit = `{"order_id":"1","amount":30,"price":1000}`
+		t.Run("over REST", func(t *testing.T) {
+			t.Parallel()
+			ex, sent := newRequestListingExchange(t, func(method string, _ json.RawMessage) string { return answers[method] })
+			resp, err := ex.ModifyOrder(t.Context(), m)
+			require.ErrorContains(t, err, "not_open_order", "ModifyOrder must return Deribit's error for the order it looked up")
+			assert.Nil(t, resp, "ModifyOrder should return no modification with an error")
+			assert.Equal(t, []string{`private/get_open_orders_by_label {"currency":"BTC","label":"gct"}`, `private/edit ` + edit}, sent(), "ModifyOrder should edit only the order it looked up")
+		})
+		t.Run("over the websocket", func(t *testing.T) {
+			t.Parallel()
+			if !mockTests {
+				t.Skip("the mock websocket answers for the two orders in mock mode")
+			}
+			ex, venue := newWebsocketTestExchange(t)
+			for method, answer := range answers {
+				venue.answerNext(method, answer)
+			}
+			resp, err := ex.ModifyOrder(t.Context(), m)
+			require.ErrorContains(t, err, "not_open_order", "ModifyOrder must return Deribit's error for the order it looked up over the websocket")
+			assert.Nil(t, resp, "ModifyOrder should return no modification with an error over the websocket")
+			edits := venue.received("private/edit")
+			require.Len(t, edits, 1, "ModifyOrder must send one edit over the websocket")
+			assert.JSONEq(t, edit, string(edits[0].Params), "ModifyOrder should edit the order it looked up over the websocket")
+			assert.Empty(t, venue.received("private/edit_by_label"), "ModifyOrder should not edit by the label over the websocket")
+		})
 	})
 
 	for name, amount := range map[string]float64{"with an amount": 10, "without an amount": 0} {
@@ -5202,6 +5597,23 @@ func TestModifyOrder(t *testing.T) {
 		}
 	})
 
+	for _, pair := range linearPerpetualPairs {
+		t.Run("a linear perpetual of base "+pair.Base.String(), func(t *testing.T) {
+			t.Parallel()
+			ex := newResponseServerExchange(t, `{"jsonrpc":"2.0","result":{"order":`+openOrClosedOrder("19", "BTC_USDC-PERPETUAL", "open")+`,"trades":[]}}`)
+			resp, err := ex.ModifyOrder(t.Context(), &order.Modify{OrderID: "19", Pair: pair, AssetType: asset.Futures, Amount: 0.02, Price: 48000})
+			require.NoError(t, err, "ModifyOrder must not error for a linear perpetual")
+			assert.Equal(t, pair, resp.Pair, "ModifyOrder should return the order under the pair given for its instrument")
+		})
+	}
+	t.Run("a pair that names the order's instrument with another asset", func(t *testing.T) {
+		t.Parallel()
+		ex := newResponseServerExchange(t, `{"jsonrpc":"2.0","result":{"order":`+openOrClosedOrder("19", "BTC-FS-25DEC26_PERP", "open")+`,"trades":[]}}`)
+		resp, err := ex.ModifyOrder(t.Context(), &order.Modify{OrderID: "19", Pair: currency.NewPairWithDelimiter("BTC-FS-25DEC26", "PERP", currency.UnderscoreDelimiter), AssetType: asset.Spot, Amount: 0.02, Price: 48000})
+		require.NoError(t, err, "ModifyOrder must not error for an order ID named with another asset")
+		assert.Equal(t, currency.NewPairWithDelimiter("BTC", "FS-25DEC26_PERP", currency.DashDelimiter), resp.Pair, "ModifyOrder should return a pair that names the instrument with the asset it returns")
+	})
+
 	t.Run("an edit's trigger price and fill", func(t *testing.T) {
 		t.Parallel()
 		// The replies give a trigger price other than the one sent, an average price other than the limit price and every
@@ -5242,9 +5654,11 @@ func TestModifyOrder(t *testing.T) {
 			{name: "an order a stop placed, edited naming another type, side and client order ID", modify: order.Modify{OrderID: "17", Type: order.Market, Side: order.Sell, NewClientOrderID: "amended", Amount: 100, Price: 9000}, reply: unfilled, sent: []string{`private/edit {"order_id":"17","amount":100,"price":9000}`}, expType: order.Limit, expStatus: order.Open, expRemaining: 100},
 			{name: "a labelled order edited naming another type, side and client order ID", modify: order.Modify{ClientOrderID: mockWrapperLabel, Type: order.Market, Side: order.Sell, NewClientOrderID: "amended", Amount: 100, Price: 9000}, reply: unfilled, sent: []string{editByLabel + `}`}, expType: order.Limit, expStatus: order.Open, expRemaining: 100},
 			{name: "a stop limit order's trigger price alone, its amount looked up by its ID", modify: order.Modify{OrderID: "17", TriggerPrice: 8900}, reply: untriggered, sent: []string{`private/get_order_state {"order_id":"17"}`, `private/edit {"order_id":"17","amount":100,"trigger_price":8900}`}, expType: order.StopLimit, expStatus: order.Pending, expTrigger: 8910, expRemaining: 100},
-			{name: "a stop limit order's trigger price alone, its amount looked up by its label", modify: order.Modify{ClientOrderID: mockWrapperLabel, TriggerPrice: 8900}, reply: untriggered, sent: []string{lookupByLabel, `private/edit_by_label {"label":"` + mockWrapperLabel + `","instrument_name":"BTC-PERPETUAL","amount":100,"trigger_price":8900}`}, expType: order.StopLimit, expStatus: order.Pending, expTrigger: 8910, expRemaining: 100},
-			{name: "a partly filled order's amount, looked up by its label", modify: order.Modify{ClientOrderID: mockWrapperLabel, Price: 9000}, reply: partlyFilled, sent: []string{lookupByLabel, editByLabel + `}`}, expType: order.Limit, expStatus: order.PartiallyFilled, expRemaining: 60},
-			{name: "a label with spaces around it", modify: order.Modify{ClientOrderID: spacedLabel, Price: 9000}, reply: unfilled, sent: []string{strings.Replace(lookupByLabel, mockWrapperLabel, spacedLabel, 1), strings.Replace(editByLabel, mockWrapperLabel, spacedLabel, 1) + `}`}, expType: order.Limit, expStatus: order.Open, expRemaining: 100},
+			{name: "a stop limit order's trigger price alone, its amount looked up by its label", modify: order.Modify{ClientOrderID: mockWrapperLabel, TriggerPrice: 8900}, reply: untriggered, sent: []string{lookupByLabel, `private/edit {"order_id":"17","amount":100,"trigger_price":8900}`}, expType: order.StopLimit, expStatus: order.Pending, expTrigger: 8910, expRemaining: 100},
+			{name: "a stop limit order's price and trigger price, its amount looked up by its label", modify: order.Modify{ClientOrderID: mockWrapperLabel, Price: 9000, TriggerPrice: 8900}, reply: untriggered, sent: []string{lookupByLabel, `private/edit {"order_id":"17","amount":100,"price":9000,"trigger_price":8900}`}, expType: order.StopLimit, expStatus: order.Pending, expTrigger: 8910, expRemaining: 100},
+			{name: "a labelled order edited naming an exchange, type, side and client order ID, its amount looked up", modify: order.Modify{Exchange: "another", ClientOrderID: mockWrapperLabel, Type: order.Market, Side: order.Sell, NewClientOrderID: "amended", Price: 9000}, reply: unfilled, sent: []string{lookupByLabel, `private/edit {"order_id":"17","amount":100,"price":9000}`}, expType: order.Limit, expStatus: order.Open, expRemaining: 100},
+			{name: "a partly filled order's amount, looked up by its label", modify: order.Modify{ClientOrderID: mockWrapperLabel, Price: 9000}, reply: partlyFilled, sent: []string{lookupByLabel, `private/edit {"order_id":"17","amount":100,"price":9000}`}, expType: order.Limit, expStatus: order.PartiallyFilled, expRemaining: 60},
+			{name: "a label with spaces around it", modify: order.Modify{ClientOrderID: spacedLabel, Price: 9000}, reply: unfilled, sent: []string{strings.Replace(lookupByLabel, mockWrapperLabel, spacedLabel, 1), `private/edit {"order_id":"17","amount":100,"price":9000}`}, expType: order.Limit, expStatus: order.Open, expRemaining: 100},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
@@ -5386,7 +5800,7 @@ func TestModifyOrder(t *testing.T) {
 			_, err = ex.ModifyOrder(t.Context(), &order.Modify{ClientOrderID: mockWrapperLabel, Pair: pair, AssetType: tc.a, Price: 0.003})
 			assert.NoErrorf(t, err, "ModifyOrder should not error for %s", tc.instrument)
 			lookup := `private/get_open_orders_by_label {"currency":"` + tc.exp.String() + `","label":"` + mockWrapperLabel + `"}`
-			edit := `private/edit_by_label {"label":"` + mockWrapperLabel + `","instrument_name":"` + tc.instrument + `","amount":10,"price":0.003}`
+			edit := `private/edit {"order_id":"1","amount":10,"price":0.003}`
 			assert.Equalf(t, []string{lookup, edit}, sent(), "ModifyOrder should look up %s's labelled order once under %s, then edit it", tc.instrument, tc.exp)
 		})
 	}
@@ -5583,8 +5997,8 @@ func TestCancelAllOrders(t *testing.T) {
 		}{
 			{name: "a pair of an asset Deribit does not trade", cancel: order.Cancel{Pair: btc, AssetType: asset.Margin}, err: asset.ErrNotSupported},
 			{name: "every pair of an asset Deribit does not trade", cancel: order.Cancel{AssetType: asset.Margin}, err: asset.ErrNotSupported},
-			{name: "a pair Deribit refuses", cancel: order.Cancel{Pair: btc, AssetType: asset.Futures}, sent: []string{`private/cancel_all_by_instrument {"instrument_name":"BTC-PERPETUAL","type":"all","detailed":true}`}, err: request.ErrAuthRequestFailed},
-			{name: "a linear pair Deribit refuses", cancel: order.Cancel{Pair: currency.NewPairWithDelimiter("BTC", "USDC-PERPETUAL", currency.DashDelimiter), AssetType: asset.Futures}, sent: []string{`private/cancel_all_by_instrument {"instrument_name":"BTC_USDC-PERPETUAL","type":"all","detailed":true}`}, err: request.ErrAuthRequestFailed},
+			{name: "a pair Deribit refuses", cancel: order.Cancel{Pair: btc, AssetType: asset.Futures}, sent: []string{`private/cancel_all_by_instrument {"instrument_name":"BTC-PERPETUAL","type":"all","detailed":true,"include_combos":true}`}, err: request.ErrAuthRequestFailed},
+			{name: "a linear pair Deribit refuses", cancel: order.Cancel{Pair: currency.NewPairWithDelimiter("BTC", "USDC-PERPETUAL", currency.DashDelimiter), AssetType: asset.Futures}, sent: []string{`private/cancel_all_by_instrument {"instrument_name":"BTC_USDC-PERPETUAL","type":"all","detailed":true,"include_combos":true}`}, err: request.ErrAuthRequestFailed},
 			{name: "every pair of an asset Deribit refuses", cancel: order.Cancel{AssetType: asset.Futures}, sent: []string{`private/cancel_all_by_kind_or_type {"kind":"future","type":"all","detailed":true,"currency":"any"}`}, err: request.ErrAuthRequestFailed},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -5604,6 +6018,7 @@ func TestCancelAllOrders(t *testing.T) {
 		name    string
 		pair    currency.Pair
 		method  string
+		request string
 		reports string
 		status  map[string]string
 		err     string
@@ -5612,6 +6027,7 @@ func TestCancelAllOrders(t *testing.T) {
 		{
 			name:    "part of the cancellation fails",
 			method:  "private/cancel_all_by_kind_or_type",
+			request: `{"kind":"future","type":"all","detailed":true,"currency":"any"}`,
 			reports: `[{"currency":"BTC","type":"limit","result":[{"order_id":"146474","order_state":"cancelled"}]},{"currency":"ETH","type":"limit","error":{"message":"matching_engine_queue_full","code":10047}},{"currency":"BTC","type":"trigger","instrument_name":"BTC-PERPETUAL","result":[{"order_id":"BTC-SLIS-12","order_state":"untriggered"}]}]`,
 			status:  map[string]string{"146474": "cancelled", "BTC-SLIS-12": "untriggered"},
 			err:     "error cancelling ETH limit orders: code 10047: matching_engine_queue_full",
@@ -5621,6 +6037,7 @@ func TestCancelAllOrders(t *testing.T) {
 			name:    "all of the cancellation fails",
 			pair:    wrapperTestPair(t, asset.Futures),
 			method:  "private/cancel_all_by_instrument",
+			request: `{"instrument_name":"BTC-PERPETUAL","type":"all","detailed":true,"include_combos":true}`,
 			reports: `[{"currency":"BTC","type":"limit","error":{"message":"matching_engine_queue_full","code":10047}},{"currency":"BTC","type":"trigger","instrument_name":"BTC-PERPETUAL","error":{"message":"settlement_in_progress","code":10041}}]`,
 			err:     "error cancelling BTC limit orders: code 10047: matching_engine_queue_full, error cancelling BTC-PERPETUAL trigger orders: code 10041: settlement_in_progress",
 			codes:   []int64{10047, 10041},
@@ -5655,6 +6072,18 @@ func TestCancelAllOrders(t *testing.T) {
 			ex, venue := newWebsocketTestExchange(t)
 			venue.answerNext(tc.method, `{"result":`+tc.reports+`}`)
 			check(t, ex)
+			requests := venue.received(tc.method)
+			require.Len(t, requests, 1, "CancelAllOrders must send one request over the websocket")
+			assert.JSONEq(t, tc.request, string(requests[0].Params), "CancelAllOrders should send the cancellation's request over the websocket")
+		})
+	}
+	for a, pair := range refusalTestPairs(t) {
+		t.Run("a pair of "+a.String()+" and the combos that affect its position", func(t *testing.T) {
+			t.Parallel()
+			ex, sent := newRequestListingExchange(t, func(string, json.RawMessage) string { return `{"jsonrpc":"2.0","result":[]}` })
+			_, err := ex.CancelAllOrders(t.Context(), &order.Cancel{Pair: pair, AssetType: a})
+			require.NoErrorf(t, err, "CancelAllOrders must not error for a pair of %s", a)
+			assert.Equalf(t, []string{`private/cancel_all_by_instrument {"instrument_name":"` + pair.String() + `","type":"all","detailed":true,"include_combos":true}`}, sent(), "CancelAllOrders should cancel the orders of a pair of %s and of the combos that affect its position", a)
 		})
 	}
 	t.Run("any side", func(t *testing.T) {
@@ -5666,7 +6095,7 @@ func TestCancelAllOrders(t *testing.T) {
 		})
 		cancelled, err := ex.CancelAllOrders(t.Context(), &order.Cancel{Pair: wrapperTestPair(t, asset.Futures), AssetType: asset.Futures, Type: order.Limit, Side: order.AnySide})
 		require.NoError(t, err, "CancelAllOrders must not error for any side")
-		assert.Equal(t, []string{`private/cancel_all_by_instrument {"instrument_name":"BTC-PERPETUAL","type":"limit","detailed":true}`}, sent(), "CancelAllOrders should cancel the pair's limit orders in one request")
+		assert.Equal(t, []string{`private/cancel_all_by_instrument {"instrument_name":"BTC-PERPETUAL","type":"limit","detailed":true,"include_combos":true}`}, sent(), "CancelAllOrders should cancel the pair's limit orders in one request")
 		assert.Equal(t, map[string]string{"buy-1": "cancelled", "sell-1": "cancelled"}, cancelled.Status, "CancelAllOrders should cancel the orders of any side")
 	})
 	for _, tc := range []struct {
@@ -5674,7 +6103,7 @@ func TestCancelAllOrders(t *testing.T) {
 		pair currency.Pair
 		sent string
 	}{
-		{"a pair", currency.NewPairWithDelimiter("BTC", "USDC", currency.UnderscoreDelimiter), `private/cancel_all_by_instrument {"instrument_name":"BTC_USDC","type":"limit","detailed":true}`},
+		{"a pair", currency.NewPairWithDelimiter("BTC", "USDC", currency.UnderscoreDelimiter), `private/cancel_all_by_instrument {"instrument_name":"BTC_USDC","type":"limit","detailed":true,"include_combos":true}`},
 		{"no pair", currency.EMPTYPAIR, `private/cancel_all_by_kind_or_type {"kind":"spot","type":"limit","detailed":true,"currency":"any"}`},
 	} {
 		t.Run("spot cash with "+tc.name, func(t *testing.T) {
@@ -5695,7 +6124,7 @@ func TestCancelAllOrders(t *testing.T) {
 				require.NoErrorf(t, err, "CancelAllOrders must not error for the %s orders of pair %q", orderType, pair)
 			}
 			assert.Equalf(t, []string{
-				`private/cancel_all_by_instrument {"instrument_name":"BTC-PERPETUAL","type":"` + param + `","detailed":true}`,
+				`private/cancel_all_by_instrument {"instrument_name":"BTC-PERPETUAL","type":"` + param + `","detailed":true,"include_combos":true}`,
 				`private/cancel_all_by_kind_or_type {"kind":"future","type":"` + param + `","detailed":true,"currency":"any"}`,
 			}, sent(), "CancelAllOrders should cancel the %s orders of a pair and of an asset and no others", orderType)
 		})
@@ -5772,7 +6201,7 @@ func TestCancelOrderTypeParam(t *testing.T) {
 func TestGetOrderInfo(t *testing.T) {
 	t.Parallel()
 	const (
-		orderNotFound = `{"jsonrpc":"2.0","error":{"code":10004,"message":"order_not_found"}}`
+		orderNotFound = orderNotFoundReply
 		unauthorised  = `{"jsonrpc":"2.0","error":{"code":13009,"message":"unauthorized"}}`
 		// unavailable is answered with a 503 status and no error object
 		unavailable = ""
@@ -5830,6 +6259,7 @@ func TestGetOrderInfo(t *testing.T) {
 		{name: "an option quote with less open than filled", pair: optionPair, a: asset.Options, state: `{"jsonrpc":"2.0","result":{"order_id":"146475","quote":true,"quote_id":"1","quote_set_id":"options","order_state":"open","order_type":"limit","time_in_force":"good_til_cancelled","instrument_name":"BTC-25DEC26-45000-C","direction":"buy","amount":0.2,"filled_amount":0.3,"price":0.0525,"average_price":0.05,"creation_timestamp":1550661808761,"last_update_timestamp":1550661808761}}`, exp: &mostlyFilledOption},
 		{name: "an order under market maker protection with less open than filled", pair: btc, a: asset.Futures, state: `{"jsonrpc":"2.0","result":{"order_id":"146475","mmp":true,"order_state":"open","order_type":"limit","time_in_force":"good_til_cancelled","instrument_name":"BTC-PERPETUAL","direction":"buy","amount":100,"filled_amount":60,"price":3886.5,"average_price":3659.8,"creation_timestamp":1550661808761,"last_update_timestamp":1550661808761}}`, exp: &mostlyFilled},
 		{name: "a post-only order with less open than filled", pair: btc, a: asset.Futures, state: `{"jsonrpc":"2.0","result":{"order_id":"146475","post_only":true,"order_state":"open","order_type":"limit","time_in_force":"good_til_cancelled","instrument_name":"BTC-PERPETUAL","direction":"buy","amount":100,"filled_amount":60,"price":3886.5,"average_price":3659.8,"creation_timestamp":1550661808761,"last_update_timestamp":1550661808761}}`, exp: &mostlyFilledPostOnly},
+		{name: "an order of another contract than the pair's", pair: currency.NewPairWithDelimiter("ETH", perpString, currency.DashDelimiter), a: asset.Futures, state: `{"jsonrpc":"2.0","result":{"order_id":"146475","order_state":"filled","order_type":"limit","time_in_force":"good_til_cancelled","instrument_name":"BTC-PERPETUAL","direction":"buy","amount":40,"filled_amount":40,"price":3886.5,"average_price":3659.8,"creation_timestamp":1550661808761,"last_update_timestamp":1550661808761}}`, exp: &filled},
 		{name: "a historical order", pair: btc, a: asset.Futures, state: orderNotFound, history: historicalOrders("limit"), searches: []OrderHistoryByInstrumentRequest{search}, exp: &filled},
 		{name: "a historical order listed before another", pair: btc, a: asset.Futures, state: orderNotFound, history: `{"jsonrpc":"2.0","result":[{"order_id":"146475","order_state":"filled","order_type":"limit","time_in_force":"good_til_cancelled","instrument_name":"BTC-PERPETUAL","direction":"buy","amount":40,"filled_amount":40,"price":3886.5,"average_price":3659.8,"creation_timestamp":1550661808761,"last_update_timestamp":1550661808761},{"order_id":"146474","order_state":"cancelled","order_type":"limit","time_in_force":"good_til_cancelled","instrument_name":"BTC-PERPETUAL","direction":"sell","amount":10,"price":3900,"creation_timestamp":1550661800000,"last_update_timestamp":1550661800000}]}`, searches: []OrderHistoryByInstrumentRequest{search}, exp: &filled},
 		{name: "a historical order listed after ones with a higher and a lower ID", pair: btc, a: asset.Futures, state: orderNotFound, history: `{"jsonrpc":"2.0","result":[{"order_id":"146476","order_state":"cancelled","order_type":"limit","time_in_force":"good_til_cancelled","instrument_name":"BTC-PERPETUAL","direction":"sell","amount":10,"price":3900,"creation_timestamp":1550661800000,"last_update_timestamp":1550661800000},{"order_id":"146474","order_state":"cancelled","order_type":"limit","time_in_force":"good_til_cancelled","instrument_name":"BTC-PERPETUAL","direction":"sell","amount":10,"price":3900,"creation_timestamp":1550661800000,"last_update_timestamp":1550661800000},{"order_id":"146475","order_state":"filled","order_type":"limit","time_in_force":"good_til_cancelled","instrument_name":"BTC-PERPETUAL","direction":"buy","amount":40,"filled_amount":40,"price":3886.5,"average_price":3659.8,"creation_timestamp":1550661808761,"last_update_timestamp":1550661808761}]}`, searches: []OrderHistoryByInstrumentRequest{search}, exp: &filled},
@@ -5900,11 +6330,40 @@ func TestGetOrderInfo(t *testing.T) {
 	}
 
 	for _, tc := range []struct {
-		name  string
-		state string
+		instrument string
+		pair       currency.Pair
+		a          asset.Item
 	}{
-		{name: "a quote over the websocket", state: `{"result":{"order_id":"146475","quote":true,"quote_id":"1","quote_set_id":"futures","order_state":"open","order_type":"limit","time_in_force":"good_til_cancelled","instrument_name":"BTC-PERPETUAL","direction":"buy","amount":40,"filled_amount":60,"price":3886.5,"average_price":3659.8,"creation_timestamp":1550661808761,"last_update_timestamp":1550661808761}}`},
-		{name: "an order with less open than filled over the websocket", state: `{"result":{"order_id":"146475","order_state":"open","order_type":"limit","time_in_force":"good_til_cancelled","instrument_name":"BTC-PERPETUAL","direction":"buy","amount":100,"filled_amount":60,"price":3886.5,"average_price":3659.8,"creation_timestamp":1550661808761,"last_update_timestamp":1550661808761}}`},
+		{instrument: "BTC_USDC", pair: currency.NewPairWithDelimiter("BTC", "USDC", currency.UnderscoreDelimiter), a: asset.Spot},
+		{instrument: "BTC-PERPETUAL", pair: btc, a: asset.Futures},
+		{instrument: "BTC-25DEC26-45000-C", pair: optionPair, a: asset.Options},
+	} {
+		for _, requested := range []asset.Item{asset.Spot, asset.Futures, asset.Options} {
+			t.Run("an order of "+tc.instrument+" asked for as ETH-USD "+requested.String(), func(t *testing.T) {
+				t.Parallel()
+				ex, sent := newRequestListingExchange(t, func(string, json.RawMessage) string {
+					return `{"jsonrpc":"2.0","result":{"order_id":"146475","order_state":"open","order_type":"limit","time_in_force":"good_til_cancelled","instrument_name":"` + tc.instrument + `","direction":"buy","amount":40,"filled_amount":0,"price":3886.5,"average_price":0,"label":"","post_only":false,"reduce_only":false,"api":true,"creation_timestamp":1550661808761,"last_update_timestamp":1550661868123}}`
+				})
+				detail, err := ex.GetOrderInfo(t.Context(), "146475", currency.NewPair(currency.ETH, currency.USD), requested)
+				require.NoError(t, err, "GetOrderInfo must not error")
+				assert.Equal(t, []string{`private/get_order_state {"order_id":"146475"}`}, sent(), "GetOrderInfo should ask for the order by its ID alone")
+				assert.Equal(t, &order.Detail{
+					Exchange: ex.Name, OrderID: "146475", Pair: tc.pair, AssetType: tc.a, Side: order.Buy, Type: order.Limit, Status: order.Open, TimeInForce: order.GoodTillCancel,
+					Price: 3886.5, Amount: 40, RemainingAmount: 40, Date: time.UnixMilli(1550661808761), LastUpdated: time.UnixMilli(1550661868123),
+				}, detail, "GetOrderInfo should take the pair, the asset and each time from the order Deribit returns")
+			})
+		}
+	}
+
+	for _, tc := range []struct {
+		name    string
+		state   string
+		history string
+		exp     order.Detail
+	}{
+		{name: "a historical order over the websocket", state: orderNotFound, history: historicalOrders("limit"), exp: filled},
+		{name: "a quote over the websocket", exp: mostlyFilled, state: `{"result":{"order_id":"146475","quote":true,"quote_id":"1","quote_set_id":"futures","order_state":"open","order_type":"limit","time_in_force":"good_til_cancelled","instrument_name":"BTC-PERPETUAL","direction":"buy","amount":40,"filled_amount":60,"price":3886.5,"average_price":3659.8,"creation_timestamp":1550661808761,"last_update_timestamp":1550661808761}}`},
+		{name: "an order with less open than filled over the websocket", exp: mostlyFilled, state: `{"result":{"order_id":"146475","order_state":"open","order_type":"limit","time_in_force":"good_til_cancelled","instrument_name":"BTC-PERPETUAL","direction":"buy","amount":100,"filled_amount":60,"price":3886.5,"average_price":3659.8,"creation_timestamp":1550661808761,"last_update_timestamp":1550661808761}}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -5913,13 +6372,38 @@ func TestGetOrderInfo(t *testing.T) {
 			}
 			ex, venue := newWebsocketTestExchange(t)
 			venue.answerNext("private/get_order_state", tc.state)
+			exp, historyRequests := tc.exp, 0
+			if tc.history != "" {
+				venue.answerNext("private/get_order_history_by_instrument", tc.history)
+				historyRequests = 1
+			}
 			detail, err := ex.GetOrderInfo(t.Context(), "146475", btc, asset.Futures)
 			require.NoErrorf(t, err, "GetOrderInfo must not error for %s", tc.name)
-			exp := mostlyFilled
 			exp.Exchange = ex.Name
 			assert.Equalf(t, &exp, detail, "GetOrderInfo should return %s", tc.name)
 			assert.Lenf(t, venue.received("private/get_order_state"), 1, "GetOrderInfo should request the order state for %s", tc.name)
+			assert.Lenf(t, venue.received("private/get_order_history_by_instrument"), historyRequests, "GetOrderInfo should request the historical orders over the websocket for %s", tc.name)
 		})
+	}
+
+	for _, pair := range linearPerpetualPairs {
+		for name, state := range map[string]string{
+			"an order":           `{"jsonrpc":"2.0","result":` + openOrClosedOrder("19", "BTC_USDC-PERPETUAL", "open") + `}`,
+			"a historical order": orderNotFound,
+		} {
+			t.Run(name+" on a linear perpetual of base "+pair.Base.String(), func(t *testing.T) {
+				t.Parallel()
+				ex := newWrapperServerExchange(t, func(method string, _ json.RawMessage) string {
+					if method == "private/get_order_state" {
+						return state
+					}
+					return `{"jsonrpc":"2.0","result":[` + openOrClosedOrder("19", "BTC_USDC-PERPETUAL", "filled") + `]}`
+				})
+				detail, err := ex.GetOrderInfo(t.Context(), "19", pair, asset.Futures)
+				require.NoError(t, err, "GetOrderInfo must not error for a linear perpetual")
+				assert.Equal(t, pair, detail.Pair, "GetOrderInfo should return the order under the pair given for its instrument")
+			})
+		}
 	}
 
 	t.Run("live API", func(t *testing.T) {
@@ -6226,6 +6710,56 @@ func TestWithdrawFiatFundsToInternationalBank(t *testing.T) {
 	assert.ErrorIs(t, err, common.ErrFunctionNotSupported, "WithdrawFiatFundsToInternationalBank should not be supported")
 }
 
+// linearPerpetualPairs are the two pairs BTC_USDC-PERPETUAL makes, split at its first punctuation and at its dash
+var linearPerpetualPairs = currency.Pairs{
+	currency.NewPairWithDelimiter("BTC", "USDC-PERPETUAL", currency.DashDelimiter),
+	currency.NewPairWithDelimiter("BTC_USDC", "PERPETUAL", currency.DashDelimiter),
+}
+
+// openOrClosedOrder returns a limit order as Deribit's replies hold one, with just the fields these tests need
+func openOrClosedOrder(orderID, instrument, state string) string {
+	return `{"order_id":"` + orderID + `","order_state":"` + state + `","order_type":"limit","time_in_force":"good_til_cancelled","instrument_name":"` + instrument + `","direction":"buy","amount":0.02,"price":48000}`
+}
+
+// testLinearPerpetualListing checks that a listing returns a linear perpetual's order under whichever of its pairs is
+// asked for, or once, under the last of them, when both are. state is Deribit's name for the status, and one and both
+// are the requests the listing sends for one of the pairs, and for both with ETH-PERPETUAL between them and
+// BTC-PERPETUAL after them
+func testLinearPerpetualListing(t *testing.T, list func(*Exchange, context.Context, *order.MultiOrderRequest) (order.FilteredOrders, error), state string, status order.Status, one, both []string) {
+	t.Helper()
+	eth := currency.NewPairWithDelimiter("ETH", perpString, currency.DashDelimiter)
+	btc := currency.NewPairWithDelimiter("BTC", perpString, currency.DashDelimiter)
+	for i, pair := range linearPerpetualPairs {
+		for _, tc := range []struct {
+			name  string
+			pairs currency.Pairs
+			sent  []string
+			// listed holds the pairs the orders are returned under
+			listed currency.Pairs
+		}{
+			{name: "a linear perpetual of base ", pairs: currency.Pairs{pair}, sent: one, listed: currency.Pairs{pair}},
+			{name: "both pairs of a linear perpetual, the last of base ", pairs: currency.Pairs{linearPerpetualPairs[1-i], eth, pair, btc}, sent: both, listed: currency.Pairs{pair, eth, btc}},
+		} {
+			t.Run(tc.name+pair.Base.String(), func(t *testing.T) {
+				t.Parallel()
+				ex, sent := newRequestListingExchange(t, func(_ string, params json.RawMessage) string {
+					var req OpenOrdersByInstrumentRequest
+					assert.NoError(t, json.Unmarshal(params, &req), "Decoding the instrument requested should not error")
+					return `{"jsonrpc":"2.0","result":[` + openOrClosedOrder(req.InstrumentName+" order", req.InstrumentName, state) + `]}`
+				})
+				orders, err := list(ex, t.Context(), &order.MultiOrderRequest{AssetType: asset.Futures, Side: order.AnySide, Type: order.AnyType, Pairs: tc.pairs})
+				require.NoError(t, err, "the listing must not error")
+				assert.Equal(t, tc.sent, sent(), "the listing should name each perpetual as Deribit does")
+				var exp order.FilteredOrders
+				for i, instrument := range []string{"BTC_USDC-PERPETUAL", "ETH-PERPETUAL", "BTC-PERPETUAL"}[:len(tc.listed)] {
+					exp = append(exp, order.Detail{Exchange: ex.Name, OrderID: instrument + " order", Pair: tc.listed[i], AssetType: asset.Futures, Side: order.Buy, Type: order.Limit, Status: status, TimeInForce: order.GoodTillCancel, Price: 48000, Amount: 0.02, RemainingAmount: 0.02})
+				}
+				assert.Equal(t, exp, orders, "the listing should return each order once, under the last pair that names its instrument")
+			})
+		}
+	}
+}
+
 func TestGetActiveOrders(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetActiveOrders(t.Context(), nil)
@@ -6268,13 +6802,11 @@ func TestGetActiveOrders(t *testing.T) {
 		assert.Equal(t, []string{`private/get_open_orders_by_instrument {"instrument_name":"BTC-PERPETUAL"}`, `private/get_open_orders_by_instrument {"instrument_name":"ETH-PERPETUAL"}`}, sent(), "GetActiveOrders should ask for each pair's open orders")
 	})
 
-	t.Run("a linear perpetual", func(t *testing.T) {
-		t.Parallel()
-		ex, sent := newRequestListingExchange(t, func(string, json.RawMessage) string { return `{"jsonrpc":"2.0","result":[]}` })
-		_, err := ex.GetActiveOrders(t.Context(), &order.MultiOrderRequest{AssetType: asset.Futures, Side: order.AnySide, Type: order.AnyType, Pairs: currency.Pairs{currency.NewPairWithDelimiter("BTC", "USDC-PERPETUAL", currency.DashDelimiter)}})
-		require.NoError(t, err, "GetActiveOrders must not error for a linear perpetual")
-		assert.Equal(t, []string{`private/get_open_orders_by_instrument {"instrument_name":"BTC_USDC-PERPETUAL"}`}, sent(), "GetActiveOrders should name a linear perpetual as Deribit does")
-	})
+	requests := func(instrument string) []string {
+		return []string{`private/get_open_orders_by_instrument {"instrument_name":"` + instrument + `"}`}
+	}
+	linear := requests("BTC_USDC-PERPETUAL")
+	testLinearPerpetualListing(t, (*Exchange).GetActiveOrders, "open", order.Open, linear, slices.Concat(linear, requests("ETH-PERPETUAL"), requests("BTC-PERPETUAL")))
 
 	t.Run("speed bumped order", func(t *testing.T) {
 		t.Parallel()
@@ -6623,16 +7155,12 @@ func TestGetOrderHistory(t *testing.T) {
 			assert.Len(t, sent(), 4, "GetOrderHistory should ask for each pair's recent and historical orders whatever it filters")
 		})
 	}
-	t.Run("a linear perpetual", func(t *testing.T) {
-		t.Parallel()
-		ex, sent := newRequestListingExchange(t, func(string, json.RawMessage) string { return `{"jsonrpc":"2.0","result":[]}` })
-		_, err := ex.GetOrderHistory(t.Context(), &order.MultiOrderRequest{AssetType: asset.Futures, Side: order.AnySide, Type: order.AnyType, Pairs: currency.Pairs{currency.NewPairWithDelimiter("BTC", "USDC-PERPETUAL", currency.DashDelimiter)}})
-		require.NoError(t, err, "GetOrderHistory must not error for a linear perpetual")
-		assert.Equal(t, []string{
-			`private/get_order_history_by_instrument {"instrument_name":"BTC_USDC-PERPETUAL","count":1000,"include_old":true,"include_unfilled":true}`,
-			`private/get_order_history_by_instrument {"instrument_name":"BTC_USDC-PERPETUAL","count":1000,"include_old":true,"include_unfilled":true,"historical":true}`,
-		}, sent(), "GetOrderHistory should name a linear perpetual as Deribit does")
-	})
+	requests := func(instrument string) []string {
+		recent := `private/get_order_history_by_instrument {"instrument_name":"` + instrument + `","count":1000,"include_old":true,"include_unfilled":true`
+		return []string{recent + "}", recent + `,"historical":true}`}
+	}
+	linear := requests("BTC_USDC-PERPETUAL")
+	testLinearPerpetualListing(t, (*Exchange).GetOrderHistory, "cancelled", order.Cancelled, linear, slices.Concat(linear, requests("ETH-PERPETUAL"), linear, requests("BTC-PERPETUAL")))
 	t.Run("a pair requested twice", func(t *testing.T) {
 		t.Parallel()
 		ex, sent := newRequestListingExchange(t, func(_ string, params json.RawMessage) string {
@@ -6724,6 +7252,10 @@ func TestFilteredOrders(t *testing.T) {
 	}{
 		{name: "everything", side: order.AnySide, orderType: order.AnyType, exp: []OrderResponse{limitBuy, stopSell, ethBuy}},
 		{name: "a side", side: order.Buy, orderType: order.AnyType, exp: []OrderResponse{limitBuy, ethBuy}},
+		{name: "bids", side: order.Bid, orderType: order.AnyType, exp: []OrderResponse{limitBuy, ethBuy}},
+		{name: "longs", side: order.Long, orderType: order.AnyType, exp: []OrderResponse{limitBuy, ethBuy}},
+		{name: "asks", side: order.Ask, orderType: order.AnyType, exp: []OrderResponse{stopSell}},
+		{name: "shorts", side: order.Short, orderType: order.AnyType, exp: []OrderResponse{stopSell}},
 		{name: "a type", side: order.AnySide, orderType: order.StopLimit, exp: []OrderResponse{stopSell}},
 		{name: "a pair", side: order.AnySide, orderType: order.AnyType, pairs: currency.Pairs{btc}, exp: []OrderResponse{limitBuy, stopSell}},
 		{name: "a time window", side: order.AnySide, orderType: order.AnyType, start: time.UnixMilli(1550054000000), end: time.UnixMilli(1550058000000), exp: []OrderResponse{stopSell, ethBuy}},
@@ -6737,9 +7269,12 @@ func TestFilteredOrders(t *testing.T) {
 				require.NoError(t, err, "orderDetail must not error")
 				exp[i] = *detail
 			}
-			orders, err := e.filteredOrders(&order.MultiOrderRequest{AssetType: asset.Futures, Side: tc.side, Type: tc.orderType, Pairs: tc.pairs, StartTime: tc.start, EndTime: tc.end}, []OrderResponse{limitBuy, stopSell, ethBuy})
+			req := order.MultiOrderRequest{AssetType: asset.Futures, Side: tc.side, Type: tc.orderType, Pairs: tc.pairs, StartTime: tc.start, EndTime: tc.end}
+			given := req
+			orders, err := e.filteredOrders(&req, []OrderResponse{limitBuy, stopSell, ethBuy})
 			require.NoError(t, err, "filteredOrders must not error")
 			assert.Equal(t, exp, orders, "filteredOrders should convert the orders the request selects")
+			assert.Equal(t, given, req, "filteredOrders should leave the request as given")
 		})
 	}
 
@@ -6747,6 +7282,48 @@ func TestFilteredOrders(t *testing.T) {
 	orders, err := e.filteredOrders(req, []OrderResponse{limitBuy, {InstrumentName: "BTC-PERPETUAL", Direction: "up", OrderType: "limit", OrderState: "open", TimeInForce: "good_til_cancelled"}})
 	assert.ErrorIs(t, err, order.ErrSideIsInvalid, "filteredOrders should reject an order it cannot convert")
 	assert.Nil(t, orders, "filteredOrders should return no orders with an error")
+
+	for a, contract := range map[asset.Item]string{asset.Futures: "PERPETUAL", asset.Options: "25DEC26-60000-C"} {
+		t.Run("linear "+a.String()+" split at the dash", func(t *testing.T) {
+			t.Parallel()
+			listed := make([]OrderResponse, 4)
+			for i, base := range []string{"BTC_USDC", "ETH_USDC", "BTC_USDC", "BTC"} {
+				listed[i] = OrderResponse{OrderID: strconv.Itoa(i), InstrumentName: base + "-" + contract, Direction: "buy", OrderType: "limit", OrderState: "open", TimeInForce: "good_til_cancelled", Amount: 10}
+			}
+			listed[1].OrderState, listed[1].FilledAmount = "filled", 10
+			btc, eth := currency.NewPairWithDelimiter("BTC_USDC", contract, currency.DashDelimiter), currency.NewPairWithDelimiter("ETH_USDC", contract, currency.ForwardSlashDelimiter).Lower()
+			orders, err := e.filteredOrders(&order.MultiOrderRequest{AssetType: a, Side: order.Long, Type: order.Limit, Pairs: currency.Pairs{btc, eth}}, listed)
+			require.NoError(t, err, "filteredOrders must not error")
+			require.Len(t, orders, 3, "filteredOrders must leave out only the contract not requested")
+			for i, pair := range []currency.Pair{btc, eth, btc} {
+				assert.Equal(t, listed[i].OrderID, orders[i].OrderID, "filteredOrders should return every order of the contracts requested")
+				assert.Equal(t, pair, orders[i].Pair, "filteredOrders should return each order under its own contract's pair")
+			}
+		})
+	}
+	t.Run("a pair that names the order's instrument with another asset", func(t *testing.T) {
+		t.Parallel()
+		pairs := currency.Pairs{currency.NewPairWithDelimiter("BTC-FS-25DEC26", "PERP", currency.UnderscoreDelimiter)}
+		orders, err := e.filteredOrders(&order.MultiOrderRequest{AssetType: asset.Spot, Side: order.AnySide, Type: order.AnyType, Pairs: pairs}, []OrderResponse{{InstrumentName: "BTC-FS-25DEC26_PERP", Direction: "buy", OrderType: "limit", OrderState: "open", TimeInForce: "good_til_cancelled"}})
+		require.NoError(t, err, "filteredOrders must not error")
+		assert.Empty(t, orders, "filteredOrders should not return an order under a pair that does not name its instrument with its asset")
+	})
+	t.Run("both pairs that name the order's instrument", func(t *testing.T) {
+		t.Parallel()
+		first, last := linearPerpetualPairs[0], linearPerpetualPairs[1]
+		for _, pairs := range []currency.Pairs{{first, last}, {last, first}} {
+			orders, err := e.filteredOrders(&order.MultiOrderRequest{AssetType: asset.Futures, Side: order.AnySide, Type: order.AnyType, Pairs: pairs}, []OrderResponse{{InstrumentName: "BTC_USDC-PERPETUAL", Direction: "buy", OrderType: "limit", OrderState: "open", TimeInForce: "good_til_cancelled"}})
+			require.NoError(t, err, "filteredOrders must not error")
+			require.Len(t, orders, 1, "filteredOrders must return the order once")
+			assert.Equal(t, pairs[1], orders[0].Pair, "filteredOrders should return the order under the later of the pairs")
+		}
+	})
+	t.Run("a pair it cannot name", func(t *testing.T) {
+		t.Parallel()
+		orders, err := e.filteredOrders(&order.MultiOrderRequest{AssetType: asset.Futures, Side: order.AnySide, Type: order.AnyType, Pairs: currency.Pairs{currency.EMPTYPAIR}}, []OrderResponse{limitBuy})
+		assert.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "filteredOrders should reject a pair it cannot name")
+		assert.Nil(t, orders, "filteredOrders should return no orders with an error")
+	})
 }
 
 // liquidityName names a maker or a taker case
@@ -7609,8 +8186,7 @@ func TestGetLatestFundingRates(t *testing.T) {
 	})
 }
 
-func TestGetHistoricalFundingRates(t *testing.T) {
-	t.Parallel()
+func TestGetHistoricalFundingRates(t *testing.T) { //nolint:tparallel // Its limits can run out beside other tests, so only its cases run in parallel
 	pair := wrapperTestPair(t, asset.Futures)
 	start, end := time.UnixMilli(marketDataRangeStart), time.UnixMilli(marketDataRangeEnd)
 	_, err := e.GetHistoricalFundingRates(t.Context(), nil)
@@ -7661,7 +8237,7 @@ func TestGetHistoricalFundingRates(t *testing.T) {
 			requests := len(ends)
 			mu.Unlock()
 			if requests > 4 {
-				return `{"jsonrpc":"2.0","error":{"code":-32602,"message":"unexpected request"}}`
+				return unexpectedRequestReply
 			}
 			if req.EndTimestamp == end {
 				return records(end, maximumFundingRatePage)
@@ -7715,7 +8291,7 @@ func TestGetHistoricalFundingRates(t *testing.T) {
 						EndTimestamp   int64  `json:"end_timestamp"`
 					}
 					if requests.Add(1) > 4 || method != "public/get_funding_rate_history" || json.Unmarshal(params, &req) != nil || req.InstrumentName != "BTC-PERPETUAL" {
-						return `{"jsonrpc":"2.0","error":{"code":-32602,"message":"unexpected request"}}`
+						return unexpectedRequestReply
 					}
 					hour := time.Hour.Milliseconds()
 					var records []string
@@ -7790,7 +8366,7 @@ func TestGetHistoricalFundingRates(t *testing.T) {
 		var requests atomic.Int64
 		ex := newWrapperServerExchange(t, func(string, json.RawMessage) string {
 			if requests.Add(1) > 4 {
-				return `{"jsonrpc":"2.0","error":{"code":-32602,"message":"unexpected request"}}`
+				return unexpectedRequestReply
 			}
 			return `{"jsonrpc":"2.0","result":[` + strings.Join(records, ",") + `]}`
 		})
@@ -7808,7 +8384,7 @@ func TestGetHistoricalFundingRates(t *testing.T) {
 				InstrumentName string `json:"instrument_name"`
 			}
 			if requests.Add(1) > 4 || method != "public/get_funding_rate_history" || json.Unmarshal(params, &req) != nil || req.InstrumentName != "BTC-PERPETUAL" {
-				return `{"jsonrpc":"2.0","error":{"code":-32602,"message":"unexpected request"}}`
+				return unexpectedRequestReply
 			}
 			return `{"jsonrpc":"2.0","result":[]}`
 		})
@@ -7874,6 +8450,18 @@ func TestAuthenticateWebsocket(t *testing.T) {
 		require.ErrorAs(t, ex.AuthenticateWebsocket(t.Context()), &apiErr, "AuthenticateWebsocket must return a failed login")
 		assert.Equal(t, int64(13004), apiErr.Code, "AuthenticateWebsocket should return Deribit's invalid credentials error")
 		assert.False(t, ex.Websocket.CanUseAuthenticatedEndpoints(), "AuthenticateWebsocket should stop authenticated requests after a failed login")
+	})
+
+	t.Run("mocked, with another account's credentials carried", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("the live tests share one websocket, whose logins they leave as they are")
+		}
+		ex, venue := newWebsocketTestExchange(t)
+		venue.answerNext("public/auth", `{"result":{"access_token":"token"}}`)
+		other := &accounts.Credentials{Key: "other-client-id", Secret: "other-client-secret"}
+		require.NoError(t, ex.AuthenticateWebsocket(accounts.DeployCredentialsToContext(t.Context(), other)), "AuthenticateWebsocket must not error")
+		assert.Equal(t, other, ex.connectionLogin(requestConnection(t, ex)), "AuthenticateWebsocket should log the request connection in as the account its caller names")
 	})
 
 	assert.ErrorIs(t, newTestExchange(t).AuthenticateWebsocket(t.Context()), websocket.ErrNotConnected, "AuthenticateWebsocket should error without a connection")
@@ -8004,7 +8592,7 @@ func TestSetup(t *testing.T) { //nolint:tparallel // Its saved orderbook depths 
 		// Not parallel: Setup's warnings are read through the process-wide log hook
 		root, err := testutils.RootPathFromCWD()
 		require.NoError(t, err, "RootPathFromCWD must not error")
-		logs := captureLogs(t)
+		logs := logtest.Capture(t)
 		type savedBook struct {
 			channel  string
 			asset    asset.Item
@@ -8112,7 +8700,7 @@ func TestSetup(t *testing.T) { //nolint:tparallel // Its saved orderbook depths 
 				savedSubs, err := json.Marshal(configured)
 				require.NoError(t, err, "Marshal must not error for the saved subscriptions")
 				var expSubs subscription.List
-				var expWarnings []logEntry
+				var expWarnings []logtest.Line
 				for i, s := range exchCfg.Features.Subscriptions {
 					b, isBook := booksAt[i]
 					if isBook {
@@ -8122,7 +8710,7 @@ func TestSetup(t *testing.T) { //nolint:tparallel // Its saved orderbook depths 
 					case !s.Enabled:
 					case isBook && b.reset:
 						expSubs = append(expSubs, &subscription.Subscription{Enabled: true, Channel: b.channel, Asset: b.asset, Pairs: slices.Clone(s.Pairs), Interval: b.interval, Params: maps.Clone(b.params)})
-						expWarnings = append(expWarnings, logEntry{header: "[WARN]", message: "Deribit " + b.channel + " subscription for asset " + b.asset.String() + ": levels " + strconv.Itoa(b.levels) + " is unsupported, as a grouped book sends 1, 10 or 20 levels; using the default, the ungrouped book"})
+						expWarnings = append(expWarnings, logtest.Line{Header: "[WARN]", SubLogger: "EXCHANGE", Message: "Deribit " + b.channel + " subscription for asset " + b.asset.String() + ": levels " + strconv.Itoa(b.levels) + " is unsupported, as a grouped book sends 1, 10 or 20 levels; using the default, the ungrouped book"})
 					default:
 						expSubs = append(expSubs, s)
 					}
@@ -8153,7 +8741,7 @@ func TestSetup(t *testing.T) { //nolint:tparallel // Its saved orderbook depths 
 				ex.SetDefaults()
 				ex.Accounts = accounts.MustNewAccounts(ex)
 				require.NoError(t, ex.Setup(exchCfg), "Setup must not error")
-				warnings := slices.DeleteFunc(logs()[loggedBefore:], func(entry logEntry) bool { return entry.header == "[INFO]" || entry.header == "[DEBUG]" })
+				warnings := slices.DeleteFunc(logs()[loggedBefore:], func(line logtest.Line) bool { return line.Header == "[INFO]" || line.Header == "[DEBUG]" })
 				if len(expWarnings) == 0 {
 					assert.Empty(t, warnings, "Setup should log no warning or error for saved books at levels Deribit sends")
 				} else {

@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strconv"
@@ -28,13 +27,13 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
+	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/nonce"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
-	testutils "github.com/thrasher-corp/gocryptotrader/internal/testing/utils"
-	gctlog "github.com/thrasher-corp/gocryptotrader/log"
+	"github.com/thrasher-corp/gocryptotrader/internal/testing/standin"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
@@ -66,45 +65,12 @@ var e *Exchange
 // finds nothing by it
 var liveForeignName = "gct-live-test-" + strconv.FormatInt(time.Now().UnixNano(), 36)
 
-type logEntry struct{ header, message string }
-
-// captureLogs captures the messages logged to the exchange sublogger until the test ends, headed as the test
-// configuration's logging heads them, and returns a function listing those captured so far. Messages to other
-// subloggers are logged as usual: the websocket goroutines an earlier test can leave running, such as a heartbeat
-// request's, log to the websocket sublogger. The log hook and logger are process-wide, so a test capturing logs must not
-// run in parallel. Cleanup sets the logger back up as the package's tests run it, from the test configuration's logging
-// without headers or a bot name
-func captureLogs(t *testing.T) func() []logEntry {
+// serveREST has the handler answer an exchange's REST requests
+func serveREST(t *testing.T, ex *Exchange, handler http.Handler) {
 	t.Helper()
-	root, err := testutils.RootPathFromCWD()
-	require.NoError(t, err, "RootPathFromCWD must not error")
-	cfg := &config.Config{}
-	require.NoError(t, cfg.LoadConfig(filepath.Join(root, "testdata", "configtest.json"), true), "LoadConfig must not error")
-	require.NoError(t, gctlog.SetupGlobalLogger("", false), "SetupGlobalLogger must not error")
-	var mu sync.Mutex
-	var logged []logEntry
-	gctlog.SetCustomLogHook(func(header, subLoggerName string, a ...any) bool {
-		if subLoggerName != "EXCHANGE" {
-			return false
-		}
-		mu.Lock()
-		logged = append(logged, logEntry{header: header, message: fmt.Sprint(a...)})
-		mu.Unlock()
-		return true
-	})
-	t.Cleanup(func() {
-		gctlog.SetCustomLogHook(nil)
-		// SetupGlobalLogger takes the headers from the global logging config, so setting up from one without them clears
-		// the headers before the test configuration's logging is applied again
-		assert.NoError(t, gctlog.SetGlobalLogConfig(&gctlog.Config{Output: "stdout", Level: "INFO|WARN|DEBUG|ERROR"}), "SetGlobalLogConfig should not error")
-		assert.NoError(t, gctlog.SetupGlobalLogger("", false), "SetupGlobalLogger should not error")
-		assert.NoError(t, gctlog.SetGlobalLogConfig(&cfg.Logging), "SetGlobalLogConfig should not error for the test configuration's logging")
-	})
-	return func() []logEntry {
-		mu.Lock()
-		defer mu.Unlock()
-		return slices.Clone(logged)
-	}
+	server := httptest.NewTestServer(t, handler)
+	require.NoError(t, ex.SetHTTPClient(server.Client()), "SetHTTPClient must not error")
+	require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestFutures.String(), server.URL), "SetRunningURL must not error")
 }
 
 // newTestServerExchange returns an exchange, with placeholder credentials, whose REST requests the handler serves, for
@@ -116,9 +82,7 @@ func newTestServerExchange(t *testing.T, handler http.Handler) *Exchange {
 	require.NoError(t, ex.DisableRateLimiter(), "DisableRateLimiter must not error")
 	ex.Name = t.Name()
 	sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: testClientID, Secret: testClientSecret})
-	server := httptest.NewTestServer(t, handler)
-	require.NoError(t, ex.SetHTTPClient(server.Client()), "SetHTTPClient must not error")
-	require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestFutures.String(), server.URL), "SetRunningURL must not error")
+	serveREST(t, ex, handler)
 	return ex
 }
 
@@ -337,6 +301,13 @@ func requireRefusedOnMerits(t *testing.T, err error, method string, foreignParam
 // the label liveForeignName
 const orderNotFoundReply = `{"jsonrpc":"2.0","error":{"code":10004,"message":"order_not_found"}}`
 
+const (
+	// retryReply has a request sent again
+	retryReply = `{"jsonrpc":"2.0","error":{"code":10040,"message":"retry"}}`
+	// unexpectedRequestReply refuses a request a test does not expect
+	unexpectedRequestReply = `{"jsonrpc":"2.0","error":{"code":-32602,"message":"unexpected request"}}`
+)
+
 // newRequestListingExchange returns ex, a stand-in answering each REST request with answer's reply for its method and
 // params, and sent, which lists the method and params of each request ex received, in order
 func newRequestListingExchange(t *testing.T, answer func(method string, params json.RawMessage) string) (ex *Exchange, sent func() []string) {
@@ -535,7 +506,7 @@ func TestJSONRPCReplyUnmarshalJSON(t *testing.T) {
 
 	result = nil
 	reply = jsonRPCReply{result: &result}
-	require.NoError(t, json.Unmarshal([]byte(`{"jsonrpc":"2.0","error":{"code":10040,"message":"retry"}}`), &reply), "Unmarshal must not error for an error object")
+	require.NoError(t, json.Unmarshal([]byte(retryReply), &reply), "Unmarshal must not error for an error object")
 	assert.Equal(t, &APIError{Code: 10040, Message: "retry"}, reply.Error, "Unmarshal should decode the error object")
 	assert.Nil(t, result, "Unmarshal should leave the result of a reply holding an error object")
 
@@ -765,7 +736,7 @@ func TestSendHTTPRequest(t *testing.T) {
 			assert.NoError(t, err, "Writing the response should not error")
 		}
 		retry := func(w http.ResponseWriter) {
-			_, err := w.Write([]byte(`{"jsonrpc":"2.0","error":{"code":10040,"message":"retry"}}`))
+			_, err := w.Write([]byte(retryReply))
 			assert.NoError(t, err, "Writing the response should not error")
 		}
 		for _, tc := range []struct {
@@ -924,7 +895,7 @@ func TestSendAuthenticatedHTTPRequest(t *testing.T) {
 	retried := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		body := `{"jsonrpc":"2.0","result":{"currency":"BTC"}}`
 		if attempts.Add(1) == 1 {
-			body = `{"jsonrpc":"2.0","error":{"code":10040,"message":"retry"}}`
+			body = retryReply
 		}
 		_, err := w.Write([]byte(body))
 		assert.NoError(t, err, "Writing the response should not error")
@@ -1137,7 +1108,7 @@ func TestSendHTTPQueryRequest(t *testing.T) {
 	ex = newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		body := `{"jsonrpc":"2.0","result":{"index_price":1}}`
 		if attempts.Add(1) == 1 {
-			body = `{"jsonrpc":"2.0","error":{"code":10040,"message":"retry"}}`
+			body = retryReply
 		}
 		_, err := w.Write([]byte(body))
 		assert.NoError(t, err, "Writing the response should not error")
@@ -1240,6 +1211,257 @@ func TestSendRequest(t *testing.T) {
 	var serverTime types.Time
 	require.NoError(t, ws.sendRequest(t.Context(), true, nonMatchingEPL, "public/get_time", nil, &serverTime), "sendRequest must not error over the websocket")
 	assert.NotZero(t, serverTime, "sendRequest should decode the websocket result")
+
+	// The requests are made for a client other than the configured one, as those an RPC client sends its own credentials
+	// with are
+	client := &accounts.Credentials{Key: "carried-client-id", Secret: "carried-client-secret"}
+	const accept = `{"jsonrpc":"2.0","result":"ok"}`
+	// inTurn returns a function that gives each request the next of the replies and refuses any beyond them, and the count
+	// of the requests
+	inTurn := func(t *testing.T, replies ...string) (func() string, *atomic.Int32) {
+		t.Helper()
+		requests := new(atomic.Int32)
+		return func() string {
+			if n := int(requests.Add(1)); assert.LessOrEqual(t, n, len(replies), "sendRequest should send no more requests over HTTP than expected") {
+				return replies[n-1]
+			}
+			return unexpectedRequestReply
+		}, requests
+	}
+	// serveHTTP points an exchange's REST requests at a server that answers them with replies in turn. Each must send the
+	// method with BTC as its currency. The count returned is of the requests received
+	serveHTTP := func(t *testing.T, ex *Exchange, method string, replies ...string) *atomic.Int32 {
+		t.Helper()
+		reply, requests := inTurn(t, replies...)
+		serveREST(t, ex, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			answer := reply()
+			assert.Contains(t, r.Header.Get("Authorization"), "id="+client.Key+",", "sendRequest should sign the request for the client it was made for")
+			body, err := io.ReadAll(r.Body)
+			assert.NoError(t, err, "Reading the request should not error")
+			assert.JSONEq(t, `{"jsonrpc":"2.0","method":"`+method+`","params":{"currency":"BTC"}}`, string(body), "sendRequest should send the request it was given over HTTP")
+			_, err = w.Write([]byte(answer))
+			assert.NoError(t, err, "Writing the response should not error")
+		}))
+		return requests
+	}
+	methods := map[string]request.EndpointLimit{
+		"private/get_positions":          nonMatchingEPL,
+		"private/cancel_all_by_currency": matchingEPL,
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(*testing.T, *Exchange)
+		// direct is what a request made for whichever client is logged in, as a WebsocketAPI method's is, then returns
+		direct error
+	}{
+		{name: "another client has logged the websocket in", change: func(t *testing.T, ex *Exchange) {
+			t.Helper()
+			ex.beginLogin(requestConnection(t, ex))(&accounts.Credentials{Key: "other-client-id"})
+		}},
+		{name: "authenticated requests have stopped", direct: errWebsocketNotAuthenticated, change: func(_ *testing.T, ex *Exchange) {
+			ex.Websocket.SetCanUseAuthenticatedEndpoints(false)
+		}},
+		{name: "the websocket has disconnected", direct: websocket.ErrNotConnected, change: func(t *testing.T, ex *Exchange) {
+			t.Helper()
+			disconnectWebsocket(t, ex)
+			// The mock websocket's own clean-up, which follows, disables it
+			t.Cleanup(func() {
+				assert.NoError(t, ex.Websocket.Enable(context.Background()), "Enable should connect the websocket again")
+			})
+		}},
+	} {
+		for method, epl := range methods {
+			t.Run(method+" once "+tc.name, func(t *testing.T) {
+				t.Parallel()
+				if !mockTests {
+					t.Skip("the live tests share one websocket, whose logins they leave as they are")
+				}
+				ex, venue := newWebsocketTestExchange(t)
+				ex.beginLogin(requestConnection(t, ex))(client)
+				overHTTP := serveHTTP(t, ex, method, accept)
+				carried := accounts.DeployCredentialsToContext(t.Context(), client)
+				ctx, overWebsocket, err := ex.privateCall(carried)
+				require.NoError(t, err, "privateCall must not error")
+				require.True(t, overWebsocket, "privateCall must pick the websocket logged in as the client")
+				params := map[string]string{"currency": "BTC"}
+				venue.answerNext(method, `{"error":{"code":11050,"message":"bad_request"}}`)
+				var result string
+				var apiErr *APIError
+				require.ErrorAs(t, ex.sendRequest(ctx, overWebsocket, epl, method, params, &result), &apiErr, "sendRequest must return a refusal over the websocket")
+				assert.Zero(t, overHTTP.Load(), "sendRequest should not send a request Deribit refused over HTTP too")
+
+				tc.change(t, ex)
+				require.NoError(t, ex.sendRequest(ctx, overWebsocket, epl, method, params, &result), "sendRequest must not error for a wrapper method's request")
+				assert.Equal(t, "ok", result, "sendRequest should return the result of the request it sent over HTTP")
+				assert.Len(t, venue.received(method), 1, "sendRequest should not send a wrapper method's request over a websocket that cannot act for its client")
+				venue.answerNext(method, `{"result":"ok"}`)
+				assert.ErrorIs(t, ex.sendRequest(carried, true, epl, method, params, &result), tc.direct, "sendRequest should send a direct request over the websocket alone, whichever client is logged in")
+				assert.Equal(t, int32(1), overHTTP.Load(), "sendRequest should send only the wrapper method's request over HTTP")
+			})
+		}
+	}
+
+	for _, tc := range []struct {
+		name string
+		// overWebsocket is how many attempts the websocket sends before another client logs it in
+		overWebsocket int
+		// refused has Deribit ask for the last attempt again too, not only for each one before it
+		refused bool
+	}{
+		{name: "before its first attempt"},
+		{name: "after its first attempt", overWebsocket: 1},
+		{name: "after its first attempt, never accepted", overWebsocket: 1, refused: true},
+		{name: "before its last attempt", overWebsocket: 4},
+		{name: "before its last attempt, never accepted", overWebsocket: 4, refused: true},
+	} {
+		for method, epl := range methods {
+			t.Run(method+" moved to HTTP "+tc.name, func(t *testing.T) {
+				t.Parallel()
+				if !mockTests {
+					t.Skip("the live tests share one websocket, whose logins they leave as they are")
+				}
+				ex, venue := newWebsocketTestExchange(t)
+				conn := requestConnection(t, ex)
+				ex.beginLogin(conn)(client)
+				replies := slices.Repeat([]string{retryReply}, 5-tc.overWebsocket)
+				if !tc.refused {
+					replies[len(replies)-1] = accept
+				}
+				overHTTP := serveHTTP(t, ex, method, replies...)
+				ctx, overWebsocket, err := ex.privateCall(accounts.DeployCredentialsToContext(t.Context(), client))
+				require.NoError(t, err, "privateCall must not error")
+				require.True(t, overWebsocket, "privateCall must pick the websocket logged in as the client")
+				venue.answerNext(method, slices.Repeat([]string{retryReply}, tc.overWebsocket)...)
+				attemptSent := func(attempts int) {
+					if attempts == tc.overWebsocket {
+						ex.beginLogin(conn)(&accounts.Credentials{Key: "other-client-id"})
+					}
+				}
+				attemptSent(0)
+				venue.onArrival(func(string) { attemptSent(len(venue.received(method))) })
+				var result string
+				err = ex.sendRequest(ctx, overWebsocket, epl, method, map[string]string{"currency": "BTC"}, &result)
+				if tc.refused {
+					var apiErr *APIError
+					require.ErrorAs(t, err, &apiErr, "sendRequest must return Deribit's answer to its last attempt")
+					assert.Equal(t, int64(errorCodeRetry), apiErr.Code, "sendRequest should stop at the maximum number of attempts, though Deribit asks for another")
+				} else {
+					require.NoError(t, err, "sendRequest must make every attempt a request is allowed")
+					assert.Equal(t, "ok", result, "sendRequest should return the result of its last attempt")
+				}
+				assert.Len(t, venue.received(method), tc.overWebsocket, "sendRequest should send nothing more over the websocket once another client logs in")
+				assert.Equal(t, 5-tc.overWebsocket, int(overHTTP.Load()), "sendRequest should count the attempts it made over the websocket among those it makes over HTTP")
+			})
+		}
+	}
+
+	t.Run("the second request of a call whose first used every attempt", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("the live tests share one websocket, whose logins they leave as they are")
+		}
+		const method = "private/get_positions"
+		ex, _ := newWebsocketTestExchange(t)
+		ex.beginLogin(requestConnection(t, ex))(&accounts.Credentials{Key: "other-client-id"})
+		overHTTP := serveHTTP(t, ex, method, append(slices.Repeat([]string{retryReply}, 6), accept)...)
+		ctx, _, err := ex.privateCall(accounts.DeployCredentialsToContext(t.Context(), client))
+		require.NoError(t, err, "privateCall must not error")
+		var result string
+		var apiErr *APIError
+		require.ErrorAs(t, ex.sendRequest(ctx, true, nonMatchingEPL, method, map[string]string{"currency": "BTC"}, &result), &apiErr, "sendRequest must return Deribit's answer to the first request's last attempt")
+		require.Equal(t, int32(5), overHTTP.Load(), "sendRequest must make every attempt the first request is allowed")
+		require.NoError(t, ex.sendRequest(ctx, true, nonMatchingEPL, method, map[string]string{"currency": "BTC"}, &result), "sendRequest must allow the second request attempts of its own")
+		assert.Equal(t, "ok", result, "sendRequest should return the second request's result")
+	})
+
+	t.Run("a read whose response times out once it has moved to HTTP", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("the live tests share one websocket, whose logins they leave as they are")
+		}
+		const method = "private/get_positions"
+		ex, venue := newWebsocketTestExchange(t)
+		venue.answerNext(method, retryReply)
+		venue.onArrival(func(string) { ex.Websocket.SetCanUseAuthenticatedEndpoints(false) })
+		const unanswered = ""
+		reply, overHTTP := inTurn(t, unanswered, accept)
+		require.NoError(t, ex.SetHTTPClient(standin.Client(func(*http.Request) (standin.Reply, error) {
+			answer := reply()
+			if answer == unanswered {
+				return standin.Reply{}, context.DeadlineExceeded
+			}
+			return standin.Reply{Status: http.StatusOK, Body: answer}, nil
+		})), "SetHTTPClient must not error")
+		ctx, overWebsocket, err := ex.privateCall(t.Context())
+		require.NoError(t, err, "privateCall must not error")
+		var result string
+		require.NoError(t, ex.sendRequest(ctx, overWebsocket, nonMatchingEPL, method, nil, &result), "sendRequest must send a read again when its response times out")
+		assert.Equal(t, "ok", result, "sendRequest should return the result of the read it sent again")
+		assert.Len(t, venue.received(method), 1, "sendRequest should send the read over the websocket first")
+		assert.Equal(t, int32(2), overHTTP.Load(), "sendRequest should send the read again once")
+	})
+
+	for method, epl := range methods {
+		t.Run(method+" during which the HTTP client sends requests of its own", func(t *testing.T) {
+			t.Parallel()
+			if !mockTests {
+				t.Skip("the live tests share one websocket, whose logins they leave as they are")
+			}
+			ex, venue := newWebsocketTestExchange(t)
+			venue.answerNext(method, retryReply)
+			venue.onArrival(func(string) { ex.Websocket.SetCanUseAuthenticatedEndpoints(false) })
+			// Each of the client's requests is sent again once, unless it has the context of a write, which allows no retries
+			const own = 5
+			ownReplies := []string{retryReply, `{"jsonrpc":"2.0","result":1723012397000}`}
+			if !resendable(method) {
+				ownReplies = ownReplies[:1]
+			}
+			ownReply, ownRequests := inTurn(t, slices.Repeat(ownReplies, own)...)
+			other := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, err := w.Write([]byte(ownReply()))
+				assert.NoError(t, err, "Writing the response should not error")
+			}))
+			reply, overHTTP := inTurn(t, retryReply, retryReply, retryReply, accept)
+			var sendOwn sync.Once
+			require.NoError(t, ex.SetHTTPClient(standin.Client(func(r *http.Request) (standin.Reply, error) {
+				sendOwn.Do(func() {
+					for range own {
+						_, err := other.GetTime(r.Context())
+						assert.Equal(t, resendable(method), err == nil, "GetTime should be sent again with the context of a read alone")
+					}
+				})
+				return standin.Reply{Status: http.StatusOK, Body: reply()}, nil
+			})), "SetHTTPClient must not error")
+			ctx, overWebsocket, err := ex.privateCall(t.Context())
+			require.NoError(t, err, "privateCall must not error")
+			var result string
+			require.NoError(t, ex.sendRequest(ctx, overWebsocket, epl, method, nil, &result), "sendRequest must not count the attempts of the HTTP client's own requests among its own")
+			assert.Equal(t, "ok", result, "sendRequest should return the result of its last attempt")
+			assert.Len(t, venue.received(method), 1, "sendRequest should send the request over the websocket first")
+			assert.Equal(t, int32(4), overHTTP.Load(), "sendRequest should make the attempts it has left over HTTP")
+			assert.Equal(t, own*len(ownReplies), int(ownRequests.Load()), "sendRequest should leave each of the HTTP client's own requests attempts of its own")
+		})
+	}
+
+	t.Run("an order whose answer does not arrive", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("the mock websocket venue holds its answer back in mock mode")
+		}
+		// The limit can pass before the manager's login is answered, so the login is recorded here; the order's answer is
+		// held back
+		ex, venue := connectWebsocketTestExchange(t, true, nil, func(cfg *config.Exchange) { cfg.WebsocketResponseMaxLimit = time.Millisecond })
+		ex.beginLogin(requestConnection(t, ex))(client)
+		ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+		overHTTP := serveHTTP(t, ex, "private/buy")
+		ctx, overWebsocket, err := ex.privateCall(accounts.DeployCredentialsToContext(t.Context(), client))
+		require.NoError(t, err, "privateCall must not error")
+		require.True(t, overWebsocket, "privateCall must pick the websocket logged in as the client")
+		venue.answerNext("private/buy", `{"result":{}}`)
+		venue.holdNext(t, "private/buy")
+		assert.ErrorIs(t, ex.sendRequest(ctx, overWebsocket, matchingEPL, "private/buy", nil, nil), websocket.ErrSignatureTimeout, "sendRequest should return the timeout of an order Deribit may have placed")
+		assert.Zero(t, overHTTP.Load(), "sendRequest should not send an order Deribit may have placed over HTTP too")
+	})
 
 	for _, method := range []string{"public/get_time", "private/buy"} {
 		t.Run(method+" over HTTP waits on the limit it is given", func(t *testing.T) {
@@ -1396,6 +1618,44 @@ func TestRetryRequest(t *testing.T) {
 			assert.Equal(t, []time.Duration{0, 100 * time.Millisecond, 300 * time.Millisecond, 600 * time.Millisecond, time.Second}, sentAfter, "retryRequest should wait 100ms longer before each attempt than before the last")
 		})
 	})
+	for _, tc := range []struct {
+		name string
+		mark func(context.Context) context.Context
+		// first is how many attempts the first transport sends before one it cannot send
+		first int
+		exp   []time.Duration
+	}{
+		{name: "none sent", exp: []time.Duration{0, 100 * time.Millisecond, 300 * time.Millisecond, 600 * time.Millisecond, time.Second}},
+		{name: "two sent", first: 2, exp: []time.Duration{0, 100 * time.Millisecond, 300 * time.Millisecond, 600 * time.Millisecond, time.Second}},
+		{name: "four sent", first: 4, exp: []time.Duration{0, 100 * time.Millisecond, 300 * time.Millisecond, 600 * time.Millisecond, time.Second}},
+		{name: "none sent and no retries allowed", mark: request.WithRetryNotAllowed, exp: []time.Duration{0}},
+	} {
+		t.Run("carried on from another transport with "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				ctx := context.WithValue(t.Context(), requestAttemptsKey{}, new(int))
+				if tc.mark != nil {
+					ctx = tc.mark(ctx)
+				}
+				start := time.Now()
+				var sentAfter []time.Duration
+				send := func() error {
+					sentAfter = append(sentAfter, time.Since(start))
+					return reply(len(sentAfter), &APIError{Code: errorCodeRetry, Message: "retry"})
+				}
+				err := retryRequest(ctx, func() error {
+					if len(sentAfter) == tc.first {
+						return websocket.ErrNotConnected
+					}
+					return send()
+				})
+				require.ErrorIs(t, err, websocket.ErrNotConnected, "retryRequest must return the error of an attempt that is not sent")
+				var apiErr *APIError
+				require.ErrorAs(t, retryRequest(ctx, send), &apiErr, "retryRequest must return Deribit's answer to the last attempt")
+				assert.Equal(t, tc.exp, sentAfter, "retryRequest should send no more attempts, and wait no longer or shorter between them, than on one transport")
+			})
+		})
+	}
 	t.Run("a retry asked for by every attempt's own error", func(t *testing.T) {
 		t.Parallel()
 		synctest.Test(t, func(t *testing.T) {

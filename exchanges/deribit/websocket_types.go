@@ -3,8 +3,19 @@ package deribit
 import (
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
+	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
+
+// websocketLogin is what is known of a websocket connection's login
+type websocketLogin struct {
+	// credentials are those the connection is logged in with, or nil when they are not known
+	credentials *accounts.Credentials
+	// underWay counts the requests that can change the login and have not ended. Two under way together have overlapped, and
+	// either can be the last to take effect
+	underWay   uint64
+	overlapped bool
+}
 
 // WebsocketEnvelope is the envelope of every websocket message: a response carries its request's ID, and a subscription
 // notification or heartbeat its method
