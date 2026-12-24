@@ -18,10 +18,11 @@ var (
 
 // Service holds ticker information for each individual exchange
 type Service struct {
-	Tickers  map[key.ExchangeAssetPair]*Ticker
-	Exchange map[string]uuid.UUID
-	mux      *dispatch.Mux
-	mu       sync.Mutex
+	Tickers    map[key.ExchangeAssetPair]*Ticker
+	Exchange   map[string]uuid.UUID
+	lowerNames map[string]string
+	mux        *dispatch.Mux
+	mu         sync.Mutex
 }
 
 // Price struct stores the currency pair and pricing information
