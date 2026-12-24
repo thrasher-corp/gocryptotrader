@@ -510,7 +510,14 @@ func TestAPIErrorError(t *testing.T) {
 
 func TestAPIErrorUnwrap(t *testing.T) {
 	t.Parallel()
-	assert.Equal(t, []error{errAPIResponse, order.ErrOrderNotFound}, (&APIError{Code: -2013}).Unwrap(), "Unwrap should return the mapped error")
+	for _, code := range []int64{-2013, -2018} {
+		t.Run(strconv.FormatInt(code, 10), func(t *testing.T) {
+			t.Parallel()
+			err := &APIError{Code: code}
+			assert.Equal(t, []error{errAPIResponse, order.ErrOrderNotFound}, err.Unwrap(), "Unwrap should return the mapped error")
+			assert.ErrorIs(t, err, order.ErrOrderNotFound, "the error should match the one its code maps to")
+		})
+	}
 	assert.Equal(t, []error{errAPIResponse}, (&APIError{Code: -2011}).Unwrap(), "Unwrap should return the API error alone for an unmapped code")
 }
 

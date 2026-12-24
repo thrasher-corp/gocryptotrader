@@ -294,6 +294,20 @@ func stringToSpotOrderType(orderType OrderType) (order.Type, error) {
 	}
 }
 
+// trailingOrderType returns t, or its trailing form when it is a stop loss type and trailingDelta isn't zero.
+// Binance.US reports a trailing stop loss as the type it was placed as, with its trailing delta beside it
+func trailingOrderType(t order.Type, trailingDelta uint64) order.Type {
+	if trailingDelta != 0 {
+		switch t {
+		case order.StopMarket:
+			return order.TrailingStop
+		case order.StopLimit:
+			return order.TrailingStopLimit
+		}
+	}
+	return t
+}
+
 // spotTimeInForce returns the time in force of an order of type t. Binance.US reports a LIMIT_MAKER order, its post only
 // type, as good till cancel, which reads as post only, as SubmitOrder reports it
 func spotTimeInForce(t order.Type, tif order.TimeInForce) order.TimeInForce {
@@ -627,6 +641,7 @@ func (e *Exchange) GetHistoricTrades(ctx context.Context, p currency.Pair, a ass
 
 var (
 	errAmbiguousOrderListID       = errors.New("ID names both an order and an order list")
+	errFetchingOrderList          = errors.New("error fetching order list")
 	errOrderListIDRequiresOCOType = errors.New("an order list ID pages order lists, which only the OCO type lists")
 	errTriggerPriceRequired       = errors.New("trigger price is required")
 	errTradeFeeNotFound           = errors.New("trade fee not found")
@@ -674,6 +689,19 @@ func orderSideString(side order.Side) (Side, error) {
 		return SideSell, nil
 	default:
 		return "", fmt.Errorf("%w: %s", order.ErrSideIsInvalid, side)
+	}
+}
+
+// listedSide returns the side to filter Binance.US's orders by, which it lists as buys and sells: a buy for a long side,
+// such as order.Bid, and a sell for a short one
+func listedSide(side order.Side) order.Side {
+	switch {
+	case side.IsLong():
+		return order.Buy
+	case side.IsShort():
+		return order.Sell
+	default:
+		return side
 	}
 }
 
@@ -1042,7 +1070,8 @@ func (e *Exchange) ModifyOrder(context.Context, *order.Modify) (*order.ModifyRes
 
 // CancelOrder cancels an order by its order ID or client order ID, or an OCO order list by its order list ID, tagged as
 // an order list's, or list client order ID. A request without a type, as the RPC server and order manager send, with an
-// untagged ID is cancelled as the pair's order or OCO order list with it, as untaggedOrderList finds
+// untagged ID is cancelled as the pair's order or OCO order list with it, as untaggedOrderList finds. When the order
+// list lookup fails, the ID is tried as an order's
 func (e *Exchange) CancelOrder(ctx context.Context, o *order.Cancel) error {
 	if err := o.Validate(o.PairAssetRequired()); err != nil {
 		return err
@@ -1070,9 +1099,10 @@ func (e *Exchange) CancelOrder(ctx context.Context, o *order.Cancel) error {
 	if o.Type == order.OCO {
 		return cancelList(untaggedID(orderID), o.ClientOrderID)
 	}
+	var lookupErr error
 	if isUntypedRequest(o.Type) {
 		list, err := e.untaggedOrderList(ctx, o.Pair, orderID, o.ClientOrderID)
-		if err != nil {
+		if err != nil && !errors.Is(err, errFetchingOrderList) {
 			return err
 		}
 		if list != nil {
@@ -1081,9 +1111,15 @@ func (e *Exchange) CancelOrder(ctx context.Context, o *order.Cancel) error {
 			}
 			return nil
 		}
+		lookupErr = err
 	}
 	_, err = e.cancelExistingOrder(ctx, &CancelOrderRequest{Symbol: o.Pair, OrderID: orderID, OriginalClientOrderID: o.ClientOrderID}, e.overWebsocketAPI(ctx, orderID != 0, o.ClientOrderID != ""))
-	return cancelError(err)
+	err = cancelError(err)
+	if lookupErr != nil && errors.Is(err, order.ErrOrderNotFound) {
+		// The ID may name an order list, which could not be looked up
+		return lookupErr
+	}
+	return err
 }
 
 // isUntypedRequest reports whether a cancellation names no order type, as the RPC server's and the order manager's do,
@@ -1252,7 +1288,8 @@ func cancelAllPairError(p currency.Pair, err error) error {
 
 // GetOrderInfo returns an order's details. An order list ID is looked up as an OCO order list's. Binance.US numbers order
 // lists apart from orders and callers can hold its order list IDs, so an untagged ID is looked up as both, and
-// errAmbiguousOrderListID is returned when pair has both
+// errAmbiguousOrderListID is returned when both are found. An order found is returned even when the order list lookup
+// fails
 func (e *Exchange) GetOrderInfo(ctx context.Context, orderID string, pair currency.Pair, a asset.Item) (*order.Detail, error) {
 	if pair.IsEmpty() {
 		return nil, currency.ErrCurrencyPairEmpty
@@ -1283,7 +1320,7 @@ func (e *Exchange) GetOrderInfo(ctx context.Context, orderID string, pair curren
 	}
 	list, listErr := e.spotOrderList(ctx, untaggedID(id), "", pair, queryOrderListRate)
 	switch {
-	case listErr != nil && !errors.Is(listErr, order.ErrOrderNotFound):
+	case orderErr != nil && listErr != nil && !errors.Is(listErr, order.ErrOrderNotFound):
 		return nil, listErr
 	case listErr == nil && orderErr == nil:
 		return nil, fmt.Errorf("%w: %s on %s %s; look the order list up as %s", errAmbiguousOrderListID, orderID, asset.Spot, pair, formatOrderListID(list.OrderListID))
@@ -1310,7 +1347,7 @@ func (e *Exchange) spotOrder(ctx context.Context, pair currency.Pair, orderID ui
 func (e *Exchange) spotOrderList(ctx context.Context, orderListID *uint64, listClientOrderID string, pair currency.Pair, f request.EndpointLimit) (*OneCancelsTheOtherOrderResponse, error) {
 	list, err := e.getOneCancelsTheOtherOrders(ctx, &QueryOrderListRequest{OrderListID: orderListID, OriginalClientOrderID: listClientOrderID}, f, e.overWebsocketAPI(ctx, orderListID != nil, listClientOrderID != ""))
 	if err != nil {
-		return nil, cancelError(fmt.Errorf("error fetching order list: %w", err))
+		return nil, cancelError(fmt.Errorf("%w: %w", errFetchingOrderList, err))
 	}
 	formatted, err := e.FormatSymbol(pair, asset.Spot)
 	if err != nil {
@@ -1421,6 +1458,7 @@ func setFilledCost(d *order.Detail, cumulativeQuote, executed types.Number) {
 // returned as the error
 func (e *Exchange) spotOrderDetail(o *TradeOrderResponse, pair currency.Pair) (order.Detail, error) {
 	vars, err := spotOrderVars(o.Side, o.Status, o.Type, o.TimeInForce)
+	vars.orderType = trailingOrderType(vars.orderType, o.TrailingDeltaInBasisPoints)
 	d := order.Detail{
 		TimeInForce:     spotTimeInForce(vars.orderType, vars.timeInForce),
 		Price:           o.Price.Float64(),
@@ -1468,6 +1506,8 @@ func (e *Exchange) GetActiveOrders(ctx context.Context, req *order.MultiOrderReq
 	if ctx, err = e.contextWithCredentials(ctx); err != nil {
 		return nil, err
 	}
+	filter := *req
+	filter.Side = listedSide(req.Side)
 	useWebsocket := e.canUseWebsocketAPIForOrders(ctx)
 	everyPair := len(req.Pairs) == 0 || (len(req.Pairs) == 1 && req.Pairs[0].IsEmpty())
 	var orders []order.Detail
@@ -1482,7 +1522,7 @@ func (e *Exchange) GetActiveOrders(ctx context.Context, req *order.MultiOrderReq
 			}
 		}
 		orders = e.appendOrderLists(orders, lists, requested)
-		return e.filterOrders(req, orders), nil
+		return e.filterOrders(&filter, orders), nil
 	}
 	pairs := req.Pairs
 	if len(pairs) == 0 || len(pairs) >= openOrdersAllSymbolsFrom {
@@ -1505,7 +1545,7 @@ func (e *Exchange) GetActiveOrders(ctx context.Context, req *order.MultiOrderReq
 			})
 		}
 	}
-	return e.filterOrders(req, orders), nil
+	return e.filterOrders(&filter, orders), nil
 }
 
 // requestedPairsBySymbol returns the requested pairs by their symbols, so a listing of every symbol's orders can give an
@@ -1566,12 +1606,15 @@ func (e *Exchange) appendOrderLists(orders []order.Detail, lists []OneCancelsThe
 }
 
 // filterOrders applies req's filters to orders. A bare Stop or TakeProfit type also covers the limit and market forms
-// Binance.US's stop and take profit orders read back as, since SubmitOrder places a bare type as one of them
+// Binance.US's stop and take profit orders read back as, since SubmitOrder places a bare type as one of them. A bare
+// Stop type covers trailing stops too
 func (e *Exchange) filterOrders(req *order.MultiOrderRequest, orders []order.Detail) order.FilteredOrders {
 	if req.Type != order.Stop && req.Type != order.TakeProfit {
 		return req.Filter(e.Name, orders)
 	}
-	orders = slices.DeleteFunc(slices.Clone(orders), func(d order.Detail) bool { return d.Type&req.Type != req.Type })
+	orders = slices.DeleteFunc(slices.Clone(orders), func(d order.Detail) bool {
+		return !d.Type.Is(req.Type) && (req.Type != order.Stop || !d.Type.Is(order.TrailingStop))
+	})
 	anyType := *req
 	anyType.Type = order.AnyType
 	return anyType.Filter(e.Name, orders)
@@ -1613,7 +1656,7 @@ func (e *Exchange) GetOrderHistory(ctx context.Context, req *order.MultiOrderReq
 	// Binance.US, or pagedOrderHistory from an order ID, has applied the window by the time the orders are filtered.
 	// Binance.US may go by when an order was last updated rather than by its Date, so applying the window again could
 	// drop orders it returned
-	filter := &order.MultiOrderRequest{Pairs: req.Pairs, Side: req.Side, Type: req.Type}
+	filter := &order.MultiOrderRequest{Pairs: req.Pairs, Side: listedSide(req.Side), Type: req.Type}
 	var orders []order.Detail
 	if req.Type == order.OCO {
 		requested, err := e.requestedPairsBySymbol(req.Pairs)
@@ -2156,27 +2199,15 @@ func (e *Exchange) GetDepositAddress(ctx context.Context, cryptocurrency currenc
 }
 
 // WithdrawCryptocurrencyFunds returns a withdrawal ID when a withdrawal is submitted. Binance.US requires the network,
-// so a request without a chain is sent on the coin's default network
+// and an address can be valid on several, so a request without a chain is refused
 func (e *Exchange) WithdrawCryptocurrencyFunds(ctx context.Context, withdrawRequest *withdraw.Request) (*withdraw.ExchangeResponse, error) {
 	if err := withdrawRequest.Validate(); err != nil {
 		return nil, err
 	}
-	ctx, err := e.contextWithCredentials(ctx)
-	if err != nil {
-		return nil, err
-	}
-	network := withdrawRequest.Crypto.Chain
-	if network == "" {
-		coinNetwork, err := e.defaultNetwork(ctx, withdrawRequest.Currency)
-		if err != nil {
-			return nil, err
-		}
-		network = coinNetwork.Network
-	}
 	resp, err := e.WithdrawCrypto(ctx, &WithdrawRequest{
 		Coin:            withdrawRequest.Currency,
 		WithdrawOrderID: withdrawRequest.ClientOrderID,
-		Network:         network,
+		Network:         withdrawRequest.Crypto.Chain,
 		Address:         withdrawRequest.Crypto.Address,
 		AddressTag:      withdrawRequest.Crypto.AddressTag,
 		Amount:          withdrawRequest.Amount,

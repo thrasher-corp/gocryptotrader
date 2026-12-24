@@ -618,6 +618,7 @@ func (e *Exchange) processExecutionReport(ctx context.Context, event []byte) err
 	if err != nil {
 		return e.Websocket.DataHandler.Send(ctx, order.ClassificationError{Exchange: e.Name, OrderID: orderID, Err: err})
 	}
+	oType = trailingOrderType(oType, resp.TrailingDeltaInBasisPoints)
 	side, err := order.StringToOrderSide(string(resp.Side))
 	if err != nil {
 		return e.Websocket.DataHandler.Send(ctx, order.ClassificationError{Exchange: e.Name, OrderID: orderID, Err: err})
@@ -661,7 +662,8 @@ func (e *Exchange) processExecutionReport(ctx context.Context, event []byte) err
 		TimeInForce:          spotTimeInForce(oType, tif),
 	}
 	if resp.CurrentExecutionType == "TRADE" {
-		// The commission is the trade's alone, so it is reported with the trade rather than as the order's fee
+		// An order event's fee is its trade's commission: see docs/WS_ORDER_EVENTS.md
+		detail.Fee = resp.CommissionAmount.Float64()
 		detail.Trades = []order.TradeHistory{{
 			Price:     resp.LastExecutedPrice.Float64(),
 			Amount:    resp.LastExecutedQuantity.Float64(),

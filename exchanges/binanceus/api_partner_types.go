@@ -18,7 +18,7 @@ type UserEligibilityResponse struct {
 // RebateHistoryRequest holds the parameters of a rebate history query
 type RebateHistoryRequest struct {
 	PartnerID string    // The API partner's 8 character ID
-	StartTime time.Time // 7 days before EndTime when zero
+	StartTime time.Time // 7 days ago when zero
 	EndTime   time.Time // Now when zero
 	Limit     uint64    // 100 when zero, at most 1000
 	Page      uint64

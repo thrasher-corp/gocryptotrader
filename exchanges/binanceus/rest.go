@@ -265,6 +265,7 @@ var errorCodeToErrorMap = map[int64]error{
 	-1002: request.ErrAuthRequestFailed,
 	-1121: currency.ErrPairNotFound,
 	-2013: order.ErrOrderNotFound,
+	-2018: order.ErrOrderNotFound, // For an order list on Binance's Spot Testnet; Binance.US doesn't document it
 }
 
 // setTimeRangeParams validates a query's time range and sets its bounds in milliseconds. An unset bound is left out, so

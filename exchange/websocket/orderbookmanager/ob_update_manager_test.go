@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -19,7 +18,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchange/stream"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/orderbook"
-	gctlog "github.com/thrasher-corp/gocryptotrader/log"
+	"github.com/thrasher-corp/gocryptotrader/internal/testing/logtest"
 )
 
 func newTestParams() UpdateManagerParams {
@@ -642,10 +641,7 @@ func TestApplyFirstUpdate(t *testing.T) {
 }
 
 func TestLogLastUpdateIDError(t *testing.T) {
-	// Not parallel: the log hook and log config are process-wide
-	logged := captureLogs(t)
-	headers := gctlog.GenDefaultSettings().AdvancedSettings.Headers
-	warn, errorHeader := headers.Warn, headers.Error
+	logged := logtest.Capture(t) // Not parallel: the captured logger is process-wide
 	for _, tc := range []struct {
 		name        string
 		state       cacheState
@@ -654,13 +650,13 @@ func TestLogLastUpdateIDError(t *testing.T) {
 		header      string
 	}{
 		{name: "synchronised book invalidated", state: cacheStateSynced, invalidated: true},
-		{name: "synchronised book invalidated when verbose", state: cacheStateSynced, invalidated: true, verbose: true, header: warn},
+		{name: "synchronised book invalidated when verbose", state: cacheStateSynced, invalidated: true, verbose: true, header: "[WARN]"},
 		{name: "loaded snapshot invalidated", state: cacheStateSnapshotLoaded, invalidated: true},
-		{name: "loaded snapshot invalidated when verbose", state: cacheStateSnapshotLoaded, invalidated: true, verbose: true, header: warn},
-		{name: "synchronised book missing", state: cacheStateSynced, header: errorHeader},
-		{name: "synchronised book missing when verbose", state: cacheStateSynced, verbose: true, header: errorHeader},
-		{name: "loaded snapshot missing", state: cacheStateSnapshotLoaded, header: errorHeader},
-		{name: "loaded snapshot missing when verbose", state: cacheStateSnapshotLoaded, verbose: true, header: errorHeader},
+		{name: "loaded snapshot invalidated when verbose", state: cacheStateSnapshotLoaded, invalidated: true, verbose: true, header: "[WARN]"},
+		{name: "synchronised book missing", state: cacheStateSynced, header: "[ERROR]"},
+		{name: "synchronised book missing when verbose", state: cacheStateSynced, verbose: true, header: "[ERROR]"},
+		{name: "loaded snapshot missing", state: cacheStateSnapshotLoaded, header: "[ERROR]"},
+		{name: "loaded snapshot missing when verbose", state: cacheStateSnapshotLoaded, verbose: true, header: "[ERROR]"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			name, p := t.Name(), currency.NewBTCUSDT()
@@ -684,7 +680,9 @@ func TestLogLastUpdateIDError(t *testing.T) {
 			cache.m.Lock()
 			cache.state = tc.state
 			cache.m.Unlock()
-			logged()
+			_, cause := ob.LastUpdateID(p, asset.Spot)
+			require.Error(t, cause, "LastUpdateID must error for a book that is not valid")
+			before := len(logged())
 			// A cancelled context stops the snapshot fetch the invalidation starts
 			ctx, cancel := context.WithCancel(t.Context())
 			cancel()
@@ -694,19 +692,16 @@ func TestLogLastUpdateIDError(t *testing.T) {
 			} else {
 				require.ErrorIs(t, err, orderbook.ErrDepthNotFound, "ProcessOrderbookUpdate must error for a book never loaded")
 			}
-			// The synchronisation the update starts logs its own failure once the cancelled context stops it
-			var failures []logLine
-			for _, line := range logged() {
-				if strings.Contains(line.message, name+" websocket orderbook manager: failed to sync orderbook") && !strings.Contains(line.message, context.Canceled.Error()) {
-					failures = append(failures, line)
-				}
-			}
+			lines := logged()[before:]
 			if tc.header == "" {
-				assert.Empty(t, failures, "a book invalidated meanwhile should not be logged unless verbose")
+				assert.Empty(t, lines, "a book invalidated meanwhile should not be logged unless verbose")
 				return
 			}
-			require.Len(t, failures, 1, "the book's failed update ID must be logged once")
-			assert.Equal(t, tc.header, failures[0].header, "the book's failed update ID should be logged at its level")
+			assert.Equal(t, []logtest.Line{{
+				Header:    tc.header,
+				SubLogger: "EXCHANGE",
+				Message:   fmt.Sprintf("%s websocket orderbook manager: failed to sync orderbook for %s %s: %s", name, p, asset.Spot, cause),
+			}}, lines, "the book's failed update ID should be logged once, at its level")
 		})
 	}
 }

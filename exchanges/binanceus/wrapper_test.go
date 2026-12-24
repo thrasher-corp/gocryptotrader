@@ -3,7 +3,6 @@ package binanceus
 import (
 	"cmp"
 	"context"
-	"fmt"
 	"maps"
 	"math"
 	"net/http"
@@ -45,9 +44,9 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/ticker"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/trade"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
+	"github.com/thrasher-corp/gocryptotrader/internal/testing/logtest"
 	"github.com/thrasher-corp/gocryptotrader/internal/testing/standin"
 	testutils "github.com/thrasher-corp/gocryptotrader/internal/testing/utils"
-	"github.com/thrasher-corp/gocryptotrader/log"
 	"github.com/thrasher-corp/gocryptotrader/portfolio/withdraw"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
@@ -84,11 +83,13 @@ func reply(t *testing.T, exp url.Values, body string) http.HandlerFunc {
 
 // connectWebsocketAPI connects ex to a local WebSocket API server and lets it send requests with credentials there. The
 // server answers each method with its result in results and fails the test when sent another, while ex keeps its REST
-// routes, so that a request over the wrong transport fails the test too
-func connectWebsocketAPI(t *testing.T, ex *Exchange, results map[string]string) {
+// routes, so that a request over the wrong transport fails the test too. It returns the count of the server's requests
+func connectWebsocketAPI(t *testing.T, ex *Exchange, results map[string]string) *atomic.Int32 {
 	t.Helper()
+	requests := new(atomic.Int32)
 	useMockWebsocket(t, ex, ex.websocketAPIConnectionSetup(ex.Config), func(tb testing.TB, msg []byte, w *gws.Conn) error {
 		tb.Helper()
+		requests.Add(1)
 		var req WebsocketAPIRequest
 		require.NoError(tb, json.Unmarshal(msg, &req), "request must decode")
 		result, ok := results[req.Method]
@@ -97,6 +98,7 @@ func connectWebsocketAPI(t *testing.T, ex *Exchange, results map[string]string) 
 	})
 	require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
 	ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+	return requests
 }
 
 // assertOneAccount checks that call makes every request, which replies answers in turn, for the account it began with
@@ -883,6 +885,22 @@ func TestStringToSpotOrderType(t *testing.T) {
 	}
 	_, err := stringToSpotOrderType("UNKNOWN")
 	assert.ErrorIs(t, err, order.ErrUnrecognisedOrderType, "stringToSpotOrderType should reject an unknown type")
+}
+
+func TestTrailingOrderType(t *testing.T) {
+	t.Parallel()
+	for orderType, exp := range map[order.Type]order.Type{
+		order.StopMarket:       order.TrailingStop,
+		order.StopLimit:        order.TrailingStopLimit,
+		order.TakeProfitMarket: order.TakeProfitMarket,
+		order.TakeProfitLimit:  order.TakeProfitLimit,
+	} {
+		t.Run(orderType.String(), func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, exp, trailingOrderType(orderType, 1), "trailingOrderType should return the type of an order with a trailing delta")
+			assert.Equal(t, orderType, trailingOrderType(orderType, 0), "trailingOrderType should keep the type of an order without one")
+		})
+	}
 }
 
 func TestSpotTimeInForce(t *testing.T) {
@@ -2434,22 +2452,12 @@ func TestContextWithCredentials(t *testing.T) {
 }
 
 func TestLogOrderIssue(t *testing.T) {
-	// Not parallel: the log hook is process-wide
-	var logged atomic.Value
-	log.SetCustomLogHook(func(_, _ string, a ...any) bool {
-		line := fmt.Sprint(a...)
-		if !strings.HasPrefix(line, t.Name()) {
-			return false
-		}
-		logged.Store(line)
-		return true
-	})
-	t.Cleanup(func() { log.SetCustomLogHook(nil) })
-
+	logged := logtest.Capture(t) // Not parallel: the captured logger is process-wide
 	ex := new(Exchange)
 	ex.Name = t.Name()
 	ex.logOrderIssue("1", errUnknownOrderStatus)
-	assert.Equal(t, "TestLogOrderIssue spot order 1: "+errUnknownOrderStatus.Error(), logged.Load(), "logOrderIssue should log the issue with its exchange and order")
+	exp := logtest.Line{Header: "[WARN]", SubLogger: "EXCHANGE", Message: "TestLogOrderIssue spot order 1: " + errUnknownOrderStatus.Error()}
+	assert.Equal(t, []logtest.Line{exp}, logged(), "logOrderIssue should log the issue with its exchange and order")
 }
 
 func TestOrderSideString(t *testing.T) {
@@ -2464,6 +2472,20 @@ func TestOrderSideString(t *testing.T) {
 	}
 	_, err := orderSideString(order.UnknownSide)
 	assert.ErrorIs(t, err, order.ErrSideIsInvalid, "orderSideString should reject an unknown side")
+}
+
+func TestListedSide(t *testing.T) {
+	t.Parallel()
+	for side, exp := range map[order.Side]order.Side{
+		order.Buy: order.Buy, order.Bid: order.Buy, order.Long: order.Buy,
+		order.Sell: order.Sell, order.Ask: order.Sell, order.Short: order.Sell,
+		order.AnySide: order.AnySide, order.ClosePosition: order.ClosePosition,
+	} {
+		t.Run(side.String(), func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, exp, listedSide(side), "listedSide should map long sides to Buy and short sides to Sell and preserve other values")
+		})
+	}
 }
 
 func TestResolveTriggerOrderType(t *testing.T) {
@@ -3405,8 +3427,89 @@ func TestCancelOrder(t *testing.T) {
 	assert.ErrorIs(t, err, errAPIResponse, "CancelOrder should return the order list cancellation's error")
 	assert.ErrorContains(t, err, "error cancelling order list", "CancelOrder should say the order list was not cancelled")
 
-	lookupFails := routedTestExchange(t, map[string]http.HandlerFunc{"GET /api/v3/orderList": replyError(t, -1000, "An unknown error occurred while processing the request.")})
-	assert.ErrorIs(t, lookupFails.CancelOrder(t.Context(), &untypedList), errAPIResponse, "CancelOrder should return the order list lookup's error")
+	lookupFails := routedTestExchange(t, map[string]http.HandlerFunc{
+		"GET /api/v3/orderList": replyError(t, -1000, "An unknown error occurred while processing the request."),
+		"DELETE /api/v3/order":  replyError(t, -2011, "Unknown order sent."),
+	})
+	err = lookupFails.CancelOrder(t.Context(), &untypedList)
+	require.ErrorIs(t, err, errFetchingOrderList, "CancelOrder must say the order list lookup failed when no order has the ID")
+	assert.ErrorIs(t, err, errAPIResponse, "CancelOrder should return the order list lookup's error")
+	assert.NotErrorIs(t, err, order.ErrOrderNotFound, "CancelOrder should not report an ID as not found when its order list lookup fails")
+
+	byClientID := cancel
+	byClientID.ClientOrderID, byClientID.Type = "L", order.AnyType
+	byBothIDs := untypedList
+	byBothIDs.ClientOrderID = "L"
+	for _, tc := range []struct {
+		name      string
+		cancel    order.Cancel
+		routes    map[string]http.HandlerFunc
+		websocket map[string]string
+		err       error
+	}{
+		{name: "an order whose order list lookup finds none", cancel: untypedList, routes: map[string]http.HandlerFunc{
+			"GET /api/v3/orderList": replyError(t, -2018, "Order list does not exist."),
+			"DELETE /api/v3/order":  reply(t, url.Values{"symbol": {"BTCUSDT"}, "orderId": {"9"}}, `{"orderId":9,"status":"CANCELED"}`),
+		}},
+		{name: "an order whose order list lookup fails", cancel: untypedList, routes: map[string]http.HandlerFunc{
+			"GET /api/v3/orderList": replyError(t, -1000, "An unknown error occurred while processing the request."),
+			"DELETE /api/v3/order":  reply(t, url.Values{"symbol": {"BTCUSDT"}, "orderId": {"9"}}, `{"orderId":9,"status":"CANCELED"}`),
+		}},
+		{name: "an order whose order list lookup over the WebSocket API fails", cancel: untypedList, websocket: map[string]string{
+			"orderList.status": "null", "order.cancel": `{"orderId":9,"status":"CANCELED"}`,
+		}},
+		{name: "an order named by its client order ID, whose order list lookup fails", cancel: byClientID, routes: map[string]http.HandlerFunc{
+			"GET /api/v3/orderList": replyError(t, -1000, "An unknown error occurred while processing the request."),
+			"DELETE /api/v3/order":  reply(t, url.Values{"symbol": {"BTCUSDT"}, "origClientOrderId": {"L"}}, `{"orderId":9,"status":"CANCELED"}`),
+		}},
+		{name: "an order named by both IDs, over REST though the WebSocket API is connected", cancel: byBothIDs, websocket: map[string]string{}, routes: map[string]http.HandlerFunc{
+			"GET /api/v3/orderList": replyError(t, -1000, "An unknown error occurred while processing the request."),
+			"DELETE /api/v3/order":  reply(t, url.Values{"symbol": {"BTCUSDT"}, "orderId": {"9"}, "origClientOrderId": {"L"}}, `{"orderId":9,"status":"CANCELED"}`),
+		}},
+		{name: "an order whose order list lookup and cancellation both fail", cancel: untypedList, routes: map[string]http.HandlerFunc{
+			"GET /api/v3/orderList": replyError(t, -1000, "An unknown error occurred while processing the request."),
+			"DELETE /api/v3/order":  replyError(t, -1121, "Invalid symbol."),
+		}, err: currency.ErrPairNotFound},
+		{name: "an order whose order list lookup returns nothing and whose cancellation is refused", cancel: untypedList, routes: map[string]http.HandlerFunc{
+			"GET /api/v3/orderList": reply(t, nil, "null"),
+			"DELETE /api/v3/order":  replyError(t, -2011, "This action is disabled on this account."),
+		}, err: errAPIResponse},
+		{name: "an OCO whose ID no order list has", cancel: ocoTyped, routes: map[string]http.HandlerFunc{
+			"DELETE /api/v3/orderList": replyError(t, -2011, "Order list does not exist."),
+		}, err: order.ErrOrderNotFound},
+		{name: "an order list named by its client order ID", cancel: byClientID, routes: map[string]http.HandlerFunc{
+			"GET /api/v3/orderList":    reply(t, url.Values{"origClientOrderId": {"L"}}, listBody),
+			"GET /api/v3/order":        replyError(t, -2013, "Order does not exist."),
+			"DELETE /api/v3/orderList": reply(t, url.Values{"symbol": {"BTCUSDT"}, "orderListId": {"9"}}, listBody),
+		}},
+		{name: "an ID both an order and an order list have", cancel: untypedList, routes: map[string]http.HandlerFunc{
+			"GET /api/v3/orderList": reply(t, nil, listBody),
+			"GET /api/v3/order":     reply(t, nil, `{"orderId":9,"symbol":"BTCUSDT","status":"NEW"}`),
+		}, err: errAmbiguousOrderListID},
+		{name: "an order list found, but its ID's order lookup fails", cancel: untypedList, routes: map[string]http.HandlerFunc{
+			"GET /api/v3/orderList": reply(t, nil, listBody),
+			"GET /api/v3/order":     replyError(t, -1000, "An unknown error occurred while processing the request."),
+		}, err: errAPIResponse},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var overREST atomic.Int32
+			for route, handler := range tc.routes {
+				tc.routes[route] = func(w http.ResponseWriter, r *http.Request) {
+					overREST.Add(1)
+					handler(w, r)
+				}
+			}
+			ex := routedTestExchange(t, tc.routes)
+			overWebsocket := new(atomic.Int32)
+			if tc.websocket != nil {
+				overWebsocket = connectWebsocketAPI(t, ex, tc.websocket)
+			}
+			assert.ErrorIs(t, ex.CancelOrder(t.Context(), &tc.cancel), tc.err, "CancelOrder should return the expected error")
+			assert.Equal(t, len(tc.routes), int(overREST.Load()), "CancelOrder should make the expected number of REST requests")
+			assert.Equal(t, len(tc.websocket), int(overWebsocket.Load()), "CancelOrder should make the expected number of WebSocket API requests")
+		})
+	}
 
 	t.Run("every request is made for one account", func(t *testing.T) {
 		t.Parallel()
@@ -3481,6 +3584,7 @@ func TestUntaggedOrderList(t *testing.T) {
 	listLookupFails := routedTestExchange(t, map[string]http.HandlerFunc{"GET /api/v3/orderList": replyError(t, -1000, "An unknown error occurred while processing the request.")})
 	_, err = listLookupFails.untaggedOrderList(t.Context(), currency.NewBTCUSDT(), 5, "")
 	assert.ErrorIs(t, err, errAPIResponse, "untaggedOrderList should return the order list lookup's error")
+	assert.ErrorIs(t, err, errFetchingOrderList, "untaggedOrderList should say the order list lookup failed")
 }
 
 func TestUntaggedID(t *testing.T) {
@@ -3693,7 +3797,53 @@ func TestGetOrderInfo(t *testing.T) {
 		"GET /api/v3/orderList": replyError(t, -1000, "An unknown error occurred while processing the request."),
 	})
 	_, err = listFails.GetOrderInfo(t.Context(), "5", currency.NewBTCUSDT(), asset.Spot)
+	require.ErrorIs(t, err, errFetchingOrderList, "GetOrderInfo must say the order list lookup failed when no order has the ID")
 	assert.ErrorIs(t, err, errAPIResponse, "GetOrderInfo should return the order list lookup's error")
+	assert.NotErrorIs(t, err, order.ErrOrderNotFound, "GetOrderInfo should not report an ID as not found when its order list lookup fails")
+
+	t.Run("an ID no order has, whose order list lookup returns nothing", func(t *testing.T) {
+		t.Parallel()
+		ex := routedTestExchange(t, map[string]http.HandlerFunc{
+			"GET /api/v3/order":     replyError(t, -2013, "Order does not exist."),
+			"GET /api/v3/orderList": reply(t, nil, "null"),
+		})
+		_, err := ex.GetOrderInfo(t.Context(), "5", currency.NewBTCUSDT(), asset.Spot)
+		require.ErrorIs(t, err, errFetchingOrderList, "GetOrderInfo must say the order list lookup failed when no order has the ID")
+		assert.ErrorIs(t, err, common.ErrNoResponse, "GetOrderInfo should return the order list lookup's error")
+		assert.NotErrorIs(t, err, order.ErrOrderNotFound, "GetOrderInfo should not report an ID as not found when its order list lookup returns nothing")
+	})
+
+	for _, tc := range []struct {
+		name      string
+		routes    map[string]http.HandlerFunc
+		websocket map[string]string
+	}{
+		{name: "an order whose order list lookup finds none", routes: map[string]http.HandlerFunc{
+			"GET /api/v3/order":     reply(t, nil, orderBody),
+			"GET /api/v3/orderList": replyError(t, -2018, "Order list does not exist."),
+		}},
+		{name: "an order whose order list lookup fails", routes: map[string]http.HandlerFunc{
+			"GET /api/v3/order":     reply(t, nil, orderBody),
+			"GET /api/v3/orderList": replyError(t, -1000, "An unknown error occurred while processing the request."),
+		}},
+		{name: "an order whose order list lookup over the WebSocket API fails", websocket: map[string]string{
+			"order.status": orderBody, "orderList.status": "null",
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := routedTestExchange(t, tc.routes)
+			overWebsocket := new(atomic.Int32)
+			if tc.websocket != nil {
+				overWebsocket = connectWebsocketAPI(t, ex, tc.websocket)
+			}
+			d, err := ex.GetOrderInfo(t.Context(), "5", currency.NewBTCUSDT(), asset.Spot)
+			require.NoError(t, err, "GetOrderInfo must not error for an order it found")
+			assert.Equal(t, "5", d.OrderID, "GetOrderInfo should return the order")
+			assert.Equal(t, order.PartiallyFilled, d.Status, "GetOrderInfo should return the order's status")
+			assert.Equal(t, len(tc.websocket), int(overWebsocket.Load()), "GetOrderInfo should make the expected number of WebSocket API requests")
+		})
+	}
 
 	unconvertible := routedTestExchange(t, map[string]http.HandlerFunc{
 		"GET /api/v3/order":     reply(t, nil, strings.Replace(orderBody, `"status":"PARTIALLY_FILLED"`, `"status":"UNKNOWN"`, 1)),
@@ -3874,6 +4024,24 @@ func TestSpotOrderDetail(t *testing.T) {
 			Date: time.UnixMilli(1794466395184), LastUpdated: time.UnixMilli(1794466395186), Pair: currency.NewBTCUSDT(),
 		}, d, "spotOrderDetail should convert a stop limit sell's trigger price, side, time in force, remaining amount and average price")
 	})
+
+	for name, tc := range map[string]struct {
+		reply string
+		exp   order.Type
+	}{
+		"a trailing stop not yet tracking the price": {exp: order.TrailingStop, reply: `{"orderId":9,"origQty":"0.001","status":"NEW","timeInForce":"GTC","type":"STOP_LOSS","side":"SELL","stopPrice":"0.0","trailingDelta":1,"trailingTime":-1}`},
+		"a trailing stop limit tracking the price":   {exp: order.TrailingStopLimit, reply: `{"orderId":9,"price":"59000","origQty":"0.001","status":"NEW","timeInForce":"GTC","type":"STOP_LOSS_LIMIT","side":"SELL","stopPrice":"60000","trailingDelta":1024,"trailingTime":1661236190512}`},
+		"a trailing stop limit buy once filled":      {exp: order.TrailingStopLimit, reply: `{"orderId":9,"price":"61000","origQty":"0.001","executedQty":"0.001","cummulativeQuoteQty":"60.5","status":"FILLED","timeInForce":"GTC","type":"STOP_LOSS_LIMIT","side":"BUY","stopPrice":"60000","trailingDelta":1024,"trailingTime":1661236190512}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var trailing *TradeOrderResponse
+			require.NoError(t, json.Unmarshal([]byte(tc.reply), &trailing), "the order must decode")
+			d, err := ex.spotOrderDetail(trailing, currency.NewBTCUSDT())
+			require.NoError(t, err, "spotOrderDetail must not error")
+			assert.Equal(t, tc.exp, d.Type, "spotOrderDetail should report the order as a trailing stop")
+		})
+	}
 
 	t.Run("a quote sized market buy", func(t *testing.T) {
 		t.Parallel()
@@ -4152,6 +4320,63 @@ func TestGetActiveOrders(t *testing.T) {
 		require.Len(t, orders, 1, "GetActiveOrders must return the open orders of the requested side and type alone")
 		assert.Equal(t, "5", orders[0].OrderID, "GetActiveOrders should return the open order of the requested side and type")
 	})
+
+	for side, exp := range map[order.Side][]string{
+		order.Buy: {"5"}, order.Bid: {"5"}, order.Long: {"5"},
+		order.Sell: {"6"}, order.Ask: {"6"}, order.Short: {"6"},
+		order.AnySide: {"5", "6"},
+	} {
+		t.Run("open orders asked for as "+side.String(), func(t *testing.T) {
+			t.Parallel()
+			ex := routedTestExchange(t, map[string]http.HandlerFunc{
+				"GET /api/v3/openOrders": reply(t, url.Values{"symbol": {"BTCUSDT"}}, `[`+
+					`{"symbol":"BTCUSDT","orderId":4,"status":"NEW","type":"LIMIT","side":"BUY","time":1794300000000},`+
+					`{"symbol":"BTCUSDT","orderId":5,"status":"NEW","type":"LIMIT","side":"BUY","time":1794400000000},`+
+					`{"symbol":"BTCUSDT","orderId":6,"status":"NEW","type":"LIMIT","side":"SELL","time":1794400000001}]`),
+			})
+			req := &order.MultiOrderRequest{AssetType: asset.Spot, Side: side, Type: order.AnyType, Pairs: currency.Pairs{currency.NewBTCUSDT()}, StartTime: time.UnixMilli(1794380000000), EndTime: time.UnixMilli(1794466000000)}
+			orders, err := ex.GetActiveOrders(t.Context(), req)
+			require.NoError(t, err, "GetActiveOrders must not error")
+			ids := make([]string, len(orders))
+			for i := range orders {
+				ids[i] = orders[i].OrderID
+			}
+			assert.Equal(t, exp, ids, "GetActiveOrders should return the window's orders of the side asked for, whichever name it has")
+			assert.Equal(t, side, req.Side, "GetActiveOrders should leave the request's side as given")
+		})
+	}
+
+	t.Run("a bare stop asked for as a bid", func(t *testing.T) {
+		t.Parallel()
+		ex := routedTestExchange(t, map[string]http.HandlerFunc{
+			"GET /api/v3/openOrders": reply(t, url.Values{"symbol": {"BTCUSDT"}}, `[`+
+				`{"symbol":"BTCUSDT","orderId":5,"status":"NEW","type":"STOP_LOSS_LIMIT","side":"BUY"},`+
+				`{"symbol":"BTCUSDT","orderId":6,"status":"NEW","type":"STOP_LOSS_LIMIT","side":"SELL"},`+
+				`{"symbol":"BTCUSDT","orderId":7,"status":"NEW","type":"LIMIT","side":"BUY"}]`),
+		})
+		orders, err := ex.GetActiveOrders(t.Context(), &order.MultiOrderRequest{AssetType: asset.Spot, Side: order.Bid, Type: order.Stop, Pairs: currency.Pairs{currency.NewBTCUSDT()}})
+		require.NoError(t, err, "GetActiveOrders must not error")
+		require.Len(t, orders, 1, "GetActiveOrders must return only the buy stop")
+		assert.Equal(t, "5", orders[0].OrderID, "GetActiveOrders should match a bid to the buy stop")
+	})
+
+	for typ, exp := range map[order.Type]string{order.AnyType: "6", order.OCO: "list-6"} {
+		t.Run("every symbol's open "+typ.String()+" orders of a window", func(t *testing.T) {
+			t.Parallel()
+			ex := routedTestExchange(t, map[string]http.HandlerFunc{
+				"GET /api/v3/openOrders": reply(t, url.Values{}, `[`+
+					`{"symbol":"BTCUSDT","orderId":5,"status":"NEW","type":"LIMIT","side":"BUY","time":1794300000000},`+
+					`{"symbol":"ETHUSDT","orderId":6,"status":"NEW","type":"LIMIT","side":"BUY","time":1794400000000}]`),
+				"GET /api/v3/openOrderList": reply(t, url.Values{}, `[`+
+					`{"orderListId":5,"contingencyType":"OCO","listOrderStatus":"EXECUTING","symbol":"BTCUSDT","transactionTime":1794300000000},`+
+					`{"orderListId":6,"contingencyType":"OCO","listOrderStatus":"EXECUTING","symbol":"ETHUSDT","transactionTime":1794400000000}]`),
+			})
+			orders, err := ex.GetActiveOrders(t.Context(), &order.MultiOrderRequest{AssetType: asset.Spot, Side: order.AnySide, Type: typ, StartTime: time.UnixMilli(1794380000000), EndTime: time.UnixMilli(1794466000000)})
+			require.NoError(t, err, "GetActiveOrders must not error without pairs")
+			require.Len(t, orders, 1, "GetActiveOrders must return the window's order alone")
+			assert.Equal(t, exp, orders[0].OrderID, "GetActiveOrders should return the window's order")
+		})
+	}
 
 	t.Run("an open order of a requested pair the available pairs lack, among pairs enough to list every symbol", func(t *testing.T) {
 		t.Parallel()
@@ -4434,22 +4659,28 @@ func TestFilterOrders(t *testing.T) {
 		{Exchange: "test", OrderID: "10", Type: order.TakeProfitLimit, Side: order.Sell, AssetType: asset.Spot},
 		{Exchange: "test", OrderID: "11", Type: order.TakeProfitMarket, Side: order.Sell, AssetType: asset.Spot},
 		{Exchange: "test", OrderID: "12", Type: order.Market, Side: order.Sell, AssetType: asset.Spot},
+		{Exchange: "test", OrderID: "13", Type: order.TrailingStop, Side: order.Sell, AssetType: asset.Spot},
+		{Exchange: "test", OrderID: "14", Type: order.TrailingStopLimit, Side: order.Sell, AssetType: asset.Spot},
 	}
 	for _, tc := range []struct {
 		typ order.Type
 		exp []string
 	}{
-		{typ: order.Stop, exp: []string{"8", "9"}},
+		{typ: order.Stop, exp: []string{"8", "9", "13", "14"}},
+		{typ: order.StopLimit, exp: []string{"8"}},
+		{typ: order.StopMarket, exp: []string{"9"}},
+		{typ: order.TrailingStop, exp: []string{"13"}},
+		{typ: order.TrailingStopLimit, exp: []string{"14"}},
 		{typ: order.TakeProfit, exp: []string{"10", "11"}},
 	} {
-		t.Run("a bare "+tc.typ.String()+" type keeps its limit and market orders", func(t *testing.T) {
+		t.Run("a "+tc.typ.String()+" type keeps the orders it covers", func(t *testing.T) {
 			t.Parallel()
 			kept := ex.filterOrders(&order.MultiOrderRequest{AssetType: asset.Spot, Side: order.AnySide, Type: tc.typ}, forms)
 			ids := make([]string, len(kept))
 			for i := range kept {
 				ids[i] = kept[i].OrderID
 			}
-			assert.Equal(t, tc.exp, ids, "filterOrders should keep the limit and market orders of a bare type alone")
+			assert.Equal(t, tc.exp, ids, "filterOrders should keep only the orders the requested type covers")
 		})
 	}
 }
@@ -4509,6 +4740,31 @@ func TestGetOrderHistory(t *testing.T) {
 	require.NoError(t, err, "GetOrderHistory must not error for OCO order lists")
 	require.Len(t, orders, 2, "GetOrderHistory must return the window's order lists")
 	assert.Equal(t, []string{"list-9", "list-10"}, []string{orders[0].OrderID, orders[1].OrderID}, "GetOrderHistory should put the order lists in time order")
+
+	for side, exp := range map[order.Side][]string{
+		order.Buy: {"5"}, order.Bid: {"5"}, order.Long: {"5"},
+		order.Sell: {"6"}, order.Ask: {"6"}, order.Short: {"6"},
+		order.AnySide: {"5", "6"},
+	} {
+		t.Run("orders asked for as "+side.String(), func(t *testing.T) {
+			t.Parallel()
+			ex := routedTestExchange(t, map[string]http.HandlerFunc{
+				"GET /api/v3/allOrders": reply(t, nil, `[`+
+					`{"symbol":"BTCUSDT","orderId":5,"status":"FILLED","type":"LIMIT","side":"BUY","time":1794400000000},`+
+					`{"symbol":"BTCUSDT","orderId":6,"status":"FILLED","type":"LIMIT","side":"SELL","time":1794400000001}]`),
+			})
+			request := req
+			request.Side = side
+			orders, err := ex.GetOrderHistory(t.Context(), &request)
+			require.NoError(t, err, "GetOrderHistory must not error")
+			ids := make([]string, len(orders))
+			for i := range orders {
+				ids[i] = orders[i].OrderID
+			}
+			assert.Equal(t, exp, ids, "GetOrderHistory should return the window's orders of the side asked for, whichever name it has")
+			assert.Equal(t, side, request.Side, "GetOrderHistory should leave the request's side as given")
+		})
+	}
 
 	for _, typ := range []order.Type{order.AnyType, order.OCO} {
 		t.Run("an end alone is refused for "+typ.String(), func(t *testing.T) {
@@ -5510,22 +5766,24 @@ func TestWithdrawCryptocurrencyFunds(t *testing.T) {
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
 		skipUnlessLive(t, true, canManipulateRealOrders)
-		_, err := e.WithdrawCryptocurrencyFunds(t.Context(), &withdraw.Request{Exchange: e.Name, Currency: currency.BTC, Amount: 0.001, Type: withdraw.Crypto, Crypto: withdraw.CryptoRequest{Address: core.BitcoinDonationAddress}})
+		_, err := e.WithdrawCryptocurrencyFunds(t.Context(), &withdraw.Request{Exchange: e.Name, Currency: currency.BTC, Amount: 0.001, Type: withdraw.Crypto, Crypto: withdraw.CryptoRequest{Address: core.BitcoinDonationAddress, Chain: "BTC"}})
 		assert.NoError(t, err, "WithdrawCryptocurrencyFunds should not error")
 	})
 
 	var withdrawals atomic.Int32
 	ex := routedTestExchange(t, map[string]http.HandlerFunc{
-		"GET /sapi/v1/capital/config/getall": reply(t, nil, testCoinInfo),
 		"POST /sapi/v1/capital/withdraw/apply": func(w http.ResponseWriter, r *http.Request) {
 			withdrawals.Add(1)
-			q := signedQuery(t, r)
-			assert.Equal(t, "BTC", q.Get("network"), "a withdrawal without a chain should go on the coin's default network")
-			assert.Equal(t, "0.01", q.Get("amount"), "the amount should be sent in full")
+			assert.Equal(t, url.Values{
+				"coin": {"BTC"}, "network": {"BNB"}, "address": {core.BitcoinDonationAddress}, "addressTag": {"memo"}, "amount": {"0.01"}, "withdrawOrderId": {"mine"},
+			}, signedQuery(t, r), "a withdrawal should be sent as requested, on the network its chain names")
 			writeResponse(t, w, `{"id":"withdrawal-1"}`)
 		},
 	})
-	req := &withdraw.Request{Exchange: ex.Name, Currency: currency.BTC, Amount: 0.01, Type: withdraw.Crypto, Crypto: withdraw.CryptoRequest{Address: core.BitcoinDonationAddress}}
+	req := &withdraw.Request{
+		Exchange: ex.Name, Currency: currency.BTC, Amount: 0.01, Type: withdraw.Crypto, ClientOrderID: "mine",
+		Crypto: withdraw.CryptoRequest{Address: core.BitcoinDonationAddress, AddressTag: "memo", Chain: "BNB"},
+	}
 	resp, err := ex.WithdrawCryptocurrencyFunds(t.Context(), req)
 	require.NoError(t, err, "WithdrawCryptocurrencyFunds must not error")
 	assert.Equal(t, "withdrawal-1", resp.ID, "WithdrawCryptocurrencyFunds should return the withdrawal ID")
@@ -5533,10 +5791,17 @@ func TestWithdrawCryptocurrencyFunds(t *testing.T) {
 	_, err = ex.WithdrawCryptocurrencyFunds(t.Context(), &withdraw.Request{})
 	assert.Error(t, err, "WithdrawCryptocurrencyFunds should reject an invalid request")
 
+	t.Run("a request without a chain is refused", func(t *testing.T) {
+		t.Parallel()
+		noChain := &withdraw.Request{Exchange: ex.Name, Currency: currency.BTC, Amount: 0.01, Type: withdraw.Crypto, Crypto: withdraw.CryptoRequest{Address: core.BitcoinDonationAddress}}
+		_, err := routedTestExchange(t, nil).WithdrawCryptocurrencyFunds(t.Context(), noChain)
+		assert.ErrorIs(t, err, errNetworkRequired, "WithdrawCryptocurrencyFunds should not choose the network")
+	})
+
 	t.Run("every request is made for one account", func(t *testing.T) {
 		t.Parallel()
-		assertOneAccount(t, []string{testCoinInfo, `{"id":"withdrawal-1"}`}, func(ctx context.Context, ex *Exchange) error {
-			_, err := ex.WithdrawCryptocurrencyFunds(ctx, &withdraw.Request{Exchange: ex.Name, Currency: currency.BTC, Amount: 0.01, Type: withdraw.Crypto, Crypto: withdraw.CryptoRequest{Address: core.BitcoinDonationAddress}})
+		assertOneAccount(t, []string{`{"id":"withdrawal-1"}`}, func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.WithdrawCryptocurrencyFunds(ctx, &withdraw.Request{Exchange: ex.Name, Currency: currency.BTC, Amount: 0.01, Type: withdraw.Crypto, Crypto: withdraw.CryptoRequest{Address: core.BitcoinDonationAddress, Chain: "BTC"}})
 			return err
 		})
 	})

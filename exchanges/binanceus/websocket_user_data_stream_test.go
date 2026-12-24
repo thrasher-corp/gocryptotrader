@@ -1534,6 +1534,7 @@ func TestProcessExecutionReport(t *testing.T) {
 	assert.Equal(t, order.PostOnly, detail.TimeInForce, "a LIMIT_MAKER order should read as post only")
 	assert.Equal(t, 0.75, detail.RemainingAmount, "the remaining amount should be the unfilled quantity")
 	assert.Equal(t, 2.0, detail.AverageExecutedPrice, "the average price should be the quote amount over the quantity filled")
+	assert.Equal(t, 0.001, detail.Fee, "the order's fee should be the trade's commission")
 	assert.Equal(t, []order.TradeHistory{{
 		Price:     2,
 		Amount:    0.25,
@@ -1566,6 +1567,35 @@ func TestProcessExecutionReport(t *testing.T) {
 			assert.Equalf(t, exp, detail.Type, "a %s order should be relayed with its type", orderType)
 			assert.Equalf(t, 69900.0, detail.TriggerPrice, "a %s order should be relayed with its stop price", orderType)
 			assert.Emptyf(t, subscribed.Websocket.DataHandler.C, "a %s order should be relayed once", orderType)
+		})
+	}
+
+	for _, tc := range []struct {
+		wire, price string
+		trigger     float64
+		exp         order.Type
+	}{
+		{wire: "STOP_LOSS", price: "0", exp: order.TrailingStop},
+		{wire: "STOP_LOSS_LIMIT", price: "70000", trigger: 70001, exp: order.TrailingStopLimit},
+	} {
+		t.Run("a trailing "+tc.wire+" order", func(t *testing.T) {
+			t.Parallel()
+			subscribed := subscribedUserDataTestExchange(t)
+			report := func(execution string) *order.Detail {
+				t.Helper()
+				frame := `{"e":"executionReport","s":"BTCUSDT","S":"SELL","o":"` + tc.wire + `","f":"GTC","q":"1","p":"` + tc.price + `","P":"` + strconv.FormatFloat(tc.trigger, 'f', -1, 64) + `","d":4,"i":7,"T":1499405658800,"O":1499405658800,` + execution + `}`
+				require.NoError(t, subscribed.processExecutionReport(t.Context(), []byte(frame)), "processExecutionReport must not error for a trailing stop")
+				detail, ok := relayed(t, subscribed).(*order.Detail)
+				require.True(t, ok, "a trailing stop must be relayed as an order detail")
+				return detail
+			}
+			placed := report(`"x":"NEW","X":"NEW","l":"0","z":"0","L":"0","t":-1`)
+			assert.Equal(t, tc.exp, placed.Type, "a new trailing stop should be relayed with its type")
+			assert.Equal(t, tc.trigger, placed.TriggerPrice, "a new trailing stop should be relayed with the trigger price it has, if any")
+			filled := report(`"x":"TRADE","X":"FILLED","l":"1","z":"1","L":"70000","t":9`)
+			assert.Equal(t, tc.exp, filled.Type, "a filled trailing stop should be relayed with its type")
+			require.Len(t, filled.Trades, 1, "a trailing stop's fill must be relayed with it")
+			assert.Equal(t, tc.exp, filled.Trades[0].Type, "a trailing stop's fill should have the order's type")
 		})
 	}
 
@@ -1628,7 +1658,7 @@ func TestProcessExecutionReport(t *testing.T) {
 		require.NoError(t, ex.processExecutionReport(t.Context(), []byte(frame)), "processExecutionReport must not error for a later fill")
 		assert.Equal(t, &order.Detail{
 			Price: 2, Amount: 1.1, AverageExecutedPrice: 2.05, ExecutedAmount: 0.5, RemainingAmount: 0.6, Cost: 1.025,
-			CostAsset: currency.USDT, FeeAsset: currency.BNB, Exchange: ex.Name, OrderID: "4293153", ClientOrderID: "mUvoqJxFIILMdfAW5iGSOW",
+			CostAsset: currency.USDT, Fee: 0.002, FeeAsset: currency.BNB, Exchange: ex.Name, OrderID: "4293153", ClientOrderID: "mUvoqJxFIILMdfAW5iGSOW",
 			Type: order.LimitMaker, Side: order.Sell, Status: order.PartiallyFilled, AssetType: asset.Spot,
 			Date: time.UnixMilli(1499405658657), LastUpdated: time.UnixMilli(1499405658800), Pair: currency.NewBTCUSDT(), TimeInForce: order.PostOnly,
 			Trades: []order.TradeHistory{{
@@ -1657,6 +1687,7 @@ func TestProcessExecutionReport(t *testing.T) {
 		detail, ok := relayed(t, ex).(*order.Detail)
 		require.True(t, ok, "a quote sized market order must be relayed as an order detail")
 		assert.Equal(t, 100.0, detail.QuoteAmount, "a quote sized market order should report the quote amount it was placed for")
+		assert.Zero(t, detail.Fee, "an order whose trade had no commission should report no fee")
 		require.Len(t, detail.Trades, 1, "a filled market order must relay its fill")
 		assert.False(t, detail.Trades[0].IsMaker, "a market order's fill should be reported as the taker's")
 		assert.Equal(t, time.UnixMilli(1499405658800), detail.Date, "a quote sized market order should report when it was created")
@@ -1739,6 +1770,7 @@ func TestProcessExecutionReport(t *testing.T) {
 				expected.Exchange, expected.AssetType = ex.Name, asset.Spot
 				for i := range expected.Trades {
 					expected.Trades[i].Exchange = ex.Name
+					expected.Fee = expected.Trades[i].Fee
 				}
 				assert.Equal(t, expected, relayed(t, ex), "processExecutionReport should relay the order detail the report gives")
 			})
@@ -1769,6 +1801,7 @@ func TestProcessExecutionReport(t *testing.T) {
 			exp.Exchange, exp.AssetType = ex.Name, asset.Spot
 			for i := range exp.Trades {
 				exp.Trades[i].Exchange = ex.Name
+				exp.Fee = exp.Trades[i].Fee
 			}
 			require.NoErrorf(t, event(frame), "wsHandleAPIData must not error for order %s's %s report", exp.OrderID, exp.Status)
 			relay(fmt.Sprintf("order %s's %s report", exp.OrderID, exp.Status), exp)
@@ -1919,6 +1952,7 @@ func TestProcessExecutionReport(t *testing.T) {
 			exp.Exchange, exp.AssetType = ex.Name, asset.Spot
 			for i := range exp.Trades {
 				exp.Trades[i].Exchange = ex.Name
+				exp.Fee = exp.Trades[i].Fee
 			}
 			require.NoErrorf(t, ex.wsHandleAPIData(t.Context(), conn, []byte(`{"subscriptionId":0,"event":`+frame+`}`)), "wsHandleAPIData must not error for order %s's %s report", exp.OrderID, exp.Status)
 			detail, ok := relayed(t, ex).(*order.Detail)

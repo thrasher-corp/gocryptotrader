@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"strconv"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -18,7 +17,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchange/stream"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/orderbook"
-	gctlog "github.com/thrasher-corp/gocryptotrader/log"
+	"github.com/thrasher-corp/gocryptotrader/internal/testing/logtest"
 )
 
 var (
@@ -467,52 +466,8 @@ func TestLoadSnapshot(t *testing.T) {
 	assert.Equal(t, int64(2), lastUpdateID, "LoadSnapshot should load the snapshot when the relay is full")
 }
 
-// logLine is a line the global logger was given, with its level's header
-type logLine struct {
-	header, message string
-}
-
-// captureLogs sets the global logger up with its default headers and hands every line it is given to the returned
-// function, which returns and forgets the lines given so far, until the test ends. The logger and its hook are
-// process-wide, so a caller must not run in parallel
-func captureLogs(t *testing.T) func() []logLine {
-	t.Helper()
-	var mu sync.Mutex
-	var logged []logLine
-	require.NoError(t, gctlog.SetGlobalLogConfig(gctlog.GenDefaultSettings()), "SetGlobalLogConfig must not error")
-	require.NoError(t, gctlog.SetupGlobalLogger(t.Name(), false), "SetupGlobalLogger must not error")
-	gctlog.SetCustomLogHook(func(header, _ string, a ...any) bool {
-		mu.Lock()
-		logged = append(logged, logLine{header: header, message: fmt.Sprint(a...)})
-		mu.Unlock()
-		return true
-	})
-	t.Cleanup(func() {
-		gctlog.SetCustomLogHook(nil)
-		assert.NoError(t, gctlog.SetGlobalLogConfig(&gctlog.Config{}), "SetGlobalLogConfig should not error")
-	})
-	return func() []logLine {
-		mu.Lock()
-		defer mu.Unlock()
-		lines := logged
-		logged = nil
-		return lines
-	}
-}
-
 func TestRelay(t *testing.T) {
-	// Not parallel: the log hook and log config are process-wide
-	logged := captureLogs(t)
-	errorHeader := gctlog.GenDefaultSettings().AdvancedSettings.Headers.Error
-	// A synchronisation another test started may still be logging, so only lines naming this test's exchange count
-	relayLogged := func() (lines []logLine) {
-		for _, line := range logged() {
-			if strings.Contains(line.message, "TestRelay") {
-				lines = append(lines, line)
-			}
-		}
-		return lines
-	}
+	logged := logtest.Capture(t) // Not parallel: the captured logger is process-wide
 	for _, a := range []asset.Item{asset.Spot, asset.Margin} {
 		cp, err := getExclusivePair()
 		require.NoError(t, err, "getExclusivePair must not error")
@@ -521,12 +476,12 @@ func TestRelay(t *testing.T) {
 		for _, verbose := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s book, verbose %v", a, verbose), func(t *testing.T) {
 				obl := &Orderbook{exchangeName: "TestRelay", dataHandler: stream.NewRelay(1), verbose: verbose}
-				logged()
+				before := len(logged())
 				obl.relay(t.Context(), depth)
 				require.Len(t, obl.dataHandler.C, 1, "relay must send the depth to an empty relay")
 				payload := <-obl.dataHandler.C
 				assert.Same(t, depth, payload.Data, "relay should send the depth")
-				assert.Empty(t, relayLogged(), "relay should not log a book it sends")
+				require.Len(t, logged(), before, "relay must not log a book it sends")
 
 				require.NoError(t, obl.dataHandler.Send(t.Context(), "full"), "Send must not error while filling the relay")
 				refusal := obl.dataHandler.Send(t.Context(), depth)
@@ -535,11 +490,12 @@ func TestRelay(t *testing.T) {
 				require.Len(t, obl.dataHandler.C, 1, "relay must leave a full relay as it was")
 				payload = <-obl.dataHandler.C
 				assert.Equal(t, "full", payload.Data, "relay should not replace what a full relay holds")
-				exp := []logLine{{
-					header:  errorHeader,
-					message: fmt.Sprintf("TestRelay websocket orderbook manager: failed to relay orderbook for %s %s: %s", cp, a, refusal),
+				exp := []logtest.Line{{
+					Header:    "[ERROR]",
+					SubLogger: "WEBSOCKET",
+					Message:   fmt.Sprintf("TestRelay websocket orderbook manager: failed to relay orderbook for %s %s: %s", cp, a, refusal),
 				}}
-				assert.Equal(t, exp, relayLogged(), "relay should log the book a full relay drops once, at ERROR, naming its pair and asset")
+				assert.Equal(t, exp, logged()[before:], "relay should log the book a full relay drops once, at ERROR, naming its pair and asset")
 			})
 		}
 	}
