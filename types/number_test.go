@@ -1,9 +1,11 @@
 package types
 
 import (
+	"math"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/types/decimal"
 )
@@ -120,17 +122,68 @@ func TestNumberUnmarshalJSON(t *testing.T) {
 	})
 }
 
+// numberHolder marshals a Number from its own MarshalJSON, as request types formatting other fields themselves do
+type numberHolder struct {
+	Value Number
+}
+
+func (h numberHolder) MarshalJSON() ([]byte, error) {
+	type alias numberHolder
+	return json.Marshal(alias(h))
+}
+
 // TestNumberMarshalJSON asserts the following behaviour:
 // 0 marshalls to quoted empty string
+// NaN and infinities return ErrNonFiniteNumber
 // Anything else marshalls as a quoted number
 func TestNumberMarshalJSON(t *testing.T) {
-	data, err := new(Number).MarshalJSON()
-	assert.NoError(t, err, "MarshalJSON should not error")
-	assert.Equal(t, `""`, string(data), "MarshalJSON should return the correct value")
-
-	data, err = Number(1337.1337).MarshalJSON()
-	assert.NoError(t, err, "MarshalJSON should not error")
-	assert.Equal(t, `"1337.1337"`, string(data), "MarshalJSON should return the correct value")
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		value Number
+		exp   string
+		err   string
+	}{
+		{name: "zero", exp: `""`},
+		{name: "negative zero", value: Number(math.Copysign(0, -1)), exp: `""`},
+		{name: "a number", value: 1337.1337, exp: `"1337.1337"`},
+		{name: "NaN", value: Number(math.NaN()), err: "NaN"},
+		{name: "positive infinity", value: Number(math.Inf(1)), err: "+Inf"},
+		{name: "negative infinity", value: Number(math.Inf(-1)), err: "-Inf"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			data, err := tc.value.MarshalJSON()
+			if tc.err != "" {
+				require.ErrorIs(t, err, ErrNonFiniteNumber, "MarshalJSON must refuse a non-finite value")
+				assert.EqualError(t, err, ErrNonFiniteNumber.Error()+": "+tc.err, "MarshalJSON should name the value it refuses")
+				assert.Nil(t, data, "MarshalJSON should return no data for a value it refuses")
+				for _, holder := range []struct {
+					name  string
+					value any
+				}{
+					{name: "a value", value: tc.value},
+					{name: "a pointer", value: &tc.value},
+					{name: "a struct field", value: &struct{ Value Number }{tc.value}},
+					{name: "a list element", value: []Number{1, tc.value}},
+					{name: "a map value", value: map[string]Number{"value": tc.value}},
+					{name: "another type's MarshalJSON", value: numberHolder{Value: tc.value}},
+				} {
+					t.Run(holder.name, func(t *testing.T) {
+						t.Parallel()
+						_, err := json.Marshal(holder.value)
+						assert.ErrorIs(t, err, ErrNonFiniteNumber, "Marshal should return the refusal")
+					})
+				}
+				return
+			}
+			require.NoError(t, err, "MarshalJSON must not error")
+			assert.Equal(t, tc.exp, string(data), "MarshalJSON should return the correct value")
+			data, err = json.Marshal(&struct{ Value Number }{tc.value})
+			require.NoError(t, err, "Marshal must not error")
+			assert.Equal(t, `{"Value":`+tc.exp+`}`, string(data), "Marshal should write the value MarshalJSON returns")
+		})
+	}
 }
 
 // TestNumberFloat64 asserts Float64() returns a valid float64

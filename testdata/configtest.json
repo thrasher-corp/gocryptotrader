@@ -1,6 +1,6 @@
 {
  "name": "Skynet",
- "version": 24,
+ "version": 25,
  "dataDirectory": "",
  "encryptConfig": -1,
  "globalHTTPTimeout": 15000000000,
@@ -3200,6 +3200,26 @@
      {
       "enabled": true,
       "channel": "myAccount",
+      "authenticated": true
+     },
+     {
+      "enabled": true,
+      "channel": "block-tickers",
+      "asset": "perpetualswap"
+     },
+     {
+      "enabled": true,
+      "channel": "public-block-trades",
+      "asset": "perpetualswap"
+     },
+     {
+      "enabled": true,
+      "channel": "public-struc-block-trades"
+     },
+     {
+      "enabled": true,
+      "channel": "sprd-trades",
+      "asset": "spread",
       "authenticated": true
      }
     ]

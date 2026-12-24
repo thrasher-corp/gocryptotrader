@@ -762,6 +762,11 @@ func (bt *BackTest) loadData(ctx context.Context, cfg *config.Config, exch gctex
 		underlyingPair = currency.NewPair(fPair.Base, curr)
 	}
 
+	// Trades are grouped into candles here, so three and five days need no candles of the exchange's own: the OKX wrapper
+	// does not list those intervals, as OKX opens their candles on other days
+	interval := cfg.DataSettings.Interval
+	groupsTrades := dataType == common.DataTrade && (interval == gctkline.ThreeDay || interval == gctkline.FiveDay)
+
 	switch {
 	case cfg.DataSettings.CSVData != nil:
 		if cfg.DataSettings.Interval <= 0 {
@@ -853,7 +858,7 @@ func (bt *BackTest) loadData(ctx context.Context, cfg *config.Config, exch gctex
 		}
 
 		limit, err := b.Features.Enabled.Kline.GetIntervalResultLimit(cfg.DataSettings.Interval)
-		if err != nil {
+		if err != nil && !groupsTrades {
 			return nil, err
 		}
 
@@ -862,7 +867,7 @@ func (bt *BackTest) loadData(ctx context.Context, cfg *config.Config, exch gctex
 			return resp, err
 		}
 	case cfg.DataSettings.LiveData != nil:
-		if !b.Features.Enabled.Kline.Intervals.ExchangeSupported(cfg.DataSettings.Interval) {
+		if !groupsTrades && !b.Features.Enabled.Kline.Intervals.ExchangeSupported(cfg.DataSettings.Interval) {
 			return nil, fmt.Errorf("%w don't trade live on custom candle interval of %v",
 				gctkline.ErrCannotConstructInterval,
 				cfg.DataSettings.Interval)

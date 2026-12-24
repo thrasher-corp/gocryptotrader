@@ -49,7 +49,10 @@ type Price struct {
 	Pair                       currency.Pair
 	ExchangeName               string
 	AssetType                  asset.Item
-	LastUpdated                time.Time
+	// PreOpen marks a quote from a market's pre-open period, when its best bid
+	// can be at or above its best ask
+	PreOpen     bool
+	LastUpdated time.Time
 	// Funding rate field variables
 	FlashReturnRate       float64
 	BidPeriod             float64

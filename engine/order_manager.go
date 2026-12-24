@@ -420,6 +420,11 @@ func (m *OrderManager) Modify(ctx context.Context, mod *order.Modify) (*order.Mo
 	if det == nil || err != nil {
 		return nil, fmt.Errorf("order does not exist: %w", err)
 	}
+	// Modifying an order pending cancellation or ended, or one a modification replaced whatever a later read reports,
+	// could place another replacement
+	if det.Status == order.PendingCancel || det.Status.IsInactive() || m.orderStore.isReplaced(mod.Exchange, mod.OrderID) {
+		return nil, fmt.Errorf("%w: %s order %s executed %v of %v", errOrderNotModifiable, det.Status, mod.OrderID, det.ExecutedAmount, det.Amount)
+	}
 
 	// Populate additional Modify fields as some of them are required by various
 	// exchange implementations.
@@ -694,7 +699,7 @@ func (m *OrderManager) processOrders(ctx context.Context) {
 			}
 
 			filter := &order.Filter{Exchange: exchanges[x].GetName()}
-			orders := m.orderStore.getActiveOrders(filter)
+			orders := m.orderStore.getOrdersToSync(filter)
 			order.FilterOrdersByPairs(&orders, pairs)
 			var result []order.Detail
 			result, err = exchanges[x].GetActiveOrders(ctx, &order.MultiOrderRequest{
@@ -1019,7 +1024,8 @@ func (s *store) updateExisting(od *order.Detail) error {
 func (s *store) modifyExisting(id string, mod *order.ModifyResponse) error {
 	s.m.Lock()
 	defer s.m.Unlock()
-	r, ok := s.Orders[strings.ToLower(mod.Exchange)]
+	name := strings.ToLower(mod.Exchange)
+	r, ok := s.Orders[name]
 	if !ok {
 		return ErrExchangeNotFound
 	}
@@ -1027,17 +1033,65 @@ func (s *store) modifyExisting(id string, mod *order.ModifyResponse) error {
 		if r[x].OrderID != id {
 			continue
 		}
-		r[x].UpdateOrderFromModifyResponse(mod)
-		if !r[x].AssetType.IsFutures() {
+		modified := r[x]
+		// An order stored without an order ID takes the one the reply gives, as UpdateOrderFromModifyResponse holds
+		if id != "" && mod.OrderID != "" && mod.OrderID != id {
+			// A replacement is another order, so the one it replaced keeps its fills until the sync reads its final state
+			replacement := r[x].CopyToPointer()
+			replacement.InternalOrderID = uuid.NewV4()
+			replacement.UpdateOrderFromModifyResponse(mod)
+			// The modification places the replacement, at the time the reply gives if it gives one
+			replacement.Date = mod.LastUpdated
+			if replacement.Date.IsZero() {
+				replacement.Date = replacement.LastUpdated
+			}
+			// A venue can report a live order's amount as zero or signed, so fills show the order ended only when they
+			// reach a positive amount
+			// The store holds the order a caller added, which the caller can still be reading, so it changes a copy
+			if ended := r[x].Status.IsInactive() || (r[x].Amount > 0 && r[x].ExecutedAmount >= r[x].Amount); !ended {
+				pending := r[x].CopyToPointer()
+				pending.Status, pending.LastUpdated = order.PendingCancel, time.Now()
+				r[x] = pending
+			}
+			if s.replaced == nil {
+				s.replaced = make(map[replacedOrder]bool)
+			}
+			s.replaced[replacedOrder{exchange: name, orderID: id}] = true
+			// A venue's update of the replacement can arrive before the modification's reply, which reports its placement
+			if i := slices.IndexFunc(r, func(d *order.Detail) bool { return d.OrderID == mod.OrderID }); i != -1 {
+				mergeReplacementReply(r[i], replacement)
+				r[i], modified = replacement, replacement
+			} else {
+				s.Orders[name] = append(r, replacement)
+				modified = replacement
+			}
+		} else {
+			modified.UpdateOrderFromModifyResponse(mod)
+		}
+		if !modified.AssetType.IsFutures() {
 			return nil
 		}
-		err := s.futuresPositionController.TrackNewOrder(r[x])
+		err := s.futuresPositionController.TrackNewOrder(modified)
 		if err != nil && !errors.Is(err, futures.ErrPositionClosed) {
 			return err
 		}
 		return nil
 	}
 	return ErrOrderNotFound
+}
+
+// mergeReplacementReply merges the replacement a venue's report stored first
+// into replied, the replacement a modification's reply derives, which then
+// holds it as the store does when the reply arrives first and the report after
+// it, keeping the stored replacement's internal order ID. Nothing orders the
+// two reliably: a venue can report some of an order's fills, a cancellation
+// can be rejected, and a final status the reply gives can lack the fills that
+// reached it, which the sync records once it looks up the order the venue
+// reports live.
+func mergeReplacementReply(reported, replied *order.Detail) {
+	// Only a nil detail errors
+	_ = replied.UpdateOrderFromDetail(reported)
+	replied.InternalOrderID = reported.InternalOrderID
 }
 
 // upsert (1) checks if such an exchange exists in the exchangeManager, (2) checks if
@@ -1047,13 +1101,14 @@ func (s *store) upsert(od *order.Detail) (*OrderUpsertResponse, error) {
 		return nil, errNilOrder
 	}
 	lName := strings.ToLower(od.Exchange)
-	_, err := s.exchangeManager.GetExchangeByName(lName)
+	exch, err := s.exchangeManager.GetExchangeByName(lName)
 	if err != nil {
 		return nil, err
 	}
 	s.m.Lock()
 	defer s.m.Unlock()
 	if od.AssetType.IsFutures() {
+		od.Exchange = exch.GetName() // For the sync to find an order the tracker leaves out, as in add
 		err = s.futuresPositionController.TrackNewOrder(od)
 		if err != nil && !errors.Is(err, futures.ErrPositionClosed) {
 			return nil, err
@@ -1110,7 +1165,8 @@ func (s *store) add(det *order.Detail) error {
 	}
 
 	name := strings.ToLower(det.Exchange)
-	if _, err := s.exchangeManager.GetExchangeByName(name); err != nil {
+	exch, err := s.exchangeManager.GetExchangeByName(name)
+	if err != nil {
 		return err
 	}
 
@@ -1130,6 +1186,9 @@ func (s *store) add(det *order.Detail) error {
 	if !det.AssetType.IsFutures() {
 		return nil
 	}
+	// The tracker leaves out a resting algo order without changing its name, and the sync finds it by the exchange's own
+	// name, however the caller spelt it
+	det.Exchange = exch.GetName()
 	return s.futuresPositionController.TrackNewOrder(det)
 }
 
@@ -1202,5 +1261,37 @@ func (s *store) getActiveOrders(f *order.Filter) []order.Detail {
 		}
 	}
 
+	return orders
+}
+
+// isReplaced returns whether a modification replaced an exchange's order with an order of a new order ID
+func (s *store) isReplaced(exchangeName, orderID string) bool {
+	s.m.RLock()
+	defer s.m.RUnlock()
+	return s.replaced[replacedOrder{exchange: strings.ToLower(exchangeName), orderID: orderID}]
+}
+
+// getOrdersToSync returns copies of the orders the sync looks up: those getActiveOrders returns, and, whatever their
+// quantities, those pending cancellation and those a modification replaced until their status is final, as a venue
+// can report an order a replacement left pending cancellation with a zero or signed amount, and a later read can
+// report it open again
+func (s *store) getOrdersToSync(f *order.Filter) []order.Detail {
+	s.m.RLock()
+	defer s.m.RUnlock()
+	exchanges := s.Orders
+	if f != nil && f.Exchange != "" {
+		// The store keys exchanges by strings.ToLower, which case folding does not match for every name
+		name := strings.ToLower(f.Exchange)
+		exchanges = map[string][]*order.Detail{name: s.Orders[name]}
+	}
+	var orders []order.Detail
+	for name, e := range exchanges {
+		for _, d := range e {
+			synced := d.Status == order.PendingCancel || d.IsActive() || (s.replaced[replacedOrder{exchange: name, orderID: d.OrderID}] && !d.Status.IsInactive())
+			if d.Status == order.UnknownStatus || (synced && (f == nil || d.MatchFilter(f))) {
+				orders = append(orders, d.Copy())
+			}
+		}
+	}
 	return orders
 }

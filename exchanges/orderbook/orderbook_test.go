@@ -1,6 +1,7 @@
 package orderbook
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"log"
@@ -116,6 +117,21 @@ func TestValidate(t *testing.T) {
 	b.Bids = []Level{{Price: 100, Amount: 1}, {Price: 0, Amount: 100}}
 	err = b.Validate()
 	require.ErrorIs(t, err, ErrPriceZero)
+
+	t.Run("spread books price zero", func(t *testing.T) {
+		t.Parallel()
+		spread := Book{
+			Exchange:          "TestExchange",
+			Asset:             asset.Spread,
+			Pair:              currency.NewPairWithDelimiter("BTC", "USDT_BTC-USDT-SWAP", currency.DashDelimiter),
+			ValidateOrderbook: true,
+			Bids:              []Level{{Price: 0, Amount: 1}, {Price: -1.5, Amount: 2}},
+			Asks:              []Level{{Price: 0, Amount: 3}, {Price: 0.5, Amount: 1}},
+		}
+		require.NoError(t, spread.Validate(), "a spread book must accept a zero price, the difference between its legs' prices")
+		spread.Asset = asset.Futures
+		require.ErrorIs(t, spread.Validate(), ErrPriceZero, "a book of another asset must still reject a zero price")
+	})
 
 	t.Run("validate", func(t *testing.T) {
 		t.Parallel()
@@ -753,11 +769,13 @@ func TestCheckAlignment(t *testing.T) {
 		fundingRate, priceDuplication, idAligned, checksumString bool
 		ascending                                                bool
 		exch                                                     string
+		a                                                        asset.Item
 		err                                                      error
 	}{
 		{name: "zero funding rate on Bitfinex", depth: Levels{{Amount: 1337, Period: 1337}}, fundingRate: true, priceDuplication: true, exch: "Bitfinex"},
 		{name: "zero price on Bitfinex", depth: Levels{{Amount: 1337, Period: 1337}}, priceDuplication: true, exch: "Bitfinex", err: ErrPriceZero},
 		{name: "zero funding rate elsewhere", depth: Levels{{Amount: 1337, Period: 1337}}, fundingRate: true, priceDuplication: true, exch: "Binance", err: ErrPriceZero},
+		{name: "zero price on a spread", depth: Levels{{Amount: 1337, Period: 1337}}, priceDuplication: true, exch: "Okx", a: asset.Spread},
 		{name: "checksum strings missing", depth: Levels{{Price: 1337, Amount: 1337, Period: 1337}}, fundingRate: true, priceDuplication: true, checksumString: true, exch: "Binance", err: errChecksumStringNotSet},
 		{name: "checksum strings set", depth: Levels{withStrings(Level{Price: 1337, Amount: 1337, Period: 1337})}, fundingRate: true, priceDuplication: true, checksumString: true, exch: "Binance"},
 		{name: "checksum price string missing", depth: Levels{{Price: 1337, Amount: 1337, StrAmount: "1337"}}, checksumString: true, err: errChecksumStringNotSet},
@@ -789,7 +807,7 @@ func TestCheckAlignment(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			err := checkAlignment(tc.depth, tc.fundingRate, tc.priceDuplication, tc.idAligned, tc.checksumString, tc.ascending, tc.exch)
+			err := checkAlignment(tc.depth, tc.fundingRate, tc.priceDuplication, tc.idAligned, tc.checksumString, tc.ascending, tc.exch, cmp.Or(tc.a, asset.Spot))
 			assert.ErrorIs(t, err, tc.err, "checkAlignment should return the expected error")
 		})
 	}
@@ -832,7 +850,7 @@ func TestCheckAlignment(t *testing.T) {
 									for i := first; i < first+nanCount; i++ {
 										side[i].Price = math.Float64frombits(tc.bits)
 									}
-									err := checkAlignment(side, fundingRate, priceDuplication, idAligned, checksumString, ascending, exch)
+									err := checkAlignment(side, fundingRate, priceDuplication, idAligned, checksumString, ascending, exch, asset.Spot)
 									assert.ErrorIsf(t, err, errPriceNaN, "checkAlignment should refuse %d NaN prices from index %d of %d on %s with options %06b", nanCount, first, levels, exch, opts)
 								}
 							}

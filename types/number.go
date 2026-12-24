@@ -11,7 +11,7 @@ import (
 
 var errInvalidNumberValue = errors.New("invalid value for Number type")
 
-// ErrNonFiniteNumber is returned when a Number would decode as NaN or an infinity, which no decimal holds
+// ErrNonFiniteNumber is returned when a Number would decode as NaN or an infinity, or holds one when marshalled, as no decimal holds either
 var ErrNonFiniteNumber = errors.New("non-finite value for Number type")
 
 // Number represents a floating point number, and implements json.Unmarshaller and json.Marshaller
@@ -56,9 +56,13 @@ func (f *Number) UnmarshalJSON(data []byte) error {
 // MarshalJSON implements json.Marshaler by formatting to a json string
 // 1337.37 will marshal to "1337.37"
 // 0 will marshal to an empty string: ""
+// NaN and infinities return ErrNonFiniteNumber
 func (f Number) MarshalJSON() ([]byte, error) {
 	if f == 0 {
 		return []byte(`""`), nil
+	}
+	if math.IsNaN(float64(f)) || math.IsInf(float64(f), 0) {
+		return nil, fmt.Errorf("%w: %v", ErrNonFiniteNumber, float64(f))
 	}
 	val := strconv.FormatFloat(float64(f), 'f', -1, 64)
 	return []byte(`"` + val + `"`), nil
