@@ -322,6 +322,47 @@ func TestExecuteOrder(t *testing.T) {
 	e.CurrencySettings[0].UseRealOrders = false
 	_, err = e.ExecuteOrder(o, d, bot.OrderManager, &fakeFund{})
 	assert.ErrorIs(t, err, gctorder.ErrAmountIsInvalid)
+
+	t.Run("buy with slippage settles within its allocated funds", func(t *testing.T) {
+		t.Parallel()
+		base, err := funding.CreateItem(testExchange, a, p.Base, decimal.Zero, decimal.Zero)
+		require.NoError(t, err, "CreateItem must not error")
+		quote, err := funding.CreateItem(testExchange, a, p.Quote, decimal.NewFromInt(1000), decimal.Zero)
+		require.NoError(t, err, "CreateItem must not error")
+		funds, err := funding.CreatePair(base, quote)
+		require.NoError(t, err, "CreatePair must not error")
+
+		// 9.9 at the close price of 100 and its 1% fee allocate 999.9
+		allocated := decimal.MustFromFloat(999.9)
+		require.NoError(t, funds.Reserve(allocated, gctorder.Buy), "Reserve must not error")
+
+		slipped := Exchange{CurrencySettings: []Settings{{
+			Exchange:                f,
+			Pair:                    p,
+			Asset:                   a,
+			TakerFee:                decimal.MustFromFloat(0.01),
+			MinimumSlippageRate:     decimal.NewFromInt(99),
+			MaximumSlippageRate:     decimal.NewFromInt(100),
+			SkipCandleVolumeFitting: true,
+		}}}
+		filled, err := slipped.ExecuteOrder(&order.Order{
+			Base: &event.Base{
+				Exchange:     testExchange,
+				Time:         time.Now(),
+				Interval:     gctkline.FifteenMin,
+				CurrencyPair: p,
+				AssetType:    a,
+			},
+			Direction:      gctorder.Buy,
+			Amount:         decimal.MustFromFloat(9.9),
+			AllocatedFunds: allocated,
+			ClosePrice:     decimal.NewFromInt(100),
+		}, d, bot.OrderManager, funds)
+		require.NoError(t, err, "ExecuteOrder must not error")
+		assert.Equal(t, 101.0, filled.GetPurchasePrice().InexactFloat64(), "purchase price should include the slippage")
+		assert.InDelta(t, 999.9/(101*1.01), funds.BaseAvailable().InexactFloat64(), 1e-9, "bought amount should be what the allocated funds cover with the fee")
+		assert.InDelta(t, 0.1, funds.QuoteAvailable().InexactFloat64(), 1e-9, "unallocated funds should remain available")
+	})
 }
 
 func TestExecuteOrderBuySellSizeLimit(t *testing.T) {
@@ -516,17 +557,39 @@ func TestReduceAmountToFitPortfolioLimit(t *testing.T) {
 	portfolioAdjustedTotal := initialAmount.Mul(initialPrice)
 	adjustedPrice := decimal.NewFromInt(1000)
 	amount := decimal.NewFromInt(2)
-	finalAmount := reduceAmountToFitPortfolioLimit(adjustedPrice, amount, portfolioAdjustedTotal, gctorder.Buy)
+	finalAmount := reduceAmountToFitPortfolioLimit(adjustedPrice, amount, portfolioAdjustedTotal, decimal.Zero, gctorder.Buy)
 	if !finalAmount.Mul(adjustedPrice).Equal(portfolioAdjustedTotal) {
 		t.Errorf("expected value %v to match portfolio total %v", finalAmount.Mul(adjustedPrice), portfolioAdjustedTotal)
 	}
-	finalAmount = reduceAmountToFitPortfolioLimit(adjustedPrice, decimal.NewFromInt(133333333337), portfolioAdjustedTotal, gctorder.Sell)
+	finalAmount = reduceAmountToFitPortfolioLimit(adjustedPrice, decimal.NewFromInt(133333333337), portfolioAdjustedTotal, decimal.Zero, gctorder.Sell)
 	if finalAmount != portfolioAdjustedTotal {
 		t.Errorf("expected value %v to match portfolio total %v", finalAmount, portfolioAdjustedTotal)
 	}
-	finalAmount = reduceAmountToFitPortfolioLimit(adjustedPrice, decimal.NewFromInt(1), portfolioAdjustedTotal, gctorder.Sell)
+	finalAmount = reduceAmountToFitPortfolioLimit(adjustedPrice, decimal.NewFromInt(1), portfolioAdjustedTotal, decimal.Zero, gctorder.Sell)
 	if !finalAmount.Equal(decimal.NewFromInt(1)) {
 		t.Errorf("expected value %v to match portfolio total %v", finalAmount, portfolioAdjustedTotal)
+	}
+
+	for _, tc := range []struct {
+		name    string
+		price   string
+		amount  string
+		feeRate string
+		exp     string
+	}{
+		{name: "buy fits with its fee", price: "100", amount: "9.99", feeRate: "0.001", exp: "9.99"},
+		{name: "buy fits until its fee is added", price: "100", amount: "10", feeRate: "0.25", exp: "8"},
+		{name: "buy does not fit without its fee", price: "125", amount: "10", feeRate: "0.25", exp: "6.4"},
+		{name: "reduced buy amount is not rounded up", price: "150", amount: "10", feeRate: "0", exp: "6.6666666666666666"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			price, feeRate, total := decimal.MustFromString(tc.price), decimal.MustFromString(tc.feeRate), decimal.NewFromInt(1000)
+			got := reduceAmountToFitPortfolioLimit(price, decimal.MustFromString(tc.amount), total, feeRate, gctorder.Buy)
+			assert.Equal(t, tc.exp, got.Truncate(16).String(), "reduced amount should be correct")
+			cost := got.Mul(price).Mul(decimal.NewFromInt(1).Add(feeRate))
+			assert.Truef(t, cost.LessThanOrEqual(total), "cost %s should not exceed the allocated %s", cost, total)
+		})
 	}
 }
 

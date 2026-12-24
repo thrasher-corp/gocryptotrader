@@ -112,7 +112,7 @@ func (e *Exchange) ExecuteOrder(o order.Event, dh data.Handler, om *engine.Order
 		f.Slippage = slippageRate.Mul(decimal.NewFromInt(100)).Sub(decimal.NewFromInt(100))
 	}
 
-	adjustedAmount = reduceAmountToFitPortfolioLimit(adjustedPrice, amount, allocatedFunds, f.GetDirection())
+	adjustedAmount = reduceAmountToFitPortfolioLimit(adjustedPrice, amount, allocatedFunds, cs.TakerFee, f.GetDirection())
 	if !adjustedAmount.Equal(amount) {
 		f.AppendReasonf("Order size shrunk from %v to %v to remain within portfolio limits", amount, adjustedAmount)
 		amount = adjustedAmount
@@ -319,13 +319,17 @@ func verifyOrderWithinLimits(f fill.Event, amount decimal.Decimal, cs *Settings)
 	return nil
 }
 
-func reduceAmountToFitPortfolioLimit(adjustedPrice, amount, sizedPortfolioTotal decimal.Decimal, side gctorder.Side) decimal.Decimal {
+func reduceAmountToFitPortfolioLimit(adjustedPrice, amount, sizedPortfolioTotal, feeRate decimal.Decimal, side gctorder.Side) decimal.Decimal {
 	switch side {
 	case gctorder.Buy, gctorder.Bid:
-		if adjustedPrice.Mul(amount).GreaterThan(sizedPortfolioTotal) {
-			// adjusted amounts exceeds portfolio manager's allowed funds
+		if calculateBuyCost(adjustedPrice, amount, feeRate).GreaterThan(sizedPortfolioTotal) {
+			// the order and its fee exceed portfolio manager's allowed funds
 			// the amount has to be reduced to equal the sizedPortfolioTotal
-			amount = sizedPortfolioTotal.Div(adjustedPrice)
+			amount = sizedPortfolioTotal.Div(adjustedPrice.Mul(decimal.NewFromInt(1).Add(feeRate)))
+			if calculateBuyCost(adjustedPrice, amount, feeRate).GreaterThan(sizedPortfolioTotal) {
+				// the division rounded the amount up
+				amount = amount.Sub(divisionRoundingUnit)
+			}
 		}
 	case gctorder.Sell, gctorder.Ask:
 		if amount.GreaterThan(sizedPortfolioTotal) {
@@ -452,4 +456,9 @@ func ensureOrderFitsWithinHLV(price, amount, high, low, volume decimal.Decimal) 
 
 func calculateExchangeFee(price, amount, fee decimal.Decimal) decimal.Decimal {
 	return fee.Mul(price).Mul(amount)
+}
+
+// calculateBuyCost returns the funds a buy order takes, including its fee
+func calculateBuyCost(price, amount, fee decimal.Decimal) decimal.Decimal {
+	return amount.Mul(price).Add(calculateExchangeFee(price, amount, fee))
 }
