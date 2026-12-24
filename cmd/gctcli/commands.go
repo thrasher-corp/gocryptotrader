@@ -753,16 +753,8 @@ var getOrdersCommand = &cli.Command{
 		requiredExchangeFlag,
 		requiredAssetFlag,
 		requiredPairFlag,
-		&cli.StringFlag{
-			Name:  startFlagName,
-			Usage: startUsage,
-			Value: time.Now().AddDate(0, -1, 0).Format(time.DateTime),
-		},
-		&cli.StringFlag{
-			Name:  endFlagName,
-			Usage: endUsage,
-			Value: time.Now().Format(time.DateTime),
-		},
+		dateFlag(startFlagName, startUsage, time.Now().AddDate(0, -1, 0)),
+		dateFlag(endFlagName, endUsage, time.Now()),
 	},
 }
 
@@ -783,15 +775,7 @@ func getOrders(c *cli.Context) error {
 		return err
 	}
 
-	var s, e time.Time
-	s, err = time.ParseInLocation(time.DateTime, c.String(startFlagName), time.Local)
-	if err != nil {
-		return fmt.Errorf("invalid time format for start: %w", err)
-	}
-	e, err = time.ParseInLocation(time.DateTime, c.String(endFlagName), time.Local)
-	if err != nil {
-		return fmt.Errorf("invalid time format for end: %w", err)
-	}
+	s, e := *c.Timestamp(startFlagName), *c.Timestamp(endFlagName)
 
 	if e.Before(s) {
 		return common.ErrStartAfterEnd
@@ -1682,16 +1666,8 @@ var withdrawalRequestCommand = &cli.Command{
 			Usage: "exchange start end limit",
 			Flags: []cli.Flag{
 				requiredExchangeFlag,
-				&cli.StringFlag{
-					Name:  startFlagName,
-					Usage: startUsage,
-					Value: time.Now().AddDate(0, -1, 0).Format(time.DateTime),
-				},
-				&cli.StringFlag{
-					Name:  endFlagName,
-					Usage: endUsage,
-					Value: time.Now().Format(time.DateTime),
-				},
+				dateFlag(startFlagName, startUsage, time.Now().AddDate(0, -1, 0)),
+				dateFlag(endFlagName, endUsage, time.Now()),
 				&cli.Int64Flag{
 					Name:  limitFlagName,
 					Usage: limitUsage,
@@ -1783,14 +1759,7 @@ func withdrawalRequestByDate(c *cli.Context) error {
 		return errWithdrawalLimitOutOfRange
 	}
 
-	s, err := time.ParseInLocation(time.DateTime, c.String(startFlagName), time.Local)
-	if err != nil {
-		return fmt.Errorf("invalid time format for start: %w", err)
-	}
-	e, err := time.ParseInLocation(time.DateTime, c.String(endFlagName), time.Local)
-	if err != nil {
-		return fmt.Errorf("invalid time format for end: %w", err)
-	}
+	s, e := *c.Timestamp(startFlagName), *c.Timestamp(endFlagName)
 
 	if e.Before(s) {
 		return common.ErrStartAfterEnd
@@ -2011,18 +1980,8 @@ var getAuditEventCommand = &cli.Command{
 	Usage:  "gets audit events matching query parameters",
 	Action: getAuditEvent,
 	Flags: []cli.Flag{
-		&cli.StringFlag{
-			Name:    startFlagName,
-			Aliases: []string{"s"},
-			Usage:   startUsage,
-			Value:   time.Now().Add(-time.Hour).Format(time.DateTime),
-		},
-		&cli.StringFlag{
-			Name:    endFlagName,
-			Aliases: []string{"e"},
-			Usage:   endUsage,
-			Value:   time.Now().Format(time.DateTime),
-		},
+		dateFlag(startFlagName, startUsage, time.Now().Add(-time.Hour), "s"),
+		dateFlag(endFlagName, endUsage, time.Now(), "e"),
 		&cli.StringFlag{
 			Name:    "order",
 			Aliases: []string{"o"},
@@ -2039,15 +1998,7 @@ var getAuditEventCommand = &cli.Command{
 }
 
 func getAuditEvent(c *cli.Context) error {
-	s, err := time.ParseInLocation(time.DateTime, c.String(startFlagName), time.Local)
-	if err != nil {
-		return fmt.Errorf("invalid time format for start: %w", err)
-	}
-
-	e, err := time.ParseInLocation(time.DateTime, c.String(endFlagName), time.Local)
-	if err != nil {
-		return fmt.Errorf("invalid time format for end: %w", err)
-	}
+	s, e := *c.Timestamp(startFlagName), *c.Timestamp(endFlagName)
 
 	if e.Before(s) {
 		return common.ErrStartAfterEnd
@@ -2171,16 +2122,8 @@ var getHistoricCandlesExtendedCommand = &cli.Command{
 			Usage:   klineMessage,
 			Value:   86400,
 		},
-		&cli.StringFlag{
-			Name:  startFlagName,
-			Usage: startUsage,
-			Value: time.Now().AddDate(0, -1, 0).Format(time.DateTime),
-		},
-		&cli.StringFlag{
-			Name:  endFlagName,
-			Usage: endUsage,
-			Value: time.Now().Format(time.DateTime),
-		},
+		dateFlag(startFlagName, startUsage, time.Now().AddDate(0, -1, 0)),
+		dateFlag(endFlagName, endUsage, time.Now()),
 		&cli.BoolFlag{
 			Name:  syncFlagName,
 			Usage: "<true/false>",
@@ -2226,15 +2169,7 @@ func getHistoricCandlesExtended(c *cli.Context) error {
 	}
 
 	candleInterval := time.Duration(c.Int64(intervalFlagName)) * time.Second
-	var s, e time.Time
-	s, err = time.ParseInLocation(time.DateTime, c.String(startFlagName), time.Local)
-	if err != nil {
-		return fmt.Errorf("invalid time format for start: %w", err)
-	}
-	e, err = time.ParseInLocation(time.DateTime, c.String(endFlagName), time.Local)
-	if err != nil {
-		return fmt.Errorf("invalid time format for end: %w", err)
-	}
+	s, e := *c.Timestamp(startFlagName), *c.Timestamp(endFlagName)
 
 	if e.Before(s) {
 		return common.ErrStartAfterEnd
@@ -2286,16 +2221,8 @@ var findMissingSavedCandleIntervalsCommand = &cli.Command{
 			Usage:   "the interval in seconds of the candles to look for: 1, 60(1min), 3600(1h) or 86400(1d)",
 			Value:   86400,
 		},
-		&cli.StringFlag{
-			Name:  startFlagName,
-			Usage: startUsage,
-			Value: time.Now().AddDate(0, -1, 0).Truncate(time.Hour).Format(time.DateTime),
-		},
-		&cli.StringFlag{
-			Name:  endFlagName,
-			Usage: endUsage,
-			Value: time.Now().Truncate(time.Hour).Format(time.DateTime),
-		},
+		dateFlag(startFlagName, startUsage, time.Now().AddDate(0, -1, 0).Truncate(time.Hour)),
+		dateFlag(endFlagName, endUsage, time.Now().Truncate(time.Hour)),
 	},
 }
 
@@ -2317,15 +2244,7 @@ func findMissingSavedCandleIntervals(c *cli.Context) error {
 	}
 
 	candleInterval := time.Duration(c.Int64(intervalFlagName)) * time.Second
-	var s, e time.Time
-	s, err = time.ParseInLocation(time.DateTime, c.String(startFlagName), time.Local)
-	if err != nil {
-		return fmt.Errorf("invalid time format for start: %w", err)
-	}
-	e, err = time.ParseInLocation(time.DateTime, c.String(endFlagName), time.Local)
-	if err != nil {
-		return fmt.Errorf("invalid time format for end: %w", err)
-	}
+	s, e := *c.Timestamp(startFlagName), *c.Timestamp(endFlagName)
 
 	if e.Before(s) {
 		return common.ErrStartAfterEnd
@@ -2393,18 +2312,8 @@ var getMarginRatesHistoryCommand = &cli.Command{
 			Required: true,
 			Usage:    "must be an enabled currency",
 		},
-		&cli.StringFlag{
-			Name:    startFlagName,
-			Aliases: []string{"sd"},
-			Usage:   startUsage,
-			Value:   time.Now().AddDate(0, -1, 0).Truncate(time.Hour).Format(time.DateTime),
-		},
-		&cli.StringFlag{
-			Name:    endFlagName,
-			Aliases: []string{"ed"},
-			Usage:   endUsage,
-			Value:   time.Now().Format(time.DateTime),
-		},
+		dateFlag(startFlagName, startUsage, time.Now().AddDate(0, -1, 0).Truncate(time.Hour), "sd"),
+		dateFlag(endFlagName, endUsage, time.Now(), "ed"),
 		&cli.BoolFlag{
 			Name:    "getpredictedrate",
 			Aliases: []string{"p"},
@@ -2440,17 +2349,7 @@ func getMarginRatesHistory(c *cli.Context) error {
 		return errInvalidAsset
 	}
 
-	var err error
-
-	var s, e time.Time
-	s, err = time.ParseInLocation(time.DateTime, c.String(startFlagName), time.Local)
-	if err != nil {
-		return fmt.Errorf("invalid time format for start: %w", err)
-	}
-	e, err = time.ParseInLocation(time.DateTime, c.String(endFlagName), time.Local)
-	if err != nil {
-		return fmt.Errorf("invalid time format for end: %w", err)
-	}
+	s, e := *c.Timestamp(startFlagName), *c.Timestamp(endFlagName)
 
 	if err := common.StartEndTimeCheck(s, e); err != nil {
 		return err

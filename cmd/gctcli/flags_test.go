@@ -93,7 +93,7 @@ func TestCommandFlagValues(t *testing.T) {
 			name: "extended candles", command: getHistoricCandlesExtendedCommand,
 			args:     []string{"--fill=false", "--sync=false", "--db=true", "-i=60", "--start=2020-01-01 00:00:00"},
 			defaults: map[string]any{"fillmissingdatawithtrades": false, "sync": false, "db": false, "interval": int64(86400)},
-			values:   map[string]any{"fillmissingdatawithtrades": false, "sync": false, "db": true, "interval": int64(60), "start": "2020-01-01 00:00:00"},
+			values:   map[string]any{"fillmissingdatawithtrades": false, "sync": false, "db": true, "interval": int64(60), "start": time.Date(2020, 1, 1, 0, 0, 0, 0, time.Local)},
 		},
 		{
 			name: "save candles", command: dataHistoryJobCommands.Command("savecandles"),
@@ -154,6 +154,10 @@ func TestCommandFlagValues(t *testing.T) {
 				case *cli.StringFlag:
 					copyFlag := *f
 					flags = append(flags, &copyFlag)
+				case *cli.TimestampFlag:
+					copyFlag, value := *f, *f.Value
+					copyFlag.Value = &value
+					flags = append(flags, &copyFlag)
 				case *cli.Int64Flag:
 					copyFlag := *f
 					flags = append(flags, &copyFlag)
@@ -199,7 +203,11 @@ func TestCommandFlagValues(t *testing.T) {
 
 			require.Len(t, contexts, 2, "both invocations must reach the action")
 			for name, want := range tc.values {
-				assert.Equal(t, want, contexts[0].Value(name), "earlier command values should survive a subsequent parse")
+				got := contexts[0].Value(name)
+				if date, ok := got.(cli.Timestamp); ok {
+					got = *date.Value()
+				}
+				assert.Equal(t, want, got, "earlier command values should survive a subsequent parse")
 			}
 			for name, want := range tc.defaults {
 				assert.Equal(t, want, contexts[1].Value(name), "omitted flags should retain their command defaults")
@@ -270,8 +278,13 @@ func TestCommandFlagUsage(t *testing.T) {
 					continue
 				}
 				dates++
-				flag, ok := f.(cli.DocGenerationFlag)
-				require.Truef(t, ok, "%s --%s must have help text", path, name)
+				flag, ok := f.(*cli.TimestampFlag)
+				require.Truef(t, ok, "%s --%s must take a date", path, name)
+				assert.Equalf(t, path == "datahistory getjobsbetweendates", flag.Required, "%s --%s should be required only if it has no default", path, name)
+				if !flag.Required {
+					_, err := time.Parse(strconv.Quote(time.DateTime), flag.GetDefaultText())
+					assert.NoErrorf(t, err, "%s --%s should show a default which can be pasted into a shell", path, name)
+				}
 				want := "the " + strings.TrimSuffix(name, "_date") + " date in local time"
 				switch {
 				case path == "trade findmissingsavedtradeintervals":
@@ -335,5 +348,51 @@ func TestCommandFlagUsage(t *testing.T) {
 				assert.NotRegexp(t, seconds, help[intervalFlagName], "help should not offer a calendar interval to convert from")
 			}
 		}
+	})
+}
+
+func TestDateFlag(t *testing.T) {
+	t.Parallel()
+
+	given := time.Date(2020, 1, 2, 3, 4, 5, 0, time.Local)
+	for _, tc := range []struct {
+		name    string
+		args    []string
+		want    time.Time
+		wantErr string
+	}{
+		{name: "default in whole seconds", want: time.Date(2026, 1, 2, 3, 4, 5, 0, time.Local)},
+		{name: "local time", args: []string{"--start=2020-01-02 03:04:05"}, want: given},
+		{name: "alias", args: []string{"-s=2020-01-02 03:04:05"}, want: given},
+		{name: "date without a time", args: []string{"--start=2020-01-02"}, wantErr: `invalid value "2020-01-02" for flag -start`},
+		{name: "empty", args: []string{"--start="}, wantErr: `invalid value "" for flag -start`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			date := dateFlag(startFlagName, startUsage, time.Date(2026, 1, 2, 3, 4, 5, 6, time.Local), "s")
+			assert.Equal(t, "--start value, -s value\t"+startUsage+" (default: \"2026-01-02 03:04:05\")", date.String(), "help should show the default as a shell takes it")
+			var got *time.Time
+			app := &cli.App{HideHelp: true, Writer: io.Discard, ErrWriter: io.Discard, Flags: []cli.Flag{date}, Action: func(c *cli.Context) error {
+				got = c.Timestamp(startFlagName)
+				return nil
+			}}
+			err := app.Run(append([]string{"gctcli"}, tc.args...))
+			if tc.wantErr != "" {
+				assert.ErrorContains(t, err, tc.wantErr, "Run should refuse the date")
+				assert.Nil(t, got, "a refused date should not reach the command")
+				return
+			}
+			require.NoError(t, err, "Run must not error")
+			require.NotNil(t, got, "Timestamp must return a date")
+			assert.Equal(t, tc.want, *got, "Timestamp should return the date")
+		})
+	}
+
+	t.Run("required without a default", func(t *testing.T) {
+		t.Parallel()
+		date := dateFlag(startFlagName, startUsage, time.Time{})
+		assert.Equal(t, "--start value\t"+startUsage, date.String(), "help should show no default")
+		app := &cli.App{HideHelp: true, Writer: io.Discard, ErrWriter: io.Discard, Flags: []cli.Flag{date}}
+		assert.ErrorContains(t, app.Run([]string{"gctcli"}), `Required flag "start" not set`, "Run should refuse to go without the date")
 	})
 }

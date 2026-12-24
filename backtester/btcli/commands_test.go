@@ -31,6 +31,13 @@ var (
 	errRejected = status.Error(codes.InvalidArgument, "rejected by the server")
 )
 
+func TestMain(m *testing.M) {
+	// On a machine set to UTC, as CI is, a date read in UTC is the same as one read in local time. The date flags already
+	// hold time.Local, so change the zone it points to.
+	*time.Local = *time.FixedZone("AEDT", 11*60*60)
+	os.Exit(m.Run())
+}
+
 // testCommand checks that command sends want to a fake server and prints reply, the server's answer. It also checks that
 // command returns an error if it can't print reply, the server rejects want or the server's certificate is missing.
 func testCommand(t *testing.T, command *cli.Command, want, reply proto.Message, flags ...string) {
@@ -85,7 +92,7 @@ func testCommand(t *testing.T, command *cli.Command, want, reply proto.Message, 
 	})
 }
 
-func TestExecuteStrategyFromFile(t *testing.T) { //nolint:tparallel // testCommand changes package-level settings, so only the cases below can be parallel
+func TestExecuteStrategyFromFile(t *testing.T) {
 	testCommand(t, executeStrategyFromFileCommand,
 		&btrpc.ExecuteStrategyFromFileRequest{
 			StrategyFilePath:  "strategy.json",
@@ -96,51 +103,13 @@ func TestExecuteStrategyFromFile(t *testing.T) { //nolint:tparallel // testComma
 		},
 		&btrpc.ExecuteStrategyResponse{Task: testTask}, "--path=strategy.json", "--donotstore", "--intervaloverride=1h")
 
-	for _, tc := range []struct {
-		name       string
-		args       []string
-		wantErr    error
-		parseValue string
-	}{
-		{name: "empty path", args: []string{"--path="}, wantErr: errStrategyPathRequired},
-		{name: "omitted overrides", wantErr: os.ErrNotExist},
-		{name: "empty overrides", args: []string{"--starttimeoverride=", "--endtimeoverride="}, wantErr: os.ErrNotExist},
-		{name: "start only", args: []string{"--starttimeoverride=2020-01-01 00:00:00"}, wantErr: os.ErrNotExist},
-		{name: "end only", args: []string{"--endtimeoverride=2020-01-02 00:00:00"}, wantErr: os.ErrNotExist},
-		{name: "valid range aliases", args: []string{"-s=2020-01-01 00:00:00", "-e=2020-01-02 00:00:00"}, wantErr: os.ErrNotExist},
-		{name: "reversed range", args: []string{"--starttimeoverride=2020-01-02 00:00:00", "--endtimeoverride=2020-01-01 00:00:00"}, wantErr: common.ErrStartAfterEnd},
-		{name: "equal dates", args: []string{"--starttimeoverride=2020-01-01 00:00:00", "--endtimeoverride=2020-01-01 00:00:00"}, wantErr: common.ErrStartEqualsEnd},
-		{name: "invalid start", args: []string{"--starttimeoverride=invalid-start"}, parseValue: "invalid-start"},
-		{name: "invalid end", args: []string{"--endtimeoverride=invalid-end"}, parseValue: "invalid-end"},
-		{name: "negative interval", args: []string{"--intervaloverride=-1s"}, wantErr: errNegativeIntervalOverride},
-		{name: "negative interval alias", args: []string{"-i=-1s"}, wantErr: errNegativeIntervalOverride},
-		{name: "zero interval", args: []string{"--intervaloverride=0s"}, wantErr: os.ErrNotExist},
-		{name: "positive interval", args: []string{"--intervaloverride=1m"}, wantErr: os.ErrNotExist},
-		{name: "true boolean aliases", args: []string{"--dnr=true", "--dns=true"}, wantErr: os.ErrNotExist},
-		{name: "explicit false booleans", args: []string{"--donotrunimmediately=false", "--donotstore=false"}, wantErr: os.ErrNotExist},
-		{name: "do not run alias", args: []string{"--dnr"}, wantErr: os.ErrNotExist},
-		{name: "do not store alias", args: []string{"--dns"}, wantErr: os.ErrNotExist},
-		{name: "future range", args: []string{"--starttimeoverride=2999-01-01 00:00:00", "--endtimeoverride=3000-01-01 00:00:00"}, wantErr: common.ErrStartAfterTimeNow},
-		{name: "smallest negative interval", args: []string{"--intervaloverride=-1ns"}, wantErr: errNegativeIntervalOverride},
-		{name: "fractional minute interval alias", args: []string{"-i=90s"}, wantErr: os.ErrNotExist},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			command := *executeStrategyFromFileCommand
-			command.HideHelp, command.Flags = true, strategyFlags(t)
-			app := &cli.App{HideHelp: true, Writer: io.Discard, ErrWriter: io.Discard, Commands: []*cli.Command{&command}}
-			args := append([]string{"btcli", command.Name, "--path=strategy.json"}, tc.args...)
-			err := app.Run(args)
-			if tc.parseValue != "" {
-				var parseErr *time.ParseError
-				require.ErrorAs(t, err, &parseErr, "date errors must preserve the underlying parse error")
-				assert.Equal(t, tc.parseValue, parseErr.Value, "parse error should identify the invalid date")
-				return
-			}
-			assert.ErrorIs(t, err, tc.wantErr, "command should validate overrides before attempting client setup")
-		})
-	}
+	t.Run("refuses invalid overrides before it connects", func(t *testing.T) {
+		command := *executeStrategyFromFileCommand
+		command.HideHelp, command.Flags = true, strategyFlags(t)
+		app := &cli.App{HideHelp: true, Writer: io.Discard, ErrWriter: io.Discard, Commands: []*cli.Command{&command}}
+		err := app.Run([]string{"btcli", command.Name, "--path=strategy.json", "--starttimeoverride=2020-01-02 00:00:00", "--endtimeoverride=2020-01-01 00:00:00"})
+		assert.ErrorIs(t, err, common.ErrStartAfterEnd, "command should return the dates' error, not that of the missing certificate")
+	})
 }
 
 func TestExecuteStrategyFromFileRequest(t *testing.T) {
@@ -149,28 +118,29 @@ func TestExecuteStrategyFromFileRequest(t *testing.T) {
 	start := time.Date(2020, 1, 1, 0, 0, 0, 0, time.Local)
 	end := time.Date(2020, 1, 2, 0, 0, 0, 0, time.Local)
 	for _, tc := range []struct {
-		name       string
-		args       []string
-		wantErr    error
-		parseValue string
-		wantPath   string
-		doNotRun   bool
-		doNotStore bool
-		start      time.Time
-		end        time.Time
-		interval   time.Duration
+		name        string
+		args        []string
+		wantErr     error
+		wantRefusal string
+		wantPath    string
+		doNotRun    bool
+		doNotStore  bool
+		start       time.Time
+		end         time.Time
+		interval    time.Duration
 	}{
 		{name: "empty path", args: []string{"--path="}, wantErr: errStrategyPathRequired},
 		{name: "custom path", args: []string{"--path=another-strategy.json"}, wantPath: "another-strategy.json"},
 		{name: "omitted overrides"},
-		{name: "empty overrides", args: []string{"--starttimeoverride=", "--endtimeoverride="}},
+		{name: "empty start", args: []string{"--starttimeoverride="}, wantRefusal: `invalid value "" for flag -starttimeoverride`},
+		{name: "empty end", args: []string{"--endtimeoverride="}, wantRefusal: `invalid value "" for flag -endtimeoverride`},
 		{name: "start only", args: []string{"--starttimeoverride=2020-01-01 00:00:00"}, start: start},
 		{name: "end only", args: []string{"--endtimeoverride=2020-01-02 00:00:00"}, end: end},
 		{name: "valid range aliases", args: []string{"-s=2020-01-01 00:00:00", "-e=2020-01-02 00:00:00"}, start: start, end: end},
 		{name: "reversed range", args: []string{"--starttimeoverride=2020-01-02 00:00:00", "--endtimeoverride=2020-01-01 00:00:00"}, wantErr: common.ErrStartAfterEnd},
 		{name: "equal dates", args: []string{"--starttimeoverride=2020-01-01 00:00:00", "--endtimeoverride=2020-01-01 00:00:00"}, wantErr: common.ErrStartEqualsEnd},
-		{name: "invalid start", args: []string{"--starttimeoverride=invalid-start"}, parseValue: "invalid-start"},
-		{name: "invalid end", args: []string{"--endtimeoverride=invalid-end"}, parseValue: "invalid-end"},
+		{name: "invalid start", args: []string{"--starttimeoverride=invalid-start"}, wantRefusal: `invalid value "invalid-start" for flag -starttimeoverride`},
+		{name: "invalid end", args: []string{"--endtimeoverride=invalid-end"}, wantRefusal: `invalid value "invalid-end" for flag -endtimeoverride`},
 		{name: "negative interval", args: []string{"--intervaloverride=-1s"}, wantErr: errNegativeIntervalOverride},
 		{name: "negative interval alias", args: []string{"-i=-1s"}, wantErr: errNegativeIntervalOverride},
 		{name: "zero interval", args: []string{"--intervaloverride=0s"}},
@@ -195,10 +165,8 @@ func TestExecuteStrategyFromFileRequest(t *testing.T) {
 			}}
 			app := &cli.App{HideHelp: true, Writer: io.Discard, ErrWriter: io.Discard, Commands: []*cli.Command{command}}
 			err := app.Run(append([]string{"btcli", command.Name, "--path=strategy.json"}, tc.args...))
-			if tc.parseValue != "" {
-				var parseErr *time.ParseError
-				require.ErrorAs(t, err, &parseErr, "date errors must preserve the underlying parse error")
-				assert.Equal(t, tc.parseValue, parseErr.Value, "parse error should identify the invalid date")
+			if tc.wantRefusal != "" {
+				require.ErrorContains(t, err, tc.wantRefusal, "error must identify the invalid date")
 				assert.Nil(t, got, "invalid dates should not produce a request")
 				return
 			}
@@ -233,6 +201,13 @@ func strategyFlags(t *testing.T) []cli.Flag {
 		switch f := f.(type) {
 		case *cli.StringFlag:
 			copyFlag := *f
+			flags = append(flags, &copyFlag)
+		case *cli.TimestampFlag:
+			copyFlag := *f
+			if f.Value != nil {
+				value := *f.Value
+				copyFlag.Value = &value
+			}
 			flags = append(flags, &copyFlag)
 		case *cli.BoolFlag:
 			copyFlag := *f

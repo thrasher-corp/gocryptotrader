@@ -64,8 +64,9 @@ var (
 )
 
 func TestMain(m *testing.M) {
-	// On a machine set to UTC, as CI is, a date sent in local time is the same as one sent in UTC
-	time.Local = localZone
+	// On a machine set to UTC, as CI is, a date sent in local time is the same as one sent in UTC. The date flags already
+	// hold time.Local, so change the zone it points to.
+	*time.Local = *localZone
 	os.Exit(m.Run())
 }
 
@@ -103,6 +104,15 @@ func testCommands(t *testing.T, tests []commandTest) {
 		host, username, password, pairDelimiter, certPath = previousHost, previousUsername, previousPassword, previousDelimiter, previousCert
 		timeout, exchangeCreds, verbose, ignoreTimeout = previousTimeout, previousCreds, previousVerbose, previousIgnoreTimeout
 	})
+	// cli stores the dates it reads in the commands' flags, so put the defaults back
+	for _, command := range leafCommands("", testApp().Commands) {
+		for _, f := range command.Flags {
+			if date, ok := f.(*cli.TimestampFlag); ok && !date.Required {
+				value := *date.Value
+				t.Cleanup(func() { *date.Value = value })
+			}
+		}
+	}
 	// Stream commands clear the terminal between replies
 	t.Setenv("TERM", "xterm")
 
@@ -232,10 +242,10 @@ func testCommands(t *testing.T, tests []commandTest) {
 				{name: "collateral mode", flag: "--collateralmode", value: "bogus", reason: "collateral mode"},
 				{name: "order side", flag: "--orderside", value: "bogus", reason: "order side"},
 				{name: "moving average type", flag: "--movingaveragetype", value: "bogus", reason: "moving average type"},
-				{name: "start", flag: "--start", value: "bogus", reason: "format for start"},
-				{name: "start", flag: "--start_date", value: "bogus", reason: "format for start"},
-				{name: "end", flag: "--end", value: "bogus", reason: "format for end"},
-				{name: "end", flag: "--end_date", value: "bogus", reason: "format for end"},
+				{name: "start", flag: "--start", value: "bogus", reason: `"bogus" for flag -start:`},
+				{name: "start", flag: "--start_date", value: "bogus", reason: `"bogus" for flag -start_date:`},
+				{name: "end", flag: "--end", value: "bogus", reason: `"bogus" for flag -end:`},
+				{name: "end", flag: "--end_date", value: "bogus", reason: `"bogus" for flag -end_date:`},
 				{name: "start after end", flag: "--start", value: "2026-02-03 05:05:06", reason: "start date after end date"},
 				{name: "start after end", flag: "--start_date", value: "2026-02-03 05:05:06", reason: "start date after end date"},
 				{name: "event ID", flag: "--event_id", value: "bogus", reason: "event_id"},
@@ -500,7 +510,7 @@ func TestNewApp(t *testing.T) {
 	for _, tests := range [][]commandTest{
 		systemCommandTests, exchangeCommandTests, marketDataCommandTests, accountCommandTests, orderCommandTests, eventCommandTests, transferCommandTests,
 		currencyStateManagementCommandTests, dataHistoryCommandTests, exchangePairManagerCommandTests, futuresCommandTests, orderbookCommandTests,
-		technicalAnalysisCommandTests, tradeCommandTests, websocketManagerCommandTests,
+		tradeCommandTests, websocketManagerCommandTests, getTecnicalAnalysisTests, getBollingerBandsTests, getMACDTests, getCocoTests,
 		getOrdersTests, removeEventTests, withdrawalRequestByDateTests, getAuditEventTests, getHistoricCandlesTests, getHistoricCandlesExtendedTests,
 		findMissingSavedCandleIntervalsTests, getMarginRatesHistoryTests, getDataHistoryJobsBetweenTests, upsertDataHistoryJobTests, getDataHistoryJobSummaryTests,
 		setPrerequisiteJobTests, getFundingRatesTests, getFuturePositionOrdersTests, getOpenInterestTests, findMissingSavedTradeIntervalsTests, getSavedTradesTests,

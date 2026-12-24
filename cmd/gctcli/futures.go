@@ -118,18 +118,8 @@ var futuresCommands = &cli.Command{
 				requiredExchangeAliasFlag,
 				requiredFuturesAssetFlag,
 				requiredPairAliasFlag,
-				&cli.StringFlag{
-					Name:    startFlagName,
-					Aliases: []string{"sd"},
-					Usage:   startUsage,
-					Value:   time.Now().AddDate(0, -1, 0).Truncate(time.Hour).Format(time.DateTime),
-				},
-				&cli.StringFlag{
-					Name:    endFlagName,
-					Aliases: []string{"ed"},
-					Usage:   endUsage,
-					Value:   time.Now().Format(time.DateTime),
-				},
+				dateFlag(startFlagName, startUsage, time.Now().AddDate(0, -1, 0).Truncate(time.Hour), "sd"),
+				dateFlag(endFlagName, endUsage, time.Now(), "ed"),
 				&cli.StringFlag{
 					Name:    "paymentcurrency",
 					Aliases: []string{"pc"},
@@ -299,18 +289,8 @@ var futuresCommands = &cli.Command{
 				requiredExchangeAliasFlag,
 				requiredFuturesAssetFlag,
 				requiredPairAliasFlag,
-				&cli.StringFlag{
-					Name:    startFlagName,
-					Aliases: []string{"sd"},
-					Usage:   startUsage,
-					Value:   time.Now().AddDate(0, 0, -7).Truncate(time.Hour).Format(time.DateTime),
-				},
-				&cli.StringFlag{
-					Name:    endFlagName,
-					Aliases: []string{"ed"},
-					Usage:   endUsage,
-					Value:   time.Now().Format(time.DateTime),
-				},
+				dateFlag(startFlagName, startUsage, time.Now().AddDate(0, 0, -7).Truncate(time.Hour), "sd"),
+				dateFlag(endFlagName, endUsage, time.Now(), "ed"),
 				&cli.BoolFlag{
 					Name:    "respectorderhistorylimits",
 					Aliases: []string{"r"},
@@ -479,12 +459,6 @@ func getCollateral(c *cli.Context) error {
 }
 
 func getFundingRates(c *cli.Context) error {
-	var (
-		p    currency.Pair
-		s, e time.Time
-		err  error
-	)
-
 	assetType := c.String(assetFlagName)
 
 	if err := isFuturesAsset(assetType); err != nil {
@@ -494,19 +468,12 @@ func getFundingRates(c *cli.Context) error {
 	if !validPair(currencyPair) {
 		return errInvalidPair
 	}
-	p, err = currency.NewPairDelimiter(currencyPair, pairDelimiter)
+	p, err := currency.NewPairDelimiter(currencyPair, pairDelimiter)
 	if err != nil {
 		return err
 	}
 
-	s, err = time.ParseInLocation(time.DateTime, c.String(startFlagName), time.Local)
-	if err != nil {
-		return fmt.Errorf("invalid time format for start: %w", err)
-	}
-	e, err = time.ParseInLocation(time.DateTime, c.String(endFlagName), time.Local)
-	if err != nil {
-		return fmt.Errorf("invalid time format for end: %w", err)
-	}
+	s, e := *c.Timestamp(startFlagName), *c.Timestamp(endFlagName)
 
 	if e.Before(s) {
 		return common.ErrStartAfterEnd
@@ -861,11 +828,6 @@ func getFuturesPositionSummary(c *cli.Context) error {
 }
 
 func getFuturePositionOrders(c *cli.Context) error {
-	var (
-		s, e time.Time
-		err  error
-	)
-
 	assetType := c.String(assetFlagName)
 
 	if err := isFuturesAsset(assetType); err != nil {
@@ -880,15 +842,7 @@ func getFuturePositionOrders(c *cli.Context) error {
 		return err
 	}
 
-	s, err = time.ParseInLocation(time.DateTime, c.String(startFlagName), time.Local)
-	if err != nil {
-		return fmt.Errorf("invalid time format for start: %w", err)
-	}
-
-	e, err = time.ParseInLocation(time.DateTime, c.String(endFlagName), time.Local)
-	if err != nil {
-		return fmt.Errorf("invalid time format for end: %w", err)
-	}
+	s, e := *c.Timestamp(startFlagName), *c.Timestamp(endFlagName)
 	if err := common.StartEndTimeCheck(s, e); err != nil {
 		return err
 	}

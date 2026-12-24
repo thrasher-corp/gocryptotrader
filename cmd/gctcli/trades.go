@@ -47,16 +47,8 @@ var tradeCommand = &cli.Command{
 				requiredExchangeAliasFlag,
 				requiredPairAliasFlag,
 				requiredAssetAliasFlag,
-				&cli.StringFlag{
-					Name:  startFlagName,
-					Usage: startUsage,
-					Value: time.Now().Add(-time.Hour * 6).Format(time.DateTime),
-				},
-				&cli.StringFlag{
-					Name:  endFlagName,
-					Usage: endUsage + ". WARNING: large date ranges may take considerable time",
-					Value: time.Now().Format(time.DateTime),
-				},
+				dateFlag(startFlagName, startUsage, time.Now().Add(-time.Hour*6)),
+				dateFlag(endFlagName, endUsage+". WARNING: large date ranges may take considerable time", time.Now()),
 			},
 		},
 		{
@@ -67,16 +59,8 @@ var tradeCommand = &cli.Command{
 				requiredExchangeAliasFlag,
 				requiredPairAliasFlag,
 				requiredAssetAliasFlag,
-				&cli.StringFlag{
-					Name:  startFlagName,
-					Usage: startUsage,
-					Value: time.Now().AddDate(0, -1, 0).Format(time.DateTime),
-				},
-				&cli.StringFlag{
-					Name:  endFlagName,
-					Usage: endUsage,
-					Value: time.Now().Format(time.DateTime),
-				},
+				dateFlag(startFlagName, startUsage, time.Now().AddDate(0, -1, 0)),
+				dateFlag(endFlagName, endUsage, time.Now()),
 			},
 		},
 		{
@@ -87,16 +71,8 @@ var tradeCommand = &cli.Command{
 				requiredExchangeAliasFlag,
 				requiredPairAliasFlag,
 				requiredAssetAliasFlag,
-				&cli.StringFlag{
-					Name:  startFlagName,
-					Usage: startUsage + ", rounded down to the nearest UTC hour",
-					Value: time.Now().Add(-time.Hour * 24).Truncate(time.Hour).Format(time.DateTime),
-				},
-				&cli.StringFlag{
-					Name:  endFlagName,
-					Usage: endUsage + ", rounded down to the nearest UTC hour",
-					Value: time.Now().Truncate(time.Hour).Format(time.DateTime),
-				},
+				dateFlag(startFlagName, startUsage+", rounded down to the nearest UTC hour", time.Now().Add(-time.Hour*24).Truncate(time.Hour)),
+				dateFlag(endFlagName, endUsage+", rounded down to the nearest UTC hour", time.Now().Truncate(time.Hour)),
 			},
 		},
 		{
@@ -113,16 +89,8 @@ var tradeCommand = &cli.Command{
 					Usage:   klineMessage,
 					Value:   86400,
 				},
-				&cli.StringFlag{
-					Name:  startFlagName,
-					Usage: startUsage,
-					Value: time.Now().AddDate(0, -1, 0).Format(time.DateTime),
-				},
-				&cli.StringFlag{
-					Name:  endFlagName,
-					Usage: endUsage,
-					Value: time.Now().Format(time.DateTime),
-				},
+				dateFlag(startFlagName, startUsage, time.Now().AddDate(0, -1, 0)),
+				dateFlag(endFlagName, endUsage, time.Now()),
 				&cli.BoolFlag{
 					Name:    syncFlagName,
 					Aliases: []string{"s"},
@@ -155,15 +123,7 @@ func findMissingSavedTradeIntervals(c *cli.Context) error {
 		return errInvalidAsset
 	}
 
-	var s, e time.Time
-	s, err = time.ParseInLocation(time.DateTime, c.String(startFlagName), time.Local)
-	if err != nil {
-		return fmt.Errorf("invalid time format for start: %w", err)
-	}
-	e, err = time.ParseInLocation(time.DateTime, c.String(endFlagName), time.Local)
-	if err != nil {
-		return fmt.Errorf("invalid time format for end: %w", err)
-	}
+	s, e := *c.Timestamp(startFlagName), *c.Timestamp(endFlagName)
 
 	conn, cancel, err := setupClient(c)
 	if err != nil {
@@ -228,15 +188,7 @@ func getSavedTrades(c *cli.Context) error {
 		return errInvalidAsset
 	}
 
-	var s, e time.Time
-	s, err = time.ParseInLocation(time.DateTime, c.String(startFlagName), time.Local)
-	if err != nil {
-		return fmt.Errorf("invalid time format for start: %w", err)
-	}
-	e, err = time.ParseInLocation(time.DateTime, c.String(endFlagName), time.Local)
-	if err != nil {
-		return fmt.Errorf("invalid time format for end: %w", err)
-	}
+	s, e := *c.Timestamp(startFlagName), *c.Timestamp(endFlagName)
 
 	if e.Before(s) {
 		return common.ErrStartAfterEnd
@@ -326,15 +278,7 @@ func getHistoricTrades(c *cli.Context) error {
 		return errInvalidAsset
 	}
 
-	var s, e time.Time
-	s, err = time.ParseInLocation(time.DateTime, c.String(startFlagName), time.Local)
-	if err != nil {
-		return fmt.Errorf("invalid time format for start: %w", err)
-	}
-	e, err = time.ParseInLocation(time.DateTime, c.String(endFlagName), time.Local)
-	if err != nil {
-		return fmt.Errorf("invalid time format for end: %w", err)
-	}
+	s, e := *c.Timestamp(startFlagName), *c.Timestamp(endFlagName)
 
 	if e.Before(s) {
 		return common.ErrStartAfterEnd
@@ -416,15 +360,7 @@ func convertSavedTradesToCandles(c *cli.Context) error {
 	}
 
 	candleInterval := time.Duration(c.Int64(intervalFlagName)) * time.Second
-	var s, e time.Time
-	s, err = time.ParseInLocation(time.DateTime, c.String(startFlagName), time.Local)
-	if err != nil {
-		return fmt.Errorf("invalid time format for start: %w", err)
-	}
-	e, err = time.ParseInLocation(time.DateTime, c.String(endFlagName), time.Local)
-	if err != nil {
-		return fmt.Errorf("invalid time format for end: %w", err)
-	}
+	s, e := *c.Timestamp(startFlagName), *c.Timestamp(endFlagName)
 
 	if e.Before(s) {
 		return common.ErrStartAfterEnd

@@ -27,16 +27,8 @@ var dataHistoryCommands = &cli.Command{
 			Name:  "getjobsbetweendates",
 			Usage: "returns all jobs with creation dates between the two provided dates",
 			Flags: []cli.Flag{
-				&cli.StringFlag{
-					Name:     startDateFlagName,
-					Required: true,
-					Usage:    startDateUsage,
-				},
-				&cli.StringFlag{
-					Name:     endDateFlagName,
-					Required: true,
-					Usage:    endDateUsage,
-				},
+				dateFlag(startDateFlagName, startDateUsage, time.Time{}),
+				dateFlag(endDateFlagName, endDateUsage, time.Time{}),
 			},
 			Action: getDataHistoryJobsBetween,
 		},
@@ -215,16 +207,8 @@ var (
 		requiredExchangeFlag,
 		requiredAssetFlag,
 		requiredPairFlag,
-		&cli.StringFlag{
-			Name:  startDateFlagName,
-			Usage: startDateUsage,
-			Value: time.Now().AddDate(-1, 0, 0).Format(time.DateTime),
-		},
-		&cli.StringFlag{
-			Name:  endDateFlagName,
-			Usage: endDateUsage,
-			Value: time.Now().AddDate(0, -1, 0).Format(time.DateTime),
-		},
+		dateFlag(startDateFlagName, startDateUsage, time.Now().AddDate(-1, 0, 0)),
+		dateFlag(endDateFlagName, endDateUsage, time.Now().AddDate(0, -1, 0)),
 		&cli.Uint64Flag{
 			Name:  "max_retry_attempts",
 			Usage: "the maximum retry attempts for an interval period before giving up",
@@ -382,15 +366,7 @@ func upsertDataHistoryJob(c *cli.Context) error {
 		return fmt.Errorf("cannot process pair: %w", err)
 	}
 
-	var s, e time.Time
-	s, err = time.ParseInLocation(time.DateTime, c.String(startDateFlagName), time.Local)
-	if err != nil {
-		return fmt.Errorf("invalid time format for start: %w", err)
-	}
-	e, err = time.ParseInLocation(time.DateTime, c.String(endDateFlagName), time.Local)
-	if err != nil {
-		return fmt.Errorf("invalid time format for end: %w", err)
-	}
+	s, e := *c.Timestamp(startDateFlagName), *c.Timestamp(endDateFlagName)
 
 	candleInterval := time.Duration(c.Int64(intervalFlagName)) * time.Second
 
@@ -452,14 +428,7 @@ func upsertDataHistoryJob(c *cli.Context) error {
 }
 
 func getDataHistoryJobsBetween(c *cli.Context) error {
-	s, err := time.ParseInLocation(time.DateTime, c.String(startDateFlagName), time.Local)
-	if err != nil {
-		return fmt.Errorf("invalid time format for start: %w", err)
-	}
-	e, err := time.ParseInLocation(time.DateTime, c.String(endDateFlagName), time.Local)
-	if err != nil {
-		return fmt.Errorf("invalid time format for end: %w", err)
-	}
+	s, e := *c.Timestamp(startDateFlagName), *c.Timestamp(endDateFlagName)
 
 	if e.Before(s) {
 		return common.ErrStartAfterEnd

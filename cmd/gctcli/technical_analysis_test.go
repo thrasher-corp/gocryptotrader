@@ -21,7 +21,7 @@ func analysisTest(algorithm, flags string, want *gctrpc.GetTechnicalAnalysisRequ
 	}
 }
 
-var technicalAnalysisCommandTests = []commandTest{
+var getTecnicalAnalysisTests = []commandTest{
 	analysisTest("twap", "", &gctrpc.GetTechnicalAnalysisRequest{}),
 	analysisTest("vwap", "", &gctrpc.GetTechnicalAnalysisRequest{}),
 	analysisTest("obv", "", &gctrpc.GetTechnicalAnalysisRequest{}),
@@ -30,10 +30,31 @@ var technicalAnalysisCommandTests = []commandTest{
 	analysisTest("ema", " --period=7", &gctrpc.GetTechnicalAnalysisRequest{Period: 7}),
 	analysisTest("mfi", " --period=7", &gctrpc.GetTechnicalAnalysisRequest{Period: 7}),
 	analysisTest("rsi", " --period=7", &gctrpc.GetTechnicalAnalysisRequest{Period: 7}),
-	analysisTest("macd", " --period=7 --fastperiod=8 --slowperiod=9", &gctrpc.GetTechnicalAnalysisRequest{Period: 7, FastPeriod: 8, SlowPeriod: 9}),
+}
+
+func TestGetTecnicalAnalysis(t *testing.T) {
+	testCommands(t, getTecnicalAnalysisTests)
+}
+
+var getBollingerBandsTests = []commandTest{
 	analysisTest("bbands", " --period=7 --stddevup=2.5 --stddevdown=3.5 --movingaveragetype=ema", &gctrpc.GetTechnicalAnalysisRequest{
 		Period: 7, StandardDeviationUp: 2.5, StandardDeviationDown: 3.5, MovingAverageType: 1,
 	}),
+}
+
+func TestGetBollingerBands(t *testing.T) {
+	testCommands(t, getBollingerBandsTests)
+}
+
+var getMACDTests = []commandTest{
+	analysisTest("macd", " --period=7 --fastperiod=8 --slowperiod=9", &gctrpc.GetTechnicalAnalysisRequest{Period: 7, FastPeriod: 8, SlowPeriod: 9}),
+}
+
+func TestGetMACD(t *testing.T) {
+	testCommands(t, getMACDTests)
+}
+
+var getCocoTests = []commandTest{
 	analysisTest("coco", " --period=7 --comparisonexchange=OKX --comparisonpair=ETH-USDT --comparisonasset=margin", &gctrpc.GetTechnicalAnalysisRequest{
 		Period: 7, OtherExchange: "OKX", OtherPair: &gctrpc.CurrencyPair{Base: "ETH", Quote: "USDT"}, OtherAssetType: "margin",
 	}),
@@ -48,6 +69,6 @@ var technicalAnalysisCommandTests = []commandTest{
 	},
 }
 
-func TestTechnicalAnalysisCommand(t *testing.T) {
-	testCommands(t, technicalAnalysisCommandTests)
+func TestGetCoco(t *testing.T) {
+	testCommands(t, getCocoTests)
 }

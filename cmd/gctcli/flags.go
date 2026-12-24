@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strconv"
 	"time"
 
 	"github.com/urfave/cli/v2"
@@ -194,3 +195,22 @@ var (
 		Usage:    pairsUsage,
 	}
 )
+
+// dateFlag returns a flag which takes a date in local time. It defaults to value, or is required if value is zero.
+func dateFlag(name, usage string, value time.Time, aliases ...string) *cli.TimestampFlag {
+	date := &cli.TimestampFlag{
+		Name:     name,
+		Aliases:  aliases,
+		Usage:    usage,
+		Required: value.IsZero(),
+		Layout:   time.DateTime,
+		Timezone: time.Local,
+	}
+	if !date.Required {
+		value = value.Truncate(time.Second)
+		date.Value = cli.NewTimestamp(value)
+		// cli would show the default with its zone, which the flag doesn't accept, and without the quotes a shell needs
+		date.DefaultText = strconv.Quote(value.Format(time.DateTime))
+	}
+	return date
+}

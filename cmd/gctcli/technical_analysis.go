@@ -2,7 +2,6 @@ package main
 
 import (
 	"errors"
-	"fmt"
 	"strings"
 	"time"
 
@@ -23,16 +22,8 @@ var commonFlag = []cli.Flag{
 		Usage:   klineMessage,
 		Value:   86400,
 	},
-	&cli.StringFlag{
-		Name:  startFlagName,
-		Usage: startUsage,
-		Value: time.Now().AddDate(0, -1, 0).Format(time.DateTime),
-	},
-	&cli.StringFlag{
-		Name:  endFlagName,
-		Usage: endUsage,
-		Value: time.Now().Format(time.DateTime),
-	},
+	dateFlag(startFlagName, startUsage, time.Now().AddDate(0, -1, 0)),
+	dateFlag(endFlagName, endUsage, time.Now()),
 }
 
 var (
@@ -205,14 +196,7 @@ func getTecnicalAnalysis(c *cli.Context, algo string) error {
 		return errInvalidAsset
 	}
 
-	s, err := time.ParseInLocation(time.DateTime, c.String(startFlagName), time.Local)
-	if err != nil {
-		return fmt.Errorf("invalid time format for start: %w", err)
-	}
-	e, err := time.ParseInLocation(time.DateTime, c.String(endFlagName), time.Local)
-	if err != nil {
-		return fmt.Errorf("invalid time format for end: %w", err)
-	}
+	s, e := *c.Timestamp(startFlagName), *c.Timestamp(endFlagName)
 	if err := common.StartEndTimeCheck(s, e); err != nil {
 		return err
 	}
@@ -257,14 +241,7 @@ func getBollingerBands(c *cli.Context) error {
 		return errInvalidAsset
 	}
 
-	s, err := time.ParseInLocation(time.DateTime, c.String(startFlagName), time.Local)
-	if err != nil {
-		return fmt.Errorf("invalid time format for start: %w", err)
-	}
-	e, err := time.ParseInLocation(time.DateTime, c.String(endFlagName), time.Local)
-	if err != nil {
-		return fmt.Errorf("invalid time format for end: %w", err)
-	}
+	s, e := *c.Timestamp(startFlagName), *c.Timestamp(endFlagName)
 
 	if err := common.StartEndTimeCheck(s, e); err != nil {
 		return err
@@ -322,14 +299,7 @@ func getMACD(c *cli.Context) error {
 		return errInvalidAsset
 	}
 
-	s, err := time.ParseInLocation(time.DateTime, c.String(startFlagName), time.Local)
-	if err != nil {
-		return fmt.Errorf("invalid time format for start: %w", err)
-	}
-	e, err := time.ParseInLocation(time.DateTime, c.String(endFlagName), time.Local)
-	if err != nil {
-		return fmt.Errorf("invalid time format for end: %w", err)
-	}
+	s, e := *c.Timestamp(startFlagName), *c.Timestamp(endFlagName)
 
 	if err := common.StartEndTimeCheck(s, e); err != nil {
 		return err
@@ -377,14 +347,7 @@ func getCoco(c *cli.Context) error {
 		return errInvalidAsset
 	}
 
-	s, err := time.ParseInLocation(time.DateTime, c.String(startFlagName), time.Local)
-	if err != nil {
-		return fmt.Errorf("invalid time format for start: %w", err)
-	}
-	e, err := time.ParseInLocation(time.DateTime, c.String(endFlagName), time.Local)
-	if err != nil {
-		return fmt.Errorf("invalid time format for end: %w", err)
-	}
+	s, e := *c.Timestamp(startFlagName), *c.Timestamp(endFlagName)
 
 	if err := common.StartEndTimeCheck(s, e); err != nil {
 		return err
