@@ -628,6 +628,26 @@ func TestModifyOrder(t *testing.T) {
 	_, err = e.ModifyOrder(t.Context(), arg)
 	assert.ErrorIs(t, err, order.ErrUnsupportedOrderType)
 
+	newReplacementMock := func(t *testing.T, path, body, reply string) *Exchange {
+		t.Helper()
+		server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			got, err := io.ReadAll(r.Body)
+			assert.NoError(t, err, "reading the replacement request should not error")
+			assert.Equal(t, http.MethodPut, r.Method, "ModifyOrder should send the replacement as a PUT")
+			assert.Equal(t, path, r.URL.Path, "ModifyOrder should replace the stored order")
+			assert.JSONEq(t, body, string(got), "ModifyOrder should send the replacement's client order ID, price and quantity")
+			_, err = io.WriteString(w, reply)
+			assert.NoError(t, err, "writing the replacement reply should not error")
+		}))
+		ex := new(Exchange)
+		require.NoError(t, testexch.Setup(ex), "Setup must not error")
+		ex.SkipAuthCheck = true
+		require.NoError(t, ex.DisableRateLimiter(), "DisableRateLimiter must not error")
+		require.NoError(t, ex.SetHTTPClient(server.Client()), "SetHTTPClient must not error")
+		require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestSpot.String(), server.URL), "SetRunningURL must not error")
+		return ex
+	}
+
 	t.Run("a replacement takes none of the cancelled order's executions", func(t *testing.T) {
 		t.Parallel()
 		for _, tc := range []struct {
@@ -643,21 +663,7 @@ func TestModifyOrder(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
-				server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					body, err := io.ReadAll(r.Body)
-					assert.NoError(t, err, "reading the replacement request should not error")
-					assert.Equal(t, http.MethodPut, r.Method, "ModifyOrder should send the replacement as a PUT")
-					assert.Equal(t, tc.path, r.URL.Path, "ModifyOrder should replace the stored order")
-					assert.JSONEq(t, tc.body, string(body), "ModifyOrder should send the replacement's price and quantity")
-					_, err = fmt.Fprint(w, `{"id":"42","clientOrderId":""}`)
-					assert.NoError(t, err, "writing the replacement reply should not error")
-				}))
-				ex := new(Exchange)
-				require.NoError(t, testexch.Setup(ex), "Setup must not error")
-				ex.SkipAuthCheck = true
-				require.NoError(t, ex.SetHTTPClient(server.Client()), "SetHTTPClient must not error")
-				require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestSpot.String(), server.URL), "SetRunningURL must not error")
-
+				ex := newReplacementMock(t, tc.path, tc.body, `{"id":"42","clientOrderId":""}`)
 				stored := order.Detail{
 					Exchange: ex.Name, OrderID: "41", Pair: spotTradablePair, AssetType: asset.Spot, Type: tc.orderType, Side: order.Buy,
 					Status: order.PartiallyFilled, TimeInForce: order.GoodTillCancel, Price: 100, TriggerPrice: 99, Amount: 10,
@@ -696,21 +702,7 @@ func TestModifyOrder(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
-				server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					body, err := io.ReadAll(r.Body)
-					assert.NoError(t, err, "reading the replacement request should not error")
-					assert.Equal(t, http.MethodPut, r.Method, "ModifyOrder should send the replacement as a PUT")
-					assert.Equal(t, tc.path, r.URL.Path, "ModifyOrder should replace the stored order")
-					assert.JSONEq(t, tc.body, string(body), "ModifyOrder should send the replacement's client order ID")
-					_, err = fmt.Fprint(w, `{"id":"42","clientOrderId":"new42"}`)
-					assert.NoError(t, err, "writing the replacement reply should not error")
-				}))
-				ex := new(Exchange)
-				require.NoError(t, testexch.Setup(ex), "Setup must not error")
-				ex.SkipAuthCheck = true
-				require.NoError(t, ex.SetHTTPClient(server.Client()), "SetHTTPClient must not error")
-				require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestSpot.String(), server.URL), "SetRunningURL must not error")
-
+				ex := newReplacementMock(t, tc.path, tc.body, `{"id":"42","clientOrderId":"new42"}`)
 				stored := order.Detail{
 					Exchange: ex.Name, OrderID: "41", ClientOrderID: "old41", Pair: spotTradablePair, AssetType: asset.Spot, Type: tc.orderType,
 					Side: order.Buy, Status: order.PartiallyFilled, TimeInForce: order.GoodTillCancel, Price: 100, TriggerPrice: 99, Amount: 10,

@@ -39,10 +39,11 @@ func TestWebsocketAPIPlaceSpreadOrder(t *testing.T) {
 	t.Run("mock websocket", func(t *testing.T) {
 		t.Parallel()
 		srv := &websocketTestServer{reply: websocketOperationReply("0", []map[string]string{{"clOrdId": "b15", "ordId": "12345689", "tag": "", "sCode": "0", "sMsg": ""}})}
-		ex := newWebsocketTestExchange(t, srv, true, nil)
-		got, err := ex.WebsocketAPI().PlaceSpreadOrder(t.Context(), &PlaceSpreadOrderRequest{SpreadID: spreadPair.String(), ClientOrderID: "b15", Side: "buy", OrderType: "limit", Price: -2.15, Size: 2})
+		ex, pools := newChargedWebsocketTestExchange(t, srv)
+		got, err := ex.WebsocketAPI().PlaceSpreadOrder(chargeContext(t), &PlaceSpreadOrderRequest{SpreadID: spreadPair.String(), ClientOrderID: "b15", Side: "buy", OrderType: "limit", Price: -2.15, Size: 2})
 		require.NoError(t, err, "PlaceSpreadOrder must not error")
 		assert.Equal(t, &SpreadOrderResponse{OrderID: "12345689", ClientOrderID: "b15"}, got, "PlaceSpreadOrder should decode the reply")
+		assert.Equal(t, map[request.EndpointLimit]float64{placeSpreadOrderEPL: 1}, takenTokens(pools), "PlaceSpreadOrder should draw on its own limit")
 		frame := requireOneOperation(t, srv, "sprd-order", "/ws/v5/business")
 		assert.JSONEq(t, `[{"sprdId":"BTC-USDT_BTC-USDT-SWAP","clOrdId":"b15","side":"buy","ordType":"limit","sz":"2","px":"-2.15"}]`, string(frame.arguments), "PlaceSpreadOrder should send the order with its negative price")
 	})
@@ -110,10 +111,11 @@ func TestWebsocketAPIAmendSpreadOrder(t *testing.T) {
 	t.Run("mock websocket", func(t *testing.T) {
 		t.Parallel()
 		srv := &websocketTestServer{reply: websocketOperationReply("0", []map[string]string{{"clOrdId": "", "ordId": "2510789768709120", "reqId": "b12344", "sCode": "0", "sMsg": ""}})}
-		ex := newWebsocketTestExchange(t, srv, true, nil)
-		got, err := ex.WebsocketAPI().AmendSpreadOrder(t.Context(), &AmendSpreadOrderRequest{OrderID: "2510789768709120", RequestID: "b12344", NewSize: 2})
+		ex, pools := newChargedWebsocketTestExchange(t, srv)
+		got, err := ex.WebsocketAPI().AmendSpreadOrder(chargeContext(t), &AmendSpreadOrderRequest{OrderID: "2510789768709120", RequestID: "b12344", NewSize: 2})
 		require.NoError(t, err, "AmendSpreadOrder must not error")
 		assert.Equal(t, &SpreadOrderResponse{OrderID: "2510789768709120", RequestID: "b12344"}, got, "AmendSpreadOrder should decode the reply")
+		assert.Equal(t, map[request.EndpointLimit]float64{amendSpreadOrderEPL: 1}, takenTokens(pools), "AmendSpreadOrder should draw on its own limit")
 		frame := requireOneOperation(t, srv, "sprd-amend-order", "/ws/v5/business")
 		assert.JSONEq(t, `[{"ordId":"2510789768709120","reqId":"b12344","newSz":"2"}]`, string(frame.arguments), "AmendSpreadOrder should send the amendment")
 	})
@@ -185,10 +187,11 @@ func TestWebsocketAPICancelSpreadOrder(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			srv := &websocketTestServer{reply: websocketOperationReply("0", []map[string]string{{"clOrdId": tc.clientOrderID, "ordId": "2510789768709120", "sCode": "0", "sMsg": ""}})}
-			ex := newWebsocketTestExchange(t, srv, true, nil)
-			got, err := ex.WebsocketAPI().CancelSpreadOrder(t.Context(), tc.orderID, tc.clientOrderID)
+			ex, pools := newChargedWebsocketTestExchange(t, srv)
+			got, err := ex.WebsocketAPI().CancelSpreadOrder(chargeContext(t), tc.orderID, tc.clientOrderID)
 			require.NoError(t, err, "CancelSpreadOrder must not error")
 			assert.Equal(t, &SpreadOrderResponse{OrderID: "2510789768709120", ClientOrderID: tc.clientOrderID}, got, "CancelSpreadOrder should decode the reply")
+			assert.Equal(t, map[request.EndpointLimit]float64{cancelSpreadOrderEPL: 1}, takenTokens(pools), "CancelSpreadOrder should draw on its own limit")
 			frame := requireOneOperation(t, srv, "sprd-cancel-order", "/ws/v5/business")
 			assert.JSONEq(t, tc.expArgs, string(frame.arguments), "CancelSpreadOrder should send only the ID given")
 		})
@@ -237,8 +240,9 @@ func TestWebsocketAPICancelAllSpreadOrders(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			srv := &websocketTestServer{reply: websocketOperationReply("0", []map[string]bool{{"result": tc.result}})}
-			ex := newWebsocketTestExchange(t, srv, true, nil)
-			require.ErrorIs(t, ex.WebsocketAPI().CancelAllSpreadOrders(t.Context(), tc.spreadID), tc.expErr, "CancelAllSpreadOrders must report the reply's result")
+			ex, pools := newChargedWebsocketTestExchange(t, srv)
+			require.ErrorIs(t, ex.WebsocketAPI().CancelAllSpreadOrders(chargeContext(t), tc.spreadID), tc.expErr, "CancelAllSpreadOrders must report the reply's result")
+			assert.Equal(t, map[request.EndpointLimit]float64{cancelAllSpreadOrderEPL: 1}, takenTokens(pools), "CancelAllSpreadOrders should draw on its own limit")
 			frame := requireOneOperation(t, srv, "sprd-mass-cancel", "/ws/v5/business")
 			assert.JSONEq(t, tc.expArgs, string(frame.arguments), "CancelAllSpreadOrders should send the spread given")
 		})

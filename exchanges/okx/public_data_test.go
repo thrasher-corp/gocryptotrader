@@ -1826,6 +1826,15 @@ func TestGetMarkPriceCandlesticks(t *testing.T) {
 	_, err = e.GetMarkPriceCandlesticks(t.Context(), &PriceCandlesticksRequest{Bar: kline.FiveMin, Limit: 10})
 	require.ErrorIs(t, err, errMissingInstrumentID, "GetMarkPriceCandlesticks must require an instrument ID")
 
+	t.Run("request query", func(t *testing.T) {
+		t.Parallel()
+		ex := newQueryPinExchange(t, "/market/mark-price-candles", url.Values{"instId": {mainPair.String()}, "bar": {"5m"}, "limit": {"10"}}, [][]string{{"1795406700000", "61281.4", "61281.4", "61243.3", "61243.3", "0"}})
+		result, err := ex.GetMarkPriceCandlesticks(t.Context(), &PriceCandlesticksRequest{InstrumentID: mainPair.String(), Bar: kline.FiveMin, Limit: 10})
+		require.NoError(t, err, "GetMarkPriceCandlesticks must not error")
+		exp := []PriceCandlestickResponse{{OpenTime: types.Time(time.UnixMilli(1795406700000)), OpenPrice: 61281.4, HighestPrice: 61281.4, LowestPrice: 61243.3, ClosePrice: 61243.3}}
+		assert.Equal(t, exp, result, "GetMarkPriceCandlesticks should return the candlestick sent")
+	})
+
 	result, err := e.GetMarkPriceCandlesticks(contextGenerate(), &PriceCandlesticksRequest{InstrumentID: mainPair.String(), Bar: kline.FiveMin, Limit: 10})
 	require.NoError(t, err, "GetMarkPriceCandlesticks must not error")
 	require.NotEmpty(t, result, "GetMarkPriceCandlesticks must return candlesticks")

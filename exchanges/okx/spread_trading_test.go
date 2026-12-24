@@ -5,7 +5,6 @@ import (
 	"io"
 	"math"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strconv"
@@ -25,7 +24,6 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/orderbook"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
-	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
@@ -996,13 +994,10 @@ func TestGetPublicSpreadTickers(t *testing.T) {
 
 	t.Run("overlays the book's top", func(t *testing.T) {
 		t.Parallel()
-		e := new(Exchange)
-		require.NoError(t, testexch.Setup(e), "Test instance Setup must not error")
-
 		var mu sync.Mutex
 		counts := map[string]int{}
 		var booksQuery url.Values
-		srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		e := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			mu.Lock()
 			counts[r.URL.Path]++
 			if r.URL.Path == "/sprd/books" {
@@ -1019,13 +1014,6 @@ func TestGetPublicSpreadTickers(t *testing.T) {
 				_, _ = w.Write([]byte(`{"code":"0","msg":"","data":[]}`))
 			}
 		}))
-
-		b := e.GetBase()
-		b.SkipAuthCheck = true
-		require.NoError(t, e.SetHTTPClient(srv.Client()), "SetHTTPClient must not error")
-		for k := range b.API.Endpoints.GetURLMap() {
-			require.NoErrorf(t, b.API.Endpoints.SetRunningURL(k, srv.URL+"/"), "Setup must point endpoint %s at the mock server", k)
-		}
 
 		result, err := e.GetPublicSpreadTickers(t.Context(), "BTC-USDT_BTC-USDT-SWAP")
 		require.NoError(t, err, "GetPublicSpreadTickers must not error")
@@ -1050,12 +1038,9 @@ func TestGetPublicSpreadTickers(t *testing.T) {
 
 	t.Run("a book failure fails the ticker", func(t *testing.T) {
 		t.Parallel()
-		e := new(Exchange)
-		require.NoError(t, testexch.Setup(e), "Test instance Setup must not error")
-
 		var mu sync.Mutex
 		var paths []string
-		srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		e := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			mu.Lock()
 			paths = append(paths, r.URL.Path)
 			mu.Unlock()
@@ -1066,12 +1051,6 @@ func TestGetPublicSpreadTickers(t *testing.T) {
 			}
 			_, _ = w.Write([]byte(`{"code":"0","msg":"","data":[{"sprdId":"BTC-USDT_BTC-USDT-SWAP","last":"14.5","askPx":"8.5","askSz":"12.0","bidPx":"0.5","bidSz":"12.0","ts":"1715331406485"}]}`))
 		}))
-		b := e.GetBase()
-		b.SkipAuthCheck = true
-		require.NoError(t, e.SetHTTPClient(srv.Client()), "SetHTTPClient must not error")
-		for k := range b.API.Endpoints.GetURLMap() {
-			require.NoErrorf(t, b.API.Endpoints.SetRunningURL(k, srv.URL+"/"), "Setup must point endpoint %s at the mock server", k)
-		}
 
 		_, err := e.GetPublicSpreadTickers(t.Context(), "BTC-USDT_BTC-USDT-SWAP")
 		require.ErrorContains(t, err, "50026", "a sprd/books failure must fail the spread ticker rather than return its cached top of book")
@@ -1110,9 +1089,7 @@ func TestGetPublicSpreadTickers(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
-				e := new(Exchange)
-				require.NoError(t, testexch.Setup(e), "Test instance Setup must not error")
-				srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				e := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					w.Header().Set("Content-Type", "application/json")
 					switch r.URL.Path {
 					case "/market/sprd-ticker":
@@ -1123,11 +1100,7 @@ func TestGetPublicSpreadTickers(t *testing.T) {
 						assert.Failf(t, "unexpected request", "path %s should not be requested", r.URL.Path)
 					}
 				}))
-				b := e.GetBase()
-				require.NoError(t, e.SetHTTPClient(srv.Client()), "SetHTTPClient must not error")
-				for k := range b.API.Endpoints.GetURLMap() {
-					require.NoErrorf(t, b.API.Endpoints.SetRunningURL(k, srv.URL+"/"), "Setup must point endpoint %s at the mock server", k)
-				}
+				e.SkipAuthCheck = false // public requests, which must need no credentials
 
 				result, err := e.GetPublicSpreadTickers(t.Context(), "BTC-USDT_BTC-USDT-SWAP")
 				require.NoError(t, err, "GetPublicSpreadTickers must not error")

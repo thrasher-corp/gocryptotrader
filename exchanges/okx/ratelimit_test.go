@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
+	testutils "github.com/thrasher-corp/gocryptotrader/internal/testing/utils"
 	"golang.org/x/time/rate"
 )
 
@@ -60,6 +61,9 @@ func TestNewRateLimits(t *testing.T) {
 			}
 			assert.Equal(t, request.Weight(1), limiter.Weight(), "each request should take one token")
 			assert.False(t, limiter.SharesBudgetWith(again[epl]), "each call should return new limiters, so draining one set leaves another's budget alone")
+			for other := epl + 1; other < endpointLimitCount; other++ {
+				assert.Falsef(t, limiter.SharesBudgetWith(definitions[other]), "endpoint limits %d and %d should have a budget each", epl, other)
+			}
 		})
 	}
 
@@ -235,9 +239,10 @@ func TestBatchLimitersTrackOrderBudgets(t *testing.T) {
 	}
 }
 
-// orderBudgetPoolSize is the tokens each counting pool holds, more than any
-// request takes
-const orderBudgetPoolSize = 100
+// orderBudgetPoolSize is the tokens each counting pool holds: more than any
+// request takes, and enough for a pager that never stops to reach
+// mockRequestLimit and fail there, as it would wait forever on an empty pool
+const orderBudgetPoolSize = 2 * mockRequestLimit
 
 // countingLimits returns rate limit definitions charging every endpoint limit to a pool of its own holding
 // orderBudgetPoolSize tokens, the order weighted limits drawing on their budget's pool, with the pools. A pool never
@@ -260,14 +265,72 @@ func countingLimits() (map[request.EndpointLimit]*rate.Limiter, request.RateLimi
 
 // chargeToPools makes ex's requester charge every endpoint limit to the pools
 // of countingLimits, which it returns
-func chargeToPools(t *testing.T, ex *Exchange) map[request.EndpointLimit]*rate.Limiter {
-	t.Helper()
+func chargeToPools(tb testing.TB, ex *Exchange) map[request.EndpointLimit]*rate.Limiter {
+	tb.Helper()
 	pools, definitions := countingLimits()
 	request.WithLimiter(definitions)(ex.Requester)
 	if err := ex.Requester.EnableRateLimiter(); err != nil {
-		require.ErrorIs(t, err, request.ErrRateLimiterAlreadyEnabled, "EnableRateLimiter must enable the rate limiter")
+		require.ErrorIs(tb, err, request.ErrRateLimiterAlreadyEnabled, "EnableRateLimiter must enable the rate limiter")
 	}
 	return pools
+}
+
+// chargeDocumentedLimit makes ex's requester charge the pools of countingLimits and checks, once the test ends, that
+// its one request, to route, drew on the limit documentedRates names for it and on no other. The order budgets are left
+// to the batch methods' own tests: a lone order sent to a batch endpoint draws on its single order endpoint's limit,
+// and a cancellation of algo orders takes a token per order.
+func chargeDocumentedLimit(tb testing.TB, ex *Exchange, route string) {
+	tb.Helper()
+	for _, documented := range documentedRates {
+		if documented.route != route {
+			continue
+		}
+		if _, budget := orderBudgets[documented.epl]; !budget {
+			pools := chargeToPools(tb, ex)
+			tb.Cleanup(func() {
+				assert.Equalf(tb, map[request.EndpointLimit]float64{documented.epl: 1}, takenTokens(pools), "%s should draw on its own limit alone", route)
+			})
+		}
+		return
+	}
+	require.Equal(tb, "POST /api/v5/account/demo-adjust-balance", route, "documentedRates must name every route OKX documents a rate for")
+}
+
+func TestChargeDocumentedLimit(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		route    string
+		failures int
+	}{
+		{name: "accepts a request drawing on its route's limit", route: "GET /api/v5/market/block-ticker"},
+		{name: "fails a request drawing on another limit", route: "GET /api/v5/market/block-tickers", failures: 1},
+		{name: "leaves an order budget to the batch methods' tests", route: "POST /api/v5/trade/batch-orders"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			recorder := new(testutils.FailureRecorder)
+			t.Run("request", func(t *testing.T) {
+				recorder.TB = t
+				ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					writeOKXData(t, w, []map[string]string{{"instId": mainPair.String()}})
+				}))
+				chargeDocumentedLimit(recorder, ex, tc.route)
+				_, err := ex.GetBlockTicker(t.Context(), mainPair.String())
+				require.NoError(t, err, "GetBlockTicker must not error")
+			})
+			assert.Len(t, recorder.Failures, tc.failures, "chargeDocumentedLimit should fail only a request drawing on another limit")
+		})
+	}
+
+	t.Run("fails a route without a documented rate", func(t *testing.T) {
+		t.Parallel()
+		failures := testutils.RecordFailures(t, func(tb testing.TB) {
+			tb.Helper()
+			chargeDocumentedLimit(tb, new(Exchange), "GET /api/v5/market/unknown")
+		})
+		assert.Len(t, failures, 1, "chargeDocumentedLimit should fail a route documentedRates lacks")
+	})
 }
 
 // newChargedWebsocketTestExchange returns a logged in websocket test exchange

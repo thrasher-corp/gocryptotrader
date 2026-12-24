@@ -508,7 +508,7 @@ func (m *Manager) absorbTrackableSubscriptionsAndValidate(ctx context.Context, w
 }
 
 // scaleConnectionsToSubscriptions scales connections to subscriptions based off current subscription list and subscription limit
-// As when connecting, subscriptions one connection fails to subscribe do not keep the rest from the others; any other failure, or the context ending, does
+// As when connecting, subscriptions one connection fails to subscribe or record do not keep the rest from the others; any other failure, or the context ending, does
 func (m *Manager) scaleConnectionsToSubscriptions(ctx context.Context, ws *websocket, incoming subscription.List) error {
 	if err := common.NilGuard(ws); err != nil {
 		return err

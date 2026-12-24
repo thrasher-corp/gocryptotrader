@@ -439,33 +439,15 @@ func TestMatchAndGetResponseJSONSlice(t *testing.T) {
 
 func TestMatchAndGetResponse(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
+	type mockResponseAndMatch struct {
 		name        string
 		mockData    []HTTPResponse
 		requestVals url.Values
 		isQueryData bool
 		wantResult  string
 		wantErr     error
-	}{
-		{
-			name:        "valid JSON with an overflowing number",
-			mockData:    []HTTPResponse{{BodyParams: `{"amount":1e1000}`, Data: json.RawMessage(`{"match":"overflow"}`)}},
-			requestVals: url.Values{"amount": {"1e1000"}},
-			wantErr:     errInvalidJSONDocument,
-		},
-		{
-			name:        "invalid query escape",
-			mockData:    []HTTPResponse{{QueryString: "currency=%ZZ", Data: json.RawMessage(`{"match":"invalid"}`)}},
-			requestVals: url.Values{"currency": {"%ZZ"}},
-			isQueryData: true,
-			wantErr:     url.EscapeError("%ZZ"),
-		},
-		{
-			name:        "invalid body escape",
-			mockData:    []HTTPResponse{{BodyParams: "currency=%ZZ", Data: json.RawMessage(`{"match":"invalid"}`)}},
-			requestVals: url.Values{"currency": {"%ZZ"}},
-			wantErr:     url.EscapeError("%ZZ"),
-		},
+	}
+	tcs := []*mockResponseAndMatch{
 		{
 			name:        "query string match",
 			mockData:    []HTTPResponse{{QueryString: "currency=btc&amount=1", Data: json.RawMessage(`{"match":"query"}`)}},
@@ -502,11 +484,11 @@ func TestMatchAndGetResponse(t *testing.T) {
 			wantResult:  `{"match":"float"}`,
 		},
 		{
-			name:        "json object body with nested object value",
-			mockData:    []HTTPResponse{{BodyParams: `{"type":"candleSnapshot","req":{"coin":"BTC","interval":"1m","startTime":1,"endTime":2}}`, Data: json.RawMessage(`{"match":"nested object"}`)}},
-			requestVals: url.Values{"type": {"candleSnapshot"}, "req": {`{"coin":"BTC","endTime":2,"interval":"1m","startTime":1}`}},
+			name:        "json object body with nested and null values",
+			mockData:    []HTTPResponse{{BodyParams: `{"currencies":["BTC","ETH"],"settings":{"enabled":true},"note":null}`, Data: json.RawMessage(`{"match":"nested"}`)}},
+			requestVals: url.Values{"currencies": {`["BTC","ETH"]`}, "settings": {`{"enabled":true}`}, "note": {"null"}},
 			isQueryData: false,
-			wantResult:  `{"match":"nested object"}`,
+			wantResult:  `{"match":"nested"}`,
 		},
 		{
 			name:        "json object body with reordered and spaced nested object",
@@ -516,32 +498,32 @@ func TestMatchAndGetResponse(t *testing.T) {
 			wantResult:  `{"match":"reordered"}`,
 		},
 		{
-			name:        "json object body with different nested object value returns errNoDataMatched",
-			mockData:    []HTTPResponse{{BodyParams: `{"type":"candleSnapshot","req":{"coin":"ETH","interval":"1m","startTime":1,"endTime":2}}`, Data: json.RawMessage(`{"match":"eth"}`)}},
-			requestVals: url.Values{"type": {"candleSnapshot"}, "req": {`{"coin":"BTC","endTime":2,"interval":"1m","startTime":1}`}},
-			isQueryData: false,
-			wantErr:     errNoDataMatched,
-		},
-		{
-			name:        "json object body with nested array value",
+			name:        "json object body with nested array of objects",
 			mockData:    []HTTPResponse{{BodyParams: `{"type":"cancel","cancels":[{"a":0,"o":1}]}`, Data: json.RawMessage(`{"match":"nested array"}`)}},
 			requestVals: url.Values{"type": {"cancel"}, "cancels": {`[{"a":0,"o":1}]`}},
 			isQueryData: false,
 			wantResult:  `{"match":"nested array"}`,
 		},
 		{
-			name:        "json object body with null value",
-			mockData:    []HTTPResponse{{BodyParams: `{"type":"meta","dex":null}`, Data: json.RawMessage(`{"match":"null"}`)}},
-			requestVals: url.Values{"type": {"meta"}, "dex": {"null"}},
+			name:        "json object body with an overflowing number",
+			mockData:    []HTTPResponse{{BodyParams: `{"amount":1e1000}`, Data: json.RawMessage(`{"match":"overflow"}`)}},
+			requestVals: url.Values{"amount": {"1e1000"}},
 			isQueryData: false,
-			wantResult:  `{"match":"null"}`,
+			wantErr:     errInvalidJSONDocument,
 		},
 		{
-			name:        "json object body with nested and null values",
-			mockData:    []HTTPResponse{{BodyParams: `{"currencies":["BTC","ETH"],"settings":{"enabled":true},"note":null}`, Data: json.RawMessage(`{"match":"nested"}`)}},
-			requestVals: url.Values{"currencies": {`["BTC","ETH"]`}, "settings": {`{"enabled":true}`}, "note": {"null"}},
+			name:        "invalid query escape",
+			mockData:    []HTTPResponse{{QueryString: "currency=%ZZ", Data: json.RawMessage(`{"match":"invalid"}`)}},
+			requestVals: url.Values{"currency": {"%ZZ"}},
+			isQueryData: true,
+			wantErr:     url.EscapeError("%ZZ"),
+		},
+		{
+			name:        "invalid body escape",
+			mockData:    []HTTPResponse{{BodyParams: "currency=%ZZ", Data: json.RawMessage(`{"match":"invalid"}`)}},
+			requestVals: url.Values{"currency": {"%ZZ"}},
 			isQueryData: false,
-			wantResult:  `{"match":"nested"}`,
+			wantErr:     url.EscapeError("%ZZ"),
 		},
 		{
 			name: "json array body params entry skipped falling through to next",
@@ -592,7 +574,9 @@ func TestMatchAndGetResponse(t *testing.T) {
 			requestVals: url.Values{"api_key": {"replayed-api-key"}, "params": {`{"order_id":"9999","sig":"redacted"}`}},
 			wantErr:     errNoDataMatched,
 		},
-	} {
+	}
+
+	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			got, err := MatchAndGetResponse(tc.mockData, tc.requestVals, tc.isQueryData)

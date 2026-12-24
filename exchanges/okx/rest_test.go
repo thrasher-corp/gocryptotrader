@@ -12,8 +12,10 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	gws "github.com/gorilla/websocket"
@@ -27,6 +29,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
+	testutils "github.com/thrasher-corp/gocryptotrader/internal/testing/utils"
 	mockws "github.com/thrasher-corp/gocryptotrader/internal/testing/websocket"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
@@ -88,14 +91,10 @@ func TestSendHTTPRequest(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			ex := new(Exchange)
-			require.NoError(t, testexch.Setup(ex), "exchange must initialise")
-			server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				_, err := w.Write([]byte(tc.payload))
 				assert.NoError(t, err, "response should write")
 			}))
-			require.NoError(t, ex.SetHTTPClient(server.Client()), "HTTP client must use the test server")
-			require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestSpot.String(), server.URL+"/"), "endpoint must be local")
 			noResponse := errors.Is(tc.err, common.ErrNoResponse)
 			if tc.noResult {
 				err := ex.SendHTTPRequest(t.Context(), exchange.RestSpot, getFundingRateHistoryEPL, http.MethodGet, "public/funding-rate", nil, nil, request.UnauthenticatedRequest)
@@ -181,6 +180,48 @@ func TestSendHTTPRequest(t *testing.T) {
 				assert.ErrorIs(t, err, request.ErrAuthRequestFailed, "SendHTTPRequest should report that the authenticated request failed")
 			})
 		}
+	})
+
+	t.Run("an authenticated request acts for the account it started with as it waits and is sent again", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			var mu sync.Mutex
+			var signed []string
+			ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				if signed = append(signed, r.Header.Get("OK-ACCESS-KEY")); len(signed) == 1 {
+					http.Error(w, `{"code":"50011","data":[]}`, http.StatusTooManyRequests)
+					return
+				}
+				_, err := io.WriteString(w, `{"code":"0","data":[]}`)
+				assert.NoError(t, err, "writing the reply should not error")
+			}))
+			ex.SetCredentials(primaryAccount())
+			barrier, err := request.NewRateLimitBarrierContexts(t.Context(), 2)
+			require.NoError(t, err, "NewRateLimitBarrierContexts must not error")
+			result := make(chan error, 1)
+			go func() {
+				defer request.AbortRateLimitBarrier(barrier[0])
+				result <- ex.SendHTTPRequest(barrier[0], exchange.RestSpot, cancelOrderEPL, http.MethodPost, "trade/cancel-order", nil, nil, request.AuthenticatedRequest)
+			}()
+			synctest.Wait()
+			ex.SetCredentials(secondaryAccount())
+			require.NoError(t, request.WaitForRateLimitBarrier(barrier[1]), "the request must be waiting for its rate limit")
+			require.NoError(t, <-result, "SendHTTPRequest must not error")
+			mu.Lock()
+			defer mu.Unlock()
+			assert.Equal(t, []string{primaryAccount().Key, primaryAccount().Key}, signed, "both attempts should act for the account the request started with")
+		})
+	})
+
+	t.Run("an authenticated request without usable credentials is not sent", func(t *testing.T) {
+		t.Parallel()
+		ex := newNoRequestExchange(t)
+		ex.SkipAuthCheck = false
+		err := ex.SendHTTPRequest(t.Context(), exchange.RestSpot, cancelOrderEPL, http.MethodPost, "trade/cancel-order", nil, nil, request.AuthenticatedRequest)
+		assert.ErrorIs(t, err, exchange.ErrAuthenticationSupportNotEnabled, "SendHTTPRequest should say why it cannot use the credentials")
+		assert.ErrorIs(t, err, request.ErrAuthRequestFailed, "SendHTTPRequest should report that the authenticated request failed")
 	})
 
 	t.Run("refuses a non-finite number without sending it", func(t *testing.T) {
@@ -481,6 +522,35 @@ func TestSetTimeWindowParams(t *testing.T) {
 	}
 }
 
+var nonFiniteNumbers = []float64{math.NaN(), math.Inf(1), math.Inf(-1)}
+
+func TestCheckFinite(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		number float64
+		err    string
+	}{
+		{name: "zero"},
+		{name: "a negative number", number: -30.5},
+		{name: "the largest number", number: math.MaxFloat64},
+		{name: "NaN", number: math.NaN(), err: "request number is not finite: Price is NaN"},
+		{name: "positive infinity", number: math.Inf(1), err: "request number is not finite: Price is +Inf"},
+		{name: "negative infinity", number: math.Inf(-1), err: "request number is not finite: Price is -Inf"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			err := checkFinite("Price", tc.number)
+			if tc.err == "" {
+				assert.NoError(t, err, "checkFinite should accept a finite number")
+				return
+			}
+			require.ErrorIs(t, err, errNonFiniteNumber, "checkFinite must refuse a number which is not finite")
+			assert.EqualError(t, err, tc.err, "checkFinite should name the field and its number")
+		})
+	}
+}
+
 func TestFormatDecimal(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -670,25 +740,6 @@ func TestNextListedExpiry(t *testing.T) {
 	}
 }
 
-// fakeRequestBudget is far above the requests any funding fake legitimately serves, retries included, so only a
-// paging loop exhausts it
-const fakeRequestBudget = 50
-
-// cappedHandler fails the test, rather than leaving it to go test's timeout, when the code under test keeps
-// requesting past fakeRequestBudget, as a paging regression would
-func cappedHandler(t *testing.T, next http.HandlerFunc) http.HandlerFunc {
-	t.Helper()
-	var calls atomic.Int32
-	return func(w http.ResponseWriter, r *http.Request) {
-		if n := calls.Add(1); n > fakeRequestBudget {
-			assert.Failf(t, "unexpected request", "request %d to %s should not exceed the fake's budget of %d", n, r.URL.Path, fakeRequestBudget)
-			http.Error(w, "unexpected request", http.StatusBadRequest)
-			return
-		}
-		next(w, r)
-	}
-}
-
 func (e *Exchange) instrumentFamilyFromInstID(instrumentType, instID string) (string, error) {
 	e.instrumentsInfoMapLock.Lock()
 	defer e.instrumentsInfoMapLock.Unlock()
@@ -714,28 +765,12 @@ func (e *Exchange) instrumentFamilyFromInstID(instrumentType, instID string) (st
 	return "", fmt.Errorf("instrument family not found for instrument %s", instID)
 }
 
-func TestCappedHandler(t *testing.T) {
-	t.Parallel()
-	calls := 0
-	handler := cappedHandler(t, func(w http.ResponseWriter, r *http.Request) {
-		calls++
-		assert.Equal(t, "/funding", r.URL.Path, "request path should reach the handler")
-		w.WriteHeader(http.StatusNoContent)
-	})
-	for range fakeRequestBudget {
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/funding", http.NoBody))
-		assert.Equal(t, http.StatusNoContent, response.Code, "requests within the budget should reach the handler")
-	}
-	assert.Equal(t, fakeRequestBudget, calls, "the full legitimate budget should reach the handler")
-}
-
 // writeOKXData writes a successful OKX JSON response carrying data.
-func writeOKXData(t *testing.T, w http.ResponseWriter, data any) {
-	t.Helper()
+func writeOKXData(tb testing.TB, w http.ResponseWriter, data any) {
+	tb.Helper()
 	encoded, err := json.Marshal(map[string]any{"code": "0", "msg": "", "data": data})
 	if err != nil {
-		t.Errorf("marshalling mock response should not error: %v", err)
+		tb.Errorf("marshalling mock response should not error: %v", err)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -751,12 +786,12 @@ const mockRequestLimit = 200
 
 // limitMockRequests serves the first mockRequestLimit requests with h and fails
 // the rest.
-func limitMockRequests(t *testing.T, h http.Handler) http.Handler {
-	t.Helper()
+func limitMockRequests(tb testing.TB, h http.Handler) http.Handler {
+	tb.Helper()
 	var served atomic.Int64
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if served.Add(1) > mockRequestLimit {
-			t.Errorf("mock exchange received more than %d requests, the last for %s", mockRequestLimit, r.URL)
+			tb.Errorf("mock exchange received more than %d requests, the last for %s", mockRequestLimit, r.URL)
 			http.Error(w, "mock request limit exceeded", http.StatusBadRequest)
 			return
 		}
@@ -764,19 +799,41 @@ func limitMockRequests(t *testing.T, h http.Handler) http.Handler {
 	})
 }
 
+func TestLimitMockRequests(t *testing.T) {
+	t.Parallel()
+	served := 0
+	recorder := &testutils.FailureRecorder{TB: t}
+	handler := limitMockRequests(recorder, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		served++
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	serve := func() int {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/funding", http.NoBody))
+		return response.Code
+	}
+	for range mockRequestLimit {
+		assert.Equal(t, http.StatusNoContent, serve(), "a request within the limit should reach the handler")
+	}
+	assert.Empty(t, recorder.Failures, "requests within the limit should not fail the test")
+	assert.Equal(t, http.StatusBadRequest, serve(), "a request past the limit should be refused")
+	assert.Equal(t, mockRequestLimit, served, "a request past the limit should not reach the handler")
+	assert.Len(t, recorder.Failures, 1, "a request past the limit should fail the test")
+}
+
 // newMockExchange returns an exchange whose REST endpoints all point at a test
 // server running h.
-func newMockExchange(t *testing.T, h http.Handler) *Exchange {
-	t.Helper()
+func newMockExchange(tb testing.TB, h http.Handler) *Exchange {
+	tb.Helper()
 	e := new(Exchange)
-	require.NoError(t, testexch.Setup(e), "Test instance Setup must not error")
-	require.NoError(t, e.DisableRateLimiter(), "the limiter must disable: the mock answers at once, so the rate limiters every test in the package shares would only hold its requests back behind other tests")
-	srv := httptest.NewTestServer(t, limitMockRequests(t, h))
+	require.NoError(tb, testexch.Setup(e), "Test instance Setup must not error")
+	require.NoError(tb, e.DisableRateLimiter(), "the limiter must disable: the mock answers at once, so the rate limiters every test in the package shares would only hold its requests back behind other tests")
+	srv := httptest.NewTestServer(tb, limitMockRequests(tb, h))
 	b := e.GetBase()
 	b.SkipAuthCheck = true
-	require.NoError(t, e.SetHTTPClient(srv.Client()), "SetHTTPClient must not error")
+	require.NoError(tb, e.SetHTTPClient(srv.Client()), "SetHTTPClient must not error")
 	for k := range b.API.Endpoints.GetURLMap() {
-		require.NoErrorf(t, b.API.Endpoints.SetRunningURL(k, srv.URL+"/"), "Setup must point endpoint %s at the mock server", k)
+		require.NoErrorf(tb, b.API.Endpoints.SetRunningURL(k, srv.URL+"/"), "Setup must point endpoint %s at the mock server", k)
 	}
 	return e
 }
@@ -792,41 +849,135 @@ func newNoRequestExchange(t *testing.T) *Exchange {
 }
 
 // expectRequest serves requests with h and fails the test should none arrive, as h's checks would then not have run
-func expectRequest(t *testing.T, h http.HandlerFunc) http.HandlerFunc {
-	t.Helper()
+func expectRequest(tb testing.TB, h http.HandlerFunc) http.HandlerFunc {
+	tb.Helper()
 	var arrived atomic.Bool
-	t.Cleanup(func() { assert.True(t, arrived.Load(), "the mock exchange should receive a request") })
+	tb.Cleanup(func() { assert.True(tb, arrived.Load(), "the mock exchange should receive a request") })
 	return func(w http.ResponseWriter, r *http.Request) {
 		arrived.Store(true)
 		h(w, r)
 	}
 }
 
-// newRequestPinExchange returns an exchange whose mock server checks each request is a POST to path carrying the JSON
-// body want, and answers it with data
-func newRequestPinExchange(t *testing.T, path, want string, data any) *Exchange {
-	t.Helper()
-	return newMockExchange(t, expectRequest(t, func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, http.MethodPost, r.Method, "request method should be POST")
-		assert.Equal(t, path, r.URL.Path, "request path should match")
-		body, err := io.ReadAll(r.Body)
-		if assert.NoError(t, err, "reading the request body should not error") {
-			assert.JSONEq(t, want, string(body), "request body should match")
+// pinRequest returns a handler which checks each request's method, path, query and JSON body, and that a POST is signed, as
+// all of OKX's are but the grid bot's minimum investment, and answers it with data
+func pinRequest(tb testing.TB, method, path, query, body string, data any) http.HandlerFunc {
+	tb.Helper()
+	wantQuery, err := url.ParseQuery(query)
+	require.NoError(tb, err, "the expected query must parse")
+	return func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(tb, method, r.Method, "request method should match")
+		assert.Equal(tb, path, r.URL.Path, "request path should match")
+		assert.Equal(tb, wantQuery, r.URL.Query(), "request query should match")
+		if method == http.MethodPost {
+			assert.NotEmpty(tb, r.Header.Get("OK-ACCESS-SIGN"), "request should be signed")
 		}
-		writeOKXData(t, w, data)
-	}))
+		gotBody, err := io.ReadAll(r.Body)
+		if assert.NoError(tb, err, "reading the request body should not error") {
+			if body == "" {
+				assert.Empty(tb, gotBody, "request body should be empty")
+			} else {
+				assert.JSONEq(tb, body, string(gotBody), "request body should match")
+			}
+		}
+		writeOKXData(tb, w, data)
+	}
 }
 
-// newQueryPinExchange returns an exchange whose mock server checks each request is a GET to path carrying the query
-// want, and answers it with data
+func TestPinRequest(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		change  func(*http.Request)
+		failure string
+	}{
+		{name: "accepts the request it pins"},
+		{name: "fails another method", change: func(r *http.Request) { r.Method = http.MethodPut }, failure: "request method should match"},
+		{name: "fails another path", change: func(r *http.Request) { r.URL.Path = "/trade/orders" }, failure: "request path should match"},
+		{name: "fails another query", change: func(r *http.Request) { r.URL.RawQuery = "tag=b" }, failure: "request query should match"},
+		{name: "fails another body", change: func(r *http.Request) { r.Body = io.NopCloser(strings.NewReader(`{"sz":"2"}`)) }, failure: "request body should match"},
+		{name: "fails an unsigned POST", change: func(r *http.Request) { r.Header.Del("OK-ACCESS-SIGN") }, failure: "request should be signed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			recorder := &testutils.FailureRecorder{TB: t}
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/trade/order?tag=a", strings.NewReader(`{"sz":"1"}`))
+			r.Header.Set("OK-ACCESS-SIGN", "signature")
+			if tc.change != nil {
+				tc.change(r)
+			}
+			response := httptest.NewRecorder()
+			pinRequest(recorder, http.MethodPost, "/trade/order", "tag=a", `{"sz":"1"}`, "reply")(response, r)
+			assert.JSONEq(t, `{"code":"0","msg":"","data":"reply"}`, response.Body.String(), "pinRequest should answer with the data given")
+			if tc.failure == "" {
+				assert.Empty(t, recorder.Failures, "pinRequest should not fail the request it pins")
+				return
+			}
+			require.Len(t, recorder.Failures, 1, "pinRequest must fail the one part which differs")
+			assert.Contains(t, recorder.Failures[0], tc.failure, "pinRequest should name the part which differs")
+		})
+	}
+
+	t.Run("fails a body where none is pinned, but not an unsigned GET", func(t *testing.T) {
+		t.Parallel()
+		recorder := &testutils.FailureRecorder{TB: t}
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/market/ticker", strings.NewReader("{}"))
+		pinRequest(recorder, http.MethodGet, "/market/ticker", "", "", nil)(httptest.NewRecorder(), r)
+		require.Len(t, recorder.Failures, 1, "pinRequest must fail the body alone")
+		assert.Contains(t, recorder.Failures[0], "request body should be empty", "pinRequest should name the body")
+	})
+}
+
+// newPinExchange returns an exchange whose mock server checks each request with pinRequest. chargeDocumentedLimit
+// checks the limit the request draws on.
+func newPinExchange(tb testing.TB, method, path, query, body string, data any) *Exchange {
+	tb.Helper()
+	ex := newMockExchange(tb, expectRequest(tb, pinRequest(tb, method, path, query, body, data)))
+	chargeDocumentedLimit(tb, ex, method+" /api/v5"+path)
+	return ex
+}
+
+func TestNewPinExchange(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		symbol   string
+		failures int
+	}{
+		{name: "accepts the request it pins", symbol: "BTC-USDT"},
+		{name: "fails another request", symbol: "ETH-USDT", failures: 1},
+		{name: "fails when no request arrives to draw on its limit", failures: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			recorder := new(testutils.FailureRecorder)
+			t.Run("request", func(t *testing.T) {
+				recorder.TB = t
+				var wg sync.WaitGroup
+				wg.Go(func() { // a goroutine of its own, as FailureRecorder asks for a helper which uses require
+					ex := newPinExchange(recorder, http.MethodGet, "/market/block-ticker", "instId=BTC-USDT", "", []map[string]string{{"instId": "BTC-USDT"}})
+					if tc.symbol != "" {
+						_, err := ex.GetBlockTicker(t.Context(), tc.symbol)
+						assert.NoError(t, err, "GetBlockTicker should not error")
+					}
+				})
+				wg.Wait()
+			})
+			assert.Lenf(t, recorder.Failures, tc.failures, "newPinExchange should report %d failures", tc.failures)
+		})
+	}
+}
+
+// newRequestPinExchange returns a newPinExchange for a POST to path carrying the JSON body want
+func newRequestPinExchange(t *testing.T, path, want string, data any) *Exchange {
+	t.Helper()
+	return newPinExchange(t, http.MethodPost, path, "", want, data)
+}
+
+// newQueryPinExchange returns a newPinExchange for a GET to path carrying the query want
 func newQueryPinExchange(t *testing.T, path string, want url.Values, data any) *Exchange {
 	t.Helper()
-	return newMockExchange(t, expectRequest(t, func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, http.MethodGet, r.Method, "request method should be GET")
-		assert.Equal(t, path, r.URL.Path, "request path should match")
-		assert.Equal(t, want, r.URL.Query(), "request query should carry the expected parameters")
-		writeOKXData(t, w, data)
-	}))
+	return newPinExchange(t, http.MethodGet, path, want.Encode(), "", data)
 }
 
 // newEntryCountExchange returns a mock exchange which asserts that each request it receives carries count entries in

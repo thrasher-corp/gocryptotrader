@@ -50,7 +50,7 @@ func TestGetSubAccountList(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
-				ex := newFundingRequestExchange(t, http.MethodGet, "/users/subaccount/list", tc.query, "", []any{})
+				ex := newPinExchange(t, http.MethodGet, "/users/subaccount/list", tc.query, "", []any{})
 				_, err := ex.GetSubAccountList(t.Context(), tc.req)
 				require.NoError(t, err, "GetSubAccountList must not error")
 			})
@@ -123,7 +123,7 @@ func TestCreateSubAccount(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
-				ex := newFundingRequestExchange(t, http.MethodPost, "/users/subaccount/create-subaccount", "", tc.body, []map[string]string{{"subAcct": "subAccount002"}})
+				ex := newRequestPinExchange(t, "/users/subaccount/create-subaccount", tc.body, []map[string]string{{"subAcct": "subAccount002"}})
 				_, err := ex.CreateSubAccount(t.Context(), tc.req)
 				require.NoError(t, err, "CreateSubAccount must not error")
 			})
@@ -193,7 +193,7 @@ func TestCreateSubAccountAPIKey(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
-				ex := newFundingRequestExchange(t, http.MethodPost, "/users/subaccount/apikey", "", tc.body, []map[string]string{{"subAcct": "test-1"}})
+				ex := newRequestPinExchange(t, "/users/subaccount/apikey", tc.body, []map[string]string{{"subAcct": "test-1"}})
 				_, err := ex.CreateSubAccountAPIKey(t.Context(), tc.req)
 				require.NoError(t, err, "CreateSubAccountAPIKey must not error")
 			})
@@ -277,7 +277,7 @@ func TestGetSubAccountAPIKeys(t *testing.T) {
 
 	t.Run("request", func(t *testing.T) {
 		t.Parallel()
-		ex := newFundingRequestExchange(t, http.MethodGet, "/users/subaccount/apikey", "subAcct=test-1&apiKey=sub-account-api-key", "", []any{})
+		ex := newPinExchange(t, http.MethodGet, "/users/subaccount/apikey", "subAcct=test-1&apiKey=sub-account-api-key", "", []any{})
 		_, err := ex.GetSubAccountAPIKeys(t.Context(), &SubAccountAPIKeysRequest{SubAccountName: "test-1", APIKey: "sub-account-api-key"})
 		require.NoError(t, err, "GetSubAccountAPIKeys must not error")
 	})
@@ -352,7 +352,7 @@ func TestResetSubAccountAPIKey(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
-				ex := newFundingRequestExchange(t, http.MethodPost, "/users/subaccount/modify-apikey", "", tc.body, []map[string]string{{"subAcct": "sam"}})
+				ex := newRequestPinExchange(t, "/users/subaccount/modify-apikey", tc.body, []map[string]string{{"subAcct": "sam"}})
 				_, err := ex.ResetSubAccountAPIKey(t.Context(), tc.req)
 				require.NoError(t, err, "ResetSubAccountAPIKey must not error")
 			})
@@ -442,7 +442,7 @@ func TestDeleteSubAccountAPIKey(t *testing.T) {
 
 	t.Run("request", func(t *testing.T) {
 		t.Parallel()
-		ex := newFundingRequestExchange(t, http.MethodPost, "/users/subaccount/delete-apikey", "", `{"subAcct":"test00001","apiKey":"sub-account-api-key"}`, []map[string]string{{"subAcct": "test00001"}})
+		ex := newRequestPinExchange(t, "/users/subaccount/delete-apikey", `{"subAcct":"test00001","apiKey":"sub-account-api-key"}`, []map[string]string{{"subAcct": "test00001"}})
 		_, err := ex.DeleteSubAccountAPIKey(t.Context(), &DeleteSubAccountAPIKeyRequest{SubAccountName: "test00001", APIKey: "sub-account-api-key"})
 		require.NoError(t, err, "DeleteSubAccountAPIKey must not error")
 	})
@@ -755,7 +755,7 @@ func TestTransferBetweenSubAccounts(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
-				ex := newFundingRequestExchange(t, http.MethodPost, "/asset/subaccount/transfer", "", tc.body, []map[string]string{{"transId": "12345"}})
+				ex := newRequestPinExchange(t, "/asset/subaccount/transfer", tc.body, []map[string]string{{"transId": "12345"}})
 				_, err := ex.TransferBetweenSubAccounts(t.Context(), tc.req)
 				require.NoError(t, err, "TransferBetweenSubAccounts must not error")
 			})
@@ -817,7 +817,7 @@ func TestSetPermissionOfTransferOut(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
-				ex := newFundingRequestExchange(t, http.MethodPost, "/users/subaccount/set-transfer-out", "", tc.body, []map[string]any{{"subAcct": "Test001", "canTransOut": tc.req.CanTransferOut}})
+				ex := newRequestPinExchange(t, "/users/subaccount/set-transfer-out", tc.body, []map[string]any{{"subAcct": "Test001", "canTransOut": tc.req.CanTransferOut}})
 				_, err := ex.SetPermissionOfTransferOut(t.Context(), tc.req)
 				require.NoError(t, err, "SetPermissionOfTransferOut must not error")
 			})

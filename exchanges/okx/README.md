@@ -38,10 +38,12 @@ Join our slack to discuss all things related to GoCryptoTrader! [GoCryptoTrader 
 
 OKX API keys come with a passphrase, which GoCryptoTrader takes as the credentials' client ID. REST requests are signed
 with the API secret, and each authenticated websocket connection logs in with a signature, so the secret is never sent.
-Order placement, amendment and cancellation, and account mode switches, act for one account throughout: the one whose
+Order placement, amendment and cancellation, account mode switches, balance updates, the calls which combine several
+signed REST requests, and each such request sent alone, act for one account throughout: the one whose
 credentials they started with, even if the exchange's credentials, or those a request's context carries, change while
-they run. Each refuses credentials which cannot be used when it starts, as those they become may be another account's;
-with authentication disabled, its requests are refused as they are sent.
+they wait, run or send a request again. Each refuses credentials which cannot be used when it starts, as those they
+become may be another account's. While its configuration disables authentication for both REST and the websocket, an
+exchange refuses to start a signed request unless the request's context carries credentials.
 
 ### Rate limits
 
@@ -65,11 +67,23 @@ trader's lead instruments.
   best price itself. Order types OKX has no order for, such as stop limit orders or `AnyType`, are refused rather than
   placed as something else, and so is a time in force the order cannot honour: good till time, good till day, stop or
   reduce, good till crossing unless post only is also set, post only on a market order, any but immediate or cancel on
-  an optimal limit order, and fill or kill or immediate or cancel on a market maker protection order. Algo orders take
-  no post only, fill or kill or immediate or cancel instruction, except a chase order's post only, which it places
-  anyway, and a trigger order's fill or kill or immediate or cancel at a limit price, which applies to the order it
-  places once triggered. Market orders on options and market maker protection orders on anything but options are
-  refused too.
+  an optimal limit order, fill or kill or immediate or cancel on a limit maker or market maker protection order, and
+  fill or kill on a spread. Algo orders take no post only, fill or kill or immediate or cancel instruction, except a
+  chase order's post only, which it places anyway, and a trigger order's fill or kill or immediate or cancel at a limit
+  price, which applies to the order it places once triggered. Market orders on options, other than fill or kill or
+  immediate or cancel ones, market maker protection orders on anything but options, and optimal limit orders on anything
+  but futures and perpetual swaps are refused too.
++ An order asking for one of these, which it would leave out, is refused over REST and the websocket alike: a slippage
+  tolerance; an end time; a leverage other than one, which `SetLeverage` sets for margin, futures and perpetual swaps; a
+  trigger price on an order other than a trigger, conditional or trailing stop order; a trigger price type other than
+  the last price on one other than a trigger or conditional order, or one OKX has no name for on any order or leg; a
+  negative quote amount; and reduce only on a spread, or on an option order other than an algo order. The slippage limit
+  OKX takes on some spot and margin market orders goes through `PlaceOrder`. Reduce only on an ordinary spot order not
+  traded on margin is left out instead, and so is a price on an order type which takes none: optimal limit, OCO,
+  trailing stop and chase orders, and market orders other than fill or kill or immediate or cancel ones outside spreads.
++ `SubmitOrder`, `WebsocketSubmitOrder` and `WebsocketSubmitOrders` refuse an order with NaN or an infinity as any of
+  its numbers, its take profit and stop loss prices included, before anything is sent for it, with an error naming the
+  field.
 + `SubmitOrder` attaches an order's take profit and stop loss to an ordinary order and, outside Spot mode, to a trigger
   order, each leg with its trigger price and type and its order price: market for a market leg or one with no limit
   price, and its limit price otherwise. An OCO order's legs are checked as attached legs are, so a limit leg without its
@@ -98,21 +112,30 @@ trader's lead instruments.
   next order look the account's modes up again.
 + Spreads trade at negative prices and at zero, so a spread limit order may be placed at any price, through the order
   manager too.
-+ `ModifyOrder` amends ordinary, spread and algo orders, a conditional or OCO order's size alone included, and reports
-  only what the amendment sent: the new size and prices and, but for a spread, the instrument. OKX amends no side, type
-  or time in force, so the response states none of them, nor an asset type. An option's price may be amended in USD or
-  as implied volatility over either transport, one way at a time, as OKX requires. A trigger order's amendment needs
-  its order price, which OKX requires beside the new trigger price, and moves its attached take profit or stop loss,
-  either alone; another order's attachment is refused, as OKX amends it by an ID an order modification cannot name. An
-  amendment by client order ID reports the order ID from OKX's reply. A spread amendment's zero price leaves the price
-  unchanged, so a spread is repriced to zero by `AmendSpreadOrder` with a `NewPrice` pointing at zero.
++ `ModifyOrder` amends ordinary, spread, trigger, conditional and OCO orders, a conditional or OCO order's size alone
+  included, and reports only what the amendment sent: the new size and prices and, but for a spread, the instrument.
+  OKX amends no side, type or time in force, so the response states none of them, nor an asset type. An ordinary or
+  spread order has no trigger price, so one given for its amendment is left out with its type, and the response states
+  none. An option's price in USD or as implied volatility is amended by `AmendOrder`, over either transport, one way at
+  a time, as OKX requires. A trigger order's amendment needs its order price, which OKX requires beside the new trigger
+  price, and moves its attached take profit or stop loss, either alone; another order's attachment is refused, as OKX
+  amends it by an ID an order modification cannot name. An amendment by client order ID reports the order ID from OKX's
+  reply. A spread amendment's zero price leaves the price unchanged, so a spread is repriced to zero by
+  `AmendSpreadOrder` with a `NewPrice` pointing at zero.
 + `ModifyOrder` reads an algo order before amending it: the order read must be the one the amendment names, and is
   amended by the algo ID read. A conditional order without a stop-loss leg has its take-profit leg amended, and an algo
   order sized in the quote currency has its size amended by `AmendAlgoOrder` alone, as an order modification's amount
-  is in the base currency. An OCO order's amendment prices both legs, unless it changes the size alone: a leg named a
-  market order with a new trigger price but no order price is sent at market, any other leg's order price is sent only
-  when given, and a leg at market named a limit order needs one. OKX amends no client order ID or slippage tolerance,
-  so an amendment changing either is refused.
+  is in the base currency. An amendment moving a spot or margin algo buy, or a leg of an OCO one, between a limit
+  price and market is refused, as OKX could then read its size in the other currency, unless the order states with
+  `tgtCcy` that its size is in the base currency. An OCO order's amendment prices both legs, unless it changes the
+  size alone: a leg named a market order with a new trigger price but no order price is sent at market, any other
+  leg's order price is sent only when given, and a leg at market named a limit order needs one. A leg's order type is
+  amended by its order price alone, so one the price cannot state is refused, as on placement: any but market and
+  limit, a market order with a limit price, and a limit order at market. An amendment leaving a spot or margin OCO buy
+  with one leg at market and one at a limit price is refused, as its placement is. Each leg carries its own trigger
+  price type, so a type other than the last price is refused for the order itself, while an order price or a trigger
+  price beside priced legs is left out, and the response states neither. OKX amends no client order ID or slippage
+  tolerance, so an amendment changing either is refused.
 + OKX states each order's outcome in its own row of the reply, and a row can carry an order ID for an order OKX
   rejected. A placement, amendment or cancellation is reported only when its row states success and names the order
   requested, by its order ID, or by the client order ID the row echoes when the request had no order ID; otherwise the

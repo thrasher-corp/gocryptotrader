@@ -1232,6 +1232,14 @@ func TestGetBlockTicker(t *testing.T) {
 	_, err := e.GetBlockTicker(t.Context(), "")
 	require.ErrorIs(t, err, errMissingInstrumentID, "GetBlockTicker must reject an empty instrument ID")
 
+	t.Run("request query", func(t *testing.T) {
+		t.Parallel()
+		ex := newQueryPinExchange(t, "/market/block-ticker", url.Values{"instId": {mainPair.String()}}, []map[string]string{{"instId": mainPair.String()}})
+		result, err := ex.GetBlockTicker(t.Context(), mainPair.String())
+		require.NoError(t, err, "GetBlockTicker must not error")
+		assert.Equal(t, &BlockTickerResponse{InstrumentID: mainPair.String()}, result, "GetBlockTicker should return the ticker sent")
+	})
+
 	for _, tc := range []struct {
 		name         string
 		instrumentID string

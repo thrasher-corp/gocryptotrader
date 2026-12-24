@@ -474,7 +474,7 @@ func (e *Exchange) recordWebsocketLogin(conn websocket.Connection, creds *accoun
 func (e *Exchange) checkWebsocketLogin(ctx context.Context, conn websocket.Connection) error {
 	creds, err := e.GetCredentials(ctx)
 	if err != nil {
-		return err
+		return common.AppendError(err, request.ErrAuthRequestFailed)
 	}
 	e.websocketLoginsMu.Lock()
 	login, loggedIn := e.websocketLogins[conn]

@@ -275,6 +275,14 @@ func TestGetTopTradersContractLongShortPositionRatio(t *testing.T) {
 	_, err = e.GetTopTradersContractLongShortPositionRatio(t.Context(), &ContractStatisticsRequest{Period: kline.FiveMin, Limit: 10})
 	require.ErrorIs(t, err, errMissingInstrumentID, "GetTopTradersContractLongShortPositionRatio must require an instrument ID")
 
+	t.Run("request query", func(t *testing.T) {
+		t.Parallel()
+		ex := newQueryPinExchange(t, "/rubik/stat/contracts/long-short-position-ratio-contract-top-trader", url.Values{"instId": {perpetualSwapPair.String()}}, [][]string{{"1795406700000", "2"}})
+		result, err := ex.GetTopTradersContractLongShortPositionRatio(t.Context(), &ContractStatisticsRequest{InstrumentID: perpetualSwapPair.String()})
+		require.NoError(t, err, "GetTopTradersContractLongShortPositionRatio must not error")
+		assert.Equal(t, []LongShortRatioResponse{{Timestamp: types.Time(time.UnixMilli(1795406700000)), Ratio: 2}}, result, "GetTopTradersContractLongShortPositionRatio should return the ratio sent")
+	})
+
 	result, err := e.GetTopTradersContractLongShortPositionRatio(contextGenerate(), &ContractStatisticsRequest{InstrumentID: perpetualSwapPair.String(), Period: kline.FiveMin, Limit: 10})
 	require.NoError(t, err, "GetTopTradersContractLongShortPositionRatio must not error")
 	require.NotEmpty(t, result, "GetTopTradersContractLongShortPositionRatio must return ratios")
@@ -300,6 +308,14 @@ func TestGetContractLongShortAccountRatio(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetContractLongShortAccountRatio must reject a nil request")
 	_, err = e.GetContractLongShortAccountRatio(t.Context(), &ContractStatisticsRequest{Period: kline.FiveMin, Limit: 10})
 	require.ErrorIs(t, err, errMissingInstrumentID, "GetContractLongShortAccountRatio must require an instrument ID")
+
+	t.Run("request query", func(t *testing.T) {
+		t.Parallel()
+		ex := newQueryPinExchange(t, "/rubik/stat/contracts/long-short-account-ratio-contract", url.Values{"instId": {perpetualSwapPair.String()}}, [][]string{{"1795406700000", "2"}})
+		result, err := ex.GetContractLongShortAccountRatio(t.Context(), &ContractStatisticsRequest{InstrumentID: perpetualSwapPair.String()})
+		require.NoError(t, err, "GetContractLongShortAccountRatio must not error")
+		assert.Equal(t, []LongShortRatioResponse{{Timestamp: types.Time(time.UnixMilli(1795406700000)), Ratio: 2}}, result, "GetContractLongShortAccountRatio should return the ratio sent")
+	})
 
 	result, err := e.GetContractLongShortAccountRatio(contextGenerate(), &ContractStatisticsRequest{InstrumentID: perpetualSwapPair.String(), Period: kline.FiveMin, Limit: 10})
 	require.NoError(t, err, "GetContractLongShortAccountRatio must not error")
@@ -649,11 +665,7 @@ func TestGetOpenInterestAndVolumeStrike(t *testing.T) {
 
 	t.Run("sends the expiry's UTC date", func(t *testing.T) {
 		t.Parallel()
-		ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			assert.Equal(t, "/rubik/stat/option/open-interest-volume-strike", r.URL.Path, "request path should be the strike endpoint")
-			assert.Equal(t, url.Values{"ccy": {"BTC"}, "expTime": {"20261006"}, "period": {"1D"}}, r.URL.Query(), "query should send the expiry's UTC date")
-			writeOKXData(t, w, [][]string{{"1791216000000", "85000", "1.5", "2.5", "3.5", "4.5"}})
-		}))
+		ex := newQueryPinExchange(t, "/rubik/stat/option/open-interest-volume-strike", url.Values{"ccy": {"BTC"}, "expTime": {"20261006"}, "period": {"1D"}}, [][]string{{"1791216000000", "85000", "1.5", "2.5", "3.5", "4.5"}})
 		expiry := time.Date(2026, time.October, 6, 8, 0, 0, 0, time.UTC).In(time.FixedZone("UTC-12", -12*60*60))
 		got, err := ex.GetOpenInterestAndVolumeStrike(t.Context(), &OpenInterestVolumeStrikeRequest{Currency: currency.BTC, ExpiryTime: expiry, Period: kline.OneDay})
 		require.NoError(t, err, "GetOpenInterestAndVolumeStrike must not error")

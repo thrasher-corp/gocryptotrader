@@ -9,8 +9,8 @@ import (
 	"maps"
 	"math"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -21,7 +21,6 @@ import (
 	"time"
 	"uuid"
 
-	gws "github.com/gorilla/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common"
@@ -45,7 +44,6 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/ticker"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/trade"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
-	mockws "github.com/thrasher-corp/gocryptotrader/internal/testing/websocket"
 	"github.com/thrasher-corp/gocryptotrader/portfolio/withdraw"
 	"github.com/thrasher-corp/gocryptotrader/types"
 	"github.com/thrasher-corp/gocryptotrader/types/decimal"
@@ -119,13 +117,10 @@ func TestOptionInstrumentFamilies(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			e := new(Exchange)
-			require.NoError(t, testexch.Setup(e), "Test instance Setup must not error")
-
 			var mu sync.Mutex
 			var gotPath string
 			var gotQuery url.Values
-			srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			e := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				mu.Lock()
 				gotPath = r.URL.Path
 				gotQuery = r.URL.Query()
@@ -133,13 +128,6 @@ func TestOptionInstrumentFamilies(t *testing.T) {
 				w.Header().Set("Content-Type", "application/json")
 				_, _ = w.Write([]byte(tc.response))
 			}))
-
-			b := e.GetBase()
-			b.SkipAuthCheck = true
-			require.NoError(t, e.SetHTTPClient(srv.Client()), "SetHTTPClient must not error")
-			for k := range b.API.Endpoints.GetURLMap() {
-				require.NoErrorf(t, b.API.Endpoints.SetRunningURL(k, srv.URL+"/"), "Setup must point endpoint %s at the mock server", k)
-			}
 
 			ctx := t.Context()
 			if tc.cancelled {
@@ -211,14 +199,10 @@ func TestUpdateOrderExecutionLimits(t *testing.T) {
 	})
 	t.Run("maps a spread's tick, minimum and lot sizes", func(t *testing.T) {
 		t.Parallel()
-		ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			assert.Equal(t, "/sprd/spreads", r.URL.Path, "the limits should come from the public spreads")
-			assert.Equal(t, url.Values{"state": {instrumentStateLive}}, r.URL.Query(), "the request should ask for live spreads")
-			writeOKXData(t, w, []map[string]string{{
-				"sprdId": "BTC-USDT_BTC-USDT-SWAP", "sprdType": "linear", "state": instrumentStateLive, "baseCcy": "BTC", "szCcy": "BTC",
-				"quoteCcy": "USDT", "tickSz": "0.1", "minSz": "0.002", "lotSz": "0.0001", "listTime": "1606468572000", "expTime": "", "uTime": "1794451805535",
-			}})
-		}))
+		ex := newQueryPinExchange(t, "/sprd/spreads", url.Values{"state": {instrumentStateLive}}, []map[string]string{{
+			"sprdId": "BTC-USDT_BTC-USDT-SWAP", "sprdType": "linear", "state": instrumentStateLive, "baseCcy": "BTC", "szCcy": "BTC",
+			"quoteCcy": "USDT", "tickSz": "0.1", "minSz": "0.002", "lotSz": "0.0001", "listTime": "1606468572000", "expTime": "", "uTime": "1794451805535",
+		}})
 		ex.Name = t.Name()
 		require.NoError(t, ex.UpdateOrderExecutionLimits(t.Context(), asset.Spread), "UpdateOrderExecutionLimits must not error")
 		got, err := ex.GetOrderExecutionLimits(asset.Spread, spreadPair)
@@ -770,11 +754,7 @@ func TestUpdateOrderbook(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
-				ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					assert.Equal(t, "/sprd/books", r.URL.Path, "the book should come from the spread order book")
-					assert.Equal(t, url.Values{"sprdId": {"BTC-USDT_BTC-USDT-SWAP"}, "sz": {"50"}}, r.URL.Query(), "the request should name the spread")
-					writeOKXData(t, w, []map[string]any{{"bids": tc.bids, "asks": tc.asks, "ts": "1700000000000"}})
-				}))
+				ex := newQueryPinExchange(t, "/sprd/books", url.Values{"sprdId": {"BTC-USDT_BTC-USDT-SWAP"}, "sz": {"50"}}, []map[string]any{{"bids": tc.bids, "asks": tc.asks, "ts": "1700000000000"}})
 				ex.Name = t.Name()
 				book, err := ex.UpdateOrderbook(t.Context(), spreadPair, asset.Spread)
 				require.NoError(t, err, "UpdateOrderbook must not error")
@@ -899,6 +879,22 @@ func TestUpdateAccountBalances(t *testing.T) {
 		assert.Equal(t, usdt, stored, "UpdateAccountBalances should save the currency's liabilities as borrowed")
 	})
 
+	t.Run("saves the balances for the account they were read for when the credentials change meanwhile", func(t *testing.T) {
+		t.Parallel()
+		var started atomic.Pointer[Exchange]
+		ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			started.Load().SetCredentials(secondaryAccount())
+			writeOKXData(t, w, []map[string]any{{"details": []map[string]string{{"ccy": "BTC", "eq": "1", "uTime": "1795400000000"}}}})
+		}))
+		started.Store(ex)
+		ex.SetCredentials(primaryAccount())
+		got, err := ex.UpdateAccountBalances(t.Context(), asset.Spot)
+		require.NoError(t, err, "UpdateAccountBalances must not error")
+		stored, err := ex.Accounts.SubAccounts(primaryAccount(), asset.Spot)
+		require.NoError(t, err, "SubAccounts must not error for the account the balances were read for")
+		assert.Equal(t, got, stored, "the balances should be saved for the account they were read for")
+	})
+
 	t.Run("replaces the stored balances only with an account", func(t *testing.T) {
 		t.Parallel()
 		btc := accounts.Balance{Currency: currency.BTC, Total: 1, Free: 1, UpdatedAt: time.UnixMilli(1795400000000)}
@@ -987,11 +983,8 @@ func TestGetRecentTrades(t *testing.T) {
 
 	t.Run("requests the documented maximum of the instrument's trades", func(t *testing.T) {
 		t.Parallel()
-		ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			assert.Equal(t, "/market/trades", r.URL.Path, "the trades should come from the instrument's trades")
-			assert.Equal(t, url.Values{"instId": {perpetualSwapPair.String()}, "limit": {"500"}}, r.URL.Query(), "the request should ask for the documented maximum of the instrument's trades")
-			writeOKXData(t, w, []map[string]string{{"instId": perpetualSwapPair.String(), "tradeId": "1", "px": "60000", "sz": "2", "side": "buy", "ts": "1700000000000"}})
-		}))
+		ex := newQueryPinExchange(t, "/market/trades", url.Values{"instId": {perpetualSwapPair.String()}, "limit": {"500"}},
+			[]map[string]string{{"instId": perpetualSwapPair.String(), "tradeId": "1", "px": "60000", "sz": "2", "side": "buy", "ts": "1700000000000"}})
 		trades, err := ex.GetRecentTrades(t.Context(), perpetualSwapPair, asset.PerpetualSwap)
 		require.NoError(t, err, "GetRecentTrades must not error")
 		exp := []trade.Data{{
@@ -1003,11 +996,8 @@ func TestGetRecentTrades(t *testing.T) {
 
 	t.Run("requests the spread's trades", func(t *testing.T) {
 		t.Parallel()
-		ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			assert.Equal(t, "/sprd/public-trades", r.URL.Path, "the trades should come from the public spread trades")
-			assert.Equal(t, url.Values{"sprdId": {"BTC-USDT_BTC-USDT-SWAP"}}, r.URL.Query(), "the request should name the spread")
-			writeOKXData(t, w, []map[string]string{{"sprdId": "BTC-USDT_BTC-USDT-SWAP", "tradeId": "2", "px": "-63.9", "sz": "0.5", "side": "sell", "ts": "1700000000000"}})
-		}))
+		ex := newQueryPinExchange(t, "/sprd/public-trades", url.Values{"sprdId": {"BTC-USDT_BTC-USDT-SWAP"}},
+			[]map[string]string{{"sprdId": "BTC-USDT_BTC-USDT-SWAP", "tradeId": "2", "px": "-63.9", "sz": "0.5", "side": "sell", "ts": "1700000000000"}})
 		trades, err := ex.GetRecentTrades(t.Context(), spreadPair, asset.Spread)
 		require.NoError(t, err, "GetRecentTrades must not error")
 		exp := []trade.Data{{
@@ -1207,6 +1197,7 @@ func TestSubmitOrder(t *testing.T) {
 				if tc.orderType == order.OCO {
 					// OKX takes an OCO leg's trigger price, and its order price
 					// decides whether that leg executes at market.
+					s.TriggerPrice = 0
 					s.RiskManagementModes = order.RiskManagementModes{
 						TakeProfit: order.RiskManagement{Price: 45000, LimitPrice: tc.takeProfit},
 						StopLoss:   order.RiskManagement{Price: 35000, LimitPrice: tc.stopLoss},
@@ -2266,18 +2257,21 @@ func TestSubmitOrder(t *testing.T) {
 							mu.Unlock()
 							writeOKXData(t, w, []map[string]string{{"ordId": "1", "algoId": "1", "sCode": "0"}})
 						}))
-						_, err := ex.SubmitOrder(t.Context(), &order.Submit{
-							Exchange:     ex.Name,
-							Pair:         mainPair,
-							AssetType:    a,
-							Side:         tc.side,
-							Type:         oType,
-							Amount:       1,
-							Price:        1,
-							TriggerPrice: 2,
-							MarginType:   margin.Multi,
-							ReduceOnly:   tc.reduceOnly,
-						})
+						s := &order.Submit{
+							Exchange:   ex.Name,
+							Pair:       mainPair,
+							AssetType:  a,
+							Side:       tc.side,
+							Type:       oType,
+							Amount:     1,
+							Price:      1,
+							MarginType: margin.Multi,
+							ReduceOnly: tc.reduceOnly,
+						}
+						if oType == order.ConditionalStop {
+							s.TriggerPrice = 2
+						}
+						_, err := ex.SubmitOrder(t.Context(), s)
 						require.NoError(t, err, "SubmitOrder must not error")
 						mu.Lock()
 						defer mu.Unlock()
@@ -3009,19 +3003,20 @@ func TestSubmitOrder(t *testing.T) {
 	t.Run("spot lead trading sends spot_isolated", func(t *testing.T) {
 		t.Parallel()
 		for _, tc := range []struct {
-			name       string
-			orderType  order.Type
-			expPath    string
-			expRequest string
+			name         string
+			orderType    order.Type
+			triggerPrice float64
+			expPath      string
+			expRequest   string
 		}{
-			{"limit", order.Limit, "/trade/order", `{"instId":"BTC-USDT","tdMode":"spot_isolated","side":"buy","ordType":"limit","sz":"1","px":"100"}`},
-			{"trigger", order.Trigger, "/trade/order-algo", `{"instId":"BTC-USDT","tdMode":"spot_isolated","side":"buy","ordType":"trigger","sz":"1","triggerPx":"110","orderPx":"100","triggerPxType":"last"}`},
+			{"limit", order.Limit, 0, "/trade/order", `{"instId":"BTC-USDT","tdMode":"spot_isolated","side":"buy","ordType":"limit","sz":"1","px":"100"}`},
+			{"trigger", order.Trigger, 110, "/trade/order-algo", `{"instId":"BTC-USDT","tdMode":"spot_isolated","side":"buy","ordType":"trigger","sz":"1","triggerPx":"110","orderPx":"100","triggerPxType":"last"}`},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
 				ex := newRequestPinExchange(t, tc.expPath, tc.expRequest, []map[string]string{{"ordId": "1", "algoId": "1", "sCode": "0"}})
 				_, err := ex.SubmitOrder(t.Context(), &order.Submit{
-					Exchange: ex.Name, Pair: mainPair, AssetType: asset.Spot, MarginType: margin.SpotIsolated, Side: order.Buy, Type: tc.orderType, Amount: 1, Price: 100, TriggerPrice: 110,
+					Exchange: ex.Name, Pair: mainPair, AssetType: asset.Spot, MarginType: margin.SpotIsolated, Side: order.Buy, Type: tc.orderType, Amount: 1, Price: 100, TriggerPrice: tc.triggerPrice,
 				})
 				require.NoError(t, err, "SubmitOrder must place a spot lead trading order")
 			})
@@ -3128,6 +3123,8 @@ func TestSubmitOrder(t *testing.T) {
 			{"quote-only perpetual swap limit", &order.Submit{Pair: perpetualSwapPair, AssetType: asset.PerpetualSwap, Side: order.Buy, Type: order.Limit, Price: 100, QuoteAmount: 100}, limits.ErrAmountBelowMin},
 			{"quote-only twap", &order.Submit{Pair: mainPair, AssetType: asset.Spot, Side: order.Buy, Type: order.TWAP, Price: 100, QuoteAmount: 100, TrackingMode: order.Percentage, TrackingValue: 0.01}, limits.ErrAmountBelowMin},
 			{"negative amount with a quote amount", &order.Submit{Pair: mainPair, AssetType: asset.Spot, Side: order.Buy, Type: order.Market, Amount: -1, QuoteAmount: 100}, limits.ErrAmountBelowMin},
+			{"negative quote amount with an amount", &order.Submit{Pair: mainPair, AssetType: asset.Spot, MarginType: margin.NoMargin, Side: order.Buy, Type: order.Market, Amount: 1, QuoteAmount: -100}, limits.ErrAmountBelowMin},
+			{"quote amount that isn't a number with an amount", &order.Submit{Pair: mainPair, AssetType: asset.Spot, MarginType: margin.NoMargin, Side: order.Buy, Type: order.Market, Amount: 1, QuoteAmount: math.NaN()}, errNonFiniteNumber},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
@@ -3412,6 +3409,27 @@ func TestSubmitOrder(t *testing.T) {
 		}
 	})
 
+	t.Run("refuses a setting the order would leave out", func(t *testing.T) {
+		t.Parallel()
+		ex := newNoRequestExchange(t)
+		for _, tc := range []struct {
+			name string
+			s    *order.Submit
+		}{
+			{"limit order's trigger price", &order.Submit{Pair: mainPair, AssetType: asset.Spot, Side: order.Sell, Type: order.Limit, Amount: 1, Price: 89, TriggerPrice: 90}},
+			{"trailing stop's slippage tolerance", &order.Submit{Pair: perpetualSwapPair, AssetType: asset.PerpetualSwap, Side: order.Sell, Type: order.TrailingStop, Amount: 1, TrackingMode: order.Distance, TrackingValue: 1, SlippageTolerance: 0.01}},
+			{"spread order's reduce only", &order.Submit{Pair: spreadPair, AssetType: asset.Spread, Side: order.Sell, Type: order.Limit, Amount: 1, Price: 1, ReduceOnly: true}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				tc.s.Exchange = ex.Name
+				_, err := ex.SubmitOrder(t.Context(), tc.s)
+				require.ErrorIs(t, err, errSubmitSettingUnsupported, "SubmitOrder must refuse the setting")
+				assert.ErrorIs(t, err, common.ErrFunctionNotSupported, "the refusal should be a function not supported error")
+			})
+		}
+	})
+
 	t.Run("acts for one account when the exchange's credentials change mid-order", func(t *testing.T) {
 		t.Parallel()
 		var mu sync.Mutex
@@ -3502,21 +3520,17 @@ func TestSubmitOrder(t *testing.T) {
 }
 
 // newAccountPinExchange returns an exchange whose mock answers the account configuration with the account level given,
-// in net position mode, and pins every other request as newRequestPinExchange does: a cross MARGIN order looks the
-// account level up before it places
+// in net position mode, and checks every other request with pinRequest: a cross MARGIN order looks the account level up
+// before it places
 func newAccountPinExchange(t *testing.T, accountLevel, path, body string, data any) *Exchange {
 	t.Helper()
+	pin := pinRequest(t, http.MethodPost, path, "", body, data)
 	return newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/account/config" {
 			writeOKXData(t, w, []map[string]string{{"acctLv": accountLevel, "posMode": positionModeNet}})
 			return
 		}
-		assert.Equal(t, http.MethodPost, r.Method, "request method should be POST")
-		assert.Equal(t, path, r.URL.Path, "request path should match")
-		b, err := io.ReadAll(r.Body)
-		assert.NoError(t, err, "reading the request body should not error")
-		assert.JSONEq(t, body, string(b), "request body should match")
-		writeOKXData(t, w, data)
+		pin(w, r)
 	}))
 }
 
@@ -4320,12 +4334,14 @@ func TestCancelBatchOrders(t *testing.T) {
 		defer cancel()
 		var mu sync.Mutex
 		var paths []string
-		ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ex := newMockExchange(t, http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 			mu.Lock()
 			paths = append(paths, r.URL.Path)
 			mu.Unlock()
+			_, err := io.Copy(io.Discard, r.Body)
+			assert.NoError(t, err, "reading the request body should not error")
 			cancel()
-			writeOKXData(t, w, []map[string]string{{"ordId": "1001", "sCode": "0"}})
+			<-r.Context().Done() // no reply, so the first cancel always fails with the context's error, which the second would repeat
 		}))
 		_, err := ex.CancelBatchOrders(ctx, []order.Cancel{
 			{AssetType: asset.Spot, Pair: mainPair, OrderID: "1001"},
@@ -6796,13 +6812,22 @@ func TestModifyOrder(t *testing.T) {
 		assert.ErrorContains(t, err, "does not allow amendment", "the error should report the row's sMsg")
 	})
 
-	t.Run("amends the algo order read for a client order ID", func(t *testing.T) {
-		t.Parallel()
-		ex := newAlgoAmendExchange(t, "2", map[string]string{"algoId": "803", "algoClOrdId": "algo803", "instId": "BTC-USDT", "ordType": orderConditional, "side": "sell", "sz": "1", "slTriggerPx": "95", "slOrdPx": "94"}, `{"instId":"BTC-USDT","algoId":"803","algoClOrdId":"algo803","newSz":"2"}`)
-		resp, err := ex.ModifyOrder(t.Context(), &order.Modify{Exchange: ex.Name, AssetType: asset.Spot, Pair: mainPair, Type: order.ConditionalStop, ClientOrderID: "algo803", Amount: 2})
-		require.NoError(t, err, "ModifyOrder must amend the order read")
-		assert.Equal(t, &order.ModifyResponse{Exchange: ex.Name, OrderID: "803", ClientOrderID: "algo803", Pair: mainPair, Amount: 2}, resp, "ModifyOrder should report the order amended")
-	})
+	for _, tc := range []struct {
+		name   string
+		modify *order.Modify
+	}{
+		{"a client order ID", &order.Modify{Pair: mainPair, ClientOrderID: "algo803"}},
+		{"a pair spelt otherwise", &order.Modify{Pair: currency.NewPairWithDelimiter("btc", "usdt", currency.ForwardSlashDelimiter), OrderID: "803", ClientOrderID: "algo803"}},
+	} {
+		t.Run("amends the algo order read for "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newAlgoAmendExchange(t, "2", map[string]string{"algoId": "803", "algoClOrdId": "algo803", "instId": "BTC-USDT", "ordType": orderConditional, "side": "sell", "sz": "1", "slTriggerPx": "95", "slOrdPx": "94"}, `{"instId":"BTC-USDT","algoId":"803","algoClOrdId":"algo803","newSz":"2"}`)
+			tc.modify.Exchange, tc.modify.AssetType, tc.modify.Type, tc.modify.Amount = ex.Name, asset.Spot, order.ConditionalStop, 2
+			resp, err := ex.ModifyOrder(t.Context(), tc.modify)
+			require.NoError(t, err, "ModifyOrder must amend the order read")
+			assert.Equal(t, &order.ModifyResponse{Exchange: ex.Name, OrderID: "803", ClientOrderID: tc.modify.ClientOrderID, Pair: tc.modify.Pair, Amount: 2}, resp, "ModifyOrder should report the order amended")
+		})
+	}
 
 	t.Run("amends the size alone of a conditional or oco order", func(t *testing.T) {
 		t.Parallel()
@@ -7197,6 +7222,12 @@ func TestModifyOrder(t *testing.T) {
 				err:    errQuoteSizedAlgoAmendment,
 			},
 			{
+				name:   "a conditional buy at market stating its quote currency amended to a limit order price alone",
+				algo:   map[string]string{"algoId": "806", "ordType": orderConditional, "side": "buy", "tgtCcy": targetCurrencyQuote, "tpTriggerPx": "10000", "tpOrdPx": "-1"},
+				modify: order.Modify{Type: order.ConditionalStop, OrderID: "806", Price: 9900},
+				err:    errQuoteSizedAlgoAmendment,
+			},
+			{
 				name: "an oco buy amended to market prices",
 				algo: map[string]string{"algoId": "803", "ordType": orderOCO, "side": "buy", "tpTriggerPx": "120", "tpOrdPx": "119", "slTriggerPx": "90", "slOrdPx": "91"},
 				modify: order.Modify{Type: order.OCO, OrderID: "803", RiskManagementModes: order.RiskManagementModes{
@@ -7220,6 +7251,15 @@ func TestModifyOrder(t *testing.T) {
 				modify: order.Modify{AssetType: asset.Margin, Type: order.OCO, OrderID: "803", RiskManagementModes: order.RiskManagementModes{
 					TakeProfit: order.RiskManagement{Price: 125, LimitPrice: marketOrderPrice},
 					StopLoss:   order.RiskManagement{Price: 85, LimitPrice: marketOrderPrice},
+				}},
+				err: errQuoteSizedAlgoAmendment,
+			},
+			{
+				name: "an oco buy with a market take profit amended to limit prices",
+				algo: map[string]string{"algoId": "803", "ordType": orderOCO, "side": "buy", "tpTriggerPx": "90", "tpOrdPx": "-1", "slTriggerPx": "110", "slOrdPx": "111"},
+				modify: order.Modify{Type: order.OCO, OrderID: "803", RiskManagementModes: order.RiskManagementModes{
+					TakeProfit: order.RiskManagement{Price: 89, LimitPrice: 90},
+					StopLoss:   order.RiskManagement{Price: 112},
 				}},
 				err: errQuoteSizedAlgoAmendment,
 			},
@@ -7367,38 +7407,6 @@ func TestModifyOrder(t *testing.T) {
 				assert.ErrorIs(t, err, errAttachedOrderUnsupported, "ModifyOrder should refuse an attachment it cannot send")
 			})
 		}
-	})
-
-	t.Run("acts for one account when the exchange's credentials change before a retry", func(t *testing.T) {
-		t.Parallel()
-		var mu sync.Mutex
-		var keys []string
-		var ex atomic.Pointer[Exchange]
-		mock := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path != "/trade/amend-order" {
-				t.Errorf("unexpected request path %s", r.URL.Path)
-				http.NotFound(w, r)
-				return
-			}
-			mu.Lock()
-			keys = append(keys, r.Header.Get("OK-ACCESS-KEY"))
-			first := len(keys) == 1
-			mu.Unlock()
-			if first {
-				ex.Load().SetCredentials(secondaryAccount())
-				w.Header().Set("Retry-After", "0")
-				http.Error(w, "too many requests", http.StatusTooManyRequests)
-				return
-			}
-			writeOKXData(t, w, []map[string]string{{"ordId": "1", "sCode": "0"}})
-		}))
-		ex.Store(mock)
-		mock.SetCredentials(primaryAccount())
-		_, err := mock.ModifyOrder(t.Context(), &order.Modify{Pair: mainPair, AssetType: asset.Spot, OrderID: "1", Amount: 2, Price: 1})
-		require.NoError(t, err, "ModifyOrder must not error once its retry is accepted")
-		mu.Lock()
-		defer mu.Unlock()
-		assert.Equal(t, []string{"primary-key", "primary-key"}, keys, "every attempt should act for the account the amendment started with")
 	})
 }
 
@@ -7635,6 +7643,7 @@ func TestGetOrderInfo(t *testing.T) {
 			{"null row", "[null]", common.ErrNoResponse},
 			{"empty row", "[{}]", common.ErrInvalidResponse},
 			{"row without an order ID", `[{"instId":"BTC-USDT","ordType":"limit","side":"buy","state":"live","sz":"1","px":"60000","cTime":"1700000000000"}]`, common.ErrInvalidResponse},
+			{"row on another instrument", `[{"instType":"SPOT","instId":"ETH-USDT","ordId":"ORD-1","ordType":"limit","side":"buy","state":"live","sz":"1","px":"4000","cTime":"1700000000000"}]`, order.ErrOrderNotFound},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
@@ -7645,7 +7654,7 @@ func TestGetOrderInfo(t *testing.T) {
 				}))
 				var err error
 				require.NotPanics(t, func() { _, err = e.GetOrderInfo(t.Context(), "ORD-1", mainPair, asset.Spot) }, "GetOrderInfo must not panic on a malformed order details reply")
-				assert.ErrorIs(t, err, tc.err, "GetOrderInfo should reject a success reply without an order")
+				assert.ErrorIs(t, err, tc.err, "GetOrderInfo should reject a success reply without the requested order")
 			})
 		}
 	})
@@ -7744,6 +7753,24 @@ func TestGetOrderInfo(t *testing.T) {
 		}, "GetOrderInfo must not panic on a success reply without a row")
 		require.ErrorIs(t, err, common.ErrNoResponse, "GetOrderInfo must reject a success reply without a row")
 	})
+	t.Run("refuses an order on another spread", func(t *testing.T) {
+		t.Parallel()
+		ex := newQueryPinExchange(t, "/sprd/order", url.Values{"ordId": {"SPD-1"}}, []map[string]string{{
+			"sprdId": "ETH-USDT_ETH-USDT-SWAP", "ordId": "SPD-1", "px": "999", "sz": "3", "ordType": orderLimit, "side": "buy", "state": "live",
+		}})
+		_, err := ex.GetOrderInfo(t.Context(), "SPD-1", spreadPair, asset.Spread)
+		require.ErrorIs(t, err, order.ErrOrderNotFound, "GetOrderInfo must refuse an order on another spread than the one asked for")
+		assert.ErrorContains(t, err, "ETH-USDT_ETH-USDT-SWAP", "the error should name the reply's spread")
+	})
+	t.Run("finds a spread order looked up by a pair spelt otherwise", func(t *testing.T) {
+		t.Parallel()
+		ex := newQueryPinExchange(t, "/sprd/order", url.Values{"ordId": {"SPD-1"}}, []map[string]string{{
+			"sprdId": spreadPair.String(), "ordId": "SPD-1", "px": "999", "sz": "3", "ordType": orderLimit, "side": "buy", "state": "live",
+		}})
+		got, err := ex.GetOrderInfo(t.Context(), "SPD-1", currency.NewPairWithDelimiter("btc", "usdt_btc-usdt-swap", currency.ForwardSlashDelimiter), asset.Spread)
+		require.NoError(t, err, "GetOrderInfo must find the order however its pair is spelt")
+		assert.Equal(t, spreadPair, got.Pair, "GetOrderInfo should report the reply's spread")
+	})
 	t.Run("spread order details", func(t *testing.T) {
 		t.Parallel()
 		for _, tc := range []struct {
@@ -7824,13 +7851,16 @@ func TestGetOrderInfo(t *testing.T) {
 			{name: "margin order looked up as spot", requested: asset.Spot, pair: mainPair, instType: instTypeMargin, exp: asset.Margin},
 			{name: "spot order looked up as margin", requested: asset.Margin, pair: mainPair, instType: instTypeSpot, exp: asset.Spot},
 			{name: "spot order looked up as spot", requested: asset.Spot, pair: mainPair, instType: instTypeSpot, exp: asset.Spot},
+			{name: "spot order looked up by a pair spelt otherwise", requested: asset.Spot, pair: currency.NewPairWithDelimiter("btc", "usdt", currency.ForwardSlashDelimiter), instType: instTypeSpot, exp: asset.Spot},
 			{name: "futures order looked up as perpetual swap", requested: asset.PerpetualSwap, pair: perpetualSwapPair, instType: instTypeFutures, err: order.ErrOrderNotFound},
 			{name: "margin algo order looked up as spot", algo: true, requested: asset.Spot, pair: mainPair, instType: instTypeMargin, exp: asset.Margin},
 			{name: "spot algo order looked up as margin", algo: true, requested: asset.Margin, pair: mainPair, instType: instTypeSpot, exp: asset.Spot},
+			{name: "spot algo order looked up by a pair spelt otherwise", algo: true, requested: asset.Spot, pair: currency.NewPairWithDelimiter("btc", "usdt", currency.ForwardSlashDelimiter), instType: instTypeSpot, exp: asset.Spot},
 			{name: "futures algo order looked up as perpetual swap", algo: true, requested: asset.PerpetualSwap, pair: perpetualSwapPair, instType: instTypeFutures, err: order.ErrOrderNotFound},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
+				instrumentID := tc.pair.Format(currency.PairFormat{Delimiter: currency.DashDelimiter, Uppercase: true}).String()
 				ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					switch {
 					case r.URL.Path == "/trade/order" && tc.algo:
@@ -7838,12 +7868,12 @@ func TestGetOrderInfo(t *testing.T) {
 						assert.NoError(t, err, "writing the reply should not error")
 					case r.URL.Path == "/trade/order":
 						writeOKXData(t, w, []map[string]string{{
-							"instType": tc.instType, "instId": tc.pair.String(), "ordId": "84", "ordType": orderLimit, "side": "sell", "state": "live",
+							"instType": tc.instType, "instId": instrumentID, "ordId": "84", "ordType": orderLimit, "side": "sell", "state": "live",
 							"sz": "1", "px": "60000", "cTime": "1795409000000",
 						}})
 					case r.URL.Path == "/trade/order-algo" && tc.algo:
 						writeOKXData(t, w, []map[string]string{{
-							"instType": tc.instType, "instId": tc.pair.String(), "algoId": "84", "ordType": orderTrigger, "side": "sell", "state": "live",
+							"instType": tc.instType, "instId": instrumentID, "algoId": "84", "ordType": orderTrigger, "side": "sell", "state": "live",
 							"sz": "1", "triggerPx": "61000", "ordPx": "60000", "cTime": "1795409000000",
 						}})
 					default:
@@ -7861,7 +7891,7 @@ func TestGetOrderInfo(t *testing.T) {
 					Status: order.Active, Price: 60000, TriggerPrice: 61000, Date: time.UnixMilli(1795409000000),
 				}
 				if !tc.algo {
-					exp.Type, exp.TriggerPrice, exp.CostAsset = order.Limit, 0, currency.USDT
+					exp.Type, exp.TriggerPrice, exp.CostAsset = order.Limit, 0, tc.pair.Quote
 				}
 				assert.Equal(t, exp, got, "GetOrderInfo should report the order under the asset its instrument type names")
 			})
@@ -8179,14 +8209,7 @@ func TestWithdraw(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
-				ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					assert.Equal(t, http.MethodPost, r.Method, "the withdrawal should be a POST")
-					assert.Equal(t, "/asset/withdrawal", r.URL.Path, "the withdrawal should reach the withdrawal endpoint")
-					body, err := io.ReadAll(r.Body)
-					assert.NoError(t, err, "reading the request body should not error")
-					assert.JSONEq(t, tc.body, string(body), "the withdrawal should send the method its address takes, its client ID and its recipient")
-					writeOKXData(t, w, []map[string]string{{"amt": "0.1", "wdId": "67485", "ccy": "BTC", "clientId": "", "chain": "BTC-Bitcoin"}})
-				}))
+				ex := newRequestPinExchange(t, "/asset/withdrawal", tc.body, []map[string]string{{"amt": "0.1", "wdId": "67485", "ccy": "BTC", "clientId": "", "chain": "BTC-Bitcoin"}})
 				tc.req.Exchange = ex.Name
 				resp, err := ex.WithdrawCryptocurrencyFunds(t.Context(), &tc.req)
 				require.NoError(t, err, "WithdrawCryptocurrencyFunds must not error")
@@ -8464,6 +8487,12 @@ func TestGetActiveOrders(t *testing.T) {
 				assert.NotNilf(t, result, "GetActiveOrders should return the %s orders", a)
 			}
 		}
+	})
+
+	t.Run("refuses an invalid request before it sends one", func(t *testing.T) {
+		t.Parallel()
+		_, err := newNoRequestExchange(t).GetActiveOrders(t.Context(), &order.MultiOrderRequest{AssetType: asset.Spot, Type: order.AnyType})
+		assert.ErrorIs(t, err, order.ErrSideIsInvalid, "GetActiveOrders should refuse a request without a side")
 	})
 
 	t.Run("paginates with the order ID cursor", func(t *testing.T) {
@@ -9197,6 +9226,12 @@ func TestGetOrderHistory(t *testing.T) {
 		} else {
 			assert.NotNil(t, result, "GetOrderHistory should return spread orders")
 		}
+	})
+
+	t.Run("refuses an invalid request before it sends one", func(t *testing.T) {
+		t.Parallel()
+		_, err := newNoRequestExchange(t).GetOrderHistory(t.Context(), &order.MultiOrderRequest{AssetType: asset.Spot, Type: order.AnyType})
+		assert.ErrorIs(t, err, order.ErrSideIsInvalid, "GetOrderHistory should refuse a request without a side")
 	})
 
 	t.Run("judges the three month limit by the wrapper's clock", func(t *testing.T) {
@@ -11034,16 +11069,12 @@ func TestGetLatestFundingRates(t *testing.T) {
 	for _, predicted := range []bool{false, true} {
 		t.Run("observation "+strconv.FormatBool(predicted), func(t *testing.T) {
 			t.Parallel()
-			ex := new(Exchange)
-			require.NoError(t, testexch.Setup(ex), "exchange must initialise")
 			at := time.Now().UTC().Truncate(time.Millisecond)
-			server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				assert.Equal(t, "/public/funding-rate", r.URL.Path, "request should use the public endpoint")
 				_, err := fmt.Fprintf(w, `{"code":"0","data":[{"instId":"BTC-USDT-SWAP","fundingRate":"0.0003","nextFundingRate":"0.9","ts":"%d","fundingTime":"%d","nextFundingTime":"%d"}]}`, at.UnixMilli(), at.Add(time.Hour).UnixMilli(), at.Add(9*time.Hour).UnixMilli())
 				assert.NoError(t, err, "response should write")
 			}))
-			require.NoError(t, ex.SetHTTPClient(server.Client()), "HTTP client must use the test server")
-			require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestSpot.String(), server.URL+"/"), "endpoint must be local")
 			got, err := ex.GetLatestFundingRates(t.Context(), &fundingrate.LatestRateRequest{Asset: asset.PerpetualSwap, Pair: perpetualSwapPair, IncludePredictedRate: predicted})
 			require.NoError(t, err, "funding observation must load")
 			require.Len(t, got, 1, "one market must be returned")
@@ -11168,7 +11199,7 @@ func TestGetHistoricalFundingRates(t *testing.T) {
 		t.Parallel()
 		end := timeNow().Truncate(time.Hour)
 		start := end.Add(-2 * time.Hour)
-		ex := newMockExchange(t, cappedHandler(t, func(w http.ResponseWriter, r *http.Request) {
+		ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == "/public/funding-rate" {
 				writeOKXData(t, w, []map[string]string{{"fundingRate": "0.0001", "ts": "1795406714475", "fundingTime": "1795420800000"}})
 				return
@@ -11195,6 +11226,29 @@ func TestGetHistoricalFundingRates(t *testing.T) {
 		}
 		assert.Equal(t, []time.Time{end.UTC(), end.Add(-time.Hour).UTC(), start.UTC()}, settled, "the settlements at the window's start and end should be returned with those between")
 	})
+	t.Run("rates without payments need no credentials", func(t *testing.T) {
+		t.Parallel()
+		at := timeNow().UTC().Truncate(time.Millisecond)
+		ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/public/funding-rate-history":
+				writeOKXData(t, w, []map[string]string{{"realizedRate": "0.0002", "fundingTime": strconv.FormatInt(at.Add(-time.Hour).UnixMilli(), 10)}})
+			case "/public/funding-rate":
+				writeOKXData(t, w, []map[string]string{{"fundingRate": "0.0003", "ts": strconv.FormatInt(at.UnixMilli(), 10), "fundingTime": strconv.FormatInt(at.Add(time.Hour).UnixMilli(), 10)}})
+			default:
+				assert.Failf(t, "unexpected request", "only the funding endpoints should be requested, not %s", r.URL.Path)
+				http.NotFound(w, r)
+			}
+		}))
+		ex.SkipAuthCheck = false
+		ctx := accounts.DeployCredentialsToContext(t.Context(), &accounts.Credentials{Key: primaryAccount().Key, ClientID: primaryAccount().ClientID})
+		_, err := ex.GetCredentials(ctx)
+		require.Error(t, err, "the credentials must be unusable")
+		got, err := ex.GetHistoricalFundingRates(ctx, &fundingrate.HistoricalRatesRequest{Asset: asset.PerpetualSwap, Pair: perpetualSwapPair, StartDate: at.Add(-2 * time.Hour), EndDate: at})
+		require.NoError(t, err, "GetHistoricalFundingRates must not error")
+		require.Len(t, got.FundingRates, 1, "the settled rate must be returned")
+		assert.Equal(t, "0.0002", got.FundingRates[0].Rate.String(), "the settled rate should be returned")
+	})
 	for _, tc := range []struct {
 		name, realised, want string
 		missing              bool
@@ -11208,11 +11262,8 @@ func TestGetHistoricalFundingRates(t *testing.T) {
 	} {
 		t.Run("settlement "+tc.name, func(t *testing.T) {
 			t.Parallel()
-			ex := new(Exchange)
-			require.NoError(t, testexch.Setup(ex), "exchange must initialise")
-			require.NoError(t, ex.DisableRateLimiter(), "rate limiter must disable")
 			at := timeNow().UTC().Truncate(time.Millisecond)
-			server := httptest.NewTestServer(t, cappedHandler(t, func(w http.ResponseWriter, r *http.Request) {
+			ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/public/funding-rate-history":
 					_, err := fmt.Fprintf(w, `{"code":"0","data":[{"fundingRate":"0.9","fundingTime":"%d"%s}]}`, at.Add(-time.Hour).UnixMilli(), tc.realised)
@@ -11224,8 +11275,6 @@ func TestGetHistoricalFundingRates(t *testing.T) {
 					assert.Fail(t, "unexpected endpoint", "request should use funding endpoints")
 				}
 			}))
-			require.NoError(t, ex.SetHTTPClient(server.Client()), "HTTP client must use the test server")
-			require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestSpot.String(), server.URL+"/"), "endpoint must be local")
 			got, err := ex.GetHistoricalFundingRates(t.Context(), &fundingrate.HistoricalRatesRequest{Asset: asset.PerpetualSwap, Pair: perpetualSwapPair, StartDate: at.Add(-2 * time.Hour), EndDate: at, IncludePredictedRate: true})
 			if tc.missing {
 				require.ErrorIs(t, err, common.ErrNoResponse, "unknown settlement must fail closed")
@@ -11256,15 +11305,10 @@ func TestGetHistoricalFundingRates(t *testing.T) {
 	} {
 		t.Run("payment currency "+tc.name, func(t *testing.T) {
 			t.Parallel()
-			ex := new(Exchange)
-			require.NoError(t, testexch.Setup(ex), "exchange must initialise")
-			require.NoError(t, ex.DisableRateLimiter(), "rate limiter must disable")
-			ex.SkipAuthCheck = true
-			ex.SetCredentials(&accounts.Credentials{Key: "test", Secret: "test", ClientID: "test"})
 			pair, err := currency.NewPairFromString(tc.instrumentID)
 			require.NoError(t, err, "instrument pair must parse")
 			at := timeNow().UTC().Truncate(time.Millisecond)
-			server := httptest.NewTestServer(t, cappedHandler(t, func(w http.ResponseWriter, r *http.Request) {
+			ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/public/funding-rate-history":
 					_, err := fmt.Fprintf(w, `{"code":"0","data":[{"realizedRate":"0.0001","fundingTime":"%d"}]}`, at.Add(-time.Hour).UnixMilli())
@@ -11287,8 +11331,7 @@ func TestGetHistoricalFundingRates(t *testing.T) {
 					assert.Fail(t, "unexpected endpoint", "funding payment lookup should only use expected endpoints")
 				}
 			}))
-			require.NoError(t, ex.SetHTTPClient(server.Client()), "HTTP client must use the test server")
-			require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestSpot.String(), server.URL+"/"), "endpoint must be local")
+			ex.SetCredentials(&accounts.Credentials{Key: "test", Secret: "test", ClientID: "test"})
 			got, err := ex.GetHistoricalFundingRates(t.Context(), &fundingrate.HistoricalRatesRequest{Asset: asset.PerpetualSwap, Pair: pair, PaymentCurrency: tc.paymentCurrency, StartDate: at.Add(-2 * time.Hour), EndDate: at, IncludePayments: true})
 			require.ErrorIs(t, err, tc.wantErr, "payment currency resolution must return the expected outcome")
 			if tc.wantErr != nil {
@@ -11301,15 +11344,10 @@ func TestGetHistoricalFundingRates(t *testing.T) {
 	}
 	t.Run("X-Perps future", func(t *testing.T) {
 		t.Parallel()
-		ex := new(Exchange)
-		require.NoError(t, testexch.Setup(ex), "exchange must initialise")
-		require.NoError(t, ex.DisableRateLimiter(), "rate limiter must disable")
-		ex.SkipAuthCheck = true
-		ex.SetCredentials(&accounts.Credentials{Key: "test", Secret: "test", ClientID: "test"})
 		pair, err := currency.NewPairFromString("BTC-USD_UM_XPERP-310404")
 		require.NoError(t, err, "X-Perps pair must parse")
 		at := timeNow().UTC().Truncate(time.Millisecond)
-		server := httptest.NewTestServer(t, cappedHandler(t, func(w http.ResponseWriter, r *http.Request) {
+		ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {
 			case "/public/funding-rate-history":
 				assert.Equal(t, pair.String(), r.URL.Query().Get("instId"), "history should select the X-Perps future")
@@ -11331,8 +11369,7 @@ func TestGetHistoricalFundingRates(t *testing.T) {
 				assert.Fail(t, "unexpected endpoint", "X-Perps funding should only use expected endpoints")
 			}
 		}))
-		require.NoError(t, ex.SetHTTPClient(server.Client()), "HTTP client must use the test server")
-		require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestSpot.String(), server.URL+"/"), "endpoint must be local")
+		ex.SetCredentials(&accounts.Credentials{Key: "test", Secret: "test", ClientID: "test"})
 		got, err := ex.GetHistoricalFundingRates(t.Context(), &fundingrate.HistoricalRatesRequest{Asset: asset.Futures, Pair: pair, StartDate: at.Add(-2 * time.Hour), EndDate: at, IncludePayments: true})
 		require.NoError(t, err, "X-Perps funding history must load")
 		require.Len(t, got.FundingRates, 1, "one settled rate must load")
@@ -11348,14 +11385,9 @@ func TestGetHistoricalFundingRates(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			ex := new(Exchange)
-			require.NoError(t, testexch.Setup(ex), "exchange must initialise")
-			require.NoError(t, ex.DisableRateLimiter(), "rate limiter must disable")
-			ex.SkipAuthCheck = true
-			ex.SetCredentials(&accounts.Credentials{Key: "test", Secret: "test", ClientID: "test"})
 			now := timeNow().UTC().Truncate(time.Millisecond)
 			var billCalls atomic.Int32
-			server := httptest.NewTestServer(t, cappedHandler(t, func(w http.ResponseWriter, r *http.Request) {
+			ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/public/funding-rate-history":
 					rows := make([]string, 0, 4)
@@ -11405,8 +11437,7 @@ func TestGetHistoricalFundingRates(t *testing.T) {
 					assert.Fail(t, "unexpected endpoint", "request should use funding or bills endpoints")
 				}
 			}))
-			require.NoError(t, ex.SetHTTPClient(server.Client()), "HTTP client must use the test server")
-			require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestSpot.String(), server.URL+"/"), "endpoint must be local")
+			ex.SetCredentials(&accounts.Credentials{Key: "test", Secret: "test", ClientID: "test"})
 			got, err := ex.GetHistoricalFundingRates(t.Context(), &fundingrate.HistoricalRatesRequest{
 				Asset: asset.PerpetualSwap, Pair: perpetualSwapPair, PaymentCurrency: currency.USDT,
 				StartDate: now.Add(-16 * time.Hour), EndDate: now, IncludePayments: true,
@@ -11426,9 +11457,6 @@ func TestGetHistoricalFundingRates(t *testing.T) {
 	}
 	t.Run("payments pagination", func(t *testing.T) {
 		t.Parallel()
-		e := new(Exchange)
-		require.NoError(t, testexch.Setup(e), "Test instance Setup must not error")
-
 		var mu sync.Mutex
 		var billsQueries []url.Values
 		billsCalls := 0
@@ -11451,7 +11479,7 @@ func TestGetHistoricalFundingRates(t *testing.T) {
 			return `{"code":"0","msg":"","data":[` + strings.Join(bills, ",") + `]}`
 		}
 
-		srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		e := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			switch r.URL.Path {
 			case "/public/funding-rate-history":
@@ -11499,13 +11527,6 @@ func TestGetHistoricalFundingRates(t *testing.T) {
 				_, _ = w.Write([]byte(`{"code":"0","msg":"","data":[]}`))
 			}
 		}))
-
-		b := e.GetBase()
-		b.SkipAuthCheck = true
-		require.NoError(t, e.SetHTTPClient(srv.Client()), "SetHTTPClient must not error")
-		for k := range b.API.Endpoints.GetURLMap() {
-			require.NoErrorf(t, b.API.Endpoints.SetRunningURL(k, srv.URL+"/"), "Setup must point endpoint %s at the mock server", k)
-		}
 		e.SetCredentials(&accounts.Credentials{Key: "test", Secret: "test", ClientID: "test"})
 		sharedtestvalues.SetupCurrencyPairsForExchangeAsset(t, e, asset.PerpetualSwap, perpetualSwapPair)
 
@@ -11768,9 +11789,6 @@ func TestGetHistoricalFundingRates(t *testing.T) {
 		for _, includePayments := range []bool{false, true} {
 			t.Run(fmt.Sprintf("payments-%v", includePayments), func(t *testing.T) {
 				t.Parallel()
-				e := new(Exchange)
-				require.NoError(t, testexch.Setup(e), "Test instance Setup must not error")
-
 				var mu sync.Mutex
 				rateCalls := 0
 				billsCalls := 0
@@ -11783,7 +11801,7 @@ func TestGetHistoricalFundingRates(t *testing.T) {
 				// newest one.
 				truncatedTime := start.Add(2 * time.Hour)
 
-				srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				e := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					w.Header().Set("Content-Type", "application/json")
 					switch r.URL.Path {
 					case "/public/funding-rate-history":
@@ -11826,13 +11844,6 @@ func TestGetHistoricalFundingRates(t *testing.T) {
 						_, _ = w.Write([]byte(`{"code":"0","msg":"","data":[]}`))
 					}
 				}))
-
-				b := e.GetBase()
-				b.SkipAuthCheck = true
-				require.NoError(t, e.SetHTTPClient(srv.Client()), "SetHTTPClient must not error")
-				for k := range b.API.Endpoints.GetURLMap() {
-					require.NoErrorf(t, b.API.Endpoints.SetRunningURL(k, srv.URL+"/"), "Setup must point endpoint %s at the mock server", k)
-				}
 				e.SetCredentials(&accounts.Credentials{Key: "test", Secret: "test", ClientID: "test"})
 				sharedtestvalues.SetupCurrencyPairsForExchangeAsset(t, e, asset.PerpetualSwap, perpetualSwapPair)
 
@@ -11881,13 +11892,10 @@ func TestGetHistoricalFundingRates(t *testing.T) {
 	} {
 		t.Run("history cursor "+tc.name, func(t *testing.T) {
 			t.Parallel()
-			ex := new(Exchange)
-			require.NoError(t, testexch.Setup(ex), "exchange must initialise")
-			require.NoError(t, ex.DisableRateLimiter(), "rate limiter must disable")
 			end := timeNow().UTC().Truncate(time.Millisecond)
 			var mu sync.Mutex
 			calls := 0
-			server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/public/funding-rate" {
 					_, err := fmt.Fprintf(w, `{"code":"0","data":[{"fundingRate":"0","ts":"%d","fundingTime":"%d"}]}`, end.UnixMilli(), end.Add(time.Hour).UnixMilli())
 					assert.NoError(t, err, "latest rate should write")
@@ -11920,8 +11928,6 @@ func TestGetHistoricalFundingRates(t *testing.T) {
 				_, err := fmt.Fprintf(w, `{"code":"0","data":[%s]}`, strings.Join(rows, ","))
 				assert.NoError(t, err, "history page should write")
 			}))
-			require.NoError(t, ex.SetHTTPClient(server.Client()), "in-memory HTTP client must initialise")
-			require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestSpot.String(), server.URL+"/"), "endpoint must use the test server")
 			got, err := ex.GetHistoricalFundingRates(t.Context(), &fundingrate.HistoricalRatesRequest{Asset: asset.PerpetualSwap, Pair: perpetualSwapPair, StartDate: end.Add(-time.Duration(tc.startMinutes) * time.Minute), EndDate: end})
 			require.ErrorIs(t, err, tc.wantErr, "history pagination must return the expected outcome")
 			mu.Lock()
@@ -11951,15 +11957,10 @@ func TestGetHistoricalFundingRates(t *testing.T) {
 	} {
 		t.Run("bill ID "+tc.name, func(t *testing.T) {
 			t.Parallel()
-			ex := new(Exchange)
-			require.NoError(t, testexch.Setup(ex), "exchange must initialise")
-			require.NoError(t, ex.DisableRateLimiter(), "rate limiter must disable")
-			ex.SkipAuthCheck = true
-			ex.SetCredentials(&accounts.Credentials{Key: "test", Secret: "test", ClientID: "test"})
 			end := timeNow().UTC().Truncate(time.Millisecond)
 			settlement := end.Add(-time.Hour)
 			var billCalls atomic.Int32
-			server := httptest.NewTestServer(t, cappedHandler(t, func(w http.ResponseWriter, r *http.Request) {
+			ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/public/funding-rate-history":
 					_, err := fmt.Fprintf(w, `{"code":"0","data":[{"realizedRate":"0.001","fundingTime":"%d"}]}`, settlement.UnixMilli())
@@ -11984,8 +11985,7 @@ func TestGetHistoricalFundingRates(t *testing.T) {
 					assert.Fail(t, "unexpected endpoint", "payment lookup should use expected endpoints")
 				}
 			}))
-			require.NoError(t, ex.SetHTTPClient(server.Client()), "in-memory HTTP client must initialise")
-			require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestSpot.String(), server.URL+"/"), "endpoint must use the test server")
+			ex.SetCredentials(&accounts.Credentials{Key: "test", Secret: "test", ClientID: "test"})
 			got, err := ex.GetHistoricalFundingRates(t.Context(), &fundingrate.HistoricalRatesRequest{Asset: asset.PerpetualSwap, Pair: perpetualSwapPair, PaymentCurrency: currency.USDT, StartDate: end.Add(-2 * time.Hour), EndDate: end, IncludePayments: true})
 			require.ErrorIs(t, err, tc.wantErr, "bills must return the expected validation outcome")
 			assert.EqualValues(t, 1, billCalls.Load(), "a page should be asked for once")
@@ -12584,6 +12584,12 @@ func TestGetLeverage(t *testing.T) {
 		}
 	})
 
+	t.Run("returns the position mode look-up's error", func(t *testing.T) {
+		t.Parallel()
+		_, err := newQueryPinExchange(t, "/account/config", nil, nil).GetLeverage(t.Context(), asset.PerpetualSwap, perpetualSwapPair, margin.Isolated, order.Long)
+		assert.ErrorIs(t, err, common.ErrNoResponse, "GetLeverage should not go on without the account's position mode")
+	})
+
 	t.Run("without configured leverage", func(t *testing.T) {
 		t.Parallel()
 		ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -12760,6 +12766,12 @@ func TestSetLeverage(t *testing.T) {
 		require.ErrorIs(t, err, request.ErrAuthRequestFailed, "without credentials the fetch must fail before any request is sent, as with them it would change the live account's leverage")
 	}
 
+	t.Run("returns the position mode look-up's error", func(t *testing.T) {
+		t.Parallel()
+		err := newQueryPinExchange(t, "/account/config", nil, nil).SetLeverage(t.Context(), asset.PerpetualSwap, perpetualSwapPair, margin.Isolated, 5, order.Long)
+		assert.ErrorIs(t, err, common.ErrNoResponse, "SetLeverage should not go on without the account's position mode")
+	})
+
 	sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
 	err = e.SetLeverage(contextGenerate(), asset.Futures, pp[0], margin.Multi, 5, order.UnknownSide)
 	require.NoError(t, err)
@@ -12813,21 +12825,18 @@ func TestGetFuturesContractDetails(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			ex := new(Exchange)
-			require.NoError(t, testexch.Setup(ex), "exchange must initialise")
 			started, expires := time.Unix(1700000000, 0).UTC(), time.Unix(1700100000, 0).UTC()
 			instrumentID := "BTC-USD-SWAP"
 			if tc.item == asset.Futures {
 				instrumentID = "BTC-USD-231115"
 			}
-			server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				assert.Equal(t, "/public/instruments", r.URL.Path, "wrapper should request instruments")
 				assert.Equal(t, GetInstrumentTypeFromAssetItem(tc.item), r.URL.Query().Get("instType"), "request should use the selected asset")
 				_, err := fmt.Fprintf(w, `{"code":"0","data":[{"instId":%q,"instType":%q,"uly":%q,"state":%q,"ctType":%q,"settleCcy":%q,"alias":%q,"ctVal":"100","lever":"20","listTime":"%d","expTime":"%d"}]}`, instrumentID, tc.instrumentType, tc.underlying, tc.state, tc.settlementType, tc.currency.String(), tc.alias, started.UnixMilli(), expires.UnixMilli())
 				assert.NoError(t, err, "instrument response should write")
 			}))
-			require.NoError(t, ex.SetHTTPClient(server.Client()), "HTTP client must use the test server")
-			require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestSpot.String(), server.URL+"/"), "endpoint must be local")
+			ex.SkipAuthCheck = false // public requests, which must need no credentials
 			contracts, err := ex.GetFuturesContractDetails(t.Context(), tc.item)
 			if tc.wantErr != nil {
 				require.ErrorIs(t, err, tc.wantErr, "invalid metadata must return the expected error")
@@ -13142,11 +13151,7 @@ func TestGetOpenInterest(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
-				ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					assert.Equal(t, "/public/open-interest", r.URL.Path, "the open interest should come from the open interest endpoint")
-					assert.Equal(t, url.Values{"instType": {instTypeSwap}, "instId": {"BTC-USDT-SWAP"}}, r.URL.Query(), "the request should name the instrument")
-					writeOKXData(t, w, tc.data)
-				}))
+				ex := newQueryPinExchange(t, "/public/open-interest", url.Values{"instType": {instTypeSwap}, "instId": {"BTC-USDT-SWAP"}}, tc.data)
 				_, err := ex.GetOpenInterest(t.Context(), key.PairAsset{Base: perpetualSwapPair.Base.Item, Quote: perpetualSwapPair.Quote.Item, Asset: asset.PerpetualSwap})
 				assert.ErrorIs(t, err, common.ErrNoResponse, "GetOpenInterest should error rather than report an empty entry")
 			})
@@ -13183,12 +13188,9 @@ func TestGetOpenInterest(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
-				e := new(Exchange)
-				require.NoError(t, testexch.Setup(e), "Test instance Setup must not error")
-
 				var mu sync.Mutex
 				var paths []string
-				srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				e := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					mu.Lock()
 					paths = append(paths, r.URL.Path+"?"+r.URL.RawQuery)
 					mu.Unlock()
@@ -13206,12 +13208,6 @@ func TestGetOpenInterest(t *testing.T) {
 						_, _ = w.Write([]byte(`{"code":"0","msg":"","data":[]}`))
 					}
 				}))
-				b := e.GetBase()
-				b.SkipAuthCheck = true
-				require.NoError(t, e.SetHTTPClient(srv.Client()), "SetHTTPClient must not error")
-				for k := range b.API.Endpoints.GetURLMap() {
-					require.NoErrorf(t, b.API.Endpoints.SetRunningURL(k, srv.URL+"/"), "Setup must point endpoint %s at the mock server", k)
-				}
 
 				optionInstID, err := currency.NewPairFromString(tc.instID)
 				require.NoError(t, err, "option instrument ID must parse")
@@ -13386,16 +13382,12 @@ func TestGetFee(t *testing.T) {
 		for _, maker := range []bool{true, false} {
 			t.Run(tc.name+" maker="+strconv.FormatBool(maker), func(t *testing.T) {
 				t.Parallel()
-				ex := new(Exchange)
-				require.NoError(t, testexch.Setup(ex), "exchange must initialise")
-				ex.SetCredentials(&accounts.Credentials{Key: "test", Secret: "test", ClientID: "test"})
-				ex.SkipAuthCheck = true
 				quote := tc.quote
 				if quote.IsEmpty() {
 					quote = currency.USDT
 				}
 				pair := currency.NewPair(currency.ETH, quote)
-				server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					assert.Equal(t, "SPOT", r.URL.Query().Get("instType"), "request should scope spot fees")
 					assert.Equal(t, "ETH-"+quote.String(), r.URL.Query().Get("instId"), "request should retain the instrument for applicable rates")
 					data := tc.fees
@@ -13408,8 +13400,7 @@ func TestGetFee(t *testing.T) {
 					_, err := fmt.Fprintf(w, `{"code":"0","data":%s}`, data)
 					assert.NoError(t, err, "response should write")
 				}))
-				require.NoError(t, ex.SetHTTPClient(server.Client()), "HTTP client must use the test server")
-				require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestSpot.String(), server.URL+"/"), "endpoint must be local")
+				ex.SetCredentials(&accounts.Credentials{Key: "test", Secret: "test", ClientID: "test"})
 				got, err := ex.GetFee(t.Context(), &exchange.FeeBuilder{FeeType: exchange.CryptocurrencyTradeFee, Pair: pair, IsMaker: maker, Amount: 2, PurchasePrice: 500})
 				require.ErrorIs(t, err, tc.wantErr, "fee selection must return the expected result")
 				want := tc.want
@@ -13619,12 +13610,8 @@ func TestValidateSubmitPrelude(t *testing.T) {
 
 	t.Run("position mode fetch error", func(t *testing.T) {
 		t.Parallel()
-		failing := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			_, err := w.Write([]byte(`{"code":"50011","msg":"","data":[]}`))
-			assert.NoError(t, err, "writing the error reply should not error")
-		}))
-		_, err := failing.validateSubmitPrelude(t.Context(), &order.Submit{AssetType: asset.PerpetualSwap, Pair: perpetualSwapPair, Side: order.Buy, Type: order.Limit, Amount: 1, Price: 1})
-		assert.ErrorIs(t, err, ErrorCodes["50011"], "validateSubmitPrelude should return the position mode fetch's error")
+		_, err := newQueryPinExchange(t, "/account/config", nil, nil).validateSubmitPrelude(t.Context(), &order.Submit{AssetType: asset.PerpetualSwap, Pair: perpetualSwapPair, Side: order.Buy, Type: order.Limit, Amount: 1, Price: 1})
+		assert.ErrorIs(t, err, common.ErrNoResponse, "validateSubmitPrelude should return the position mode fetch's error")
 	})
 }
 
@@ -13639,6 +13626,7 @@ func TestCheckSubmitPrelude(t *testing.T) {
 		s    *order.Submit
 		exp  *submitPrelude
 		err  error
+		text string
 	}{
 		{name: "nil submit", err: order.ErrSubmissionIsNil},
 		{
@@ -13658,7 +13646,31 @@ func TestCheckSubmitPrelude(t *testing.T) {
 			exp: &submitPrelude{pairString: "BTC-USDT", tradeMode: TradeModeCross, sideType: "BUY"},
 		},
 		{name: "margin in cash mode", s: &order.Submit{AssetType: asset.Margin, Pair: mainPair, Side: order.Buy, Type: order.Limit, Amount: 1, Price: 1, MarginType: margin.NoMargin}, err: margin.ErrMarginTypeUnsupported},
+		{name: "spot leverage", s: &order.Submit{AssetType: asset.Spot, Pair: mainPair, Side: order.Buy, Type: order.Market, Amount: 1, Leverage: 2}, err: order.ErrSubmitLeverageNotSupported},
+		{name: "spot leverage below one", s: &order.Submit{AssetType: asset.Spot, Pair: mainPair, Side: order.Buy, Type: order.Market, Amount: 1, Leverage: 0.5}, err: order.ErrSubmitLeverageNotSupported},
+		{name: "margin leverage", s: &order.Submit{AssetType: asset.Margin, Pair: mainPair, Side: order.Buy, Type: order.Limit, Amount: 1, Price: 1, Leverage: 2}, err: order.ErrSubmitLeverageNotSupported},
+		{name: "option leverage", s: &order.Submit{AssetType: asset.Options, Pair: mainPair, Side: order.Buy, Type: order.Limit, Amount: 1, Price: 1, Leverage: 2}, err: order.ErrSubmitLeverageNotSupported},
+		{name: "perpetual swap leverage", s: &order.Submit{AssetType: asset.PerpetualSwap, Pair: perpetualSwapPair, Side: order.Buy, Type: order.Limit, Amount: 1, Price: 1, Leverage: 2}, err: order.ErrSubmitLeverageNotSupported},
+		{name: "spread leverage", s: &order.Submit{AssetType: asset.Spread, Pair: spreadPair, Side: order.Buy, Type: order.Limit, Amount: 1, Price: 1, Leverage: 2}, err: order.ErrSubmitLeverageNotSupported},
+		{
+			name: "spot at a leverage of one", s: &order.Submit{AssetType: asset.Spot, Pair: mainPair, Side: order.Buy, Type: order.Limit, Amount: 1, Price: 1, Leverage: 1},
+			exp: &submitPrelude{pairString: "BTC-USDT", sideType: "BUY"},
+		},
+		{
+			name: "margin at a leverage of one", s: &order.Submit{AssetType: asset.Margin, Pair: mainPair, Side: order.Buy, Type: order.Limit, Amount: 1, Price: 1, MarginType: margin.Multi, Leverage: 1},
+			exp: &submitPrelude{pairString: "BTC-USDT", tradeMode: TradeModeCross, sideType: "BUY"},
+		},
 		{name: "spot chase", s: &order.Submit{AssetType: asset.Spot, Pair: mainPair, Side: order.Buy, Type: order.Chase, Amount: 1}, err: order.ErrUnsupportedOrderType},
+		{name: "negative quote amount beside a limit order's amount", s: &order.Submit{AssetType: asset.Spot, Pair: mainPair, Side: order.Sell, Type: order.Limit, Amount: 1, QuoteAmount: -100, Price: 1}, err: limits.ErrAmountBelowMin, text: "quote amount -100"},
+		{name: "negative quote amount beside a contract order's amount", s: &order.Submit{AssetType: asset.PerpetualSwap, Pair: perpetualSwapPair, Side: order.Buy, Type: order.Limit, Amount: 1, QuoteAmount: -100, Price: 1}, err: limits.ErrAmountBelowMin, text: "quote amount -100"},
+		{name: "negative quote amount beside a spot market order's amount", s: &order.Submit{AssetType: asset.Spot, Pair: mainPair, Side: order.Buy, Type: order.Market, Amount: 1, QuoteAmount: -100}, err: limits.ErrAmountBelowMin, text: "quote amount -100"},
+		{name: "NaN amount", s: &order.Submit{AssetType: asset.Spot, Pair: mainPair, Side: order.Buy, Type: order.Limit, Amount: math.NaN(), Price: 1}, err: errNonFiniteNumber},
+		{
+			name: "oco with a negative infinite limit price", err: errNonFiniteNumber,
+			s: &order.Submit{AssetType: asset.Spot, Pair: mainPair, Side: order.Sell, Type: order.OCO, Amount: 1, RiskManagementModes: order.RiskManagementModes{
+				TakeProfit: order.RiskManagement{OrderType: order.Limit, Price: 110, LimitPrice: math.Inf(-1)}, StopLoss: order.RiskManagement{OrderType: order.Market, Price: 90},
+			}},
+		},
 		{
 			name: "quote sized oco buy with limit legs missing their limit prices", err: limits.ErrPriceBelowMin,
 			s: &order.Submit{AssetType: asset.Spot, Pair: mainPair, Side: order.Buy, Type: order.OCO, QuoteAmount: 100, RiskManagementModes: order.RiskManagementModes{
@@ -13676,9 +13688,71 @@ func TestCheckSubmitPrelude(t *testing.T) {
 			t.Parallel()
 			p, err := ex.checkSubmitPrelude(tc.s)
 			require.ErrorIs(t, err, tc.err, "checkSubmitPrelude must return the expected error")
+			if tc.text != "" {
+				assert.ErrorContains(t, err, tc.text, "the error should say which amount it refuses")
+			}
 			assert.Equal(t, tc.exp, p, "checkSubmitPrelude should return the values the submit decides alone")
 		})
 	}
+	for _, orderType := range []order.Type{
+		order.Market, order.Limit, order.LimitMaker, order.OptimalLimit, order.MarketMakerProtection, order.OCO, order.TWAP, order.Chase, order.TrailingStop, order.Trigger, order.ConditionalStop,
+	} {
+		t.Run("NaN price of a "+orderType.String()+" order", func(t *testing.T) {
+			t.Parallel()
+			_, err := ex.checkSubmitPrelude(&order.Submit{AssetType: asset.PerpetualSwap, Pair: perpetualSwapPair, Side: order.Buy, Type: orderType, Amount: 1, Price: math.NaN()})
+			assert.ErrorIs(t, err, errNonFiniteNumber, "checkSubmitPrelude should refuse a price which is not a number")
+		})
+	}
+}
+
+func TestCheckSubmitNumbers(t *testing.T) {
+	t.Parallel()
+	valid := order.Submit{AssetType: asset.Spread, Type: order.Limit, Amount: 1, Price: -8.7}
+	require.NoError(t, checkSubmitNumbers(&valid), "checkSubmitNumbers must accept zero and negative numbers")
+	for field, index := range floatFields(reflect.TypeFor[order.Submit]()) {
+		for _, number := range nonFiniteNumbers {
+			t.Run(fmt.Sprintf("%s %v", field, number), func(t *testing.T) {
+				t.Parallel()
+				s := valid
+				reflect.ValueOf(&s).Elem().FieldByIndex(index).SetFloat(number)
+				err := checkSubmitNumbers(&s)
+				require.ErrorIs(t, err, errNonFiniteNumber, "checkSubmitNumbers must refuse a number which is not finite")
+				assert.EqualError(t, err, fmt.Sprintf("%s: %s is %v", errNonFiniteNumber, field, number), "checkSubmitNumbers should name the field and its number")
+			})
+		}
+	}
+}
+
+// floatFields returns the index of every float64 field of t by its path, those of nested structs included
+func floatFields(t reflect.Type) map[string][]int {
+	fields := make(map[string][]int)
+	for f := range t.Fields() {
+		switch f.Type.Kind() {
+		case reflect.Float64:
+			fields[f.Name] = f.Index
+		case reflect.Struct:
+			for name, index := range floatFields(f.Type) {
+				fields[f.Name+"."+name] = slices.Concat(f.Index, index)
+			}
+		}
+	}
+	return fields
+}
+
+func TestFloatFields(t *testing.T) {
+	t.Parallel()
+	type leg struct {
+		Enabled bool
+		Price   float64
+	}
+	type legs struct{ StopLoss leg }
+	type sample struct {
+		Exchange string
+		Amount   float64
+		Modes    legs
+		Size     float64
+	}
+	assert.Equal(t, map[string][]int{"Amount": {1}, "Modes.StopLoss.Price": {2, 0, 1}, "Size": {3}}, floatFields(reflect.TypeFor[sample]()), "floatFields should index every float64 by its path")
 }
 
 func TestResolveSubmitAccount(t *testing.T) {
@@ -13731,12 +13805,8 @@ func TestResolveSubmitAccount(t *testing.T) {
 	}
 	t.Run("account level fetch error", func(t *testing.T) {
 		t.Parallel()
-		failing := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			_, err := w.Write([]byte(`{"code":"50011","msg":"","data":[]}`))
-			assert.NoError(t, err, "writing the error reply should not error")
-		}))
-		err := failing.resolveSubmitAccount(t.Context(), &order.Submit{AssetType: asset.Spot, Pair: mainPair, Side: order.Buy}, &submitPrelude{pairString: "BTC-USDT", sideType: "BUY"})
-		assert.ErrorIs(t, err, ErrorCodes["50011"], "resolveSubmitAccount should return the account level fetch's error")
+		err := newQueryPinExchange(t, "/account/config", nil, nil).resolveSubmitAccount(t.Context(), &order.Submit{AssetType: asset.Spot, Pair: mainPair, Side: order.Buy}, &submitPrelude{pairString: "BTC-USDT", sideType: "BUY"})
+		assert.ErrorIs(t, err, common.ErrNoResponse, "resolveSubmitAccount should return the account level fetch's error")
 	})
 }
 
@@ -13788,6 +13858,96 @@ func TestDefaultTradeMode(t *testing.T) {
 	}
 }
 
+func TestCheckSubmitSettings(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		s    *order.Submit
+		err  error
+	}{
+		{name: "none", s: &order.Submit{AssetType: asset.Spot, Type: order.Limit}},
+		{name: "negative slippage tolerance", s: &order.Submit{AssetType: asset.Margin, Type: order.Market, SlippageTolerance: -0.01}, err: errSubmitSettingUnsupported},
+		{name: "end time at the epoch", s: &order.Submit{AssetType: asset.Spot, Type: order.Market, EndTime: time.Unix(0, 0)}, err: errSubmitSettingUnsupported},
+		{name: "negative trigger price", s: &order.Submit{AssetType: asset.Spot, Type: order.Limit, TriggerPrice: -90}, err: errSubmitSettingUnsupported},
+		{name: "unknown trigger price type of a conditional order", s: &order.Submit{AssetType: asset.Spot, Type: order.ConditionalStop, TriggerPriceType: order.UnknownPriceType}, err: order.ErrUnknownPriceType},
+		{name: "unknown trigger price type of a limit order's take profit", s: &order.Submit{AssetType: asset.Spot, Type: order.Limit, RiskManagementModes: order.RiskManagementModes{TakeProfit: order.RiskManagement{TriggerPriceType: order.UnknownPriceType}}}, err: order.ErrUnknownPriceType},
+		{name: "unknown trigger price type of a limit order's stop loss", s: &order.Submit{AssetType: asset.Spot, Type: order.Limit, RiskManagementModes: order.RiskManagementModes{StopLoss: order.RiskManagement{TriggerPriceType: order.UnknownPriceType}}}, err: order.ErrUnknownPriceType},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.ErrorIs(t, checkSubmitSettings(tc.s), tc.err, "checkSubmitSettings should return the expected error")
+		})
+	}
+	for _, tc := range []struct {
+		orderType        order.Type
+		triggerPrice     bool
+		triggerPriceType bool
+		optionReduceOnly bool
+	}{
+		{orderType: order.Market},
+		{orderType: order.Limit},
+		{orderType: order.LimitMaker},
+		{orderType: order.OptimalLimit},
+		{orderType: order.MarketMakerProtection},
+		{orderType: order.OCO, optionReduceOnly: true},
+		{orderType: order.TWAP, optionReduceOnly: true},
+		{orderType: order.Chase, optionReduceOnly: true},
+		{orderType: order.TrailingStop, triggerPrice: true, optionReduceOnly: true},
+		{orderType: order.Trigger, triggerPrice: true, triggerPriceType: true, optionReduceOnly: true},
+		{orderType: order.ConditionalStop, triggerPrice: true, triggerPriceType: true, optionReduceOnly: true},
+	} {
+		t.Run(tc.orderType.String(), func(t *testing.T) {
+			t.Parallel()
+			for _, a := range []asset.Item{asset.Spot, asset.Margin, asset.Futures, asset.PerpetualSwap, asset.Options, asset.Spread} {
+				for _, setting := range []struct {
+					name     string
+					s        *order.Submit
+					accepted bool
+				}{
+					{"a slippage tolerance", &order.Submit{SlippageTolerance: 0.01}, false},
+					{"an end time", &order.Submit{EndTime: time.UnixMilli(1800000000000)}, false},
+					{"a trigger price on", &order.Submit{TriggerPrice: 90}, tc.triggerPrice},
+					{"a trigger price type on", &order.Submit{TriggerPriceType: order.IndexPrice}, tc.triggerPriceType},
+					{"a trigger price type on", &order.Submit{TriggerPriceType: order.MarkPrice}, tc.triggerPriceType},
+					{"reduce only on", &order.Submit{ReduceOnly: true}, a != asset.Spread && (a != asset.Options || tc.optionReduceOnly)},
+				} {
+					setting.s.AssetType, setting.s.Type = a, tc.orderType
+					err := checkSubmitSettings(setting.s)
+					if setting.accepted {
+						assert.NoErrorf(t, err, "checkSubmitSettings should accept %q for %s", setting.name, a)
+						continue
+					}
+					assert.ErrorIsf(t, err, errSubmitSettingUnsupported, "checkSubmitSettings should refuse %q for %s", setting.name, a)
+					assert.ErrorContainsf(t, err, setting.name, "checkSubmitSettings should name the setting it refuses for %s", a)
+				}
+			}
+		})
+	}
+}
+
+func TestCheckTriggerPriceTypes(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		pt   order.PriceType
+		err  error
+	}{
+		{"last price", order.LastPrice, nil},
+		{"index price", order.IndexPrice, nil},
+		{"mark price", order.MarkPrice, nil},
+		{"unknown", order.UnknownPriceType, order.ErrUnknownPriceType},
+		{"two types at once", order.IndexPrice | order.MarkPrice, order.ErrUnknownPriceType},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			leg := order.RiskManagement{TriggerPriceType: tc.pt}
+			assert.ErrorIs(t, checkTriggerPriceTypes(tc.pt, &order.RiskManagementModes{}), tc.err, "checkTriggerPriceTypes should return the expected error for the order's own type")
+			assert.ErrorIs(t, checkTriggerPriceTypes(order.LastPrice, &order.RiskManagementModes{TakeProfit: leg}), tc.err, "checkTriggerPriceTypes should return the expected error for a take profit's type")
+			assert.ErrorIs(t, checkTriggerPriceTypes(order.LastPrice, &order.RiskManagementModes{StopLoss: leg}), tc.err, "checkTriggerPriceTypes should return the expected error for a stop loss's type")
+		})
+	}
+}
+
 func TestDeriveSpreadOrderParam(t *testing.T) {
 	t.Parallel()
 	p := &submitPrelude{pairString: spreadPair.String(), sideType: order.Buy.String()}
@@ -13811,6 +13971,7 @@ func TestDeriveSpreadOrderParam(t *testing.T) {
 		{name: "post only market", s: &order.Submit{Type: order.Market, TimeInForce: order.PostOnly, Amount: 2}, err: order.ErrUnsupportedTimeInForce},
 		{name: "take profit", s: &order.Submit{Type: order.Limit, Amount: 2, Price: 8.7, RiskManagementModes: order.RiskManagementModes{TakeProfit: order.RiskManagement{Price: 9}}}, err: errAttachedOrderUnsupported},
 		{name: "stop entry", s: &order.Submit{Type: order.Limit, Amount: 2, Price: 8.7, RiskManagementModes: order.RiskManagementModes{StopEntry: order.RiskManagement{Price: 9}}}, err: errAttachedOrderUnsupported},
+		{name: "trigger price", s: &order.Submit{Type: order.Limit, Amount: 2, Price: 8.7, TriggerPrice: 9}, err: errSubmitSettingUnsupported},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -14444,6 +14605,24 @@ func TestAmendResponse(t *testing.T) {
 			row:    &orderOutcome{orderID: "1302"},
 			exp:    &order.ModifyResponse{Exchange: "Okx", OrderID: "1302", Price: -5, Amount: 1},
 		},
+		{
+			name:   "spread named a trigger order",
+			modify: &order.Modify{Exchange: "Okx", Pair: spreadPair, AssetType: asset.Spread, Type: order.Trigger, OrderID: "1302", Price: -5, TriggerPrice: 5},
+			row:    &orderOutcome{orderID: "1302"},
+			exp:    &order.ModifyResponse{Exchange: "Okx", OrderID: "1302", Price: -5},
+		},
+		{
+			name:   "spread named a conditional order",
+			modify: &order.Modify{Exchange: "Okx", Pair: spreadPair, AssetType: asset.Spread, Type: order.ConditionalStop, OrderID: "1302", Price: -5, TriggerPrice: 5},
+			row:    &orderOutcome{orderID: "1302"},
+			exp:    &order.ModifyResponse{Exchange: "Okx", OrderID: "1302", Price: -5},
+		},
+		{
+			name:   "spread named an oco order",
+			modify: &order.Modify{Exchange: "Okx", Pair: spreadPair, AssetType: asset.Spread, Type: order.OCO, OrderID: "1302", Price: -5},
+			row:    &orderOutcome{orderID: "1302"},
+			exp:    &order.ModifyResponse{Exchange: "Okx", OrderID: "1302", Price: -5},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -14704,6 +14883,40 @@ func TestBatchPlacementReplyRows(t *testing.T) {
 	})
 }
 
+func TestAmendedLegOrderPrice(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		leg  order.RiskManagement
+		exp  float64
+		err  error
+	}{
+		{name: "trigger price alone", leg: order.RiskManagement{Price: 110}},
+		{name: "limit price alone", leg: order.RiskManagement{LimitPrice: 111}, exp: 111},
+		{name: "market price alone", leg: order.RiskManagement{LimitPrice: marketOrderPrice}, exp: marketOrderPrice},
+		{name: "market leg with a trigger price", leg: order.RiskManagement{Price: 110, OrderType: order.Market}, exp: marketOrderPrice},
+		{name: "market leg at market", leg: order.RiskManagement{OrderType: order.Market, LimitPrice: marketOrderPrice}, exp: marketOrderPrice},
+		{name: "market leg without a price", leg: order.RiskManagement{OrderType: order.Market}},
+		{name: "limit leg", leg: order.RiskManagement{Price: 110, OrderType: order.Limit, LimitPrice: 111}, exp: 111},
+		{name: "limit leg without a limit price", leg: order.RiskManagement{Price: 110, OrderType: order.Limit}},
+		{name: "market leg with a limit price", leg: order.RiskManagement{Price: 110, OrderType: order.Market, LimitPrice: 111}, err: order.ErrUnsupportedOrderType},
+		{name: "market leg with a limit price alone", leg: order.RiskManagement{OrderType: order.Market, LimitPrice: 111}, err: order.ErrUnsupportedOrderType},
+		{name: "market leg with a negative limit price", leg: order.RiskManagement{Price: 110, OrderType: order.Market, LimitPrice: -2}, err: order.ErrUnsupportedOrderType},
+		{name: "limit leg at market", leg: order.RiskManagement{Price: 110, OrderType: order.Limit, LimitPrice: marketOrderPrice}, err: limits.ErrPriceBelowMin},
+		{name: "negative limit price", leg: order.RiskManagement{Price: 110, LimitPrice: -2}, err: limits.ErrPriceBelowMin},
+		{name: "negative trigger price", leg: order.RiskManagement{Price: -2, LimitPrice: marketOrderPrice}, err: limits.ErrPriceBelowMin},
+		{name: "post only leg", leg: order.RiskManagement{Price: 110, OrderType: order.LimitMaker, LimitPrice: 111}, err: order.ErrUnsupportedOrderType},
+		{name: "stop leg", leg: order.RiskManagement{Price: 110, OrderType: order.Stop}, err: order.ErrUnsupportedOrderType},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			orderPrice, err := amendedLegOrderPrice(&tc.leg)
+			require.ErrorIs(t, err, tc.err, "amendedLegOrderPrice must return the expected error")
+			assert.Equal(t, tc.exp, orderPrice, "amendedLegOrderPrice should return the price the amendment sends")
+		})
+	}
+}
+
 func TestDeriveAmendAlgoOrderRequest(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -14715,18 +14928,41 @@ func TestDeriveAmendAlgoOrderRequest(t *testing.T) {
 		{"trigger without an order price", &order.Modify{Type: order.Trigger, OrderID: "806", TriggerPrice: 100}, limits.ErrPriceBelowMin},
 		{"conditional without a change", &order.Modify{Type: order.ConditionalStop, OrderID: "803"}, errInvalidNewSizeOrPriceInformation},
 		{"oco without a change", &order.Modify{Type: order.OCO, OrderID: "803"}, limits.ErrPriceBelowMin},
+		{"oco size with an order price", &order.Modify{Type: order.OCO, OrderID: "803", Amount: 2, Price: 101}, limits.ErrPriceBelowMin},
+		{"oco size with a market order price", &order.Modify{Type: order.OCO, OrderID: "803", Amount: 2, Price: marketOrderPrice}, limits.ErrPriceBelowMin},
+		{"oco size with a trigger price", &order.Modify{Type: order.OCO, OrderID: "803", Amount: 2, TriggerPrice: 100}, limits.ErrPriceBelowMin},
+		{"oco size with a negative trigger price", &order.Modify{Type: order.OCO, OrderID: "803", Amount: 2, TriggerPrice: -91}, limits.ErrPriceBelowMin},
+		{"oco size with an index trigger price type", &order.Modify{Type: order.OCO, OrderID: "803", Amount: 2, TriggerPriceType: order.IndexPrice}, limits.ErrPriceBelowMin},
+		{"oco size with a mark trigger price type", &order.Modify{Type: order.OCO, OrderID: "803", Amount: 2, TriggerPriceType: order.MarkPrice}, limits.ErrPriceBelowMin},
+		{"oco legs with an index trigger price type", &order.Modify{Type: order.OCO, OrderID: "803", TriggerPriceType: order.IndexPrice, RiskManagementModes: order.RiskManagementModes{TakeProfit: order.RiskManagement{Price: 110}, StopLoss: order.RiskManagement{Price: 90}}}, errSubmitSettingUnsupported},
+		{"oco size and mark price legs with a mark trigger price type", &order.Modify{Type: order.OCO, OrderID: "803", Amount: 2, TriggerPriceType: order.MarkPrice, RiskManagementModes: order.RiskManagementModes{TakeProfit: order.RiskManagement{Price: 110, TriggerPriceType: order.MarkPrice}, StopLoss: order.RiskManagement{Price: 90, TriggerPriceType: order.MarkPrice}}}, errSubmitSettingUnsupported},
 		{"oco with one leg", &order.Modify{Type: order.OCO, OrderID: "803", Amount: 2, RiskManagementModes: order.RiskManagementModes{TakeProfit: order.RiskManagement{Price: 110}}}, limits.ErrPriceBelowMin},
+		{"oco market legs given order prices", &order.Modify{Type: order.OCO, OrderID: "803", RiskManagementModes: order.RiskManagementModes{TakeProfit: order.RiskManagement{Price: 110, OrderType: order.Market, LimitPrice: 109}, StopLoss: order.RiskManagement{Price: 90, OrderType: order.Market, LimitPrice: 89}}}, order.ErrUnsupportedOrderType},
 		{"oco with a stop entry", &order.Modify{Type: order.OCO, OrderID: "803", Amount: 2, RiskManagementModes: order.RiskManagementModes{StopEntry: order.RiskManagement{Price: 100}}}, errAttachedOrderUnsupported},
 		{"oco size with market legs lacking their prices", &order.Modify{Type: order.OCO, OrderID: "803", Amount: 2, RiskManagementModes: order.RiskManagementModes{TakeProfit: order.RiskManagement{OrderType: order.Market}, StopLoss: order.RiskManagement{OrderType: order.Market}}}, limits.ErrPriceBelowMin},
 		{"conditional with a take profit", &order.Modify{Type: order.ConditionalStop, OrderID: "803", Amount: 2, RiskManagementModes: order.RiskManagementModes{TakeProfit: order.RiskManagement{Price: 110}}}, errAttachedOrderUnsupported},
 		{"trigger with a leg lacking its trigger price", &order.Modify{Type: order.Trigger, OrderID: "806", Price: 101, TriggerPrice: 100, RiskManagementModes: order.RiskManagementModes{StopLoss: order.RiskManagement{Enabled: true}}}, limits.ErrPriceBelowMin},
 		{"trigger with a stop entry", &order.Modify{Type: order.Trigger, OrderID: "806", Price: 101, TriggerPrice: 100, RiskManagementModes: order.RiskManagementModes{StopEntry: order.RiskManagement{Price: 99}}}, errAttachedOrderUnsupported},
+		{"trigger with an unknown trigger price type", &order.Modify{Type: order.Trigger, OrderID: "806", Price: 101, TriggerPrice: 100, TriggerPriceType: order.UnknownPriceType}, order.ErrUnknownPriceType},
+		{"conditional with an unknown trigger price type", &order.Modify{Type: order.ConditionalStop, OrderID: "803", TriggerPrice: 90, TriggerPriceType: order.UnknownPriceType}, order.ErrUnknownPriceType},
+		{"oco with a leg of an unknown trigger price type", &order.Modify{Type: order.OCO, OrderID: "803", RiskManagementModes: order.RiskManagementModes{TakeProfit: order.RiskManagement{Price: 110, TriggerPriceType: order.UnknownPriceType}, StopLoss: order.RiskManagement{Price: 90}}}, order.ErrUnknownPriceType},
 		{"limit", &order.Modify{Type: order.Limit, OrderID: "1301", Amount: 2}, order.ErrUnsupportedOrderType},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			_, err := deriveAmendAlgoOrderRequest(tc.modify)
 			assert.ErrorIs(t, err, tc.expErr, "deriveAmendAlgoOrderRequest should refuse the amendment")
+		})
+	}
+	for leg, modes := range map[string]order.RiskManagementModes{
+		"take profit": {TakeProfit: order.RiskManagement{Price: 110, OrderType: order.LimitMaker, LimitPrice: 109}, StopLoss: order.RiskManagement{Price: 90}},
+		"stop loss":   {TakeProfit: order.RiskManagement{Price: 110}, StopLoss: order.RiskManagement{Price: 90, OrderType: order.LimitMaker, LimitPrice: 89}},
+	} {
+		t.Run("oco with a post only "+leg, func(t *testing.T) {
+			t.Parallel()
+			_, err := deriveAmendAlgoOrderRequest(&order.Modify{Type: order.OCO, OrderID: "803", RiskManagementModes: modes})
+			require.ErrorIs(t, err, order.ErrUnsupportedOrderType, "deriveAmendAlgoOrderRequest must refuse the leg")
+			assert.ErrorContains(t, err, leg+": ", "the error should name the leg")
 		})
 	}
 	for _, tc := range []struct {
@@ -14798,13 +15034,19 @@ func TestDeriveAmendAlgoOrderRequest(t *testing.T) {
 			},
 		},
 		{
-			name: "oco market legs given order prices",
+			name: "oco legs moved to market by their order prices alone",
 			modify: &order.Modify{Type: order.OCO, OrderID: "803", RiskManagementModes: order.RiskManagementModes{
-				TakeProfit: order.RiskManagement{Price: 110, OrderType: order.Market, LimitPrice: 109}, StopLoss: order.RiskManagement{Price: 90, OrderType: order.Market, LimitPrice: 89},
+				TakeProfit: order.RiskManagement{LimitPrice: marketOrderPrice}, StopLoss: order.RiskManagement{OrderType: order.Market, LimitPrice: marketOrderPrice},
+			}},
+			exp: &AmendAlgoOrderRequest{AlgoID: "803", NewTakeProfitOrderPrice: marketOrderPrice, NewStopLossOrderPrice: marketOrderPrice},
+		},
+		{
+			name: "oco stop loss moved to market beside a take profit's new prices",
+			modify: &order.Modify{Type: order.OCO, OrderID: "803", RiskManagementModes: order.RiskManagementModes{
+				TakeProfit: order.RiskManagement{Price: 110, LimitPrice: 109, TriggerPriceType: order.IndexPrice}, StopLoss: order.RiskManagement{LimitPrice: marketOrderPrice},
 			}},
 			exp: &AmendAlgoOrderRequest{
-				AlgoID: "803", NewTakeProfitTriggerPrice: 110, NewTakeProfitOrderPrice: 109, NewStopLossTriggerPrice: 90, NewStopLossOrderPrice: 89,
-				NewTakeProfitTriggerPriceType: "last", NewStopLossTriggerPriceType: "last",
+				AlgoID: "803", NewTakeProfitTriggerPrice: 110, NewTakeProfitOrderPrice: 109, NewTakeProfitTriggerPriceType: "index", NewStopLossOrderPrice: marketOrderPrice,
 			},
 		},
 		{
@@ -14850,6 +15092,16 @@ func TestDeriveAmendAlgoOrderRequest(t *testing.T) {
 				TakeProfit: order.RiskManagement{LimitPrice: 109, TriggerPriceType: order.IndexPrice}, StopLoss: order.RiskManagement{LimitPrice: 89, TriggerPriceType: order.MarkPrice},
 			}},
 			exp: &AmendAlgoOrderRequest{AlgoID: "803", NewSize: 2, NewTakeProfitOrderPrice: 109, NewStopLossOrderPrice: 89, NewTakeProfitTriggerPriceType: "index", NewStopLossTriggerPriceType: "mark"},
+		},
+		{
+			name: "oco legs beside an order price and a trigger price",
+			modify: &order.Modify{Type: order.OCO, OrderID: "803", Amount: 2, Price: 101, TriggerPrice: 100, RiskManagementModes: order.RiskManagementModes{
+				TakeProfit: order.RiskManagement{Price: 110}, StopLoss: order.RiskManagement{Price: 90, LimitPrice: 89},
+			}},
+			exp: &AmendAlgoOrderRequest{
+				AlgoID: "803", NewSize: 2, NewTakeProfitTriggerPrice: 110, NewStopLossTriggerPrice: 90, NewStopLossOrderPrice: 89,
+				NewTakeProfitTriggerPriceType: "last", NewStopLossTriggerPriceType: "last",
+			},
 		},
 		{
 			name:   "trigger at market",
@@ -14899,37 +15151,45 @@ func TestDeriveAmendAlgoOrderRequest(t *testing.T) {
 func TestAmendedAlgoOrder(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name   string
-		modify *order.Modify
-		query  url.Values
+		name     string
+		modify   *order.Modify
+		query    url.Values
+		instType string
 	}{
-		{name: "by algo ID", modify: &order.Modify{OrderID: "850"}, query: url.Values{"algoId": {"850"}}},
-		{name: "by algo client order ID", modify: &order.Modify{ClientOrderID: "algo850"}, query: url.Values{"algoClOrdId": {"algo850"}}},
-		{name: "by both IDs", modify: &order.Modify{OrderID: "850", ClientOrderID: "algo850"}, query: url.Values{"algoId": {"850"}, "algoClOrdId": {"algo850"}}},
+		{name: "by algo ID", modify: &order.Modify{OrderID: "850", AssetType: asset.Spot}, query: url.Values{"algoId": {"850"}}, instType: instTypeSpot},
+		{name: "by algo client order ID", modify: &order.Modify{ClientOrderID: "algo850", AssetType: asset.Spot}, query: url.Values{"algoClOrdId": {"algo850"}}, instType: instTypeSpot},
+		{name: "by both IDs", modify: &order.Modify{OrderID: "850", ClientOrderID: "algo850", AssetType: asset.Spot}, query: url.Values{"algoId": {"850"}, "algoClOrdId": {"algo850"}}, instType: instTypeSpot},
+		{name: "a margin order named as a spot one", modify: &order.Modify{OrderID: "850", AssetType: asset.Spot}, query: url.Values{"algoId": {"850"}}, instType: instTypeMargin},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			ex := newQueryPinExchange(t, "/trade/order-algo", tc.query, []map[string]string{{"algoId": "850", "algoClOrdId": "algo850", "ordType": orderConditional}})
-			algo, err := ex.amendedAlgoOrder(t.Context(), tc.modify)
+			ex := newQueryPinExchange(t, "/trade/order-algo", tc.query, []map[string]string{{"algoId": "850", "algoClOrdId": "algo850", "instId": mainPair.String(), "instType": tc.instType, "ordType": orderConditional}})
+			algo, err := ex.amendedAlgoOrder(t.Context(), mainPair.String(), tc.modify)
 			require.NoError(t, err, "amendedAlgoOrder must not error")
-			assert.Equal(t, &AlgoOrderResponse{AlgoID: "850", AlgoClientOrderID: "algo850", OrderType: orderConditional}, algo, "amendedAlgoOrder should return the order read")
+			assert.Equal(t, &AlgoOrderResponse{AlgoID: "850", AlgoClientOrderID: "algo850", InstrumentID: mainPair.String(), InstrumentType: tc.instType, OrderType: orderConditional}, algo, "amendedAlgoOrder should return the order read")
 		})
 	}
 	for _, tc := range []struct {
-		name   string
-		modify *order.Modify
+		name         string
+		modify       *order.Modify
+		instrumentID string
+		expErr       error
 	}{
-		{name: "another algo ID", modify: &order.Modify{OrderID: "100"}},
-		{name: "another algo client order ID", modify: &order.Modify{ClientOrderID: "algo100"}},
-		{name: "another algo client order ID beside the algo ID", modify: &order.Modify{OrderID: "850", ClientOrderID: "algo100"}},
+		{name: "another algo ID", modify: &order.Modify{OrderID: "100", AssetType: asset.Spot}, instrumentID: mainPair.String(), expErr: errAmendedAlgoOrderMismatch},
+		{name: "another algo client order ID", modify: &order.Modify{ClientOrderID: "algo100", AssetType: asset.Spot}, instrumentID: mainPair.String(), expErr: errAmendedAlgoOrderMismatch},
+		{name: "another algo client order ID beside the algo ID", modify: &order.Modify{OrderID: "850", ClientOrderID: "algo100", AssetType: asset.Spot}, instrumentID: mainPair.String(), expErr: errAmendedAlgoOrderMismatch},
+		{name: "another instrument", modify: &order.Modify{OrderID: "850", AssetType: asset.Spot}, instrumentID: "ETH-USDT", expErr: order.ErrOrderNotFound},
+		{name: "another instrument for a client order ID", modify: &order.Modify{ClientOrderID: "algo850", AssetType: asset.Spot}, instrumentID: "ETH-USDT", expErr: order.ErrOrderNotFound},
+		{name: "another instrument type", modify: &order.Modify{OrderID: "850", AssetType: asset.PerpetualSwap}, instrumentID: mainPair.String(), expErr: order.ErrOrderNotFound},
 	} {
 		t.Run("refuses a reply holding "+tc.name, func(t *testing.T) {
 			t.Parallel()
 			ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				writeOKXData(t, w, []map[string]string{{"algoId": "850", "algoClOrdId": "algo850", "instId": "ETH-USDT", "ordType": orderConditional}})
+				writeOKXData(t, w, []map[string]string{{"algoId": "850", "algoClOrdId": "algo850", "instId": mainPair.String(), "instType": instTypeSpot, "ordType": orderConditional}})
 			}))
-			algo, err := ex.amendedAlgoOrder(t.Context(), tc.modify)
-			assert.ErrorIs(t, err, errAmendedAlgoOrderMismatch, "amendedAlgoOrder should refuse another order than the amendment names")
+			algo, err := ex.amendedAlgoOrder(t.Context(), tc.instrumentID, tc.modify)
+			require.ErrorIs(t, err, errAmendedAlgoOrderMismatch, "amendedAlgoOrder must refuse another order than the amendment names")
+			assert.ErrorIs(t, err, tc.expErr, "amendedAlgoOrder should report how the orders differ")
 			assert.Nil(t, algo, "amendedAlgoOrder should return no order it refused")
 		})
 	}
@@ -14948,7 +15208,7 @@ func TestAmendedAlgoOrder(t *testing.T) {
 				_, err := w.Write([]byte(tc.reply))
 				assert.NoError(t, err, "writing the reply should not error")
 			}))
-			algo, err := ex.amendedAlgoOrder(t.Context(), &order.Modify{OrderID: "851"})
+			algo, err := ex.amendedAlgoOrder(t.Context(), mainPair.String(), &order.Modify{OrderID: "851"})
 			assert.ErrorIs(t, err, tc.err, "amendedAlgoOrder should report why it could not read the order")
 			assert.Nil(t, algo, "amendedAlgoOrder should return no order it could not read")
 		})
@@ -15108,6 +15368,34 @@ func TestFitAlgoAmendment(t *testing.T) {
 		{
 			name: "the prices of a conditional order amended to a market price", amend: &AmendAlgoOrderRequest{NewStopLossTriggerPrice: 96, NewStopLossOrderPrice: -1}, oType: order.ConditionalStop,
 			algo: &AlgoOrderResponse{OrderType: orderConditional, Side: order.Buy, StopLossTriggerPrice: 95, StopLossOrderPrice: 94}, err: errQuoteSizedAlgoAmendment,
+		},
+		{
+			name: "the prices of a conditional buy with a limit take profit amended to a market price alone", amend: &AmendAlgoOrderRequest{NewStopLossOrderPrice: -1}, oType: order.ConditionalStop,
+			algo: &AlgoOrderResponse{OrderType: orderConditional, Side: order.Buy, TakeProfitOrderPrice: 105}, err: errQuoteSizedAlgoAmendment,
+		},
+		{
+			name: "the prices of a conditional buy at market stating its quote currency amended to a limit price", amend: &AmendAlgoOrderRequest{NewStopLossOrderPrice: 9900}, oType: order.ConditionalStop,
+			algo: &AlgoOrderResponse{OrderType: orderConditional, Side: order.Buy, TargetCurrency: targetCurrencyQuote, TakeProfitTriggerPrice: 10000, TakeProfitOrderPrice: -1}, err: errQuoteSizedAlgoAmendment,
+		},
+		{
+			name: "the prices of a conditional buy stating its quote currency amended to a market price", amend: &AmendAlgoOrderRequest{NewStopLossOrderPrice: -1}, oType: order.ConditionalStop,
+			algo: &AlgoOrderResponse{OrderType: orderConditional, Side: order.Buy, TargetCurrency: targetCurrencyQuote, StopLossTriggerPrice: 95, StopLossOrderPrice: 94}, err: errQuoteSizedAlgoAmendment,
+		},
+		{
+			name: "the size of a conditional buy at market stating its base currency amended to a limit price", amend: &AmendAlgoOrderRequest{NewSize: 2, NewStopLossOrderPrice: 94}, oType: order.ConditionalStop,
+			algo: &AlgoOrderResponse{OrderType: orderConditional, Side: order.Buy, TargetCurrency: targetCurrencyBase, StopLossTriggerPrice: 95, StopLossOrderPrice: -1}, exp: &AmendAlgoOrderRequest{NewSize: 2, NewStopLossOrderPrice: 94},
+		},
+		{
+			name: "the prices of an oco buy with its take profit at market amended to limit prices", amend: &AmendAlgoOrderRequest{NewTakeProfitOrderPrice: 105, NewStopLossTriggerPrice: 96, NewStopLossOrderPrice: 93}, oType: order.OCO,
+			algo: &AlgoOrderResponse{OrderType: orderOCO, Side: order.Buy, TakeProfitTriggerPrice: 104, TakeProfitOrderPrice: -1, StopLossTriggerPrice: 95, StopLossOrderPrice: 94}, err: errQuoteSizedAlgoAmendment,
+		},
+		{
+			name: "the prices of an oco buy with its stop loss at market amended to limit prices", amend: &AmendAlgoOrderRequest{NewTakeProfitTriggerPrice: 103, NewStopLossOrderPrice: 94}, oType: order.OCO,
+			algo: &AlgoOrderResponse{OrderType: orderOCO, Side: order.Buy, TakeProfitTriggerPrice: 104, TakeProfitOrderPrice: 105, StopLossTriggerPrice: 95, StopLossOrderPrice: -1}, err: errQuoteSizedAlgoAmendment,
+		},
+		{
+			name: "the prices of an oco buy with a limit take profit beside a stop loss at market amended to market prices", amend: &AmendAlgoOrderRequest{NewTakeProfitOrderPrice: -1, NewStopLossTriggerPrice: 96}, oType: order.OCO,
+			algo: &AlgoOrderResponse{OrderType: orderOCO, Side: order.Buy, TakeProfitOrderPrice: 105, StopLossTriggerPrice: 95, StopLossOrderPrice: -1}, err: errQuoteSizedAlgoAmendment,
 		},
 		{
 			name: "the size of a take-profit-only conditional order", amend: &AmendAlgoOrderRequest{NewSize: 2, NewStopLossTriggerPrice: 130, NewStopLossOrderPrice: 129, NewStopLossTriggerPriceType: "mark"}, oType: order.ConditionalStop,
@@ -15377,24 +15665,165 @@ func TestWithAccountCredentials(t *testing.T) {
 				_, unusable := tc.ex.GetCredentials(ctx)
 				require.Error(t, unusable, "the credentials must be unusable")
 				_, err := tc.ex.withAccountCredentials(ctx)
-				assert.EqualError(t, err, unusable.Error(), "withAccountCredentials should return the error of the credentials")
+				require.ErrorIs(t, err, request.ErrAuthRequestFailed, "withAccountCredentials must refuse the credentials as a signed request does")
+				assert.ErrorContains(t, err, unusable.Error(), "withAccountCredentials should return the error of the credentials")
 			})
 		}
 	})
 
-	t.Run("an operation refuses credentials which cannot be used at its start rather than act for those they become", func(t *testing.T) {
+	type accountCall struct {
+		name    string
+		replies map[string]string // Each path's first reply; later ones list nothing, which ends a listing
+		call    func(context.Context, *Exchange) error
+	}
+	contract := `{"code":"0","data":[{"instType":"SWAP","instId":"BTC-USDT-SWAP","uly":"BTC-USDT","ctVal":"0.01","ctType":"linear","settleCcy":"USDT","state":"live"}]}`
+	orders := order.MultiOrderRequest{AssetType: asset.PerpetualSwap, Side: order.AnySide, Type: order.AnyType}
+	spot := func(ex *Exchange) *order.Submit {
+		return &order.Submit{Exchange: ex.Name, Pair: mainPair, AssetType: asset.Spot, MarginType: margin.NoMargin, Side: order.Buy, Type: order.Limit, Amount: 1, Price: 100}
+	}
+	cancel := func() *order.Cancel { return &order.Cancel{Pair: mainPair, AssetType: asset.Spot, OrderID: "1001"} }
+	modify := func() *order.Modify {
+		return &order.Modify{Pair: mainPair, AssetType: asset.Spot, OrderID: "1001", Amount: 2}
+	}
+	websocketOperations := []accountCall{
+		{name: "WebsocketSubmitOrder", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.WebsocketSubmitOrder(ctx, spot(ex))
+			return err
+		}},
+		{name: "WebsocketSubmitOrders", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.WebsocketSubmitOrders(ctx, []*order.Submit{spot(ex)})
+			return err
+		}},
+		{name: "WebsocketModifyOrder", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.WebsocketModifyOrder(ctx, modify())
+			return err
+		}},
+		{name: "WebsocketCancelOrder", call: func(ctx context.Context, ex *Exchange) error {
+			return ex.WebsocketCancelOrder(ctx, cancel())
+		}},
+		{name: "WebsocketCancelBatchOrders", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.WebsocketCancelBatchOrders(ctx, []order.Cancel{*cancel()})
+			return err
+		}},
+	}
+	severalRequests := []accountCall{
+		{name: "GetAccountFundingHistory", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.GetAccountFundingHistory(ctx)
+			return err
+		}},
+		{name: "GetOrderInfo", replies: map[string]string{
+			"/trade/order":      `{"code":"51603","msg":"Order does not exist","data":[]}`,
+			"/trade/order-algo": `{"code":"0","data":[{"instType":"SWAP","instId":"BTC-USDT-SWAP","algoId":"1","ordType":"trigger","side":"buy","state":"live"}]}`,
+		}, call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.GetOrderInfo(ctx, "1", perpetualSwapPair, asset.PerpetualSwap)
+			return err
+		}},
+		{name: "ModifyOrder of an algo order", replies: map[string]string{
+			"/trade/order-algo":  `{"code":"0","data":[{"instType":"SWAP","instId":"BTC-USDT-SWAP","algoId":"1","ordType":"conditional","side":"sell","slTriggerPx":"90","state":"live"}]}`,
+			"/trade/amend-algos": `{"code":"0","data":[{"algoId":"1","sCode":"0"}]}`,
+		}, call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.ModifyOrder(ctx, &order.Modify{Pair: perpetualSwapPair, AssetType: asset.PerpetualSwap, Type: order.ConditionalStop, OrderID: "1", Amount: 2})
+			return err
+		}},
+		{name: "GetActiveOrders", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.GetActiveOrders(ctx, &orders)
+			return err
+		}},
+		{name: "GetOrderHistory", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.GetOrderHistory(ctx, &orders)
+			return err
+		}},
+		{name: "GetHistoricalFundingRates", replies: map[string]string{
+			"/public/funding-rate": `{"code":"0","data":[{"instId":"BTC-USDT-SWAP","fundingRate":"0.0001"}]}`,
+			"/account/bills":       `{"code":"0","data":[` + strings.Repeat(`{"billId":"1"},`, 99) + `{"billId":"1"}]}`,
+		}, call: func(ctx context.Context, ex *Exchange) error {
+			now := timeNow()
+			_, err := ex.GetHistoricalFundingRates(ctx, &fundingrate.HistoricalRatesRequest{Asset: asset.PerpetualSwap, Pair: perpetualSwapPair, StartDate: now.Add(-time.Hour), EndDate: now, IncludePayments: true, PaymentCurrency: currency.USDT})
+			return err
+		}},
+		{name: "ChangePositionMargin", replies: map[string]string{
+			"/account/positions":               `{"code":"0","data":[{"instId":"BTC-USDT","mgnMode":"isolated","posSide":"net","ccy":"BTC","pos":"1"}]}`,
+			"/account/position/margin-balance": `{"code":"0","data":[{"instId":"BTC-USDT"}]}`,
+		}, call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.ChangePositionMargin(ctx, &margin.PositionChangeRequest{Asset: asset.Margin, Pair: mainPair, MarginType: margin.Isolated, OriginalAllocatedMargin: 1, NewAllocatedMargin: 2})
+			return err
+		}},
+		{name: "GetFuturesPositionSummary", replies: map[string]string{
+			"/public/instruments": contract,
+			"/account/positions":  `{"code":"0","data":[{"instId":"BTC-USDT-SWAP","mgnMode":"cross","posSide":"net","ccy":"USDT","pos":"1"}]}`,
+			"/account/balance":    `{"code":"0","data":[{"totalEq":"100"}]}`,
+			"/account/config":     `{"code":"0","data":[{"acctLv":"2"}]}`,
+		}, call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.GetFuturesPositionSummary(ctx, &futures.PositionSummaryRequest{Asset: asset.PerpetualSwap, Pair: perpetualSwapPair})
+			return err
+		}},
+		{name: "GetFuturesPositionOrders", replies: map[string]string{"/public/instruments": contract}, call: func(ctx context.Context, ex *Exchange) error {
+			now := timeNow()
+			_, err := ex.GetFuturesPositionOrders(ctx, &futures.PositionsRequest{Asset: asset.PerpetualSwap, Pairs: currency.Pairs{perpetualSwapPair}, StartDate: now.Add(-kline.OneMonth.Duration()), EndDate: now})
+			return err
+		}},
+		{name: "SetLeverage", replies: map[string]string{
+			"/account/config":       `{"code":"0","data":[{"posMode":"net_mode"}]}`,
+			"/account/set-leverage": `{"code":"0","data":[{"lever":"3"}]}`,
+		}, call: func(ctx context.Context, ex *Exchange) error {
+			return ex.SetLeverage(ctx, asset.PerpetualSwap, perpetualSwapPair, margin.Isolated, 3, order.Long)
+		}},
+		{name: "GetLeverage", replies: map[string]string{
+			"/account/config":        `{"code":"0","data":[{"posMode":"net_mode"}]}`,
+			"/account/leverage-info": `{"code":"0","data":[{"posSide":"net","lever":"3"}]}`,
+		}, call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.GetLeverage(ctx, asset.PerpetualSwap, perpetualSwapPair, margin.Isolated, order.Long)
+			return err
+		}},
+	}
+
+	t.Run("a call of several signed requests acts for the account it started with", func(t *testing.T) {
 		t.Parallel()
-		spot := func(ex *Exchange) *order.Submit {
-			return &order.Submit{Exchange: ex.Name, Pair: mainPair, AssetType: asset.Spot, MarginType: margin.NoMargin, Side: order.Buy, Type: order.Limit, Amount: 1, Price: 100}
+		for _, tc := range severalRequests {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				replies := maps.Clone(tc.replies)
+				var mu sync.Mutex
+				var signed []string
+				var started atomic.Pointer[Exchange]
+				mock := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					mu.Lock()
+					defer mu.Unlock()
+					started.Load().SetCredentials(secondaryAccount())
+					if key := r.Header.Get("OK-ACCESS-KEY"); key != "" {
+						signed = append(signed, key)
+					}
+					_, err := io.WriteString(w, cmp.Or(replies[r.URL.Path], `{"code":"0","data":[]}`))
+					assert.NoError(t, err, "writing the reply should not error")
+					delete(replies, r.URL.Path)
+				}))
+				started.Store(mock)
+				mock.SetCredentials(primaryAccount())
+				require.NoError(t, tc.call(t.Context(), mock), "the call must not error")
+				mu.Lock()
+				defer mu.Unlock()
+				require.Greater(t, len(signed), 1, "the call must send several signed requests")
+				assert.Equal(t, slices.Repeat([]string{primaryAccount().Key}, len(signed)), signed, "every signed request should act for the account the call started with")
+			})
 		}
-		cancel := func() *order.Cancel { return &order.Cancel{Pair: mainPair, AssetType: asset.Spot, OrderID: "1001"} }
-		modify := func() *order.Modify {
-			return &order.Modify{Pair: mainPair, AssetType: asset.Spot, OrderID: "1001", Amount: 2}
+	})
+
+	t.Run("a websocket operation acts for the account its connection logged in as when the exchange's credentials change", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range websocketOperations {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				ex, operations := newOwnAccountWebsocketExchange(t)
+				err := tc.call(&credentialSwitchContext{Context: t.Context(), ex: ex, next: secondaryAccount()}, ex)
+				assert.NotErrorIs(t, err, errWebsocketOtherAccount, "the operation should act for the account it started with")
+				assert.Len(t, operations(), 1, "the operation should be sent")
+			})
 		}
-		for _, tc := range []struct {
-			name string
-			call func(context.Context, *Exchange) error
-		}{
+	})
+
+	t.Run("an operation refuses credentials which cannot be used at its start rather than act for any others", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range slices.Concat([]accountCall{
 			{name: "SubmitOrder", call: func(ctx context.Context, ex *Exchange) error {
 				_, err := ex.SubmitOrder(ctx, spot(ex))
 				return err
@@ -15407,6 +15836,7 @@ func TestWithAccountCredentials(t *testing.T) {
 				_, err := ex.ModifyOrder(ctx, modify())
 				return err
 			}},
+			{name: "CancelOrder", call: func(ctx context.Context, ex *Exchange) error { return ex.CancelOrder(ctx, cancel()) }},
 			{name: "CancelBatchOrders", call: func(ctx context.Context, ex *Exchange) error {
 				_, err := ex.CancelBatchOrders(ctx, []order.Cancel{*cancel()})
 				return err
@@ -15423,72 +15853,51 @@ func TestWithAccountCredentials(t *testing.T) {
 				_, err := ex.SetAccountMode(ctx, "2")
 				return err
 			}},
-			{name: "GetLeverage's position mode", call: func(ctx context.Context, ex *Exchange) error {
-				_, err := ex.GetLeverage(ctx, asset.PerpetualSwap, perpetualSwapPair, margin.Isolated, order.Long)
+			{name: "the position mode", call: func(ctx context.Context, ex *Exchange) error {
+				_, err := ex.contractPositionMode(ctx)
 				return err
 			}},
 			{name: "the account level", call: func(ctx context.Context, ex *Exchange) error {
 				_, err := ex.accountLevel(ctx)
 				return err
 			}},
-			{name: "WebsocketSubmitOrder", call: func(ctx context.Context, ex *Exchange) error {
-				_, err := ex.WebsocketSubmitOrder(ctx, spot(ex))
-				return err
-			}},
-			{name: "WebsocketSubmitOrders", call: func(ctx context.Context, ex *Exchange) error {
-				_, err := ex.WebsocketSubmitOrders(ctx, []*order.Submit{spot(ex)})
-				return err
-			}},
-			{name: "WebsocketModifyOrder", call: func(ctx context.Context, ex *Exchange) error {
-				_, err := ex.WebsocketModifyOrder(ctx, modify())
-				return err
-			}},
-			{name: "WebsocketCancelOrder", call: func(ctx context.Context, ex *Exchange) error {
-				return ex.WebsocketCancelOrder(ctx, cancel())
-			}},
-			{name: "WebsocketCancelBatchOrders", call: func(ctx context.Context, ex *Exchange) error {
-				_, err := ex.WebsocketCancelBatchOrders(ctx, []order.Cancel{*cancel()})
-				return err
-			}},
 			{name: "WebsocketCancelAllOrders", call: func(ctx context.Context, ex *Exchange) error {
 				_, err := ex.WebsocketCancelAllOrders(ctx, &order.Cancel{Pair: mainPair, AssetType: asset.Spot})
 				return err
 			}},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				t.Parallel()
-				synctest.Test(t, func(t *testing.T) {
-					var mu sync.Mutex
-					var sent []string
-					mock := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-						mu.Lock()
-						sent = append(sent, r.URL.Path+" "+r.Header.Get("OK-ACCESS-KEY"))
-						mu.Unlock()
-						http.Error(w, "unexpected request", http.StatusBadRequest)
-					}))
+			{name: "UpdateAccountBalances", call: func(ctx context.Context, ex *Exchange) error {
+				_, err := ex.UpdateAccountBalances(ctx, asset.Spot)
+				return err
+			}},
+			{name: "SetLeverage at cross margin", call: func(ctx context.Context, ex *Exchange) error {
+				return ex.SetLeverage(ctx, asset.PerpetualSwap, perpetualSwapPair, margin.Multi, 3, order.Long)
+			}},
+			{name: "GetLeverage at cross margin", call: func(ctx context.Context, ex *Exchange) error {
+				_, err := ex.GetLeverage(ctx, asset.PerpetualSwap, perpetualSwapPair, margin.Multi, order.Long)
+				return err
+			}},
+		}, websocketOperations, severalRequests) {
+			for source, own := range map[string]bool{"its caller's": false, "the exchange's own": true} {
+				t.Run(tc.name+" with "+source, func(t *testing.T) {
+					t.Parallel()
+					mock := newNoRequestExchange(t)
 					mock.SkipAuthCheck = false
+					mock.API.AuthenticatedSupport = true
 					mock.instrumentIDCodeMap = map[string]uint64{mainPair.String(): 111}
-					ctx := accounts.DeployCredentialsToContext(t.Context(), &accounts.Credentials{Key: primaryAccount().Key, ClientID: primaryAccount().ClientID})
-					store, ok := ctx.Value(accounts.ContextCredentialsFlag).(*accounts.ContextCredentialsStore)
-					require.True(t, ok, "the context must carry a credentials store")
+					ctx, incomplete := t.Context(), &accounts.Credentials{Key: primaryAccount().Key, ClientID: primaryAccount().ClientID}
+					if own {
+						mock.SetCredentials(incomplete)
+					} else {
+						mock.SetCredentials(primaryAccount())
+						ctx = accounts.DeployCredentialsToContext(ctx, incomplete)
+					}
 					_, unusable := mock.GetCredentials(ctx)
 					require.Error(t, unusable, "the credentials must be unusable at the start")
-					barrier, err := request.NewRateLimitBarrierContexts(ctx, 2)
-					require.NoError(t, err, "NewRateLimitBarrierContexts must not error")
-					result := make(chan error, 1)
-					go func() {
-						defer request.AbortRateLimitBarrier(barrier[0])
-						result <- tc.call(barrier[0], mock)
-					}()
-					synctest.Wait()
-					store.Load(secondaryAccount())
-					assert.ErrorIs(t, request.WaitForRateLimitBarrier(barrier[1]), request.ErrRateLimitBarrierRejected, "the operation should end before any request waits for its rate limit")
-					assert.ErrorContains(t, <-result, unusable.Error(), "the operation should return the error of the credentials it started with")
-					mu.Lock()
-					defer mu.Unlock()
-					assert.Empty(t, sent, "the operation should send no request for the credentials they became")
+					err := tc.call(&credentialSwitchContext{Context: ctx, ex: mock, next: secondaryAccount()}, mock)
+					require.ErrorContains(t, err, unusable.Error(), "the operation must return the error of the credentials it started with")
+					assert.ErrorIs(t, err, request.ErrAuthRequestFailed, "the operation should report that the authenticated request failed")
 				})
-			})
+			}
 		}
 	})
 }
@@ -15570,6 +15979,7 @@ func TestPrepareWebsocketPlaceOrder(t *testing.T) {
 			s: &order.Submit{AssetType: asset.Spot, Pair: mainPair, Side: order.Buy, Type: order.Limit, Amount: 1, Price: 100, RiskManagementModes: order.RiskManagementModes{StopLoss: order.RiskManagement{Price: 90}}},
 		},
 		{name: "post only market", s: &order.Submit{AssetType: asset.Spot, Pair: mainPair, Side: order.Buy, Type: order.Market, TimeInForce: order.PostOnly, Amount: 1}, err: order.ErrUnsupportedTimeInForce},
+		{name: "end time", s: &order.Submit{AssetType: asset.Spot, Pair: mainPair, Side: order.Buy, Type: order.Limit, Amount: 1, Price: 100, EndTime: time.UnixMilli(1800000000000)}, err: errSubmitSettingUnsupported},
 		{
 			name: "uncached instrument code",
 			s:    &order.Submit{AssetType: asset.Spot, Pair: currency.NewPairWithDelimiter("ETH", "USDT", currency.DashDelimiter), Side: order.Buy, Type: order.Limit, Amount: 1, Price: 100},
@@ -17500,23 +17910,27 @@ func secondaryAccount() *accounts.Credentials {
 	return &accounts.Credentials{Key: "secondary-key", Secret: "secondary-secret", ClientID: "secondary-passphrase"}
 }
 
-// credentialSwitchContext changes an exchange's own credentials the first time a request reads it: a request reads
-// the simulated trading flag just before its credentials, so an operation under it sees the exchange's credentials
-// change after it chose its account and before it signed its first request
+// credentialSwitchContext changes the credentials used under it, those it carries or else an exchange's own, as they are
+// looked up a second time, so an operation which looks them up again acts for another account
 type credentialSwitchContext struct {
 	context.Context //nolint:containedctx // credentialSwitchContext implements context.Context
-	once            sync.Once
+	lookups         atomic.Int32
 	ex              *Exchange
 	next            *accounts.Credentials
 }
 
-// Value returns the parent's value for key, changing the exchange's credentials on the first read of the simulated
-// trading flag
+// Value returns the parent's value for key, changing the credentials on the second read of the context's own, with which
+// each look-up starts
 func (c *credentialSwitchContext) Value(k any) any {
-	if k == testNetVal {
-		c.once.Do(func() { c.ex.SetCredentials(c.next) })
+	value := c.Context.Value(k)
+	if k == accounts.ContextCredentialsFlag && c.lookups.Add(1) == 2 {
+		if carried, ok := value.(*accounts.ContextCredentialsStore); ok {
+			carried.Load(c.next)
+		} else {
+			c.ex.SetCredentials(c.next)
+		}
 	}
-	return c.Context.Value(k)
+	return value
 }
 
 // rotatedAccountContexts changes ex's own credentials to the account otherAccountContext carries after its connections
@@ -17975,6 +18389,9 @@ func TestWebsocketSubmitOrder(t *testing.T) {
 			{"spread take profit", &order.Submit{Pair: spreadPair, AssetType: asset.Spread, Side: order.Buy, Type: order.Limit, Amount: 1, Price: -5, RiskManagementModes: order.RiskManagementModes{TakeProfit: order.RiskManagement{Price: 1}}}, errAttachedOrderUnsupported},
 			{"margin in cash mode", &order.Submit{Pair: mainPair, AssetType: asset.Margin, MarginType: margin.NoMargin, Side: order.Buy, Type: order.Limit, Amount: 1, Price: 100}, margin.ErrMarginTypeUnsupported},
 			{"spot chase", &order.Submit{Pair: mainPair, AssetType: asset.Spot, Side: order.Buy, Type: order.Chase, Amount: 1}, order.ErrUnsupportedOrderType},
+			{"trigger price of a limit order", &order.Submit{Pair: mainPair, AssetType: asset.Spot, Side: order.Buy, Type: order.Limit, Amount: 1, Price: 100, TriggerPrice: 90}, errSubmitSettingUnsupported},
+			{"NaN amount", &order.Submit{Pair: mainPair, AssetType: asset.Spot, Side: order.Buy, Type: order.Limit, Amount: math.NaN(), Price: 100}, errNonFiniteNumber},
+			{"spread infinite amount", &order.Submit{Pair: spreadPair, AssetType: asset.Spread, Side: order.Buy, Type: order.Limit, Amount: math.Inf(1), Price: -5}, errNonFiniteNumber},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
@@ -18813,70 +19230,48 @@ func TestWebsocketSubmitOrders(t *testing.T) {
 		}
 	})
 
-	t.Run("refuses a client order ID given twice before it transmits", func(t *testing.T) {
-		t.Parallel()
-		ex, operations := newOwnAccountWebsocketExchange(t)
-		_, err := ex.WebsocketSubmitOrders(t.Context(), []*order.Submit{
-			{Exchange: ex.Name, Pair: mainPair, AssetType: asset.Spot, MarginType: margin.NoMargin, Side: order.Buy, Type: order.Limit, Amount: 1, Price: 100, ClientOrderID: "clientOne"},
-			{Exchange: ex.Name, Pair: mainPair, AssetType: asset.Spot, MarginType: margin.NoMargin, Side: order.Sell, Type: order.Limit, Amount: 1, Price: 110, ClientOrderID: "clientOne"},
+	for _, tc := range []struct {
+		name          string
+		amount        float64
+		clientOrderID string
+		err           error
+	}{
+		{"a client order ID given twice", 1, "clientOne", errDuplicateClientOrderID},
+		{"a second order with a NaN amount", math.NaN(), "clientTwo", errNonFiniteNumber},
+	} {
+		t.Run("refuses "+tc.name+" before it transmits", func(t *testing.T) {
+			t.Parallel()
+			ex, operations := newOwnAccountWebsocketExchange(t)
+			_, err := ex.WebsocketSubmitOrders(t.Context(), []*order.Submit{
+				{Exchange: ex.Name, Pair: mainPair, AssetType: asset.Spot, MarginType: margin.NoMargin, Side: order.Buy, Type: order.Limit, Amount: 1, Price: 100, ClientOrderID: "clientOne"},
+				{Exchange: ex.Name, Pair: mainPair, AssetType: asset.Spot, MarginType: margin.NoMargin, Side: order.Sell, Type: order.Limit, Amount: tc.amount, Price: 110, ClientOrderID: tc.clientOrderID},
+			})
+			assert.ErrorIs(t, err, tc.err, "WebsocketSubmitOrders should refuse the batch")
+			assert.Empty(t, operations(), "no order operation should transmit")
 		})
-		assert.ErrorIs(t, err, errDuplicateClientOrderID, "WebsocketSubmitOrders should refuse two orders sharing a client order ID, whose replies it could not tell apart")
-		assert.Empty(t, operations(), "no order operation should transmit")
-	})
+	}
 
 	t.Run("rejects a batch before it transmits", func(t *testing.T) {
 		t.Parallel()
 		_, err := e.WebsocketSubmitOrders(t.Context(), nil)
 		require.ErrorIs(t, err, order.ErrSubmissionIsNil, "WebsocketSubmitOrders must error for an empty batch")
-
-		_, err = e.WebsocketSubmitOrders(t.Context(), []*order.Submit{{
-			Exchange:  e.Name,
-			Pair:      mainPair,
-			Side:      order.Buy,
-			Type:      order.Trigger,
-			Amount:    1,
-			Price:     1,
-			AssetType: asset.Spot,
-		}})
-		assert.ErrorIs(t, err, common.ErrFunctionNotSupported, "an algo order in the batch should stop the batch before transmission")
-
-		_, err = e.WebsocketSubmitOrders(t.Context(), []*order.Submit{{
-			Exchange:  e.Name,
-			Pair:      spreadPair,
-			Side:      order.Buy,
-			Type:      order.Limit,
-			Amount:    1,
-			Price:     1,
-			AssetType: asset.Spread,
-		}})
-		assert.ErrorIs(t, err, errSpreadWebsocketBatchUnsupported, "a spread order should not join a websocket batch, which OKX cannot place spreads in")
-
-		_, err = e.WebsocketSubmitOrders(t.Context(), []*order.Submit{{
-			Exchange:    e.Name,
-			Pair:        mainPair,
-			Side:        order.Buy,
-			Type:        order.Limit,
-			TimeInForce: order.GoodTillTime,
-			Amount:      1,
-			Price:       1,
-			AssetType:   asset.Spot,
-			EndTime:     time.UnixMilli(1800000000000),
-		}})
-		assert.ErrorIs(t, err, order.ErrUnsupportedTimeInForce, "a good till time order should stop the batch before transmission")
-
-		_, err = e.WebsocketSubmitOrders(t.Context(), []*order.Submit{{
-			Exchange:  e.Name,
-			Pair:      mainPair,
-			Side:      order.Buy,
-			Type:      order.Limit,
-			Amount:    1,
-			Price:     1,
-			AssetType: asset.Spot,
-			RiskManagementModes: order.RiskManagementModes{
-				TakeProfit: order.RiskManagement{Enabled: true, Price: 2},
-			},
-		}})
-		assert.ErrorIs(t, err, errAttachedOrderUnsupported, "a take profit OKX's websocket order operation cannot carry should stop the batch before transmission")
+		for _, tc := range []struct {
+			name string
+			s    *order.Submit
+			err  error
+		}{
+			{"algo order", &order.Submit{Pair: mainPair, AssetType: asset.Spot, Side: order.Buy, Type: order.Trigger, Amount: 1, Price: 1}, common.ErrFunctionNotSupported},
+			{"spread order", &order.Submit{Pair: spreadPair, AssetType: asset.Spread, Side: order.Buy, Type: order.Limit, Amount: 1, Price: 1}, errSpreadWebsocketBatchUnsupported},
+			{"good till time order", &order.Submit{Pair: mainPair, AssetType: asset.Spot, Side: order.Buy, Type: order.Limit, TimeInForce: order.GoodTillTime, Amount: 1, Price: 1, EndTime: time.UnixMilli(1800000000000)}, order.ErrUnsupportedTimeInForce},
+			{"order with a take profit", &order.Submit{Pair: mainPair, AssetType: asset.Spot, Side: order.Buy, Type: order.Limit, Amount: 1, Price: 1, RiskManagementModes: order.RiskManagementModes{TakeProfit: order.RiskManagement{Enabled: true, Price: 2}}}, errAttachedOrderUnsupported},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				tc.s.Exchange = e.Name
+				_, err := e.WebsocketSubmitOrders(t.Context(), []*order.Submit{tc.s})
+				assert.ErrorIs(t, err, tc.err, "WebsocketSubmitOrders should refuse the batch before it transmits")
+			})
+		}
 	})
 	t.Run("sends nothing when one order in the batch is invalid", func(t *testing.T) {
 		t.Parallel()
@@ -19575,69 +19970,27 @@ func TestLimitMakerOrdersAmendAndCancelByType(t *testing.T) {
 
 func TestSpreadOrdersUseRESTWithAuthenticatedWebsocket(t *testing.T) {
 	t.Parallel()
-
 	var mu sync.Mutex
-	var wsOps []string
-	var restPaths []string
-	var spreadIDs []string
-
-	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Upgrade") == "websocket" {
-			mockws.WsMockUpgrader(t, w, r, func(_ testing.TB, msg []byte, c *gws.Conn) error {
-				// The connections outlive the test, and OKX's keepalive ping is not JSON
-				if string(msg) == "ping" {
-					return nil
-				}
-				var req struct {
-					ID        string `json:"id"`
-					Operation string `json:"op"`
-				}
-				if err := json.Unmarshal(msg, &req); err != nil {
-					return err
-				}
-				mu.Lock()
-				wsOps = append(wsOps, req.Operation)
-				mu.Unlock()
-				// The error live OKX returns when a spread operation reaches the
-				// private websocket connection.
-				return c.WriteMessage(gws.TextMessage,
-					[]byte(`{"id":"`+req.ID+`","op":"`+req.Operation+`","code":"60028","msg":"The current operation is not supported by this URL. Please use the correct WebSocket URL for the operation."}`))
-			})
-			return
-		}
+	var wsOps, restPaths, spreadIDs []string
+	e := newMockWebsocketExchange(t, func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
+		defer mu.Unlock()
 		restPaths = append(restPaths, r.URL.Path)
-		mu.Unlock()
 		if r.URL.Path == "/sprd/order" {
 			var body struct {
 				SpreadID string `json:"sprdId"`
 			}
-			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-				t.Errorf("decoding spread order request: %v", err)
-			}
-			mu.Lock()
+			assert.NoError(t, json.NewDecoder(r.Body).Decode(&body), "the spread order request should decode")
 			spreadIDs = append(spreadIDs, body.SpreadID)
-			mu.Unlock()
 		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"code":"0","msg":"","data":[{"sCode":"0","sMsg":"","ordId":"SPRD-1","clOrdId":""}]}`))
+		writeOKXData(t, w, []map[string]string{{"sCode": "0", "ordId": "SPRD-1"}})
+	}, func(op string, _ json.RawMessage) (code string, data any) {
+		mu.Lock()
+		defer mu.Unlock()
+		wsOps = append(wsOps, op)
+		// OKX's refusal of a spread operation which reaches the private connection
+		return "60028", nil
 	})
-
-	e := testexch.MockWebsocketInstance[Exchange](t, handler)
-	// MockWebsocketInstance points RestSpotURL at the server without a trailing
-	// slash, which breaks the REST path join, so every endpoint is re-pointed
-	// at the mock server; the websocket connections are already established.
-	mockURL, err := e.API.Endpoints.GetURL(exchange.RestSpot)
-	require.NoError(t, err, "the mock server URL must be resolvable")
-	b := e.GetBase()
-	for k := range b.API.Endpoints.GetURLMap() {
-		require.NoErrorf(t, b.API.Endpoints.SetRunningURL(k, mockURL+"/"), "Setup must point endpoint %s at the mock server", k)
-	}
-	// A connected websocket with authenticated endpoints available is what the
-	// broken code branches on before sending spread operations to the private
-	// connection.
-	e.Websocket.SetCanUseAuthenticatedEndpoints(true)
-	require.True(t, e.Websocket.CanUseAuthenticatedWebsocketForWrapper(), "the mock websocket must report availability for the wrapper")
 
 	sub, err := e.SubmitOrder(t.Context(), &order.Submit{
 		AssetType: asset.Spread,
@@ -20235,11 +20588,13 @@ func TestReplyAsset(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name      string
+		instID    string
 		instType  string
 		requested asset.Item
 		exp       asset.Item
 		err       error
 	}{
+		{name: "reply on another instrument", instID: "ETH-USDT", instType: instTypeSpot, requested: asset.Spot, err: order.ErrOrderNotFound},
 		{name: "spot reply to a spot lookup", instType: instTypeSpot, requested: asset.Spot, exp: asset.Spot},
 		{name: "margin reply to a spot lookup", instType: instTypeMargin, requested: asset.Spot, exp: asset.Margin},
 		{name: "spot reply to a margin lookup", instType: instTypeSpot, requested: asset.Margin, exp: asset.Spot},
@@ -20253,7 +20608,7 @@ func TestReplyAsset(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			a, err := replyAsset(tc.instType, tc.requested)
+			a, err := replyAsset(cmp.Or(tc.instID, mainPair.String()), tc.instType, mainPair.String(), tc.requested)
 			require.ErrorIs(t, err, tc.err, "replyAsset must return the expected error")
 			assert.Equal(t, tc.exp, a, "replyAsset should report the asset of the order the reply describes")
 		})

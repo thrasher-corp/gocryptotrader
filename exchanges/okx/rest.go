@@ -19,6 +19,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/common/crypto"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
+	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
@@ -129,6 +130,13 @@ func (e *Exchange) SendHTTPRequest(ctx context.Context, ep exchange.URL, f reque
 	if err != nil {
 		return err
 	}
+	var creds *accounts.Credentials
+	if requestType == request.AuthenticatedRequest {
+		// Looked up once, so a request which waits for a rate limit or is sent again acts for the account it started with
+		if creds, err = e.GetCredentials(ctx); err != nil {
+			return common.AppendError(err, request.ErrAuthRequestFailed)
+		}
+	}
 	resp := new(RESTResponse)
 	newRequest := func() (*request.Item, error) {
 		var payload []byte
@@ -143,11 +151,7 @@ func (e *Exchange) SendHTTPRequest(ctx context.Context, ep exchange.URL, f reque
 		if simulate, okay := ctx.Value(testNetVal).(bool); okay && simulate {
 			headers["x-simulated-trading"] = "1"
 		}
-		if requestType == request.AuthenticatedRequest {
-			creds, err := e.GetCredentials(ctx)
-			if err != nil {
-				return nil, err
-			}
+		if creds != nil {
 			signPath := "/" + apiPath + requestPath
 			utcTime := time.Now().UTC().Format(time.RFC3339)
 			hmac, err := crypto.GetHMAC(crypto.HashSHA256, []byte(utcTime+httpMethod+signPath+string(payload)), []byte(creds.Secret))
@@ -286,11 +290,19 @@ func isList(result any) bool {
 
 var errNonFiniteNumber = errors.New("request number is not finite")
 
+// checkFinite refuses NaN and infinities, naming the field that holds them
+func checkFinite(field string, number float64) error {
+	if math.IsNaN(number) || math.IsInf(number, 0) {
+		return fmt.Errorf("%w: %s is %v", errNonFiniteNumber, field, number)
+	}
+	return nil
+}
+
 // formatDecimal formats a request number OKX reads as a plain decimal string, zero included. NaN and infinities have
 // no such form, so they are refused, naming the field that would carry them.
 func formatDecimal(field string, number float64) (string, error) {
-	if math.IsNaN(number) || math.IsInf(number, 0) {
-		return "", fmt.Errorf("%w: %s is %v", errNonFiniteNumber, field, number)
+	if err := checkFinite(field, number); err != nil {
+		return "", err
 	}
 	return types.Number(number).String(), nil
 }

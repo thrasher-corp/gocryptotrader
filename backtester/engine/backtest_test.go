@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"uuid"
@@ -389,6 +390,7 @@ func newMockOKX(t *testing.T) *okx.Exchange {
 	cfg, err := ex.GetStandardConfig()
 	require.NoError(t, err, "GetStandardConfig must not error")
 	require.NoError(t, ex.Setup(cfg), "Setup must not error")
+	require.NoError(t, ex.DisableRateLimiter(), "DisableRateLimiter must not error")
 	require.NoError(t, ex.SetHTTPClient(server.Client()), "SetHTTPClient must not error")
 	require.NoError(t, ex.API.Endpoints.SetRunningURL(gctexchange.RestSpot.String(), server.URL+"/api/v5/"), "SetRunningURL must not error")
 	return ex
@@ -498,7 +500,13 @@ func TestLoadDataAPI(t *testing.T) {
 			cp := currency.NewPairWithDelimiter("BTC", "USDT", currency.DashDelimiter)
 			length := tc.interval.Duration()
 			start := time.Now().UTC().Truncate(length).Add(-2 * length)
+			var crawled atomic.Bool
 			server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if crawled.Swap(true) {
+					assert.Fail(t, "the crawl should end at the page which reaches back past its start")
+					http.Error(w, "unexpected page", http.StatusBadRequest)
+					return
+				}
 				assert.Equal(t, "/api/v5/market/history-trades", r.URL.Path, "the request path should be trade history")
 				trades := make([]string, 0, 4)
 				for i, at := range []time.Duration{length + length/8, length / 4, length / 8, -length / 8} { // The last ends the crawl

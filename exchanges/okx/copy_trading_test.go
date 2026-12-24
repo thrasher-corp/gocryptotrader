@@ -450,6 +450,14 @@ func TestGetTotalProfitSharing(t *testing.T) {
 
 func TestGetUnrealisedProfitSharingDetails(t *testing.T) {
 	t.Parallel()
+	t.Run("request query", func(t *testing.T) {
+		t.Parallel()
+		ex := newQueryPinExchange(t, "/copytrading/unrealized-profit-sharing-details", url.Values{"instType": {instTypeSwap}}, []map[string]string{{"ccy": "USDT"}})
+		result, err := ex.GetUnrealisedProfitSharingDetails(t.Context(), instTypeSwap)
+		require.NoError(t, err, "GetUnrealisedProfitSharingDetails must not error")
+		assert.Equal(t, []UnrealisedProfitSharingDetailResponse{{Currency: currency.USDT}}, result, "GetUnrealisedProfitSharingDetails should return the row sent")
+	})
+
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetUnrealisedProfitSharingDetails(contextGenerate(), instTypeSwap)
 	require.NoError(t, err, "GetUnrealisedProfitSharingDetails must not error")

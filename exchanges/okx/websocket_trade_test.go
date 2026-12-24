@@ -119,13 +119,14 @@ func TestWebsocketAPIPlaceOrder(t *testing.T) {
 	t.Run("mock websocket", func(t *testing.T) {
 		t.Parallel()
 		srv := &websocketTestServer{reply: websocketOperationReply("0", []map[string]string{{"clOrdId": "", "ordId": "12345689", "tag": "", "ts": "1695190491421", "sCode": "0", "sMsg": "", "subCode": ""}})}
-		ex := newWebsocketTestExchange(t, srv, true, nil)
-		got, err := ex.WebsocketAPI().PlaceOrder(t.Context(), &PlaceOrderRequest{
+		ex, pools := newChargedWebsocketTestExchange(t, srv)
+		got, err := ex.WebsocketAPI().PlaceOrder(chargeContext(t), &PlaceOrderRequest{
 			InstrumentID: mainPair.String(), InstrumentIDCode: 12345, TradeMode: TradeModeCash, Side: "buy", OrderType: orderLimit, Size: 0.0001, Price: 20000,
 		})
 		require.NoError(t, err, "PlaceOrder must not error")
 		exp := &OrderActionResponse{OrderID: "12345689", Timestamp: types.Time(time.UnixMilli(1695190491421))}
 		assert.Equal(t, exp, got, "PlaceOrder should decode the reply")
+		assert.Equal(t, map[request.EndpointLimit]float64{placeOrderEPL: 1}, takenTokens(pools), "PlaceOrder should draw on its own limit")
 		frame := requireOneOperation(t, srv, "order", "/ws/v5/private")
 		assert.JSONEq(t, `[{"instId":"BTC-USDT","instIdCode":12345,"tdMode":"cash","side":"buy","ordType":"limit","sz":"0.0001","px":"20000"}]`, string(frame.arguments), "PlaceOrder should send the order with its instrument ID code")
 	})
@@ -361,11 +362,12 @@ func TestWebsocketAPICancelSingleOrder(t *testing.T) {
 	t.Run("mock websocket", func(t *testing.T) {
 		t.Parallel()
 		srv := &websocketTestServer{reply: websocketOperationReply("0", []map[string]string{{"clOrdId": "", "ordId": "2510789768709120", "ts": "1695190491421", "sCode": "0", "sMsg": ""}})}
-		ex := newWebsocketTestExchange(t, srv, true, nil)
-		got, err := ex.WebsocketAPI().CancelSingleOrder(t.Context(), &CancelOrderRequest{InstrumentID: mainPair.String(), InstrumentIDCode: 12345, OrderID: "2510789768709120"})
+		ex, pools := newChargedWebsocketTestExchange(t, srv)
+		got, err := ex.WebsocketAPI().CancelSingleOrder(chargeContext(t), &CancelOrderRequest{InstrumentID: mainPair.String(), InstrumentIDCode: 12345, OrderID: "2510789768709120"})
 		require.NoError(t, err, "CancelSingleOrder must not error")
 		exp := &OrderActionResponse{OrderID: "2510789768709120", Timestamp: types.Time(time.UnixMilli(1695190491421))}
 		assert.Equal(t, exp, got, "CancelSingleOrder should decode the reply")
+		assert.Equal(t, map[request.EndpointLimit]float64{cancelOrderEPL: 1}, takenTokens(pools), "CancelSingleOrder should draw on its own limit")
 		frame := requireOneOperation(t, srv, "cancel-order", "/ws/v5/private")
 		assert.JSONEq(t, `[{"instId":"BTC-USDT","instIdCode":12345,"ordId":"2510789768709120"}]`, string(frame.arguments), "CancelSingleOrder should send the cancellation with its instrument ID code")
 	})
@@ -561,11 +563,12 @@ func TestWebsocketAPIAmendOrder(t *testing.T) {
 	t.Run("mock websocket", func(t *testing.T) {
 		t.Parallel()
 		srv := &websocketTestServer{reply: websocketOperationReply("0", []map[string]string{{"clOrdId": "", "ordId": "2510789768709120", "ts": "1695190491421", "reqId": "b12344", "sCode": "0", "sMsg": "", "subCode": ""}})}
-		ex := newWebsocketTestExchange(t, srv, true, nil)
-		got, err := ex.WebsocketAPI().AmendOrder(t.Context(), &AmendOrderRequest{InstrumentID: mainPair.String(), InstrumentIDCode: 12345, OrderID: "2510789768709120", ClientRequestID: "b12344", NewPrice: 21000})
+		ex, pools := newChargedWebsocketTestExchange(t, srv)
+		got, err := ex.WebsocketAPI().AmendOrder(chargeContext(t), &AmendOrderRequest{InstrumentID: mainPair.String(), InstrumentIDCode: 12345, OrderID: "2510789768709120", ClientRequestID: "b12344", NewPrice: 21000})
 		require.NoError(t, err, "AmendOrder must not error")
 		exp := &OrderActionResponse{OrderID: "2510789768709120", RequestID: "b12344", Timestamp: types.Time(time.UnixMilli(1695190491421))}
 		assert.Equal(t, exp, got, "AmendOrder should decode the reply")
+		assert.Equal(t, map[request.EndpointLimit]float64{amendOrderEPL: 1}, takenTokens(pools), "AmendOrder should draw on its own limit")
 		frame := requireOneOperation(t, srv, "amend-order", "/ws/v5/private")
 		assert.JSONEq(t, `[{"instId":"BTC-USDT","instIdCode":12345,"ordId":"2510789768709120","reqId":"b12344","newPx":"21000"}]`, string(frame.arguments), "AmendOrder should send the amendment with its instrument ID code")
 	})
@@ -833,9 +836,10 @@ func TestWebsocketAPICancelAllMMPOrders(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			srv := &websocketTestServer{reply: websocketOperationReply("0", []map[string]bool{{"result": tc.result}})}
-			ex := newWebsocketTestExchange(t, srv, true, nil)
-			err := ex.WebsocketAPI().CancelAllMMPOrders(t.Context(), &MassCancelOrderRequest{InstrumentType: instTypeOption, InstrumentFamily: "BTC-USD", LockInterval: 5000})
+			ex, pools := newChargedWebsocketTestExchange(t, srv)
+			err := ex.WebsocketAPI().CancelAllMMPOrders(chargeContext(t), &MassCancelOrderRequest{InstrumentType: instTypeOption, InstrumentFamily: "BTC-USD", LockInterval: 5000})
 			require.ErrorIs(t, err, tc.expErr, "CancelAllMMPOrders must report the reply's result")
+			assert.Equal(t, map[request.EndpointLimit]float64{massCancelMMPOrderEPL: 1}, takenTokens(pools), "CancelAllMMPOrders should draw on its own limit")
 			frame := requireOneOperation(t, srv, "mass-cancel", "/ws/v5/private")
 			assert.JSONEq(t, `[{"instType":"OPTION","instFamily":"BTC-USD","lockInterval":"5000"}]`, string(frame.arguments), "CancelAllMMPOrders should send the instrument family and lock interval")
 		})

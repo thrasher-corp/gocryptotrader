@@ -8,7 +8,6 @@ import (
 	"io"
 	"math"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strings"
@@ -37,9 +36,6 @@ import (
 
 // OKX ignores unknown query parameters, so a misnamed filter would fail silently
 func TestDocsPinnedRequestParameters(t *testing.T) {
-	e := new(Exchange)
-	require.NoError(t, testexch.Setup(e), "Test instance Setup must not error")
-
 	var mu sync.Mutex
 	var gotPath string
 	var gotQuery url.Values
@@ -70,7 +66,7 @@ func TestDocsPinnedRequestParameters(t *testing.T) {
 		"/account/position-builder":                      `{"code":"0","msg":"","data":[{"acctLever":"0.5","assets":[{"availEq":"500","borrowImr":"0.1","borrowMmr":"1.2","ccy":"USDT","spotInUse":"5"}],"borrowMmr":"1.2","derivMmr":"0.8","eq":"100","marginRatio":"0.02","riskUnitData":[{"riskUnit":"BTC","portfolios":[]}],"positions":[{"instId":"BTC-USDT-SWAP","instType":"SWAP","amt":"1","posSide":"net","imr":"100","lever":"3","isRealPos":true}],"totalImr":"2.5","totalMmr":"1.5","ts":"1724751378980"}]}`,
 	}
 
-	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	e := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		gotPath = r.URL.Path
 		gotQuery = r.URL.Query()
@@ -82,13 +78,6 @@ func TestDocsPinnedRequestParameters(t *testing.T) {
 		}
 		_, _ = w.Write([]byte(data))
 	}))
-
-	b := e.GetBase()
-	b.SkipAuthCheck = true
-	require.NoError(t, e.SetHTTPClient(srv.Client()), "SetHTTPClient must not error")
-	for k := range b.API.Endpoints.GetURLMap() {
-		require.NoErrorf(t, b.API.Endpoints.SetRunningURL(k, srv.URL+"/"), "Setup must point endpoint %s at the mock server", k)
-	}
 
 	lastRequest := func() (string, url.Values) {
 		mu.Lock()

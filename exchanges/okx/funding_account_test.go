@@ -1,7 +1,6 @@
 package okx
 
 import (
-	"io"
 	"net/http"
 	"net/url"
 	"slices"
@@ -20,29 +19,6 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
-
-// newFundingRequestExchange returns a mock exchange whose handler asserts each request's method, path, query and JSON
-// body, then answers with data
-func newFundingRequestExchange(t *testing.T, method, path, query, body string, data any) *Exchange {
-	t.Helper()
-	return newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, method, r.Method, "request method should match")
-		assert.Equal(t, path, r.URL.Path, "request path should match")
-		wantQuery, err := url.ParseQuery(query)
-		if assert.NoError(t, err, "the expected query should parse") {
-			assert.Equal(t, wantQuery, r.URL.Query(), "request query should match")
-		}
-		gotBody, err := io.ReadAll(r.Body)
-		if assert.NoError(t, err, "reading the request body should not error") {
-			if body == "" {
-				assert.Empty(t, gotBody, "request body should be empty")
-			} else {
-				assert.JSONEq(t, body, string(gotBody), "request body should match")
-			}
-		}
-		writeOKXData(t, w, data)
-	}))
-}
 
 func TestGetFundingCurrencies(t *testing.T) {
 	t.Parallel()
@@ -267,7 +243,7 @@ func TestFundingTransfer(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
-				ex := newFundingRequestExchange(t, http.MethodPost, "/asset/transfer", "", tc.body, []map[string]string{{"transId": "754147"}})
+				ex := newRequestPinExchange(t, "/asset/transfer", tc.body, []map[string]string{{"transId": "754147"}})
 				_, err := ex.FundingTransfer(t.Context(), tc.req)
 				require.NoError(t, err, "FundingTransfer must not error")
 			})
@@ -363,7 +339,7 @@ func TestGetAssetBillsDetails(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
-				ex := newFundingRequestExchange(t, http.MethodGet, "/asset/bills", tc.query, "", []any{})
+				ex := newPinExchange(t, http.MethodGet, "/asset/bills", tc.query, "", []any{})
 				_, err := ex.GetAssetBillsDetails(t.Context(), tc.req)
 				require.NoError(t, err, "GetAssetBillsDetails must not error")
 			})
@@ -440,7 +416,7 @@ func TestGetAssetBillsHistory(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
-				ex := newFundingRequestExchange(t, http.MethodGet, "/asset/bills-history", tc.query, "", []any{})
+				ex := newPinExchange(t, http.MethodGet, "/asset/bills-history", tc.query, "", []any{})
 				_, err := ex.GetAssetBillsHistory(t.Context(), tc.req)
 				require.NoError(t, err, "GetAssetBillsHistory must not error")
 			})
@@ -541,7 +517,7 @@ func TestGetCurrencyDepositHistory(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
-				ex := newFundingRequestExchange(t, http.MethodGet, "/asset/deposit-history", tc.query, "", []any{})
+				ex := newPinExchange(t, http.MethodGet, "/asset/deposit-history", tc.query, "", []any{})
 				_, err := ex.GetCurrencyDepositHistory(t.Context(), tc.req)
 				require.NoError(t, err, "GetCurrencyDepositHistory must not error")
 			})
@@ -659,7 +635,7 @@ func TestUnlockTravelRuleDeposit(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
-				ex := newFundingRequestExchange(t, http.MethodPost, "/asset/travel-rule/unlock", "", tc.body, []map[string]bool{{"result": true}})
+				ex := newRequestPinExchange(t, "/asset/travel-rule/unlock", tc.body, []map[string]bool{{"result": true}})
 				_, err := ex.UnlockTravelRuleDeposit(t.Context(), tc.req)
 				require.NoError(t, err, "UnlockTravelRuleDeposit must not error")
 			})
@@ -668,7 +644,7 @@ func TestUnlockTravelRuleDeposit(t *testing.T) {
 
 	t.Run("unlock failed", func(t *testing.T) {
 		t.Parallel()
-		ex := newFundingRequestExchange(t, http.MethodPost, "/asset/travel-rule/unlock", "", `{"depId":"1234567890","questionnaire":{"personType":"1","walletType":"private"}}`, []any{})
+		ex := newRequestPinExchange(t, "/asset/travel-rule/unlock", `{"depId":"1234567890","questionnaire":{"personType":"1","walletType":"private"}}`, []any{})
 		_, err := ex.UnlockTravelRuleDeposit(t.Context(), &UnlockTravelRuleDepositRequest{DepositID: "1234567890", Questionnaire: &TravelRuleQuestionnaire{PersonType: "1", WalletType: "private"}})
 		assert.ErrorIs(t, err, errTravelRuleDepositUnlockFailed, "UnlockTravelRuleDeposit should report an empty result as a failed unlock")
 	})
@@ -747,7 +723,7 @@ func TestWithdrawal(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
-				ex := newFundingRequestExchange(t, http.MethodPost, "/asset/withdrawal", "", tc.body, []map[string]string{{"wdId": "67485"}})
+				ex := newRequestPinExchange(t, "/asset/withdrawal", tc.body, []map[string]string{{"wdId": "67485"}})
 				_, err := ex.Withdrawal(t.Context(), tc.req)
 				require.NoError(t, err, "Withdrawal must not error")
 			})
@@ -819,7 +795,7 @@ func TestGetWithdrawalHistory(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
-				ex := newFundingRequestExchange(t, http.MethodGet, "/asset/withdrawal-history", tc.query, "", []any{})
+				ex := newPinExchange(t, http.MethodGet, "/asset/withdrawal-history", tc.query, "", []any{})
 				_, err := ex.GetWithdrawalHistory(t.Context(), tc.req)
 				require.NoError(t, err, "GetWithdrawalHistory must not error")
 			})
@@ -905,7 +881,7 @@ func TestGetDepositWithdrawalStatus(t *testing.T) {
 
 	t.Run("request", func(t *testing.T) {
 		t.Parallel()
-		ex := newFundingRequestExchange(t, http.MethodGet, "/asset/deposit-withdraw-status", "txId=1244&ccy=USDT&to=1672734730284&chain=USDT-ERC20", "", []any{})
+		ex := newPinExchange(t, http.MethodGet, "/asset/deposit-withdraw-status", "txId=1244&ccy=USDT&to=1672734730284&chain=USDT-ERC20", "", []any{})
 		_, err := ex.GetDepositWithdrawalStatus(t.Context(), &DepositWithdrawalStatusRequest{TransactionID: "1244", Currency: currency.USDT, ToAddress: "1672734730284", Chain: "USDT-ERC20"})
 		require.NoError(t, err, "GetDepositWithdrawalStatus must not error for a deposit")
 	})
@@ -962,7 +938,7 @@ func TestApplyForMonthlyStatement(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
-				ex := newFundingRequestExchange(t, http.MethodPost, "/asset/monthly-statement", "", tc.body, []map[string]string{{"ts": "1646892328000"}})
+				ex := newRequestPinExchange(t, "/asset/monthly-statement", tc.body, []map[string]string{{"ts": "1646892328000"}})
 				_, err := ex.ApplyForMonthlyStatement(t.Context(), tc.req)
 				require.NoError(t, err, "ApplyForMonthlyStatement must not error")
 			})
@@ -1136,7 +1112,7 @@ func TestEstimateQuote(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
-				ex := newFundingRequestExchange(t, http.MethodPost, "/asset/convert/estimate-quote", "", tc.body, []map[string]string{{"quoteId": "quoterETH-USDT16461885104612381", "side": "buy"}})
+				ex := newRequestPinExchange(t, "/asset/convert/estimate-quote", tc.body, []map[string]string{{"quoteId": "quoterETH-USDT16461885104612381", "side": "buy"}})
 				_, err := ex.EstimateQuote(t.Context(), tc.req)
 				require.NoError(t, err, "EstimateQuote must not error")
 			})
@@ -1223,7 +1199,7 @@ func TestConvertTrade(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
-				ex := newFundingRequestExchange(t, http.MethodPost, "/asset/convert/trade", "", tc.body, []map[string]string{{"tradeId": "trader16461885203381437", "side": "buy"}})
+				ex := newRequestPinExchange(t, "/asset/convert/trade", tc.body, []map[string]string{{"tradeId": "trader16461885203381437", "side": "buy"}})
 				_, err := ex.ConvertTrade(t.Context(), tc.req)
 				require.NoError(t, err, "ConvertTrade must not error")
 			})
@@ -1397,7 +1373,7 @@ func TestCreateFiatWithdrawalOrder(t *testing.T) {
 
 	t.Run("request", func(t *testing.T) {
 		t.Parallel()
-		ex := newFundingRequestExchange(t, http.MethodPost, "/fiat/create-withdrawal", "",
+		ex := newRequestPinExchange(t, "/fiat/create-withdrawal",
 			`{"paymentAcctId":"20","ccy":"TRY","amt":"100","paymentMethod":"TR_BANKS","clientId":"194a6975e98246538faeb0fab0d502df"}`,
 			[]map[string]string{{"ordId": "124041201450544699"}})
 		req := valid
@@ -1679,7 +1655,7 @@ func TestGetBuySellQuote(t *testing.T) {
 
 	t.Run("request", func(t *testing.T) {
 		t.Parallel()
-		ex := newFundingRequestExchange(t, http.MethodPost, "/fiat/buy-sell/quote", "", `{"side":"sell","fromCcy":"BTC","toCcy":"USD","rfqAmt":"30","rfqCcy":"USD"}`, []map[string]string{{"quoteId": "quoterBTC-USD16461885104612381", "side": "sell"}})
+		ex := newRequestPinExchange(t, "/fiat/buy-sell/quote", `{"side":"sell","fromCcy":"BTC","toCcy":"USD","rfqAmt":"30","rfqCcy":"USD"}`, []map[string]string{{"quoteId": "quoterBTC-USD16461885104612381", "side": "sell"}})
 		_, err := ex.GetBuySellQuote(t.Context(), &BuySellQuoteRequest{Side: "SELL", FromCurrency: currency.BTC, ToCurrency: currency.USD, RequestForQuoteAmount: 30, RequestForQuoteCurrency: currency.USD})
 		require.NoError(t, err, "GetBuySellQuote must not error")
 	})
@@ -1753,7 +1729,7 @@ func TestPlaceBuySellTrade(t *testing.T) {
 
 	t.Run("request", func(t *testing.T) {
 		t.Parallel()
-		ex := newFundingRequestExchange(t, http.MethodPost, "/fiat/buy-sell/trade", "",
+		ex := newRequestPinExchange(t, "/fiat/buy-sell/trade",
 			`{"quoteId":"quoterBTC-USD16461885104612381","side":"buy","fromCcy":"USD","toCcy":"BTC","rfqAmt":"30","rfqCcy":"USD","paymentMethod":"balance","clOrdId":"123456"}`,
 			[]map[string]string{{"ordId": "1234", "side": "buy"}})
 		req := valid

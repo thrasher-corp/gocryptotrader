@@ -4,7 +4,6 @@ import (
 	"context"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strconv"
@@ -24,7 +23,6 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
-	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
@@ -1237,11 +1235,12 @@ func TestGetOrderHistoryFrom(t *testing.T) {
 		name  string
 		arg   *OrderHistoryRequest
 		route string
+		epl   request.EndpointLimit
 		query url.Values
 	}{
-		{name: "instrument type sent upper case", arg: &OrderHistoryRequest{InstrumentType: "spot"}, route: "trade/orders-history", query: url.Values{"instType": {"SPOT"}}},
+		{name: "instrument type sent upper case", arg: &OrderHistoryRequest{InstrumentType: "spot"}, route: "trade/orders-history", epl: getOrderHistory7DaysEPL, query: url.Values{"instType": {"SPOT"}}},
 		{
-			name: "a window which begins as it ends", arg: &OrderHistoryRequest{InstrumentType: instTypeSpot, Begin: end, End: end}, route: "trade/orders-history",
+			name: "a window which begins as it ends", arg: &OrderHistoryRequest{InstrumentType: instTypeSpot, Begin: end, End: end}, route: "trade/orders-history", epl: getOrderHistory7DaysEPL,
 			query: url.Values{"instType": {"SPOT"}, "begin": {"1708587373362"}, "end": {"1708587373362"}},
 		},
 		{
@@ -1251,6 +1250,7 @@ func TestGetOrderHistoryFrom(t *testing.T) {
 				Category: "ADL", After: "680800019749904385", Before: "680800019749904380", Begin: begin, End: end, Limit: 100,
 			},
 			route: "trade/orders-history-archive",
+			epl:   getOrderHistory3MonthsEPL,
 			query: url.Values{
 				"instType": {"SWAP"}, "instFamily": {"BTC-USDT"}, "instId": {"BTC-USDT-SWAP"}, "ordType": {"limit"}, "state": {"filled"}, "category": {"adl"},
 				"after": {"680800019749904385"}, "before": {"680800019749904380"}, "begin": {"1708587373361"}, "end": {"1708587373362"}, "limit": {"100"},
@@ -1260,7 +1260,7 @@ func TestGetOrderHistoryFrom(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			ex := newQueryPinExchange(t, "/"+tc.route, tc.query, []map[string]string{{"ordId": "680800019749904384"}})
-			result, err := ex.getOrderHistoryFrom(t.Context(), tc.arg, tc.route, getOrderHistory7DaysEPL)
+			result, err := ex.getOrderHistoryFrom(t.Context(), tc.arg, tc.route, tc.epl)
 			require.NoError(t, err, "getOrderHistoryFrom must not error")
 			assert.Equal(t, []OrderDetailResponse{{OrderID: "680800019749904384"}}, result, "getOrderHistoryFrom should decode the orders the listing given holds")
 		})
@@ -2195,15 +2195,12 @@ func TestPlaceOrderRequestValidateOrder(t *testing.T) {
 // and instFamily stays absent.
 func TestDeprecatedUlyReplacedByInstFamily(t *testing.T) {
 	// Serial: every case reads the last request the shared mock server recorded
-	e := new(Exchange)
-	require.NoError(t, testexch.Setup(e), "Test instance Setup must not error")
-
 	var mu sync.Mutex
 	var gotPath string
 	var gotQuery url.Values
 	var gotBody []byte
 
-	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	e := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		gotPath = r.URL.Path
 		gotQuery = r.URL.Query()
@@ -2217,13 +2214,6 @@ func TestDeprecatedUlyReplacedByInstFamily(t *testing.T) {
 		}
 		_, _ = w.Write([]byte(data))
 	}))
-
-	b := e.GetBase()
-	b.SkipAuthCheck = true
-	require.NoError(t, e.SetHTTPClient(srv.Client()), "SetHTTPClient must not error")
-	for k := range b.API.Endpoints.GetURLMap() {
-		require.NoErrorf(t, b.API.Endpoints.SetRunningURL(k, srv.URL+"/"), "Setup must point endpoint %s at the mock server", k)
-	}
 
 	for _, tc := range []struct {
 		name  string

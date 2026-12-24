@@ -226,12 +226,15 @@ func subscriptionReply(id, operation string, argument json.RawMessage) string {
 }
 
 // patientExchange is an Exchange whose websocket waits longer than OKX's three
-// seconds for each reply, as a busy host can take that long to serve a mock's
+// seconds for each reply, as a busy host can take that long to serve a mock's,
+// and holds no request back for OKX's rate limits, as its pools are its own
 type patientExchange struct{ Exchange }
 
 func (e *patientExchange) SetDefaults() {
 	e.Exchange.SetDefaults()
 	e.WebsocketResponseMaxLimit = 30 * time.Second
+	_, definitions := countingLimits()
+	request.WithLimiter(definitions)(e.Requester)
 }
 
 func newPatientExchange(t *testing.T) *Exchange {
@@ -243,7 +246,11 @@ func newPatientExchange(t *testing.T) *Exchange {
 
 func TestNewPatientExchange(t *testing.T) {
 	t.Parallel()
-	assert.Equal(t, 30*time.Second, newPatientExchange(t).WebsocketResponseMaxLimit, "the exchange should wait longer than its default limit for a reply")
+	ex := newPatientExchange(t)
+	assert.Equal(t, 30*time.Second, ex.WebsocketResponseMaxLimit, "the exchange should wait longer than its default limit for a reply")
+	limits, others := ex.Requester.GetRateLimiterDefinitions(), newPatientExchange(t).Requester.GetRateLimiterDefinitions()
+	require.Contains(t, limits, placeOrderEPL, "the exchange must limit its orders")
+	assert.False(t, limits[placeOrderEPL].SharesBudgetWith(others[placeOrderEPL]), "each exchange should draw on limits of its own, so that no test waits for another's requests")
 }
 
 // newWebsocketTestExchange returns an exchange whose websocket connections dial
@@ -1082,7 +1089,9 @@ func TestCheckWebsocketLogin(t *testing.T) {
 		})
 	}
 	unusable := context.WithValue(t.Context(), accounts.ContextCredentialsFlag, "unusable")
-	assert.ErrorIs(t, ex.checkWebsocketLogin(unusable, conn), common.ErrTypeAssertFailure, "checkWebsocketLogin should report credentials it cannot read")
+	err = ex.checkWebsocketLogin(unusable, conn)
+	require.ErrorIs(t, err, common.ErrTypeAssertFailure, "checkWebsocketLogin must report credentials it cannot read")
+	assert.ErrorIs(t, err, request.ErrAuthRequestFailed, "checkWebsocketLogin should refuse the credentials as a signed request does")
 }
 
 func TestWebsocketLoginCredentials(t *testing.T) {
