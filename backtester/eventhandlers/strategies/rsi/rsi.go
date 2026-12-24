@@ -2,9 +2,9 @@ package rsi
 
 import (
 	"fmt"
+	"math"
 	"time"
 
-	"github.com/thrasher-corp/gct-ta/indicators"
 	"github.com/thrasher-corp/gocryptotrader/backtester/common"
 	"github.com/thrasher-corp/gocryptotrader/backtester/data"
 	"github.com/thrasher-corp/gocryptotrader/backtester/eventhandlers/portfolio"
@@ -12,6 +12,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/backtester/eventtypes/signal"
 	"github.com/thrasher-corp/gocryptotrader/backtester/funding"
 	gctcommon "github.com/thrasher-corp/gocryptotrader/common"
+	gctkline "github.com/thrasher-corp/gocryptotrader/exchanges/kline"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/types/decimal"
 )
@@ -77,7 +78,10 @@ func (s *Strategy) OnSignal(d data.Handler, _ funding.IFundingTransferer, _ port
 	if err != nil {
 		return nil, err
 	}
-	rsi := indicators.RSI(backfilledData, int(s.rsiPeriod.IntPart()))
+	rsi, err := (&gctkline.OHLC{}).GetRelativeStrengthIndex(backfilledData, s.rsiPeriod.IntPart())
+	if err != nil {
+		return nil, err
+	}
 	latestRSIValue := decimal.MustFromFloat(rsi[len(rsi)-1])
 	hasDataAtTime, err := d.HasDataAtTime(latest.GetTime())
 	if err != nil {
@@ -151,8 +155,8 @@ func (s *Strategy) SetCustomSettings(customSettings map[string]any) error {
 			s.rsiLow = decimal.MustFromFloat(rsiLow)
 		case rsiPeriodKey:
 			rsiPeriod, ok := v.(float64)
-			if !ok || rsiPeriod <= 0 {
-				return fmt.Errorf("%w provided rsi-period value could not be parsed: %v", base.ErrInvalidCustomSettings, v)
+			if !ok || math.IsNaN(rsiPeriod) || rsiPeriod < 2 || rsiPeriod > 100_000 {
+				return fmt.Errorf("%w provided rsi-period value must be a number from 2 to 100,000: %v", base.ErrInvalidCustomSettings, v)
 			}
 			s.rsiPeriod = decimal.MustFromFloat(rsiPeriod)
 		default:

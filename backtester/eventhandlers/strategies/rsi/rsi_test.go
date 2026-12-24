@@ -1,6 +1,8 @@
 package rsi
 
 import (
+	"math"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -70,6 +72,24 @@ func TestSetCustomSettings(t *testing.T) {
 	mappalopalous["lol"] = float14
 	err = s.SetCustomSettings(mappalopalous)
 	assert.ErrorIs(t, err, base.ErrInvalidCustomSettings)
+
+	t.Run("period bounds", func(t *testing.T) {
+		t.Parallel()
+		for _, period := range []float64{0, 1, 1.9, 100_000.5, 100_001, math.Inf(1), math.NaN()} {
+			t.Run("rejects "+strconv.FormatFloat(period, 'g', -1, 64), func(t *testing.T) {
+				t.Parallel()
+				err := (&Strategy{}).SetCustomSettings(map[string]any{rsiPeriodKey: period})
+				assert.ErrorIs(t, err, base.ErrInvalidCustomSettings, "SetCustomSettings should reject the rsi-period")
+			})
+		}
+		for _, period := range []float64{2, 2.5, 100_000} {
+			t.Run("accepts "+strconv.FormatFloat(period, 'g', -1, 64), func(t *testing.T) {
+				t.Parallel()
+				err := (&Strategy{}).SetCustomSettings(map[string]any{rsiPeriodKey: period})
+				assert.NoError(t, err, "SetCustomSettings should accept the rsi-period")
+			})
+		}
+	})
 }
 
 func TestOnSignal(t *testing.T) {
@@ -149,6 +169,40 @@ func TestOnSignal(t *testing.T) {
 	if resp.GetDirection() != order.DoNothing {
 		t.Error("expected do nothing")
 	}
+
+	t.Run("unchanged prices", func(t *testing.T) {
+		t.Parallel()
+		candles := make([]gctkline.Candle, 20)
+		for i := range candles {
+			candles[i] = gctkline.Candle{
+				Time:   dStart.Add(time.Duration(i) * gctkline.OneDay.Duration()),
+				Open:   1337,
+				High:   1337,
+				Low:    1337,
+				Close:  1337,
+				Volume: 1337,
+			}
+		}
+		flat := &kline.DataFromKline{
+			Item: &gctkline.Item{Exchange: exch, Pair: p, Asset: a, Interval: gctkline.OneDay, Candles: candles},
+			Base: &data.Base{},
+		}
+		require.NoError(t, flat.Load(), "Load must not error")
+		ranges, err := gctkline.CalculateCandleDateRanges(dStart, candles[len(candles)-1].Time.Add(gctkline.OneDay.Duration()), gctkline.OneDay, 100000)
+		require.NoError(t, err, "CalculateCandleDateRanges must not error")
+		flat.RangeHolder = ranges
+		require.NoError(t, flat.RangeHolder.SetHasDataFromCandles(candles), "SetHasDataFromCandles must not error")
+		for range candles {
+			_, err = flat.Next()
+			require.NoError(t, err, "Next must not error")
+		}
+
+		flatStrategy := Strategy{}
+		flatStrategy.SetDefaults()
+		resp, err := flatStrategy.OnSignal(flat, nil, nil)
+		require.NoError(t, err, "OnSignal must not error")
+		assert.Equal(t, order.DoNothing, resp.GetDirection(), "OnSignal should not trade on prices that have not moved")
+	})
 }
 
 func TestOnSignals(t *testing.T) {
