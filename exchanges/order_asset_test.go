@@ -152,17 +152,17 @@ func TestGetOrderInfoReportedAsset(t *testing.T) {
 		{
 			name: "deribit_spot", newExchange: func() exchange.IBotExchange { return new(deribit.Exchange) }, wantAsset: asset.Spot,
 			requestedAssets: []asset.Item{asset.Spot, asset.Futures, asset.Options},
-			responses:       map[string]string{"/private/get_order_state": `{"result":{"order_id":"1","instrument_name":"BTC_USDC","order_type":"limit","order_state":"open","time_in_force":"good_til_cancelled"}}`},
+			responses:       map[string]string{"/private/get_order_state": `{"jsonrpc":"2.0","result":{"order_id":"1","instrument_name":"BTC_USDC","direction":"buy","order_type":"limit","order_state":"open","time_in_force":"good_til_cancelled","amount":1,"price":1,"label":"","post_only":false,"api":true,"creation_timestamp":1550661808761,"last_update_timestamp":1550661868123}}`},
 		},
 		{
 			name: "deribit_futures", newExchange: func() exchange.IBotExchange { return new(deribit.Exchange) }, wantAsset: asset.Futures,
 			requestedAssets: []asset.Item{asset.Spot, asset.Futures, asset.Options},
-			responses:       map[string]string{"/private/get_order_state": `{"result":{"order_id":"1","instrument_name":"BTC-PERPETUAL","order_type":"limit","order_state":"open","time_in_force":"good_til_cancelled"}}`},
+			responses:       map[string]string{"/private/get_order_state": `{"jsonrpc":"2.0","result":{"order_id":"1","instrument_name":"BTC-PERPETUAL","direction":"buy","order_type":"limit","order_state":"open","time_in_force":"good_til_cancelled","amount":1,"price":1,"label":"","post_only":false,"api":true,"creation_timestamp":1550661808761,"last_update_timestamp":1550661868123}}`},
 		},
 		{
 			name: "deribit_options", newExchange: func() exchange.IBotExchange { return new(deribit.Exchange) }, wantAsset: asset.Options,
 			requestedAssets: []asset.Item{asset.Spot, asset.Futures, asset.Options},
-			responses:       map[string]string{"/private/get_order_state": `{"result":{"order_id":"1","instrument_name":"BTC-26SEP25-30000-C","order_type":"limit","order_state":"open","time_in_force":"good_til_cancelled"}}`},
+			responses:       map[string]string{"/private/get_order_state": `{"jsonrpc":"2.0","result":{"order_id":"1","instrument_name":"BTC-26SEP25-30000-C","direction":"buy","order_type":"limit","order_state":"open","time_in_force":"good_til_cancelled","amount":1,"price":1,"label":"","post_only":false,"api":true,"creation_timestamp":1550661808761,"last_update_timestamp":1550661868123}}`},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

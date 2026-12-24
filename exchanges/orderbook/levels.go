@@ -13,6 +13,11 @@ import (
 // wiped out of potential liquidity.
 const FullLiquidityExhaustedPercentage = -100
 
+// slippageRounding is how far past a slippage's target cost, as a share of
+// the reference price, a price still counts as at it: well above what rounding
+// puts between the two at any realistic slippage, and well below a price step.
+const slippageRounding = 1e-12
+
 var (
 	errIDCannotBeMatched               = errors.New("cannot match ID")
 	errAmountCannotBeLessOrEqualToZero = errors.New("amount cannot be less than or equal to zero")
@@ -346,6 +351,14 @@ func (l Levels) getMovementByBase(base, refPrice float64, swap bool) (*Movement,
 	return m.finalizeFields(m.Purchased, m.Sold, head, base, swap)
 }
 
+// amountAtTarget returns how much of the level, taken after an amount for the
+// given value, brings the average cost to the target. Rounding could put it
+// below zero or above what the level holds when the level's price is close to
+// the target, so it is kept between them.
+func (lvl *Level) amountAtTarget(targetCost, amount, value float64) float64 {
+	return min(max((targetCost*amount-value)/(lvl.Price-targetCost), 0), lvl.Amount)
+}
+
 // bidLevels bid depth specific functionality
 type bidLevels struct{ Levels }
 
@@ -386,6 +399,8 @@ func (bids *bidLevels) hitBidsByNominalSlippage(slippage, refPrice float64) (*Mo
 	}
 
 	nominal := &Movement{StartPrice: refPrice, EndPrice: refPrice}
+	targetCost := (1 - slippage/100) * refPrice
+	limit := targetCost - refPrice*slippageRounding
 	var cumulativeValue, cumulativeAmounts float64
 	for x := range bids.Levels {
 		totallevelValue := bids.Levels[x].Price * bids.Levels[x].Amount
@@ -398,17 +413,17 @@ func (bids *bidLevels) hitBidsByNominalSlippage(slippage, refPrice float64) (*Mo
 			percent *= -1
 		}
 
-		if slippage < percent {
-			targetCost := (1 - slippage/100) * refPrice
+		// Until a level is priced past the limit, only rounding can put the average cost past the slippage
+		if slippage < percent && bids.Levels[x].Price < limit {
+			if cumulativeAmounts == 0 {
+				return nil, fmt.Errorf("%w within %v%% of reference price %v", errNoLiquidity, slippage, refPrice)
+			}
 			if targetCost == refPrice {
 				nominal.AverageOrderCost = cumulativeValue / cumulativeAmounts
 				// Rounding issue on requested nominal percentage
 				return nominal, nil
 			}
-			comparative := targetCost * cumulativeAmounts
-			comparativeDiff := comparative - cumulativeValue
-			levelTargetPriceDiff := bids.Levels[x].Price - targetCost
-			levelAmountExpectation := comparativeDiff / levelTargetPriceDiff
+			levelAmountExpectation := bids.Levels[x].amountAtTarget(targetCost, cumulativeAmounts, cumulativeValue)
 			nominal.NominalPercentage = slippage
 			nominal.Sold = cumulativeAmounts + levelAmountExpectation
 			nominal.Purchased += levelAmountExpectation * bids.Levels[x].Price
@@ -510,6 +525,8 @@ func (ask *askLevels) liftAsksByNominalSlippage(slippage, refPrice float64) (*Mo
 	}
 
 	nominal := &Movement{StartPrice: refPrice, EndPrice: refPrice}
+	targetCost := (1 + slippage/100) * refPrice
+	limit := targetCost + refPrice*slippageRounding
 	var cumulativeAmounts float64
 	for x := range ask.Levels {
 		totallevelValue := ask.Levels[x].Price * ask.Levels[x].Amount
@@ -519,18 +536,18 @@ func (ask *askLevels) liftAsksByNominalSlippage(slippage, refPrice float64) (*Mo
 		nominal.AverageOrderCost = currentValue / currentAmounts
 		percent := math.PercentageChange(refPrice, nominal.AverageOrderCost)
 
-		if slippage < percent {
-			targetCost := (1 + slippage/100) * refPrice
+		// Until a level is priced past the limit, only rounding can put the average cost past the slippage
+		if slippage < percent && ask.Levels[x].Price > limit {
+			if cumulativeAmounts == 0 {
+				return nil, fmt.Errorf("%w within %v%% of reference price %v", errNoLiquidity, slippage, refPrice)
+			}
 			if targetCost == refPrice {
 				nominal.AverageOrderCost = nominal.Sold / nominal.Purchased
 				// Rounding issue on requested nominal percentage
 				return nominal, nil
 			}
 
-			comparative := targetCost * cumulativeAmounts
-			comparativeDiff := comparative - nominal.Sold
-			levelTargetPriceDiff := ask.Levels[x].Price - targetCost
-			levelAmountExpectation := comparativeDiff / levelTargetPriceDiff
+			levelAmountExpectation := ask.Levels[x].amountAtTarget(targetCost, cumulativeAmounts, nominal.Sold)
 			nominal.NominalPercentage = slippage
 			nominal.Sold += levelAmountExpectation * ask.Levels[x].Price
 			nominal.Purchased += levelAmountExpectation

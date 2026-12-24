@@ -16,6 +16,22 @@ var (
 	errJSONMapPayloadMustBeArray  = errors.New("json map payload must be an array")
 )
 
+// structuredValuePrefix marks an object, array or null derived from a JSON body, so it never matches a string holding
+// the same JSON text, and escapedStringPrefix marks a string starting with the byte the markers start with, so no string
+// matches a marked value
+const (
+	structuredValuePrefix = "\x00json:"
+	escapedStringPrefix   = "\x00string:"
+)
+
+// stringValue returns a JSON string value as it is compared, escaped when it could be taken for a marked value
+func stringValue(s string) string {
+	if strings.HasPrefix(s, "\x00") {
+		return escapedStringPrefix + s
+	}
+	return s
+}
+
 // MatchURLVals matches url.Values query strings, comparing only the presence of credential names, whose values
 // recordings filter, and of parameters named exactly nonce, tonce or timestamp
 func MatchURLVals(v1, v2 url.Values) bool {
@@ -107,7 +123,7 @@ func DeriveURLValsFromJSONMap(payload []byte) (url.Values, error) {
 	for k, v := range fields {
 		switch val := v.(type) {
 		case string:
-			vals.Add(k, val)
+			vals.Add(k, stringValue(val))
 		case bool:
 			vals.Add(k, strconv.FormatBool(val))
 		case float64:
@@ -117,7 +133,7 @@ func DeriveURLValsFromJSONMap(payload []byte) (url.Values, error) {
 			if err != nil {
 				return nil, err
 			}
-			vals.Add(k, string(b))
+			vals.Add(k, structuredValuePrefix+string(b))
 		default:
 			return nil, fmt.Errorf("unhandled conversion type: %T, please add as needed", val)
 		}
@@ -154,7 +170,7 @@ func DeriveURLValsFromJSONArrayAsMap(payload []byte) (url.Values, error) {
 	for k, v := range elements {
 		switch val := v.(type) {
 		case string:
-			vals.Add(strconv.Itoa(k), val)
+			vals.Add(strconv.Itoa(k), stringValue(val))
 		case bool:
 			vals.Add(strconv.Itoa(k), strconv.FormatBool(val))
 		case float64:
@@ -164,7 +180,7 @@ func DeriveURLValsFromJSONArrayAsMap(payload []byte) (url.Values, error) {
 			if err != nil {
 				return vals, err
 			}
-			vals.Add(strconv.Itoa(k), string(b))
+			vals.Add(strconv.Itoa(k), structuredValuePrefix+string(b))
 		default:
 			return nil, fmt.Errorf("unhandled conversion type: %T, please add as needed", val)
 		}

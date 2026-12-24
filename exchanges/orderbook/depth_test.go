@@ -617,6 +617,23 @@ func TestGetSpreadPercentage(t *testing.T) {
 	spread, err := depth.GetSpreadPercentage()
 	assert.NoError(t, err, "GetSpreadPercentage should not error")
 	assert.Equal(t, 0.07479431563201197, spread, "spread should be correct")
+
+	for _, tc := range []struct {
+		name string
+		ask  float64
+		err  error
+	}{
+		{name: "best ask of zero", err: errInvalidReferencePrice},
+		{name: "best ask below zero", ask: -1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			combo := NewDepth(id)
+			require.NoError(t, combo.LoadSnapshot(&Book{Bids: Levels{{Price: -2, Amount: 1}}, Asks: Levels{{Price: tc.ask, Amount: 1}}, LastUpdated: time.Now(), LastPushed: time.Now(), RestSnapshot: true}), "LoadSnapshot must not error")
+			_, err := combo.GetSpreadPercentage()
+			assert.ErrorIs(t, err, tc.err, "GetSpreadPercentage should only refuse a best ask of zero, which it can give no percentage of")
+		})
+	}
 }
 
 func TestGetImbalance(t *testing.T) {

@@ -9,6 +9,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/bitstamp"
 	gctorder "github.com/thrasher-corp/gocryptotrader/exchanges/order"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/orderbook"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 	"github.com/thrasher-corp/gocryptotrader/types/decimal"
 )
@@ -36,4 +37,19 @@ func TestCalculateSlippageByOrderbook(t *testing.T) {
 	require.NoError(t, err, "CalculateSlippageByOrderbook must not error")
 	orderSize := price.Mul(amount).Add(price.Mul(amount).Mul(feeRate))
 	assert.True(t, orderSize.LessThan(amountOfFunds), "order size should be less than funds")
+
+	for _, tc := range []struct {
+		name string
+		asks orderbook.Levels
+		err  error
+	}{
+		{name: "maximum price of zero", asks: orderbook.Levels{{Price: -1, Amount: 1}, {Price: 0, Amount: 1}}, err: errMaximumPriceZero},
+		{name: "maximum price below zero", asks: orderbook.Levels{{Price: -2, Amount: 1}, {Price: -1, Amount: 1}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, _, err := CalculateSlippageByOrderbook(&orderbook.Book{Asks: tc.asks}, gctorder.Buy, amountOfFunds, feeRate)
+			assert.ErrorIs(t, err, tc.err, "CalculateSlippageByOrderbook should only refuse a maximum price of zero, which it cannot divide by")
+		})
+	}
 }

@@ -32,6 +32,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/protocol"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
+	"github.com/thrasher-corp/gocryptotrader/internal/testing/logtest"
 	mockws "github.com/thrasher-corp/gocryptotrader/internal/testing/websocket"
 )
 
@@ -2432,6 +2433,40 @@ func (r *reporter) Latency(name string, payload []byte, t time.Duration) {
 	r.name = name
 	r.msg = payload
 	r.t = t
+}
+
+func TestVerboseMessagesRedactCredentials(t *testing.T) {
+	// Not parallel: the logger captured is process-wide
+	logs := logtest.Capture(t)
+	mock, dialer := mockws.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { mockws.WsMockUpgrader(t, w, r, mockws.EchoHandler) }))
+	wc := &connection{ExchangeName: "test", Verbose: true, URL: "ws" + mock.URL[len("http"):] + "/ws", ResponseMaxLimit: 5 * time.Second, Match: NewMatch()}
+	require.NoError(t, wc.Dial(t.Context(), dialer, http.Header{}, nil), "Dial must not error")
+	payload := map[string]any{"reqid": 7, "params": map[string]string{"authorization_data": "602051", "access_token": "secret-token"}}
+	raw, err := json.Marshal(payload)
+	require.NoError(t, err, "Marshal must not error")
+
+	require.NoError(t, wc.SendJSONMessage(t.Context(), request.Unset, payload), "SendJSONMessage must not error")
+	require.NotNil(t, wc.ReadMessage().Raw, "ReadMessage must read the echoed JSON message")
+	require.NoError(t, wc.SendRawMessage(t.Context(), request.Unset, gws.TextMessage, raw), "SendRawMessage must not error")
+	require.NotNil(t, wc.ReadMessage().Raw, "ReadMessage must read the echoed raw message")
+	require.NoError(t, wc.SendRawMessage(t.Context(), request.Unset, gws.TextMessage, []byte(Ping)), "SendRawMessage must not error for a ping")
+	require.NotNil(t, wc.ReadMessage().Raw, "ReadMessage must read the echoed ping")
+	readUntilShutdown(t, wc)
+	_, err = wc.SendMessageReturnResponse(request.WithVerbose(t.Context()), request.Unset, int64(7), payload)
+	require.NoError(t, err, "SendMessageReturnResponse must not error")
+
+	var logged strings.Builder
+	for _, line := range logs() {
+		fmt.Fprintln(&logged, line.Message)
+	}
+	for name, line := range map[string]string{"sent": "Sending message: ", "received": "Message received: ", "response": "Received response [1/1]: "} {
+		t.Run(name, func(t *testing.T) {
+			assert.Containsf(t, logged.String(), line+`{"params":{"access_token":"[REDACTED]","authorization_data":"[REDACTED]"},"reqid":7}`, "verbose logging should redact the credentials of each %q line", line)
+		})
+	}
+	assert.Contains(t, logged.String(), "Sending message: ping", "verbose logging should log a message that is not JSON as sent")
+	assert.NotContains(t, logged.String(), "602051", "verbose logging should never log a security key code")
+	assert.NotContains(t, logged.String(), "secret-token", "verbose logging should never log a token")
 }
 
 // shutdownOnCleanup shuts c down when the test ends, so the mock server's handler stops reading from it

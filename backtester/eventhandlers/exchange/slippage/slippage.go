@@ -1,12 +1,15 @@
 package slippage
 
 import (
+	"errors"
 	"math/rand/v2"
 
 	gctorder "github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/orderbook"
 	"github.com/thrasher-corp/gocryptotrader/types/decimal"
 )
+
+var errMaximumPriceZero = errors.New("slippage cannot be calculated from a maximum price of zero")
 
 // EstimateSlippagePercentage takes in an int range of numbers
 // turns it into a percentage
@@ -33,6 +36,9 @@ func CalculateSlippageByOrderbook(ob *orderbook.Book, side gctorder.Side, alloca
 	result, err = ob.SimulateOrder(allocatedFunds.InexactFloat64(), side == gctorder.Buy)
 	if err != nil {
 		return price, amount, err
+	}
+	if result.MaximumPrice == 0 {
+		return price, amount, errMaximumPriceZero
 	}
 	rate := (result.MinimumPrice - result.MaximumPrice) / result.MaximumPrice
 	price = decimal.MustFromFloat(result.MinimumPrice * (rate + 1))
