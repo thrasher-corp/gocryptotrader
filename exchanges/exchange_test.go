@@ -437,6 +437,109 @@ func TestSetCurrencyPairFormat(t *testing.T) {
 	f, err := b.GetPairFormat(asset.Futures, false)
 	require.NoError(t, err, "GetPairFormat must not error")
 	assert.Equal(t, ":)", f.Delimiter, "GetPairFormat should return a format with correct delimiter")
+
+	t.Run("asset the config already holds", func(t *testing.T) {
+		t.Parallel()
+		require.NoError(t, b.Config.CurrencyPairs.StoreFormat(asset.Spot, &currency.PairFormat{Delimiter: "!"}, true), "StoreFormat must not error")
+		require.NoError(t, b.SetCurrencyPairFormat(), "SetCurrencyPairFormat must not error")
+		cfgFmt, err := b.Config.CurrencyPairs.GetFormat(asset.Spot, false)
+		require.NoError(t, err, "GetFormat must not error")
+		assert.Equal(t, "!", cfgFmt.Delimiter, "SetCurrencyPairFormat should leave an asset the config already holds unchanged")
+	})
+
+	t.Run("invalid asset", func(t *testing.T) {
+		t.Parallel()
+		// The config holds the invalid asset too, so only its validity sends it to be copied from the exchange
+		invalid := Base{Config: &config.Exchange{CurrencyPairs: &currency.PairsManager{Pairs: map[asset.Item]*currency.PairStore{asset.Item(255): {}}}}}
+		invalid.CurrencyPairs.Pairs = map[asset.Item]*currency.PairStore{asset.Item(255): {}}
+		assert.ErrorIs(t, invalid.SetCurrencyPairFormat(), asset.ErrNotSupported, "SetCurrencyPairFormat should error for an invalid asset")
+	})
+
+	t.Run("nil pair store", func(t *testing.T) {
+		t.Parallel()
+		nilStore := Base{Config: &config.Exchange{CurrencyPairs: &currency.PairsManager{}}}
+		nilStore.CurrencyPairs.Pairs = map[asset.Item]*currency.PairStore{asset.Spot: nil}
+		assert.ErrorContains(t, nilStore.SetCurrencyPairFormat(), "pair store is nil", "SetCurrencyPairFormat should error when it cannot copy a nil pair store")
+	})
+}
+
+func TestSetConfigPairs(t *testing.T) {
+	t.Parallel()
+
+	newBase := func(cfgSpot *currency.PairStore) *Base {
+		return &Base{
+			CurrencyPairs: currency.PairsManager{Pairs: map[asset.Item]*currency.PairStore{
+				asset.Spot: {
+					RequestFormat: &currency.PairFormat{Delimiter: "_"},
+					ConfigFormat:  &currency.PairFormat{Delimiter: "-", Uppercase: true},
+				},
+			}},
+			Config: &config.Exchange{CurrencyPairs: &currency.PairsManager{
+				UseGlobalFormat: true,
+				Pairs: map[asset.Item]*currency.PairStore{
+					asset.Spot:    cfgSpot,
+					asset.Futures: {AssetEnabled: true, Available: currency.Pairs{currency.NewBTCUSD()}},
+				},
+			}},
+		}
+	}
+
+	t.Run("copies the config's pairs and enabled state", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name    string
+			enabled bool
+		}{
+			{name: "enabled asset", enabled: true},
+			{name: "disabled asset", enabled: false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				b := newBase(&currency.PairStore{
+					AssetEnabled: tc.enabled,
+					Available:    currency.Pairs{currency.NewBTCUSD(), currency.NewBTCUSDT()},
+					Enabled:      currency.Pairs{currency.NewBTCUSDT()},
+				})
+				require.NoError(t, b.SetConfigPairs(), "SetConfigPairs must not error")
+				available, err := b.CurrencyPairs.GetPairs(asset.Spot, false)
+				require.NoError(t, err, "GetPairs must not error")
+				assert.True(t, available.Equal(currency.Pairs{currency.NewBTCUSD(), currency.NewBTCUSDT()}), "SetConfigPairs should copy the available pairs")
+				enabledPairs, err := b.CurrencyPairs.GetPairs(asset.Spot, true)
+				require.NoError(t, err, "GetPairs must not error")
+				assert.True(t, enabledPairs.Equal(currency.Pairs{currency.NewBTCUSDT()}), "SetConfigPairs should copy the enabled pairs")
+				assert.Equal(t, tc.enabled, b.CurrencyPairs.IsAssetEnabled(asset.Spot) == nil, "SetConfigPairs should copy whether the asset is enabled")
+				reqFmt, err := b.CurrencyPairs.GetFormat(asset.Spot, true)
+				require.NoError(t, err, "GetFormat must not error")
+				assert.Equal(t, currency.PairFormat{Delimiter: "_"}, reqFmt, "SetConfigPairs should keep the exchange's request format")
+				assert.False(t, b.CurrencyPairs.IsAssetSupported(asset.Futures), "SetConfigPairs should skip an asset the exchange does not support")
+			})
+		}
+	})
+
+	t.Run("nil config pair store", func(t *testing.T) {
+		t.Parallel()
+		assert.ErrorContains(t, newBase(nil).SetConfigPairs(), "pair store is nil", "SetConfigPairs should error for a nil config pair store")
+	})
+
+	t.Run("nil exchange pair store", func(t *testing.T) {
+		t.Parallel()
+		b := newBase(&currency.PairStore{AssetEnabled: true, Available: currency.Pairs{currency.NewBTCUSD()}, Enabled: currency.Pairs{currency.NewBTCUSD()}})
+		b.CurrencyPairs.Pairs[asset.Spot] = nil
+		require.NoError(t, b.SetConfigPairs(), "SetConfigPairs must store the config's pairs for an asset whose exchange pair store is nil")
+		enabled, err := b.CurrencyPairs.GetPairs(asset.Spot, true)
+		require.NoError(t, err, "GetPairs must not error")
+		assert.True(t, enabled.Equal(currency.Pairs{currency.NewBTCUSD()}), "SetConfigPairs should copy the enabled pairs")
+	})
+
+	t.Run("exchange format not copied", func(t *testing.T) {
+		t.Parallel()
+		invalid := asset.Item(255)
+		b := newBase(&currency.PairStore{})
+		b.Config.CurrencyPairs.UseGlobalFormat = false
+		b.Config.CurrencyPairs.Pairs = map[asset.Item]*currency.PairStore{invalid: {}}
+		b.CurrencyPairs.Pairs[invalid] = &currency.PairStore{}
+		assert.ErrorIs(t, b.SetConfigPairs(), asset.ErrNotSupported, "SetConfigPairs should error when the exchange's format cannot be copied")
+	})
 }
 
 func TestLoadConfigPairs(t *testing.T) {
