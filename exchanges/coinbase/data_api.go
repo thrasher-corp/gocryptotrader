@@ -1,0 +1,12 @@
+package coinbase
+
+import (
+	"context"
+	"net/http"
+)
+
+// GetAPIKeyPermissions returns what the CDP API key may do and the portfolio it is permissioned for
+func (e *Exchange) GetAPIKeyPermissions(ctx context.Context) (*APIKeyPermissionsResponse, error) {
+	var resp *APIKeyPermissionsResponse
+	return resp, e.SendAuthenticatedHTTPRequest(ctx, advancedTradePrivateEPL, http.MethodGet, advancedTradePath+"key_permissions", nil, nil, &resp)
+}
