@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"uuid"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -18,6 +19,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchange/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchange/orderbook"
 	"github.com/thrasher-corp/gocryptotrader/exchange/ticker"
+	"github.com/thrasher-corp/gocryptotrader/internal/testing/logtest"
 )
 
 type syncTickerContextExchange struct {
@@ -258,20 +260,20 @@ func TestSyncManagerSyncTicker(t *testing.T) {
 			held, ok := m.tryAcquireExchangeREST("Bitstamp")
 			require.True(t, ok, "an order book sync must take the exchange's only REST call")
 			if tc.freshBatch {
-				m.tickerBatchLastRequested[key.ExchangeAsset{Exchange: "Bitstamp", Asset: asset.Spot}] = time.Now()
+				m.getTickerBatchRefreshGuard(key.ExchangeAsset{Exchange: "Bitstamp", Asset: asset.Spot}).lastRequested = time.Now()
 			}
 			if tc.expiredBatch {
-				m.tickerBatchLastRequested[key.ExchangeAsset{Exchange: "Bitstamp", Asset: asset.Spot}] = time.Now().Add(-2 * time.Minute)
+				m.getTickerBatchRefreshGuard(key.ExchangeAsset{Exchange: "Bitstamp", Asset: asset.Spot}).lastRequested = time.Now().Add(-2 * time.Minute)
 			}
 			c := m.add(key.NewExchangeAssetPair("Bitstamp", asset.Spot, currency.NewBTCUSD()), syncBase{IsUsingREST: true})
 			e := &restTickerSyncExchange{batches: tc.batches, fail: tc.fail, slot: held}
 
-			m.syncTicker(t.Context(), c, e)
+			syncTickerWithin(t, m, c, e)
 			require.Zero(t, e.requests.Load(), "no REST request must be made while the exchange's REST calls are taken")
 			require.Equal(t, tc.updatedWhileTaken, c.trackers[SyncItemTicker].HaveData, "the ticker must only be updated from a fresh batch while the REST calls are taken")
 
 			held.Add(-1)
-			m.syncTicker(t.Context(), c, e)
+			syncTickerWithin(t, m, c, e)
 			assert.Equal(t, tc.requests, e.requests.Load(), "REST requests should be made once a REST call is free")
 			assert.Equal(t, tc.requests, e.requestsHoldingSlot.Load(), "each REST request should hold the exchange's REST call")
 			assert.Equal(t, tc.cacheReads, e.cacheReads.Load(), "the batch cache should be read as expected")
@@ -279,6 +281,8 @@ func TestSyncManagerSyncTicker(t *testing.T) {
 			assert.Zero(t, held.Load(), "every REST call should be released")
 		})
 	}
+
+	testSyncTickerBatchGuard(t)
 }
 
 func TestPrintCurrencyFormat(t *testing.T) {
@@ -337,47 +341,187 @@ func TestPrintTickerSummary(t *testing.T) {
 	}, "REST", common.ErrNotYetImplemented)
 }
 
+// TestPrintOrderbookSummary is not parallel, as it captures the process-wide logger
 func TestPrintOrderbookSummary(t *testing.T) {
-	t.Parallel()
-	var m *SyncManager
-	m.PrintOrderbookSummary(nil, "REST", nil)
-
-	em := NewExchangeManager()
-	exch, err := em.NewExchangeByName("Bitstamp")
-	if err != nil {
-		t.Fatal(err)
+	logged := logtest.Capture(t)
+	silent := func(t *testing.T, m *SyncManager, result *orderbook.Book, err error) {
+		t.Helper()
+		before := len(logged())
+		m.PrintOrderbookSummary(result, "REST", err)
+		assert.Len(t, logged(), before, "PrintOrderbookSummary should not log")
 	}
-	exch.SetDefaults()
-	err = em.Add(exch)
-	require.NoError(t, err)
 
-	m, err = SetupSyncManager(&config.SyncManagerConfig{SynchronizeTrades: true, SynchronizeContinuously: true, FiatDisplayCurrency: currency.USD, PairFormatDisplay: &currency.EMPTYFORMAT}, em, &config.RemoteControlConfig{}, false)
-	assert.NoError(t, err)
+	// The cases on m run in turn, with m changed between some of them, so later cases also cover what earlier calls left
+	// on it
+	var m *SyncManager
+	t.Run("nil manager", func(t *testing.T) { silent(t, m, nil, nil) })
+
+	m = &SyncManager{config: config.SyncManagerConfig{SynchronizeOrderbook: true}}
+	t.Run("stopped", func(t *testing.T) { silent(t, m, &orderbook.Book{}, nil) })
+	t.Run("stopped while logging sync update events", func(t *testing.T) {
+		silent(t, &SyncManager{config: config.SyncManagerConfig{SynchronizeOrderbook: true, LogSyncUpdateEvents: true}}, &orderbook.Book{}, nil)
+	})
 
 	m.started.Store(true)
-	m.PrintOrderbookSummary(&orderbook.Book{
-		Pair: currency.NewPair(currency.AUD, currency.USD),
-	}, "REST", nil)
+	m.config.SynchronizeOrderbook = false
+	t.Run("not synchronising orderbooks", func(t *testing.T) { silent(t, m, &orderbook.Book{}, errors.New("test")) })
 
-	m.fiatDisplayCurrency = currency.USD
-	m.PrintOrderbookSummary(&orderbook.Book{
-		Pair: currency.NewPair(currency.AUD, currency.USD),
-	}, "REST", nil)
+	m.config.SynchronizeOrderbook = true
+	t.Run("not logging sync update events", func(t *testing.T) { silent(t, m, &orderbook.Book{}, nil) })
 
-	m.fiatDisplayCurrency = currency.JPY
-	m.PrintOrderbookSummary(&orderbook.Book{
-		Pair: currency.NewPair(currency.AUD, currency.USD),
-	}, "REST", nil)
+	m.config.LogSyncUpdateEvents = true
+	result := &orderbook.Book{
+		Exchange: "Bitstamp",
+		Pair:     currency.NewBTCUSD(),
+		Asset:    asset.Spot,
+		Bids:     orderbook.Levels{{Price: 100, Amount: 1}, {Price: 99, Amount: 0.5}},
+		Asks:     orderbook.Levels{{Price: 101, Amount: 2}},
+	}
+	for _, tc := range []struct {
+		name   string
+		result *orderbook.Book
+		err    error
+		exp    logtest.Line
+	}{
+		{name: "error without a result", err: errors.New("test"), exp: logtest.Line{Header: "[ERROR]", SubLogger: "ORDERBOOK", Message: "Failed to get REST orderbook. Error: test"}},
+		{name: "not yet implemented", result: result, err: common.ErrNotYetImplemented, exp: logtest.Line{Header: "[WARN]", SubLogger: "ORDERBOOK", Message: "Failed to get REST orderbook for Bitstamp BTCUSD spot. Error: " + common.ErrNotYetImplemented.Error()}},
+		{name: "error with a result", result: result, err: errors.New("test"), exp: logtest.Line{Header: "[ERROR]", SubLogger: "ORDERBOOK", Message: "Failed to get REST orderbook for Bitstamp BTCUSD spot. Error: test"}},
+		{name: "summary", result: result, exp: logtest.Line{Header: "[INFO]", SubLogger: "SYNC", Message: "Bitstamp REST btcusd SPOT ORDERBOOK: Bids len: 2 Amount: 1.500000 BTC. Total value: 149.5 Asks len: 1 Amount: 2.000000 BTC. Total value: 202"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := len(logged())
+			m.PrintOrderbookSummary(tc.result, "REST", tc.err)
+			lines := logged()
+			require.Len(t, lines, before+1, "PrintOrderbookSummary must log one line")
+			assert.Equal(t, tc.exp, lines[before], "PrintOrderbookSummary should log the expected line")
+		})
+	}
+}
 
-	m.PrintOrderbookSummary(&orderbook.Book{
-		Pair: currency.NewPair(currency.AUD, currency.USD),
-	}, "REST", common.ErrNotYetImplemented)
+// TestHandleWebsocketDepth is not parallel, as it captures the process-wide logger
+func TestHandleWebsocketDepth(t *testing.T) {
+	logged := logtest.Capture(t)
+	deploy := func(t *testing.T, p currency.Pair) *orderbook.Depth {
+		t.Helper()
+		snapshot := &orderbook.Book{
+			Exchange:    "Bitstamp",
+			Pair:        p,
+			Asset:       asset.Spot,
+			LastUpdated: time.Now(),
+			Bids:        orderbook.Levels{{Price: 100, Amount: 1}, {Price: 99, Amount: 0.5}},
+			Asks:        orderbook.Levels{{Price: 101, Amount: 2}},
+		}
+		d := orderbook.NewDepth(uuid.NewV4())
+		d.AssignOptions(snapshot)
+		require.NoError(t, d.LoadSnapshot(snapshot), "LoadSnapshot must not error")
+		return d
+	}
+	newSyncer := func(events bool) (*SyncManager, *syncBase) {
+		m := &SyncManager{
+			config:        config.SyncManagerConfig{SynchronizeOrderbook: true, LogSyncUpdateEvents: events},
+			currencyPairs: make(map[key.ExchangeAssetPair]*currencyPairSyncAgent),
+		}
+		m.started.Store(true)
+		m.initSyncStarted.Store(true)
+		tracker := &syncBase{HaveData: true} // already holding data, so the update does not count towards an initial sync
+		agent := &currencyPairSyncAgent{Pair: currency.NewBTCUSDT(), trackers: make([]*syncBase, SyncItemTrade+1), locks: make([]sync.Mutex, SyncItemTrade+1)}
+		agent.trackers[SyncItemOrderbook] = tracker
+		m.currencyPairs[key.NewExchangeAssetPair("Bitstamp", asset.Spot, currency.NewBTCUSDT())] = agent
+		return m, tracker
+	}
 
-	m.PrintOrderbookSummary(&orderbook.Book{
-		Pair: currency.NewPair(currency.AUD, currency.USD),
-	}, "REST", errors.New("test"))
+	t.Run("not running", func(t *testing.T) {
+		before := len(logged())
+		var m *SyncManager
+		assert.NoError(t, m.handleWebsocketDepth("Bitstamp", deploy(t, currency.NewBTCUSDT())), "handleWebsocketDepth should accept a depth without a sync manager")
+		assert.NoError(t, new(SyncManager).handleWebsocketDepth("Bitstamp", deploy(t, currency.NewBTCUSDT())), "handleWebsocketDepth should accept a depth while stopped")
+		assert.Len(t, logged(), before, "handleWebsocketDepth should not log while not running")
+	})
 
-	m.PrintOrderbookSummary(nil, "REST", errors.New("test"))
+	for _, tc := range []struct {
+		name   string
+		adjust func(*SyncManager)
+	}{
+		{name: "configured but stopped", adjust: func(m *SyncManager) { m.started.Store(false) }},
+		{name: "ticker sync only", adjust: func(m *SyncManager) { m.config.SynchronizeOrderbook, m.config.SynchronizeTicker = false, true }},
+		{name: "trade sync only", adjust: func(m *SyncManager) { m.config.SynchronizeOrderbook, m.config.SynchronizeTrades = false, true }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, _ := newSyncer(true)
+			tc.adjust(m)
+			before := len(logged())
+			require.NoError(t, m.handleWebsocketDepth("Bitstamp", deploy(t, currency.NewBTCUSDT())), "handleWebsocketDepth must not error")
+			assert.Len(t, logged(), before, "handleWebsocketDepth should not log the depth")
+		})
+	}
+
+	t.Run("records the update", func(t *testing.T) {
+		m, tracker := newSyncer(false)
+		before := len(logged())
+		require.NoError(t, m.handleWebsocketDepth("Bitstamp", deploy(t, currency.NewBTCUSDT())), "handleWebsocketDepth must not error")
+		assert.True(t, tracker.IsUsingWebsocket, "handleWebsocketDepth should record a websocket orderbook update")
+		assert.False(t, tracker.LastUpdated.IsZero(), "handleWebsocketDepth should record when the orderbook updated")
+		assert.Len(t, logged(), before, "handleWebsocketDepth should not log unless sync update events are logged")
+	})
+
+	t.Run("logs the summary", func(t *testing.T) {
+		m, _ := newSyncer(true)
+		before := len(logged())
+		require.NoError(t, m.handleWebsocketDepth("Bitstamp", deploy(t, currency.NewBTCUSDT())), "handleWebsocketDepth must not error")
+		exp := logtest.Line{Header: "[INFO]", SubLogger: "SYNC", Message: "Bitstamp websocket btcusdt SPOT ORDERBOOK: Bids len: 2 Amount: 1.500000 BTC. Total value: 149.5 Asks len: 1 Amount: 2.000000 BTC. Total value: 202"}
+		assert.Equal(t, []logtest.Line{exp}, logged()[before:], "handleWebsocketDepth should log the depth's summary with its totals")
+	})
+
+	t.Run("untracked pair", func(t *testing.T) {
+		m, _ := newSyncer(true)
+		before := len(logged())
+		err := m.handleWebsocketDepth("Bitstamp", deploy(t, currency.NewBTCUSD()))
+		assert.ErrorIs(t, err, errCouldNotSyncNewData, "handleWebsocketDepth should sync the depth's own pair")
+		assert.Len(t, logged(), before, "handleWebsocketDepth should not log an update it could not record")
+	})
+
+	t.Run("invalid depth", func(t *testing.T) {
+		d := deploy(t, currency.NewBTCUSDT())
+		require.ErrorIs(t, d.Invalidate(nil), orderbook.ErrOrderbookInvalid, "Invalidate must invalidate the depth")
+		var m *SyncManager
+		assert.ErrorIs(t, m.handleWebsocketDepth("Bitstamp", d), orderbook.ErrOrderbookInvalid, "handleWebsocketDepth should return an invalid depth's error")
+	})
+}
+
+// TestLogOrderbookSummary is not parallel, as it captures the process-wide logger
+func TestLogOrderbookSummary(t *testing.T) {
+	logged := logtest.Capture(t)
+	summary := orderbook.DepthSummary{
+		Exchange:   "Bitstamp",
+		Asset:      asset.Spot,
+		BidCount:   2,
+		AskCount:   3,
+		BidsAmount: 1.5,
+		BidsValue:  150,
+		AsksAmount: 2.5,
+		AsksValue:  250,
+	}
+	for _, tc := range []struct {
+		name        string
+		displayFiat currency.Code
+		pair        currency.Pair
+		exp         string
+	}{
+		{name: "crypto quote", pair: currency.NewBTCUSDT(), exp: "Bitstamp websocket btcusdt SPOT ORDERBOOK: Bids len: 2 Amount: 1.500000 BTC. Total value: 150 Asks len: 3 Amount: 2.500000 BTC. Total value: 250"},
+		{name: "quote is the display currency", displayFiat: currency.USD, pair: currency.NewBTCUSD(), exp: "Bitstamp websocket btcusd SPOT ORDERBOOK: Bids len: 2 Amount: 1.500000 BTC. Total value: $150.00000000 Asks len: 3 Amount: 2.500000 BTC. Total value: $250.00000000"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := &SyncManager{fiatDisplayCurrency: tc.displayFiat}
+			m.started.Store(true)
+			before := len(logged())
+			s := summary
+			s.Pair = tc.pair
+			m.logOrderbookSummary(&s, "websocket")
+			lines := logged()
+			require.Len(t, lines, before+1, "logOrderbookSummary must log one line")
+			assert.Equal(t, logtest.Line{Header: "[INFO]", SubLogger: "SYNC", Message: tc.exp}, lines[before], "logOrderbookSummary should log the summary")
+		})
+	}
 }
 
 func TestWaitForInitialSync(t *testing.T) {
@@ -444,6 +588,44 @@ func TestSyncManagerWebsocketUpdate(t *testing.T) {
 	// trades match
 	err = m.WebsocketUpdate("", currency.EMPTYPAIR, asset.Spot, SyncItemTrade, errors.New("test"))
 	require.NoError(t, err)
+
+	t.Run("concurrent add", func(t *testing.T) {
+		t.Parallel()
+		m, err := SetupSyncManager(&config.SyncManagerConfig{
+			SynchronizeTicker:   true,
+			FiatDisplayCurrency: currency.USD,
+			PairFormatDisplay:   &currency.EMPTYFORMAT,
+			TimeoutREST:         time.Second,
+			TimeoutWebsocket:    time.Second,
+		}, &ExchangeManager{}, &config.RemoteControlConfig{}, false)
+		require.NoError(t, err, "SetupSyncManager must not error")
+		m.started.Store(true)
+		m.initSyncStarted.Store(true)
+		m.initSyncCompleted.Store(true)
+
+		pair := currency.NewBTCUSDT()
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			for i := range 200 {
+				p := currency.NewPair(currency.NewCode("BTC"), currency.NewCode("USD"+string(rune('A'+i%26))))
+				m.add(key.NewExchangeAssetPair("Binance", asset.Spot, p), syncBase{IsUsingWebsocket: true})
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			for range 200 {
+				_ = m.WebsocketUpdate("Binance", pair, asset.Spot, SyncItemTicker, nil)
+			}
+		}()
+		finished := make(chan struct{})
+		go func() {
+			wg.Wait()
+			close(finished)
+		}()
+		waitForClose(t, finished, "adds and updates must finish")
+	})
 }
 
 type isolatedRESTSyncExchange struct {
@@ -700,4 +882,467 @@ func TestSyncManagerGetExchangeRESTCounter(t *testing.T) {
 			}
 		})
 	}
+}
+
+type blockingBatchExchange struct {
+	exchange.IBotExchange
+	started     chan struct{}
+	release     chan struct{}
+	startOnce   sync.Once
+	updateCount atomic.Int32
+}
+
+func (b *blockingBatchExchange) SupportsRESTTickerBatchUpdates() bool { return true }
+
+func (b *blockingBatchExchange) UpdateTickers(ctx context.Context, _ asset.Item) error {
+	b.updateCount.Add(1)
+	b.startOnce.Do(func() { close(b.started) })
+	select {
+	case <-b.release:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (b *blockingBatchExchange) GetCachedTicker(currency.Pair, asset.Item) (*ticker.Price, error) {
+	return &ticker.Price{}, nil
+}
+
+func waitForClose(t *testing.T, ch <-chan struct{}, msg string) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(5 * time.Second):
+		require.FailNow(t, msg)
+	}
+}
+
+// syncTickerWithin runs syncTicker and fails the test if it has not returned within waitForClose's bound
+func syncTickerWithin(t *testing.T, m *SyncManager, c *currencyPairSyncAgent, e exchange.IBotExchange) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		m.syncTicker(t.Context(), c, e)
+	}()
+	waitForClose(t, done, "syncTicker must return")
+}
+
+func testSyncTickerBatchGuard(t *testing.T) {
+	t.Helper()
+	em := NewExchangeManager()
+	exch, err := em.NewExchangeByName("Binance")
+	require.NoError(t, err, "NewExchangeByName must not error")
+	exch.SetDefaults()
+
+	newManager := func(t *testing.T, timeoutREST time.Duration) *SyncManager {
+		t.Helper()
+		m, err := SetupSyncManager(&config.SyncManagerConfig{
+			SynchronizeTicker:   true,
+			FiatDisplayCurrency: currency.USD,
+			PairFormatDisplay:   &currency.EMPTYFORMAT,
+			TimeoutREST:         timeoutREST,
+			TimeoutWebsocket:    time.Second,
+		}, em, &config.RemoteControlConfig{}, false)
+		require.NoError(t, err, "SetupSyncManager must not error")
+		m.started.Store(true)
+		m.initSyncCompleted.Store(true)
+		return m
+	}
+	newAgent := func(exchangeName string, a asset.Item, pair currency.Pair) *currencyPairSyncAgent {
+		agent := newCurrencyPairSyncAgent(key.NewExchangeAssetPair(exchangeName, a, pair))
+		agent.trackers[SyncItemTicker] = &syncBase{IsUsingREST: true}
+		return agent
+	}
+	newBatching := func(e exchange.IBotExchange) *blockingBatchExchange {
+		return &blockingBatchExchange{
+			IBotExchange: e,
+			started:      make(chan struct{}),
+			release:      make(chan struct{}),
+		}
+	}
+	syncTicker := func(t *testing.T, m *SyncManager, agent *currencyPairSyncAgent, e exchange.IBotExchange) <-chan struct{} {
+		t.Helper()
+		done := make(chan struct{})
+		go func() {
+			m.syncTicker(t.Context(), agent, e)
+			close(done)
+		}()
+		return done
+	}
+
+	t.Run("a held batch guard does not block manager lookups", func(t *testing.T) {
+		t.Parallel()
+		m := newManager(t, time.Millisecond)
+		batching := newBatching(exch)
+		batchKey := key.ExchangeAsset{Exchange: batching.GetName(), Asset: asset.Spot}
+		heldGuard := m.getTickerBatchRefreshGuard(batchKey)
+		pair := currency.NewBTCUSDT()
+		done := syncTicker(t, m, newAgent(batching.GetName(), asset.Spot, pair), batching)
+		waitForClose(t, batching.started, "batch request must start")
+
+		if heldGuard.mux.TryLock() {
+			heldGuard.mux.Unlock()
+			t.Error("the batch request should hold its refresh guard")
+		}
+
+		looked := make(chan *tickerBatchRefreshGuard, 1)
+		go func() {
+			guard := m.getTickerBatchRefreshGuard(batchKey)
+			m.get(key.NewExchangeAssetPair("Kraken", asset.Spot, pair))
+			looked <- guard
+		}()
+		select {
+		case got := <-looked:
+			assert.Same(t, heldGuard, got, "lookup should return the existing guard while it is held")
+		case <-time.After(5 * time.Second):
+			t.Error("manager lookups should finish while the batch request is in flight")
+		}
+		close(batching.release)
+		waitForClose(t, done, "syncTicker must return once the batch request returns")
+	})
+
+	t.Run("a worker started during the batch request syncs without requesting it again", func(t *testing.T) {
+		t.Parallel()
+		m := newManager(t, time.Minute)
+		batching := newBatching(exch)
+		done1 := syncTicker(t, m, newAgent(batching.GetName(), asset.Spot, currency.NewBTCUSDT()), batching)
+		waitForClose(t, batching.started, "batch request must start")
+		second := newAgent(batching.GetName(), asset.Spot, currency.NewPair(currency.ETH, currency.USDT))
+		done2 := syncTicker(t, m, second, batching)
+
+		close(batching.release)
+		waitForClose(t, done1, "first worker must return once the batch request returns")
+		waitForClose(t, done2, "second worker must return once the batch request returns")
+		assert.True(t, second.trackers[SyncItemTicker].HaveData, "second worker should sync its ticker from the batch cache")
+		assert.Zero(t, second.trackers[SyncItemTicker].NumErrors, "second worker should read the batch cache without error")
+		require.Equal(t, int32(1), batching.updateCount.Load(), "concurrent workers for the same exchange and asset must only send one batch request")
+	})
+
+	t.Run("a worker refused a REST call does not wait for the batch request in flight", func(t *testing.T) {
+		t.Parallel()
+		m := newManager(t, time.Minute)
+		m.config.NumWorkers = 3
+		m.exchangeCount.Store(2)
+		batching := newBatching(exch)
+		done := syncTicker(t, m, newAgent(batching.GetName(), asset.Spot, currency.NewBTCUSDT()), batching)
+		waitForClose(t, batching.started, "batch request must start")
+
+		refused := newAgent(batching.GetName(), asset.Spot, currency.NewPair(currency.ETH, currency.USDT))
+		syncTickerWithin(t, m, refused, batching)
+		assert.False(t, refused.trackers[SyncItemTicker].HaveData, "a refused worker should leave its ticker to a later pass")
+
+		close(batching.release)
+		waitForClose(t, done, "first worker must return once the batch request returns")
+		syncTickerWithin(t, m, refused, batching)
+		assert.True(t, refused.trackers[SyncItemTicker].HaveData, "a later pass should sync the ticker from the batch cache")
+		assert.Zero(t, refused.trackers[SyncItemTicker].NumErrors, "a later pass should read the batch cache without error")
+		assert.Equal(t, int32(1), batching.updateCount.Load(), "one batch request should cover both pairs")
+	})
+
+	kraken, err := em.NewExchangeByName("Kraken")
+	require.NoError(t, err, "NewExchangeByName must not error")
+	kraken.SetDefaults()
+	for _, tc := range []struct {
+		name       string
+		heldAsset  asset.Item
+		other      exchange.IBotExchange
+		otherAsset asset.Item
+	}{
+		{name: "another exchange's batch is requested while one is in flight", heldAsset: asset.Spot, other: kraken, otherAsset: asset.Spot},
+		{name: "another asset's batch is requested while one is in flight", heldAsset: asset.Spot, other: exch, otherAsset: asset.Margin},
+		{name: "another futures asset's batch is requested while one is in flight", heldAsset: asset.USDTMarginedFutures, other: exch, otherAsset: asset.CoinMarginedFutures},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			m := newManager(t, time.Minute)
+			held := newBatching(exch)
+			heldDone := syncTicker(t, m, newAgent(exch.GetName(), tc.heldAsset, currency.NewBTCUSDT()), held)
+			waitForClose(t, held.started, "held batch request must start")
+
+			other := newBatching(tc.other)
+			close(other.release)
+			otherDone := syncTicker(t, m, newAgent(tc.other.GetName(), tc.otherAsset, currency.NewBTCUSDT()), other)
+			waitForClose(t, otherDone, "other batch must not wait for the held one")
+			assert.Equal(t, int32(1), other.updateCount.Load(), "other batch should be requested while the held one is in flight")
+
+			close(held.release)
+			waitForClose(t, heldDone, "held worker must return once its batch request returns")
+			assert.Equal(t, int32(1), held.updateCount.Load(), "held batch should be requested once")
+		})
+	}
+
+	t.Run("a worker queued behind the batch request does not block another exchange's lookup", func(t *testing.T) {
+		t.Parallel()
+		m := newManager(t, time.Minute)
+		batching := newBatching(exch)
+		first := syncTicker(t, m, newAgent(exch.GetName(), asset.Spot, currency.NewBTCUSDT()), batching)
+		waitForClose(t, batching.started, "batch request must start")
+		second := syncTicker(t, m, newAgent(exch.GetName(), asset.Spot, currency.NewPair(currency.ETH, currency.USDT)), batching)
+		// Gives the second worker time to queue behind the batch request.
+		time.Sleep(20 * time.Millisecond)
+
+		looked := make(chan struct{})
+		go func() {
+			m.get(key.NewExchangeAssetPair("Kraken", asset.Spot, currency.NewBTCUSDT()))
+			close(looked)
+		}()
+		waitForClose(t, looked, "another exchange's lookup must not wait for a worker queued behind the batch request")
+		close(batching.release)
+		waitForClose(t, first, "first worker must return once the batch request returns")
+		waitForClose(t, second, "second worker must return once the batch request returns")
+	})
+
+	t.Run("later workers read the batch cache and release its lock", func(t *testing.T) {
+		t.Parallel()
+		m := newManager(t, time.Minute)
+		// Far below the REST timeout, so a stamp compared with the websocket timeout would expire at once.
+		m.config.TimeoutWebsocket = time.Nanosecond
+		batching := newBatching(exch)
+		close(batching.release)
+		for _, pair := range []currency.Pair{currency.NewBTCUSDT(), currency.NewPair(currency.ETH, currency.USDT), currency.NewPair(currency.LTC, currency.USDT)} {
+			agent := newAgent(exch.GetName(), asset.Spot, pair)
+			waitForClose(t, syncTicker(t, m, agent, batching), "syncTicker must return")
+			assert.Truef(t, agent.trackers[SyncItemTicker].HaveData, "%s ticker should be synced", pair)
+			assert.Zerof(t, agent.trackers[SyncItemTicker].NumErrors, "%s ticker should sync without error", pair)
+		}
+		assert.Equal(t, int32(1), batching.updateCount.Load(), "later workers should read the batch cache")
+	})
+
+	for _, tc := range []struct {
+		name         string
+		updateErr    error
+		cacheErr     error
+		cancelFirst  bool
+		cacheErrored bool
+	}{
+		{name: "a failed batch request releases its lock and counts as requested", updateErr: errors.New("batch request failed")},
+		{name: "a failed cache read releases the batch lock and counts as requested", cacheErr: ticker.ErrTickerNotFound, cacheErrored: true},
+		{name: "a cancelled worker releases the batch lock and counts as requested", cancelFirst: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			m := newManager(t, time.Minute)
+			var requests atomic.Int32
+			failing := &batchTickerFuncExchange{IBotExchange: exch, cacheErr: tc.cacheErr, updateTickers: func(ctx context.Context) error {
+				requests.Add(1)
+				if tc.updateErr != nil {
+					return tc.updateErr
+				}
+				return ctx.Err()
+			}}
+			for i, pair := range []currency.Pair{currency.NewBTCUSDT(), currency.NewPair(currency.ETH, currency.USDT), currency.NewPair(currency.LTC, currency.USDT)} {
+				ctx, cancel := context.WithCancel(t.Context())
+				if i == 0 && tc.cancelFirst {
+					cancel()
+				}
+				agent := newAgent(exch.GetName(), asset.Spot, pair)
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					m.syncTicker(ctx, agent, failing)
+				}()
+				waitForClose(t, done, "syncTicker must return")
+				cancel()
+				assert.Truef(t, agent.trackers[SyncItemTicker].HaveData, "%s ticker sync should be recorded", pair)
+				wantErrors := 0
+				if i == 0 || tc.cacheErrored {
+					wantErrors = 1
+				}
+				assert.Equalf(t, wantErrors, agent.trackers[SyncItemTicker].NumErrors, "%s ticker should record %d errors", pair, wantErrors)
+			}
+			assert.Equal(t, int32(1), requests.Load(), "batch should not be requested again within the REST timeout")
+		})
+	}
+
+	t.Run("a batch older than the REST timeout is requested again after cache reads", func(t *testing.T) {
+		t.Parallel()
+		m := newManager(t, 100*time.Millisecond)
+		batching := newBatching(exch)
+		close(batching.release)
+		for i, pair := range []currency.Pair{currency.NewBTCUSDT(), currency.NewPair(currency.ETH, currency.USDT), currency.NewPair(currency.LTC, currency.USDT)} {
+			if i > 0 {
+				time.Sleep(60 * time.Millisecond)
+			}
+			waitForClose(t, syncTicker(t, m, newAgent(exch.GetName(), asset.Spot, pair), batching), "syncTicker must return")
+		}
+		assert.GreaterOrEqual(t, batching.updateCount.Load(), int32(2), "batch should be requested again once older than the REST timeout")
+	})
+
+	contended := []currency.Code{currency.BTC, currency.ETH, currency.LTC, currency.XRP, currency.BCH, currency.ADA, currency.DOT, currency.SOL, currency.DOGE, currency.TRX, currency.LINK, currency.UNI, currency.ATOM, currency.XLM, currency.ETC, currency.FIL}
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{name: "a batch is not requested again within the REST timeout of its last return"},
+		{name: "a failed batch is not requested again within the REST timeout of its last return", err: errors.New("batch request failed")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			const timeoutREST = 250 * time.Microsecond
+			m := newManager(t, timeoutREST)
+			epoch := time.Now()
+			var requests, inFlight, overlapping, early atomic.Int32
+			var lastReturn atomic.Int64
+			slow := &batchTickerFuncExchange{IBotExchange: exch, updateTickers: func(context.Context) error {
+				requests.Add(1)
+				if inFlight.Add(1) > 1 {
+					overlapping.Add(1)
+				}
+				defer inFlight.Add(-1)
+				if last := lastReturn.Load(); last != 0 && time.Since(epoch)-time.Duration(last) <= timeoutREST {
+					early.Add(1)
+				}
+				// Holding each request lets other workers find the batch due and queue behind it.
+				time.Sleep(2 * time.Millisecond)
+				lastReturn.Store(int64(time.Since(epoch)))
+				return tc.err
+			}}
+			deadline := time.Now().Add(time.Second)
+			var wg sync.WaitGroup
+			for _, base := range contended {
+				agent := newAgent(exch.GetName(), asset.Spot, currency.NewPair(base, currency.USDT))
+				wg.Go(func() {
+					for requests.Load() < 20 && time.Now().Before(deadline) {
+						m.syncTicker(t.Context(), agent, slow)
+					}
+				})
+			}
+			finished := make(chan struct{})
+			go func() {
+				wg.Wait()
+				close(finished)
+			}()
+			// Each queued worker still takes the batch lock once after the deadline, so a slow scheduler can need longer than the usual bound to drain them.
+			select {
+			case <-finished:
+			case <-time.After(20 * time.Second):
+				require.FailNow(t, "workers must return")
+			}
+			assert.Zero(t, overlapping.Load(), "batch requests should not overlap")
+			assert.Zero(t, early.Load(), "batch should not be requested again within the REST timeout of its last return")
+		})
+	}
+
+	t.Run("a websocket update waiting on the pair leaves the batch path free", func(t *testing.T) {
+		t.Parallel()
+		m := newManager(t, time.Minute)
+		m.initSyncStarted.Store(true)
+		pair := currency.NewBTCUSDT()
+		agent := m.add(key.NewExchangeAssetPair(exch.GetName(), asset.Spot, pair), syncBase{IsUsingREST: true})
+		entered, gate := make(chan struct{}), make(chan struct{})
+		var opened sync.Once
+		openGate := func() { opened.Do(func() { close(gate) }) }
+		t.Cleanup(openGate)
+		gated := &batchTickerFuncExchange{IBotExchange: exch, entered: entered, gate: gate, updateTickers: func(context.Context) error { return nil }}
+		done := syncTicker(t, m, agent, gated)
+		waitForClose(t, entered, "syncTicker must reach the batch path holding the pair's lock")
+		updated := make(chan error, 1)
+		go func() {
+			updated <- m.WebsocketUpdate(exch.GetName(), pair, asset.Spot, SyncItemTicker, nil)
+		}()
+		// Gives the update time to reach the pair's lock before the worker moves on to the batch refresh guard.
+		time.Sleep(20 * time.Millisecond)
+		openGate()
+		waitForClose(t, done, "syncTicker must return while a websocket update waits on its pair")
+		select {
+		case err := <-updated:
+			assert.NoError(t, err, "WebsocketUpdate should not error for a registered pair")
+		case <-time.After(5 * time.Second):
+			require.FailNow(t, "WebsocketUpdate must return once the worker releases the pair")
+		}
+	})
+}
+
+type batchTickerFuncExchange struct {
+	exchange.IBotExchange
+	updateTickers func(context.Context) error
+	cacheErr      error
+	entered, gate chan struct{}
+	enter         sync.Once
+}
+
+func (b *batchTickerFuncExchange) SupportsRESTTickerBatchUpdates() bool {
+	if b.gate != nil {
+		b.enter.Do(func() { close(b.entered) })
+		<-b.gate
+	}
+	return true
+}
+
+func (b *batchTickerFuncExchange) UpdateTickers(ctx context.Context, _ asset.Item) error {
+	return b.updateTickers(ctx)
+}
+
+func (b *batchTickerFuncExchange) GetCachedTicker(currency.Pair, asset.Item) (*ticker.Price, error) {
+	if b.cacheErr != nil {
+		return nil, b.cacheErr
+	}
+	return &ticker.Price{}, nil
+}
+
+func TestSyncManagerGetTickerBatchRefreshGuard(t *testing.T) {
+	t.Parallel()
+	spot := key.ExchangeAsset{Exchange: "Binance", Asset: asset.Spot}
+	for _, tc := range []struct {
+		name  string
+		other key.ExchangeAsset
+		same  bool
+	}{
+		{name: "same exchange and asset", other: spot, same: true},
+		{name: "another exchange", other: key.ExchangeAsset{Exchange: "Kraken", Asset: asset.Spot}},
+		{name: "another asset", other: key.ExchangeAsset{Exchange: "Binance", Asset: asset.Margin}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			m := &SyncManager{tickerBatchRefreshGuards: map[key.ExchangeAsset]*tickerBatchRefreshGuard{}}
+			var first, second, again *tickerBatchRefreshGuard
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				first = m.getTickerBatchRefreshGuard(spot)
+				second = m.getTickerBatchRefreshGuard(tc.other)
+				again = m.getTickerBatchRefreshGuard(spot)
+			}()
+			waitForClose(t, done, "getTickerBatchRefreshGuard must return")
+			require.NotNil(t, first, "getTickerBatchRefreshGuard must return a guard when none is stored")
+			require.NotNil(t, second, "getTickerBatchRefreshGuard must return a guard for every exchange and asset")
+			if tc.same {
+				assert.Same(t, first, second, "getTickerBatchRefreshGuard should return the stored guard")
+			} else {
+				assert.NotSame(t, first, second, "getTickerBatchRefreshGuard should keep each exchange and asset apart")
+			}
+			assert.Same(t, first, again, "getTickerBatchRefreshGuard should keep a guard once another is stored")
+		})
+	}
+
+	t.Run("concurrent first callers share one guard", func(t *testing.T) {
+		t.Parallel()
+		for round := range 64 {
+			m := &SyncManager{tickerBatchRefreshGuards: map[key.ExchangeAsset]*tickerBatchRefreshGuard{}}
+			guards := make([]*tickerBatchRefreshGuard, 16)
+			start := make(chan struct{})
+			var wg sync.WaitGroup
+			for i := range guards {
+				wg.Go(func() {
+					<-start
+					guards[i] = m.getTickerBatchRefreshGuard(spot)
+				})
+			}
+			close(start)
+			finished := make(chan struct{})
+			go func() {
+				wg.Wait()
+				close(finished)
+			}()
+			waitForClose(t, finished, "getTickerBatchRefreshGuard must return")
+			require.NotNilf(t, guards[0], "round %d must return a guard", round)
+			for i := range guards {
+				if !assert.Samef(t, guards[0], guards[i], "round %d caller %d should share the first caller's guard", round, i) {
+					return
+				}
+			}
+		}
+	})
 }

@@ -16,6 +16,7 @@ config
 currency
 dispatch
 encoding/json
+engine
 exchange/alert
 exchange/currencystate
 exchange/order
@@ -23,6 +24,8 @@ exchange/order/limits
 exchange/orderbook
 exchange/request
 exchange/sharedtestvalues
+exchange/ticker
+exchange/websocket
 exchange/websocket/orderbookmanager
 exchanges/binance
 exchanges/gate
