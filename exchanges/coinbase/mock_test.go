@@ -254,8 +254,11 @@ type captureServer struct {
 // startCaptureServer starts the captureServer on first use. The exchanges whose requests a test captures need a server
 // of their own, as the client for the shared one is installed in each exchange, where a test cannot wrap it
 var startCaptureServer = sync.OnceValues(func() (*captureServer, error) {
-	serverURL, client, err := mock.NewVCRServer("testdata/http.json")
-	return &captureServer{url: serverURL, client: client}, err
+	server, err := mock.NewVCRServer("testdata/http.json")
+	if err != nil {
+		return nil, err
+	}
+	return &captureServer{url: server.URL, client: server.Client()}, nil
 })
 
 // captureTransport keeps each request it sends on to next as "METHOD /path?query", so a case can check it sent the
