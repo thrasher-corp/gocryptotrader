@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 
 	talib "ta-lib.github.io/go"
 )
@@ -386,8 +387,8 @@ func (k *Item) GetOnBalanceVolume() ([]float64, error) {
 	return k.GetOHLC().GetOnBalanceVolume()
 }
 
-// GetOnBalanceVolume returns On Balance Volume, which starts at the first
-// candle's volume.
+// GetOnBalanceVolume returns On Balance Volume, which starts at zero on the
+// first candle.
 func (o *OHLC) GetOnBalanceVolume() ([]float64, error) {
 	if o == nil {
 		return nil, fmt.Errorf("get on balance volume %w", errNilOHLC)
@@ -401,8 +402,10 @@ func (o *OHLC) GetOnBalanceVolume() ([]float64, error) {
 	if len(o.Volume) != len(o.Close) {
 		return nil, fmt.Errorf("get on balance volume %w", errInvalidDataSetLengths)
 	}
-	out := make([]float64, len(o.Close))
-	r, err := ta.OBV(0, len(o.Close)-1, o.Close, o.Volume, out)
+	// TA-Lib starts at the first candle's volume, so give that candle none
+	out := slices.Clone(o.Volume)
+	out[0] = 0
+	r, err := ta.OBV(0, len(o.Close)-1, o.Close, out, out)
 	if err != nil {
 		return nil, fmt.Errorf("get on balance volume: %w", err)
 	}

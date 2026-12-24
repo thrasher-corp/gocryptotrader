@@ -710,7 +710,15 @@ func TestGetOnBalanceVolume(t *testing.T) {
 		t.Parallel()
 		got, err := (&OHLC{Close: []float64{10, 11, 10, 10}, Volume: []float64{5, 3, 2, 4}}).GetOnBalanceVolume()
 		require.NoError(t, err, "GetOnBalanceVolume must not error")
-		assert.InDeltaSlice(t, []float64{5, 8, 6, 6}, got, 1e-12, "GetOnBalanceVolume should start at the first volume, add on a rise, subtract on a fall and hold on an equal close")
+		assert.InDeltaSlice(t, []float64{0, 3, 1, 1}, got, 1e-12, "GetOnBalanceVolume should start at zero, add on a rise, subtract on a fall and hold on an equal close")
+	})
+
+	t.Run("volumes are left as they were", func(t *testing.T) {
+		t.Parallel()
+		ohlc := &OHLC{Close: []float64{10, 11, 10}, Volume: []float64{5, 3, 2}}
+		_, err := ohlc.GetOnBalanceVolume()
+		require.NoError(t, err, "GetOnBalanceVolume must not error")
+		assert.Equal(t, []float64{5, 3, 2}, ohlc.Volume, "GetOnBalanceVolume should not change the volumes it reads")
 	})
 }
 
