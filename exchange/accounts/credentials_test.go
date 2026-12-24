@@ -126,17 +126,12 @@ func TestGetInternal(t *testing.T) {
 func TestString(t *testing.T) {
 	t.Parallel()
 	creds := Credentials{}
-	if s := creds.String(); s != "Key:[...] SubAccount:[] ClientID:[]" {
-		t.Fatal("unexpected value")
-	}
+	assert.Equal(t, "Key:[...] SubAccount:[] ClientID:[]", creds.String(), "String should describe unset credentials")
 
 	creds.Key = "12345678910111234"
 	creds.SubAccount = "sub"
 	creds.ClientID = "client"
-
-	if s := creds.String(); s != "Key:[1234567891011123...] SubAccount:[sub] ClientID:[client]" {
-		t.Fatal("unexpected value")
-	}
+	assert.Equal(t, "Key:[1234567891011123...] SubAccount:[sub] ClientID:[REDACTED]", creds.String(), "String should only show that a client ID is set")
 }
 
 func TestCredentialsEqual(t *testing.T) {
