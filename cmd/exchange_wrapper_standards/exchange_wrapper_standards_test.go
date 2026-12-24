@@ -629,6 +629,7 @@ var acceptableErrors = []error{
 	asset.ErrNotSupported,                // Shows that valid and invalid asset types are handled
 	request.ErrAuthRequestFailed,         // We must set authenticated requests properly in order to understand and better handle auth failures
 	order.ErrUnsupportedOrderType,        // Should be returned if an ordertype like ANY is requested and the implementation knows to throw this specific error
+	order.ErrUnsupportedTimeInForce,      // Should be returned if the exchange has no equivalent of the requested time in force
 	currency.ErrCurrencyPairEmpty,        // Demonstrates handling of EMPTYPAIR scenario and returns the correct error
 	currency.ErrCurrencyNotSupported,     // Ensures a standard error is used for when a particular currency/pair is not supported by an exchange
 	currency.ErrCurrencyNotFound,         // Semi-randomly selected currency pairs may not be found at an endpoint, so long as this is returned it is okay

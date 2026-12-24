@@ -31,6 +31,8 @@ const (
 	tradeBaseURL = "https://www.bithumb.com/react/trade/order/"
 
 	noError = "0000"
+	// noOpenOrders is the message of the error Bithumb sends in place of an empty order list
+	noOpenOrders = "거래 진행중인 내역이 존재하지 않습니다."
 
 	publicTicker             = "/public/ticker/"
 	publicOrderBook          = "/public/orderbook/"
@@ -361,8 +363,11 @@ func (e *Exchange) GetOrders(ctx context.Context, orderID, transactionType strin
 		params.Set("after", after.Format(time.DateTime))
 	}
 
-	return response,
-		e.SendAuthenticatedHTTPRequest(ctx, exchange.RestSpot, privateOrders, params, &response)
+	err := e.SendAuthenticatedHTTPRequest(ctx, exchange.RestSpot, privateOrders, params, &response)
+	if errors.Is(err, errNoOpenOrders) {
+		return response, nil
+	}
+	return response, err
 }
 
 // GetUserTransactions returns customer transactions
@@ -388,25 +393,25 @@ func (e *Exchange) GetUserTransactions(ctx context.Context, offset, count, searc
 	return response, e.SendAuthenticatedHTTPRequest(ctx, exchange.RestSpot, privateUserTrans, params, &response)
 }
 
-// PlaceTrade executes a trade order
+// PlaceTrade places a limit order
 //
-// orderCurrency: BTC, ETH, DASH, LTC, ETC, XRP, BCH, XMR, ZEC, QTUM, BTG, EOS
-// (default value: BTC)
+// pair: the coin to trade and the currency to trade it for
 // transactionType: Transaction type(bid : purchase, ask : sales)
 // units: Order quantity
-// price: Transaction amount per currency
-func (e *Exchange) PlaceTrade(ctx context.Context, orderCurrency, transactionType string, units float64, price int64) (OrderPlace, error) {
-	response := OrderPlace{}
-
-	params := url.Values{}
-	params.Set("order_currency", strings.ToUpper(orderCurrency))
-	params.Set("payment_currency", "KRW")
-	params.Set("type", strings.ToUpper(transactionType))
-	params.Set("units", strconv.FormatFloat(units, 'f', -1, 64))
-	params.Set("price", strconv.FormatInt(price, 10))
-
-	return response,
-		e.SendAuthenticatedHTTPRequest(ctx, exchange.RestSpot, privatePlaceTrade, params, &response)
+// price: Price of one coin, which Bithumb documents as an integer although many of its coins trade at fractions of a won
+func (e *Exchange) PlaceTrade(ctx context.Context, pair currency.Pair, transactionType string, units, price float64) (*PlaceTradeResponse, error) {
+	params := url.Values{
+		"order_currency":   {pair.Base.Upper().String()},
+		"payment_currency": {pair.Quote.Upper().String()},
+		"type":             {transactionType},
+		"units":            {strconv.FormatFloat(units, 'f', -1, 64)},
+		"price":            {strconv.FormatFloat(price, 'f', -1, 64)},
+	}
+	resp := new(PlaceTradeResponse)
+	if err := e.SendAuthenticatedHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, privatePlaceTrade, params, resp); err != nil {
+		return nil, err
+	}
+	return resp, nil
 }
 
 // GetOrderDetails returns specific order details
@@ -427,21 +432,23 @@ func (e *Exchange) GetOrderDetails(ctx context.Context, orderID, transactionType
 		e.SendAuthenticatedHTTPRequest(ctx, exchange.RestSpot, privateOrderDetail, params, &response)
 }
 
-// CancelTrade cancels a customer purchase/sales transaction
-// transactionType: Transaction type(bid : purchase, ask : sales)
+// CancelTrade cancels an order
+//
+// pair: the coin the order trades and the currency it trades it for
+// transactionType: Transaction type(bid : purchase, ask : sales), which may be empty
 // orderID: Order number registered for purchase/sales
-// ccy: BTC, ETH, DASH, LTC, ETC, XRP, BCH, XMR, ZEC, QTUM, BTG, EOS
-// (default value: BTC)
-func (e *Exchange) CancelTrade(ctx context.Context, transactionType, orderID, ccy string) (ActionStatus, error) {
+func (e *Exchange) CancelTrade(ctx context.Context, pair currency.Pair, transactionType, orderID string) (ActionStatus, error) {
+	params := url.Values{
+		"order_id":         {orderID},
+		"order_currency":   {pair.Base.Upper().String()},
+		"payment_currency": {pair.Quote.Upper().String()},
+	}
+	if transactionType != "" {
+		params.Set("type", transactionType)
+	}
 	response := ActionStatus{}
-
-	params := url.Values{}
-	params.Set("order_id", strings.ToUpper(orderID))
-	params.Set("type", strings.ToUpper(transactionType))
-	params.Set("currency", strings.ToUpper(ccy))
-
 	return response,
-		e.SendAuthenticatedHTTPRequest(ctx, exchange.RestSpot, privateCancelTrade, nil, &response)
+		e.SendAuthenticatedHTTPRequest(ctx, exchange.RestSpot, privateCancelTrade, params, &response)
 }
 
 // WithdrawCrypto withdraws a customer currency to an address
@@ -507,7 +514,7 @@ func (e *Exchange) MarketBuyOrder(ctx context.Context, pair currency.Pair, units
 	params.Set("units", strconv.FormatFloat(units, 'f', -1, 64))
 
 	return response,
-		e.SendAuthenticatedHTTPRequest(ctx, exchange.RestSpot, privateMarketBuy, params, &response)
+		e.SendAuthenticatedHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, privateMarketBuy, params, &response)
 }
 
 // MarketSellOrder initiates a sell order through available order books
@@ -524,7 +531,7 @@ func (e *Exchange) MarketSellOrder(ctx context.Context, pair currency.Pair, unit
 	params.Set("units", strconv.FormatFloat(units, 'f', -1, 64))
 
 	return response,
-		e.SendAuthenticatedHTTPRequest(ctx, exchange.RestSpot, privateMarketSell, params, &response)
+		e.SendAuthenticatedHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, privateMarketSell, params, &response)
 }
 
 // SendHTTPRequest sends an unauthenticated HTTP request
@@ -606,6 +613,9 @@ func (e *Exchange) SendAuthenticatedHTTPRequest(ctx context.Context, ep exchange
 	err = json.Unmarshal(intermediary, &errCapture)
 	if err == nil {
 		if errCapture.Status != "" && errCapture.Status != noError {
+			if errCapture.Message == noOpenOrders {
+				return errNoOpenOrders
+			}
 			return fmt.Errorf("sendAuthenticatedAPIRequest error code: %s message:%s",
 				errCapture.Status,
 				errCode[errCapture.Status])

@@ -396,8 +396,8 @@ func (e *Exchange) parseOrderContainer(oContainer *wsOrderContainer) (*order.Det
 	if err != nil {
 		return nil, err
 	}
-	if oContainer.Status[0] != "OK" {
-		return nil, fmt.Errorf("%s - Order rejected: %v", e.Name, oContainer.Status)
+	if err := checkStatus(oContainer.Status); err != nil {
+		return nil, fmt.Errorf("%s - Order rejected: %w", e.Name, err)
 	}
 	if len(oContainer.Reasons) > 0 {
 		return nil, fmt.Errorf("%s - Order rejected: %v", e.Name, oContainer.Reasons)
@@ -700,8 +700,8 @@ func (e *Exchange) wsGetAccountBalance(ctx context.Context) (*UserBalance, error
 	if err != nil {
 		return nil, err
 	}
-	if response.Status[0] != "OK" {
-		return &response, fmt.Errorf("%v get account balance failed", e.Name)
+	if err := checkStatus(response.Status); err != nil {
+		return &response, fmt.Errorf("%v get account balance failed: %w", e.Name, err)
 	}
 	return &response, nil
 }
@@ -814,10 +814,8 @@ func (e *Exchange) wsGetOpenOrders(ctx context.Context, curr string) (*WsUserOpe
 	if err != nil {
 		return response, err
 	}
-	if response.Status[0] != "OK" {
-		return response, fmt.Errorf("%v get open orders failed for currency %v",
-			e.Name,
-			curr)
+	if err := checkStatus(response.Status); err != nil {
+		return response, fmt.Errorf("%v get open orders failed for currency %v: %w", e.Name, curr, err)
 	}
 	return response, nil
 }
@@ -847,22 +845,22 @@ func (e *Exchange) wsCancelOrder(ctx context.Context, cancellation *WsCancelOrde
 	if err != nil {
 		return response, err
 	}
-	if response.Status[0] != "OK" {
-		return response, fmt.Errorf("%v order cancellation failed for currency %v and orderID %v, message %v",
+	if err := checkStatus(response.Status); err != nil {
+		return response, fmt.Errorf("%v order cancellation failed for currency %v and orderID %v, message %w",
 			e.Name,
 			cancellation.Currency,
 			cancellation.OrderID,
-			response.Status[0])
+			err)
 	}
 	return response, nil
 }
 
 func (e *Exchange) wsCancelOrders(ctx context.Context, cancellations []WsCancelOrderParameters) (*CancelOrdersResponse, error) {
+	if !e.Websocket.CanUseAuthenticatedEndpoints() {
+		return nil, fmt.Errorf("%v not authorised to cancel orders", e.Name)
+	}
 	var err error
 	var response *CancelOrdersResponse
-	if !e.Websocket.CanUseAuthenticatedEndpoints() {
-		return nil, err
-	}
 	var cancelOrderRequest WsCancelOrdersRequest
 	for i := range cancellations {
 		var curr currency.Pair
@@ -888,7 +886,10 @@ func (e *Exchange) wsCancelOrders(ctx context.Context, cancellations []WsCancelO
 	if err != nil {
 		return response, err
 	}
-	return response, err
+	if err := checkStatus(response.Status); err != nil {
+		return response, fmt.Errorf("%v order cancellations failed: %w", e.Name, err)
+	}
+	return response, nil
 }
 
 func (e *Exchange) wsGetTradeHistory(ctx context.Context, p currency.Pair, start, limit int64) (*WsTradeHistoryResponse, error) {
@@ -918,8 +919,8 @@ func (e *Exchange) wsGetTradeHistory(ctx context.Context, p currency.Pair, start
 	if err != nil {
 		return response, err
 	}
-	if response.Status[0] != "OK" {
-		return response, fmt.Errorf("%v get trade history failed for %v", e.Name, req)
+	if err := checkStatus(response.Status); err != nil {
+		return response, fmt.Errorf("%v get trade history failed for %v: %w", e.Name, req, err)
 	}
 	return response, nil
 }

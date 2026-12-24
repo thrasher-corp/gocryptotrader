@@ -1,11 +1,16 @@
 package bithumb
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
+	"slices"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -200,12 +205,128 @@ func TestGetLastTransaction(t *testing.T) {
 	require.NoError(t, err, "GetLastTransaction must not error")
 }
 
+// newMockExchange returns an exchange whose authenticated requests are answered by reply, and the parameters it has sent
+func newMockExchange(t *testing.T, reply func(params url.Values) string) (ex *Exchange, sent func() []url.Values) {
+	t.Helper()
+	var mu sync.Mutex
+	var requests []url.Values
+	server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !assert.NoError(t, r.ParseForm(), "request parameters should parse") {
+			return
+		}
+		assert.Equal(t, r.URL.Path, r.PostForm.Get("endpoint"), "signed endpoint should be the requested path")
+		mu.Lock()
+		requests = append(requests, r.PostForm)
+		mu.Unlock()
+		_, err := w.Write([]byte(reply(r.PostForm)))
+		assert.NoError(t, err, "writing the reply should not error")
+	}))
+	ex = new(Exchange)
+	require.NoError(t, testexch.Setup(ex), "Setup must not error")
+	ex.SkipAuthCheck = true
+	ex.SetCredentials(&accounts.Credentials{Key: "mock-key", Secret: "mock-secret"})
+	require.NoError(t, ex.DisableRateLimiter(), "DisableRateLimiter must not error")
+	require.NoError(t, ex.SetHTTPClient(server.Client()), "SetHTTPClient must not error")
+	require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestSpot.String(), server.URL), "SetRunningURL must not error")
+	return ex, func() []url.Values {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(requests)
+	}
+}
+
+// mockOrder returns an order as Bithumb documents it in its order list
+func mockOrder(orderCurrency, orderID, transactionType string) string {
+	return `{"order_currency":"` + orderCurrency + `","payment_currency":"KRW","order_id":"` + orderID + `","order_date":"1571728739360570","type":"` + transactionType + `","units":"5.0","units_remaining":"3.0","price":"501000","stp_type":"cancel_taker"}`
+}
+
+func TestOrderDataIsOpen(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		status string
+		exp    bool
+	}{
+		{name: "no status", exp: true},
+		{name: "placed", status: "placed", exp: true},
+		{name: "any other status", status: "completed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			o := OrderData{Status: tc.status}
+			assert.Equal(t, tc.exp, o.isOpen(), "isOpen should report whether the order is waiting to trade")
+		})
+	}
+}
+
+func TestSendAuthenticatedHTTPRequest(t *testing.T) {
+	t.Parallel()
+
+	t.Run("no open orders", func(t *testing.T) {
+		t.Parallel()
+		ex, _ := newMockExchange(t, func(url.Values) string {
+			return `{"status":"5600","message":"거래 진행중인 내역이 존재하지 않습니다."}`
+		})
+		err := ex.SendAuthenticatedHTTPRequest(t.Context(), exchange.RestSpot, privateOrders, nil, new(Orders))
+		require.ErrorIs(t, err, errNoOpenOrders, "SendAuthenticatedHTTPRequest must recognise the message")
+	})
+
+	t.Run("another message with the same code", func(t *testing.T) {
+		t.Parallel()
+		ex, _ := newMockExchange(t, func(url.Values) string {
+			return `{"status":"5600","message":"주문이 취소되었습니다."}`
+		})
+		err := ex.SendAuthenticatedHTTPRequest(t.Context(), exchange.RestSpot, privateOrders, nil, new(Orders))
+		require.EqualError(t, err, "sendAuthenticatedAPIRequest error code: 5600 message:"+errCode["5600"], "SendAuthenticatedHTTPRequest must return Bithumb's error")
+	})
+
+	t.Run("live API", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
+
+		var resp Account
+		err := e.SendAuthenticatedHTTPRequest(t.Context(), exchange.RestSpot, privateAccInfo, url.Values{"order_currency": {testPair.Base.String()}}, &resp)
+		require.NoError(t, err, "SendAuthenticatedHTTPRequest must not error")
+		assert.Equal(t, noError, resp.Status, "Status should be correct")
+	})
+}
+
 func TestGetOrders(t *testing.T) {
 	t.Parallel()
-	sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
 
-	_, err := e.GetOrders(t.Context(), "1337", order.Bid.Lower(), 100, time.Time{}, testPair.Base, testPair.Quote)
-	require.NoError(t, err, "GetOrders must not error")
+	for _, tc := range []struct {
+		name  string
+		reply string
+		ids   []string
+		err   string
+	}{
+		{name: "open orders", reply: `{"status":"0000","data":[` + mockOrder("BTC", "C1", "bid") + `,` + mockOrder("BTC", "C2", "ask") + `]}`, ids: []string{"C1", "C2"}},
+		{name: "no open orders", reply: `{"status":"5600","message":"거래 진행중인 내역이 존재하지 않습니다."}`},
+		{name: "refused request", reply: `{"status":"5300","message":"Invalid Apikey"}`, err: "sendAuthenticatedAPIRequest error code: 5300 message:Invalid Apikey"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex, _ := newMockExchange(t, func(url.Values) string { return tc.reply })
+			resp, err := ex.GetOrders(t.Context(), "", "", 0, time.Time{}, testPair.Base, testPair.Quote)
+			if tc.err != "" {
+				require.EqualError(t, err, tc.err, "GetOrders must return Bithumb's error")
+				return
+			}
+			require.NoError(t, err, "GetOrders must not error")
+			require.Len(t, resp.Data, len(tc.ids), "every listed order must be returned")
+			for i := range tc.ids {
+				assert.Equal(t, tc.ids[i], resp.Data[i].OrderID, "order ID should be correct")
+			}
+		})
+	}
+
+	t.Run("live API", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
+
+		_, err := e.GetOrders(t.Context(), "1337", order.Bid.Lower(), 100, time.Time{}, testPair.Base, testPair.Quote)
+		require.NoError(t, err, "GetOrders must not error")
+	})
 }
 
 func TestGetUserTransactions(t *testing.T) {
@@ -218,10 +339,23 @@ func TestGetUserTransactions(t *testing.T) {
 
 func TestPlaceTrade(t *testing.T) {
 	t.Parallel()
-	sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
 
-	_, err := e.PlaceTrade(t.Context(), testPair.Base.String(), order.Bid.Lower(), 0, 0)
-	require.NoError(t, err, "PlaceTrade must not error")
+	t.Run("pair quoted in BTC", func(t *testing.T) {
+		t.Parallel()
+		ex, sent := newMockExchange(t, func(url.Values) string { return `{"status":"0000","order_id":"C0101000007408440032"}` })
+		resp, err := ex.PlaceTrade(t.Context(), currency.NewPair(currency.ETH, currency.BTC), order.Ask.Lower(), 0.5, 0.032475)
+		require.NoError(t, err, "PlaceTrade must not error")
+		assert.Equal(t, &PlaceTradeResponse{Status: "0000", OrderID: "C0101000007408440032"}, resp, "the reply should be decoded")
+		assert.Equal(t, []url.Values{{"endpoint": {"/trade/place"}, "order_currency": {"ETH"}, "payment_currency": {"BTC"}, "type": {"ask"}, "units": {"0.5"}, "price": {"0.032475"}}}, sent(), "the pair's own currencies should be sent")
+	})
+
+	t.Run("live API", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
+
+		_, err := e.PlaceTrade(t.Context(), testPair, order.Bid.Lower(), 0, 0)
+		require.NoError(t, err, "PlaceTrade must not error")
+	})
 }
 
 func TestGetOrderDetails(t *testing.T) {
@@ -236,7 +370,7 @@ func TestCancelTrade(t *testing.T) {
 	t.Parallel()
 	sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
 
-	_, err := e.CancelTrade(t.Context(), "", "", "")
+	_, err := e.CancelTrade(t.Context(), testPair, "", "")
 	require.NoError(t, err, "CancelTrade must not error")
 }
 
@@ -389,84 +523,321 @@ func TestFormatWithdrawPermissions(t *testing.T) {
 
 func TestGetActiveOrders(t *testing.T) {
 	t.Parallel()
-	sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
 
-	getOrdersRequest := order.MultiOrderRequest{
-		Type:      order.AnyType,
-		Side:      order.Sell,
-		AssetType: asset.Spot,
-	}
+	t.Run("documented reply", func(t *testing.T) {
+		t.Parallel()
+		ex, _ := newMockExchange(t, func(url.Values) string {
+			return `{"status":"0000","data":[` + mockOrder("BTC", "C1", "bid") + `,` + mockOrder("BTC", "C2", "ask") + `]}`
+		})
+		orders, err := ex.GetActiveOrders(t.Context(), &order.MultiOrderRequest{Type: order.AnyType, Side: order.AnySide, AssetType: asset.Spot, Pairs: currency.Pairs{testPair}})
+		require.NoError(t, err, "GetActiveOrders must not error")
+		require.Len(t, orders, 2, "every open order must be returned")
+		for i, exp := range []struct {
+			id   string
+			side order.Side
+		}{{id: "C1", side: order.Buy}, {id: "C2", side: order.Sell}} {
+			assert.Equal(t, exp.id, orders[i].OrderID, "OrderID should be correct")
+			assert.Equal(t, exp.side, orders[i].Side, "Side should be correct")
+			assert.Equal(t, order.Active, orders[i].Status, "Status should be active")
+			assert.Equal(t, asset.Spot, orders[i].AssetType, "AssetType should be spot")
+			assert.Equal(t, 501000.0, orders[i].Price, "Price should be correct")
+			assert.Equal(t, 5.0, orders[i].Amount, "Amount should be correct")
+			assert.Equal(t, 2.0, orders[i].ExecutedAmount, "ExecutedAmount should be correct")
+			assert.Equal(t, 3.0, orders[i].RemainingAmount, "RemainingAmount should be correct")
+		}
+	})
 
-	_, err := e.GetActiveOrders(t.Context(), &getOrdersRequest)
-	require.NoError(t, err, "GetActiveOrders must not error")
+	t.Run("live API", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
+
+		getOrdersRequest := order.MultiOrderRequest{
+			Type:      order.AnyType,
+			Side:      order.Sell,
+			AssetType: asset.Spot,
+		}
+
+		_, err := e.GetActiveOrders(t.Context(), &getOrdersRequest)
+		require.NoError(t, err, "GetActiveOrders must not error")
+	})
 }
 
 func TestGetOrderHistory(t *testing.T) {
 	t.Parallel()
-	sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
 
-	getOrdersRequest := order.MultiOrderRequest{
-		Type:      order.AnyType,
-		AssetType: asset.Spot,
-		Side:      order.AnySide,
-		Pairs:     currency.Pairs{testPair},
-	}
+	t.Run("open orders are not history", func(t *testing.T) {
+		t.Parallel()
+		ex, _ := newMockExchange(t, func(url.Values) string {
+			return `{"status":"0000","data":[` + mockOrder("BTC", "C1", "bid") + `]}`
+		})
+		orders, err := ex.GetOrderHistory(t.Context(), &order.MultiOrderRequest{Type: order.AnyType, Side: order.AnySide, AssetType: asset.Spot, Pairs: currency.Pairs{testPair}})
+		require.NoError(t, err, "GetOrderHistory must not error")
+		assert.Empty(t, orders, "an open order should not be returned")
+	})
 
-	_, err := e.GetOrderHistory(t.Context(), &getOrdersRequest)
-	require.NoError(t, err, "GetOrderHistory must not error")
+	t.Run("live API", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
+
+		getOrdersRequest := order.MultiOrderRequest{
+			Type:      order.AnyType,
+			AssetType: asset.Spot,
+			Side:      order.AnySide,
+			Pairs:     currency.Pairs{testPair},
+		}
+
+		_, err := e.GetOrderHistory(t.Context(), &getOrdersRequest)
+		require.NoError(t, err, "GetOrderHistory must not error")
+	})
 }
 
 // Any tests below this line have the ability to impact your orders on the exchange. Enable canManipulateRealOrders to run them
 // ----------------------------------------------------------------------------------------------------------------------------
 
+// timeoutTransport counts the requests it is given and answers none of them
+type timeoutTransport struct{ requests atomic.Uint64 }
+
+func (r *timeoutTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	r.requests.Add(1)
+	return nil, context.DeadlineExceeded
+}
+
 func TestSubmitOrder(t *testing.T) {
 	t.Parallel()
-	sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
 
-	orderSubmission := &order.Submit{
-		Exchange:  e.Name,
-		Pair:      testPair,
-		Side:      order.Buy,
-		Type:      order.Limit,
-		Price:     1,
-		Amount:    1,
-		ClientID:  "meowOrder",
-		AssetType: asset.Spot,
+	for _, tc := range []struct {
+		name   string
+		submit order.Submit
+		params url.Values
+		err    error
+	}{
+		{
+			name:   "limit buy",
+			submit: order.Submit{Type: order.Limit, Side: order.Buy, Price: 150000000},
+			params: url.Values{"endpoint": {"/trade/place"}, "order_currency": {"BTC"}, "payment_currency": {"KRW"}, "type": {"bid"}, "units": {"0.5"}, "price": {"150000000"}},
+		},
+		{
+			name:   "limit sell",
+			submit: order.Submit{Type: order.Limit, Side: order.Sell, Price: 1000, TimeInForce: order.GoodTillCancel},
+			params: url.Values{"endpoint": {"/trade/place"}, "order_currency": {"BTC"}, "payment_currency": {"KRW"}, "type": {"ask"}, "units": {"0.5"}, "price": {"1000"}},
+		},
+		{
+			name:   "limit price below one won",
+			submit: order.Submit{Type: order.Limit, Side: order.Buy, Price: 0.0134},
+			params: url.Values{"endpoint": {"/trade/place"}, "order_currency": {"BTC"}, "payment_currency": {"KRW"}, "type": {"bid"}, "units": {"0.5"}, "price": {"0.0134"}},
+		},
+		{
+			name:   "market buy",
+			submit: order.Submit{Type: order.Market, Side: order.Buy},
+			params: url.Values{"endpoint": {"/trade/market_buy"}, "order_currency": {"BTC"}, "payment_currency": {"KRW"}, "units": {"0.5"}},
+		},
+		{
+			name:   "market sell",
+			submit: order.Submit{Type: order.Market, Side: order.Sell},
+			params: url.Values{"endpoint": {"/trade/market_sell"}, "order_currency": {"BTC"}, "payment_currency": {"KRW"}, "units": {"0.5"}},
+		},
+		{name: "immediate or cancel", submit: order.Submit{Type: order.Limit, Side: order.Buy, Price: 1000, TimeInForce: order.ImmediateOrCancel}, err: order.ErrUnsupportedTimeInForce},
+		{name: "post only", submit: order.Submit{Type: order.Limit, Side: order.Buy, Price: 1000, TimeInForce: order.GoodTillCancel | order.PostOnly}, err: order.ErrUnsupportedTimeInForce},
+		{name: "stop", submit: order.Submit{Type: order.Stop, Side: order.Buy, Price: 1000}, err: order.ErrUnsupportedOrderType},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex, sent := newMockExchange(t, func(url.Values) string { return `{"status":"0000","order_id":"C0101000007408440032"}` })
+			tc.submit.Exchange, tc.submit.Pair, tc.submit.AssetType, tc.submit.Amount = ex.Name, testPair, asset.Spot, 0.5
+			resp, err := ex.SubmitOrder(t.Context(), &tc.submit)
+			if tc.err != nil {
+				require.ErrorIs(t, err, tc.err, "SubmitOrder must return the expected error")
+				assert.Empty(t, sent(), "a refused order should not be sent")
+				return
+			}
+			require.NoError(t, err, "SubmitOrder must not error")
+			assert.Equal(t, []url.Values{tc.params}, sent(), "the order should be sent once, as submitted")
+			assert.Equal(t, "C0101000007408440032", resp.OrderID, "OrderID should be correct")
+			assert.Equal(t, tc.submit.Type, resp.Type, "Type should be correct")
+
+			unanswered := new(timeoutTransport)
+			require.NoError(t, ex.SetHTTPClient(&http.Client{Transport: unanswered}), "SetHTTPClient must not error")
+			_, err = ex.SubmitOrder(t.Context(), &tc.submit)
+			require.ErrorIs(t, err, context.DeadlineExceeded, "SubmitOrder must return the timeout")
+			assert.Equal(t, uint64(1), unanswered.requests.Load(), "an order that times out should not be sent again")
+		})
 	}
-	_, err := e.SubmitOrder(t.Context(), orderSubmission)
-	require.NoError(t, err, "SubmitOrder must not error")
+
+	t.Run("live API", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
+
+		orderSubmission := &order.Submit{
+			Exchange:  e.Name,
+			Pair:      testPair,
+			Side:      order.Buy,
+			Type:      order.Limit,
+			Price:     1,
+			Amount:    1,
+			ClientID:  "meowOrder",
+			AssetType: asset.Spot,
+		}
+		_, err := e.SubmitOrder(t.Context(), orderSubmission)
+		require.NoError(t, err, "SubmitOrder must not error")
+	})
+}
+
+func TestTransactionType(t *testing.T) {
+	t.Parallel()
+	for side, exp := range map[order.Side]string{
+		order.Buy:         "bid",
+		order.Bid:         "bid",
+		order.Long:        "bid",
+		order.Sell:        "ask",
+		order.Ask:         "ask",
+		order.Short:       "ask",
+		order.AnySide:     "",
+		order.UnknownSide: "",
+	} {
+		t.Run(side.String(), func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, exp, transactionType(side), "transactionType should return Bithumb's name for the side")
+		})
+	}
 }
 
 func TestCancelExchangeOrder(t *testing.T) {
 	t.Parallel()
-	sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
 
-	orderCancellation := &order.Cancel{
-		OrderID:   "1",
-		AccountID: "1",
-		Pair:      testPair,
-		AssetType: asset.Spot,
+	for _, tc := range []struct {
+		name            string
+		side            order.Side
+		transactionType []string
+	}{
+		{name: "buy order", side: order.Buy, transactionType: []string{"bid"}},
+		{name: "sell order", side: order.Sell, transactionType: []string{"ask"}},
+		{name: "order without a side"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex, sent := newMockExchange(t, func(url.Values) string { return `{"status":"0000"}` })
+			err := ex.CancelOrder(t.Context(), &order.Cancel{OrderID: "C0101000007408440032", Pair: testPair, Side: tc.side})
+			require.NoError(t, err, "CancelOrder must not error")
+			exp := url.Values{"endpoint": {"/trade/cancel"}, "order_id": {"C0101000007408440032"}, "order_currency": {"BTC"}, "payment_currency": {"KRW"}}
+			if tc.transactionType != nil {
+				exp["type"] = tc.transactionType
+			}
+			assert.Equal(t, []url.Values{exp}, sent(), "the order's own details should be sent once")
+		})
 	}
 
-	err := e.CancelOrder(t.Context(), orderCancellation)
-	require.NoError(t, err, "CancelOrder must not error")
+	t.Run("listed order", func(t *testing.T) {
+		t.Parallel()
+		ex, sent := newMockExchange(t, func(params url.Values) string {
+			if params.Get("endpoint") == "/info/orders" {
+				return `{"status":"0000","data":[` + mockOrder("BTC", "C0101000007408440032", "ask") + `]}`
+			}
+			return `{"status":"0000"}`
+		})
+		orders, err := ex.GetActiveOrders(t.Context(), &order.MultiOrderRequest{Type: order.AnyType, Side: order.AnySide, AssetType: asset.Spot, Pairs: currency.Pairs{testPair}})
+		require.NoError(t, err, "GetActiveOrders must not error")
+		require.Len(t, orders, 1, "the open order must be returned")
+		cancel, err := orders[0].DeriveCancel()
+		require.NoError(t, err, "DeriveCancel must not error")
+		require.NoError(t, ex.CancelOrder(t.Context(), cancel), "CancelOrder must accept a listed order")
+		requests := sent()
+		require.Len(t, requests, 2, "the order must be listed and cancelled once")
+		assert.Equal(t, url.Values{"endpoint": {"/trade/cancel"}, "order_id": {"C0101000007408440032"}, "order_currency": {"BTC"}, "payment_currency": {"KRW"}, "type": {"ask"}}, requests[1], "the listed order's own details should be sent")
+	})
+
+	t.Run("order without a pair", func(t *testing.T) {
+		t.Parallel()
+		err := e.CancelOrder(t.Context(), &order.Cancel{OrderID: "1", AssetType: asset.Spot})
+		require.ErrorIs(t, err, order.ErrPairIsEmpty, "CancelOrder must require a pair")
+	})
+
+	t.Run("live API", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
+
+		orderCancellation := &order.Cancel{
+			OrderID:   "1",
+			AccountID: "1",
+			Pair:      testPair,
+			AssetType: asset.Spot,
+		}
+
+		err := e.CancelOrder(t.Context(), orderCancellation)
+		require.NoError(t, err, "CancelOrder must not error")
+	})
 }
 
 func TestCancelAllExchangeOrders(t *testing.T) {
 	t.Parallel()
-	sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
 
-	orderCancellation := &order.Cancel{
-		OrderID:   "1",
-		AccountID: "1",
-		Pair:      testPair,
-		AssetType: asset.Spot,
+	for _, tc := range []struct {
+		name          string
+		cancel        order.Cancel
+		refuse        string
+		cancellations []string
+	}{
+		{name: "every enabled pair", cancellations: []string{"bid BTC-KRW B1", "ask BTC-KRW B2", "ask ETH-KRW E1"}},
+		{name: "one pair", cancel: order.Cancel{Pair: testPair}, cancellations: []string{"bid BTC-KRW B1", "ask BTC-KRW B2"}},
+		{name: "one side", cancel: order.Cancel{Side: order.Sell}, cancellations: []string{"ask BTC-KRW B2", "ask ETH-KRW E1"}},
+		{name: "refused cancellation", refuse: "B2", cancellations: []string{"bid BTC-KRW B1", "ask BTC-KRW B2", "ask ETH-KRW E1"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex, sent := newMockExchange(t, func(params url.Values) string {
+				if params.Get("endpoint") == "/trade/cancel" {
+					if params.Get("order_id") == tc.refuse {
+						return `{"status":"5600","message":"주문이 취소되었습니다."}`
+					}
+					return `{"status":"0000"}`
+				}
+				switch params.Get("order_currency") {
+				case "BTC":
+					return `{"status":"0000","data":[` + mockOrder("BTC", "B1", "bid") + `,` + mockOrder("BTC", "B2", "ask") + `]}`
+				case "ETH":
+					return `{"status":"0000","data":[` + mockOrder("ETH", "E1", "ask") + `]}`
+				default:
+					return `{"status":"5600","message":"거래 진행중인 내역이 존재하지 않습니다."}`
+				}
+			})
+			sharedtestvalues.SetupCurrencyPairsForExchangeAsset(t, ex, asset.Spot,
+				currency.NewPair(currency.XRP, currency.KRW), testPair, currency.NewPair(currency.ETH, currency.KRW))
+
+			resp, err := ex.CancelAllOrders(t.Context(), &tc.cancel)
+			require.NoError(t, err, "CancelAllOrders must not error")
+			var cancellations []string
+			for _, params := range sent() {
+				if params.Get("endpoint") == "/trade/cancel" {
+					cancellations = append(cancellations, params.Get("type")+" "+params.Get("order_currency")+"-"+params.Get("payment_currency")+" "+params.Get("order_id"))
+					continue
+				}
+				assert.False(t, params.Has("type"), "a side should not be sent without an order ID")
+			}
+			assert.ElementsMatch(t, tc.cancellations, cancellations, "every matching order should be cancelled once with its own details")
+			if tc.refuse == "" {
+				assert.Empty(t, resp.Status, "no cancellation should fail")
+				return
+			}
+			assert.Len(t, resp.Status, 1, "only the refused cancellation should be reported")
+			assert.Contains(t, resp.Status, tc.refuse, "the refused order should be reported")
+		})
 	}
 
-	resp, err := e.CancelAllOrders(t.Context(), orderCancellation)
-	require.NoError(t, err, "CancelAllOrders must not error")
+	t.Run("live API", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
 
-	assert.Emptyf(t, resp.Status, "%v orders failed to cancel", len(resp.Status))
+		orderCancellation := &order.Cancel{
+			OrderID:   "1",
+			AccountID: "1",
+			Pair:      testPair,
+			AssetType: asset.Spot,
+		}
+
+		resp, err := e.CancelAllOrders(t.Context(), orderCancellation)
+		require.NoError(t, err, "CancelAllOrders must not error")
+
+		assert.Emptyf(t, resp.Status, "%v orders failed to cancel", len(resp.Status))
+	})
 }
 
 func TestUpdateAccountBalances(t *testing.T) {

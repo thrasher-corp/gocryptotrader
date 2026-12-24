@@ -7,7 +7,6 @@ import (
 	"maps"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/thrasher-corp/gocryptotrader/common"
@@ -605,8 +604,8 @@ func (e *Exchange) CancelAllOrders(ctx context.Context, details *order.Cancel) (
 			return cancelAllOrdersResponse, err
 		}
 		for i := range resp.Results {
-			if openOrders.Orders[i].Status[0] != "OK" {
-				cancelAllOrdersResponse.Status[strconv.FormatInt(openOrders.Orders[i].OrderID, 10)] = strings.Join(openOrders.Orders[i].Status, ",")
+			if resp.Results[i].Status != coinutStatusOK {
+				cancelAllOrdersResponse.Status[strconv.FormatInt(resp.Results[i].OrderID, 10)] = resp.Results[i].Status
 			}
 		}
 	} else {

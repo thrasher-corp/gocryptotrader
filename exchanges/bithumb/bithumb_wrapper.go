@@ -31,7 +31,10 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/portfolio/withdraw"
 )
 
-var errNotEnoughPairs = errors.New("at least one currency is required to fetch order history")
+var (
+	errNotEnoughPairs = errors.New("at least one currency is required to fetch order history")
+	errNoOpenOrders   = errors.New("no open orders")
+)
 
 // SetDefaults sets the basic defaults for Bithumb
 func (e *Exchange) SetDefaults() {
@@ -393,7 +396,6 @@ func (e *Exchange) GetHistoricTrades(_ context.Context, _ currency.Pair, _ asset
 }
 
 // SubmitOrder submits a new order
-// TODO: Fill this out to support limit orders
 func (e *Exchange) SubmitOrder(ctx context.Context, s *order.Submit) (*order.SubmitResponse, error) {
 	if err := s.Validate(e.GetTradingRequirements()); err != nil {
 		return nil, err
@@ -405,22 +407,45 @@ func (e *Exchange) SubmitOrder(ctx context.Context, s *order.Submit) (*order.Sub
 	}
 
 	var orderID string
-	if s.Side.IsLong() {
-		var result MarketBuy
-		result, err = e.MarketBuyOrder(ctx, fPair, s.Amount)
+	switch {
+	case s.Type == order.Limit:
+		// Bithumb's limit orders stay open until they are filled or cancelled
+		if s.TimeInForce != order.UnknownTIF && s.TimeInForce != order.GoodTillCancel {
+			return nil, fmt.Errorf("%w: %s", order.ErrUnsupportedTimeInForce, s.TimeInForce)
+		}
+		result, err := e.PlaceTrade(ctx, fPair, transactionType(s.Side), s.Amount, s.Price)
 		if err != nil {
 			return nil, err
 		}
 		orderID = result.OrderID
-	} else if s.Side.IsShort() {
-		var result MarketSell
-		result, err = e.MarketSellOrder(ctx, fPair, s.Amount)
+	case s.Type != order.Market:
+		return nil, fmt.Errorf("%w: %s", order.ErrUnsupportedOrderType, s.Type)
+	case s.Side.IsLong():
+		result, err := e.MarketBuyOrder(ctx, fPair, s.Amount)
+		if err != nil {
+			return nil, err
+		}
+		orderID = result.OrderID
+	case s.Side.IsShort():
+		result, err := e.MarketSellOrder(ctx, fPair, s.Amount)
 		if err != nil {
 			return nil, err
 		}
 		orderID = result.OrderID
 	}
 	return s.DeriveSubmitResponse(orderID)
+}
+
+// transactionType returns Bithumb's name for an order side, which is empty for a side that is neither a buy nor a sell
+func transactionType(side order.Side) string {
+	switch {
+	case side.IsLong():
+		return order.Bid.Lower()
+	case side.IsShort():
+		return order.Ask.Lower()
+	default:
+		return ""
+	}
 }
 
 // ModifyOrder modifies an existing order
@@ -433,8 +458,11 @@ func (e *Exchange) CancelOrder(ctx context.Context, o *order.Cancel) error {
 	if err := o.Validate(o.StandardCancel()); err != nil {
 		return err
 	}
+	if o.Pair.IsEmpty() {
+		return order.ErrPairIsEmpty
+	}
 
-	_, err := e.CancelTrade(ctx, o.Side.String(), o.OrderID, o.Pair.Base.String())
+	_, err := e.CancelTrade(ctx, o.Pair, transactionType(o.Side), o.OrderID)
 	return err
 }
 
@@ -443,7 +471,7 @@ func (e *Exchange) CancelBatchOrders(_ context.Context, _ []order.Cancel) (*orde
 	return nil, common.ErrFunctionNotSupported
 }
 
-// CancelAllOrders cancels all orders associated with a currency pair
+// CancelAllOrders cancels all orders associated with a currency pair, or with every enabled pair when none is given
 func (e *Exchange) CancelAllOrders(ctx context.Context, orderCancellation *order.Cancel) (order.CancelAllResponse, error) {
 	if err := orderCancellation.Validate(); err != nil {
 		return order.CancelAllResponse{}, err
@@ -453,27 +481,29 @@ func (e *Exchange) CancelAllOrders(ctx context.Context, orderCancellation *order
 		Status: make(map[string]string),
 	}
 
-	var allOrders []OrderData
-	currs, err := e.GetEnabledPairs(asset.Spot)
-	if err != nil {
-		return cancelAllOrdersResponse, err
-	}
-
-	for i := range currs {
-		orders, err := e.GetOrders(ctx, "", orderCancellation.Side.String(), 100, time.Time{}, currs[i].Base, currency.EMPTYCODE)
+	pairs := currency.Pairs{orderCancellation.Pair}
+	if orderCancellation.Pair.IsEmpty() {
+		var err error
+		pairs, err = e.GetEnabledPairs(asset.Spot)
 		if err != nil {
 			return cancelAllOrdersResponse, err
 		}
-		allOrders = append(allOrders, orders.Data...)
 	}
 
-	for i := range allOrders {
-		_, err := e.CancelTrade(ctx,
-			orderCancellation.Side.String(),
-			allOrders[i].OrderID,
-			orderCancellation.Pair.Base.String())
+	side := transactionType(orderCancellation.Side)
+	for _, pair := range pairs {
+		// Bithumb takes a side only with an order ID, so orders are matched to the side here
+		orders, err := e.GetOrders(ctx, "", "", 1000, time.Time{}, pair.Base, pair.Quote)
 		if err != nil {
-			cancelAllOrdersResponse.Status[allOrders[i].OrderID] = err.Error()
+			return cancelAllOrdersResponse, err
+		}
+		for i := range orders.Data {
+			if !orders.Data[i].isOpen() || (side != "" && orders.Data[i].Type != side) {
+				continue
+			}
+			if _, err := e.CancelTrade(ctx, pair, orders.Data[i].Type, orders.Data[i].OrderID); err != nil {
+				cancelAllOrdersResponse.Status[orders.Data[i].OrderID] = err.Error()
+			}
 		}
 	}
 
@@ -623,11 +653,13 @@ func (e *Exchange) GetActiveOrders(ctx context.Context, req *order.MultiOrderReq
 		}
 
 		for i := range resp.Data {
-			if resp.Data[i].Status != "placed" {
+			if !resp.Data[i].isOpen() {
 				continue
 			}
 
 			orderDetail := order.Detail{
+				// GetOrders queries the spot API; the incoming asset does not select its market.
+				AssetType:       asset.Spot,
 				Amount:          resp.Data[i].Units,
 				Exchange:        e.Name,
 				ExecutedAmount:  resp.Data[i].Units - resp.Data[i].UnitsRemaining,
@@ -680,7 +712,7 @@ func (e *Exchange) GetOrderHistory(ctx context.Context, req *order.MultiOrderReq
 		}
 
 		for i := range resp.Data {
-			if resp.Data[i].Status == "placed" {
+			if resp.Data[i].isOpen() {
 				continue
 			}
 

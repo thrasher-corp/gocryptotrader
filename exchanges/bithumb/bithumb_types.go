@@ -134,6 +134,11 @@ type OrderData struct {
 	Total           float64    `json:"total,string"`
 }
 
+// isOpen reports whether the order is waiting to trade. Bithumb lists only such orders and documents no status for them.
+func (o *OrderData) isOpen() bool {
+	return o.Status == "" || o.Status == "placed"
+}
+
 // UserTransactions holds users full transaction list
 type UserTransactions struct {
 	Status string `json:"status"`
@@ -153,16 +158,10 @@ type UserTransactions struct {
 	Message string `json:"message"`
 }
 
-// OrderPlace contains order information
-type OrderPlace struct {
-	Status string `json:"status"`
-	Data   []struct {
-		ContID string  `json:"cont_id"`
-		Units  float64 `json:"units,string"`
-		Price  float64 `json:"price,string"`
-		Total  float64 `json:"total,string"`
-		Fee    float64 `json:"fee,string"`
-	} `json:"data"`
+// PlaceTradeResponse contains the result of placing a limit order
+type PlaceTradeResponse struct {
+	Status  string `json:"status"`
+	OrderID string `json:"order_id"`
 	Message string `json:"message"`
 }
 

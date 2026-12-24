@@ -50,6 +50,8 @@ const (
 var (
 	errLookupInstrumentID   = errors.New("unable to lookup instrument ID")
 	errInvalidClientOrderID = errors.New("client order ID must be an unsigned 32-bit number")
+	errStatusMissing        = errors.New("reply has no status")
+	errStatusNotOK          = errors.New("status is not OK")
 )
 
 // Exchange implements exchange.IBotExchange and contains additional specific api methods for interacting with COINUT
@@ -319,14 +321,25 @@ func (e *Exchange) SendHTTPRequest(ctx context.Context, ep exchange.URL, apiRequ
 		return err
 	}
 
-	if genResp.Status[0] != coinutStatusOK {
+	if err := checkStatus(genResp.Status); err != nil {
 		if authenticated {
-			return fmt.Errorf("%w %v", request.ErrAuthRequestFailed, genResp.Status[0])
+			return fmt.Errorf("%w %w", request.ErrAuthRequestFailed, err)
 		}
-		return fmt.Errorf("%s SendHTTPRequest error: %s", e.Name, genResp.Status[0])
+		return fmt.Errorf("%s SendHTTPRequest error: %w", e.Name, err)
 	}
 
 	return json.Unmarshal(rawMsg, result)
+}
+
+// checkStatus returns an error unless the first of a reply's statuses is OK
+func checkStatus(status []string) error {
+	if len(status) == 0 {
+		return errStatusMissing
+	}
+	if status[0] != coinutStatusOK {
+		return fmt.Errorf("%w: %s", errStatusNotOK, strings.Join(status, ", "))
+	}
+	return nil
 }
 
 // GetFee returns an estimate of fee based on type of transaction

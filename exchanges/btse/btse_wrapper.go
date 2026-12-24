@@ -555,9 +555,9 @@ func (e *Exchange) GetOrderInfo(ctx context.Context, orderID string, _ currency.
 			continue
 		}
 
-		side := order.Buy
-		if strings.EqualFold(o[i].Side, order.Ask.String()) {
-			side = order.Sell
+		side, err := order.StringToOrderSide(o[i].Side)
+		if err != nil {
+			return nil, err
 		}
 
 		od.Pair, err = currency.NewPairDelimiter(o[i].Symbol,
@@ -710,9 +710,9 @@ func (e *Exchange) GetActiveOrders(ctx context.Context, req *order.MultiOrderReq
 		}
 
 		for i := range resp {
-			side := order.Buy
-			if strings.EqualFold(resp[i].Side, order.Ask.String()) {
-				side = order.Sell
+			side, err := order.StringToOrderSide(resp[i].Side)
+			if err != nil {
+				return nil, err
 			}
 
 			status, err := order.StringToOrderStatus(resp[i].OrderState)

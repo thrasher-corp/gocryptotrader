@@ -2,6 +2,7 @@ package coinut
 
 import (
 	"context"
+	"errors"
 	"log"
 	"math"
 	"net/http"
@@ -831,30 +832,193 @@ func TestCancelExchangeOrder(t *testing.T) {
 	}
 }
 
-func TestCancelAllExchangeOrders(t *testing.T) {
+func TestCancelAllExchangeOrders(t *testing.T) { //nolint:tparallel // The websocket cases share Coinut's channels map
+	t.Run("websocket", func(t *testing.T) {
+		ex := newMockWebsocketExchange(t, func(request string) string {
+			if request == "user_open_orders" {
+				return `"reply":"user_open_orders","status":["OK"],"orders":[` +
+					`{"order_id":35,"open_qty":"0.01000000","price":"750.58200000","inst_id":7,"client_ord_id":4,"timestamp":1481138766081720,"qty":"0.01000000","side":"BUY"},` +
+					`{"order_id":36,"open_qty":"0.01000000","price":"750.58200000","inst_id":8,"client_ord_id":6,"timestamp":1481138766081720,"qty":"0.01000000","side":"BUY"},` +
+					`{"order_id":30,"open_qty":"0.01000000","price":"750.58100000","inst_id":7,"client_ord_id":5,"timestamp":1481137697919617,"qty":"0.01000000","side":"BUY"}]`
+			}
+			return `"reply":"cancel_orders","status":["OK"],"results":[{"inst_id":7,"order_id":35,"status":"OK"},{"inst_id":7,"order_id":30,"status":"INVALID_ORDER_ID"}]`
+		})
+		resp, err := ex.CancelAllOrders(t.Context(), &order.Cancel{Pair: currency.NewPair(currency.LTC, currency.USDT), AssetType: asset.Spot})
+		require.NoError(t, err, "CancelAllOrders must not error")
+		assert.Equal(t, map[string]string{"30": "INVALID_ORDER_ID"}, resp.Status, "only the order Coinut did not cancel should be reported")
+	})
+
+	t.Run("live API", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipTestIfCannotManipulateOrders(t, e, canManipulateRealOrders)
+
+		currencyPair := currency.NewPair(currency.LTC, currency.BTC)
+		orderCancellation := &order.Cancel{
+			OrderID:   "1",
+			AccountID: "1",
+			Pair:      currencyPair,
+			AssetType: asset.Spot,
+		}
+
+		resp, err := e.CancelAllOrders(t.Context(), orderCancellation)
+
+		if !sharedtestvalues.AreAPICredentialsSet(e) && err == nil {
+			t.Error("Expecting an error when no keys are set")
+		}
+		if sharedtestvalues.AreAPICredentialsSet(e) && err != nil {
+			t.Errorf("Could not cancel orders: %v", err)
+		}
+
+		if len(resp.Status) > 0 {
+			t.Errorf("%v orders failed to cancel", len(resp.Status))
+		}
+	})
+}
+
+// newMockWebsocketExchange returns an exchange authenticated on a websocket which answers each request, named as Coinut
+// names it, with the members reply returns. Its tests cannot run in parallel, as each connection writes to Coinut's
+// shared channels map.
+func newMockWebsocketExchange(t *testing.T, reply func(request string) string) *Exchange {
+	t.Helper()
+	server := httptest.NewTestServer(t, mockws.CurryWsMockUpgrader(t, func(_ testing.TB, payload []byte, conn *gws.Conn) error {
+		var req struct {
+			Request string `json:"request"`
+			Nonce   int64  `json:"nonce"`
+		}
+		if err := json.Unmarshal(payload, &req); err != nil {
+			return err
+		}
+		return conn.WriteMessage(gws.TextMessage, []byte(`{"nonce":`+strconv.FormatInt(req.Nonce, 10)+`,`+reply(req.Request)+`}`))
+	}))
+	server.Start()
+	ex := new(Exchange)
+	require.NoError(t, testexch.Setup(ex), "Setup must not error")
+	ex.instrumentMap.Seed("LTCUSDT", 7)
+	ex.API.AuthenticatedWebsocketSupport = false
+	ex.Features.Subscriptions = nil
+	require.NoError(t, ex.Websocket.SetAllConnectionURLs("ws"+strings.TrimPrefix(server.URL, "http")), "SetAllConnectionURLs must not error")
+	ex.Websocket.SetSubscriptionsNotRequired()
+	t.Cleanup(func() {
+		if err := ex.Websocket.Disable(); err != nil {
+			assert.ErrorIs(t, err, websocket.ErrAlreadyDisabled, "Disable should not error")
+		}
+		if err := ex.Websocket.Shutdown(); err != nil {
+			assert.ErrorIs(t, err, websocket.ErrNotConnected, "Shutdown should not error")
+		}
+	})
+	require.NoError(t, ex.Websocket.Enable(t.Context()), "Enable must not error")
+	ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+	return ex
+}
+
+func TestCheckStatus(t *testing.T) {
 	t.Parallel()
-	sharedtestvalues.SkipTestIfCannotManipulateOrders(t, e, canManipulateRealOrders)
+	require.NoError(t, checkStatus([]string{"OK"}), "checkStatus must accept OK")
+	require.ErrorIs(t, checkStatus(nil), errStatusMissing, "checkStatus must refuse a reply without a status")
+	require.ErrorIs(t, checkStatus([]string{}), errStatusMissing, "checkStatus must refuse an empty status list")
+	err := checkStatus([]string{"INVALID_ORDER_ID", "INST_NOT_AVAILABLE"})
+	require.ErrorIs(t, err, errStatusNotOK, "checkStatus must refuse any other status")
+	assert.EqualError(t, err, "status is not OK: INVALID_ORDER_ID, INST_NOT_AVAILABLE", "the error should hold every status")
+}
 
-	currencyPair := currency.NewPair(currency.LTC, currency.BTC)
-	orderCancellation := &order.Cancel{
-		OrderID:   "1",
-		AccountID: "1",
-		Pair:      currencyPair,
-		AssetType: asset.Spot,
+// TestWebsocketReplyStatus is not parallel, as each connection writes to Coinut's shared channels map
+func TestWebsocketReplyStatus(t *testing.T) {
+	pair := currency.NewPair(currency.LTC, currency.USDT)
+	for _, tc := range []struct {
+		name string
+		call func(ctx context.Context, ex *Exchange) error
+	}{
+		{name: "account balance", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.wsGetAccountBalance(ctx)
+			return err
+		}},
+		{name: "submit order", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.wsSubmitOrder(ctx, &WsSubmitOrderParameters{Currency: pair, Side: order.Buy, Amount: 1, Price: 1})
+			return err
+		}},
+		{name: "open orders", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.wsGetOpenOrders(ctx, "LTCUSDT")
+			return err
+		}},
+		{name: "cancel order", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.wsCancelOrder(ctx, &WsCancelOrderParameters{Currency: pair, OrderID: 1})
+			return err
+		}},
+		{name: "cancel orders", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.wsCancelOrders(ctx, []WsCancelOrderParameters{{Currency: pair, OrderID: 1}})
+			return err
+		}},
+		{name: "trade history", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.wsGetTradeHistory(ctx, pair, 0, 1)
+			return err
+		}},
+	} {
+		for _, reply := range []struct {
+			name    string
+			members string
+			err     error
+		}{
+			{name: "no status", members: `"reply":"order_accepted","side":"BUY"`, err: errStatusMissing},
+			{name: "empty status", members: `"reply":"order_accepted","side":"BUY","status":[]`, err: errStatusMissing},
+			{name: "refused", members: `"reply":"order_accepted","side":"BUY","status":["INVALID_ORDER_ID"]`, err: errStatusNotOK},
+		} {
+			t.Run(tc.name+" "+reply.name, func(t *testing.T) {
+				ex := newMockWebsocketExchange(t, func(string) string { return reply.members })
+				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+				defer cancel()
+				assert.ErrorIs(t, tc.call(ctx, ex), reply.err, "the reply's status should be checked")
+			})
+		}
+	}
+}
+
+func TestSendHTTPRequest(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name          string
+		reply         string
+		authenticated bool
+		err           error
+	}{
+		{name: "no status", reply: `{"nonce":1}`, err: errStatusMissing},
+		{name: "authenticated without a status", reply: `{"nonce":1}`, authenticated: true, err: errStatusMissing},
+		{name: "empty status", reply: `{"nonce":1,"status":[]}`, err: errStatusMissing},
+		{name: "refused", reply: `{"nonce":1,"status":["INVALID_INST"]}`, err: errStatusNotOK},
+		{name: "authenticated and refused", reply: `{"nonce":1,"status":["INVALID_SIGNATURE"]}`, authenticated: true, err: errStatusNotOK},
+		{name: "accepted", reply: `{"nonce":1,"status":["OK"]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, err := w.Write([]byte(tc.reply))
+				assert.NoError(t, err, "writing the reply should not error")
+			}))
+			ex := new(Exchange)
+			require.NoError(t, testexch.Setup(ex), "Setup must not error")
+			ex.SkipAuthCheck = true
+			ex.SetCredentials(&accounts.Credentials{Key: "mock-key", ClientID: "mock-client"})
+			require.NoError(t, ex.DisableRateLimiter(), "DisableRateLimiter must not error")
+			require.NoError(t, ex.SetHTTPClient(server.Client()), "SetHTTPClient must not error")
+			require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestSpot.String(), server.URL), "SetRunningURL must not error")
+
+			var result GenericResponse
+			err := ex.SendHTTPRequest(t.Context(), exchange.RestSpot, "mock_request", nil, tc.authenticated, &result)
+			require.ErrorIs(t, err, tc.err, "SendHTTPRequest must check the reply's status")
+			if tc.err == nil {
+				assert.Equal(t, []string{"OK"}, result.Status, "the reply should be decoded")
+				return
+			}
+			assert.Equal(t, tc.authenticated, errors.Is(err, request.ErrAuthRequestFailed), "only an authenticated request should report a failed authenticated request")
+		})
 	}
 
-	resp, err := e.CancelAllOrders(t.Context(), orderCancellation)
-
-	if !sharedtestvalues.AreAPICredentialsSet(e) && err == nil {
-		t.Error("Expecting an error when no keys are set")
-	}
-	if sharedtestvalues.AreAPICredentialsSet(e) && err != nil {
-		t.Errorf("Could not cancel orders: %v", err)
-	}
-
-	if len(resp.Status) > 0 {
-		t.Errorf("%v orders failed to cancel", len(resp.Status))
-	}
+	t.Run("live API", func(t *testing.T) {
+		t.Parallel()
+		var result Instruments
+		err := e.SendHTTPRequest(t.Context(), exchange.RestSpot, coinutInstruments, map[string]any{"sec_type": "SPOT"}, false, &result)
+		require.NoError(t, err, "SendHTTPRequest must not error")
+		assert.NotEmpty(t, result.Instruments, "the reply should be decoded")
+	})
 }
 
 func TestGetAccountInfo(t *testing.T) {

@@ -521,8 +521,88 @@ func TestGetOrders(t *testing.T) {
 	assert.NoError(t, err, "GetOrders should not error")
 }
 
+// newMockSpotExchange returns an exchange with the open spot orders given and no fills
+func newMockSpotExchange(t *testing.T, openOrders string) *Exchange {
+	t.Helper()
+	server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		payload := "[]"
+		if r.URL.Path == "/spot/api/v3.2/user/open_orders" {
+			payload = openOrders
+		}
+		_, err := w.Write([]byte(payload))
+		assert.NoError(t, err, "writing the response should not error")
+	}))
+	ex := new(Exchange)
+	require.NoError(t, testexch.Setup(ex), "Setup must not error")
+	ex.SkipAuthCheck = true
+	ex.SetCredentials(&accounts.Credentials{Key: "mock-key", Secret: "mock-secret"})
+	require.NoError(t, ex.DisableRateLimiter(), "DisableRateLimiter must not error")
+	require.NoError(t, ex.SetHTTPClient(server.Client()), "SetHTTPClient must not error")
+	require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestSpot.String(), server.URL), "SetRunningURL must not error")
+	return ex
+}
+
+func TestGetOrderInfo(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		side string
+		exp  order.Side
+		err  error
+	}{
+		{side: "BUY", exp: order.Buy},
+		{side: "SELL", exp: order.Sell},
+		{side: "NEITHER", err: order.ErrSideIsInvalid},
+	} {
+		t.Run(tc.side+" order", func(t *testing.T) {
+			t.Parallel()
+			ex := newMockSpotExchange(t, `[{"orderID":"1","symbol":"BTC-USD","side":"`+tc.side+`","orderState":"open","orderType":76}]`)
+			resp, err := ex.GetOrderInfo(t.Context(), "1", currency.NewBTCUSD(), asset.Spot)
+			require.ErrorIs(t, err, tc.err, "GetOrderInfo must return the expected error")
+			if tc.err != nil {
+				return
+			}
+			assert.Equal(t, tc.exp, resp.Side, "Side should be the side BTSE returned")
+		})
+	}
+
+	t.Run("live API", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
+
+		orders, err := e.GetOrders(t.Context(), spotPair.String(), "", "")
+		require.NoError(t, err, "GetOrders must not error")
+		if len(orders) == 0 {
+			t.Skip("the account has no open order to look up")
+		}
+		_, err = e.GetOrderInfo(t.Context(), orders[0].OrderID, spotPair, asset.Spot)
+		assert.NoError(t, err, "GetOrderInfo should not error")
+	})
+}
+
 func TestGetActiveOrders(t *testing.T) {
 	t.Parallel()
+	for _, tc := range []struct {
+		side string
+		exp  order.Side
+		err  error
+	}{
+		{side: "BUY", exp: order.Buy},
+		{side: "SELL", exp: order.Sell},
+		{side: "NEITHER", err: order.ErrSideIsInvalid},
+	} {
+		t.Run(tc.side+" order", func(t *testing.T) {
+			t.Parallel()
+			ex := newMockSpotExchange(t, `[{"orderID":"1","symbol":"BTC-USD","side":"`+tc.side+`","orderState":"open","orderType":76}]`)
+			orders, err := ex.GetActiveOrders(t.Context(), &order.MultiOrderRequest{AssetType: asset.Spot, Pairs: currency.Pairs{currency.NewBTCUSD()}, Side: order.AnySide, Type: order.AnyType})
+			require.ErrorIs(t, err, tc.err, "GetActiveOrders must return the expected error")
+			if tc.err != nil {
+				return
+			}
+			require.Len(t, orders, 1, "the order must be returned")
+			assert.Equal(t, tc.exp, orders[0].Side, "Side should be the side BTSE returned")
+		})
+	}
 	t.Run("reported spot asset", func(t *testing.T) {
 		t.Parallel()
 		// GetActiveOrders queries the spot API whatever asset the caller requests
