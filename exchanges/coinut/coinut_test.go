@@ -1173,11 +1173,11 @@ func TestWsTicker(t *testing.T) {
 	}
 }
 
-func TestWsHeartbeat(t *testing.T) {
+func TestWebsocketHandleData(t *testing.T) {
 	t.Parallel()
 	heartbeat := []byte(`{"nonce":1,"reply":"hb","status":["OK"]}`)
 
-	t.Run("replies are handled when nothing has connected", func(t *testing.T) {
+	t.Run("heartbeat replies are handled when nothing has connected", func(t *testing.T) {
 		t.Parallel()
 		h := new(Exchange)
 		require.NoError(t, testexch.Setup(h), "exchange must initialise")
@@ -1191,9 +1191,10 @@ func TestWsHeartbeat(t *testing.T) {
 				require.FailNowf(t, "heartbeat reply must not block", "reply %d", i+1)
 			}
 		}
+		assert.Empty(t, h.Websocket.DataHandler.C, "heartbeat replies should not be relayed to the data handler")
 	})
 
-	t.Run("replies do not stall the connection reader", func(t *testing.T) {
+	t.Run("heartbeat replies do not stall the connection reader", func(t *testing.T) {
 		t.Parallel()
 		server := httptest.NewTestServer(t, mockws.CurryWsMockUpgrader(t, func(_ testing.TB, payload []byte, conn *gws.Conn) error {
 			var req WsSubmitOrderRequest
@@ -1203,8 +1204,10 @@ func TestWsHeartbeat(t *testing.T) {
 			if req.Request != "new_order" {
 				return nil
 			}
+			// The heartbeat nonce must differ from the order's nonce, so the order reply is the only match for the request
+			hb := []byte(`{"nonce":` + strconv.FormatInt(req.Nonce+1, 10) + `,"reply":"hb","status":["OK"]}`)
 			for range 2 {
-				if err := conn.WriteMessage(gws.TextMessage, heartbeat); err != nil {
+				if err := conn.WriteMessage(gws.TextMessage, hb); err != nil {
 					return err
 				}
 			}
@@ -1222,8 +1225,16 @@ func TestWsHeartbeat(t *testing.T) {
 			if err := h.Websocket.Disable(); err != nil {
 				assert.ErrorIs(t, err, websocket.ErrAlreadyDisabled, "mock websocket should disable")
 			}
-			if err := h.Websocket.Shutdown(); err != nil {
-				assert.ErrorIs(t, err, websocket.ErrNotConnected, "mock websocket should shut down")
+			// Shutdown waits for every routine the websocket started, so bound it: a stuck reader fails the test instead of hanging it
+			stopped := make(chan error, 1)
+			go func() { stopped <- h.Websocket.Shutdown() }()
+			select {
+			case err := <-stopped:
+				if err != nil {
+					assert.ErrorIs(t, err, websocket.ErrNotConnected, "mock websocket should shut down")
+				}
+			case <-time.After(30 * time.Second):
+				assert.Fail(t, "Shutdown should stop every routine the websocket started")
 			}
 		})
 		require.NoError(t, h.Websocket.Enable(t.Context()), "mock websocket must connect")
