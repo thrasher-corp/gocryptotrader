@@ -1,16 +1,21 @@
 package slack
 
 import (
+	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/communications/base"
 	"github.com/thrasher-corp/gocryptotrader/config"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/internal/testing/comms"
+	"github.com/thrasher-corp/gocryptotrader/internal/testing/standin"
+	"github.com/thrasher-corp/gocryptotrader/log"
 )
 
 func TestMain(m *testing.M) {
@@ -176,11 +181,43 @@ func TestGetUsersInGroup(t *testing.T) {
 }
 
 func TestNewConnection(t *testing.T) {
-	t.Parallel()
-	var s Slack
-	if err := s.NewConnection(); err == nil {
-		t.Error("slack NewConnection() error")
-	}
+	// Not parallel: the log hook, log config and common's HTTP client are process-wide; cleanup restores each of them.
+	var unset Slack
+	require.Error(t, unset.NewConnection(), "NewConnection must error without a token")
+
+	t.Cleanup(func() {
+		log.SetCustomLogHook(nil)
+		assert.NoError(t, log.SetGlobalLogConfig(&log.Config{}), "SetGlobalLogConfig should not error")
+		assert.NoError(t, comms.UseTestHTTPClient(), "UseTestHTTPClient should not error")
+	})
+
+	t.Run("failed request", func(t *testing.T) {
+		require.NoError(t, common.SetHTTPClient(standin.Client(func(*http.Request) (standin.Reply, error) {
+			return standin.Reply{}, errors.New("mock transport error")
+		})), "SetHTTPClient must not error")
+		s := Slack{VerificationToken: "mock-token"}
+		assert.EqualError(t, s.NewConnection(), `Get "https://slack.com": mock transport error`, "NewConnection should return Slack's origin with the cause")
+	})
+
+	t.Run("verbose logging", func(t *testing.T) {
+		require.NoError(t, common.SetHTTPClient(standin.Client(func(*http.Request) (standin.Reply, error) {
+			return standin.Reply{Status: http.StatusOK, Body: `{"ok":true,"url":"wss://slack.example/websocket/mock-ticket","self":{"id":"U1","name":"bot"},"team":{"id":"T1","domain":"gct"}}`}, nil
+		})), "SetHTTPClient must not error")
+		var lines []string
+		require.NoError(t, log.SetGlobalLogConfig(log.GenDefaultSettings()), "SetGlobalLogConfig must not error")
+		log.SetCustomLogHook(func(_, _ string, a ...any) bool {
+			lines = append(lines, fmt.Sprint(a...))
+			return true
+		})
+		s := Slack{Verbose: true, VerificationToken: "mock-token", TargetChannel: "missing"}
+		require.Error(t, s.NewConnection(), "NewConnection must error without its channel")
+		require.NoError(t, s.handleReconnectResponse([]byte(`{"url":"wss://slack.example/websocket/mock-ticket"}`)), "handleReconnectResponse must not error")
+		assert.Equal(t, []string{
+			"Slack: bot [U1] connected to gct [T1]\n",
+			"Slack: Public channels: []\n",
+			"Slack: Reconnect URL set",
+		}, lines, "each logged line should be correct")
+	})
 }
 
 func TestWebsocketConnect(t *testing.T) {

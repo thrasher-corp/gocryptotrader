@@ -3,6 +3,7 @@ package accounts
 import (
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/metadata"
 )
@@ -45,6 +46,7 @@ func TestParseCredentialsMetadata(t *testing.T) {
 
 	_, err = ParseCredentialsMetadata(t.Context(), nortyMD)
 	require.ErrorIs(t, err, errMissingInfo)
+	assert.EqualError(t, err, errMissingInfo.Error()+" received 1 fields, expected 2", "the error should count the fields it was given")
 
 	beforeCreds := Credentials{
 		Key:             "superkey",

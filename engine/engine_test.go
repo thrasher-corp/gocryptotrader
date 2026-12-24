@@ -25,6 +25,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 	"github.com/thrasher-corp/gocryptotrader/internal/testing/livetest"
+	"github.com/thrasher-corp/gocryptotrader/log"
 	"github.com/thrasher-corp/gocryptotrader/portfolio/withdraw"
 )
 
@@ -719,12 +720,33 @@ func TestSetDefaultWebsocketDataHandler(t *testing.T) {
 }
 
 func TestSettingsPrint(t *testing.T) {
-	t.Parallel()
+	// Not parallel: the log hook and log config are process-wide; cleanup removes the hook and disables logging.
 	var s *Settings
 	s.PrintLoadedSettings()
 
 	s = &Settings{}
 	s.PrintLoadedSettings()
+
+	var mu sync.Mutex
+	var lines []string
+	t.Cleanup(func() {
+		log.SetCustomLogHook(nil)
+		assert.NoError(t, log.SetGlobalLogConfig(&log.Config{}), "SetGlobalLogConfig should not error")
+	})
+	require.NoError(t, log.SetGlobalLogConfig(log.GenDefaultSettings()), "SetGlobalLogConfig must not error")
+	log.SetCustomLogHook(func(_, _ string, a ...any) bool {
+		if line := fmt.Sprintln(a...); strings.Contains(line, "HTTP Proxy:") {
+			mu.Lock()
+			lines = append(lines, line)
+			mu.Unlock()
+		}
+		return true
+	})
+	s.HTTPProxy = "http://user:password@localhost:1337"
+	s.PrintLoadedSettings()
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Equal(t, []string{"\t HTTP Proxy: http://localhost:1337\n", "\t Global HTTP Proxy: Undefined\n"}, lines, "a proxy setting should be printed as its origin")
 }
 
 var unsupportedDefaultConfigExchanges = []string{

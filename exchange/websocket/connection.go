@@ -161,7 +161,7 @@ func (c *connection) Dial(ctx context.Context, dialer *gws.Dialer, headers http.
 	if c.ProxyURL != "" {
 		proxy, err := url.Parse(c.ProxyURL)
 		if err != nil {
-			return err
+			return fmt.Errorf("%s websocket connection: %w", c.ExchangeName, errInvalidProxyAddress)
 		}
 		d.Proxy = http.ProxyURL(proxy)
 	}

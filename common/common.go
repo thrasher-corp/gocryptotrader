@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"math"
 	"math/big"
 	"net"
@@ -266,7 +267,7 @@ func SendHTTPRequest(ctx context.Context, method, urlPath string, headers map[st
 
 	req, err := http.NewRequestWithContext(ctx, method, urlPath, body)
 	if err != nil {
-		return nil, err
+		return nil, urlErrorWithOrigin(err)
 	}
 
 	for k, v := range headers {
@@ -274,14 +275,10 @@ func SendHTTPRequest(ctx context.Context, method, urlPath string, headers map[st
 	}
 
 	if verbose {
-		log.Debugf(log.Global, "Request path: %s", urlPath)
-		for k, d := range req.Header {
-			log.Debugf(log.Global, "Request header [%s]: %s", k, d)
-		}
+		// Callers authenticate in the path, query, headers or body, so none of their values are logged
 		log.Debugf(log.Global, "Request type: %s", method)
-		if body != nil {
-			log.Debugf(log.Global, "Request body: %v", body)
-		}
+		log.Debugf(log.Global, "Request host: %s", URLOrigin(urlPath))
+		log.Debugf(log.Global, "Request headers: %s", slices.Sorted(maps.Keys(req.Header)))
 	}
 
 	m.RLock()
@@ -301,7 +298,7 @@ func SendHTTPRequest(ctx context.Context, method, urlPath string, headers map[st
 	resp, err := _HTTPClient.Do(req)
 	m.RUnlock()
 	if err != nil {
-		return nil, err
+		return nil, urlErrorWithOrigin(err)
 	}
 	defer resp.Body.Close()
 
@@ -315,6 +312,28 @@ func SendHTTPRequest(ctx context.Context, method, urlPath string, headers map[st
 	}
 
 	return contents, err
+}
+
+// urlErrorWithOrigin returns an HTTP client's error with its request URL cut down to its origin
+func urlErrorWithOrigin(err error) error {
+	var urlErr *url.Error
+	if !errors.As(err, &urlErr) {
+		return err
+	}
+	return &url.Error{Op: urlErr.Op, URL: URLOrigin(urlErr.URL), Err: urlErr.Err}
+}
+
+// URLOrigin returns the scheme and host of a URL, for logs, errors and replies that must not carry the credentials its
+// other parts can hold. It returns "invalid URL" for an address without a scheme and host, and nothing for an empty one.
+func URLOrigin(address string) string {
+	if address == "" {
+		return ""
+	}
+	u, err := url.Parse(address)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return "invalid URL"
+	}
+	return u.Scheme + "://" + u.Host
 }
 
 // EncodeURLValues concatenates url values onto a url string and returns a

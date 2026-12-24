@@ -33,6 +33,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	mockws "github.com/thrasher-corp/gocryptotrader/internal/testing/websocket"
+	"github.com/thrasher-corp/gocryptotrader/log"
 )
 
 const (
@@ -1996,7 +1997,7 @@ func TestManager(t *testing.T) {
 	ws := NewManager()
 
 	err := ws.SetProxyAddress(t.Context(), "garbagio")
-	assert.ErrorContains(t, err, "invalid URI for request", "SetProxyAddress should error correctly")
+	assert.ErrorIs(t, err, errInvalidProxyAddress, "SetProxyAddress should error correctly")
 
 	ws.setEnabled(true)
 	defaultSetup := newDefaultSetup()
@@ -2106,6 +2107,14 @@ func TestSetCanUseAuthenticatedEndpoints(t *testing.T) {
 func TestDial(t *testing.T) {
 	t.Parallel()
 
+	t.Run("invalid proxy address", func(t *testing.T) {
+		t.Parallel()
+		wc := connection{ExchangeName: "test", ProxyURL: "http://user:pass/word@localhost:1337"}
+		err := wc.Dial(t.Context(), new(gws.Dialer), http.Header{}, nil)
+		require.ErrorIs(t, err, errInvalidProxyAddress, "Dial must refuse an invalid proxy address")
+		assert.EqualError(t, err, "test websocket connection: "+errInvalidProxyAddress.Error(), "the error should say what an address needs")
+	})
+
 	mock, dialer := mockws.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { mockws.WsMockUpgrader(t, w, r, mockws.EchoHandler) }))
 
 	testCases := []testStruct{
@@ -2152,6 +2161,40 @@ func TestDial(t *testing.T) {
 		}
 		shutdownOnCleanup(t, &testCases[i].WC)
 	}
+}
+
+func TestSetProxyAddress(t *testing.T) {
+	// Not parallel: the log hook and log config are process-wide; cleanup removes the hook and disables logging.
+	var mu sync.Mutex
+	var lines []string
+	t.Cleanup(func() {
+		log.SetCustomLogHook(nil)
+		assert.NoError(t, log.SetGlobalLogConfig(&log.Config{}), "SetGlobalLogConfig should not error")
+	})
+	require.NoError(t, log.SetGlobalLogConfig(log.GenDefaultSettings()), "SetGlobalLogConfig must not error")
+	log.SetCustomLogHook(func(_, _ string, a ...any) bool {
+		mu.Lock()
+		lines = append(lines, fmt.Sprint(a...))
+		mu.Unlock()
+		return true
+	})
+
+	ws := NewManager()
+	ws.exchangeName = "proxied"
+	err := ws.SetProxyAddress(t.Context(), "http://user:pass/word@localhost:1337")
+	require.ErrorIs(t, err, errInvalidProxyAddress, "SetProxyAddress must refuse an invalid URL")
+	assert.EqualError(t, err, "proxied websocket: "+errInvalidProxyAddress.Error(), "the error should say what an address needs")
+
+	const address = "http://user:password@localhost:1337"
+	require.NoError(t, ws.SetProxyAddress(t.Context(), address), "SetProxyAddress must not error")
+	assert.Equal(t, address, ws.GetProxyAddress(), "the whole address should be used")
+	mu.Lock()
+	assert.Contains(t, lines, "proxied websocket: setting websocket proxy: http://localhost:1337", "the log should name the proxy's origin")
+	mu.Unlock()
+
+	err = ws.SetProxyAddress(t.Context(), address)
+	require.ErrorIs(t, err, errSameProxyAddress, "SetProxyAddress must refuse the address in use")
+	assert.EqualError(t, err, "proxied websocket: "+errSameProxyAddress.Error()+" 'http://localhost:1337'", "the error should name the proxy's origin")
 }
 
 // TestSendMessage logic test

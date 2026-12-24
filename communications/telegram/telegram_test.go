@@ -1,6 +1,7 @@
 package telegram
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/communications/base"
 	"github.com/thrasher-corp/gocryptotrader/config"
 	"github.com/thrasher-corp/gocryptotrader/internal/testing/comms"
+	"github.com/thrasher-corp/gocryptotrader/internal/testing/standin"
 	"github.com/thrasher-corp/gocryptotrader/log"
 )
 
@@ -152,10 +154,19 @@ func TestSendMessage(t *testing.T) {
 }
 
 func TestSendHTTPRequest(t *testing.T) {
-	t.Parallel()
+	// Not parallel: common's HTTP client is process-wide; cleanup reinstalls the shared test client.
 	var T Telegram
 	err := T.SendHTTPRequest("0.0.0.0", nil, nil)
-	if err == nil {
-		t.Error("telegram SendHTTPRequest() error")
-	}
+	require.Error(t, err, "SendHTTPRequest must refuse an address without a scheme")
+
+	t.Cleanup(func() { assert.NoError(t, comms.UseTestHTTPClient(), "UseTestHTTPClient should not error") })
+	require.NoError(t, common.SetHTTPClient(standin.Client(func(*http.Request) (standin.Reply, error) {
+		return standin.Reply{}, errors.New("mock transport error")
+	})), "SetHTTPClient must not error")
+	const exp = `Post "https://api.telegram.org": mock transport error`
+	bot := Telegram{Token: "123456:mock-token"}
+	_, err = bot.GetUpdates()
+	assert.EqualError(t, err, exp, "GetUpdates should return Telegram's origin with the cause")
+	assert.EqualError(t, bot.TestConnection(), exp, "TestConnection should return Telegram's origin with the cause")
+	assert.EqualError(t, bot.SendMessage("Test message", 1337), exp, "SendMessage should return Telegram's origin with the cause")
 }

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"net/url"
 	"slices"
 	"strings"
@@ -153,14 +154,15 @@ func (c *CurrencyConverter) SendHTTPRequest(endPoint string, values url.Values, 
 		path = fmt.Sprintf("%s%s/%s?", APIEndpointFreeURL, APIEndpointVersion, endPoint)
 		auth = request.AuthenticatedRequest
 	} else {
-		path = fmt.Sprintf("%s%s%s?", APIEndpointURL, APIEndpointVersion, endPoint)
+		path = fmt.Sprintf("%s%s/%s?", APIEndpointURL, APIEndpointVersion, endPoint)
 		values.Set("apiKey", c.APIKey)
 		auth = request.UnauthenticatedRequest
 	}
 
 	path += values.Encode()
 	item := &request.Item{
-		Method:  path,
+		Method:  http.MethodGet,
+		Path:    path,
 		Result:  result,
 		Verbose: c.Verbose,
 	}
@@ -168,9 +170,7 @@ func (c *CurrencyConverter) SendHTTPRequest(endPoint string, values url.Values, 
 		return item, nil
 	}, auth)
 	if err != nil {
-		return fmt.Errorf("currency converter API SendHTTPRequest error %s with path %s",
-			err,
-			path)
+		return fmt.Errorf("currency converter API: %s request error: %w", endPoint, err)
 	}
 	return nil
 }

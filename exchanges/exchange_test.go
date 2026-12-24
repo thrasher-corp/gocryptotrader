@@ -181,9 +181,11 @@ func TestSetClientProxyAddress(t *testing.T) {
 	if err != nil {
 		t.Error(err)
 	}
-	err = newBase.SetClientProxyAddress(":invalid")
-	if err == nil {
-		t.Error("SetClientProxyAddress parsed invalid URL")
+	const invalidAddress = "error setting proxy address: it must be a URL with special characters in its user and password escaped"
+	for _, address := range []string{":invalid", "http://user:pass/word@localhost:1337"} {
+		err = newBase.SetClientProxyAddress(address)
+		require.ErrorIs(t, err, ErrSettingProxyAddress, "SetClientProxyAddress must refuse an invalid URL")
+		assert.EqualError(t, err, invalidAddress, "the error should say what an address needs")
 	}
 
 	if newBase.Websocket.GetProxyAddress() != "" {

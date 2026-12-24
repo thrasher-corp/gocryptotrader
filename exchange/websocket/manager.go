@@ -52,6 +52,7 @@ var (
 	errInvalidMaxSubscriptions              = errors.New("max subscriptions cannot be less than 0")
 	errMaxSubscriptionsNeedsMultiConnection = errors.New("connection max subscriptions requires multi-connection management")
 	errSameProxyAddress                     = errors.New("cannot set proxy address to the same address")
+	errInvalidProxyAddress                  = errors.New("cannot set proxy address: it must be a URL with special characters in its user and password escaped")
 	errNoConnectFunc                        = errors.New("websocket connect func not set")
 	errAlreadyConnected                     = errors.New("websocket already connected")
 	errCannotShutdown                       = errors.New("websocket cannot shutdown")
@@ -1137,14 +1138,14 @@ func (m *Manager) SetProxyAddress(ctx context.Context, proxyAddr string) error {
 	defer m.m.Unlock()
 	if proxyAddr != "" {
 		if _, err := url.ParseRequestURI(proxyAddr); err != nil {
-			return fmt.Errorf("%v websocket: cannot set proxy address: %w", m.exchangeName, err)
+			return fmt.Errorf("%v websocket: %w", m.exchangeName, errInvalidProxyAddress)
 		}
 
 		if m.proxyAddr == proxyAddr {
-			return fmt.Errorf("%v websocket: %w '%v'", m.exchangeName, errSameProxyAddress, m.proxyAddr)
+			return fmt.Errorf("%v websocket: %w '%v'", m.exchangeName, errSameProxyAddress, common.URLOrigin(m.proxyAddr))
 		}
 
-		log.Debugf(log.ExchangeSys, "%s websocket: setting websocket proxy: %s", m.exchangeName, proxyAddr)
+		log.Debugf(log.ExchangeSys, "%s websocket: setting websocket proxy: %s", m.exchangeName, common.URLOrigin(proxyAddr))
 	} else {
 		log.Debugf(log.ExchangeSys, "%s websocket: removing websocket proxy", m.exchangeName)
 	}

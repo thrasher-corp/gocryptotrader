@@ -167,10 +167,7 @@ func ParseCredentialsMetadata(ctx context.Context, md metadata.MD) (context.Cont
 	for x := range segregatedCreds {
 		keyVals := strings.Split(segregatedCreds[x], ":")
 		if len(keyVals) != 2 {
-			return ctx, fmt.Errorf("%w received %v fields, expected 2 contains: %s",
-				errMissingInfo,
-				len(keyVals),
-				keyVals)
+			return ctx, fmt.Errorf("%w received %v fields, expected 2", errMissingInfo, len(keyVals))
 		}
 		switch keyVals[0] {
 		case Key:

@@ -2,6 +2,7 @@ package accounts
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"reflect"
@@ -253,6 +254,11 @@ func TestAccountsUpdateBalance(t *testing.T) {
 
 	_, err = a.UpdateBalance(ctx, "1b", asset.Spot, currency.BTC, nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "UpdateBalance must reject a nil update callback")
+
+	a.mux = nil
+	_, err = a.UpdateBalance(ctx, "1b", asset.Spot, currency.BTC, func(balance *Balance) { balance.Total = 4 })
+	require.ErrorIs(t, err, errPublish, "UpdateBalance must report a change it cannot publish")
+	assert.EqualError(t, err, "error publishing account changes for mocky nil pointer: *dispatch.Mux", "the error should name the exchange")
 }
 
 func TestAccountsSave(t *testing.T) { //nolint:tparallel // Save's internal tests are sequential
@@ -401,6 +407,9 @@ func TestAccountsSave(t *testing.T) { //nolint:tparallel // Save's internal test
 			err := a.Save(ctx, tc.accts, tc.snapshot)
 			if tc.err != nil {
 				require.ErrorIs(t, err, tc.err)
+				if errors.Is(tc.err, errPublish) {
+					assert.EqualError(t, err, "error publishing account changes for mocky nil pointer: *dispatch.Mux", "the error should name the exchange")
+				}
 				return
 			}
 			require.NoError(t, err)
