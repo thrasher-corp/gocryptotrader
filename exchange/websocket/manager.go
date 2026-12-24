@@ -362,6 +362,9 @@ func (m *Manager) SetupNewConnection(c *ConnectionSetup) error {
 	if c.ConnectionLevelReporter == nil {
 		c.ConnectionLevelReporter = globalReporter
 	}
+	if c.MaxSubscriptions < 0 {
+		return fmt.Errorf("%w: %w", errConnSetup, errInvalidMaxSubscriptions)
+	}
 
 	if m.useMultiConnectionManagement {
 		// The connection and supporting functions are defined per connection and the connection websocket is stored in
@@ -387,9 +390,6 @@ func (m *Manager) SetupNewConnection(c *ConnectionSetup) error {
 
 		if c.MessageFilter != nil && !reflect.TypeOf(c.MessageFilter).Comparable() {
 			return errMessageFilterNotComparable
-		}
-		if c.MaxSubscriptions < 0 {
-			return fmt.Errorf("%w: %w", errConnSetup, errInvalidMaxSubscriptions)
 		}
 		if c.SubscriptionWeight != nil && c.MaxSubscriptions == 0 {
 			return fmt.Errorf("%w: %w", errConnSetup, errSubscriptionWeightNeedsMax)
