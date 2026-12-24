@@ -56,7 +56,7 @@ For a breakdown of what a job consists of and what each parameter does, please r
 
 ### What kind of data jobs are there?
 
-A breakdown of each type is under the Add Jobs command list below
+A breakdown of each type is in the `addjob commands` table below
 
 ### What are the different job status types?
 
@@ -71,7 +71,7 @@ A breakdown of each type is under the Add Jobs command list below
 
 ### How do I add a job?
 
-+ First ensure that the data history monitor is enabled, you can do this via the config (see table `dataHistoryManager` under Config parameters below), via run time parameter (see table Application run time parameters below) or via the RPC command `enablesubsystem --subsystemname="data_history_manager"`
++ First ensure that the data history monitor is enabled, you can do this via the config (see table `dataHistoryManager` under Config parameters below), via run time parameter (see table Application run time parameters below) or via the RPC command `enablesubsystem --subsystem="data_history_manager"`
 + The simplest way of adding a new data history job is via the GCTCLI under `/cmd/gctcli`.
   + Modify the following example command to your needs: `.\gctcli.exe datahistory addjob savecandles --nickname=binance-spot-bnb-btc-1h-candles --exchange=binance --asset=spot --pair=BNB-BTC --interval=3600 --start_date="2020-06-02 12:00:00" --end_date="2020-12-02 12:00:00" --request_size_limit=10 --max_retry_attempts=3 --batch_size=3`
 
@@ -90,11 +90,11 @@ A breakdown of each type is under the Add Jobs command list below
 
 ### Candle intervals and trade fetching
 
-+ A candle interval is required for a job, even when fetching trade data. This is to appropriately break down requests into time interval chunks. However, it is restricted to only a small range of times. This is to prevent fetching issues as fetching trades over a period of days or weeks will take a significant amount of time. When setting a job to fetch trades, the allowable range is less than 4 hours and greater than 10 minutes.
++ A candle interval is required for a job, even when fetching trade data. This is to appropriately break down requests into time interval chunks. However, it is restricted to only a small range of times. This is to prevent fetching issues as fetching trades over a period of days or weeks will take a significant amount of time. When setting a job to fetch trades, the interval can be from 1 minute to 4 hours, and a job with any other is refused.
 
 ## Job queuing and prerequisite jobs
 
-You can add jobs which will be paused by default by using the `prerequisite` subcommand containing the associated job nickname. The prerequisite job will be checked to ensure it exists and has not yet completed and add the relationship.
+You can add jobs which will be paused by default by using the `--prerequisite_job_nickname` flag containing the associated job nickname. The prerequisite job will be checked to ensure it exists and has not yet completed and add the relationship.
 
 + Once you have set a prerequisite job, when the prerequisite job status is set to `complete`, the data history manager will search for any jobs which are pending its completion and update their status to `active`.
 + If the prerequisite job is deleted or fails, the upcoming job will _not_ be run.
@@ -131,20 +131,23 @@ You can add jobs which will be paused by default by using the `prerequisite` sub
 
 ## RPC commands
 
-The below table is a summary of commands. For more details, view the commands in `/cmd/gctcli` or `/gctrpc/rpc.swagger.json`
+The below table is a summary of the `gctcli datahistory` commands and the RPCs behind them. For more details, view the commands in `/cmd/gctcli` or `/gctrpc/rpc.swagger.json`
 
-| Command | Description |
-| ------ | ----------- |
-| AddJob | Shows a list of subcommands to add a new job type, detailed in the next table |
-| GetDataHistoryJobDetails | Returns a job's details via its nickname or ID. Can optionally return an array of all run results |
-| GetActiveDataHistoryJobs | Will return all jobs that have an `active` status |
-| DeleteJob | Will remove a job for processing. Data is preserved in the database for later reference |
-| GetDataHistoryJobsBetween | Returns all jobs, of all status types between the dates provided |
-| GetDataHistoryJobSummary | Will return an executive summary of the progress of your job by nickname |
-| PauseDataHistoryJob | Will set a job's status to paused |
-| UnpauseDataHistoryJob | Will se a job's status to `active` |
+| Command | RPC | Description |
+| ------ | --- | ----------- |
+| addjob | UpsertDataHistoryJob | Adds a job, or updates an active one with `--upsert`, using the subcommand for its type from the next table |
+| getajob | GetDataHistoryJobDetails | Returns a job's details via its nickname or ID |
+| getjobwithdetailedresults | GetDataHistoryJobDetails | Returns a job's details and all its run results via its nickname. The RPC also takes an ID |
+| getactivejobs | GetActiveDataHistoryJobs | Will return all jobs that have an `active` status |
+| deletejob | SetDataHistoryJobStatus | Will remove a job from processing. Data is preserved in the database for later reference |
+| getjobsbetweendates | GetDataHistoryJobsBetween | Returns all jobs, of all status types, whose `created` date is between the dates provided |
+| getjobstatussummary | GetDataHistoryJobSummary | Will return an executive summary of the progress of your job by nickname |
+| pausejob | SetDataHistoryJobStatus | Will set a job's status to `paused` |
+| unpausejob | SetDataHistoryJobStatus | Will set a job's status to `active` |
+| updateprerequisite | UpdateDataHistoryJobPrerequisite | Will set a job's prerequisite, replacing any it has, and set its status to `paused` |
+| removeprerequisite | UpdateDataHistoryJobPrerequisite | Will remove a job's prerequisite, and set its status to `active` if it was `paused` |
 
-### AddJob commands
+### addjob commands
 
 | Command | Description | DataHistoryJobDataType |
 | ------- | ----------- | ---------------------- |
@@ -173,7 +176,7 @@ The following is a screenshot of the relationship between relevant data history 
 | start_time | When to begin fetching data | `01-01-2017T13:33:37Z` |
 | end_time | When to finish fetching data | `01-01-2018T13:33:37Z`  |
 | interval | A golang `time.Duration` representation of the candle interval to use | `30000000000` |
-| data_type | The data type to fetch. See job types in table `AddJob commands` above | `0` |
+| data_type | The data type to fetch. See job types in table `addjob commands` above | `0` |
 | request_size | The number of candles to fetch. eg if `500`, the data history manager will break up the request into the appropriate timeframe to ensure the data history run interval will fetch 500 candles to save to the database | `500` |
 | max_retries | For an interval period, the amount of attempts the data history manager is allowed to attempt to fetch data before moving onto the next period. This can be useful for determining whether the exchange is missing the data in that time period or, if just one failure of three, just means that the data history manager couldn't finish one request | `3` |
 | batch_count | The number of requests to make when processing a job | `3` |

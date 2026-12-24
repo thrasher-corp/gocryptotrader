@@ -27,16 +27,8 @@ var dataHistoryCommands = &cli.Command{
 			Name:  "getjobsbetweendates",
 			Usage: "returns all jobs with creation dates between the two provided dates",
 			Flags: []cli.Flag{
-				&cli.StringFlag{
-					Name:     startDateFlagName,
-					Required: true,
-					Usage:    startDateUsage,
-				},
-				&cli.StringFlag{
-					Name:     endDateFlagName,
-					Required: true,
-					Usage:    endDateUsage,
-				},
+				dateFlag(startDateFlagName, startDateUsage, time.Time{}),
+				dateFlag(endDateFlagName, endDateUsage, time.Time{}),
 			},
 			Action: getDataHistoryJobsBetween,
 		},
@@ -53,7 +45,7 @@ var dataHistoryCommands = &cli.Command{
 			Description: "results may be large",
 			Action:      getDataHistoryJob,
 			Flags: []cli.Flag{
-				nicknameFlag,
+				requiredNicknameFlag,
 			},
 		},
 		{
@@ -61,7 +53,7 @@ var dataHistoryCommands = &cli.Command{
 			Usage:  "returns a job with human readable summary of its status",
 			Action: getDataHistoryJobSummary,
 			Flags: []cli.Flag{
-				nicknameFlag,
+				requiredNicknameFlag,
 			},
 		},
 		dataHistoryJobCommands,
@@ -93,7 +85,7 @@ var dataHistoryCommands = &cli.Command{
 			Name:  "removeprerequisite",
 			Usage: "removes a prerequisite job from the job referenced - if the job is 'paused', it will be set as 'active'",
 			Flags: []cli.Flag{
-				nicknameFlag,
+				requiredNicknameFlag,
 			},
 			Action: setPrerequisiteJob,
 		},
@@ -103,6 +95,7 @@ var dataHistoryCommands = &cli.Command{
 var (
 	errDataHistoryJobIdentifierRequired  = errors.New("a job ID or nickname must be set")
 	errDataHistoryJobIdentifiersConflict = errors.New("set a job ID or nickname, not both")
+	errPrerequisiteRequired              = errors.New("prerequisite required")
 )
 
 var dataHistoryJobCommands = &cli.Command{
@@ -151,6 +144,7 @@ var dataHistoryJobCommands = &cli.Command{
 
 var (
 	guidExample       = "deadbeef-dead-beef-dead-beef13371337"
+	nicknameExample   = "binance-spot-btc-usdt-2019-trades"
 	overwriteDataFlag = &cli.BoolFlag{
 		Name:  "overwrite_existing_data",
 		Usage: "will process and overwrite data if matching data exists at an interval period. if false, will not process or save data",
@@ -162,7 +156,7 @@ var (
 	}
 	intolerancePercentageFlag = &cli.Float64Flag{
 		Name:  "intolerance_percentage",
-		Usage: "the number of decimal places used to compare against API data for accuracy",
+		Usage: "the percentage by which saved candle data can differ from the API data before it is reported as an issue",
 	}
 	requestSize500Flag = &cli.Uint64Flag{
 		Name:  requestSizeLimitFlagName,
@@ -181,13 +175,19 @@ var (
 	}
 	nicknameFlag = &cli.StringFlag{
 		Name:  "nickname",
-		Usage: "binance-spot-btc-usdt-2019-trades",
+		Usage: nicknameExample,
+	}
+	requiredNicknameFlag = &cli.StringFlag{
+		Name:     "nickname",
+		Usage:    nicknameExample,
+		Required: true,
 	}
 	prerequisiteJobSubCommands = []cli.Flag{
-		nicknameFlag,
+		requiredNicknameFlag,
 		&cli.StringFlag{
-			Name:  prerequisiteJobNicknameFlagName,
-			Usage: prerequisiteJobNicknameUsage,
+			Name:     prerequisiteJobNicknameFlagName,
+			Usage:    prerequisiteJobNicknameUsage,
+			Required: true,
 		},
 	}
 	specificJobSubCommands = []cli.Flag{
@@ -197,26 +197,18 @@ var (
 		},
 		nicknameFlag,
 	}
+	jobIntervalFlag = &cli.Uint64Flag{
+		Name:     intervalFlagName,
+		Usage:    klineMessage,
+		Required: true,
+	}
 	baseJobSubCommands = []cli.Flag{
-		nicknameFlag,
+		requiredNicknameFlag,
 		requiredExchangeFlag,
 		requiredAssetFlag,
 		requiredPairFlag,
-		&cli.StringFlag{
-			Name:  startDateFlagName,
-			Usage: startDateUsage,
-			Value: time.Now().AddDate(-1, 0, 0).Format(time.DateTime),
-		},
-		&cli.StringFlag{
-			Name:  endDateFlagName,
-			Usage: endDateUsage,
-			Value: time.Now().AddDate(0, -1, 0).Format(time.DateTime),
-		},
-		&cli.Uint64Flag{
-			Name:     intervalFlagName,
-			Usage:    klineMessage,
-			Required: true,
-		},
+		dateFlag(startDateFlagName, startDateUsage, time.Now().AddDate(-1, 0, 0)),
+		dateFlag(endDateFlagName, endDateUsage, time.Now().AddDate(0, -1, 0)),
 		&cli.Uint64Flag{
 			Name:  "max_retry_attempts",
 			Usage: "the maximum retry attempts for an interval period before giving up",
@@ -237,23 +229,35 @@ var (
 		},
 	}
 	dataHandlingJobSubCommands = []cli.Flag{
+		jobIntervalFlag,
 		requestSize500Flag,
 		overwriteDataFlag,
 	}
 	tradeHandlingJobSubCommands = []cli.Flag{
+		&cli.Uint64Flag{
+			Name:     intervalFlagName,
+			Usage:    "the interval in seconds to split the job into, from 60(1min) to 14400(4h). The server refuses any other",
+			Required: true,
+		},
 		requestSize10Flag,
 		overwriteDataFlag,
 	}
 	candleConvertJobJobSubCommands = []cli.Flag{
 		&cli.Uint64Flag{
+			Name:     intervalFlagName,
+			Usage:    "the interval in seconds of the candles to convert",
+			Required: true,
+		},
+		&cli.Uint64Flag{
 			Name:     "conversion_interval",
-			Usage:    "the resulting converted candle interval. Can be converted to any interval, however the following " + klineMessage,
+			Usage:    "the resulting candle interval in seconds. Must be a longer whole multiple of --interval, and neither can be a calendar interval: 2592000(1M), 7776000(3M), 15552000(6M), 23328000(9M) or 31536000(1Y)",
 			Required: true,
 		},
 		requestSize500Flag,
 		overwriteDataFlag,
 	}
 	validationJobSubCommands = []cli.Flag{
+		jobIntervalFlag,
 		requestSize50Flag,
 		comparisonDecimalPlacesFlag,
 		intolerancePercentageFlag,
@@ -263,9 +267,11 @@ var (
 		},
 	}
 	secondaryValidationJobSubCommands = []cli.Flag{
+		jobIntervalFlag,
 		&cli.StringFlag{
-			Name:  "secondary_exchange",
-			Usage: "the exchange to compare candles data to",
+			Name:     "secondary_exchange",
+			Usage:    "the exchange to compare candles data to",
+			Required: true,
 		},
 		requestSize50Flag,
 		comparisonDecimalPlacesFlag,
@@ -292,8 +298,7 @@ func getDataHistoryJob(c *cli.Context) error {
 	if err != nil {
 		return err
 	}
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 func dataHistoryJobRequest(c *cli.Context) (*gctrpc.GetDataHistoryJobDetailsRequest, error) {
@@ -338,15 +343,10 @@ func getActiveDataHistoryJobs(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 func upsertDataHistoryJob(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	var (
 		err      error
 		dataType int64
@@ -366,15 +366,7 @@ func upsertDataHistoryJob(c *cli.Context) error {
 		return fmt.Errorf("cannot process pair: %w", err)
 	}
 
-	var s, e time.Time
-	s, err = time.ParseInLocation(time.DateTime, c.String(startDateFlagName), time.Local)
-	if err != nil {
-		return fmt.Errorf("invalid time format for start: %w", err)
-	}
-	e, err = time.ParseInLocation(time.DateTime, c.String(endDateFlagName), time.Local)
-	if err != nil {
-		return fmt.Errorf("invalid time format for end: %w", err)
-	}
+	s, e := *c.Timestamp(startDateFlagName), *c.Timestamp(endDateFlagName)
 
 	candleInterval := time.Duration(c.Int64(intervalFlagName)) * time.Second
 
@@ -411,8 +403,8 @@ func upsertDataHistoryJob(c *cli.Context) error {
 			Base:      p.Base.String(),
 			Quote:     p.Quote.String(),
 		},
-		StartDate:                s.Format(common.SimpleTimeFormatWithTimezone),
-		EndDate:                  e.Format(common.SimpleTimeFormatWithTimezone),
+		StartDate:                formatTimeUTC(s),
+		EndDate:                  formatTimeUTC(e),
 		Interval:                 int64(candleInterval),
 		RequestSizeLimit:         c.Uint64(requestSizeLimitFlagName),
 		DataType:                 dataType,
@@ -432,23 +424,11 @@ func upsertDataHistoryJob(c *cli.Context) error {
 	if err != nil {
 		return err
 	}
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 func getDataHistoryJobsBetween(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
-	s, err := time.ParseInLocation(time.DateTime, c.String(startDateFlagName), time.Local)
-	if err != nil {
-		return fmt.Errorf("invalid time format for start: %w", err)
-	}
-	e, err := time.ParseInLocation(time.DateTime, c.String(endDateFlagName), time.Local)
-	if err != nil {
-		return fmt.Errorf("invalid time format for end: %w", err)
-	}
+	s, e := *c.Timestamp(startDateFlagName), *c.Timestamp(endDateFlagName)
 
 	if e.Before(s) {
 		return common.ErrStartAfterEnd
@@ -463,14 +443,13 @@ func getDataHistoryJobsBetween(c *cli.Context) error {
 	client := gctrpc.NewGoCryptoTraderServiceClient(conn)
 	result, err := client.GetDataHistoryJobsBetween(c.Context,
 		&gctrpc.GetDataHistoryJobsBetweenRequest{
-			StartDate: s.Format(common.SimpleTimeFormatWithTimezone),
-			EndDate:   e.Format(common.SimpleTimeFormatWithTimezone),
+			StartDate: formatTimeUTC(s),
+			EndDate:   formatTimeUTC(e),
 		})
 	if err != nil {
 		return err
 	}
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 func setDataHistoryJobStatus(c *cli.Context) error {
@@ -511,15 +490,10 @@ func setDataHistoryJobStatus(c *cli.Context) error {
 	if err != nil {
 		return err
 	}
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 func getDataHistoryJobSummary(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	conn, cancel, err := setupClient(c)
 	if err != nil {
 		return err
@@ -535,19 +509,14 @@ func getDataHistoryJobSummary(c *cli.Context) error {
 	if err != nil {
 		return err
 	}
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 func setPrerequisiteJob(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	prerequisite := c.String(prerequisiteJobNicknameFlagName)
 
 	if c.Command.Name == "updateprerequisite" && prerequisite == "" {
-		return errors.New("prerequisite required")
+		return errPrerequisiteRequired
 	}
 
 	conn, cancel, err := setupClient(c)
@@ -566,6 +535,5 @@ func setPrerequisiteJob(c *cli.Context) error {
 	if err != nil {
 		return err
 	}
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }

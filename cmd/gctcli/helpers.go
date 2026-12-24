@@ -6,7 +6,9 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"time"
 
+	"github.com/thrasher-corp/gocryptotrader/common"
 	"google.golang.org/grpc"
 )
 
@@ -30,6 +32,11 @@ func clearScreen() error {
 		cmd.Stdout = os.Stdout
 		return cmd.Run()
 	}
+}
+
+// formatTimeUTC formats t for a request, in UTC because the server can't tell another zone's offset from its abbreviation
+func formatTimeUTC(t time.Time) string {
+	return t.UTC().Format(common.SimpleTimeFormatWithTimezone)
 }
 
 func closeConn(conn *grpc.ClientConn, cancel context.CancelFunc) {

@@ -47,16 +47,8 @@ var tradeCommand = &cli.Command{
 				requiredExchangeAliasFlag,
 				requiredPairAliasFlag,
 				requiredAssetAliasFlag,
-				&cli.StringFlag{
-					Name:  startFlagName,
-					Usage: startUsage,
-					Value: time.Now().Add(-time.Hour * 6).Format(time.DateTime),
-				},
-				&cli.StringFlag{
-					Name:  endFlagName,
-					Usage: endUsage + " WARNING: large date ranges may take considerable time",
-					Value: time.Now().Format(time.DateTime),
-				},
+				dateFlag(startFlagName, startUsage, time.Now().Add(-time.Hour*6)),
+				dateFlag(endFlagName, endUsage+". WARNING: large date ranges may take considerable time", time.Now()),
 			},
 		},
 		{
@@ -67,16 +59,8 @@ var tradeCommand = &cli.Command{
 				requiredExchangeAliasFlag,
 				requiredPairAliasFlag,
 				requiredAssetAliasFlag,
-				&cli.StringFlag{
-					Name:  startFlagName,
-					Usage: startUsage,
-					Value: time.Now().AddDate(0, -1, 0).Format(time.DateTime),
-				},
-				&cli.StringFlag{
-					Name:  endFlagName,
-					Usage: endUsage,
-					Value: time.Now().Format(time.DateTime),
-				},
+				dateFlag(startFlagName, startUsage, time.Now().AddDate(0, -1, 0)),
+				dateFlag(endFlagName, endUsage, time.Now()),
 			},
 		},
 		{
@@ -87,16 +71,8 @@ var tradeCommand = &cli.Command{
 				requiredExchangeAliasFlag,
 				requiredPairAliasFlag,
 				requiredAssetAliasFlag,
-				&cli.StringFlag{
-					Name:  startFlagName,
-					Usage: startRoundedUsage,
-					Value: time.Now().Add(-time.Hour * 24).Truncate(time.Hour).Format(time.DateTime),
-				},
-				&cli.StringFlag{
-					Name:  endFlagName,
-					Usage: endRoundedUsage,
-					Value: time.Now().Truncate(time.Hour).Format(time.DateTime),
-				},
+				dateFlag(startFlagName, startUsage+", rounded down to the nearest UTC hour", time.Now().Add(-time.Hour*24).Truncate(time.Hour)),
+				dateFlag(endFlagName, endUsage+", rounded down to the nearest UTC hour", time.Now().Truncate(time.Hour)),
 			},
 		},
 		{
@@ -113,16 +89,8 @@ var tradeCommand = &cli.Command{
 					Usage:   klineMessage,
 					Value:   86400,
 				},
-				&cli.StringFlag{
-					Name:  startFlagName,
-					Usage: startUsage,
-					Value: time.Now().AddDate(0, -1, 0).Format(time.DateTime),
-				},
-				&cli.StringFlag{
-					Name:  endFlagName,
-					Usage: endUsage,
-					Value: time.Now().Format(time.DateTime),
-				},
+				dateFlag(startFlagName, startUsage, time.Now().AddDate(0, -1, 0)),
+				dateFlag(endFlagName, endUsage, time.Now()),
 				&cli.BoolFlag{
 					Name:    syncFlagName,
 					Aliases: []string{"s"},
@@ -139,10 +107,6 @@ var tradeCommand = &cli.Command{
 }
 
 func findMissingSavedTradeIntervals(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	currencyPair := c.String(pairFlagName)
 	if !validPair(currencyPair) {
 		return errInvalidPair
@@ -159,15 +123,7 @@ func findMissingSavedTradeIntervals(c *cli.Context) error {
 		return errInvalidAsset
 	}
 
-	var s, e time.Time
-	s, err = time.ParseInLocation(time.DateTime, c.String(startFlagName), time.Local)
-	if err != nil {
-		return fmt.Errorf("invalid time format for start: %w", err)
-	}
-	e, err = time.ParseInLocation(time.DateTime, c.String(endFlagName), time.Local)
-	if err != nil {
-		return fmt.Errorf("invalid time format for end: %w", err)
-	}
+	s, e := *c.Timestamp(startFlagName), *c.Timestamp(endFlagName)
 
 	conn, cancel, err := setupClient(c)
 	if err != nil {
@@ -185,22 +141,17 @@ func findMissingSavedTradeIntervals(c *cli.Context) error {
 				Quote:     p.Quote.String(),
 			},
 			AssetType: assetType,
-			Start:     s.Format(common.SimpleTimeFormatWithTimezone),
-			End:       e.Format(common.SimpleTimeFormatWithTimezone),
+			Start:     formatTimeUTC(s),
+			End:       formatTimeUTC(e),
 		})
 	if err != nil {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 func setExchangeTradeProcessing(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	conn, cancel, err := setupClient(c)
 	if err != nil {
 		return err
@@ -217,15 +168,10 @@ func setExchangeTradeProcessing(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 func getSavedTrades(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	currencyPair := c.String(pairFlagName)
 	if !validPair(currencyPair) {
 		return errInvalidPair
@@ -242,15 +188,7 @@ func getSavedTrades(c *cli.Context) error {
 		return errInvalidAsset
 	}
 
-	var s, e time.Time
-	s, err = time.ParseInLocation(time.DateTime, c.String(startFlagName), time.Local)
-	if err != nil {
-		return fmt.Errorf("invalid time format for start: %w", err)
-	}
-	e, err = time.ParseInLocation(time.DateTime, c.String(endFlagName), time.Local)
-	if err != nil {
-		return fmt.Errorf("invalid time format for end: %w", err)
-	}
+	s, e := *c.Timestamp(startFlagName), *c.Timestamp(endFlagName)
 
 	if e.Before(s) {
 		return common.ErrStartAfterEnd
@@ -272,22 +210,17 @@ func getSavedTrades(c *cli.Context) error {
 				Quote:     p.Quote.String(),
 			},
 			AssetType: assetType,
-			Start:     s.Format(common.SimpleTimeFormatWithTimezone),
-			End:       e.Format(common.SimpleTimeFormatWithTimezone),
+			Start:     formatTimeUTC(s),
+			End:       formatTimeUTC(e),
 		})
 	if err != nil {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 func getRecentTrades(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	currencyPair := c.String(pairFlagName)
 	if !validPair(currencyPair) {
 		return errInvalidPair
@@ -325,15 +258,10 @@ func getRecentTrades(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 func getHistoricTrades(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	currencyPair := c.String(pairFlagName)
 	if !validPair(currencyPair) {
 		return errInvalidPair
@@ -350,15 +278,7 @@ func getHistoricTrades(c *cli.Context) error {
 		return errInvalidAsset
 	}
 
-	var s, e time.Time
-	s, err = time.ParseInLocation(time.DateTime, c.String(startFlagName), time.Local)
-	if err != nil {
-		return fmt.Errorf("invalid time format for start: %w", err)
-	}
-	e, err = time.ParseInLocation(time.DateTime, c.String(endFlagName), time.Local)
-	if err != nil {
-		return fmt.Errorf("invalid time format for end: %w", err)
-	}
+	s, e := *c.Timestamp(startFlagName), *c.Timestamp(endFlagName)
 
 	if e.Before(s) {
 		return common.ErrStartAfterEnd
@@ -381,16 +301,16 @@ func getHistoricTrades(c *cli.Context) error {
 				Quote:     p.Quote.String(),
 			},
 			AssetType: assetType,
-			Start:     s.Format(common.SimpleTimeFormatWithTimezone),
-			End:       e.Format(common.SimpleTimeFormatWithTimezone),
+			Start:     formatTimeUTC(s),
+			End:       formatTimeUTC(e),
 		})
 	if err != nil {
 		return err
 	}
 	fmt.Printf("%v\t| Beginning stream retrieving trades in 1 hour batches from %v to %v\n",
 		time.Now().Format(time.Kitchen),
-		s.UTC().Format(common.SimpleTimeFormatWithTimezone),
-		e.UTC().Format(common.SimpleTimeFormatWithTimezone))
+		formatTimeUTC(s),
+		formatTimeUTC(e))
 	fmt.Printf("%v\t| If you have provided a large time range, please be patient\n\n",
 		time.Now().Format(time.Kitchen))
 	for {
@@ -416,10 +336,6 @@ func getHistoricTrades(c *cli.Context) error {
 }
 
 func convertSavedTradesToCandles(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	currencyPair := c.String(pairFlagName)
 	if !validPair(currencyPair) {
 		return errInvalidPair
@@ -444,15 +360,7 @@ func convertSavedTradesToCandles(c *cli.Context) error {
 	}
 
 	candleInterval := time.Duration(c.Int64(intervalFlagName)) * time.Second
-	var s, e time.Time
-	s, err = time.ParseInLocation(time.DateTime, c.String(startFlagName), time.Local)
-	if err != nil {
-		return fmt.Errorf("invalid time format for start: %w", err)
-	}
-	e, err = time.ParseInLocation(time.DateTime, c.String(endFlagName), time.Local)
-	if err != nil {
-		return fmt.Errorf("invalid time format for end: %w", err)
-	}
+	s, e := *c.Timestamp(startFlagName), *c.Timestamp(endFlagName)
 
 	if e.Before(s) {
 		return common.ErrStartAfterEnd
@@ -474,8 +382,8 @@ func convertSavedTradesToCandles(c *cli.Context) error {
 				Quote:     p.Quote.String(),
 			},
 			AssetType:    assetType,
-			Start:        s.Format(common.SimpleTimeFormatWithTimezone),
-			End:          e.Format(common.SimpleTimeFormatWithTimezone),
+			Start:        formatTimeUTC(s),
+			End:          formatTimeUTC(e),
 			TimeInterval: int64(candleInterval),
 			Sync:         sync,
 			Force:        force,
@@ -484,6 +392,5 @@ func convertSavedTradesToCandles(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }

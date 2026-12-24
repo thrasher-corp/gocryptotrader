@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strconv"
 	"time"
 
 	"github.com/urfave/cli/v2"
@@ -68,10 +69,8 @@ const (
 	currencyUsage                  = "the currency"
 	marginTypeUsage                = "the margin type, such as 'isolated', 'multi' or 'cross'"
 	orderPriceUsage                = "the price for the order"
-	startUsage                     = "the start date"
-	endUsage                       = "the end date"
-	startRoundedUsage              = "the start date, rounded down to the nearest hour"
-	endRoundedUsage                = "the end date, rounded down to the nearest hour"
+	startUsage                     = "the start date in local time"
+	endUsage                       = "the end date in local time"
 	addressUsage                   = "the portfolio address"
 	coinTypeUsage                  = "the coin type e.g ('BTC')"
 	portfolioDescriptionUsage      = "description of the address"
@@ -82,8 +81,8 @@ const (
 	loggerUsage                    = "the logger name"
 	fillMissingDataWithTradesUsage = "will create candles for missing intervals using stored trade data <true/false>"
 	forceUsage                     = "will overwrite any conflicting candle data on save <true/false>"
-	startDateUsage                 = "formatted as: " + time.DateTime
-	endDateUsage                   = "formatted as: " + time.DateTime
+	startDateUsage                 = startUsage + ", formatted as: " + time.DateTime
+	endDateUsage                   = endUsage + ", formatted as: " + time.DateTime
 	includeOrderDetailsUsage       = "includes all orders that make up a position in the response"
 	getFundingDataUsage            = "if true, will return funding rate summary"
 	includeFundingEntriesUsage     = "if true, will return all funding rate entries - requires --getfundingdata"
@@ -196,3 +195,22 @@ var (
 		Usage:    pairsUsage,
 	}
 )
+
+// dateFlag returns a flag which takes a date in local time. It defaults to value, or is required if value is zero.
+func dateFlag(name, usage string, value time.Time, aliases ...string) *cli.TimestampFlag {
+	date := &cli.TimestampFlag{
+		Name:     name,
+		Aliases:  aliases,
+		Usage:    usage,
+		Required: value.IsZero(),
+		Layout:   time.DateTime,
+		Timezone: time.Local,
+	}
+	if !date.Required {
+		value = value.Truncate(time.Second)
+		date.Value = cli.NewTimestamp(value)
+		// cli would show the default with its zone, which the flag doesn't accept, and without the quotes a shell needs
+		date.DefaultText = strconv.Quote(value.Format(time.DateTime))
+	}
+	return date
+}

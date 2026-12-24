@@ -152,6 +152,54 @@ func TestMarshalIndent(t *testing.T) {
 	assert.JSONEq(t, `{"a":1}`, string(out), "indented output should still be equivalent JSON")
 }
 
+func TestWriteIndent(t *testing.T) {
+	t.Parallel()
+
+	t.Run("indented without a trailing newline", func(t *testing.T) {
+		t.Parallel()
+		var buf bytes.Buffer
+		require.NoError(t, WriteIndent(&buf, map[string][]int{"a": {1}}), "WriteIndent must not error")
+		want := "{\n \"a\": [\n  1\n ]\n}"
+		assert.Equal(t, want, buf.String(), "WriteIndent should indent each level by a space and end with the value")
+	})
+
+	t.Run("value of an unsupported type", func(t *testing.T) {
+		t.Parallel()
+		w := &errWriter{}
+		assert.Error(t, WriteIndent(w, make(chan int)), "WriteIndent should return the encoding error")
+		assert.Zero(t, w.calls, "WriteIndent should write nothing when the value fails to encode")
+	})
+
+	t.Run("value whose MarshalJSON fails", func(t *testing.T) {
+		t.Parallel()
+		w := &errWriter{}
+		assert.ErrorIs(t, WriteIndent(w, failingMarshaler{}), errMarshal, "WriteIndent should return the encoding error")
+		assert.Zero(t, w.calls, "WriteIndent should write nothing when the value fails to encode")
+	})
+
+	for _, tc := range []struct {
+		name  string
+		taken int
+	}{
+		{"writer which fails at once", 0},
+		{"writer which fails part-way", 1},
+		{"writer which fails after taking it all", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.ErrorIs(t, WriteIndent(&errWriter{taken: tc.taken}, 10), errWrite, "WriteIndent should return the writer's error")
+		})
+	}
+}
+
+var errMarshal = errors.New("marshal failed")
+
+type failingMarshaler struct{}
+
+func (failingMarshaler) MarshalJSON() ([]byte, error) {
+	return nil, fmt.Errorf("value: %w", errMarshal)
+}
+
 func TestValid(t *testing.T) {
 	t.Parallel()
 	assert.True(t, Valid([]byte(`{"a":1}`)), "well-formed JSON should report valid")
@@ -460,13 +508,14 @@ var errWrite = errors.New("write failed")
 // latched error rather than a fresh one
 type errWriter struct {
 	calls   int
+	taken   int // Bytes taken by the write which fails
 	written bytes.Buffer
 }
 
 func (w *errWriter) Write(p []byte) (int, error) {
 	w.calls++
 	if w.calls == 1 {
-		return 0, errWrite
+		return w.taken, errWrite
 	}
 	return w.written.Write(p)
 }
