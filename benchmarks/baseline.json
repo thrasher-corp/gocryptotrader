@@ -116,10 +116,10 @@
     "bytes": 184753
   },
   "config.BenchmarkUpdateConfig": {
-    "allocs": 1986,
-    "bytes": 4476863,
+    "allocs": 2031,
+    "bytes": 4485599,
     "allocs_tolerance": 0.02,
-    "reason": "the median moves by tens of allocations between runs: 14 BENCH_FLAGS runs on 21 December 2026, with LBank's contracts, Bitstamp's perpetual contracts and Crypto.com in testdata/configtest.json, gave medians from 1981 to 2014 and single samples from 1950 to 2045. 2% is about 40 allocations above the budget, which covers the highest median"
+    "reason": "the median moves by tens of allocations between runs: 14 BENCH_FLAGS runs on 24 December 2026, with LBank's contracts, Bitstamp's perpetual contracts, Bitfinex's perpetuals and Crypto.com in testdata/configtest.json, gave medians from 2023 to 2047 and single samples from 2002 to 2064. 2% is about 40 allocations above the budget, which covers the highest median"
   },
   "currency.BenchmarkContainsAll/linear_search/exact=false": {
     "allocs": 0,
@@ -220,6 +220,14 @@
   "encoding/json.BenchmarkUnmarshal": {
     "allocs": 18,
     "bytes": 648
+  },
+  "encoding/json.BenchmarkUnmarshalTuple/book_update": {
+    "allocs": 1,
+    "bytes": 32
+  },
+  "encoding/json.BenchmarkUnmarshalTuple/order": {
+    "allocs": 6,
+    "bytes": 248
   },
   "engine.BenchmarkWebsocketDataHandler/orderbook/LogSyncUpdateEvents=false": {
     "allocs": 0,

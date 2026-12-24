@@ -15,6 +15,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/config/versions"
 	v0 "github.com/thrasher-corp/gocryptotrader/config/versions/v0"
 	v16 "github.com/thrasher-corp/gocryptotrader/config/versions/v16"
+	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	testutils "github.com/thrasher-corp/gocryptotrader/internal/testing/utils"
 )
 
@@ -173,13 +174,7 @@ func TestSavedConfig(t *testing.T) {
 		version, err := jsonparser.GetInt(saved, "version")
 		require.NoError(t, err, "GetInt must read the saved version")
 		assert.Equal(t, int64(22), version, "SavedConfig should save the config at the given version")
-		var names []string
-		_, err = jsonparser.ArrayEach(saved, func(exch []byte, _ jsonparser.ValueType, _ int, _ error) {
-			name, _ := jsonparser.GetString(exch, "name")
-			names = append(names, name)
-		}, "exchanges")
-		require.NoError(t, err, "ArrayEach must read the saved exchanges")
-		assert.Contains(t, names, "GateIO", "SavedConfig should downgrade the config, which names Gate GateIO before version 23")
+		assert.Contains(t, SavedExchangeNames(t, saved), "GateIO", "SavedConfig should downgrade the config, which names Gate GateIO before version 23")
 	})
 
 	t.Run("latest version", func(t *testing.T) {
@@ -204,6 +199,86 @@ func TestSavedConfig(t *testing.T) {
 		require.Len(t, failures, 1, "SavedConfig must report one failure")
 		assert.Contains(t, failures[0], "downgrade the config fixture to version", "SavedConfig should report the failed downgrade")
 	})
+}
+
+func TestSavedExchangeNames(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name string
+		data string
+		exp  []string
+	}{
+		{name: "names in saved order", data: `{"exchanges":[{"name":"Kraken"},{"name":"bitfinex"},{"name":"Gemini"}]}`, exp: []string{"Kraken", "bitfinex", "Gemini"}},
+		{name: "an exchange without a name keeps its place", data: `{"exchanges":[{"name":"Kraken"},{"enabled":true},{"name":"Bitstamp"}]}`, exp: []string{"Kraken", "", "Bitstamp"}},
+		{name: "exchanges with an empty or null name keep their places", data: `{"name":"Skynet","exchanges":[{"name":"Kraken"},{"name":""},{"name":"Bitstamp"},{"name":null}]}`, exp: []string{"Kraken", "", "Bitstamp", ""}},
+		{name: "a null entry keeps its place", data: `{"exchanges":[null,{"name":"Kraken"}]}`, exp: []string{"", "Kraken"}},
+		{name: "disabled exchanges keep their places", data: `{"exchanges":[{"name":"Kraken","enabled":false},{"name":"Bitfinex","enabled":true},{"name":"","enabled":false},{"name":"Kraken","enabled":false}]}`, exp: []string{"Kraken", "Bitfinex", "", "Kraken"}},
+		{name: "a repeated name keeps each place", data: `{"exchanges":[{"name":"Kraken"},{"name":"Kraken"},{"name":"Bitstamp"},{"name":"Kraken"}]}`, exp: []string{"Kraken", "Kraken", "Bitstamp", "Kraken"}},
+		{name: "names are kept as saved", data: `{"exchanges":[{"name":"Gate"},{"name":"GATE"},{"name":"HTX"},{"name":"Huobi"},{"name":" BTC Markets "},{"name":"Kraken, Bitfinex\n"}]}`, exp: []string{"Gate", "GATE", "HTX", "Huobi", " BTC Markets ", "Kraken, Bitfinex\n"}},
+		{name: "escaped names are decoded", data: `{"exchanges":[{"name":"Bit\u0066inex"},{"name":"Gate\/IO"}]}`, exp: []string{"Bitfinex", "Gate/IO"}},
+		{name: "an escaped quote is decoded", data: `{"exchanges":[{"name":"\"Kraken\""}]}`, exp: []string{`"Kraken"`}},
+		{name: "an escaped backslash is decoded", data: `{"exchanges":[{"name":"Gate\\/IO"}]}`, exp: []string{`Gate\/IO`}},
+		{name: "a name comes from the exchange's own first lower-case name key", data: `{"exchanges":[{"name":"Lbank","name":"Kraken"},{"Name":"Bitstamp"},{"exchange":{"name":"Gemini"}}]}`, exp: []string{"Lbank", "", ""}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.exp, SavedExchangeNames(t, []byte(tc.data)), "SavedExchangeNames should return each exchange's name at its position")
+		})
+	}
+
+	t.Run("an empty exchange list gives no names", func(t *testing.T) {
+		t.Parallel()
+		assert.Empty(t, SavedExchangeNames(t, []byte(`{"name":"Skynet","exchanges":[]}`)), "SavedExchangeNames should return no names for an empty exchange list")
+	})
+
+	t.Run("documents of one version give their own names", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, []string{"Kraken"}, SavedExchangeNames(t, []byte(`{"version":24,"exchanges":[{"name":"Kraken"}]}`)), "SavedExchangeNames should return the first document's names")
+		assert.Equal(t, []string{"Bitfinex"}, SavedExchangeNames(t, []byte(`{"version":24,"exchanges":[{"name":"Bitfinex"}]}`)), "SavedExchangeNames should return the second document's names")
+	})
+
+	t.Run("the config fixture's exchanges in saved order", func(t *testing.T) {
+		t.Parallel()
+		root, err := testutils.RootPathFromCWD()
+		require.NoError(t, err, "RootPathFromCWD must not error")
+		fixture, err := os.ReadFile(filepath.Join(root, "testdata", "configtest.json"))
+		require.NoError(t, err, "ReadFile must load the config fixture")
+		var saved struct {
+			Exchanges []map[string]any `json:"exchanges"`
+		}
+		require.NoError(t, json.Unmarshal(fixture, &saved), "Unmarshal must decode the config fixture")
+		require.NotEmpty(t, saved.Exchanges, "the config fixture must hold exchanges")
+		exp := make([]string, len(saved.Exchanges))
+		for i, exch := range saved.Exchanges {
+			exp[i], _ = exch["name"].(string)
+		}
+		assert.Equal(t, exp, SavedExchangeNames(t, fixture), "SavedExchangeNames should return the config fixture's exchange names in saved order")
+	})
+
+	for _, tc := range []struct {
+		name string
+		data string
+	}{
+		{name: "config without an exchange list", data: `{}`},
+		{name: "exchange list that is not an array", data: `{"exchanges":{}}`},
+		{name: "null exchange list", data: `{"exchanges":null}`},
+		{name: "exchange list under a capitalised key", data: `{"Exchanges":[{"name":"Kraken"}]}`},
+		{name: "truncated exchange list", data: `{"exchanges":[{"name":"Kraken"},`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var returned bool
+			failures := testutils.RecordFailures(t, func(tb testing.TB) {
+				tb.Helper()
+				SavedExchangeNames(tb, []byte(tc.data))
+				returned = true
+			})
+			require.Len(t, failures, 1, "SavedExchangeNames must report one failure")
+			assert.Contains(t, failures[0], "read the saved exchanges", "SavedExchangeNames should report that it could not read the exchanges")
+			assert.False(t, returned, "SavedExchangeNames should stop the calling test")
+		})
+	}
 }
 
 func TestWithVersion(t *testing.T) {

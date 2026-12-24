@@ -97,6 +97,33 @@ Never relay an empty batch.
     }
 ```
 
+- Decode a record the API sends as a JSON array, whose positions carry its fields, into a named
+  struct whose `tuple` tags give each field's position, with an `UnmarshalJSON` method calling
+  `json.UnmarshalTuple`, rather than unmarshalling into an array of field pointers. Positions
+  without a tagged field are skipped and elements after the last one are ignored, so the struct
+  needs no change when the API appends fields. See `json.UnmarshalTuple` for records prefixed with
+  a symbol or key, nested tuples and null elements:
+
+```go
+    // Preferred
+    // KlineItem is a candle, which the API sends as an array.
+    type KlineItem struct {
+        StartTime types.Time   `tuple:"0"`
+        Open      types.Number `tuple:"1"`
+        High      types.Number `tuple:"2"`
+        Low       types.Number `tuple:"3"`
+        Close     types.Number `tuple:"4"`
+    }
+
+    // UnmarshalJSON decodes a candle array.
+    func (k *KlineItem) UnmarshalJSON(data []byte) error { return json.UnmarshalTuple(data, k) }
+
+    // Avoid
+    func (k *KlineItem) UnmarshalJSON(data []byte) error {
+        return json.Unmarshal(data, &[5]any{&k.StartTime, &k.Open, &k.High, &k.Low, &k.Close})
+    }
+```
+
 ### TestMain usage
 
 - TestMain must avoid API calls, so that individual unit tests can run quickly. Use sync.Once or similar patterns to bootstrap common data without burdening all unit tests with the same overhaed. See `UpdatePairsOnce` for an example of this.
@@ -209,11 +236,11 @@ Migration code lives in [config/versions](../config/versions), with each version
 ### Migration Tests
 
 - A new version adds its `vN` package, registers it in [config/versions/register.go](../config/versions/register.go) and migrates `config_example.json` and `testdata/configtest.json` to it: it sets their `version` and makes the upgrade's changes, such as removing a retired block. `TestNewManager` and `TestVersionsRegistered` check every registered version, and `TestConfigFixturesUseLatestVersion` and `TestConfigFixturesRoundTrip` check both files, so do not add per-version assertions to shared tests.
-- `TestConfigFixturesRoundTrip` downgrades both files to every earlier version and upgrades them back, which must reproduce them apart from the endpoints listed in the config package tests' `droppedDefaults`, and checks that each downgraded copy leaves those endpoints unset where the downgrade drops them. A version whose downgrade drops endpoints equal to its defaults, which its upgrade does not restore, lists them there with those defaults. When a downgrade drops them whatever they hold, as earlier versions cannot use them, the entry's `since` names that downgrade's version, and no copy saved below it may hold them. The test also saves copies with custom values for those endpoints at version 0, at each `since` version and at the version before the latest, before each entry's version and before each `since`. A round trip must keep the custom values from their `since` version, or from version 0 without one, and drop them below it, and the real loader must load each of those copies as the round trip restores it.
+- `TestConfigFixturesRoundTrip` downgrades both files to every earlier version and upgrades them back, which must reproduce them apart from the endpoints listed in the config package tests' `droppedDefaults`, and checks that each downgraded copy leaves those endpoints unset where the downgrade drops them. A version whose downgrade drops endpoints equal to its defaults, which its upgrade does not restore, lists them there with those defaults. When a downgrade drops them whatever they hold, as earlier versions cannot use them, the entry's `since` names that downgrade's version, and no copy saved below it may hold them. The test also saves copies with custom values for those endpoints at version 0, at each `since` version and at each version from 22 to the version before the latest, before each entry's version and before each `since`. A round trip must keep the custom values from their `since` version, or from version 0 without one, and drop them below it, and the real loader must load each of those copies as the round trip restores it.
 - Do not hard-code the latest version outside a version's own package. Compare against `versions.Manager.Latest()`, or `latestConfigVersion` in the config package tests, so adding a version leaves existing tests unchanged.
 - Test a version's registered upgrade, downgrade and repeated upgrade with `configversion.Migrate` from [internal/testing/configversion](../internal/testing/configversion). It sets each document's version from the registry, so renumbering a migration leaves its test bodies unchanged. It expects the repeated upgrade to reproduce the first, so give it a configuration the downgrade loses nothing from, and test a downgrade that drops what its upgrade cannot restore, such as an endpoint at its default, by calling the version's downgrade with explicit expectations. In a pull request adding a version, import that version in its tests under a name that leaves out its number, such as `migration`, so that renumbering it changes package clauses and import paths but no test bodies.
 - Build a configuration saved at an earlier version, such as for an exchange's test of a configuration saved before its migration, with `configversion.SavedConfig`, which downgrades `testdata/configtest.json` through the registered versions. In a pull request adding a version, take the version before it from the registry wherever a test outside the version's own package needs it, as merging master can renumber it: `configversion.Number(t, new(migration.Version)) - 1`.
-- Load saved configurations in config package tests with `readSavedConfig`. A representative configuration from the previous version needs only the fields the migration reads, and keeping it that small stops later schema changes from invalidating it. When a test must also show that the rest of a full configuration is preserved, start from `savedConfigAt`, edited with `setJSON`. It returns `configversion.SavedConfig`'s configuration and, to compare against, the fixture decoded without the `droppedDefaults` endpoints that the downgrade to that version drops, which it requires the loader to make of the unedited copy. Find exchanges in the saved document with `savedExchangeNames`, by the names that version saves, rather than by their position in that configuration.
+- Load saved configurations in config package tests with `readSavedConfig`. A representative configuration from the previous version needs only the fields the migration reads, and keeping it that small stops later schema changes from invalidating it. When a test must also show that the rest of a full configuration is preserved, start from `savedConfigAt`, edited with `setJSON`. It returns `configversion.SavedConfig`'s configuration and, to compare against, the fixture decoded without the `droppedDefaults` endpoints that the downgrade to that version drops, which it requires the loader to make of the unedited copy. Find exchanges in the saved document with `configversion.SavedExchangeNames`, by the names that version saves, rather than by their position in that configuration.
 
 ## Testing Guidelines
 
