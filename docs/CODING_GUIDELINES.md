@@ -301,6 +301,8 @@ Use `require` and `assert` appropriately:
     combining and zero-width characters.
 - Give asynchronous test waits deadlines. Run tests sequentially when
     dependencies mutate package-level state.
+- When a reader must stop at EOF, have its test and benchmark fakes fail on a
+    read after EOF so a regression terminates promptly.
 - When testing timestamp precision with a simulated clock, advance it off the
     truncation boundaries being tested so precision loss cannot pass unnoticed.
 - Test stream consumers with success, error-only and subsequent valid
