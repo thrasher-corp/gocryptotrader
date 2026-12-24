@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/backtester/eventhandlers/exchange"
 	"github.com/thrasher-corp/gocryptotrader/backtester/eventtypes/event"
 	"github.com/thrasher-corp/gocryptotrader/backtester/eventtypes/order"
@@ -238,4 +239,84 @@ func TestSizeOrder(t *testing.T) {
 	o.Amount = decimal.NewFromInt(1000000000)
 	_, _, err = s.SizeOrder(o, decimal.NewFromInt(1337), cs)
 	assert.ErrorIs(t, err, gctcommon.ErrNotYetImplemented)
+}
+
+func TestCalculateAmount(t *testing.T) {
+	t.Parallel()
+	var (
+		minimumSize  = exchange.MinMax{MinimumSize: decimal.NewFromInt(1)}
+		maximumSize  = exchange.MinMax{MaximumSize: decimal.NewFromInt(2)}
+		maximumTotal = exchange.MinMax{MaximumTotal: decimal.NewFromInt(200)}
+	)
+	for _, tc := range []struct {
+		name      string
+		direction gctorder.Side
+		price     float64 // 100 when unset
+		available float64
+		preset    float64
+		buyLimit  float64
+		fee       float64
+		currency  exchange.MinMax
+		portfolio exchange.MinMax
+		expected  string
+		err       error
+	}{
+		{name: "pre-set buy without limits", direction: gctorder.Buy, available: 1000, preset: 5, expected: "5"},
+		{name: "pre-set buy at the maximum size", direction: gctorder.Buy, available: 1000, preset: 2, fee: 0.01, currency: maximumSize, expected: "2"},
+		{name: "pre-set buy whose fee brings it to the maximum total", direction: gctorder.Buy, available: 1000, preset: 1.6, fee: 0.25, portfolio: maximumTotal, expected: "1.6"},
+		{name: "pre-set buy whose fee is over the maximum total", direction: gctorder.Buy, available: 1000, preset: 2, fee: 0.01, portfolio: maximumTotal, expected: "1.98"},
+		{name: "pre-set buy over the currency's maximum size", direction: gctorder.Buy, available: 1000, preset: 5, currency: maximumSize, expected: "2"},
+		{name: "pre-set buy over the portfolio's maximum size", direction: gctorder.Buy, available: 1000, preset: 5, portfolio: maximumSize, expected: "2"},
+		{name: "pre-set buy over the currency's maximum total", direction: gctorder.Buy, available: 1000, preset: 5, currency: maximumTotal, expected: "2"},
+		{name: "pre-set buy over the portfolio's maximum total", direction: gctorder.Buy, available: 1000, preset: 5, portfolio: maximumTotal, expected: "2"},
+		{name: "pre-set buy at the minimum size", direction: gctorder.Buy, available: 1000, preset: 1, currency: minimumSize, expected: "1"},
+		{name: "pre-set buy under the currency's minimum size", direction: gctorder.Buy, available: 1000, preset: 0.5, currency: minimumSize, err: errLessThanMinimum},
+		{name: "pre-set buy under the portfolio's minimum size", direction: gctorder.Buy, available: 1000, preset: 0.5, portfolio: minimumSize, err: errLessThanMinimum},
+		{name: "pre-set buy over the available funds", direction: gctorder.Buy, available: 300, preset: 5, expected: "3"},
+		{name: "pre-set buy whose fee is over the available funds", direction: gctorder.Buy, available: 500, preset: 5, fee: 0.01, expected: "4.95"},
+		{name: "pre-set long", direction: gctorder.Long, available: 1000, preset: 1, currency: maximumSize, expected: "1"},
+		{name: "pre-set long over a maximum", direction: gctorder.Long, available: 1000, preset: 5, currency: maximumSize, expected: "2"},
+		{name: "pre-set long whose fee is over the maximum total", direction: gctorder.Long, available: 1000, preset: 2, fee: 0.01, portfolio: maximumTotal, expected: "1.98"},
+		{name: "pre-set short", direction: gctorder.Short, available: 1000, preset: 1, currency: maximumSize, expected: "1"},
+		{name: "pre-set short over a maximum", direction: gctorder.Short, available: 1000, preset: 5, currency: maximumSize, expected: "2"},
+		{name: "pre-set sell of part of the holding", direction: gctorder.Sell, available: 10, preset: 1, fee: 0.01, expected: "1"},
+		{name: "pre-set sell of the whole holding", direction: gctorder.Sell, available: 10, preset: 10, fee: 0.01, expected: "10"},
+		{name: "pre-set sell over the holding", direction: gctorder.Sell, available: 10, preset: 11, expected: "10"},
+		{name: "pre-set sell at the maximum total before its fee", direction: gctorder.Sell, available: 10, preset: 2, fee: 0.01, portfolio: maximumTotal, expected: "2"},
+		{name: "pre-set sell over a maximum", direction: gctorder.Sell, available: 10, preset: 5, portfolio: maximumTotal, expected: "2"},
+		{name: "pre-set sell under a minimum", direction: gctorder.Sell, available: 10, preset: 0.5, portfolio: minimumSize, err: errLessThanMinimum},
+		{name: "pre-set close of part of the position", direction: gctorder.ClosePosition, available: 10, preset: 1, expected: "1"},
+		{name: "pre-set close over the position", direction: gctorder.ClosePosition, available: 10, preset: 11, expected: "10"},
+		{name: "pre-set close is not limited", direction: gctorder.ClosePosition, available: 10, preset: 5, currency: maximumSize, portfolio: maximumTotal, expected: "5"},
+		{name: "buy limit under both maximum totals", direction: gctorder.Buy, price: 50000, available: 100000, buyLimit: 0.003, fee: 0.01, currency: maximumTotal, portfolio: maximumTotal, expected: "0.003"},
+		{name: "buy limit whose fee is over a maximum total", direction: gctorder.Buy, price: 0.5, available: 1000, buyLimit: 399, fee: 0.01, currency: maximumTotal, expected: "396"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			price, fee := decimal.NewFromInt(100), decimal.MustFromFloat(tc.fee)
+			if tc.price != 0 {
+				price = decimal.MustFromFloat(tc.price)
+			}
+			o := &order.Order{
+				Base:     &event.Base{Exchange: "binance", CurrencyPair: currency.NewBTCUSDT(), AssetType: asset.Spot},
+				Amount:   decimal.MustFromFloat(tc.preset),
+				BuyLimit: decimal.MustFromFloat(tc.buyLimit),
+			}
+			// The side the direction does not use would change the result
+			otherSide := exchange.MinMax{MinimumSize: decimal.NewFromInt(1000)}
+			s := &Size{BuySide: tc.portfolio, SellSide: otherSide}
+			cs := &exchange.Settings{TakerFee: fee, BuySide: tc.currency, SellSide: otherSide}
+			if tc.direction == gctorder.Sell || tc.direction == gctorder.Short {
+				s.BuySide, s.SellSide = s.SellSide, s.BuySide
+				cs.BuySide, cs.SellSide = cs.SellSide, cs.BuySide
+			}
+			amount, gotFee, err := s.calculateAmount(tc.direction, price, decimal.MustFromFloat(tc.available), cs, o)
+			require.ErrorIs(t, err, tc.err, "calculateAmount must return the expected error")
+			if tc.err != nil {
+				return
+			}
+			assert.Equal(t, tc.expected, amount.String(), "calculateAmount should return the expected amount")
+			assert.Equal(t, amount.Mul(price).Mul(fee).String(), gotFee.String(), "calculateAmount should return the amount's fee")
+		})
+	}
 }

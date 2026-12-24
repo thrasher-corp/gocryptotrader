@@ -77,11 +77,13 @@ func (s *Size) SizeOrder(o order.Event, amountAvailable decimal.Decimal, cs *exc
 
 func (s *Size) calculateAmount(direction gctorder.Side, price, amountAvailable decimal.Decimal, cs *exchange.Settings, o order.Event) (amount, fee decimal.Decimal, err error) {
 	var portfolioAmount, portfolioFee decimal.Decimal
+	var minMaxSettings []*exchange.MinMax
 	switch direction {
 	case gctorder.ClosePosition:
 		amount = amountAvailable
 		fee = amount.Mul(price).Mul(cs.TakerFee)
 	case gctorder.Buy, gctorder.Long:
+		minMaxSettings = []*exchange.MinMax{&cs.BuySide, &s.BuySide}
 		// check size against currency specific settings
 		amount, fee, err = s.calculateBuySize(price, amountAvailable, cs.TakerFee, o.GetBuyLimit(), &cs.BuySide)
 		if err != nil {
@@ -98,6 +100,7 @@ func (s *Size) calculateAmount(direction gctorder.Side, price, amountAvailable d
 			fee = portfolioFee
 		}
 	case gctorder.Sell, gctorder.Short:
+		minMaxSettings = []*exchange.MinMax{&cs.SellSide, &s.SellSide}
 		// check size against currency specific settings
 		amount, fee, err = s.calculateSellSize(price, amountAvailable, cs.TakerFee, o.GetSellLimit(), &cs.SellSide)
 		if err != nil {
@@ -121,13 +124,29 @@ func (s *Size) calculateAmount(direction gctorder.Side, price, amountAvailable d
 		return decimal.Zero, decimal.Zero, fmt.Errorf("%w at %v for %v %v %v, no amount sized", errCannotAllocate, o.GetTime(), o.GetExchange(), o.GetAssetType(), o.Pair())
 	}
 
-	if o.GetAmount().IsPositive() {
-		// when an order amount is already set and still affordable
-		// use the pre-set amount and calculate the fee
-		if o.GetAmount().Mul(price).Add(o.GetAmount().Mul(price).Mul(cs.TakerFee)).LessThanOrEqual(amountAvailable) {
+	if presetAmount := o.GetAmount(); presetAmount.IsPositive() {
+		total := presetAmount.Mul(price)
+		presetFee := total.Mul(cs.TakerFee)
+		required := total.Add(presetFee)
+		switch direction {
+		case gctorder.Buy, gctorder.Long:
+			total = required // a buy's maximum total includes its fee
+		case gctorder.Sell, gctorder.ClosePosition:
+			required = presetAmount // these spend the amount held rather than its value
+		}
+		canUse := required.LessThanOrEqual(amountAvailable)
+		for _, m := range minMaxSettings {
+			if presetAmount.LessThan(m.MinimumSize) {
+				return decimal.Zero, decimal.Zero, fmt.Errorf("%w. Pre-set: '%v' Minimum: '%v'", errLessThanMinimum, presetAmount, m.MinimumSize)
+			}
+			canUse = canUse &&
+				(!m.MaximumSize.IsPositive() || presetAmount.LessThanOrEqual(m.MaximumSize)) &&
+				(!m.MaximumTotal.IsPositive() || total.LessThanOrEqual(m.MaximumTotal))
+		}
+		// an amount over the available funds or a maximum leaves the sized amount, which is within both
+		if canUse {
 			// TODO: introduce option to fail + cancel original order if this order pricing fails
-			amount = o.GetAmount()
-			fee = o.GetAmount().Mul(price).Mul(cs.TakerFee)
+			amount, fee = presetAmount, presetFee
 		}
 	}
 	return amount, fee, nil
@@ -154,7 +173,7 @@ func (s *Size) calculateBuySize(price, availableFunds, feeRate, buyLimit decimal
 	if minMaxSettings.MaximumSize.GreaterThan(decimal.Zero) && amount.GreaterThan(minMaxSettings.MaximumSize) {
 		amount = minMaxSettings.MaximumSize.Mul(decimal.NewFromInt(1).Sub(feeRate))
 	}
-	if minMaxSettings.MaximumTotal.GreaterThan(decimal.Zero) && amount.Add(feeRate).Mul(price).GreaterThan(minMaxSettings.MaximumTotal) {
+	if minMaxSettings.MaximumTotal.GreaterThan(decimal.Zero) && amount.Mul(price).Mul(decimal.NewFromInt(1).Add(feeRate)).GreaterThan(minMaxSettings.MaximumTotal) {
 		amount = minMaxSettings.MaximumTotal.Mul(decimal.NewFromInt(1).Sub(feeRate)).Div(price)
 	}
 	if amount.LessThan(minMaxSettings.MinimumSize) && minMaxSettings.MinimumSize.GreaterThan(decimal.Zero) {
