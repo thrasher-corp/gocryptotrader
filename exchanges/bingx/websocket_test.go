@@ -67,7 +67,7 @@ var (
 )
 
 // newWebsocketTestExchange returns an exchange named after the test, set up through the real Setup from the test
-// configuration as configure changes it
+// configuration as configure changes it, with no rate limiting of its REST requests
 func newWebsocketTestExchange(tb testing.TB, configure ...func(*config.Exchange)) *Exchange {
 	tb.Helper()
 	root, err := testutils.RootPathFromCWD()
@@ -86,6 +86,7 @@ func newWebsocketTestExchange(tb testing.TB, configure ...func(*config.Exchange)
 	}
 	ex.Websocket = sharedtestvalues.NewTestWebsocket()
 	require.NoError(tb, ex.Setup(exchConf), "Setup must not error")
+	require.NoError(tb, ex.DisableRateLimiter(), "DisableRateLimiter must not error")
 	ex.Accounts = accounts.MustNewAccounts(ex)
 	ex.Name = tb.Name()
 	return ex
@@ -1110,7 +1111,6 @@ func TestWebsocketConnectAccount(t *testing.T) {
 		rest := newTestListenKeyServer(t)
 		ex := newWebsocketTestExchange(t, testWebsocketAuthenticated)
 		testRESTEndpoints(t, ex, rest.URL)
-		require.NoError(t, ex.DisableRateLimiter(), "DisableRateLimiter must not error")
 		ex.balances.interval = time.Millisecond
 		ex.wsState.mu.Lock()
 		// The key is extended until the subtests end, however long they wait to run
@@ -2876,7 +2876,6 @@ func TestWebsocketListenKey(t *testing.T) {
 		}))
 		server.Start()
 		sharing := newWebsocketTestExchange(t, testWebsocketAuthenticated)
-		require.NoError(t, sharing.DisableRateLimiter(), "DisableRateLimiter must not error")
 		testRESTEndpoints(t, sharing, server.URL)
 		sharingSession := newTestSession(t, sharing)
 		keepers := make([]*websocketListenKeyKeeper, 2)
@@ -3365,8 +3364,7 @@ func TestWebsocketKeepListenKeyAlive(t *testing.T) {
 		assert.Nil(t, ex.wsState.recovering, "a keeper stopped with its session should not reconnect")
 		ex.wsState.mu.Unlock()
 		before := sent.requests.Load()
-		// The rate limiter allows an extension every 200 milliseconds
-		time.Sleep(300 * time.Millisecond)
+		testWaitFor(t, "the keeper", ex.Websocket.Wg.Wait)
 		assert.Equal(t, before, sent.requests.Load(), "a stopped keeper should extend nothing more")
 	})
 
@@ -3394,7 +3392,6 @@ func TestWebsocketKeepListenKeyAlive(t *testing.T) {
 			ex := newWebsocketTestExchange(t, testWebsocketAuthenticated)
 			network.connect(t, ex)
 			testRESTEndpoints(t, ex, rest.URL)
-			require.NoError(t, ex.DisableRateLimiter(), "DisableRateLimiter must not error")
 			// The bubble's clock starts at midnight, where a keeper rounding or truncating its start time goes unnoticed
 			time.Sleep(450 * time.Millisecond)
 			start := time.Now()
@@ -3439,7 +3436,6 @@ func TestWebsocketKeepListenKeyAlive(t *testing.T) {
 				ex := newWebsocketTestExchange(t, testWebsocketAuthenticated)
 				network.connect(t, ex)
 				testRESTEndpoints(t, ex, rest.URL)
-				require.NoError(t, ex.DisableRateLimiter(), "DisableRateLimiter must not error")
 				start := time.Now()
 				k, session := startTestKeeper(t, ex, tc.ePath, &testWebsocketConnection{})
 				if tc.reconnects {
@@ -3474,7 +3470,6 @@ func TestWebsocketKeepListenKeyAlive(t *testing.T) {
 			ex := newWebsocketTestExchange(t, testWebsocketAuthenticated)
 			network.connect(t, ex)
 			testRESTEndpoints(t, ex, rest.URL)
-			require.NoError(t, ex.DisableRateLimiter(), "DisableRateLimiter must not error")
 			k, session := startTestKeeper(t, ex, exchange.RestSpot, &testWebsocketConnection{})
 			time.Sleep(10*k.interval + k.interval/2)
 			assert.EqualValues(t, 10, extensions.Load(), "the keeper should extend the key once an interval, as an HTTP 200 without a body is a success")
@@ -3503,7 +3498,6 @@ func TestWebsocketKeepListenKeyAlive(t *testing.T) {
 			ex := newWebsocketTestExchange(t, testWebsocketAuthenticated)
 			network.connect(t, ex)
 			testRESTEndpoints(t, ex, rest.URL)
-			require.NoError(t, ex.DisableRateLimiter(), "DisableRateLimiter must not error")
 			k, session := startTestKeeper(t, ex, exchange.RestSpot, &testWebsocketConnection{})
 			require.Eventually(t, func() bool {
 				_, extended := rest.counts()
@@ -3533,7 +3527,6 @@ func TestWebsocketKeepListenKeyAlive(t *testing.T) {
 					cfg.ConnectionMonitorDelay = 50 * time.Millisecond
 					cfg.Features.Subscriptions = subscription.List{{Enabled: true, Asset: asset.Spot, Channel: subscription.MyAccountChannel, Authenticated: true}}
 				})
-				require.NoError(t, ex.DisableRateLimiter(), "DisableRateLimiter must not error")
 				require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
 				require.Equal(t, []string{testListenKey + "-1"}, servers.ws[asset.Spot].accountKeys(), "the account connection must be dialled with the first key")
 				servers.rest.setReplies("", `{"code":100400,"msg":"listen key does not exist"}`)
@@ -3616,7 +3609,6 @@ func TestWebsocketKeepListenKeyAlive(t *testing.T) {
 		rest := newTestListenKeyServer(t)
 		ex := newWebsocketTestExchange(t, testWebsocketAuthenticated)
 		testRESTEndpoints(t, ex, rest.URL)
-		require.NoError(t, ex.DisableRateLimiter(), "DisableRateLimiter must not error")
 		first, err := ex.GetCredentials(t.Context())
 		require.NoError(t, err, "GetCredentials must not error")
 		ex.SetCredentials(&accounts.Credentials{Key: "second-key", Secret: "second-secret"})

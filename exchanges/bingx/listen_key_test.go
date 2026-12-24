@@ -62,7 +62,6 @@ func Test_generateListenKey(t *testing.T) {
 	spot := newTestListenKeyServer(t)
 	coinMargined := newTestListenKeyServer(t)
 	ex := newWebsocketTestExchange(t, testWebsocketAuthenticated)
-	require.NoError(t, ex.DisableRateLimiter(), "DisableRateLimiter must not error")
 	testRESTEndpoints(t, ex, spot.URL)
 	require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestCoinMargined.String(), coinMargined.URL), "SetRunningURL must not error")
 
@@ -170,7 +169,6 @@ func Test_extendListenKey(t *testing.T) {
 	spot := newTestListenKeyServer(t)
 	swap := newTestListenKeyServer(t)
 	ex := newWebsocketTestExchange(t, testWebsocketAuthenticated)
-	require.NoError(t, ex.DisableRateLimiter(), "DisableRateLimiter must not error")
 	testRESTEndpoints(t, ex, spot.URL)
 	require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestUSDTMargined.String(), swap.URL), "SetRunningURL must not error")
 

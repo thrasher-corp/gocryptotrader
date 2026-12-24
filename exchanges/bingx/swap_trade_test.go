@@ -1788,8 +1788,7 @@ func TestPlaceSwapTWAPOrder(t *testing.T) {
 	result, err = e.PlaceSwapTWAPOrder(t.Context(), arg)
 	require.NoError(t, err, "PlaceSwapTWAPOrder must not error")
 	if mockTests {
-		// The documented example repeats Isolated Margin Change History's reply, which holds no mainOrderId
-		assert.Equal(t, &PlaceSwapTWAPOrderResponse{}, result, "PlaceSwapTWAPOrder should decode the documented example")
+		assert.Equal(t, &PlaceSwapTWAPOrderResponse{MainOrderID: "1800000000000000001"}, result, "PlaceSwapTWAPOrder should decode the documented example")
 	}
 }
 

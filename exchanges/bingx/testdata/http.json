@@ -4392,19 +4392,9 @@
      "data": {
       "code": 0,
       "msg": "",
-      "timestamp": 1702731661854,
+      "timestamp": 1730863321895,
       "data": {
-       "records": [
-        {
-         "symbol": "BTC-USDT",
-         "positionId": "1847596444958068736",
-         "changeReason": "OpenPosition",
-         "marginChange": "7586.46841066",
-         "marginAfterChange": "7586.46841066",
-         "time": 1729336294000
-        }
-       ],
-       "total": 4
+       "mainOrderId": "1800000000000000001"
       }
      },
      "queryString": "amountPerOrder=0.111&interval=8&positionSide=LONG&priceType=constant&priceVariance=2000&recvWindow=5000&side=BUY&signature=x&symbol=BNB-USDT&timestamp=1&totalAmount=0.511&triggerPrice=68000",

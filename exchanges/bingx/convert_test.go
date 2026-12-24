@@ -3,6 +3,7 @@ package bingx
 import (
 	"cmp"
 	"fmt"
+	"math"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -174,9 +175,15 @@ func TestResolveOrderType(t *testing.T) {
 		exp       order.Type
 	}{
 		{order.Stop, 1, order.StopLimit},
+		{order.Stop, 0.5, order.StopLimit},
 		{order.Stop, 0, order.StopMarket},
+		{order.Stop, -1, order.StopLimit},
+		{order.Stop, math.NaN(), order.StopLimit},
 		{order.TakeProfit, 1, order.TakeProfit},
+		{order.TakeProfit, 0.5, order.TakeProfit},
 		{order.TakeProfit, 0, order.TakeProfitMarket},
+		{order.TakeProfit, -1, order.TakeProfit},
+		{order.TakeProfit, math.NaN(), order.TakeProfit},
 		{order.Limit, 0, order.Limit},
 		{order.StopLimit, 0, order.StopLimit},
 		{order.TrailingStop, 1, order.TrailingStop},

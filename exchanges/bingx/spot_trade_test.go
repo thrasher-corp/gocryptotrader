@@ -3,6 +3,7 @@ package bingx
 import (
 	"context"
 	"errors"
+	"maps"
 	"math"
 	"net/http"
 	"net/url"
@@ -87,6 +88,33 @@ func TestPlaceSpotOrder(t *testing.T) {
 		}
 		assert.Equal(t, exp, r.params, "PlaceSpotOrder should send every parameter set")
 	})
+
+	for _, tc := range []struct {
+		name string
+		req  PlaceSpotOrderRequest
+		exp  url.Values
+	}{
+		{"negative prices and quantity", PlaceSpotOrderRequest{Type: OrderTypeTakeStopLimit, StopPrice: -9, Quantity: -1, QuoteOrderQuantity: 100, Price: -10}, url.Values{"stopPrice": {"-9"}, "quantity": {"-1"}, "quoteOrderQty": {"100"}, "price": {"-10"}}},
+		{"negative quantity of a limit order", PlaceSpotOrderRequest{Type: OrderTypeLimit, Quantity: -7, QuoteOrderQuantity: 100, Price: 10}, url.Values{"quantity": {"-7"}, "quoteOrderQty": {"100"}, "price": {"10"}}},
+		{"positive quantities of a limit order", PlaceSpotOrderRequest{Type: OrderTypeLimit, Quantity: 1, QuoteOrderQuantity: 100, Price: 10}, url.Values{"quantity": {"1"}, "quoteOrderQty": {"100"}, "price": {"10"}}},
+		{"quantity of a market order", PlaceSpotOrderRequest{Type: OrderTypeMarket, Quantity: 1}, url.Values{"quantity": {"1"}}},
+		{"quote order quantity of a market order", PlaceSpotOrderRequest{Type: OrderTypeMarket, QuoteOrderQuantity: 100}, url.Values{"quoteOrderQty": {"100"}}},
+		{"quantity and trigger price of a stop market order", PlaceSpotOrderRequest{Type: OrderTypeTakeStopMarket, StopPrice: 9, Quantity: 1}, url.Values{"stopPrice": {"9"}, "quantity": {"1"}}},
+		{"negative quote order quantity", PlaceSpotOrderRequest{Type: OrderTypeTakeStopLimit, Quantity: 1, QuoteOrderQuantity: -100, Price: 10}, url.Values{"quantity": {"1"}, "quoteOrderQty": {"-100"}, "price": {"10"}}},
+		{"NaN values", PlaceSpotOrderRequest{Type: OrderTypeTakeStopLimit, StopPrice: math.NaN(), Quantity: math.NaN(), QuoteOrderQuantity: math.NaN(), Price: math.NaN()}, url.Values{"stopPrice": {"NaN"}, "quantity": {"NaN"}, "quoteOrderQty": {"NaN"}, "price": {"NaN"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex, requests := spotTestServer(t, `{"code":100400,"msg":"invalid parameter"}`)
+			req := tc.req
+			req.Symbol, req.Side = currency.NewBTCUSDT(), SideBuy
+			_, err := ex.PlaceSpotOrder(t.Context(), &req)
+			require.ErrorIs(t, err, errAPIResponse, "PlaceSpotOrder must return BingX's refusal")
+			exp := url.Values{"symbol": {"BTC-USDT"}, "side": {"BUY"}, "type": {string(req.Type)}, "recvWindow": {"5000"}}
+			maps.Copy(exp, tc.exp)
+			assert.Equal(t, exp, spotReceiveRequest(t, requests).params, "PlaceSpotOrder should send each value as given and leave out a 0")
+		})
+	}
 
 	t.Run("reply without an order ID", func(t *testing.T) {
 		t.Parallel()
@@ -463,6 +491,33 @@ func TestCancelReplaceSpotOrder(t *testing.T) {
 		}
 		assert.Equal(t, exp, r.params, "CancelReplaceSpotOrder should send every parameter set")
 	})
+
+	for _, tc := range []struct {
+		name string
+		req  CancelReplaceSpotOrderRequest
+		exp  url.Values
+	}{
+		{"negative prices and quantity", CancelReplaceSpotOrderRequest{Type: OrderTypeTakeStopLimit, StopPrice: -9, Quantity: -1, QuoteOrderQuantity: 100, Price: -10}, url.Values{"stopPrice": {"-9"}, "quantity": {"-1"}, "quoteOrderQty": {"100"}, "price": {"-10"}}},
+		{"negative quantity of a limit order", CancelReplaceSpotOrderRequest{Type: OrderTypeLimit, Quantity: -7, QuoteOrderQuantity: 100, Price: 10}, url.Values{"quantity": {"-7"}, "quoteOrderQty": {"100"}, "price": {"10"}}},
+		{"positive quantities of a limit order", CancelReplaceSpotOrderRequest{Type: OrderTypeLimit, Quantity: 1, QuoteOrderQuantity: 100, Price: 10}, url.Values{"quantity": {"1"}, "quoteOrderQty": {"100"}, "price": {"10"}}},
+		{"quantity of a market order", CancelReplaceSpotOrderRequest{Type: OrderTypeMarket, Quantity: 1}, url.Values{"quantity": {"1"}}},
+		{"quote order quantity of a market order", CancelReplaceSpotOrderRequest{Type: OrderTypeMarket, QuoteOrderQuantity: 100}, url.Values{"quoteOrderQty": {"100"}}},
+		{"quantity and trigger price of a stop market order", CancelReplaceSpotOrderRequest{Type: OrderTypeTakeStopMarket, StopPrice: 9, Quantity: 1}, url.Values{"stopPrice": {"9"}, "quantity": {"1"}}},
+		{"negative quote order quantity", CancelReplaceSpotOrderRequest{Type: OrderTypeTakeStopLimit, Quantity: 1, QuoteOrderQuantity: -100, Price: 10}, url.Values{"quantity": {"1"}, "quoteOrderQty": {"-100"}, "price": {"10"}}},
+		{"NaN values", CancelReplaceSpotOrderRequest{Type: OrderTypeTakeStopLimit, StopPrice: math.NaN(), Quantity: math.NaN(), QuoteOrderQuantity: math.NaN(), Price: math.NaN()}, url.Values{"stopPrice": {"NaN"}, "quantity": {"NaN"}, "quoteOrderQty": {"NaN"}, "price": {"NaN"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex, requests := spotTestServer(t, `{"code":100400,"msg":"invalid parameter"}`)
+			req := tc.req
+			req.Symbol, req.CancelOrderID, req.CancelReplaceMode, req.Side = valid.Symbol, valid.CancelOrderID, valid.CancelReplaceMode, SideBuy
+			_, err := ex.CancelReplaceSpotOrder(t.Context(), &req)
+			require.ErrorIs(t, err, errAPIResponse, "CancelReplaceSpotOrder must return BingX's refusal")
+			exp := url.Values{"symbol": {"BTC-USDT"}, "cancelOrderId": {strconv.FormatUint(valid.CancelOrderID, 10)}, "cancelReplaceMode": {string(valid.CancelReplaceMode)}, "side": {"BUY"}, "type": {string(req.Type)}, "recvWindow": {"5000"}}
+			maps.Copy(exp, tc.exp)
+			assert.Equal(t, exp, spotReceiveRequest(t, requests).params, "CancelReplaceSpotOrder should send each value as given and leave out a 0")
+		})
+	}
 
 	t.Run("refused with an outcome", func(t *testing.T) {
 		t.Parallel()

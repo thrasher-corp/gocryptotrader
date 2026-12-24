@@ -36,10 +36,10 @@ func (e *Exchange) SetCopyTradingPerpetualTakeProfitStopLoss(ctx context.Context
 	}
 	params := url.Values{}
 	params.Set("positionId", strconv.FormatUint(arg.PositionID, 10))
-	if arg.TakeProfitMarkPrice > 0 {
+	if arg.TakeProfitMarkPrice != 0 {
 		params.Set("takeProfitMarkPrice", strconv.FormatFloat(arg.TakeProfitMarkPrice, 'f', -1, 64))
 	}
-	if arg.StopLossMarkPrice > 0 {
+	if arg.StopLossMarkPrice != 0 {
 		params.Set("stopLossMarkPrice", strconv.FormatFloat(arg.StopLossMarkPrice, 'f', -1, 64))
 	}
 	var resp *CopyTradingTakeProfitStopLossResponse

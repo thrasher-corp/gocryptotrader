@@ -223,7 +223,7 @@ func (e *Exchange) wsHandlePerpetualAccountData(ctx context.Context, conn websoc
 // wsProcessPerpetualOrderUpdate relays a perpetual order event as an order detail:
 //   - p, q, sp, ap and z are the order's price, quantity, trigger price, average price and executed quantity, and an
 //     order with nothing executed has no average price
-//   - the remaining amount is q less z, and ro marks a reduce only order
+//   - the remaining amount is q less z, and an order is reduce only when ro is true or it closes its hedge mode side
 //   - the event carries no creation time, so the order is dated by its update: the event's T, or E when T is unset
 //   - a USDT-M or USDC-M order's cost is ap times z in the quote currency; a coin-M order's cost needs the contract size
 //     the event lacks
@@ -262,7 +262,7 @@ func (e *Exchange) wsProcessPerpetualOrderUpdate(ctx context.Context, a asset.It
 	}
 	executed := o.CumulativeFilledQuantity.Decimal()
 	d := &order.Detail{
-		ReduceOnly:           o.ReduceOnly.Bool(),
+		ReduceOnly:           o.ReduceOnly.Bool() || hedgeOrderCloses(o.OrderType, o.Side, o.PositionSide),
 		Price:                o.Price.Float64(),
 		Amount:               o.Quantity.Float64(),
 		TriggerPrice:         o.TriggerPrice.Float64(),

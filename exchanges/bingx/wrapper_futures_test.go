@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"math"
+	"net/http/httptrace"
 	"net/url"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -497,10 +499,21 @@ func TestGetHistoricalFundingRates(t *testing.T) {
 			t.Skip("the recorded rates are a past window, which a live test cannot predict")
 		}
 		ex := newWrapperTestExchange(t)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var sent atomic.Int32
+		// The recording answers a page however often it is asked for, so any request past the page's and the current rate's
+		// is failed here
+		ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GetConn: func(string) {
+			if sent.Add(1) > 2 {
+				assert.Fail(t, "GetHistoricalFundingRates should stop paging")
+				cancel()
+			}
+		}})
 		// 32 hours holds five rates, both bounds included, as many as a recording keeps of a list of objects
 		start := wrapperFixtureStart
 		end := start.Add(32 * time.Hour)
-		rates, err := ex.GetHistoricalFundingRates(t.Context(), &fundingrate.HistoricalRatesRequest{Asset: asset.USDTMarginedFutures, Pair: currency.NewBTCUSDT(), StartDate: start, EndDate: end, IncludePredictedRate: true})
+		rates, err := ex.GetHistoricalFundingRates(ctx, &fundingrate.HistoricalRatesRequest{Asset: asset.USDTMarginedFutures, Pair: currency.NewBTCUSDT(), StartDate: start, EndDate: end, IncludePredictedRate: true})
 		require.NoError(t, err, "GetHistoricalFundingRates must not error")
 		if ex.HTTPRecording {
 			return

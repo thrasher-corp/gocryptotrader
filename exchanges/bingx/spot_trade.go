@@ -49,16 +49,16 @@ func (e *Exchange) PlaceSpotOrder(ctx context.Context, req *PlaceSpotOrderReques
 	}
 	params.Set("side", string(req.Side))
 	params.Set("type", string(req.Type))
-	if req.StopPrice > 0 {
+	if req.StopPrice != 0 {
 		params.Set("stopPrice", strconv.FormatFloat(req.StopPrice, 'f', -1, 64))
 	}
-	if req.Quantity > 0 {
+	if req.Quantity != 0 {
 		params.Set("quantity", strconv.FormatFloat(req.Quantity, 'f', -1, 64))
 	}
-	if req.QuoteOrderQuantity > 0 {
+	if req.QuoteOrderQuantity != 0 {
 		params.Set("quoteOrderQty", strconv.FormatFloat(req.QuoteOrderQuantity, 'f', -1, 64))
 	}
-	if req.Price > 0 {
+	if req.Price != 0 {
 		params.Set("price", strconv.FormatFloat(req.Price, 'f', -1, 64))
 	}
 	if req.NewClientOrderID != "" {
@@ -245,16 +245,16 @@ func (e *Exchange) CancelReplaceSpotOrder(ctx context.Context, req *CancelReplac
 	params.Set("cancelReplaceMode", string(req.CancelReplaceMode))
 	params.Set("side", string(req.Side))
 	params.Set("type", string(req.Type))
-	if req.StopPrice > 0 {
+	if req.StopPrice != 0 {
 		params.Set("stopPrice", strconv.FormatFloat(req.StopPrice, 'f', -1, 64))
 	}
-	if req.Quantity > 0 {
+	if req.Quantity != 0 {
 		params.Set("quantity", strconv.FormatFloat(req.Quantity, 'f', -1, 64))
 	}
-	if req.QuoteOrderQuantity > 0 {
+	if req.QuoteOrderQuantity != 0 {
 		params.Set("quoteOrderQty", strconv.FormatFloat(req.QuoteOrderQuantity, 'f', -1, 64))
 	}
-	if req.Price > 0 {
+	if req.Price != 0 {
 		params.Set("price", strconv.FormatFloat(req.Price, 'f', -1, 64))
 	}
 	if req.NewClientOrderID != "" {

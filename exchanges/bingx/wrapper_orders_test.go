@@ -542,6 +542,45 @@ func TestSubmitOrder(t *testing.T) {
 		assert.Equal(t, url.Values{"symbol": {"BTC-USDT"}, "side": {"BUY"}, "type": {"TAKE_STOP_LIMIT"}, "price": {"10"}, "stopPrice": {"9"}, "quantity": {"1"}}, requests()[0].params, "SubmitOrder should place a priced stop order as a TAKE_STOP_LIMIT order")
 	})
 
+	t.Run("bare stops and take profits with an invalid price", func(t *testing.T) {
+		t.Parallel()
+		const refusal = `{"code":100400,"msg":"invalid parameter"}`
+		for _, tc := range []struct {
+			a         asset.Item
+			pair      currency.Pair
+			orderType order.Type
+			placed    OrderType
+		}{
+			{asset.Spot, currency.NewBTCUSDT(), order.Stop, OrderTypeTakeStopLimit},
+			{asset.USDTMarginedFutures, currency.NewBTCUSDT(), order.Stop, OrderTypeStop},
+			{asset.USDTMarginedFutures, currency.NewBTCUSDT(), order.TakeProfit, OrderTypeTakeProfit},
+			{asset.CoinMarginedFutures, currency.NewBTCUSD(), order.Stop, OrderTypeStop},
+			{asset.CoinMarginedFutures, currency.NewBTCUSD(), order.TakeProfit, OrderTypeTakeProfit},
+		} {
+			t.Run(fmt.Sprintf("%s %s", tc.a, tc.orderType), func(t *testing.T) {
+				t.Parallel()
+				ex, requests := wrapperTestServer(t, map[string][]string{
+					"POST /openApi/spot/v1/trade/order":      {refusal},
+					"GET /openApi/swap/v1/positionSide/dual": {wrapperOneWayModeReply},
+					"POST /openApi/swap/v2/trade/order":      {refusal},
+					"POST /openApi/cswap/v2/trade/order":     {refusal},
+				})
+				s := &order.Submit{Exchange: ex.Name, Pair: tc.pair, AssetType: tc.a, Side: order.Sell, Type: tc.orderType, Price: -10, TriggerPrice: 9, Amount: 1}
+				_, err := ex.SubmitOrder(t.Context(), s)
+				require.ErrorIs(t, err, order.ErrPriceMustBeSetIfLimitOrder, "SubmitOrder must refuse a negative price")
+				require.Empty(t, requests(), "SubmitOrder must send nothing for a negative price")
+				s.Price = math.NaN()
+				_, err = ex.SubmitOrder(t.Context(), s)
+				require.ErrorIs(t, err, errAPIResponse, "SubmitOrder must return BingX's refusal of a NaN price")
+				got := requests()
+				require.NotEmpty(t, got, "SubmitOrder must send a NaN price on")
+				sent := got[len(got)-1].params
+				assert.Equal(t, string(tc.placed), sent.Get("type"), "SubmitOrder should place the limit form of an order with a price")
+				assert.Equal(t, "NaN", sent.Get("price"), "SubmitOrder should leave a NaN price for BingX to refuse")
+			})
+		}
+	})
+
 	t.Run("credentials changing during the submission", func(t *testing.T) {
 		t.Parallel()
 		const positionModeRefusal = `{"code":109400,"msg":"In the one-way mode, the 'PositionSide' field can only be set to BOTH."}`
@@ -845,6 +884,8 @@ func TestSpotOrderRequest(t *testing.T) {
 		{"market sell", &order.Submit{Pair: pair, Side: order.Sell, Type: order.Market, Amount: 2}, &PlaceSpotOrderRequest{Symbol: pair, Side: SideSell, Type: OrderTypeMarket, Quantity: 2}},
 		{"limit", &order.Submit{Pair: pair, Side: order.Buy, Type: order.Limit, Price: 10, Amount: 2, ClientOrderID: "c1", TimeInForce: order.ImmediateOrCancel}, &PlaceSpotOrderRequest{Symbol: pair, Side: SideBuy, Type: OrderTypeLimit, Price: 10, Quantity: 2, NewClientOrderID: "c1", TimeInForce: TimeInForceImmediateOrCancel}},
 		{"limit in quote", &order.Submit{Pair: pair, Side: order.Buy, Type: order.Limit, Price: 10, QuoteAmount: 50}, &PlaceSpotOrderRequest{Symbol: pair, Side: SideBuy, Type: OrderTypeLimit, Price: 10, QuoteOrderQuantity: 50}},
+		{"limit sell in quote", &order.Submit{Pair: pair, Side: order.Sell, Type: order.Limit, Price: 10, QuoteAmount: 50}, &PlaceSpotOrderRequest{Symbol: pair, Side: SideSell, Type: OrderTypeLimit, Price: 10, QuoteOrderQuantity: 50}},
+		{"limit in both", &order.Submit{Pair: pair, Side: order.Buy, Type: order.Limit, Price: 10, Amount: 2, QuoteAmount: 50}, &PlaceSpotOrderRequest{Symbol: pair, Side: SideBuy, Type: OrderTypeLimit, Price: 10, Quantity: 2}},
 		{"stop limit", &order.Submit{Pair: pair, Side: order.Sell, Type: order.StopLimit, Price: 8, TriggerPrice: 9, Amount: 1}, &PlaceSpotOrderRequest{Symbol: pair, Side: SideSell, Type: OrderTypeTakeStopLimit, Price: 8, StopPrice: 9, Quantity: 1}},
 		{"stop market", &order.Submit{Pair: pair, Side: order.Sell, Type: order.StopMarket, Price: 8, TriggerPrice: 9, Amount: 1}, &PlaceSpotOrderRequest{Symbol: pair, Side: SideSell, Type: OrderTypeTakeStopMarket, StopPrice: 9, Quantity: 1}},
 	} {
@@ -866,6 +907,7 @@ func TestSpotOrderRequest(t *testing.T) {
 		{"price", &order.Submit{Pair: pair, Side: order.Buy, Type: order.StopLimit, TriggerPrice: 1, Amount: 1}, order.ErrPriceMustBeSetIfLimitOrder},
 		{"trigger", &order.Submit{Pair: pair, Side: order.Buy, Type: order.StopMarket, Amount: 1}, errTriggerPriceRequired},
 		{"amount", &order.Submit{Pair: pair, Side: order.Buy, Type: order.StopMarket, TriggerPrice: 1, QuoteAmount: 1}, order.ErrAmountIsInvalid},
+		{"amount beside a quote amount", &order.Submit{Pair: pair, Side: order.Buy, Type: order.Limit, Price: 1, Amount: math.NaN(), QuoteAmount: 1}, order.ErrAmountIsInvalid},
 	} {
 		// Serial, so the parallel cases above run after the refusals and show anything a refusal leaves behind
 		t.Run("invalid "+tc.name, func(t *testing.T) {
@@ -2508,7 +2550,8 @@ func TestOrderOpenToModify(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, status string
-		closed       bool
+		orderType    OrderType // LIMIT when unset
+		err          error
 	}{
 		{name: "new order", status: "NEW"},
 		{name: "pending order", status: "PENDING"},
@@ -2516,20 +2559,24 @@ func TestOrderOpenToModify(t *testing.T) {
 		{name: "partially filled USDT-M order", status: "PARTIALLYFILLED"},
 		{name: "unknown status", status: "Unknown"},
 		{name: "status that cannot be converted", status: "ODD"},
-		{name: "spot order cancelled", status: "CANCELED", closed: true},
-		{name: "USDT-M order cancelled", status: "CANCELLED", closed: true},
-		{name: "order filled", status: "FILLED", closed: true},
-		{name: "order expired", status: "EXPIRED", closed: true},
-		{name: "order failed", status: "FAILED", closed: true},
+		{name: "spot order cancelled", status: "CANCELED", err: errOrderNotOpen},
+		{name: "USDT-M order cancelled", status: "CANCELLED", err: errOrderNotOpen},
+		{name: "order filled", status: "FILLED", err: errOrderNotOpen},
+		{name: "order expired", status: "EXPIRED", err: errOrderNotOpen},
+		{name: "order failed", status: "FAILED", err: errOrderNotOpen},
+		{name: "open planned reverse", status: "NEW", orderType: "TRIGGER_REVERSE_MARKET", err: order.ErrUnrecognisedOrderType},
+		{name: "planned reverse of an unknown status", status: "Unknown", orderType: "TRIGGER_REVERSE_MARKET", err: order.ErrUnrecognisedOrderType},
+		{name: "planned reverse of a status that cannot be converted", status: "ODD", orderType: "TRIGGER_REVERSE_MARKET", err: order.ErrUnrecognisedOrderType},
+		{name: "planned reverse cancelled", status: "CANCELLED", orderType: "TRIGGER_REVERSE_MARKET", err: errOrderNotOpen},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			err := orderOpenToModify("16", tc.status)
-			if !tc.closed {
-				assert.NoError(t, err, "orderOpenToModify should not error for an order its lookup does not show closed")
+			err := orderOpenToModify("16", cmp.Or(tc.orderType, OrderTypeLimit), tc.status)
+			if tc.err == nil {
+				assert.NoError(t, err, "orderOpenToModify should not error for an order its lookup shows neither closed nor of an unknown type")
 				return
 			}
-			assert.ErrorIs(t, err, errOrderNotOpen, "orderOpenToModify should refuse an order its lookup shows closed")
+			assert.ErrorIs(t, err, tc.err, "orderOpenToModify should refuse an order its lookup shows closed or of an unknown type")
 			assert.ErrorContains(t, err, "order 16", "orderOpenToModify should name the order")
 		})
 	}
@@ -2563,6 +2610,17 @@ func TestCancelSpotOrderForReplacement(t *testing.T) {
 	assert.ErrorIs(t, err, errCancelOutcomeUnknown, "cancelSpotOrderForReplacement should report the outcome as unknown when the lookup fails")
 	assert.ErrorIs(t, err, order.ErrOrderNotFound, "cancelSpotOrderForReplacement should return the cancellation's error")
 	assert.ErrorIs(t, err, request.ErrAuthRequestFailed, "cancelSpotOrderForReplacement should return the lookup's error")
+
+	t.Run("lookup of another pair", func(t *testing.T) {
+		t.Parallel()
+		ex, _ := wrapperTestServer(t, map[string][]string{
+			"POST /openApi/spot/v1/trade/cancel": {wrapperNoReply},
+			"GET /openApi/spot/v1/trade/query":   {strings.Replace(cancelledLookup, "BTC-USDT", "BTC-USDC", 1)},
+		})
+		_, err := ex.cancelSpotOrderForReplacement(t.Context(), currency.NewBTCUSDT(), 11)
+		assert.ErrorIs(t, err, errCancelOutcomeUnknown, "cancelSpotOrderForReplacement should report the outcome as unknown when the lookup names another pair")
+		assert.ErrorIs(t, err, errModifyPairMismatch, "cancelSpotOrderForReplacement should say the lookup names another pair")
+	})
 
 	t.Run("cancellation that times out", func(t *testing.T) {
 		t.Parallel()
@@ -2892,7 +2950,15 @@ func TestReplaceSpotOrder(t *testing.T) {
 		"amount raised by less than a step from between two steps": {action: order.Modify{Amount: 3}, step: 4, err: errModifyNoChange},
 		"own amount below a step beside a new price":               {action: order.Modify{Price: 12}, step: 4, err: limits.ErrAmountBelowMin},
 		"own price below a step beside a new amount":               {action: order.Modify{Amount: 32}, step: 16, err: limits.ErrPriceBelowMin},
-		"NaN amount": {action: order.Modify{Price: 11, Amount: math.NaN()}, err: order.ErrAmountIsInvalid},
+		"NaN amount":                                                              {action: order.Modify{Price: 11, Amount: math.NaN()}, err: order.ErrAmountIsInvalid},
+		"price of an order of another base":                                       {lookup: strings.Replace(wrapperSpotOrderReply, "BTC-USDT", "ETH-USDT", 1), action: order.Modify{Price: 11}, err: errModifyPairMismatch},
+		"amount of an order of another base":                                      {lookup: strings.Replace(wrapperSpotOrderReply, "BTC-USDT", "ETH-USDT", 1), action: order.Modify{Amount: 3}, err: errModifyPairMismatch},
+		"price of an order of another quote":                                      {lookup: strings.Replace(wrapperSpotOrderReply, "BTC-USDT", "BTC-USDC", 1), action: order.Modify{Price: 11}, err: errModifyPairMismatch},
+		"amount of an order of another quote":                                     {lookup: strings.Replace(wrapperSpotOrderReply, "BTC-USDT", "BTC-USDC", 1), action: order.Modify{Amount: 3}, err: errModifyPairMismatch},
+		"price of an order without a symbol":                                      {lookup: strings.Replace(wrapperSpotOrderReply, "BTC-USDT", "", 1), action: order.Modify{Price: 11}, err: errModifyPairMismatch},
+		"amount of an order without a symbol":                                     {lookup: strings.Replace(wrapperSpotOrderReply, "BTC-USDT", "", 1), action: order.Modify{Amount: 3}, err: errModifyPairMismatch},
+		"amount of an order of an unknown type":                                   {orderType: "ICEBERG", action: order.Modify{Amount: 3}, err: order.ErrUnrecognisedOrderType},
+		"reduced amount of an order of an unknown type modified as a limit order": {orderType: "ICEBERG", action: order.Modify{Type: order.Limit, Amount: 1}, err: order.ErrUnrecognisedOrderType},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -2906,7 +2972,7 @@ func TestReplaceSpotOrder(t *testing.T) {
 				action.OrderID = "11"
 			}
 			_, err := ex.replaceSpotOrder(t.Context(), &action, 11)
-			assert.ErrorIs(t, err, tc.err, "replaceSpotOrder should refuse a replacement BingX would refuse")
+			assert.ErrorIs(t, err, tc.err, "replaceSpotOrder should refuse the modification with the expected error")
 			assert.Len(t, requests(), 1, "replaceSpotOrder should refuse the modification before cancelling the order")
 		})
 	}
@@ -3143,6 +3209,7 @@ func TestReplaceSpotOrder(t *testing.T) {
 			{name: "no answer, order still open", cancel: wrapperNoReply, lookup: lookedUp("PARTIALLY_FILLED", "1"), errs: []error{errCancelReplaceFailed, errCancelOutcomeUnknown}},
 			{name: "no answer, status that does not show whether the order is open", cancel: wrapperNoReply, lookup: lookedUp("ODD", "1"), errs: []error{errCancelReplaceFailed, errCancelOutcomeUnknown}},
 			{name: "no answer, failed lookup", cancel: wrapperNoReply, lookup: failedLookup, errs: []error{errCancelOutcomeUnknown, request.ErrAuthRequestFailed}},
+			{name: "no answer, lookup of another pair", cancel: wrapperNoReply, lookup: strings.Replace(lookedUp("CANCELED", "0"), "BTC-USDT", "ETH-USDT", 1), errs: []error{errCancelOutcomeUnknown, errModifyPairMismatch}},
 		}
 		codes := []string{"100500", "109500", "109701", "110500"}
 		busy := make([]wrapperFailedCancellationCase, 0, 3*len(codes))
@@ -3478,15 +3545,52 @@ func TestSwapOrderCloses(t *testing.T) {
 	}{
 		{"one-way reduce only", &SwapOrderResponse{Side: SideSell, PositionSide: PositionSideBoth, ReduceOnly: true}, true},
 		{"close position", &SwapOrderResponse{Side: SideSell, PositionSide: PositionSideLong, ClosePosition: true}, true},
+		{"one-way close position", &SwapOrderResponse{Side: SideBuy, PositionSide: PositionSideBoth, ClosePosition: true}, true},
 		{"hedge mode sell on LONG", &SwapOrderResponse{Side: SideSell, PositionSide: PositionSideLong}, true},
 		{"hedge mode buy on SHORT", &SwapOrderResponse{Side: SideBuy, PositionSide: PositionSideShort}, true},
 		{"hedge mode buy on LONG", &SwapOrderResponse{Side: SideBuy, PositionSide: PositionSideLong}, false},
 		{"hedge mode sell on SHORT", &SwapOrderResponse{Side: SideSell, PositionSide: PositionSideShort}, false},
 		{"one-way order", &SwapOrderResponse{Side: SideSell, PositionSide: PositionSideBoth}, false},
+		{"planned reverse", &SwapOrderResponse{Type: "TRIGGER_REVERSE_MARKET", Side: SideSell, PositionSide: PositionSideLong}, false},
+		{"planned reverse marked reduce only", &SwapOrderResponse{Type: "TRIGGER_REVERSE_MARKET", Side: SideSell, PositionSide: PositionSideLong, ReduceOnly: true}, true},
+		{"planned reverse marked close position", &SwapOrderResponse{Type: "TRIGGER_REVERSE_MARKET", Side: SideSell, PositionSide: PositionSideLong, ClosePosition: true}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			assert.Equalf(t, tc.exp, swapOrderCloses(tc.o), "swapOrderCloses should report whether a %s closes a position", tc.name)
+		})
+	}
+}
+
+// hedgeOrderTests holds the sides an order can trade in each position mode, in the cases BingX spells them, and whether
+// they alone show it closes a position, as they do in hedge mode
+var hedgeOrderTests = []struct {
+	name         string
+	side         Side
+	positionSide PositionSide
+	closes       bool
+}{
+	{"sell on LONG", SideSell, PositionSideLong, true},
+	{"buy on SHORT", SideBuy, PositionSideShort, true},
+	{"buy on LONG", SideBuy, PositionSideLong, false},
+	{"sell on SHORT", SideSell, PositionSideShort, false},
+	{"sell on Long", SideSell, "Long", true},
+	{"buy on Short", SideBuy, "Short", true},
+	{"buy on Long", SideBuy, "Long", false},
+	{"sell on Short", SideSell, "Short", false},
+	{"buy on BOTH", SideBuy, PositionSideBoth, false},
+	{"sell on BOTH", SideSell, PositionSideBoth, false},
+	{"buy without a position side", SideBuy, "", false},
+	{"sell without a position side", SideSell, "", false},
+}
+
+func TestHedgeOrderCloses(t *testing.T) {
+	t.Parallel()
+	for _, tc := range hedgeOrderTests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equalf(t, tc.closes, hedgeOrderCloses(OrderTypeLimit, tc.side, tc.positionSide), "hedgeOrderCloses should tell whether a %s closes a position", tc.name)
+			assert.Falsef(t, hedgeOrderCloses("TRIGGER_REVERSE_MARKET", tc.side, tc.positionSide), "hedgeOrderCloses should not take a planned reverse, which opens the other side too, for a closing order as a %s", tc.name)
 		})
 	}
 }
@@ -3541,6 +3645,17 @@ func TestCancelSwapOrderForReplacement(t *testing.T) {
 	assert.ErrorIs(t, err, errCancelOutcomeUnknown, "cancelSwapOrderForReplacement should report the outcome as unknown when the lookup fails")
 	assert.ErrorIs(t, err, order.ErrOrderNotFound, "cancelSwapOrderForReplacement should return the cancellation's error")
 	assert.ErrorIs(t, err, request.ErrAuthRequestFailed, "cancelSwapOrderForReplacement should return the lookup's error")
+
+	t.Run("lookup of another pair", func(t *testing.T) {
+		t.Parallel()
+		ex, _ := wrapperTestServer(t, map[string][]string{
+			"DELETE /openApi/swap/v2/trade/order": {wrapperNoReply},
+			"GET /openApi/swap/v2/trade/order":    {strings.Replace(cancelledLookup, "BTC-USDT", "BTC-USDC", 1)},
+		})
+		_, err := ex.cancelSwapOrderForReplacement(t.Context(), currency.NewBTCUSDT(), 21)
+		assert.ErrorIs(t, err, errCancelOutcomeUnknown, "cancelSwapOrderForReplacement should report the outcome as unknown when the lookup names another pair")
+		assert.ErrorIs(t, err, errModifyPairMismatch, "cancelSwapOrderForReplacement should say the lookup names another pair")
+	})
 }
 
 func TestAmendOrReplaceSwapOrder(t *testing.T) {
@@ -4175,7 +4290,7 @@ func TestAmendOrReplaceSwapOrder(t *testing.T) {
 		assert.Len(t, requests(), 1, "amendOrReplaceSwapOrder should refuse the modification before cancelling the order or looking its margin type up")
 	})
 
-	t.Run("replacement BingX would refuse", func(t *testing.T) {
+	t.Run("replacement checks", func(t *testing.T) {
 		t.Parallel()
 		for _, tc := range []struct {
 			name, orderType, workingType, guaranteed, sides, position, quantity, executed string
@@ -4237,6 +4352,9 @@ func TestAmendOrReplaceSwapOrder(t *testing.T) {
 			{name: "own amount below a step beside a new trigger price of a guaranteed stop", orderType: "STOP_MARKET", workingType: "CONTRACT_PRICE", guaranteed: "cutfee", action: order.Modify{TriggerPrice: 8}, step: 4},
 			{name: "own amount below a step beside a new distance of a trailing order", orderType: "TRAILING_STOP_MARKET", action: order.Modify{Price: 12}, step: 4, err: limits.ErrAmountBelowMin},
 			{name: "NaN amount", orderType: "LIMIT", action: order.Modify{Price: 11, Amount: math.NaN()}, err: order.ErrAmountIsInvalid},
+			{name: "amount of a planned reverse", orderType: "TRIGGER_REVERSE_MARKET", workingType: "MARK_PRICE", action: order.Modify{Amount: 3}, err: order.ErrUnrecognisedOrderType},
+			{name: "reduced amount of a planned reverse modified as a limit order", orderType: "TRIGGER_REVERSE_MARKET", workingType: "MARK_PRICE", action: order.Modify{Type: order.Limit, Amount: 1}, err: order.ErrUnrecognisedOrderType},
+			{name: "trigger price of a planned reverse", orderType: "TRIGGER_REVERSE_MARKET", workingType: "MARK_PRICE", action: order.Modify{TriggerPrice: 8}, err: order.ErrUnrecognisedOrderType},
 			{name: "trailing distance below a price step", orderType: "TRAILING_STOP_MARKET", action: order.Modify{Price: 0.4}},
 			{name: "trailing distance changed by less than a price step", orderType: "TRAILING_STOP_MARKET", action: order.Modify{Price: 10.4}},
 			{name: "own client order ID beside other settings", orderType: "LIMIT", action: order.Modify{ClientOrderID: "c30", NewClientOrderID: "c30", Type: order.Limit, Side: order.Sell, TimeInForce: order.GoodTillCancel, Price: 11, Amount: 3, TriggerPrice: 8, TriggerPriceType: order.MarkPrice}, err: errClientOrderIDReused},
@@ -4274,7 +4392,7 @@ func TestAmendOrReplaceSwapOrder(t *testing.T) {
 					}
 					_, err := ex.amendOrReplaceSwapOrder(t.Context(), &action, 30)
 					if tc.err != nil {
-						assert.ErrorIs(t, err, tc.err, "amendOrReplaceSwapOrder should refuse a replacement BingX would refuse")
+						assert.ErrorIs(t, err, tc.err, "amendOrReplaceSwapOrder should refuse the modification with the expected error")
 						assert.Len(t, requests(), 1, "amendOrReplaceSwapOrder should refuse the modification before cancelling the order")
 						return
 					}
@@ -4530,6 +4648,35 @@ func TestAmendOrReplaceSwapOrder(t *testing.T) {
 		}
 	})
 
+	t.Run("order of another pair", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name, symbol string
+			pair         currency.Pair
+			a            asset.Item
+		}{
+			{"USDT-M order of another base", "ETH-USDT", pair, asset.USDTMarginedFutures},
+			{"USDC-M order as USDT-M", "BTC-USDC", pair, asset.USDTMarginedFutures},
+			{"USDT-M order without a symbol", "", pair, asset.USDTMarginedFutures},
+			{"USDC-M order of another base", "ETH-USDC", testUSDCMarginedPair, asset.USDCMarginedFutures},
+			{"USDT-M order as USDC-M", "BTC-USDT", testUSDCMarginedPair, asset.USDCMarginedFutures},
+			{"USDC-M order without a symbol", "", testUSDCMarginedPair, asset.USDCMarginedFutures},
+		} {
+			for change, action := range map[string]order.Modify{"price": {Price: 11}, "amount": {Amount: 1}} {
+				t.Run(tc.name+", "+change, func(t *testing.T) {
+					t.Parallel()
+					ex, requests := wrapperTestServer(t, map[string][]string{
+						"GET /openApi/swap/v2/trade/order": {strings.Replace(wrapperSwapPartlyFilledOrderReply, "BTC-USDT", tc.symbol, 1)},
+					})
+					action.Exchange, action.Pair, action.AssetType, action.OrderID = ex.Name, tc.pair, tc.a, "21"
+					_, err := ex.amendOrReplaceSwapOrder(t.Context(), &action, 21)
+					assert.ErrorIs(t, err, errModifyPairMismatch, "amendOrReplaceSwapOrder should refuse an order its lookup doesn't show to be of the pair named")
+					assert.Len(t, requests(), 1, "amendOrReplaceSwapOrder should neither amend nor cancel an order of another pair")
+				})
+			}
+		}
+	})
+
 	t.Run("failed cancellation", func(t *testing.T) {
 		t.Parallel()
 		lookedUp := func(status, executed string) string {
@@ -4550,6 +4697,7 @@ func TestAmendOrReplaceSwapOrder(t *testing.T) {
 			{name: "no answer, order still open", cancel: wrapperNoReply, lookup: lookedUp("PARTIALLY_FILLED", "0.5"), errs: []error{errCancelReplaceFailed, errCancelOutcomeUnknown}},
 			{name: "no answer, status that does not show whether the order is open", cancel: wrapperNoReply, lookup: lookedUp("ODD", "0.5"), errs: []error{errCancelReplaceFailed, errCancelOutcomeUnknown}},
 			{name: "no answer, failed lookup", cancel: wrapperNoReply, lookup: failedLookup, errs: []error{errCancelOutcomeUnknown, request.ErrAuthRequestFailed}},
+			{name: "no answer, lookup of another pair", cancel: wrapperNoReply, lookup: strings.Replace(lookedUp("CANCELLED", "0"), "BTC-USDT", "ETH-USDT", 1), errs: []error{errCancelOutcomeUnknown, errModifyPairMismatch}},
 		}
 		codes := []string{"100500", "109400", "109500", "109701", "110500"}
 		busy := make([]wrapperFailedCancellationCase, 0, 3*len(codes))
@@ -5740,12 +5888,12 @@ func TestGetOrderInfo(t *testing.T) {
 				Date: time.UnixMilli(1702721285567), LastUpdated: time.UnixMilli(1702721285567),
 			}},
 			{asset.USDTMarginedFutures, opUSDT, "1736012449498123456", order.Detail{
-				TimeInForce: order.GoodTillCancel, Price: 2.171, Amount: 1, RemainingAmount: 1, CostAsset: currency.USDT, FeeAsset: currency.USDT,
+				TimeInForce: order.GoodTillCancel, ReduceOnly: true, Price: 2.171, Amount: 1, RemainingAmount: 1, CostAsset: currency.USDT, FeeAsset: currency.USDT,
 				OrderID: "1736012449498123500", ClientOrderID: "l*****e", Type: order.Limit, Side: order.Sell, Status: order.Pending,
 				Date: time.UnixMilli(1702732596168), LastUpdated: time.UnixMilli(1702732596188), SettlementCurrency: currency.USDT,
 			}},
 			{asset.CoinMarginedFutures, opUSD, "1736012449498123456", order.Detail{
-				Price: 2.171, Amount: 1, RemainingAmount: 1, FeeAsset: currency.NewCode("OP"), OrderID: "1736012449498123500", Type: order.Limit,
+				ReduceOnly: true, Price: 2.171, Amount: 1, RemainingAmount: 1, FeeAsset: currency.NewCode("OP"), OrderID: "1736012449498123500", Type: order.Limit,
 				Side: order.Sell, Status: order.Pending, Date: time.UnixMilli(1702732596168), LastUpdated: time.UnixMilli(1702732596188),
 				SettlementCurrency: currency.NewCode("OP"),
 			}},
@@ -5844,16 +5992,119 @@ func TestGetOrderInfo(t *testing.T) {
 		}
 	})
 
-	t.Run("USDC-settled pair as USDT-M", func(t *testing.T) {
-		t.Parallel()
-		ex, _ := wrapperTestServer(t, map[string][]string{
-			"GET /openApi/swap/v2/trade/order": {`{"code":0,"data":{"order":{"symbol":"BTC-USDC","orderId":7,"status":"NEW","type":"LIMIT","side":"BUY","price":"10","origQty":"1","executedQty":"0"}}}`},
+	for _, tc := range []struct {
+		name, symbol       string
+		pair               currency.Pair
+		a, exp             asset.Item
+		fee, cost, settles currency.Code
+		err                error
+	}{
+		{name: "USDC-settled pair as USDT-M", symbol: "BTC-USDC", pair: testUSDCMarginedPair, a: asset.USDTMarginedFutures, exp: asset.USDTMarginedFutures, fee: currency.USDC, cost: currency.USDC, settles: currency.USDC},
+		{name: "USDT-settled pair as USDC-M", symbol: "BTC-USDT", pair: testSwapPair, a: asset.USDCMarginedFutures, exp: asset.USDCMarginedFutures, fee: currency.USDT, cost: currency.USDT, settles: currency.USDT},
+		{name: "USDC-M order for a USDT-M pair", symbol: "ETH-USDC", pair: testSwapPair, a: asset.USDTMarginedFutures, exp: asset.USDCMarginedFutures, fee: currency.USDC, cost: currency.USDC, settles: currency.USDC},
+		{name: "USDT-M order for a USDC-M pair", symbol: "ETH-USDT", pair: testUSDCMarginedPair, a: asset.USDCMarginedFutures, exp: asset.USDTMarginedFutures, fee: currency.USDT, cost: currency.USDT, settles: currency.USDT},
+		{name: "USDC-M order of another pair", symbol: "ETH-USDC", pair: testUSDCMarginedPair, a: asset.USDCMarginedFutures, exp: asset.USDCMarginedFutures, fee: currency.USDC, cost: currency.USDC, settles: currency.USDC},
+		{name: "spot order of another pair", symbol: "ETH-USDT", pair: testSpotPair, a: asset.Spot, exp: asset.Spot, cost: currency.USDT},
+		{name: "spot order of a pair split at the dash in its base", symbol: "GPT-OLD-USDT", pair: currency.NewPairWithDelimiter("GPT", "OLD-USDT", currency.DashDelimiter), a: asset.Spot, exp: asset.Spot, cost: currency.USDT},
+		{name: "coin-M order of another pair", symbol: "ETH-USD", pair: testCoinMarginedPair, a: asset.CoinMarginedFutures, exp: asset.CoinMarginedFutures, fee: currency.ETH, settles: currency.ETH},
+		{name: "spot order of a symbol no longer listed", symbol: "GONE-USDT", pair: testSpotPair, a: asset.Spot, exp: asset.Spot, cost: currency.USDT},
+		{name: "spot order without a symbol", pair: testSpotPair, a: asset.Spot, err: errWebsocketInvalidSymbol},
+		{name: "USDT-M order without a symbol", pair: testSwapPair, a: asset.USDTMarginedFutures, err: errWebsocketInvalidSymbol},
+		{name: "USDC-M order without a symbol", pair: testUSDCMarginedPair, a: asset.USDCMarginedFutures, err: errWebsocketInvalidSymbol},
+		{name: "coin-M order without a symbol", pair: testCoinMarginedPair, a: asset.CoinMarginedFutures, err: errWebsocketInvalidSymbol},
+		{name: "spot order of a symbol without a dash", symbol: "BTCUSDT", pair: testSpotPair, a: asset.Spot, err: errWebsocketInvalidSymbol},
+		{name: "USDT-M order of a symbol without a dash", symbol: "BTCUSDT", pair: testSwapPair, a: asset.USDTMarginedFutures, err: errWebsocketInvalidSymbol},
+		{name: "USDC-M order of a symbol without a dash", symbol: "BTCUSDC", pair: testUSDCMarginedPair, a: asset.USDCMarginedFutures, err: errWebsocketInvalidSymbol},
+		{name: "coin-M order of a symbol without a dash", symbol: "BTCUSD", pair: testCoinMarginedPair, a: asset.CoinMarginedFutures, err: errWebsocketInvalidSymbol},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			o := `{"symbol":"` + tc.symbol + `","orderId":7,"status":"NEW","type":"LIMIT","side":"BUY","price":"10","origQty":"1","executedQty":"0","time":1702732596168}`
+			ex, requests := wrapperTestServer(t, map[string][]string{
+				"GET /openApi/spot/v1/trade/query":        {`{"code":0,"data":` + o + `}`},
+				"GET /openApi/swap/v2/trade/order":        {`{"code":0,"data":{"order":` + o + `}}`},
+				"GET /openApi/cswap/v1/trade/orderDetail": {`{"code":0,"data":{"order":` + o + `}}`},
+			})
+			result, err := ex.GetOrderInfo(t.Context(), "7", tc.pair, tc.a)
+			require.ErrorIs(t, err, tc.err, "GetOrderInfo must return the expected error")
+			got := requests()
+			require.Len(t, got, 1, "GetOrderInfo must look the order up once")
+			assert.Equal(t, url.Values{"symbol": {tc.pair.String()}, "orderId": {"7"}}, got[0].params, "GetOrderInfo should look the order up by the pair and order ID asked for")
+			if tc.err != nil {
+				assert.ErrorContains(t, err, tc.a.String(), "GetOrderInfo should name the asset asked for in its error")
+				assert.Nil(t, result, "GetOrderInfo should not take the pair asked for as the order's")
+				return
+			}
+			assert.Equal(t, tc.exp, result.AssetType, "GetOrderInfo should return the asset asked for with the pair asked for, and otherwise the one holding the order's pair")
+			assert.Equal(t, tc.symbol, result.Pair.String(), "GetOrderInfo should return the pair of the order's symbol")
+			assert.Equal(t, []currency.Code{tc.fee, tc.cost, tc.settles}, []currency.Code{result.FeeAsset, result.CostAsset, result.SettlementCurrency}, "GetOrderInfo should give the order's fee, cost and settlement in its own pair's currencies")
+			assert.Equal(t, time.UnixMilli(1702732596168), result.Date, "GetOrderInfo should return the time the order was placed")
 		})
-		result, err := ex.GetOrderInfo(t.Context(), "7", testUSDCMarginedPair, asset.USDTMarginedFutures)
-		require.NoError(t, err, "GetOrderInfo must not error")
-		assert.Equal(t, asset.USDTMarginedFutures, result.AssetType, "GetOrderInfo should return a requested pair's order as the requested asset")
-		assert.Equal(t, currency.USDC, result.SettlementCurrency, "GetOrderInfo should settle a USDC-settled order in USDC")
-	})
+	}
+}
+
+func TestLookedUpMarket(t *testing.T) {
+	t.Parallel()
+	ex := newWrapperTestExchange(t)
+	asked := currency.NewPairWithDelimiter("btc", "usdt", "/")
+	dashed := currency.NewPairWithDelimiter("GPT-OLD", "USDT", currency.DashDelimiter)
+	for _, tc := range []struct {
+		name, symbol string
+		pair         currency.Pair
+		a, exp       asset.Item
+		expPair      currency.Pair
+		err          error
+	}{
+		{name: "pair asked for, as the caller spells it", symbol: "BTC-USDT", pair: asked, a: asset.Spot, exp: asset.Spot, expPair: asked},
+		{name: "USDC-settled pair asked for as USDT-M", symbol: "BTC-USDC", pair: testUSDCMarginedPair, a: asset.USDTMarginedFutures, exp: asset.USDTMarginedFutures, expPair: testUSDCMarginedPair},
+		{name: "base with a dash", symbol: "GPT-OLD-USDT", pair: dashed, a: asset.Spot, exp: asset.Spot, expPair: dashed},
+		{name: "pair split at the dash in its base", symbol: "GPT-OLD-USDT", pair: currency.NewPairWithDelimiter("GPT", "OLD-USDT", currency.DashDelimiter), a: asset.Spot, exp: asset.Spot, expPair: dashed},
+		{name: "another spot pair", symbol: "ETH-USDC", pair: testSpotPair, a: asset.Spot, exp: asset.Spot, expPair: currency.NewPairWithDelimiter("ETH", "USDC", currency.DashDelimiter)},
+		{name: "USDC-settled pair of the base asked for", symbol: "BTC-USDC", pair: testSwapPair, a: asset.USDTMarginedFutures, exp: asset.USDCMarginedFutures, expPair: testUSDCMarginedPair},
+		{name: "USDT-settled pair of the base asked for", symbol: "BTC-USDT", pair: testUSDCMarginedPair, a: asset.USDCMarginedFutures, exp: asset.USDTMarginedFutures, expPair: testSwapPair},
+		{name: "another USDC-settled pair asked for as USDT-M", symbol: "ETH-USDC", pair: testUSDCMarginedPair, a: asset.USDTMarginedFutures, exp: asset.USDCMarginedFutures, expPair: currency.NewPairWithDelimiter("ETH", "USDC", currency.DashDelimiter)},
+		{name: "another coin-M pair", symbol: "ETH-USD", pair: testCoinMarginedPair, a: asset.CoinMarginedFutures, exp: asset.CoinMarginedFutures, expPair: currency.NewPairWithDelimiter("ETH", "USD", currency.DashDelimiter)},
+		{name: "no symbol", pair: testSwapPair, a: asset.USDTMarginedFutures, err: errWebsocketInvalidSymbol},
+		{name: "symbol without a dash", symbol: "BTCUSDT", pair: testSwapPair, a: asset.USDTMarginedFutures, err: errWebsocketInvalidSymbol},
+		{name: "symbol without a quote", symbol: "BTC-", pair: currency.NewPairWithDelimiter("BTC", "", currency.DashDelimiter), a: asset.Spot, err: errWebsocketInvalidSymbol},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pair, a, err := ex.lookedUpMarket(tc.symbol, tc.pair, tc.a)
+			require.ErrorIs(t, err, tc.err, "lookedUpMarket must return the expected error")
+			if tc.err != nil {
+				return
+			}
+			assert.Equal(t, tc.expPair, pair, "lookedUpMarket should return the pair the symbol names")
+			assert.Equal(t, tc.exp, a, "lookedUpMarket should return the asset asked for with the pair asked for, and otherwise the one holding the pair")
+		})
+	}
+}
+
+func TestCheckOrderPair(t *testing.T) {
+	t.Parallel()
+	dashed := currency.NewPairWithDelimiter("GPT-OLD", "USDT", currency.DashDelimiter)
+	for _, tc := range []struct {
+		name, symbol string
+		pair         currency.Pair
+		err          error
+	}{
+		{"own symbol", "BTC-USDT", testSpotPair, nil},
+		{"pair in another format", "BTC-USDT", currency.NewPairWithDelimiter("btc", "usdt", "/"), nil},
+		{"base with a dash", "GPT-OLD-USDT", dashed, nil},
+		{"pair split at the dash in its base", "GPT-OLD-USDT", currency.NewPairWithDelimiter("GPT", "OLD-USDT", currency.DashDelimiter), nil},
+		{"another base", "ETH-USDT", testSpotPair, errModifyPairMismatch},
+		{"another quote", "BTC-USDC", testSpotPair, errModifyPairMismatch},
+		{"base cut at its dash", "GPT-USDT", dashed, errModifyPairMismatch},
+		{"base without its dash", "GPTOLD-USDT", dashed, errModifyPairMismatch},
+		{"no dash", "BTCUSDT", testSpotPair, errModifyPairMismatch},
+		{"no symbol", "", testSpotPair, errModifyPairMismatch},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.ErrorIs(t, checkOrderPair(11, tc.symbol, tc.pair), tc.err, "checkOrderPair should return the expected error")
+		})
+	}
 }
 
 func TestCurrentSwapOrder(t *testing.T) {
@@ -5872,8 +6123,10 @@ func TestCurrentSwapOrder(t *testing.T) {
 		}
 		return `{"code":0,"data":{"orders":[` + strings.Join(listed, ",") + `]}}`
 	}
+	anotherBase, anotherPair := currency.NewPairWithDelimiter("ETH", "USDC", currency.DashDelimiter), currency.NewPairWithDelimiter("ETH", "USDT", currency.DashDelimiter)
 	for _, tc := range []struct {
 		name           string
+		pair           currency.Pair // BTC-USDC when unset
 		lookups, lists []string
 		status         string
 		executed       float64
@@ -5889,23 +6142,37 @@ func TestCurrentSwapOrder(t *testing.T) {
 		{name: "failed lookup", lookups: []string{busy}, err: errAPIResponse},
 		{name: "failed listing", lookups: []string{read("PARTIALLYFILLED", 1)}, lists: []string{busy}, err: errAPIResponse},
 		{name: "failed second lookup", lookups: []string{read("PARTIALLYFILLED", 1), busy}, lists: []string{open("8")}, err: errAPIResponse},
+		{name: "partly filled and resting, looked up by another base", pair: anotherBase, lookups: []string{read("PARTIALLYFILLED", 1)}, lists: []string{open("7")}, status: "PARTIALLYFILLED", executed: 1},
+		{name: "partly filled and resting, looked up by another quote", pair: testSwapPair, lookups: []string{read("PARTIALLYFILLED", 1)}, lists: []string{open("7")}, status: "PARTIALLYFILLED", executed: 1},
+		{name: "partly filled and resting, looked up by another pair", pair: anotherPair, lookups: []string{read("PARTIALLYFILLED", 1)}, lists: []string{open("7")}, status: "PARTIALLYFILLED", executed: 1},
+		{name: "remainder cancelled, looked up by another base", pair: anotherBase, lookups: []string{read("PARTIALLYFILLED", 1), read("PARTIALLYFILLED", 1)}, lists: []string{open()}, status: "CANCELLED", executed: 1},
+		{name: "remainder cancelled, looked up by another quote", pair: testSwapPair, lookups: []string{read("PARTIALLYFILLED", 1), read("PARTIALLYFILLED", 1)}, lists: []string{open()}, status: "CANCELLED", executed: 1},
+		{name: "remainder cancelled, looked up by another pair", pair: anotherPair, lookups: []string{read("PARTIALLYFILLED", 1), read("PARTIALLYFILLED", 1)}, lists: []string{open()}, status: "CANCELLED", executed: 1},
+		{name: "partly filled without a symbol", lookups: []string{strings.Replace(read("PARTIALLYFILLED", 1), "BTC-USDC", "", 1)}, err: errWebsocketInvalidSymbol},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			ex, requests := wrapperTestServer(t, map[string][]string{look: tc.lookups, list: tc.lists})
-			o, err := ex.currentSwapOrder(t.Context(), testUSDCMarginedPair, 7)
+			pair := tc.pair
+			if pair.IsEmpty() {
+				pair = testUSDCMarginedPair
+			}
+			o, err := ex.currentSwapOrder(t.Context(), pair, 7)
 			got := requests()
 			assert.Len(t, got, len(tc.lookups)+len(tc.lists), "currentSwapOrder should send no other request")
-			for _, r := range got {
+			for i, r := range got {
 				params := url.Values{"symbol": {"BTC-USDC"}}
+				if i == 0 {
+					params.Set("symbol", pair.String())
+				}
 				if r.method+" "+r.path == look {
 					params.Set("orderId", "7")
 				}
-				assert.Equalf(t, params, r.params, "currentSwapOrder should ask %s for the order or its pair alone", r.path)
+				assert.Equalf(t, params, r.params, "currentSwapOrder should ask %s for the order or its pair alone, by the pair its lookup names once it has one", r.path)
 				assert.Equalf(t, testAPIKey, r.apiKey, "currentSwapOrder should send %s for the account it started with", r.path)
 			}
 			if tc.err != nil {
-				require.ErrorIs(t, err, tc.err, "currentSwapOrder must return a request's error")
+				require.ErrorIs(t, err, tc.err, "currentSwapOrder must return a request's error, or that of a symbol it cannot read")
 				return
 			}
 			require.NoError(t, err, "currentSwapOrder must not error")
@@ -6086,6 +6353,35 @@ func TestSwapOrderDetail(t *testing.T) {
 			assert.ErrorIs(t, err, order.ErrSideIsInvalid, "swapOrderDetail should report a side it cannot convert")
 			assert.ErrorIs(t, err, errInvalidOrderLeverage, "swapOrderDetail should report a leverage it cannot read")
 
+			for _, tc := range hedgeOrderTests {
+				for status, orderType := range map[string]OrderType{"NEW": OrderTypeLimit, "CANCELLED": OrderTypeStopMarket} {
+					t.Run("reduce only "+tc.name+" "+status, func(t *testing.T) {
+						t.Parallel()
+						d, err := e.swapOrderDetail(&SwapOrderResponse{OrderID: 13, Type: orderType, Side: tc.side, PositionSide: tc.positionSide, Status: status}, pair, a)
+						require.NoError(t, err, "swapOrderDetail must not error")
+						assert.Equalf(t, tc.closes, d.ReduceOnly, "swapOrderDetail should report whether a %s closes a position", tc.name)
+					})
+				}
+			}
+
+			for name, positionSide := range map[string]PositionSide{"in one-way mode": PositionSideBoth, "without a position side": ""} {
+				t.Run("marked reduce only "+name, func(t *testing.T) {
+					t.Parallel()
+					d, err := e.swapOrderDetail(&SwapOrderResponse{OrderID: 14, Type: OrderTypeLimit, Side: SideBuy, PositionSide: positionSide, ReduceOnly: true, Status: "NEW"}, pair, a)
+					require.NoError(t, err, "swapOrderDetail must not error")
+					assert.True(t, d.ReduceOnly, "swapOrderDetail should report an order marked reduce only")
+				})
+			}
+
+			for name, marked := range map[string]types.Boolean{"planned reverse": false, "planned reverse marked reduce only": true} {
+				t.Run(name, func(t *testing.T) {
+					t.Parallel()
+					d, err := e.swapOrderDetail(&SwapOrderResponse{OrderID: 15, Type: "TRIGGER_REVERSE_MARKET", Side: SideSell, PositionSide: PositionSideLong, ReduceOnly: marked, Status: "NEW"}, pair, a)
+					require.ErrorIs(t, err, order.ErrUnrecognisedOrderType, "swapOrderDetail must report a type it cannot convert")
+					assert.Equal(t, marked.Bool(), d.ReduceOnly, "swapOrderDetail should report an order that opens the other side too as reduce only when BingX marks it, and not otherwise")
+				})
+			}
+
 			for _, tc := range []struct {
 				name string
 				read *SwapOrderResponse
@@ -6179,6 +6475,35 @@ func TestCoinMarginedOrderDetail(t *testing.T) {
 	assert.ErrorIs(t, err, order.ErrSideIsInvalid, "coinMarginedOrderDetail should report a side it cannot convert")
 	assert.ErrorIs(t, err, order.ErrInvalidTimeInForce, "coinMarginedOrderDetail should report a time in force it cannot convert")
 	assert.ErrorIs(t, err, errInvalidOrderLeverage, "coinMarginedOrderDetail should report a leverage it cannot read")
+
+	for _, tc := range hedgeOrderTests {
+		for status, orderType := range map[string]OrderType{"NEW": OrderTypeLimit, "Filled": OrderTypeMarket} {
+			t.Run("reduce only "+tc.name+" "+status, func(t *testing.T) {
+				t.Parallel()
+				d, err := e.coinMarginedOrderDetail(&CoinMarginedOrderResponse{OrderID: 9, Type: orderType, Side: tc.side, PositionSide: string(tc.positionSide), Status: status}, pair)
+				require.NoError(t, err, "coinMarginedOrderDetail must not error")
+				assert.Equalf(t, tc.closes, d.ReduceOnly, "coinMarginedOrderDetail should report whether a %s closes a position", tc.name)
+			})
+		}
+	}
+
+	for name, positionSide := range map[string]string{"in one-way mode": "BOTH", "without a position side": ""} {
+		t.Run("marked reduce only "+name, func(t *testing.T) {
+			t.Parallel()
+			d, err := e.coinMarginedOrderDetail(&CoinMarginedOrderResponse{OrderID: 9, Type: OrderTypeLimit, Side: SideBuy, PositionSide: positionSide, ReduceOnly: true, Status: "NEW"}, pair)
+			require.NoError(t, err, "coinMarginedOrderDetail must not error")
+			assert.True(t, d.ReduceOnly, "coinMarginedOrderDetail should report an order marked reduce only")
+		})
+	}
+
+	for name, marked := range map[string]types.Boolean{"planned reverse": false, "planned reverse marked reduce only": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			d, err := e.coinMarginedOrderDetail(&CoinMarginedOrderResponse{OrderID: 9, Type: "TRIGGER_REVERSE_MARKET", Side: SideSell, PositionSide: "LONG", ReduceOnly: marked, Status: "NEW"}, pair)
+			require.ErrorIs(t, err, order.ErrUnrecognisedOrderType, "coinMarginedOrderDetail must report a type it cannot convert")
+			assert.Equal(t, marked.Bool(), d.ReduceOnly, "coinMarginedOrderDetail should report an order that opens the other side too as reduce only when BingX marks it, and not otherwise")
+		})
+	}
 
 	t.Run("contracts", func(t *testing.T) {
 		t.Parallel()
@@ -7182,13 +7507,18 @@ func TestWindowedOrders(t *testing.T) {
 	hour := time.Hour.Milliseconds()
 	assert.Equal(t, [][2]int64{{0, 10 * hour}, {10 * hour, 20 * hour}, {20 * hour, 25 * hour}}, fetched, "windowedOrders should split a range into the spans the endpoint takes")
 
-	_, err = windowedOrders(start, start.Add(time.Millisecond), 0, func(time.Time, time.Time) ([]int, bool, error) { return nil, true, nil }, idOf)
+	var calls int
+	_, err = windowedOrders(start, start.Add(time.Millisecond), 0, func(time.Time, time.Time) ([]int, bool, error) {
+		calls++
+		require.Equal(t, 1, calls, "windowedOrders must not split a millisecond")
+		return nil, true, nil
+	}, idOf)
 	assert.ErrorIs(t, err, errOrderHistoryLimit, "windowedOrders should report a millisecond holding more orders than the endpoint returns")
 	_, err = windowedOrders(start, start.Add(time.Hour), 0, func(time.Time, time.Time) ([]int, bool, error) { return nil, false, errAPIResponse }, idOf)
 	assert.ErrorIs(t, err, errAPIResponse, "windowedOrders should return a window's error")
 	_, err = windowedOrders(start, start.Add(25*time.Hour), 10*time.Hour, func(time.Time, time.Time) ([]int, bool, error) { return nil, false, errAPIResponse }, idOf)
 	assert.ErrorIs(t, err, errAPIResponse, "windowedOrders should return a span's error")
-	var calls int
+	calls = 0
 	_, err = windowedOrders(start, start.Add(time.Hour), 0, func(time.Time, time.Time) ([]int, bool, error) {
 		calls++
 		if calls == 1 {

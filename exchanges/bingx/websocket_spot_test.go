@@ -1209,7 +1209,6 @@ func newTestSpotOrderServer(tb testing.TB, ex *Exchange) *testSpotOrderServer {
 	tb.Cleanup(func() { close(stopped) })
 	require.NoError(tb, ex.SetHTTPClient(server.Client()), "SetHTTPClient must not error")
 	testRESTEndpoints(tb, ex, server.URL)
-	require.NoError(tb, ex.DisableRateLimiter(), "DisableRateLimiter must not error")
 	return s
 }
 

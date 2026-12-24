@@ -693,6 +693,8 @@ func TestSendRequest(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
 				synctest.Test(t, func(t *testing.T) {
+					// The bubble's clock starts at midnight, where a timestamp losing its milliseconds goes unnoticed
+					time.Sleep(17 * time.Millisecond)
 					var mu sync.Mutex
 					var start time.Time
 					var arrivals []time.Duration
@@ -704,11 +706,13 @@ func TestSendRequest(t *testing.T) {
 						if tc.timestamped {
 							assert.Equalf(t, strconv.FormatInt(time.Now().UnixMilli(), 10), r.URL.Query().Get("timestamp"), "request %d should carry the time it was sent", n)
 						}
-						// A resend loop that never waits stops the bubble's clock, so an extra request is answered to end it
 						if n > len(tc.arrivals) {
 							t.Errorf("sendRequest should stop after %d requests, received request %d at %v", len(tc.arrivals), n, time.Since(start))
+							// Never resent, as a resend loop that never waits stops the bubble's clock
+							w.WriteHeader(http.StatusBadRequest)
+							return
 						}
-						if n == tc.answered || n > len(tc.arrivals) {
+						if n == tc.answered {
 							_, _ = io.WriteString(w, `{"code":0,"msg":"","data":{"serverTime":1794406598194}}`)
 							return
 						}

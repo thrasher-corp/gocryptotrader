@@ -2,6 +2,7 @@ package bingx
 
 import (
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"testing"
@@ -51,6 +52,23 @@ func TestSetCopyTradingPerpetualTakeProfitStopLoss(t *testing.T) {
 		exp := &CopyTradingTakeProfitStopLossResponse{PositionID: 1253517936071234567, TakeProfitMarkPrice: 120.5}
 		assert.Equal(t, exp, result, "SetCopyTradingPerpetualTakeProfitStopLoss should decode the reply")
 	})
+	for _, tc := range []struct {
+		name string
+		arg  CopyTradingTakeProfitStopLossRequest
+		exp  url.Values
+	}{
+		{"negative take profit", CopyTradingTakeProfitStopLossRequest{PositionID: 1, TakeProfitMarkPrice: -120.5, StopLossMarkPrice: 105.38}, url.Values{"positionId": {"1"}, "takeProfitMarkPrice": {"-120.5"}, "stopLossMarkPrice": {"105.38"}}},
+		{"negative stop loss", CopyTradingTakeProfitStopLossRequest{PositionID: 1, TakeProfitMarkPrice: 120.5, StopLossMarkPrice: -105.38}, url.Values{"positionId": {"1"}, "takeProfitMarkPrice": {"120.5"}, "stopLossMarkPrice": {"-105.38"}}},
+		{"NaN prices", CopyTradingTakeProfitStopLossRequest{PositionID: 1, TakeProfitMarkPrice: math.NaN(), StopLossMarkPrice: math.NaN()}, url.Values{"positionId": {"1"}, "takeProfitMarkPrice": {"NaN"}, "stopLossMarkPrice": {"NaN"}}},
+	} {
+		t.Run(tc.name+" left for BingX to refuse", func(t *testing.T) {
+			t.Parallel()
+			ex, requests := wrapperTestServer(t, map[string][]string{"POST /openApi/copyTrading/v1/swap/trace/setTPSL": {`{"code":100400,"msg":"invalid parameter"}`}})
+			_, err := ex.SetCopyTradingPerpetualTakeProfitStopLoss(t.Context(), &tc.arg)
+			require.ErrorIs(t, err, errAPIResponse, "SetCopyTradingPerpetualTakeProfitStopLoss must return BingX's refusal")
+			assert.Equal(t, tc.exp, requests()[0].params, "SetCopyTradingPerpetualTakeProfitStopLoss should send both prices as given")
+		})
+	}
 	t.Run("valid request", func(t *testing.T) {
 		t.Parallel()
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)

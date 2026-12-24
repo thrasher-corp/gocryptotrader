@@ -43,8 +43,8 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/ticker"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/trade"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
+	"github.com/thrasher-corp/gocryptotrader/internal/testing/logtest"
 	testutils "github.com/thrasher-corp/gocryptotrader/internal/testing/utils"
-	"github.com/thrasher-corp/gocryptotrader/log"
 	"github.com/thrasher-corp/gocryptotrader/portfolio/withdraw"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
@@ -2128,32 +2128,18 @@ func TestRunBalanceRefresh(t *testing.T) {
 	})
 }
 
-// TestUpdateSessionBalances runs serially, as it sets the process's log hook to see which failures are logged
+// TestUpdateSessionBalances runs serially, as it captures the process-wide logger's lines to see which failures are logged
 func TestUpdateSessionBalances(t *testing.T) {
-	var mu sync.Mutex
-	var failures []string
-	log.SetCustomLogHook(func(_, _ string, a ...any) bool {
-		line := fmt.Sprint(a...)
-		if !strings.Contains(line, "balance refresh failed") {
-			return false
-		}
-		mu.Lock()
-		defer mu.Unlock()
-		failures = append(failures, line)
-		return true
-	})
-	t.Cleanup(func() { log.SetCustomLogHook(nil) })
+	lines := logtest.Capture(t)
 	// logged returns the balance refresh failures logged for the exchange named name
 	logged := func(name string) []string {
-		mu.Lock()
-		defer mu.Unlock()
-		var named []string
-		for _, line := range failures {
-			if strings.HasPrefix(line, name+" ") {
-				named = append(named, line)
+		var failures []string
+		for _, line := range lines() {
+			if strings.HasPrefix(line.Message, name+" ") && strings.Contains(line.Message, "balance refresh failed") {
+				failures = append(failures, line.Message)
 			}
 		}
-		return named
+		return failures
 	}
 
 	server := newTestListenKeyServer(t)
@@ -2512,9 +2498,23 @@ func TestAllDeposits(t *testing.T) {
 		})
 	}
 
-	ex, _ := wrapperTestServer(t, map[string][]string{"GET /openApi/api/v3/capital/deposit/hisrec": {wrapperRecordsPage(0, fundingRecordsPageLimit, wrapperDepositRecord), `{"code":100500,"msg":"busy"}`}})
-	_, err := ex.allDeposits(t.Context())
-	assert.ErrorIs(t, err, errAPIResponse, "allDeposits should return a page's error")
+	for name, before := range map[string][]string{
+		"error on the first page": nil,
+		"error on a later page":   {wrapperRecordsPage(0, fundingRecordsPageLimit, wrapperDepositRecord)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ex, requests := wrapperTestServer(t, map[string][]string{"GET /openApi/api/v3/capital/deposit/hisrec": append(
+				before,
+				`{"code":100500,"msg":"busy"}`,
+				// Ends any paging past the error
+				"[]",
+			)})
+			_, err := ex.allDeposits(t.Context())
+			assert.ErrorIs(t, err, errAPIResponse, "allDeposits should return a page's error")
+			assert.Len(t, requests(), len(before)+1, "allDeposits should stop at a page's error")
+		})
+	}
 }
 
 func TestAllWithdrawals(t *testing.T) {
@@ -2544,12 +2544,25 @@ func TestAllWithdrawals(t *testing.T) {
 		})
 	}
 
-	ex, requests := wrapperTestServer(t, map[string][]string{"GET /openApi/api/v3/capital/withdraw/history": {`{"code":100500,"msg":"busy"}`}})
-	_, err := ex.allWithdrawals(t.Context(), currency.EMPTYCODE)
-	assert.ErrorIs(t, err, errAPIResponse, "allWithdrawals should return a page's error")
-	got := requests()
-	require.Len(t, got, 1, "allWithdrawals must stop at a page's error")
-	assert.Equal(t, url.Values{"limit": {"1000"}}, got[0].params, "allWithdrawals should name no coin to request every coin's withdrawals")
+	for name, before := range map[string][]string{
+		"error on the first page": nil,
+		"error on a later page":   {wrapperRecordsPage(0, fundingRecordsPageLimit, wrapperWithdrawalRecord)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ex, requests := wrapperTestServer(t, map[string][]string{"GET /openApi/api/v3/capital/withdraw/history": append(
+				before,
+				`{"code":100500,"msg":"busy"}`,
+				// Ends any paging past the error
+				"[]",
+			)})
+			_, err := ex.allWithdrawals(t.Context(), currency.EMPTYCODE)
+			assert.ErrorIs(t, err, errAPIResponse, "allWithdrawals should return a page's error")
+			got := requests()
+			require.Len(t, got, len(before)+1, "allWithdrawals must stop at a page's error")
+			assert.Equal(t, url.Values{"limit": {"1000"}}, got[0].params, "allWithdrawals should name no coin to request every coin's withdrawals")
+		})
+	}
 }
 
 func TestDepositStatusString(t *testing.T) {

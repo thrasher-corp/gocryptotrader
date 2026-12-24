@@ -43,7 +43,8 @@ type OrderType string
 // Order types. Spot orders take MARKET, LIMIT, TAKE_STOP_LIMIT, TAKE_STOP_MARKET, TRIGGER_LIMIT and TRIGGER_MARKET.
 // USDT-M perpetual orders take LIMIT, MARKET, STOP_MARKET, TAKE_PROFIT_MARKET, STOP, TAKE_PROFIT, TRIGGER_LIMIT,
 // TRIGGER_MARKET, TRAILING_STOP_MARKET and TRAILING_TP_SL; coin-M perpetual orders take LIMIT, MARKET, STOP_MARKET,
-// TAKE_PROFIT_MARKET, STOP and TAKE_PROFIT. Order events also report LIQUIDATION
+// TAKE_PROFIT_MARKET, STOP and TAKE_PROFIT. Order events also report LIQUIDATION, and open orders listings
+// TRIGGER_REVERSE_MARKET, a planned reverse, which closes a position and opens one on the other side
 const (
 	OrderTypeLimit                        OrderType = "LIMIT"
 	OrderTypeMarket                       OrderType = "MARKET"
@@ -58,6 +59,7 @@ const (
 	OrderTypeTakeStopLimit                OrderType = "TAKE_STOP_LIMIT"
 	OrderTypeTakeStopMarket               OrderType = "TAKE_STOP_MARKET"
 	OrderTypeLiquidation                  OrderType = "LIQUIDATION"
+	OrderTypeTriggerReverseMarket         OrderType = "TRIGGER_REVERSE_MARKET"
 )
 
 // TimeInForce is how long an order stays on the order book, the timeInForce parameter of an order

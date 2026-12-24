@@ -128,12 +128,12 @@ func formatOrderSide(side order.Side) (Side, error) {
 func resolveOrderType(orderType order.Type, price float64) order.Type {
 	switch orderType {
 	case order.Stop:
-		if price > 0 {
+		if price != 0 {
 			return order.StopLimit
 		}
 		return order.StopMarket
 	case order.TakeProfit:
-		if price > 0 {
+		if price != 0 {
 			return order.TakeProfit
 		}
 		return order.TakeProfitMarket

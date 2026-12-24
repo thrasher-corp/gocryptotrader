@@ -450,6 +450,7 @@ func TestWebsocketProcessPerpetualOrderUpdate(t *testing.T) {
 	}{
 		{"status", `{"o":{"s":"BTC-USDT","S":"BUY","o":"LIMIT","X":"WAITING","i":1}}`, order.ErrUnsupportedStatusType},
 		{"type", `{"o":{"s":"BTC-USDT","S":"BUY","o":"ICEBERG","X":"NEW","i":1}}`, order.ErrUnrecognisedOrderType},
+		{"type of a planned reverse", `{"o":{"s":"BTC-USDT","S":"SELL","ps":"LONG","o":"TRIGGER_REVERSE_MARKET","X":"NEW","i":1}}`, order.ErrUnrecognisedOrderType},
 		{"side", `{"o":{"s":"BTC-USDT","S":"BOTH","o":"LIMIT","X":"NEW","i":1}}`, order.ErrSideIsInvalid},
 		{"symbol", `{"o":{"s":"BTCUSDT","S":"BUY","o":"LIMIT","X":"NEW","i":1}}`, errWebsocketInvalidSymbol},
 	} {
@@ -460,6 +461,42 @@ func TestWebsocketProcessPerpetualOrderUpdate(t *testing.T) {
 			classification := waitForWebsocketPayload[order.ClassificationError](t, ex, nil)
 			assert.ErrorIsf(t, classification.Err, tc.err, "an unknown %s should be relayed as a classification error", tc.name)
 			assert.Equal(t, "1", classification.OrderID, "the classification error should name the order")
+		})
+	}
+
+	for _, product := range []struct {
+		symbol string
+		a      asset.Item
+	}{
+		{"BTC-USDT", asset.USDTMarginedFutures},
+		{"BTC-USDC", asset.USDTMarginedFutures},
+		{"BTC-USD", asset.CoinMarginedFutures},
+	} {
+		for name, fields := range map[string]string{
+			"new limit":     `"o":"LIMIT","q":"2","p":"10","x":"NEW","X":"NEW"`,
+			"new stop":      `"o":"STOP_MARKET","q":"2","sp":"10","x":"NEW","X":"NEW"`,
+			"filled market": `"o":"MARKET","q":"2","ap":"10","z":"2","x":"TRADE","X":"FILLED"`,
+		} {
+			for _, tc := range hedgeOrderTests {
+				t.Run("reduce only "+product.symbol+" "+name+" "+tc.name, func(t *testing.T) {
+					t.Parallel()
+					ex := newWebsocketTestExchange(t)
+					event := []byte(`{"e":"ORDER_TRADE_UPDATE","E":1758608899350,"o":{"s":"` + product.symbol + `","i":6,"S":"` + string(tc.side) + `","ps":"` + string(tc.positionSide) + `",` + fields + `,"ro":false}}`)
+					require.NoError(t, ex.wsProcessPerpetualOrderUpdate(t.Context(), product.a, event), "wsProcessPerpetualOrderUpdate must not error")
+					got := waitForWebsocketPayload[*order.Detail](t, ex, nil)
+					assert.Equalf(t, tc.closes, got.ReduceOnly, "a %s should be relayed as reduce only when it closes a position", tc.name)
+				})
+			}
+		}
+	}
+
+	for name, positionSide := range map[string]string{"in one-way mode": "BOTH", "without a position side": ""} {
+		t.Run("marked reduce only "+name, func(t *testing.T) {
+			t.Parallel()
+			ex := newWebsocketTestExchange(t)
+			event := []byte(`{"e":"ORDER_TRADE_UPDATE","E":1758608899350,"o":{"s":"BTC-USDT","i":7,"S":"BUY","ps":"` + positionSide + `","o":"LIMIT","q":"2","p":"10","x":"NEW","X":"NEW","ro":true}}`)
+			require.NoError(t, ex.wsProcessPerpetualOrderUpdate(t.Context(), asset.USDTMarginedFutures, event), "wsProcessPerpetualOrderUpdate must not error")
+			assert.True(t, waitForWebsocketPayload[*order.Detail](t, ex, nil).ReduceOnly, "an order marked reduce only should be relayed as one")
 		})
 	}
 
