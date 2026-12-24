@@ -2108,49 +2108,48 @@ func TestAppendFuturesOrders(t *testing.T) {
 		name    string
 		seen    []FuturesID
 		orders  []*FuturesOrderResponse
-		added   bool
 		exp     []order.Detail
 		expSeen []FuturesID
 		err     string
 	}{
 		{name: "no orders", seen: []FuturesID{"1"}, expSeen: []FuturesID{"1"}},
 		{name: "null orders", seen: []FuturesID{"1"}, orders: []*FuturesOrderResponse{nil, nil}, expSeen: []FuturesID{"1"}},
-		{name: "one new order", seen: []FuturesID{"9"}, orders: []*FuturesOrderResponse{withID("1")}, added: true, exp: []order.Detail{detailWithID("1")}, expSeen: []FuturesID{"9", "1"}},
+		{name: "one new order", seen: []FuturesID{"9"}, orders: []*FuturesOrderResponse{withID("1")}, exp: []order.Detail{detailWithID("1")}, expSeen: []FuturesID{"9", "1"}},
 		{
-			name: "new orders listed newest first, one unfilled", seen: []FuturesID{"9"}, orders: []*FuturesOrderResponse{withID("2"), unfilled}, added: true,
+			name: "new orders listed newest first, one unfilled", seen: []FuturesID{"9"}, orders: []*FuturesOrderResponse{withID("2"), unfilled},
 			exp: []order.Detail{detailWithID("2"), unfilledDetail}, expSeen: []FuturesID{"9", "2", "1"},
 		},
 		{
-			name: "new orders listed oldest first", orders: []*FuturesOrderResponse{unfilled, withID("2")}, added: true,
+			name: "new orders listed oldest first", orders: []*FuturesOrderResponse{unfilled, withID("2")},
 			exp: []order.Detail{unfilledDetail, detailWithID("2")}, expSeen: []FuturesID{"1", "2"},
 		},
 		{
-			name: "a cancelled order", orders: []*FuturesOrderResponse{withID("2"), cancelled}, added: true,
+			name: "a cancelled order", orders: []*FuturesOrderResponse{withID("2"), cancelled},
 			exp: []order.Detail{detailWithID("2"), cancelledDetail}, expSeen: []FuturesID{"2", "4"},
 		},
-		{name: "an invalid order", orders: []*FuturesOrderResponse{invalid}, added: true, exp: []order.Detail{invalidDetail}, expSeen: []FuturesID{"5"}},
-		{name: "a partly filled order", orders: []*FuturesOrderResponse{partial}, added: true, exp: []order.Detail{partialDetail}, expSeen: []FuturesID{"6"}},
+		{name: "an invalid order", orders: []*FuturesOrderResponse{invalid}, exp: []order.Detail{invalidDetail}, expSeen: []FuturesID{"5"}},
+		{name: "a partly filled order", orders: []*FuturesOrderResponse{partial}, exp: []order.Detail{partialDetail}, expSeen: []FuturesID{"6"}},
 		{
-			name: "orders whose IDs a float64 can't tell apart", orders: []*FuturesOrderResponse{withID("739106551624717312"), withID("739106551624717313")}, added: true,
+			name: "orders whose IDs a float64 can't tell apart", orders: []*FuturesOrderResponse{withID("739106551624717312"), withID("739106551624717313")},
 			exp: []order.Detail{detailWithID("739106551624717312"), detailWithID("739106551624717313")}, expSeen: []FuturesID{"739106551624717312", "739106551624717313"},
 		},
 		{name: "orders seen before", seen: []FuturesID{"1", "2"}, orders: []*FuturesOrderResponse{withID("1"), withID("2")}, expSeen: []FuturesID{"1", "2"}},
 		{
-			name: "an order seen before between new ones", seen: []FuturesID{"2"}, orders: []*FuturesOrderResponse{withID("1"), withID("2"), withID("3")}, added: true,
+			name: "an order seen before between new ones", seen: []FuturesID{"2"}, orders: []*FuturesOrderResponse{withID("1"), withID("2"), withID("3")},
 			exp: []order.Detail{detailWithID("1"), detailWithID("3")}, expSeen: []FuturesID{"1", "2", "3"},
 		},
 		{
-			name: "an order listed twice", orders: []*FuturesOrderResponse{withID("1"), relisted}, added: true,
+			name: "an order listed twice", orders: []*FuturesOrderResponse{withID("1"), relisted},
 			exp: []order.Detail{detailWithID("1")}, expSeen: []FuturesID{"1"},
 		},
 		{
-			name: "null orders between new ones", orders: []*FuturesOrderResponse{nil, withID("1"), nil, withID("2"), nil}, added: true,
+			name: "null orders between new ones", orders: []*FuturesOrderResponse{nil, withID("1"), nil, withID("2"), nil},
 			exp: []order.Detail{detailWithID("1"), detailWithID("2")}, expSeen: []FuturesID{"1", "2"},
 		},
-		{name: "an order whose detail can't be built", orders: []*FuturesOrderResponse{unlisted, withID("1")}, added: true, err: "delimiter not found"},
+		{name: "an order whose detail can't be built", orders: []*FuturesOrderResponse{unlisted, withID("1")}, err: "delimiter not found"},
 		{
 			name: "an order whose detail can't be built after a new one", seen: []FuturesID{"2"}, orders: []*FuturesOrderResponse{withID("2"), withID("1"), unlisted, withID("3")},
-			added: true, exp: []order.Detail{detailWithID("1")}, err: "delimiter not found",
+			exp: []order.Detail{detailWithID("1")}, err: "delimiter not found",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2160,8 +2159,7 @@ func TestAppendFuturesOrders(t *testing.T) {
 				seen[id] = true
 			}
 			details := []order.Detail{held}
-			added, err := ex.appendFuturesOrders(t.Context(), &details, seen, tc.orders)
-			assert.Equal(t, tc.added, added, "appendFuturesOrders should report whether it met an order not seen before")
+			err := ex.appendFuturesOrders(t.Context(), &details, seen, tc.orders)
 			assert.Equal(t, append([]order.Detail{held}, tc.exp...), details, "the details of the orders not seen before should follow those held, in the order listed")
 			if tc.err != "" {
 				assert.ErrorContains(t, err, tc.err, "appendFuturesOrders should return why an order's detail can't be built")
@@ -2173,6 +2171,28 @@ func TestAppendFuturesOrders(t *testing.T) {
 				expSeen[id] = true
 			}
 			assert.Equal(t, expSeen, seen, "every order met should be recorded as seen")
+		})
+	}
+}
+
+func TestFuturesPagesKeepRepeating(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		read, kept int
+		exp        bool
+	}{
+		{name: "nothing read"},
+		{name: "nothing repeated", read: 1000, kept: 1000},
+		{name: "nothing kept", read: 100, exp: true},
+		{name: "five rows an order", read: 500, kept: 100},
+		{name: "more than five rows an order", read: 501, kept: 100, exp: true},
+		{name: "five rows an order with many kept", read: 5000, kept: 1000},
+		{name: "more than five rows an order with many kept", read: 5001, kept: 1000, exp: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.exp, futuresPagesKeepRepeating(tc.read, tc.kept), "futuresPagesKeepRepeating should compare the rows read with the orders kept")
 		})
 	}
 }
@@ -3223,17 +3243,13 @@ func TestCancelBatchOrders(t *testing.T) {
 		orders[1].Pair = futuresInversePair
 		orders[2].Type = order.StopLimit
 		orders[futuresBatchLimit-1].OrderID = "0001049"
-		var requests atomic.Int32
-		replay := futuresHandler(t, futuresRoute{
+		handler, requests := countRequests(futuresHandler(t, futuresRoute{
 			method: http.MethodPost,
 			path:   "private/order/cancel",
 			body:   "[" + strings.Join(ids, ",") + "]",
 			data:   "[" + strings.Join(outcomes, ",") + "]",
-		})
-		ex := testExchangeFor(t, func(w http.ResponseWriter, r *http.Request) {
-			requests.Add(1)
-			replay(w, r)
-		}, liveUnavailable)
+		}))
+		ex := testExchangeFor(t, handler, liveUnavailable)
 		repeated := slices.Clone(orders[:futuresBatchLimit+1])
 		repeated[futuresBatchLimit].OrderID = repeated[futuresBatchLimit-1].OrderID
 		// No batch of spot orders can be cancelled, so a long one is refused as unsupported rather than as too long
@@ -3685,6 +3701,13 @@ func TestGetOrderHistory(t *testing.T) {
 		})
 	})
 
+	t.Run("each side by every name", func(t *testing.T) {
+		t.Parallel()
+		testOrderListingSides(t, func(e *Exchange, r *order.MultiOrderRequest) (order.FilteredOrders, error) {
+			return e.GetOrderHistory(t.Context(), r)
+		})
+	})
+
 	t.Run("a failed read is returned as an error", func(t *testing.T) {
 		t.Parallel()
 		testOrderListingErrors(t, func(e *Exchange, r *order.MultiOrderRequest) (order.FilteredOrders, error) {
@@ -3779,8 +3802,10 @@ func TestGetOrderHistory(t *testing.T) {
 		require.NoError(t, err, "GetPairFormat must not error")
 		v.symbol = spotTradablePair.Format(pairFormat).String()
 		delimited := currency.NewPairWithDelimiter(spotTradablePair.Base.String(), spotTradablePair.Quote.String(), "-")
+		// A caller's pair can be split in the wrong place, as NewPairFromString splits a symbol after its third letter
+		split := currency.NewPair(currency.NewCode("BTCU"), currency.NewCode("SDT"))
 		orders, err := ex.GetOrderHistory(t.Context(), &order.MultiOrderRequest{
-			AssetType: asset.Spot, Pairs: currency.Pairs{spotTradablePair, delimited}, Side: order.AnySide, Type: order.AnyType, StartTime: start, EndTime: end,
+			AssetType: asset.Spot, Pairs: currency.Pairs{delimited, spotTradablePair, split}, Side: order.AnySide, Type: order.AnyType, StartTime: start, EndTime: end,
 		})
 		require.NoError(t, err, "GetOrderHistory must not error")
 		slices.SortFunc(orders, func(a, b order.Detail) int { return strings.Compare(a.OrderID, b.OrderID) })
@@ -3898,80 +3923,131 @@ func TestGetOrderHistory(t *testing.T) {
 
 	t.Run("futures pages", func(t *testing.T) {
 		t.Parallel()
-		const start, end int64 = 1757900000000, 1758100000000
-		query := func(page int) string {
-			return "end_time=" + strconv.FormatInt(end, 10) + "&page_num=" + strconv.Itoa(page) + "&page_size=100&start_time=" + strconv.FormatInt(start, 10) + "&states=3%2C4%2C5&symbol=BTC_USDT"
-		}
+		// A request from the first of these times to the last is read as two windows, of 90 days and 10
+		bounds := []int64{1750000000000, 1757776000000, 1758640000000}
+		ethPair := currency.NewPair(currency.ETH, currency.USDT)
+		first := futuresOrderPage(5000, futuresDefaultPageSizeLimit, 80000)
+		repeated := futuresOrderPage(5000, futuresDefaultPageSizeLimit, 81000)
+		later := futuresOrderPage(7000, futuresDefaultPageSizeLimit, 80000)
 		for name, tc := range map[string]struct {
-			second string
-			exp    order.FilteredOrders
+			// windows holds the pages served of each window of BTC_USDT's history
+			windows [][]string
+			// also holds the pairs asked for after BTC_USDT
+			also currency.Pairs
+			// others holds, by symbol, the pages served of each contract but BTC_USDT, in a case that reads one window
+			others map[string][]string
+			// untimed asks for no start or end time, and so for MEXC's last 7 days
+			untimed bool
+			exp     order.FilteredOrders
+			err     error
 		}{
 			"next page": {
-				second: futuresOrderPage(6000, 1, 80000),
-				exp:    append(futuresOrderPageDetails(5000, futuresDefaultPageSizeLimit, 80000), futuresOrderPageDetails(6000, 1, 80000)...),
+				windows: [][]string{{first, futuresOrderPage(6000, 1, 80000)}},
+				exp:     append(futuresOrderPageDetails(5000, futuresDefaultPageSizeLimit, 80000), futuresOrderPageDetails(6000, 1, 80000)...),
 			},
-			// A page number the venue ignores serves the first page again, which must end the paging
-			"repeated page": {
-				second: futuresOrderPage(5000, futuresDefaultPageSizeLimit, 80000),
-				exp:    futuresOrderPageDetails(5000, futuresDefaultPageSizeLimit, 80000),
+			// Only the empty page after it shows that a full page was the last
+			"empty page": {
+				windows: [][]string{{first, "[]"}},
+				exp:     futuresOrderPageDetails(5000, futuresDefaultPageSizeLimit, 80000),
 			},
-			// Orders ending while paging push the end of the first page onto the next, which repeats them; the repeats are
-			// priced differently to show that each order is returned once, as first listed
-			"overlapping page": {
-				second: futuresOrderPage(5090, 20, 81000),
-				exp:    append(futuresOrderPageDetails(5000, futuresDefaultPageSizeLimit, 80000), futuresOrderPageDetails(5100, 10, 81000)...),
+			// A page number the venue ignores serves a window's first page again. The window read before it is not returned alone
+			"repeated page": {windows: [][]string{{first, "[]"}, slices.Repeat([]string{later}, 10)}, err: errIncompleteOrderHistory},
+			"repeated page with a new order each time": {
+				windows: [][]string{{
+					first, futuresOrderPage(4999, futuresDefaultPageSizeLimit, 80000), futuresOrderPage(4998, futuresDefaultPageSizeLimit, 80000),
+					futuresOrderPage(4997, futuresDefaultPageSizeLimit, 80000), futuresOrderPage(4996, futuresDefaultPageSizeLimit, 80000),
+					futuresOrderPage(4995, futuresDefaultPageSizeLimit, 80000),
+				}},
+				err: errIncompleteOrderHistory,
+			},
+			// 100 orders ending after each of the first four reads, 80 after the fifth and ten after the sixth push the
+			// first page down. The last page's repeats don't count, as it ends the list
+			"490 orders ending while paging": {
+				windows: [][]string{{first, repeated, repeated, repeated, repeated, futuresOrderPage(5020, futuresDefaultPageSizeLimit, 81000), futuresOrderPage(5110, 11, 81000)}},
+				exp:     append(futuresOrderPageDetails(5000, futuresDefaultPageSizeLimit, 80000), futuresOrderPageDetails(5100, 21, 81000)...),
+			},
+			// Every order of the later window ended at the time the two share
+			"a window of orders already read": {
+				windows: [][]string{{first, "[]"}, {repeated, "[]"}},
+				exp:     futuresOrderPageDetails(5000, futuresDefaultPageSizeLimit, 80000),
+			},
+			// Orders ending while paging push the end of each page onto the next, which repeats them; the repeats are priced
+			// differently to show that each order is returned once, as first listed
+			"overlapping pages": {
+				windows: [][]string{{first, futuresOrderPage(5090, futuresDefaultPageSizeLimit, 81000), futuresOrderPage(5180, futuresDefaultPageSizeLimit, 82000), futuresOrderPage(5270, 20, 83000)}},
+				exp: slices.Concat(
+					futuresOrderPageDetails(5000, futuresDefaultPageSizeLimit, 80000), futuresOrderPageDetails(5100, 90, 81000), futuresOrderPageDetails(5190, 90, 82000), futuresOrderPageDetails(5280, 10, 83000),
+				),
+			},
+			// 200 orders ending after a window's second read push its first two pages' orders onto the next two
+			"repeated pages before the last": {
+				windows: [][]string{
+					{
+						first, futuresOrderPage(5100, futuresDefaultPageSizeLimit, 80000), repeated, futuresOrderPage(5100, futuresDefaultPageSizeLimit, 81000),
+						futuresOrderPage(5200, 1, 81000),
+					},
+					{
+						later, futuresOrderPage(7100, futuresDefaultPageSizeLimit, 80000), futuresOrderPage(7000, futuresDefaultPageSizeLimit, 81000),
+						futuresOrderPage(7100, futuresDefaultPageSizeLimit, 81000), "[]",
+					},
+				},
+				exp: slices.Concat(
+					futuresOrderPageDetails(5000, 2*futuresDefaultPageSizeLimit, 80000), futuresOrderPageDetails(5200, 1, 81000), futuresOrderPageDetails(7000, 2*futuresDefaultPageSizeLimit, 80000),
+				),
+			},
+			"a pair asked for twice": {
+				windows: [][]string{{first, "[]"}},
+				also:    currency.Pairs{currency.NewBTCUSD(), futuresTradablePair, ethPair},
+				others:  map[string][]string{"BTC_USD": {"[]"}, "ETH_USDT": {"[]"}},
+				untimed: true,
+				exp:     futuresOrderPageDetails(5000, futuresDefaultPageSizeLimit, 80000),
+			},
+			// The rows read and orders kept of the contract before don't count
+			"the second pair's page repeated": {
+				windows: [][]string{{first, "[]"}},
+				also:    currency.Pairs{ethPair},
+				others:  map[string][]string{"ETH_USDT": slices.Repeat([]string{strings.ReplaceAll(later, "BTC_USDT", "ETH_USDT")}, 6)},
+				err:     errIncompleteOrderHistory,
 			},
 		} {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
-				ex := testExchangeFor(t, futuresHandler(t, futuresRoute{
-					method: http.MethodGet, path: "private/order/list/history_orders", query: query(1), data: futuresOrderPage(5000, futuresDefaultPageSizeLimit, 80000),
-				}, futuresRoute{
-					method: http.MethodGet, path: "private/order/list/history_orders", query: query(2), data: tc.second,
-				}), liveUnavailable)
+				pairs := append(currency.Pairs{futuresTradablePair.Lower()}, tc.also...)
+				given := slices.Clone(pairs)
+				req := &order.MultiOrderRequest{AssetType: asset.Futures, Pairs: pairs, Side: order.AnySide, Type: order.AnyType}
+				asked := bounds[len(bounds)-1-len(tc.windows):]
+				if !tc.untimed {
+					req.StartTime, req.EndTime = time.UnixMilli(asked[0]), time.UnixMilli(asked[len(asked)-1])
+				}
+				var routes []futuresRoute
+				serve := func(symbol string, w int, pages []string) {
+					for i, page := range pages {
+						query := url.Values{"page_num": {strconv.Itoa(i + 1)}, "page_size": {"100"}, "states": {"3,4,5"}, "symbol": {symbol}}
+						if !tc.untimed {
+							query.Set("start_time", strconv.FormatInt(asked[w], 10))
+							query.Set("end_time", strconv.FormatInt(asked[w+1], 10))
+						}
+						routes = append(routes, futuresRoute{method: http.MethodGet, path: "private/order/list/history_orders", query: query.Encode(), data: page})
+					}
+				}
+				for w, pages := range tc.windows {
+					serve("BTC_USDT", w, pages)
+				}
+				for symbol, pages := range tc.others {
+					serve(symbol, 0, pages)
+				}
+				handler, requests := countRequests(futuresHandler(t, routes...))
+				ex := testExchangeFor(t, handler, liveUnavailable)
 				// A call knows none of the orders an earlier call read
 				for call := 1; call <= 2; call++ {
-					orders, err := ex.GetOrderHistory(t.Context(), &order.MultiOrderRequest{
-						AssetType: asset.Futures,
-						Pairs:     currency.Pairs{futuresTradablePair},
-						Side:      order.AnySide,
-						Type:      order.AnyType,
-						StartTime: time.UnixMilli(start),
-						EndTime:   time.UnixMilli(end),
-					})
-					require.NoErrorf(t, err, "GetOrderHistory call %d must not error", call)
+					orders, err := ex.GetOrderHistory(t.Context(), req)
+					require.ErrorIsf(t, err, tc.err, "GetOrderHistory call %d must return the expected error", call)
 					requireDetails(t, tc.exp, orders)
 				}
+				assert.EqualValues(t, 2*len(routes), requests.Load(), "each call should ask for each page once")
+				assert.Equal(t, given, pairs, "the caller's pairs should be left as they were")
 			})
 		}
-	})
-
-	t.Run("futures repeated pair", func(t *testing.T) {
-		t.Parallel()
-		// A pair asked for in two of its forms can be read twice; an order the second read lists again, changed, is
-		// returned once, as first listed
-		var reads atomic.Int64
-		history := func(price float64) http.HandlerFunc {
-			return futuresHandler(t, futuresRoute{
-				method: http.MethodGet, path: "private/order/list/history_orders", query: "page_num=1&page_size=100&states=3%2C4%2C5&symbol=BTC_USDT", data: futuresOrderPage(5000, 1, price),
-			})
-		}
-		first, changed := history(80000), history(81000)
-		ex := testExchangeFor(t, func(w http.ResponseWriter, r *http.Request) {
-			if reads.Add(1) > 1 {
-				changed(w, r)
-				return
-			}
-			first(w, r)
-		}, liveUnavailable)
-		orders, err := ex.GetOrderHistory(t.Context(), &order.MultiOrderRequest{
-			AssetType: asset.Futures,
-			Pairs:     currency.Pairs{futuresTradablePair, futuresTradablePair.Lower()},
-			Side:      order.AnySide,
-			Type:      order.AnyType,
-		})
-		require.NoError(t, err, "GetOrderHistory must not error")
-		assert.Equal(t, order.FilteredOrders(futuresOrderPageDetails(5000, 1, 80000)), orders, "an order read for each form of a pair should be returned once, as first listed")
 	})
 
 	for a, pair := range map[asset.Item]currency.Pair{asset.Spot: spotTradablePair, asset.Futures: futuresTradablePair} {
@@ -4766,7 +4842,7 @@ func TestGetFuturesPositionSummary(t *testing.T) {
 	require.ErrorIs(t, err, errContractNotFound, "GetFuturesPositionSummary must refuse a position on a contract the venue does not list")
 
 	// The positions are read, then the contract's details and its fair price, the venue's mark price
-	held := strings.Replace(futuresOpenPositionReply, `"leverage":2,`, `"leverage":2,"marginRatio":0.0027,`, 1)
+	held := strings.NewReplacer(`"leverage":2,`, `"leverage":2,"marginRatio":0.0027,`, `"oim":27.444375`, `"oim":27.5`, `"updateTime":1761887133854`, `"updateTime":1761887140000`).Replace(futuresOpenPositionReply)
 	fairPrice := futuresRoute{method: http.MethodGet, path: "contract/fair_price/BTC_USDT", data: `{"symbol":"BTC_USDT","fairPrice":110000,"timestamp":1761887140000}`}
 	// A position is not summarised without a usable fair price, of a linear or an inverse contract, whose value divides
 	// by it
@@ -4862,9 +4938,11 @@ func TestGetFuturesPositionSummary(t *testing.T) {
 		Asset:                     asset.Futures,
 		MarginType:                margin.Isolated,
 		Currency:                  currency.USDT,
+		StartDate:                 time.UnixMilli(1761887133854),
 		IsolatedMargin:            decimal.MustFromFloat(27.444375),
 		NotionalSize:              decimal.MustFromFloat(55),
 		Leverage:                  decimal.NewFromInt(2),
+		InitialMarginRequirement:  decimal.MustFromFloat(27.444375),
 		EstimatedLiquidationPrice: decimal.MustFromFloat(55020.5),
 		CollateralUsed:            decimal.MustFromFloat(27.444375),
 		MarkPrice:                 decimal.MustFromFloat(110000),
@@ -4883,14 +4961,14 @@ func TestGetFuturesPositionSummary(t *testing.T) {
 		method: http.MethodGet,
 		path:   "private/position/open_positions",
 		query:  "symbol=BTC_USDT",
-		data:   "[" + held + "," + strings.Replace(held, `"positionType":1`, `"positionType":2`, 1) + "]",
+		data:   "[" + held + "," + strings.NewReplacer(`"positionType":1`, `"positionType":2`, `"openType":1`, `"openType":2`).Replace(held) + "]",
 	}), liveUnavailable)
 	_, err = ex.GetFuturesPositionSummary(t.Context(), &futures.PositionSummaryRequest{Asset: asset.Futures, Pair: futuresTradablePair})
 	require.ErrorIs(t, err, order.ErrSideIsInvalid, "both sides open must need a direction")
 	summary, err = ex.GetFuturesPositionSummary(t.Context(), &futures.PositionSummaryRequest{Asset: asset.Futures, Pair: futuresTradablePair, Direction: order.Short})
 	require.NoError(t, err, "GetFuturesPositionSummary must not error with a direction")
-	exp.CurrentSize = decimal.MustFromFloat(-5)
-	assert.Equal(t, exp, summary, "a short position's size should be negative")
+	exp.MarginType, exp.IsolatedMargin, exp.CurrentSize = margin.Multi, decimal.Decimal{}, decimal.MustFromFloat(-5)
+	assert.Equal(t, exp, summary, "a short position's size should be negative, and a cross position's margin not isolated")
 
 	ex = testExchangeFor(t, futuresHandler(t, futuresContractsRoute, futuresRoute{
 		method: http.MethodGet,
@@ -4912,9 +4990,11 @@ func TestGetFuturesPositionSummary(t *testing.T) {
 		Asset:                     asset.Futures,
 		MarginType:                margin.Isolated,
 		Currency:                  currency.BTC,
+		StartDate:                 time.UnixMilli(1761887133854),
 		IsolatedMargin:            decimal.MustFromFloat(0.005),
 		NotionalSize:              decimal.MustFromFloat(0.0125),
 		Leverage:                  decimal.NewFromInt(2),
+		InitialMarginRequirement:  decimal.MustFromFloat(0.005),
 		EstimatedLiquidationPrice: decimal.MustFromFloat(33500),
 		CollateralUsed:            decimal.MustFromFloat(0.005),
 		MarkPrice:                 decimal.MustFromFloat(40000),
@@ -5852,6 +5932,105 @@ func wrapperCatalogueWithNull(t *testing.T) string {
 	catalogue := strings.Replace(futuresContractsReply, `},{"symbol":"BTC_USD",`, `},null,{"symbol":"BTC_USD",`, 1)
 	require.NotEqual(t, futuresContractsReply, catalogue, "the catalogue must hold a null entry between its contracts")
 	return catalogue
+}
+
+func TestUpdateTradablePairs(t *testing.T) { //nolint:tparallel // The log hook and log config are process-wide, so the test runs apart from the package's others while its cases run together
+	logged := logtest.Capture(t)
+
+	for _, enabled := range []bool{false, true} {
+		t.Run("futures enabled "+strconv.FormatBool(enabled), func(t *testing.T) {
+			t.Parallel()
+			ex := newIsolatedTestExchange(t)
+			require.NoError(t, ex.CurrencyPairs.SetAssetEnabled(asset.Futures, enabled), "SetAssetEnabled must not error")
+			require.NoError(t, ex.UpdateTradablePairs(t.Context()), "UpdateTradablePairs must not error")
+			for _, a := range []asset.Item{asset.Spot, asset.Futures} {
+				exp, err := ex.FetchTradablePairs(t.Context(), a)
+				require.NoErrorf(t, err, "FetchTradablePairs must not error for %s", a)
+				result, err := ex.GetAvailablePairs(a)
+				require.NoErrorf(t, err, "GetAvailablePairs must not error for %s", a)
+				if mockTests {
+					assert.ElementsMatchf(t, exp, result, "the %s pairs MEXC lists should be stored", a)
+					continue
+				}
+				// MEXC can list or delist a pair between the two reads
+				assert.InDeltaf(t, len(exp), len(result), 10, "the %s pairs MEXC lists should be stored", a)
+			}
+		})
+	}
+
+	const openSymbol = `{"symbols":[{"symbol":"NEWUSDT","status":"1","baseAsset":"NEW","quoteAsset":"USDT","isSpotTradingAllowed":true}]}`
+	for name, tc := range map[string]struct {
+		failing, working asset.Item
+		symbols          string
+		contracts        futuresRoute
+		err              error
+	}{
+		"contract list refused": {
+			failing: asset.Futures, working: asset.Spot,
+			symbols:   openSymbol,
+			contracts: futuresRoute{envelope: `"success":false,"code":510,"message":"Requests are too frequent, please try again later"`},
+			err:       errFuturesRequestFailed,
+		},
+		"no contract open to the API": {
+			failing: asset.Futures, working: asset.Spot,
+			symbols:   openSymbol,
+			contracts: futuresRoute{data: `[{"symbol":"BTC_USDT","baseCoin":"BTC","quoteCoin":"USDT","apiAllowed":false}]`},
+			err:       currency.ErrCurrencyPairsEmpty,
+		},
+		"no symbol open to the API": {
+			failing: asset.Spot, working: asset.Futures,
+			symbols:   `{"symbols":[{"symbol":"BTCUSDT","status":"1","baseAsset":"BTC","quoteAsset":"USDT","isSpotTradingAllowed":false}]}`,
+			contracts: futuresRoute{data: `[{"symbol":"NEW_USDT","baseCoin":"NEW","quoteCoin":"USDT","apiAllowed":true}]`},
+			err:       currency.ErrCurrencyPairsEmpty,
+		},
+	} {
+		tc.contracts.method, tc.contracts.path = http.MethodGet, "contract/detail/country"
+		for _, enabled := range []bool{false, true} {
+			t.Run(name+", "+tc.failing.String()+" enabled "+strconv.FormatBool(enabled), func(t *testing.T) {
+				t.Parallel()
+				symbols := spotHandler(t, spotRoute{method: http.MethodGet, path: "exchangeInfo", public: true, reply: tc.symbols})
+				contracts := futuresHandler(t, tc.contracts)
+				handler, reads := countRequests(func(w http.ResponseWriter, r *http.Request) {
+					if strings.HasPrefix(r.URL.Path, "/api/v3/") {
+						symbols(w, r)
+						return
+					}
+					contracts(w, r)
+				})
+				ex := testExchangeFor(t, handler, liveUnavailable)
+				ex.Name = testExchangeName(t)
+				require.NoError(t, ex.CurrencyPairs.SetAssetEnabled(tc.failing, enabled), "SetAssetEnabled must not error")
+				// The assets are read in no set order, futures first about one time in eight, so some of these updates read the
+				// failing asset first
+				const updates = 50
+				if enabled {
+					for range updates {
+						require.ErrorIs(t, ex.UpdateTradablePairs(t.Context()), tc.err, "UpdateTradablePairs must return an enabled asset's failure")
+					}
+					return
+				}
+				before, err := ex.GetAvailablePairs(tc.failing)
+				require.NoErrorf(t, err, "GetAvailablePairs must not error for %s", tc.failing)
+				for range updates {
+					require.NoError(t, ex.UpdateTradablePairs(t.Context()), "UpdateTradablePairs must not error when only a disabled asset fails")
+				}
+				assert.EqualValues(t, 2*updates, reads.Load(), "each update should read both assets' pairs")
+				var warnings int
+				for _, line := range logged() {
+					if line.Header == "[WARN]" && strings.HasPrefix(line.Message, ex.Name+": could not update the pairs of disabled asset "+tc.failing.String()+": ") && strings.Contains(line.Message, tc.err.Error()) {
+						warnings++
+					}
+				}
+				assert.Equal(t, updates, warnings, "each update should warn of the failure and its cause")
+				result, err := ex.GetAvailablePairs(tc.working)
+				require.NoErrorf(t, err, "GetAvailablePairs must not error for %s", tc.working)
+				assert.Equalf(t, currency.Pairs{currency.NewPair(currency.NewCode("NEW"), currency.USDT)}, result.Format(currency.PairFormat{Uppercase: true}), "the %s pairs should be updated", tc.working)
+				result, err = ex.GetAvailablePairs(tc.failing)
+				require.NoErrorf(t, err, "GetAvailablePairs must not error for %s", tc.failing)
+				assert.Equalf(t, before, result, "the %s pairs should be kept", tc.failing)
+			})
+		}
+	}
 }
 
 func TestUpdateTicker(t *testing.T) {
@@ -7144,6 +7323,200 @@ func TestUpdateOrderExecutionLimits(t *testing.T) {
 	})
 }
 
+func TestContextWithCredentials(t *testing.T) {
+	t.Parallel()
+	first := &accounts.Credentials{Key: "first-key", Secret: "first-secret", SubAccount: "first-sub", OneTimePassword: "123456"}
+	second := &accounts.Credentials{Key: "second-key", Secret: "second-secret"}
+
+	t.Run("without credentials", func(t *testing.T) {
+		t.Parallel()
+		ex := new(Exchange)
+		ex.SetDefaults()
+		assert.Nil(t, ex.contextWithCredentials(t.Context()).Value(accounts.ContextCredentialsFlag), "contextWithCredentials should add no credentials when it finds none")
+		_, err := ex.GetOrderInfo(t.Context(), "", currency.NewBTCUSDT(), asset.Futures)
+		assert.ErrorIs(t, err, order.ErrOrderIDNotSet, "a call's own checks should come before the error for missing credentials")
+	})
+	t.Run("keeps the caller's cancellation", func(t *testing.T) {
+		t.Parallel()
+		ex := newPrivateTestExchange(t, spotHandler(t))
+		ctx, cancel := context.WithCancel(t.Context())
+		kept := ex.contextWithCredentials(ctx)
+		require.NotNil(t, kept.Value(accounts.ContextCredentialsFlag), "contextWithCredentials must add the credentials it finds")
+		cancel()
+		assert.ErrorIs(t, kept.Err(), context.Canceled, "cancelling the caller's context should cancel the one returned")
+	})
+
+	btc, eth := currency.NewBTCUSDT(), currency.NewPair(currency.ETH, currency.USDT)
+	const (
+		done         = `{"success":true,"code":0}`
+		none         = `{"success":true,"code":0,"data":[]}`
+		positions    = `{"success":true,"code":0,"data":[{"positionId":1,"symbol":"BTC_USDT","positionType":1,"openType":1,"state":1,"holdVol":5,"im":27.5,"leverage":20}]}`
+		spotOrder    = `{"symbol":"BTCUSDT","orderId":"1","price":"0","origQty":"0","executedQty":"1","cummulativeQuoteQty":"100","type":"MARKET","side":"BUY","status":"FILLED","time":1704067200000}`
+		futuresOrder = `{"success":true,"code":0,"data":{"orderId":"1","symbol":"BTC_USDT","vol":5,"dealVol":5,"side":1,"category":1,"orderType":5,"state":3,"createTime":1764563170653}}`
+	)
+	listing := func(a asset.Item, pairs ...currency.Pair) *order.MultiOrderRequest {
+		return &order.MultiOrderRequest{AssetType: a, Pairs: pairs, Side: order.AnySide, Type: order.AnyType}
+	}
+	for name, tc := range map[string]struct {
+		// replies answer the signed requests in turn, and the last of them any further ones
+		replies []string
+		call    func(context.Context, *Exchange) error
+		// stored is the asset of the balance the call stores, if it stores one
+		stored asset.Item
+	}{
+		"spot SubmitOrder": {
+			replies: []string{`{"symbol":"BTCUSDT","orderId":"1","price":"0","origQty":"0","type":"MARKET","side":"BUY","transactTime":1704067200000}`, spotOrder},
+			call: func(ctx context.Context, ex *Exchange) error {
+				_, err := ex.SubmitOrder(ctx, &order.Submit{Exchange: ex.Name, Pair: btc, AssetType: asset.Spot, Side: order.Buy, Type: order.Market, QuoteAmount: 100})
+				return err
+			},
+		},
+		"futures SubmitOrder": {
+			replies: []string{`{"success":true,"code":0,"data":1}`, `{"success":true,"code":0,"data":[{"positionType":1,"openType":1,"leverage":20}]}`, `{"success":true,"code":0,"data":{"orderId":"1","ts":1764563170653}}`},
+			call: func(ctx context.Context, ex *Exchange) error {
+				_, err := ex.SubmitOrder(ctx, &order.Submit{Exchange: ex.Name, Pair: btc, AssetType: asset.Futures, Side: order.Buy, Type: order.Limit, Price: 50000, Amount: 5})
+				return err
+			},
+		},
+		"futures SubmitOrder reducing a position": {
+			replies: []string{`{"success":true,"code":0,"data":1}`, positions, `{"success":true,"code":0,"data":{"orderId":"1","ts":1764563170653}}`},
+			call: func(ctx context.Context, ex *Exchange) error {
+				_, err := ex.SubmitOrder(ctx, &order.Submit{Exchange: ex.Name, Pair: btc, AssetType: asset.Futures, Side: order.Sell, Type: order.Market, Amount: 5, ReduceOnly: true})
+				return err
+			},
+		},
+		"spot GetOrderInfo": {
+			replies: []string{spotOrder, `[{"symbol":"BTCUSDT","id":"1","orderId":"1","price":"100","qty":"1","quoteQty":"100","commission":"0","commissionAsset":"USDT","time":1704067200000}]`},
+			call: func(ctx context.Context, ex *Exchange) error {
+				_, err := ex.GetOrderInfo(ctx, "1", btc, asset.Spot)
+				return err
+			},
+		},
+		"futures GetOrderInfo": {
+			replies: []string{futuresOrder, none},
+			call: func(ctx context.Context, ex *Exchange) error {
+				_, err := ex.GetOrderInfo(ctx, "1", btc, asset.Futures)
+				return err
+			},
+		},
+		"spot GetActiveOrders": {
+			replies: []string{`[]`, `[]`},
+			call: func(ctx context.Context, ex *Exchange) error {
+				_, err := ex.GetActiveOrders(ctx, listing(asset.Spot, btc, eth))
+				return err
+			},
+		},
+		"futures GetActiveOrders": {
+			replies: []string{`{"success":true,"code":0,"data":` + futuresOrderPage(5000, futuresDefaultPageSizeLimit, 80000) + `}`, none},
+			call: func(ctx context.Context, ex *Exchange) error {
+				_, err := ex.GetActiveOrders(ctx, listing(asset.Futures, btc))
+				return err
+			},
+		},
+		"spot GetOrderHistory": {
+			replies: []string{`[]`, `[]`},
+			call: func(ctx context.Context, ex *Exchange) error {
+				_, err := ex.GetOrderHistory(ctx, listing(asset.Spot, btc, eth))
+				return err
+			},
+		},
+		"futures GetOrderHistory": {
+			replies: []string{none, none},
+			call: func(ctx context.Context, ex *Exchange) error {
+				_, err := ex.GetOrderHistory(ctx, listing(asset.Futures, btc, eth))
+				return err
+			},
+		},
+		"GetFuturesPositionOrders": {
+			replies: []string{none, none},
+			call: func(ctx context.Context, ex *Exchange) error {
+				_, err := ex.GetFuturesPositionOrders(ctx, &futures.PositionsRequest{Asset: asset.Futures, Pairs: currency.Pairs{btc, btc}, StartDate: time.UnixMilli(1764563170653), EndDate: time.UnixMilli(1764566770653)})
+				return err
+			},
+		},
+		"SetLeverage": {
+			replies: []string{positions, done, done},
+			call: func(ctx context.Context, ex *Exchange) error {
+				return ex.SetLeverage(ctx, asset.Futures, btc, margin.Isolated, 10, order.UnknownSide)
+			},
+		},
+		"ChangePositionMargin": {
+			replies: []string{positions, done},
+			call: func(ctx context.Context, ex *Exchange) error {
+				_, err := ex.ChangePositionMargin(ctx, &margin.PositionChangeRequest{Pair: btc, Asset: asset.Futures, MarginType: margin.Isolated, OriginalAllocatedMargin: 27.5, NewAllocatedMargin: 30})
+				return err
+			},
+		},
+		"GetAccountFundingHistory": {
+			replies: []string{`[]`, `[]`},
+			call: func(ctx context.Context, ex *Exchange) error {
+				_, err := ex.GetAccountFundingHistory(ctx)
+				return err
+			},
+		},
+		"spot UpdateAccountBalances": {
+			replies: []string{`{"accountType":"SPOT","balances":[{"asset":"USDT","free":"1000","locked":"0"}]}`},
+			call: func(ctx context.Context, ex *Exchange) error {
+				_, err := ex.UpdateAccountBalances(ctx, asset.Spot)
+				return err
+			},
+			stored: asset.Spot,
+		},
+		"futures UpdateAccountBalances": {
+			replies: []string{`{"success":true,"code":0,"data":[{"currency":"USDT","availableBalance":1000}]}`},
+			call: func(ctx context.Context, ex *Exchange) error {
+				_, err := ex.UpdateAccountBalances(ctx, asset.Futures)
+				return err
+			},
+			stored: asset.Futures,
+		},
+	} {
+		for _, loaded := range []bool{false, true} {
+			how := "configured"
+			if loaded {
+				how = "loaded into the context's store"
+			}
+			t.Run(name+" with another account "+how, func(t *testing.T) {
+				t.Parallel()
+				var change func()
+				var requests atomic.Int32
+				signers := make(chan string, 100)
+				ex := testExchangeFor(t, func(w http.ResponseWriter, r *http.Request) {
+					signer := cmp.Or(r.Header.Get("ApiKey"), r.Header.Get("X-MEXC-APIKEY"))
+					if signer == "" {
+						_, _ = w.Write([]byte(`{"success":true,"code":0,"data":` + futuresContractsReply + `}`))
+						return
+					}
+					change()
+					signers <- signer
+					_, _ = w.Write([]byte(tc.replies[min(int(requests.Add(1)), len(tc.replies))-1]))
+				}, liveUnavailable)
+				ctx := t.Context()
+				ex.SetCredentials(first)
+				change = func() { ex.SetCredentials(second) }
+				if loaded {
+					ex.SetCredentials(second)
+					store := new(accounts.ContextCredentialsStore)
+					store.Load(first)
+					ctx = context.WithValue(ctx, accounts.ContextCredentialsFlag, store)
+					change = func() { store.Load(second) }
+				}
+				require.NoError(t, tc.call(ctx, ex), "the call must not error")
+				close(signers)
+				require.GreaterOrEqual(t, len(signers), len(tc.replies), "the call must make each of its requests")
+				for signer := range signers {
+					assert.Equal(t, first.Key, signer, "each request should be signed for the account the call started with")
+				}
+				if tc.stored != asset.Empty {
+					balance, err := ex.Accounts.GetBalance("", first, tc.stored, currency.USDT)
+					require.NoError(t, err, "a balance must be stored for the account the call started with")
+					assert.Equal(t, 1000.0, balance.Total, "the balance stored should be the one read")
+				}
+			})
+		}
+	}
+}
+
 func TestUpdateAccountBalances(t *testing.T) {
 	t.Parallel()
 	// Reports free/locked as Total=free+locked, Hold=locked, Free=free. The account read answers SPOT, so an options
@@ -7879,6 +8252,49 @@ func TestGetDepositAddress(t *testing.T) {
 	})
 }
 
+func TestFilterOrders(t *testing.T) {
+	t.Parallel()
+	btc, eth := currency.NewBTCUSDT(), currency.NewPair(currency.ETH, currency.USDT)
+	placed := time.UnixMilli(1704067200000)
+	ex := new(Exchange)
+	ex.Name = "MEXC"
+	listed := []order.Detail{
+		{OrderID: "buy", Pair: btc, Side: order.Buy, Type: order.Limit, Date: placed},
+		{OrderID: "sell", Pair: btc, Side: order.Sell, Type: order.Limit, Date: placed},
+		{OrderID: "buy of another pair", Pair: eth, Side: order.Buy, Type: order.Limit, Date: placed},
+		{OrderID: "sell of another pair", Pair: eth, Side: order.Sell, Type: order.Limit, Date: placed},
+		{OrderID: "market buy", Pair: btc, Side: order.Buy, Type: order.Market, Date: placed},
+		{OrderID: "market sell", Pair: btc, Side: order.Sell, Type: order.Market, Date: placed},
+		{OrderID: "earlier buy", Pair: btc, Side: order.Buy, Type: order.Limit, Date: placed.Add(-time.Hour)},
+		{OrderID: "later sell", Pair: btc, Side: order.Sell, Type: order.Limit, Date: placed.Add(time.Hour)},
+	}
+	for side, exp := range map[order.Side][]string{
+		order.AnySide: {"buy", "sell"},
+		order.Buy:     {"buy"},
+		order.Bid:     {"buy"},
+		order.Long:    {"buy"},
+		order.Sell:    {"sell"},
+		order.Ask:     {"sell"},
+		order.Short:   {"sell"},
+	} {
+		t.Run(side.String(), func(t *testing.T) {
+			t.Parallel()
+			r := order.MultiOrderRequest{
+				AssetType: asset.Spot, Pairs: currency.Pairs{btc}, Side: side, Type: order.Limit,
+				StartTime: placed.Add(-time.Minute), EndTime: placed.Add(time.Minute),
+			}
+			asked, orders := r, slices.Clone(listed)
+			ids := make([]string, 0, len(exp))
+			for _, o := range ex.filterOrders(&r, orders) {
+				ids = append(ids, o.OrderID)
+			}
+			assert.Equal(t, exp, ids, "only the orders of the side, pair, type and times asked for should be returned")
+			assert.Equal(t, asked, r, "the request should be left as it was given")
+			assert.Equal(t, listed, orders, "the orders should be left as they were given")
+		})
+	}
+}
+
 func TestGetActiveOrders(t *testing.T) {
 	t.Parallel()
 	// One order whose symbol is no longer in the available pairs (delisted with a working order, or a catalogue
@@ -7980,6 +8396,13 @@ func TestGetActiveOrders(t *testing.T) {
 		})
 	})
 
+	t.Run("each side by every name", func(t *testing.T) {
+		t.Parallel()
+		testOrderListingSides(t, func(e *Exchange, r *order.MultiOrderRequest) (order.FilteredOrders, error) {
+			return e.GetActiveOrders(t.Context(), r)
+		})
+	})
+
 	t.Run("a failed read is returned as an error", func(t *testing.T) {
 		t.Parallel()
 		testOrderListingErrors(t, func(e *Exchange, r *order.MultiOrderRequest) (order.FilteredOrders, error) {
@@ -8028,44 +8451,141 @@ func TestGetActiveOrders(t *testing.T) {
 	})
 	t.Run("futures pages", func(t *testing.T) {
 		t.Parallel()
+		ofETH := strings.NewReplacer("BTC_USDT", "ETH_USDT")
 		for name, tc := range map[string]struct {
-			second string
-			exp    order.FilteredOrders
+			pairs         currency.Pairs
+			first, second string
+			exp           order.FilteredOrders
 		}{
-			"next page": {
-				second: futuresOrderPage(6000, 20, 80000),
-				exp:    append(futuresOrderPageDetails(5000, futuresDefaultPageSizeLimit, 80000), futuresOrderPageDetails(6000, 20, 80000)...),
+			// A call that remembered an earlier one's orders would return none of these, without an error
+			"one page": {first: futuresOrderPage(5000, 2, 80000), exp: futuresOrderPageDetails(5000, 2, 80000)},
+			// The pair asked for has one order, listed after a page of another contract's
+			"another contract's orders": {
+				pairs:  currency.Pairs{futuresTradablePair},
+				first:  ofETH.Replace(futuresOrderPage(5000, futuresDefaultPageSizeLimit, 80000)),
+				second: strings.TrimSuffix(ofETH.Replace(futuresOrderPage(5080, 20, 80000)), "]") + "," + strings.TrimPrefix(futuresOrderPage(5100, 1, 80000), "["),
+				exp:    futuresOrderPageDetails(5100, 1, 80000),
 			},
-			// A page number the venue ignores serves the first page again, which must end the paging
-			"repeated page": {
-				second: futuresOrderPage(5000, futuresDefaultPageSizeLimit, 80000),
-				exp:    futuresOrderPageDetails(5000, futuresDefaultPageSizeLimit, 80000),
-			},
-			// Orders placed while paging push the end of the first page onto the next, which repeats them; the repeats are
-			// priced differently to show that each order is returned once, as first listed
-			"overlapping page": {
-				second: futuresOrderPage(5090, 11, 81000),
-				exp:    append(futuresOrderPageDetails(5000, futuresDefaultPageSizeLimit, 80000), futuresOrderPageDetails(5100, 1, 81000)...),
-			},
-			// A null order decodes to nil and is passed over
+			// A null order decodes to nil and is passed over, though it fills a row of its page
 			"nil order": {
-				second: "[null," + strings.TrimPrefix(futuresOrderPage(6000, 1, 80000), "["),
-				exp:    append(futuresOrderPageDetails(5000, futuresDefaultPageSizeLimit, 80000), futuresOrderPageDetails(6000, 1, 80000)...),
+				first:  "[null," + strings.TrimPrefix(futuresOrderPage(5000, futuresDefaultPageSizeLimit-1, 80000), "["),
+				second: "[null," + strings.TrimPrefix(futuresOrderPage(5079, 22, 80000), "["),
+				exp:    futuresOrderPageDetails(5000, 101, 80000),
 			},
 		} {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
 				ex := testExchangeFor(t, futuresHandler(t, futuresRoute{
-					method: http.MethodGet, path: "private/order/list/open_orders", query: "page_num=1&page_size=100", data: futuresOrderPage(5000, futuresDefaultPageSizeLimit, 80000),
+					method: http.MethodGet, path: "private/order/list/open_orders", query: "page_num=1&page_size=100", data: tc.first,
 				}, futuresRoute{
-					method: http.MethodGet, path: "private/order/list/open_orders", query: "page_num=2&page_size=100", data: tc.second,
+					method: http.MethodGet, path: "private/order/list/open_orders", query: "page_num=2&page_size=80", data: tc.second,
 				}), liveUnavailable)
 				// A call knows none of the orders an earlier call read
 				for call := 1; call <= 2; call++ {
-					orders, err := ex.GetActiveOrders(t.Context(), &order.MultiOrderRequest{AssetType: asset.Futures, Side: order.AnySide, Type: order.AnyType})
+					orders, err := ex.GetActiveOrders(t.Context(), &order.MultiOrderRequest{AssetType: asset.Futures, Pairs: tc.pairs, Side: order.AnySide, Type: order.AnyType})
 					require.NoErrorf(t, err, "GetActiveOrders call %d must not error", call)
 					requireDetails(t, tc.exp, orders)
 				}
+			})
+		}
+	})
+	// MEXC pages the list by an order's place in it, so each order listed after one that closes moves up a place. The
+	// IDs here count up from the newest order, and each read has a price of its own
+	t.Run("futures pages of a changing list", func(t *testing.T) {
+		t.Parallel()
+		for name, tc := range map[string]struct {
+			orders int
+			// closes holds how many of the newest orders close after each read, a negative number being placed
+			closes map[int]int
+			// second is MEXC's answer to the second read, where it isn't a page of the list
+			second string
+			// firstOnly serves the first page whatever the page number
+			firstOnly bool
+			reads     int
+			exp       []order.Detail
+			err       error
+			text      string
+		}{
+			"one page": {orders: 99, reads: 1, exp: futuresOrderPageDetails(5000, 99, 80001)},
+			// The second page holds only orders of the first, and ends the list
+			"one full page": {orders: 100, reads: 2, exp: futuresOrderPageDetails(5000, 100, 80001)},
+			"three pages": {orders: 200, reads: 3, exp: slices.Concat(
+				futuresOrderPageDetails(5000, 100, 80001), futuresOrderPageDetails(5100, 60, 80002), futuresOrderPageDetails(5160, 40, 80003),
+			)},
+			// The fifth page is the first that can't start on the row it is asked for
+			"eight pages": {orders: 510, closes: map[int]int{1: 10}, reads: 8, exp: slices.Concat(
+				futuresOrderPageDetails(5000, 100, 80001), futuresOrderPageDetails(5100, 70, 80002), futuresOrderPageDetails(5170, 50, 80003), futuresOrderPageDetails(5220, 75, 80004),
+				futuresOrderPageDetails(5295, 67, 80005), futuresOrderPageDetails(5362, 63, 80006), futuresOrderPageDetails(5425, 75, 80007), futuresOrderPageDetails(5500, 10, 80008),
+			)},
+			"an order placed closes again": {orders: 200, closes: map[int]int{1: -1, 2: 1}, reads: 3, exp: slices.Concat(
+				futuresOrderPageDetails(5000, 100, 80001), futuresOrderPageDetails(5100, 59, 80002), futuresOrderPageDetails(5159, 41, 80003),
+			)},
+			// The second page still holds the last order of the first
+			"nineteen orders close": {orders: 101, closes: map[int]int{1: 19}, reads: 2, exp: append(futuresOrderPageDetails(5000, 100, 80001), futuresOrderPageDetails(5100, 1, 80002)...)},
+			// The last order of the first page closes, while the nineteen before it show that none was passed over
+			"the last order read closes": {
+				orders: 101,
+				second: `{"success":true,"code":0,"data":` + strings.TrimSuffix(futuresOrderPage(5080, 19, 80002), "]") + "," + strings.TrimPrefix(futuresOrderPage(5100, 1, 80002), "[") + `}`,
+				reads:  2, exp: append(futuresOrderPageDetails(5000, 100, 80001), futuresOrderPageDetails(5100, 1, 80002)...),
+			},
+			"twenty orders close": {orders: 101, closes: map[int]int{1: 20}, reads: 3, exp: futuresOrderPageDetails(5020, 81, 80003)},
+			"every order closes":  {orders: 101, closes: map[int]int{1: 101}, reads: 3},
+			// The third page of the first reading and the fifth of the second hold no order read before
+			"orders close in two readings": {orders: 400, closes: map[int]int{2: 20, 7: 30}, reads: 13, exp: slices.Concat(
+				futuresOrderPageDetails(5050, 100, 80009), futuresOrderPageDetails(5150, 60, 80010), futuresOrderPageDetails(5210, 50, 80011), futuresOrderPageDetails(5260, 75, 80012),
+				futuresOrderPageDetails(5335, 65, 80013),
+			)},
+			// The third failure is on the list's last page here, and on a full page in the case below
+			"twenty orders close after each first page":  {orders: 141, closes: map[int]int{1: 20, 3: 20, 5: 20}, reads: 6, err: errIncompleteOpenOrders},
+			"twenty orders close after each second page": {orders: 290, closes: map[int]int{2: 20, 5: 20, 8: 20}, reads: 9, err: errIncompleteOpenOrders},
+			// The second page starts with ten of the orders placed
+			"90 orders are placed": {orders: 101, closes: map[int]int{1: -90}, reads: 3, exp: slices.Concat(
+				futuresOrderPageDetails(5000, 100, 80001), futuresOrderPageDetails(4990, 10, 80002), futuresOrderPageDetails(5100, 1, 80003),
+			)},
+			// The second to fifth pages hold only orders of the first, and the last ends the list whatever it repeats
+			"311 orders are placed": {orders: 105, closes: map[int]int{1: -60, 2: -50, 3: -75, 4: -67, 5: -59}, reads: 7, exp: slices.Concat(
+				futuresOrderPageDetails(5000, 100, 80001), futuresOrderPageDetails(5100, 4, 80006), futuresOrderPageDetails(5104, 1, 80007),
+			)},
+			"a page number the venue ignores":                         {orders: 101, firstOnly: true, reads: 6, err: errIncompleteOpenOrders},
+			"a page number the venue ignores while orders are placed": {orders: 101, closes: map[int]int{1: -1, 2: -1, 3: -1, 4: -1, 5: -1, 6: -1}, firstOnly: true, reads: 7, err: errIncompleteOpenOrders},
+			"a second page of a null order":                           {orders: 101, second: `{"success":true,"code":0,"data":[null]}`, reads: 4, exp: append(futuresOrderPageDetails(5000, 100, 80003), futuresOrderPageDetails(5100, 1, 80004)...)},
+			"a refused second page":                                   {orders: 101, second: `{"success":false,"code":602,"message":"Signature verification failed!"}`, reads: 2, err: errFuturesRequestFailed},
+			"an unreadable order on the second page":                  {orders: 101, second: `{"success":true,"code":0,"data":[{"orderId":"5080"},{"orderId":"1","symbol":"UNLISTED"}]}`, reads: 2, text: "delimiter not found"},
+		} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				var mu sync.Mutex
+				var reads int
+				newest, oldest := 5000, 4999+tc.orders
+				ex := testExchangeFor(t, func(w http.ResponseWriter, r *http.Request) {
+					mu.Lock()
+					defer mu.Unlock()
+					reads++
+					if reads == 2 && tc.second != "" {
+						_, _ = w.Write([]byte(tc.second))
+						return
+					}
+					number, err := strconv.Atoi(r.URL.Query().Get("page_num"))
+					assert.NoError(t, err, "the page number should be a number")
+					if tc.firstOnly {
+						number = 1
+					}
+					size, err := strconv.Atoi(r.URL.Query().Get("page_size"))
+					assert.NoError(t, err, "the page size should be a number")
+					first := newest + (number-1)*size
+					_, _ = w.Write([]byte(`{"success":true,"code":0,"data":` + futuresOrderPage(first, max(0, min(size, oldest-first+1)), 80000+float64(reads)) + `}`))
+					newest += tc.closes[reads]
+				}, liveUnavailable)
+				orders, err := ex.GetActiveOrders(t.Context(), &order.MultiOrderRequest{AssetType: asset.Futures, Side: order.AnySide, Type: order.AnyType})
+				mu.Lock()
+				defer mu.Unlock()
+				if tc.text != "" {
+					require.ErrorContains(t, err, tc.text, "GetActiveOrders must return an unreadable order's error")
+				} else {
+					require.ErrorIs(t, err, tc.err, "GetActiveOrders must return the expected error")
+				}
+				assert.Equal(t, tc.reads, reads, "the list should be read again only when a page holds no order already read")
+				requireDetails(t, tc.exp, orders)
 			})
 		}
 	})
@@ -10296,8 +10816,8 @@ func TestGetFeeByType(t *testing.T) {
 	// than failing on the authenticated request.
 	t.Run("without credentials", func(t *testing.T) {
 		t.Parallel()
-		var calls atomic.Int64
-		ex := newSignedTestExchange(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { calls.Add(1) }))
+		handler, requests := countRequests(func(http.ResponseWriter, *http.Request) {})
+		ex := newSignedTestExchange(t, handler)
 		ex.SetCredentials(&accounts.Credentials{})
 		fee, err := ex.GetFeeByType(t.Context(), &exchange.FeeBuilder{
 			FeeType:       exchange.CryptocurrencyTradeFee,
@@ -10307,7 +10827,7 @@ func TestGetFeeByType(t *testing.T) {
 		})
 		require.NoError(t, err, "GetFeeByType must not error without credentials")
 		assert.InDelta(t, 12.5, fee, 1e-9, "Fee should be the offline taker estimate")
-		assert.Zero(t, calls.Load(), "no request should be made without credentials")
+		assert.Zero(t, requests.Load(), "no request should be made without credentials")
 
 		_, err = ex.GetFeeByType(t.Context(), nil)
 		assert.ErrorIs(t, err, common.ErrNilPointer, "GetFeeByType should error on a nil fee builder")
@@ -10508,6 +11028,35 @@ func testOrderListingValidatesAndFilters(t *testing.T, list func(*Exchange, *ord
 		TimeInForce: order.GoodTillCancel,
 	}}
 	assert.Equal(t, exp, orders, "only the buy limit order should match the request")
+}
+
+// testOrderListingSides checks an order listing returns the buys for every name of the long side SubmitOrder takes, and the
+// sells for every name of the short side
+func testOrderListingSides(t *testing.T, list func(*Exchange, *order.MultiOrderRequest) (order.FilteredOrders, error)) {
+	t.Helper()
+	for a, listed := range map[asset.Item]string{
+		asset.Spot: `[{"symbol":"BTCUSDT","orderId":"buy","price":"1","origQty":"1","executedQty":"0","type":"LIMIT","side":"BUY","status":"NEW","time":1704067200000},` +
+			`{"symbol":"BTCUSDT","orderId":"sell","price":"2","origQty":"1","executedQty":"0","type":"LIMIT","side":"SELL","status":"NEW","time":1704067200000}]`,
+		asset.Futures: `{"success":true,"code":0,"data":[{"orderId":"buy","symbol":"BTC_USDT","price":80000,"vol":10,"side":1,"category":1,"orderType":1,"state":2,"createTime":1764563170653},` +
+			`{"orderId":"sell","symbol":"BTC_USDT","price":90000,"vol":10,"side":3,"category":1,"orderType":1,"state":2,"createTime":1764563170653}]}`,
+	} {
+		for side, exp := range map[order.Side]string{
+			order.Buy: "buy", order.Bid: "buy", order.Long: "buy", order.Sell: "sell", order.Ask: "sell", order.Short: "sell",
+		} {
+			t.Run(a.String()+" "+side.String(), func(t *testing.T) {
+				t.Parallel()
+				ex := testExchangeFor(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(listed)) }, liveUnavailable)
+				pair := spotTradablePair
+				if a == asset.Futures {
+					pair = futuresTradablePair
+				}
+				orders, err := list(ex, &order.MultiOrderRequest{AssetType: a, Pairs: currency.Pairs{pair}, Side: side, Type: order.AnyType})
+				require.NoError(t, err, "the listing must not error")
+				require.Len(t, orders, 1, "the listing must return the side's order alone")
+				assert.Equal(t, exp, orders[0].OrderID, "the listing should return the order of the side asked for")
+			})
+		}
+	}
 }
 
 // testOrderListingErrors checks an order listing returns why a read was refused or an order can't be read, and no orders

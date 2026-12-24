@@ -19,6 +19,9 @@ import (
 const (
 	// futuresDefaultPageSizeLimit is the page size cap of most paged futures endpoints
 	futuresDefaultPageSizeLimit = 100
+	// futuresOpenOrdersOverlap is the fewest orders a page of the open orders repeats from the page before it, so that up
+	// to 19 can close between the two reads without the list having to be read again
+	futuresOpenOrdersOverlap = 20
 	// futuresFundingRateHistoryPageSizeLimit is the page size cap of the funding rate history
 	futuresFundingRateHistoryPageSizeLimit = 1000
 	// futuresRecentTradesLimit is the most trades a recent trades request returns
@@ -78,6 +81,19 @@ func setFuturesPage(params url.Values, page *FuturesPageRequest, sizeLimit uint6
 		params.Set("page_size", strconv.FormatUint(pageSize, 10))
 	}
 	return nil
+}
+
+// futuresPageFrom returns the page holding a row of a list, counted from zero, that reads furthest past it, and the
+// largest of those ending on the same row. MEXC takes a page number and size rather than an offset, so the page can start
+// before the row
+func futuresPageFrom(row uint64) *FuturesPageRequest {
+	var page FuturesPageRequest
+	for size := uint64(futuresDefaultPageSizeLimit); size > 0; size-- {
+		if number := row/size + 1; number*size > page.PageNumber*page.PageSize {
+			page = FuturesPageRequest{PageNumber: number, PageSize: size}
+		}
+	}
+	return &page
 }
 
 // GetFuturesServerTime returns the futures API's server time

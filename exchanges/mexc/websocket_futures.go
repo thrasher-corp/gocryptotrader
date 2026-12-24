@@ -388,6 +388,8 @@ func (e *Exchange) websocketFuturesLogin(ctx context.Context, conn websocket.Con
 	if err != nil {
 		return err
 	}
+	// Kept before the login is sent, as the venue's pushes can follow its reply at once
+	e.futuresLoginCredentials.Store(creds)
 	if err := e.futuresWebsocketRequest(ctx, conn, &WebsocketFuturesRequest{
 		Method: futuresMethodLogin,
 		Param: &WebsocketFuturesLoginParams{
@@ -898,7 +900,8 @@ func (e *Exchange) processFuturesFill(ctx context.Context, data []byte) error {
 	}})
 }
 
-// processFuturesAsset stores a pushed futures account balance and relays it
+// processFuturesAsset stores a pushed futures account balance for the account logged in, whichever is configured since,
+// and relays it
 func (e *Exchange) processFuturesAsset(ctx context.Context, data []byte) error {
 	var a WebsocketFuturesAsset
 	if err := json.Unmarshal(data, &a); err != nil {
@@ -906,6 +909,9 @@ func (e *Exchange) processFuturesAsset(ctx context.Context, data []byte) error {
 	}
 	if a.Currency.IsEmpty() {
 		return fmt.Errorf("%w: futures balance push", currency.ErrCurrencyCodeEmpty)
+	}
+	if creds := e.futuresLoginCredentials.Load(); creds != nil {
+		ctx = accounts.DeployCredentialsToContext(ctx, creds)
 	}
 	pushed := futuresBalance(a.AvailableBalance, a.FrozenBalance, a.PositionMargin)
 	balance, err := e.Accounts.UpdateBalance(ctx, "", asset.Futures, a.Currency, func(b *accounts.Balance) {

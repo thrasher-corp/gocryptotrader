@@ -577,6 +577,12 @@ func (e *Exchange) PlaceFuturesTakeProfitStopLossOrder(ctx context.Context, req 
 	if !validFuturesPriceType(req.LossTrend, false) || !validFuturesPriceType(req.ProfitTrend, false) {
 		return "", fmt.Errorf("%w: stop-loss %d, take-profit %d", errInvalidPriceType, req.LossTrend, req.ProfitTrend)
 	}
+	if req.TakeProfitType > 1 || req.StopLossType > 1 {
+		return "", fmt.Errorf("%w: take-profit %d, stop-loss %d", order.ErrUnsupportedOrderType, req.TakeProfitType, req.StopLossType)
+	}
+	if (req.TakeProfitType == 1 && req.TakeProfitOrderPrice <= 0) || (req.StopLossType == 1 && req.StopLossOrderPrice <= 0) {
+		return "", fmt.Errorf("%w: take-profit order price %v, stop-loss order price %v", limits.ErrPriceBelowMin, req.TakeProfitOrderPrice, req.StopLossOrderPrice)
+	}
 	var resp FuturesID
 	// Not retried: a timed-out attempt may already have been applied, and a retry would repeat it
 	return resp, e.SendFuturesHTTPRequest(request.WithRetryNotAllowed(ctx), futuresPlaceTakeProfitStopLossEPL, http.MethodPost, "private/stoporder/place", nil, req, &resp, true)

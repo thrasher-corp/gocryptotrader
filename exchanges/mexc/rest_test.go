@@ -564,18 +564,21 @@ func TestSendFuturesHTTPRequest(t *testing.T) {
 		t.Parallel()
 		for _, tc := range []struct {
 			name   string
+			limit  request.EndpointLimit
 			route  futuresRoute
 			values url.Values
 			body   any
 		}{
-			{name: "a read without parameters", route: futuresRoute{method: http.MethodGet, path: "private/account/assets"}},
+			{name: "a read without parameters", limit: futuresAccountAssetsEPL, route: futuresRoute{method: http.MethodGet, path: "private/account/assets"}},
 			{
 				name:   "a read with parameters",
+				limit:  futuresOpenOrdersEPL,
 				route:  futuresRoute{method: http.MethodGet, path: "private/order/list/open_orders/BTC_USDT", query: "page_num=1"},
 				values: url.Values{"page_num": {"1"}},
 			},
 			{
 				name:  "a read sent as a POST",
+				limit: futuresOrdersByExternalIDEPL,
 				route: futuresRoute{method: http.MethodPost, path: "private/order/batch_query_with_external", body: `[{"symbol":"BTC_USDT","externalOid":"ext_001"}]`},
 				body:  []map[string]string{{"symbol": "BTC_USDT", "externalOid": "ext_001"}},
 			},
@@ -598,7 +601,7 @@ func TestSendFuturesHTTPRequest(t *testing.T) {
 					}
 					venue(w, r)
 				})
-				require.NoError(t, ex.SendFuturesHTTPRequest(t.Context(), futuresAccountAssetsEPL, tc.route.method, tc.route.path, tc.values, tc.body, nil, true), "a retried request must succeed")
+				require.NoError(t, ex.SendFuturesHTTPRequest(t.Context(), tc.limit, tc.route.method, tc.route.path, tc.values, tc.body, nil, true), "a retried request must succeed")
 				require.Len(t, times, 2, "the request must be retried once")
 				assert.NotEqual(t, times[0], times[1], "the retry should carry a new request time")
 				assert.NotEqual(t, signatures[0], signatures[1], "the retry should be signed again")
@@ -1296,9 +1299,7 @@ func newPrivateTestExchange(t *testing.T, handler http.HandlerFunc) *Exchange {
 	ex := new(Exchange)
 	require.NoError(t, testexch.Setup(ex), "Setup must not error")
 	ex.SetCredentials(&accounts.Credentials{Key: "test-key", Secret: "test-secret"})
-	// The limiters are shared by every instance and the server is local, so a test exchange does not
-	// draw on the budget the other tests wait on.
-	require.NoError(t, ex.Requester.DisableRateLimiter(), "DisableRateLimiter must not error")
+	checkLimits(ex, t.Errorf)
 	// Code asking again until a reply changes can run until go test's timeout, so past this bound the venue refuses
 	// the request and fails the test; code that returns on the refusal then fails promptly
 	const requestLimit = 100
@@ -2163,9 +2164,7 @@ func newSignedTestExchange(t *testing.T, handler http.Handler) *Exchange {
 	require.NoError(t, testexch.Setup(ex), "test exchange Setup must not error")
 	ex.SetCredentials(&accounts.Credentials{Key: testCredentialKey, Secret: testCredentialSecret})
 	ex.GetBase().SkipAuthCheck = true
-	// The limiters are shared by every instance and the server is local, so a test exchange does not
-	// draw on the budget the other tests wait on.
-	require.NoError(t, ex.Requester.DisableRateLimiter(), "DisableRateLimiter must not error")
+	checkLimits(ex, t.Errorf)
 	server := httptest.NewTestServer(t, handler)
 	require.NoError(t, ex.SetHTTPClient(server.Client()), "SetHTTPClient must not error")
 	for k := range ex.API.Endpoints.GetURLMap() {

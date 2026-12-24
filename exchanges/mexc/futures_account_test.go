@@ -434,26 +434,19 @@ func TestGetFuturesFeeDeductionDetails(t *testing.T) {
 		for i := range deals {
 			deals[i] = strconv.Itoa(54236193 + i)
 		}
-		requests := make(chan struct{}, 2)
-		handler := futuresHandler(t, futuresRoute{
+		handler, requests := countRequests(futuresHandler(t, futuresRoute{
 			method: http.MethodGet,
 			path:   "private/order/fee_details",
 			query:  "ids=" + strings.Join(deals[:20], "%2C") + "&page_num=1&symbol=BTC_USDT",
 			data:   "[]",
-		})
-		ex := testExchangeFor(t, func(w http.ResponseWriter, r *http.Request) {
-			select {
-			case requests <- struct{}{}:
-			default:
-			}
-			handler(w, r)
-		}, liveUnavailable)
+		}))
+		ex := testExchangeFor(t, handler, liveUnavailable)
 		result, err := ex.GetFuturesFeeDeductionDetails(t.Context(), &FuturesFeeDeductionDetailsRequest{Symbol: futuresTradablePair, DealIDs: deals[:20]})
 		require.NoError(t, err, "GetFuturesFeeDeductionDetails must send the 20 deals MEXC takes in one request")
 		assert.Equal(t, []*FuturesFeeDeductionDetailResponse{}, result, "GetFuturesFeeDeductionDetails should decode a reply of no deals")
 		_, err = ex.GetFuturesFeeDeductionDetails(t.Context(), &FuturesFeeDeductionDetailsRequest{Symbol: futuresTradablePair, DealIDs: deals})
 		require.ErrorIs(t, err, errTooManyOrders, "GetFuturesFeeDeductionDetails must refuse a 21st deal before sending")
-		assert.Len(t, requests, 1, "the 20 should go in one request, and the 21 in none")
+		assert.EqualValues(t, 1, requests.Load(), "the 20 should go in one request, and the 21 in none")
 	})
 }
 
@@ -1143,15 +1136,6 @@ func TestGetFuturesSubAccountLeverage(t *testing.T) {
 		})
 	}
 
-	t.Run("the read draws on its own rate limit", func(t *testing.T) {
-		t.Parallel()
-		ex := testExchangeFor(t, futuresHandler(t, leverage), liveUnavailable)
-		// With no other endpoint's limiter held, a request drawing on another budget fails before it is sent
-		request.WithLimiter(request.RateLimitDefinitions{futuresSubAccountLeverageEPL: rateLimits[futuresSubAccountLeverageEPL]})(ex.Requester)
-		_, err := ex.GetFuturesSubAccountLeverage(t.Context(), "Mexc_Sub_01", ethUSDT)
-		require.NoError(t, err, "GetFuturesSubAccountLeverage must draw on its own rate limit")
-	})
-
 	t.Run("a venue refusal is returned", func(t *testing.T) {
 		t.Parallel()
 		ex := testExchangeFor(t, func(w http.ResponseWriter, r *http.Request) {
@@ -1352,20 +1336,6 @@ func TestGetFuturesSubAccountPositionMode(t *testing.T) {
 			assert.Equal(t, tc.exp, result, "GetFuturesSubAccountPositionMode should decode the sub-account and its position mode")
 		})
 	}
-
-	t.Run("the read draws on its own rate limit", func(t *testing.T) {
-		t.Parallel()
-		ex := testExchangeFor(t, futuresHandler(t, futuresRoute{
-			method: http.MethodGet,
-			path:   "private/position/position_mode/subaccount",
-			query:  "subAccount=Mexc_Sub_01",
-			data:   `{"subAccount":"Mexc_Sub_01","positionMode":1}`,
-		}), liveUnavailable)
-		// With no other endpoint's limiter held, a request drawing on another budget fails before it is sent
-		request.WithLimiter(request.RateLimitDefinitions{futuresSubAccountPositionModeEPL: rateLimits[futuresSubAccountPositionModeEPL]})(ex.Requester)
-		_, err := ex.GetFuturesSubAccountPositionMode(t.Context(), "Mexc_Sub_01")
-		require.NoError(t, err, "GetFuturesSubAccountPositionMode must draw on its own rate limit")
-	})
 
 	t.Run("a venue refusal is returned", func(t *testing.T) {
 		t.Parallel()

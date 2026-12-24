@@ -249,18 +249,6 @@ func TestNewTestOrder(t *testing.T) {
 		return &NewOrderRequest{Symbol: spotTradablePair, NewClientOrderID: "123123", Side: "SELL", OrderType: typeLimit, Quantity: 1, Price: 123456.78}
 	}
 
-	t.Run("a test order draws on the IP limit", func(t *testing.T) {
-		t.Parallel()
-		handler, requests := countRequests(spotHandler(t, testOrder))
-		ex := testExchangeFor(t, handler, liveUnavailable)
-		// With no other endpoint's limiter held, a request drawing on another budget fails before it is sent
-		request.WithLimiter(request.RateLimitDefinitions{testNewOrderEPL: rateLimits[testNewOrderEPL]})(ex.Requester)
-		result, err := ex.NewTestOrder(t.Context(), testOrderRequest())
-		require.NoError(t, err, "NewTestOrder must draw on its own limit, outside the order budget")
-		assert.Equal(t, &OrderDetail{}, result, "NewTestOrder should return the venue's empty reply")
-		assert.EqualValues(t, 1, requests.Load(), "NewTestOrder should send one request")
-	})
-
 	for _, tc := range []struct {
 		name string
 		req  *NewOrderRequest
@@ -398,16 +386,6 @@ func TestNewOrder(t *testing.T) {
 		SelfTradePreventionMode: "CANCEL_MAKER",
 	}
 
-	t.Run("an order draws on the order budget", func(t *testing.T) {
-		t.Parallel()
-		ex := testExchangeFor(t, spotHandler(t, placement), liveUnavailable)
-		// With no other endpoint's limiter held, a request drawing on another budget fails before it is sent
-		request.WithLimiter(request.RateLimitDefinitions{newOrderEPL: rateLimits[newOrderEPL]})(ex.Requester)
-		result, err := ex.NewOrder(t.Context(), placementRequest())
-		require.NoError(t, err, "NewOrder must draw on the order budget it shares with cancels")
-		assert.Equal(t, documentedPlacement, result, "NewOrder should decode every field")
-	})
-
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
 		ex := liveExchange(t, liveManipulatesOrders)
@@ -464,28 +442,33 @@ func TestSendSpotOrder(t *testing.T) {
 	})
 	for _, tc := range []struct {
 		name, path, selfTradePreventionMode string
+		limit                               request.EndpointLimit
 		want                                url.Values
 	}{
 		{
-			name: "order",
-			path: "order",
-			want: url.Values{"symbol": {"BTCUSDT"}, "newClientOrderId": {"123123"}, "side": {"BUY"}, "type": {"LIMIT"}, "quantity": {"1"}, "price": {"25000"}},
+			name:  "order",
+			path:  "order",
+			limit: newOrderEPL,
+			want:  url.Values{"symbol": {"BTCUSDT"}, "newClientOrderId": {"123123"}, "side": {"BUY"}, "type": {"LIMIT"}, "quantity": {"1"}, "price": {"25000"}},
 		},
 		{
 			name:                    "order with a self-trade prevention mode",
 			path:                    "order",
 			selfTradePreventionMode: "CANCEL_BOTH",
+			limit:                   newOrderEPL,
 			want:                    url.Values{"symbol": {"BTCUSDT"}, "newClientOrderId": {"123123"}, "side": {"BUY"}, "type": {"LIMIT"}, "quantity": {"1"}, "price": {"25000"}, "stpMode": {"CANCEL_BOTH"}},
 		},
 		{
-			name: "order/test",
-			path: "order/test",
-			want: url.Values{"symbol": {"BTCUSDT"}, "newClientOrderId": {"123123"}, "side": {"BUY"}, "type": {"LIMIT"}, "quantity": {"1"}, "price": {"25000"}},
+			name:  "order/test",
+			path:  "order/test",
+			limit: testNewOrderEPL,
+			want:  url.Values{"symbol": {"BTCUSDT"}, "newClientOrderId": {"123123"}, "side": {"BUY"}, "type": {"LIMIT"}, "quantity": {"1"}, "price": {"25000"}},
 		},
 		{
 			name:                    "order/test with a self-trade prevention mode",
 			path:                    "order/test",
 			selfTradePreventionMode: "CANCEL_TAKER",
+			limit:                   testNewOrderEPL,
 			want:                    url.Values{"symbol": {"BTCUSDT"}, "newClientOrderId": {"123123"}, "side": {"BUY"}, "type": {"LIMIT"}, "quantity": {"1"}, "price": {"25000"}, "stpMode": {"CANCEL_TAKER"}},
 		},
 	} {
@@ -493,38 +476,10 @@ func TestSendSpotOrder(t *testing.T) {
 			t.Parallel()
 			testSentRequest(t, `{"symbol":"BTCUSDT","orderId":"1"}`, func(ex *Exchange) error {
 				req := &NewOrderRequest{Symbol: currency.NewBTCUSDT(), NewClientOrderID: "123123", Side: "BUY", OrderType: "limit", Quantity: 1, Price: 25000, SelfTradePreventionMode: tc.selfTradePreventionMode}
-				result, err := ex.sendSpotOrder(t.Context(), req, tc.path, newOrderEPL)
+				result, err := ex.sendSpotOrder(t.Context(), req, tc.path, tc.limit)
 				assert.Equal(t, &OrderDetail{Symbol: "BTCUSDT", OrderID: "1"}, result, "sendSpotOrder should decode the venue's reply")
 				return err
 			}, http.MethodPost, "/api/v3/"+tc.path, tc.want)
-		})
-	}
-
-	for _, tc := range []struct {
-		name         string
-		limit, other request.EndpointLimit
-	}{
-		{name: "the order budget", limit: newOrderEPL, other: testNewOrderEPL},
-		{name: "the IP limit", limit: testNewOrderEPL, other: newOrderEPL},
-	} {
-		t.Run("draws on "+tc.name+" when given it", func(t *testing.T) {
-			t.Parallel()
-			handler, requests := countRequests(spotHandler(t, spotRoute{
-				method: http.MethodPost,
-				path:   "order",
-				params: url.Values{"symbol": {"BTCUSDT"}, "side": {"BUY"}, "type": {"LIMIT"}, "quantity": {"1"}, "price": {"25000"}},
-				reply:  `{"symbol":"BTCUSDT","orderId":"1"}`,
-			}))
-			ex := testExchangeFor(t, handler, liveUnavailable)
-			// With no other endpoint's limiter held, a request drawing on another limit fails before it is sent
-			request.WithLimiter(request.RateLimitDefinitions{tc.limit: rateLimits[tc.limit]})(ex.Requester)
-			req := &NewOrderRequest{Symbol: currency.NewBTCUSDT(), Side: "BUY", OrderType: typeLimit, Quantity: 1, Price: 25000}
-			result, err := ex.sendSpotOrder(t.Context(), req, "order", tc.limit)
-			require.NoError(t, err, "sendSpotOrder must draw on the limit it is given")
-			assert.Equal(t, &OrderDetail{Symbol: "BTCUSDT", OrderID: "1"}, result, "sendSpotOrder should decode the venue's reply")
-			_, err = ex.sendSpotOrder(t.Context(), req, "order", tc.other)
-			assert.ErrorIs(t, err, common.ErrNilPointer, "sendSpotOrder should draw on no limit but the one it is given")
-			assert.EqualValues(t, 1, requests.Load(), "a request drawing on a limit the exchange does not hold should not be sent")
 		})
 	}
 }

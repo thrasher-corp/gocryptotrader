@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -189,17 +188,13 @@ func TestPlaceFuturesOrder(t *testing.T) {
 	for _, side := range []uint8{FuturesSideOpenLong, FuturesSideCloseShort, FuturesSideOpenShort, FuturesSideCloseLong} {
 		t.Run("side "+strconv.FormatUint(uint64(side), 10)+" without a side type", func(t *testing.T) {
 			t.Parallel()
-			var requests atomic.Int32
-			placed := futuresHandler(t, futuresRoute{
+			handler, requests := countRequests(futuresHandler(t, futuresRoute{
 				method: http.MethodPost,
 				path:   "private/order/create",
 				body:   `{"symbol":"BTC_USDT","vol":1,"side":` + strconv.FormatUint(uint64(side), 10) + `,"type":5,"openType":2,"stpMode":0}`,
 				data:   `{"orderId":"739113577038255617","ts":1761888808840}`,
-			})
-			ex := testExchangeFor(t, func(w http.ResponseWriter, r *http.Request) {
-				requests.Add(1)
-				placed(w, r)
-			}, liveUnavailable)
+			}))
+			ex := testExchangeFor(t, handler, liveUnavailable)
 			result, err := ex.PlaceFuturesOrder(t.Context(), &FuturesOrderRequest{Symbol: "BTC_USDT", Volume: 1, Side: side, Type: FuturesOrderTypeMarket, OpenType: FuturesOpenTypeCross})
 			require.NoErrorf(t, err, "an order of side %d without a side type must be placed", side)
 			exp := &FuturesOrderPlacementResponse{OrderID: "739113577038255617", Timestamp: types.Time(time.UnixMilli(1761888808840))}
@@ -316,26 +311,19 @@ func TestPlaceFuturesBatchOrders(t *testing.T) {
 		for i := range sent {
 			sent[i] = `{"symbol":"BTC_USDT","price":50000,"vol":` + strconv.Itoa(i+1) + `,"side":1,"type":1,"openType":2,"stpMode":0}`
 		}
-		requests := make(chan struct{}, 2)
-		handler := futuresHandler(t, futuresRoute{
+		handler, requests := countRequests(futuresHandler(t, futuresRoute{
 			method: http.MethodPost,
 			path:   "private/order/submit_batch",
 			body:   "[" + strings.Join(sent, ",") + "]",
 			data:   "[]",
-		})
-		ex := testExchangeFor(t, func(w http.ResponseWriter, r *http.Request) {
-			select {
-			case requests <- struct{}{}:
-			default:
-			}
-			handler(w, r)
-		}, liveUnavailable)
+		}))
+		ex := testExchangeFor(t, handler, liveUnavailable)
 		result, err := ex.PlaceFuturesBatchOrders(t.Context(), orders[:50])
 		require.NoError(t, err, "PlaceFuturesBatchOrders must send the 50 orders MEXC takes in one request")
 		assert.Equal(t, []*FuturesBatchOrderResponse{}, result, "PlaceFuturesBatchOrders should decode a reply of no outcomes")
 		_, err = ex.PlaceFuturesBatchOrders(t.Context(), orders)
 		require.ErrorIs(t, err, errTooManyOrders, "PlaceFuturesBatchOrders must refuse a 51st order before sending")
-		assert.Len(t, requests, 1, "the 50 should go in one request, and the 51 in none")
+		assert.EqualValues(t, 1, requests.Load(), "the 50 should go in one request, and the 51 in none")
 	})
 }
 
@@ -509,26 +497,19 @@ func TestCancelFuturesOrdersByExternalID(t *testing.T) {
 		for i := range sent {
 			sent[i] = `{"symbol":"BTC_USDT","externalOid":"ext_` + strconv.Itoa(i+1) + `"}`
 		}
-		requests := make(chan struct{}, 2)
-		handler := futuresHandler(t, futuresRoute{
+		handler, requests := countRequests(futuresHandler(t, futuresRoute{
 			method: http.MethodPost,
 			path:   "private/order/batch_cancel_with_external",
 			body:   "[" + strings.Join(sent, ",") + "]",
 			data:   "[]",
-		})
-		ex := testExchangeFor(t, func(w http.ResponseWriter, r *http.Request) {
-			select {
-			case requests <- struct{}{}:
-			default:
-			}
-			handler(w, r)
-		}, liveUnavailable)
+		}))
+		ex := testExchangeFor(t, handler, liveUnavailable)
 		result, err := ex.CancelFuturesOrdersByExternalID(t.Context(), orders[:50])
 		require.NoError(t, err, "CancelFuturesOrdersByExternalID must send 50 orders in one request")
 		assert.Equal(t, []*FuturesCancelOrderResponse{}, result, "CancelFuturesOrdersByExternalID should decode a reply of no outcomes")
 		_, err = ex.CancelFuturesOrdersByExternalID(t.Context(), orders)
 		require.ErrorIs(t, err, errTooManyOrders, "CancelFuturesOrdersByExternalID must refuse a 51st order before sending")
-		assert.Len(t, requests, 1, "the 50 should go in one request, and the 51 in none")
+		assert.EqualValues(t, 1, requests.Load(), "the 50 should go in one request, and the 51 in none")
 	})
 }
 
@@ -876,26 +857,19 @@ func TestGetFuturesOrdersByID(t *testing.T) {
 		for i := range ids {
 			ids[i] = strconv.FormatUint(739106551624717312+uint64(i), 10)
 		}
-		requests := make(chan struct{}, 2)
-		handler := futuresHandler(t, futuresRoute{
+		handler, requests := countRequests(futuresHandler(t, futuresRoute{
 			method: http.MethodGet,
 			path:   "private/order/batch_query",
 			query:  "order_ids=" + strings.Join(ids[:50], "%2C"),
 			data:   "[]",
-		})
-		ex := testExchangeFor(t, func(w http.ResponseWriter, r *http.Request) {
-			select {
-			case requests <- struct{}{}:
-			default:
-			}
-			handler(w, r)
-		}, liveUnavailable)
+		}))
+		ex := testExchangeFor(t, handler, liveUnavailable)
 		result, err := ex.GetFuturesOrdersByID(t.Context(), ids[:50])
 		require.NoError(t, err, "GetFuturesOrdersByID must query the 50 orders MEXC takes in one request")
 		assert.Equal(t, []*FuturesOrderResponse{}, result, "GetFuturesOrdersByID should decode a reply of no orders")
 		_, err = ex.GetFuturesOrdersByID(t.Context(), ids)
 		require.ErrorIs(t, err, errTooManyOrders, "GetFuturesOrdersByID must refuse a 51st order before sending")
-		assert.Len(t, requests, 1, "the 50 should go in one request, and the 51 in none")
+		assert.EqualValues(t, 1, requests.Load(), "the 50 should go in one request, and the 51 in none")
 	})
 }
 
@@ -951,26 +925,19 @@ func TestGetFuturesOrdersByExternalID(t *testing.T) {
 		for i := range sent {
 			sent[i] = `{"symbol":"BTC_USDT","externalOid":"ext_` + strconv.Itoa(i+1) + `"}`
 		}
-		requests := make(chan struct{}, 2)
-		handler := futuresHandler(t, futuresRoute{
+		handler, requests := countRequests(futuresHandler(t, futuresRoute{
 			method: http.MethodPost,
 			path:   "private/order/batch_query_with_external",
 			body:   "[" + strings.Join(sent, ",") + "]",
 			data:   "[]",
-		})
-		ex := testExchangeFor(t, func(w http.ResponseWriter, r *http.Request) {
-			select {
-			case requests <- struct{}{}:
-			default:
-			}
-			handler(w, r)
-		}, liveUnavailable)
+		}))
+		ex := testExchangeFor(t, handler, liveUnavailable)
 		result, err := ex.GetFuturesOrdersByExternalID(t.Context(), orders[:50])
 		require.NoError(t, err, "GetFuturesOrdersByExternalID must query 50 orders in one request")
 		assert.Equal(t, []*FuturesOrderResponse{}, result, "GetFuturesOrdersByExternalID should decode a reply of no orders")
 		_, err = ex.GetFuturesOrdersByExternalID(t.Context(), orders)
 		require.ErrorIs(t, err, errTooManyOrders, "GetFuturesOrdersByExternalID must refuse a 51st order before sending")
-		assert.Len(t, requests, 1, "the 50 should go in one request, and the 51 in none")
+		assert.EqualValues(t, 1, requests.Load(), "the 50 should go in one request, and the 51 in none")
 	})
 }
 
@@ -1754,18 +1721,62 @@ func TestPlaceFuturesTakeProfitStopLossOrder(t *testing.T) {
 	require.ErrorIs(t, err, errInvalidTakeProfitStopLoss, "PlaceFuturesTakeProfitStopLossOrder must refuse a request without a take-profit or stop-loss price")
 	_, err = e.PlaceFuturesTakeProfitStopLossOrder(t.Context(), &FuturesTakeProfitStopLossRequest{PositionID: 1, Volume: 1, StopLossPrice: 1, ProfitTrend: 1})
 	require.ErrorIs(t, err, errInvalidPriceType, "PlaceFuturesTakeProfitStopLossOrder must refuse a request without both price types, which the venue requires")
+	for _, tc := range []struct {
+		name string
+		edit func(*FuturesTakeProfitStopLossRequest)
+		err  error
+	}{
+		{"an unknown take-profit type", func(r *FuturesTakeProfitStopLossRequest) { r.TakeProfitType = 2 }, order.ErrUnsupportedOrderType},
+		{"an unknown stop-loss type", func(r *FuturesTakeProfitStopLossRequest) { r.StopLossType = 2 }, order.ErrUnsupportedOrderType},
+		{"a limit take-profit without an order price", func(r *FuturesTakeProfitStopLossRequest) { r.TakeProfitType, r.StopLossOrderPrice = 1, 1 }, limits.ErrPriceBelowMin},
+		{"a limit stop-loss without an order price", func(r *FuturesTakeProfitStopLossRequest) { r.StopLossType, r.TakeProfitOrderPrice = 1, 1 }, limits.ErrPriceBelowMin},
+		{"a limit take-profit with a negative order price", func(r *FuturesTakeProfitStopLossRequest) { r.TakeProfitType, r.TakeProfitOrderPrice = 1, -1 }, limits.ErrPriceBelowMin},
+		{"a limit stop-loss with a negative order price", func(r *FuturesTakeProfitStopLossRequest) { r.StopLossType, r.StopLossOrderPrice = 1, -1 }, limits.ErrPriceBelowMin},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			req := &FuturesTakeProfitStopLossRequest{PositionID: 1, Volume: 1, LossTrend: 1, ProfitTrend: 1, StopLossPrice: 1, TakeProfitPrice: 3}
+			tc.edit(req)
+			_, err := e.PlaceFuturesTakeProfitStopLossOrder(t.Context(), req)
+			assert.ErrorIs(t, err, tc.err, "PlaceFuturesTakeProfitStopLossOrder should refuse the request")
+		})
+	}
 
-	ex := testExchangeFor(t, futuresHandler(t, futuresRoute{
-		method: http.MethodPost,
-		path:   "private/stoporder/place",
-		body:   `{"positionId":1109973831,"vol":5,"lossTrend":1,"profitTrend":2,"stopLossPrice":100000,"takeProfitPrice":120000}`,
-		data:   `"357859177"`,
-	}), liveUnavailable)
-	result, err := ex.PlaceFuturesTakeProfitStopLossOrder(t.Context(), &FuturesTakeProfitStopLossRequest{
-		PositionID: 1109973831, Volume: 5, LossTrend: FuturesPriceTypeLatest, ProfitTrend: FuturesPriceTypeFair, StopLossPrice: 100000, TakeProfitPrice: 120000,
-	})
-	require.NoError(t, err, "PlaceFuturesTakeProfitStopLossOrder must not error")
-	assert.Equal(t, FuturesID("357859177"), result, "the order's ID should be returned")
+	const position = `{"positionId":1109973831,"vol":5,"lossTrend":1,"profitTrend":2,"stopLossPrice":100000,"takeProfitPrice":120000,`
+	for _, tc := range []struct {
+		name, body string
+		edit       func(*FuturesTakeProfitStopLossRequest)
+	}{
+		{"market orders", position + `"stopLossType":0}`, nil},
+		{
+			"limit orders", position + `"takeProfitType":1,"takeProfitOrderPrice":119000,"stopLossType":1,"stopLossOrderPrice":99000}`,
+			func(r *FuturesTakeProfitStopLossRequest) {
+				r.TakeProfitType, r.TakeProfitOrderPrice, r.StopLossType, r.StopLossOrderPrice = 1, 119000, 1, 99000
+			},
+		},
+		{
+			"a limit take-profit beside a market stop-loss", position + `"takeProfitType":1,"takeProfitOrderPrice":119000,"stopLossType":0}`,
+			func(r *FuturesTakeProfitStopLossRequest) { r.TakeProfitType, r.TakeProfitOrderPrice = 1, 119000 },
+		},
+		{
+			"a limit stop-loss beside a market take-profit", position + `"stopLossType":1,"stopLossOrderPrice":99000}`,
+			func(r *FuturesTakeProfitStopLossRequest) { r.StopLossType, r.StopLossOrderPrice = 1, 99000 },
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := testExchangeFor(t, futuresHandler(t, futuresRoute{method: http.MethodPost, path: "private/stoporder/place", body: tc.body, data: `"357859177"`}), liveUnavailable)
+			req := &FuturesTakeProfitStopLossRequest{
+				PositionID: 1109973831, Volume: 5, LossTrend: FuturesPriceTypeLatest, ProfitTrend: FuturesPriceTypeFair, StopLossPrice: 100000, TakeProfitPrice: 120000,
+			}
+			if tc.edit != nil {
+				tc.edit(req)
+			}
+			result, err := ex.PlaceFuturesTakeProfitStopLossOrder(t.Context(), req)
+			require.NoError(t, err, "PlaceFuturesTakeProfitStopLossOrder must not error")
+			assert.Equal(t, FuturesID("357859177"), result, "the order's ID should be returned")
+		})
+	}
 }
 
 func TestCancelFuturesTakeProfitStopLossOrders(t *testing.T) {
@@ -1847,23 +1858,16 @@ func TestCancelFuturesTakeProfitStopLossOrders(t *testing.T) {
 		for i := range sent {
 			sent[i] = `{"symbol":"BTC_USDT","stopPlanOrderId":` + strconv.FormatUint(orders[i].StopPlanOrderID, 10) + `}`
 		}
-		requests := make(chan struct{}, 2)
-		handler := futuresHandler(t, futuresRoute{
+		handler, requests := countRequests(futuresHandler(t, futuresRoute{
 			method: http.MethodPost,
 			path:   "private/stoporder/cancel",
 			body:   "[" + strings.Join(sent, ",") + "]",
-		})
-		ex := testExchangeFor(t, func(w http.ResponseWriter, r *http.Request) {
-			select {
-			case requests <- struct{}{}:
-			default:
-			}
-			handler(w, r)
-		}, liveUnavailable)
+		}))
+		ex := testExchangeFor(t, handler, liveUnavailable)
 		require.NoError(t, ex.CancelFuturesTakeProfitStopLossOrders(t.Context(), orders[:50]), "CancelFuturesTakeProfitStopLossOrders must send the 50 cancels MEXC takes in one request")
-		require.Len(t, requests, 1, "the 50 must go in one request")
+		require.EqualValues(t, 1, requests.Load(), "the 50 must go in one request")
 		require.ErrorIs(t, ex.CancelFuturesTakeProfitStopLossOrders(t.Context(), orders), errTooManyOrders, "CancelFuturesTakeProfitStopLossOrders must refuse a 51st cancel before sending")
-		assert.Len(t, requests, 1, "the 51 should go in no request")
+		assert.EqualValues(t, 1, requests.Load(), "the 51 should go in no request")
 	})
 }
 

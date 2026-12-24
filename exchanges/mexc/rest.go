@@ -47,6 +47,8 @@ type Exchange struct {
 	// futuresLoginConn is the futures connection last logged in; the private futures channels share one connection
 	futuresLoginMu   sync.Mutex
 	futuresLoginConn websocket.Connection
+	// futuresLoginCredentials holds the last login's credentials, whose account the private futures pushes are for
+	futuresLoginCredentials atomic.Pointer[accounts.Credentials]
 
 	// pendingListenKey holds the listen key generatePrivateSubscriptions minted during a connect until wsDial dials the
 	// private connection with it
@@ -126,6 +128,7 @@ var (
 	errReduceOnlyUnsupported                = errors.New("reduce-only is not supported")
 	errMixedBatchSymbols                    = errors.New("a batch places the orders of one symbol")
 	errIncompleteOrderHistory               = errors.New("the order history cannot be read in full")
+	errIncompleteOpenOrders                 = errors.New("the open orders cannot be read in full")
 	errOrderIDMissing                       = errors.New("order id missing")
 	errNumberNotFinite                      = errors.New("number not finite")
 	errUnreadReplyData                      = errors.New("reply carries data the request does not read")

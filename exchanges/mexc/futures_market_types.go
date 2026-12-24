@@ -295,6 +295,8 @@ type FuturesFundingRateResponse struct {
 	Timestamp         types.Time `json:"timestamp"`
 	IndexPrice        float64    `json:"idxPrice"`
 	FairPrice         float64    `json:"fairPrice"`
+	// FundingType is 0 for funding and 1 for a special dividend
+	FundingType uint8 `json:"fundingType"`
 }
 
 // FuturesCandlesRequest holds the parameters of a futures candle request
@@ -404,4 +406,6 @@ type FuturesFundingRateHistoryResponse struct {
 	FundingRate       float64    `json:"fundingRate"`
 	SettleTime        types.Time `json:"settleTime"`
 	CollectCycleHours uint64     `json:"collectCycle"`
+	// FundingType is 0 for funding and 1 for a special dividend
+	FundingType uint8 `json:"fundingType"`
 }

@@ -11,15 +11,32 @@ import (
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 )
 
-// GetRebateHistoryRecords retrieves a rebate history record
-func (e *Exchange) GetRebateHistoryRecords(ctx context.Context, startTime, endTime time.Time, page uint64) (*RebateHistory, error) {
+// rebateParams returns the query of a rebate request, leaving out whatever req doesn't set
+func rebateParams(req *AffiliateCommissionRecordRequest) (url.Values, error) {
 	params := url.Values{}
-	if err := common.SetTimeWindowParams(params, "startTime", startTime, "endTime", endTime, common.UnixMilliParam); err != nil {
+	if err := common.SetTimeWindowParams(params, "startTime", req.StartTime, "endTime", req.EndTime, common.UnixMilliParam); err != nil {
 		return nil, err
 	}
+	if req.UID != "" {
+		params.Set("uid", req.UID)
+	}
+	if req.InviteCode != "" {
+		params.Set("inviteCode", req.InviteCode)
+	}
+	if req.Page > 0 {
+		params.Set("page", strconv.FormatUint(req.Page, 10))
+	}
+	if req.PageSize > 0 {
+		params.Set("pageSize", strconv.FormatUint(req.PageSize, 10))
+	}
+	return params, nil
+}
 
-	if page > 0 {
-		params.Set("page", strconv.FormatUint(page, 10))
+// GetRebateHistoryRecords retrieves a rebate history record
+func (e *Exchange) GetRebateHistoryRecords(ctx context.Context, startTime, endTime time.Time, page uint64) (*RebateHistory, error) {
+	params, err := rebateParams(&AffiliateCommissionRecordRequest{StartTime: startTime, EndTime: endTime, Page: page})
+	if err != nil {
+		return nil, err
 	}
 	var resp *RebateHistory
 	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, getUserRebateHistoryEPL, http.MethodGet, "rebate/taxQuery", params, nil, &resp, true)
@@ -27,13 +44,9 @@ func (e *Exchange) GetRebateHistoryRecords(ctx context.Context, startTime, endTi
 
 // GetRebateRecordsDetail retrieves a rebate record detail
 func (e *Exchange) GetRebateRecordsDetail(ctx context.Context, startTime, endTime time.Time, page uint64) (*RebateRecordDetail, error) {
-	params := url.Values{}
-	if err := common.SetTimeWindowParams(params, "startTime", startTime, "endTime", endTime, common.UnixMilliParam); err != nil {
+	params, err := rebateParams(&AffiliateCommissionRecordRequest{StartTime: startTime, EndTime: endTime, Page: page})
+	if err != nil {
 		return nil, err
-	}
-
-	if page > 0 {
-		params.Set("page", strconv.FormatUint(page, 10))
 	}
 	var resp *RebateRecordDetail
 	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, getRebateRecordsDetailEPL, http.MethodGet, "rebate/detail", params, nil, &resp, true)
@@ -41,13 +54,9 @@ func (e *Exchange) GetRebateRecordsDetail(ctx context.Context, startTime, endTim
 
 // GetSelfRebateRecordsDetail retrieves self rebate records details
 func (e *Exchange) GetSelfRebateRecordsDetail(ctx context.Context, startTime, endTime time.Time, page uint64) (*RebateRecordDetail, error) {
-	params := url.Values{}
-	if err := common.SetTimeWindowParams(params, "startTime", startTime, "endTime", endTime, common.UnixMilliParam); err != nil {
+	params, err := rebateParams(&AffiliateCommissionRecordRequest{StartTime: startTime, EndTime: endTime, Page: page})
+	if err != nil {
 		return nil, err
-	}
-
-	if page > 0 {
-		params.Set("page", strconv.FormatUint(page, 10))
 	}
 	var resp *RebateRecordDetail
 	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, selfRebateRecordsDetailsEPL, http.MethodGet, "rebate/detail/kickback", params, nil, &resp, true)
@@ -64,22 +73,9 @@ func (e *Exchange) GetAffiliateCommissionRecord(ctx context.Context, req *Affili
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
 	}
-	params := url.Values{}
-	if err := common.SetTimeWindowParams(params, "startTime", req.StartTime, "endTime", req.EndTime, common.UnixMilliParam); err != nil {
+	params, err := rebateParams(req)
+	if err != nil {
 		return nil, err
-	}
-
-	if req.UID != "" {
-		params.Set("uid", req.UID)
-	}
-	if req.InviteCode != "" {
-		params.Set("inviteCode", req.InviteCode)
-	}
-	if req.Page > 0 {
-		params.Set("page", strconv.FormatUint(req.Page, 10))
-	}
-	if req.PageSize > 0 {
-		params.Set("pageSize", strconv.FormatUint(req.PageSize, 10))
 	}
 	var resp *AffiliateCommissionRecord
 	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, getAffiliateCommissionRecordEPL, http.MethodGet, "rebate/affiliate/commission", params, nil, &resp, true)
@@ -87,16 +83,9 @@ func (e *Exchange) GetAffiliateCommissionRecord(ctx context.Context, req *Affili
 
 // GetAffiliateWithdrawRecord retrieves affiliate withdrawal records
 func (e *Exchange) GetAffiliateWithdrawRecord(ctx context.Context, startTime, endTime time.Time, page, pageSize uint64) (*AffiliateWithdrawRecords, error) {
-	params := url.Values{}
-	if err := common.SetTimeWindowParams(params, "startTime", startTime, "endTime", endTime, common.UnixMilliParam); err != nil {
+	params, err := rebateParams(&AffiliateCommissionRecordRequest{StartTime: startTime, EndTime: endTime, Page: page, PageSize: pageSize})
+	if err != nil {
 		return nil, err
-	}
-
-	if page > 0 {
-		params.Set("page", strconv.FormatUint(page, 10))
-	}
-	if pageSize > 0 {
-		params.Set("pageSize", strconv.FormatUint(pageSize, 10))
 	}
 	var resp *AffiliateWithdrawRecords
 	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, getAffiliateWithdrawRecordEPL, http.MethodGet, "rebate/affiliate/withdraw", params, nil, &resp, true)
@@ -107,25 +96,14 @@ func (e *Exchange) GetAffiliateCommissionDetailRecord(ctx context.Context, req *
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
 	}
-	params := url.Values{}
-	if err := common.SetTimeWindowParams(params, "startTime", req.StartTime, "endTime", req.EndTime, common.UnixMilliParam); err != nil {
+	params, err := rebateParams(&AffiliateCommissionRecordRequest{
+		StartTime: req.StartTime, EndTime: req.EndTime, UID: req.UID, InviteCode: req.InviteCode, Page: req.Page, PageSize: req.PageSize,
+	})
+	if err != nil {
 		return nil, err
-	}
-
-	if req.UID != "" {
-		params.Set("uid", req.UID)
-	}
-	if req.InviteCode != "" {
-		params.Set("inviteCode", req.InviteCode)
 	}
 	if req.Type != 0 {
 		params.Set("type", strconv.FormatUint(req.Type, 10))
-	}
-	if req.Page > 0 {
-		params.Set("page", strconv.FormatUint(req.Page, 10))
-	}
-	if req.PageSize > 0 {
-		params.Set("pageSize", strconv.FormatUint(req.PageSize, 10))
 	}
 	var resp *RebateAffiliateCommissionDetail
 	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, getAffiliateCommissionDetailEPL, http.MethodGet, "rebate/affiliate/commission/detail", params, nil, &resp, true)
@@ -133,16 +111,9 @@ func (e *Exchange) GetAffiliateCommissionDetailRecord(ctx context.Context, req *
 
 // GetAffiliateCampaignData retrieves an affiliate campaign data
 func (e *Exchange) GetAffiliateCampaignData(ctx context.Context, startTime, endTime time.Time, page, pageSize uint64) (*AffiliateCampaignData, error) {
-	params := url.Values{}
-	if err := common.SetTimeWindowParams(params, "startTime", startTime, "endTime", endTime, common.UnixMilliParam); err != nil {
+	params, err := rebateParams(&AffiliateCommissionRecordRequest{StartTime: startTime, EndTime: endTime, Page: page, PageSize: pageSize})
+	if err != nil {
 		return nil, err
-	}
-
-	if page > 0 {
-		params.Set("page", strconv.FormatUint(page, 10))
-	}
-	if pageSize > 0 {
-		params.Set("pageSize", strconv.FormatUint(pageSize, 10))
 	}
 	var resp *AffiliateCampaignData
 	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, affiliateCampaignDataEPL, http.MethodGet, "rebate/affiliate/campaign", params, nil, &resp, true)
@@ -153,22 +124,9 @@ func (e *Exchange) GetAffiliateReferralData(ctx context.Context, req *AffiliateR
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
 	}
-	params := url.Values{}
-	if err := common.SetTimeWindowParams(params, "startTime", req.StartTime, "endTime", req.EndTime, common.UnixMilliParam); err != nil {
+	params, err := rebateParams((*AffiliateCommissionRecordRequest)(req))
+	if err != nil {
 		return nil, err
-	}
-
-	if req.InviteCode != "" {
-		params.Set("inviteCode", req.InviteCode)
-	}
-	if req.UID != "" {
-		params.Set("uid", req.UID)
-	}
-	if req.Page > 0 {
-		params.Set("page", strconv.FormatUint(req.Page, 10))
-	}
-	if req.PageSize > 0 {
-		params.Set("pageSize", strconv.FormatUint(req.PageSize, 10))
 	}
 	var resp *AffiliateReferralData
 	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, affiliateReferralDataEPL, http.MethodGet, "rebate/affiliate/referral", params, nil, &resp, true)
@@ -179,22 +137,9 @@ func (e *Exchange) GetSubAffiliateData(ctx context.Context, req *SubAffiliateDat
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
 	}
-	params := url.Values{}
-	if err := common.SetTimeWindowParams(params, "startTime", req.StartTime, "endTime", req.EndTime, common.UnixMilliParam); err != nil {
+	params, err := rebateParams((*AffiliateCommissionRecordRequest)(req))
+	if err != nil {
 		return nil, err
-	}
-
-	if req.UID != "" {
-		params.Set("uid", req.UID)
-	}
-	if req.InviteCode != "" {
-		params.Set("inviteCode", req.InviteCode)
-	}
-	if req.Page > 0 {
-		params.Set("page", strconv.FormatUint(req.Page, 10))
-	}
-	if req.PageSize > 0 {
-		params.Set("pageSize", strconv.FormatUint(req.PageSize, 10))
 	}
 	var resp *SubAffiliateData
 	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, subAffiliateDataEPL, http.MethodGet, "rebate/affiliate/subaffiliates", params, nil, &resp, true)

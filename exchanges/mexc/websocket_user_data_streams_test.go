@@ -341,17 +341,16 @@ func TestMintListenKey(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			var requests atomic.Int64
-			ex := newSignedTestExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				requests.Add(1)
+			handler, requests := countRequests(func(w http.ResponseWriter, r *http.Request) {
 				assert.Equal(t, http.MethodPost, r.Method, "a listen key should be minted with a POST")
 				assert.Equal(t, "/api/v3/userDataStream", r.URL.Path, "a listen key should be minted at the user data stream endpoint")
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(tc.status)
 				_, _ = w.Write([]byte(tc.reply))
-			}))
+			})
+			ex := newSignedTestExchange(t, handler)
 			listenKey, err := ex.mintListenKey(t.Context())
-			assert.Equal(t, int64(1), requests.Load(), "one listen key should be asked for")
+			assert.EqualValues(t, 1, requests.Load(), "one listen key should be asked for")
 			assert.Equal(t, tc.listenKey, listenKey, "mintListenKey should return the minted key and nothing on a refusal")
 			if tc.err == nil {
 				require.NoError(t, err, "mintListenKey must not error")

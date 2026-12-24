@@ -314,18 +314,22 @@ func (e *Exchange) FetchTradablePairs(ctx context.Context, a asset.Item) (curren
 	}
 }
 
-// UpdateTradablePairs updates the exchanges available pairs and stores
-// them in the exchanges config
+// UpdateTradablePairs updates the exchanges available pairs and stores them in the exchanges config. A disabled asset
+// whose pairs fail to load keeps the pairs it has, so the spot pairs still update when the futures API fails while
+// futures is disabled
 func (e *Exchange) UpdateTradablePairs(ctx context.Context) error {
-	assetTypes := e.GetAssetTypes(false)
-	for x := range assetTypes {
-		pairs, err := e.FetchTradablePairs(ctx, assetTypes[x])
-		if err != nil {
+	for _, a := range e.GetAssetTypes(false) {
+		pairs, err := e.FetchTradablePairs(ctx, a)
+		if err == nil {
+			err = e.UpdatePairs(pairs, a, false)
+		}
+		if err == nil {
+			continue
+		}
+		if e.CurrencyPairs.IsAssetEnabled(a) == nil {
 			return err
 		}
-		if err := e.UpdatePairs(pairs, assetTypes[x], false); err != nil {
-			return err
-		}
+		log.Warnf(log.ExchangeSys, "%s: could not update the pairs of disabled asset %s: %v", e.Name, a, err)
 	}
 	return nil
 }
@@ -582,8 +586,20 @@ func accountTypeMatches(reported string, assetType asset.Item) bool {
 	return assetType == asset.Empty || strings.EqualFold(reported, assetType.String())
 }
 
+// contextWithCredentials returns ctx carrying the credentials it resolves now, so that a call signs every request, and
+// stores the balances it reads, for one account, whichever is configured or loaded into ctx's store meanwhile. Where it
+// finds none it returns ctx as it is, so the call's own checks still come before the error for missing credentials
+func (e *Exchange) contextWithCredentials(ctx context.Context) context.Context {
+	creds, err := e.GetCredentials(ctx)
+	if err != nil {
+		return ctx
+	}
+	return accounts.DeployCredentialsToContext(ctx, creds)
+}
+
 // UpdateAccountBalances retrieves currency balances
 func (e *Exchange) UpdateAccountBalances(ctx context.Context, assetType asset.Item) (accounts.SubAccounts, error) {
+	ctx = e.contextWithCredentials(ctx)
 	if assetType == asset.Futures {
 		assets, err := e.GetFuturesAccountAssets(ctx)
 		if err != nil {
@@ -689,6 +705,7 @@ func withdrawalStatusToString(withdrawalStatus uint8) string {
 
 // GetAccountFundingHistory returns funding history, deposits and withdrawals
 func (e *Exchange) GetAccountFundingHistory(ctx context.Context) ([]exchange.FundingHistory, error) {
+	ctx = e.contextWithCredentials(ctx)
 	result, err := e.GetFundDepositHistory(ctx, &FundDepositHistoryRequest{})
 	if err != nil {
 		return nil, err
@@ -1013,6 +1030,7 @@ func (e *Exchange) SubmitOrder(ctx context.Context, s *order.Submit) (*order.Sub
 		default:
 			return nil, fmt.Errorf("%w: %v", order.ErrSideIsInvalid, s.Side)
 		}
+		ctx = e.contextWithCredentials(ctx)
 		result, err := e.NewOrder(ctx, &NewOrderRequest{
 			Symbol:             s.Pair,
 			NewClientOrderID:   s.ClientOrderID,
@@ -1116,6 +1134,7 @@ func (e *Exchange) submitFuturesOrder(ctx context.Context, s *order.Submit) (*or
 		return nil, fmt.Errorf("%w: %q", errExternalOrderIDTooLong, s.ClientOrderID)
 	}
 	leverage := uint64(s.Leverage)
+	ctx = e.contextWithCredentials(ctx)
 	positionMode, err := e.GetFuturesPositionMode(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("reading the account's position mode: %w", err)
@@ -1619,6 +1638,7 @@ func (e *Exchange) GetOrderInfo(ctx context.Context, orderID string, pair curren
 	if err != nil {
 		return nil, err
 	}
+	ctx = e.contextWithCredentials(ctx)
 	switch assetType {
 	case asset.Spot:
 		if pair.IsEmpty() {
@@ -1860,7 +1880,21 @@ func (e *Exchange) orderDetailFromRESTOrder(o *OrderDetail, fallbackPair currenc
 	}, nil
 }
 
-// GetActiveOrders retrieves any orders that are active/open
+// filterOrders applies a request's filters to orders. They are read from MEXC as buys and sells, so every name of the
+// long side, such as order.Bid, takes the buys and every name of the short side the sells
+func (e *Exchange) filterOrders(r *order.MultiOrderRequest, orders []order.Detail) order.FilteredOrders {
+	filter := *r
+	switch {
+	case r.Side.IsLong():
+		filter.Side = order.Buy
+	case r.Side.IsShort():
+		filter.Side = order.Sell
+	}
+	return filter.Filter(e.Name, orders)
+}
+
+// GetActiveOrders retrieves any orders that are active/open. If so many futures orders are placed or close meanwhile that
+// they can't be read in full, it returns an error
 func (e *Exchange) GetActiveOrders(ctx context.Context, getOrdersRequest *order.MultiOrderRequest) (order.FilteredOrders, error) {
 	if err := getOrdersRequest.Validate(); err != nil {
 		return nil, err
@@ -1869,6 +1903,7 @@ func (e *Exchange) GetActiveOrders(ctx context.Context, getOrdersRequest *order.
 	if err != nil {
 		return nil, err
 	}
+	ctx = e.contextWithCredentials(ctx)
 	switch getOrdersRequest.AssetType {
 	case asset.Spot:
 		if len(getOrdersRequest.Pairs) == 0 {
@@ -1890,46 +1925,69 @@ func (e *Exchange) GetActiveOrders(ctx context.Context, getOrdersRequest *order.
 		}
 		// The request's side, type and time filters were ignored; apply them here so a caller asking
 		// for only buys or only limit orders is not handed the full open-order set.
-		return getOrdersRequest.Filter(e.Name, details), nil
+		return e.filterOrders(getOrdersRequest, details), nil
 	case asset.Futures:
 		// The venue lists open orders across every contract, so the pairs asked for are picked out by the filter
 		var details []order.Detail
 		seen := make(common.Seen[FuturesID])
-		for page := uint64(1); ; page++ {
-			result, err := e.GetFuturesOpenOrders(ctx, &FuturesPageRequest{PageNumber: page, PageSize: futuresDefaultPageSizeLimit})
+		// The venue pages them by their place in the list, so when one closes, every order after it moves up, maybe onto a
+		// page already read. Each page therefore starts on the last orders of the page before it, as an order already read
+		// shows that none was passed over. After a page without one the list is read again, three times in all at most
+		var row, failed uint64
+		var read int
+		for {
+			page := futuresPageFrom(row)
+			result, err := e.GetFuturesOpenOrders(ctx, page)
 			if err != nil {
 				return nil, err
 			}
-			added, err := e.appendFuturesOrders(ctx, &details, seen, result)
-			if err != nil {
+			if row > 0 && !slices.ContainsFunc(result, func(o *FuturesOrderResponse) bool { return o != nil && seen[o.OrderID] }) {
+				failed++
+				if failed == 3 {
+					return nil, errIncompleteOpenOrders
+				}
+				clear(seen)
+				details, row, read = nil, 0, 0
+				continue
+			}
+			if err := e.appendFuturesOrders(ctx, &details, seen, result); err != nil {
 				return nil, err
 			}
-			// A page of only known orders means the page number was not applied, so further pages would repeat it
-			if len(result) < futuresDefaultPageSizeLimit || !added {
+			if uint64(len(result)) < page.PageSize {
 				break
 			}
+			read += len(result)
+			if futuresPagesKeepRepeating(read, len(details)) {
+				return nil, fmt.Errorf("%w: the pages keep repeating orders already read", errIncompleteOpenOrders)
+			}
+			row = page.PageNumber*page.PageSize - futuresOpenOrdersOverlap
 		}
-		return getOrdersRequest.Filter(e.Name, details), nil
+		return e.filterOrders(getOrdersRequest, details), nil
 	default:
 		return nil, fmt.Errorf("%w: %v", asset.ErrNotSupported, getOrdersRequest.AssetType)
 	}
 }
 
-// appendFuturesOrders appends the orders not yet seen as order details, and reports whether it met any
-func (e *Exchange) appendFuturesOrders(ctx context.Context, details *[]order.Detail, seen common.Seen[FuturesID], orders []*FuturesOrderResponse) (bool, error) {
-	var added bool
+// appendFuturesOrders appends the orders not yet seen as order details
+func (e *Exchange) appendFuturesOrders(ctx context.Context, details *[]order.Detail, seen common.Seen[FuturesID], orders []*FuturesOrderResponse) error {
 	for _, o := range orders {
 		if o == nil || seen.CheckAndRecord(o.OrderID) {
 			continue
 		}
-		added = true
 		detail, err := e.futuresOrderDetail(ctx, o)
 		if err != nil {
-			return added, err
+			return err
 		}
 		*details = append(*details, detail)
 	}
-	return added, nil
+	return nil
+}
+
+// futuresPagesKeepRepeating reports whether a listing has read more than five rows for each order it kept, as when the venue
+// ignores the page number. An order that joins the list meanwhile pushes a known one onto a later page, and five leaves room
+// for the 100 orders a second MEXC lets a market maker place in batches, even at half a second a request
+func futuresPagesKeepRepeating(read, kept int) bool {
+	return read > 5*kept
 }
 
 // GetOrderHistory retrieves account order information
@@ -1937,7 +1995,7 @@ func (e *Exchange) appendFuturesOrders(ctx context.Context, details *[]order.Det
 // last 24 hours of spot orders, and it serves at most the last 7 days of them. A pair holding more spot
 // orders than one request returns is read in smaller windows, which needs a start and an end time.
 // Futures orders are read in 90 day parts up to now, and without a start and end time the venue returns
-// the last 7 days.
+// the last 7 days. If so many finish meanwhile that a contract's orders can't be read in full, it returns an error.
 func (e *Exchange) GetOrderHistory(ctx context.Context, getOrdersRequest *order.MultiOrderRequest) (order.FilteredOrders, error) {
 	if err := getOrdersRequest.Validate(); err != nil {
 		return nil, err
@@ -1946,38 +2004,38 @@ func (e *Exchange) GetOrderHistory(ctx context.Context, getOrdersRequest *order.
 	if err != nil {
 		return nil, err
 	}
+	ctx = e.contextWithCredentials(ctx)
+	// Pairs written differently, or split in different places, can name one symbol, which is read once
+	symbols := make(common.Seen[string], len(getOrdersRequest.Pairs))
+	pairs := slices.DeleteFunc(getOrdersRequest.Pairs.Format(pairFormat), func(p currency.Pair) bool { return symbols.CheckAndRecord(p.String()) })
 	switch getOrdersRequest.AssetType {
 	case asset.Spot:
-		if len(getOrdersRequest.Pairs) == 0 {
+		if len(pairs) == 0 {
 			return nil, currency.ErrCurrencyPairsEmpty
 		}
 		var details []order.Detail
-		// A pair asked for twice, in any format, is read once. Each pair keeps its own order IDs, which MEXC does not
-		// document as unique across symbols
-		symbols := make(common.Seen[string])
-		for _, p := range getOrdersRequest.Pairs {
-			pair := p.Format(pairFormat)
-			if symbols.CheckAndRecord(pair.String()) {
-				continue
-			}
+		// Each pair keeps its own order IDs, which MEXC does not document as unique across symbols
+		for _, pair := range pairs {
 			if err := e.spotOrderHistory(ctx, pair, getOrdersRequest.StartTime, getOrdersRequest.EndTime, make(common.Seen[string]), &details); err != nil {
 				return nil, err
 			}
 		}
 		// The request's side and type filters were ignored; apply them here so a caller asking for
 		// only sells or only limit orders is not handed the full history.
-		return getOrdersRequest.Filter(e.Name, details), nil
+		return e.filterOrders(getOrdersRequest, details), nil
 	case asset.Futures:
-		if len(getOrdersRequest.Pairs) == 0 {
+		if len(pairs) == 0 {
 			return nil, currency.ErrCurrencyPairsEmpty
 		}
 		var details []order.Detail
 		seen := make(common.Seen[FuturesID])
-		for _, p := range getOrdersRequest.Pairs {
+		for _, pair := range pairs {
+			// Windows share their edges, so one can list only orders already read: the counts run over all of a pair's windows
+			read, before := 0, len(details)
 			for _, window := range futuresHistoryWindows(getOrdersRequest.StartTime, getOrdersRequest.EndTime) {
 				for page := uint64(1); ; page++ {
 					result, err := e.GetFuturesOrderHistory(ctx, &FuturesOrderHistoryRequest{
-						Symbol:     p.Format(pairFormat),
+						Symbol:     pair,
 						States:     []uint8{FuturesOrderStateFilled, FuturesOrderStateCancelled, FuturesOrderStateInvalid},
 						StartTime:  window.start,
 						EndTime:    window.end,
@@ -1987,17 +2045,21 @@ func (e *Exchange) GetOrderHistory(ctx context.Context, getOrdersRequest *order.
 					if err != nil {
 						return nil, err
 					}
-					added, err := e.appendFuturesOrders(ctx, &details, seen, result)
-					if err != nil {
+					if err := e.appendFuturesOrders(ctx, &details, seen, result); err != nil {
 						return nil, err
 					}
-					if len(result) < futuresDefaultPageSizeLimit || !added {
+					// Orders ending meanwhile can fill a page with orders already read, so only a short page is the last
+					if len(result) < futuresDefaultPageSizeLimit {
 						break
+					}
+					read += len(result)
+					if futuresPagesKeepRepeating(read, len(details)-before) {
+						return nil, fmt.Errorf("%w: %s's pages keep repeating orders already read", errIncompleteOrderHistory, pair)
 					}
 				}
 			}
 		}
-		return getOrdersRequest.Filter(e.Name, details), nil
+		return e.filterOrders(getOrdersRequest, details), nil
 	default:
 		return nil, fmt.Errorf("%w %v", asset.ErrNotSupported, getOrdersRequest.AssetType)
 	}
@@ -2614,6 +2676,7 @@ func (e *Exchange) SetLeverage(ctx context.Context, a asset.Item, pair currency.
 	if err != nil {
 		return err
 	}
+	ctx = e.contextWithCredentials(ctx)
 	positions, err := e.GetFuturesOpenPositions(ctx, fPair, "")
 	if err != nil {
 		return err
@@ -2758,8 +2821,10 @@ func (e *Exchange) GetFuturesPositionSummary(ctx context.Context, r *futures.Pos
 		Asset:                     r.Asset,
 		MarginType:                futuresMarginType(pos.OpenType),
 		Currency:                  contract.SettleCoin,
+		StartDate:                 pos.CreateTime.Time(),
 		NotionalSize:              decimal.MustFromFloat(notional),
 		Leverage:                  decimal.NewFromInt(int64(min(pos.Leverage, math.MaxInt64))),
+		InitialMarginRequirement:  decimal.MustFromFloat(pos.InitialMargin),
 		EstimatedLiquidationPrice: decimal.MustFromFloat(pos.LiquidatePrice),
 		CollateralUsed:            decimal.MustFromFloat(pos.InitialMargin),
 		MarkPrice:                 decimal.MustFromFloat(fair.FairPrice),
@@ -2821,6 +2886,7 @@ func (e *Exchange) GetFuturesPositionOrders(ctx context.Context, r *futures.Posi
 	if err := common.StartEndTimeCheck(r.StartDate, r.EndDate); err != nil {
 		return nil, err
 	}
+	ctx = e.contextWithCredentials(ctx)
 	resp := make([]futures.PositionResponse, len(r.Pairs))
 	for i, p := range r.Pairs {
 		orders, err := e.GetOrderHistory(ctx, &order.MultiOrderRequest{
@@ -2886,6 +2952,7 @@ func (e *Exchange) ChangePositionMargin(ctx context.Context, r *margin.PositionC
 	if err != nil {
 		return nil, err
 	}
+	ctx = e.contextWithCredentials(ctx)
 	positions, err := e.GetFuturesOpenPositions(ctx, fPair, "")
 	if err != nil {
 		return nil, err

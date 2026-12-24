@@ -25,6 +25,35 @@ import (
 // was left out of the reply or read in the wrong unit
 var rebateMEXCOpened = time.Date(2018, time.January, 1, 0, 0, 0, 0, time.UTC)
 
+func TestRebateParams(t *testing.T) {
+	t.Parallel()
+	start, end := time.UnixMilli(1767204283384), time.UnixMilli(1767204403384)
+	for _, tc := range []struct {
+		name string
+		req  *AffiliateCommissionRecordRequest
+		exp  url.Values
+		err  error
+	}{
+		{name: "nothing set", req: &AffiliateCommissionRecordRequest{}, exp: url.Values{}},
+		{
+			name: "everything set",
+			req:  &AffiliateCommissionRecordRequest{StartTime: start, EndTime: end, UID: "350882", InviteCode: "abc", Page: 2, PageSize: 10},
+			exp: url.Values{
+				"startTime": {"1767204283384"}, "endTime": {"1767204403384"}, "uid": {"350882"}, "inviteCode": {"abc"}, "page": {"2"}, "pageSize": {"10"},
+			},
+		},
+		{name: "a page of one record", req: &AffiliateCommissionRecordRequest{Page: 1, PageSize: 1}, exp: url.Values{"page": {"1"}, "pageSize": {"1"}}},
+		{name: "start after the end", req: &AffiliateCommissionRecordRequest{StartTime: end, EndTime: start}, err: common.ErrStartAfterEnd},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			params, err := rebateParams(tc.req)
+			require.ErrorIs(t, err, tc.err, "rebateParams must return the expected error")
+			assert.Equal(t, tc.exp, params, "only what the request sets should be sent")
+		})
+	}
+}
+
 func TestGetRebateHistoryRecords(t *testing.T) {
 	t.Parallel()
 	startTime, endTime := recentWindow()

@@ -387,10 +387,11 @@ type FuturesTakeProfitStopLossRequest struct {
 	VolumeType        uint8 `json:"volType,omitempty"`
 	TakeProfitReverse uint8 `json:"takeProfitReverse,omitempty"`
 	StopLossReverse   uint8 `json:"stopLossReverse,omitempty"`
-	// TakeProfitType and StopLossType are 0 for a market order and 1 for a limit order at the order price
+	// TakeProfitType and StopLossType are 0 for a market order and 1 for a limit order, which needs its order price. MEXC
+	// requires the stop-loss type, so it is sent for a market order too
 	TakeProfitType       uint8   `json:"takeProfitType,omitempty"`
 	TakeProfitOrderPrice float64 `json:"takeProfitOrderPrice,omitempty"`
-	StopLossType         uint8   `json:"stopLossType,omitempty"`
+	StopLossType         uint8   `json:"stopLossType"`
 	StopLossOrderPrice   float64 `json:"stopLossOrderPrice,omitempty"`
 }
 

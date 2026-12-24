@@ -17,7 +17,6 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/orderbook"
-	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
@@ -67,6 +66,29 @@ func TestSetFuturesPage(t *testing.T) {
 			require.ErrorIs(t, setFuturesPage(params, tc.page, tc.sizeLimit), tc.err, "setFuturesPage must return the expected error")
 			assert.Equal(t, tc.exp, params.Encode(), "setFuturesPage should set only the page asked for")
 		})
+	}
+}
+
+func TestFuturesPageFrom(t *testing.T) {
+	t.Parallel()
+	for row, exp := range map[uint64]*FuturesPageRequest{
+		0:   {PageNumber: 1, PageSize: 100},
+		50:  {PageNumber: 1, PageSize: 100}, // Page 2 of 50 ends at the same row
+		80:  {PageNumber: 2, PageSize: 80},
+		140: {PageNumber: 3, PageSize: 70},
+		190: {PageNumber: 3, PageSize: 95},
+		980: {PageNumber: 11, PageSize: 98},
+	} {
+		t.Run("row "+strconv.FormatUint(row, 10), func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, exp, futuresPageFrom(row), "futuresPageFrom should return the page that ends furthest from the row")
+		})
+	}
+	for row := range uint64(20000) {
+		page := futuresPageFrom(row)
+		require.LessOrEqualf(t, page.PageSize, uint64(futuresDefaultPageSizeLimit), "the page from row %d must hold at most as many rows as MEXC allows", row)
+		require.LessOrEqualf(t, (page.PageNumber-1)*page.PageSize, row, "the page from row %d must not start past it", row)
+		require.Greaterf(t, page.PageNumber*page.PageSize, row+futuresOpenOrdersOverlap, "the page from row %d must end past the page before", row)
 	}
 }
 
@@ -927,15 +949,8 @@ func TestGetFuturesDepthSnapshots(t *testing.T) {
 
 	t.Run("1000 changes sent, 1001 refused", func(t *testing.T) {
 		t.Parallel()
-		requests := make(chan struct{}, 2)
-		handler := futuresHandler(t, futuresRoute{method: http.MethodGet, path: "contract/depth_commits/BTC_USDT/1000", data: "[]"})
-		ex := testExchangeFor(t, func(w http.ResponseWriter, r *http.Request) {
-			select {
-			case requests <- struct{}{}:
-			default:
-			}
-			handler(w, r)
-		}, livePublic)
+		handler, requests := countRequests(futuresHandler(t, futuresRoute{method: http.MethodGet, path: "contract/depth_commits/BTC_USDT/1000", data: "[]"}))
+		ex := testExchangeFor(t, handler, livePublic)
 		result, err := ex.GetFuturesDepthSnapshots(t.Context(), futuresTradablePair, 1000)
 		require.NoError(t, err, "GetFuturesDepthSnapshots must send the limit of 1000 MEXC takes")
 		if mockTests {
@@ -946,7 +961,7 @@ func TestGetFuturesDepthSnapshots(t *testing.T) {
 		_, err = ex.GetFuturesDepthSnapshots(t.Context(), futuresTradablePair, 1001)
 		require.ErrorIs(t, err, errInvalidLimit, "GetFuturesDepthSnapshots must refuse a limit of 1001 before sending")
 		if mockTests {
-			assert.Len(t, requests, 1, "the limit of 1000 should go in one request, and that of 1001 in none")
+			assert.EqualValues(t, 1, requests.Load(), "the limit of 1000 should go in one request, and that of 1001 in none")
 		}
 	})
 
@@ -1038,8 +1053,8 @@ func TestGetFuturesFundingRates(t *testing.T) {
 		require.NoError(t, err, "GetFuturesFundingRates must not error")
 		next := types.Time(time.UnixMilli(1796259600000))
 		exp := []*FuturesFundingRateResponse{
-			{Symbol: "QCOMSTOCK_USDT", MaxFundingRate: -0.005455, MinFundingRate: -0.0054555, CollectCycleHours: 8, NextSettleTime: next, Timestamp: types.Time(time.UnixMilli(1796257167970)), IndexPrice: 166.13, FairPrice: 166.25},
-			{Symbol: "CISTOCK_USDT", FundingRate: 0.000135, MaxFundingRate: -0.005847, MinFundingRate: -0.0058471, CollectCycleHours: 8, NextSettleTime: next, Timestamp: types.Time(time.UnixMilli(1796257167971)), IndexPrice: 269.07, FairPrice: 269.39},
+			{Symbol: "QCOMSTOCK_USDT", MaxFundingRate: -0.005455, MinFundingRate: -0.0054555, CollectCycleHours: 8, NextSettleTime: next, Timestamp: types.Time(time.UnixMilli(1796257167970)), IndexPrice: 166.13, FairPrice: 166.25, FundingType: 1},
+			{Symbol: "CISTOCK_USDT", FundingRate: 0.000135, MaxFundingRate: -0.005847, MinFundingRate: -0.0058471, CollectCycleHours: 8, NextSettleTime: next, Timestamp: types.Time(time.UnixMilli(1796257167971)), IndexPrice: 269.07, FairPrice: 269.39, FundingType: 1},
 		}
 		assert.Equal(t, exp, result, "GetFuturesFundingRates should keep each contract's negative bounds and its own time")
 	})
@@ -1176,7 +1191,6 @@ func TestGetFuturesCandles(t *testing.T) {
 		return e.GetFuturesCandles(t.Context(), r)
 	}, exp)
 	testFuturesCandleQueries(t, "contract/kline/", (*Exchange).GetFuturesCandles)
-	testFuturesCandleRateLimit(t, "contract/kline/BTC_USDT", futuresCandlesEPL, (*Exchange).GetFuturesCandles, exp)
 }
 
 // futuresCandleHours returns the opening times of the hourly candles of futuresWindow
@@ -1256,22 +1270,6 @@ func testFuturesCandleQueries(t *testing.T, prefix string, get func(*Exchange, c
 	})
 }
 
-// testFuturesCandleRateLimit checks a candle request, which get sends through the exchange it is given, names the rate
-// limit epl: with no other endpoint's limiter held, a request naming another fails before it is sent
-func testFuturesCandleRateLimit(t *testing.T, path string, epl request.EndpointLimit, get func(*Exchange, context.Context, *FuturesCandlesRequest) (*FuturesCandlesResponse, error), exp *FuturesCandlesResponse) {
-	t.Helper()
-	t.Run("names its own rate limit", func(t *testing.T) {
-		t.Parallel()
-		const query = "end=1792821600&interval=Min60&start=1792800000"
-		ex := testExchangeFor(t, futuresHandler(t, futuresRoute{method: http.MethodGet, path: path, query: query, data: recordedData(t, "/api/v1/"+path, query)}), liveUnavailable)
-		request.WithLimiter(request.RateLimitDefinitions{epl: rateLimits[epl]})(ex.Requester)
-		start, end := futuresWindow()
-		result, err := get(ex, t.Context(), &FuturesCandlesRequest{Symbol: futuresTradablePair, Interval: kline.OneHour, StartTime: start, EndTime: end})
-		require.NoError(t, err, "the candle request must name its own rate limit")
-		assert.Equal(t, exp, result, "the recorded candles should be decoded")
-	})
-}
-
 func TestGetFuturesIndexPriceCandles(t *testing.T) {
 	t.Parallel()
 	// The venue sends index price candles with zero volumes, and its real prices as each close
@@ -1294,7 +1292,6 @@ func TestGetFuturesIndexPriceCandles(t *testing.T) {
 		return e.GetFuturesIndexPriceCandles(t.Context(), r)
 	}, exp)
 	testFuturesCandleQueries(t, "contract/kline/index_price/", (*Exchange).GetFuturesIndexPriceCandles)
-	testFuturesCandleRateLimit(t, "contract/kline/index_price/BTC_USDT", futuresIndexPriceCandlesEPL, (*Exchange).GetFuturesIndexPriceCandles, exp)
 }
 
 func TestGetFuturesFairPriceCandles(t *testing.T) {
@@ -1319,7 +1316,6 @@ func TestGetFuturesFairPriceCandles(t *testing.T) {
 		return e.GetFuturesFairPriceCandles(t.Context(), r)
 	}, exp)
 	testFuturesCandleQueries(t, "contract/kline/fair_price/", (*Exchange).GetFuturesFairPriceCandles)
-	testFuturesCandleRateLimit(t, "contract/kline/fair_price/BTC_USDT", futuresFairPriceCandlesEPL, (*Exchange).GetFuturesFairPriceCandles, exp)
 }
 
 func Test_getFuturesCandles(t *testing.T) {
@@ -1369,7 +1365,6 @@ func Test_getFuturesCandles(t *testing.T) {
 				`"realOpen":[2370],"realClose":[2371],"realHigh":[2372],"realLow":[2369]}`
 			ethUSDT := currency.NewPairWithDelimiter("ETH", "USDT", currency.UnderscoreDelimiter)
 			ex := testExchangeFor(t, futuresHandler(t, futuresRoute{method: http.MethodGet, path: "contract/kline/fair_price/ETH_USDT", query: tc.query, data: reply}), liveUnavailable)
-			request.WithLimiter(request.RateLimitDefinitions{futuresFairPriceCandlesEPL: rateLimits[futuresFairPriceCandlesEPL]})(ex.Requester)
 			result, err := ex.getFuturesCandles(t.Context(), futuresFairPriceCandlesEPL, "contract/kline/fair_price/", &FuturesCandlesRequest{Symbol: ethUSDT, Interval: kline.OneHour, StartTime: tc.start, EndTime: tc.end})
 			require.NoError(t, err, "getFuturesCandles must not error")
 			exp := &FuturesCandlesResponse{
@@ -1746,6 +1741,13 @@ func TestGetFuturesFundingRateHistory(t *testing.T) {
 		"a page reply with a null rate list": {
 			data: `{"currentPage":7,"resultList":null}`,
 			exp:  &FuturesPageResponse[FuturesFundingRateHistoryResponse]{CurrentPage: 7},
+		},
+		// The rate is of the live reply for CISTOCK_USDT on 24 December 2026
+		"a page reply with a special dividend": {
+			data: `{"pageSize":2,"totalCount":102,"totalPage":51,"currentPage":1,"resultList":[{"symbol":"CISTOCK_USDT","fundingRate":-0.005847,"settleTime":1796259600000,"collectCycle":8,"fundingType":1}]}`,
+			exp: &FuturesPageResponse[FuturesFundingRateHistoryResponse]{PageSize: 2, TotalCount: 102, TotalPage: 51, CurrentPage: 1, ResultList: []FuturesFundingRateHistoryResponse{
+				{Symbol: "CISTOCK_USDT", FundingRate: -0.005847, SettleTime: types.Time(time.UnixMilli(1796259600000)), CollectCycleHours: 8, FundingType: 1},
+			}},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

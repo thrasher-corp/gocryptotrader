@@ -3,6 +3,7 @@ package mexc
 import (
 	"cmp"
 	"context"
+	"crypto/rand"
 	"errors"
 	"io"
 	"net/http"
@@ -315,7 +316,7 @@ func TestWebsocketDial(t *testing.T) { //nolint:tparallel // Other tests running
 		// keyed records, for each channel subscribed, whether each subscription went over a connection with a key
 		keyed := make(map[string][]bool)
 		var upgrader gws.Upgrader
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ex := newLocalVenueExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if strings.Contains(r.URL.Path, "userDataStream") {
 				mu.Lock()
 				if r.Method == http.MethodPost {
@@ -351,20 +352,6 @@ func TestWebsocketDial(t *testing.T) { //nolint:tparallel // Other tests running
 				}
 			}()
 		}))
-		t.Cleanup(srv.Close)
-
-		ex := new(Exchange)
-		require.NoError(t, testexch.Setup(ex), "Setup must not error")
-		ex.Name = testExchangeName(t)
-		sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: testCredentialKey, Secret: testCredentialSecret})
-		ex.SkipAuthCheck = true
-		// The limiters are shared by every instance and the server is local, so a test exchange does not draw on the
-		// budget the other tests wait on
-		require.NoError(t, ex.Requester.DisableRateLimiter(), "DisableRateLimiter must not error")
-		require.NoError(t, ex.SetHTTPClient(srv.Client()), "SetHTTPClient must not error")
-		require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestSpot.String(), srv.URL), "SetRunningURL must not error")
-		ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
-		require.NoError(t, ex.Websocket.SetAllConnectionURLs("ws"+strings.TrimPrefix(srv.URL, "http")), "SetAllConnectionURLs must not error")
 		ex.Features.Subscriptions = subscription.List{
 			{Enabled: true, Asset: asset.Spot, Channel: channelMiniTickerV3},
 			{Enabled: true, Asset: asset.Spot, Channel: subscription.MyOrdersChannel, Authenticated: true},
@@ -372,13 +359,6 @@ func TestWebsocketDial(t *testing.T) { //nolint:tparallel // Other tests running
 			{Enabled: true, Asset: asset.Spot, Channel: subscription.MyTradesChannel},
 			{Enabled: true, Asset: asset.Spot, Channel: subscription.MyAccountChannel},
 		}
-		// Registered before the connect, or one that fails can leave the connection monitor redialling the closed venue
-		t.Cleanup(func() {
-			if ex.Websocket.IsConnected() {
-				shutDownWebsocket(t, ex)
-			}
-			assert.NoError(t, ex.Websocket.Disable(), "Disable should not error")
-		})
 		require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
 
 		want := map[string][]bool{
@@ -410,7 +390,7 @@ func TestWebsocketDial(t *testing.T) { //nolint:tparallel // Other tests running
 		t.Parallel()
 		var minted atomic.Int64
 		var upgrader gws.Upgrader
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ex := newLocalVenueExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if strings.Contains(r.URL.Path, "userDataStream") {
 				if r.Method == http.MethodPost {
 					minted.Add(1)
@@ -435,26 +415,10 @@ func TestWebsocketDial(t *testing.T) { //nolint:tparallel // Other tests running
 				}
 			}()
 		}))
-		t.Cleanup(srv.Close)
-
-		ex := new(Exchange)
-		require.NoError(t, testexch.Setup(ex), "Setup must not error")
-		ex.Name = testExchangeName(t)
-		sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: testCredentialKey, Secret: testCredentialSecret})
-		ex.SkipAuthCheck = true
-		// The limiters are shared by every instance and the server is local, so a test exchange does not draw on the
-		// budget the other tests wait on
-		require.NoError(t, ex.Requester.DisableRateLimiter(), "DisableRateLimiter must not error")
-		require.NoError(t, ex.SetHTTPClient(srv.Client()), "SetHTTPClient must not error")
-		require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestSpot.String(), srv.URL), "SetRunningURL must not error")
-		ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
-		require.NoError(t, ex.Websocket.SetAllConnectionURLs("ws"+strings.TrimPrefix(srv.URL, "http")), "SetAllConnectionURLs must not error")
 		ex.Features.Subscriptions = subscription.List{
 			{Enabled: true, Asset: asset.Spot, Channel: channelMiniTickerV3},
 			{Enabled: true, Asset: asset.Spot, Channel: subscription.MyOrdersChannel, Authenticated: true},
 		}
-		// The failed Connect below starts the connection monitor, which retries until the websocket is disabled
-		t.Cleanup(func() { assert.NoError(t, ex.Websocket.Disable(), "Disable should not error") })
 		require.Error(t, ex.Websocket.Connect(t.Context()), "Connect must fail when the venue refuses the public connection")
 		assert.Zero(t, minted.Load(), "no listen key should be minted when a public connection fails")
 	})
@@ -463,11 +427,10 @@ func TestWebsocketDial(t *testing.T) { //nolint:tparallel // Other tests running
 	// 30 seconds, which the manager answers by reconnecting every connection
 	t.Run("private connection not dialled while no listen key can be minted", func(t *testing.T) {
 		t.Parallel()
-		var listenKeyRequests atomic.Int64
-		ex := newSignedTestExchange(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			listenKeyRequests.Add(1)
+		handler, listenKeyRequests := countRequests(func(w http.ResponseWriter, _ *http.Request) {
 			http.Error(w, `{"code":700003,"msg":"listen key limit reached"}`, http.StatusBadRequest)
-		}))
+		})
+		ex := newSignedTestExchange(t, handler)
 		ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
 		first, second := &listenKeyTestConn{url: "wss://private"}, &listenKeyTestConn{url: "wss://private"}
 		err := ex.wsDial(t.Context(), first, true)
@@ -482,7 +445,7 @@ func TestWebsocketDial(t *testing.T) { //nolint:tparallel // Other tests running
 			assert.Zero(t, conn.dials.Load(), "the private connection should not be dialled")
 			assert.Equal(t, "wss://private", conn.url, "the private connection's URL should be left as it was")
 		}
-		assert.Equal(t, int64(2), listenKeyRequests.Load(), "each dial should ask for a listen key")
+		assert.EqualValues(t, 2, listenKeyRequests.Load(), "each dial should ask for a listen key")
 		assert.True(t, ex.Websocket.CanUseAuthenticatedEndpoints(), "the authenticated websocket should stay usable, as the private futures channels log in with the API key")
 	})
 
@@ -737,14 +700,22 @@ func holdUntilClientGivesUp(t *testing.T, w http.ResponseWriter, r *http.Request
 	assert.Truef(t, time.Now().Before(deadline), "the client should give up on a held request within %s", localVenueWait)
 }
 
-// newListenKeyVenueExchange returns an exchange with credentials whose REST and websocket endpoints are a local
-// listenKeyVenue, its listen key requests answered by listenKeys. The futures REST URL is the venue's /futures path, so
-// that a request the venue records shows which REST URL it was sent to. The websocket is shut down and disabled once
-// the test ends
-func newListenKeyVenueExchange(t *testing.T, listenKeys http.HandlerFunc) (*Exchange, *listenKeyVenue) {
+// newLocalVenueExchange returns an exchange with credentials whose REST and websocket endpoints are a local server answered
+// by venue, the futures REST ones under its /futures path, so that a request shows which REST URL it was sent to. The
+// websocket is shut down and disabled once the test ends, or a connection monitor, which a failed connect starts too, would
+// go on redialling the closed server
+func newLocalVenueExchange(t *testing.T, venue http.Handler) *Exchange {
 	t.Helper()
-	venue := &listenKeyVenue{listenKeys: listenKeys}
-	srv := httptest.NewServer(venue)
+	// Another process still redialling a closed server of its own reaches this one if both were given the same port, so the
+	// exchange dials a path nobody else knows
+	websocketPath := "/" + rand.Text()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if gws.IsWebSocketUpgrade(r) && r.URL.Path != websocketPath {
+			http.NotFound(w, r)
+			return
+		}
+		venue.ServeHTTP(w, r)
+	}))
 	t.Cleanup(srv.Close)
 	ex := new(Exchange)
 	require.NoError(t, testexch.Setup(ex), "Setup must not error")
@@ -758,15 +729,22 @@ func newListenKeyVenueExchange(t *testing.T, listenKeys http.HandlerFunc) (*Exch
 	require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestSpot.String(), srv.URL), "SetRunningURL must not error")
 	require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestFutures.String(), srv.URL+"/futures"), "SetRunningURL must not error")
 	ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
-	require.NoError(t, ex.Websocket.SetAllConnectionURLs("ws"+strings.TrimPrefix(srv.URL, "http")), "SetAllConnectionURLs must not error")
+	require.NoError(t, ex.Websocket.SetAllConnectionURLs("ws"+strings.TrimPrefix(srv.URL, "http")+websocketPath), "SetAllConnectionURLs must not error")
 	t.Cleanup(func() {
 		if ex.Websocket.IsConnected() {
 			shutDownWebsocket(t, ex)
 		}
-		// Disabled too, or the connection monitor goes on redialling the closed venue after the test
 		assert.NoError(t, ex.Websocket.Disable(), "Disable should not error")
 	})
-	return ex, venue
+	return ex
+}
+
+// newListenKeyVenueExchange returns an exchange from newLocalVenueExchange on a listenKeyVenue, its listen key requests
+// answered by listenKeys
+func newListenKeyVenueExchange(t *testing.T, listenKeys http.HandlerFunc) (*Exchange, *listenKeyVenue) {
+	t.Helper()
+	venue := &listenKeyVenue{listenKeys: listenKeys}
+	return newLocalVenueExchange(t, venue), venue
 }
 
 // shutDownWebsocket shuts an exchange's websocket down, waiting localVenueWait at most, so that a goroutine missing the
@@ -1401,11 +1379,10 @@ func TestGeneratePrivateSubscriptions(t *testing.T) { //nolint:tparallel // Othe
 	// A key minted for no private channel would never be dialled with
 	t.Run("no listen key minted for a connect without private channels", func(t *testing.T) {
 		t.Parallel()
-		var listenKeyRequests atomic.Int64
-		ex, venue := newListenKeyVenueExchange(t, func(w http.ResponseWriter, _ *http.Request) {
-			listenKeyRequests.Add(1)
+		handler, listenKeyRequests := countRequests(func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = w.Write([]byte(`{"listenKey":"key-minted"}`))
 		})
+		ex, venue := newListenKeyVenueExchange(t, handler)
 		ex.Features.Subscriptions = subscription.List{{Enabled: true, Asset: asset.Spot, Channel: channelMiniTickerV3}}
 		require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
 		assert.Equal(t, []string{""}, venue.dialled(), "only the public connection should be dialled")
