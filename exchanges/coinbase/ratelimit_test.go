@@ -13,6 +13,14 @@ import (
 	"golang.org/x/time/rate"
 )
 
+// liftRateLimits has each of an exchange's rate limits admit every request at once, for an exchange connected to a mock
+// websocket, which has no limits to keep to
+func liftRateLimits(ex *Exchange) {
+	for epl := range ex.rateLimits {
+		ex.rateLimits[epl] = request.NewRateLimitWithWeight(0, 0, 1)
+	}
+}
+
 // newCountingRateLimit returns a rate limit that admits more requests at once than a test sends, so a request taking it
 // too often fails its count rather than waits, and a func returning how many requests it has admitted
 func newCountingRateLimit() (limit *request.RateLimiterWithWeight, admitted func() int) {

@@ -244,21 +244,11 @@ func requestsWhileTestExchangesRecord(t *testing.T, tests map[string]func(*testi
 	return sent
 }
 
-// captureServer is the URL of a server answering with testdata/http.json's responses, as the one every mock exchange
-// shares does, and the client for it, whose transport captureTestRequests wraps
-type captureServer struct {
-	url    string
-	client *http.Client
-}
-
-// startCaptureServer starts the captureServer on first use. The exchanges whose requests a test captures need a server
-// of their own, as the client for the shared one is installed in each exchange, where a test cannot wrap it
-var startCaptureServer = sync.OnceValues(func() (*captureServer, error) {
-	server, err := mock.NewVCRServer("testdata/http.json")
-	if err != nil {
-		return nil, err
-	}
-	return &captureServer{url: server.URL, client: server.Client()}, nil
+// startCaptureServer starts, on first use, a server answering with testdata/http.json's responses, whose client's
+// transport captureTestRequests wraps. The exchanges whose requests a test captures need a server of their own, as the
+// client for the shared one is installed in each exchange, where a test cannot wrap it
+var startCaptureServer = sync.OnceValues(func() (*httptest.Server, error) {
+	return mock.NewVCRServer("testdata/http.json")
 })
 
 // captureTransport keeps each request it sends on to next as "METHOD /path?query", so a case can check it sent the
@@ -300,13 +290,13 @@ func captureTestRequests(t *testing.T, ex *Exchange) func() []string {
 	t.Helper()
 	server, err := startCaptureServer()
 	require.NoError(t, err, "the capture server must start")
-	transport := &captureTransport{next: server.client.Transport}
+	transport := &captureTransport{next: server.Client().Transport}
 	if refuse := recordingTestExchanges.Load(); refuse != nil {
 		transport.next = *refuse
 	}
 	require.NoError(t, ex.SetHTTPClient(&http.Client{Transport: transport}), "SetHTTPClient must not error")
 	for ep := range ex.API.Endpoints.GetURLMap() {
-		require.NoErrorf(t, ex.API.Endpoints.SetRunningURL(ep, server.url), "SetRunningURL must not error for %s", ep)
+		require.NoErrorf(t, ex.API.Endpoints.SetRunningURL(ep, server.URL), "SetRunningURL must not error for %s", ep)
 	}
 	return transport.requests
 }
@@ -451,8 +441,8 @@ func newUnauthenticatedDerivativesWebsocketTestExchange(t *testing.T) (*Exchange
 }
 
 // connectDerivativesWebsocketTestExchange connects a new mock exchange's websocket to a new mock of the gateway's
-// websocket, authenticating when authenticated is set, with any rate limits given in place of its own. The websocket is
-// disabled and shut down when the test ends, so its connection monitor does not redial the closed mock
+// websocket, authenticating when authenticated is set, with any rate limits given in place of its own, which are lifted.
+// The websocket is disabled and shut down when the test ends, so its connection monitor does not redial the closed mock
 func connectDerivativesWebsocketTestExchange(t *testing.T, authenticated bool, limits request.RateLimitDefinitions) (*Exchange, *derivativesVenue) {
 	t.Helper()
 	venue := new(derivativesVenue)
@@ -471,6 +461,7 @@ func connectDerivativesWebsocketTestExchange(t *testing.T, authenticated bool, l
 	// The exchange dials with its own dialer, which reaches a listener but not the in-memory network
 	server.Start()
 	ex := newTestExchange(t)
+	liftRateLimits(ex)
 	maps.Copy(ex.rateLimits, limits)
 	for ep := range connections {
 		require.NoErrorf(t, ex.API.Endpoints.SetRunningURL(ep.String(), "ws"+strings.TrimPrefix(server.URL, "http")+"/"+ep.String()), "SetRunningURL must not error for %s", ep)

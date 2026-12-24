@@ -33,7 +33,7 @@ const (
 )
 
 var (
-	errUnknownProductType = errors.New("unknown product type")
+	errUnknownProductType = fmt.Errorf("%w: unknown product type", asset.ErrNotSupported)
 	errUnknownTimeInForce = errors.New("unknown time in force")
 )
 

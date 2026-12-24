@@ -860,6 +860,34 @@ func TestWebsocketDerivativesScheduleReauthentication(t *testing.T) {
 			assert.Equal(t, 2, refused.sent(), "a failed renewal should be tried again after the retry interval")
 		})
 	})
+
+	t.Run("retries a failed renewal only while more than the retry interval is left", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name     string
+			left     time.Duration
+			renewals int
+		}{
+			{"the interval left", derivativesReauthenticateRetry, 1},
+			{"a nanosecond more left", derivativesReauthenticateRetry + time.Nanosecond, 2},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				ex := newWebsocketTestExchange(t)
+				synctest.Test(t, func(t *testing.T) {
+					// The bubble's clock starts on a whole second, where an expiry timed from a truncated one would go unnoticed
+					time.Sleep(time.Nanosecond)
+					refused := &reauthConnection{err: errors.New("refused"), connected: true}
+					// A session of about a minute is renewed halfway through
+					ex.wsDerivativesScheduleReauthentication(t.Context(), refused, ex.derivativesSessions.authenticated(refused, testAPIKey), 2*tc.left)
+					time.Sleep(2 * tc.left)
+					synctest.Wait()
+					assert.Equal(t, tc.renewals, refused.sent(), "a failed renewal should be tried again only with more than the retry interval left")
+					assert.Equal(t, 1, refused.closes(), "a connection should be closed once its session's last renewal fails")
+				})
+			})
+		}
+	})
 }
 
 func TestWebsocketDerivativesSendAuth(t *testing.T) {
@@ -948,6 +976,8 @@ func TestWebsocketDerivativesSendAuth(t *testing.T) {
 				t.Parallel()
 				ex := newWebsocketTestExchange(t)
 				synctest.Test(t, func(t *testing.T) {
+					// The bubble's clock starts on a whole second, where a renewal timed from a truncated one would go unnoticed
+					time.Sleep(time.Nanosecond)
 					conn := &reauthConnection{result: json.RawMessage(`{"access_token":"t","expires_in":` + tc.expiresIn + `}`), connected: true}
 					require.NoError(t, ex.wsDerivativesSendAuth(t.Context(), conn), "the connection's authentication must succeed")
 					// From here on the connection refuses requests, so a renewal due too soon is retried until the session

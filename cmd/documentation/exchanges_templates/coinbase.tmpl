@@ -114,9 +114,11 @@ with a JWT and renews its session.
   its size, as the user channel reports it. The gateway's
   include the isolated margin subaccounts' orders. Its history and an order's trades come from both its recent store,
   which keeps orders for 30 minutes and trades for a day, and its historical store, which indexes them after a short
-  delay. The gateway reports an order's state until 30 minutes after it closes, so `GetOrderInfo` finds an older order
-  in its pair's history, a page at a time. Where the EU's strong customer authentication answers an order or fill list
-  with a proof token challenge, which only the account holder can meet, the list reports an error rather than no orders.
+  delay. `GetOrderInfo` returns an order with its own pair and asset, not those given: the asset only picks whether
+  Advanced Trade or the gateway is asked, Advanced Trade when it is unset or all. The gateway reports an order's state
+  until 30 minutes after it closes, so an older order is found in the order history, a page at a time, given its own
+  asset and its own pair or none. Where the EU's strong customer authentication answers an order or fill list with a
+  proof token challenge, which only the account holder can meet, the list reports an error rather than no orders.
 
 ### Derivatives
 

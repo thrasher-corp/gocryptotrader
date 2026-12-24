@@ -2556,6 +2556,8 @@ func TestAdvancedTradeOrderSizesPrune(t *testing.T) {
 			t.Parallel()
 			// The bubble's clock stands still, so a size is exactly as old as it is recorded
 			synctest.Test(t, func(t *testing.T) {
+				// It starts on a whole second, where a time truncated to one would go unnoticed
+				time.Sleep(time.Nanosecond)
 				now := time.Now()
 				sizes := advancedTradeOrderSizes{
 					sizes: map[string]advancedTradeOrderSize{
@@ -3397,8 +3399,14 @@ func TestProductTypeAsset(t *testing.T) {
 			assert.Equalf(t, exp, a, "productTypeAsset should return the asset of %s", productType)
 		})
 	}
-	_, err := productTypeAsset(ProductTypeEquity)
-	assert.ErrorIs(t, err, errUnknownProductType, "productTypeAsset should error for a product type without an asset")
+	for _, productType := range []string{ProductTypeEquity, "UNKNOWN_PRODUCT_TYPE", ""} {
+		t.Run(subtestName(productType), func(t *testing.T) {
+			t.Parallel()
+			_, err := productTypeAsset(productType)
+			assert.ErrorIsf(t, err, errUnknownProductType, "productTypeAsset should error for product type %q, which has no asset", productType)
+			assert.ErrorIsf(t, err, asset.ErrNotSupported, "productTypeAsset should report the asset of product type %q unsupported", productType)
+		})
+	}
 }
 
 func TestStandardOrderType(t *testing.T) {
@@ -4676,10 +4684,10 @@ func (v *advancedTradeVenue) allRequests() []WebsocketWireRequest {
 // until refused or disconnected stops there and fails its test rather than running until go test's timeout
 const advancedTradeVenueRequestLimit = 100
 
-// serveAdvancedTradeVenue starts a server for a mock venue and checks in the test's cleanup that the venue received no
-// more requests than its limit, as the venue refuses one past it on the server's goroutine, which may run after the
-// test has ended
-func serveAdvancedTradeVenue(t *testing.T, venue *advancedTradeVenue) *httptest.Server {
+// useAdvancedTradeVenue points every websocket connection of an exchange at a new server of a mock venue and lifts the
+// exchange's rate limits. The test's cleanup checks that the venue received no more requests than its limit, as the
+// venue refuses one past it on the server's goroutine, which may run after the test has ended
+func useAdvancedTradeVenue(t *testing.T, ex *Exchange, venue *advancedTradeVenue) {
 	t.Helper()
 	// Registered before the exchange's cleanup, so it runs once the exchange has stopped sending
 	t.Cleanup(func() {
@@ -4688,7 +4696,8 @@ func serveAdvancedTradeVenue(t *testing.T, venue *advancedTradeVenue) *httptest.
 	server := httptest.NewTestServer(t, mockws.CurryWsMockUpgrader(t, venue.upgrader()))
 	// The exchange dials with its own dialer, which reaches a listener but not the in-memory network
 	server.Start()
-	return server
+	liftRateLimits(ex)
+	require.NoError(t, ex.Websocket.SetAllConnectionURLs("ws"+strings.TrimPrefix(server.URL, "http")), "SetAllConnectionURLs must not error")
 }
 
 // upgrader returns the handler of a connection to the mock, which keeps each connection's subscriptions; past
@@ -4806,12 +4815,11 @@ func (v *advancedTradeVenue) upgrader() func(testing.TB, []byte, *gws.Conn) erro
 // with the subscriptions given; the gateway assets have no pairs, so its connections carry nothing
 func connectAdvancedTradeTestExchange(t *testing.T, venue *advancedTradeVenue, subs subscription.List) (*Exchange, error) {
 	t.Helper()
-	server := serveAdvancedTradeVenue(t, venue)
 	ex := newWebsocketTestExchange(t)
 	for _, a := range []asset.Item{asset.USDCMarginedFutures, asset.CoinMarginedFutures} {
 		require.NoErrorf(t, ex.CurrencyPairs.StorePairs(a, nil, true), "StorePairs must not error for %s", a)
 	}
-	require.NoError(t, ex.Websocket.SetAllConnectionURLs("ws"+strings.TrimPrefix(server.URL, "http")), "SetAllConnectionURLs must not error")
+	useAdvancedTradeVenue(t, ex, venue)
 	ex.Features.Subscriptions = subs
 	ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
 	err := ex.Websocket.Connect(t.Context())
@@ -4824,11 +4832,11 @@ func TestWebsocketConnect(t *testing.T) {
 	t.Run("connects to Advanced Trade", func(t *testing.T) {
 		t.Parallel()
 		ex := newWebsocketTestExchange(t)
+		if mockTests {
+			useAdvancedTradeVenue(t, ex, new(advancedTradeVenue))
+		}
 		conn, err := ex.Websocket.CreateTestConnection(websocketMarketDataConnection)
 		require.NoError(t, err, "CreateTestConnection must not error")
-		if mockTests {
-			conn.SetURL("ws" + strings.TrimPrefix(serveAdvancedTradeVenue(t, new(advancedTradeVenue)).URL, "http"))
-		}
 		require.NoError(t, ex.wsConnect(t.Context(), conn), "wsConnect must not error")
 		assert.True(t, isConnected(conn), "wsConnect should connect the connection")
 		assert.NoError(t, conn.Shutdown(), "Shutdown should not error")
@@ -4985,7 +4993,7 @@ func TestWebsocketUnsubscribe(t *testing.T) {
 		t.Parallel()
 		ex := newWebsocketTestExchange(t)
 		if mockTests {
-			require.NoError(t, ex.Websocket.SetAllConnectionURLs("ws"+strings.TrimPrefix(serveAdvancedTradeVenue(t, new(advancedTradeVenue)).URL, "http")), "SetAllConnectionURLs must not error")
+			useAdvancedTradeVenue(t, ex, new(advancedTradeVenue))
 		}
 		ex.Features.Subscriptions = subscription.List{{Enabled: true, Asset: asset.Spot, Channel: subscription.TickerChannel, Pairs: currency.Pairs{currency.NewBTCUSD()}}}
 		t.Cleanup(func() { stopWebsocketTestExchange(t, ex) })
@@ -5203,13 +5211,12 @@ func TestWebsocketRequestTimeoutReconnects(t *testing.T) { //nolint:tparallel //
 	t.Parallel()
 	// The level2 confirmation arrives once the request has timed out, and would be taken for the next request's
 	venue := &advancedTradeVenue{delayOnce: map[string]time.Duration{wsChannelLevel2: 3 * time.Second}}
-	server := serveAdvancedTradeVenue(t, venue)
 	ex := newWebsocketTestExchange(t)
 	exchCfg := *ex.Config
 	exchCfg.WebsocketResponseMaxLimit = time.Second
 	ex.Websocket = sharedtestvalues.NewTestWebsocket()
 	require.NoError(t, ex.setupWebsocket(&exchCfg), "setupWebsocket must not error")
-	require.NoError(t, ex.Websocket.SetAllConnectionURLs("ws"+strings.TrimPrefix(server.URL, "http")), "SetAllConnectionURLs must not error")
+	useAdvancedTradeVenue(t, ex, venue)
 	for _, a := range []asset.Item{asset.Futures, asset.USDCMarginedFutures, asset.CoinMarginedFutures} {
 		require.NoErrorf(t, ex.CurrencyPairs.StorePairs(a, nil, true), "StorePairs must not error for %s", a)
 	}

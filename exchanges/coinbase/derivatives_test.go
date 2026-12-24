@@ -1314,6 +1314,8 @@ func TestDerivativesAccessTokenGet(t *testing.T) {
 	t.Run("returns a token until the refresh margin before it expires", func(t *testing.T) {
 		t.Parallel()
 		synctest.Test(t, func(t *testing.T) {
+			// The bubble's clock starts on a whole second, where a time truncated to one would go unnoticed
+			time.Sleep(time.Nanosecond)
 			var tokens derivativesAccessToken
 			tokens.set("key", "token", time.Now().Add(time.Hour))
 			time.Sleep(time.Hour - derivativesTokenRefreshMargin)

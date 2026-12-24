@@ -5611,7 +5611,7 @@ func TestDerivativesOrderHistory(t *testing.T) {
 	historyOrder := func(id, instrument, state string, created, updated time.Duration, isolated bool) string {
 		return `{"order_id":"` + id + `","order_state":"` + state + `","order_type":"limit","time_in_force":"good_til_cancelled","instrument_name":"` + instrument +
 			`","direction":"buy","price":80000,"amount":0.001,"creation_timestamp":` + at(created) + `,"last_update_timestamp":` + at(updated) +
-			`,"isolated":` + strconv.FormatBool(isolated) + `}`
+			flagIfTrue("isolated", isolated) + `}`
 	}
 	ex, sent := newDerivativesMethodServer(t, func(req receivedJSONRPC) string {
 		historical := strings.Contains(string(req.Params), `"historical":true`)
@@ -5741,10 +5741,16 @@ func historyPage(continuation string, historical bool) string {
 	if continuation != "" {
 		params = `,"continuation":"` + continuation + `"`
 	}
-	if historical {
-		params += `,"historical":true`
+	return params + flagIfTrue("historical", historical)
+}
+
+// flagIfTrue returns a flag to follow a gateway message's other fields, or nothing when it is false, as the gateway
+// sends an order's isolated and quote flags only when they are true
+func flagIfTrue(name string, value bool) string {
+	if value {
+		return `,"` + name + `":true`
 	}
-	return params
+	return ""
 }
 
 // historyOf returns a page of filled orders of the BTC USDC perpetual, each last updated the given minutes after
@@ -7860,11 +7866,7 @@ func TestCancelAllOrders(t *testing.T) { //nolint:tparallel // the live case run
 								expStatus[ids[i]] = order.Cancelled.String()
 							}
 							if isDerivativesAsset(tc.a) {
-								var isolated string
-								if o.isolated {
-									isolated = `,"isolated":true`
-								}
-								cancels = append(cancels, `private/cancel {"order_id":"`+ids[i]+`"`+isolated+`}`)
+								cancels = append(cancels, `private/cancel {"order_id":"`+ids[i]+`"`+flagIfTrue("isolated", o.isolated)+`}`)
 							}
 						}
 						var mu sync.Mutex
@@ -8587,8 +8589,10 @@ func TestGetOrderInfo(t *testing.T) {
 			assert.Positive(t, got.Amount, "GetOrderInfo should return the order's amount")
 			assert.False(t, got.Date.IsZero(), "GetOrderInfo should return the order's creation time")
 		}
-		_, err = ex.GetOrderInfo(t.Context(), orderID, testETHUSD, asset.Spot)
-		assert.ErrorIs(t, err, order.ErrOrderNotFound, "GetOrderInfo should not return an order of another pair")
+		got, err = ex.GetOrderInfo(t.Context(), orderID, testETHUSD, asset.Futures)
+		require.NoError(t, err, "GetOrderInfo must find an order by its ID, given another pair or asset")
+		assert.Equal(t, currency.NewBTCUSD(), got.Pair, "GetOrderInfo should return the order with its own pair")
+		assert.Equal(t, asset.Spot, got.AssetType, "GetOrderInfo should return the order with its own asset")
 	})
 	t.Run("returns a gateway order", func(t *testing.T) {
 		t.Parallel()
@@ -8641,6 +8645,11 @@ func TestGetOrderInfo(t *testing.T) {
 			assert.False(t, got.Date.IsZero(), "GetOrderInfo should return the order's creation time")
 		}
 	})
+	// market is the pair and asset an order has, or is looked up with
+	type market struct {
+		pair currency.Pair
+		a    asset.Item
+	}
 	t.Run("refuses orders Coinbase does not know", func(t *testing.T) {
 		t.Parallel()
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, ex, mockTests)
@@ -8659,16 +8668,20 @@ func TestGetOrderInfo(t *testing.T) {
 				return derivativesTradingOrderNotFound
 			})
 		}
-		_, err := spotEx.GetOrderInfo(t.Context(), testUnknownOrderID, currency.NewBTCUSD(), asset.Spot)
-		assert.ErrorIs(t, err, order.ErrOrderNotFound, "GetOrderInfo should report a spot order Coinbase does not know")
-		assert.EqualError(t, err, "order not found: authenticated request failed: NOT_FOUND: order with this orderID was not found", "GetOrderInfo should report Coinbase's refusal of the spot order")
+		// An unset asset, or all, asks Advanced Trade alone, even with a gateway instrument's pair
+		advancedTrade := []market{{currency.NewBTCUSD(), asset.Spot}, {testFuturesPair, asset.Futures}, {testUSDCPerpetual, asset.Empty}, {testUSDCPerpetual, asset.All}, {currency.EMPTYPAIR, asset.All}}
+		for _, given := range advancedTrade {
+			_, err := spotEx.GetOrderInfo(t.Context(), testUnknownOrderID, given.pair, given.a)
+			assert.ErrorIsf(t, err, order.ErrOrderNotFound, "GetOrderInfo should report an order Advanced Trade does not know, given pair %q and asset %q", given.pair, given.a)
+			assert.EqualErrorf(t, err, "order not found: authenticated request failed: NOT_FOUND: order with this orderID was not found", "GetOrderInfo should report Coinbase's refusal, given pair %q and asset %q", given.pair, given.a)
+		}
 		// The gateway's refusals give way to a search of the order history, which finds no order rather than refusing one
-		_, err = gatewayEx.GetOrderInfo(t.Context(), derivativesTradingUnknownOrderID, testUSDCPerpetual, asset.USDCMarginedFutures)
+		_, err := gatewayEx.GetOrderInfo(t.Context(), derivativesTradingUnknownOrderID, testUSDCPerpetual, asset.USDCMarginedFutures)
 		assert.ErrorIs(t, err, order.ErrOrderNotFound, "GetOrderInfo should report a gateway order the gateway does not know")
 		_, refused := errors.AsType[*DerivativesError](err)
 		assert.False(t, refused, "GetOrderInfo should report the history search finding no order rather than the gateway's refusals")
 		if mockTests {
-			assert.Equal(t, []string{"GET /api/v3/brokerage/orders/historical/" + testUnknownOrderID}, spotSent(), "GetOrderInfo should read the spot order alone")
+			assert.Equal(t, slices.Repeat([]string{"GET /api/v3/brokerage/orders/historical/" + testUnknownOrderID}, len(advancedTrade)), spotSent(), "GetOrderInfo should ask Advanced Trade for the order, and nothing else")
 			exp := []string{
 				`private/get_order_state {"order_id":"1"}`,
 				`private/get_order_state {"order_id":"1","isolated":true}`,
@@ -8677,6 +8690,32 @@ func TestGetOrderInfo(t *testing.T) {
 				historyByInstrument("BTC_USDC-PERPETUAL", "", true),
 			}
 			assert.Equal(t, exp, describedRequests(gatewaySent()), "GetOrderInfo should look the gateway order up in each scope, then in the instrument's recent and historical order history")
+		}
+	})
+	t.Run("returns an order with its own pair and asset, not those given", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests || ex.HTTPRecording {
+			t.Skip("the orders are the mock's, not the account's")
+		}
+		spot, usdcMargined := market{currency.NewBTCUSD(), asset.Spot}, market{testUSDCPerpetual, asset.USDCMarginedFutures}
+		for _, tc := range []struct {
+			name, orderID string
+			own, given    market
+		}{
+			{"a spot order given another pair and US futures", testSandboxBracketedOrderID, spot, market{testFuturesPair, asset.Futures}},
+			{"a spot order given another pair and all assets", testSandboxBracketedOrderID, spot, market{testETHUSD, asset.All}},
+			{"a spot order given no pair or asset", testSandboxBracketedOrderID, spot, market{}},
+			{"a USDC margined order given another USDC margined pair", testWrapperDerivativesOrderID, usdcMargined, market{testETHUSDCPerpetual, asset.USDCMarginedFutures}},
+			{"a USDC margined order given a coin margined pair", testWrapperDerivativesOrderID, usdcMargined, market{testCoinPerpetual, asset.CoinMarginedFutures}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				exp, err := ex.GetOrderInfo(t.Context(), tc.orderID, tc.own.pair, tc.own.a)
+				require.NoError(t, err, "GetOrderInfo must not error given the order's own pair and asset")
+				got, err := ex.GetOrderInfo(t.Context(), tc.orderID, tc.given.pair, tc.given.a)
+				require.NoError(t, err, "GetOrderInfo must find an order by its ID, given another pair or asset")
+				assert.Equal(t, exp, got, "GetOrderInfo should return the same order given another pair or asset")
+			})
 		}
 	})
 	t.Run("leaves out a reversed fill", func(t *testing.T) {
@@ -8743,6 +8782,8 @@ func TestGetOrderInfo(t *testing.T) {
 		unsizedOrder := `{"order_id":"` + unsizedOrderID + `","product_id":"BIP-20DEC30-CDE","product_type":"FUTURE","side":"BUY","status":"FILLED","order_type":"LIMIT","time_in_force":"GOOD_UNTIL_CANCELLED","filled_size":"2","average_filled_price":"80000","filled_value":"1600","total_fees":"0.2","order_configuration":{"limit_limit_gtc":{"base_size":"2","limit_price":"80000"}}}`
 		unsizedFills := []string{futureFill(unsizedOrderID, "e5", "t5", "BIP-20DEC30-CDE", "80000", "2", LiquidityIndicatorTaker, "BUY")}
 		unsizedTrades := []order.TradeHistory{{Price: 80000, Amount: 2, Fee: 0.2, TID: "t5", Type: order.Limit, Side: order.Buy, Timestamp: tradeTime}}
+		// The same order's trade, valued at btcContract's contract size
+		sizedTrades := []order.TradeHistory{{Price: 80000, Amount: 2, Fee: 0.2, TID: "t5", Type: order.Limit, Side: order.Buy, Timestamp: tradeTime, Total: 80000 * 2 * 0.01}}
 		for _, tc := range []struct {
 			name    string
 			orderID string
@@ -8803,8 +8844,10 @@ func TestGetOrderInfo(t *testing.T) {
 				a:         asset.Futures,
 				product:   btcContract,
 				productID: "BIP-20DEC30-CDE",
-				want:      []order.TradeHistory{{Price: 80000, Amount: 2, Fee: 0.2, TID: "t5", Type: order.Limit, Side: order.Buy, Timestamp: tradeTime, Total: 80000 * 2 * 0.01}},
+				want:      sizedTrades,
 			},
+			{name: "a US futures contract's fill looked up as another pair's spot order, valued by the order's own product", orderID: unsizedOrderID, order: unsizedOrder, fills: unsizedFills, pair: testETHUSD, a: asset.Spot, product: btcContract, productID: "BIP-20DEC30-CDE", want: sizedTrades},
+			{name: "a US futures contract's fill looked up by another contract's pair, valued by the order's own product", orderID: unsizedOrderID, order: unsizedOrder, fills: unsizedFills, pair: currency.NewPairWithDelimiter("BIT", "30OCT26-CDE", currency.DashDelimiter), a: asset.Futures, product: btcContract, productID: "BIP-20DEC30-CDE", want: sizedTrades},
 			{
 				name:      "a US futures contract's fill looked up by its pair in another spelling, valued by the order's own product",
 				orderID:   unsizedOrderID,
@@ -8814,7 +8857,7 @@ func TestGetOrderInfo(t *testing.T) {
 				a:         asset.Futures,
 				product:   btcContract,
 				productID: "BIP-20DEC30-CDE",
-				want:      []order.TradeHistory{{Price: 80000, Amount: 2, Fee: 0.2, TID: "t5", Type: order.Limit, Side: order.Buy, Timestamp: tradeTime, Total: 80000 * 2 * 0.01}},
+				want:      sizedTrades,
 			},
 			{
 				name:      "a US futures contract's fill looked up by its pair in lower case, valued by the order's own product",
@@ -8825,7 +8868,7 @@ func TestGetOrderInfo(t *testing.T) {
 				a:         asset.Futures,
 				product:   btcContract,
 				productID: "BIP-20DEC30-CDE",
-				want:      []order.TradeHistory{{Price: 80000, Amount: 2, Fee: 0.2, TID: "t5", Type: order.Limit, Side: order.Buy, Timestamp: tradeTime, Total: 80000 * 2 * 0.01}},
+				want:      sizedTrades,
 			},
 			{
 				name:    "a filled quote-sized US futures market buy's fills, whose product is left unread",
@@ -8907,6 +8950,7 @@ func TestGetOrderInfo(t *testing.T) {
 					want[i].Exchange = ex.Name
 				}
 				assert.Equal(t, want, d.Trades, "GetOrderInfo should report each fill's trade and total")
+				assert.Contains(t, tc.order, `"product_id":"`+d.Pair.String()+`"`, "GetOrderInfo should return the order's own pair as Coinbase spells it")
 			})
 		}
 	})
@@ -8993,10 +9037,12 @@ func TestGetOrderInfo(t *testing.T) {
 		}{
 			{"order read", listed(ProductTypeSpot), fill, currency.NewBTCUSD(), asset.Spot, "order", request.ErrAuthRequestFailed, []string{"order"}},
 			{"order conversion", listed("UNKNOWN_PRODUCT_TYPE"), fill, currency.NewBTCUSD(), asset.Spot, "", errUnknownProductType, []string{"order"}},
+			// A product type that names no asset is not replaced by the asset given, or by what the product ID suggests
+			{"typeless spot order conversion", listed(""), fill, currency.NewBTCUSD(), asset.Spot, "", errUnknownProductType, []string{"order"}},
+			{"typeless US futures order conversion", strings.Replace(futureOrder, `"product_type":"FUTURE",`, "", 1), futureReversal, testFuturesPair, asset.Futures, "", errUnknownProductType, []string{"order"}},
+			{"equity order conversion", listed(ProductTypeEquity), fill, currency.NewBTCUSD(), asset.Spot, "", errUnknownProductType, []string{"order"}},
 			{"fills page", listed(ProductTypeSpot), fill, currency.NewBTCUSD(), asset.Spot, "fills page-2", request.ErrAuthRequestFailed, []string{"order", "fills", "fills page-2"}},
 			{"US futures fills page", futureOrder, futureReversal, testFuturesPair, asset.Futures, "fills page-2", request.ErrAuthRequestFailed, []string{"order", "fills", "fills page-2"}},
-			// A spot order looked up as a US futures order is valued as the spot order it is, then not found
-			{"asset check", listed(ProductTypeSpot), fill, currency.NewBTCUSD(), asset.Futures, "", order.ErrOrderNotFound, []string{"order", "fills", "fills page-2"}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
@@ -9292,10 +9338,12 @@ func TestGetOrderInfo(t *testing.T) {
 		for _, tc := range []struct {
 			name string
 			pair currency.Pair
+			a    asset.Item
 		}{
-			{"with its pair", testCoinPerpetual},
+			{"with its pair", testCoinPerpetual, asset.CoinMarginedFutures},
 			// GetOrderInfo looks a gateway order up by its ID, so a caller may leave the pair out
-			{"by its ID alone", currency.EMPTYPAIR},
+			{"by its ID alone", currency.EMPTYPAIR, asset.CoinMarginedFutures},
+			{"as another market's order", testUSDCPerpetual, asset.USDCMarginedFutures},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
@@ -9311,8 +9359,10 @@ func TestGetOrderInfo(t *testing.T) {
 					assert.Failf(t, "GetOrderInfo should read the order and its trades", "sent %s %s", req.Method, req.Params)
 					return `{"jsonrpc":"2.0","error":{"code":-32601,"message":"Method not found"}}`
 				})
-				d, err := ex.GetOrderInfo(t.Context(), "BTC-70", tc.pair, asset.CoinMarginedFutures)
+				d, err := ex.GetOrderInfo(t.Context(), "BTC-70", tc.pair, tc.a)
 				require.NoErrorf(t, err, "GetOrderInfo must not error for an inverse perpetual order looked up %s", tc.name)
+				assert.Equalf(t, testCoinPerpetual, d.Pair, "GetOrderInfo should return the order's own pair, looked up %s", tc.name)
+				assert.Equalf(t, asset.CoinMarginedFutures, d.AssetType, "GetOrderInfo should return the order's own asset, looked up %s", tc.name)
 				assert.Equalf(t, currency.BTC, d.FeeAsset, "GetOrderInfo should report the fee currency the order's trades charge, looked up %s", tc.name)
 				assert.Equalf(t, 0.0000000625, d.Fee, "GetOrderInfo should report the fee the order's trade charged, looked up %s", tc.name)
 				require.Lenf(t, d.Trades, 1, "GetOrderInfo must return the order's trade, looked up %s", tc.name)
@@ -9322,27 +9372,51 @@ func TestGetOrderInfo(t *testing.T) {
 	})
 	t.Run("finds a closed gateway order first on its history page", func(t *testing.T) {
 		t.Parallel()
-		closedOrder := func(id string) string {
-			return `{"order_id":"` + id + `","order_state":"filled","order_type":"limit","time_in_force":"good_til_cancelled","instrument_name":"BTC_USDC-PERPETUAL","direction":"buy","price":80000,"average_price":80000,"amount":0.001,"filled_amount":0.001,"creation_timestamp":1792281600000,"last_update_timestamp":1792281660000}`
+		usdcMargined, coinMargined := market{testUSDCPerpetual, asset.USDCMarginedFutures}, market{testCoinPerpetual, asset.CoinMarginedFutures}
+		for _, tc := range []struct {
+			name       string
+			own        market
+			given      currency.Pair
+			history    string
+			marginType margin.Type
+		}{
+			{"a USDC margined order given its pair", usdcMargined, testUSDCPerpetual, historyByInstrument("BTC_USDC-PERPETUAL", "", true), margin.Multi},
+			{"a USDC margined order given no pair", usdcMargined, currency.EMPTYPAIR, historyByCurrency("USDC", "", "", true), margin.Multi},
+			{"a coin margined order given its pair", coinMargined, testCoinPerpetual, historyByInstrument("BTC-PERPETUAL", "", true), margin.Multi},
+			{"a coin margined order given no pair", coinMargined, currency.EMPTYPAIR, historyByCurrency("BTC", "", "", true), margin.Multi},
+			{"an ether margined order given no pair", market{currency.NewPairWithDelimiter("ETH", "PERPETUAL", currency.DashDelimiter), asset.CoinMarginedFutures}, currency.EMPTYPAIR, historyByCurrency("ETH", "", "", true), margin.Multi},
+			{"an isolated margin subaccount's order given its pair", usdcMargined, testUSDCPerpetual, historyByCurrency("USDC", "123456", "", true), margin.Isolated},
+			{"an isolated margin subaccount's order given no pair", usdcMargined, currency.EMPTYPAIR, historyByCurrency("USDC", "123456", "", true), margin.Isolated},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				scope := flagIfTrue("isolated", tc.marginType == margin.Isolated)
+				closedOrder := func(id string) string {
+					return `{"order_id":"` + id + `","order_state":"filled","order_type":"limit","time_in_force":"good_til_cancelled","instrument_name":"` + tc.own.pair.String() +
+						`","direction":"buy","price":80000,"average_price":80000,"amount":10,"filled_amount":10` + scope + `,"creation_timestamp":1792281600000,"last_update_timestamp":1792281660000}`
+				}
+				const (
+					noState  = `{"jsonrpc":"2.0","error":{"code":10004,"message":"order_not_found"}}`
+					noTrades = `{"jsonrpc":"2.0","result":[]}`
+					trades   = `private/get_user_trades_by_order {"order_id":"33","sorting":"asc"`
+				)
+				// The trades are listed only where the order was held: asked for elsewhere they fail the lookup
+				ex, _ := newHistoryExchange(t, map[string]string{
+					`private/get_order_state {"order_id":"33"}`:                 noState,
+					`private/get_order_state {"order_id":"33","isolated":true}`: noState,
+					tc.history:           historyReply("none", closedOrder("33"), closedOrder("34")),
+					trades + scope + `}`: noTrades,
+					trades + `,"historical":true` + scope + `}`: noTrades,
+				})
+				d, err := ex.GetOrderInfo(t.Context(), "33", tc.given, tc.own.a)
+				require.NoErrorf(t, err, "GetOrderInfo must find %s first on its history page", tc.name)
+				assert.Equal(t, "33", d.OrderID, "GetOrderInfo should return the order first on its history page")
+				assert.Equal(t, order.Filled, d.Status, "GetOrderInfo should return the order's state from the history")
+				assert.Equal(t, tc.own.pair, d.Pair, "GetOrderInfo should return the order's own pair")
+				assert.Equal(t, tc.own.a, d.AssetType, "GetOrderInfo should return the order's own asset")
+				assert.Equal(t, tc.marginType, d.MarginType, "GetOrderInfo should return the margin type of the account that held the order")
+			})
 		}
-		ex, _ := newDerivativesMethodServer(t, func(req receivedJSONRPC) string {
-			switch req.Method {
-			case "private/get_order_state":
-				return `{"jsonrpc":"2.0","error":{"code":10004,"message":"order_not_found"}}`
-			case "private/get_subaccounts":
-				return `{"jsonrpc":"2.0","result":[{"id":1000,"type":"main","isolated":null}]}`
-			case "private/get_order_history_by_instrument":
-				return `{"jsonrpc":"2.0","result":{"orders":[` + closedOrder("USDC-33") + `,` + closedOrder("USDC-34") + `],"continuation":"none"}}`
-			case "private/get_user_trades_by_order":
-				return `{"jsonrpc":"2.0","result":[]}`
-			}
-			assert.Failf(t, "GetOrderInfo should look the order up and read its history", "sent %s %s", req.Method, req.Params)
-			return `{"jsonrpc":"2.0","error":{"code":-32601,"message":"Method not found"}}`
-		})
-		d, err := ex.GetOrderInfo(t.Context(), "USDC-33", testUSDCPerpetual, asset.USDCMarginedFutures)
-		require.NoError(t, err, "GetOrderInfo must find an order first on its history page")
-		assert.Equal(t, "USDC-33", d.OrderID, "GetOrderInfo should return the order first on its history page")
-		assert.Equal(t, order.Filled, d.Status, "GetOrderInfo should return the order's state from the history")
 	})
 	t.Run("reports a quote's amount from the amount its state leaves", func(t *testing.T) {
 		t.Parallel()
@@ -9376,7 +9450,7 @@ func TestGetOrderInfo(t *testing.T) {
 				}
 				state := `{"order_id":"USDC-80","order_state":"` + tc.state + `","order_type":"limit","time_in_force":"good_til_cancelled","instrument_name":"` + tc.instrument +
 					`","direction":"` + direction + `","price":80000,"average_price":80000,"amount":` + strconv.FormatFloat(tc.amount, 'f', -1, 64) + `,"filled_amount":` + strconv.FormatFloat(tc.filled, 'f', -1, 64) +
-					`,"quote":` + strconv.FormatBool(tc.quote) + `,"isolated":` + strconv.FormatBool(tc.isolated) + `,"creation_timestamp":1792281600000,"last_update_timestamp":1792281660000}`
+					flagIfTrue("quote", tc.quote) + flagIfTrue("isolated", tc.isolated) + `,"creation_timestamp":1792281600000,"last_update_timestamp":1792281660000}`
 				answer := func(method string, params []byte) (string, bool) {
 					switch {
 					case method == "private/get_order_state" && !tc.history && tc.isolated == strings.Contains(string(params), `"isolated":true`):

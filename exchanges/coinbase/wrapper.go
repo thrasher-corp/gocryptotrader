@@ -2412,15 +2412,17 @@ func derivativesCancelTypeMatches(t, orderType order.Type) bool {
 }
 
 // GetOrderInfo returns an order with the trades it made: an Advanced Trade order with its fills, or a gateway order,
-// from the main account or the isolated margin subaccount holding it, with its trades. The gateway reports an order's
-// state until 30 minutes after it closes, so an older order is found in its pair's order history
+// from the main account or the isolated margin subaccount holding it, with its trades. The order's pair and asset are
+// its own, not those given: the asset only picks which of the two is asked, Advanced Trade when it is unset or all.
+// The gateway reports an order's state until 30 minutes after it closes, so an older order is found in the order
+// history, given its own asset and its own pair or none
 func (e *Exchange) GetOrderInfo(ctx context.Context, orderID string, p currency.Pair, a asset.Item) (*order.Detail, error) {
 	if orderID == "" {
 		return nil, order.ErrOrderIDNotSet
 	}
 	var detail *order.Detail
 	switch {
-	case isAdvancedTradeAsset(a):
+	case isAdvancedTradeAsset(a), a == asset.Empty, a == asset.All:
 		listed := e.orderSizes.stamp()
 		o, err := e.GetOrder(ctx, orderID)
 		if err != nil {
@@ -2481,9 +2483,6 @@ func (e *Exchange) GetOrderInfo(ctx context.Context, orderID string, p currency.
 		}
 	default:
 		return nil, fmt.Errorf("%w: %s", asset.ErrNotSupported, a)
-	}
-	if detail.AssetType != a || (!p.IsEmpty() && !detail.Pair.Equal(p)) {
-		return nil, fmt.Errorf("%w: %s is a %s %s order", order.ErrOrderNotFound, orderID, detail.AssetType, detail.Pair)
 	}
 	return detail, nil
 }
@@ -2917,9 +2916,9 @@ func (e *Exchange) derivativesOrderHistory(ctx context.Context, req *order.Multi
 	return history, nil
 }
 
-// derivativesClosedOrder returns a gateway order from the order history of its pair, or of its asset's currencies
-// when no pair is given, as the gateway reports an order's state only until 30 minutes after it closes; the history is
-// paged until the order is found
+// derivativesClosedOrder returns a gateway order from the order history of the pair given, or of the asset's
+// currencies without one, as the gateway reports an order's state only until 30 minutes after it closes; the history
+// is paged until the order is found
 func (e *Exchange) derivativesClosedOrder(ctx context.Context, orderID string, p currency.Pair, a asset.Item) (*DerivativesOrderResponse, error) {
 	var found *DerivativesOrderResponse
 	if err := e.pageDerivativesOrderHistory(ctx, &order.MultiOrderRequest{AssetType: a, Pairs: pairsFor(p)}, func(orders []DerivativesOrderResponse) bool {

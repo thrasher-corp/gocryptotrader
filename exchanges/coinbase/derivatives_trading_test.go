@@ -793,11 +793,14 @@ func TestGlobalDerivativesPlaceOrder(t *testing.T) {
 		limit, admitted := newCountingRateLimit()
 		limits[derivativesMatchingEPL] = limit
 		methods := []string{derivativesBuyMethod, derivativesSellMethod}
+		var mu sync.Mutex
 		var requested []string
 		ex := newRateLimitedServerExchange(t, limits, func(w http.ResponseWriter, r *http.Request) {
 			if req, ok := readJSONRPC(t, r); ok {
 				assertDerivativesHTTPRequest(t, r, req)
+				mu.Lock()
 				requested = append(requested, req.Method)
+				mu.Unlock()
 				assert.JSONEq(t, `{"instrument_name":"SOL_USDC-PERPETUAL","amount":1,"type":"limit","price":100,"post_only":false,"valid_until":1792368000123}`, string(req.Params), "placeOrder should send the order, with its valid until time in whole Unix milliseconds")
 			}
 			writeJSONRPC(t, w, `{"jsonrpc":"2.0","result":{"order":{"order_id":"1"},"trades":[]}}`)
@@ -808,6 +811,8 @@ func TestGlobalDerivativesPlaceOrder(t *testing.T) {
 			assert.Equalf(t, "1", resp.Order.OrderID, "placeOrder should return the order placed with %s", method)
 			assert.Equalf(t, i+1, admitted(), "placeOrder should wait on the matching engine's limit for %s", method)
 		}
+		mu.Lock()
+		defer mu.Unlock()
 		assert.Equal(t, methods, requested, "placeOrder should call the method it is given")
 	})
 	beforeEpoch, tooLate := *valid, *valid
