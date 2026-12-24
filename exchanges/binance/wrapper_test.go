@@ -4506,6 +4506,7 @@ func TestSubmitOrder(t *testing.T) {
 		{"spot trailing stop", &order.Submit{AssetType: asset.Spot, Type: order.TrailingStop, Side: order.Sell, Amount: 1}, order.ErrUnsupportedOrderType},
 		{"spot stop limit without price", &order.Submit{AssetType: asset.Spot, Type: order.StopLimit, Side: order.Sell, TriggerPrice: 1, Amount: 1}, order.ErrPriceMustBeSetIfLimitOrder},
 		{"spot stop without trigger price", &order.Submit{AssetType: asset.Spot, Type: order.Stop, Side: order.Sell, Amount: 1}, errTriggerPriceRequired},
+		{"spot stop with a price that is not a number", &order.Submit{AssetType: asset.Spot, Type: order.Stop, Side: order.Sell, TriggerPrice: 90, Price: math.NaN(), Amount: 1}, order.ErrValueNotFinite},
 		{"spot good till crossing", &order.Submit{AssetType: asset.Spot, Type: order.Limit, Side: order.Buy, Price: 1, Amount: 1, TimeInForce: order.GoodTillCrossing}, order.ErrUnsupportedTimeInForce},
 		{"spot limit quote amount", &order.Submit{AssetType: asset.Spot, Type: order.Limit, Side: order.Buy, Price: 1, QuoteAmount: 100}, order.ErrAmountIsInvalid},
 		{"spot OCO without price", &order.Submit{AssetType: asset.Spot, Type: order.OCO, Side: order.Sell, TriggerPrice: 1, Amount: 1}, order.ErrPriceMustBeSetIfLimitOrder},

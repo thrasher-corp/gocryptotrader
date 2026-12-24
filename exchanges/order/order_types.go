@@ -520,6 +520,12 @@ type RiskManagementModes struct {
 	StopEntry RiskManagement
 }
 
+// numericField is a number an order request holds and the name of its field
+type numericField struct {
+	name  string
+	value float64
+}
+
 // PriceType enforces a standard for price types used for take-profit and stop-loss trigger types
 type PriceType uint8
 

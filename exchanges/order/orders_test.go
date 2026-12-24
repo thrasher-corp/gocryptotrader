@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"math"
 	"reflect"
 	"slices"
 	"strconv"
@@ -22,7 +23,10 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/validate"
 )
 
-var errValidationCheckFailed = errors.New("validation check failed")
+var (
+	errValidationCheckFailed = errors.New("validation check failed")
+	nonFiniteValues          = []float64{math.NaN(), math.Inf(1), math.Inf(-1)}
+)
 
 func TestSubmitValidate(t *testing.T) {
 	t.Parallel()
@@ -248,6 +252,56 @@ func TestSubmitValidate(t *testing.T) {
 			}
 			err := tc.Submit.Validate(requirements, tc.ValidOpts)
 			assert.ErrorIs(t, err, tc.ExpectedErr)
+		})
+	}
+
+	testNonFiniteNumbers(t, Submit{Exchange: "test", Pair: testPair, AssetType: asset.Spot, Side: Sell, Type: StopLimit, Amount: 1, Price: -1, TriggerPrice: 90}, func(s *Submit) error {
+		return s.Validate(protocol.TradingRequirements{})
+	})
+}
+
+// testNonFiniteNumbers tests that check accepts valid, and refuses it once any one of its numbers is NaN or infinite
+func testNonFiniteNumbers[T any](t *testing.T, valid T, check func(*T) error) {
+	t.Helper()
+	require.NoError(t, check(&valid), "validation must accept the request as given")
+	for name, index := range floatFields(reflect.TypeFor[T]()) {
+		for _, value := range nonFiniteValues {
+			t.Run(fmt.Sprintf("%T %s %v", valid, name, value), func(t *testing.T) {
+				t.Parallel()
+				request := valid
+				reflect.ValueOf(&request).Elem().FieldByIndex(index).SetFloat(value)
+				err := check(&request)
+				require.ErrorIs(t, err, ErrValueNotFinite, "validation must refuse a number which is not finite")
+				assert.EqualError(t, err, fmt.Sprintf("%s: %s is %v", ErrValueNotFinite, name, value), "validation should name the field and its value")
+			})
+		}
+	}
+}
+
+// floatFields returns the index of every float64 field of t by its path, those of nested structs included
+func floatFields(t reflect.Type) map[string][]int {
+	fields := make(map[string][]int)
+	for f := range t.Fields() {
+		if f.Type.Kind() == reflect.Float64 {
+			fields[f.Name] = f.Index
+		} else if f.Type.Kind() == reflect.Struct {
+			for name, index := range floatFields(f.Type) {
+				fields[f.Name+"."+name] = slices.Concat(f.Index, index)
+			}
+		}
+	}
+	return fields
+}
+
+func TestCheckFinite(t *testing.T) {
+	t.Parallel()
+	assert.NoError(t, checkFinite(numericField{"Price", 0}, numericField{"Amount", -math.MaxFloat64}), "checkFinite should accept zero and negative numbers")
+	for _, value := range nonFiniteValues {
+		t.Run(fmt.Sprint(value), func(t *testing.T) {
+			t.Parallel()
+			err := checkFinite(numericField{"Price", 1}, numericField{"Amount", value}, numericField{"Leverage", value})
+			require.ErrorIs(t, err, ErrValueNotFinite, "checkFinite must refuse a number which is not finite")
+			assert.EqualError(t, err, fmt.Sprintf("%s: Amount is %v", ErrValueNotFinite, value), "checkFinite should name the first field refused")
 		})
 	}
 }
@@ -1347,6 +1401,11 @@ func TestValidationOnOrderTypes(t *testing.T) {
 	require.NoError(t, modifyOrder.Validate())
 	require.Error(t, modifyOrder.Validate(validate.Check(func() error { return errors.New("this must error") })))
 	require.NoError(t, modifyOrder.Validate(validate.Check(func() error { return nil })))
+}
+
+func TestModifyValidate(t *testing.T) {
+	t.Parallel()
+	testNonFiniteNumbers(t, Modify{Pair: currency.NewBTCUSD(), AssetType: asset.Spot, OrderID: "1337"}, func(m *Modify) error { return m.Validate() })
 }
 
 func TestMatchFilter(t *testing.T) {
