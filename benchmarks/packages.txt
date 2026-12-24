@@ -16,7 +16,9 @@ config
 currency
 dispatch
 encoding/json
+engine
 exchange/order/limits
+exchange/websocket
 exchange/websocket/orderbookmanager
 exchanges/alert
 exchanges/binance
@@ -29,6 +31,7 @@ exchanges/order
 exchanges/orderbook
 exchanges/request
 exchanges/sharedtestvalues
+exchanges/ticker
 internal/testing/exchange
 log
 types
