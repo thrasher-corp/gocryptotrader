@@ -32,12 +32,7 @@ func (e *Exchange) GetEventInstrumentsInfo(ctx context.Context, req *EventInstru
 	if req.Status != "" {
 		params.Set("status", req.Status)
 	}
-	if req.Limit != 0 {
-		params.Set("limit", strconv.FormatUint(req.Limit, 10))
-	}
-	if req.Cursor != "" {
-		params.Set("cursor", req.Cursor)
-	}
+	setPage(params, req.Cursor, req.Limit)
 	var resp *EventInstrumentsInfoResponse
 	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, common.EncodeURLValues("/v5/event/instruments-info", params), defaultEPL, &resp)
 }
@@ -59,9 +54,6 @@ func (e *Exchange) GetEventOrderHistory(ctx context.Context, req *EventOrderHist
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
 	}
-	if err := common.StartEndTimeCheckSkipZero(req.StartTime, req.EndTime); err != nil {
-		return nil, err
-	}
 	params := url.Values{}
 	if req.Symbol != "" {
 		params.Set("symbol", req.Symbol)
@@ -72,18 +64,10 @@ func (e *Exchange) GetEventOrderHistory(ctx context.Context, req *EventOrderHist
 	if req.OrderLinkID != "" {
 		params.Set("orderLinkId", req.OrderLinkID)
 	}
-	if !req.StartTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(req.StartTime.UnixMilli(), 10))
+	if err := setTimeWindow(params, req.StartTime, req.EndTime); err != nil {
+		return nil, err
 	}
-	if !req.EndTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(req.EndTime.UnixMilli(), 10))
-	}
-	if req.Limit != 0 {
-		params.Set("limit", strconv.FormatUint(req.Limit, 10))
-	}
-	if req.Cursor != "" {
-		params.Set("cursor", req.Cursor)
-	}
+	setPage(params, req.Cursor, req.Limit)
 	var resp *EventOrderHistoryResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/v5/event/order-list", params, nil, &resp, defaultEPL)
 }
@@ -104,12 +88,7 @@ func (e *Exchange) GetEventActiveOrders(ctx context.Context, req *EventActiveOrd
 	if req.OrderLinkID != "" {
 		params.Set("orderLinkId", req.OrderLinkID)
 	}
-	if req.Limit != 0 {
-		params.Set("limit", strconv.FormatUint(req.Limit, 10))
-	}
-	if req.Cursor != "" {
-		params.Set("cursor", req.Cursor)
-	}
+	setPage(params, req.Cursor, req.Limit)
 	var resp *EventActiveOrdersResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/v5/event/order-realtime", params, nil, &resp, defaultEPL)
 }
@@ -130,12 +109,7 @@ func (e *Exchange) GetEventPositionInfo(ctx context.Context, req *EventPositionI
 	if !req.SettleCoin.IsEmpty() {
 		params.Set("settleCoin", req.SettleCoin.Upper().String())
 	}
-	if req.Limit != 0 {
-		params.Set("limit", strconv.FormatUint(req.Limit, 10))
-	}
-	if req.Cursor != "" {
-		params.Set("cursor", req.Cursor)
-	}
+	setPage(params, req.Cursor, req.Limit)
 	var resp *EventPositionInfoResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/v5/event/positions", params, nil, &resp, defaultEPL)
 }
@@ -149,26 +123,15 @@ func (e *Exchange) GetEventSettlementRecords(ctx context.Context, req *EventSett
 	if req.Symbol == "" {
 		return nil, errSymbolMissing
 	}
-	if err := common.StartEndTimeCheckSkipZero(req.StartTime, req.EndTime); err != nil {
-		return nil, err
-	}
 	params := url.Values{}
 	params.Set("symbol", req.Symbol)
 	if req.OrderID != "" {
 		params.Set("orderId", req.OrderID)
 	}
-	if !req.StartTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(req.StartTime.UnixMilli(), 10))
+	if err := setTimeWindow(params, req.StartTime, req.EndTime); err != nil {
+		return nil, err
 	}
-	if !req.EndTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(req.EndTime.UnixMilli(), 10))
-	}
-	if req.Limit != 0 {
-		params.Set("limit", strconv.FormatUint(req.Limit, 10))
-	}
-	if req.Cursor != "" {
-		params.Set("cursor", req.Cursor)
-	}
+	setPage(params, req.Cursor, req.Limit)
 	var resp *EventSettlementRecordsResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/v5/event/settlements", params, nil, &resp, defaultEPL)
 }
@@ -182,9 +145,6 @@ func (e *Exchange) GetEventTradeHistory(ctx context.Context, req *EventTradeHist
 	if req.Symbol == "" {
 		return nil, errSymbolMissing
 	}
-	if err := common.StartEndTimeCheckSkipZero(req.StartTime, req.EndTime); err != nil {
-		return nil, err
-	}
 	params := url.Values{}
 	params.Set("symbol", req.Symbol)
 	if req.OrderID != "" {
@@ -193,18 +153,10 @@ func (e *Exchange) GetEventTradeHistory(ctx context.Context, req *EventTradeHist
 	if req.OrderLinkID != "" {
 		params.Set("orderLinkId", req.OrderLinkID)
 	}
-	if !req.StartTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(req.StartTime.UnixMilli(), 10))
+	if err := setTimeWindow(params, req.StartTime, req.EndTime); err != nil {
+		return nil, err
 	}
-	if !req.EndTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(req.EndTime.UnixMilli(), 10))
-	}
-	if req.Limit != 0 {
-		params.Set("limit", strconv.FormatUint(req.Limit, 10))
-	}
-	if req.Cursor != "" {
-		params.Set("cursor", req.Cursor)
-	}
+	setPage(params, req.Cursor, req.Limit)
 	var resp *EventTradeHistoryResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/v5/event/trades", params, nil, &resp, defaultEPL)
 }

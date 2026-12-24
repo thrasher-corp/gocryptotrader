@@ -107,6 +107,10 @@ func TestRepayLegacyCryptoLoan(t *testing.T) {
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "RepayLegacyCryptoLoan must reject an empty order ID")
 	_, err = e.RepayLegacyCryptoLoan(t.Context(), "1794267532472646144", 0)
 	require.ErrorIs(t, err, limits.ErrAmountBelowMin, "RepayLegacyCryptoLoan must reject a zero amount")
+	requireRefusal(t, func(ex *Exchange) error {
+		_, err := ex.RepayLegacyCryptoLoan(t.Context(), "1794267532472646144", 100)
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.RepayLegacyCryptoLoan(t.Context(), "1794267532472646144", 100)
@@ -270,13 +274,18 @@ func TestAdjustLegacyCryptoLoanCollateralAmount(t *testing.T) {
 	require.ErrorIs(t, err, limits.ErrAmountBelowMin, "AdjustLegacyCryptoLoanCollateralAmount must reject a zero amount")
 	_, err = e.AdjustLegacyCryptoLoanCollateralAmount(t.Context(), &AdjustLegacyCryptoLoanCollateralAmountRequest{OrderID: "1794267532472646144", Amount: 0.001})
 	require.ErrorIs(t, err, errCollateralAdjustmentDirectionRequired, "AdjustLegacyCryptoLoanCollateralAmount must reject an empty direction")
-
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	result, err := e.AdjustLegacyCryptoLoanCollateralAmount(t.Context(), &AdjustLegacyCryptoLoanCollateralAmountRequest{
+	req := &AdjustLegacyCryptoLoanCollateralAmountRequest{
 		OrderID:   "1794267532472646144",
 		Amount:    0.001,
 		Direction: "1",
+	}
+	requireRefusal(t, func(ex *Exchange) error {
+		_, err := ex.AdjustLegacyCryptoLoanCollateralAmount(t.Context(), req)
+		return err
 	})
+
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+	result, err := e.AdjustLegacyCryptoLoanCollateralAmount(t.Context(), req)
 	require.NoError(t, err, "AdjustLegacyCryptoLoanCollateralAmount must not error")
 	if mockTests && !e.HTTPRecording {
 		exp := &AdjustLegacyCryptoLoanCollateralAmountResponse{

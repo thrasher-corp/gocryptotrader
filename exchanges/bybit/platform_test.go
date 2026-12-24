@@ -51,6 +51,12 @@ func TestRequestDemoTradingFunds(t *testing.T) {
 	t.Parallel()
 	err := e.RequestDemoTradingFunds(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "RequestDemoTradingFunds must reject a nil request")
+	testRequestBody(t, "no funds", `{"adjustType":1}`, func(ex *Exchange) error {
+		return ex.RequestDemoTradingFunds(t.Context(), &DemoTradingFundsRequest{AdjustType: 1})
+	})
+	testRequestBody(t, "funds without a coin or an amount", `{"utaDemoApplyMoney":[{"coin":"USDT"},{"amountStr":"1"}]}`, func(ex *Exchange) error {
+		return ex.RequestDemoTradingFunds(t.Context(), &DemoTradingFundsRequest{UnifiedTradingAccountDemoApplyMoney: []DemoApplyMoney{{Coin: currency.USDT}, {Amount: 1}}})
+	})
 
 	if !mockTests {
 		t.Run("live demo account", func(t *testing.T) {
@@ -79,6 +85,11 @@ func TestRequestDemoTradingFunds(t *testing.T) {
 
 func TestCreateDemoAccount(t *testing.T) {
 	t.Parallel()
+	requireRefusal(t, func(ex *Exchange) error {
+		_, err := ex.CreateDemoAccount(t.Context())
+		return err
+	})
+
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CreateDemoAccount(t.Context())
 	require.NoError(t, err, "CreateDemoAccount must not error")

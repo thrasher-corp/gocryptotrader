@@ -87,12 +87,7 @@ func (e *Exchange) GetAllPrivateWealthManagementInvestmentPlans(ctx context.Cont
 	if req.Status != "" {
 		params.Set("status", req.Status)
 	}
-	if req.Limit != 0 {
-		params.Set("limit", strconv.FormatUint(req.Limit, 10))
-	}
-	if req.Cursor != "" {
-		params.Set("cursor", req.Cursor)
-	}
+	setPage(params, req.Cursor, req.Limit)
 	var resp *PrivateWealthManagementInvestmentPlansResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/v5/earn/pwm/investment-plan/all", params, nil, &resp, defaultEPL)
 }
@@ -151,16 +146,10 @@ func (e *Exchange) GetPrivateWealthManagementAssetTrend(ctx context.Context, req
 	if req.PlanID == "" {
 		return nil, errPlanIDRequired
 	}
-	if err := common.StartEndTimeCheckSkipZero(req.StartTime, req.EndTime); err != nil {
-		return nil, err
-	}
 	params := url.Values{}
 	params.Set("planId", req.PlanID)
-	if !req.StartTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(req.StartTime.UnixMilli(), 10))
-	}
-	if !req.EndTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(req.EndTime.UnixMilli(), 10))
+	if err := setTimeWindow(params, req.StartTime, req.EndTime); err != nil {
+		return nil, err
 	}
 	var resp *PrivateWealthManagementAssetTrendResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/v5/earn/pwm/investment-plan/asset-trend", params, nil, &resp, defaultEPL)
@@ -174,16 +163,10 @@ func (e *Exchange) GetPrivateWealthManagementFundHistoricalNAV(ctx context.Conte
 	if req.FundID == "" {
 		return nil, errFundIDRequired
 	}
-	if err := common.StartEndTimeCheckSkipZero(req.StartTime, req.EndTime); err != nil {
-		return nil, err
-	}
 	params := url.Values{}
 	params.Set("fundId", req.FundID)
-	if !req.StartTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(req.StartTime.UnixMilli(), 10))
-	}
-	if !req.EndTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(req.EndTime.UnixMilli(), 10))
+	if err := setTimeWindow(params, req.StartTime, req.EndTime); err != nil {
+		return nil, err
 	}
 	var resp *PrivateWealthManagementFundHistoricalNAVResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/v5/earn/pwm/investment-plan/fund-nav", params, nil, &resp, defaultEPL)
@@ -296,9 +279,6 @@ func (e *Exchange) GetPrivateWealthManagementInvestmentPlanOrders(ctx context.Co
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
 	}
-	if err := common.StartEndTimeCheckSkipZero(req.StartTime, req.EndTime); err != nil {
-		return nil, err
-	}
 	params := url.Values{}
 	if req.PlanID != "" {
 		params.Set("planId", req.PlanID)
@@ -312,18 +292,10 @@ func (e *Exchange) GetPrivateWealthManagementInvestmentPlanOrders(ctx context.Co
 	if req.Status != "" {
 		params.Set("status", req.Status)
 	}
-	if !req.StartTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(req.StartTime.UnixMilli(), 10))
+	if err := setTimeWindow(params, req.StartTime, req.EndTime); err != nil {
+		return nil, err
 	}
-	if !req.EndTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(req.EndTime.UnixMilli(), 10))
-	}
-	if req.Limit != 0 {
-		params.Set("limit", strconv.FormatUint(req.Limit, 10))
-	}
-	if req.Cursor != "" {
-		params.Set("cursor", req.Cursor)
-	}
+	setPage(params, req.Cursor, req.Limit)
 	if req.OrderLinkID != "" {
 		params.Set("orderLinkId", req.OrderLinkID)
 	}
@@ -392,12 +364,7 @@ func (e *Exchange) GetAllPrivateWealthManagementFunds(ctx context.Context, req *
 	if req.Status != "" {
 		params.Set("status", req.Status)
 	}
-	if req.Limit != 0 {
-		params.Set("limit", strconv.FormatUint(req.Limit, 10))
-	}
-	if req.Cursor != "" {
-		params.Set("cursor", req.Cursor)
-	}
+	setPage(params, req.Cursor, req.Limit)
 	var resp *PrivateWealthManagementFundsResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/v5/earn/pwm/asset-manager/all-funds", params, nil, &resp, defaultEPL)
 }
@@ -505,12 +472,7 @@ func (e *Exchange) GetPrivateWealthManagementAssetManagerInvestmentPlans(ctx con
 	if req.SubscriptionUID != "" {
 		params.Set("subscriptionUid", req.SubscriptionUID)
 	}
-	if req.Limit != 0 {
-		params.Set("limit", strconv.FormatUint(req.Limit, 10))
-	}
-	if req.Cursor != "" {
-		params.Set("cursor", req.Cursor)
-	}
+	setPage(params, req.Cursor, req.Limit)
 	var resp *PrivateWealthManagementAssetManagerInvestmentPlansResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/v5/earn/pwm/asset-manager/get-investment-plan", params, nil, &resp, defaultEPL)
 }
@@ -558,9 +520,6 @@ func (e *Exchange) GetAllPrivateWealthManagementFundOrders(ctx context.Context, 
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
 	}
-	if err := common.StartEndTimeCheckSkipZero(req.StartTime, req.EndTime); err != nil {
-		return nil, err
-	}
 	params := url.Values{}
 	if req.FundID != "" {
 		params.Set("fundId", req.FundID)
@@ -571,18 +530,10 @@ func (e *Exchange) GetAllPrivateWealthManagementFundOrders(ctx context.Context, 
 	if req.Status != "" {
 		params.Set("status", req.Status)
 	}
-	if !req.StartTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(req.StartTime.UnixMilli(), 10))
+	if err := setTimeWindow(params, req.StartTime, req.EndTime); err != nil {
+		return nil, err
 	}
-	if !req.EndTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(req.EndTime.UnixMilli(), 10))
-	}
-	if req.Limit != 0 {
-		params.Set("limit", strconv.FormatUint(req.Limit, 10))
-	}
-	if req.Cursor != "" {
-		params.Set("cursor", req.Cursor)
-	}
+	setPage(params, req.Cursor, req.Limit)
 	var resp *PrivateWealthManagementFundOrdersResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/v5/earn/pwm/asset-manager/all-order", params, nil, &resp, defaultEPL)
 }

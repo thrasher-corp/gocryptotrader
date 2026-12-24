@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
-	"strconv"
 
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
@@ -34,9 +33,6 @@ func (e *Exchange) GetDepositRecords(ctx context.Context, arg *DepositRecordsReq
 	if err := common.NilGuard(arg); err != nil {
 		return nil, err
 	}
-	if err := common.StartEndTimeCheckSkipZero(arg.StartTime, arg.EndTime); err != nil {
-		return nil, err
-	}
 	params := url.Values{}
 	if arg.ID != "" {
 		params.Set("id", arg.ID)
@@ -47,18 +43,10 @@ func (e *Exchange) GetDepositRecords(ctx context.Context, arg *DepositRecordsReq
 	if !arg.Coin.IsEmpty() {
 		params.Set("coin", arg.Coin.Upper().String())
 	}
-	if !arg.StartTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(arg.StartTime.UnixMilli(), 10))
+	if err := setTimeWindow(params, arg.StartTime, arg.EndTime); err != nil {
+		return nil, err
 	}
-	if !arg.EndTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(arg.EndTime.UnixMilli(), 10))
-	}
-	if arg.Limit > 0 {
-		params.Set("limit", strconv.FormatUint(arg.Limit, 10))
-	}
-	if arg.Cursor != "" {
-		params.Set("cursor", arg.Cursor)
-	}
+	setPage(params, arg.Cursor, arg.Limit)
 	var resp *DepositRecordsResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/v5/asset/deposit/query-record", params, nil, &resp, getDepositRecordsEPL)
 }
@@ -72,9 +60,6 @@ func (e *Exchange) GetSubDepositRecords(ctx context.Context, arg *SubDepositReco
 	if arg.SubMemberID == "" {
 		return nil, errMemberIDRequired
 	}
-	if err := common.StartEndTimeCheckSkipZero(arg.StartTime, arg.EndTime); err != nil {
-		return nil, err
-	}
 	params := url.Values{}
 	if arg.ID != "" {
 		params.Set("id", arg.ID)
@@ -86,18 +71,10 @@ func (e *Exchange) GetSubDepositRecords(ctx context.Context, arg *SubDepositReco
 	if !arg.Coin.IsEmpty() {
 		params.Set("coin", arg.Coin.Upper().String())
 	}
-	if !arg.StartTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(arg.StartTime.UnixMilli(), 10))
+	if err := setTimeWindow(params, arg.StartTime, arg.EndTime); err != nil {
+		return nil, err
 	}
-	if !arg.EndTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(arg.EndTime.UnixMilli(), 10))
-	}
-	if arg.Limit > 0 {
-		params.Set("limit", strconv.FormatUint(arg.Limit, 10))
-	}
-	if arg.Cursor != "" {
-		params.Set("cursor", arg.Cursor)
-	}
+	setPage(params, arg.Cursor, arg.Limit)
 	var resp *DepositRecordsResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/v5/asset/deposit/query-sub-member-record", params, nil, &resp, getSubDepositRecordsEPL)
 }
@@ -109,28 +86,17 @@ func (e *Exchange) GetInternalDepositRecordsOffChain(ctx context.Context, arg *I
 	if err := common.NilGuard(arg); err != nil {
 		return nil, err
 	}
-	if err := common.StartEndTimeCheckSkipZero(arg.StartTime, arg.EndTime); err != nil {
-		return nil, err
-	}
 	params := url.Values{}
 	if arg.TransactionID != "" {
 		params.Set("txID", arg.TransactionID)
 	}
-	if !arg.StartTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(arg.StartTime.UnixMilli(), 10))
-	}
-	if !arg.EndTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(arg.EndTime.UnixMilli(), 10))
+	if err := setTimeWindow(params, arg.StartTime, arg.EndTime); err != nil {
+		return nil, err
 	}
 	if !arg.Coin.IsEmpty() {
 		params.Set("coin", arg.Coin.Upper().String())
 	}
-	if arg.Cursor != "" {
-		params.Set("cursor", arg.Cursor)
-	}
-	if arg.Limit > 0 {
-		params.Set("limit", strconv.FormatUint(arg.Limit, 10))
-	}
+	setPage(params, arg.Cursor, arg.Limit)
 	var resp *InternalDepositRecordsResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/v5/asset/deposit/query-internal-record", params, nil, &resp, getInternalDepositRecordsOffChainEPL)
 }
@@ -212,12 +178,7 @@ func (e *Exchange) GetAllowedDepositCoinInfo(ctx context.Context, arg *AllowedDe
 	if arg.Chain != "" {
 		params.Set("chain", arg.Chain)
 	}
-	if arg.Limit > 0 {
-		params.Set("limit", strconv.FormatUint(arg.Limit, 10))
-	}
-	if arg.Cursor != "" {
-		params.Set("cursor", arg.Cursor)
-	}
+	setPage(params, arg.Cursor, arg.Limit)
 	var resp *AllowedDepositCoinInfoResponse
 	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, common.EncodeURLValues("/v5/asset/deposit/query-allowed-list", params), defaultEPL, &resp)
 }

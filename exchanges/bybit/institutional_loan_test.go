@@ -402,6 +402,10 @@ func TestBindOrUnbindUID(t *testing.T) {
 			require.ErrorIsf(t, err, errInvalidOperate, "BindOrUnbindUID must reject operate %q", operate)
 		})
 	}
+	requireRefusal(t, func(ex *Exchange) error {
+		_, err := ex.BindOrUnbindUID(t.Context(), "100000002", "0")
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.BindOrUnbindUID(t.Context(), "100000002", "0")
@@ -430,6 +434,10 @@ func TestRepayInstitutionalLoan(t *testing.T) {
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "RepayInstitutionalLoan must reject an empty coin")
 	_, err = e.RepayInstitutionalLoan(t.Context(), currency.USDT, 0)
 	require.ErrorIs(t, err, limits.ErrAmountBelowMin, "RepayInstitutionalLoan must reject a zero quantity")
+	requireRefusal(t, func(ex *Exchange) error {
+		_, err := ex.RepayInstitutionalLoan(t.Context(), currency.USDT, 500000)
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.RepayInstitutionalLoan(t.Context(), currency.USDT, 500000)

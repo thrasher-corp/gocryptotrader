@@ -41,6 +41,10 @@ func TestGetWeb3TradeQuote(t *testing.T) {
 	require.ErrorIs(t, err, errTokenCodeRequired, "GetWeb3TradeQuote must require a to token code")
 	r.ToTokenCode = "DEX_123"
 	r.QuoteMode = 1
+	testRequestBody(t, "required parameters alone", `{"tradeType":1,"fromTokenCode":"CEX_1","fromTokenAmount":"100","toTokenCode":"DEX_123"}`, func(ex *Exchange) error {
+		_, err := ex.GetWeb3TradeQuote(t.Context(), &Web3TradeQuoteRequest{TradeType: 1, FromTokenCode: "CEX_1", FromTokenAmount: 100, ToTokenCode: "DEX_123"})
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetWeb3TradeQuote(t.Context(), r)
@@ -93,9 +97,7 @@ func TestExecuteWeb3Purchase(t *testing.T) {
 	t.Parallel()
 	_, err := e.ExecuteWeb3Purchase(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "ExecuteWeb3Purchase must reject a nil request")
-
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	result, err := e.ExecuteWeb3Purchase(t.Context(), &Web3TradeRequest{
+	req := &Web3TradeRequest{
 		FromTokenCode:   "CEX_1",
 		FromTokenAmount: 100,
 		ToTokenCode:     "DEX_123",
@@ -104,7 +106,14 @@ func TestExecuteWeb3Purchase(t *testing.T) {
 		Gas:             "0.0003",
 		QuoteMode:       1,
 		CorrectingCode:  "a1b2c3d4e5f6",
+	}
+	requireRefusal(t, func(ex *Exchange) error {
+		_, err := ex.ExecuteWeb3Purchase(t.Context(), req)
+		return err
 	})
+
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+	result, err := e.ExecuteWeb3Purchase(t.Context(), req)
 	require.NoError(t, err, "ExecuteWeb3Purchase must not error")
 	if mockTests && !e.HTTPRecording {
 		exp := &Web3OrderResponse{
@@ -120,9 +129,7 @@ func TestExecuteWeb3Redeem(t *testing.T) {
 	t.Parallel()
 	_, err := e.ExecuteWeb3Redeem(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "ExecuteWeb3Redeem must reject a nil request")
-
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	result, err := e.ExecuteWeb3Redeem(t.Context(), &Web3TradeRequest{
+	req := &Web3TradeRequest{
 		FromTokenCode:   "DEX_123",
 		FromTokenAmount: 10000000,
 		ToTokenCode:     "CEX_1",
@@ -131,7 +138,14 @@ func TestExecuteWeb3Redeem(t *testing.T) {
 		Gas:             "0.0003",
 		CorrectingCode:  "f6e5d4c3b2a1",
 		Tenant:          "BYBIT",
+	}
+	requireRefusal(t, func(ex *Exchange) error {
+		_, err := ex.ExecuteWeb3Redeem(t.Context(), req)
+		return err
 	})
+
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+	result, err := e.ExecuteWeb3Redeem(t.Context(), req)
 	require.NoError(t, err, "ExecuteWeb3Redeem must not error")
 	if mockTests && !e.HTTPRecording {
 		exp := &Web3OrderResponse{
@@ -471,6 +485,45 @@ func TestGetWeb3TokenDetails(t *testing.T) {
 	assert.NotEmpty(t, result.TokenCode, "GetWeb3TokenDetails should return the token code")
 }
 
+var web3TestAsset = Web3Asset{
+	ChainCode:            "SOL",
+	ChainIconURL:         "https://example.com/sol.png",
+	TokenAddress:         "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm",
+	TokenCode:            "DEX_789",
+	TokenSymbol:          currency.NewCode("WIF"),
+	TokenDecimals:        6,
+	TokenIconURLDay:      "https://example.com/wif-day.png",
+	TokenIconURLNight:    "https://example.com/wif-night.png",
+	TokenAmount:          200,
+	TokenAmountUSD:       350,
+	TradeFlag:            true,
+	PNLInUSD:             -50,
+	PNLRatio:             -0.125,
+	CostPrice:            2,
+	LastPrice:            1.75,
+	CostTotalValueInUSD:  400,
+	AssetStatus:          1,
+	AnnouncementURL:      "https://example.com/announcement/wif",
+	EstimatedOfflineTime: types.Time(time.Unix(1704153600, 0)),
+}
+
+var web3DelistedAsset = Web3Asset{
+	ChainCode:         "SOL",
+	ChainIconURL:      "https://example.com/sol.png",
+	TokenAddress:      "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263",
+	TokenCode:         "DEX_456",
+	TokenSymbol:       currency.NewCode("BONK"),
+	TokenDecimals:     5,
+	TokenIconURLDay:   "https://example.com/bonk-day.png",
+	TokenIconURLNight: "https://example.com/bonk-night.png",
+	TokenAmount:       19047619,
+	TokenAmountUSD:    400.5,
+	LastPrice:         0.000021,
+	AssetStatus:       2,
+	AnnouncementURL:   "https://example.com/announcement/bonk",
+	DelistingTime:     types.Time(time.Unix(1704157200, 0)),
+}
+
 func TestGetWeb3AssetList(t *testing.T) {
 	t.Parallel()
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
@@ -498,43 +551,8 @@ func TestGetWeb3AssetList(t *testing.T) {
 					LastPrice:           0.00001,
 					CostTotalValueInUSD: 425,
 				},
-				{
-					ChainCode:            "SOL",
-					ChainIconURL:         "https://example.com/sol.png",
-					TokenAddress:         "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm",
-					TokenCode:            "DEX_789",
-					TokenSymbol:          currency.NewCode("WIF"),
-					TokenDecimals:        6,
-					TokenIconURLDay:      "https://example.com/wif-day.png",
-					TokenIconURLNight:    "https://example.com/wif-night.png",
-					TokenAmount:          200,
-					TokenAmountUSD:       350,
-					TradeFlag:            true,
-					PNLInUSD:             -50,
-					PNLRatio:             -0.125,
-					CostPrice:            2,
-					LastPrice:            1.75,
-					CostTotalValueInUSD:  400,
-					AssetStatus:          1,
-					AnnouncementURL:      "https://example.com/announcement/wif",
-					EstimatedOfflineTime: types.Time(time.Unix(1704153600, 0)),
-				},
-				{
-					ChainCode:         "SOL",
-					ChainIconURL:      "https://example.com/sol.png",
-					TokenAddress:      "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263",
-					TokenCode:         "DEX_456",
-					TokenSymbol:       currency.NewCode("BONK"),
-					TokenDecimals:     5,
-					TokenIconURLDay:   "https://example.com/bonk-day.png",
-					TokenIconURLNight: "https://example.com/bonk-night.png",
-					TokenAmount:       19047619,
-					TokenAmountUSD:    400.5,
-					LastPrice:         0.000021,
-					AssetStatus:       2,
-					AnnouncementURL:   "https://example.com/announcement/bonk",
-					DelistingTime:     types.Time(time.Unix(1704157200, 0)),
-				},
+				web3TestAsset,
+				web3DelistedAsset,
 			},
 		}
 		assert.Equal(t, exp, result, "GetWeb3AssetList should decode every field")
@@ -561,27 +579,7 @@ func TestGetWeb3AssetDetail(t *testing.T) {
 			tokenAddress: web3WIFAddress,
 			exp: &Web3AssetDetailResponse{
 				AssetList: []Web3Asset{
-					{
-						ChainCode:            "SOL",
-						ChainIconURL:         "https://example.com/sol.png",
-						TokenAddress:         "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm",
-						TokenCode:            "DEX_789",
-						TokenSymbol:          currency.NewCode("WIF"),
-						TokenDecimals:        6,
-						TokenIconURLDay:      "https://example.com/wif-day.png",
-						TokenIconURLNight:    "https://example.com/wif-night.png",
-						TokenAmount:          200,
-						TokenAmountUSD:       350,
-						TradeFlag:            true,
-						PNLInUSD:             -50,
-						PNLRatio:             -0.125,
-						CostPrice:            2,
-						LastPrice:            1.75,
-						CostTotalValueInUSD:  400,
-						AssetStatus:          1,
-						AnnouncementURL:      "https://example.com/announcement/wif",
-						EstimatedOfflineTime: types.Time(time.Unix(1704153600, 0)),
-					},
+					web3TestAsset,
 				},
 			},
 		},
@@ -590,22 +588,7 @@ func TestGetWeb3AssetDetail(t *testing.T) {
 			tokenAddress: web3BONKAddress,
 			exp: &Web3AssetDetailResponse{
 				AssetList: []Web3Asset{
-					{
-						ChainCode:         "SOL",
-						ChainIconURL:      "https://example.com/sol.png",
-						TokenAddress:      "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263",
-						TokenCode:         "DEX_456",
-						TokenSymbol:       currency.NewCode("BONK"),
-						TokenDecimals:     5,
-						TokenIconURLDay:   "https://example.com/bonk-day.png",
-						TokenIconURLNight: "https://example.com/bonk-night.png",
-						TokenAmount:       19047619,
-						TokenAmountUSD:    400.5,
-						LastPrice:         0.000021,
-						AssetStatus:       2,
-						AnnouncementURL:   "https://example.com/announcement/bonk",
-						DelistingTime:     types.Time(time.Unix(1704157200, 0)),
-					},
+					web3DelistedAsset,
 				},
 			},
 		},
@@ -644,6 +627,11 @@ func TestExecuteWeb3LPStake(t *testing.T) {
 	r.RangeLower, r.PriceLower = 1800, 1800
 	_, err = e.ExecuteWeb3LPStake(t.Context(), r)
 	require.ErrorIs(t, err, errRangeAndPriceBoundsBothSet, "ExecuteWeb3LPStake must reject a range and a price lower bound")
+	r.PriceLower = 0
+	requireRefusal(t, func(ex *Exchange) error {
+		_, err := ex.ExecuteWeb3LPStake(t.Context(), r)
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	for _, tc := range []struct {
@@ -691,12 +679,10 @@ func TestExecuteWeb3LPRedeem(t *testing.T) {
 	r.DercRatio = 1.01
 	_, err = e.ExecuteWeb3LPRedeem(t.Context(), r)
 	require.ErrorIs(t, err, errDercRatioInvalid, "ExecuteWeb3LPRedeem must reject a redeem ratio above 1")
-	// Redeeming the whole position is a ratio of 1
-	whole := *r
-	whole.DercRatio = 1
-	redeemed, err := restReplyTestInstance(t, map[string]string{"/v5/alpha/lp/redeem": `{"retCode":0,"retMsg":"OK","result":{"orderNo":"LP_REDEEM_1"},"retExtInfo":{},"time":1760000000000}`}).ExecuteWeb3LPRedeem(t.Context(), &whole)
-	require.NoError(t, err, "ExecuteWeb3LPRedeem must accept a redeem ratio of 1")
-	assert.Equal(t, &Web3OrderResponse{OrderNumber: "LP_REDEEM_1"}, redeemed, "ExecuteWeb3LPRedeem should return the redemption's order number")
+	testRequestBody(t, "the whole position", `{"positionId":12345,"poolAddress":"`+web3PoolAddress+`","dercRatio":"1"}`, func(ex *Exchange) error {
+		_, err := ex.ExecuteWeb3LPRedeem(t.Context(), &Web3LPRedeemRequest{PositionID: 12345, PoolAddress: web3PoolAddress, DercRatio: 1})
+		return err
+	})
 	r.DercRatio = 0.5
 	r.ReceiveTokenCode = "CEX_1"
 
@@ -1055,6 +1041,10 @@ func TestGetPredictionOrderEstimate(t *testing.T) {
 	_, err = e.GetPredictionOrderEstimate(t.Context(), r)
 	require.ErrorIs(t, err, errTokenCodeRequired, "GetPredictionOrderEstimate must require a pay token code to buy")
 	r.PayTokenCode = "USDC"
+	testRequestBody(t, "sell without a pay token", `{"tokenId":"token_yes_123","side":2,"eventId":"event_123","amount":"50","orderType":1}`, func(ex *Exchange) error {
+		_, err := ex.GetPredictionOrderEstimate(t.Context(), &PredictionOrderEstimateRequest{TokenID: "token_yes_123", Side: 2, EventID: "event_123", Amount: 50, OrderType: 1})
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetPredictionOrderEstimate(t.Context(), r)
@@ -1099,6 +1089,10 @@ func TestExecutePredictionBuy(t *testing.T) {
 	require.ErrorIs(t, err, errEventIDRequired, "ExecutePredictionBuy must require an event ID")
 	r.EventID = "event_123"
 	r.Slippage = 0.05
+	requireRefusal(t, func(ex *Exchange) error {
+		_, err := ex.ExecutePredictionBuy(t.Context(), r)
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.ExecutePredictionBuy(t.Context(), r)
@@ -1132,6 +1126,10 @@ func TestExecutePredictionSell(t *testing.T) {
 	r.EventID = "event_123"
 	r.Slippage = 0.05
 	r.ToTokenCode = "USDC"
+	testRequestBody(t, "required parameters alone", `{"tokenId":"token_yes_123","size":"50","orderType":1,"slippage":"0.05","eventId":"event_123"}`, func(ex *Exchange) error {
+		_, err := ex.ExecutePredictionSell(t.Context(), &PredictionSellRequest{TokenID: "token_yes_123", Size: 50, OrderType: 1, EventID: "event_123", Slippage: 0.05})
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.ExecutePredictionSell(t.Context(), r)

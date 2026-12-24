@@ -160,12 +160,7 @@ func (e *Exchange) GetSubAccountAllAPIKeys(ctx context.Context, req *SubAccountA
 	}
 	params := url.Values{}
 	params.Set("subMemberId", req.SubMemberID)
-	if req.Limit != 0 {
-		params.Set("limit", strconv.FormatUint(req.Limit, 10))
-	}
-	if req.Cursor != "" {
-		params.Set("cursor", req.Cursor)
-	}
+	setPage(params, req.Cursor, req.Limit)
 	var resp *SubAccountAllAPIKeysResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/v5/user/sub-apikeys", params, nil, &resp, getSubAccountAllAPIKeysEPL)
 }

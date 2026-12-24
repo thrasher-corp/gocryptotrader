@@ -282,6 +282,9 @@ func TestSetLeverageLevel(t *testing.T) {
 	require.ErrorIs(t, err, errInvalidLeverage, "SetLeverageLevel must reject a request without a buy leverage")
 	err = e.SetLeverageLevel(t.Context(), &SetLeverageRequest{Category: cLinear, Symbol: "BTCUSDT", BuyLeverage: 3})
 	require.ErrorIs(t, err, errInvalidLeverage, "SetLeverageLevel must reject a request without a sell leverage")
+	requireRefusal(t, func(ex *Exchange) error {
+		return ex.SetLeverageLevel(t.Context(), &SetLeverageRequest{Category: cLinear, Symbol: "BTCUSDT", BuyLeverage: 3, SellLeverage: 3})
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	err = e.SetLeverageLevel(t.Context(), &SetLeverageRequest{Category: cLinear, Symbol: "BTCUSDT", BuyLeverage: 3, SellLeverage: 3})
@@ -328,6 +331,9 @@ func TestSwitchPositionMode(t *testing.T) { //nolint:tparallel // Cases share e 
 	require.ErrorIs(t, err, errCategoryNotSet, "SwitchPositionMode must reject a request without a category")
 	err = e.SwitchPositionMode(t.Context(), &SwitchPositionModeRequest{Category: cLinear})
 	require.ErrorIs(t, err, errEitherSymbolOrCoinRequired, "SwitchPositionMode must reject a request without a symbol or coin")
+	requireRefusal(t, func(ex *Exchange) error {
+		return ex.SwitchPositionMode(t.Context(), &SwitchPositionModeRequest{Category: cLinear, Coin: currency.USDT})
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	ctx := t.Context()
@@ -355,6 +361,9 @@ func TestSetTradingStop(t *testing.T) {
 	require.ErrorIs(t, err, errSymbolMissing, "SetTradingStop must reject a request without a symbol")
 	err = e.SetTradingStop(t.Context(), &TradingStopRequest{Category: cLinear, Symbol: "BTCUSDT"})
 	require.ErrorIs(t, err, errTakeProfitOrStopLossModeMissing, "SetTradingStop must reject a request without a TP/SL mode")
+	requireRefusal(t, func(ex *Exchange) error {
+		return ex.SetTradingStop(t.Context(), &TradingStopRequest{Category: cLinear, Symbol: "BTCUSDT", TakeProfitStopLossMode: "Full"})
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	takeProfit, stopLoss, cancel, trailingStop := 0.6, 0.2, 0.0, 500.0
@@ -386,6 +395,9 @@ func TestSetAutoAddMargin(t *testing.T) {
 	require.ErrorIs(t, err, errCategoryNotSet, "SetAutoAddMargin must reject a request without a category")
 	err = e.SetAutoAddMargin(t.Context(), &SetAutoAddMarginRequest{Category: cLinear})
 	require.ErrorIs(t, err, errSymbolMissing, "SetAutoAddMargin must reject a request without a symbol")
+	requireRefusal(t, func(ex *Exchange) error {
+		return ex.SetAutoAddMargin(t.Context(), &SetAutoAddMarginRequest{Category: cLinear, Symbol: "BTCUSDT"})
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	ctx := t.Context()
@@ -413,6 +425,11 @@ func TestAddOrReduceMargin(t *testing.T) {
 	require.ErrorIs(t, err, errSymbolMissing, "AddOrReduceMargin must reject a request without a symbol")
 	_, err = e.AddOrReduceMargin(t.Context(), &AddOrReduceMarginRequest{Category: cInverse, Symbol: "ETHUSD"})
 	require.ErrorIs(t, err, errMarginNotSet, "AddOrReduceMargin must reject a request without a margin")
+	add := &AddOrReduceMarginRequest{Category: cInverse, Symbol: "ETHUSD", Margin: 0.01}
+	requireRefusal(t, func(ex *Exchange) error {
+		_, err := ex.AddOrReduceMargin(t.Context(), add)
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	for _, tc := range []struct {
@@ -422,7 +439,7 @@ func TestAddOrReduceMargin(t *testing.T) {
 	}{
 		{
 			name: "add",
-			req:  &AddOrReduceMarginRequest{Category: cInverse, Symbol: "ETHUSD", Margin: 0.01},
+			req:  add,
 			exp: &AddOrReduceMarginResponse{
 				Category:                  "inverse",
 				Symbol:                    "ETHUSD",
@@ -723,6 +740,11 @@ func TestMovePositions(t *testing.T) {
 			assert.Equalf(t, strconv.Itoa(100+i), body.List[i].Price, "MovePositions should send leg %d in its place", i+1)
 		}
 	})
+	accepted := &MovePositionsRequest{FromUID: 100307601, ToUID: 592324, List: []MovePositionLeg{leg}}
+	requireRefusal(t, func(ex *Exchange) error {
+		_, err := ex.MovePositions(t.Context(), accepted)
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	for _, tc := range []struct {
@@ -734,7 +756,7 @@ func TestMovePositions(t *testing.T) {
 	}{
 		{
 			name: "accepted",
-			req:  &MovePositionsRequest{FromUID: 100307601, ToUID: 592324, List: []MovePositionLeg{leg}},
+			req:  accepted,
 			exp: &MovePositionsResponse{
 				BlockTradeID: "e9bb926c95f54cf1ba3e315a58b8597b",
 				Status:       "Processing",
@@ -867,6 +889,7 @@ func TestConfirmNewRiskLimit(t *testing.T) {
 	require.ErrorIs(t, err, errCategoryNotSet, "ConfirmNewRiskLimit must reject a request without a category")
 	err = e.ConfirmNewRiskLimit(t.Context(), cLinear, "")
 	require.ErrorIs(t, err, errSymbolMissing, "ConfirmNewRiskLimit must reject a request without a symbol")
+	requireRefusal(t, func(ex *Exchange) error { return ex.ConfirmNewRiskLimit(t.Context(), cLinear, "BTCUSDT") })
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	assert.NoError(t, e.ConfirmNewRiskLimit(t.Context(), cLinear, "BTCUSDT"), "ConfirmNewRiskLimit should not error")

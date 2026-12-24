@@ -17,6 +17,7 @@ func TestSignAgreement(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrNilPointer, "SignAgreement must reject a nil request")
 	err = e.SignAgreement(t.Context(), &SignAgreementRequest{})
 	require.ErrorIs(t, err, errAgreementCategoryRequired, "SignAgreement must reject a missing category")
+	requireRefusal(t, func(ex *Exchange) error { return ex.SignAgreement(t.Context(), &SignAgreementRequest{CategoryV2: 2}) })
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	require.NoError(t, e.SignAgreement(t.Context(), &SignAgreementRequest{CategoryV2: 2}), "SignAgreement must not error with categoryV2")
@@ -31,6 +32,10 @@ func TestCreateNewSubUserID(t *testing.T) {
 	require.ErrorIs(t, err, errMissingUsername, "CreateNewSubUserID must reject a missing username")
 	_, err = e.CreateNewSubUserID(t.Context(), &CreateSubUserRequest{Username: "gctsub01"})
 	require.ErrorIs(t, err, errInvalidMemberType, "CreateNewSubUserID must reject a missing member type")
+	testRequestBody(t, "no quick login", `{"username":"gctsub01","memberType":1}`, func(ex *Exchange) error {
+		_, err := ex.CreateNewSubUserID(t.Context(), &CreateSubUserRequest{Username: "gctsub01", MemberType: 1})
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CreateNewSubUserID(t.Context(), &CreateSubUserRequest{Username: "gctsub01", Password: "Example1234", MemberType: 1, Switch: true, Note: "test"})
@@ -72,7 +77,7 @@ func TestCreateSubUIDAPIKey(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			ex, sent := newRequestCapture(t, `{"retCode":0,"retMsg":"","result":{},"retExtInfo":{},"time":1760000000000}`)
+			ex, sent := newRequestCapture(t, emptyReply)
 			_, err := ex.CreateSubUIDAPIKey(t.Context(), &CreateSubUIDAPIKeyRequest{SubUID: 100000002, ReadOnly: tc.readOnly, Permissions: CreateSubUIDAPIKeyPermissionsRequest{Spot: []string{"SpotTrade"}, FiatBitPay: tc.bybitPay}})
 			assert.ErrorIs(t, err, tc.err, "CreateSubUIDAPIKey should return the expected error")
 			if tc.exp == "" {
@@ -82,12 +87,7 @@ func TestCreateSubUIDAPIKey(t *testing.T) {
 			assert.JSONEq(t, tc.exp, sent(), "CreateSubUIDAPIKey should send the settings once, as given")
 		})
 	}
-
-	if e.HTTPRecording {
-		t.Skip("the fixture's replies are checked on replay")
-	}
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	result, err := e.CreateSubUIDAPIKey(t.Context(), &CreateSubUIDAPIKeyRequest{
+	req := &CreateSubUIDAPIKeyRequest{
 		SubUID:   100000002,
 		Note:     "gct test",
 		ReadOnly: true,
@@ -96,7 +96,17 @@ func TestCreateSubUIDAPIKey(t *testing.T) {
 			Wallet: []string{"AccountTransfer"},
 			Spot:   []string{"SpotTrade"},
 		},
+	}
+	requireRefusal(t, func(ex *Exchange) error {
+		_, err := ex.CreateSubUIDAPIKey(t.Context(), req)
+		return err
 	})
+
+	if e.HTTPRecording {
+		t.Skip("the fixture's replies are checked on replay")
+	}
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+	result, err := e.CreateSubUIDAPIKey(t.Context(), req)
 	require.NoError(t, err, "CreateSubUIDAPIKey must not error")
 	if mockTests && !e.HTTPRecording {
 		exp := &CreateSubUIDAPIKeyResponse{
@@ -228,6 +238,9 @@ func TestFreezeSubUID(t *testing.T) {
 	t.Parallel()
 	err := e.FreezeSubUID(t.Context(), 0, true)
 	require.ErrorIs(t, err, errMissingUserID, "FreezeSubUID must reject a missing sub UID")
+	testRequestBody(t, "unfreeze", `{"subuid":100000002,"frozen":0}`, func(ex *Exchange) error {
+		return ex.FreezeSubUID(t.Context(), 100000002, false)
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	require.NoError(t, e.FreezeSubUID(t.Context(), 100000002, true), "FreezeSubUID must not error")
@@ -381,6 +394,21 @@ func TestModifyMasterAPIKey(t *testing.T) {
 	t.Parallel()
 	_, err := e.ModifyMasterAPIKey(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "ModifyMasterAPIKey must reject a nil request")
+	for _, tc := range []struct {
+		name     string
+		readOnly *bool
+		spot     []string
+		exp      string
+	}{
+		{name: "read-only setting left out", spot: []string{"SpotTrade"}, exp: `{"permissions":{"Spot":["SpotTrade"]}}`},
+		{name: "read-write key", readOnly: new(false), spot: []string{"SpotTrade"}, exp: `{"readOnly":0,"permissions":{"Spot":["SpotTrade"]}}`},
+		{name: "read-only setting alone", readOnly: new(true), exp: `{"readOnly":1}`},
+	} {
+		testRequestBody(t, tc.name, tc.exp, func(ex *Exchange) error {
+			_, err := ex.ModifyMasterAPIKey(t.Context(), &ModifyMasterAPIKeyRequest{ReadOnly: tc.readOnly, Permissions: ModifyMasterAPIKeyPermissionsRequest{Spot: tc.spot}})
+			return err
+		})
+	}
 
 	if e.HTTPRecording {
 		t.Skip("the fixture's replies are checked on replay")
@@ -437,6 +465,10 @@ func TestModifySubAPIKey(t *testing.T) {
 	t.Parallel()
 	_, err := e.ModifySubAPIKey(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "ModifySubAPIKey must reject a nil request")
+	testRequestBody(t, "several IPs", `{"ips":"2001:db8::1,2001:db8::2"}`, func(ex *Exchange) error {
+		_, err := ex.ModifySubAPIKey(t.Context(), &ModifySubAPIKeyRequest{IPs: []string{"2001:db8::1", "2001:db8::2"}})
+		return err
+	})
 	for _, tc := range []struct {
 		name     string
 		readOnly *bool
@@ -455,7 +487,7 @@ func TestModifySubAPIKey(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			ex, sent := newRequestCapture(t, `{"retCode":0,"retMsg":"","result":{},"retExtInfo":{},"time":1760000000000}`)
+			ex, sent := newRequestCapture(t, emptyReply)
 			_, err := ex.ModifySubAPIKey(t.Context(), &ModifySubAPIKeyRequest{ReadOnly: tc.readOnly, Permissions: ModifySubAPIKeyPermissionsRequest{Spot: []string{"SpotTrade"}, FiatBitPay: tc.bybitPay}})
 			assert.ErrorIs(t, err, tc.err, "ModifySubAPIKey should return the expected error")
 			if tc.exp == "" {
@@ -471,6 +503,22 @@ func TestModifySubAPIKey(t *testing.T) {
 	}
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	readOnly, readWrite := true, false
+	permissions := SubAPIKeyPermissions{
+		ContractTrade:     []string{},
+		Spot:              []string{"SpotTrade"},
+		Wallet:            []string{"AccountTransfer"},
+		Options:           []string{"OptionsTrade"},
+		Derivatives:       []string{"DerivativesTrade"},
+		Exchange:          []string{"ExchangeHistory"},
+		Earn:              []string{"Earn"},
+		FiatBitPay:        []string{},
+		BlockTrade:        []string{},
+		Affiliate:         []string{},
+		FiatP2P:           []string{},
+		FiatConvertBroker: []string{},
+		NFT:               []string{},
+		CopyTrading:       []string{},
+	}
 	for _, tc := range []struct {
 		name string
 		req  *ModifySubAPIKeyRequest
@@ -489,54 +537,24 @@ func TestModifySubAPIKey(t *testing.T) {
 				},
 			},
 			exp: &ModifySubAPIKeyResponse{
-				ID:     "16651472",
-				Note:   "gct test",
-				APIKey: "mock-sub-api-key",
-				Secret: "******",
-				Permissions: SubAPIKeyPermissions{
-					ContractTrade:     []string{},
-					Spot:              []string{"SpotTrade"},
-					Wallet:            []string{"AccountTransfer"},
-					Options:           []string{"OptionsTrade"},
-					Derivatives:       []string{"DerivativesTrade"},
-					Exchange:          []string{"ExchangeHistory"},
-					Earn:              []string{"Earn"},
-					FiatBitPay:        []string{},
-					BlockTrade:        []string{},
-					Affiliate:         []string{},
-					FiatP2P:           []string{},
-					FiatConvertBroker: []string{},
-					NFT:               []string{},
-					CopyTrading:       []string{},
-				},
-				IPs: []string{"192.0.2.3"},
+				ID:          "16651472",
+				Note:        "gct test",
+				APIKey:      "mock-sub-api-key",
+				Secret:      "******",
+				Permissions: permissions,
+				IPs:         []string{"192.0.2.3"},
 			},
 		},
 		{
 			name: "read only",
 			req:  &ModifySubAPIKeyRequest{APIKey: "mock-sub-api-key", ReadOnly: &readOnly},
 			exp: &ModifySubAPIKeyResponse{
-				ID:       "16651472",
-				Note:     "gct test",
-				APIKey:   "mock-sub-api-key",
-				ReadOnly: true,
-				Permissions: SubAPIKeyPermissions{
-					ContractTrade:     []string{},
-					Spot:              []string{"SpotTrade"},
-					Wallet:            []string{"AccountTransfer"},
-					Options:           []string{"OptionsTrade"},
-					Derivatives:       []string{"DerivativesTrade"},
-					Exchange:          []string{"ExchangeHistory"},
-					Earn:              []string{"Earn"},
-					FiatBitPay:        []string{},
-					BlockTrade:        []string{},
-					Affiliate:         []string{},
-					FiatP2P:           []string{},
-					FiatConvertBroker: []string{},
-					NFT:               []string{},
-					CopyTrading:       []string{},
-				},
-				IPs: []string{"192.0.2.3"},
+				ID:          "16651472",
+				Note:        "gct test",
+				APIKey:      "mock-sub-api-key",
+				ReadOnly:    true,
+				Permissions: permissions,
+				IPs:         []string{"192.0.2.3"},
 			},
 		},
 	} {
@@ -739,6 +757,7 @@ func TestDeleteSubUID(t *testing.T) {
 	t.Parallel()
 	err := e.DeleteSubUID(t.Context(), "")
 	require.ErrorIs(t, err, errMemberIDRequired, "DeleteSubUID must reject a missing sub UID")
+	requireRefusal(t, func(ex *Exchange) error { return ex.DeleteSubUID(t.Context(), "100000002") })
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	require.NoError(t, e.DeleteSubUID(t.Context(), "100000002"), "DeleteSubUID must not error")
@@ -746,12 +765,16 @@ func TestDeleteSubUID(t *testing.T) {
 
 func TestDeleteMasterAPIKey(t *testing.T) {
 	t.Parallel()
+	requireRefusal(t, func(ex *Exchange) error { return ex.DeleteMasterAPIKey(t.Context()) })
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	require.NoError(t, e.DeleteMasterAPIKey(t.Context()), "DeleteMasterAPIKey must not error")
 }
 
 func TestDeleteSubAccountAPIKey(t *testing.T) {
 	t.Parallel()
+	testRequestBody(t, "the key that signs the request", `{}`, func(ex *Exchange) error {
+		return ex.DeleteSubAccountAPIKey(t.Context(), "")
+	})
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	require.NoError(t, e.DeleteSubAccountAPIKey(t.Context(), "mock-sub-api-key"), "DeleteSubAccountAPIKey must not error")
 }

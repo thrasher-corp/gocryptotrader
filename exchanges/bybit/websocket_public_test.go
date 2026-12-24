@@ -2,6 +2,7 @@ package bybit
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"maps"
 	"strconv"
@@ -100,6 +101,15 @@ func fillDataHandler(t *testing.T, ex *Exchange) error {
 	return errBufferFull
 }
 
+// requireRelayErrors gives ex a full data handler and checks that handle returns its error for each frame of fixture
+func requireRelayErrors(t *testing.T, ex *Exchange, fixture string, handle func(context.Context, []byte) error) {
+	t.Helper()
+	errBufferFull := fillDataHandler(t, ex)
+	for i, frame := range fixtureFrames(t, fixture) {
+		require.ErrorIsf(t, handle(t.Context(), frame), errBufferFull, "the data handler's error must be returned for frame %d of %s", i, fixture)
+	}
+}
+
 func TestWebsocketHandleData(t *testing.T) {
 	t.Parallel()
 	ex := streamTestInstance(t)
@@ -137,6 +147,10 @@ func TestWebsocketHandleData(t *testing.T) {
 			assert.Errorf(t, err, "wsHandleData should error for an undecodable %s push", topic)
 		})
 	}
+	t.Run("undecodable frame without a topic", func(t *testing.T) {
+		t.Parallel()
+		assert.Error(t, ex.wsHandleData(ctx, &FixtureConnection{}, asset.Spot, []byte(`{"op":1}`)), "wsHandleData should error for an undecodable frame without a topic")
+	})
 	t.Run("undecodable trade push", func(t *testing.T) {
 		t.Parallel()
 		ex.SetTradeFeedStatus(true)
@@ -170,6 +184,280 @@ func TestRelayWebsocketResponse(t *testing.T) {
 	errBufferFull := fillDataHandler(t, ex)
 	err = relayWebsocketResponse[WebsocketPriceLimitUpdate](t.Context(), ex, frames[0])
 	require.ErrorIs(t, err, errBufferFull, "relayWebsocketResponse must return the data handler's error")
+}
+
+// fixtureTrades returns the trades testdata/wsPublicTrade.jsonl relays, in order, from an exchange called name
+func fixtureTrades(name string) []any {
+	return []any{
+		[]trade.Data{
+			{
+				TID:          "2290000001228958155",
+				Exchange:     name,
+				CurrencyPair: currency.NewBTCUSDT(),
+				AssetType:    asset.Spot,
+				Side:         order.Sell,
+				Price:        82590.5,
+				Amount:       0.023863,
+				Timestamp:    time.UnixMilli(1791535765237),
+			},
+		},
+		[]trade.Data{
+			{
+				TID:          "1b240f9b-dbb1-56d6-b380-c4f64a92420d",
+				Exchange:     name,
+				CurrencyPair: currency.NewBTCUSDT(),
+				AssetType:    asset.USDTMarginedFutures,
+				Side:         order.Buy,
+				Price:        82560.9,
+				Amount:       0.002,
+				Timestamp:    time.UnixMilli(1791535782603),
+			},
+		},
+		[]trade.Data{
+			{
+				TID:          "20350fa2-6942-57bc-8eb1-07705dd4bab3",
+				Exchange:     name,
+				CurrencyPair: fixtureOptionPair,
+				AssetType:    asset.Options,
+				Side:         order.Buy,
+				Price:        84130,
+				Amount:       0.01,
+				Timestamp:    time.UnixMilli(1791535798090),
+			},
+		},
+	}
+}
+
+// fixtureBooks returns the books testdata/wsPublicOrderbook.jsonl leaves stored, spot's and then the option's, for an
+// exchange called name
+func fixtureBooks(name string) []*orderbook.Book {
+	return []*orderbook.Book{
+		{
+			Bids: []orderbook.Level{
+				{
+					Amount: 2.080933,
+					Price:  82590.5,
+				},
+				{
+					Amount: 1.002651,
+					Price:  82589.4,
+				},
+			},
+			Asks: []orderbook.Level{
+				{
+					Amount: 0.398812,
+					Price:  82590.6,
+				},
+				{
+					Amount: 0.0242,
+					Price:  82591.2,
+				},
+				{
+					Amount: 0.004,
+					Price:  82591.9,
+				},
+				{
+					Amount: 0.125,
+					Price:  82592,
+				},
+			},
+			Exchange:     name,
+			Pair:         currency.NewBTCUSDT(),
+			Asset:        asset.Spot,
+			LastUpdated:  time.UnixMilli(1791535765494),
+			LastPushed:   time.UnixMilli(1791535765496),
+			LastUpdateID: 117779841,
+		},
+		{
+			Bids: []orderbook.Level{
+				{
+					Amount: 18.55,
+					Price:  83310,
+				},
+				{
+					Amount: 0.96,
+					Price:  5,
+				},
+			},
+			Asks: []orderbook.Level{
+				{
+					Amount: 18.55,
+					Price:  85565,
+				},
+			},
+			Exchange:     name,
+			Pair:         fixtureOptionPair,
+			Asset:        asset.Options,
+			LastUpdated:  time.UnixMilli(1791533657213),
+			LastPushed:   time.UnixMilli(1791535794734),
+			LastUpdateID: 162,
+		},
+	}
+}
+
+// fixtureTickers returns the tickers testdata/wsPublicTicker.jsonl relays, in order, from an exchange called name
+func fixtureTickers(name string) []any {
+	return []any{
+		&ticker.Price{
+			Last:         82590.6,
+			High:         83174,
+			Low:          80393.9,
+			BaseVolume:   13646.082843,
+			QuoteVolume:  1118450408.4968019,
+			Pair:         currency.NewBTCUSDT(),
+			ExchangeName: name,
+			AssetType:    asset.Spot,
+			LastUpdated:  time.UnixMilli(1791535765477),
+		},
+		&ticker.Price{
+			Last:              82561,
+			High:              83143.2,
+			Low:               80350.1,
+			Bid:               82560.9,
+			BidSize:           9.537,
+			Ask:               82561,
+			AskSize:           0.751,
+			BaseVolume:        83950.362,
+			QuoteVolume:       6866421328.479,
+			OpenInterest:      28995.606,
+			OpenInterestValue: 2393868532.68,
+			MarkPrice:         82559.7,
+			IndexPrice:        82590.92,
+			Pair:              currency.NewBTCUSDT(),
+			ExchangeName:      name,
+			AssetType:         asset.USDTMarginedFutures,
+			LastUpdated:       time.UnixMilli(1791535782383),
+		},
+		// A field the delta leaves out has not changed, so it stays as the snapshot set it
+		&ticker.Price{
+			Last:              82560.9,
+			High:              83143.2,
+			Low:               80350.1,
+			Bid:               82560.9,
+			BidSize:           9.4,
+			Ask:               82561,
+			AskSize:           0.755,
+			BaseVolume:        83950.363,
+			QuoteVolume:       6866421411.0399,
+			OpenInterest:      28995.606,
+			OpenInterestValue: 2393868532.68,
+			MarkPrice:         82559.7,
+			IndexPrice:        82590.92,
+			Pair:              currency.NewBTCUSDT(),
+			ExchangeName:      name,
+			AssetType:         asset.USDTMarginedFutures,
+			LastUpdated:       time.UnixMilli(1791535782483),
+		},
+		&ticker.Price{
+			Last:              82783.2,
+			High:              83111.7,
+			Low:               80593,
+			Bid:               82680.4,
+			BidSize:           0.484,
+			Ask:               82705,
+			AskSize:           0.484,
+			BaseVolume:        1.644,
+			QuoteVolume:       135063.2496,
+			OpenInterest:      49.726,
+			OpenInterestValue: 4112171.13,
+			MarkPrice:         82696.6,
+			IndexPrice:        82594.9,
+			Pair:              fixtureUSDTFuturesPair,
+			ExchangeName:      name,
+			AssetType:         asset.USDTMarginedFutures,
+			LastUpdated:       time.UnixMilli(1791535781868),
+		},
+		&ticker.Price{
+			Bid:          0.0511,
+			BidSize:      52000,
+			Ask:          0.0513,
+			AskSize:      61000,
+			MarkPrice:    0.0512,
+			Pair:         fixturePreListingPair,
+			ExchangeName: name,
+			AssetType:    asset.USDTMarginedFutures,
+			LastUpdated:  time.UnixMilli(1791535781950),
+		},
+		&ticker.Price{
+			Last:         84120,
+			High:         84305,
+			Low:          83950,
+			Bid:          83310,
+			BidSize:      18.55,
+			Ask:          85565,
+			AskSize:      18.55,
+			BaseVolume:   0.02,
+			QuoteVolume:  1652.27,
+			OpenInterest: 1.2,
+			MarkPrice:    84134.38654221,
+			IndexPrice:   82611.83292604,
+			Pair:         fixtureOptionPair,
+			ExchangeName: name,
+			AssetType:    asset.Options,
+			LastUpdated:  time.UnixMilli(1791535794028),
+		},
+		&ticker.Price{
+			Last:              82502.6,
+			High:              83092.3,
+			Low:               80302.9,
+			Bid:               82508,
+			BidSize:           119791,
+			Ask:               82508.1,
+			AskSize:           3500,
+			BaseVolume:        4571.2059,
+			QuoteVolume:       373935316,
+			OpenInterest:      258266716,
+			OpenInterestValue: 3130.19,
+			MarkPrice:         82508.23,
+			IndexPrice:        82536.06,
+			Pair:              currency.NewBTCUSD(),
+			ExchangeName:      name,
+			AssetType:         asset.CoinMarginedFutures,
+			LastUpdated:       time.UnixMilli(1791535789460),
+		},
+	}
+}
+
+// fixtureCandles returns the candles testdata/wsPublicKline.jsonl relays, in order, from an exchange called name
+func fixtureCandles(name string) []any {
+	return []any{
+		kline.Item{
+			Exchange: name,
+			Pair:     currency.NewBTCUSDT(),
+			Asset:    asset.Spot,
+			Interval: kline.OneMin,
+			Candles: []kline.Candle{
+				{
+					Time:             time.Unix(1791535740, 0),
+					Open:             82585.8,
+					High:             82590.6,
+					Low:              82585.8,
+					Close:            82590.6,
+					Volume:           0.768965,
+					QuoteVolume:      63508.6685769,
+					ValidationIssues: kline.PartialCandle,
+				},
+			},
+		},
+		// An inverse candle's volume counts USD contracts and its turnover BTC, so the two swap
+		kline.Item{
+			Exchange: name,
+			Pair:     currency.NewBTCUSD(),
+			Asset:    asset.CoinMarginedFutures,
+			Interval: kline.OneMin,
+			Candles: []kline.Candle{
+				{
+					Time:        time.Unix(1791535680, 0),
+					Open:        82479.2,
+					High:        82501.3,
+					Low:         82475.1,
+					Close:       82494.5,
+					Volume:      2.23688106,
+					QuoteVolume: 184522,
+				},
+			},
+		},
+	}
 }
 
 func TestWebsocketOrderbook(t *testing.T) {
@@ -319,68 +607,7 @@ func TestWebsocketOrderbook(t *testing.T) {
 		book.InsertedAt = time.Time{}
 		books = append(books, book)
 	}
-	exp := []*orderbook.Book{
-		{
-			Bids: []orderbook.Level{
-				{
-					Amount: 2.080933,
-					Price:  82590.5,
-				},
-				{
-					Amount: 1.002651,
-					Price:  82589.4,
-				},
-			},
-			Asks: []orderbook.Level{
-				{
-					Amount: 0.398812,
-					Price:  82590.6,
-				},
-				{
-					Amount: 0.0242,
-					Price:  82591.2,
-				},
-				{
-					Amount: 0.004,
-					Price:  82591.9,
-				},
-				{
-					Amount: 0.125,
-					Price:  82592,
-				},
-			},
-			Exchange:     "TestWebsocketOrderbook",
-			Pair:         currency.NewBTCUSDT(),
-			Asset:        asset.Spot,
-			LastUpdated:  time.UnixMilli(1791535765494),
-			LastPushed:   time.UnixMilli(1791535765496),
-			LastUpdateID: 117779841,
-		},
-		{
-			Bids: []orderbook.Level{
-				{
-					Amount: 18.55,
-					Price:  83310,
-				},
-				{
-					Amount: 0.96,
-					Price:  5,
-				},
-			},
-			Asks: []orderbook.Level{
-				{
-					Amount: 18.55,
-					Price:  85565,
-				},
-			},
-			Exchange:     "TestWebsocketOrderbook",
-			Pair:         currency.NewPairWithDelimiter("BTC", "24SEP27-170000-P-USDT", "-"),
-			Asset:        asset.Options,
-			LastUpdated:  time.UnixMilli(1791533657213),
-			LastPushed:   time.UnixMilli(1791535794734),
-			LastUpdateID: 162,
-		},
-	}
+	exp := fixtureBooks("TestWebsocketOrderbook")
 	assert.Equal(t, exp, books, "wsHandleData should store each snapshot with its deltas applied")
 	err := ex.wsHandleData(t.Context(), nil, asset.Spot, []byte(`{"topic":"orderbook.50.ZZZQUSDT","ts":1791535765476,"type":"snapshot","data":{"s":"ZZZQUSDT","b":[],"a":[],"u":1,"seq":1},"cts":1791535765473}`))
 	require.ErrorIs(t, err, currency.ErrPairNotFound, "wsHandleData must error for an orderbook of an unknown pair")
@@ -418,68 +645,8 @@ func TestWebsocketProcessOrderbook(t *testing.T) {
 	option, err := ex.Websocket.Orderbook.GetOrderbook(fixtureOptionPair, asset.Options)
 	require.NoError(t, err, "GetOrderbook must not error for the option book")
 	spot.InsertedAt, option.InsertedAt = time.Time{}, time.Time{}
-	exp := []*orderbook.Book{
-		{
-			Bids: []orderbook.Level{
-				{
-					Amount: 2.080933,
-					Price:  82590.5,
-				},
-				{
-					Amount: 1.002651,
-					Price:  82589.4,
-				},
-			},
-			Asks: []orderbook.Level{
-				{
-					Amount: 0.398812,
-					Price:  82590.6,
-				},
-				{
-					Amount: 0.0242,
-					Price:  82591.2,
-				},
-				{
-					Amount: 0.004,
-					Price:  82591.9,
-				},
-				{
-					Amount: 0.125,
-					Price:  82592,
-				},
-			},
-			Exchange:     "TestWebsocketProcessOrderbook",
-			Pair:         currency.NewBTCUSDT(),
-			Asset:        asset.Spot,
-			LastUpdated:  time.UnixMilli(1791535765494),
-			LastPushed:   time.UnixMilli(1791535765496),
-			LastUpdateID: 117779841,
-		},
-		{
-			Bids: []orderbook.Level{
-				{
-					Amount: 18.55,
-					Price:  83310,
-				},
-				{
-					Amount: 0.96,
-					Price:  5,
-				},
-			},
-			Asks: []orderbook.Level{
-				{
-					Amount: 18.55,
-					Price:  85565,
-				},
-			},
-			Exchange:     "TestWebsocketProcessOrderbook",
-			Pair:         fixtureOptionPair,
-			Asset:        asset.Options,
-			LastUpdated:  time.UnixMilli(1791533657213),
-			LastPushed:   time.UnixMilli(1791535794734),
-			LastUpdateID: 162,
-		},
-	}
+	require.NoError(t, ex.wsProcessOrderbook(t.Context(), asset.Spot, []byte(`{"topic":"orderbook.50.BTCUSDT","ts":1791535765516,"type":"delta","data":{"s":"BTCUSDT","b":[],"a":[],"u":117779842,"seq":115179399631},"cts":1791535765514}`)), "wsProcessOrderbook must accept a delta without levels")
+	exp := fixtureBooks("TestWebsocketProcessOrderbook")
 	assert.Equal(t, exp, []*orderbook.Book{spot, option}, "wsProcessOrderbook should load each snapshot and apply its deltas, timed by the matching engine")
 
 	for _, tc := range []struct {
@@ -489,7 +656,7 @@ func TestWebsocketProcessOrderbook(t *testing.T) {
 	}{
 		{name: "delta without a snapshot", frame: frames[1], err: orderbook.ErrDepthNotFound},
 		{name: "unknown pair", frame: bytes.ReplaceAll(frames[0], []byte("BTCUSDT"), []byte("ZZZQUSDT")), err: currency.ErrPairNotFound},
-		{name: "undecodable push", frame: []byte(`{"topic":"orderbook.50.BTCUSDT","type":"snapshot","data":"bad"}`)},
+		{name: "push with an undecodable level", frame: bytes.Replace(frames[0], []byte(`"a":[[`), []byte(`"a":[["bad","1"],[`), 1)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -505,6 +672,15 @@ func TestWebsocketProcessOrderbook(t *testing.T) {
 			assert.Empty(t, relayed(ex), "wsProcessOrderbook should publish nothing for a push it rejects")
 		})
 	}
+	t.Run("full data handler", func(t *testing.T) {
+		t.Parallel()
+		ex := fixtureStreamInstance(t)
+		errBufferFull := fillDataHandler(t, ex)
+		require.NoError(t, ex.Websocket.Orderbook.Setup(ex.Name, ex.Websocket.DataHandler, false), "Setup must not error")
+		for i, push := range []string{"snapshot", "delta"} {
+			require.ErrorIsf(t, ex.wsProcessOrderbook(t.Context(), asset.Spot, frames[i]), errBufferFull, "wsProcessOrderbook must return the data handler's error for a %s", push)
+		}
+	})
 }
 
 func TestWebsocketRetailPriceImprovementOrderbook(t *testing.T) {
@@ -750,44 +926,7 @@ func TestWebsocketPublicTrade(t *testing.T) {
 	for i, a := range []asset.Item{asset.Spot, asset.USDTMarginedFutures, asset.Options} {
 		require.NoErrorf(t, ex.wsHandleData(t.Context(), nil, a, frames[i]), "wsHandleData must not error for frame %d", i)
 	}
-	exp := []any{
-		[]trade.Data{
-			{
-				TID:          "2290000001228958155",
-				Exchange:     "TestWebsocketPublicTrade",
-				CurrencyPair: currency.NewBTCUSDT(),
-				AssetType:    asset.Spot,
-				Side:         order.Sell,
-				Price:        82590.5,
-				Amount:       0.023863,
-				Timestamp:    time.UnixMilli(1791535765237),
-			},
-		},
-		[]trade.Data{
-			{
-				TID:          "1b240f9b-dbb1-56d6-b380-c4f64a92420d",
-				Exchange:     "TestWebsocketPublicTrade",
-				CurrencyPair: currency.NewBTCUSDT(),
-				AssetType:    asset.USDTMarginedFutures,
-				Side:         order.Buy,
-				Price:        82560.9,
-				Amount:       0.002,
-				Timestamp:    time.UnixMilli(1791535782603),
-			},
-		},
-		[]trade.Data{
-			{
-				TID:          "20350fa2-6942-57bc-8eb1-07705dd4bab3",
-				Exchange:     "TestWebsocketPublicTrade",
-				CurrencyPair: currency.NewPairWithDelimiter("BTC", "24SEP27-170000-P-USDT", "-"),
-				AssetType:    asset.Options,
-				Side:         order.Buy,
-				Price:        84130,
-				Amount:       0.01,
-				Timestamp:    time.UnixMilli(1791535798090),
-			},
-		},
-	}
+	exp := fixtureTrades("TestWebsocketPublicTrade")
 	assert.Equal(t, exp, relayed(ex), "wsHandleData should relay the trades of known and enabled pairs")
 
 	ex.SetTradeFeedStatus(false)
@@ -818,44 +957,7 @@ func TestWebsocketProcessPublicTrade(t *testing.T) {
 		require.NoErrorf(t, ex.wsProcessPublicTrade(a, frames[i]), "wsProcessPublicTrade must not error for frame %d", i)
 	}
 	// The option push also holds a trade of BTC-10OCT26-82750-C-USDT, a contract the instance does not hold
-	exp := []any{
-		[]trade.Data{
-			{
-				TID:          "2290000001228958155",
-				Exchange:     "TestWebsocketProcessPublicTrade",
-				CurrencyPair: currency.NewBTCUSDT(),
-				AssetType:    asset.Spot,
-				Side:         order.Sell,
-				Price:        82590.5,
-				Amount:       0.023863,
-				Timestamp:    time.UnixMilli(1791535765237),
-			},
-		},
-		[]trade.Data{
-			{
-				TID:          "1b240f9b-dbb1-56d6-b380-c4f64a92420d",
-				Exchange:     "TestWebsocketProcessPublicTrade",
-				CurrencyPair: currency.NewBTCUSDT(),
-				AssetType:    asset.USDTMarginedFutures,
-				Side:         order.Buy,
-				Price:        82560.9,
-				Amount:       0.002,
-				Timestamp:    time.UnixMilli(1791535782603),
-			},
-		},
-		[]trade.Data{
-			{
-				TID:          "20350fa2-6942-57bc-8eb1-07705dd4bab3",
-				Exchange:     "TestWebsocketProcessPublicTrade",
-				CurrencyPair: fixtureOptionPair,
-				AssetType:    asset.Options,
-				Side:         order.Buy,
-				Price:        84130,
-				Amount:       0.01,
-				Timestamp:    time.UnixMilli(1791535798090),
-			},
-		},
-	}
+	exp := fixtureTrades("TestWebsocketProcessPublicTrade")
 	assert.Equal(t, exp, relayed(ex), "wsProcessPublicTrade should relay the trades of known pairs and enabled option contracts")
 	// A push can carry several trades, and every one of them is relayed
 	spotTrade := frames[0][bytes.IndexByte(frames[0], '[')+1 : bytes.LastIndexByte(frames[0], ']')]
@@ -893,6 +995,14 @@ func TestWebsocketProcessPublicTrade(t *testing.T) {
 			assert.Emptyf(t, relayed(ex), "wsProcessPublicTrade should relay nothing for %s", tc.name)
 		})
 	}
+	t.Run("full data handler", func(t *testing.T) {
+		t.Parallel()
+		ex := fixtureStreamInstance(t)
+		ex.SetTradeFeedStatus(true)
+		errBufferFull := fillDataHandler(t, ex)
+		ex.Websocket.Trade.Setup(true, ex.Websocket.DataHandler)
+		require.ErrorIs(t, ex.wsProcessPublicTrade(asset.Spot, frames[0]), errBufferFull, "wsProcessPublicTrade must return the data handler's error")
+	})
 }
 
 func TestPublicTradePair(t *testing.T) {
@@ -1166,124 +1276,7 @@ func TestWebsocketTicker(t *testing.T) {
 	for i, a := range assets {
 		require.NoErrorf(t, ex.wsHandleData(t.Context(), nil, a, frames[i]), "wsHandleData must not error for frame %d", i)
 	}
-	exp := []any{
-		&ticker.Price{
-			Last:         82590.6,
-			High:         83174,
-			Low:          80393.9,
-			BaseVolume:   13646.082843,
-			QuoteVolume:  1118450408.4968019,
-			Pair:         currency.NewBTCUSDT(),
-			ExchangeName: "TestWebsocketTicker",
-			AssetType:    asset.Spot,
-			LastUpdated:  time.UnixMilli(1791535765477),
-		},
-		&ticker.Price{
-			Last:              82561,
-			High:              83143.2,
-			Low:               80350.1,
-			Bid:               82560.9,
-			BidSize:           9.537,
-			Ask:               82561,
-			AskSize:           0.751,
-			BaseVolume:        83950.362,
-			QuoteVolume:       6866421328.479,
-			OpenInterest:      28995.606,
-			OpenInterestValue: 2393868532.68,
-			MarkPrice:         82559.7,
-			IndexPrice:        82590.92,
-			Pair:              currency.NewBTCUSDT(),
-			ExchangeName:      "TestWebsocketTicker",
-			AssetType:         asset.USDTMarginedFutures,
-			LastUpdated:       time.UnixMilli(1791535782383),
-		},
-		&ticker.Price{
-			Last:              82560.9,
-			High:              83143.2,
-			Low:               80350.1,
-			Bid:               82560.9,
-			BidSize:           9.4,
-			Ask:               82561,
-			AskSize:           0.755,
-			BaseVolume:        83950.363,
-			QuoteVolume:       6866421411.0399,
-			OpenInterest:      28995.606,
-			OpenInterestValue: 2393868532.68,
-			MarkPrice:         82559.7,
-			IndexPrice:        82590.92,
-			Pair:              currency.NewBTCUSDT(),
-			ExchangeName:      "TestWebsocketTicker",
-			AssetType:         asset.USDTMarginedFutures,
-			LastUpdated:       time.UnixMilli(1791535782483),
-		},
-		&ticker.Price{
-			Last:              82783.2,
-			High:              83111.7,
-			Low:               80593,
-			Bid:               82680.4,
-			BidSize:           0.484,
-			Ask:               82705,
-			AskSize:           0.484,
-			BaseVolume:        1.644,
-			QuoteVolume:       135063.2496,
-			OpenInterest:      49.726,
-			OpenInterestValue: 4112171.13,
-			MarkPrice:         82696.6,
-			IndexPrice:        82594.9,
-			Pair:              currency.NewPairWithDelimiter("BTC", "USDT-16OCT26", ""),
-			ExchangeName:      "TestWebsocketTicker",
-			AssetType:         asset.USDTMarginedFutures,
-			LastUpdated:       time.UnixMilli(1791535781868),
-		},
-		&ticker.Price{
-			Bid:          0.0511,
-			BidSize:      52000,
-			Ask:          0.0513,
-			AskSize:      61000,
-			MarkPrice:    0.0512,
-			Pair:         currency.NewPairWithDelimiter("NEW", "USDT", ""),
-			ExchangeName: "TestWebsocketTicker",
-			AssetType:    asset.USDTMarginedFutures,
-			LastUpdated:  time.UnixMilli(1791535781950),
-		},
-		&ticker.Price{
-			Last:         84120,
-			High:         84305,
-			Low:          83950,
-			Bid:          83310,
-			BidSize:      18.55,
-			Ask:          85565,
-			AskSize:      18.55,
-			BaseVolume:   0.02,
-			QuoteVolume:  1652.27,
-			OpenInterest: 1.2,
-			MarkPrice:    84134.38654221,
-			IndexPrice:   82611.83292604,
-			Pair:         currency.NewPairWithDelimiter("BTC", "24SEP27-170000-P-USDT", "-"),
-			ExchangeName: "TestWebsocketTicker",
-			AssetType:    asset.Options,
-			LastUpdated:  time.UnixMilli(1791535794028),
-		},
-		&ticker.Price{
-			Last:              82502.6,
-			High:              83092.3,
-			Low:               80302.9,
-			Bid:               82508,
-			BidSize:           119791,
-			Ask:               82508.1,
-			AskSize:           3500,
-			BaseVolume:        4571.2059,
-			QuoteVolume:       373935316,
-			OpenInterest:      258266716,
-			OpenInterestValue: 3130.19,
-			MarkPrice:         82508.23,
-			IndexPrice:        82536.06,
-			Pair:              currency.NewBTCUSD(),
-			ExchangeName:      "TestWebsocketTicker",
-			AssetType:         asset.CoinMarginedFutures,
-			LastUpdated:       time.UnixMilli(1791535789460),
-		},
-	}
+	exp := fixtureTickers("TestWebsocketTicker")
 	assert.Equal(t, exp, relayed(ex), "wsHandleData should store and relay each ticker, merging deltas into the snapshot")
 
 	err := ex.wsHandleData(t.Context(), nil, asset.USDCMarginedFutures, []byte(`{"topic":"tickers.BTCPERP","type":"delta","data":{"symbol":"BTCPERP","bid1Price":"82499.90"},"cs":43446182173,"ts":1791535783174}`))
@@ -1303,58 +1296,7 @@ func TestWebsocketProcessPublicTicker(t *testing.T) {
 	for i, a := range []asset.Item{asset.Spot, asset.USDTMarginedFutures, asset.USDTMarginedFutures} {
 		require.NoErrorf(t, ex.wsProcessPublicTicker(t.Context(), a, frames[i]), "wsProcessPublicTicker must not error for frame %d", i)
 	}
-	exp := []any{
-		&ticker.Price{
-			Last:         82590.6,
-			High:         83174,
-			Low:          80393.9,
-			BaseVolume:   13646.082843,
-			QuoteVolume:  1118450408.4968019,
-			Pair:         currency.NewBTCUSDT(),
-			ExchangeName: "TestWebsocketProcessPublicTicker",
-			AssetType:    asset.Spot,
-			LastUpdated:  time.UnixMilli(1791535765477),
-		},
-		&ticker.Price{
-			Last:              82561,
-			High:              83143.2,
-			Low:               80350.1,
-			Bid:               82560.9,
-			BidSize:           9.537,
-			Ask:               82561,
-			AskSize:           0.751,
-			BaseVolume:        83950.362,
-			QuoteVolume:       6866421328.479,
-			OpenInterest:      28995.606,
-			OpenInterestValue: 2393868532.68,
-			MarkPrice:         82559.7,
-			IndexPrice:        82590.92,
-			Pair:              currency.NewBTCUSDT(),
-			ExchangeName:      "TestWebsocketProcessPublicTicker",
-			AssetType:         asset.USDTMarginedFutures,
-			LastUpdated:       time.UnixMilli(1791535782383),
-		},
-		// The delta holds only the fields that changed, so the rest stay as the snapshot set them
-		&ticker.Price{
-			Last:              82560.9,
-			High:              83143.2,
-			Low:               80350.1,
-			Bid:               82560.9,
-			BidSize:           9.4,
-			Ask:               82561,
-			AskSize:           0.755,
-			BaseVolume:        83950.363,
-			QuoteVolume:       6866421411.0399,
-			OpenInterest:      28995.606,
-			OpenInterestValue: 2393868532.68,
-			MarkPrice:         82559.7,
-			IndexPrice:        82590.92,
-			Pair:              currency.NewBTCUSDT(),
-			ExchangeName:      "TestWebsocketProcessPublicTicker",
-			AssetType:         asset.USDTMarginedFutures,
-			LastUpdated:       time.UnixMilli(1791535782483),
-		},
-	}
+	exp := fixtureTickers("TestWebsocketProcessPublicTicker")[:3]
 	assert.Equal(t, exp, relayed(ex), "wsProcessPublicTicker should relay each ticker, merging a delta into the snapshot")
 	stored := make([]any, 0, 2)
 	for _, a := range []asset.Item{asset.Spot, asset.USDTMarginedFutures} {
@@ -1372,6 +1314,9 @@ func TestWebsocketProcessPublicTicker(t *testing.T) {
 	zeroedTick := *expZeroed
 	zeroedTick.OpenInterest, zeroedTick.OpenInterestValue, zeroedTick.LastUpdated = 0, 0, time.UnixMilli(1791535782583)
 	assert.Equal(t, []any{&zeroedTick}, relayed(ex), "wsProcessPublicTicker should apply a delta's zeroes and ignore its empty fields")
+
+	errBufferFull := fillDataHandler(t, ex)
+	require.ErrorIs(t, ex.wsProcessPublicTicker(t.Context(), asset.Spot, frames[0]), errBufferFull, "wsProcessPublicTicker must return the data handler's error")
 
 	for _, tc := range []struct {
 		name  string
@@ -1568,43 +1513,7 @@ func TestWebsocketKline(t *testing.T) {
 	for i, a := range []asset.Item{asset.Spot, asset.CoinMarginedFutures} {
 		require.NoErrorf(t, ex.wsHandleData(t.Context(), nil, a, frames[i]), "wsHandleData must not error for frame %d", i)
 	}
-	exp := []any{
-		kline.Item{
-			Exchange: "TestWebsocketKline",
-			Pair:     currency.NewBTCUSDT(),
-			Asset:    asset.Spot,
-			Interval: kline.OneMin,
-			Candles: []kline.Candle{
-				{
-					Time:             time.Unix(1791535740, 0),
-					Open:             82585.8,
-					High:             82590.6,
-					Low:              82585.8,
-					Close:            82590.6,
-					Volume:           0.768965,
-					QuoteVolume:      63508.6685769,
-					ValidationIssues: kline.PartialCandle,
-				},
-			},
-		},
-		kline.Item{
-			Exchange: "TestWebsocketKline",
-			Pair:     currency.NewBTCUSD(),
-			Asset:    asset.CoinMarginedFutures,
-			Interval: kline.OneMin,
-			Candles: []kline.Candle{
-				{
-					Time:        time.Unix(1791535680, 0),
-					Open:        82479.2,
-					High:        82501.3,
-					Low:         82475.1,
-					Close:       82494.5,
-					Volume:      2.23688106,
-					QuoteVolume: 184522,
-				},
-			},
-		},
-	}
+	exp := fixtureCandles("TestWebsocketKline")
 	assert.Equal(t, exp, relayed(ex), "wsHandleData should relay each candle")
 	err := ex.wsHandleData(t.Context(), nil, asset.Spot, []byte(`{"topic":"kline.1.ZZZQUSDT","data":[],"ts":1672324988882,"type":"snapshot"}`))
 	require.ErrorIs(t, err, currency.ErrPairNotFound, "wsHandleData must error for an unknown pair")
@@ -1620,45 +1529,11 @@ func TestWebsocketProcessKline(t *testing.T) { //nolint:tparallel // cases share
 	for i, a := range []asset.Item{asset.Spot, asset.CoinMarginedFutures} {
 		require.NoErrorf(t, ex.wsProcessKline(t.Context(), a, frames[i]), "wsProcessKline must not error for frame %d", i)
 	}
-	exp := []any{
-		kline.Item{
-			Exchange: "TestWebsocketProcessKline",
-			Pair:     currency.NewBTCUSDT(),
-			Asset:    asset.Spot,
-			Interval: kline.OneMin,
-			Candles: []kline.Candle{
-				{
-					Time:             time.Unix(1791535740, 0),
-					Open:             82585.8,
-					High:             82590.6,
-					Low:              82585.8,
-					Close:            82590.6,
-					Volume:           0.768965,
-					QuoteVolume:      63508.6685769,
-					ValidationIssues: kline.PartialCandle,
-				},
-			},
-		},
-		// An inverse candle's volume counts USD contracts and its turnover BTC, so the two swap
-		kline.Item{
-			Exchange: "TestWebsocketProcessKline",
-			Pair:     currency.NewBTCUSD(),
-			Asset:    asset.CoinMarginedFutures,
-			Interval: kline.OneMin,
-			Candles: []kline.Candle{
-				{
-					Time:        time.Unix(1791535680, 0),
-					Open:        82479.2,
-					High:        82501.3,
-					Low:         82475.1,
-					Close:       82494.5,
-					Volume:      2.23688106,
-					QuoteVolume: 184522,
-				},
-			},
-		},
-	}
+	exp := fixtureCandles("TestWebsocketProcessKline")
 	assert.Equal(t, exp, relayed(ex), "wsProcessKline should relay each candle with the pair its topic names")
+	twoCandles := []byte(`{"topic":"kline.1.BTCUSDT","data":[{"start":1791535740000,"interval":"1","confirm":true},{"start":1791535800000,"interval":"1"}],"ts":1791535800100,"type":"snapshot"}`)
+	require.NoError(t, ex.wsProcessKline(t.Context(), asset.Spot, twoCandles), "wsProcessKline must not error for a push of two candles")
+	assert.Len(t, relayed(ex), 2, "wsProcessKline should relay every candle of a push")
 
 	ctx := t.Context()
 	// Whether a candle is partial follows its confirm flag, whichever asset it is of. The cases share ex, so they run in

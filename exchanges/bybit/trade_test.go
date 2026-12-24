@@ -29,6 +29,10 @@ func TestPlaceOrder(t *testing.T) {
 		_, err := e.PlaceOrder(t.Context(), &PlaceOrderRequest{Category: cOption, Symbol: "BTC-26NOV24-92000-C", Side: "Buy", OrderType: "Market", Quantity: 1})
 		assert.ErrorIs(t, err, errOrderLinkIDMissing, "PlaceOrder should reject an option order without an order link ID")
 	})
+	requireRefusal(t, func(ex *Exchange) error {
+		_, err := ex.PlaceOrder(t.Context(), &PlaceOrderRequest{Category: cSpot, Symbol: "BTCUSDT", Side: "Buy", OrderType: "Market", Quantity: 1})
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	for _, tc := range []struct {
@@ -77,6 +81,7 @@ func TestPlaceOrderRequestValidate(t *testing.T) {
 		{name: "no quantity", req: &PlaceOrderRequest{Category: cSpot, Symbol: "BTCUSDT", Side: "Buy", OrderType: "Market"}, err: limits.ErrAmountBelowMin},
 		{name: "negative quantity", req: &PlaceOrderRequest{Category: cSpot, Symbol: "BTCUSDT", Side: "Buy", OrderType: "Market", Quantity: -1}, err: limits.ErrAmountBelowMin},
 		{name: "zero quantity reduce only", req: &PlaceOrderRequest{Category: cLinear, Symbol: "BTCUSDT", Side: "Sell", OrderType: "Market", ReduceOnly: true}, err: limits.ErrAmountBelowMin},
+		{name: "zero quantity close on trigger", req: &PlaceOrderRequest{Category: cLinear, Symbol: "BTCUSDT", Side: "Sell", OrderType: "Market", CloseOnTrigger: true}, err: limits.ErrAmountBelowMin},
 		{name: "zero quantity closes the position", req: &PlaceOrderRequest{Category: cLinear, Symbol: "BTCUSDT", Side: "Sell", OrderType: "Market", ReduceOnly: true, CloseOnTrigger: true}},
 		{name: "option without an order link ID", req: &PlaceOrderRequest{Category: cOption, Symbol: "BTC-26NOV24-92000-C", Side: "Buy", OrderType: "Market", Quantity: 1}, err: errOrderLinkIDMissing},
 		{name: "reduce-only option without an order link ID", req: &PlaceOrderRequest{Category: cOption, Symbol: "BTC-24SEP27-35000-P-USDT", Side: "Sell", OrderType: "Market", Quantity: 1, ReduceOnly: true}, err: errOrderLinkIDMissing},
@@ -165,6 +170,12 @@ func TestPlaceOrderRequestPayload(t *testing.T) {
 		require.ErrorIs(t, err, errLimitPriceRequired, "Payload must reject a limit take profit without its limit price")
 		assert.Nil(t, body, "Payload should return no body for an order it rejects")
 	})
+	t.Run("required parameters alone", func(t *testing.T) {
+		t.Parallel()
+		body, err := (&PlaceOrderRequest{Category: cLinear, Symbol: "BTCUSDT", Side: "Buy", OrderType: "Market", Quantity: 0.01}).Payload()
+		require.NoError(t, err, "Payload must not error")
+		assert.Equal(t, map[string]any{"category": "linear", "symbol": "BTCUSDT", "side": "Buy", "orderType": "Market", "qty": "0.01"}, body, "Payload should leave out what the order does not set")
+	})
 
 	r := &PlaceOrderRequest{
 		Category: cLinear, Symbol: "BTCUSDT", IsLeverage: true, Side: "Buy", OrderType: "Limit", Quantity: 0.01,
@@ -196,6 +207,10 @@ func TestAmendOrder(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrNilPointer, "AmendOrder must reject a nil request")
 	_, err = e.AmendOrder(t.Context(), &AmendOrderRequest{})
 	require.ErrorIs(t, err, errCategoryNotSet, "AmendOrder must reject a request without a category")
+	requireRefusal(t, func(ex *Exchange) error {
+		_, err := ex.AmendOrder(t.Context(), &AmendOrderRequest{Category: cLinear, Symbol: "BTCUSDT", OrderID: "1", Quantity: 1})
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	cancel := 0.0
@@ -237,6 +252,22 @@ func TestAmendOrderRequestPayload(t *testing.T) {
 	_, err = (&AmendOrderRequest{}).Payload()
 	require.ErrorIs(t, err, errCategoryNotSet, "Payload must validate the request")
 
+	for _, tc := range []struct {
+		name string
+		req  *AmendOrderRequest
+		exp  map[string]any
+	}{
+		{name: "price alone, by order ID", req: &AmendOrderRequest{Category: cLinear, Symbol: "ETHUSDT", OrderID: "fd4300ae-7847-404e-b947-b46980a4d140", Price: 2450}, exp: map[string]any{"category": "linear", "symbol": "ETHUSDT", "orderId": "fd4300ae-7847-404e-b947-b46980a4d140", "price": "2450"}},
+		{name: "quantity alone, by order link ID", req: &AmendOrderRequest{Category: cLinear, Symbol: "ETHUSDT", OrderLinkID: "test-000005", Quantity: 0.2}, exp: map[string]any{"category": "linear", "symbol": "ETHUSDT", "orderLinkId": "test-000005", "qty": "0.2"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			body, err := tc.req.Payload()
+			require.NoError(t, err, "Payload must not error")
+			assert.Equal(t, tc.exp, body, "Payload should leave out what the request does not set")
+		})
+	}
+
 	takeProfit, stopLoss := 2600.5, 0.0
 	r := &AmendOrderRequest{
 		Category: cLinear, Symbol: "ETHUSDT", OrderID: "fd4300ae-7847-404e-b947-b46980a4d140",
@@ -261,6 +292,10 @@ func TestCancelTradeOrder(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrNilPointer, "CancelTradeOrder must reject a nil request")
 	_, err = e.CancelTradeOrder(t.Context(), &CancelOrderRequest{})
 	require.ErrorIs(t, err, errCategoryNotSet, "CancelTradeOrder must reject a request without a category")
+	requireRefusal(t, func(ex *Exchange) error {
+		_, err := ex.CancelTradeOrder(t.Context(), &CancelOrderRequest{Category: cLinear, Symbol: "BTCUSDT", OrderID: "1"})
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	ensureWriteTestPairs(t)
@@ -320,6 +355,22 @@ func TestCancelOrderRequestPayload(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrNilPointer, "Payload must reject a nil request")
 	_, err = (&CancelOrderRequest{}).Payload()
 	require.ErrorIs(t, err, errCategoryNotSet, "Payload must validate the request")
+
+	for _, tc := range []struct {
+		name string
+		req  *CancelOrderRequest
+		exp  map[string]any
+	}{
+		{name: "order ID alone", req: &CancelOrderRequest{Category: cSpot, Symbol: "BTCUSDT", OrderID: "1321003749386327553"}, exp: map[string]any{"category": "spot", "symbol": "BTCUSDT", "orderId": "1321003749386327553"}},
+		{name: "order link ID alone", req: &CancelOrderRequest{Category: cSpot, Symbol: "BTCUSDT", OrderLinkID: "spot-test-02"}, exp: map[string]any{"category": "spot", "symbol": "BTCUSDT", "orderLinkId": "spot-test-02"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			body, err := tc.req.Payload()
+			require.NoError(t, err, "Payload must not error")
+			assert.Equal(t, tc.exp, body, "Payload should leave out what the request does not set")
+		})
+	}
 
 	r := &CancelOrderRequest{Category: cSpot, Symbol: "BTCUSDT", OrderID: "1321003749386327553", OrderLinkID: "spot-test-02", OrderFilter: "tpslOrder"}
 	exp := map[string]any{"category": "spot", "symbol": "BTCUSDT", "orderId": "1321003749386327553", "orderLinkId": "spot-test-02", "orderFilter": "tpslOrder"}
@@ -632,6 +683,10 @@ func TestCancelAllTradeOrders(t *testing.T) {
 			assert.ErrorIs(t, err, tc.err, "CancelAllTradeOrders should return the expected error")
 		})
 	}
+	requireRefusal(t, func(ex *Exchange) error {
+		_, err := ex.CancelAllTradeOrders(t.Context(), &CancelAllOrdersRequest{Category: cSpot})
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	for _, tc := range []struct {
@@ -1094,6 +1149,9 @@ func waitingBatchInstance(t *testing.T, budget orderBudget) (*Exchange, *batchTr
 	return ex, transport
 }
 
+// oneOrderBatchReply is Bybit's answer to a batch of one order, which it accepts
+const oneOrderBatchReply = `{"retCode":0,"retMsg":"OK","result":{"list":[{}]},"retExtInfo":{"list":[{"code":0,"msg":"OK"}]},"time":1760000000000}`
+
 func TestPlaceBatchOrder(t *testing.T) {
 	t.Parallel()
 	_, err := e.PlaceBatchOrder(t.Context(), nil)
@@ -1169,6 +1227,10 @@ func TestPlaceBatchOrder(t *testing.T) {
 			assert.Nilf(t, unmatched, "PlaceBatchOrder should return no result for a reply with %s", tc.name)
 		})
 	}
+	requireOneRequest(t, "", oneOrderBatchReply, func(ex *Exchange) error {
+		_, err := ex.PlaceBatchOrder(t.Context(), &BatchPlaceOrderRequest{Category: cSpot, Request: []BatchPlaceOrderItem{{Symbol: "BTCUSDT", Side: "Buy", OrderType: "Limit", Quantity: 0.05, Price: 30000}}})
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	if mockTests && !e.HTTPRecording {
@@ -1314,6 +1376,8 @@ func TestBatchPlaceOrderItemPayload(t *testing.T) {
 		{name: "no order type", item: &BatchPlaceOrderItem{Symbol: "BTCUSDT", Side: "Buy"}, err: order.ErrTypeIsInvalid},
 		{name: "no quantity", item: &BatchPlaceOrderItem{Symbol: "BTCUSDT", Side: "Buy", OrderType: "Limit"}, err: limits.ErrAmountBelowMin},
 		{name: "negative quantity", item: &BatchPlaceOrderItem{Symbol: "BTCUSDT", Side: "Buy", OrderType: "Limit", Quantity: -1}, err: limits.ErrAmountBelowMin},
+		{name: "zero quantity reduce only", item: &BatchPlaceOrderItem{Symbol: "BTCUSDT", Side: "Buy", OrderType: "Limit", ReduceOnly: true}, err: limits.ErrAmountBelowMin},
+		{name: "zero quantity close on trigger", item: &BatchPlaceOrderItem{Symbol: "BTCUSDT", Side: "Buy", OrderType: "Limit", CloseOnTrigger: true}, err: limits.ErrAmountBelowMin},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1321,6 +1385,12 @@ func TestBatchPlaceOrderItemPayload(t *testing.T) {
 			assert.ErrorIs(t, err, tc.err, "Payload should return the expected error")
 		})
 	}
+	t.Run("required parameters alone", func(t *testing.T) {
+		t.Parallel()
+		body, err := (&BatchPlaceOrderItem{Symbol: "BTCUSDT", Side: "Buy", OrderType: "Market", Quantity: 0.01}).Payload()
+		require.NoError(t, err, "Payload must not error")
+		assert.Equal(t, map[string]any{"symbol": "BTCUSDT", "side": "Buy", "orderType": "Market", "qty": "0.01"}, body, "Payload should leave out what the order does not set")
+	})
 
 	item := &BatchPlaceOrderItem{
 		Symbol: "BTCUSDT", IsLeverage: true, Side: "Sell", OrderType: "Market", ReduceOnly: true, CloseOnTrigger: true,
@@ -1393,6 +1463,10 @@ func TestBatchAmendOrder(t *testing.T) {
 			assert.Nilf(t, unmatched, "BatchAmendOrder should return no result for %s orders than it sent", tc.name)
 		})
 	}
+	requireOneRequest(t, "", oneOrderBatchReply, func(ex *Exchange) error {
+		_, err := ex.BatchAmendOrder(t.Context(), &BatchAmendOrderRequest{Category: cOption, Request: []BatchAmendOrderItem{first}})
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	if mockTests && !e.HTTPRecording {
@@ -1490,6 +1564,9 @@ func TestBatchAmendOrderItemPayload(t *testing.T) {
 	body, err := item.Payload()
 	require.NoError(t, err, "Payload must not error")
 	assert.Equal(t, exp, body, "Payload should send every documented parameter, and a zero take profit to cancel it")
+	body, err = (&BatchAmendOrderItem{Symbol: "ETHUSDT", OrderLinkID: "test-000004", Price: 1595}).Payload()
+	require.NoError(t, err, "Payload must not error for an order named by its link ID")
+	assert.Equal(t, map[string]any{"symbol": "ETHUSDT", "orderLinkId": "test-000004", "price": "1595"}, body, "Payload should leave out what the amendment does not set")
 }
 
 func TestCancelBatchOrder(t *testing.T) {
@@ -1520,6 +1597,10 @@ func TestCancelBatchOrder(t *testing.T) {
 		}})
 		require.ErrorIs(t, err, errBatchOutcomeMismatch, "CancelBatchOrder must reject a reply that gives no outcome for its orders")
 		assert.Nil(t, result, "CancelBatchOrder should return no result for a reply it cannot match to its orders")
+	})
+	requireOneRequest(t, "", oneOrderBatchReply, func(ex *Exchange) error {
+		_, err := ex.CancelBatchOrder(t.Context(), &BatchCancelOrderRequest{Category: cSpot, Request: []BatchCancelOrderItem{{Symbol: "BTCUSDT", OrderID: "1666800494330512128"}}})
+		return err
 	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
@@ -1607,6 +1688,10 @@ func TestSendBatchOrderRequest(t *testing.T) {
 	if !mockTests || e.HTTPRecording {
 		t.Skip("sendBatchOrderRequest's failure cases need crafted replies, and its success case changes orders")
 	}
+	requireRefusal(t, func(ex *Exchange) error {
+		_, err := ex.sendBatchOrderRequest(t.Context(), "/v5/order/amend-batch", map[string]any{"category": cOption}, amendOptionBatchOrderEPL, new(BatchOrderResponse))
+		return err
+	})
 	var result BatchOrderResponse
 	outcomes, err := e.sendBatchOrderRequest(t.Context(), "/v5/order/amend-batch", map[string]any{"category": cOption, "request": []map[string]any{
 		{"symbol": "ETH-30DEC22-500-C", "orderIv": "6.8", "orderId": "b551f227-7059-4fb5-a6a6-699c04dbd2f2"},
@@ -1754,6 +1839,9 @@ func TestSetDisconnectCancelAll(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrNilPointer, "SetDisconnectCancelAll must reject a nil request")
 	err = e.SetDisconnectCancelAll(t.Context(), &SetDisconnectCancelAllRequest{TimeWindow: time.Millisecond * 500})
 	require.ErrorIs(t, err, errDisconnectTimeWindowNotSet, "SetDisconnectCancelAll must reject a window under a second")
+	requireRefusal(t, func(ex *Exchange) error {
+		return ex.SetDisconnectCancelAll(t.Context(), &SetDisconnectCancelAllRequest{TimeWindow: 40 * time.Second})
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	ctx := t.Context()
@@ -1779,9 +1867,14 @@ func TestPreCheckOrder(t *testing.T) {
 		_, err := e.PreCheckOrder(t.Context(), &PlaceOrderRequest{Category: cLinear, Symbol: "BTCUSDT", Side: "Buy", OrderType: "Limit", Quantity: 0.01})
 		assert.ErrorIs(t, err, order.ErrPriceMustBeSetIfLimitOrder, "PreCheckOrder should reject a limit order without a price")
 	})
+	req := &PlaceOrderRequest{Category: cLinear, Symbol: "BTCUSDT", Side: "Buy", OrderType: "Limit", Quantity: 0.01, Price: 28000, TimeInForce: "GTC", OrderLinkID: "test129"}
+	requireRefusal(t, func(ex *Exchange) error {
+		_, err := ex.PreCheckOrder(t.Context(), req)
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
-	result, err := e.PreCheckOrder(t.Context(), &PlaceOrderRequest{Category: cLinear, Symbol: "BTCUSDT", Side: "Buy", OrderType: "Limit", Quantity: 0.01, Price: 28000, TimeInForce: "GTC", OrderLinkID: "test129"})
+	result, err := e.PreCheckOrder(t.Context(), req)
 	require.NoError(t, err, "PreCheckOrder must not error")
 	if mockTests && !e.HTTPRecording {
 		exp := &PreCheckOrderResponse{

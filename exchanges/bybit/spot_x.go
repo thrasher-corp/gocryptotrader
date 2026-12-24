@@ -25,12 +25,7 @@ func (e *Exchange) GetLaunchpoolProjectList(ctx context.Context, req *SpotXProje
 	if req.ProjectID != "" {
 		params.Set("projectId", req.ProjectID)
 	}
-	if req.Cursor != "" {
-		params.Set("cursor", req.Cursor)
-	}
-	if req.Limit != 0 {
-		params.Set("limit", strconv.FormatUint(req.Limit, 10))
-	}
+	setPage(params, req.Cursor, req.Limit)
 	var resp *LaunchpoolProjectListResponse
 	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, common.EncodeURLValues("/v5/spot-x/launchpool/project/list", params), defaultEPL, &resp)
 }
@@ -119,12 +114,7 @@ func (e *Exchange) GetPuzzleProjectList(ctx context.Context, req *SpotXProjectLi
 	if req.ProjectID != "" {
 		params.Set("projectId", req.ProjectID)
 	}
-	if req.Cursor != "" {
-		params.Set("cursor", req.Cursor)
-	}
-	if req.Limit != 0 {
-		params.Set("limit", strconv.FormatUint(req.Limit, 10))
-	}
+	setPage(params, req.Cursor, req.Limit)
 	var resp *PuzzleProjectListResponse
 	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, common.EncodeURLValues("/v5/spot-x/puzzle/project/list", params), defaultEPL, &resp)
 }
@@ -142,12 +132,7 @@ func (e *Exchange) GetTokenSplashProjectList(ctx context.Context, req *SpotXProj
 	if req.ProjectID != "" {
 		params.Set("projectId", req.ProjectID)
 	}
-	if req.Cursor != "" {
-		params.Set("cursor", req.Cursor)
-	}
-	if req.Limit != 0 {
-		params.Set("limit", strconv.FormatUint(req.Limit, 10))
-	}
+	setPage(params, req.Cursor, req.Limit)
 	var resp *TokenSplashProjectListResponse
 	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, common.EncodeURLValues("/v5/spot-x/token-splash/project/list", params), defaultEPL, &resp)
 }

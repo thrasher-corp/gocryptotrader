@@ -291,6 +291,10 @@ func TestSetBrokerRateLimit(t *testing.T) {
 			require.ErrorIsf(t, err, tc.err, "SetBrokerRateLimit must reject a rate limit without %s", tc.name)
 		})
 	}
+	requireRefusal(t, func(ex *Exchange) error {
+		_, err := ex.SetBrokerRateLimit(t.Context(), []BrokerRateLimitRequest{{UIDs: []string{"100000002"}, BusinessType: "SPOT", Rate: 600}})
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	spot := BrokerRateLimitRequest{UIDs: []string{"100000002"}, BusinessType: "SPOT", Rate: 600}
@@ -443,9 +447,11 @@ func TestIssueBrokerVoucher(t *testing.T) {
 			require.ErrorIsf(t, e.IssueBrokerVoucher(ctx, r), tc.err, "IssueBrokerVoucher must reject a request without %s", tc.name)
 		})
 	}
+	req := &IssueBrokerVoucherRequest{AccountID: "100000002", AwardID: "123456", SpecCode: "award001", Amount: 100, BrokerID: "v-28478"}
+	requireRefusal(t, func(ex *Exchange) error { return ex.IssueBrokerVoucher(t.Context(), req) })
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	err = e.IssueBrokerVoucher(t.Context(), &IssueBrokerVoucherRequest{AccountID: "100000002", AwardID: "123456", SpecCode: "award001", Amount: 100, BrokerID: "v-28478"})
+	err = e.IssueBrokerVoucher(t.Context(), req)
 	assert.NoError(t, err, "IssueBrokerVoucher should not error")
 }
 

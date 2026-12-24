@@ -19,6 +19,10 @@ func TestSetDepositAccount(t *testing.T) {
 	t.Parallel()
 	_, err := e.SetDepositAccount(t.Context(), "")
 	require.ErrorIs(t, err, errMissingAccountType, "SetDepositAccount must reject an empty account type")
+	requireRefusal(t, func(ex *Exchange) error {
+		_, err := ex.SetDepositAccount(t.Context(), "FUND")
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.SetDepositAccount(t.Context(), "FUND")
@@ -457,14 +461,19 @@ func TestSubmitDepositOriginatorInfo(t *testing.T) {
 				questionnaire, ok := body["questionnaire"].(string)
 				require.True(t, ok, "SubmitDepositOriginatorInfo must send the questionnaire as a string")
 				assert.JSONEq(t, tc.exp, questionnaire, "SubmitDepositOriginatorInfo should send the questionnaire")
+				assert.NotContains(t, body, "subAccountId", "SubmitDepositOriginatorInfo should name a sub account only when the request does")
 			})
 		}
 	})
-
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	arg.SubAccountID = 100000002
 	arg.Questionnaire.WalletType = new(uint64(0))
 	arg.Questionnaire.TransactionPurpose = "Personal investment in long-term holdings"
+	requireRefusal(t, func(ex *Exchange) error {
+		_, err := ex.SubmitDepositOriginatorInfo(t.Context(), arg)
+		return err
+	})
+
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.SubmitDepositOriginatorInfo(t.Context(), arg)
 	require.NoError(t, err, "SubmitDepositOriginatorInfo must not error")
 	if mockTests && !e.HTTPRecording {

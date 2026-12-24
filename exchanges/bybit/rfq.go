@@ -291,12 +291,7 @@ func (e *Exchange) GetRFQs(ctx context.Context, req *RFQsRequest) (*RFQsResponse
 	if req.Status != "" {
 		params.Set("status", req.Status)
 	}
-	if req.Limit != 0 {
-		params.Set("limit", strconv.FormatUint(req.Limit, 10))
-	}
-	if req.Cursor != "" {
-		params.Set("cursor", req.Cursor)
-	}
+	setPage(params, req.Cursor, req.Limit)
 	var resp *RFQsResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/v5/rfq/rfq-list", params, nil, &resp, getRFQsEPL)
 }
@@ -305,9 +300,6 @@ func (e *Exchange) GetRFQs(ctx context.Context, req *RFQsRequest) (*RFQsResponse
 // Trading: Get RFQ Details)
 func (e *Exchange) GetRFQDetails(ctx context.Context, req *RFQDetailsRequest) (*RFQDetailsResponse, error) {
 	if err := common.NilGuard(req); err != nil {
-		return nil, err
-	}
-	if err := common.StartEndTimeCheckSkipZero(req.StartTime, req.EndTime); err != nil {
 		return nil, err
 	}
 	params := url.Values{}
@@ -323,18 +315,10 @@ func (e *Exchange) GetRFQDetails(ctx context.Context, req *RFQDetailsRequest) (*
 	if req.TraderType != "" {
 		params.Set("traderType", req.TraderType)
 	}
-	if !req.StartTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(req.StartTime.UnixMilli(), 10))
+	if err := setTimeWindow(params, req.StartTime, req.EndTime); err != nil {
+		return nil, err
 	}
-	if !req.EndTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(req.EndTime.UnixMilli(), 10))
-	}
-	if req.Limit != 0 {
-		params.Set("limit", strconv.FormatUint(req.Limit, 10))
-	}
-	if req.Cursor != "" {
-		params.Set("cursor", req.Cursor)
-	}
+	setPage(params, req.Cursor, req.Limit)
 	var resp *RFQDetailsResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/v5/rfq/rfq-detail-list", params, nil, &resp, getRFQDetailsEPL)
 }
@@ -383,12 +367,7 @@ func (e *Exchange) GetRFQQuotes(ctx context.Context, req *RFQQuotesRequest) (*RF
 	if req.Status != "" {
 		params.Set("status", req.Status)
 	}
-	if req.Limit != 0 {
-		params.Set("limit", strconv.FormatUint(req.Limit, 10))
-	}
-	if req.Cursor != "" {
-		params.Set("cursor", req.Cursor)
-	}
+	setPage(params, req.Cursor, req.Limit)
 	var resp *RFQQuotesResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/v5/rfq/quote-list", params, nil, &resp, getRFQQuotesEPL)
 }
@@ -417,12 +396,7 @@ func (e *Exchange) GetRFQTradeHistory(ctx context.Context, req *RFQTradeHistoryR
 	if req.Status != "" {
 		params.Set("status", req.Status)
 	}
-	if req.Limit != 0 {
-		params.Set("limit", strconv.FormatUint(req.Limit, 10))
-	}
-	if req.Cursor != "" {
-		params.Set("cursor", req.Cursor)
-	}
+	setPage(params, req.Cursor, req.Limit)
 	var resp *RFQTradeHistoryResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/v5/rfq/trade-list", params, nil, &resp, getRFQTradeHistoryEPL)
 }
@@ -433,22 +407,11 @@ func (e *Exchange) GetRFQPublicTrades(ctx context.Context, req *RFQPublicTradesR
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
 	}
-	if err := common.StartEndTimeCheckSkipZero(req.StartTime, req.EndTime); err != nil {
+	params := url.Values{}
+	if err := setTimeWindow(params, req.StartTime, req.EndTime); err != nil {
 		return nil, err
 	}
-	params := url.Values{}
-	if !req.StartTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(req.StartTime.UnixMilli(), 10))
-	}
-	if !req.EndTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(req.EndTime.UnixMilli(), 10))
-	}
-	if req.Limit != 0 {
-		params.Set("limit", strconv.FormatUint(req.Limit, 10))
-	}
-	if req.Cursor != "" {
-		params.Set("cursor", req.Cursor)
-	}
+	setPage(params, req.Cursor, req.Limit)
 	var resp *RFQPublicTradesResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/v5/rfq/public-trades", params, nil, &resp, getRFQPublicTradesEPL)
 }

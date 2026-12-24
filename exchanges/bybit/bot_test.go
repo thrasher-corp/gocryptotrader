@@ -270,6 +270,10 @@ func TestCreateFuturesComboBot(t *testing.T) {
 			require.NoErrorf(t, err, "CreateFuturesComboBot must accept adjust position mode %d with only its own trigger", tc.mode)
 		})
 	}
+	requireRefusal(t, func(ex *Exchange) error {
+		_, err := ex.CreateFuturesComboBot(t.Context(), testFuturesComboBotRequest())
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CreateFuturesComboBot(t.Context(), testFuturesComboBotRequest())
@@ -300,6 +304,10 @@ func TestCloseFuturesComboBot(t *testing.T) {
 	t.Parallel()
 	_, err := e.CloseFuturesComboBot(t.Context(), "")
 	require.ErrorIs(t, err, errBotIDRequired, "CloseFuturesComboBot must reject an empty bot ID")
+	requireRefusal(t, func(ex *Exchange) error {
+		_, err := ex.CloseFuturesComboBot(t.Context(), "612324421335537259")
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CloseFuturesComboBot(t.Context(), "612324421335537259")
@@ -439,6 +447,10 @@ func TestValidateFuturesGridInput(t *testing.T) {
 			require.ErrorIsf(t, err, tc.err, "ValidateFuturesGridInput must reject a request without %s", tc.name)
 		})
 	}
+	requireRefusal(t, func(ex *Exchange) error {
+		_, err := ex.ValidateFuturesGridInput(t.Context(), &ValidateFuturesGridInputRequest{Symbol: "BTCUSDT", CellNumber: 88, MinPrice: 230000, MaxPrice: 800000, Leverage: 6, GridType: 1, GridMode: 2})
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.ValidateFuturesGridInput(t.Context(), &ValidateFuturesGridInputRequest{
@@ -592,6 +604,10 @@ func TestCreateFuturesGridBot(t *testing.T) {
 			require.ErrorIsf(t, err, tc.err, "CreateFuturesGridBot must reject a request without %s", tc.name)
 		})
 	}
+	testRequestBody(t, "required parameters alone", `{"symbol":"BTCUSDT","grid_mode":2,"min_price":"230000","max_price":"800000","cell_number":88,"leverage":"6","grid_type":1,"total_investment":"950"}`, func(ex *Exchange) error {
+		_, err := ex.CreateFuturesGridBot(t.Context(), &CreateFuturesGridBotRequest{Symbol: "BTCUSDT", GridMode: 2, MinPrice: 230000, MaxPrice: 800000, CellNumber: 88, Leverage: 6, GridType: 1, TotalInvestment: 950})
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CreateFuturesGridBot(t.Context(), testFuturesGridBotRequest())
@@ -623,6 +639,10 @@ func TestCloseFuturesGridBot(t *testing.T) {
 	t.Parallel()
 	_, err := e.CloseFuturesGridBot(t.Context(), "")
 	require.ErrorIs(t, err, errBotIDRequired, "CloseFuturesGridBot must reject an empty bot ID")
+	requireRefusal(t, func(ex *Exchange) error {
+		_, err := ex.CloseFuturesGridBot(t.Context(), "612330315406398322")
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CloseFuturesGridBot(t.Context(), "612330315406398322")
@@ -885,6 +905,10 @@ func TestCreateFuturesMartingaleBot(t *testing.T) {
 			require.ErrorIsf(t, err, tc.err, "CreateFuturesMartingaleBot must reject a request without %s", tc.name)
 		})
 	}
+	testRequestBody(t, "required parameters alone", `{"symbol":"MNTUSDT","martingale_mode":1,"leverage":"5","price_float_percent":"0.16","add_position_percent":"1.8","add_position_num":5,"init_margin":"650","round_tp_percent":"0.1"}`, func(ex *Exchange) error {
+		_, err := ex.CreateFuturesMartingaleBot(t.Context(), &CreateFuturesMartingaleBotRequest{Symbol: "MNTUSDT", MartingaleMode: 1, Leverage: 5, PriceFloatPercent: 0.16, AddPositionPercent: 1.8, AddPositionNumber: 5, InitialMargin: 650, RoundTPPercent: 0.1})
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CreateFuturesMartingaleBot(t.Context(), testFuturesMartingaleBotRequest())
@@ -915,6 +939,10 @@ func TestCloseFuturesMartingaleBot(t *testing.T) {
 	t.Parallel()
 	_, err := e.CloseFuturesMartingaleBot(t.Context(), "")
 	require.ErrorIs(t, err, errBotIDRequired, "CloseFuturesMartingaleBot must reject an empty bot ID")
+	requireRefusal(t, func(ex *Exchange) error {
+		_, err := ex.CloseFuturesMartingaleBot(t.Context(), "612335280740902531")
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CloseFuturesMartingaleBot(t.Context(), "612335280740902531")
@@ -1037,6 +1065,10 @@ func TestValidateSpotGridInput(t *testing.T) {
 			require.ErrorIsf(t, err, tc.err, "ValidateSpotGridInput must reject a request without %s", tc.name)
 		})
 	}
+	requireRefusal(t, func(ex *Exchange) error {
+		_, err := ex.ValidateSpotGridInput(t.Context(), &ValidateSpotGridInputRequest{Symbol: "MNTUSDT", CellNumber: 66, MinPrice: 0.3, MaxPrice: 1.2})
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.ValidateSpotGridInput(t.Context(), &ValidateSpotGridInputRequest{
@@ -1169,6 +1201,10 @@ func TestCreateSpotGridBot(t *testing.T) {
 			require.ErrorIsf(t, err, tc.err, "CreateSpotGridBot must reject a request without %s", tc.name)
 		})
 	}
+	testRequestBody(t, "required parameters alone", `{"symbol":"MNTUSDT","max_price":"1.0968","min_price":"0.3656","cell_number":50,"quote_investment":"200"}`, func(ex *Exchange) error {
+		_, err := ex.CreateSpotGridBot(t.Context(), &CreateSpotGridBotRequest{Symbol: "MNTUSDT", MaxPrice: 1.0968, MinPrice: 0.3656, CellNumber: 50, QuoteInvestment: 200})
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CreateSpotGridBot(t.Context(), testSpotGridBotRequest())
@@ -1211,6 +1247,10 @@ func TestCloseSpotGridBot(t *testing.T) {
 	require.ErrorIs(t, err, errGridIDRequired, "CloseSpotGridBot must reject an empty grid ID")
 	_, err = e.CloseSpotGridBot(t.Context(), "612340768081708828", 0)
 	require.ErrorIs(t, err, errBotCloseModeRequired, "CloseSpotGridBot must reject an empty close mode")
+	requireRefusal(t, func(ex *Exchange) error {
+		_, err := ex.CloseSpotGridBot(t.Context(), "612340768081708828", 3)
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CloseSpotGridBot(t.Context(), "612340768081708828", 3)
@@ -1332,6 +1372,10 @@ func TestCreateDCABot(t *testing.T) {
 			require.ErrorIsf(t, err, tc.err, "CreateDCABot must reject a request without %s", tc.name)
 		})
 	}
+	requireRefusal(t, func(ex *Exchange) error {
+		_, err := ex.CreateDCABot(t.Context(), &CreateDCABotRequest{Frequency: time.Hour, QuoteCoin: currency.USDT, Pairs: []DCABotPairRequest{{Base: currency.BTC, Amount: 10}}})
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CreateDCABot(t.Context(), &CreateDCABotRequest{
@@ -1384,6 +1428,10 @@ func TestCloseDCABot(t *testing.T) {
 	require.ErrorIs(t, err, errBotIDRequired, "CloseDCABot must reject an empty bot ID")
 	_, err = e.CloseDCABot(t.Context(), "612349292702654770", 0)
 	require.ErrorIs(t, err, errBotCloseModeRequired, "CloseDCABot must reject an empty close mode")
+	requireRefusal(t, func(ex *Exchange) error {
+		_, err := ex.CloseDCABot(t.Context(), "612349292702654770", 2)
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CloseDCABot(t.Context(), "612349292702654770", 2)

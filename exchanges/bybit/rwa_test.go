@@ -1,6 +1,7 @@
 package bybit
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -97,6 +98,10 @@ func TestGetRealWorldAssetProductList(t *testing.T) {
 			assert.True(t, result.List[0].Coin.Equal(currency.USDC), "GetRealWorldAssetProductList should return products settled in the coin")
 		})
 	}
+	testSignedWithCredentials(t, func(ctx context.Context, ex *Exchange) error {
+		_, err := ex.GetRealWorldAssetProductList(ctx, currency.USDC)
+		return err
+	})
 }
 
 func TestPlaceRealWorldAssetOrder(t *testing.T) {
@@ -126,6 +131,10 @@ func TestPlaceRealWorldAssetOrder(t *testing.T) {
 	require.ErrorIs(t, err, order.ErrAmountIsInvalid, "PlaceRealWorldAssetOrder must reject a redemption with only a stake amount")
 	_, err = e.PlaceRealWorldAssetOrder(t.Context(), &PlaceRealWorldAssetOrderRequest{ProductID: 3, OrderType: "Buy", Coin: currency.USDC, OrderLinkID: "my-buy-001", StakeAmount: 500})
 	require.ErrorIs(t, err, order.ErrTypeIsInvalid, "PlaceRealWorldAssetOrder must reject an order type other than Stake and Redeem")
+	testRequestBody(t, "required parameters alone", `{"productId":3,"orderType":"Stake","coin":"USDC","orderLinkId":"my-stake-001","stakeAmount":"500"}`, func(ex *Exchange) error {
+		_, err := ex.PlaceRealWorldAssetOrder(t.Context(), &PlaceRealWorldAssetOrderRequest{ProductID: 3, OrderType: "Stake", Coin: currency.USDC, OrderLinkID: "my-stake-001", StakeAmount: 500})
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	skipWhileRecording(t, e)
@@ -284,8 +293,9 @@ func TestGetRealWorldAssetOrderList(t *testing.T) {
 				return
 			}
 			tc.req.Cursor = result.NextPageCursor
-			_, err = e.GetRealWorldAssetOrderList(t.Context(), tc.req)
-			assert.NoError(t, err, "GetRealWorldAssetOrderList should not error for the next page")
+			next, err := e.GetRealWorldAssetOrderList(t.Context(), tc.req)
+			require.NoError(t, err, "GetRealWorldAssetOrderList must not error for the next page")
+			assert.NotEqual(t, result, next, "GetRealWorldAssetOrderList should return the next page")
 		})
 	}
 }
@@ -298,6 +308,10 @@ func TestGetRealWorldAssetNAVChart(t *testing.T) {
 	require.ErrorIs(t, err, errProductIDRequired, "GetRealWorldAssetNAVChart must reject an empty product ID")
 	_, err = e.GetRealWorldAssetNAVChart(t.Context(), &RealWorldAssetNAVChartRequest{ProductID: 3, StartTime: time.Unix(1791331200, 0), EndTime: time.Unix(1791072000, 0)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetRealWorldAssetNAVChart must reject a start time after the end time")
+	testOpenWindow(t, "productId=3", "productId=3&startTime=1790812800", "endTime=1790816400&productId=3", func(ex *Exchange, start, end time.Time) error {
+		_, err := ex.GetRealWorldAssetNAVChart(t.Context(), &RealWorldAssetNAVChartRequest{ProductID: 3, StartTime: start, EndTime: end})
+		return err
+	})
 
 	// Bybit answers a window that starts and ends on one day with that day's NAV
 	var gotQuery url.Values

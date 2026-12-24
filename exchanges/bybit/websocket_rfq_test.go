@@ -2,7 +2,6 @@ package bybit
 
 import (
 	"context"
-	"errors"
 	"strconv"
 	"strings"
 	"testing"
@@ -11,7 +10,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common"
-	"github.com/thrasher-corp/gocryptotrader/config"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
@@ -40,75 +38,11 @@ func rfqReply(tb testing.TB) func(*SubscriptionRequest) []byte {
 func TestRFQPublicConnectionSetup(t *testing.T) {
 	t.Parallel()
 	streamURL := testnetStreamOrigin + rfqPublicPath
-	newSetup := func(t *testing.T, subs subscription.List) (*Exchange, *websocket.ConnectionSetup) {
-		t.Helper()
-		ex := testInstance(t)
-		if subs != nil {
-			ex.Features.Subscriptions = subs
-		}
-		setup := ex.RFQPublicConnectionSetup(&config.Exchange{WebsocketResponseCheckTimeout: time.Second, WebsocketResponseMaxLimit: 2 * time.Second}, streamURL)
-		require.NotNil(t, setup, "RFQPublicConnectionSetup must return a setup")
-		return ex, setup
-	}
-	_, setup := newSetup(t, nil)
-	assert.Equal(t, streamURL, setup.URL, "RFQPublicConnectionSetup should connect to the URL given")
-	assert.Equal(t, time.Second, setup.ResponseCheckTimeout, "RFQPublicConnectionSetup should use the configured response check timeout")
-	assert.Equal(t, 2*time.Second, setup.ResponseMaxLimit, "RFQPublicConnectionSetup should use the configured response limit")
-	for field, fn := range map[string]any{"Connector": setup.Connector, "GenerateSubscriptions": setup.GenerateSubscriptions, "Subscriber": setup.Subscriber, "Unsubscriber": setup.Unsubscriber, "Handler": setup.Handler} {
-		require.NotNilf(t, fn, "RFQPublicConnectionSetup must set %s", field)
-	}
-
-	t.Run("connector", func(t *testing.T) {
-		t.Parallel()
-		_, setup := newSetup(t, nil)
-		dialled := &pingConnection{FixtureConnection: &FixtureConnection{}}
-		require.NoError(t, setup.Connector(t.Context(), dialled), "Connector must not error")
-		assert.Len(t, dialled.handlers, 1, "Connector should start the connection's heartbeat")
-		assert.Empty(t, dialled.sent, "Connector should connect without authenticating")
-	})
-
-	t.Run("failed dial", func(t *testing.T) {
-		t.Parallel()
-		_, setup := newSetup(t, nil)
-		exp := errors.New("dial error")
-		failing := &pingConnection{FixtureConnection: &FixtureConnection{dialError: exp}}
-		assert.ErrorIs(t, setup.Connector(t.Context(), failing), exp, "Connector should return the dial error")
-		assert.Empty(t, failing.handlers, "Connector should start no heartbeat on a connection it could not dial")
-	})
-
-	t.Run("default subscriptions", func(t *testing.T) {
-		t.Parallel()
-		_, setup := newSetup(t, nil)
-		subs, err := setup.GenerateSubscriptions(t.Context())
-		require.NoError(t, err, "GenerateSubscriptions must not error")
-		assert.Empty(t, subs, "GenerateSubscriptions should generate no subscriptions by default")
-	})
-
-	t.Run("configured subscriptions", func(t *testing.T) {
-		t.Parallel()
-		ex, setup := newSetup(t, subscription.List{{Enabled: true, Channel: ChannelRFQPublicTrades}})
-		subs, err := setup.GenerateSubscriptions(t.Context())
-		require.NoError(t, err, "GenerateSubscriptions must not error")
-		require.Equal(t, []string{ChannelRFQPublicTrades}, subs.QualifiedChannels(), "GenerateSubscriptions must generate the configured public trade topic")
-		conn := &topicFixtureConnection{match: websocket.NewMatch(), reply: rfqReply(t), handler: setup.Handler}
-		require.NoError(t, setup.Subscriber(t.Context(), conn, subs), "Subscriber must not error")
-		stored := ex.Websocket.GetSubscriptions()
-		require.Len(t, stored, 1, "Subscriber must store the subscription")
-		assert.Same(t, subs[0], stored[0], "Subscriber should store the subscription generated")
-		assert.Equal(t, ChannelRFQPublicTrades, stored[0].Channel, "Subscriber should store the subscription to the channel configured")
-		assert.Equal(t, ChannelRFQPublicTrades, stored[0].QualifiedChannel, "Subscriber should store the subscription to the topic generated")
-		require.NoError(t, setup.Unsubscriber(t.Context(), conn, subs), "Unsubscriber must not error")
-		assert.Empty(t, ex.Websocket.GetSubscriptions(), "Unsubscriber should remove the subscriptions")
-		require.Len(t, conn.sent, 2, "Subscriber and Unsubscriber must each send a request")
-		assert.Equal(t, subscribeOperation, conn.sent[0].Operation, "Subscriber should send a subscribe request")
-		assert.Equal(t, []string{ChannelRFQPublicTrades}, conn.sent[0].Arguments, "Subscriber should name the topic generated")
-		assert.Equal(t, unsubscribeOperation, conn.sent[1].Operation, "Unsubscriber should send an unsubscribe request")
-		assert.Equal(t, []string{ChannelRFQPublicTrades}, conn.sent[1].Arguments, "Unsubscriber should name the topic generated")
-	})
+	testPublicConnectionSetup(t, (*Exchange).RFQPublicConnectionSetup, streamURL, &subscription.Subscription{Enabled: true, Channel: ChannelRFQPublicTrades}, ChannelRFQPublicTrades, rfqReply)
 
 	t.Run("rejected topics", func(t *testing.T) {
 		t.Parallel()
-		ex, setup := newSetup(t, nil)
+		ex, setup := publicConnectionSetup(t, (*Exchange).RFQPublicConnectionSetup, streamURL, nil)
 		subs := subscription.List{topicSubscription(&subscription.Subscription{Channel: ChannelRFQPublicTrades}, "rfq.open.FAIL")}
 		conn := &topicFixtureConnection{match: websocket.NewMatch(), reply: rfqReply(t), handler: setup.Handler}
 		assert.ErrorIs(t, setup.Subscriber(t.Context(), conn, subs), errTopicsRejected, "Subscriber should report a topic Bybit rejected")
@@ -118,7 +52,7 @@ func TestRFQPublicConnectionSetup(t *testing.T) {
 
 	t.Run("handler", func(t *testing.T) {
 		t.Parallel()
-		ex, setup := newSetup(t, nil)
+		ex, setup := publicConnectionSetup(t, (*Exchange).RFQPublicConnectionSetup, streamURL, nil)
 		conn := &topicFixtureConnection{match: websocket.NewMatch(), handler: setup.Handler}
 		testexch.FixtureToDataHandler(t, "testdata/wsRFQPublic.jsonl", func(ctx context.Context, b []byte) error { return setup.Handler(ctx, conn, b) })
 		assert.Equal(t, rfqPublicFixtureFrames(), relayedFrames(ex), "Handler should relay each fixture frame decoded")
@@ -442,6 +376,7 @@ func TestWebsocketHandleRFQPublicData(t *testing.T) {
 	assert.ErrorIs(t, handle(t.Context(), []byte(`{"topic":"rfq.open.rfqs"}`)), errUnhandledStreamData, "wsHandleRFQPublicData should reject an unknown topic")
 	assert.Error(t, handle(t.Context(), []byte(`{"topic":`)), "wsHandleRFQPublicData should reject malformed JSON")
 	assert.Error(t, handle(t.Context(), []byte(`{"op":["subscribe"]}`)), "wsHandleRFQPublicData should reject a malformed reply")
+	requireRelayErrors(t, ex, "testdata/wsRFQPublic.jsonl", handle)
 }
 
 // rfqPublicFixtureFrames returns the frames testdata/wsRFQPublic.jsonl decodes to
@@ -452,30 +387,7 @@ func rfqPublicFixtureFrames() []any {
 			Topic:        "rfq.open.public.trades",
 			CreationTime: types.Time(time.UnixMilli(1791008130310)),
 			Data: []RFQPublicTrade{
-				{
-					RFQID:        "1791008100511241492396882271696580",
-					StrategyType: "custom",
-					CreatedAt:    types.Time(time.UnixMilli(1791008130177)),
-					UpdatedAt:    types.Time(time.UnixMilli(1791008130301)),
-					Legs: []RFQPublicTradeLeg{
-						{
-							Category:  "option",
-							Symbol:    "BTC-25DEC26-100000-C",
-							Side:      "Buy",
-							Price:     1250.5,
-							Quantity:  10,
-							MarkPrice: 121480.2,
-						},
-						{
-							Category:  "linear",
-							Symbol:    "BTCUSDT",
-							Side:      "Sell",
-							Price:     121500,
-							Quantity:  4.6,
-							MarkPrice: 121475.33,
-						},
-					},
-				},
+				rfqPublicTrade,
 			},
 		},
 	}
@@ -626,4 +538,5 @@ func TestWebsocketHandleRFQPrivateData(t *testing.T) {
 	assert.ErrorIs(t, ex.wsHandleRFQPrivateData(t.Context(), []byte(`{"topic":"rfq.open.public.trades"}`)), errUnhandledStreamData, "wsHandleRFQPrivateData should reject an unknown topic")
 	assert.Error(t, ex.wsHandleRFQPrivateData(t.Context(), []byte(`{"op":"pong"}`)), "wsHandleRFQPrivateData should reject a frame without a topic")
 	assert.Error(t, ex.wsHandleRFQPrivateData(t.Context(), []byte(`{"topic":"rfq.open.quotes","data":{}}`)), "wsHandleRFQPrivateData should reject a malformed frame")
+	requireRelayErrors(t, ex, "testdata/wsRFQPrivate.jsonl", ex.wsHandleRFQPrivateData)
 }

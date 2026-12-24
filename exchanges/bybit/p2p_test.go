@@ -34,6 +34,74 @@ const (
 	p2pChatSessionID   = "aes_encrypted_session_id"
 )
 
+var p2pSymbolInfo = P2PSymbolInfo{
+	ID:                    "13",
+	ExchangeID:            "301",
+	OrgID:                 "9001",
+	TokenID:               currency.USDT,
+	CurrencyID:            currency.EUR,
+	Status:                1,
+	LowerLimitAlarm:       90,
+	UpperLimitAlarm:       110,
+	ItemDownRange:         70,
+	ItemUpRange:           130,
+	CurrencyMinQuote:      2,
+	CurrencyMaxQuote:      46500,
+	CurrencyLowerMaxQuote: 2,
+	TokenMinQuote:         1,
+	TokenMaxQuote:         50000,
+	KYCCurrencyLimit:      900,
+	ItemSideLimit:         3,
+	BuyFeeRate:            0.001,
+	SellFeeRate:           0.0015,
+	OrderAutoCancelMinute: 15,
+	OrderFinishMinute:     10,
+	TradeSide:             9,
+	Currency: P2PSymbolCurrency{
+		ID:         "14",
+		ExchangeID: "1",
+		OrgID:      "9001",
+		CurrencyID: currency.EUR,
+		Scale:      3,
+	},
+	Token: P2PSymbolToken{
+		ID:         "1",
+		ExchangeID: "1",
+		OrgID:      "9001",
+		TokenID:    currency.USDT,
+		Scale:      4,
+		Sequence:   1,
+	},
+	BuyAd: P2PSymbolAdConfig{
+		PaymentPeriodsInMinutes: []uint64{
+			15,
+			30,
+		},
+	},
+	SellAd: P2PSymbolAdConfig{
+		PaymentPeriodsInMinutes: []uint64{
+			15,
+			30,
+			45,
+		},
+	},
+}
+
+var p2pTradingPreference = P2PTradingPreferenceSet{
+	HasUnPostAd:                 true,
+	IsKYC:                       true,
+	IsEmail:                     true,
+	IsMobile:                    true,
+	HasRegisterTime:             true,
+	RegisterTimeThresholdInDays: 15,
+	OrderFinishNumberDay30:      60,
+	CompleteRateDay30:           95,
+	NationalLimit:               "MYS",
+	HasOrderFinishNumberDay30:   true,
+	HasCompleteRateDay30:        true,
+	HasNationalLimit:            true,
+}
+
 func TestGetP2POnlineAds(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetP2POnlineAds(t.Context(), nil)
@@ -41,6 +109,7 @@ func TestGetP2POnlineAds(t *testing.T) {
 	r := &P2POnlineAdsRequest{}
 	_, err = e.GetP2POnlineAds(t.Context(), r)
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "GetP2POnlineAds must require a token ID")
+	assert.ErrorContains(t, err, "token ID", "GetP2POnlineAds should name the missing field")
 	r.TokenID = currency.USDT
 	_, err = e.GetP2POnlineAds(t.Context(), r)
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "GetP2POnlineAds must require a currency ID")
@@ -80,85 +149,21 @@ func TestGetP2POnlineAds(t *testing.T) {
 					Payments: []string{
 						"14",
 					},
-					OrderNumber:       12,
-					FinishNumber:      11,
-					RecentOrderNumber: 5,
-					RecentExecuteRate: 91.6,
-					Fee:               0.5,
-					IsOnline:          true,
-					LastLogoutTime:    types.Time(time.Unix(1741749194, 0)),
-					Blocked:           "N",
-					MakerContact:      true,
-					SymbolInfo: P2PSymbolInfo{
-						ID:                    "13",
-						ExchangeID:            "301",
-						OrgID:                 "9001",
-						TokenID:               currency.USDT,
-						CurrencyID:            currency.EUR,
-						Status:                1,
-						LowerLimitAlarm:       90,
-						UpperLimitAlarm:       110,
-						ItemDownRange:         70,
-						ItemUpRange:           130,
-						CurrencyMinQuote:      2,
-						CurrencyMaxQuote:      46500,
-						CurrencyLowerMaxQuote: 2,
-						TokenMinQuote:         1,
-						TokenMaxQuote:         50000,
-						KYCCurrencyLimit:      900,
-						ItemSideLimit:         3,
-						BuyFeeRate:            0.001,
-						SellFeeRate:           0.0015,
-						OrderAutoCancelMinute: 15,
-						OrderFinishMinute:     10,
-						TradeSide:             9,
-						Currency: P2PSymbolCurrency{
-							ID:         "14",
-							ExchangeID: "1",
-							OrgID:      "9001",
-							CurrencyID: currency.EUR,
-							Scale:      3,
-						},
-						Token: P2PSymbolToken{
-							ID:         "1",
-							ExchangeID: "1",
-							OrgID:      "9001",
-							TokenID:    currency.USDT,
-							Scale:      4,
-							Sequence:   1,
-						},
-						BuyAd: P2PSymbolAdConfig{
-							PaymentPeriodsInMinutes: []uint64{
-								15,
-								30,
-							},
-						},
-						SellAd: P2PSymbolAdConfig{
-							PaymentPeriodsInMinutes: []uint64{
-								15,
-								30,
-								45,
-							},
-						},
-					},
-					TradingPreferenceSet: P2PTradingPreferenceSet{
-						HasUnPostAd:                 true,
-						IsKYC:                       true,
-						IsEmail:                     true,
-						IsMobile:                    true,
-						HasRegisterTime:             true,
-						RegisterTimeThresholdInDays: 15,
-						OrderFinishNumberDay30:      60,
-						CompleteRateDay30:           95,
-						NationalLimit:               "MYS",
-						HasOrderFinishNumberDay30:   true,
-						HasCompleteRateDay30:        true,
-						HasNationalLimit:            true,
-					},
-					Version:      2,
-					AuthStatus:   1,
-					Recommend:    true,
-					RecommendTag: "FEATURED",
+					OrderNumber:          12,
+					FinishNumber:         11,
+					RecentOrderNumber:    5,
+					RecentExecuteRate:    91.6,
+					Fee:                  0.5,
+					IsOnline:             true,
+					LastLogoutTime:       types.Time(time.Unix(1741749194, 0)),
+					Blocked:              "N",
+					MakerContact:         true,
+					SymbolInfo:           p2pSymbolInfo,
+					TradingPreferenceSet: p2pTradingPreference,
+					Version:              2,
+					AuthStatus:           1,
+					Recommend:            true,
+					RecommendTag:         "FEATURED",
 					AuthTag: []string{
 						"BA",
 						"VA",
@@ -252,6 +257,7 @@ func TestPostP2PAd(t *testing.T) {
 	r := &P2PPostAdRequest{}
 	_, err = e.PostP2PAd(t.Context(), r)
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "PostP2PAd must require a token ID")
+	assert.ErrorContains(t, err, "token ID", "PostP2PAd should name the missing field")
 	r.TokenID = currency.USDT
 	_, err = e.PostP2PAd(t.Context(), r)
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "PostP2PAd must require a currency ID")
@@ -264,6 +270,7 @@ func TestPostP2PAd(t *testing.T) {
 	r.PriceType = "0"
 	_, err = e.PostP2PAd(t.Context(), r)
 	require.ErrorIs(t, err, order.ErrAmountIsInvalid, "PostP2PAd must require a positive min amount")
+	assert.ErrorContains(t, err, "min amount", "PostP2PAd should name the missing field")
 	r.MinAmount = 20
 	_, err = e.PostP2PAd(t.Context(), r)
 	require.ErrorIs(t, err, order.ErrAmountIsInvalid, "PostP2PAd must require a positive max amount")
@@ -289,6 +296,10 @@ func TestPostP2PAd(t *testing.T) {
 		HasOrderFinishNumberDay30: true,
 		HasCompleteRateDay30:      true,
 	}
+	requireRefusal(t, func(ex *Exchange) error {
+		_, err := ex.PostP2PAd(t.Context(), r)
+		return err
+	})
 
 	if e.HTTPRecording {
 		t.Skip("the fixture's replies are checked on replay")
@@ -376,6 +387,7 @@ func TestRemoveP2PAd(t *testing.T) {
 	t.Parallel()
 	err := e.RemoveP2PAd(t.Context(), "")
 	require.ErrorIs(t, err, errAdvertisementIDRequired, "RemoveP2PAd must require an advertisement ID")
+	requireRefusal(t, func(ex *Exchange) error { return ex.RemoveP2PAd(t.Context(), "1899667660027793408") })
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	assert.NoError(t, e.RemoveP2PAd(t.Context(), "1899667660027793408"), "RemoveP2PAd should not error")
@@ -394,6 +406,7 @@ func TestUpdateP2PAd(t *testing.T) {
 	r.PriceType = "1"
 	_, err = e.UpdateP2PAd(t.Context(), r)
 	require.ErrorIs(t, err, order.ErrAmountIsInvalid, "UpdateP2PAd must require a positive min amount")
+	assert.ErrorContains(t, err, "min amount", "UpdateP2PAd should name the missing field")
 	r.MinAmount = 25
 	_, err = e.UpdateP2PAd(t.Context(), r)
 	require.ErrorIs(t, err, order.ErrAmountIsInvalid, "UpdateP2PAd must require a positive max amount")
@@ -411,6 +424,10 @@ func TestUpdateP2PAd(t *testing.T) {
 	require.ErrorIs(t, err, errPaymentPeriodRequired, "UpdateP2PAd must require a payment period")
 	r.PaymentPeriodInMinutes = 15
 	r.Premium = 101.5
+	requireRefusal(t, func(ex *Exchange) error {
+		_, err := ex.UpdateP2PAd(t.Context(), r)
+		return err
+	})
 
 	if e.HTTPRecording {
 		t.Skip("the fixture's replies are checked on replay")
@@ -429,6 +446,95 @@ func TestUpdateP2PAd(t *testing.T) {
 		return
 	}
 	assert.NotNil(t, result, "UpdateP2PAd should return a result")
+}
+
+// p2pTestAd returns the advertisement both the list and the details reply hold
+func p2pTestAd() P2PMyAdDetailsResponse {
+	return P2PMyAdDetailsResponse{
+		ID:               "1898988222063644672",
+		AccountID:        "100000002",
+		UserID:           "100000001",
+		NickName:         "TestUser",
+		TokenID:          currency.USDT,
+		TokenName:        "USDT",
+		CurrencyID:       currency.EUR,
+		Side:             1,
+		PriceType:        1,
+		Price:            0.91,
+		Premium:          101.5,
+		LastQuantity:     4000,
+		Quantity:         5000,
+		FrozenQuantity:   600,
+		ExecutedQuantity: 400,
+		MinAmount:        10,
+		MaxAmount:        5000,
+		Remark:           "Bank transfer only",
+		Status:           10,
+		CreateDate:       types.Time(time.Unix(1741589049, 0)),
+		Payments: []string{
+			"14",
+			"377",
+		},
+		OrderNumber:          8,
+		FinishNumber:         7,
+		RecentOrderNumber:    3,
+		RecentExecuteRate:    87.5,
+		Fee:                  0.2,
+		IsOnline:             true,
+		LastLogoutTime:       types.Time(time.Unix(1741589000, 0)),
+		SymbolInfo:           p2pSymbolInfo,
+		TradingPreferenceSet: p2pTradingPreference,
+		PaymentTerms: []P2PAdPaymentTerm{
+			{
+				ID:                     "7110",
+				RealName:               "TEST USER",
+				PaymentType:            14,
+				BankName:               "Example Bank",
+				BranchName:             "Example Branch",
+				AccountNo:              "000123456789",
+				QRCode:                 "https://example.com/qr/7110.png",
+				Visible:                1,
+				PayMessage:             "Pay within 15 minutes",
+				FirstName:              "TEST",
+				LastName:               "USER",
+				SecondLastName:         "SAMPLE",
+				Clabe:                  "000000000000000000",
+				DebitCardNumber:        "0000000000000000",
+				Mobile:                 "+0000000000",
+				BusinessName:           "Example Business",
+				Concept:                "P2P",
+				PaymentExt1:            "ext1",
+				PaymentExt2:            "ext2",
+				PaymentExt3:            "ext3",
+				PaymentExt4:            "ext4",
+				PaymentExt5:            "ext5",
+				PaymentExt6:            "ext6",
+				PaymentTemplateVersion: 1,
+				PaymentConfig: P2PAdPaymentConfig{
+					PaymentType:         14,
+					PaymentName:         "Bank Transfer",
+					PaymentDialect:      "payment_field_bank_transfer",
+					PaymentTemplateItem: json.RawMessage(`[]`),
+				},
+				RealNameVerified: true,
+			},
+			{
+				ID:          "-1",
+				PaymentType: 377,
+				PaymentConfig: P2PAdPaymentConfig{
+					PaymentType:         377,
+					PaymentName:         "Balance",
+					PaymentDialect:      "payment_field_balance",
+					PaymentTemplateItem: json.RawMessage(`[]`),
+				},
+			},
+		},
+		Version:                2,
+		UpdateDate:             types.Time(time.Unix(1741753781, 0)),
+		FeeRate:                0.001,
+		PaymentPeriodInMinutes: 15,
+		ItemType:               "ORIGIN",
+	}
 }
 
 func TestGetP2PMyAds(t *testing.T) {
@@ -452,159 +558,8 @@ func TestGetP2PMyAds(t *testing.T) {
 	require.NoError(t, err, "GetP2PMyAds must not error")
 	if mockTests && !e.HTTPRecording {
 		exp := &P2PMyAdsResponse{
-			Count: 1,
-			Items: []P2PMyAd{
-				{
-					ID:               "1898988222063644672",
-					AccountID:        "100000002",
-					UserID:           "100000001",
-					NickName:         "TestUser",
-					TokenID:          currency.USDT,
-					TokenName:        "USDT",
-					CurrencyID:       currency.EUR,
-					Side:             1,
-					PriceType:        1,
-					Price:            0.91,
-					Premium:          101.5,
-					LastQuantity:     4000,
-					Quantity:         5000,
-					FrozenQuantity:   600,
-					ExecutedQuantity: 400,
-					MinAmount:        10,
-					MaxAmount:        5000,
-					Remark:           "Bank transfer only",
-					Status:           10,
-					CreateDate:       types.Time(time.Unix(1741589049, 0)),
-					Payments: []string{
-						"14",
-						"377",
-					},
-					OrderNumber:       8,
-					FinishNumber:      7,
-					RecentOrderNumber: 3,
-					RecentExecuteRate: 87.5,
-					Fee:               0.2,
-					IsOnline:          true,
-					LastLogoutTime:    types.Time(time.Unix(1741589000, 0)),
-					SymbolInfo: P2PSymbolInfo{
-						ID:                    "13",
-						ExchangeID:            "301",
-						OrgID:                 "9001",
-						TokenID:               currency.USDT,
-						CurrencyID:            currency.EUR,
-						Status:                1,
-						LowerLimitAlarm:       90,
-						UpperLimitAlarm:       110,
-						ItemDownRange:         70,
-						ItemUpRange:           130,
-						CurrencyMinQuote:      2,
-						CurrencyMaxQuote:      46500,
-						CurrencyLowerMaxQuote: 2,
-						TokenMinQuote:         1,
-						TokenMaxQuote:         50000,
-						KYCCurrencyLimit:      900,
-						ItemSideLimit:         3,
-						BuyFeeRate:            0.001,
-						SellFeeRate:           0.0015,
-						OrderAutoCancelMinute: 15,
-						OrderFinishMinute:     10,
-						TradeSide:             9,
-						Currency: P2PSymbolCurrency{
-							ID:         "14",
-							ExchangeID: "1",
-							OrgID:      "9001",
-							CurrencyID: currency.EUR,
-							Scale:      3,
-						},
-						Token: P2PSymbolToken{
-							ID:         "1",
-							ExchangeID: "1",
-							OrgID:      "9001",
-							TokenID:    currency.USDT,
-							Scale:      4,
-							Sequence:   1,
-						},
-						BuyAd: P2PSymbolAdConfig{
-							PaymentPeriodsInMinutes: []uint64{
-								15,
-								30,
-							},
-						},
-						SellAd: P2PSymbolAdConfig{
-							PaymentPeriodsInMinutes: []uint64{
-								15,
-								30,
-								45,
-							},
-						},
-					},
-					TradingPreferenceSet: P2PTradingPreferenceSet{
-						HasUnPostAd:                 true,
-						IsKYC:                       true,
-						IsEmail:                     true,
-						IsMobile:                    true,
-						HasRegisterTime:             true,
-						RegisterTimeThresholdInDays: 15,
-						OrderFinishNumberDay30:      60,
-						CompleteRateDay30:           95,
-						NationalLimit:               "MYS",
-						HasOrderFinishNumberDay30:   true,
-						HasCompleteRateDay30:        true,
-						HasNationalLimit:            true,
-					},
-					PaymentTerms: []P2PAdPaymentTerm{
-						{
-							ID:                     "7110",
-							RealName:               "TEST USER",
-							PaymentType:            14,
-							BankName:               "Example Bank",
-							BranchName:             "Example Branch",
-							AccountNo:              "000123456789",
-							QRCode:                 "https://example.com/qr/7110.png",
-							Visible:                1,
-							PayMessage:             "Pay within 15 minutes",
-							FirstName:              "TEST",
-							LastName:               "USER",
-							SecondLastName:         "SAMPLE",
-							Clabe:                  "000000000000000000",
-							DebitCardNumber:        "0000000000000000",
-							Mobile:                 "+0000000000",
-							BusinessName:           "Example Business",
-							Concept:                "P2P",
-							PaymentExt1:            "ext1",
-							PaymentExt2:            "ext2",
-							PaymentExt3:            "ext3",
-							PaymentExt4:            "ext4",
-							PaymentExt5:            "ext5",
-							PaymentExt6:            "ext6",
-							PaymentTemplateVersion: 1,
-							PaymentConfig: P2PAdPaymentConfig{
-								PaymentType:         14,
-								PaymentName:         "Bank Transfer",
-								PaymentDialect:      "payment_field_bank_transfer",
-								PaymentTemplateItem: json.RawMessage(`[]`),
-							},
-							RealNameVerified: true,
-						},
-						{
-							ID:          "-1",
-							PaymentType: 377,
-							PaymentConfig: P2PAdPaymentConfig{
-								PaymentType:         377,
-								PaymentName:         "Balance",
-								PaymentDialect:      "payment_field_balance",
-								PaymentTemplateItem: json.RawMessage(`[]`),
-							},
-						},
-					},
-					Version:                2,
-					UpdateDate:             types.Time(time.Unix(1741753781, 0)),
-					FeeRate:                0.001,
-					PaymentPeriodInMinutes: 15,
-					ItemType:               "ORIGIN",
-					HiddenReason:           "Insufficient balance",
-				},
-			},
+			Count:      1,
+			Items:      []P2PMyAd{{P2PMyAdDetailsResponse: p2pTestAd(), HiddenReason: "Insufficient balance"}},
 			HiddenFlag: true,
 		}
 		assert.Equal(t, exp, result, "GetP2PMyAds should decode every field")
@@ -625,156 +580,8 @@ func TestGetP2PMyAdDetails(t *testing.T) {
 	result, err := e.GetP2PMyAdDetails(t.Context(), p2pAdvertisementID)
 	require.NoError(t, err, "GetP2PMyAdDetails must not error")
 	if mockTests && !e.HTTPRecording {
-		exp := &P2PMyAdDetailsResponse{
-			ID:               "1898988222063644672",
-			AccountID:        "100000002",
-			UserID:           "100000001",
-			NickName:         "TestUser",
-			TokenID:          currency.USDT,
-			TokenName:        "USDT",
-			CurrencyID:       currency.EUR,
-			Side:             1,
-			PriceType:        1,
-			Price:            0.91,
-			Premium:          101.5,
-			LastQuantity:     4000,
-			Quantity:         5000,
-			FrozenQuantity:   600,
-			ExecutedQuantity: 400,
-			MinAmount:        10,
-			MaxAmount:        5000,
-			Remark:           "Bank transfer only",
-			Status:           10,
-			CreateDate:       types.Time(time.Unix(1741589049, 0)),
-			Payments: []string{
-				"14",
-				"377",
-			},
-			OrderNumber:       8,
-			FinishNumber:      7,
-			RecentOrderNumber: 3,
-			RecentExecuteRate: 87.5,
-			Fee:               0.2,
-			IsOnline:          true,
-			LastLogoutTime:    types.Time(time.Unix(1741589000, 0)),
-			SymbolInfo: P2PSymbolInfo{
-				ID:                    "13",
-				ExchangeID:            "301",
-				OrgID:                 "9001",
-				TokenID:               currency.USDT,
-				CurrencyID:            currency.EUR,
-				Status:                1,
-				LowerLimitAlarm:       90,
-				UpperLimitAlarm:       110,
-				ItemDownRange:         70,
-				ItemUpRange:           130,
-				CurrencyMinQuote:      2,
-				CurrencyMaxQuote:      46500,
-				CurrencyLowerMaxQuote: 2,
-				TokenMinQuote:         1,
-				TokenMaxQuote:         50000,
-				KYCCurrencyLimit:      900,
-				ItemSideLimit:         3,
-				BuyFeeRate:            0.001,
-				SellFeeRate:           0.0015,
-				OrderAutoCancelMinute: 15,
-				OrderFinishMinute:     10,
-				TradeSide:             9,
-				Currency: P2PSymbolCurrency{
-					ID:         "14",
-					ExchangeID: "1",
-					OrgID:      "9001",
-					CurrencyID: currency.EUR,
-					Scale:      3,
-				},
-				Token: P2PSymbolToken{
-					ID:         "1",
-					ExchangeID: "1",
-					OrgID:      "9001",
-					TokenID:    currency.USDT,
-					Scale:      4,
-					Sequence:   1,
-				},
-				BuyAd: P2PSymbolAdConfig{
-					PaymentPeriodsInMinutes: []uint64{
-						15,
-						30,
-					},
-				},
-				SellAd: P2PSymbolAdConfig{
-					PaymentPeriodsInMinutes: []uint64{
-						15,
-						30,
-						45,
-					},
-				},
-			},
-			TradingPreferenceSet: P2PTradingPreferenceSet{
-				HasUnPostAd:                 true,
-				IsKYC:                       true,
-				IsEmail:                     true,
-				IsMobile:                    true,
-				HasRegisterTime:             true,
-				RegisterTimeThresholdInDays: 15,
-				OrderFinishNumberDay30:      60,
-				CompleteRateDay30:           95,
-				NationalLimit:               "MYS",
-				HasOrderFinishNumberDay30:   true,
-				HasCompleteRateDay30:        true,
-				HasNationalLimit:            true,
-			},
-			PaymentTerms: []P2PAdPaymentTerm{
-				{
-					ID:                     "7110",
-					RealName:               "TEST USER",
-					PaymentType:            14,
-					BankName:               "Example Bank",
-					BranchName:             "Example Branch",
-					AccountNo:              "000123456789",
-					QRCode:                 "https://example.com/qr/7110.png",
-					Visible:                1,
-					PayMessage:             "Pay within 15 minutes",
-					FirstName:              "TEST",
-					LastName:               "USER",
-					SecondLastName:         "SAMPLE",
-					Clabe:                  "000000000000000000",
-					DebitCardNumber:        "0000000000000000",
-					Mobile:                 "+0000000000",
-					BusinessName:           "Example Business",
-					Concept:                "P2P",
-					PaymentExt1:            "ext1",
-					PaymentExt2:            "ext2",
-					PaymentExt3:            "ext3",
-					PaymentExt4:            "ext4",
-					PaymentExt5:            "ext5",
-					PaymentExt6:            "ext6",
-					PaymentTemplateVersion: 1,
-					PaymentConfig: P2PAdPaymentConfig{
-						PaymentType:         14,
-						PaymentName:         "Bank Transfer",
-						PaymentDialect:      "payment_field_bank_transfer",
-						PaymentTemplateItem: json.RawMessage(`[]`),
-					},
-					RealNameVerified: true,
-				},
-				{
-					ID:          "-1",
-					PaymentType: 377,
-					PaymentConfig: P2PAdPaymentConfig{
-						PaymentType:         377,
-						PaymentName:         "Balance",
-						PaymentDialect:      "payment_field_balance",
-						PaymentTemplateItem: json.RawMessage(`[]`),
-					},
-				},
-			},
-			Version:                2,
-			UpdateDate:             types.Time(time.Unix(1741753781, 0)),
-			FeeRate:                0.001,
-			PaymentPeriodInMinutes: 15,
-			ItemType:               "ORIGIN",
-		}
-		assert.Equal(t, exp, result, "GetP2PMyAdDetails should decode every field")
+		exp := p2pTestAd()
+		assert.Equal(t, &exp, result, "GetP2PMyAdDetails should decode every field")
 		return
 	}
 	assert.NotEmpty(t, result.ID, "GetP2PMyAdDetails should return the advertisement ID")
@@ -897,6 +704,35 @@ func TestP2POrderListBody(t *testing.T) {
 	assert.Equal(t, exp, body, "p2pOrderListBody should send side as an integer and times as millisecond strings")
 }
 
+var p2pPaymentConfigItems = []P2PPaymentConfigItem{
+	{
+		View:        true,
+		Name:        "realName",
+		Label:       "Name",
+		Placeholder: "Please Enter Name",
+		Type:        "text",
+		MaxLength:   50,
+		Required:    true,
+	},
+	{
+		Name:        "branchName",
+		Label:       "Bank Branch",
+		Placeholder: "Please Enter Bank Branch",
+		Type:        "text",
+		MaxLength:   100,
+	},
+}
+
+var p2pPaymentConfig = P2PPaymentConfigVO{
+	PaymentType: 14,
+	CheckType:   7,
+	Sort:        1,
+	PaymentName: "Bank Transfer",
+	AddTips:     "Add your bank account",
+	ItemTips:    "Use your own account",
+	Items:       p2pPaymentConfigItems,
+}
+
 func TestGetP2POrderDetail(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetP2POrderDetail(t.Context(), "")
@@ -909,6 +745,44 @@ func TestGetP2POrderDetail(t *testing.T) {
 	result, err := e.GetP2POrderDetail(t.Context(), p2pOrderID)
 	require.NoError(t, err, "GetP2POrderDetail must not error")
 	if mockTests && !e.HTTPRecording {
+		paymentTerm := P2POrderPaymentTerm{
+			ID:                     "8120",
+			RealName:               "TEST USER",
+			PaymentType:            62,
+			BankName:               "Example Wallet",
+			BranchName:             "Example Branch",
+			AccountNo:              "000123456789",
+			QRCode:                 "https://example.com/qr/7110.png",
+			Visible:                1,
+			PayMessage:             "Pay within 15 minutes",
+			FirstName:              "TEST",
+			LastName:               "USER",
+			SecondLastName:         "SAMPLE",
+			Clabe:                  "000000000000000000",
+			DebitCardNumber:        "0000000000000000",
+			Mobile:                 "+0000000000",
+			BusinessName:           "Example Business",
+			Concept:                "P2P",
+			Online:                 "1",
+			PaymentExt1:            "ext1",
+			PaymentExt2:            "ext2",
+			PaymentExt3:            "ext3",
+			PaymentExt4:            "ext4",
+			PaymentExt5:            "ext5",
+			PaymentExt6:            "ext6",
+			PaymentTemplateVersion: 1,
+			PaymentConfigVO: P2PPaymentConfigVO{
+				PaymentType: 62,
+				CheckType:   7,
+				Sort:        1,
+				PaymentName: "E-Wallet",
+				AddTips:     "Add your wallet",
+				ItemTips:    "Use your own wallet",
+				Online:      1,
+				Items:       p2pPaymentConfigItems,
+			},
+			RUPaymentPrompt: true,
+		}
 		exp := &P2POrderDetailResponse{
 			ID:                       "1900004704665923584",
 			Side:                     1,
@@ -966,33 +840,8 @@ func TestGetP2POrderDetail(t *testing.T) {
 					PaymentExt5:            "ext5",
 					PaymentExt6:            "ext6",
 					PaymentTemplateVersion: 1,
-					PaymentConfigVO: P2PPaymentConfigVO{
-						PaymentType: 14,
-						CheckType:   7,
-						Sort:        1,
-						PaymentName: "Bank Transfer",
-						AddTips:     "Add your bank account",
-						ItemTips:    "Use your own account",
-						Items: []P2PPaymentConfigItem{
-							{
-								View:        true,
-								Name:        "realName",
-								Label:       "Name",
-								Placeholder: "Please Enter Name",
-								Type:        "text",
-								MaxLength:   50,
-								Required:    true,
-							},
-							{
-								Name:        "branchName",
-								Label:       "Bank Branch",
-								Placeholder: "Please Enter Bank Branch",
-								Type:        "text",
-								MaxLength:   100,
-							},
-						},
-					},
-					RUPaymentPrompt: true,
+					PaymentConfigVO:        p2pPaymentConfig,
+					RUPaymentPrompt:        true,
 				},
 				{
 					ID:          "-1",
@@ -1017,126 +866,18 @@ func TestGetP2POrderDetail(t *testing.T) {
 			CanAppeal:             "Y",
 			TotalAppealTimes:      4,
 			AppealedTimes:         1,
-			PaymentTermResult: P2POrderPaymentTerm{
-				ID:                     "8120",
-				RealName:               "TEST USER",
-				PaymentType:            62,
-				BankName:               "Example Wallet",
-				BranchName:             "Example Branch",
-				AccountNo:              "000123456789",
-				QRCode:                 "https://example.com/qr/7110.png",
-				Visible:                1,
-				PayMessage:             "Pay within 15 minutes",
-				FirstName:              "TEST",
-				LastName:               "USER",
-				SecondLastName:         "SAMPLE",
-				Clabe:                  "000000000000000000",
-				DebitCardNumber:        "0000000000000000",
-				Mobile:                 "+0000000000",
-				BusinessName:           "Example Business",
-				Concept:                "P2P",
-				Online:                 "1",
-				PaymentExt1:            "ext1",
-				PaymentExt2:            "ext2",
-				PaymentExt3:            "ext3",
-				PaymentExt4:            "ext4",
-				PaymentExt5:            "ext5",
-				PaymentExt6:            "ext6",
-				PaymentTemplateVersion: 1,
-				PaymentConfigVO: P2PPaymentConfigVO{
-					PaymentType: 62,
-					CheckType:   7,
-					Sort:        1,
-					PaymentName: "E-Wallet",
-					AddTips:     "Add your wallet",
-					ItemTips:    "Use your own wallet",
-					Online:      1,
-					Items: []P2PPaymentConfigItem{
-						{
-							View:        true,
-							Name:        "realName",
-							Label:       "Name",
-							Placeholder: "Please Enter Name",
-							Type:        "text",
-							MaxLength:   50,
-							Required:    true,
-						},
-						{
-							Name:        "branchName",
-							Label:       "Bank Branch",
-							Placeholder: "Please Enter Bank Branch",
-							Type:        "text",
-							MaxLength:   100,
-						},
-					},
-				},
-				RUPaymentPrompt: true,
-			},
-			OrderFinishMinute: 600000,
-			ConfirmedPayTerm: P2POrderPaymentTerm{
-				ID:                     "8120",
-				RealName:               "TEST USER",
-				PaymentType:            62,
-				BankName:               "Example Wallet",
-				BranchName:             "Example Branch",
-				AccountNo:              "000123456789",
-				QRCode:                 "https://example.com/qr/7110.png",
-				Visible:                1,
-				PayMessage:             "Pay within 15 minutes",
-				FirstName:              "TEST",
-				LastName:               "USER",
-				SecondLastName:         "SAMPLE",
-				Clabe:                  "000000000000000000",
-				DebitCardNumber:        "0000000000000000",
-				Mobile:                 "+0000000000",
-				BusinessName:           "Example Business",
-				Concept:                "P2P",
-				Online:                 "1",
-				PaymentExt1:            "ext1",
-				PaymentExt2:            "ext2",
-				PaymentExt3:            "ext3",
-				PaymentExt4:            "ext4",
-				PaymentExt5:            "ext5",
-				PaymentExt6:            "ext6",
-				PaymentTemplateVersion: 1,
-				PaymentConfigVO: P2PPaymentConfigVO{
-					PaymentType: 62,
-					CheckType:   7,
-					Sort:        1,
-					PaymentName: "E-Wallet",
-					AddTips:     "Add your wallet",
-					ItemTips:    "Use your own wallet",
-					Online:      1,
-					Items: []P2PPaymentConfigItem{
-						{
-							View:        true,
-							Name:        "realName",
-							Label:       "Name",
-							Placeholder: "Please Enter Name",
-							Type:        "text",
-							MaxLength:   50,
-							Required:    true,
-						},
-						{
-							Name:        "branchName",
-							Label:       "Bank Branch",
-							Placeholder: "Please Enter Bank Branch",
-							Type:        "text",
-							MaxLength:   100,
-						},
-					},
-				},
-				RUPaymentPrompt: true,
-			},
-			MakerFee:           0.05,
-			TakerFee:           0.02,
-			Fee:                0.05,
-			ShowContact:        true,
-			ContactInfo:        json.RawMessage(`[]`),
-			TokenBalance:       74241.51120610707,
-			FiatBalance:        4657.78,
-			UnreadMessageCount: 2,
-			UpdateDate:         types.Time(time.Unix(1741831497, 0)),
+			PaymentTermResult:     paymentTerm,
+			OrderFinishMinute:     600000,
+			ConfirmedPayTerm:      paymentTerm,
+			MakerFee:              0.05,
+			TakerFee:              0.02,
+			Fee:                   0.05,
+			ShowContact:           true,
+			ContactInfo:           json.RawMessage(`[]`),
+			TokenBalance:          74241.51120610707,
+			FiatBalance:           4657.78,
+			UnreadMessageCount:    2,
+			UpdateDate:            types.Time(time.Unix(1741831497, 0)),
 			Extension: P2POrderExtension{
 				IsDelayWithdraw: true,
 				DelayTime:       86400,
@@ -1315,6 +1056,7 @@ func TestMarkP2POrderAsPaid(t *testing.T) {
 	err = e.MarkP2POrderAsPaid(t.Context(), r)
 	require.ErrorIs(t, err, errPaymentIDRequired, "MarkP2POrderAsPaid must require a payment method ID")
 	r.PaymentID = "7110"
+	requireRefusal(t, func(ex *Exchange) error { return ex.MarkP2POrderAsPaid(t.Context(), r) })
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	assert.NoError(t, e.MarkP2POrderAsPaid(t.Context(), r), "MarkP2POrderAsPaid should not error")
@@ -1324,6 +1066,7 @@ func TestReleaseP2PAssets(t *testing.T) {
 	t.Parallel()
 	err := e.ReleaseP2PAssets(t.Context(), "")
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "ReleaseP2PAssets must require an order ID")
+	requireRefusal(t, func(ex *Exchange) error { return ex.ReleaseP2PAssets(t.Context(), p2pOrderID) })
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	assert.NoError(t, e.ReleaseP2PAssets(t.Context(), p2pOrderID), "ReleaseP2PAssets should not error")
@@ -1333,6 +1076,9 @@ func TestReviewP2PSellerCancelOrderApply(t *testing.T) {
 	t.Parallel()
 	err := e.ReviewP2PSellerCancelOrderApply(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "ReviewP2PSellerCancelOrderApply must reject a nil request")
+	testRequestBody(t, "required parameters alone", `{"orderId":"`+p2pOrderID+`","examineResult":"PASS"}`, func(ex *Exchange) error {
+		return ex.ReviewP2PSellerCancelOrderApply(t.Context(), &P2PReviewSellerCancelOrderApplyRequest{OrderID: p2pOrderID, ExamineResult: "PASS"})
+	})
 	r := &P2PReviewSellerCancelOrderApplyRequest{}
 	err = e.ReviewP2PSellerCancelOrderApply(t.Context(), r)
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "ReviewP2PSellerCancelOrderApply must require an order ID")
@@ -1347,6 +1093,7 @@ func TestReviewP2PSellerCancelOrderApply(t *testing.T) {
 	require.ErrorIs(t, err, errRejectProofsRequired, "ReviewP2PSellerCancelOrderApply must require proofs to reject")
 	r.RejectProofs = []string{"https://example.com/proof1.jpg", "https://example.com/proof2.jpg"}
 	r.RejectRemark = "I have made the payment."
+	requireRefusal(t, func(ex *Exchange) error { return ex.ReviewP2PSellerCancelOrderApply(t.Context(), r) })
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	assert.NoError(t, e.ReviewP2PSellerCancelOrderApply(t.Context(), r), "ReviewP2PSellerCancelOrderApply should not error")
@@ -1578,35 +1325,10 @@ func TestGetP2PUserPayment(t *testing.T) {
 				PaymentExt6:               "ext6",
 				PaymentTemplateVersion:    1,
 				HasPaymentTemplateChanged: true,
-				PaymentConfigVO: P2PPaymentConfigVO{
-					PaymentType: 14,
-					CheckType:   7,
-					Sort:        1,
-					PaymentName: "Bank Transfer",
-					AddTips:     "Add your bank account",
-					ItemTips:    "Use your own account",
-					Items: []P2PPaymentConfigItem{
-						{
-							View:        true,
-							Name:        "realName",
-							Label:       "Name",
-							Placeholder: "Please Enter Name",
-							Type:        "text",
-							MaxLength:   50,
-							Required:    true,
-						},
-						{
-							Name:        "branchName",
-							Label:       "Bank Branch",
-							Placeholder: "Please Enter Bank Branch",
-							Type:        "text",
-							MaxLength:   100,
-						},
-					},
-				},
-				RealNameVerified: true,
-				Channel:          "bybit",
-				CurrencyBalance:  []currency.Code{},
+				PaymentConfigVO:           p2pPaymentConfig,
+				RealNameVerified:          true,
+				Channel:                   "bybit",
+				CurrencyBalance:           []currency.Code{},
 			},
 		}
 		assert.Equal(t, exp, result, "GetP2PUserPayment should decode every field")
@@ -1686,6 +1408,10 @@ func TestUploadP2PChatFile(t *testing.T) {
 	unreachable.API.Endpoints = unreachable.NewEndpoints()
 	_, err = unreachable.UploadP2PChatFile(t.Context(), "proof.png", p2pTestPNG)
 	require.ErrorIs(t, err, exchange.ErrEndpointPathNotFound, "UploadP2PChatFile must require a REST URL")
+	requireRefusal(t, func(ex *Exchange) error {
+		_, err := ex.UploadP2PChatFile(t.Context(), "proof.png", p2pTestPNG)
+		return err
+	})
 
 	ex := e
 	if mockTests {
@@ -1772,6 +1498,7 @@ func TestSendP2PChatMessage(t *testing.T) {
 	err = e.SendP2PChatMessage(t.Context(), r)
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "SendP2PChatMessage must require an order ID")
 	r.OrderID = p2pOrderID
+	requireRefusal(t, func(ex *Exchange) error { return ex.SendP2PChatMessage(t.Context(), r) })
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	assert.NoError(t, e.SendP2PChatMessage(t.Context(), r), "SendP2PChatMessage should not error")

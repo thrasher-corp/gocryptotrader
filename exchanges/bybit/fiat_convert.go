@@ -129,9 +129,6 @@ func (e *Exchange) GetFiatConvertHistory(ctx context.Context, arg *FiatConvertHi
 	if err := common.NilGuard(arg); err != nil {
 		return nil, err
 	}
-	if err := common.StartEndTimeCheckSkipZero(arg.StartTime, arg.EndTime); err != nil {
-		return nil, err
-	}
 	params := url.Values{}
 	if arg.Index > 0 {
 		params.Set("index", strconv.FormatUint(arg.Index, 10))
@@ -139,11 +136,8 @@ func (e *Exchange) GetFiatConvertHistory(ctx context.Context, arg *FiatConvertHi
 	if arg.Limit > 0 {
 		params.Set("limit", strconv.FormatUint(arg.Limit, 10))
 	}
-	if !arg.StartTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(arg.StartTime.UnixMilli(), 10))
-	}
-	if !arg.EndTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(arg.EndTime.UnixMilli(), 10))
+	if err := setTimeWindow(params, arg.StartTime, arg.EndTime); err != nil {
+		return nil, err
 	}
 	var resp []FiatTradeResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/v5/fiat/query-trade-history", params, nil, &resp, getFiatConvertHistoryEPL)

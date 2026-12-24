@@ -1361,18 +1361,26 @@ func (e *Exchange) WebsocketCancelOrder(ctx context.Context, ord *order.Cancel) 
 	if err != nil {
 		return err
 	}
-	// A second cancellation goes over the same connection, since a newer one may be logged in to another account
+	// Further cancellations go over the same connection, since a newer one may be logged in to another account
 	return cancelWithStopOrderFallback(ctx, arg, func(ctx context.Context, r *CancelOrderRequest) (*OrderResponse, error) {
 		return e.sendWebsocketCancelRequest(ctx, conn, r)
 	})
 }
 
-// cancelWithStopOrderFallback sends a cancellation, and sends it again with the StopOrder filter when Bybit finds no
-// such TP/SL order, since a spot conditional order reads back as a stop order as a TP/SL order does
+// cancelWithStopOrderFallback sends a cancellation, and sends it again when Bybit finds no such TP/SL order: with the
+// StopOrder filter, since a spot conditional order reads back as a stop order as a TP/SL order does, and then with the
+// Order filter, since either becomes an ordinary order once it triggers, and reads back as a stop order while Bybit
+// leaves its stopOrderType set
 func cancelWithStopOrderFallback(ctx context.Context, arg *CancelOrderRequest, send func(context.Context, *CancelOrderRequest) (*OrderResponse, error)) error {
 	_, err := send(ctx, arg)
-	if errors.Is(err, order.ErrOrderNotFound) && arg.OrderFilter == "tpslOrder" {
-		arg.OrderFilter = "StopOrder"
+	if arg.OrderFilter != "tpslOrder" {
+		return err
+	}
+	for _, filter := range []string{"StopOrder", "Order"} {
+		if !errors.Is(err, order.ErrOrderNotFound) {
+			return err
+		}
+		arg.OrderFilter = filter
 		_, err = send(ctx, arg)
 	}
 	return err
@@ -1450,8 +1458,9 @@ func batchOrderSize(category string) int {
 	return 10
 }
 
-// spotOrderFilters are the kinds of spot order, which Cancel All Orders cancels one kind at a time
-var spotOrderFilters = []string{"Order", "tpslOrder", "StopOrder", "OcoOrder", "BidirectionalTpslOrder"}
+// spotOrderFilters are the kinds of spot order, which Cancel All Orders cancels one kind at a time. Ordinary orders come
+// last as well, since an order of another kind becomes one when it triggers, which it can do between two requests
+var spotOrderFilters = []string{"Order", "tpslOrder", "StopOrder", "OcoOrder", "BidirectionalTpslOrder", "Order"}
 
 // CancelAllOrders cancels every open order of an asset, or of one pair when the cancellation names one. Coin margined
 // futures need a pair, since Bybit cancels them by symbol, base coin or settle coin

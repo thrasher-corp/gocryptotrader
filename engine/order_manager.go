@@ -162,21 +162,22 @@ func (m *OrderManager) cancelAllOrders(ctx context.Context, exchanges []exchange
 		return
 	}
 
-	for i := range exchanges {
-		orders, ok := allOrders[strings.ToLower(exchanges[i].GetName())]
-		if !ok {
-			continue
-		}
-		for j := range orders {
-			log.Debugf(log.OrderMgr, "Cancelling order(s) for exchange %s.", exchanges[i].GetName())
-			cancel, err := orders[j].DeriveCancel()
-			if err != nil {
-				log.Errorln(log.OrderMgr, err)
-				continue
-			}
-			err = m.cancel(ctx, cancel, requireRunning)
-			if err != nil {
-				log.Errorln(log.OrderMgr, err)
+	// Open orders come first on every exchange, since a shutdown can end before every stored order has been tried, and a
+	// finished one takes requests too
+	for _, finished := range []bool{false, true} {
+		for i := range exchanges {
+			for _, o := range allOrders[strings.ToLower(exchanges[i].GetName())] {
+				if o.Status.IsInactive() != finished {
+					continue
+				}
+				log.Debugf(log.OrderMgr, "Cancelling order(s) for exchange %s.", exchanges[i].GetName())
+				cancel, err := o.DeriveCancel()
+				if err == nil {
+					err = m.cancel(ctx, cancel, requireRunning)
+				}
+				if err != nil {
+					log.Errorln(log.OrderMgr, err)
+				}
 			}
 		}
 	}

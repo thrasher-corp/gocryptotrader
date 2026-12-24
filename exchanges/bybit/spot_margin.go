@@ -285,12 +285,7 @@ func (e *Exchange) GetSpotMarginFixedRateBorrowOrderInfo(ctx context.Context, r 
 	if r.TermInDays != 0 {
 		params.Set("term", strconv.FormatUint(r.TermInDays, 10))
 	}
-	if r.Limit != 0 {
-		params.Set("limit", strconv.FormatUint(r.Limit, 10))
-	}
-	if r.Cursor != "" {
-		params.Set("cursor", r.Cursor)
-	}
+	setPage(params, r.Cursor, r.Limit)
 	var resp *SpotMarginFixedRateBorrowOrderInfoResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/v5/spot-margin-trade/fixedborrow-order-info", params, nil, &resp, getSpotMarginFixedRateBorrowOrderInfoEPL)
 }
@@ -311,12 +306,7 @@ func (e *Exchange) GetSpotMarginFixedRateBorrowContractInfo(ctx context.Context,
 	if r.TermInDays != 0 {
 		params.Set("term", strconv.FormatUint(r.TermInDays, 10))
 	}
-	if r.Limit != 0 {
-		params.Set("limit", strconv.FormatUint(r.Limit, 10))
-	}
-	if r.Cursor != "" {
-		params.Set("cursor", r.Cursor)
-	}
+	setPage(params, r.Cursor, r.Limit)
 	var resp *SpotMarginFixedRateBorrowContractInfoResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/v5/spot-margin-trade/fixedborrow-contract-info", params, nil, &resp, getSpotMarginFixedRateBorrowContractInfoEPL)
 }
@@ -380,12 +370,7 @@ func (e *Exchange) GetSpotMarginFixedRateBorrowPenaltyInterest(ctx context.Conte
 	if !r.OrderCurrency.IsEmpty() {
 		params.Set("orderCurrency", r.OrderCurrency.Upper().String())
 	}
-	if r.Limit != 0 {
-		params.Set("limit", strconv.FormatUint(r.Limit, 10))
-	}
-	if r.Cursor != "" {
-		params.Set("cursor", r.Cursor)
-	}
+	setPage(params, r.Cursor, r.Limit)
 	var resp *SpotMarginFixedRateBorrowPenaltyInterestResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/v5/spot-margin-trade/fixedborrow-interest-accrued", params, nil, &resp, getSpotMarginFixedRateBorrowPenaltyInterestEPL)
 }

@@ -366,6 +366,24 @@ func TestGetPortfolioMarginInfo(t *testing.T) {
 	result, err := e.GetPortfolioMarginInfo(t.Context(), currency.BTC)
 	require.NoError(t, err, "GetPortfolioMarginInfo must not error")
 	if mockTests && !e.HTTPRecording {
+		pnlRanges := []PortfolioMarginPNLRange{
+			{
+				PriceScale: -0.1,
+				PNLs: []types.Number{
+					-24.06747339,
+					-33.15841013,
+					-39.65273684,
+				},
+			},
+			{
+				PriceScale: 0.1,
+				PNLs: []types.Number{
+					75.52147477,
+					58.34116026,
+					44.02244694,
+				},
+			},
+		}
 		exp := &PortfolioMarginInfoResponse{
 			Wallet: PortfolioMarginWallet{
 				Equity:                       52197.86892104,
@@ -459,46 +477,12 @@ func TestGetPortfolioMarginInfo(t *testing.T) {
 					OptionExpiryDatePNLRanges: []PortfolioMarginOptionExpiryDatePNLRange{
 						{
 							ExpiryDateRepresentation: "25SEP26",
-							PNLRanges: []PortfolioMarginPNLRange{
-								{
-									PriceScale: -0.1,
-									PNLs: []types.Number{
-										-24.06747339,
-										-33.15841013,
-										-39.65273684,
-									},
-								},
-								{
-									PriceScale: 0.1,
-									PNLs: []types.Number{
-										75.52147477,
-										58.34116026,
-										44.02244694,
-									},
-								},
-							},
+							PNLRanges:                pnlRanges,
 							OptionPositionPNLRanges: []PortfolioMarginOptionPositionPNLRange{
 								{
-									SymbolName: "BTC-25SEP26-80000-C-USDT",
-									Position:   0.02,
-									PNLRanges: []PortfolioMarginPNLRange{
-										{
-											PriceScale: -0.1,
-											PNLs: []types.Number{
-												-24.06747339,
-												-33.15841013,
-												-39.65273684,
-											},
-										},
-										{
-											PriceScale: 0.1,
-											PNLs: []types.Number{
-												75.52147477,
-												58.34116026,
-												44.02244694,
-											},
-										},
-									},
+									SymbolName:          "BTC-25SEP26-80000-C-USDT",
+									Position:            0.02,
+									PNLRanges:           pnlRanges,
 									SessionAveragePrice: 2580.1,
 									MarkPrice:           2608.56395729,
 									OrderSize:           0.01,

@@ -59,6 +59,7 @@ func TestHandleSpotSubscription(t *testing.T) {
 	err := ex.handleSpotSubscription(t.Context(), conn, subscribeOperation, subscription.List{{Enabled: true, Asset: asset.Spot, Channel: subscription.CandlesChannel, Pairs: btc}})
 	require.ErrorIs(t, err, kline.ErrUnsupportedInterval, "handleSpotSubscription must refuse a subscription it cannot name a topic for")
 	assert.Empty(t, conn.sent, "handleSpotSubscription should send nothing when a subscription has no topic")
+	require.ErrorIs(t, ex.handleSpotSubscription(t.Context(), &FixtureConnection{reply: replySequence("")}, subscribeOperation, subs), errFixtureSend, "handleSpotSubscription must return the error of a request that fails")
 }
 
 func TestSpotUnsubscribe(t *testing.T) {
@@ -67,6 +68,7 @@ func TestSpotUnsubscribe(t *testing.T) {
 	subs, err := subscription.List{{Enabled: true, Asset: asset.Spot, Channel: subscription.TickerChannel, Pairs: currency.Pairs{currency.NewBTCUSDT()}}}.ExpandTemplates(ex)
 	require.NoError(t, err, "ExpandTemplates must not error")
 	require.NoError(t, ex.SpotSubscribe(t.Context(), &FixtureConnection{}, subs), "SpotSubscribe must not error")
+	require.ErrorIs(t, ex.SpotUnsubscribe(t.Context(), &FixtureConnection{reply: replySequence("")}, subs), errFixtureSend, "SpotUnsubscribe must return the error of a request that fails")
 	conn := &FixtureConnection{}
 	require.NoError(t, ex.SpotUnsubscribe(t.Context(), conn, subs), "SpotUnsubscribe must not error")
 	require.Len(t, conn.sent, 1, "SpotUnsubscribe must send one request")

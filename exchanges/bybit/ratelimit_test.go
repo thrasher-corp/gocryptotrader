@@ -769,50 +769,60 @@ func TestOrderEntryBudgets(t *testing.T) {
 		"order.cancel-batch": cancelBatchOrderBudgets,
 	}, websocketOrderBudgets, "each websocket order entry operation should draw on its REST operation's budgets")
 
-	place := &PlaceOrderRequest{Category: cSpot, Symbol: "BTCUSDT", Side: "Buy", OrderType: "Market", Quantity: 1}
-	amend := &AmendOrderRequest{Category: cSpot, Symbol: "BTCUSDT", OrderID: "1", Quantity: 1}
-	cancel := &CancelOrderRequest{Category: cSpot, Symbol: "BTCUSDT", OrderID: "1"}
-	placeBatch := &BatchPlaceOrderRequest{Category: cSpot, Request: []BatchPlaceOrderItem{{Symbol: "BTCUSDT", Side: "Buy", OrderType: "Market", Quantity: 1}}}
-	amendBatch := &BatchAmendOrderRequest{Category: cSpot, Request: []BatchAmendOrderItem{{Symbol: "BTCUSDT", OrderID: "1", Quantity: 1}}}
-	cancelBatch := &BatchCancelOrderRequest{Category: cSpot, Request: []BatchCancelOrderItem{{Symbol: "BTCUSDT", OrderID: "1"}}}
-	for _, tc := range []struct {
-		name string
-		epl  request.EndpointLimit
-		call func(context.Context, *Exchange) error
-	}{
-		{"PlaceOrder", createSpotOrderEPL, orderCall((*Exchange).PlaceOrder, place)},
-		{"AmendOrder", amendSpotOrderEPL, orderCall((*Exchange).AmendOrder, amend)},
-		{"CancelTradeOrder", cancelSpotOrderEPL, orderCall((*Exchange).CancelTradeOrder, cancel)},
-		{"CancelAllTradeOrders", cancelAllSpotOrdersEPL, orderCall((*Exchange).CancelAllTradeOrders, &CancelAllOrdersRequest{Category: cSpot})},
-		{"PlaceBatchOrder", createSpotBatchOrderEPL, orderCall((*Exchange).PlaceBatchOrder, placeBatch)},
-		{"BatchAmendOrder", amendSpotBatchOrderEPL, orderCall((*Exchange).BatchAmendOrder, amendBatch)},
-		{"CancelBatchOrder", cancelSpotBatchOrderEPL, orderCall((*Exchange).CancelBatchOrder, cancelBatch)},
-		{"PreCheckOrder", preCheckSpotOrderEPL, orderCall((*Exchange).PreCheckOrder, place)},
-		{"WebsocketCreateOrder", wsCreateSpotOrderEPL, orderCall((*Exchange).WebsocketCreateOrder, place)},
-		{"WebsocketAmendOrder", wsAmendSpotOrderEPL, orderCall((*Exchange).WebsocketAmendOrder, amend)},
-		{"WebsocketCancelTradeOrder", wsCancelSpotOrderEPL, orderCall((*Exchange).WebsocketCancelTradeOrder, cancel)},
-		{"WebsocketCreateBatchOrders", wsCreateSpotBatchOrderEPL, orderCall((*Exchange).WebsocketCreateBatchOrders, placeBatch)},
-		{"WebsocketAmendBatchOrders", wsAmendSpotBatchOrderEPL, orderCall((*Exchange).WebsocketAmendBatchOrders, amendBatch)},
-		{"WebsocketCancelBatchTradeOrders", wsCancelSpotBatchOrderEPL, orderCall((*Exchange).WebsocketCancelBatchTradeOrders, cancelBatch)},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			// The exchange has no other limit, so it refuses a request held to one
-			limits := request.RateLimitDefinitions{tc.epl: request.NewRateLimitWithWeight(time.Minute, 1, 1)}
-			var ex *Exchange
-			if websocketOrderLimits()[tc.epl] {
-				// This one admits the connection's authentication and nothing after it
-				limits[wsSubscriptionEPL] = request.NewRateLimitWithWeight(time.Minute, 1, 1)
-				m := &tradeStreamMock{reply: func(req *mockTradeRequest) (string, string) {
-					return `{"reqId":"` + req.RequestID + `","retCode":0,"data":{"list":[{}]},"retExtInfo":{"list":[{}]}}`, ""
-				}}
-				ex = newTradeOnlyExchange(t, m, func(ex *Exchange, _ *websocket.ConnectionSetup) { request.WithLimiter(limits)(ex.Requester) })
-			} else {
-				ex, _ = newRequestCapture(t, `{"retCode":0,"result":{"list":[{}]},"retExtInfo":{"list":[{}]}}`)
-				request.WithLimiter(limits)(ex.Requester)
-			}
-			assert.NoErrorf(t, tc.call(request.WithDelayNotAllowed(t.Context()), ex), "%s should be held to its operation's budget for spot orders", tc.name)
-		})
+	for _, category := range []string{cSpot, cLinear, cInverse, cOption} {
+		place := &PlaceOrderRequest{Category: category, Symbol: "BTCUSDT", Side: "Buy", OrderType: "Market", Quantity: 1, OrderLinkID: "1"}
+		amend := &AmendOrderRequest{Category: category, Symbol: "BTCUSDT", OrderID: "1", Quantity: 1}
+		cancel := &CancelOrderRequest{Category: category, Symbol: "BTCUSDT", OrderID: "1"}
+		placeBatch := &BatchPlaceOrderRequest{Category: category, Request: slices.Repeat([]BatchPlaceOrderItem{{Symbol: "BTCUSDT", Side: "Buy", OrderType: "Market", Quantity: 1, OrderLinkID: "1"}}, 2)}
+		amendBatch := &BatchAmendOrderRequest{Category: category, Request: slices.Repeat([]BatchAmendOrderItem{{Symbol: "BTCUSDT", OrderID: "1", Quantity: 1}}, 2)}
+		cancelBatch := &BatchCancelOrderRequest{Category: category, Request: slices.Repeat([]BatchCancelOrderItem{{Symbol: "BTCUSDT", OrderID: "1"}}, 2)}
+		// Bybit counts each order of a batch, but an options batch once
+		batch := 2
+		if category == cOption {
+			batch = 1
+		}
+		for _, tc := range []struct {
+			name   string
+			epl    request.EndpointLimit
+			weight int
+			call   func(context.Context, *Exchange) error
+		}{
+			{"PlaceOrder", createOrderBudgets.forCategory(category).rest, 1, orderCall((*Exchange).PlaceOrder, place)},
+			{"AmendOrder", amendOrderBudgets.forCategory(category).rest, 1, orderCall((*Exchange).AmendOrder, amend)},
+			{"CancelTradeOrder", cancelOrderBudgets.forCategory(category).rest, 1, orderCall((*Exchange).CancelTradeOrder, cancel)},
+			{"CancelAllTradeOrders", cancelAllOrdersBudgets.forCategory(category).rest, 1, orderCall((*Exchange).CancelAllTradeOrders, &CancelAllOrdersRequest{Category: category, Symbol: "BTCUSDT"})},
+			{"PlaceBatchOrder", createBatchOrderBudgets.forCategory(category).rest, batch, orderCall((*Exchange).PlaceBatchOrder, placeBatch)},
+			{"BatchAmendOrder", amendBatchOrderBudgets.forCategory(category).rest, batch, orderCall((*Exchange).BatchAmendOrder, amendBatch)},
+			{"CancelBatchOrder", cancelBatchOrderBudgets.forCategory(category).rest, batch, orderCall((*Exchange).CancelBatchOrder, cancelBatch)},
+			{"PreCheckOrder", preCheckOrderBudgets.forCategory(category).rest, 1, orderCall((*Exchange).PreCheckOrder, place)},
+			{"WebsocketCreateOrder", createOrderBudgets.forCategory(category).websocket, 1, orderCall((*Exchange).WebsocketCreateOrder, place)},
+			{"WebsocketAmendOrder", amendOrderBudgets.forCategory(category).websocket, 1, orderCall((*Exchange).WebsocketAmendOrder, amend)},
+			{"WebsocketCancelTradeOrder", cancelOrderBudgets.forCategory(category).websocket, 1, orderCall((*Exchange).WebsocketCancelTradeOrder, cancel)},
+			{"WebsocketCreateBatchOrders", createBatchOrderBudgets.forCategory(category).websocket, batch, orderCall((*Exchange).WebsocketCreateBatchOrders, placeBatch)},
+			{"WebsocketAmendBatchOrders", amendBatchOrderBudgets.forCategory(category).websocket, batch, orderCall((*Exchange).WebsocketAmendBatchOrders, amendBatch)},
+			{"WebsocketCancelBatchTradeOrders", cancelBatchOrderBudgets.forCategory(category).websocket, batch, orderCall((*Exchange).WebsocketCancelBatchTradeOrders, cancelBatch)},
+		} {
+			t.Run(tc.name+" for "+category, func(t *testing.T) {
+				t.Parallel()
+				// The exchange has only this limit, with room for one call, so it refuses a request held to any other
+				limits := request.RateLimitDefinitions{tc.epl: request.GetRateLimiterWithWindowBudget(request.NewWindowBudget(time.Minute, tc.weight), 1)}
+				var ex *Exchange
+				if websocketOrderLimits()[tc.epl] {
+					// This one admits the connection's authentication and nothing after it
+					limits[wsSubscriptionEPL] = request.NewRateLimitWithWeight(time.Minute, 1, 1)
+					m := &tradeStreamMock{reply: func(req *mockTradeRequest) (string, string) {
+						return `{"reqId":"` + req.RequestID + `","retCode":0,"data":{"list":[{},{}]},"retExtInfo":{"list":[{},{}]}}`, ""
+					}}
+					ex = newTradeOnlyExchange(t, m, func(ex *Exchange, _ *websocket.ConnectionSetup) { request.WithLimiter(limits)(ex.Requester) })
+				} else {
+					ex, _ = newRequestCapture(t, `{"retCode":0,"result":{"list":[{},{}]},"retExtInfo":{"list":[{},{}]}}`)
+					request.WithLimiter(limits)(ex.Requester)
+				}
+				ctx := request.WithDelayNotAllowed(t.Context())
+				require.NoErrorf(t, tc.call(ctx, ex), "%s must be held to its operation's budget for %s orders", tc.name, category)
+				assert.ErrorIsf(t, tc.call(ctx, ex), request.ErrDelayNotAllowed, "%s should count its orders against that budget as Bybit does", tc.name)
+			})
+		}
 	}
 }
 
@@ -1196,6 +1206,7 @@ func TestEndpointLimitArguments(t *testing.T) {
 	t.Parallel()
 	files, err := filepath.Glob("*.go")
 	require.NoError(t, err, "the package's files must be listed")
+	limits := endpointLimitNames(t)
 	fset := token.NewFileSet()
 	for _, file := range files {
 		// ratelimit.go numbers the endpoint limits from request.UnAuth and sends nothing
@@ -1204,8 +1215,11 @@ func TestEndpointLimitArguments(t *testing.T) {
 		}
 		f, err := parser.ParseFile(fset, file, nil, 0)
 		require.NoErrorf(t, err, "%s must parse", file)
+		var method string
 		ast.Inspect(f, func(n ast.Node) bool {
 			switch n := n.(type) {
+			case *ast.FuncDecl:
+				method = n.Name.Name
 			case *ast.SelectorExpr:
 				if pkg, ok := n.X.(*ast.Ident); ok && pkg.Name == "request" {
 					switch n.Sel.Name {
@@ -1233,6 +1247,15 @@ func TestEndpointLimitArguments(t *testing.T) {
 						continue
 					}
 					assert.Equalf(t, websocket, strings.HasPrefix(arg.Name, "ws"), "%s should pass %s a limit for the kind of request it sends, not %s", fset.Position(n.Pos()), name, arg.Name)
+					if websocket {
+						continue
+					}
+					// A limit passed by name is the one named after its method, or the default when there is none
+					exp := "defaultEPL"
+					if i := slices.IndexFunc(limits, func(limit string) bool { return strings.EqualFold(limit, method+"EPL") }); i != -1 {
+						exp = limits[i]
+					}
+					assert.Equalf(t, exp, arg.Name, "%s should hold %s to its own limit", fset.Position(n.Pos()), method)
 				}
 			}
 			return true

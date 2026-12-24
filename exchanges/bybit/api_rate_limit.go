@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 
 	"github.com/thrasher-corp/gocryptotrader/common"
@@ -73,12 +72,7 @@ func (e *Exchange) GetAllAPIRateLimits(ctx context.Context, req *AllAPIRateLimit
 		return nil, err
 	}
 	params := url.Values{}
-	if req.Limit != 0 {
-		params.Set("limit", strconv.FormatUint(req.Limit, 10))
-	}
-	if req.Cursor != "" {
-		params.Set("cursor", req.Cursor)
-	}
+	setPage(params, req.Cursor, req.Limit)
 	if len(req.UIDs) != 0 {
 		params.Set("uids", strings.Join(req.UIDs, ","))
 	}

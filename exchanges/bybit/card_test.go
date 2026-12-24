@@ -49,6 +49,36 @@ func TestGetCardAssetRecords(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetCardAssetRecords must reject a start time after the end time")
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+	purchase := CardAssetRecord{
+		PAN4:                        "1234",
+		PAN6:                        "456789",
+		TradeStatus:                 "1",
+		Side:                        "3",
+		BasicAmount:                 101.5,
+		BasicCurrency:               currency.USD,
+		TransactionAmount:           100,
+		TransactionCurrency:         currency.USD,
+		TransactionCreate:           types.Time(time.UnixMilli(1672211918471)),
+		MerchantCountry:             "US",
+		MerchantCity:                "New York",
+		MerchantName:                "Amazon",
+		TransactionID:               "TXN20230101001",
+		TotalFees:                   1.5,
+		UID:                         100000001,
+		TransactionCurrencyAmount:   100,
+		FXPad:                       0.35,
+		InterchangeFee:              0.5,
+		BillAmount:                  101.5,
+		PaidAmount:                  101.5,
+		PaidCurrency:                currency.USDT,
+		BonusAmount:                 1,
+		ForeignTransactionFee:       0.5,
+		TotalTax:                    1.5,
+		Status:                      "1",
+		OrderNumber:                 "ORD20230101001",
+		MerchantCategoryCode:        "5411",
+		MerchantCategoryDescription: "Grocery Stores",
+	}
 	for _, tc := range []struct {
 		name string
 		req  *CardAssetRecordsRequest
@@ -66,36 +96,7 @@ func TestGetCardAssetRecords(t *testing.T) {
 				PageNumber: 1,
 				TotalCount: 2,
 				Data: []CardAssetRecord{
-					{
-						PAN4:                        "1234",
-						PAN6:                        "456789",
-						TradeStatus:                 "1",
-						Side:                        "3",
-						BasicAmount:                 101.5,
-						BasicCurrency:               currency.USD,
-						TransactionAmount:           100,
-						TransactionCurrency:         currency.USD,
-						TransactionCreate:           types.Time(time.UnixMilli(1672211918471)),
-						MerchantCountry:             "US",
-						MerchantCity:                "New York",
-						MerchantName:                "Amazon",
-						TransactionID:               "TXN20230101001",
-						TotalFees:                   1.5,
-						UID:                         100000001,
-						TransactionCurrencyAmount:   100,
-						FXPad:                       0.35,
-						InterchangeFee:              0.5,
-						BillAmount:                  101.5,
-						PaidAmount:                  101.5,
-						PaidCurrency:                currency.USDT,
-						BonusAmount:                 1,
-						ForeignTransactionFee:       0.5,
-						TotalTax:                    1.5,
-						Status:                      "1",
-						OrderNumber:                 "ORD20230101001",
-						MerchantCategoryCode:        "5411",
-						MerchantCategoryDescription: "Grocery Stores",
-					},
+					purchase,
 					{
 						PAN4:                        "5678",
 						PAN6:                        "456789",
@@ -134,36 +135,7 @@ func TestGetCardAssetRecords(t *testing.T) {
 				PageNumber: 1,
 				TotalCount: 1,
 				Data: []CardAssetRecord{
-					{
-						PAN4:                        "1234",
-						PAN6:                        "456789",
-						TradeStatus:                 "1",
-						Side:                        "3",
-						BasicAmount:                 101.5,
-						BasicCurrency:               currency.USD,
-						TransactionAmount:           100,
-						TransactionCurrency:         currency.USD,
-						TransactionCreate:           types.Time(time.UnixMilli(1672211918471)),
-						MerchantCountry:             "US",
-						MerchantCity:                "New York",
-						MerchantName:                "Amazon",
-						TransactionID:               "TXN20230101001",
-						TotalFees:                   1.5,
-						UID:                         100000001,
-						TransactionCurrencyAmount:   100,
-						FXPad:                       0.35,
-						InterchangeFee:              0.5,
-						BillAmount:                  101.5,
-						PaidAmount:                  101.5,
-						PaidCurrency:                currency.USDT,
-						BonusAmount:                 1,
-						ForeignTransactionFee:       0.5,
-						TotalTax:                    1.5,
-						Status:                      "1",
-						OrderNumber:                 "ORD20230101001",
-						MerchantCategoryCode:        "5411",
-						MerchantCategoryDescription: "Grocery Stores",
-					},
+					purchase,
 				},
 			},
 		},
@@ -417,12 +389,17 @@ func TestGetCardPointRecords(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetCardPointRecords must reject a nil request")
 	_, err = e.GetCardPointRecords(t.Context(), &CardPointRecordsRequest{StartTime: time.UnixMilli(1672329600000), EndTime: time.UnixMilli(1672156800000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetCardPointRecords must reject a start time after the end time")
-
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
-	result, err := e.GetCardPointRecords(t.Context(), &CardPointRecordsRequest{
+	req := &CardPointRecordsRequest{
 		Type: "CASHBACK", PageSize: 10, PageNumber: 1, StartTime: time.UnixMilli(1672156800000), EndTime: time.UnixMilli(1672329600000),
 		OutOrderID: "ORD20230101001", BusinessID: "BIZ20230101001", BusinessTransactionID: "TXN20230101001", Side: "1",
+	}
+	requireQuery(t, "bizId=BIZ20230101001&bizTxnId=TXN20230101001&endTime=1672329600000&outOrderId=ORD20230101001&pageNo=1&pageSize=10&side=1&startTime=1672156800000&type=CASHBACK", func(ex *Exchange) error {
+		_, err := ex.GetCardPointRecords(t.Context(), req)
+		return err
 	})
+
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+	result, err := e.GetCardPointRecords(t.Context(), req)
 	require.NoError(t, err, "GetCardPointRecords must not error")
 	require.NotNil(t, result, "GetCardPointRecords must return a result")
 	if mockTests && !e.HTTPRecording {
@@ -501,6 +478,13 @@ func TestGetCardMallItemList(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetCardMallItemList(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetCardMallItemList must reject a nil request")
+	t.Run("descending", func(t *testing.T) {
+		t.Parallel()
+		requireQuery(t, "asc=false", func(ex *Exchange) error {
+			_, err := ex.GetCardMallItemList(t.Context(), &CardMallItemListRequest{Ascending: new(bool)})
+			return err
+		})
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	ascending := true
@@ -541,6 +525,10 @@ func TestGetCardCashbackDetail(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetCardCashbackDetail(t.Context(), "")
 	require.ErrorIs(t, err, errCardBusinessTransactionIDNotSet, "GetCardCashbackDetail must require a business transaction ID")
+	requireQuery(t, "bizTxnId=TXN20230101001", func(ex *Exchange) error {
+		_, err := ex.GetCardCashbackDetail(t.Context(), "TXN20230101001")
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetCardCashbackDetail(t.Context(), "TXN20230101001")

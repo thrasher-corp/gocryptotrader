@@ -303,6 +303,11 @@ func TestGetSpotMarginHistoricalInterestRate(t *testing.T) {
 
 func TestToggleMarginTrade(t *testing.T) { //nolint:tparallel // Cases share e and change the account in turn
 	t.Parallel()
+	requireRefusal(t, func(ex *Exchange) error {
+		_, err := ex.ToggleMarginTrade(t.Context(), true)
+		return err
+	})
+
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	ctx := t.Context()
 	// Cases share e and change the account in turn, so they run in order
@@ -332,6 +337,7 @@ func TestSetSpotMarginTradeLeverage(t *testing.T) { //nolint:tparallel // Cases 
 	t.Parallel()
 	err := e.SetSpotMarginTradeLeverage(t.Context(), 0, currency.EMPTYCODE)
 	require.ErrorIs(t, err, errInvalidLeverage, "SetSpotMarginTradeLeverage must reject a request without a leverage")
+	requireRefusal(t, func(ex *Exchange) error { return ex.SetSpotMarginTradeLeverage(t.Context(), 4, currency.EMPTYCODE) })
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	ctx := t.Context()
@@ -389,6 +395,25 @@ func TestGetMaxBorrowableAmount(t *testing.T) {
 func TestGetSpotMarginPositionTiers(t *testing.T) {
 	t.Parallel()
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+	tiers := SpotMarginPositionTiers{
+		Currency: currency.BTC,
+		PositionTiersRatioList: []SpotMarginPositionTier{
+			{
+				Tier:                          1,
+				BorrowLimit:                   390,
+				PositionMaintenanceMarginRate: 0.04,
+				PositionInitialMarginRate:     0.2,
+				MaxLeverage:                   5,
+			},
+			{
+				Tier:                          2,
+				BorrowLimit:                   391,
+				PositionMaintenanceMarginRate: 0.04,
+				PositionInitialMarginRate:     0.25,
+				MaxLeverage:                   4,
+			},
+		},
+	}
 	for _, tc := range []struct {
 		name string
 		coin currency.Code
@@ -396,48 +421,12 @@ func TestGetSpotMarginPositionTiers(t *testing.T) {
 	}{
 		{name: "one coin", coin: currency.BTC, exp: &SpotMarginPositionTiersResponse{
 			List: []SpotMarginPositionTiers{
-				{
-					Currency: currency.BTC,
-					PositionTiersRatioList: []SpotMarginPositionTier{
-						{
-							Tier:                          1,
-							BorrowLimit:                   390,
-							PositionMaintenanceMarginRate: 0.04,
-							PositionInitialMarginRate:     0.2,
-							MaxLeverage:                   5,
-						},
-						{
-							Tier:                          2,
-							BorrowLimit:                   391,
-							PositionMaintenanceMarginRate: 0.04,
-							PositionInitialMarginRate:     0.25,
-							MaxLeverage:                   4,
-						},
-					},
-				},
+				tiers,
 			},
 		}},
 		{name: "every coin", exp: &SpotMarginPositionTiersResponse{
 			List: []SpotMarginPositionTiers{
-				{
-					Currency: currency.BTC,
-					PositionTiersRatioList: []SpotMarginPositionTier{
-						{
-							Tier:                          1,
-							BorrowLimit:                   390,
-							PositionMaintenanceMarginRate: 0.04,
-							PositionInitialMarginRate:     0.2,
-							MaxLeverage:                   5,
-						},
-						{
-							Tier:                          2,
-							BorrowLimit:                   391,
-							PositionMaintenanceMarginRate: 0.04,
-							PositionInitialMarginRate:     0.25,
-							MaxLeverage:                   4,
-						},
-					},
-				},
+				tiers,
 				{
 					Currency: currency.ETH,
 					PositionTiersRatioList: []SpotMarginPositionTier{
@@ -529,6 +518,11 @@ func TestGetSpotMarginAvailableAmountToRepay(t *testing.T) {
 
 func TestSetSpotMarginAutoRepayMode(t *testing.T) {
 	t.Parallel()
+	requireRefusal(t, func(ex *Exchange) error {
+		_, err := ex.SetSpotMarginAutoRepayMode(t.Context(), currency.ETH, true)
+		return err
+	})
+
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	for _, tc := range []struct {
 		name string
@@ -695,6 +689,11 @@ func TestSpotMarginFixedRateBorrow(t *testing.T) {
 			assert.ErrorIs(t, err, tc.err, "SpotMarginFixedRateBorrow should return the expected error")
 		})
 	}
+	req := &SpotMarginFixedRateBorrowRequest{OrderCurrency: currency.BTC, OrderAmount: 0.01, AnnualRate: 0.02, TermInDays: 30}
+	requireRefusal(t, func(ex *Exchange) error {
+		_, err := ex.SpotMarginFixedRateBorrow(t.Context(), req)
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	for _, tc := range []struct {
@@ -704,7 +703,7 @@ func TestSpotMarginFixedRateBorrow(t *testing.T) {
 	}{
 		{
 			name: "default repayment and fill",
-			req:  &SpotMarginFixedRateBorrowRequest{OrderCurrency: currency.BTC, OrderAmount: 0.01, AnnualRate: 0.02, TermInDays: 30},
+			req:  req,
 			exp: &SpotMarginFixedRateBorrowResponse{
 				OrderID: "FIXED_BORROW_4563567182f746ec9f73e4357264d8c7187",
 			},
@@ -734,6 +733,9 @@ func TestRenewSpotMarginFixedRateBorrow(t *testing.T) {
 	t.Parallel()
 	err := e.RenewSpotMarginFixedRateBorrow(t.Context(), "", 0)
 	require.ErrorIs(t, err, errLoanIDNotSet, "RenewSpotMarginFixedRateBorrow must reject a request without a loan ID")
+	requireOneRequest(t, "", `{"retCode":0,"retMsg":"OK","result":"Success","retExtInfo":{},"time":1760000000000}`, func(ex *Exchange) error {
+		return ex.RenewSpotMarginFixedRateBorrow(t.Context(), "2092341042506646784", 0)
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	if mockTests && !e.HTTPRecording {
@@ -1066,6 +1068,9 @@ func TestCancelSpotMarginFixedRateBorrowOrder(t *testing.T) {
 	t.Parallel()
 	err := e.CancelSpotMarginFixedRateBorrowOrder(t.Context(), "")
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "CancelSpotMarginFixedRateBorrowOrder must reject an empty order ID")
+	requireRefusal(t, func(ex *Exchange) error {
+		return ex.CancelSpotMarginFixedRateBorrowOrder(t.Context(), "FIXED_BORROW_9b0c2b8f6a4d4e1b8f3c2a1d0e9f8a7b112")
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	if mockTests && !e.HTTPRecording {
@@ -1090,6 +1095,11 @@ func TestGetSpotMarginTradeAutoRepay(t *testing.T) {
 
 func TestSetSpotMarginTradeAutoRepay(t *testing.T) {
 	t.Parallel()
+	requireRefusal(t, func(ex *Exchange) error {
+		_, err := ex.SetSpotMarginTradeAutoRepay(t.Context(), true)
+		return err
+	})
+
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	for _, tc := range []struct {
 		name      string

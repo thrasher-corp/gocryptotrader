@@ -585,6 +585,10 @@ func TestManualBorrow(t *testing.T) {
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "ManualBorrow must reject an empty coin")
 	_, err = e.ManualBorrow(t.Context(), currency.BTC, 0)
 	require.ErrorIs(t, err, order.ErrAmountIsInvalid, "ManualBorrow must reject a missing amount")
+	requireRefusal(t, func(ex *Exchange) error {
+		_, err := ex.ManualBorrow(t.Context(), currency.BTC, 0.01)
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.ManualBorrow(t.Context(), currency.BTC, 0.01)
@@ -606,9 +610,14 @@ func TestManualRepayWithoutAssetConversion(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrNilPointer, "ManualRepayWithoutAssetConversion must reject a nil request")
 	_, err = e.ManualRepayWithoutAssetConversion(t.Context(), &ManualRepayRequest{Amount: 0.01})
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "ManualRepayWithoutAssetConversion must reject a missing coin")
+	req := &ManualRepayRequest{Coin: currency.BTC, Amount: 0.01, RepaymentType: "FLEXIBLE"}
+	requireRefusal(t, func(ex *Exchange) error {
+		_, err := ex.ManualRepayWithoutAssetConversion(t.Context(), req)
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	result, err := e.ManualRepayWithoutAssetConversion(t.Context(), &ManualRepayRequest{Coin: currency.BTC, Amount: 0.01, RepaymentType: "FLEXIBLE"})
+	result, err := e.ManualRepayWithoutAssetConversion(t.Context(), req)
 	require.NoError(t, err, "ManualRepayWithoutAssetConversion must not error")
 	if mockTests && !e.HTTPRecording {
 		exp := &ManualRepayResponse{
@@ -647,9 +656,14 @@ func TestManualRepay(t *testing.T) {
 			assert.ErrorIs(t, err, tc.err, "ManualRepay should return the expected error")
 		})
 	}
+	req := &ManualRepayRequest{Coin: currency.BTC, Amount: 0.01, RepaymentType: "ALL"}
+	requireRefusal(t, func(ex *Exchange) error {
+		_, err := ex.ManualRepay(t.Context(), req)
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	result, err := e.ManualRepay(t.Context(), &ManualRepayRequest{Coin: currency.BTC, Amount: 0.01, RepaymentType: "ALL"})
+	result, err := e.ManualRepay(t.Context(), req)
 	require.NoError(t, err, "ManualRepay must not error")
 	if mockTests && !e.HTTPRecording {
 		exp := &ManualRepayResponse{
@@ -794,6 +808,9 @@ func TestSetCollateralCoin(t *testing.T) {
 	t.Parallel()
 	err := e.SetCollateralCoin(t.Context(), currency.EMPTYCODE, true)
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "SetCollateralCoin must reject an empty coin")
+	testRequestBody(t, "off", `{"coin":"BTC","collateralSwitch":"OFF"}`, func(ex *Exchange) error {
+		return ex.SetCollateralCoin(t.Context(), currency.BTC, false)
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	require.NoError(t, e.SetCollateralCoin(t.Context(), currency.BTC, true), "SetCollateralCoin must not error")
@@ -809,6 +826,10 @@ func TestSetMarginMode(t *testing.T) {
 	t.Parallel()
 	_, err := e.SetMarginMode(t.Context(), "")
 	require.ErrorIs(t, err, errInvalidMode, "SetMarginMode must reject a missing margin mode")
+	requireRefusal(t, func(ex *Exchange) error {
+		_, err := ex.SetMarginMode(t.Context(), "REGULAR_MARGIN")
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.SetMarginMode(t.Context(), "REGULAR_MARGIN")
@@ -844,6 +865,9 @@ func TestSetMarginModeResponseUnmarshal(t *testing.T) {
 
 func TestSetSpotHedging(t *testing.T) {
 	t.Parallel()
+	testRequestBody(t, "off", `{"setHedgingMode":"OFF"}`, func(ex *Exchange) error {
+		return ex.SetSpotHedging(t.Context(), false)
+	})
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	require.NoError(t, e.SetSpotHedging(t.Context(), true), "SetSpotHedging must not error")
 }
@@ -887,9 +911,14 @@ func TestBatchSetCollateralCoin(t *testing.T) {
 	require.ErrorIs(t, err, errNoCollateralCoins, "BatchSetCollateralCoin must reject no coins")
 	_, err = e.BatchSetCollateralCoin(t.Context(), []SetCollateralCoinRequest{{Coin: currency.BTC}, {}})
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "BatchSetCollateralCoin must reject an empty coin")
+	coins := []SetCollateralCoinRequest{{Coin: currency.BTC}, {Coin: currency.ETH, CollateralSwitch: true}}
+	requireRefusal(t, func(ex *Exchange) error {
+		_, err := ex.BatchSetCollateralCoin(t.Context(), coins)
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	result, err := e.BatchSetCollateralCoin(t.Context(), []SetCollateralCoinRequest{{Coin: currency.BTC}, {Coin: currency.ETH, CollateralSwitch: true}})
+	result, err := e.BatchSetCollateralCoin(t.Context(), coins)
 	require.NoError(t, err, "BatchSetCollateralCoin must not error")
 	if mockTests && !e.HTTPRecording {
 		exp := &BatchSetCollateralCoinResponse{
@@ -967,6 +996,7 @@ func TestResetMarketMakerProtection(t *testing.T) {
 	t.Parallel()
 	err := e.ResetMarketMakerProtection(t.Context(), currency.EMPTYCODE)
 	require.ErrorIs(t, err, errBaseNotSet, "ResetMarketMakerProtection must reject an empty base coin")
+	requireRefusal(t, func(ex *Exchange) error { return ex.ResetMarketMakerProtection(t.Context(), currency.ETH) })
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	require.NoError(t, e.ResetMarketMakerProtection(t.Context(), currency.ETH), "ResetMarketMakerProtection must not error")
@@ -1007,7 +1037,7 @@ func TestSetMarketMakerProtection(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			ex, sent := newRequestCapture(t, `{"retCode":0,"retMsg":"OK","result":{},"retExtInfo":{},"time":1760000000000}`)
+			ex, sent := newRequestCapture(t, emptyReply)
 			err := ex.SetMarketMakerProtection(t.Context(), &SetMarketMakerProtectionRequest{BaseCoin: currency.ETH, Window: tc.window, FrozenPeriod: tc.frozenPeriod, QuantityLimit: 50, DeltaLimit: 20, VegaLimit: tc.vegaLimit})
 			if tc.err != nil {
 				require.ErrorIs(t, err, tc.err, "SetMarketMakerProtection must refuse the settings")
@@ -1018,6 +1048,9 @@ func TestSetMarketMakerProtection(t *testing.T) {
 			assert.JSONEq(t, tc.exp, sent(), "SetMarketMakerProtection should send both periods in milliseconds")
 		})
 	}
+	requireRefusal(t, func(ex *Exchange) error {
+		return ex.SetMarketMakerProtection(t.Context(), &SetMarketMakerProtectionRequest{BaseCoin: currency.ETH, Window: 5 * time.Second, QuantityLimit: 50, DeltaLimit: 20})
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	req.FrozenPeriod = 100 * time.Second
@@ -1067,6 +1100,10 @@ func TestGetTradeBehaviourConfig(t *testing.T) {
 
 func TestSetDeltaNeutralMode(t *testing.T) {
 	t.Parallel()
+	testRequestBody(t, "off", `{"deltaEnable":"0"}`, func(ex *Exchange) error {
+		_, err := ex.SetDeltaNeutralMode(t.Context(), false)
+		return err
+	})
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.SetDeltaNeutralMode(t.Context(), true)
 	require.NoError(t, err, "SetDeltaNeutralMode must not error")
@@ -1084,6 +1121,9 @@ func TestSetPriceLimitBehaviour(t *testing.T) {
 	t.Parallel()
 	err := e.SetPriceLimitBehaviour(t.Context(), "", true)
 	require.ErrorIs(t, err, errCategoryNotSet, "SetPriceLimitBehaviour must reject a missing category")
+	testRequestBody(t, "off", `{"category":"spot","modifyEnable":false}`, func(ex *Exchange) error {
+		return ex.SetPriceLimitBehaviour(t.Context(), cSpot, false)
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	require.NoError(t, e.SetPriceLimitBehaviour(t.Context(), cSpot, true), "SetPriceLimitBehaviour must not error")
@@ -1091,6 +1131,10 @@ func TestSetPriceLimitBehaviour(t *testing.T) {
 
 func TestRepayLiability(t *testing.T) {
 	t.Parallel()
+	testRequestBody(t, "every coin", `{}`, func(ex *Exchange) error {
+		_, err := ex.RepayLiability(t.Context(), currency.EMPTYCODE)
+		return err
+	})
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.RepayLiability(t.Context(), currency.USDT)
 	require.NoError(t, err, "RepayLiability must not error")
@@ -1115,6 +1159,11 @@ func TestRepayLiability(t *testing.T) {
 
 func TestUpgradeToUnifiedAccount(t *testing.T) {
 	t.Parallel()
+	requireRefusal(t, func(ex *Exchange) error {
+		_, err := ex.UpgradeToUnifiedAccount(t.Context())
+		return err
+	})
+
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.UpgradeToUnifiedAccount(t.Context())
 	require.NoError(t, err, "UpgradeToUnifiedAccount must not error")

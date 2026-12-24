@@ -2784,6 +2784,30 @@ func TestSetAllConnectionURLsErrorsAfterConnect(t *testing.T) {
 	require.ErrorContains(t, err, "SetAllConnectionURLs must be called before Connect")
 }
 
+// testMissingSetup checks that call names the missing setup and returns nothing else when a websocket registered before or
+// after the setup asked for has none
+func testMissingSetup(t *testing.T, call func(m *Manager, u string) (map[any]int, error)) {
+	t.Helper()
+	m := NewManager()
+	m.connectionManager = []*websocket{
+		{setup: &ConnectionSetup{URL: "wss://one.example/ws"}},
+		{setup: nil},
+		{setup: &ConnectionSetup{URL: "wss://two.example/ws"}},
+	}
+	for _, tc := range []struct{ name, url string }{
+		{name: "websocket without a setup after the setup asked for", url: "wss://one.example/ws"},
+		{name: "websocket without a setup before the setup asked for", url: "wss://two.example/ws"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			result, err := call(m, tc.url)
+			require.ErrorIs(t, err, common.ErrNilPointer, "a websocket without a setup must return an error")
+			assert.EqualError(t, err, common.ErrNilPointer.Error()+": ConnectionSetup", "the error should name the missing setup and nothing else")
+			assert.Nil(t, result, "nothing should be returned beside the error")
+		})
+	}
+}
+
 func TestConnectionSubscriptionCaps(t *testing.T) {
 	t.Parallel()
 
@@ -2793,27 +2817,7 @@ func TestConnectionSubscriptionCaps(t *testing.T) {
 		require.ErrorIs(t, err, common.ErrNilPointer, "ConnectionSubscriptionCaps must error on a nil manager")
 	})
 
-	withoutSetup := NewManager()
-	withoutSetup.connectionManager = []*websocket{
-		{setup: &ConnectionSetup{URL: "wss://one.example/ws"}},
-		{setup: nil},
-		{setup: &ConnectionSetup{URL: "wss://two.example/ws"}},
-	}
-	for _, tc := range []struct {
-		name string
-		url  string
-	}{
-		{name: "websocket without a setup after the setup asked for", url: "wss://one.example/ws"},
-		{name: "websocket without a setup before the setup asked for", url: "wss://two.example/ws"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			caps, err := withoutSetup.ConnectionSubscriptionCaps(tc.url)
-			require.ErrorIsf(t, err, common.ErrNilPointer, "ConnectionSubscriptionCaps must error on a websocket without a setup for %s", tc.url)
-			assert.EqualErrorf(t, err, common.ErrNilPointer.Error()+": ConnectionSetup", "ConnectionSubscriptionCaps should name the missing setup and nothing else for %s", tc.url)
-			assert.Nilf(t, caps, "ConnectionSubscriptionCaps should return no caps on error for %s", tc.url)
-		})
-	}
+	testMissingSetup(t, (*Manager).ConnectionSubscriptionCaps)
 
 	m := NewManager()
 	m.MaxSubscriptionsPerConnection = 3
@@ -2856,27 +2860,7 @@ func TestConnectionSubscriptionWeights(t *testing.T) {
 		require.ErrorIs(t, err, common.ErrNilPointer, "ConnectionSubscriptionWeights must error on a nil subscription")
 	})
 
-	withoutSetup := NewManager()
-	withoutSetup.connectionManager = []*websocket{
-		{setup: &ConnectionSetup{URL: "wss://one.example/ws"}},
-		{setup: nil},
-		{setup: &ConnectionSetup{URL: "wss://two.example/ws"}},
-	}
-	for _, tc := range []struct {
-		name string
-		url  string
-	}{
-		{name: "websocket without a setup after the setup asked for", url: "wss://one.example/ws"},
-		{name: "websocket without a setup before the setup asked for", url: "wss://two.example/ws"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			weights, err := withoutSetup.ConnectionSubscriptionWeights(tc.url, sub)
-			require.ErrorIsf(t, err, common.ErrNilPointer, "ConnectionSubscriptionWeights must error on a websocket without a setup for %s", tc.url)
-			assert.EqualErrorf(t, err, common.ErrNilPointer.Error()+": ConnectionSetup", "ConnectionSubscriptionWeights should name the missing setup and nothing else for %s", tc.url)
-			assert.Nilf(t, weights, "ConnectionSubscriptionWeights should return no weights on error for %s", tc.url)
-		})
-	}
+	testMissingSetup(t, func(m *Manager, u string) (map[any]int, error) { return m.ConnectionSubscriptionWeights(u, sub) })
 
 	m := NewManager()
 	m.MaxSubscriptionsPerConnection = 3

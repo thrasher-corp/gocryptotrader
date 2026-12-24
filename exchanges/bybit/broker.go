@@ -42,22 +42,11 @@ func (e *Exchange) GetBrokerIPChangeLog(ctx context.Context, arg *GetBrokerIPCha
 	if err := common.NilGuard(arg); err != nil {
 		return nil, err
 	}
-	if err := common.StartEndTimeCheckSkipZero(arg.StartTime, arg.EndTime); err != nil {
+	params := url.Values{}
+	if err := setTimeWindow(params, arg.StartTime, arg.EndTime); err != nil {
 		return nil, err
 	}
-	params := url.Values{}
-	if !arg.StartTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(arg.StartTime.UnixMilli(), 10))
-	}
-	if !arg.EndTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(arg.EndTime.UnixMilli(), 10))
-	}
-	if arg.Limit != 0 {
-		params.Set("limit", strconv.FormatUint(arg.Limit, 10))
-	}
-	if arg.Cursor != "" {
-		params.Set("cursor", arg.Cursor)
-	}
+	setPage(params, arg.Cursor, arg.Limit)
 	var resp *BrokerIPChangeLogResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/v5/broker/ip/changelog", params, nil, &resp, defaultEPL)
 }
@@ -87,12 +76,7 @@ func (e *Exchange) GetExchangeBrokerEarning(ctx context.Context, arg *GetExchang
 	if arg.UID != "" {
 		params.Set("uid", arg.UID)
 	}
-	if arg.Limit != 0 {
-		params.Set("limit", strconv.FormatUint(arg.Limit, 10))
-	}
-	if arg.Cursor != "" {
-		params.Set("cursor", arg.Cursor)
-	}
+	setPage(params, arg.Cursor, arg.Limit)
 	var resp *ExchangeBrokerEarningResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/v5/broker/earnings-info", params, nil, &resp, getExchangeBrokerEarningEPL)
 }
@@ -110,9 +94,6 @@ func (e *Exchange) GetBrokerSubAccountDepositRecords(ctx context.Context, arg *G
 	if err := common.NilGuard(arg); err != nil {
 		return nil, err
 	}
-	if err := common.StartEndTimeCheckSkipZero(arg.StartTime, arg.EndTime); err != nil {
-		return nil, err
-	}
 	params := url.Values{}
 	if arg.ID != "" {
 		params.Set("id", arg.ID)
@@ -126,18 +107,10 @@ func (e *Exchange) GetBrokerSubAccountDepositRecords(ctx context.Context, arg *G
 	if !arg.Coin.IsEmpty() {
 		params.Set("coin", arg.Coin.Upper().String())
 	}
-	if !arg.StartTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(arg.StartTime.UnixMilli(), 10))
+	if err := setTimeWindow(params, arg.StartTime, arg.EndTime); err != nil {
+		return nil, err
 	}
-	if !arg.EndTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(arg.EndTime.UnixMilli(), 10))
-	}
-	if arg.Limit != 0 {
-		params.Set("limit", strconv.FormatUint(arg.Limit, 10))
-	}
-	if arg.Cursor != "" {
-		params.Set("cursor", arg.Cursor)
-	}
+	setPage(params, arg.Cursor, arg.Limit)
 	var resp *BrokerSubAccountDepositRecordsResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/v5/broker/asset/query-sub-member-deposit-record", params, nil, &resp, getBrokerSubAccountDepositRecordsEPL)
 }
@@ -193,12 +166,7 @@ func (e *Exchange) GetBrokerAllRateLimits(ctx context.Context, arg *GetBrokerAll
 		return nil, err
 	}
 	params := url.Values{}
-	if arg.Limit != 0 {
-		params.Set("limit", strconv.FormatUint(arg.Limit, 10))
-	}
-	if arg.Cursor != "" {
-		params.Set("cursor", arg.Cursor)
-	}
+	setPage(params, arg.Cursor, arg.Limit)
 	if len(arg.UIDs) != 0 {
 		params.Set("uids", strings.Join(arg.UIDs, ","))
 	}

@@ -56,18 +56,12 @@ func (e *Exchange) GetInstitutionalLoanOrders(ctx context.Context, req *Institut
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
 	}
-	if err := common.StartEndTimeCheckSkipZero(req.StartTime, req.EndTime); err != nil {
-		return nil, err
-	}
 	params := url.Values{}
 	if req.OrderID != "" {
 		params.Set("orderId", req.OrderID)
 	}
-	if !req.StartTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(req.StartTime.UnixMilli(), 10))
-	}
-	if !req.EndTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(req.EndTime.UnixMilli(), 10))
+	if err := setTimeWindow(params, req.StartTime, req.EndTime); err != nil {
+		return nil, err
 	}
 	if req.Limit > 0 {
 		params.Set("limit", strconv.FormatUint(req.Limit, 10))
@@ -82,15 +76,9 @@ func (e *Exchange) GetInstitutionalLoanRepaymentOrders(ctx context.Context, req 
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
 	}
-	if err := common.StartEndTimeCheckSkipZero(req.StartTime, req.EndTime); err != nil {
-		return nil, err
-	}
 	params := url.Values{}
-	if !req.StartTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(req.StartTime.UnixMilli(), 10))
-	}
-	if !req.EndTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(req.EndTime.UnixMilli(), 10))
+	if err := setTimeWindow(params, req.StartTime, req.EndTime); err != nil {
+		return nil, err
 	}
 	if req.Limit > 0 {
 		params.Set("limit", strconv.FormatUint(req.Limit, 10))

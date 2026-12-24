@@ -27,6 +27,25 @@ var (
 	marketTestEnd   = time.Date(2026, 10, 1, 1, 0, 0, 0, time.UTC)
 )
 
+// testOpenWindow checks that call, whose window may leave out either bound, sends the query for no window, for
+// marketTestStart alone and for marketTestEnd alone
+func testOpenWindow(t *testing.T, none, startAlone, endAlone string, call func(ex *Exchange, start, end time.Time) error) {
+	t.Helper()
+	for _, tc := range []struct {
+		name, query string
+		start, end  time.Time
+	}{
+		{name: "no window", query: none},
+		{name: "start alone", query: startAlone, start: marketTestStart},
+		{name: "end alone", query: endAlone, end: marketTestEnd},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			requireQuery(t, tc.query, func(ex *Exchange) error { return call(ex, tc.start, tc.end) })
+		})
+	}
+}
+
 // optionExpiry returns the expiry date in an option symbol such as BTC-6NOV26-80000-C-USDT
 func optionExpiry(tb testing.TB, p currency.Pair) time.Time {
 	tb.Helper()
@@ -327,6 +346,98 @@ func TestGetInstrumentInfo(t *testing.T) {
 	_, err = e.GetInstrumentInfo(t.Context(), &InstrumentInfoRequest{})
 	require.ErrorIs(t, err, errCategoryNotSet, "GetInstrumentInfo must reject an empty category")
 
+	perpetual := InstrumentInfo{
+		Symbol:       "BTCUSDT",
+		SymbolID:     5,
+		ContractType: "LinearPerpetual",
+		Status:       "Trading",
+		BaseCoin:     currency.BTC,
+		QuoteCoin:    currency.USDT,
+		SettleCoin:   currency.USDT,
+		LaunchTime:   types.Time(time.UnixMilli(1584230400000)),
+		PriceScale:   2,
+		LeverageFilter: LeverageFilter{
+			MinLeverage:  1,
+			MaxLeverage:  150,
+			LeverageStep: 0.01,
+		},
+		PriceFilter: PriceFilter{
+			MinPrice: 0.1,
+			MaxPrice: 1999999.8,
+			TickSize: 0.1,
+		},
+		LotSizeFilter: LotSizeFilter{
+			MaxOrderQuantity:         1500,
+			MinOrderQuantity:         0.001,
+			QuantityStep:             0.001,
+			PostOnlyMaxOrderQuantity: 1500,
+			MaxMktOrderQuantity:      150,
+			MinNotionalValue:         5,
+		},
+		UnifiedMarginTrade:       true,
+		FundingIntervalInMinutes: 480,
+		CopyTrading:              "both",
+		UpperFundingRate:         0.00333,
+		LowerFundingRate:         -0.00333,
+		DisplayName:              "BTCUSDT",
+		FullName:                 "Bitcoin",
+		Tags:                     []string{},
+		RiskParameters: RiskParameters{
+			PriceLimitRatioX: 0.01,
+			PriceLimitRatioY: 0.02,
+		},
+	}
+	stock := InstrumentInfo{
+		Symbol:           "NVDAXUSDT",
+		SymbolID:         996,
+		Status:           "Trading",
+		BaseCoin:         currency.NewCode("NVDAX"),
+		QuoteCoin:        currency.USDT,
+		SymbolType:       "xstocks",
+		XStockMultiplier: 1.001701196801074,
+		MarginTrading:    "utaOnly",
+		PriceFilter: PriceFilter{
+			TickSize: 0.01,
+		},
+		LotSizeFilter: LotSizeFilter{
+			MaxOrderQuantity:          1806,
+			MinOrderQuantity:          0.001,
+			BasePrecision:             0.001,
+			QuotePrecision:            0.00001,
+			MinOrderAmount:            5,
+			MaxOrderAmount:            60000,
+			MaxLimitOrderQuantity:     1806,
+			MaxMarketOrderQuantity:    903,
+			PostOnlyMaxLimitOrderSize: 9030,
+		},
+		RiskParameters: RiskParameters{
+			PriceLimitRatioX: 0.015,
+			PriceLimitRatioY: 0.03,
+		},
+	}
+	call := InstrumentInfo{
+		Symbol:          "BTC-24SEP27-170000-C-USDT",
+		SymbolID:        408164,
+		OptionsType:     "Call",
+		Status:          "Trading",
+		BaseCoin:        currency.BTC,
+		QuoteCoin:       currency.USDT,
+		SettleCoin:      currency.USDT,
+		LaunchTime:      types.Time(time.UnixMilli(1791446400000)),
+		DeliveryTime:    types.Time(time.UnixMilli(1821772800000)),
+		DeliveryFeeRate: 0.00015,
+		PriceFilter: PriceFilter{
+			MinPrice: 5,
+			MaxPrice: 1110000,
+			TickSize: 5,
+		},
+		LotSizeFilter: LotSizeFilter{
+			MaxOrderQuantity: 500,
+			MinOrderQuantity: 0.01,
+			QuantityStep:     0.01,
+		},
+		DisplayName: "BTCUSDT-24SEP27-170000-C",
+	}
 	for _, tc := range []struct {
 		name string
 		req  *InstrumentInfoRequest
@@ -362,34 +473,7 @@ func TestGetInstrumentInfo(t *testing.T) {
 						PriceLimitRatioY: 0.01,
 					},
 				},
-				{
-					Symbol:           "NVDAXUSDT",
-					SymbolID:         996,
-					Status:           "Trading",
-					BaseCoin:         currency.NewCode("NVDAX"),
-					QuoteCoin:        currency.USDT,
-					SymbolType:       "xstocks",
-					XStockMultiplier: 1.001701196801074,
-					MarginTrading:    "utaOnly",
-					PriceFilter: PriceFilter{
-						TickSize: 0.01,
-					},
-					LotSizeFilter: LotSizeFilter{
-						MaxOrderQuantity:          1806,
-						MinOrderQuantity:          0.001,
-						BasePrecision:             0.001,
-						QuotePrecision:            0.00001,
-						MinOrderAmount:            5,
-						MaxOrderAmount:            60000,
-						MaxLimitOrderQuantity:     1806,
-						MaxMarketOrderQuantity:    903,
-						PostOnlyMaxLimitOrderSize: 9030,
-					},
-					RiskParameters: RiskParameters{
-						PriceLimitRatioX: 0.015,
-						PriceLimitRatioY: 0.03,
-					},
-				},
+				stock,
 				{
 					Symbol:              "FTTUSDT",
 					SymbolID:            67,
@@ -424,47 +508,7 @@ func TestGetInstrumentInfo(t *testing.T) {
 		{name: "linear", req: &InstrumentInfoRequest{Category: cLinear}, exp: &InstrumentsInfoResponse{
 			Category: "linear",
 			List: []InstrumentInfo{
-				{
-					Symbol:       "BTCUSDT",
-					SymbolID:     5,
-					ContractType: "LinearPerpetual",
-					Status:       "Trading",
-					BaseCoin:     currency.BTC,
-					QuoteCoin:    currency.USDT,
-					SettleCoin:   currency.USDT,
-					LaunchTime:   types.Time(time.UnixMilli(1584230400000)),
-					PriceScale:   2,
-					LeverageFilter: LeverageFilter{
-						MinLeverage:  1,
-						MaxLeverage:  150,
-						LeverageStep: 0.01,
-					},
-					PriceFilter: PriceFilter{
-						MinPrice: 0.1,
-						MaxPrice: 1999999.8,
-						TickSize: 0.1,
-					},
-					LotSizeFilter: LotSizeFilter{
-						MaxOrderQuantity:         1500,
-						MinOrderQuantity:         0.001,
-						QuantityStep:             0.001,
-						PostOnlyMaxOrderQuantity: 1500,
-						MaxMktOrderQuantity:      150,
-						MinNotionalValue:         5,
-					},
-					UnifiedMarginTrade:       true,
-					FundingIntervalInMinutes: 480,
-					CopyTrading:              "both",
-					UpperFundingRate:         0.00333,
-					LowerFundingRate:         -0.00333,
-					DisplayName:              "BTCUSDT",
-					FullName:                 "Bitcoin",
-					Tags:                     []string{},
-					RiskParameters: RiskParameters{
-						PriceLimitRatioX: 0.01,
-						PriceLimitRatioY: 0.02,
-					},
-				},
+				perpetual,
 				{
 					Symbol:       "BTCUSDT-24SEP27",
 					SymbolID:     1515,
@@ -553,29 +597,7 @@ func TestGetInstrumentInfo(t *testing.T) {
 		{name: "option", req: &InstrumentInfoRequest{Category: cOption}, exp: &InstrumentsInfoResponse{
 			Category: "option",
 			List: []InstrumentInfo{
-				{
-					Symbol:          "BTC-24SEP27-170000-C-USDT",
-					SymbolID:        408164,
-					OptionsType:     "Call",
-					Status:          "Trading",
-					BaseCoin:        currency.BTC,
-					QuoteCoin:       currency.USDT,
-					SettleCoin:      currency.USDT,
-					LaunchTime:      types.Time(time.UnixMilli(1791446400000)),
-					DeliveryTime:    types.Time(time.UnixMilli(1821772800000)),
-					DeliveryFeeRate: 0.00015,
-					PriceFilter: PriceFilter{
-						MinPrice: 5,
-						MaxPrice: 1110000,
-						TickSize: 5,
-					},
-					LotSizeFilter: LotSizeFilter{
-						MaxOrderQuantity: 500,
-						MinOrderQuantity: 0.01,
-						QuantityStep:     0.01,
-					},
-					DisplayName: "BTCUSDT-24SEP27-170000-C",
-				},
+				call,
 				{
 					Symbol:          "BTC-24SEP27-170000-P-USDT",
 					SymbolID:        408165,
@@ -747,80 +769,13 @@ func TestGetInstrumentInfo(t *testing.T) {
 		{name: "linear symbol", req: &InstrumentInfoRequest{Category: cLinear, Symbol: "BTCUSDT"}, exp: &InstrumentsInfoResponse{
 			Category: "linear",
 			List: []InstrumentInfo{
-				{
-					Symbol:       "BTCUSDT",
-					SymbolID:     5,
-					ContractType: "LinearPerpetual",
-					Status:       "Trading",
-					BaseCoin:     currency.BTC,
-					QuoteCoin:    currency.USDT,
-					SettleCoin:   currency.USDT,
-					LaunchTime:   types.Time(time.UnixMilli(1584230400000)),
-					PriceScale:   2,
-					LeverageFilter: LeverageFilter{
-						MinLeverage:  1,
-						MaxLeverage:  150,
-						LeverageStep: 0.01,
-					},
-					PriceFilter: PriceFilter{
-						MinPrice: 0.1,
-						MaxPrice: 1999999.8,
-						TickSize: 0.1,
-					},
-					LotSizeFilter: LotSizeFilter{
-						MaxOrderQuantity:         1500,
-						MinOrderQuantity:         0.001,
-						QuantityStep:             0.001,
-						PostOnlyMaxOrderQuantity: 1500,
-						MaxMktOrderQuantity:      150,
-						MinNotionalValue:         5,
-					},
-					UnifiedMarginTrade:       true,
-					FundingIntervalInMinutes: 480,
-					CopyTrading:              "both",
-					UpperFundingRate:         0.00333,
-					LowerFundingRate:         -0.00333,
-					DisplayName:              "BTCUSDT",
-					FullName:                 "Bitcoin",
-					Tags:                     []string{},
-					RiskParameters: RiskParameters{
-						PriceLimitRatioX: 0.01,
-						PriceLimitRatioY: 0.02,
-					},
-				},
+				perpetual,
 			},
 		}},
 		{name: "spot symbol type", req: &InstrumentInfoRequest{Category: cSpot, SymbolType: "xstocks"}, exp: &InstrumentsInfoResponse{
 			Category: "spot",
 			List: []InstrumentInfo{
-				{
-					Symbol:           "NVDAXUSDT",
-					SymbolID:         996,
-					Status:           "Trading",
-					BaseCoin:         currency.NewCode("NVDAX"),
-					QuoteCoin:        currency.USDT,
-					SymbolType:       "xstocks",
-					XStockMultiplier: 1.001701196801074,
-					MarginTrading:    "utaOnly",
-					PriceFilter: PriceFilter{
-						TickSize: 0.01,
-					},
-					LotSizeFilter: LotSizeFilter{
-						MaxOrderQuantity:          1806,
-						MinOrderQuantity:          0.001,
-						BasePrecision:             0.001,
-						QuotePrecision:            0.00001,
-						MinOrderAmount:            5,
-						MaxOrderAmount:            60000,
-						MaxLimitOrderQuantity:     1806,
-						MaxMarketOrderQuantity:    903,
-						PostOnlyMaxLimitOrderSize: 9030,
-					},
-					RiskParameters: RiskParameters{
-						PriceLimitRatioX: 0.015,
-						PriceLimitRatioY: 0.03,
-					},
-				},
+				stock,
 				{
 					Symbol:           "AAPLXUSDT",
 					SymbolID:         1002,
@@ -854,29 +809,7 @@ func TestGetInstrumentInfo(t *testing.T) {
 		{name: "option page", req: &InstrumentInfoRequest{Category: cOption, BaseCoin: "BTC", Limit: 1, Cursor: "0%2C1"}, exp: &InstrumentsInfoResponse{
 			Category: "option",
 			List: []InstrumentInfo{
-				{
-					Symbol:          "BTC-24SEP27-170000-C-USDT",
-					SymbolID:        408164,
-					OptionsType:     "Call",
-					Status:          "Trading",
-					BaseCoin:        currency.BTC,
-					QuoteCoin:       currency.USDT,
-					SettleCoin:      currency.USDT,
-					LaunchTime:      types.Time(time.UnixMilli(1791446400000)),
-					DeliveryTime:    types.Time(time.UnixMilli(1821772800000)),
-					DeliveryFeeRate: 0.00015,
-					PriceFilter: PriceFilter{
-						MinPrice: 5,
-						MaxPrice: 1110000,
-						TickSize: 5,
-					},
-					LotSizeFilter: LotSizeFilter{
-						MaxOrderQuantity: 500,
-						MinOrderQuantity: 0.01,
-						QuantityStep:     0.01,
-					},
-					DisplayName: "BTCUSDT-24SEP27-170000-C",
-				},
+				call,
 			},
 			NextPageCursor: "1%2C2",
 		}},
@@ -1720,6 +1653,13 @@ func TestGetOpenInterestData(t *testing.T) {
 	require.ErrorIs(t, err, errIntervalTimeRequired, "GetOpenInterestData must reject an empty interval time")
 	_, err = e.GetOpenInterestData(t.Context(), &OpenInterestRequest{Category: cLinear, Symbol: "BTCUSDT", IntervalTime: "1h", StartTime: marketTestEnd, EndTime: marketTestStart})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetOpenInterestData must reject a start after the end")
+	testOpenWindow(t, "category=linear&intervalTime=1h&symbol=BTCUSDT",
+		"category=linear&intervalTime=1h&startTime=1790812800000&symbol=BTCUSDT",
+		"category=linear&endTime=1790816400000&intervalTime=1h&symbol=BTCUSDT",
+		func(ex *Exchange, start, end time.Time) error {
+			_, err := ex.GetOpenInterestData(t.Context(), &OpenInterestRequest{Category: cLinear, Symbol: "BTCUSDT", IntervalTime: "1h", StartTime: start, EndTime: end})
+			return err
+		})
 
 	for _, tc := range []struct {
 		name, cursor string
@@ -1773,6 +1713,10 @@ func TestGetHistoricalVolatility(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrDateUnset, "GetHistoricalVolatility must reject a start time without an end time")
 	_, err = e.GetHistoricalVolatility(t.Context(), &HistoricalVolatilityRequest{Category: cOption, StartTime: marketTestEnd, EndTime: marketTestStart})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetHistoricalVolatility must reject a start after the end")
+	requireOneRequest(t, "category=option", emptyListReply, func(ex *Exchange) error {
+		_, err := ex.GetHistoricalVolatility(t.Context(), &HistoricalVolatilityRequest{Category: cOption})
+		return err
+	})
 
 	result, err := e.GetHistoricalVolatility(t.Context(), &HistoricalVolatilityRequest{Category: cOption, BaseCoin: currency.BTC, QuoteCoin: currency.USDT, PeriodInDays: 7, StartTime: marketTestStart, EndTime: marketTestEnd})
 	require.NoError(t, err, "GetHistoricalVolatility must not error")
@@ -2043,6 +1987,13 @@ func TestGetLongShortRatio(t *testing.T) {
 	require.ErrorIs(t, err, errPeriodRequired, "GetLongShortRatio must reject an empty period")
 	_, err = e.GetLongShortRatio(t.Context(), &LongShortRatioRequest{Category: cLinear, Symbol: "BTCUSDT", Period: "1h", StartTime: marketTestEnd, EndTime: marketTestStart})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetLongShortRatio must reject a start after the end")
+	testOpenWindow(t, "category=linear&period=1h&symbol=BTCUSDT",
+		"category=linear&period=1h&startTime=1790812800000&symbol=BTCUSDT",
+		"category=linear&endTime=1790816400000&period=1h&symbol=BTCUSDT",
+		func(ex *Exchange, start, end time.Time) error {
+			_, err := ex.GetLongShortRatio(t.Context(), &LongShortRatioRequest{Category: cLinear, Symbol: "BTCUSDT", Period: "1h", StartTime: start, EndTime: end})
+			return err
+		})
 
 	for _, tc := range []struct {
 		name, cursor string

@@ -67,9 +67,6 @@ func (e *Exchange) GetTransactionLog(ctx context.Context, req *TransactionLogReq
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
 	}
-	if err := common.StartEndTimeCheckSkipZero(req.StartTime, req.EndTime); err != nil {
-		return nil, err
-	}
 	params := url.Values{}
 	if req.AccountType != "" {
 		params.Set("accountType", req.AccountType)
@@ -89,18 +86,10 @@ func (e *Exchange) GetTransactionLog(ctx context.Context, req *TransactionLogReq
 	if req.TransactionSubType != "" {
 		params.Set("transSubType", req.TransactionSubType)
 	}
-	if !req.StartTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(req.StartTime.UnixMilli(), 10))
+	if err := setTimeWindow(params, req.StartTime, req.EndTime); err != nil {
+		return nil, err
 	}
-	if !req.EndTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(req.EndTime.UnixMilli(), 10))
-	}
-	if req.Limit != 0 {
-		params.Set("limit", strconv.FormatUint(req.Limit, 10))
-	}
-	if req.Cursor != "" {
-		params.Set("cursor", req.Cursor)
-	}
+	setPage(params, req.Cursor, req.Limit)
 	var resp *TransactionLogResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/v5/account/transaction-log", params, nil, &resp, getTransactionLogEPL)
 }
@@ -125,12 +114,7 @@ func (e *Exchange) GetAccountInstrumentsInfo(ctx context.Context, req *AccountIn
 	if req.Symbol != "" {
 		params.Set("symbol", req.Symbol)
 	}
-	if req.Limit != 0 {
-		params.Set("limit", strconv.FormatUint(req.Limit, 10))
-	}
-	if req.Cursor != "" {
-		params.Set("cursor", req.Cursor)
-	}
+	setPage(params, req.Cursor, req.Limit)
 	var resp *AccountInstrumentsInfoResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/v5/account/instruments-info", params, nil, &resp, getAccountInstrumentsInfoEPL)
 }
@@ -269,25 +253,14 @@ func (e *Exchange) GetBorrowHistory(ctx context.Context, req *BorrowHistoryReque
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
 	}
-	if err := common.StartEndTimeCheckSkipZero(req.StartTime, req.EndTime); err != nil {
-		return nil, err
-	}
 	params := url.Values{}
 	if !req.Currency.IsEmpty() {
 		params.Set("currency", req.Currency.Upper().String())
 	}
-	if !req.StartTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(req.StartTime.UnixMilli(), 10))
+	if err := setTimeWindow(params, req.StartTime, req.EndTime); err != nil {
+		return nil, err
 	}
-	if !req.EndTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(req.EndTime.UnixMilli(), 10))
-	}
-	if req.Limit != 0 {
-		params.Set("limit", strconv.FormatUint(req.Limit, 10))
-	}
-	if req.Cursor != "" {
-		params.Set("cursor", req.Cursor)
-	}
+	setPage(params, req.Cursor, req.Limit)
 	var resp *BorrowHistoryResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/v5/account/borrow-history", params, nil, &resp, getBorrowHistoryEPL)
 }
@@ -461,16 +434,10 @@ func (e *Exchange) GetTradeInfoForAnalysis(ctx context.Context, req *TradeInfoFo
 	if req.Symbol == "" {
 		return nil, errSymbolMissing
 	}
-	if err := common.StartEndTimeCheckSkipZero(req.StartTime, req.EndTime); err != nil {
-		return nil, err
-	}
 	params := url.Values{}
 	params.Set("symbol", req.Symbol)
-	if !req.StartTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(req.StartTime.UnixMilli(), 10))
-	}
-	if !req.EndTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(req.EndTime.UnixMilli(), 10))
+	if err := setTimeWindow(params, req.StartTime, req.EndTime); err != nil {
+		return nil, err
 	}
 	var resp *TradeInfoForAnalysisResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/v5/account/trade-info-for-analysis", params, nil, &resp, getTradeInfoForAnalysisEPL)

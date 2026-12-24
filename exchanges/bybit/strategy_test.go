@@ -61,22 +61,27 @@ func TestCreateStrategyOrder(t *testing.T) {
 		})
 	}
 	// The smallest reference each mode takes is enough
-	created := restReplyTestInstance(t, map[string]string{"/v5/strategy/create": `{"retCode":0,"retMsg":"OK","result":{"strategyId":"119b6211-2611-461b-be5e-5ac557099e82"},"retExtInfo":{},"time":1760000000000}`})
-	for _, p := range []*StrategyPercentageOfVolumeParametersRequest{
-		{Mode: "TradedVolume", ParticipationRate: 25.1, ReferenceWindow: time.Minute},
-		{Mode: "OppositeSideLiquidity", ParticipationRate: 25.1, DepthReference: 1},
-		{Mode: "SameSideLiquidity", ParticipationRate: 25.1, DepthReference: 1},
+	for _, tc := range []struct {
+		mode   string
+		window time.Duration
+		depth  uint64
+		exp    string
+	}{
+		{mode: "TradedVolume", window: time.Minute, exp: `"referenceWindow":"60"`},
+		{mode: "OppositeSideLiquidity", depth: 1, exp: `"depthReference":1`},
+		{mode: "SameSideLiquidity", depth: 1, exp: `"depthReference":1`},
 	} {
-		t.Run(p.Mode+" with its smallest reference", func(t *testing.T) {
-			t.Parallel()
-			_, err := created.CreateStrategyOrder(ctx, &CreateStrategyOrderRequest{Category: "UTA_USDT", Symbol: "BTCUSDT", Side: "Buy", StrategyType: "pov", Size: 1, PercentageOfVolumeParameters: p})
-			require.NoErrorf(t, err, "CreateStrategyOrder must accept a %s POV order with its smallest reference", p.Mode)
+		body := `{"category":"UTA_USDT","symbol":"BTCUSDT","side":"Buy","strategyType":"pov","size":"1","povParams":{"mode":"` + tc.mode + `","participationRate":"25.1",` + tc.exp + `}}`
+		testRequestBody(t, tc.mode+" with its smallest reference", body, func(ex *Exchange) error {
+			_, err := ex.CreateStrategyOrder(t.Context(), &CreateStrategyOrderRequest{Category: "UTA_USDT", Symbol: "BTCUSDT", Side: "Buy", StrategyType: "pov", Size: 1, PercentageOfVolumeParameters: &StrategyPercentageOfVolumeParametersRequest{Mode: tc.mode, ParticipationRate: 25.1, ReferenceWindow: tc.window, DepthReference: tc.depth}})
+			return err
 		})
 	}
 	tradedVolume := &StrategyPercentageOfVolumeParametersRequest{Mode: "TradedVolume", ParticipationRate: 25.1, ReferenceWindow: time.Minute}
 	full := CreateStrategyOrderRequest{StrategyType: "pov", PositionValue: 5000, Duration: time.Hour, Interval: new(time.Minute), ReduceOnly: true, PositionIndex: 1, LeverageType: 1, IsRandom: true, TriggerPrice: 75000, MaxChasePrice: 83564.5, ChaseDistance: 0.5, ChasePercentScaledBy1E4: 100, SubSize: 0.02, OrderCount: 18, SubPositionValue: 1500, PostOnly: new(uint64(1)), LimitPrice: 80000, PercentageOfVolumeParameters: tradedVolume}
 	negativeInterval, negativeDuration := full, full
 	negativeInterval.Interval, negativeDuration.Duration = new(-time.Second), -time.Second
+	created := restReplyTestInstance(t, map[string]string{"/v5/strategy/create": `{"retCode":0,"retMsg":"OK","result":{"strategyId":"119b6211-2611-461b-be5e-5ac557099e82"},"retExtInfo":{},"time":1760000000000}`})
 	for _, tc := range []struct {
 		name string
 		req  *CreateStrategyOrderRequest
@@ -89,6 +94,7 @@ func TestCreateStrategyOrder(t *testing.T) {
 		{name: "POV with a negative interval in a full request", req: &negativeInterval, err: errInvalidStrategyInterval},
 		{name: "POV with a duration under a second", req: &CreateStrategyOrderRequest{StrategyType: "pov", Size: 1, Duration: time.Second - 1, PercentageOfVolumeParameters: tradedVolume}, err: errInvalidStrategyDuration},
 		{name: "POV with a negative duration in a full request", req: &negativeDuration, err: errInvalidStrategyDuration},
+		{name: "TWAP with a duration of a second", req: &CreateStrategyOrderRequest{StrategyType: "twap", Size: 1, Duration: time.Second}},
 		{name: "TWAP with an interval under a second", req: &CreateStrategyOrderRequest{StrategyType: "twap", Size: 1, Duration: time.Hour, Interval: new(time.Second - 1)}, err: errInvalidStrategyInterval},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -413,6 +419,10 @@ func TestStopStrategy(t *testing.T) {
 	t.Parallel()
 	_, err := e.StopStrategy(t.Context(), "")
 	require.ErrorIs(t, err, errStrategyIDRequired, "StopStrategy must reject an empty strategy ID")
+	requireRefusal(t, func(ex *Exchange) error {
+		_, err := ex.StopStrategy(t.Context(), "119b6211-2611-461b-be5e-5ac557099e82")
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.StopStrategy(t.Context(), "119b6211-2611-461b-be5e-5ac557099e82")

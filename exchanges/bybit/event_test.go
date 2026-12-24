@@ -55,6 +55,49 @@ func TestGetEventInstrumentsInfo(t *testing.T) {
 
 	result, err := e.GetEventInstrumentsInfo(t.Context(), &EventInstrumentsInfoRequest{Status: "Trading", Limit: 3})
 	require.NoError(t, err, "GetEventInstrumentsInfo must not error")
+	quotationLimits := []EventQuotationLimit{
+		{
+			MaxTimeToDelivery:     types.DurationSeconds(259200 * time.Second),
+			QuoteMaxAmountPerUser: 10000000,
+			QuoteMinAmountPerUser: 5000,
+			QuoteMinAmount:        500,
+		},
+		{
+			MinTimeToDelivery:     types.DurationSeconds(259200 * time.Second),
+			MaxTimeToDelivery:     types.DurationSeconds(315360000 * time.Second),
+			QuoteMaxAmountPerUser: 10000000,
+			QuoteMinAmountPerUser: 3000,
+			QuoteMinAmount:        500,
+		},
+	}
+	below := EventInstrument{
+		Symbol:            "ETHUSDT-6NOV26-2200-BELOW",
+		SymbolID:          5001801,
+		BaseCoin:          currency.ETH,
+		QuoteCoin:         currency.USDT,
+		SettleCoin:        currency.USDT,
+		EventContractType: "Target",
+		RVThreshold:       0.62,
+		Rebate:            0.2,
+		TakerFeeRate:      0.045,
+		LaunchTime:        types.Time(time.Unix(1791476580, 0)),
+		DeliveryTime:      types.Time(time.Unix(1793952000, 0)),
+		Status:            "Trading",
+		TargetPrice:       2200,
+		PutOptionSymbolID: 386741,
+		FeeRateRule: []EventFeeRateRule{
+			{MaxTimeToDelivery: types.DurationSeconds(259200 * time.Second), BaseMarkup: 5},
+			{MinTimeToDelivery: types.DurationSeconds(259200 * time.Second), MaxTimeToDelivery: types.DurationSeconds(315360000 * time.Second), BaseMarkup: 5},
+		},
+		LotSizeFilter: EventLotSizeFilter{
+			MinOrderAmount:          5,
+			MaxOrderAmount:          500,
+			OrderAmountTickSize:     1,
+			QuoteMaxValidity:        types.DurationMilliseconds(300000 * time.Millisecond),
+			QuoteMinIntervalPerUser: types.DurationMilliseconds(5000 * time.Millisecond),
+		},
+		QuotationLimit: quotationLimits,
+	}
 	if mockTests && !e.HTTPRecording {
 		exp := &EventInstrumentsInfoResponse{
 			NextPageCursor: "0%2C3",
@@ -120,64 +163,9 @@ func TestGetEventInstrumentsInfo(t *testing.T) {
 						QuoteMaxValidity:        types.DurationMilliseconds(300000 * time.Millisecond),
 						QuoteMinIntervalPerUser: types.DurationMilliseconds(5000 * time.Millisecond),
 					},
-					QuotationLimit: []EventQuotationLimit{
-						{
-							MaxTimeToDelivery:     types.DurationSeconds(259200 * time.Second),
-							QuoteMaxAmountPerUser: 10000000,
-							QuoteMinAmountPerUser: 5000,
-							QuoteMinAmount:        500,
-						},
-						{
-							MinTimeToDelivery:     types.DurationSeconds(259200 * time.Second),
-							MaxTimeToDelivery:     types.DurationSeconds(315360000 * time.Second),
-							QuoteMaxAmountPerUser: 10000000,
-							QuoteMinAmountPerUser: 3000,
-							QuoteMinAmount:        500,
-						},
-					},
+					QuotationLimit: quotationLimits,
 				},
-				{
-					Symbol:            "ETHUSDT-6NOV26-2200-BELOW",
-					SymbolID:          5001801,
-					BaseCoin:          currency.ETH,
-					QuoteCoin:         currency.USDT,
-					SettleCoin:        currency.USDT,
-					EventContractType: "Target",
-					RVThreshold:       0.62,
-					Rebate:            0.2,
-					TakerFeeRate:      0.045,
-					LaunchTime:        types.Time(time.Unix(1791476580, 0)),
-					DeliveryTime:      types.Time(time.Unix(1793952000, 0)),
-					Status:            "Trading",
-					TargetPrice:       2200,
-					PutOptionSymbolID: 386741,
-					FeeRateRule: []EventFeeRateRule{
-						{MaxTimeToDelivery: types.DurationSeconds(259200 * time.Second), BaseMarkup: 5},
-						{MinTimeToDelivery: types.DurationSeconds(259200 * time.Second), MaxTimeToDelivery: types.DurationSeconds(315360000 * time.Second), BaseMarkup: 5},
-					},
-					LotSizeFilter: EventLotSizeFilter{
-						MinOrderAmount:          5,
-						MaxOrderAmount:          500,
-						OrderAmountTickSize:     1,
-						QuoteMaxValidity:        types.DurationMilliseconds(300000 * time.Millisecond),
-						QuoteMinIntervalPerUser: types.DurationMilliseconds(5000 * time.Millisecond),
-					},
-					QuotationLimit: []EventQuotationLimit{
-						{
-							MaxTimeToDelivery:     types.DurationSeconds(259200 * time.Second),
-							QuoteMaxAmountPerUser: 10000000,
-							QuoteMinAmountPerUser: 5000,
-							QuoteMinAmount:        500,
-						},
-						{
-							MinTimeToDelivery:     types.DurationSeconds(259200 * time.Second),
-							MaxTimeToDelivery:     types.DurationSeconds(315360000 * time.Second),
-							QuoteMaxAmountPerUser: 10000000,
-							QuoteMinAmountPerUser: 3000,
-							QuoteMinAmount:        500,
-						},
-					},
-				},
+				below,
 			},
 		}
 		assert.Equal(t, exp, result, "GetEventInstrumentsInfo should decode every field")
@@ -200,48 +188,7 @@ func TestGetEventInstrumentsInfo(t *testing.T) {
 	if mockTests && !e.HTTPRecording {
 		exp := &EventInstrumentsInfoResponse{
 			List: []EventInstrument{
-				{
-					Symbol:            "ETHUSDT-6NOV26-2200-BELOW",
-					SymbolID:          5001801,
-					BaseCoin:          currency.ETH,
-					QuoteCoin:         currency.USDT,
-					SettleCoin:        currency.USDT,
-					EventContractType: "Target",
-					RVThreshold:       0.62,
-					Rebate:            0.2,
-					TakerFeeRate:      0.045,
-					LaunchTime:        types.Time(time.Unix(1791476580, 0)),
-					DeliveryTime:      types.Time(time.Unix(1793952000, 0)),
-					Status:            "Trading",
-					TargetPrice:       2200,
-					PutOptionSymbolID: 386741,
-					FeeRateRule: []EventFeeRateRule{
-						{MaxTimeToDelivery: types.DurationSeconds(259200 * time.Second), BaseMarkup: 5},
-						{MinTimeToDelivery: types.DurationSeconds(259200 * time.Second), MaxTimeToDelivery: types.DurationSeconds(315360000 * time.Second), BaseMarkup: 5},
-					},
-					LotSizeFilter: EventLotSizeFilter{
-						MinOrderAmount:          5,
-						MaxOrderAmount:          500,
-						OrderAmountTickSize:     1,
-						QuoteMaxValidity:        types.DurationMilliseconds(300000 * time.Millisecond),
-						QuoteMinIntervalPerUser: types.DurationMilliseconds(5000 * time.Millisecond),
-					},
-					QuotationLimit: []EventQuotationLimit{
-						{
-							MaxTimeToDelivery:     types.DurationSeconds(259200 * time.Second),
-							QuoteMaxAmountPerUser: 10000000,
-							QuoteMinAmountPerUser: 5000,
-							QuoteMinAmount:        500,
-						},
-						{
-							MinTimeToDelivery:     types.DurationSeconds(259200 * time.Second),
-							MaxTimeToDelivery:     types.DurationSeconds(315360000 * time.Second),
-							QuoteMaxAmountPerUser: 10000000,
-							QuoteMinAmountPerUser: 3000,
-							QuoteMinAmount:        500,
-						},
-					},
-				},
+				below,
 			},
 		}
 		assert.Equal(t, exp, result, "GetEventInstrumentsInfo should decode every field of case 2")
@@ -314,36 +261,37 @@ func TestGetEventOrderHistory(t *testing.T) {
 	skipWhileRecording(t, e)
 	result, err := e.GetEventOrderHistory(t.Context(), &EventOrderHistoryRequest{StartTime: eventTestStart, EndTime: eventTestEnd, Limit: 3, Cursor: eventTestCursor})
 	require.NoError(t, err, "GetEventOrderHistory must not error")
+	eventOrder := EventOrder{
+		OrderID:                  "746a6c87-a6dd-4008-8889-37e694046681",
+		OrderLinkID:              "event-gct-001",
+		OrderStatus:              "Filled",
+		Symbol:                   "ETHUSDT-6NOV26-2200-BELOW",
+		SymbolID:                 5001801,
+		BaseCoin:                 currency.ETH,
+		QuoteCoin:                currency.USDT,
+		SettleCoin:               currency.USDT,
+		EventContractDirection:   "BELOW",
+		EventContractTargetPrice: 2200,
+		EventContractType:        "Target",
+		SettleTime:               types.Time(time.Unix(1793952000, 0)),
+		EventContractOrderValue:  500,
+		EventContractIndexPrice:  2391.27,
+		OrderAveragePayoutRatio:  3.4907,
+		CumulativeExecutedValue:  500,
+		PayoutRatio:              3.4907,
+		TradeFee:                 22.5,
+		TransactionTime:          types.Time(time.UnixMilli(1791008160374)),
+		CreateTime:               types.Time(time.UnixMilli(1791008100917)),
+		UpdateTime:               types.Time(time.UnixMilli(1791008160374)),
+		CumulativePayout:         1745.35,
+		CumulativeExecutedFee:    22.5,
+		CreateType:               "CreateByUser",
+		ExtraFees:                "[{\"feeCoin\":\"USDT\",\"feeType\":\"GST\",\"subFeeType\":\"IND_GST\",\"feeRate\":\"0.0000675\",\"fee\":\"0.003375\"}]",
+	}
 	if mockTests && !e.HTTPRecording {
 		exp := &EventOrderHistoryResponse{
 			List: []EventOrder{
-				{
-					OrderID:                  "746a6c87-a6dd-4008-8889-37e694046681",
-					OrderLinkID:              "event-gct-001",
-					OrderStatus:              "Filled",
-					Symbol:                   "ETHUSDT-6NOV26-2200-BELOW",
-					SymbolID:                 5001801,
-					BaseCoin:                 currency.ETH,
-					QuoteCoin:                currency.USDT,
-					SettleCoin:               currency.USDT,
-					EventContractDirection:   "BELOW",
-					EventContractTargetPrice: 2200,
-					EventContractType:        "Target",
-					SettleTime:               types.Time(time.Unix(1793952000, 0)),
-					EventContractOrderValue:  500,
-					EventContractIndexPrice:  2391.27,
-					OrderAveragePayoutRatio:  3.4907,
-					CumulativeExecutedValue:  500,
-					PayoutRatio:              3.4907,
-					TradeFee:                 22.5,
-					TransactionTime:          types.Time(time.UnixMilli(1791008160374)),
-					CreateTime:               types.Time(time.UnixMilli(1791008100917)),
-					UpdateTime:               types.Time(time.UnixMilli(1791008160374)),
-					CumulativePayout:         1745.35,
-					CumulativeExecutedFee:    22.5,
-					CreateType:               "CreateByUser",
-					ExtraFees:                "[{\"feeCoin\":\"USDT\",\"feeType\":\"GST\",\"subFeeType\":\"IND_GST\",\"feeRate\":\"0.0000675\",\"fee\":\"0.003375\"}]",
-				},
+				eventOrder,
 				{
 					OrderID:                 "9c1d6f10-3b9a-4d7e-a0c2-5e8f7b2d4a61",
 					OrderLinkID:             "event-gct-002",
@@ -399,33 +347,7 @@ func TestGetEventOrderHistory(t *testing.T) {
 	if mockTests && !e.HTTPRecording {
 		exp := &EventOrderHistoryResponse{
 			List: []EventOrder{
-				{
-					OrderID:                  "746a6c87-a6dd-4008-8889-37e694046681",
-					OrderLinkID:              "event-gct-001",
-					OrderStatus:              "Filled",
-					Symbol:                   "ETHUSDT-6NOV26-2200-BELOW",
-					SymbolID:                 5001801,
-					BaseCoin:                 currency.ETH,
-					QuoteCoin:                currency.USDT,
-					SettleCoin:               currency.USDT,
-					EventContractDirection:   "BELOW",
-					EventContractTargetPrice: 2200,
-					EventContractType:        "Target",
-					SettleTime:               types.Time(time.Unix(1793952000, 0)),
-					EventContractOrderValue:  500,
-					EventContractIndexPrice:  2391.27,
-					OrderAveragePayoutRatio:  3.4907,
-					CumulativeExecutedValue:  500,
-					PayoutRatio:              3.4907,
-					TradeFee:                 22.5,
-					TransactionTime:          types.Time(time.UnixMilli(1791008160374)),
-					CreateTime:               types.Time(time.UnixMilli(1791008100917)),
-					UpdateTime:               types.Time(time.UnixMilli(1791008160374)),
-					CumulativePayout:         1745.35,
-					CumulativeExecutedFee:    22.5,
-					CreateType:               "CreateByUser",
-					ExtraFees:                "[{\"feeCoin\":\"USDT\",\"feeType\":\"GST\",\"subFeeType\":\"IND_GST\",\"feeRate\":\"0.0000675\",\"fee\":\"0.003375\"}]",
-				},
+				eventOrder,
 			},
 		}
 		assert.Equal(t, exp, result, "GetEventOrderHistory should decode every field of case 2")
@@ -441,28 +363,29 @@ func TestGetEventActiveOrders(t *testing.T) {
 	skipWhileRecording(t, e)
 	result, err := e.GetEventActiveOrders(t.Context(), &EventActiveOrdersRequest{Limit: 3, Cursor: eventTestCursor})
 	require.NoError(t, err, "GetEventActiveOrders must not error")
+	active := EventActiveOrder{
+		OrderID:                  "746a6c87-a6dd-4008-8889-37e694046681",
+		OrderLinkID:              "event-gct-001",
+		Symbol:                   "ETHUSDT-6NOV26-2200-BELOW",
+		SymbolID:                 5001801,
+		Side:                     "Sell",
+		OrderStatus:              "New",
+		PayoutRatio:              3.4907,
+		LeavesValue:              500,
+		EventContractType:        "Target",
+		EventContractDirection:   "BELOW",
+		EventContractOrderValue:  500,
+		EventContractSettleTime:  types.Time(time.Unix(1793952000, 0)),
+		EventContractTargetPrice: 2200,
+		EventContractIndexPrice:  2391.27,
+		CreateType:               "CreateByUser",
+		CreatedTime:              types.Time(time.UnixMilli(1791008100917)),
+		UpdatedTime:              types.Time(time.UnixMilli(1791008100917)),
+	}
 	if mockTests && !e.HTTPRecording {
 		exp := &EventActiveOrdersResponse{
 			List: []EventActiveOrder{
-				{
-					OrderID:                  "746a6c87-a6dd-4008-8889-37e694046681",
-					OrderLinkID:              "event-gct-001",
-					Symbol:                   "ETHUSDT-6NOV26-2200-BELOW",
-					SymbolID:                 5001801,
-					Side:                     "Sell",
-					OrderStatus:              "New",
-					PayoutRatio:              3.4907,
-					LeavesValue:              500,
-					EventContractType:        "Target",
-					EventContractDirection:   "BELOW",
-					EventContractOrderValue:  500,
-					EventContractSettleTime:  types.Time(time.Unix(1793952000, 0)),
-					EventContractTargetPrice: 2200,
-					EventContractIndexPrice:  2391.27,
-					CreateType:               "CreateByUser",
-					CreatedTime:              types.Time(time.UnixMilli(1791008100917)),
-					UpdatedTime:              types.Time(time.UnixMilli(1791008100917)),
-				},
+				active,
 				{
 					OrderID:                 "9c1d6f10-3b9a-4d7e-a0c2-5e8f7b2d4a61",
 					OrderLinkID:             "event-gct-002",
@@ -514,29 +437,27 @@ func TestGetEventActiveOrders(t *testing.T) {
 	if mockTests && !e.HTTPRecording {
 		exp := &EventActiveOrdersResponse{
 			List: []EventActiveOrder{
-				{
-					OrderID:                  "746a6c87-a6dd-4008-8889-37e694046681",
-					OrderLinkID:              "event-gct-001",
-					Symbol:                   "ETHUSDT-6NOV26-2200-BELOW",
-					SymbolID:                 5001801,
-					Side:                     "Sell",
-					OrderStatus:              "New",
-					PayoutRatio:              3.4907,
-					LeavesValue:              500,
-					EventContractType:        "Target",
-					EventContractDirection:   "BELOW",
-					EventContractOrderValue:  500,
-					EventContractSettleTime:  types.Time(time.Unix(1793952000, 0)),
-					EventContractTargetPrice: 2200,
-					EventContractIndexPrice:  2391.27,
-					CreateType:               "CreateByUser",
-					CreatedTime:              types.Time(time.UnixMilli(1791008100917)),
-					UpdatedTime:              types.Time(time.UnixMilli(1791008100917)),
-				},
+				active,
 			},
 		}
 		assert.Equal(t, exp, result, "GetEventActiveOrders should decode every field of case 2")
 	}
+}
+
+var eventPosition = EventPosition{
+	Symbol:                  "ETHUSDT-10OCT26-2580-2640-OUT",
+	BaseCoin:                currency.ETH,
+	SettleCoin:              currency.USDT,
+	Side:                    "Sell",
+	EventContractType:       "Range",
+	EventContractDirection:  "RANGE_OUT",
+	AveragePayoutRatio:      1.18,
+	PositionValue:           200,
+	EventContractSettleTime: types.Time(time.Unix(1791619200, 0)),
+	CumulativeClosedPNL:     -36,
+	CreatedTime:             types.Time(time.UnixMilli(1791008195002)),
+	UpdatedTime:             types.Time(time.UnixMilli(1791619200015)),
+	Sequence:                101180113,
 }
 
 func TestGetEventPositionInfo(t *testing.T) {
@@ -565,21 +486,7 @@ func TestGetEventPositionInfo(t *testing.T) {
 					UpdatedTime:             types.Time(time.UnixMilli(1791008160374)),
 					Sequence:                101174421,
 				},
-				{
-					Symbol:                  "ETHUSDT-10OCT26-2580-2640-OUT",
-					BaseCoin:                currency.ETH,
-					SettleCoin:              currency.USDT,
-					Side:                    "Sell",
-					EventContractType:       "Range",
-					EventContractDirection:  "RANGE_OUT",
-					AveragePayoutRatio:      1.18,
-					PositionValue:           200,
-					EventContractSettleTime: types.Time(time.Unix(1791619200, 0)),
-					CumulativeClosedPNL:     -36,
-					CreatedTime:             types.Time(time.UnixMilli(1791008195002)),
-					UpdatedTime:             types.Time(time.UnixMilli(1791619200015)),
-					Sequence:                101180113,
-				},
+				eventPosition,
 			},
 			NextPageCursor: "symbol%3DETHUSDT-10OCT26-2580-2640-OUT",
 		}
@@ -846,6 +753,10 @@ func TestSubmitEventQuote(t *testing.T) {
 		_, err = e.SubmitEventQuote(t.Context(), &SubmitEventQuoteRequest{Symbol: eventTestTargetSymbol, OrderLinkID: "event-gct-001", GrossPayoutRatio: 3.4907, Amount: 500, CancelAfter: cancelAfter})
 		require.ErrorIsf(t, err, errInvalidQuoteCancelAfter, "SubmitEventQuote must reject a cancel-after of %s", cancelAfter)
 	}
+	testRequestBody(t, "cancelled after a millisecond", `{"symbol":"`+eventTestTargetSymbol+`","orderLinkId":"event-gct-001","grossPayoutRatio":"3.4907","amount":"500","cancelAfterMs":1}`, func(ex *Exchange) error {
+		_, err := ex.SubmitEventQuote(t.Context(), &SubmitEventQuoteRequest{Symbol: eventTestTargetSymbol, OrderLinkID: "event-gct-001", GrossPayoutRatio: 3.4907, Amount: 500, CancelAfter: time.Millisecond})
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	t.Run("fixture contract", func(t *testing.T) {
@@ -876,6 +787,10 @@ func TestCancelAllEventQuotes(t *testing.T) {
 	t.Parallel()
 	_, err := e.CancelAllEventQuotes(t.Context(), "")
 	require.ErrorIs(t, err, errSymbolMissing, "CancelAllEventQuotes must reject an empty symbol")
+	requireRefusal(t, func(ex *Exchange) error {
+		_, err := ex.CancelAllEventQuotes(t.Context(), eventTestTargetSymbol)
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CancelAllEventQuotes(t.Context(), eventTestSymbol(t))
@@ -899,6 +814,15 @@ func TestCancelEventQuote(t *testing.T) {
 	t.Parallel()
 	_, err := e.CancelEventQuote(t.Context(), "", "")
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "CancelEventQuote must reject a request without an order ID or order link ID")
+	for _, tc := range []struct{ name, id, linkID, exp string }{
+		{name: "order ID", id: eventTestOrderID, exp: `{"orderId":"` + eventTestOrderID + `"}`},
+		{name: "link ID", linkID: "link-1", exp: `{"orderLinkId":"link-1"}`},
+	} {
+		testRequestBody(t, tc.name+" alone", tc.exp, func(ex *Exchange) error {
+			_, err := ex.CancelEventQuote(t.Context(), tc.id, tc.linkID)
+			return err
+		})
+	}
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	skipWhileRecording(t, e)

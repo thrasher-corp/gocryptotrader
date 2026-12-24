@@ -105,9 +105,6 @@ func (e *Exchange) GetCardPointRecords(ctx context.Context, req *CardPointRecord
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
 	}
-	if err := common.StartEndTimeCheckSkipZero(req.StartTime, req.EndTime); err != nil {
-		return nil, err
-	}
 	params := url.Values{}
 	if req.Type != "" {
 		params.Set("type", req.Type)
@@ -118,11 +115,8 @@ func (e *Exchange) GetCardPointRecords(ctx context.Context, req *CardPointRecord
 	if req.PageNumber != 0 {
 		params.Set("pageNo", strconv.FormatUint(req.PageNumber, 10))
 	}
-	if !req.StartTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(req.StartTime.UnixMilli(), 10))
-	}
-	if !req.EndTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(req.EndTime.UnixMilli(), 10))
+	if err := setTimeWindow(params, req.StartTime, req.EndTime); err != nil {
+		return nil, err
 	}
 	if req.OutOrderID != "" {
 		params.Set("outOrderId", req.OutOrderID)

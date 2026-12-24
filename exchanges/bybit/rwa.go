@@ -104,12 +104,7 @@ func (e *Exchange) GetRealWorldAssetOrderList(ctx context.Context, req *RealWorl
 	if !req.EndTime.IsZero() {
 		params.Set("endTime", strconv.FormatInt(req.EndTime.Unix(), 10))
 	}
-	if req.Limit != 0 {
-		params.Set("limit", strconv.FormatUint(req.Limit, 10))
-	}
-	if req.Cursor != "" {
-		params.Set("cursor", req.Cursor)
-	}
+	setPage(params, req.Cursor, req.Limit)
 	var resp *RealWorldAssetOrderListResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/v5/earn/rwa/order", params, nil, &resp, getRealWorldAssetOrderListEPL)
 }

@@ -385,6 +385,10 @@ func TestGetAdvancedEarnProductQuote(t *testing.T) {
 			require.ErrorIsf(t, err, errAdvancedEarnProductIDNotSet, "GetAdvancedEarnProductQuote must require a %s product ID", category)
 		})
 	}
+	requireOneRequest(t, "category=DiscountBuy", `{"retCode":0,"retMsg":"OK","result":{"offers":[]},"retExtInfo":{},"time":1760000000000}`, func(ex *Exchange) error {
+		_, err := ex.GetAdvancedEarnProductQuote(ctx, AdvancedEarnCategoryDiscountBuy, "")
+		return err
+	})
 
 	for _, tc := range []struct {
 		name      string
@@ -623,7 +627,9 @@ func TestAdvancedEarnProductQuoteResponseUnmarshalJSON(t *testing.T) {
 	var result AdvancedEarnProductQuoteResponse
 	err := json.Unmarshal([]byte(`{"category":"SharkFin","productId":"5"}`), &result)
 	assert.ErrorIs(t, err, errUnsupportedAdvancedEarnCategory, "Unmarshal should reject a category without a type")
-	assert.Error(t, json.Unmarshal([]byte(`{"category":6}`), &result), "Unmarshal should error on a result that does not decode")
+	for _, inp := range []string{`{"category":6}`, `{"category":"DualAssets","list":{}}`, `{"category":"SmartLeverage","productId":2}`, `{"category":"DoubleWin","productId":3}`, `{"offers":{}}`} {
+		assert.Errorf(t, json.Unmarshal([]byte(inp), &result), "Unmarshal should error on %s, which does not decode", inp)
+	}
 }
 
 func TestPlaceAdvancedEarnOrder(t *testing.T) {
@@ -640,6 +646,15 @@ func TestPlaceAdvancedEarnOrder(t *testing.T) {
 			DoubleWinStakeExtra: &DoubleWinStakeExtra{Leverage: 245.18, InitialPrice: 66333.94, LowerPrice: 63000},
 		})
 		assert.ErrorIs(t, err, errAdvancedEarnPriceNotSet, "PlaceAdvancedEarnOrder should reject a price range without its upper price")
+	})
+	redeem := &AdvancedEarnPlaceOrderRequest{
+		Category: AdvancedEarnCategoryDoubleWin, ProductID: "14084", OrderType: AdvancedEarnOrderTypeRedeem,
+		AccountType: "FUND", OrderLinkID: "usdt-earn-011",
+		DoubleWinRedeemExtra: &AdvancedEarnRedeemExtra{PositionID: "2848", EstimatedRedeemAmount: 148.21, IsSlippageProtected: true},
+	}
+	requireRefusal(t, func(ex *Exchange) error {
+		_, err := ex.PlaceAdvancedEarnOrder(t.Context(), redeem)
+		return err
 	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
@@ -696,12 +711,8 @@ func TestPlaceAdvancedEarnOrder(t *testing.T) {
 		},
 		{
 			name: "DoubleWin redeem",
-			req: &AdvancedEarnPlaceOrderRequest{
-				Category: AdvancedEarnCategoryDoubleWin, ProductID: "14084", OrderType: AdvancedEarnOrderTypeRedeem,
-				AccountType: "FUND", OrderLinkID: "usdt-earn-011",
-				DoubleWinRedeemExtra: &AdvancedEarnRedeemExtra{PositionID: "2848", EstimatedRedeemAmount: 148.21, IsSlippageProtected: true},
-			},
-			exp: &AdvancedEarnOrderResponse{OrderID: "e5f6a7b8-c9d0-4e1f-a2b3-c4d5e6f7a8b9", OrderLinkID: "usdt-earn-011"},
+			req:  redeem,
+			exp:  &AdvancedEarnOrderResponse{OrderID: "e5f6a7b8-c9d0-4e1f-a2b3-c4d5e6f7a8b9", OrderLinkID: "usdt-earn-011"},
 		},
 		{
 			name: "DiscountBuy stake",
@@ -805,11 +816,12 @@ func TestAdvancedEarnPlaceOrderRequestPayload(t *testing.T) {
 	}
 	_, err = smartLeverageRedeem.Payload()
 	require.ErrorIs(t, err, errMissingAccountType, "Payload must require the account type of a SmartLeverage redemption")
-	_, err = (&AdvancedEarnPlaceOrderRequest{
+	body, err = (&AdvancedEarnPlaceOrderRequest{
 		Category: AdvancedEarnCategoryDoubleWin, ProductID: "14084", OrderType: AdvancedEarnOrderTypeRedeem, OrderLinkID: "link-3",
 		DoubleWinRedeemExtra: &AdvancedEarnRedeemExtra{PositionID: "2848", EstimatedRedeemAmount: 148.21},
 	}).Payload()
 	require.NoError(t, err, "Payload must not require the account type of a DoubleWin redemption")
+	assert.NotContains(t, body, "accountType", "Payload should omit an unset account type")
 	smartLeverageRedeem.AccountType = "FUND"
 	body, err = smartLeverageRedeem.Payload()
 	require.NoError(t, err, "Payload must not require a stake's amount, coin or extra parameters for a redemption")
@@ -1263,6 +1275,35 @@ func TestGetAdvancedEarnOrderInfo(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetAdvancedEarnOrderInfo must reject a start time after the end time")
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+	dualAssetsOrder := DualAssetsOrder{
+		OrderID:                "ef9644c2-0c98-40e5-ae33-8aa5b6d85058",
+		OrderLinkID:            "54b3589b-da55-4b17-acdd-aa75912c9eb9",
+		ProductID:              "36320",
+		Category:               "DualAssets",
+		OrderType:              "Stake",
+		Amount:                 20,
+		Coin:                   currency.USDT,
+		BaseCoin:               currency.ETH,
+		QuoteCoin:              currency.USDT,
+		Status:                 "Settled",
+		CreatedTime:            types.Time(time.Unix(1773815357, 0)),
+		UpdatedTime:            types.Time(time.Unix(1774080005, 0)),
+		Direction:              "BuyLow",
+		TargetPrice:            2325,
+		SettlementTime:         types.Time(time.Unix(1774079999, 0)),
+		EstimateAPYScaledBy1E8: 771808500,
+		Duration:               "3d",
+		AccountType:            "UNIFIED",
+		ToAccountType:          "FUND",
+		SelectAPYScaledBy1E8:   857565000,
+		IsVIP:                  true,
+		SettlementCoin:         currency.ETH,
+		SettlementAmount:       0.00924034,
+		OrderMode:              "Normal",
+		SettlementPrice:        2310.5,
+		TrialBonusAmount:       5,
+		TrialBonusPNL:          0.0427,
+	}
 	for _, tc := range []struct {
 		req *AdvancedEarnOrderInfoRequest
 		exp *AdvancedEarnOrderInfoResponse
@@ -1271,35 +1312,7 @@ func TestGetAdvancedEarnOrderInfo(t *testing.T) {
 			Category:       "DualAssets",
 			NextPageCursor: "eyJvcmRlcklkIjoiYTFiMmMzZDQifQ==",
 			DualAssets: []DualAssetsOrder{
-				{
-					OrderID:                "ef9644c2-0c98-40e5-ae33-8aa5b6d85058",
-					OrderLinkID:            "54b3589b-da55-4b17-acdd-aa75912c9eb9",
-					ProductID:              "36320",
-					Category:               "DualAssets",
-					OrderType:              "Stake",
-					Amount:                 20,
-					Coin:                   currency.USDT,
-					BaseCoin:               currency.ETH,
-					QuoteCoin:              currency.USDT,
-					Status:                 "Settled",
-					CreatedTime:            types.Time(time.Unix(1773815357, 0)),
-					UpdatedTime:            types.Time(time.Unix(1774080005, 0)),
-					Direction:              "BuyLow",
-					TargetPrice:            2325,
-					SettlementTime:         types.Time(time.Unix(1774079999, 0)),
-					EstimateAPYScaledBy1E8: 771808500,
-					Duration:               "3d",
-					AccountType:            "UNIFIED",
-					ToAccountType:          "FUND",
-					SelectAPYScaledBy1E8:   857565000,
-					IsVIP:                  true,
-					SettlementCoin:         currency.ETH,
-					SettlementAmount:       0.00924034,
-					OrderMode:              "Normal",
-					SettlementPrice:        2310.5,
-					TrialBonusAmount:       5,
-					TrialBonusPNL:          0.0427,
-				},
+				dualAssetsOrder,
 				{
 					OrderID:                "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
 					OrderLinkID:            "54b3589b-da55-4b17-acdd-aa75912c9ec0",
@@ -1495,35 +1508,7 @@ func TestGetAdvancedEarnOrderInfo(t *testing.T) {
 				Category:       "DualAssets",
 				NextPageCursor: "eyJvcmRlcklkIjoiZWY5NjQ0YzIifQ==",
 				DualAssets: []DualAssetsOrder{
-					{
-						OrderID:                "ef9644c2-0c98-40e5-ae33-8aa5b6d85058",
-						OrderLinkID:            "54b3589b-da55-4b17-acdd-aa75912c9eb9",
-						ProductID:              "36320",
-						Category:               "DualAssets",
-						OrderType:              "Stake",
-						Amount:                 20,
-						Coin:                   currency.USDT,
-						BaseCoin:               currency.ETH,
-						QuoteCoin:              currency.USDT,
-						Status:                 "Settled",
-						CreatedTime:            types.Time(time.Unix(1773815357, 0)),
-						UpdatedTime:            types.Time(time.Unix(1774080005, 0)),
-						Direction:              "BuyLow",
-						TargetPrice:            2325,
-						SettlementTime:         types.Time(time.Unix(1774079999, 0)),
-						EstimateAPYScaledBy1E8: 771808500,
-						Duration:               "3d",
-						AccountType:            "UNIFIED",
-						ToAccountType:          "FUND",
-						SelectAPYScaledBy1E8:   857565000,
-						IsVIP:                  true,
-						SettlementCoin:         currency.ETH,
-						SettlementAmount:       0.00924034,
-						OrderMode:              "Normal",
-						SettlementPrice:        2310.5,
-						TrialBonusAmount:       5,
-						TrialBonusPNL:          0.0427,
-					},
+					dualAssetsOrder,
 				},
 			}
 			assert.Equal(t, exp, first, "GetAdvancedEarnOrderInfo should decode the first page of the product's orders")
@@ -1590,42 +1575,16 @@ func TestAdvancedEarnOrderInfoResponseUnmarshalJSON(t *testing.T) {
 	assert.Error(t, json.Unmarshal([]byte(`{"list":6}`), &result), "Unmarshal should error on a list that is not an array")
 }
 
-func TestSetAdvancedEarnTimeWindow(t *testing.T) {
-	t.Parallel()
-	start, end := time.UnixMilli(1775100000000), time.UnixMilli(1775200000000)
-	for _, tc := range []struct {
-		name       string
-		start, end time.Time
-		exp        url.Values
-		err        error
-	}{
-		{name: "no window", exp: url.Values{}},
-		{name: "start only", start: start, exp: url.Values{"startTime": {"1775100000000"}}},
-		{name: "end only", end: end, exp: url.Values{"endTime": {"1775200000000"}}},
-		{name: "both bounds", start: start, end: end, exp: url.Values{"startTime": {"1775100000000"}, "endTime": {"1775200000000"}}},
-		{name: "start after end", start: end, end: start, exp: url.Values{}, err: common.ErrStartAfterEnd},
-		{name: "start equals end", start: start, end: start, exp: url.Values{}, err: common.ErrStartEqualsEnd},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			params := url.Values{}
-			err := setAdvancedEarnTimeWindow(params, tc.start, tc.end)
-			if tc.err != nil {
-				assert.ErrorIs(t, err, tc.err, "setAdvancedEarnTimeWindow should reject the window")
-			} else {
-				assert.NoError(t, err, "setAdvancedEarnTimeWindow should accept the window")
-			}
-			assert.Equal(t, tc.exp, params, "setAdvancedEarnTimeWindow should set each given bound in milliseconds, and nothing for a rejected window")
-		})
-	}
-}
-
 func TestGetAdvancedEarnRedeemEstimatedAmount(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetAdvancedEarnRedeemEstimatedAmount(t.Context(), "", []string{"1277"})
 	require.ErrorIs(t, err, errCategoryNotSet, "GetAdvancedEarnRedeemEstimatedAmount must require a category")
 	_, err = e.GetAdvancedEarnRedeemEstimatedAmount(t.Context(), AdvancedEarnCategorySmartLeverage, nil)
 	require.ErrorIs(t, err, errAdvancedEarnPositionIDNotSet, "GetAdvancedEarnRedeemEstimatedAmount must require a position ID")
+	requireQuery(t, "category=SmartLeverage&positionIds=1277%2C1260", func(ex *Exchange) error {
+		_, err := ex.GetAdvancedEarnRedeemEstimatedAmount(t.Context(), AdvancedEarnCategorySmartLeverage, []string{"1277", "1260"})
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	for _, tc := range []struct {
@@ -1684,13 +1643,19 @@ func TestGetDoubleWinCustomProductQuote(t *testing.T) {
 	req.ProductID = "14092"
 	_, err = e.GetDoubleWinCustomProductQuote(t.Context(), req)
 	require.ErrorIs(t, err, errAdvancedEarnPriceNotSet, "GetDoubleWinCustomProductQuote must require an initial price")
+	assert.ErrorContains(t, err, "initialPrice", "GetDoubleWinCustomProductQuote should name the missing field")
 	req.InitialPrice = 66333.94
 	_, err = e.GetDoubleWinCustomProductQuote(t.Context(), req)
 	require.ErrorIs(t, err, errAdvancedEarnPriceNotSet, "GetDoubleWinCustomProductQuote must require a lower price")
+	assert.ErrorContains(t, err, "lowerPrice", "GetDoubleWinCustomProductQuote should name the missing field")
 	req.LowerPrice = 63000
 	_, err = e.GetDoubleWinCustomProductQuote(t.Context(), req)
 	require.ErrorIs(t, err, errAdvancedEarnPriceNotSet, "GetDoubleWinCustomProductQuote must require an upper price")
 	req.UpperPrice = 70000
+	requireQuery(t, "initialPrice=66333.94&lowerPrice=63000&productId=14092&upperPrice=70000", func(ex *Exchange) error {
+		_, err := ex.GetDoubleWinCustomProductQuote(t.Context(), req)
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	if !sendsReplayInputs(e) {
@@ -1877,6 +1842,10 @@ func TestAddLiquidity(t *testing.T) {
 			assert.JSONEq(t, tc.exp, sent(), "AddLiquidity should send every amount that isn't 0, with its account type")
 		})
 	}
+	requireRefusal(t, func(ex *Exchange) error {
+		_, err := ex.AddLiquidity(t.Context(), req)
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.AddLiquidity(t.Context(), req)
@@ -1904,6 +1873,10 @@ func TestRemoveLiquidity(t *testing.T) {
 	req.PositionID = "5001"
 	req.RemoveRate = 50
 	req.RemoveType = "Normal"
+	testRequestBody(t, "required parameters alone", `{"productId":"1001","orderLinkId":"lm-remove-001-20260312","positionId":"5001"}`, func(ex *Exchange) error {
+		_, err := ex.RemoveLiquidity(t.Context(), &RemoveLiquidityRequest{ProductID: "1001", OrderLinkID: "lm-remove-001-20260312", PositionID: "5001"})
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.RemoveLiquidity(t.Context(), req)
@@ -1930,6 +1903,10 @@ func TestReinvestLiquidityMining(t *testing.T) {
 	require.ErrorIs(t, err, errAdvancedEarnPositionIDNotSet, "ReinvestLiquidityMining must require a position ID")
 	req.PositionID = "1498"
 	req.Leverage = 2
+	testRequestBody(t, "required parameters alone", `{"productId":"5","orderLinkId":"lm-reinvest-01","positionId":"1498"}`, func(ex *Exchange) error {
+		_, err := ex.ReinvestLiquidityMining(t.Context(), &ReinvestLiquidityMiningRequest{ProductID: "5", OrderLinkID: "lm-reinvest-01", PositionID: "1498"})
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.ReinvestLiquidityMining(t.Context(), req)
@@ -1961,6 +1938,10 @@ func TestAddLiquidityMiningMargin(t *testing.T) {
 	_, err = e.AddLiquidityMiningMargin(t.Context(), req)
 	require.ErrorIs(t, err, errMissingAccountType, "AddLiquidityMiningMargin must require an account type")
 	req.QuoteAccountType = "FUND"
+	requireRefusal(t, func(ex *Exchange) error {
+		_, err := ex.AddLiquidityMiningMargin(t.Context(), req)
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.AddLiquidityMiningMargin(t.Context(), req)
@@ -2001,6 +1982,7 @@ func TestClaimLiquidityMiningInterest(t *testing.T) {
 	t.Parallel()
 	err := e.ClaimLiquidityMiningInterest(t.Context(), "")
 	require.ErrorIs(t, err, errAdvancedEarnProductIDNotSet, "ClaimLiquidityMiningInterest must require a product ID")
+	requireRefusal(t, func(ex *Exchange) error { return ex.ClaimLiquidityMiningInterest(t.Context(), "-1") })
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	assert.NoError(t, e.ClaimLiquidityMiningInterest(t.Context(), "-1"), "ClaimLiquidityMiningInterest should not error")

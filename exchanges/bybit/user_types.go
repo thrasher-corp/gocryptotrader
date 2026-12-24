@@ -270,7 +270,7 @@ type UIDWalletType struct {
 // ModifyMasterAPIKeyRequest holds the parameters of ModifyMasterAPIKey; Bybit no longer allows changing a key's IP
 // addresses
 type ModifyMasterAPIKeyRequest struct {
-	// ReadOnly is not sent when nil
+	// ReadOnly is not sent when nil, and Bybit documents read and write as its default
 	ReadOnly *bool
 	// Permissions are not sent when every list is nil
 	Permissions ModifyMasterAPIKeyPermissionsRequest
@@ -348,7 +348,7 @@ type MasterAPIKeyPermissions struct {
 type ModifySubAPIKeyRequest struct {
 	// APIKey is the sub account API key to change; a master account's key must set it and a sub account's key must not
 	APIKey string
-	// ReadOnly is not sent when nil
+	// ReadOnly is not sent when nil, and Bybit documents read and write as its default
 	ReadOnly *bool
 	// IPs binds the key to these IP addresses; none, or "*", binds none, and an unbound key expires after 90 days
 	IPs []string

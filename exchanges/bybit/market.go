@@ -133,12 +133,7 @@ func (e *Exchange) GetInstrumentInfo(ctx context.Context, req *InstrumentInfoReq
 	if req.BaseCoin != "" {
 		params.Set("baseCoin", req.BaseCoin)
 	}
-	if req.Limit != 0 {
-		params.Set("limit", strconv.FormatUint(req.Limit, 10))
-	}
-	if req.Cursor != "" {
-		params.Set("cursor", req.Cursor)
-	}
+	setPage(params, req.Cursor, req.Limit)
 	var resp *InstrumentsInfoResponse
 	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, common.EncodeURLValues("/v5/market/instruments-info", params), defaultEPL, &resp)
 }
@@ -170,12 +165,7 @@ func (e *Exchange) GetInstrumentSummary(ctx context.Context, req *InstrumentSumm
 	if !req.BaseCoin.IsEmpty() {
 		params.Set("baseCoin", req.BaseCoin.Upper().String())
 	}
-	if req.Limit != 0 {
-		params.Set("limit", strconv.FormatUint(req.Limit, 10))
-	}
-	if req.Cursor != "" {
-		params.Set("cursor", req.Cursor)
-	}
+	setPage(params, req.Cursor, req.Limit)
 	var resp *InstrumentSummaryResponse
 	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, common.EncodeURLValues("/v5/market/instrument-summary", params), defaultEPL, &resp)
 }
@@ -359,12 +349,7 @@ func (e *Exchange) GetOpenInterestData(ctx context.Context, req *OpenInterestReq
 	if !req.EndTime.IsZero() {
 		params.Set("endTime", strconv.FormatInt(req.EndTime.UnixMilli(), 10))
 	}
-	if req.Limit != 0 {
-		params.Set("limit", strconv.FormatUint(req.Limit, 10))
-	}
-	if req.Cursor != "" {
-		params.Set("cursor", req.Cursor)
-	}
+	setPage(params, req.Cursor, req.Limit)
 	var resp *OpenInterestResponse
 	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, common.EncodeURLValues("/v5/market/open-interest", params), defaultEPL, &resp)
 }
@@ -450,12 +435,7 @@ func (e *Exchange) GetDeliveryPrice(ctx context.Context, req *DeliveryPriceReque
 	if !req.SettleCoin.IsEmpty() {
 		params.Set("settleCoin", req.SettleCoin.Upper().String())
 	}
-	if req.Limit != 0 {
-		params.Set("limit", strconv.FormatUint(req.Limit, 10))
-	}
-	if req.Cursor != "" {
-		params.Set("cursor", req.Cursor)
-	}
+	setPage(params, req.Cursor, req.Limit)
 	var resp *DeliveryPriceResponse
 	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, common.EncodeURLValues("/v5/market/delivery-price", params), defaultEPL, &resp)
 }
@@ -508,12 +488,7 @@ func (e *Exchange) GetLongShortRatio(ctx context.Context, req *LongShortRatioReq
 	if !req.EndTime.IsZero() {
 		params.Set("endTime", strconv.FormatInt(req.EndTime.UnixMilli(), 10))
 	}
-	if req.Limit != 0 {
-		params.Set("limit", strconv.FormatUint(req.Limit, 10))
-	}
-	if req.Cursor != "" {
-		params.Set("cursor", req.Cursor)
-	}
+	setPage(params, req.Cursor, req.Limit)
 	var resp *LongShortRatioResponse
 	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, common.EncodeURLValues("/v5/market/account-ratio", params), defaultEPL, &resp)
 }
@@ -602,12 +577,7 @@ func (e *Exchange) GetCorporateActions(ctx context.Context, req *CorporateAction
 	if req.ActionType != "" {
 		params.Set("actionType", req.ActionType)
 	}
-	if req.Limit != 0 {
-		params.Set("limit", strconv.FormatUint(req.Limit, 10))
-	}
-	if req.Cursor != "" {
-		params.Set("cursor", req.Cursor)
-	}
+	setPage(params, req.Cursor, req.Limit)
 	var resp *CorporateActionsResponse
 	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, common.EncodeURLValues("/v5/market/corporate-action", params), defaultEPL, &resp)
 }

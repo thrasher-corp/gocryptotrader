@@ -90,6 +90,10 @@ func TestGetFileUploadSign(t *testing.T) {
 
 	_, err := e.GetFileUploadSign(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetFileUploadSign must reject a nil request")
+	requireRefusal(t, func(ex *Exchange) error {
+		_, err := ex.GetFileUploadSign(t.Context(), &valid)
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFileUploadSign(t.Context(), &valid)
@@ -111,6 +115,10 @@ func TestReportFileUpload(t *testing.T) {
 	t.Parallel()
 	_, err := e.ReportFileUpload(t.Context(), "")
 	require.ErrorIs(t, err, errResourceIDNotSet, "ReportFileUpload must reject an empty resource ID")
+	requireRefusal(t, func(ex *Exchange) error {
+		_, err := ex.ReportFileUpload(t.Context(), fileTestResourceID)
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	switch {

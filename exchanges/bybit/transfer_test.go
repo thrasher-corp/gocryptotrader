@@ -30,15 +30,20 @@ func TestCreateInternalTransfer(t *testing.T) {
 	arg.Amount = 123.456
 	_, err = e.CreateInternalTransfer(t.Context(), arg)
 	require.ErrorIs(t, err, errMissingAccountType, "CreateInternalTransfer must reject an empty from account type")
+	assert.ErrorContains(t, err, "from account type", "CreateInternalTransfer should name the missing field")
 	arg.FromAccountType = "UNIFIED"
 	_, err = e.CreateInternalTransfer(t.Context(), arg)
 	require.ErrorIs(t, err, errMissingAccountType, "CreateInternalTransfer must reject an empty to account type")
+	arg.ToAccountType = "FUND"
+	requireRefusal(t, func(ex *Exchange) error {
+		_, err := ex.CreateInternalTransfer(t.Context(), arg)
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	if !mockTests || e.HTTPRecording {
 		arg.TransferID = uuid.NewV7()
 	}
-	arg.ToAccountType = "FUND"
 	result, err := e.CreateInternalTransfer(t.Context(), arg)
 	require.NoError(t, err, "CreateInternalTransfer must not error")
 	if mockTests && !e.HTTPRecording {
@@ -131,21 +136,27 @@ func TestCreateUniversalTransfer(t *testing.T) {
 	arg.Amount = 123.456
 	_, err = e.CreateUniversalTransfer(t.Context(), arg)
 	require.ErrorIs(t, err, errMemberIDRequired, "CreateUniversalTransfer must reject an empty from member ID")
+	assert.ErrorContains(t, err, "from member ID", "CreateUniversalTransfer should name the missing field")
 	arg.FromMemberID = 123
 	_, err = e.CreateUniversalTransfer(t.Context(), arg)
 	require.ErrorIs(t, err, errMemberIDRequired, "CreateUniversalTransfer must reject an empty to member ID")
 	arg.ToMemberID = 456
 	_, err = e.CreateUniversalTransfer(t.Context(), arg)
 	require.ErrorIs(t, err, errMissingAccountType, "CreateUniversalTransfer must reject an empty from account type")
+	assert.ErrorContains(t, err, "from account type", "CreateUniversalTransfer should name the missing field")
 	arg.FromAccountType = "FUND"
 	_, err = e.CreateUniversalTransfer(t.Context(), arg)
 	require.ErrorIs(t, err, errMissingAccountType, "CreateUniversalTransfer must reject an empty to account type")
+	arg.ToAccountType = "UNIFIED"
+	requireRefusal(t, func(ex *Exchange) error {
+		_, err := ex.CreateUniversalTransfer(t.Context(), arg)
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	if !mockTests || e.HTTPRecording {
 		arg.TransferID = uuid.NewV7()
 	}
-	arg.ToAccountType = "UNIFIED"
 	result, err := e.CreateUniversalTransfer(t.Context(), arg)
 	require.NoError(t, err, "CreateUniversalTransfer must not error")
 	if mockTests && !e.HTTPRecording {

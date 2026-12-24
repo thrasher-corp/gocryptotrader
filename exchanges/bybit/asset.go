@@ -30,12 +30,7 @@ func (e *Exchange) GetFundingAccountTransactionHistory(ctx context.Context, arg 
 		params.Set("createTimeFrom", strconv.FormatInt(arg.StartTime.Unix(), 10))
 		params.Set("createTimeTo", strconv.FormatInt(arg.EndTime.Unix(), 10))
 	}
-	if arg.Limit > 0 {
-		params.Set("limit", strconv.FormatUint(arg.Limit, 10))
-	}
-	if arg.Cursor != "" {
-		params.Set("cursor", arg.Cursor)
-	}
+	setPage(params, arg.Cursor, arg.Limit)
 	var resp *FundingAccountTransactionHistoryResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/v5/asset/fundinghistory", params, nil, &resp, getFundingAccountTransactionHistoryEPL)
 }
@@ -49,29 +44,18 @@ func (e *Exchange) GetDeliveryRecord(ctx context.Context, arg *DeliveryRecordReq
 	if arg.Category == "" {
 		return nil, errCategoryNotSet
 	}
-	if err := common.StartEndTimeCheckSkipZero(arg.StartTime, arg.EndTime); err != nil {
-		return nil, err
-	}
 	params := url.Values{}
 	params.Set("category", arg.Category)
 	if arg.Symbol != "" {
 		params.Set("symbol", arg.Symbol)
 	}
-	if !arg.StartTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(arg.StartTime.UnixMilli(), 10))
-	}
-	if !arg.EndTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(arg.EndTime.UnixMilli(), 10))
+	if err := setTimeWindow(params, arg.StartTime, arg.EndTime); err != nil {
+		return nil, err
 	}
 	if !arg.ExpiryDate.IsZero() {
 		params.Set("expDate", expiryDate(arg.ExpiryDate))
 	}
-	if arg.Limit > 0 {
-		params.Set("limit", strconv.FormatUint(arg.Limit, 10))
-	}
-	if arg.Cursor != "" {
-		params.Set("cursor", arg.Cursor)
-	}
+	setPage(params, arg.Cursor, arg.Limit)
 	var resp *DeliveryRecordResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/v5/asset/delivery-record", params, nil, &resp, getDeliveryRecordEPL)
 }
@@ -85,26 +69,15 @@ func (e *Exchange) GetUSDCSessionSettlement(ctx context.Context, arg *USDCSessio
 	if arg.Category == "" {
 		return nil, errCategoryNotSet
 	}
-	if err := common.StartEndTimeCheckSkipZero(arg.StartTime, arg.EndTime); err != nil {
-		return nil, err
-	}
 	params := url.Values{}
 	params.Set("category", arg.Category)
 	if arg.Symbol != "" {
 		params.Set("symbol", arg.Symbol)
 	}
-	if !arg.StartTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(arg.StartTime.UnixMilli(), 10))
+	if err := setTimeWindow(params, arg.StartTime, arg.EndTime); err != nil {
+		return nil, err
 	}
-	if !arg.EndTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(arg.EndTime.UnixMilli(), 10))
-	}
-	if arg.Limit > 0 {
-		params.Set("limit", strconv.FormatUint(arg.Limit, 10))
-	}
-	if arg.Cursor != "" {
-		params.Set("cursor", arg.Cursor)
-	}
+	setPage(params, arg.Cursor, arg.Limit)
 	var resp *USDCSessionSettlementResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/v5/asset/settlement-record", params, nil, &resp, getUSDCSessionSettlementEPL)
 }
@@ -121,12 +94,7 @@ func (e *Exchange) GetCoinExchangeRecords(ctx context.Context, arg *CoinExchange
 	if !arg.ToCoin.IsEmpty() {
 		params.Set("toCoin", arg.ToCoin.Upper().String())
 	}
-	if arg.Limit > 0 {
-		params.Set("limit", strconv.FormatUint(arg.Limit, 10))
-	}
-	if arg.Cursor != "" {
-		params.Set("cursor", arg.Cursor)
-	}
+	setPage(params, arg.Cursor, arg.Limit)
 	var resp *CoinExchangeRecordsResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/v5/asset/exchange/order-record", params, nil, &resp, getCoinExchangeRecordsEPL)
 }

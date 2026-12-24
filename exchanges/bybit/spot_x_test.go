@@ -214,6 +214,10 @@ func TestGetLaunchpoolUserHistory(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrDateUnset, "GetLaunchpoolUserHistory must reject an end time without a start time")
 	_, err = e.GetLaunchpoolUserHistory(t.Context(), &LaunchpoolUserHistoryRequest{StartTime: time.UnixMilli(1706745600000), EndTime: time.UnixMilli(1701388800000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetLaunchpoolUserHistory must reject a start time after the end time")
+	requireRefusal(t, func(ex *Exchange) error {
+		_, err := ex.GetLaunchpoolUserHistory(t.Context(), &LaunchpoolUserHistoryRequest{})
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetLaunchpoolUserHistory(t.Context(), &LaunchpoolUserHistoryRequest{

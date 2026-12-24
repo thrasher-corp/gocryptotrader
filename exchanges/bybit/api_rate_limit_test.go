@@ -19,12 +19,17 @@ func TestSetAPIRateLimit(t *testing.T) {
 	require.ErrorIs(t, err, errBusinessTypeRequired, "SetAPIRateLimit must reject a missing business type")
 	_, err = e.SetAPIRateLimit(t.Context(), []SetAPIRateLimitRequest{{UIDs: []string{"100000002"}, BusinessType: "SPOT"}})
 	require.ErrorIs(t, err, errRateRequired, "SetAPIRateLimit must reject a missing rate")
-
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	result, err := e.SetAPIRateLimit(t.Context(), []SetAPIRateLimitRequest{
+	rates := []SetAPIRateLimitRequest{
 		{UIDs: []string{"100000002", "100000003"}, BusinessType: "SPOT", Rate: 600},
 		{UIDs: []string{"100000004"}, BusinessType: "DERIVATIVES", Rate: 2000},
+	}
+	requireRefusal(t, func(ex *Exchange) error {
+		_, err := ex.SetAPIRateLimit(t.Context(), rates)
+		return err
 	})
+
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+	result, err := e.SetAPIRateLimit(t.Context(), rates)
 	require.NoError(t, err, "SetAPIRateLimit must not error")
 	if mockTests && !e.HTTPRecording {
 		exp := &SetAPIRateLimitResponse{
@@ -54,6 +59,13 @@ func TestGetAPIRateLimit(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetAPIRateLimit(t.Context())
 	require.ErrorIs(t, err, errMembersIDsNotSet, "GetAPIRateLimit must reject missing UIDs")
+	t.Run("several UIDs", func(t *testing.T) {
+		t.Parallel()
+		requireQuery(t, "uids=1%2C2", func(ex *Exchange) error {
+			_, err := ex.GetAPIRateLimit(t.Context(), "1", "2")
+			return err
+		})
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAPIRateLimit(t.Context(), "100000002")

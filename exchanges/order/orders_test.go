@@ -1609,6 +1609,8 @@ func TestDetail_IsActive(t *testing.T) {
 		{"a quote amount on a filled order", Detail{QuoteAmount: 100, Status: Filled}, false},
 		// An order without a quote amount is judged by its base amount alone, whatever its cost
 		{"no quote amount with the whole amount executed", Detail{Amount: 1, ExecutedAmount: 1, Cost: -1, Status: PartiallyFilled}, false},
+		// One without a base amount is judged by its quote amount alone, whatever it executed
+		{"no base amount with the quote amount wholly spent", Detail{ExecutedAmount: -1, QuoteAmount: 100, Cost: 100, Status: PartiallyFilled}, false},
 	}
 	// The rows run in table order and then in reverse, as the map they replace ran them in no fixed order
 	for _, reverse := range []bool{false, true} {
@@ -1664,6 +1666,8 @@ func TestDetail_IsInactive(t *testing.T) {
 		{QuoteAmount: 100, Status: Filled, ClientID: "QuoteAmount > Cost with Filled Status"},
 		// An order without a quote amount is judged by its base amount alone, whatever its cost
 		{Amount: 1, ExecutedAmount: 1, Cost: -1, Status: PartiallyFilled, ClientID: "Amount = ExecutedAmount, no QuoteAmount, Cost < 0"},
+		// One without a base amount is judged by its quote amount alone, whatever it executed
+		{ExecutedAmount: -1, QuoteAmount: 100, Cost: 100, Status: PartiallyFilled, ClientID: "QuoteAmount = Cost, no Amount, ExecutedAmount < 0"},
 	} {
 		assert.True(t, d.IsInactive(), d.ClientID+" should be Inactive")
 	}

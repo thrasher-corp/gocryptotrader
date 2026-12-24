@@ -202,7 +202,7 @@ func (e *Exchange) wsProcessPublicTicker(ctx context.Context, assetType asset.It
 	}
 	tick := &ticker.Price{Pair: p, ExchangeName: e.Name, AssetType: assetType}
 	if resp.Type != snapshotType {
-		// A delta holds only the fields that changed since the last push
+		// A field a delta leaves out has not changed since the last push
 		if tick, err = e.GetCachedTicker(p, assetType); err != nil {
 			return err
 		}
@@ -215,8 +215,8 @@ func (e *Exchange) wsProcessPublicTicker(ctx context.Context, assetType asset.It
 	return e.Websocket.DataHandler.Send(ctx, tick)
 }
 
-// tickerFields returns the fields a ticker push carries a value for: a delta carries only the fields that changed,
-// which can change to zero, and an empty string carries no value
+// tickerFields returns the fields a ticker push carries a value for: a field a delta leaves out has not changed, one it
+// carries can be zero, and an empty string carries no value
 func tickerFields(respRaw []byte) (map[string]bool, error) {
 	fields := make(map[string]bool)
 	return fields, jsonparser.ObjectEach(respRaw, func(key, value []byte, dataType jsonparser.ValueType, _ int) error {

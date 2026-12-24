@@ -35,6 +35,7 @@ func TestInverseSubscribe(t *testing.T) {
 	require.True(t, ok, "InverseSubscribe must send a SubscriptionRequest")
 	assert.Equal(t, []string{"orderbook.200.BTCUSD"}, req.Arguments, "InverseSubscribe should send the topic")
 	require.ErrorIs(t, ex.InverseSubscribe(t.Context(), conn, subscription.List{{Channel: chanPublicTicker, Asset: asset.CoinMarginedFutures}}), subscription.ErrNotSinglePair, "InverseSubscribe must reject a subscription without a pair")
+	require.ErrorIs(t, ex.InverseSubscribe(t.Context(), &FixtureConnection{reply: replySequence("")}, subscription.List{{Channel: chanInsurancePool, Asset: asset.CoinMarginedFutures}}), errFixtureSend, "InverseSubscribe must return the error of a request that fails")
 }
 
 func TestInverseUnsubscribe(t *testing.T) {
@@ -42,6 +43,7 @@ func TestInverseUnsubscribe(t *testing.T) {
 	ex := websocketTestInstance(t)
 	subs := subscription.List{{Channel: chanInsurancePool, Asset: asset.CoinMarginedFutures}}
 	require.NoError(t, ex.InverseSubscribe(t.Context(), &FixtureConnection{}, subs), "InverseSubscribe must not error")
+	require.ErrorIs(t, ex.InverseUnsubscribe(t.Context(), &FixtureConnection{reply: replySequence("")}, subs), errFixtureSend, "InverseUnsubscribe must return the error of a request that fails")
 	conn := &FixtureConnection{}
 	require.NoError(t, ex.InverseUnsubscribe(t.Context(), conn, subs), "InverseUnsubscribe must not error")
 	require.Len(t, conn.sent, 1, "InverseUnsubscribe must send one request")

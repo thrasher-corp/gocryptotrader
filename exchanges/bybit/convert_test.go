@@ -132,6 +132,7 @@ func TestRequestQuote(t *testing.T) {
 	arg.AccountType = "eb_convert_uta"
 	_, err = e.RequestQuote(t.Context(), arg)
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "RequestQuote must reject an empty from coin")
+	assert.ErrorContains(t, err, "from coin", "RequestQuote should name the missing field")
 	arg.FromCoin = currency.XRP
 	_, err = e.RequestQuote(t.Context(), arg)
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "RequestQuote must reject an empty to coin")
@@ -145,6 +146,10 @@ func TestRequestQuote(t *testing.T) {
 	arg.RequestCoin = currency.EMPTYCODE
 	_, err = e.RequestQuote(t.Context(), arg)
 	require.ErrorIs(t, err, order.ErrAmountIsInvalid, "RequestQuote must reject a zero amount")
+	testRequestBody(t, "no request coin", `{"accountType":"eb_convert_uta","fromCoin":"XRP","toCoin":"USDT","requestCoin":"XRP","requestAmount":"1"}`, func(ex *Exchange) error {
+		_, err := ex.RequestQuote(t.Context(), &RequestQuoteRequest{AccountType: "eb_convert_uta", FromCoin: currency.XRP, ToCoin: currency.USDT, RequestAmount: 1})
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	arg.RequestAmount = 0.0088
@@ -181,6 +186,10 @@ func TestConfirmQuote(t *testing.T) {
 	t.Parallel()
 	_, err := e.ConfirmQuote(t.Context(), "")
 	require.ErrorIs(t, err, errQuoteTransactionIDEmpty, "ConfirmQuote must reject an empty quote transaction ID")
+	requireRefusal(t, func(ex *Exchange) error {
+		_, err := ex.ConfirmQuote(t.Context(), "10175108571334212336947200")
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.ConfirmQuote(t.Context(), "10175108571334212336947200")

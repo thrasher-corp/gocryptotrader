@@ -45,12 +45,7 @@ func (e *Exchange) GetPositionInfo(ctx context.Context, r *PositionInfoRequest) 
 	if !r.SettleCoin.IsEmpty() {
 		params.Set("settleCoin", r.SettleCoin.Upper().String())
 	}
-	if r.Limit != 0 {
-		params.Set("limit", strconv.FormatUint(r.Limit, 10))
-	}
-	if r.Cursor != "" {
-		params.Set("cursor", r.Cursor)
-	}
+	setPage(params, r.Cursor, r.Limit)
 	var resp *PositionInfoResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/v5/position/list", params, nil, &resp, getPositionInfoEPL)
 }
@@ -231,26 +226,15 @@ func (e *Exchange) GetClosedPNL(ctx context.Context, r *ClosedPNLRequest) (*Clos
 	if r.Category == "" {
 		return nil, errCategoryNotSet
 	}
-	if err := common.StartEndTimeCheckSkipZero(r.StartTime, r.EndTime); err != nil {
-		return nil, err
-	}
 	params := url.Values{}
 	params.Set("category", r.Category)
 	if r.Symbol != "" {
 		params.Set("symbol", r.Symbol)
 	}
-	if !r.StartTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(r.StartTime.UnixMilli(), 10))
+	if err := setTimeWindow(params, r.StartTime, r.EndTime); err != nil {
+		return nil, err
 	}
-	if !r.EndTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(r.EndTime.UnixMilli(), 10))
-	}
-	if r.Limit != 0 {
-		params.Set("limit", strconv.FormatUint(r.Limit, 10))
-	}
-	if r.Cursor != "" {
-		params.Set("cursor", r.Cursor)
-	}
+	setPage(params, r.Cursor, r.Limit)
 	var resp *ClosedPNLResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/v5/position/closed-pnl", params, nil, &resp, getClosedPNLEPL)
 }
@@ -264,26 +248,15 @@ func (e *Exchange) GetClosedOptionsPositions(ctx context.Context, r *ClosedOptio
 	if r.Category == "" {
 		return nil, errCategoryNotSet
 	}
-	if err := common.StartEndTimeCheckSkipZero(r.StartTime, r.EndTime); err != nil {
-		return nil, err
-	}
 	params := url.Values{}
 	params.Set("category", r.Category)
 	if r.Symbol != "" {
 		params.Set("symbol", r.Symbol)
 	}
-	if !r.StartTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(r.StartTime.UnixMilli(), 10))
+	if err := setTimeWindow(params, r.StartTime, r.EndTime); err != nil {
+		return nil, err
 	}
-	if !r.EndTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(r.EndTime.UnixMilli(), 10))
-	}
-	if r.Limit != 0 {
-		params.Set("limit", strconv.FormatUint(r.Limit, 10))
-	}
-	if r.Cursor != "" {
-		params.Set("cursor", r.Cursor)
-	}
+	setPage(params, r.Cursor, r.Limit)
 	var resp *ClosedOptionsPositionsResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/v5/position/get-closed-positions", params, nil, &resp, getClosedOptionsPositionsEPL)
 }
@@ -343,9 +316,6 @@ func (e *Exchange) GetMovePositionHistory(ctx context.Context, r *MovePositionHi
 	if err := common.NilGuard(r); err != nil {
 		return nil, err
 	}
-	if err := common.StartEndTimeCheckSkipZero(r.StartTime, r.EndTime); err != nil {
-		return nil, err
-	}
 	params := url.Values{}
 	if r.Category != "" {
 		params.Set("category", r.Category)
@@ -353,11 +323,8 @@ func (e *Exchange) GetMovePositionHistory(ctx context.Context, r *MovePositionHi
 	if r.Symbol != "" {
 		params.Set("symbol", r.Symbol)
 	}
-	if !r.StartTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(r.StartTime.UnixMilli(), 10))
-	}
-	if !r.EndTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(r.EndTime.UnixMilli(), 10))
+	if err := setTimeWindow(params, r.StartTime, r.EndTime); err != nil {
+		return nil, err
 	}
 	if r.Status != "" {
 		params.Set("status", r.Status)
@@ -365,12 +332,7 @@ func (e *Exchange) GetMovePositionHistory(ctx context.Context, r *MovePositionHi
 	if r.BlockTradeID != "" {
 		params.Set("blockTradeId", r.BlockTradeID)
 	}
-	if r.Limit != 0 {
-		params.Set("limit", strconv.FormatUint(r.Limit, 10))
-	}
-	if r.Cursor != "" {
-		params.Set("cursor", r.Cursor)
-	}
+	setPage(params, r.Cursor, r.Limit)
 	var resp *MovePositionHistoryResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/v5/position/move-history", params, nil, &resp, getMovePositionHistoryEPL)
 }

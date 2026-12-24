@@ -193,6 +193,13 @@ func TestWebsocketHandleAdvancedEarnData(t *testing.T) {
 			assert.Errorf(t, ex.wsHandleAdvancedEarnData(testCtx, nil, frame), "wsHandleAdvancedEarnData should error on %s offers that do not decode", channel)
 		})
 	}
+	t.Run("full data handler", func(t *testing.T) {
+		t.Parallel()
+		ex := newAdvancedEarnTestExchange(t)
+		requireRelayErrors(t, ex, advancedEarnOffersFixture, func(ctx context.Context, b []byte) error {
+			return ex.wsHandleAdvancedEarnData(ctx, nil, b)
+		})
+	})
 }
 
 var cancelledContextCases = []struct {

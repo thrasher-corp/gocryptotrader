@@ -264,6 +264,31 @@ func retryPolicy(resp *http.Response, err error) (bool, error) {
 	return request.DefaultRetryPolicy(resp, err)
 }
 
+// setTimeWindow sets the startTime and endTime parameters in milliseconds, checking the window when both bounds are
+// given
+func setTimeWindow(params url.Values, start, end time.Time) error {
+	if err := common.StartEndTimeCheckSkipZero(start, end); err != nil {
+		return err
+	}
+	if !start.IsZero() {
+		params.Set("startTime", strconv.FormatInt(start.UnixMilli(), 10))
+	}
+	if !end.IsZero() {
+		params.Set("endTime", strconv.FormatInt(end.UnixMilli(), 10))
+	}
+	return nil
+}
+
+// setPage sets the cursor and size of a page of a listing, leaving out one that is not set
+func setPage(params url.Values, cursor string, limit uint64) {
+	if cursor != "" {
+		params.Set("cursor", cursor)
+	}
+	if limit != 0 {
+		params.Set("limit", strconv.FormatUint(limit, 10))
+	}
+}
+
 // isNil reports whether v is nil or a nil pointer, map or slice
 func isNil(v any) bool {
 	if v == nil {

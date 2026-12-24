@@ -69,6 +69,8 @@ func TestLinearSubscribe(t *testing.T) {
 	require.True(t, ok, "LinearSubscribe must send a SubscriptionRequest")
 	assert.Equal(t, []string{"insurance.USDT", "allLiquidation.BTCUSDT"}, req.Arguments, "LinearSubscribe should send the topics of the valid subscriptions")
 	assert.ElementsMatch(t, []string{"insurance.USDT", "allLiquidation.BTCUSDT"}, ex.Websocket.GetSubscriptions().QualifiedChannels(), "LinearSubscribe should store the valid subscriptions")
+	err = ex.LinearSubscribe(t.Context(), &FixtureConnection{reply: replySequence("")}, asset.USDTMarginedFutures, subscription.List{{Channel: chanAutoDeleveragingAlert, Asset: asset.USDTMarginedFutures}})
+	require.ErrorIs(t, err, errFixtureSend, "LinearSubscribe must return the error of a request that fails")
 }
 
 func TestLinearUnsubscribe(t *testing.T) {
@@ -77,6 +79,7 @@ func TestLinearUnsubscribe(t *testing.T) {
 	subs := subscription.List{{Channel: chanAutoDeleveragingAlert, Asset: asset.USDCMarginedFutures}}
 	require.NoError(t, ex.LinearSubscribe(t.Context(), &FixtureConnection{}, asset.USDCMarginedFutures, subs), "LinearSubscribe must not error")
 	require.ErrorIs(t, ex.LinearUnsubscribe(t.Context(), &FixtureConnection{}, asset.OptionCombo, subs), asset.ErrInvalidAsset, "LinearUnsubscribe must reject a non-linear asset")
+	require.ErrorIs(t, ex.LinearUnsubscribe(t.Context(), &FixtureConnection{reply: replySequence("")}, asset.USDCMarginedFutures, subs), errFixtureSend, "LinearUnsubscribe must return the error of a request that fails")
 	conn := &FixtureConnection{}
 	require.NoError(t, ex.LinearUnsubscribe(t.Context(), conn, asset.USDCMarginedFutures, subs), "LinearUnsubscribe must not error")
 	require.Len(t, conn.sent, 1, "LinearUnsubscribe must send one request")

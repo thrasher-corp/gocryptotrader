@@ -36,6 +36,19 @@ func TestCreateRFQ(t *testing.T) {
 	require.ErrorIs(t, err, errCounterpartiesRequired, "CreateRFQ must reject a request without counterparties")
 	_, err = e.CreateRFQ(t.Context(), &CreateRFQRequest{Counterparties: []string{"SPMAKERTEST"}})
 	require.ErrorIs(t, err, errRFQLegsRequired, "CreateRFQ must reject a request without legs")
+	for _, tc := range []struct {
+		name  string
+		hedge []RFQHedgeRequest
+		exp   string
+	}{
+		{name: "neither anonymous nor hedged"},
+		{name: "a hedge at no price", hedge: []RFQHedgeRequest{{Category: "linear", Symbol: "BTCUSDT", Side: "Sell", Quantity: 4.6}}, exp: `,"hedge":[{"category":"linear","symbol":"BTCUSDT","side":"Sell","qty":"4.6"}]`},
+	} {
+		testRequestBody(t, tc.name, `{"counterparties":["SPMAKERTEST"],"list":[{"category":"option","symbol":"`+rfqTestOption+`","side":"Buy","qty":"10"}]`+tc.exp+`}`, func(ex *Exchange) error {
+			_, err := ex.CreateRFQ(t.Context(), &CreateRFQRequest{Counterparties: []string{"SPMAKERTEST"}, List: []RFQLegRequest{leg}, Hedge: tc.hedge})
+			return err
+		})
+	}
 	ctx := t.Context()
 	for _, tc := range []struct {
 		name string
@@ -148,6 +161,15 @@ func TestCancelRFQ(t *testing.T) {
 	t.Parallel()
 	_, err := e.CancelRFQ(t.Context(), "", "")
 	require.ErrorIs(t, err, errRFQIdentifierRequired, "CancelRFQ must reject a request without an RFQ ID or link ID")
+	for _, tc := range []struct{ name, id, linkID, exp string }{
+		{name: "RFQ ID", id: rfqTestID, exp: `{"rfqId":"` + rfqTestID + `"}`},
+		{name: "link ID", linkID: rfqTestLinkID, exp: `{"rfqLinkId":"` + rfqTestLinkID + `"}`},
+	} {
+		testRequestBody(t, tc.name+" alone", tc.exp, func(ex *Exchange) error {
+			_, err := ex.CancelRFQ(t.Context(), tc.id, tc.linkID)
+			return err
+		})
+	}
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CancelRFQ(t.Context(), rfqTestID, rfqTestLinkID)
@@ -160,6 +182,11 @@ func TestCancelRFQ(t *testing.T) {
 
 func TestCancelAllRFQs(t *testing.T) {
 	t.Parallel()
+	requireOneRequest(t, "", emptyListReply, func(ex *Exchange) error {
+		_, err := ex.CancelAllRFQs(t.Context())
+		return err
+	})
+
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CancelAllRFQs(t.Context())
 	require.NoError(t, err, "CancelAllRFQs must not error")
@@ -176,6 +203,10 @@ func TestAcceptNonLPQuote(t *testing.T) {
 	t.Parallel()
 	_, err := e.AcceptNonLPQuote(t.Context(), "")
 	require.ErrorIs(t, err, errRFQIDRequired, "AcceptNonLPQuote must reject an empty RFQ ID")
+	requireRefusal(t, func(ex *Exchange) error {
+		_, err := ex.AcceptNonLPQuote(t.Context(), rfqTestID)
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.AcceptNonLPQuote(t.Context(), rfqTestID)
@@ -195,6 +226,19 @@ func TestCreateRFQQuote(t *testing.T) {
 	require.ErrorIs(t, err, errRFQIDRequired, "CreateRFQQuote must reject an empty RFQ ID")
 	_, err = e.CreateRFQQuote(t.Context(), &CreateRFQQuoteRequest{RFQID: rfqTestID})
 	require.ErrorIs(t, err, errQuoteLegsRequired, "CreateRFQQuote must reject a quote without legs")
+	for _, tc := range []struct {
+		name string
+		req  *CreateRFQQuoteRequest
+		legs string
+	}{
+		{name: "buy legs alone", req: &CreateRFQQuoteRequest{RFQID: rfqTestID, QuoteBuyList: buy}, legs: "quoteBuyList"},
+		{name: "sell legs alone", req: &CreateRFQQuoteRequest{RFQID: rfqTestID, QuoteSellList: buy}, legs: "quoteSellList"},
+	} {
+		testRequestBody(t, tc.name, `{"rfqId":"`+rfqTestID+`","`+tc.legs+`":[{"category":"option","symbol":"`+rfqTestOption+`","price":"1250.5"}]}`, func(ex *Exchange) error {
+			_, err := ex.CreateRFQQuote(t.Context(), tc.req)
+			return err
+		})
+	}
 	_, err = e.CreateRFQQuote(t.Context(), &CreateRFQQuoteRequest{RFQID: rfqTestID, QuoteSellList: []RFQQuoteLegRequest{{Symbol: rfqTestOption, Price: 1260}}})
 	require.ErrorIs(t, err, errCategoryNotSet, "CreateRFQQuote must reject a leg without a category")
 	_, err = e.CreateRFQQuote(t.Context(), &CreateRFQQuoteRequest{RFQID: rfqTestID, QuoteSellList: []RFQQuoteLegRequest{{Category: "option", Price: 1260}}})
@@ -294,6 +338,10 @@ func TestExecuteRFQQuote(t *testing.T) {
 	require.ErrorIs(t, err, errQuoteIDRequired, "ExecuteRFQQuote must reject an empty quote ID")
 	_, err = e.ExecuteRFQQuote(t.Context(), &ExecuteRFQQuoteRequest{RFQID: rfqTestID, QuoteID: rfqTestQuoteID})
 	require.ErrorIs(t, err, order.ErrSideIsInvalid, "ExecuteRFQQuote must reject an empty quote side")
+	testRequestBody(t, "not a hedge", `{"rfqId":"`+rfqTestID+`","quoteId":"`+rfqTestQuoteID+`","quoteSide":"Buy"}`, func(ex *Exchange) error {
+		_, err := ex.ExecuteRFQQuote(t.Context(), &ExecuteRFQQuoteRequest{RFQID: rfqTestID, QuoteID: rfqTestQuoteID, QuoteSide: "Buy"})
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.ExecuteRFQQuote(t.Context(), &ExecuteRFQQuoteRequest{RFQID: rfqTestID, QuoteID: rfqTestQuoteID, QuoteSide: "Buy", IsHedge: true})
@@ -315,6 +363,20 @@ func TestCancelRFQQuote(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrNilPointer, "CancelRFQQuote must reject a nil request")
 	_, err = e.CancelRFQQuote(t.Context(), &CancelRFQQuoteRequest{})
 	require.ErrorIs(t, err, errQuoteIdentifierRequired, "CancelRFQQuote must reject a request without an identifier")
+	for _, tc := range []struct {
+		name string
+		req  *CancelRFQQuoteRequest
+		exp  string
+	}{
+		{name: "quote ID", req: &CancelRFQQuoteRequest{QuoteID: rfqTestQuoteID}, exp: `{"quoteId":"` + rfqTestQuoteID + `"}`},
+		{name: "quote link ID", req: &CancelRFQQuoteRequest{QuoteLinkID: rfqTestQuoteLinkID}, exp: `{"quoteLinkId":"` + rfqTestQuoteLinkID + `"}`},
+		{name: "RFQ ID", req: &CancelRFQQuoteRequest{RFQID: rfqTestID}, exp: `{"rfqId":"` + rfqTestID + `"}`},
+	} {
+		testRequestBody(t, tc.name+" alone", tc.exp, func(ex *Exchange) error {
+			_, err := ex.CancelRFQQuote(t.Context(), tc.req)
+			return err
+		})
+	}
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CancelRFQQuote(t.Context(), &CancelRFQQuoteRequest{QuoteID: rfqTestQuoteID, RFQID: rfqTestID, QuoteLinkID: rfqTestQuoteLinkID})
@@ -331,6 +393,11 @@ func TestCancelRFQQuote(t *testing.T) {
 
 func TestCancelAllRFQQuotes(t *testing.T) {
 	t.Parallel()
+	requireOneRequest(t, "", emptyListReply, func(ex *Exchange) error {
+		_, err := ex.CancelAllRFQQuotes(t.Context())
+		return err
+	})
+
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CancelAllRFQQuotes(t.Context())
 	require.NoError(t, err, "CancelAllRFQQuotes must not error")
@@ -360,35 +427,36 @@ func TestGetRFQsRealtime(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetRFQsRealtime(t.Context(), &RFQsRealtimeRequest{TraderType: "request"})
 	require.NoError(t, err, "GetRFQsRealtime must not error")
+	rfq := RFQ{
+		RFQID:     "1791008100511241492396882271696580",
+		RFQLinkID: "rfq-gct-001",
+		Counterparties: []string{
+			"SPMAKERTEST",
+		},
+		ExpiresAt:              types.Time(time.UnixMilli(1791008700512)),
+		StrategyType:           "custom",
+		Status:                 "Active",
+		AcceptOtherQuoteStatus: true,
+		DeskCode:               "1nu9d1",
+		CreatedAt:              types.Time(time.UnixMilli(1791008100512)),
+		UpdatedAt:              types.Time(time.UnixMilli(1791008110131)),
+		Legs: []RFQLeg{
+			{Category: "option", Symbol: "BTC-25DEC26-100000-C", Side: "Buy", Quantity: 10},
+		},
+		Hedge: []RFQHedgeLeg{
+			{
+				Category: "linear",
+				Symbol:   "BTCUSDT",
+				Side:     "Sell",
+				Quantity: 4.6,
+				Price:    121500,
+			},
+		},
+	}
 	if mockTests && !e.HTTPRecording {
 		exp := &RFQsRealtimeResponse{
 			List: []RFQ{
-				{
-					RFQID:     "1791008100511241492396882271696580",
-					RFQLinkID: "rfq-gct-001",
-					Counterparties: []string{
-						"SPMAKERTEST",
-					},
-					ExpiresAt:              types.Time(time.UnixMilli(1791008700512)),
-					StrategyType:           "custom",
-					Status:                 "Active",
-					AcceptOtherQuoteStatus: true,
-					DeskCode:               "1nu9d1",
-					CreatedAt:              types.Time(time.UnixMilli(1791008100512)),
-					UpdatedAt:              types.Time(time.UnixMilli(1791008110131)),
-					Legs: []RFQLeg{
-						{Category: "option", Symbol: "BTC-25DEC26-100000-C", Side: "Buy", Quantity: 10},
-					},
-					Hedge: []RFQHedgeLeg{
-						{
-							Category: "linear",
-							Symbol:   "BTCUSDT",
-							Side:     "Sell",
-							Quantity: 4.6,
-							Price:    121500,
-						},
-					},
-				},
+				rfq,
 				{
 					RFQID: "1791008090883736854420161904593980",
 					Counterparties: []string{
@@ -414,32 +482,7 @@ func TestGetRFQsRealtime(t *testing.T) {
 	if mockTests && !e.HTTPRecording {
 		exp := &RFQsRealtimeResponse{
 			List: []RFQ{
-				{
-					RFQID:     "1791008100511241492396882271696580",
-					RFQLinkID: "rfq-gct-001",
-					Counterparties: []string{
-						"SPMAKERTEST",
-					},
-					ExpiresAt:              types.Time(time.UnixMilli(1791008700512)),
-					StrategyType:           "custom",
-					Status:                 "Active",
-					AcceptOtherQuoteStatus: true,
-					DeskCode:               "1nu9d1",
-					CreatedAt:              types.Time(time.UnixMilli(1791008100512)),
-					UpdatedAt:              types.Time(time.UnixMilli(1791008110131)),
-					Legs: []RFQLeg{
-						{Category: "option", Symbol: "BTC-25DEC26-100000-C", Side: "Buy", Quantity: 10},
-					},
-					Hedge: []RFQHedgeLeg{
-						{
-							Category: "linear",
-							Symbol:   "BTCUSDT",
-							Side:     "Sell",
-							Quantity: 4.6,
-							Price:    121500,
-						},
-					},
-				},
+				rfq,
 			},
 		}
 		assert.Equal(t, exp, result, "GetRFQsRealtime should decode every field of case 2")
@@ -454,36 +497,37 @@ func TestGetRFQs(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetRFQs(t.Context(), &RFQsRequest{TraderType: "request", Limit: 2, Cursor: rfqTestCursor})
 	require.NoError(t, err, "GetRFQs must not error")
+	rfq := RFQ{
+		RFQID:     "1791008100511241492396882271696580",
+		RFQLinkID: "rfq-gct-001",
+		Counterparties: []string{
+			"SPMAKERTEST",
+		},
+		ExpiresAt:              types.Time(time.UnixMilli(1791008700512)),
+		StrategyType:           "custom",
+		Status:                 "Filled",
+		AcceptOtherQuoteStatus: true,
+		DeskCode:               "1nu9d1",
+		CreatedAt:              types.Time(time.UnixMilli(1791008100512)),
+		UpdatedAt:              types.Time(time.UnixMilli(1791008130301)),
+		Legs: []RFQLeg{
+			{Category: "option", Symbol: "BTC-25DEC26-100000-C", Side: "Buy", Quantity: 10},
+		},
+		Hedge: []RFQHedgeLeg{
+			{
+				Category: "linear",
+				Symbol:   "BTCUSDT",
+				Side:     "Sell",
+				Quantity: 4.6,
+				Price:    121500,
+			},
+		},
+	}
 	if mockTests && !e.HTTPRecording {
 		exp := &RFQsResponse{
 			Cursor: "page_token%3D14912%26last_time%3D1791008090885000000%26",
 			List: []RFQ{
-				{
-					RFQID:     "1791008100511241492396882271696580",
-					RFQLinkID: "rfq-gct-001",
-					Counterparties: []string{
-						"SPMAKERTEST",
-					},
-					ExpiresAt:              types.Time(time.UnixMilli(1791008700512)),
-					StrategyType:           "custom",
-					Status:                 "Filled",
-					AcceptOtherQuoteStatus: true,
-					DeskCode:               "1nu9d1",
-					CreatedAt:              types.Time(time.UnixMilli(1791008100512)),
-					UpdatedAt:              types.Time(time.UnixMilli(1791008130301)),
-					Legs: []RFQLeg{
-						{Category: "option", Symbol: "BTC-25DEC26-100000-C", Side: "Buy", Quantity: 10},
-					},
-					Hedge: []RFQHedgeLeg{
-						{
-							Category: "linear",
-							Symbol:   "BTCUSDT",
-							Side:     "Sell",
-							Quantity: 4.6,
-							Price:    121500,
-						},
-					},
-				},
+				rfq,
 				{
 					RFQID: "1791008090883736854420161904593980",
 					Counterparties: []string{
@@ -509,32 +553,7 @@ func TestGetRFQs(t *testing.T) {
 	if mockTests && !e.HTTPRecording {
 		exp := &RFQsResponse{
 			List: []RFQ{
-				{
-					RFQID:     "1791008100511241492396882271696580",
-					RFQLinkID: "rfq-gct-001",
-					Counterparties: []string{
-						"SPMAKERTEST",
-					},
-					ExpiresAt:              types.Time(time.UnixMilli(1791008700512)),
-					StrategyType:           "custom",
-					Status:                 "Filled",
-					AcceptOtherQuoteStatus: true,
-					DeskCode:               "1nu9d1",
-					CreatedAt:              types.Time(time.UnixMilli(1791008100512)),
-					UpdatedAt:              types.Time(time.UnixMilli(1791008130301)),
-					Legs: []RFQLeg{
-						{Category: "option", Symbol: "BTC-25DEC26-100000-C", Side: "Buy", Quantity: 10},
-					},
-					Hedge: []RFQHedgeLeg{
-						{
-							Category: "linear",
-							Symbol:   "BTCUSDT",
-							Side:     "Sell",
-							Quantity: 4.6,
-							Price:    121500,
-						},
-					},
-				},
+				rfq,
 			},
 		}
 		assert.Equal(t, exp, result, "GetRFQs should decode every field of case 2")
@@ -551,94 +570,95 @@ func TestGetRFQDetails(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetRFQDetails(t.Context(), &RFQDetailsRequest{TraderType: "request", StartTime: rfqTestStart, EndTime: rfqTestEnd, Limit: 2, Cursor: rfqTestCursor})
 	require.NoError(t, err, "GetRFQDetails must not error")
+	filled := RFQDetail{
+		RFQID:     "1791008100511241492396882271696580",
+		RFQLinkID: "rfq-gct-001",
+		Counterparties: []string{
+			"SPMAKERTEST",
+		},
+		ExpiresAt:              types.Time(time.UnixMilli(1791008700512)),
+		StrategyType:           "custom",
+		Status:                 "Filled",
+		AcceptOtherQuoteStatus: true,
+		ExecutedQuoteID:        "1791008120130044334361923221559805",
+		ExecutedQuoteSide:      "Buy",
+		DeskCode:               "1nu9d1",
+		CreatedAt:              types.Time(time.UnixMilli(1791008100512)),
+		UpdatedAt:              types.Time(time.UnixMilli(1791008130301)),
+		Legs: []RFQLeg{
+			{Category: "option", Symbol: "BTC-25DEC26-100000-C", Side: "Buy", Quantity: 10},
+		},
+		Hedge: []RFQHedgeLeg{
+			{
+				Category: "linear",
+				Symbol:   "BTCUSDT",
+				Side:     "Sell",
+				Quantity: 4.6,
+				Price:    121500,
+			},
+		},
+		QuoteList: []RFQDetailQuote{
+			{
+				QuoteID:   "1791008120130044334361923221559805",
+				DeskCode:  "SPMAKERTEST",
+				Status:    "Filled",
+				CreatedAt: types.Time(time.UnixMilli(1791008120126)),
+				UpdatedAt: types.Time(time.UnixMilli(1791008130301)),
+				ExpiresAt: types.Time(time.UnixMilli(1791008180126)),
+				QuoteBuyList: []RFQQuoteLeg{
+					{Category: "option", Symbol: "BTC-25DEC26-100000-C", Price: 1250.5, Quantity: 10},
+					{
+						Category: "linear",
+						Symbol:   "BTCUSDT",
+						Price:    121500,
+						Quantity: 4.6,
+						IsHedge:  true,
+					},
+				},
+				QuoteSellList: []RFQQuoteLeg{
+					{Category: "option", Symbol: "BTC-25DEC26-100000-C", Price: 1260, Quantity: 10},
+					{
+						Category: "linear",
+						Symbol:   "BTCUSDT",
+						Price:    121400,
+						Quantity: 4.6,
+						IsHedge:  true,
+					},
+				},
+			},
+			{
+				QuoteID:   "1791008118083427576602342578477746",
+				Anonymous: true,
+				Status:    "Canceled",
+				CreatedAt: types.Time(time.UnixMilli(1791008118080)),
+				UpdatedAt: types.Time(time.UnixMilli(1791008121635)),
+				ExpiresAt: types.Time(time.UnixMilli(1791008178080)),
+				QuoteBuyList: []RFQQuoteLeg{
+					{Category: "option", Symbol: "BTC-25DEC26-100000-C", Price: 1249, Quantity: 10},
+				},
+				QuoteSellList: []RFQQuoteLeg{},
+			},
+		},
+		TradeLegs: []RFQDetailTradeLeg{
+			{
+				Category:     "option",
+				OrderID:      "64fe4108-555e-4361-ae2d-3a8d0c292859",
+				Symbol:       "BTC-25DEC26-100000-C",
+				Side:         "Buy",
+				Price:        1250.5,
+				Quantity:     10,
+				MarkPrice:    121480.2,
+				ExecutionFee: 7.5,
+				ExtraFees:    "[{\"feeCoin\":\"USDT\",\"feeType\":\"GST\",\"subFeeType\":\"IND_GST\",\"feeRate\":\"0.0000675\",\"fee\":\"0.000506\"}]",
+				ExecutionID:  "42b8be1e-36cf-4aba-bb75-4602cc11df37",
+			},
+		},
+	}
 	if mockTests && !e.HTTPRecording {
 		exp := &RFQDetailsResponse{
 			Cursor: "page_token%3D14913%26last_time%3D1791008090885000000%26",
 			List: []RFQDetail{
-				{
-					RFQID:     "1791008100511241492396882271696580",
-					RFQLinkID: "rfq-gct-001",
-					Counterparties: []string{
-						"SPMAKERTEST",
-					},
-					ExpiresAt:              types.Time(time.UnixMilli(1791008700512)),
-					StrategyType:           "custom",
-					Status:                 "Filled",
-					AcceptOtherQuoteStatus: true,
-					ExecutedQuoteID:        "1791008120130044334361923221559805",
-					ExecutedQuoteSide:      "Buy",
-					DeskCode:               "1nu9d1",
-					CreatedAt:              types.Time(time.UnixMilli(1791008100512)),
-					UpdatedAt:              types.Time(time.UnixMilli(1791008130301)),
-					Legs: []RFQLeg{
-						{Category: "option", Symbol: "BTC-25DEC26-100000-C", Side: "Buy", Quantity: 10},
-					},
-					Hedge: []RFQHedgeLeg{
-						{
-							Category: "linear",
-							Symbol:   "BTCUSDT",
-							Side:     "Sell",
-							Quantity: 4.6,
-							Price:    121500,
-						},
-					},
-					QuoteList: []RFQDetailQuote{
-						{
-							QuoteID:   "1791008120130044334361923221559805",
-							DeskCode:  "SPMAKERTEST",
-							Status:    "Filled",
-							CreatedAt: types.Time(time.UnixMilli(1791008120126)),
-							UpdatedAt: types.Time(time.UnixMilli(1791008130301)),
-							ExpiresAt: types.Time(time.UnixMilli(1791008180126)),
-							QuoteBuyList: []RFQQuoteLeg{
-								{Category: "option", Symbol: "BTC-25DEC26-100000-C", Price: 1250.5, Quantity: 10},
-								{
-									Category: "linear",
-									Symbol:   "BTCUSDT",
-									Price:    121500,
-									Quantity: 4.6,
-									IsHedge:  true,
-								},
-							},
-							QuoteSellList: []RFQQuoteLeg{
-								{Category: "option", Symbol: "BTC-25DEC26-100000-C", Price: 1260, Quantity: 10},
-								{
-									Category: "linear",
-									Symbol:   "BTCUSDT",
-									Price:    121400,
-									Quantity: 4.6,
-									IsHedge:  true,
-								},
-							},
-						},
-						{
-							QuoteID:   "1791008118083427576602342578477746",
-							Anonymous: true,
-							Status:    "Canceled",
-							CreatedAt: types.Time(time.UnixMilli(1791008118080)),
-							UpdatedAt: types.Time(time.UnixMilli(1791008121635)),
-							ExpiresAt: types.Time(time.UnixMilli(1791008178080)),
-							QuoteBuyList: []RFQQuoteLeg{
-								{Category: "option", Symbol: "BTC-25DEC26-100000-C", Price: 1249, Quantity: 10},
-							},
-							QuoteSellList: []RFQQuoteLeg{},
-						},
-					},
-					TradeLegs: []RFQDetailTradeLeg{
-						{
-							Category:     "option",
-							OrderID:      "64fe4108-555e-4361-ae2d-3a8d0c292859",
-							Symbol:       "BTC-25DEC26-100000-C",
-							Side:         "Buy",
-							Price:        1250.5,
-							Quantity:     10,
-							MarkPrice:    121480.2,
-							ExecutionFee: 7.5,
-							ExtraFees:    "[{\"feeCoin\":\"USDT\",\"feeType\":\"GST\",\"subFeeType\":\"IND_GST\",\"feeRate\":\"0.0000675\",\"fee\":\"0.000506\"}]",
-							ExecutionID:  "42b8be1e-36cf-4aba-bb75-4602cc11df37",
-						},
-					},
-				},
+				filled,
 				{
 					RFQID: "1791008090883736854420161904593980",
 					Counterparties: []string{
@@ -681,90 +701,7 @@ func TestGetRFQDetails(t *testing.T) {
 	if mockTests && !e.HTTPRecording {
 		exp := &RFQDetailsResponse{
 			List: []RFQDetail{
-				{
-					RFQID:     "1791008100511241492396882271696580",
-					RFQLinkID: "rfq-gct-001",
-					Counterparties: []string{
-						"SPMAKERTEST",
-					},
-					ExpiresAt:              types.Time(time.UnixMilli(1791008700512)),
-					StrategyType:           "custom",
-					Status:                 "Filled",
-					AcceptOtherQuoteStatus: true,
-					ExecutedQuoteID:        "1791008120130044334361923221559805",
-					ExecutedQuoteSide:      "Buy",
-					DeskCode:               "1nu9d1",
-					CreatedAt:              types.Time(time.UnixMilli(1791008100512)),
-					UpdatedAt:              types.Time(time.UnixMilli(1791008130301)),
-					Legs: []RFQLeg{
-						{Category: "option", Symbol: "BTC-25DEC26-100000-C", Side: "Buy", Quantity: 10},
-					},
-					Hedge: []RFQHedgeLeg{
-						{
-							Category: "linear",
-							Symbol:   "BTCUSDT",
-							Side:     "Sell",
-							Quantity: 4.6,
-							Price:    121500,
-						},
-					},
-					QuoteList: []RFQDetailQuote{
-						{
-							QuoteID:   "1791008120130044334361923221559805",
-							DeskCode:  "SPMAKERTEST",
-							Status:    "Filled",
-							CreatedAt: types.Time(time.UnixMilli(1791008120126)),
-							UpdatedAt: types.Time(time.UnixMilli(1791008130301)),
-							ExpiresAt: types.Time(time.UnixMilli(1791008180126)),
-							QuoteBuyList: []RFQQuoteLeg{
-								{Category: "option", Symbol: "BTC-25DEC26-100000-C", Price: 1250.5, Quantity: 10},
-								{
-									Category: "linear",
-									Symbol:   "BTCUSDT",
-									Price:    121500,
-									Quantity: 4.6,
-									IsHedge:  true,
-								},
-							},
-							QuoteSellList: []RFQQuoteLeg{
-								{Category: "option", Symbol: "BTC-25DEC26-100000-C", Price: 1260, Quantity: 10},
-								{
-									Category: "linear",
-									Symbol:   "BTCUSDT",
-									Price:    121400,
-									Quantity: 4.6,
-									IsHedge:  true,
-								},
-							},
-						},
-						{
-							QuoteID:   "1791008118083427576602342578477746",
-							Anonymous: true,
-							Status:    "Canceled",
-							CreatedAt: types.Time(time.UnixMilli(1791008118080)),
-							UpdatedAt: types.Time(time.UnixMilli(1791008121635)),
-							ExpiresAt: types.Time(time.UnixMilli(1791008178080)),
-							QuoteBuyList: []RFQQuoteLeg{
-								{Category: "option", Symbol: "BTC-25DEC26-100000-C", Price: 1249, Quantity: 10},
-							},
-							QuoteSellList: []RFQQuoteLeg{},
-						},
-					},
-					TradeLegs: []RFQDetailTradeLeg{
-						{
-							Category:     "option",
-							OrderID:      "64fe4108-555e-4361-ae2d-3a8d0c292859",
-							Symbol:       "BTC-25DEC26-100000-C",
-							Side:         "Buy",
-							Price:        1250.5,
-							Quantity:     10,
-							MarkPrice:    121480.2,
-							ExecutionFee: 7.5,
-							ExtraFees:    "[{\"feeCoin\":\"USDT\",\"feeType\":\"GST\",\"subFeeType\":\"IND_GST\",\"feeRate\":\"0.0000675\",\"fee\":\"0.000506\"}]",
-							ExecutionID:  "42b8be1e-36cf-4aba-bb75-4602cc11df37",
-						},
-					},
-				},
+				filled,
 			},
 		}
 		assert.Equal(t, exp, result, "GetRFQDetails should decode every field of case 2")
@@ -960,36 +897,37 @@ func TestGetRFQTradeHistory(t *testing.T) {
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetRFQTradeHistory(t.Context(), &RFQTradeHistoryRequest{TraderType: "request", Limit: 2, Cursor: rfqTestCursor})
 	require.NoError(t, err, "GetRFQTradeHistory must not error")
+	rfqTrade := RFQTrade{
+		RFQID:         "1791008100511241492396882271696580",
+		RFQLinkID:     "rfq-gct-001",
+		QuoteID:       "1791008120130044334361923221559805",
+		QuoteLinkID:   "quote-gct-001",
+		QuoteSide:     "Buy",
+		StrategyType:  "custom",
+		Status:        "Filled",
+		RFQDeskCode:   "1nu9d1",
+		QuoteDeskCode: "SPMAKERTEST",
+		CreatedAt:     types.Time(time.UnixMilli(1791008130177)),
+		UpdatedAt:     types.Time(time.UnixMilli(1791008130301)),
+		Legs: []RFQTradeLeg{
+			{
+				Category:     "option",
+				OrderID:      "64fe4108-555e-4361-ae2d-3a8d0c292859",
+				Symbol:       "BTC-25DEC26-100000-C",
+				Side:         "Buy",
+				Price:        1250.5,
+				Quantity:     10,
+				MarkPrice:    121480.2,
+				ExecutionFee: 7.5,
+				ExecutionID:  "42b8be1e-36cf-4aba-bb75-4602cc11df37",
+			},
+		},
+	}
 	if mockTests && !e.HTTPRecording {
 		exp := &RFQTradeHistoryResponse{
 			Cursor: "page_token%3D981%26last_time%3D1791008090885000000%26",
 			List: []RFQTrade{
-				{
-					RFQID:         "1791008100511241492396882271696580",
-					RFQLinkID:     "rfq-gct-001",
-					QuoteID:       "1791008120130044334361923221559805",
-					QuoteLinkID:   "quote-gct-001",
-					QuoteSide:     "Buy",
-					StrategyType:  "custom",
-					Status:        "Filled",
-					RFQDeskCode:   "1nu9d1",
-					QuoteDeskCode: "SPMAKERTEST",
-					CreatedAt:     types.Time(time.UnixMilli(1791008130177)),
-					UpdatedAt:     types.Time(time.UnixMilli(1791008130301)),
-					Legs: []RFQTradeLeg{
-						{
-							Category:     "option",
-							OrderID:      "64fe4108-555e-4361-ae2d-3a8d0c292859",
-							Symbol:       "BTC-25DEC26-100000-C",
-							Side:         "Buy",
-							Price:        1250.5,
-							Quantity:     10,
-							MarkPrice:    121480.2,
-							ExecutionFee: 7.5,
-							ExecutionID:  "42b8be1e-36cf-4aba-bb75-4602cc11df37",
-						},
-					},
-				},
+				rfqTrade,
 				{
 					RFQID:         "1791008090883736854420161904593980",
 					QuoteID:       "1791008095586174663206671159484665",
@@ -1033,36 +971,36 @@ func TestGetRFQTradeHistory(t *testing.T) {
 	if mockTests && !e.HTTPRecording {
 		exp := &RFQTradeHistoryResponse{
 			List: []RFQTrade{
-				{
-					RFQID:         "1791008100511241492396882271696580",
-					RFQLinkID:     "rfq-gct-001",
-					QuoteID:       "1791008120130044334361923221559805",
-					QuoteLinkID:   "quote-gct-001",
-					QuoteSide:     "Buy",
-					StrategyType:  "custom",
-					Status:        "Filled",
-					RFQDeskCode:   "1nu9d1",
-					QuoteDeskCode: "SPMAKERTEST",
-					CreatedAt:     types.Time(time.UnixMilli(1791008130177)),
-					UpdatedAt:     types.Time(time.UnixMilli(1791008130301)),
-					Legs: []RFQTradeLeg{
-						{
-							Category:     "option",
-							OrderID:      "64fe4108-555e-4361-ae2d-3a8d0c292859",
-							Symbol:       "BTC-25DEC26-100000-C",
-							Side:         "Buy",
-							Price:        1250.5,
-							Quantity:     10,
-							MarkPrice:    121480.2,
-							ExecutionFee: 7.5,
-							ExecutionID:  "42b8be1e-36cf-4aba-bb75-4602cc11df37",
-						},
-					},
-				},
+				rfqTrade,
 			},
 		}
 		assert.Equal(t, exp, result, "GetRFQTradeHistory should decode every field of case 2")
 	}
+}
+
+var rfqPublicTrade = RFQPublicTrade{
+	RFQID:        "1791008100511241492396882271696580",
+	StrategyType: "custom",
+	CreatedAt:    types.Time(time.UnixMilli(1791008130177)),
+	UpdatedAt:    types.Time(time.UnixMilli(1791008130301)),
+	Legs: []RFQPublicTradeLeg{
+		{
+			Category:  "option",
+			Symbol:    "BTC-25DEC26-100000-C",
+			Side:      "Buy",
+			Price:     1250.5,
+			Quantity:  10,
+			MarkPrice: 121480.2,
+		},
+		{
+			Category:  "linear",
+			Symbol:    "BTCUSDT",
+			Side:      "Sell",
+			Price:     121500,
+			Quantity:  4.6,
+			MarkPrice: 121475.33,
+		},
+	},
 }
 
 func TestGetRFQPublicTrades(t *testing.T) {
@@ -1079,30 +1017,7 @@ func TestGetRFQPublicTrades(t *testing.T) {
 		exp := &RFQPublicTradesResponse{
 			Cursor: "page_token%3D14912%26last_time%3D1791008130301000000%26",
 			List: []RFQPublicTrade{
-				{
-					RFQID:        "1791008100511241492396882271696580",
-					StrategyType: "custom",
-					CreatedAt:    types.Time(time.UnixMilli(1791008130177)),
-					UpdatedAt:    types.Time(time.UnixMilli(1791008130301)),
-					Legs: []RFQPublicTradeLeg{
-						{
-							Category:  "option",
-							Symbol:    "BTC-25DEC26-100000-C",
-							Side:      "Buy",
-							Price:     1250.5,
-							Quantity:  10,
-							MarkPrice: 121480.2,
-						},
-						{
-							Category:  "linear",
-							Symbol:    "BTCUSDT",
-							Side:      "Sell",
-							Price:     121500,
-							Quantity:  4.6,
-							MarkPrice: 121475.33,
-						},
-					},
-				},
+				rfqPublicTrade,
 				{
 					RFQID:        "1791002080435210075162963643082323",
 					StrategyType: "custom",

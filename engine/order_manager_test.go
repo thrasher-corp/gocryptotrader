@@ -645,6 +645,44 @@ func TestCancelAllOrders(t *testing.T) {
 	}
 }
 
+func Test_cancelAllOrders(t *testing.T) {
+	t.Parallel()
+	em := NewExchangeManager()
+	m, err := SetupOrderManager(em, &CommunicationManager{}, &sync.WaitGroup{}, &config.OrderManager{})
+	require.NoError(t, err, "SetupOrderManager must not error")
+	comms := &testCommsManager{}
+	m.orderStore.commsManager = comms
+	exchanges := make([]exchange.IBotExchange, 2)
+	for i, name := range []string{testExchange, "Bybit"} {
+		exch, err := em.NewExchangeByName(name)
+		require.NoError(t, err, "NewExchangeByName must not error")
+		exch.SetDefaults()
+		exchanges[i] = omfExchange{IBotExchange: exch}
+		require.NoError(t, em.Add(exchanges[i]), "Add must not error")
+		require.NoError(t, m.orderStore.add(&order.Detail{Exchange: name, Status: order.New}), "add must not error")
+		for _, status := range []order.Status{order.Filled, order.Rejected, order.UnknownStatus, order.New} {
+			require.NoError(t, m.orderStore.add(&order.Detail{Exchange: name, OrderID: status.String(), Status: status}), "add must not error")
+		}
+	}
+	m.cancelAllOrders(t.Context(), exchanges, false)
+	cancelled := make([]string, len(comms.events))
+	for i := range comms.events {
+		cancelled[i] = comms.events[i].Message
+	}
+	assert.Equal(t, []string{
+		"order id is empty",
+		"Exchange " + testExchange + " order ID=UNKNOWN cancelled.",
+		"Exchange " + testExchange + " order ID=NEW cancelled.",
+		"order id is empty",
+		"Exchange Bybit order ID=UNKNOWN cancelled.",
+		"Exchange Bybit order ID=NEW cancelled.",
+		"Exchange " + testExchange + " order ID=FILLED cancelled.",
+		"Exchange " + testExchange + " order ID=REJECTED cancelled.",
+		"Exchange Bybit order ID=FILLED cancelled.",
+		"Exchange Bybit order ID=REJECTED cancelled.",
+	}, cancelled, "cancelAllOrders should cancel every order that may be open before a finished one, and go on after a failure")
+}
+
 func TestOrderManagerGracefulShutdownUsesBoundedContextWhenRuntimeCancelled(t *testing.T) {
 	var wg sync.WaitGroup
 	em := NewExchangeManager()

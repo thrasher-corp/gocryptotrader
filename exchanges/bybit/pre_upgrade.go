@@ -51,12 +51,7 @@ func (e *Exchange) GetPreUpgradeOrderHistory(ctx context.Context, req *PreUpgrad
 	if !req.EndTime.IsZero() {
 		params.Set("endTime", strconv.FormatInt(req.EndTime.UnixMilli(), 10))
 	}
-	if req.Limit != 0 {
-		params.Set("limit", strconv.FormatUint(req.Limit, 10))
-	}
-	if req.Cursor != "" {
-		params.Set("cursor", req.Cursor)
-	}
+	setPage(params, req.Cursor, req.Limit)
 	var resp *PreUpgradeOrderHistoryResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/v5/pre-upgrade/order/history", params, nil, &resp, defaultEPL)
 }
@@ -69,9 +64,6 @@ func (e *Exchange) GetPreUpgradeTradeHistory(ctx context.Context, req *PreUpgrad
 	}
 	if req.Category == "" {
 		return nil, errCategoryNotSet
-	}
-	if err := common.StartEndTimeCheckSkipZero(req.StartTime, req.EndTime); err != nil {
-		return nil, err
 	}
 	params := url.Values{}
 	params.Set("category", req.Category)
@@ -90,18 +82,10 @@ func (e *Exchange) GetPreUpgradeTradeHistory(ctx context.Context, req *PreUpgrad
 	if req.ExecutionType != "" {
 		params.Set("execType", req.ExecutionType)
 	}
-	if !req.StartTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(req.StartTime.UnixMilli(), 10))
+	if err := setTimeWindow(params, req.StartTime, req.EndTime); err != nil {
+		return nil, err
 	}
-	if !req.EndTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(req.EndTime.UnixMilli(), 10))
-	}
-	if req.Limit != 0 {
-		params.Set("limit", strconv.FormatUint(req.Limit, 10))
-	}
-	if req.Cursor != "" {
-		params.Set("cursor", req.Cursor)
-	}
+	setPage(params, req.Cursor, req.Limit)
 	var resp *PreUpgradeTradeHistoryResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/v5/pre-upgrade/execution/list", params, nil, &resp, defaultEPL)
 }
@@ -118,24 +102,13 @@ func (e *Exchange) GetPreUpgradeClosedPNL(ctx context.Context, req *PreUpgradeCl
 	if req.Symbol == "" {
 		return nil, errSymbolMissing
 	}
-	if err := common.StartEndTimeCheckSkipZero(req.StartTime, req.EndTime); err != nil {
-		return nil, err
-	}
 	params := url.Values{}
 	params.Set("category", req.Category)
 	params.Set("symbol", req.Symbol)
-	if !req.StartTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(req.StartTime.UnixMilli(), 10))
+	if err := setTimeWindow(params, req.StartTime, req.EndTime); err != nil {
+		return nil, err
 	}
-	if !req.EndTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(req.EndTime.UnixMilli(), 10))
-	}
-	if req.Limit != 0 {
-		params.Set("limit", strconv.FormatUint(req.Limit, 10))
-	}
-	if req.Cursor != "" {
-		params.Set("cursor", req.Cursor)
-	}
+	setPage(params, req.Cursor, req.Limit)
 	var resp *PreUpgradeClosedPNLResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/v5/pre-upgrade/position/closed-pnl", params, nil, &resp, defaultEPL)
 }
@@ -149,9 +122,6 @@ func (e *Exchange) GetPreUpgradeTransactionLog(ctx context.Context, req *PreUpgr
 	if req.Category == "" {
 		return nil, errCategoryNotSet
 	}
-	if err := common.StartEndTimeCheckSkipZero(req.StartTime, req.EndTime); err != nil {
-		return nil, err
-	}
 	params := url.Values{}
 	params.Set("category", req.Category)
 	if !req.BaseCoin.IsEmpty() {
@@ -160,18 +130,10 @@ func (e *Exchange) GetPreUpgradeTransactionLog(ctx context.Context, req *PreUpgr
 	if req.Type != "" {
 		params.Set("type", req.Type)
 	}
-	if !req.StartTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(req.StartTime.UnixMilli(), 10))
+	if err := setTimeWindow(params, req.StartTime, req.EndTime); err != nil {
+		return nil, err
 	}
-	if !req.EndTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(req.EndTime.UnixMilli(), 10))
-	}
-	if req.Limit != 0 {
-		params.Set("limit", strconv.FormatUint(req.Limit, 10))
-	}
-	if req.Cursor != "" {
-		params.Set("cursor", req.Cursor)
-	}
+	setPage(params, req.Cursor, req.Limit)
 	var resp *PreUpgradeTransactionLogResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/v5/pre-upgrade/account/transaction-log", params, nil, &resp, defaultEPL)
 }
@@ -193,12 +155,7 @@ func (e *Exchange) GetPreUpgradeOptionDeliveryRecord(ctx context.Context, req *P
 	if !req.ExpiryDate.IsZero() {
 		params.Set("expDate", expiryDate(req.ExpiryDate))
 	}
-	if req.Limit != 0 {
-		params.Set("limit", strconv.FormatUint(req.Limit, 10))
-	}
-	if req.Cursor != "" {
-		params.Set("cursor", req.Cursor)
-	}
+	setPage(params, req.Cursor, req.Limit)
 	var resp *PreUpgradeDeliveryRecordResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/v5/pre-upgrade/asset/delivery-record", params, nil, &resp, defaultEPL)
 }
@@ -217,12 +174,7 @@ func (e *Exchange) GetPreUpgradeUSDCSessionSettlement(ctx context.Context, req *
 	if req.Symbol != "" {
 		params.Set("symbol", req.Symbol)
 	}
-	if req.Limit != 0 {
-		params.Set("limit", strconv.FormatUint(req.Limit, 10))
-	}
-	if req.Cursor != "" {
-		params.Set("cursor", req.Cursor)
-	}
+	setPage(params, req.Cursor, req.Limit)
 	var resp *PreUpgradeSessionSettlementResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/v5/pre-upgrade/asset/settlement-record", params, nil, &resp, defaultEPL)
 }

@@ -75,9 +75,6 @@ func (e *Exchange) GetSmallBalanceExchangeHistory(ctx context.Context, arg *Smal
 	if err := common.NilGuard(arg); err != nil {
 		return nil, err
 	}
-	if err := common.StartEndTimeCheckSkipZero(arg.StartTime, arg.EndTime); err != nil {
-		return nil, err
-	}
 	params := url.Values{}
 	if arg.AccountType != "" {
 		params.Set("accountType", arg.AccountType)
@@ -85,11 +82,8 @@ func (e *Exchange) GetSmallBalanceExchangeHistory(ctx context.Context, arg *Smal
 	if arg.QuoteID != "" {
 		params.Set("quoteId", arg.QuoteID)
 	}
-	if !arg.StartTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(arg.StartTime.UnixMilli(), 10))
-	}
-	if !arg.EndTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(arg.EndTime.UnixMilli(), 10))
+	if err := setTimeWindow(params, arg.StartTime, arg.EndTime); err != nil {
+		return nil, err
 	}
 	if arg.Cursor > 0 {
 		params.Set("cursor", strconv.FormatUint(arg.Cursor, 10))

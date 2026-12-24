@@ -90,7 +90,12 @@ func TestWebsocketHandleAuthenticatedData(t *testing.T) {
 		err := ex.wsHandleAuthenticatedData(ctx, conn, []byte(`{"req_id":"test","op":"pong","args":["1675418560633"],"conn_id":"cfcb4ocsvfriu23r3er0-1b"}`))
 		require.NoError(t, err, "wsHandleAuthenticatedData must handle a pong")
 	})
-	for _, topic := range []string{"position", "execution", "execution.fast", "order", "wallet", "greeks", "strategy", "fiat.compliance.appeal"} {
+	t.Run("a reply no request awaits", func(t *testing.T) {
+		t.Parallel()
+		err := ex.wsHandleAuthenticatedData(ctx, conn, []byte(`{"success":true,"ret_msg":"","op":"subscribe","conn_id":"cfcb4ocsvfriu23r3er0-1b","req_id":"test"}`))
+		require.ErrorIs(t, err, websocket.ErrSignatureNotMatched, "wsHandleAuthenticatedData must report a reply that no request awaits")
+	})
+	for _, topic := range []string{"position", "execution", "execution.fast", "order", "wallet", "greeks", "strategy", "fiat.compliance.appeal", ChannelRFQQuotes, ChannelEventPosition} {
 		t.Run("an undecodable "+topic+" push", func(t *testing.T) {
 			t.Parallel()
 			err := ex.wsHandleAuthenticatedData(ctx, conn, []byte(`{"topic":"`+topic+`","data":"bad"}`))
@@ -140,6 +145,7 @@ func TestWebsocketProcessPosition(t *testing.T) {
 			{name: "sell", expectedStatus: order.Open, expectedDirection: order.Short, expectedOpeningDate: time.UnixMilli(1786983352599)},
 			{name: "buy", replacements: []string{`"side":"Sell"`, `"side":"Buy"`}, expectedStatus: order.Open, expectedDirection: order.Long, expectedOpeningDate: time.UnixMilli(1786983352599)},
 			{name: "flat", replacements: []string{`"side":"Sell"`, `"side":""`, `"size":"883"`, `"size":"0"`}, expectedStatus: order.Closed, expectedDirection: order.UnknownSide, expectedCloseDate: time.UnixMilli(1787197420648), expectedOpeningDate: time.UnixMilli(1786983352599)},
+			{name: "flat with a side", replacements: []string{`"size":"883"`, `"size":"0"`}, expectedStatus: order.Closed, expectedDirection: order.Short, expectedCloseDate: time.UnixMilli(1787197420648), expectedOpeningDate: time.UnixMilli(1786983352599)},
 			{name: "closed long hedge leg", replacements: []string{`"positionIdx":0`, `"positionIdx":1`, `"side":"Sell"`, `"side":""`, `"size":"883"`, `"size":"0"`}, expectedStatus: order.Closed, expectedDirection: order.Long, expectedCloseDate: time.UnixMilli(1787197420648), expectedOpeningDate: time.UnixMilli(1786983352599)},
 			{name: "closed short hedge leg", replacements: []string{`"positionIdx":0`, `"positionIdx":2`, `"side":"Sell"`, `"side":""`, `"size":"883"`, `"size":"0"`}, expectedStatus: order.Closed, expectedDirection: order.Short, expectedCloseDate: time.UnixMilli(1787197420648), expectedOpeningDate: time.UnixMilli(1786983352599)},
 			{name: "liquidating", replacements: []string{`"positionStatus":"Normal"`, `"positionStatus":"Liq"`}, expectedStatus: order.Open, expectedRiskStatus: order.Liquidated, expectedDirection: order.Short, expectedOpeningDate: time.UnixMilli(1786983352599)},
@@ -179,6 +185,8 @@ func TestWebsocketProcessPosition(t *testing.T) {
 		require.ErrorIs(t, err, order.ErrPositionSideUnsupported, "wsProcessPosition must reject a non-directional position side")
 		err = ex.wsProcessPosition(t.Context(), []byte(strings.Replace(payload, `"side":"Sell"`, `"side":"Hold"`, 1)))
 		require.ErrorIs(t, err, order.ErrSideIsInvalid, "wsProcessPosition must reject an unknown position side")
+		err = ex.wsProcessPosition(t.Context(), []byte(strings.Replace(payload, `"side":"Sell"`, `"side":""`, 1)))
+		require.ErrorIs(t, err, order.ErrSideIsInvalid, "wsProcessPosition must reject an open position without a side")
 		err = ex.wsProcessPosition(t.Context(), []byte(strings.Replace(payload, `"symbol":"BBUSDT"`, `"symbol":"ZZZQUSDT"`, 1)))
 		require.ErrorIs(t, err, currency.ErrPairNotFound, "wsProcessPosition must reject an unknown pair")
 		err = ex.wsProcessPosition(t.Context(), []byte(strings.NewReplacer(`"category":"linear"`, `"category":"spot"`, `"symbol":"BBUSDT"`, `"symbol":"BTCUSDT"`).Replace(payload)))
@@ -212,10 +220,9 @@ func TestWebsocketProcessPosition(t *testing.T) {
 		require.ErrorIs(t, err, currency.ErrPairNotFound, "wsProcessPosition must report a position whose symbol is not an available pair")
 		require.ErrorIs(t, err, order.ErrSideIsInvalid, "wsProcessPosition must report every position it cannot read")
 		require.ErrorIs(t, err, asset.ErrNotSupported, "wsProcessPosition must report a position without a collateral currency")
-		assert.ErrorContains(t, err, "linear BTCUSDT-26SEP25 position index 0", "error should identify the position of the unknown pair")
-		assert.ErrorContains(t, err, "linear BBUSDT position index 1", "error should identify the position of the unknown side")
-		assert.ErrorContains(t, err, "spot BTCUSDT position index 2", "error should identify the position without a collateral currency")
-		assert.ErrorContains(t, err, "linear BBUSDT position index 2", "error should identify the position that cannot be decoded")
+		for _, unread := range []string{"linear BTCUSDT-26SEP25 position index 0", "linear BBUSDT position index 1", "spot BTCUSDT position index 2", "linear BBUSDT position index 2"} {
+			assert.Equalf(t, 1, strings.Count(err.Error(), unread), "error should name %s once", unread)
+		}
 		assert.Equal(t, exp, relayed(ex), "wsProcessPosition should relay the push's other positions")
 
 		errBufferFull := fillDataHandler(t, ex)
@@ -1349,10 +1356,15 @@ func TestWebsocketProcessOrder(t *testing.T) { //nolint:tparallel // Subtests sh
 	require.ErrorIs(t, err, order.ErrUnrecognisedOrderType, "wsProcessOrder must report an order of an unknown type")
 	require.ErrorIs(t, err, order.ErrInvalidTimeInForce, "wsProcessOrder must report an order of an unknown time in force")
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "wsProcessOrder must report an order whose fees name no coin")
-	assert.ErrorContains(t, err, "linear BTCUSDT-26SEP25 order 0f6c8a52-3e1d-4b7a-9c25-6d8e1f4a7b30", "error should identify the order of the unknown pair")
-	assert.ErrorContains(t, err, "spot BTCUSDT order 2290000000123456790", "error should identify the order of the unknown side")
-	for _, id := range []string{"6b5a4c3d-2e1f-4a0b-9c8d-7e6f5a4b3c21", "6b5a4c3d-2e1f-4a0b-9c8d-7e6f5a4b3c22", "6b5a4c3d-2e1f-4a0b-9c8d-7e6f5a4b3c23", "6b5a4c3d-2e1f-4a0b-9c8d-7e6f5a4b3c24"} {
-		assert.ErrorContainsf(t, err, "linear BTCUSDT order "+id, "error should identify order %s", id)
+	for _, unread := range []string{
+		"linear BTCUSDT-26SEP25 order 0f6c8a52-3e1d-4b7a-9c25-6d8e1f4a7b30",
+		"spot BTCUSDT order 2290000000123456790",
+		"linear BTCUSDT order 6b5a4c3d-2e1f-4a0b-9c8d-7e6f5a4b3c21",
+		"linear BTCUSDT order 6b5a4c3d-2e1f-4a0b-9c8d-7e6f5a4b3c22",
+		"linear BTCUSDT order 6b5a4c3d-2e1f-4a0b-9c8d-7e6f5a4b3c23",
+		"linear BTCUSDT order 6b5a4c3d-2e1f-4a0b-9c8d-7e6f5a4b3c24",
+	} {
+		assert.Equalf(t, 1, strings.Count(err.Error(), unread), "error should name %s once", unread)
 	}
 	assert.Equal(t, []any{[]order.Detail{linear, spot}}, relayed(ex), "wsProcessOrder should relay the push's other orders in turn")
 	require.NoError(t, ex.wsProcessOrder(t.Context(), []byte(`{"topic":"order","data":[]}`)), "wsProcessOrder must not error for a push without orders")
@@ -1706,8 +1718,11 @@ func TestWebsocketProcessWalletPushData(t *testing.T) {
 	}}
 	assert.Equal(t, exp, subAccounts, "wsHandleAuthenticatedData should store and relay each coin's wallet balance")
 
-	ex.Accounts = nil
+	errBufferFull := fillDataHandler(t, ex)
 	err := ex.wsHandleAuthenticatedData(t.Context(), nil, frames[0])
+	require.ErrorIs(t, err, errBufferFull, "wsHandleAuthenticatedData must return the data handler's error")
+	ex.Accounts = nil
+	err = ex.wsHandleAuthenticatedData(t.Context(), nil, frames[0])
 	require.ErrorIs(t, err, common.ErrNilPointer, "wsHandleAuthenticatedData must error without account storage")
 }
 

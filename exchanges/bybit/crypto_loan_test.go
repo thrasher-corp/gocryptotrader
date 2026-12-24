@@ -113,9 +113,14 @@ func TestAdjustCryptoLoanCollateralAmount(t *testing.T) {
 	require.ErrorIs(t, err, limits.ErrAmountBelowMin, "AdjustCryptoLoanCollateralAmount must reject a zero amount")
 	_, err = e.AdjustCryptoLoanCollateralAmount(t.Context(), &AdjustCryptoLoanCollateralAmountRequest{Currency: currency.BTC, Amount: 0.08})
 	require.ErrorIs(t, err, errCollateralAdjustmentDirectionRequired, "AdjustCryptoLoanCollateralAmount must reject an empty direction")
+	req := &AdjustCryptoLoanCollateralAmountRequest{Currency: currency.BTC, Amount: 0.08, Direction: "1"}
+	requireRefusal(t, func(ex *Exchange) error {
+		_, err := ex.AdjustCryptoLoanCollateralAmount(t.Context(), req)
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	result, err := e.AdjustCryptoLoanCollateralAmount(t.Context(), &AdjustCryptoLoanCollateralAmountRequest{Currency: currency.BTC, Amount: 0.08, Direction: "1"})
+	result, err := e.AdjustCryptoLoanCollateralAmount(t.Context(), req)
 	require.NoError(t, err, "AdjustCryptoLoanCollateralAmount must not error")
 	if mockTests && !e.HTTPRecording {
 		exp := &AdjustCryptoLoanCollateralAmountResponse{
@@ -282,6 +287,10 @@ func TestBorrowFlexibleLoan(t *testing.T) {
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "BorrowFlexibleLoan must reject an empty loan coin")
 	_, err = e.BorrowFlexibleLoan(t.Context(), &BorrowFlexibleLoanRequest{LoanCurrency: currency.BTC})
 	require.ErrorIs(t, err, limits.ErrAmountBelowMin, "BorrowFlexibleLoan must reject a zero loan amount")
+	testRequestBody(t, "required parameters alone", `{"loanCurrency":"BTC","loanAmount":"0.1"}`, func(ex *Exchange) error {
+		_, err := ex.BorrowFlexibleLoan(t.Context(), &BorrowFlexibleLoanRequest{LoanCurrency: currency.BTC, LoanAmount: 0.1})
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.BorrowFlexibleLoan(t.Context(), &BorrowFlexibleLoanRequest{
@@ -306,6 +315,10 @@ func TestRepayFlexibleLoan(t *testing.T) {
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "RepayFlexibleLoan must reject an empty loan coin")
 	_, err = e.RepayFlexibleLoan(t.Context(), currency.BTC, 0)
 	require.ErrorIs(t, err, limits.ErrAmountBelowMin, "RepayFlexibleLoan must reject a zero amount")
+	requireRefusal(t, func(ex *Exchange) error {
+		_, err := ex.RepayFlexibleLoan(t.Context(), currency.BTC, 0.005)
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.RepayFlexibleLoan(t.Context(), currency.BTC, 0.005)
@@ -330,13 +343,15 @@ func TestRepayFlexibleLoanWithCollateral(t *testing.T) {
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "RepayFlexibleLoanWithCollateral must reject no collateral coins")
 	err = e.RepayFlexibleLoanWithCollateral(t.Context(), &RepayFlexibleLoanWithCollateralRequest{LoanCurrency: currency.BTC, CollateralCoins: []currency.Code{currency.USDT}})
 	require.ErrorIs(t, err, limits.ErrAmountBelowMin, "RepayFlexibleLoanWithCollateral must reject a zero amount")
-
-	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	err = e.RepayFlexibleLoanWithCollateral(t.Context(), &RepayFlexibleLoanWithCollateralRequest{
+	req := &RepayFlexibleLoanWithCollateralRequest{
 		LoanCurrency:    currency.BTC,
 		CollateralCoins: []currency.Code{currency.USDT, currency.ETH},
 		Amount:          0.005,
-	})
+	}
+	requireRefusal(t, func(ex *Exchange) error { return ex.RepayFlexibleLoanWithCollateral(t.Context(), req) })
+
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+	err = e.RepayFlexibleLoanWithCollateral(t.Context(), req)
 	assert.NoError(t, err, "RepayFlexibleLoanWithCollateral should not error")
 }
 
@@ -578,6 +593,10 @@ func TestCreateFixedLoanBorrowOrder(t *testing.T) {
 	require.ErrorIs(t, err, errAnnualRateRequired, "CreateFixedLoanBorrowOrder must reject an empty annual rate")
 	_, err = e.CreateFixedLoanBorrowOrder(t.Context(), &CreateFixedLoanBorrowOrderRequest{OrderCurrency: currency.ETH, OrderAmount: 1.5, AnnualRate: 0.022})
 	require.ErrorIs(t, err, errLoanTermRequired, "CreateFixedLoanBorrowOrder must reject an empty term")
+	testRequestBody(t, "required parameters alone", `{"orderCurrency":"ETH","orderAmount":"1.5","annualRate":"0.022","term":"30"}`, func(ex *Exchange) error {
+		_, err := ex.CreateFixedLoanBorrowOrder(t.Context(), &CreateFixedLoanBorrowOrderRequest{OrderCurrency: currency.ETH, OrderAmount: 1.5, AnnualRate: 0.022, TermInDays: 30})
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CreateFixedLoanBorrowOrder(t.Context(), &CreateFixedLoanBorrowOrderRequest{
@@ -604,6 +623,10 @@ func TestRenewFixedLoanBorrowOrder(t *testing.T) {
 	t.Parallel()
 	_, err := e.RenewFixedLoanBorrowOrder(t.Context(), "", nil)
 	require.ErrorIs(t, err, errLoanIDRequired, "RenewFixedLoanBorrowOrder must reject an empty loan ID")
+	testRequestBody(t, "required parameters alone", `{"loanId":"2364"}`, func(ex *Exchange) error {
+		_, err := ex.RenewFixedLoanBorrowOrder(t.Context(), "2364", nil)
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.RenewFixedLoanBorrowOrder(t.Context(), "2364", []CryptoLoanCollateral{{Currency: currency.BTC, Amount: 0.01}})
@@ -650,6 +673,10 @@ func TestCreateFixedLoanSupplyOrder(t *testing.T) {
 	require.ErrorIs(t, err, errAnnualRateRequired, "CreateFixedLoanSupplyOrder must reject an empty annual rate")
 	_, err = e.CreateFixedLoanSupplyOrder(t.Context(), &CreateFixedLoanSupplyOrderRequest{OrderCurrency: currency.USDT, OrderAmount: 1020, AnnualRate: 0.01})
 	require.ErrorIs(t, err, errLoanTermRequired, "CreateFixedLoanSupplyOrder must reject an empty term")
+	testRequestBody(t, "required parameters alone", `{"orderCurrency":"USDT","orderAmount":"1020","annualRate":"0.01","term":"7"}`, func(ex *Exchange) error {
+		_, err := ex.CreateFixedLoanSupplyOrder(t.Context(), &CreateFixedLoanSupplyOrderRequest{OrderCurrency: currency.USDT, OrderAmount: 1020, AnnualRate: 0.01, TermInDays: 7})
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CreateFixedLoanSupplyOrder(t.Context(), &CreateFixedLoanSupplyOrderRequest{
@@ -674,6 +701,7 @@ func TestCancelFixedLoanBorrowOrder(t *testing.T) {
 	t.Parallel()
 	err := e.CancelFixedLoanBorrowOrder(t.Context(), "")
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "CancelFixedLoanBorrowOrder must reject an empty order ID")
+	requireRefusal(t, func(ex *Exchange) error { return ex.CancelFixedLoanBorrowOrder(t.Context(), "13010") })
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	assert.NoError(t, e.CancelFixedLoanBorrowOrder(t.Context(), "13010"), "CancelFixedLoanBorrowOrder should not error")
@@ -683,6 +711,9 @@ func TestCancelFixedLoanSupplyOrder(t *testing.T) {
 	t.Parallel()
 	err := e.CancelFixedLoanSupplyOrder(t.Context(), "", "0")
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "CancelFixedLoanSupplyOrder must reject an empty order ID")
+	testRequestBody(t, "required parameters alone", `{"orderId":"13564"}`, func(ex *Exchange) error {
+		return ex.CancelFixedLoanSupplyOrder(t.Context(), "13564", "")
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	assert.NoError(t, e.CancelFixedLoanSupplyOrder(t.Context(), "13564", "0"), "CancelFixedLoanSupplyOrder should not error")
@@ -950,6 +981,10 @@ func TestRepayFixedLoan(t *testing.T) {
 	t.Parallel()
 	_, err := e.RepayFixedLoan(t.Context(), "", currency.EMPTYCODE)
 	require.ErrorIs(t, err, errLoanIDOrLoanCurrencyRequired, "RepayFixedLoan must reject neither a loan ID nor a loan coin")
+	requireRefusal(t, func(ex *Exchange) error {
+		_, err := ex.RepayFixedLoan(t.Context(), "571", currency.EMPTYCODE)
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	for _, tc := range []struct {
@@ -984,14 +1019,12 @@ func TestRepayFixedLoanWithCollateral(t *testing.T) {
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "RepayFixedLoanWithCollateral must reject no collateral coins")
 	err = e.RepayFixedLoanWithCollateral(t.Context(), &RepayFixedLoanWithCollateralRequest{LoanCurrency: currency.ETH, CollateralCoins: []currency.Code{currency.BTC}})
 	require.ErrorIs(t, err, limits.ErrAmountBelowMin, "RepayFixedLoanWithCollateral must reject a zero amount")
+	testRequestBody(t, "required parameters alone", `{"loanCurrency":"ETH","collateralCoin":"BTC","amount":"0.1"}`, func(ex *Exchange) error {
+		return ex.RepayFixedLoanWithCollateral(t.Context(), &RepayFixedLoanWithCollateralRequest{LoanCurrency: currency.ETH, CollateralCoins: []currency.Code{currency.BTC}, Amount: 0.1})
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	err = e.RepayFixedLoanWithCollateral(t.Context(), &RepayFixedLoanWithCollateralRequest{
-		LoanID:          "571",
-		LoanCurrency:    currency.ETH,
-		CollateralCoins: []currency.Code{currency.BTC},
-		Amount:          0.1,
-	})
+	err = e.RepayFixedLoanWithCollateral(t.Context(), &RepayFixedLoanWithCollateralRequest{LoanID: "571", LoanCurrency: currency.ETH, CollateralCoins: []currency.Code{currency.BTC}, Amount: 0.1})
 	assert.NoError(t, err, "RepayFixedLoanWithCollateral should not error")
 }
 

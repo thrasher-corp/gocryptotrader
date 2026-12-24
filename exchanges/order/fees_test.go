@@ -491,7 +491,9 @@ func TestDetailMergeFees(t *testing.T) {
 		{name: "empty snapshot clears the fees", stored: detailWithFees(btcUSDT), update: detailWithFees(newTestFees(t)), exp: Detail{Fees: newTestFees(t)}, changed: true},
 		{name: "omitted fees keep reported fees", stored: detailWithFees(btcUSDT), update: Detail{}, exp: Detail{Fees: btcUSDT}},
 		{name: "single fee cannot change reported fees", stored: detailWithFees(btcUSDT), update: Detail{Fee: 0.3, FeeAsset: currency.USDT}, exp: Detail{Fees: btcUSDT}},
-		{name: "snapshot corrects a single fee set apart", stored: Detail{Fees: btc, Fee: 9}, update: detailWithFees(btc), exp: detailWithFees(btc), changed: true},
+		{name: "snapshot corrects a single fee set apart", stored: Detail{Fees: btc, Fee: 9, FeeAsset: currency.BTC}, update: detailWithFees(btc), exp: detailWithFees(btc), changed: true},
+		{name: "snapshot corrects a single fee's asset set apart", stored: Detail{Fees: btc, Fee: 0.001, FeeAsset: currency.ETH}, update: detailWithFees(btc), exp: detailWithFees(btc), changed: true},
+		{name: "snapshot sets a single fee left unset", stored: Detail{Fees: btc}, update: detailWithFees(btc), exp: detailWithFees(btc), changed: true},
 		{name: "positive single fee replaces a single fee", stored: Detail{Fee: 0.1}, update: Detail{Fee: 0.2}, exp: Detail{Fee: 0.2}, changed: true},
 		{name: "zero single fee keeps a single fee", stored: Detail{Fee: 0.1}, update: Detail{}, exp: Detail{Fee: 0.1}},
 		{name: "negative single fee keeps a single fee", stored: Detail{Fee: 0.1}, update: Detail{Fee: -0.05}, exp: Detail{Fee: 0.1}},
@@ -514,6 +516,7 @@ func TestTradeHistoryMergeFees(t *testing.T) {
 	t.Parallel()
 	usdt := newTestFees(t, FeeAmount{Currency: currency.USDT, Amount: 0.1})
 	usdtGT := newTestFees(t, FeeAmount{Currency: currency.NewCode("GT"), Amount: 0.01}, FeeAmount{Currency: currency.USDT, Amount: 0.1})
+	usdtMoreGT := newTestFees(t, FeeAmount{Currency: currency.NewCode("GT"), Amount: 0.02}, FeeAmount{Currency: currency.USDT, Amount: 0.1})
 	usdtFeeAsset := usdtGT.WithFeeAsset(currency.USDT)
 	for _, tc := range []struct {
 		name    string
@@ -526,10 +529,13 @@ func TestTradeHistoryMergeFees(t *testing.T) {
 		{name: "repeated snapshot with a fee asset", stored: fillWithFees(usdtFeeAsset), update: fillWithFees(usdtFeeAsset), exp: TradeHistory{Fees: usdtFeeAsset, Fee: 0.1, FeeAsset: "USDT"}},
 		{name: "snapshot replaces a single fee", stored: TradeHistory{Fee: 0.5, FeeAsset: "ETH"}, update: fillWithFees(usdt), exp: fillWithFees(usdt), changed: true},
 		{name: "second currency clears the single fee", stored: fillWithFees(usdt), update: fillWithFees(usdtGT), exp: TradeHistory{Fees: usdtGT}, changed: true},
+		{name: "new amount of one of two currencies", stored: fillWithFees(usdtGT), update: fillWithFees(usdtMoreGT), exp: TradeHistory{Fees: usdtMoreGT}, changed: true},
 		{name: "repeated snapshot", stored: fillWithFees(usdtGT), update: fillWithFees(usdtGT), exp: TradeHistory{Fees: usdtGT}},
 		{name: "omitted fees keep reported fees", stored: fillWithFees(usdt), update: TradeHistory{}, exp: fillWithFees(usdt)},
 		{name: "single fee cannot change reported fees", stored: fillWithFees(usdt), update: TradeHistory{Fee: 0.3}, exp: fillWithFees(usdt)},
-		{name: "snapshot corrects a single fee set apart", stored: TradeHistory{Fees: usdt, FeeAsset: "ETH"}, update: fillWithFees(usdt), exp: fillWithFees(usdt), changed: true},
+		{name: "snapshot corrects a single fee set apart", stored: TradeHistory{Fees: usdt, Fee: 9, FeeAsset: "USDT"}, update: fillWithFees(usdt), exp: fillWithFees(usdt), changed: true},
+		{name: "snapshot corrects a single fee's asset set apart", stored: TradeHistory{Fees: usdt, Fee: 0.1, FeeAsset: "ETH"}, update: fillWithFees(usdt), exp: fillWithFees(usdt), changed: true},
+		{name: "snapshot sets a single fee left unset", stored: TradeHistory{Fees: usdt}, update: fillWithFees(usdt), exp: fillWithFees(usdt), changed: true},
 		{name: "single fee replaces a single fee", stored: TradeHistory{Fee: 0.1}, update: TradeHistory{Fee: 0.2}, exp: TradeHistory{Fee: 0.2}, changed: true},
 		{name: "zero single fee replaces a single fee", stored: TradeHistory{Fee: 0.1}, update: TradeHistory{}, exp: TradeHistory{}, changed: true},
 		{name: "same single fee", stored: TradeHistory{Fee: 0.1}, update: TradeHistory{Fee: 0.1}, exp: TradeHistory{Fee: 0.1}},

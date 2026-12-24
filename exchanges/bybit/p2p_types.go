@@ -261,45 +261,7 @@ type P2PMyAdsResponse struct {
 
 // P2PMyAd is one of the user's advertisements
 type P2PMyAd struct {
-	ID         string        `json:"id"`
-	AccountID  string        `json:"accountId"`
-	UserID     string        `json:"userId"`
-	NickName   string        `json:"nickName"`
-	TokenID    currency.Code `json:"tokenId"`
-	TokenName  string        `json:"tokenName"`
-	CurrencyID currency.Code `json:"currencyId"`
-	// Side is 0 for a buy ad or 1 for a sell ad
-	Side uint64 `json:"side"`
-	// PriceType is 0 for a fixed price or 1 for a floating price
-	PriceType        uint64       `json:"priceType"`
-	Price            types.Number `json:"price"`
-	Premium          types.Number `json:"premium"`
-	LastQuantity     types.Number `json:"lastQuantity"`
-	Quantity         types.Number `json:"quantity"`
-	FrozenQuantity   types.Number `json:"frozenQuantity"`
-	ExecutedQuantity types.Number `json:"executedQuantity"`
-	MinAmount        types.Number `json:"minAmount"`
-	MaxAmount        types.Number `json:"maxAmount"`
-	Remark           string       `json:"remark"`
-	// Status is 10 online, 20 offline or 30 completed
-	Status                 uint64                  `json:"status"`
-	CreateDate             types.Time              `json:"createDate"`
-	Payments               []string                `json:"payments"`
-	OrderNumber            uint64                  `json:"orderNum"`
-	FinishNumber           uint64                  `json:"finishNum"`
-	RecentOrderNumber      uint64                  `json:"recentOrderNum"`
-	RecentExecuteRate      types.Number            `json:"recentExecuteRate"`
-	Fee                    types.Number            `json:"fee"`
-	IsOnline               bool                    `json:"isOnline"`
-	LastLogoutTime         types.Time              `json:"lastLogoutTime"`
-	SymbolInfo             P2PSymbolInfo           `json:"symbolInfo"`
-	TradingPreferenceSet   P2PTradingPreferenceSet `json:"tradingPreferenceSet"`
-	PaymentTerms           []P2PAdPaymentTerm      `json:"paymentTerms"`
-	Version                uint64                  `json:"version"`
-	UpdateDate             types.Time              `json:"updateDate"`
-	FeeRate                types.Number            `json:"feeRate"`
-	PaymentPeriodInMinutes uint64                  `json:"paymentPeriod"`
-	ItemType               string                  `json:"itemType"`
+	P2PMyAdDetailsResponse
 	// HiddenReason is why the ad is hidden; empty when it is not
 	HiddenReason string `json:"hiddenReason"`
 }

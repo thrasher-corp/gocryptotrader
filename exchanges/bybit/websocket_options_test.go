@@ -40,8 +40,9 @@ func TestGenerateOptionsDefaultSubscriptions(t *testing.T) {
 func TestOptionsSubscribe(t *testing.T) {
 	t.Parallel()
 	ex := websocketTestInstance(t)
-	conn := &FixtureConnection{reply: optionsReply}
 	subs := subscription.List{{Channel: subscription.OrderbookChannel, Asset: asset.Options, Pairs: currency.Pairs{fixtureOptionPair}, Levels: 100}}
+	require.ErrorIs(t, ex.OptionsSubscribe(t.Context(), &FixtureConnection{reply: replySequence("")}, subs), errFixtureSend, "OptionsSubscribe must return the error of a request that fails")
+	conn := &FixtureConnection{reply: optionsReply}
 	require.NoError(t, ex.OptionsSubscribe(t.Context(), conn, subs), "OptionsSubscribe must not error")
 	require.Len(t, conn.sent, 1, "OptionsSubscribe must send one request")
 	req, ok := conn.sent[0].(*SubscriptionRequest)
@@ -55,6 +56,7 @@ func TestOptionsUnsubscribe(t *testing.T) {
 	ex := websocketTestInstance(t)
 	subs := subscription.List{{Channel: subscription.AllTradesChannel, Asset: asset.Options, Pairs: currency.Pairs{fixtureOptionPair}}}
 	require.NoError(t, ex.OptionsSubscribe(t.Context(), &FixtureConnection{reply: optionsReply}, subs), "OptionsSubscribe must not error")
+	require.ErrorIs(t, ex.OptionsUnsubscribe(t.Context(), &FixtureConnection{reply: replySequence("")}, subs), errFixtureSend, "OptionsUnsubscribe must return the error of a request that fails")
 	conn := &FixtureConnection{reply: optionsReply}
 	require.NoError(t, ex.OptionsUnsubscribe(t.Context(), conn, subs), "OptionsUnsubscribe must not error")
 	require.Len(t, conn.sent, 1, "OptionsUnsubscribe must send one request")

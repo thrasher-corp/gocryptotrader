@@ -88,12 +88,7 @@ func (e *Exchange) GetOpenOrders(ctx context.Context, r *OpenOrdersRequest) (*Op
 	if r.OrderFilter != "" {
 		params.Set("orderFilter", r.OrderFilter)
 	}
-	if r.Limit != 0 {
-		params.Set("limit", strconv.FormatUint(r.Limit, 10))
-	}
-	if r.Cursor != "" {
-		params.Set("cursor", r.Cursor)
-	}
+	setPage(params, r.Cursor, r.Limit)
 	var resp *OpenOrdersResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/v5/order/realtime", params, nil, &resp, getOpenOrdersEPL)
 }
@@ -140,9 +135,6 @@ func (e *Exchange) GetTradeOrderHistory(ctx context.Context, r *OrderHistoryRequ
 	if r.Category == "" {
 		return nil, errCategoryNotSet
 	}
-	if err := common.StartEndTimeCheckSkipZero(r.StartTime, r.EndTime); err != nil {
-		return nil, err
-	}
 	params := url.Values{}
 	params.Set("category", r.Category)
 	if r.Symbol != "" {
@@ -166,18 +158,10 @@ func (e *Exchange) GetTradeOrderHistory(ctx context.Context, r *OrderHistoryRequ
 	if r.OrderStatus != "" {
 		params.Set("orderStatus", r.OrderStatus)
 	}
-	if !r.StartTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(r.StartTime.UnixMilli(), 10))
+	if err := setTimeWindow(params, r.StartTime, r.EndTime); err != nil {
+		return nil, err
 	}
-	if !r.EndTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(r.EndTime.UnixMilli(), 10))
-	}
-	if r.Limit != 0 {
-		params.Set("limit", strconv.FormatUint(r.Limit, 10))
-	}
-	if r.Cursor != "" {
-		params.Set("cursor", r.Cursor)
-	}
+	setPage(params, r.Cursor, r.Limit)
 	var resp *OrderHistoryResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/v5/order/history", params, nil, &resp, getTradeOrderHistoryEPL)
 }
@@ -189,9 +173,6 @@ func (e *Exchange) GetExecution(ctx context.Context, r *ExecutionRequest) (*Exec
 	}
 	if r.Category == "" {
 		return nil, errCategoryNotSet
-	}
-	if err := common.StartEndTimeCheckSkipZero(r.StartTime, r.EndTime); err != nil {
-		return nil, err
 	}
 	params := url.Values{}
 	params.Set("category", r.Category)
@@ -210,21 +191,13 @@ func (e *Exchange) GetExecution(ctx context.Context, r *ExecutionRequest) (*Exec
 	if !r.SettleCoin.IsEmpty() {
 		params.Set("settleCoin", r.SettleCoin.Upper().String())
 	}
-	if !r.StartTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(r.StartTime.UnixMilli(), 10))
-	}
-	if !r.EndTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(r.EndTime.UnixMilli(), 10))
+	if err := setTimeWindow(params, r.StartTime, r.EndTime); err != nil {
+		return nil, err
 	}
 	if r.ExecutionType != "" {
 		params.Set("execType", r.ExecutionType)
 	}
-	if r.Limit != 0 {
-		params.Set("limit", strconv.FormatUint(r.Limit, 10))
-	}
-	if r.Cursor != "" {
-		params.Set("cursor", r.Cursor)
-	}
+	setPage(params, r.Cursor, r.Limit)
 	var resp *ExecutionResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/v5/execution/list", params, nil, &resp, getExecutionEPL)
 }

@@ -54,15 +54,21 @@ func TestRequestSmallBalanceQuote(t *testing.T) {
 	arg.AccountType = "eb_convert_uta"
 	_, err = e.RequestSmallBalanceQuote(t.Context(), arg)
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "RequestSmallBalanceQuote must reject an empty coin list")
+	assert.ErrorContains(t, err, "from coins", "RequestSmallBalanceQuote should name the missing field")
 	arg.FromCoins = []currency.Code{currency.XRP, currency.EMPTYCODE}
 	_, err = e.RequestSmallBalanceQuote(t.Context(), arg)
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "RequestSmallBalanceQuote must reject an empty coin in the list")
+	assert.ErrorContains(t, err, "from coin 1", "RequestSmallBalanceQuote should name the missing field")
 	arg.FromCoins = []currency.Code{currency.XRP, currency.SOL}
 	_, err = e.RequestSmallBalanceQuote(t.Context(), arg)
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "RequestSmallBalanceQuote must reject an empty to coin")
+	arg.ToCoin = currency.USDC
+	requireRefusal(t, func(ex *Exchange) error {
+		_, err := ex.RequestSmallBalanceQuote(t.Context(), arg)
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
-	arg.ToCoin = currency.USDC
 	result, err := e.RequestSmallBalanceQuote(t.Context(), arg)
 	require.NoError(t, err, "RequestSmallBalanceQuote must not error")
 	if mockTests && !e.HTTPRecording {
@@ -131,6 +137,10 @@ func TestConfirmSmallBalanceQuote(t *testing.T) {
 	t.Parallel()
 	_, err := e.ConfirmSmallBalanceQuote(t.Context(), "")
 	require.ErrorIs(t, err, errQuoteIDRequired, "ConfirmSmallBalanceQuote must reject an empty quote ID")
+	requireRefusal(t, func(ex *Exchange) error {
+		_, err := ex.ConfirmSmallBalanceQuote(t.Context(), "1010075157602517596339322880")
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.ConfirmSmallBalanceQuote(t.Context(), "1010075157602517596339322880")

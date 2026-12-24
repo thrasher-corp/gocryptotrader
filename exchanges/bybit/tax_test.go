@@ -47,6 +47,10 @@ func TestBatchCreateTaxReports(t *testing.T) {
 	req.Items = []TaxReportItem{{Type: "TRADE", Number: "1"}, {Type: "EARN", Number: "1"}, {Type: "DEPOSIT&WITHDRAWAL", Number: "1"}}
 	req.SourceInstitution = "INST_A"
 	req.ExportFileType = "csv"
+	testRequestBody(t, "required parameters alone", `{"startTime":1756684800,"endTime":1788220800,"items":[{"type":"ALL","number":""}]}`, func(ex *Exchange) error {
+		_, err := ex.BatchCreateTaxReports(t.Context(), &BatchCreateTaxReportsRequest{StartTime: time.Unix(1756684800, 0), EndTime: time.Unix(1788220800, 0), Items: []TaxReportItem{{Type: "ALL"}}})
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.BatchCreateTaxReports(t.Context(), req)

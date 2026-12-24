@@ -52,12 +52,7 @@ func (e *Exchange) GetWithdrawalAddressList(ctx context.Context, arg *Withdrawal
 	if arg.AddressType > 0 {
 		params.Set("addressType", strconv.FormatUint(arg.AddressType, 10))
 	}
-	if arg.Limit > 0 {
-		params.Set("limit", strconv.FormatUint(arg.Limit, 10))
-	}
-	if arg.Cursor != "" {
-		params.Set("cursor", arg.Cursor)
-	}
+	setPage(params, arg.Cursor, arg.Limit)
 	var resp *WithdrawalAddressListResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/v5/asset/withdraw/query-address", params, nil, &resp, getWithdrawalAddressListEPL)
 }
@@ -66,9 +61,6 @@ func (e *Exchange) GetWithdrawalAddressList(ctx context.Context, arg *Withdrawal
 // last 30 days, and a window spans less than 30 days (Get Withdrawal Records)
 func (e *Exchange) GetWithdrawalRecords(ctx context.Context, arg *WithdrawalRecordsRequest) (*WithdrawalRecordsResponse, error) {
 	if err := common.NilGuard(arg); err != nil {
-		return nil, err
-	}
-	if err := common.StartEndTimeCheckSkipZero(arg.StartTime, arg.EndTime); err != nil {
 		return nil, err
 	}
 	params := url.Values{}
@@ -84,18 +76,10 @@ func (e *Exchange) GetWithdrawalRecords(ctx context.Context, arg *WithdrawalReco
 	if arg.WithdrawType > 0 {
 		params.Set("withdrawType", strconv.FormatUint(arg.WithdrawType, 10))
 	}
-	if !arg.StartTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(arg.StartTime.UnixMilli(), 10))
+	if err := setTimeWindow(params, arg.StartTime, arg.EndTime); err != nil {
+		return nil, err
 	}
-	if !arg.EndTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(arg.EndTime.UnixMilli(), 10))
-	}
-	if arg.Limit > 0 {
-		params.Set("limit", strconv.FormatUint(arg.Limit, 10))
-	}
-	if arg.Cursor != "" {
-		params.Set("cursor", arg.Cursor)
-	}
+	setPage(params, arg.Cursor, arg.Limit)
 	var resp *WithdrawalRecordsResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/v5/asset/withdraw/query-record", params, nil, &resp, getWithdrawalRecordsEPL)
 }

@@ -51,9 +51,6 @@ func (e *Exchange) GetInternalTransferRecords(ctx context.Context, arg *Internal
 	if err := common.NilGuard(arg); err != nil {
 		return nil, err
 	}
-	if err := common.StartEndTimeCheckSkipZero(arg.StartTime, arg.EndTime); err != nil {
-		return nil, err
-	}
 	params := url.Values{}
 	if arg.TransferID != "" {
 		params.Set("transferId", arg.TransferID)
@@ -64,18 +61,10 @@ func (e *Exchange) GetInternalTransferRecords(ctx context.Context, arg *Internal
 	if arg.Status != "" {
 		params.Set("status", arg.Status)
 	}
-	if !arg.StartTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(arg.StartTime.UnixMilli(), 10))
+	if err := setTimeWindow(params, arg.StartTime, arg.EndTime); err != nil {
+		return nil, err
 	}
-	if !arg.EndTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(arg.EndTime.UnixMilli(), 10))
-	}
-	if arg.Limit > 0 {
-		params.Set("limit", strconv.FormatUint(arg.Limit, 10))
-	}
-	if arg.Cursor != "" {
-		params.Set("cursor", arg.Cursor)
-	}
+	setPage(params, arg.Cursor, arg.Limit)
 	var resp *InternalTransferRecordsResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/v5/asset/transfer/query-inter-transfer-list", params, nil, &resp, getInternalTransferRecordsEPL)
 }
@@ -128,9 +117,6 @@ func (e *Exchange) GetUniversalTransferRecords(ctx context.Context, arg *Univers
 	if err := common.NilGuard(arg); err != nil {
 		return nil, err
 	}
-	if err := common.StartEndTimeCheckSkipZero(arg.StartTime, arg.EndTime); err != nil {
-		return nil, err
-	}
 	params := url.Values{}
 	if arg.TransferID != "" {
 		params.Set("transferId", arg.TransferID)
@@ -141,11 +127,8 @@ func (e *Exchange) GetUniversalTransferRecords(ctx context.Context, arg *Univers
 	if arg.Status != "" {
 		params.Set("status", arg.Status)
 	}
-	if !arg.StartTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(arg.StartTime.UnixMilli(), 10))
-	}
-	if !arg.EndTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(arg.EndTime.UnixMilli(), 10))
+	if err := setTimeWindow(params, arg.StartTime, arg.EndTime); err != nil {
+		return nil, err
 	}
 	if arg.FromMemberID != "" {
 		params.Set("fromMemberId", arg.FromMemberID)
@@ -153,12 +136,7 @@ func (e *Exchange) GetUniversalTransferRecords(ctx context.Context, arg *Univers
 	if arg.ToMemberID != "" {
 		params.Set("toMemberId", arg.ToMemberID)
 	}
-	if arg.Limit > 0 {
-		params.Set("limit", strconv.FormatUint(arg.Limit, 10))
-	}
-	if arg.Cursor != "" {
-		params.Set("cursor", arg.Cursor)
-	}
+	setPage(params, arg.Cursor, arg.Limit)
 	var resp *UniversalTransferRecordsResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/v5/asset/transfer/query-universal-transfer-list", params, nil, &resp, getUniversalTransferRecordsEPL)
 }

@@ -255,6 +255,10 @@ func TestWithdrawCurrency(t *testing.T) {
 	assert.WithinRange(t, sentTimestamp(), before, time.Now(), "WithdrawCurrency should send the current time in milliseconds when none is given")
 	withdrawal.Timestamp = time.UnixMilli(1760000000123)
 	assert.Equal(t, withdrawal.Timestamp, sentTimestamp(), "WithdrawCurrency should send the timestamp it is given")
+	testRequestBody(t, "required parameters alone, to a UID", `{"coin":"LTC","address":"234234234","amount":"0.1","timestamp":1760000000123,"forceChain":2,"accountType":"FUND"}`, func(ex *Exchange) error {
+		_, err := ex.WithdrawCurrency(t.Context(), &WithdrawalRequest{Coin: currency.LTC, Address: "234234234", Amount: 0.1, Timestamp: time.UnixMilli(1760000000123), ForceChain: forceChainUID, AccountType: "FUND"})
+		return err
+	})
 
 	t.Run("Brazil questionnaires", func(t *testing.T) {
 		t.Parallel()
@@ -402,6 +406,10 @@ func TestCancelWithdrawal(t *testing.T) {
 	t.Parallel()
 	_, err := e.CancelWithdrawal(t.Context(), "")
 	require.ErrorIs(t, err, errMissingWithdrawalID, "CancelWithdrawal must reject an empty withdrawal ID")
+	requireRefusal(t, func(ex *Exchange) error {
+		_, err := ex.CancelWithdrawal(t.Context(), "12314")
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CancelWithdrawal(t.Context(), "12314")

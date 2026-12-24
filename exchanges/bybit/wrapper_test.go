@@ -433,6 +433,15 @@ func TestDeriveSubmitOrderArguments(t *testing.T) {
 			},
 		},
 		{
+			// A limit order is sized in the base currency already, so its stop order names no unit
+			name:   "spot stop limit buy",
+			submit: &order.Submit{Exchange: e.GetName(), Pair: currency.NewBTCUSDT(), AssetType: asset.Spot, Side: order.Buy, Type: order.StopLimit, Amount: 0.01, Price: 90100, TriggerPrice: 90000},
+			exp: &PlaceOrderRequest{
+				Category: getCategoryName(asset.Spot), Symbol: "BTCUSDT", Side: sideBuy, OrderType: "Limit", Quantity: 0.01, Price: 90100,
+				TimeInForce: "GTC", TriggerPrice: 90000, TriggerBy: "LastPrice", OrderFilter: "tpslOrder",
+			},
+		},
+		{
 			name:   "spot stop market sell",
 			submit: &order.Submit{Exchange: e.GetName(), Pair: currency.NewBTCUSDT(), AssetType: asset.Spot, Side: order.Sell, Type: order.StopMarket, Amount: 0.01, TriggerPrice: 80000},
 			exp: &PlaceOrderRequest{
@@ -803,6 +812,7 @@ func TestDeriveAmendOrderArguments(t *testing.T) {
 		},
 		{name: "new client order ID of an order named by its old one", action: &order.Modify{ClientOrderID: "linear-tp-001", NewClientOrderID: "linear-tp-002", Pair: currency.NewBTCUSDT(), AssetType: asset.USDTMarginedFutures}, err: errClientOrderIDNotAmendable},
 		{name: "quantity, mode and all three trigger types without their prices", action: &order.Modify{OrderID: "69420", Pair: currency.NewBTCUSDT(), AssetType: asset.USDTMarginedFutures, Amount: 2, TriggerPriceType: order.IndexPrice, RiskManagementModes: order.RiskManagementModes{Mode: "Partial", TakeProfit: order.RiskManagement{TriggerPriceType: order.MarkPrice}, StopLoss: order.RiskManagement{TriggerPriceType: order.IndexPrice}}}, exp: &AmendOrderRequest{Category: cLinear, Symbol: "BTCUSDT", OrderID: "69420", Quantity: 2, TriggerBy: "IndexPrice", TPTriggerBy: "MarkPrice", SLTriggerBy: "IndexPrice", TakeProfitStopLossMode: "Partial"}},
+		{name: "trigger price alone", action: &order.Modify{OrderID: "69420", Pair: currency.NewBTCUSDT(), AssetType: asset.USDTMarginedFutures, TriggerPrice: 80500}, exp: &AmendOrderRequest{Category: cLinear, Symbol: "BTCUSDT", OrderID: "69420", TriggerPrice: 80500, TriggerBy: "LastPrice"}},
 		{name: "take profit price alone", action: &order.Modify{OrderID: "69420", Pair: currency.NewBTCUSDT(), AssetType: asset.USDTMarginedFutures, RiskManagementModes: order.RiskManagementModes{TakeProfit: order.RiskManagement{Price: 90000}}}, exp: &AmendOrderRequest{Category: cLinear, Symbol: "BTCUSDT", OrderID: "69420", TakeProfit: new(90000.0), TPTriggerBy: "LastPrice"}},
 		{name: "stop loss price alone", action: &order.Modify{OrderID: "69420", Pair: currency.NewBTCUSDT(), AssetType: asset.USDTMarginedFutures, RiskManagementModes: order.RiskManagementModes{StopLoss: order.RiskManagement{Price: 75000}}}, exp: &AmendOrderRequest{Category: cLinear, Symbol: "BTCUSDT", OrderID: "69420", StopLoss: new(75000.0), SLTriggerBy: "LastPrice"}},
 		{name: "take profit price and stop loss trigger type", action: &order.Modify{OrderID: "69420", Pair: currency.NewBTCUSDT(), AssetType: asset.USDTMarginedFutures, RiskManagementModes: order.RiskManagementModes{TakeProfit: order.RiskManagement{Price: 90000}, StopLoss: order.RiskManagement{TriggerPriceType: order.MarkPrice}}}, exp: &AmendOrderRequest{Category: cLinear, Symbol: "BTCUSDT", OrderID: "69420", TakeProfit: new(90000.0), TPTriggerBy: "LastPrice", SLTriggerBy: "MarkPrice"}},
@@ -1122,7 +1132,7 @@ func TestSetDefaultsRetryPolicy(t *testing.T) {
 				if requests.Add(1) == 1 {
 					return tc.first(r)
 				}
-				return standin.Reply{Status: http.StatusOK, Body: `{"retCode":0,"retMsg":"OK","result":{},"retExtInfo":{},"time":1760000000000}`}, nil
+				return standin.Reply{Status: http.StatusOK, Body: emptyReply}, nil
 			})
 			client.Timeout = 50 * time.Millisecond
 			var err error
@@ -1514,13 +1524,15 @@ const btcOptionBaseCoinsReply = `{"retCode":0,"retMsg":"success","result":{"list
 // btcETHOptionBaseCoinsReply is Bybit's reply listing BTC and ETH as the base coins of crypto options
 const btcETHOptionBaseCoinsReply = `{"retCode":0,"retMsg":"success","result":{"list":[{"baseCoin":"BTC","hasSymbol":1,"underlyingType":0},{"baseCoin":"ETH","hasSymbol":1,"underlyingType":0}]},"retExtInfo":{},"time":1760000000000}`
 
-// marketReplyInstance returns an exchange of its own, named for the test, whose REST requests are answered with the
-// reply keyed by their path and query; any other request fails the test
+// marketReplyInstance returns an exchange of its own, named for the test, whose REST requests are each answered once,
+// with the reply keyed by their path and query; any other request fails the test
 func marketReplyInstance(t *testing.T, replies map[string]string) *Exchange {
 	t.Helper()
+	var asked sync.Map
 	return newTransportTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
-		reply, ok := replies[r.URL.Path+"?"+r.URL.RawQuery]
-		if !assert.Truef(t, ok, "%s?%s should be a request the test expects", r.URL.Path, r.URL.RawQuery) {
+		request := r.URL.Path + "?" + r.URL.RawQuery
+		reply, ok := replies[request]
+		if _, again := asked.LoadOrStore(request, true); !assert.Truef(t, ok && !again, "%s should be a request the test expects, once", request) {
 			reply = marketErrorReply
 		}
 		_, err := fmt.Fprint(w, reply)
@@ -1962,6 +1974,19 @@ func TestUpdateTradablePairs(t *testing.T) {
 			assert.Equal(t, before, after, "UpdateTradablePairs should keep the available pairs it could not update")
 		})
 	}
+
+	t.Run("no pair enabled", func(t *testing.T) {
+		t.Parallel()
+		ex := marketReplyInstance(t, map[string]string{"/v5/market/instruments-info?category=spot&limit=1000&status=Trading": `{"retCode":0,"retMsg":"OK","result":{"category":"spot","list":[{"symbol":"ETHUSDT","baseCoin":"ETH","quoteCoin":"USDT","status":"Trading"}]},"retExtInfo":{},"time":1791897731347}`})
+		for _, a := range []asset.Item{asset.USDTMarginedFutures, asset.USDCMarginedFutures, asset.CoinMarginedFutures, asset.Options} {
+			require.NoErrorf(t, ex.CurrencyPairs.SetAssetEnabled(a, false), "SetAssetEnabled must not error for %s", a)
+		}
+		require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Spot, nil, true), "StorePairs must not error")
+		require.NoError(t, ex.UpdateTradablePairs(t.Context()), "UpdateTradablePairs must not error")
+		enabled, err := ex.GetEnabledPairs(asset.Spot)
+		require.NoError(t, err, "GetEnabledPairs must not error")
+		assert.Equal(t, currency.Pairs{currency.NewPairWithDelimiter("ETH", "USDT", "_")}, enabled, "UpdateTradablePairs should enable a pair when none is enabled")
+	})
 }
 
 // TestUpdateTickerInverseVolumes covers the websocket path, which merges partial updates into the
@@ -2116,6 +2141,26 @@ func TestUpdateTickers(t *testing.T) {
 	assert.Equal(t, exp, tick, "UpdateTickers should store the enabled option's ticker")
 	_, err = ticker.GetTicker(ex.Name, call, asset.Options)
 	assert.ErrorIs(t, err, ticker.ErrTickerNotFound, "UpdateTickers should not store the ticker of an option that is not enabled")
+
+	t.Run("several contracts of a base coin", func(t *testing.T) {
+		t.Parallel()
+		var asked atomic.Int64
+		ex := newTransportTestExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+			asked.Add(1)
+			_, err := fmt.Fprint(w, `{"retCode":0,"retMsg":"OK","result":{"category":"option","list":[{"symbol":"BTC-24SEP27-170000-C-USDT","bid1Price":"1","ask1Price":"2"},{"symbol":"BTC-24SEP27-170000-P-USDT","bid1Price":"1","ask1Price":"2"}]},"retExtInfo":{},"time":1791898223522}`)
+			assert.NoError(t, err, "writing the reply should not error")
+		})
+		enabled := currency.Pairs{call, fixtureOptionPair}
+		require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Options, enabled.Format(currency.PairFormat{Uppercase: true, Delimiter: "_"}), false), "StorePairs must not error for available pairs")
+		require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Options, enabled, true), "StorePairs must not error for enabled pairs")
+		require.NoError(t, ex.UpdateTickers(t.Context(), asset.Options), "UpdateTickers must not error")
+		assert.Equal(t, int64(1), asked.Load(), "UpdateTickers should ask for each base coin once")
+		for _, p := range enabled {
+			tick, err := ticker.GetTicker(ex.Name, p, asset.Options)
+			require.NoErrorf(t, err, "GetTicker must find the ticker of %s", p)
+			assert.Equalf(t, p, tick.Pair, "UpdateTickers should store the ticker of %s in the configured format", p)
+		}
+	})
 
 	// Each locked market is Bybit's ticker with its best bid raised to its best ask
 	for _, tc := range []struct {
@@ -2489,6 +2534,10 @@ func TestUpdateAccountBalances(t *testing.T) {
 	refused, err := restReplyTestInstance(t, nil).UpdateAccountBalances(t.Context(), asset.Spot)
 	require.ErrorIs(t, err, errAPIResponse, "UpdateAccountBalances must return Bybit's refusal")
 	assert.Nil(t, refused, "UpdateAccountBalances should return no balances when Bybit refuses to report them")
+	unstored := restReplyTestInstance(t, map[string]string{"/v5/account/wallet-balance": `{"retCode":0,"retMsg":"OK","result":{"list":[{"accountType":"UNIFIED","coin":[{"coin":"USDT","walletBalance":"100"}]}]},"retExtInfo":{},"time":1760000000000}`})
+	unstored.Accounts = nil
+	_, err = unstored.UpdateAccountBalances(t.Context(), asset.Spot)
+	require.ErrorIs(t, err, common.ErrNilPointer, "UpdateAccountBalances must report balances it cannot store")
 	ex := testInstance(t)
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, ex, mockTests)
 	var last accounts.CurrencyBalances
@@ -2965,6 +3014,7 @@ func TestGetHistoricTrades(t *testing.T) {
 		err     error
 	}{
 		{name: "trades refused", asset: asset.Spot, pair: currency.NewBTCUSDT(), replies: map[string]string{"/v5/market/recent-trade?category=spot&limit=60&symbol=BTCUSDT": marketErrorReply}, err: errAPIResponse},
+		{name: "trades refused for a pair in the configured format", asset: asset.Spot, pair: currency.NewPairWithDelimiter("BTC", "USDT", "_"), replies: map[string]string{"/v5/market/recent-trade?category=spot&limit=60&symbol=BTCUSDT": marketErrorReply}, err: errAPIResponse},
 		{name: "option trades refused", asset: asset.Options, pair: fixtureOptionPair, replies: map[string]string{"/v5/market/recent-trade?baseCoin=BTC&category=option&limit=1000&symbol=BTC-24SEP27-170000-P-USDT": marketErrorReply}, err: errAPIResponse},
 		{
 			// Bybit's trades with the side of one left out
@@ -3620,7 +3670,8 @@ func TestCancelOrder(t *testing.T) {
 	err = e.CancelOrder(t.Context(), &order.Cancel{OrderID: "1321003749386327552", AssetType: asset.Spot})
 	require.ErrorIs(t, err, order.ErrPairIsEmpty, "CancelOrder must require a pair")
 	// A spot conditional order placed with Bybit's StopOrder filter reads back as a stop order, as a TP/SL order does, so
-	// a stop order Bybit cannot find among TP/SL orders is looked for among conditional orders
+	// a stop order Bybit cannot find among TP/SL orders is looked for among conditional orders, and then among ordinary
+	// orders, which either joins when it triggers
 	for _, tc := range []struct {
 		name    string
 		cancel  *order.Cancel
@@ -3630,7 +3681,8 @@ func TestCancelOrder(t *testing.T) {
 	}{
 		{name: "a TP/SL order", cancel: &order.Cancel{AssetType: asset.Spot, Pair: currency.NewBTCUSDT(), OrderID: "1", Type: order.StopLimit}, found: "tpslOrder", filters: []string{"tpslOrder"}},
 		{name: "a conditional order", cancel: &order.Cancel{AssetType: asset.Spot, Pair: currency.NewBTCUSDT(), OrderID: "1", Type: order.StopMarket}, found: "StopOrder", filters: []string{"tpslOrder", "StopOrder"}},
-		{name: "a stop order under neither filter", cancel: &order.Cancel{AssetType: asset.Spot, Pair: currency.NewBTCUSDT(), OrderID: "1", Type: order.StopLimit}, filters: []string{"tpslOrder", "StopOrder"}, err: order.ErrOrderNotFound},
+		{name: "a triggered stop order", cancel: &order.Cancel{AssetType: asset.Spot, Pair: currency.NewBTCUSDT(), OrderID: "1", Type: order.StopLimit}, found: "Order", filters: []string{"tpslOrder", "StopOrder", "Order"}},
+		{name: "a stop order under no filter", cancel: &order.Cancel{AssetType: asset.Spot, Pair: currency.NewBTCUSDT(), OrderID: "1", Type: order.StopLimit}, filters: []string{"tpslOrder", "StopOrder", "Order"}, err: order.ErrOrderNotFound},
 		{name: "a plain spot order", cancel: &order.Cancel{AssetType: asset.Spot, Pair: currency.NewBTCUSDT(), OrderID: "1", Type: order.Limit}, filters: []string{""}, err: order.ErrOrderNotFound},
 		{name: "a futures stop order", cancel: &order.Cancel{AssetType: asset.USDTMarginedFutures, Pair: currency.NewBTCUSDT(), OrderID: "1", Type: order.StopMarket}, filters: []string{""}, err: order.ErrOrderNotFound},
 	} {
@@ -3657,7 +3709,7 @@ func TestCancelOrder(t *testing.T) {
 			assert.ErrorIs(t, ex.CancelOrder(t.Context(), tc.cancel), tc.err, "CancelOrder should return the outcome of the cancellation Bybit found")
 			mu.Lock()
 			defer mu.Unlock()
-			assert.Equal(t, tc.filters, filters, "CancelOrder should look for the order under each filter it can be placed with")
+			assert.Equal(t, tc.filters, filters, "CancelOrder should look for the order under each filter it can have")
 		})
 	}
 
@@ -3703,7 +3755,9 @@ func TestCancelWithStopOrderFallback(t *testing.T) {
 	}{
 		{name: "a TP/SL order", filter: "tpslOrder", filters: []string{"tpslOrder"}},
 		{name: "a conditional order", filter: "tpslOrder", replies: map[string]error{"tpslOrder": notFound}, filters: []string{"tpslOrder", "StopOrder"}},
-		{name: "an order under neither filter", filter: "tpslOrder", replies: map[string]error{"tpslOrder": notFound, "StopOrder": notFound}, filters: []string{"tpslOrder", "StopOrder"}, err: order.ErrOrderNotFound},
+		{name: "a triggered order", filter: "tpslOrder", replies: map[string]error{"tpslOrder": notFound, "StopOrder": notFound}, filters: []string{"tpslOrder", "StopOrder", "Order"}},
+		{name: "a triggered order cancellation failing", filter: "tpslOrder", replies: map[string]error{"tpslOrder": notFound, "StopOrder": notFound, "Order": context.DeadlineExceeded}, filters: []string{"tpslOrder", "StopOrder", "Order"}, err: context.DeadlineExceeded},
+		{name: "an order under no filter", filter: "tpslOrder", replies: map[string]error{"tpslOrder": notFound, "StopOrder": notFound, "Order": notFound}, filters: []string{"tpslOrder", "StopOrder", "Order"}, err: order.ErrOrderNotFound},
 		{name: "a conditional order cancellation failing", filter: "tpslOrder", replies: map[string]error{"tpslOrder": notFound, "StopOrder": context.DeadlineExceeded}, filters: []string{"tpslOrder", "StopOrder"}, err: context.DeadlineExceeded},
 		{name: "a TP/SL order cancellation failing otherwise", filter: "tpslOrder", replies: map[string]error{"tpslOrder": context.DeadlineExceeded}, filters: []string{"tpslOrder"}, err: context.DeadlineExceeded},
 		{name: "an order not found without the TP/SL filter", replies: map[string]error{"": notFound}, filters: []string{""}, err: order.ErrOrderNotFound},
@@ -4254,7 +4308,7 @@ func TestCancelAllOrders(t *testing.T) {
 				if a.asset == asset.Spot {
 					requests = len(spotOrderFilters)
 				}
-				assert.Equal(t, requests, int(sent.Load()), "CancelAllOrders should send one cancellation for each kind of order")
+				assert.Equal(t, requests, int(sent.Load()), "CancelAllOrders should send one cancellation, or for spot orders one for each filter")
 			})
 		}
 	}
@@ -4312,7 +4366,13 @@ func TestCancelAllOrders(t *testing.T) {
 		}, requests: 2, statuses: 501},
 		// Option and spot replies are never capped, so a reply of 500 orders is all there were of its kind
 		{name: "options", asset: asset.Options, reply: page, requests: 1, statuses: 500},
-		{name: "spot replies of 500 orders of each kind", asset: asset.Spot, reply: page, requests: 5, statuses: 2500},
+		{name: "spot replies of 500 orders to each request", asset: asset.Spot, reply: page, requests: 6, statuses: 3000},
+		{name: "a refusal of the last spot request", asset: asset.Spot, reply: func(request int) string {
+			if request == 5 {
+				return `{"retCode":10016,"retMsg":"Server error.","result":{},"retExtInfo":{},"time":1760000000000}`
+			}
+			return page(request)
+		}, requests: 6, statuses: 2500, err: errAPIResponse},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -4335,7 +4395,8 @@ func TestCancelAllOrders(t *testing.T) {
 			assert.Equal(t, tc.requests, requests, "CancelAllOrders should repeat a full futures reply's request only while it brings new orders")
 		})
 	}
-	// Bybit cancels spot orders one kind at a time, so each kind is asked for and its orders reported
+	// Bybit cancels spot orders one kind at a time, so each kind is asked for and its orders reported. Ordinary orders are
+	// asked for again at the end, since a stop order that triggers during the call becomes one
 	var kindsMu sync.Mutex
 	var kinds []string
 	spot := newTransportTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
@@ -4373,7 +4434,7 @@ func TestCancelAllOrders(t *testing.T) {
 		"1321003749386327595": "success",
 	}}, everyKind, "CancelAllOrders should report the cancelled orders of every kind")
 	kindsMu.Lock()
-	assert.ElementsMatch(t, []string{"Order", "tpslOrder", "StopOrder", "OcoOrder", "BidirectionalTpslOrder"}, kinds, "CancelAllOrders should cancel each kind of spot order once: orders, TP/SL, conditional, OCO and bidirectional TP/SL orders")
+	assert.Equal(t, []string{"Order", "tpslOrder", "StopOrder", "OcoOrder", "BidirectionalTpslOrder", "Order"}, kinds, "CancelAllOrders should cancel each kind of spot order, and ordinary orders again last")
 	kindsMu.Unlock()
 	t.Run("cancellation Bybit failed", func(t *testing.T) {
 		t.Parallel()
@@ -5407,6 +5468,14 @@ func TestGetDepositAddress(t *testing.T) {
 	_, err := e.GetDepositAddress(t.Context(), currency.EMPTYCODE, "", "ETH")
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "GetDepositAddress must require a currency")
 
+	t.Run("several chains listed", func(t *testing.T) {
+		t.Parallel()
+		ex := restReplyTestInstance(t, map[string]string{"/v5/asset/deposit/query-address": `{"retCode":0,"retMsg":"success","result":{"coin":"USDT","chains":[{"chainType":"Ethereum (ERC20)","addressDeposit":"eth-address","tagDeposit":"","chain":"ETH"},{"chainType":"TRON (TRC20)","addressDeposit":"trx-address","tagDeposit":"","chain":"TRX"}]},"retExtInfo":{},"time":1760000000000}`})
+		addr, err := ex.GetDepositAddress(t.Context(), currency.USDT, "", "TRX")
+		require.NoError(t, err, "GetDepositAddress must not error for a chain Bybit lists second")
+		assert.Equal(t, &deposit.Address{Address: "trx-address", Chain: "TRX"}, addr, "GetDepositAddress should return the address of the chain asked for")
+	})
+
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	if !mockTests {
 		addr, err := e.GetDepositAddress(t.Context(), currency.USDT, "", currency.ETH.String())
@@ -5446,6 +5515,9 @@ func TestGetAvailableTransferChains(t *testing.T) {
 	refused, err := restReplyTestInstance(t, nil).GetAvailableTransferChains(t.Context(), currency.USDT)
 	require.ErrorIs(t, err, errAPIResponse, "GetAvailableTransferChains must return Bybit's refusal")
 	assert.Nil(t, refused, "GetAvailableTransferChains should return no chains when Bybit refuses to list them")
+	withdrawable, err := restReplyTestInstance(t, map[string]string{"/v5/asset/coin/query-info": `{"retCode":0,"retMsg":"success","result":{"rows":[{"coin":"USDT","chains":[{"chain":"TRX","chainDeposit":"0","chainWithdraw":"1"}]}]},"retExtInfo":{},"time":1736395486989}`}).GetAvailableTransferChains(t.Context(), currency.USDT)
+	require.NoError(t, err, "GetAvailableTransferChains must not error")
+	assert.Equal(t, []string{"TRX"}, withdrawable, "GetAvailableTransferChains should return a chain open to withdrawals alone")
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	chains, err := e.GetAvailableTransferChains(t.Context(), currency.USDT)
 	require.NoError(t, err, "GetAvailableTransferChains must not error")
@@ -5507,6 +5579,11 @@ func TestWithdrawCryptocurrencyFunds(t *testing.T) {
 			}
 		})
 	}
+
+	requireRefusal(t, func(ex *Exchange) error {
+		_, err := ex.WithdrawCryptocurrencyFunds(t.Context(), req)
+		return err
+	})
 
 	if !mockTests || e.HTTPRecording {
 		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
@@ -6185,6 +6262,9 @@ func TestGetOrderHistory(t *testing.T) {
 	})
 	_, err = restReplyTestInstance(t, nil).GetOrderHistory(t.Context(), &order.MultiOrderRequest{AssetType: asset.Spot, Side: order.AnySide, Type: order.AnyType})
 	require.ErrorIs(t, err, errAPIResponse, "GetOrderHistory must return Bybit's refusal")
+	// A range that ended over 24 hours ago is not requested by status too, so its refusal is the only one
+	_, err = restReplyTestInstance(t, nil).GetOrderHistory(t.Context(), &order.MultiOrderRequest{AssetType: asset.Spot, Side: order.AnySide, Type: order.AnyType, StartTime: rangeStart, EndTime: rangeStart.Add(time.Hour)})
+	require.ErrorIs(t, err, errAPIResponse, "GetOrderHistory must return Bybit's refusal of a past range")
 	// An order it cannot interpret fails the request rather than being reported wrongly
 	unknownTimeInForce := restReplyTestInstance(t, map[string]string{"/v5/order/history": `{"retCode":0,"retMsg":"OK","result":{"category":"spot","nextPageCursor":"","list":[{"orderId":"1321003749386327598","orderLinkId":"spot-test-12","symbol":"BTCUSDT","price":"27000","qty":"0.01","side":"Sell","orderStatus":"Cancelled","timeInForce":"Forever","orderType":"Limit","createdTime":"1693087700000","updatedTime":"1693091300000","cumFeeDetail":{}}]},"retExtInfo":{},"time":1760000000000}`})
 	_, err = unknownTimeInForce.GetOrderHistory(t.Context(), &order.MultiOrderRequest{AssetType: asset.Spot, Side: order.AnySide, Type: order.AnyType})
@@ -7216,8 +7296,10 @@ func TestFeeAsset(t *testing.T) { //nolint:tparallel // The cases share ex, whos
 			assert.Equalf(t, tc.exp, a, "feeAsset should return the first enabled asset that lists %s, or the first that lists it when none is enabled", tc.pair)
 		})
 	}
-	_, err := ex.feeAsset(currency.NewPair(currency.XRP, currency.JPY))
-	assert.ErrorIs(t, err, currency.ErrPairNotFound, "feeAsset should reject a pair no asset lists")
+	for _, pair := range []currency.Pair{currency.NewPair(currency.XRP, currency.JPY), currency.NewPair(currency.USDT, currency.BTC)} {
+		_, err := ex.feeAsset(pair)
+		assert.ErrorIsf(t, err, currency.ErrPairNotFound, "feeAsset should reject %s, which no asset lists", pair)
+	}
 
 	// An asset without pairs is passed over
 	ex.CurrencyPairs.Delete(asset.Spot)
@@ -7901,6 +7983,7 @@ func TestSetLeverage(t *testing.T) {
 		side         order.Side
 		leverage     string
 		lookupStatus int
+		setStatus    int
 		exp          []string
 	}{
 		{name: "isolated long on a hedge mode symbol", asset: asset.USDTMarginedFutures, pair: mnt, marginType: margin.Isolated, side: order.Long, leverage: hedge, exp: []string{"GET /v5/position/symbol-info?category=linear&symbol=MNTUSDT", `POST /v5/position/set-leverage {"buyLeverage":"5","category":"linear","sellLeverage":"10","symbol":"MNTUSDT"}`}},
@@ -7911,6 +7994,7 @@ func TestSetLeverage(t *testing.T) {
 		{name: "isolated long on a one-way mode symbol", asset: asset.USDTMarginedFutures, pair: mnt, marginType: margin.Isolated, side: order.Long, leverage: oneWay, exp: []string{"GET /v5/position/symbol-info?category=linear&symbol=MNTUSDT", `POST /v5/position/set-leverage {"buyLeverage":"5","category":"linear","sellLeverage":"5","symbol":"MNTUSDT"}`}},
 		{name: "isolated without a side", asset: asset.USDTMarginedFutures, pair: mnt, marginType: margin.Isolated, side: order.UnknownSide, leverage: hedge, exp: []string{`POST /v5/position/set-leverage {"buyLeverage":"5","category":"linear","sellLeverage":"5","symbol":"MNTUSDT"}`}},
 		{name: "cross margin long", asset: asset.USDTMarginedFutures, pair: mnt, marginType: margin.Multi, side: order.Long, leverage: hedge, exp: []string{`POST /v5/position/set-leverage {"buyLeverage":"5","category":"linear","sellLeverage":"5","symbol":"MNTUSDT"}`}},
+		{name: "cross margin long when Bybit refuses the leverage", asset: asset.USDTMarginedFutures, pair: mnt, marginType: margin.Multi, side: order.Long, setStatus: 110013, exp: []string{`POST /v5/position/set-leverage {"buyLeverage":"5","category":"linear","sellLeverage":"5","symbol":"MNTUSDT"}`}},
 		{name: "isolated long when Bybit refuses the leverage lookup", asset: asset.USDTMarginedFutures, pair: mnt, marginType: margin.Isolated, side: order.Long, lookupStatus: 10001, exp: []string{"GET /v5/position/symbol-info?category=linear&symbol=MNTUSDT"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -7935,14 +8019,16 @@ func TestSetLeverage(t *testing.T) {
 					_, _ = fmt.Fprintf(w, `{"retCode":%d,"retMsg":"params error","result":{},"retExtInfo":{},"time":1791898186927}`, tc.lookupStatus)
 				case r.URL.Path == "/v5/position/symbol-info":
 					_, _ = fmt.Fprintf(w, `{"retCode":0,"retMsg":"OK","result":%s,"retExtInfo":{},"time":1791898186927}`, tc.leverage)
+				case tc.setStatus != 0:
+					_, _ = fmt.Fprintf(w, `{"retCode":%d,"retMsg":"cannot set leverage [500] gt maxLeverage [400] by risk limit","result":{},"retExtInfo":{},"time":1791898186927}`, tc.setStatus)
 				default:
 					_, _ = w.Write([]byte(`{"retCode":0,"retMsg":"OK","result":{},"retExtInfo":{},"time":1791898186927}`))
 				}
 			})
 			require.NoError(t, ex.DisableRateLimiter(), "DisableRateLimiter must not error")
 			err := ex.SetLeverage(t.Context(), tc.asset, tc.pair, tc.marginType, 5, tc.side)
-			if tc.lookupStatus != 0 {
-				assert.ErrorIs(t, err, errAPIResponse, "SetLeverage should return Bybit's refusal of the leverage lookup")
+			if tc.lookupStatus != 0 || tc.setStatus != 0 {
+				assert.ErrorIs(t, err, errAPIResponse, "SetLeverage should return Bybit's refusal")
 			} else {
 				assert.NoError(t, err, "SetLeverage should not error")
 			}
@@ -8323,6 +8409,14 @@ func TestGetLatestFundingRates(t *testing.T) {
 		require.Len(t, rates, 1, "GetLatestFundingRates must leave out the dated future")
 		assert.Equal(t, currency.NewPairWithDelimiter("BTC", "USDT", "_"), rates[0].Pair, "GetLatestFundingRates should return the perpetual's rate")
 	})
+	t.Run("perpetual without an instrument", func(t *testing.T) {
+		t.Parallel()
+		instance := marketReplyInstance(t, map[string]string{linearTickers: linearReply(perpetualTicker), linearInstruments: linearReply(datedInstrument)})
+		rates, err := instance.GetLatestFundingRates(t.Context(), &fundingrate.LatestRateRequest{Asset: asset.USDTMarginedFutures})
+		require.NoError(t, err, "GetLatestFundingRates must not error")
+		require.Len(t, rates, 1, "GetLatestFundingRates must return the perpetual's rate")
+		assert.Zero(t, rates[0].LatestRate.Time, "GetLatestFundingRates should not date a rate whose funding interval is unknown")
+	})
 	t.Run("expired dated USDC margined future pair", func(t *testing.T) {
 		t.Parallel()
 		// Bybit's replies for BTC-26DEC25, which it knows by its dashed symbol only and refuses as BTC26DEC25
@@ -8420,8 +8514,10 @@ func TestGetOpenInterest(t *testing.T) {
 		replies map[string]string
 	}{
 		{name: "ticker refused", keys: []key.PairAsset{{Base: currency.BTC.Item, Quote: currency.USDT.Item, Asset: asset.USDTMarginedFutures}}, replies: map[string]string{"/v5/market/tickers?category=linear&symbol=BTCUSDT": marketErrorReply}},
-		// Without pairs, USDC margined futures' tickers are asked for first
-		{name: "tickers refused", replies: map[string]string{"/v5/market/tickers?category=linear": marketErrorReply}},
+		{name: "tickers of the pairs' one category refused", keys: []key.PairAsset{{Base: currency.BTC.Item, Quote: currency.USD.Item, Asset: asset.CoinMarginedFutures}, {Base: currency.ADA.Item, Quote: currency.USD.Item, Asset: asset.CoinMarginedFutures}}, replies: map[string]string{"/v5/market/tickers?category=inverse": marketErrorReply}},
+		// Without pairs, USDC margined futures' tickers are asked for first, and USDT margined futures share them
+		{name: "linear tickers refused", replies: map[string]string{"/v5/market/tickers?category=linear": marketErrorReply}},
+		{name: "inverse tickers refused", replies: map[string]string{"/v5/market/tickers?category=linear": emptyReply, "/v5/market/tickers?category=inverse": marketErrorReply}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -8450,6 +8546,14 @@ func TestGetOpenInterest(t *testing.T) {
 			exp: []futures.OpenInterest{
 				{Key: key.NewExchangeAssetPair(e.Name, asset.USDTMarginedFutures, currency.NewBTCUSDT()), OpenInterest: 28333.457},
 				{Key: key.NewExchangeAssetPair(e.Name, asset.CoinMarginedFutures, currency.NewPair(currency.ADA, currency.USD)), OpenInterest: 1742253},
+			},
+		},
+		{
+			name: "pairs of one asset",
+			keys: []key.PairAsset{inverse, {Base: currency.BTC.Item, Quote: currency.USD.Item, Asset: asset.CoinMarginedFutures}},
+			exp: []futures.OpenInterest{
+				{Key: key.NewExchangeAssetPair(e.Name, asset.CoinMarginedFutures, currency.NewPair(currency.ADA, currency.USD)), OpenInterest: 1742253},
+				{Key: key.NewExchangeAssetPair(e.Name, asset.CoinMarginedFutures, currency.NewBTCUSD()), OpenInterest: 263402427},
 			},
 		},
 		{
@@ -8569,6 +8673,8 @@ func TestGetCurrencyTradeURL(t *testing.T) {
 	}{
 		{asset: asset.Spot, pair: spotTradablePair, exp: "https://www.bybit.com/en/trade/spot/BTC/USDT"},
 		{asset: asset.CoinMarginedFutures, pair: inverseTradablePair, exp: "https://www.bybit.com/trade/inverse/ADAUSD"},
+		{asset: asset.CoinMarginedFutures, pair: currency.NewPairWithDelimiter("ADA", "USD", "_"), exp: "https://www.bybit.com/trade/inverse/ADAUSD"},
+		{asset: asset.USDTMarginedFutures, pair: currency.NewPairWithDelimiter("10000LADYS", "USDT", "_"), exp: "https://www.bybit.com/trade/usdt/10000LADYSUSDT"},
 		// A dated inverse contract's page is named for its length: Q for a quarter, BIQ for longer
 		{asset: asset.CoinMarginedFutures, pair: currency.NewPairWithDelimiter("BTC", "USDH26", "_"), exp: "https://www.bybit.com/trade/inverse/futures/BTCUSD_BIQ"},
 		{asset: asset.USDTMarginedFutures, pair: usdtMarginedTradablePair, exp: "https://www.bybit.com/trade/usdt/10000LADYSUSDT"},
@@ -8748,7 +8854,9 @@ func TestAuthSubscribe(t *testing.T) {
 	require.Len(t, positionSubscriptions, 1, "position must have one all-in-one subscription")
 	require.Empty(t, positionSubscriptions[0].Pairs, "all-in-one position subscription must not specify symbols")
 
+	require.ErrorIs(t, e.authSubscribe(t.Context(), &FixtureConnection{reply: replySequence("")}, authsubs), errFixtureSend, "authSubscribe must return the error of a request that fails")
 	require.NoError(t, e.authSubscribe(t.Context(), &FixtureConnection{}, authsubs), "authSubscribe must not error")
+	require.ErrorIs(t, e.authUnsubscribe(t.Context(), &FixtureConnection{reply: replySequence("")}, authsubs), errFixtureSend, "authUnsubscribe must return the error of a request that fails")
 	require.NoError(t, e.authUnsubscribe(t.Context(), &FixtureConnection{}, authsubs), "authUnsubscribe must not error")
 }
 

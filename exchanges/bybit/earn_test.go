@@ -1,6 +1,7 @@
 package bybit
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -158,6 +159,11 @@ func TestPlaceEarnOrder(t *testing.T) {
 	req.InterestCard.AwardID = 1001
 	_, err = e.PlaceEarnOrder(t.Context(), req)
 	require.ErrorIs(t, err, errSpecCodeRequired, "PlaceEarnOrder must reject an interest card without a spec code")
+	req.InterestCard.SpecCode = "FS_APY_3PCT_30D"
+	requireRefusal(t, func(ex *Exchange) error {
+		_, err := ex.PlaceEarnOrder(t.Context(), req)
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	for _, tc := range []struct {
@@ -311,8 +317,9 @@ func TestGetEarnOrderHistory(t *testing.T) {
 				return
 			}
 			tc.req.Cursor = result.NextPageCursor
-			_, err = e.GetEarnOrderHistory(t.Context(), tc.req)
-			assert.NoError(t, err, "GetEarnOrderHistory should not error for the next page")
+			next, err := e.GetEarnOrderHistory(t.Context(), tc.req)
+			require.NoError(t, err, "GetEarnOrderHistory must not error for the next page")
+			assert.NotEqual(t, result, next, "GetEarnOrderHistory should return the next page")
 		})
 	}
 }
@@ -402,6 +409,9 @@ func TestModifyEarnPosition(t *testing.T) {
 	req.ProductID = 8
 	err = e.ModifyEarnPosition(t.Context(), req)
 	require.ErrorIs(t, err, errPositionIDRequired, "ModifyEarnPosition must reject an empty position ID")
+	testRequestBody(t, "off", `{"category":"OnChain","productId":8,"positionId":326,"autoReinvest":0}`, func(ex *Exchange) error {
+		return ex.ModifyEarnPosition(t.Context(), &ModifyEarnPositionRequest{Category: "OnChain", ProductID: 8, PositionID: 326})
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	err = e.ModifyEarnPosition(t.Context(), &ModifyEarnPositionRequest{Category: "OnChain", ProductID: 8, PositionID: 326, AutoReinvest: true})
@@ -463,8 +473,9 @@ func TestGetEarnYieldHistory(t *testing.T) {
 		return
 	}
 	req.Cursor = result.NextPageCursor
-	_, err = e.GetEarnYieldHistory(t.Context(), req)
-	assert.NoError(t, err, "GetEarnYieldHistory should not error for the next page")
+	next, err := e.GetEarnYieldHistory(t.Context(), req)
+	require.NoError(t, err, "GetEarnYieldHistory must not error for the next page")
+	assert.NotEqual(t, result, next, "GetEarnYieldHistory should return the next page")
 }
 
 func TestGetEarnHourlyYieldHistory(t *testing.T) {
@@ -506,8 +517,9 @@ func TestGetEarnHourlyYieldHistory(t *testing.T) {
 		return
 	}
 	req.Cursor = result.NextPageCursor
-	_, err = e.GetEarnHourlyYieldHistory(t.Context(), req)
-	assert.NoError(t, err, "GetEarnHourlyYieldHistory should not error for the next page")
+	next, err := e.GetEarnHourlyYieldHistory(t.Context(), req)
+	require.NoError(t, err, "GetEarnHourlyYieldHistory must not error for the next page")
+	assert.NotEqual(t, result, next, "GetEarnHourlyYieldHistory should return the next page")
 }
 
 func TestGetEarnAPRHistory(t *testing.T) {
@@ -655,6 +667,10 @@ func TestGetBYUSDTProductInfo(t *testing.T) {
 			assert.True(t, result.Coin.Equal(currency.NewCode("BYUSDT")), "GetBYUSDTProductInfo should return the BYUSDT product")
 		})
 	}
+	testSignedWithCredentials(t, func(ctx context.Context, ex *Exchange) error {
+		_, err := ex.GetBYUSDTProductInfo(ctx, currency.NewCode("BYUSDT"))
+		return err
+	})
 }
 
 func TestPlaceBYUSDTOrder(t *testing.T) {
@@ -676,9 +692,13 @@ func TestPlaceBYUSDTOrder(t *testing.T) {
 	req.Amount = 100
 	_, err = e.PlaceBYUSDTOrder(t.Context(), req)
 	require.ErrorIs(t, err, errMissingAccountType, "PlaceBYUSDTOrder must reject an empty account type")
+	req.AccountType = "FlexibleSaving"
+	requireRefusal(t, func(ex *Exchange) error {
+		_, err := ex.PlaceBYUSDTOrder(t.Context(), req)
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	req.AccountType = "FlexibleSaving"
 	result, err := e.PlaceBYUSDTOrder(t.Context(), req)
 	require.NoError(t, err, "PlaceBYUSDTOrder must not error")
 	if mockTests && !e.HTTPRecording {
@@ -776,8 +796,9 @@ func TestGetBYUSDTOrderList(t *testing.T) {
 				return
 			}
 			tc.req.Cursor = result.NextPageCursor
-			_, err = e.GetBYUSDTOrderList(t.Context(), tc.req)
-			assert.NoError(t, err, "GetBYUSDTOrderList should not error for the next page")
+			next, err := e.GetBYUSDTOrderList(t.Context(), tc.req)
+			require.NoError(t, err, "GetBYUSDTOrderList must not error for the next page")
+			assert.NotEqual(t, result, next, "GetBYUSDTOrderList should return the next page")
 		})
 	}
 }
@@ -842,8 +863,9 @@ func TestGetBYUSDTDailyYieldRecords(t *testing.T) {
 		return
 	}
 	req.Cursor = result.NextPageCursor
-	_, err = e.GetBYUSDTDailyYieldRecords(t.Context(), req)
-	assert.NoError(t, err, "GetBYUSDTDailyYieldRecords should not error for the next page")
+	next, err := e.GetBYUSDTDailyYieldRecords(t.Context(), req)
+	require.NoError(t, err, "GetBYUSDTDailyYieldRecords must not error for the next page")
+	assert.NotEqual(t, result, next, "GetBYUSDTDailyYieldRecords should return the next page")
 }
 
 func TestGetBYUSDTHourlyYieldRecords(t *testing.T) {
@@ -886,8 +908,9 @@ func TestGetBYUSDTHourlyYieldRecords(t *testing.T) {
 		return
 	}
 	req.Cursor = result.NextPageCursor
-	_, err = e.GetBYUSDTHourlyYieldRecords(t.Context(), req)
-	assert.NoError(t, err, "GetBYUSDTHourlyYieldRecords should not error for the next page")
+	next, err := e.GetBYUSDTHourlyYieldRecords(t.Context(), req)
+	require.NoError(t, err, "GetBYUSDTHourlyYieldRecords must not error for the next page")
+	assert.NotEqual(t, result, next, "GetBYUSDTHourlyYieldRecords should return the next page")
 }
 
 func TestGetBYUSDTHistoryAPR(t *testing.T) {
@@ -1017,6 +1040,10 @@ func TestPlaceFixedSavingOrder(t *testing.T) {
 	req.AccountType = "FUND"
 	_, err = e.PlaceFixedSavingOrder(t.Context(), req)
 	require.ErrorIs(t, err, errOrderLinkIDMissing, "PlaceFixedSavingOrder must reject an empty order link ID")
+	testRequestBody(t, "no auto invest", `{"productId":"27","category":"FundPool","coin":"USDT","amount":"201","accountType":"FUND","orderLinkId":"1"}`, func(ex *Exchange) error {
+		_, err := ex.PlaceFixedSavingOrder(t.Context(), &PlaceFixedSavingOrderRequest{ProductID: "27", Category: "FundPool", Coin: currency.USDT, Amount: 201, AccountType: "FUND", OrderLinkID: "1"})
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	req.OrderLinkID = "usdt-fixdearn-001"
@@ -1047,9 +1074,13 @@ func TestRedeemFixedSaving(t *testing.T) {
 	req.Category = "FundPool"
 	_, err = e.RedeemFixedSaving(t.Context(), req)
 	require.ErrorIs(t, err, errPositionIDRequired, "RedeemFixedSaving must reject an empty position ID")
+	req.PositionID = "19454"
+	requireRefusal(t, func(ex *Exchange) error {
+		_, err := ex.RedeemFixedSaving(t.Context(), req)
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	req.PositionID = "19454"
 	result, err := e.RedeemFixedSaving(t.Context(), req)
 	require.NoError(t, err, "RedeemFixedSaving must not error")
 	if mockTests && !e.HTTPRecording {
@@ -1193,8 +1224,9 @@ func TestGetFixedSavingOrderList(t *testing.T) {
 				return
 			}
 			tc.req.Cursor = result.NextPageCursor
-			_, err = e.GetFixedSavingOrderList(t.Context(), tc.req)
-			assert.NoError(t, err, "GetFixedSavingOrderList should not error for the next page")
+			next, err := e.GetFixedSavingOrderList(t.Context(), tc.req)
+			require.NoError(t, err, "GetFixedSavingOrderList must not error for the next page")
+			assert.NotEqual(t, result, next, "GetFixedSavingOrderList should return the next page")
 		})
 	}
 }
@@ -1215,9 +1247,10 @@ func TestSetFixedSavingAutoInvest(t *testing.T) {
 	req.PositionID = "19454"
 	err = e.SetFixedSavingAutoInvest(t.Context(), req)
 	require.ErrorIs(t, err, errAutoInvestStatusRequired, "SetFixedSavingAutoInvest must reject an empty status")
+	req.Status = "Enable"
+	requireRefusal(t, func(ex *Exchange) error { return ex.SetFixedSavingAutoInvest(t.Context(), req) })
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-	req.Status = "Enable"
 	err = e.SetFixedSavingAutoInvest(t.Context(), req)
 	assert.NoError(t, err, "SetFixedSavingAutoInvest should not error")
 }
@@ -1290,6 +1323,9 @@ func TestSetFlexibleSavingAutoSavings(t *testing.T) {
 	t.Parallel()
 	err := e.SetFlexibleSavingAutoSavings(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "SetFlexibleSavingAutoSavings must reject a nil request")
+	testRequestBody(t, "off for every coin", `{"isSelected":false}`, func(ex *Exchange) error {
+		return ex.SetFlexibleSavingAutoSavings(t.Context(), &SetFlexibleSavingAutoSavingsRequest{})
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	err = e.SetFlexibleSavingAutoSavings(t.Context(), &SetFlexibleSavingAutoSavingsRequest{Coin: currency.BTC, IsSelected: true, PurchaseImmediately: true})
@@ -1364,6 +1400,10 @@ func TestGetAirdropProducts(t *testing.T) {
 			assert.NotEmpty(t, result.Products[0].Yields, "GetAirdropProducts should return yield coins")
 		})
 	}
+	testSignedWithCredentials(t, func(ctx context.Context, ex *Exchange) error {
+		_, err := ex.GetAirdropProducts(ctx)
+		return err
+	})
 }
 
 func TestGetAirdropDailyPNLRecords(t *testing.T) {
@@ -1412,8 +1452,9 @@ func TestGetAirdropDailyPNLRecords(t *testing.T) {
 		return
 	}
 	req.Cursor = result.NextCursor
-	_, err = e.GetAirdropDailyPNLRecords(t.Context(), req)
-	assert.NoError(t, err, "GetAirdropDailyPNLRecords should not error for the next page")
+	next, err := e.GetAirdropDailyPNLRecords(t.Context(), req)
+	require.NoError(t, err, "GetAirdropDailyPNLRecords must not error for the next page")
+	assert.NotEqual(t, result, next, "GetAirdropDailyPNLRecords should return the next page")
 }
 
 func TestEarnYieldHistoryResponseUnmarshalJSON(t *testing.T) {

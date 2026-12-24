@@ -99,12 +99,7 @@ func (e *Exchange) GetCryptoLoanCollateralAdjustmentHistory(ctx context.Context,
 	if !req.CollateralCurrency.IsEmpty() {
 		params.Set("collateralCurrency", req.CollateralCurrency.Upper().String())
 	}
-	if req.Limit > 0 {
-		params.Set("limit", strconv.FormatUint(req.Limit, 10))
-	}
-	if req.Cursor != "" {
-		params.Set("cursor", req.Cursor)
-	}
+	setPage(params, req.Cursor, req.Limit)
 	var resp *CryptoLoanCollateralAdjustmentHistoryResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/v5/crypto-loan-common/adjustment-history", params, nil, &resp, getCryptoLoanCollateralAdjustmentHistoryEPL)
 }
@@ -223,12 +218,7 @@ func (e *Exchange) GetFlexibleLoanBorrowingHistory(ctx context.Context, req *Fle
 	if !req.LoanCurrency.IsEmpty() {
 		params.Set("loanCurrency", req.LoanCurrency.Upper().String())
 	}
-	if req.Limit > 0 {
-		params.Set("limit", strconv.FormatUint(req.Limit, 10))
-	}
-	if req.Cursor != "" {
-		params.Set("cursor", req.Cursor)
-	}
+	setPage(params, req.Cursor, req.Limit)
 	var resp *FlexibleLoanBorrowingHistoryResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/v5/crypto-loan-flexible/borrow-history", params, nil, &resp, getFlexibleLoanBorrowingHistoryEPL)
 }
@@ -245,12 +235,7 @@ func (e *Exchange) GetFlexibleLoanRepaymentHistory(ctx context.Context, req *Fle
 	if !req.LoanCurrency.IsEmpty() {
 		params.Set("loanCurrency", req.LoanCurrency.Upper().String())
 	}
-	if req.Limit > 0 {
-		params.Set("limit", strconv.FormatUint(req.Limit, 10))
-	}
-	if req.Cursor != "" {
-		params.Set("cursor", req.Cursor)
-	}
+	setPage(params, req.Cursor, req.Limit)
 	var resp *FlexibleLoanRepaymentHistoryResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/v5/crypto-loan-flexible/repayment-history", params, nil, &resp, getFlexibleLoanRepaymentHistoryEPL)
 }
@@ -447,12 +432,7 @@ func (e *Exchange) GetFixedLoanBorrowContractInfo(ctx context.Context, req *Fixe
 	if req.TermInDays > 0 {
 		params.Set("term", strconv.FormatUint(req.TermInDays, 10))
 	}
-	if req.Limit > 0 {
-		params.Set("limit", strconv.FormatUint(req.Limit, 10))
-	}
-	if req.Cursor != "" {
-		params.Set("cursor", req.Cursor)
-	}
+	setPage(params, req.Cursor, req.Limit)
 	var resp *FixedLoanBorrowContractInfoResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/v5/crypto-loan-fixed/borrow-contract-info", params, nil, &resp, getFixedLoanBorrowContractInfoEPL)
 }
@@ -475,12 +455,7 @@ func (e *Exchange) GetFixedLoanSupplyContractInfo(ctx context.Context, req *Fixe
 	if req.TermInDays > 0 {
 		params.Set("term", strconv.FormatUint(req.TermInDays, 10))
 	}
-	if req.Limit > 0 {
-		params.Set("limit", strconv.FormatUint(req.Limit, 10))
-	}
-	if req.Cursor != "" {
-		params.Set("cursor", req.Cursor)
-	}
+	setPage(params, req.Cursor, req.Limit)
 	var resp *FixedLoanSupplyContractInfoResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/v5/crypto-loan-fixed/supply-contract-info", params, nil, &resp, getFixedLoanSupplyContractInfoEPL)
 }
@@ -507,12 +482,7 @@ func (e *Exchange) GetFixedLoanRenewOrderInfo(ctx context.Context, req *FixedLoa
 	if !req.OrderCurrency.IsEmpty() {
 		params.Set("orderCurrency", req.OrderCurrency.Upper().String())
 	}
-	if req.Limit > 0 {
-		params.Set("limit", strconv.FormatUint(req.Limit, 10))
-	}
-	if req.Cursor != "" {
-		params.Set("cursor", req.Cursor)
-	}
+	setPage(params, req.Cursor, req.Limit)
 	var resp *FixedLoanRenewOrderInfoResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/v5/crypto-loan-fixed/renew-info", params, nil, &resp, getFixedLoanRenewOrderInfoEPL)
 }
@@ -546,12 +516,7 @@ func fixedLoanOrderInfoParams(req *FixedLoanOrderInfoRequest) (url.Values, error
 	if req.TermInDays > 0 {
 		params.Set("term", strconv.FormatUint(req.TermInDays, 10))
 	}
-	if req.Limit > 0 {
-		params.Set("limit", strconv.FormatUint(req.Limit, 10))
-	}
-	if req.Cursor != "" {
-		params.Set("cursor", req.Cursor)
-	}
+	setPage(params, req.Cursor, req.Limit)
 	return params, nil
 }
 
@@ -599,12 +564,7 @@ func (e *Exchange) GetFixedLoanRepaymentHistory(ctx context.Context, req *FixedL
 	if !req.LoanCurrency.IsEmpty() {
 		params.Set("loanCurrency", req.LoanCurrency.Upper().String())
 	}
-	if req.Limit > 0 {
-		params.Set("limit", strconv.FormatUint(req.Limit, 10))
-	}
-	if req.Cursor != "" {
-		params.Set("cursor", req.Cursor)
-	}
+	setPage(params, req.Cursor, req.Limit)
 	var resp *FixedLoanRepaymentHistoryResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/v5/crypto-loan-fixed/repayment-history", params, nil, &resp, getFixedLoanRepaymentHistoryEPL)
 }

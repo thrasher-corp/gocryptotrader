@@ -131,6 +131,10 @@ func TestRequestFiatQuote(t *testing.T) {
 	arg.ToCoinType = "crypto"
 	_, err = e.RequestFiatQuote(t.Context(), arg)
 	require.ErrorIs(t, err, order.ErrAmountIsInvalid, "RequestFiatQuote must reject a zero amount")
+	testRequestBody(t, "required parameters alone", `{"fromCoin":"GEL","fromCoinType":"fiat","toCoin":"USDT","toCoinType":"crypto","requestAmount":"100"}`, func(ex *Exchange) error {
+		_, err := ex.RequestFiatQuote(t.Context(), &FiatQuoteRequest{FromCoin: currency.NewCode("GEL"), FromCoinType: "fiat", ToCoin: currency.USDT, ToCoinType: "crypto", RequestAmount: 100})
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	arg.RequestAmount = 100
@@ -165,6 +169,10 @@ func TestConfirmFiatQuote(t *testing.T) {
 	arg.QuoteTransactionID = "QuoteTaxId123456"
 	_, err = e.ConfirmFiatQuote(t.Context(), arg)
 	require.ErrorIs(t, err, errSubUserIDRequired, "ConfirmFiatQuote must reject an empty sub user ID")
+	testRequestBody(t, "required parameters alone", `{"quoteTxId":"QuoteTaxId123456","subUserId":"123456"}`, func(ex *Exchange) error {
+		_, err := ex.ConfirmFiatQuote(t.Context(), &FiatConfirmQuoteRequest{QuoteTransactionID: "QuoteTaxId123456", SubUserID: "123456"})
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	arg.SubUserID = "123456"

@@ -3346,6 +3346,26 @@ func TestUnsubscribeFromConnection(t *testing.T) {
 	})
 }
 
+// weightedManager returns a manager, a websocket whose connections may each hold ten bytes of topics, and the lists the
+// websocket's subscriber has been given
+func weightedManager() (m *Manager, ws *websocket, subscribed *[]subscription.List) {
+	m = NewManager()
+	m.useMultiConnectionManagement = true
+	subscribed = new([]subscription.List)
+	ws = &websocket{
+		setup: &ConnectionSetup{
+			MaxSubscriptions:   10,
+			SubscriptionWeight: topicLength,
+			Subscriber: func(_ context.Context, _ Connection, s subscription.List) error {
+				*subscribed = append(*subscribed, s)
+				return nil
+			},
+		},
+		subscriptions: subscription.NewStore(),
+	}
+	return m, ws, subscribed
+}
+
 func TestSubscribeToConnection(t *testing.T) {
 	t.Parallel()
 	m := NewManager()
@@ -3487,20 +3507,7 @@ func TestSubscribeToConnection(t *testing.T) {
 
 	t.Run("weighted connection subscription limit", func(t *testing.T) {
 		t.Parallel()
-		m := NewManager()
-		m.useMultiConnectionManagement = true
-		var subscribed []subscription.List
-		ws := &websocket{
-			setup: &ConnectionSetup{
-				MaxSubscriptions:   10,
-				SubscriptionWeight: topicLength,
-				Subscriber: func(_ context.Context, _ Connection, s subscription.List) error {
-					subscribed = append(subscribed, s)
-					return nil
-				},
-			},
-			subscriptions: subscription.NewStore(),
-		}
+		m, ws, subscribed := weightedManager()
 		store := subscription.NewStore()
 		require.NoError(t, store.Add(&subscription.Subscription{Channel: "held", QualifiedChannel: "aaaa"}), "Add must not error")
 		conn := &fakeConnection{subscriptions: store}
@@ -3515,38 +3522,25 @@ func TestSubscribeToConnection(t *testing.T) {
 		remaining, err := m.subscribeToConnection(t.Context(), conn, subs)
 		require.NoError(t, err, "subscribeToConnection must not error within the weighted limit")
 		assert.Equal(t, subs[2:4], remaining, "should return a topic another connection holds and one past the weighted limit")
-		assert.Equal(t, []subscription.List{{subs[0], subs[1], subs[4]}}, subscribed, "should send the subscriptions sharing a held topic or fitting the weighted limit")
+		assert.Equal(t, []subscription.List{{subs[0], subs[1], subs[4]}}, *subscribed, "should send the subscriptions sharing a held topic or fitting the weighted limit")
 		assert.Equal(t, 4, store.Len(), "store should record the subscriptions sent")
 
 		sharing := &subscription.Subscription{Channel: "alias too", QualifiedChannel: "aaaa"}
 		remaining, err = m.subscribeToConnection(t.Context(), conn, subscription.List{subs[3], sharing})
 		require.NoError(t, err, "subscribeToConnection must not error on a full connection")
 		assert.Equal(t, subs[3:4], remaining, "should return a topic past the weighted limit of a full connection")
-		require.Len(t, subscribed, 2, "must call the subscriber for a topic a full connection holds")
-		assert.Equal(t, subscription.List{sharing}, subscribed[1], "should send a subscription sharing a topic a full connection holds")
+		require.Len(t, *subscribed, 2, "must call the subscriber for a topic a full connection holds")
+		assert.Equal(t, subscription.List{sharing}, (*subscribed)[1], "should send a subscription sharing a topic a full connection holds")
 
 		remaining, err = m.subscribeToConnection(t.Context(), conn, subs[3:4])
 		require.NoError(t, err, "subscribeToConnection must not error on a full connection")
 		assert.Equal(t, subs[3:4], remaining, "should return every subscription when nothing fits the weighted limit")
-		assert.Len(t, subscribed, 2, "should not call the subscriber when nothing fits the weighted limit")
+		assert.Len(t, *subscribed, 2, "should not call the subscriber when nothing fits the weighted limit")
 	})
 
 	t.Run("weighted connection subscription too heavy for any connection", func(t *testing.T) {
 		t.Parallel()
-		m := NewManager()
-		m.useMultiConnectionManagement = true
-		var subscribed []subscription.List
-		ws := &websocket{
-			setup: &ConnectionSetup{
-				MaxSubscriptions:   10,
-				SubscriptionWeight: topicLength,
-				Subscriber: func(_ context.Context, _ Connection, s subscription.List) error {
-					subscribed = append(subscribed, s)
-					return nil
-				},
-			},
-			subscriptions: subscription.NewStore(),
-		}
+		m, ws, subscribed := weightedManager()
 		conn := &fakeConnection{subscriptions: subscription.NewStore()}
 		m.trackConnection(conn, ws)
 
@@ -3554,26 +3548,13 @@ func TestSubscribeToConnection(t *testing.T) {
 		remaining, err := m.subscribeToConnection(t.Context(), conn, subs)
 		require.NoError(t, err, "subscribeToConnection must not error on a subscription too heavy for any connection")
 		assert.Equal(t, subs[1:2], remaining, "should return a subscription too heavy for any connection")
-		assert.Equal(t, []subscription.List{{subs[0], subs[2]}}, subscribed, "should send the subscriptions either side of one too heavy for any connection")
+		assert.Equal(t, []subscription.List{{subs[0], subs[2]}}, *subscribed, "should send the subscriptions either side of one too heavy for any connection")
 		assert.Equal(t, 2, conn.subscriptions.Len(), "store should record the subscriptions sent")
 	})
 
 	t.Run("weighted connection filled by a subscription still resubscribing", func(t *testing.T) {
 		t.Parallel()
-		m := NewManager()
-		m.useMultiConnectionManagement = true
-		var subscribed []subscription.List
-		ws := &websocket{
-			setup: &ConnectionSetup{
-				MaxSubscriptions:   10,
-				SubscriptionWeight: topicLength,
-				Subscriber: func(_ context.Context, _ Connection, s subscription.List) error {
-					subscribed = append(subscribed, s)
-					return nil
-				},
-			},
-			subscriptions: subscription.NewStore(),
-		}
+		m, ws, subscribed := weightedManager()
 		resubscribing := &subscription.Subscription{Channel: "resubscribing", QualifiedChannel: "aaaaaa"}
 		require.NoError(t, resubscribing.SetState(subscription.ResubscribingState), "SetState must not error")
 		conn := &fakeConnection{subscriptions: subscription.NewStore()}
@@ -3586,7 +3567,7 @@ func TestSubscribeToConnection(t *testing.T) {
 		remaining, err := m.subscribeToConnection(t.Context(), conn, subs)
 		require.NoError(t, err, "subscribeToConnection must not error on a full connection")
 		assert.Equal(t, subs, remaining, "should return a topic past the weighted limit of a connection a resubscribing subscription helps fill")
-		assert.Empty(t, subscribed, "should not call the subscriber when nothing fits the weighted limit")
+		assert.Empty(t, *subscribed, "should not call the subscriber when nothing fits the weighted limit")
 	})
 
 	t.Run("weighted connection beside another weighted setup", func(t *testing.T) {
@@ -4468,7 +4449,7 @@ func TestFlushChannelsFlushesEveryConnection(t *testing.T) {
 	refusals := map[string]error{"failing": errDastardlyReason, "rejecting": errSubscriptionRejected}
 	refuse := false
 	for _, name := range []string{"failing", "working", "rejecting"} {
-		require.NoError(t, m.SetupNewConnection(&ConnectionSetup{
+		require.NoErrorf(t, m.SetupNewConnection(&ConnectionSetup{
 			URL: "ws" + srv.URL[len("http"):] + "/" + name,
 			Connector: func(ctx context.Context, conn Connection) error {
 				return conn.Dial(ctx, dialer, nil, nil)

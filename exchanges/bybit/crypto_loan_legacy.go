@@ -98,12 +98,7 @@ func (e *Exchange) GetLegacyCryptoLoanUnpaidLoans(ctx context.Context, req *Lega
 	if req.LoanTermInDays > 0 {
 		params.Set("loanTerm", strconv.FormatUint(req.LoanTermInDays, 10))
 	}
-	if req.Limit > 0 {
-		params.Set("limit", strconv.FormatUint(req.Limit, 10))
-	}
-	if req.Cursor != "" {
-		params.Set("cursor", req.Cursor)
-	}
+	setPage(params, req.Cursor, req.Limit)
 	var resp *LegacyCryptoLoanUnpaidLoansResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/v5/crypto-loan/ongoing-orders", params, nil, &resp, defaultEPL)
 }
@@ -124,12 +119,7 @@ func (e *Exchange) GetLegacyCryptoLoanRepaymentHistory(ctx context.Context, req 
 	if !req.LoanCurrency.IsEmpty() {
 		params.Set("loanCurrency", req.LoanCurrency.Upper().String())
 	}
-	if req.Limit > 0 {
-		params.Set("limit", strconv.FormatUint(req.Limit, 10))
-	}
-	if req.Cursor != "" {
-		params.Set("cursor", req.Cursor)
-	}
+	setPage(params, req.Cursor, req.Limit)
 	var resp *LegacyCryptoLoanRepaymentHistoryResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/v5/crypto-loan/repayment-history", params, nil, &resp, defaultEPL)
 }
@@ -150,12 +140,7 @@ func (e *Exchange) GetLegacyCryptoLoanCompletedLoanHistory(ctx context.Context, 
 	if !req.CollateralCurrency.IsEmpty() {
 		params.Set("collateralCurrency", req.CollateralCurrency.Upper().String())
 	}
-	if req.Limit > 0 {
-		params.Set("limit", strconv.FormatUint(req.Limit, 10))
-	}
-	if req.Cursor != "" {
-		params.Set("cursor", req.Cursor)
-	}
+	setPage(params, req.Cursor, req.Limit)
 	var resp *LegacyCryptoLoanCompletedLoanHistoryResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/v5/crypto-loan/borrow-history", params, nil, &resp, defaultEPL)
 }
@@ -211,12 +196,7 @@ func (e *Exchange) GetLegacyCryptoLoanLoanToValueAdjustmentHistory(ctx context.C
 	if !req.CollateralCurrency.IsEmpty() {
 		params.Set("collateralCurrency", req.CollateralCurrency.Upper().String())
 	}
-	if req.Limit > 0 {
-		params.Set("limit", strconv.FormatUint(req.Limit, 10))
-	}
-	if req.Cursor != "" {
-		params.Set("cursor", req.Cursor)
-	}
+	setPage(params, req.Cursor, req.Limit)
 	var resp *LegacyCryptoLoanLoanToValueAdjustmentHistoryResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/v5/crypto-loan/adjustment-history", params, nil, &resp, defaultEPL)
 }

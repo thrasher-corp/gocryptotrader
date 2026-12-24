@@ -107,9 +107,6 @@ func (e *Exchange) GetEarnOrderHistory(ctx context.Context, req *EarnOrderHistor
 	if req.Category == "OnChain" && req.OrderID == "" && req.OrderLinkID == "" {
 		return nil, errEitherOrderIDOROrderLinkIDRequired
 	}
-	if err := common.StartEndTimeCheckSkipZero(req.StartTime, req.EndTime); err != nil {
-		return nil, err
-	}
 	params := url.Values{}
 	params.Set("category", req.Category)
 	if req.OrderID != "" {
@@ -121,18 +118,10 @@ func (e *Exchange) GetEarnOrderHistory(ctx context.Context, req *EarnOrderHistor
 	if req.ProductID != "" {
 		params.Set("productId", req.ProductID)
 	}
-	if !req.StartTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(req.StartTime.UnixMilli(), 10))
+	if err := setTimeWindow(params, req.StartTime, req.EndTime); err != nil {
+		return nil, err
 	}
-	if !req.EndTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(req.EndTime.UnixMilli(), 10))
-	}
-	if req.Limit != 0 {
-		params.Set("limit", strconv.FormatUint(req.Limit, 10))
-	}
-	if req.Cursor != "" {
-		params.Set("cursor", req.Cursor)
-	}
+	setPage(params, req.Cursor, req.Limit)
 	var resp *EarnOrderHistoryResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/v5/earn/order", params, nil, &resp, defaultEPL)
 }
@@ -194,26 +183,15 @@ func (e *Exchange) GetEarnYieldHistory(ctx context.Context, req *EarnYieldHistor
 	if req.Category == "OnChain" && req.ProductID != "" {
 		return nil, errOnChainProductIDRejected
 	}
-	if err := common.StartEndTimeCheckSkipZero(req.StartTime, req.EndTime); err != nil {
-		return nil, err
-	}
 	params := url.Values{}
 	params.Set("category", req.Category)
 	if req.ProductID != "" {
 		params.Set("productId", req.ProductID)
 	}
-	if !req.StartTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(req.StartTime.UnixMilli(), 10))
+	if err := setTimeWindow(params, req.StartTime, req.EndTime); err != nil {
+		return nil, err
 	}
-	if !req.EndTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(req.EndTime.UnixMilli(), 10))
-	}
-	if req.Limit != 0 {
-		params.Set("limit", strconv.FormatUint(req.Limit, 10))
-	}
-	if req.Cursor != "" {
-		params.Set("cursor", req.Cursor)
-	}
+	setPage(params, req.Cursor, req.Limit)
 	var resp *EarnYieldHistoryResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/v5/earn/yield", params, nil, &resp, defaultEPL)
 }
@@ -226,26 +204,15 @@ func (e *Exchange) GetEarnHourlyYieldHistory(ctx context.Context, req *EarnYield
 	if req.Category == "" {
 		return nil, errCategoryNotSet
 	}
-	if err := common.StartEndTimeCheckSkipZero(req.StartTime, req.EndTime); err != nil {
-		return nil, err
-	}
 	params := url.Values{}
 	params.Set("category", req.Category)
 	if req.ProductID != "" {
 		params.Set("productId", req.ProductID)
 	}
-	if !req.StartTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(req.StartTime.UnixMilli(), 10))
+	if err := setTimeWindow(params, req.StartTime, req.EndTime); err != nil {
+		return nil, err
 	}
-	if !req.EndTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(req.EndTime.UnixMilli(), 10))
-	}
-	if req.Limit != 0 {
-		params.Set("limit", strconv.FormatUint(req.Limit, 10))
-	}
-	if req.Cursor != "" {
-		params.Set("cursor", req.Cursor)
-	}
+	setPage(params, req.Cursor, req.Limit)
 	var resp *EarnHourlyYieldHistoryResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/v5/earn/hourly-yield", params, nil, &resp, defaultEPL)
 }
@@ -261,17 +228,11 @@ func (e *Exchange) GetEarnAPRHistory(ctx context.Context, req *EarnAPRHistoryReq
 	if req.ProductID == "" {
 		return nil, errProductIDRequired
 	}
-	if err := common.StartEndTimeCheckSkipZero(req.StartTime, req.EndTime); err != nil {
-		return nil, err
-	}
 	params := url.Values{}
 	params.Set("category", req.Category)
 	params.Set("productId", req.ProductID)
-	if !req.StartTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(req.StartTime.UnixMilli(), 10))
-	}
-	if !req.EndTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(req.EndTime.UnixMilli(), 10))
+	if err := setTimeWindow(params, req.StartTime, req.EndTime); err != nil {
+		return nil, err
 	}
 	var resp *EarnAPRHistoryResponse
 	return resp, e.SendHTTPRequest(ctx, exchange.RestSpot, common.EncodeURLValues("/v5/earn/apr-history", params), defaultEPL, &resp)
@@ -361,12 +322,7 @@ func (e *Exchange) GetBYUSDTOrderList(ctx context.Context, req *BYUSDTOrderListR
 	if !req.EndTime.IsZero() {
 		params.Set("endTime", strconv.FormatInt(req.EndTime.Unix(), 10))
 	}
-	if req.Cursor != "" {
-		params.Set("cursor", req.Cursor)
-	}
-	if req.Limit != 0 {
-		params.Set("limit", strconv.FormatUint(req.Limit, 10))
-	}
+	setPage(params, req.Cursor, req.Limit)
 	var resp *BYUSDTOrderListResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/v5/earn/token/order", params, nil, &resp, defaultEPL)
 }
@@ -401,12 +357,7 @@ func (e *Exchange) GetBYUSDTDailyYieldRecords(ctx context.Context, req *BYUSDTYi
 	if !req.EndTime.IsZero() {
 		params.Set("endTime", strconv.FormatInt(req.EndTime.Unix(), 10))
 	}
-	if req.Cursor != "" {
-		params.Set("cursor", req.Cursor)
-	}
-	if req.Limit != 0 {
-		params.Set("limit", strconv.FormatUint(req.Limit, 10))
-	}
+	setPage(params, req.Cursor, req.Limit)
 	var resp *BYUSDTDailyYieldRecordsResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/v5/earn/token/yield", params, nil, &resp, defaultEPL)
 }
@@ -430,12 +381,7 @@ func (e *Exchange) GetBYUSDTHourlyYieldRecords(ctx context.Context, req *BYUSDTY
 	if !req.EndTime.IsZero() {
 		params.Set("endTime", strconv.FormatInt(req.EndTime.Unix(), 10))
 	}
-	if req.Cursor != "" {
-		params.Set("cursor", req.Cursor)
-	}
-	if req.Limit != 0 {
-		params.Set("limit", strconv.FormatUint(req.Limit, 10))
-	}
+	setPage(params, req.Cursor, req.Limit)
 	var resp *BYUSDTHourlyYieldRecordsResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/v5/earn/token/hourly-yield", params, nil, &resp, defaultEPL)
 }
@@ -552,9 +498,6 @@ func (e *Exchange) GetFixedSavingOrderList(ctx context.Context, req *FixedSaving
 	if req.ProductID != "" && req.Category == "" {
 		return nil, errCategoryNotSet
 	}
-	if err := common.StartEndTimeCheckSkipZero(req.StartTime, req.EndTime); err != nil {
-		return nil, err
-	}
 	params := url.Values{}
 	if req.OrderType != "" {
 		params.Set("orderType", req.OrderType)
@@ -568,18 +511,10 @@ func (e *Exchange) GetFixedSavingOrderList(ctx context.Context, req *FixedSaving
 	if req.OrderID != "" {
 		params.Set("orderId", req.OrderID)
 	}
-	if !req.StartTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(req.StartTime.UnixMilli(), 10))
+	if err := setTimeWindow(params, req.StartTime, req.EndTime); err != nil {
+		return nil, err
 	}
-	if !req.EndTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(req.EndTime.UnixMilli(), 10))
-	}
-	if req.Limit != 0 {
-		params.Set("limit", strconv.FormatUint(req.Limit, 10))
-	}
-	if req.Cursor != "" {
-		params.Set("cursor", req.Cursor)
-	}
+	setPage(params, req.Cursor, req.Limit)
 	var resp *FixedSavingOrderListResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/v5/earn/fixed-term/order", params, nil, &resp, getFixedSavingOrderListEPL)
 }

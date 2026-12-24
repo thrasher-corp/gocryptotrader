@@ -145,6 +145,7 @@ func TestCommitComplianceAppeal(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			requireRefusal(t, func(ex *Exchange) error { return ex.CommitComplianceAppeal(t.Context(), tc.req) })
 			sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 			switch {
 			case sendsReplayInputs(e):

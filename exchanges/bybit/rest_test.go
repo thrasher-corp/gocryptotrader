@@ -168,6 +168,65 @@ func newTransportTestExchange(t *testing.T, handler http.HandlerFunc) *Exchange 
 	return ex
 }
 
+// testSignedWithCredentials checks that call signs its request when credentials are set, and only then
+func testSignedWithCredentials(t *testing.T, call func(context.Context, *Exchange) error) {
+	t.Helper()
+	for _, signed := range []bool{true, false} {
+		t.Run(fmt.Sprintf("signed %t", signed), func(t *testing.T) {
+			t.Parallel()
+			ex := newTransportTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, signed, r.Header.Get("X-BAPI-SIGN") != "", "the request should be signed when credentials are set, and only then")
+				_, err := fmt.Fprint(w, emptyReply)
+				assert.NoError(t, err, "writing the reply should not error")
+			})
+			if !signed {
+				ex.SetCredentials(nil)
+			}
+			assert.NoError(t, call(t.Context(), ex), "the call should not error")
+		})
+	}
+}
+
+// emptyReply is Bybit's answer to a request that returns no result
+const emptyReply = `{"retCode":0,"retMsg":"OK","result":{},"retExtInfo":{},"time":1760000000000}`
+
+// emptyListReply is Bybit's answer to a request whose result is a list, when it has nothing to list
+const emptyListReply = `{"retCode":0,"retMsg":"OK","result":[],"retExtInfo":{},"time":1760000000000}`
+
+// requireRefusal checks that call sends one request, without a query, whether Bybit accepts or refuses it, and returns
+// the refusal
+func requireRefusal(t *testing.T, call func(*Exchange) error) {
+	t.Helper()
+	requireOneRequest(t, "", emptyReply, call)
+}
+
+// requireQuery checks that call sends one request, with query, whether Bybit accepts or refuses it, and returns the
+// refusal
+func requireQuery(t *testing.T, query string, call func(*Exchange) error) {
+	t.Helper()
+	requireOneRequest(t, query, emptyReply, call)
+}
+
+// requireOneRequest checks that call sends one request, with query, whether Bybit accepts it, with accepted as its
+// reply, or refuses it, and returns the refusal
+func requireOneRequest(t *testing.T, query, accepted string, call func(*Exchange) error) {
+	t.Helper()
+	var requests atomic.Int64
+	ex := newTransportTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+		reply := marketErrorReply
+		if requests.Add(1) == 1 {
+			reply = accepted
+		}
+		assert.Equal(t, query, r.URL.RawQuery, "the request should carry the parameters the call is given and no others")
+		_, err := fmt.Fprint(w, reply)
+		assert.NoError(t, err, "writing the reply should not error")
+	})
+	require.NoError(t, ex.DisableRateLimiter(), "DisableRateLimiter must not error")
+	require.NoError(t, call(ex), "the call must not error, or send another request, when Bybit accepts its request")
+	require.ErrorIs(t, call(ex), errAPIResponse, "the call must return Bybit's refusal")
+	assert.EqualValues(t, 2, requests.Load(), "each call should send one request")
+}
+
 // newRequestCapture returns an exchange whose signed requests reach a local server answering reply, and a function
 // returning the bodies the server has received, one after another, so that two requests don't read as valid JSON
 func newRequestCapture(t *testing.T, reply string) (ex *Exchange, sent func() string) {
@@ -177,8 +236,9 @@ func newRequestCapture(t *testing.T, reply string) (ex *Exchange, sent func() st
 	ex = newTransportTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
-		_, err := io.Copy(&bodies, r.Body)
+		n, err := io.Copy(&bodies, r.Body)
 		assert.NoError(t, err, "reading the request body should not error")
+		assert.Positive(t, n, "the request should have a body")
 		_, err = fmt.Fprint(w, reply)
 		assert.NoError(t, err, "writing the reply should not error")
 	})
@@ -187,6 +247,21 @@ func newRequestCapture(t *testing.T, reply string) (ex *Exchange, sent func() st
 		defer mu.Unlock()
 		return bodies.String()
 	}
+}
+
+// testRequestBody checks, in a subtest called name, that call sends one request, with body, whether Bybit accepts or
+// refuses it, and returns the refusal
+func testRequestBody(t *testing.T, name, body string, call func(*Exchange) error) {
+	t.Helper()
+	t.Run(name, func(t *testing.T) {
+		t.Parallel()
+		for reply, expErr := range map[string]error{emptyReply: nil, marketErrorReply: errAPIResponse} {
+			ex, sent := newRequestCapture(t, reply)
+			require.NoError(t, ex.DisableRateLimiter(), "DisableRateLimiter must not error")
+			require.ErrorIs(t, call(ex), expErr, "the call must return Bybit's refusal and no other error")
+			assert.JSONEq(t, body, sent(), "the request should hold the parameters the call is given and no others")
+		}
+	})
 }
 
 // newPagingTestExchange returns an exchange whose server answers the first request for each cursor in pages with that
@@ -372,6 +447,54 @@ func TestRecentWindow(t *testing.T) {
 			start, end := recentWindow(now, days)
 			assert.Equal(t, now.UTC(), end, "recentWindow should end now")
 			assert.Equal(t, time.Duration(days)*24*time.Hour, end.Sub(start), "recentWindow should span whole days of 24 hours")
+		})
+	}
+}
+
+func TestSetTimeWindow(t *testing.T) {
+	t.Parallel()
+	start, end, upcoming := time.UnixMilli(1775100000000), time.UnixMilli(1775200000000), time.Now().Add(time.Hour)
+	for _, tc := range []struct {
+		name       string
+		start, end time.Time
+		exp        url.Values
+		err        error
+	}{
+		{name: "no window", exp: url.Values{}},
+		{name: "start only", start: start, exp: url.Values{"startTime": {"1775100000000"}}},
+		{name: "end only", end: end, exp: url.Values{"endTime": {"1775200000000"}}},
+		{name: "both bounds", start: start, end: end, exp: url.Values{"startTime": {"1775100000000"}, "endTime": {"1775200000000"}}},
+		{name: "start after end", start: end, end: start, exp: url.Values{}, err: common.ErrStartAfterEnd},
+		{name: "start equals end", start: start, end: start, exp: url.Values{}, err: common.ErrStartEqualsEnd},
+		{name: "window yet to start", start: upcoming, end: upcoming.Add(time.Hour), exp: url.Values{}, err: common.ErrStartAfterTimeNow},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			params := url.Values{}
+			assert.ErrorIs(t, setTimeWindow(params, tc.start, tc.end), tc.err, "setTimeWindow should return the expected error")
+			assert.Equal(t, tc.exp, params, "setTimeWindow should set each given bound in milliseconds, and nothing for a rejected window")
+		})
+	}
+}
+
+func TestSetPage(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		cursor string
+		limit  uint64
+		exp    url.Values
+	}{
+		{name: "neither", exp: url.Values{}},
+		{name: "cursor only", cursor: "21%3A0%2C21%3A0", exp: url.Values{"cursor": {"21%3A0%2C21%3A0"}}},
+		{name: "limit only", limit: 50, exp: url.Values{"limit": {"50"}}},
+		{name: "cursor and limit", cursor: "next", limit: 50, exp: url.Values{"cursor": {"next"}, "limit": {"50"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			params := url.Values{}
+			setPage(params, tc.cursor, tc.limit)
+			assert.Equal(t, tc.exp, params, "setPage should set only the values given")
 		})
 	}
 }
@@ -640,7 +763,7 @@ func TestPinCredentials(t *testing.T) {
 			_, err := ex.GetWithdrawalsHistory(ctx, currency.BTC, asset.Spot)
 			return err
 		}},
-		{name: "CancelOrder", replies: []string{`{"retCode":170213}`, ok(`{}`)}, call: func(ctx context.Context, ex *Exchange) error {
+		{name: "CancelOrder", replies: []string{`{"retCode":170213}`, `{"retCode":170213}`, ok(`{}`)}, call: func(ctx context.Context, ex *Exchange) error {
 			return ex.CancelOrder(ctx, &order.Cancel{AssetType: asset.Spot, Pair: currency.NewBTCUSDT(), ClientOrderID: "a", Type: order.Stop})
 		}},
 		{name: "CancelAllOrders of spot", replies: slices.Repeat([]string{ok(`{"success":"1"}`)}, len(spotOrderFilters)), call: func(ctx context.Context, ex *Exchange) error {
@@ -862,6 +985,16 @@ func TestSendRequest(t *testing.T) {
 		var apiErr *APIError
 		require.ErrorAs(t, err, &apiErr, "the error must be an APIError")
 		assert.Equal(t, &APIError{Code: 10001, Message: "params error", ExtendedInfo: json.RawMessage(`{}`), Result: json.RawMessage(`{}`)}, apiErr, "the APIError should keep the code, message, details and result")
+	})
+
+	t.Run("P2P API error", func(t *testing.T) {
+		t.Parallel()
+		ex, newItem := serve(t, http.StatusOK, `{"ret_code":912100005,"ret_msg":"item not exist","result":null,"ext_code":"","ext_info":{},"time_now":"1741589049.123456"}`)
+		err := ex.sendRequest(t.Context(), defaultEPL, request.AuthenticatedRequest, nil, newItem)
+		var apiErr *APIError
+		require.ErrorAs(t, err, &apiErr, "the error must be an APIError")
+		assert.Equal(t, int64(912100005), apiErr.Code, "the APIError should keep the code")
+		assert.Equal(t, "item not exist", apiErr.Message, "the APIError should keep the message")
 	})
 
 	t.Run("signed API error", func(t *testing.T) {

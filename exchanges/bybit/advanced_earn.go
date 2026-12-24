@@ -8,7 +8,6 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
@@ -321,12 +320,7 @@ func (e *Exchange) GetAdvancedEarnPositionInfo(ctx context.Context, req *Advance
 	if !req.Coin.IsEmpty() {
 		params.Set("coin", req.Coin.Upper().String())
 	}
-	if req.Limit != 0 {
-		params.Set("limit", strconv.FormatUint(req.Limit, 10))
-	}
-	if req.Cursor != "" {
-		params.Set("cursor", req.Cursor)
-	}
+	setPage(params, req.Cursor, req.Limit)
 	var resp *AdvancedEarnPositionInfoResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/v5/earn/advance/position", params, nil, &resp, getAdvancedEarnPositionInfoEPL)
 }
@@ -350,32 +344,12 @@ func (e *Exchange) GetAdvancedEarnOrderInfo(ctx context.Context, req *AdvancedEa
 	if req.OrderLinkID != "" {
 		params.Set("orderLinkId", req.OrderLinkID)
 	}
-	if err := setAdvancedEarnTimeWindow(params, req.StartTime, req.EndTime); err != nil {
+	if err := setTimeWindow(params, req.StartTime, req.EndTime); err != nil {
 		return nil, err
 	}
-	if req.Limit != 0 {
-		params.Set("limit", strconv.FormatUint(req.Limit, 10))
-	}
-	if req.Cursor != "" {
-		params.Set("cursor", req.Cursor)
-	}
+	setPage(params, req.Cursor, req.Limit)
 	var resp *AdvancedEarnOrderInfoResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/v5/earn/advance/order", params, nil, &resp, getAdvancedEarnOrderInfoEPL)
-}
-
-// setAdvancedEarnTimeWindow sets the startTime and endTime parameters in milliseconds, checking the window when both
-// bounds are given
-func setAdvancedEarnTimeWindow(params url.Values, start, end time.Time) error {
-	if err := common.StartEndTimeCheckSkipZero(start, end); err != nil {
-		return err
-	}
-	if !start.IsZero() {
-		params.Set("startTime", strconv.FormatInt(start.UnixMilli(), 10))
-	}
-	if !end.IsZero() {
-		params.Set("endTime", strconv.FormatInt(end.UnixMilli(), 10))
-	}
-	return nil
 }
 
 // GetAdvancedEarnRedeemEstimatedAmount returns the estimated early redemption of up to 5 SmartLeverage or DoubleWin
@@ -590,18 +564,13 @@ func (e *Exchange) GetLiquidityMiningOrderInfo(ctx context.Context, req *Liquidi
 	if req.OrderType != "" {
 		params.Set("orderType", req.OrderType)
 	}
-	if err := setAdvancedEarnTimeWindow(params, req.StartTime, req.EndTime); err != nil {
+	if err := setTimeWindow(params, req.StartTime, req.EndTime); err != nil {
 		return nil, err
 	}
 	if req.Status != "" {
 		params.Set("status", req.Status)
 	}
-	if req.Limit != 0 {
-		params.Set("limit", strconv.FormatUint(req.Limit, 10))
-	}
-	if req.Cursor != "" {
-		params.Set("cursor", req.Cursor)
-	}
+	setPage(params, req.Cursor, req.Limit)
 	var resp *LiquidityMiningOrderInfoResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/v5/earn/liquidity-mining/order", params, nil, &resp, getLiquidityMiningOrderInfoEPL)
 }
@@ -640,14 +609,9 @@ func (r *LiquidityMiningRecordsRequest) params() (url.Values, error) {
 	if !r.QuoteCoin.IsEmpty() {
 		params.Set("quoteCoin", r.QuoteCoin.Upper().String())
 	}
-	if err := setAdvancedEarnTimeWindow(params, r.StartTime, r.EndTime); err != nil {
+	if err := setTimeWindow(params, r.StartTime, r.EndTime); err != nil {
 		return nil, err
 	}
-	if r.Limit != 0 {
-		params.Set("limit", strconv.FormatUint(r.Limit, 10))
-	}
-	if r.Cursor != "" {
-		params.Set("cursor", r.Cursor)
-	}
+	setPage(params, r.Cursor, r.Limit)
 	return params, nil
 }
