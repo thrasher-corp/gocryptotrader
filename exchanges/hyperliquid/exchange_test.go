@@ -651,6 +651,8 @@ func TestScheduleCancel(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				var captured SignedActionRequest
 				ex := newActionServerExchange(t, signingCredentials(), &captured, defaultActionResponse)
+				// Off the millisecond the simulated clock starts on, so a limit compared in whole milliseconds fails
+				time.Sleep(700 * time.Microsecond)
 				cancelTime := time.Now().Add(tc.delay)
 				err := ex.ScheduleCancel(t.Context(), &ScheduleCancelRequest{Time: cancelTime})
 				require.ErrorIs(t, err, tc.err, "ScheduleCancel must reject only a time less than 5 seconds ahead")
@@ -2920,6 +2922,8 @@ func TestExpiresAfterMilli(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
+				// Off the millisecond the simulated clock starts on, so cutting the clock or rounding the expiry to one fails
+				time.Sleep(700 * time.Microsecond)
 				expiry := time.Now().Add(tc.delay)
 				expiresAfter, err := expiresAfterMilli(expiry)
 				require.ErrorIs(t, err, tc.err, "expiresAfterMilli must reject only an expiry that is not ahead")

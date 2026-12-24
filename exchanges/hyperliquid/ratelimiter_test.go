@@ -12,6 +12,9 @@ import (
 	"golang.org/x/time/rate"
 )
 
+// productionWebsocketRateLimit is the limiter websocket connections use outside mock tests, whose TestMain lifts it
+var productionWebsocketRateLimit = websocketRateLimit
+
 func TestRateLimits(t *testing.T) {
 	t.Parallel()
 	limits := rateLimits
@@ -66,8 +69,8 @@ func TestRateLimits(t *testing.T) {
 
 	t.Run("websocket messages", func(t *testing.T) {
 		t.Parallel()
-		assert.Equal(t, request.Weight(1), websocketRateLimit.Weight(), "websocketRateLimit should count each message once")
-		assert.Equal(t, rate.Every(time.Minute/2000), websocketRateLimit.Limit(), "websocketRateLimit should admit the 2000 messages a minute Hyperliquid allows an IP address")
+		assert.Equal(t, request.Weight(1), productionWebsocketRateLimit.Weight(), "websocketRateLimit should count each message once")
+		assert.Equal(t, rate.Every(time.Minute/2000), productionWebsocketRateLimit.Limit(), "websocketRateLimit should admit the 2000 messages a minute Hyperliquid allows an IP address")
 	})
 }
 

@@ -43,8 +43,8 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/ticker"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/trade"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
+	"github.com/thrasher-corp/gocryptotrader/internal/testing/logtest"
 	mockws "github.com/thrasher-corp/gocryptotrader/internal/testing/websocket"
-	"github.com/thrasher-corp/gocryptotrader/log"
 	"github.com/thrasher-corp/gocryptotrader/portfolio/withdraw"
 	"github.com/thrasher-corp/gocryptotrader/types"
 	"github.com/thrasher-corp/gocryptotrader/types/decimal"
@@ -184,38 +184,23 @@ func setTestPairs(t *testing.T, ex *Exchange, a asset.Item, mappings ...pairMapp
 	require.NoError(t, ex.UpdatePairs(pairs, a, true), "UpdatePairs must not error for enabled pairs")
 }
 
-// TestLogDefaultError runs in order, as each case sets the log hook the whole process shares
+// TestLogDefaultError runs in order, as each case captures the log the whole process shares
 func TestLogDefaultError(t *testing.T) {
-	type line struct{ header, subLogger, message string }
-	// Setting the logger up gives it the config's headers, by which the hook tells an error from a warning
-	require.NoError(t, log.SetupGlobalLogger(t.Name(), false), "SetupGlobalLogger must not error")
 	several := errors.Join(assert.AnError, errWebsocketFixture)
 	for _, tc := range []struct {
 		name string
 		err  error
-		exp  []line
+		exp  []logtest.Line
 	}{
 		{name: "a nil error"},
-		{name: "an error", err: assert.AnError, exp: []line{{"[ERROR]", "EXCHANGE", assert.AnError.Error()}}},
-		{name: "several errors", err: several, exp: []line{{"[ERROR]", "EXCHANGE", several.Error()}}},
-		{name: "a typed-nil error", err: (*os.PathError)(nil), exp: []line{{"[ERROR]", "EXCHANGE", "<nil>"}}},
+		{name: "an error", err: assert.AnError, exp: []logtest.Line{{Header: "[ERROR]", SubLogger: "EXCHANGE", Message: assert.AnError.Error()}}},
+		{name: "several errors", err: several, exp: []logtest.Line{{Header: "[ERROR]", SubLogger: "EXCHANGE", Message: several.Error()}}},
+		{name: "a typed-nil error", err: (*os.PathError)(nil), exp: []logtest.Line{{Header: "[ERROR]", SubLogger: "EXCHANGE", Message: "<nil>"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var mu sync.Mutex
-			var logged []line
-			log.SetCustomLogHook(func(header, subLogger string, a ...any) bool {
-				if message := fmt.Sprint(a...); message == fmt.Sprint(tc.err) {
-					mu.Lock()
-					logged = append(logged, line{header, subLogger, message})
-					mu.Unlock()
-				}
-				return true
-			})
-			t.Cleanup(func() { log.SetCustomLogHook(nil) })
+			logged := logtest.Capture(t)
 			logDefaultError(tc.err)
-			mu.Lock()
-			defer mu.Unlock()
-			assert.Equal(t, tc.exp, logged, "logDefaultError should log an error in full, once and as the exchange's, and nothing without one")
+			assert.Equal(t, tc.exp, logged(), "logDefaultError should log an error in full, once and as the exchange's, and nothing without one")
 		})
 	}
 }
@@ -394,8 +379,10 @@ func TestSetup(t *testing.T) {
 		if !mockTests {
 			t.Skip("Other live tests can leave a websocket pinging on the shared limiter")
 		}
-		// Serial, as other tests' messages draw on the same limiter and would shift these sends' timing. Each profile applies
-		// to every instance, as instances on one host must share a budget, whichever host it is
+		// Serial, as it puts back the limiter TestMain lifts, which every Setup reads. Each profile applies to every instance,
+		// as instances on one host must share a budget, whichever host it is
+		websocketRateLimit = productionWebsocketRateLimit
+		t.Cleanup(func() { websocketRateLimit = request.RateLimitNotRequired })
 		for _, profile := range []struct {
 			name      string
 			configure func(cfg *config.Exchange, serverURL string)
@@ -646,27 +633,15 @@ func TestFetchMarkets(t *testing.T) {
 	} {
 		t.Run("each ambiguous "+tc.a.String()+" pair reported once", func(t *testing.T) {
 			ambiguous := newInfoServerExchange(t, tc.metadata, nil)
-			var mu sync.Mutex
-			var reported []string
-			log.SetCustomLogHook(func(_, _ string, a ...any) bool {
-				if message := fmt.Sprint(a...); strings.Contains(message, "skipping ambiguous") {
-					mu.Lock()
-					reported = append(reported, message)
-					mu.Unlock()
-				}
-				return true
-			})
-			t.Cleanup(func() { log.SetCustomLogHook(nil) })
+			logged := logtest.Capture(t)
 			markets, err := ambiguous.fetchMarkets(t.Context(), tc.a)
 			require.NoError(t, err, "fetchMarkets must not error for ambiguous display pairs")
 			assert.Equal(t, currency.Pairs{tc.listed}, markets.pairs, "fetchMarkets should list only the unambiguous market")
-			exp := make([]string, len(tc.ambiguous))
+			exp := make([]logtest.Line, len(tc.ambiguous))
 			for i, p := range tc.ambiguous {
-				exp[i] = ambiguous.Name + " skipping ambiguous " + tc.a.String() + " display pair " + p.String()
+				exp[i] = logtest.Line{Header: "[WARN]", SubLogger: "EXCHANGE", Message: ambiguous.Name + " skipping ambiguous " + tc.a.String() + " display pair " + p.String()}
 			}
-			mu.Lock()
-			defer mu.Unlock()
-			assert.Equal(t, exp, reported, "fetchMarkets should report each ambiguous display pair once")
+			assert.Equal(t, exp, logged(), "fetchMarkets should report each ambiguous display pair once")
 		})
 	}
 }
@@ -6816,18 +6791,21 @@ func TestGetHistoricalFundingRates(t *testing.T) {
 	assert.Equal(t, pagedRates[len(pagedRates)-1], result.LatestRate, "GetHistoricalFundingRates should take the latest rate from the last page")
 	assert.Equal(t, int32(2), pages.Load(), "GetHistoricalFundingRates should request the next page after a full page")
 
-	// rangeServerExchange serves the range's funding and returns the requests it receives
-	rangeServerExchange := func(t *testing.T) (*Exchange, *[]InfoRequest) {
+	rangeServerExchange := func(t *testing.T) (ex *Exchange, requests func() []InfoRequest) {
 		t.Helper()
-		var requests []InfoRequest
-		ex := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var mu sync.Mutex
+		var received []InfoRequest
+		ex = newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			var body InfoRequest
 			if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&body), "Decoding the info request should not error") {
 				return
 			}
-			requests = append(requests, body)
+			mu.Lock()
+			received = append(received, body)
+			number := len(received)
+			mu.Unlock()
 			// Capped, so a pager that stops advancing fails rather than requesting the same page until go test's timeout
-			if len(requests) > 5 {
+			if number > 5 {
 				assert.Fail(t, "GetHistoricalFundingRates should not request more than five funding pages")
 				http.Error(w, "too many funding requests", http.StatusBadRequest)
 				return
@@ -6843,7 +6821,11 @@ func TestGetHistoricalFundingRates(t *testing.T) {
 			assert.NoError(t, err, "Writing the funding page should not error")
 		}))
 		ex.setPairMappings(asset.PerpetualContract, []pairMapping{testPerpetualMapping})
-		return ex, &requests
+		return ex, func() []InfoRequest {
+			mu.Lock()
+			defer mu.Unlock()
+			return slices.Clone(received)
+		}
 	}
 
 	// A full page ending a millisecond before the end date leaves a request for the end date alone, whose bounds are
@@ -6853,9 +6835,9 @@ func TestGetHistoricalFundingRates(t *testing.T) {
 	result, err = boundary.GetHistoricalFundingRates(t.Context(), &fundingrate.HistoricalRatesRequest{Asset: asset.PerpetualContract, Pair: perpetualPair, StartDate: pageStart, EndDate: boundaryEnd})
 	require.NoError(t, err, "GetHistoricalFundingRates must not error when a full page ends a millisecond before the end date")
 	assert.Equal(t, pagedRates[:maximumFundingHistoryCount], result.FundingRates, "GetHistoricalFundingRates should return the full page's rates")
-	require.Len(t, *requests, 2, "GetHistoricalFundingRates must request the end date after the full page")
-	assert.Equal(t, uint64(boundaryEnd.UnixMilli()), (*requests)[1].StartTime, "GetHistoricalFundingRates should start the last request at the end date")
-	assert.Equal(t, uint64(boundaryEnd.UnixMilli()), (*requests)[1].EndTime, "GetHistoricalFundingRates should end the last request at the end date")
+	require.Len(t, requests(), 2, "GetHistoricalFundingRates must request the end date after the full page")
+	assert.Equal(t, uint64(boundaryEnd.UnixMilli()), requests()[1].StartTime, "GetHistoricalFundingRates should start the last request at the end date")
+	assert.Equal(t, uint64(boundaryEnd.UnixMilli()), requests()[1].EndTime, "GetHistoricalFundingRates should end the last request at the end date")
 
 	t.Run("a single rate after the full page", func(t *testing.T) {
 		t.Parallel()
@@ -6867,7 +6849,7 @@ func TestGetHistoricalFundingRates(t *testing.T) {
 		singleRates := append(slices.Clone(pagedRates[:maximumFundingHistoryCount]), fundingrate.Rate{Time: singleEnd.UTC(), Rate: rate})
 		assert.Equal(t, singleRates, rates.FundingRates, "GetHistoricalFundingRates should keep a last page's single rate")
 		assert.Equal(t, singleRates[len(singleRates)-1], rates.LatestRate, "GetHistoricalFundingRates should take the latest rate from a last page's single rate")
-		assert.Len(t, *singleRequests, 2, "GetHistoricalFundingRates should read the single rate's page after the full page")
+		assert.Len(t, singleRequests(), 2, "GetHistoricalFundingRates should read the single rate's page after the full page")
 	})
 
 	builder := newTradingServerExchange(t, map[string]string{"fundingHistory": `[{"coin":"xyz:XYZ100","fundingRate":"0.0002","premium":"0.0001","time":` + strconv.FormatInt(pageStart.UnixMilli(), 10) + `}]`}, nil)

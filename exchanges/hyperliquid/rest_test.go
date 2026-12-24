@@ -108,7 +108,16 @@ func newTestServerExchange(t *testing.T, handler http.Handler) *Exchange {
 	ex := new(Exchange)
 	require.NoError(t, testexch.Setup(ex), "Setup must not error")
 	require.NoError(t, ex.DisableRateLimiter(), "DisableRateLimiter must not error")
-	server := httptest.NewTestServer(t, handler)
+	var requests atomic.Int32
+	server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Capped, so a pager or retry loop that never ends fails rather than running until go test's timeout
+		if requests.Add(1) > 100 {
+			assert.Fail(t, "The test should not send its server more than 100 requests")
+			http.Error(w, "too many requests", http.StatusBadRequest)
+			return
+		}
+		handler.ServeHTTP(w, r)
+	}))
 	require.NoError(t, ex.SetHTTPClient(server.Client()), "SetHTTPClient must not error")
 	require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestSpot.String(), server.URL), "SetRunningURL must not error")
 	return ex

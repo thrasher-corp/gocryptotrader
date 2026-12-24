@@ -29,6 +29,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/mock"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
@@ -40,6 +41,8 @@ var errWebsocketVenueRequest = errors.New("unexpected request to the mock websoc
 var mockTests = true
 
 func TestMain(m *testing.M) {
+	// Every exchange shares this limiter, which would hold the messages of parallel tests' mock websockets back
+	websocketRateLimit = request.RateLimitNotRequired
 	e = new(Exchange)
 	if err := setupMockExchange(e); err != nil {
 		log.Fatal(err)
@@ -239,9 +242,16 @@ func TestReadTestsSendReplayRequestsWhileRecording(t *testing.T) {
 		}
 		mu.Lock()
 		sent = append(sent, request)
+		requests := len(sent)
 		bodies[request] = body
 		answerCapList := recording && vals.Get("type") == "perpsAtOpenInterestCap"
 		mu.Unlock()
+		// Capped, so a pager that stops advancing fails rather than reading the same reply until go test's timeout
+		if requests > 100 {
+			assert.Fail(t, "A read test should not send more than 100 requests")
+			http.Error(w, "too many requests", http.StatusBadRequest)
+			return
+		}
 		var reply json.RawMessage
 		switch {
 		case r.TLS != nil || "http://"+r.Host != venueURL:
