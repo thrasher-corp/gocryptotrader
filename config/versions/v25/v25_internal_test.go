@@ -1,4 +1,4 @@
-package v24
+package v25
 
 import (
 	"encoding/json" //nolint:depguard // Matches the encoding/json the migration uses

@@ -19,7 +19,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/stream"
@@ -2860,7 +2859,6 @@ func TestRecoverOrderBook(t *testing.T) {
 			drop := func(s *subscription.Subscription) {
 				t.Helper()
 				require.NoErrorf(t, ex.Websocket.UnsubscribeChannels(t.Context(), conn, subscription.List{s}), "the flush must drop the %s channel", s.Channel)
-				require.NoErrorf(t, conn.Subscriptions().Remove(s), "the connection must drop the %s subscription", s.Channel)
 			}
 			update := func(previous, sequence int64) {
 				t.Helper()
@@ -3349,10 +3347,7 @@ func TestRecoverOrderBook(t *testing.T) {
 				endTurn, err := ex.subscriptionTurns.begin(t.Context(), conn)
 				require.NoError(t, err, "begin must not error")
 				flushed := make(chan error, 1)
-				go func() {
-					err := ex.Websocket.UnsubscribeChannels(t.Context(), conn, subscription.List{margin})
-					flushed <- common.AppendError(err, conn.Subscriptions().Remove(margin))
-				}()
+				go func() { flushed <- ex.Websocket.UnsubscribeChannels(t.Context(), conn, subscription.List{margin}) }()
 				synctest.Wait()
 				push(t, ex, conn, 14, 15, asset.Spot, asset.Margin)
 				synctest.Wait()
@@ -3394,7 +3389,7 @@ func TestRecoverOrderBook(t *testing.T) {
 					if err == nil {
 						err = ex.Websocket.UnsubscribeChannels(t.Context(), conn, subscription.List{margin})
 					}
-					flushed <- common.AppendError(err, conn.Subscriptions().Remove(margin))
+					flushed <- err
 				}()
 				synctest.Wait()
 				push(t, ex, conn, 14, 15, asset.Spot, asset.Margin)
@@ -3440,7 +3435,6 @@ func TestRecoverOrderBook(t *testing.T) {
 					synctest.Wait()
 					require.Equal(t, []string{operationUnsubscribe, operationSubscribe}, operations(conn), "the update must have the book recovered on its channel")
 					require.NoError(t, ex.Websocket.UnsubscribeChannels(t.Context(), conn, subscription.List{spot}), "the flush must drop the channel")
-					require.NoError(t, conn.Subscriptions().Remove(spot), "the connection must drop the subscription")
 					require.NoError(t, ex.applyOrderBookPush(t.Context(), conn, channelOrderBooksRPI, mainPair, []asset.Item{tc.shallower}, &orderBookPush{updated: time.UnixMilli(1659792392556), previousSequenceID: 15, sequenceID: 16}, false), "the shallower channel's update must be handled")
 					time.Sleep(orderBookRecoveryRetryDelay)
 					synctest.Wait()
