@@ -5222,6 +5222,36 @@ func TestCreateConnectAndSubscribe(t *testing.T) {
 			}, 5*time.Second, 10*time.Millisecond, "failed authentication must close the connection and stop its reader")
 		})
 	}
+
+	t.Run("subscription resubscribed while the subscriber waits", func(t *testing.T) {
+		t.Parallel()
+		m := NewManager()
+		m.useMultiConnectionManagement = true
+		server, dialer := mockws.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mockws.WsMockUpgrader(t, w, r, mockws.EchoHandler)
+		}))
+		first, second := &subscription.Subscription{Channel: "first"}, &subscription.Subscription{Channel: "second"}
+		resubscriber := &midBatchResubscriber{m: m, target: first}
+		ws := &websocket{subscriptions: subscription.NewStore(), setup: &ConnectionSetup{
+			URL: "ws" + server.URL[len("http"):] + "/ws",
+			Connector: func(ctx context.Context, conn Connection) error {
+				return conn.Dial(ctx, dialer, nil, nil)
+			},
+			Subscriber:   resubscriber.subscribe,
+			Unsubscriber: resubscriber.unsubscribe,
+			Handler:      func(context.Context, Connection, []byte) error { return nil },
+		}}
+		t.Cleanup(func() { cleanupManagedConnectionReaders(t, m, ws) })
+
+		require.NoError(t, m.createConnectAndSubscribe(t.Context(), ws, subscription.List{first, second}), "createConnectAndSubscribe must not error")
+		assert.Equal(t, 1, resubscriber.unsubscribes, "the first subscription should be unsubscribed while the subscriber waits")
+		assert.Equal(t, 2, resubscriber.subscribes, "the first subscription should be subscribed again while the subscriber waits")
+		require.Len(t, ws.connections, 1, "connection must be tracked by websocket")
+		for _, s := range []*subscription.Subscription{first, second} {
+			assert.Samef(t, s, ws.subscriptions.Get(s), "manager store should hold %s", s.Channel)
+			assert.Samef(t, s, ws.connections[0].Subscriptions().Get(s), "connection store should hold %s", s.Channel)
+		}
+	})
 }
 
 func TestConnect(t *testing.T) {
@@ -7152,6 +7182,8 @@ func TestParseBinaryResponse(t *testing.T) {
 	require.NoError(t, g.Close(), "gzip.Close must not error")
 	corruptGZIPPayload := bytes.Clone(gzipBuffer.Bytes())
 	corruptGZIPPayload[len(corruptGZIPPayload)-1] ^= 0xff
+	var emptyGZIP bytes.Buffer
+	require.NoError(t, gzip.NewWriter(&emptyGZIP).Close(), "gzip.Close must not error")
 
 	// Captured from MEXC's public spot websocket for
 	// spot@public.aggre.bookTicker.v3.api.pb@100ms@KASUSDT.
@@ -7168,6 +7200,7 @@ func TestParseBinaryResponse(t *testing.T) {
 		err    error
 	}{
 		{name: "gzip", input: gzipBuffer.Bytes(), expect: []byte("hello")},
+		{name: "empty gzip payload", input: emptyGZIP.Bytes(), expect: []byte{}},
 		{name: "uncompressed MEXC protobuf", input: mexcFrame, expect: bytes.Clone(mexcFrame)},
 		{name: "unrecognised binary", input: []byte{0x01, 0x02, 0x03}, expect: []byte{0x01, 0x02, 0x03}},
 		{name: "nil"},
@@ -7189,8 +7222,27 @@ func TestParseBinaryResponse(t *testing.T) {
 			}
 			require.NoError(t, err, "parseBinaryResponse must not error")
 			assert.Equal(t, tc.expect, resp, "parseBinaryResponse should return the expected response")
+			if tc.expect != nil {
+				assert.NotNil(t, resp, "parseBinaryResponse should not return a nil payload, which the reader takes as a closed connection")
+			}
 		})
 	}
+
+	t.Run("a decoded frame does not change when later frames are decoded", func(t *testing.T) {
+		t.Parallel()
+		var other bytes.Buffer
+		g := gzip.NewWriter(&other)
+		_, err := g.Write([]byte("world!"))
+		require.NoError(t, err, "gzip.Write must not error")
+		require.NoError(t, g.Close(), "gzip.Close must not error")
+		first, err := parseBinaryResponse(gzipBuffer.Bytes())
+		require.NoError(t, err, "parseBinaryResponse must not error")
+		for range 4 {
+			_, err = parseBinaryResponse(other.Bytes())
+			require.NoError(t, err, "parseBinaryResponse must not error")
+		}
+		assert.Equal(t, []byte("hello"), first, "an earlier decoded frame should not change when later frames are decoded")
+	})
 }
 
 // TestReadMessageBinary ensures binary frames reach the caller as the exchange handler expects
@@ -7428,6 +7480,21 @@ func TestSetupNewConnection(t *testing.T) {
 		})
 		require.ErrorIs(t, err, errInvalidMaxSubscriptions, "SetupNewConnection must reject a negative connection limit")
 		assert.Empty(t, m.connectionManager, "rejected setup should not be added to the connection manager")
+	})
+
+	t.Run("negative connection limit without multi-connection management is rejected", func(t *testing.T) {
+		t.Parallel()
+		for _, authenticated := range []bool{false, true} {
+			t.Run("authenticated "+strconv.FormatBool(authenticated), func(t *testing.T) {
+				t.Parallel()
+				m := NewManager()
+				require.NoError(t, m.Setup(newDefaultSetup()), "Setup must not error")
+				err := m.SetupNewConnection(&ConnectionSetup{URL: "urlstring", MaxSubscriptions: -1, Authenticated: authenticated})
+				require.ErrorIs(t, err, errInvalidMaxSubscriptions, "SetupNewConnection must reject a negative connection limit")
+				assert.Nil(t, m.Conn, "rejected setup should not set the connection")
+				assert.Nil(t, m.AuthConn, "rejected setup should not set the authenticated connection")
+			})
+		}
 	})
 
 	t.Run("connection limit without multi-connection management is rejected", func(t *testing.T) {

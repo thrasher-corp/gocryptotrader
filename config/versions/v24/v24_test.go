@@ -1,107 +1,155 @@
 package v24_test
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
+	"github.com/buger/jsonparser"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/thrasher-corp/gocryptotrader/common"
 	migration "github.com/thrasher-corp/gocryptotrader/config/versions/v24"
 	"github.com/thrasher-corp/gocryptotrader/internal/testing/configversion"
 )
 
-func TestExchanges(t *testing.T) {
+func TestUpgradeConfig(t *testing.T) {
 	t.Parallel()
-	assert.Equal(t, []string{"*"}, new(migration.Version).Exchanges(), "Exchanges should apply the migration to every exchange")
-}
 
-func TestUpgradeExchange(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct{ name, input string }{
-		{name: "default endpoint", input: `{"name":"Binance","api":{"urlEndpoints":{"RestOptionsURL":"https://eapi.binance.com","RestSpotSupplementaryURL":"https://api.binance.com"}}}`},
-		{name: "every default endpoint", input: `{"name":"Binance","api":{"urlEndpoints":{"EdgeCase1URL":"https://www.binance.com","RestCoinMarginedFuturesURL":"https://dapi.binance.com","RestFuturesSupplementaryURL":"https://papi.binance.com","RestOptionsURL":"https://eapi.binance.com","RestSpotSupplementaryURL":"https://api.binance.com","RestSpotURL":"https://sapi.binance.com","RestUSDTMarginedFuturesURL":"https://fapi.binance.com","WebsocketCoinMarginedURL":"wss://dstream.binance.com","WebsocketOptionsURL":"wss://fstream.binance.com","WebsocketSpotURL":"wss://stream.binance.com:9443/stream","WebsocketTradeURL":"wss://ws-api.binance.com:443/ws-api/v3","WebsocketUSDTMarginedURL":"wss://fstream.binance.com"}}}`},
-		{name: "no options endpoint", input: `{"name":"Binance","api":{"urlEndpoints":{"RestSpotSupplementaryURL":"https://api.binance.com"}}}`},
-		{name: "other exchange", input: `{"name":"Kraken"}`},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			out, err := new(migration.Version).UpgradeExchange(t.Context(), []byte(tc.input))
-			require.NoError(t, err, "UpgradeExchange must not error")
-			assert.Equal(t, tc.input, string(out), "UpgradeExchange should leave the configuration unchanged")
-		})
-	}
-}
-
-func TestDowngradeExchange(t *testing.T) {
-	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		input    string
 		expected string
 	}{
 		{
-			name:     "default endpoint",
-			input:    `{"name":"Binance","api":{"urlEndpoints":{"RestCoinMarginedFuturesURL":"https://dapi.binance.com","RestOptionsURL":"https://eapi.binance.com","RestSpotSupplementaryURL":"https://api.binance.com"}}}`,
-			expected: `{"name":"Binance","api":{"urlEndpoints":{"RestCoinMarginedFuturesURL":"https://dapi.binance.com","RestSpotSupplementaryURL":"https://api.binance.com"}}}`,
+			name:     "previous default",
+			input:    `{"remoteControl":{"gRPC":{"enabled":true,"timeInNanoSeconds":false}}}`,
+			expected: `{"remoteControl":{"gRPC":{"enabled":true}}}`,
 		},
 		{
-			name:     "customised endpoint",
-			input:    `{"name":"Binance","api":{"urlEndpoints":{"RestOptionsURL":"https://options.example.com"},"authenticatedSupport":true}}`,
-			expected: `{"name":"Binance","api":{"urlEndpoints":{},"authenticatedSupport":true}}`,
+			name:     "previous nanosecond selection",
+			input:    `{"remoteControl":{"gRPC":{"timeInNanoSeconds":true,"custom":"preserved"}}}`,
+			expected: `{"remoteControl":{"gRPC":{"custom":"preserved"}}}`,
 		},
 		{
-			name:     "empty endpoint",
-			input:    `{"name":"Binance","api":{"urlEndpoints":{"RestOptionsURL":"","RestSpotURL":"https://sapi.binance.com"}}}`,
-			expected: `{"name":"Binance","api":{"urlEndpoints":{"RestSpotURL":"https://sapi.binance.com"}}}`,
+			name:     "missing setting",
+			input:    `{"remoteControl":{"gRPC":{"enabled":true}}}`,
+			expected: `{"remoteControl":{"gRPC":{"enabled":true}}}`,
 		},
 		{
-			name:     "null endpoint",
-			input:    `{"name":"Binance","api":{"urlEndpoints":{"RestSpotURL":"https://sapi.binance.com","RestOptionsURL":null}}}`,
-			expected: `{"name":"Binance","api":{"urlEndpoints":{"RestSpotURL":"https://sapi.binance.com"}}}`,
-		},
-		{
-			name:     "repeated endpoint",
-			input:    `{"name":"Binance","api":{"urlEndpoints":{"RestOptionsURL":"https://eapi.binance.com","RestSpotURL":"https://sapi.binance.com","RestOptionsURL":"https://options.example.com"}}}`,
-			expected: `{"name":"Binance","api":{"urlEndpoints":{"RestSpotURL":"https://sapi.binance.com"}}}`,
-		},
-		{
-			name:     "other exchange",
-			input:    `{"name":"Kraken","api":{"urlEndpoints":{"RestOptionsURL":"https://options.example.com","RestSpotURL":"https://api.kraken.com"}}}`,
-			expected: `{"name":"Kraken","api":{"urlEndpoints":{"RestSpotURL":"https://api.kraken.com"}}}`,
-		},
-		{
-			name:     "key outside the endpoints",
-			input:    `{"name":"Binance","RestOptionsURL":"https://eapi.binance.com","api":{"RestOptionsURL":"https://eapi.binance.com","urlEndpoints":{"RestSpotURL":"https://sapi.binance.com"}}}`,
-			expected: `{"name":"Binance","RestOptionsURL":"https://eapi.binance.com","api":{"RestOptionsURL":"https://eapi.binance.com","urlEndpoints":{"RestSpotURL":"https://sapi.binance.com"}}}`,
-		},
-		{
-			name:     "no options endpoint",
-			input:    `{"name":"Binance","api":{"urlEndpoints":{"RestSpotURL":"https://sapi.binance.com"}}}`,
-			expected: `{"name":"Binance","api":{"urlEndpoints":{"RestSpotURL":"https://sapi.binance.com"}}}`,
-		},
-		{
-			name:     "no endpoints",
-			input:    `{"name":"Binance","api":{}}`,
-			expected: `{"name":"Binance","api":{}}`,
-		},
-		{
-			name:     "no api",
-			input:    `{"name":"Binance"}`,
-			expected: `{"name":"Binance"}`,
+			name:     "missing gRPC configuration",
+			input:    `{"name":"gocryptotrader"}`,
+			expected: `{"name":"gocryptotrader"}`,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			out, err := new(migration.Version).DowngradeExchange(t.Context(), []byte(tc.input))
-			require.NoError(t, err, "DowngradeExchange must not error")
-			assert.JSONEq(t, tc.expected, string(out), "DowngradeExchange should remove only saved options REST endpoints")
+			output, err := new(migration.Version).UpgradeConfig(t.Context(), []byte(tc.input))
+			require.NoError(t, err, "UpgradeConfig must not error")
+			assert.JSONEq(t, tc.expected, string(output), "UpgradeConfig should remove, and only remove, the obsolete timestamp setting")
+		})
+	}
+}
+
+func TestDowngradeConfig(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name     string
+		input    string
+		expected string
+		errs     []error
+		errField string
+	}{
+		{
+			name:     "gRPC configuration",
+			input:    `{"remoteControl":{"gRPC":{"enabled":true,"custom":"preserved"}}}`,
+			expected: `{"remoteControl":{"gRPC":{"enabled":true,"custom":"preserved","timeInNanoSeconds":false}}}`,
+		},
+		{
+			name:     "explicit seconds selection",
+			input:    `{"remoteControl":{"gRPC":{"timeInNanoSeconds":false}}}`,
+			expected: `{"remoteControl":{"gRPC":{"timeInNanoSeconds":false}}}`,
+		},
+		{
+			name:     "explicit nanoseconds selection",
+			input:    `{"remoteControl":{"gRPC":{"timeInNanoSeconds":true}}}`,
+			expected: `{"remoteControl":{"gRPC":{"timeInNanoSeconds":true}}}`,
+		},
+		{
+			name:     "null selection",
+			input:    `{"remoteControl":{"gRPC":{"timeInNanoSeconds":null}}}`,
+			expected: `{"remoteControl":{"gRPC":{"timeInNanoSeconds":false}}}`,
+		},
+		{
+			name:     "numeric selection",
+			input:    `{"remoteControl":{"gRPC":{"timeInNanoSeconds":1}}}`,
+			errs:     []error{common.ErrTypeAssertFailure},
+			errField: "gRPC timestamp precision",
+		},
+		{
+			name:     "string selection",
+			input:    `{"remoteControl":{"gRPC":{"timeInNanoSeconds":"true"}}}`,
+			errs:     []error{common.ErrTypeAssertFailure},
+			errField: "gRPC timestamp precision",
+		},
+		{
+			name:     "missing gRPC configuration remains absent",
+			input:    `{"name":"gocryptotrader"}`,
+			expected: `{"name":"gocryptotrader"}`,
+		},
+		{
+			name:     "non-object gRPC configuration",
+			input:    `{"remoteControl":{"gRPC":null}}`,
+			expected: `{"remoteControl":{"gRPC":null}}`,
+		},
+		{
+			name:     "malformed gRPC configuration",
+			input:    `{"remoteControl":{"gRPC":`,
+			errs:     []error{common.ErrGettingField, jsonparser.MalformedJsonError},
+			errField: "gRPC configuration",
+		},
+		{
+			name:     "malformed timestamp precision",
+			input:    `{"remoteControl":{"gRPC":{"timeInNanoSeconds":true!}}}`,
+			errs:     []error{common.ErrGettingField, jsonparser.UnknownValueTypeError},
+			errField: "gRPC timestamp precision",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			output, err := new(migration.Version).DowngradeConfig(t.Context(), []byte(tc.input))
+			if len(tc.errs) != 0 {
+				for _, want := range tc.errs {
+					require.ErrorIs(t, err, want, "DowngradeConfig must return the expected error")
+				}
+				require.ErrorContains(t, err, tc.errField, "DowngradeConfig must name the field it failed to read")
+				assert.Equal(t, tc.input, string(output), "DowngradeConfig should return the original configuration on error")
+				return
+			}
+			require.NoError(t, err, "DowngradeConfig must not error")
+			assert.JSONEq(t, tc.expected, string(output), "DowngradeConfig should restore the legacy default without overriding explicit settings")
 		})
 	}
 }
 
 func TestRegisteredMigration(t *testing.T) {
 	t.Parallel()
-	// A release before this version sets Binance up with these six default endpoints and fails setup when it reads an
-	// options REST endpoint; TestDowngradeExchange covers removing it
-	saved := `{"exchanges":[{"name":"Binance","api":{"urlEndpoints":{"EdgeCase1URL":"https://www.binance.com","RestCoinMarginedFuturesURL":"https://dapi.binance.com","RestSpotSupplementaryURL":"https://api.binance.com","RestSpotURL":"https://sapi.binance.com","RestUSDTMarginedFuturesURL":"https://fapi.binance.com","WebsocketSpotURL":"wss://stream.binance.com:9443/stream"}}},{"name":"Kraken","api":{"urlEndpoints":{"RestSpotURL":"https://api.kraken.com"}}}]}`
-	configversion.Migrate(t, new(migration.Version), saved, saved, saved)
+
+	for _, parts := range [][]string{{"config_example.json"}, {"testdata", "configtest.json"}} {
+		path := filepath.Join(parts...)
+		t.Run(filepath.ToSlash(path), func(t *testing.T) {
+			t.Parallel()
+			current, err := os.ReadFile(filepath.Join("..", "..", "..", path))
+			require.NoError(t, err, "the current fixture must be readable")
+			_, _, _, err = jsonparser.Get(current, "remoteControl", "gRPC", "timeInNanoSeconds")
+			require.ErrorIs(t, err, jsonparser.KeyPathNotFoundError, "the current fixture must omit the obsolete timestamp setting")
+		})
+	}
+
+	const exchanges = `"exchanges":[{"name":"HTX"},{"name":"Okx","api":{"urlEndpoints":{"WebsocketSpotURL":"wss://ws.okx.com/ws/v5/public"}}}]`
+	configversion.Migrate(t, new(migration.Version),
+		`{"remoteControl":{"gRPC":{"enabled":true,"timeInNanoSeconds":true}},`+exchanges+`}`,
+		`{"remoteControl":{"gRPC":{"enabled":true}},`+exchanges+`}`,
+		`{"remoteControl":{"gRPC":{"enabled":true,"timeInNanoSeconds":false}},`+exchanges+`}`)
 }

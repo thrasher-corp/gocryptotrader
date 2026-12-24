@@ -51,6 +51,22 @@
     "allocs": 0,
     "bytes": 0
   },
+  "common.BenchmarkFreezeContext/registered_key_absent": {
+    "allocs": 0,
+    "bytes": 0
+  },
+  "common.BenchmarkFreezeContext/registered_key_present": {
+    "allocs": 2,
+    "bytes": 336
+  },
+  "common.BenchmarkMergeContext/frozen_value": {
+    "allocs": 1,
+    "bytes": 24
+  },
+  "common.BenchmarkMergeContext/nothing_frozen": {
+    "allocs": 0,
+    "bytes": 0
+  },
   "common/math.BenchmarkCompareSignedPercentageDifferenceDecimal": {
     "allocs": 9,
     "bytes": 328
@@ -100,10 +116,26 @@
     "bytes": 184753
   },
   "config.BenchmarkUpdateConfig": {
-    "allocs": 43936,
-    "bytes": 11131134,
-    "allocs_tolerance": 0.004,
-    "reason": "the median moves by tens of allocations between runs: BENCH_FLAGS runs in December 2026, with LBank's contracts, Bitstamp's perpetual contracts, Binance's options pairs and Crypto.com in testdata/configtest.json, gave medians from 43936 to 43960. 0.4% is about 176 allocations either side of the budget, which covers that range with headroom"
+    "allocs": 2046,
+    "bytes": 4654009,
+    "allocs_tolerance": 0.02,
+    "reason": "the median moves by tens of allocations between runs: 16 BENCH_FLAGS runs in December 2026, with LBank's contracts, Bitstamp's perpetual contracts, Binance's options pairs and Crypto.com in testdata/configtest.json, gave medians from 2032 to 2057 and single samples from 2004 to 2102. 2% is about 40 allocations above the budget, which covers the highest median"
+  },
+  "currency.BenchmarkContainsAll/linear_search/exact=false": {
+    "allocs": 0,
+    "bytes": 0
+  },
+  "currency.BenchmarkContainsAll/linear_search/exact=true": {
+    "allocs": 0,
+    "bytes": 0
+  },
+  "currency.BenchmarkContainsAll/map/exact=false": {
+    "allocs": 4,
+    "bytes": 4072
+  },
+  "currency.BenchmarkContainsAll/map/exact=true": {
+    "allocs": 4,
+    "bytes": 4072
   },
   "currency.BenchmarkFindDifferences": {
     "allocs": 2,
@@ -121,6 +153,10 @@
     "allocs": 0,
     "bytes": 0
   },
+  "currency.BenchmarkMatch/first_after_a_store": {
+    "allocs": 2010,
+    "bytes": 141264
+  },
   "currency.BenchmarkMatch/lower": {
     "allocs": 0,
     "bytes": 0
@@ -130,8 +166,28 @@
     "bytes": 0
   },
   "currency.BenchmarkNewCode": {
+    "allocs": 0,
+    "bytes": 0
+  },
+  "currency.BenchmarkNewPairFromString/colon": {
+    "allocs": 0,
+    "bytes": 0
+  },
+  "currency.BenchmarkNewPairFromString/dash": {
+    "allocs": 0,
+    "bytes": 0
+  },
+  "currency.BenchmarkNewPairFromString/forward_slash": {
+    "allocs": 0,
+    "bytes": 0
+  },
+  "currency.BenchmarkNewPairFromString/other_punctuation": {
     "allocs": 1,
-    "bytes": 8
+    "bytes": 4
+  },
+  "currency.BenchmarkNewPairFromString/underscore": {
+    "allocs": 0,
+    "bytes": 0
   },
   "currency.BenchmarkPairsFormat": {
     "allocs": 1,
@@ -150,8 +206,12 @@
     "bytes": 0
   },
   "currency.BenchmarkStorePairs": {
-    "allocs": 7103,
-    "bytes": 739666
+    "allocs": 16,
+    "bytes": 351652
+  },
+  "dispatch.BenchmarkRelayer": {
+    "allocs": 1,
+    "bytes": 32
   },
   "dispatch.BenchmarkSubscribe": {
     "allocs": 0,
@@ -161,37 +221,49 @@
     "allocs": 18,
     "bytes": 648
   },
+  "engine.BenchmarkWebsocketDataHandler/orderbook/LogSyncUpdateEvents=false": {
+    "allocs": 0,
+    "bytes": 0
+  },
+  "engine.BenchmarkWebsocketDataHandler/orderbook/LogSyncUpdateEvents=true": {
+    "allocs": 17,
+    "bytes": 384
+  },
   "exchange/order/limits.BenchmarkAmountStepCommonBaseIncrement": {
     "allocs": 57,
     "bytes": 1008
   },
+  "exchange/websocket.BenchmarkParseBinaryResponse/gzip": {
+    "allocs": 5,
+    "bytes": 3008
+  },
   "exchange/websocket/orderbookmanager.BenchmarkApplyPendingUpdates/1": {
-    "allocs": 3,
-    "bytes": 120
+    "allocs": 0,
+    "bytes": 0
   },
   "exchange/websocket/orderbookmanager.BenchmarkApplyPendingUpdates/2": {
-    "allocs": 5,
-    "bytes": 192
+    "allocs": 0,
+    "bytes": 0
   },
   "exchange/websocket/orderbookmanager.BenchmarkApplyPendingUpdates/256": {
-    "allocs": 513,
-    "bytes": 18480
+    "allocs": 0,
+    "bytes": 0
   },
   "exchange/websocket/orderbookmanager.BenchmarkApplyPendingUpdates/64": {
-    "allocs": 129,
-    "bytes": 4656
+    "allocs": 0,
+    "bytes": 0
   },
   "exchange/websocket/orderbookmanager.BenchmarkApplyPendingUpdates/8": {
-    "allocs": 17,
-    "bytes": 624
+    "allocs": 0,
+    "bytes": 0
   },
   "exchange/websocket/orderbookmanager.BenchmarkLoadSnapshotExistingDepth": {
-    "allocs": 1,
-    "bytes": 48
+    "allocs": 0,
+    "bytes": 0
   },
   "exchange/websocket/orderbookmanager.BenchmarkUpdatePerformance": {
-    "allocs": 1,
-    "bytes": 48
+    "allocs": 0,
+    "bytes": 0
   },
   "exchanges/alert.BenchmarkAlert": {
     "allocs": 0,
@@ -202,40 +274,40 @@
     "bytes": 32
   },
   "exchanges/binance.BenchmarkWebsocketHandleData/BalanceUpdate": {
-    "allocs": 4,
-    "bytes": 176
+    "allocs": 3,
+    "bytes": 128
   },
   "exchanges/binance.BenchmarkWebsocketHandleData/Depth": {
-    "allocs": 10,
-    "bytes": 632
+    "allocs": 9,
+    "bytes": 584
   },
   "exchanges/binance.BenchmarkWebsocketHandleData/ExecutionReport": {
-    "allocs": 11,
-    "bytes": 1360
+    "allocs": 10,
+    "bytes": 1320
   },
   "exchanges/binance.BenchmarkWebsocketHandleData/Kline": {
-    "allocs": 5,
-    "bytes": 592
+    "allocs": 4,
+    "bytes": 548
   },
   "exchanges/binance.BenchmarkWebsocketHandleData/ListStatus": {
-    "allocs": 8,
-    "bytes": 880
+    "allocs": 6,
+    "bytes": 787
   },
   "exchanges/binance.BenchmarkWebsocketHandleData/OutboundAccountPosition": {
-    "allocs": 23,
-    "bytes": 2906
+    "allocs": 22,
+    "bytes": 2858
   },
   "exchanges/binance.BenchmarkWebsocketHandleData/PartialDepth": {
-    "allocs": 12,
-    "bytes": 832
+    "allocs": 11,
+    "bytes": 788
   },
   "exchanges/binance.BenchmarkWebsocketHandleData/Ticker": {
-    "allocs": 6,
-    "bytes": 688
+    "allocs": 3,
+    "bytes": 566
   },
   "exchanges/binance.BenchmarkWebsocketHandleData/Trade": {
-    "allocs": 6,
-    "bytes": 360
+    "allocs": 5,
+    "bytes": 314
   },
   "exchanges/currencystate.BenchmarkGetCurrencyStateSnapshot/1": {
     "allocs": 2,
@@ -345,7 +417,11 @@
     "allocs": 0,
     "bytes": 0
   },
-  "exchanges/orderbook.BenchmarkProcessUpdateUpdateOrInsertDelete": {
+  "exchanges/orderbook.BenchmarkProcessUpdate/update_or_insert_and_delete": {
+    "allocs": 0,
+    "bytes": 0
+  },
+  "exchanges/orderbook.BenchmarkProcessUpdate/validated_1000_levels": {
     "allocs": 0,
     "bytes": 0
   },
@@ -413,23 +489,35 @@
     "allocs": 0,
     "bytes": 0
   },
+  "exchanges/orderbook.BenchmarkSummary/includeTotals=false": {
+    "allocs": 0,
+    "bytes": 0
+  },
+  "exchanges/orderbook.BenchmarkSummary/includeTotals=true": {
+    "allocs": 0,
+    "bytes": 0
+  },
   "exchanges/orderbook.BenchmarkUpdateByID": {
     "allocs": 0,
     "bytes": 0
   },
-  "exchanges/orderbook.BenchmarkUpdateInsertByID_asks": {
+  "exchanges/orderbook.BenchmarkUpdateInsertByID/asks": {
     "allocs": 0,
     "bytes": 0
   },
-  "exchanges/orderbook.BenchmarkUpdateInsertByID_bids": {
+  "exchanges/orderbook.BenchmarkUpdateInsertByID/bids": {
     "allocs": 0,
     "bytes": 0
   },
-  "exchanges/orderbook.BenchmarkUpdateInsertByPrice_Amend": {
+  "exchanges/orderbook.BenchmarkUpdateInsertByPrice/1000_levels": {
     "allocs": 0,
     "bytes": 0
   },
-  "exchanges/orderbook.BenchmarkUpdateInsertByPrice_Insert_Delete": {
+  "exchanges/orderbook.BenchmarkUpdateInsertByPrice/amend": {
+    "allocs": 0,
+    "bytes": 0
+  },
+  "exchanges/orderbook.BenchmarkUpdateInsertByPrice/insert_and_delete": {
     "allocs": 0,
     "bytes": 0
   },
@@ -581,11 +669,19 @@
     "allocs": 15,
     "bytes": 13552
   },
+  "exchanges/ticker.BenchmarkProcessBatch": {
+    "allocs": 53,
+    "bytes": 17632
+  },
+  "exchanges/ticker.BenchmarkProcessTicker": {
+    "allocs": 0,
+    "bytes": 0
+  },
   "internal/testing/exchange.BenchmarkSetup": {
-    "allocs": 10153,
-    "bytes": 1595694,
-    "allocs_tolerance": 0.0005,
-    "reason": "Binance's setup on this branch configures more websocket connections and assets than master's, so the budget is this branch's own. The median moves by an allocation or two between runs: BENCH_FLAGS runs in December 2026 gave medians of 10153 allocs/op, with single samples from 10151 to 10154. 0.05% is five allocations above the budget, which covers that range"
+    "allocs": 1223,
+    "bytes": 684854,
+    "allocs_tolerance": 0.0025,
+    "reason": "Binance's setup on this branch configures more websocket connections and assets than master's, so the budget is this branch's own. The median moves by an allocation or two between runs: 16 BENCH_FLAGS runs in December 2026 gave medians from 1222 to 1224 allocs/op, with single samples from 1221 to 1225. 0.25% is three allocations above the budget, which covers that range"
   },
   "log.BenchmarkCustomLogHookBypass/Infof": {
     "allocs": 4,
