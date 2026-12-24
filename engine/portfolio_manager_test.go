@@ -215,12 +215,29 @@ func TestPortfolioManagerGetAddresses(t *testing.T) {
 	assert.Equal(t, "one", base.Addresses[0].Address, "GetAddresses should return a copy")
 }
 
+func TestPortfolioManagerGetWhitelistedAddresses(t *testing.T) {
+	t.Parallel()
+	var nilManager *portfolioManager
+	assert.Nil(t, nilManager.GetWhitelistedAddresses(currency.XRP, "one", "1337"), "GetWhitelistedAddresses should return nil for a nil manager")
+
+	base := &portfolio.Base{Addresses: []portfolio.Address{
+		{Address: "one", AddressTag: "1337", CoinType: currency.XRP, WhiteListed: true},
+		{Address: "one", AddressTag: "1338", CoinType: currency.XRP, WhiteListed: true},
+	}}
+	m, err := setupPortfolioManager(NewExchangeManager(), 0, base)
+	require.NoError(t, err, "setupPortfolioManager must not error")
+	assert.Nil(t, m.GetWhitelistedAddresses(currency.XRP, "one", "1337"), "GetWhitelistedAddresses should return nil until the manager runs")
+
+	m.started.Store(true)
+	assert.Equal(t, base.Addresses[:1], m.GetWhitelistedAddresses(currency.XRP, "one", "1337"), "GetWhitelistedAddresses should return the address that matches")
+}
+
 func TestInitPortfolioManager(t *testing.T) {
 	t.Parallel()
 	const address = "test-wallet-address"
 	bot := &Engine{
 		ExchangeManager: NewExchangeManager(),
-		Config:          &config.Config{Portfolio: &portfolio.Base{Addresses: []portfolio.Address{{Address: address, WhiteListed: true}}}},
+		Config:          &config.Config{Portfolio: &portfolio.Base{Addresses: []portfolio.Address{{Address: address, CoinType: currency.BTC, WhiteListed: true}}}},
 	}
 	bot.initPortfolioManager(t.Context())
 	require.NotNil(t, bot.portfolioManager, "initPortfolioManager must set up the manager while it is disabled")
@@ -228,13 +245,13 @@ func TestInitPortfolioManager(t *testing.T) {
 
 	withdrawManager, err := SetupWithdrawManager(bot.ExchangeManager, bot.portfolioManager, false)
 	require.NoError(t, err, "SetupWithdrawManager must not error")
-	assert.False(t, withdrawManager.portfolioManager.IsWhiteListed(address), "a stopped portfolio manager should whitelist nothing")
+	assert.Empty(t, withdrawManager.portfolioManager.GetWhitelistedAddresses(currency.BTC, address, ""), "a stopped portfolio manager should whitelist nothing")
 
 	require.NoError(t, bot.SetSubsystem(PortfolioManagerName, true), "SetSubsystem must not error")
 	t.Cleanup(func() {
 		assert.NoError(t, bot.SetSubsystem(PortfolioManagerName, false), "SetSubsystem should not error")
 	})
-	assert.True(t, withdrawManager.portfolioManager.IsWhiteListed(address), "the withdraw manager should see the portfolio manager enabled at runtime")
+	assert.Len(t, withdrawManager.portfolioManager.GetWhitelistedAddresses(currency.BTC, address, ""), 1, "the withdraw manager should see the portfolio manager enabled at runtime")
 
 	existing := bot.portfolioManager
 	bot.initPortfolioManager(t.Context())

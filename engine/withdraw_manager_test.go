@@ -104,6 +104,78 @@ func TestSubmitWithdrawal(t *testing.T) {
 	assert.NoError(t, err, "SubmitWithdrawal should not error in dry run mode")
 }
 
+func TestCheckWhitelist(t *testing.T) {
+	t.Parallel()
+	const address = "rExampleDepositAddress"
+	addressError := withdraw.ErrStrAddressNotWhiteListed.Error() + ": no whitelisted portfolio address has "
+	entry := portfolio.Address{Address: address, AddressTag: "1337", CoinType: currency.XRP, WhiteListed: true, SupportedExchanges: "Binance, Kraken"}
+	with := func(change func(*portfolio.Address)) portfolio.Address {
+		changed := entry
+		change(&changed)
+		return changed
+	}
+	for _, tc := range []struct {
+		name      string
+		addresses []portfolio.Address
+		exchange  string
+		coin      currency.Code
+		tag       string
+		err       string
+	}{
+		{name: "one address matches everything", addresses: []portfolio.Address{entry}, exchange: "kraken", coin: currency.XRP, tag: "1337"},
+		{
+			name:      "the second address matches everything",
+			addresses: []portfolio.Address{with(func(a *portfolio.Address) { a.SupportedExchanges = "Gate" }), entry},
+			exchange:  "Binance", coin: currency.XRP, tag: "1337",
+		},
+		{name: "another tag", addresses: []portfolio.Address{entry}, exchange: "Binance", coin: currency.XRP, tag: "1338", err: addressError + `coin type XRP, address "rExampleDepositAddress" and address tag "1338"`},
+		{name: "no tag", addresses: []portfolio.Address{entry}, exchange: "Binance", coin: currency.XRP, err: addressError + `coin type XRP, address "rExampleDepositAddress" and address tag ""`},
+		{name: "another coin", addresses: []portfolio.Address{entry}, exchange: "Binance", coin: currency.XLM, tag: "1337", err: addressError + `coin type XLM, address "rExampleDepositAddress" and address tag "1337"`},
+		{
+			name: "an exchange whose name starts with a listed one", addresses: []portfolio.Address{entry}, exchange: "BinanceUS", coin: currency.XRP, tag: "1337",
+			err: withdraw.ErrStrExchangeNotSupportedByAddress.Error() + `: the whitelisted portfolio address must have "BinanceUS" in its supported exchanges`,
+		},
+		{
+			name: "an exchange listed only by an address that is not whitelisted",
+			addresses: []portfolio.Address{
+				with(func(a *portfolio.Address) { a.SupportedExchanges = "Kraken" }),
+				with(func(a *portfolio.Address) { a.WhiteListed = false }),
+			},
+			exchange: "Binance", coin: currency.XRP, tag: "1337",
+			err: withdraw.ErrStrExchangeNotSupportedByAddress.Error() + `: the whitelisted portfolio address must have "Binance" in its supported exchanges`,
+		},
+		{
+			name: "an exchange listed only for another tag",
+			addresses: []portfolio.Address{
+				with(func(a *portfolio.Address) { a.SupportedExchanges = "Kraken" }),
+				with(func(a *portfolio.Address) { a.AddressTag = "1338" }),
+			},
+			exchange: "Binance", coin: currency.XRP, tag: "1337",
+			err: withdraw.ErrStrExchangeNotSupportedByAddress.Error() + `: the whitelisted portfolio address must have "Binance" in its supported exchanges`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pm, err := setupPortfolioManager(NewExchangeManager(), 0, &portfolio.Base{Addresses: tc.addresses})
+			require.NoError(t, err, "setupPortfolioManager must not error")
+			pm.started.Store(true)
+			m := &WithdrawManager{portfolioManager: pm}
+			err = m.checkWhitelist(&withdraw.Request{Exchange: tc.exchange, Currency: tc.coin, Type: withdraw.Crypto, Crypto: withdraw.CryptoRequest{Address: address, AddressTag: tc.tag}})
+			if tc.err == "" {
+				require.NoError(t, err, "checkWhitelist must not error")
+				return
+			}
+			require.EqualError(t, err, tc.err, "checkWhitelist must say what the portfolio address needs")
+		})
+	}
+
+	t.Run("nil portfolio manager", func(t *testing.T) {
+		t.Parallel()
+		m := &WithdrawManager{portfolioManager: (*portfolioManager)(nil)}
+		require.ErrorIs(t, m.checkWhitelist(&withdraw.Request{Currency: currency.XRP}), withdraw.ErrStrAddressNotWhiteListed, "checkWhitelist must return the expected error")
+	})
+}
+
 func TestWithdrawEventByID(t *testing.T) {
 	t.Parallel()
 	em, pm := withdrawManagerTestHelper(t)

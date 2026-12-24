@@ -174,12 +174,20 @@ func TestAddExchangeAddress(t *testing.T) {
 
 func TestUpdateAddressBalance(t *testing.T) {
 	t.Parallel()
-	b := Base{}
-	assert.NoError(t, b.AddAddress("someaddress", "desc", currency.LTC, 0.02))
-	b.UpdateAddressBalance("someaddress", 0.03)
-	bal, ok := b.GetAddressBalance("someaddress", "desc", currency.LTC)
-	assert.True(t, ok, "GetAddressBalance should return true for existing address")
-	assert.Equal(t, 0.03, bal, "GetAddressBalance should return the correct balance")
+	b := Base{Addresses: []Address{
+		{Address: "someaddress", CoinType: currency.LTC, AddressTag: "1", Balance: 0.02},
+		{Address: "someaddress", CoinType: currency.LTC, AddressTag: "2", Balance: 0.02},
+		{Address: "someaddress", CoinType: currency.BTC, Balance: 1},
+		{Address: "anotheraddress", CoinType: currency.LTC, Balance: 2},
+	}}
+	assert.True(t, b.UpdateAddressBalance("someaddress", currency.LTC, 0.03), "UpdateAddressBalance should find the address and coin")
+	assert.False(t, b.UpdateAddressBalance("someaddress", currency.ETH, 5), "UpdateAddressBalance should not find another coin")
+	assert.False(t, b.UpdateAddressBalance("missingaddress", currency.LTC, 5), "UpdateAddressBalance should not find another address")
+	balances := make([]float64, len(b.Addresses))
+	for i := range b.Addresses {
+		balances[i] = b.Addresses[i].Balance
+	}
+	assert.Equal(t, []float64{0.03, 0.03, 1, 2}, balances, "UpdateAddressBalance should only change the address and coin")
 }
 
 func TestRemoveExchangeAddress(t *testing.T) {
@@ -215,9 +223,13 @@ func TestAddAddress(t *testing.T) {
 	assert.NoError(t, b.AddAddress("someaddress", PersonalAddress, currency.LTC, 0.03))
 	assert.True(t, b.AddressExists("someaddress"), "AddressExists should return true for an existing address")
 	assert.NoError(t, b.AddAddress("someaddress", PersonalAddress, currency.LTC, 69))
-	bal, ok := b.GetAddressBalance("someaddress", PersonalAddress, currency.LTC)
-	assert.True(t, ok, "GetAddressBalance should return true for existing address")
-	assert.Equal(t, 69.0, bal, "GetAddressBalance should return the correct balance")
+	assert.NoError(t, b.AddAddress("someaddress", PersonalAddress, currency.BTC, 1))
+	for coinType, expected := range map[currency.Code]float64{currency.LTC: 69, currency.BTC: 1} {
+		bal, ok := b.GetAddressBalance("someaddress", PersonalAddress, coinType)
+		assert.Truef(t, ok, "GetAddressBalance should return true for an existing address and %s", coinType)
+		assert.Equalf(t, expected, bal, "GetAddressBalance should return the correct %s balance", coinType)
+	}
+	assert.Len(t, b.Addresses, 3, "AddAddress should add one entry for each address and coin")
 }
 
 func TestRemoveAddress(t *testing.T) {
@@ -337,19 +349,31 @@ func TestGetPortfolioAddressesGroupedByCoin(t *testing.T) {
 	assert.Equal(t, testLTCAddress, b.GetPortfolioAddressesGroupedByCoin()[currency.LTC][0], "GetPortfolioAddressesGroupedByCoin should return the correct address")
 }
 
-func TestIsExchangeSupported(t *testing.T) {
+func TestSupportsExchange(t *testing.T) {
 	t.Parallel()
-	b := Base{
-		Addresses: []Address{
-			{
-				Address:            core.BitcoinDonationAddress,
-				SupportedExchanges: "Binance, BTC Markets",
-			},
-		},
+	for _, tc := range []struct {
+		name         string
+		supported    string
+		exchangeName string
+		expected     bool
+	}{
+		{name: "listed", supported: "Binance, BTC Markets", exchangeName: "Binance", expected: true},
+		{name: "listed after a space", supported: "Binance, BTC Markets", exchangeName: "BTC Markets", expected: true},
+		{name: "listed in another case", supported: "Binance, BTC Markets", exchangeName: "btc markets", expected: true},
+		{name: "not listed", supported: "Binance, BTC Markets", exchangeName: "Coinbase"},
+		{name: "start of a listed name", supported: "BinanceUS", exchangeName: "Binance"},
+		{name: "end of a listed name", supported: "Binance, BTC Markets", exchangeName: "Markets"},
+		{name: "longer than a listed name", supported: "Binance", exchangeName: "BinanceUS"},
+		{name: "nothing listed", exchangeName: "Binance"},
+		{name: "no name with nothing listed"},
+		{name: "no name with an empty entry", supported: "Binance,,"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			a := Address{SupportedExchanges: tc.supported}
+			assert.Equal(t, tc.expected, a.SupportsExchange(tc.exchangeName), "SupportsExchange should match whole names")
+		})
 	}
-	assert.True(t, b.IsExchangeSupported("Binance", core.BitcoinDonationAddress), "IsExchangeSupported should return true for supported exchange")
-	assert.False(t, b.IsExchangeSupported("Coinbase", core.BitcoinDonationAddress), "IsExchangeSupported should return false for unsupported exchange")
-	assert.False(t, b.IsExchangeSupported("Binance", testBTCAddress), "IsExchangeSupported should return false for non-existent address")
 }
 
 func TestIsColdStorage(t *testing.T) {
@@ -369,21 +393,46 @@ func TestIsColdStorage(t *testing.T) {
 	assert.False(t, b.IsColdStorage(testBTCAddress), "IsColdStorage should return false for non-cold storage address")
 }
 
-func TestIsWhiteListed(t *testing.T) {
+func TestGetWhitelistedAddresses(t *testing.T) {
 	t.Parallel()
 	b := Base{
 		Addresses: []Address{
-			{
-				Address:     core.BitcoinDonationAddress,
-				WhiteListed: true,
-			},
-			{
-				Address: testBTCAddress,
-			},
+			{Address: core.BitcoinDonationAddress, CoinType: currency.BTC, WhiteListed: true, SupportedExchanges: "Binance"},
+			{Address: core.BitcoinDonationAddress, CoinType: currency.BTC, WhiteListed: true, SupportedExchanges: "BTC Markets"},
+			{Address: testBTCAddress, CoinType: currency.BTC},
+			{Address: testXRPAddress, AddressTag: "1337", CoinType: currency.XRP, WhiteListed: true},
+			{Address: testXRPAddress, AddressTag: "1338", CoinType: currency.XRP},
 		},
 	}
-	assert.True(t, b.IsWhiteListed(core.BitcoinDonationAddress), "IsWhiteListed should return true for whitelisted address")
-	assert.False(t, b.IsWhiteListed(testBTCAddress), "IsWhiteListed should return false for non-whitelisted address")
+	for _, tc := range []struct {
+		name     string
+		coinType currency.Code
+		address  string
+		tag      string
+		expected []Address
+	}{
+		{name: "every match", coinType: currency.BTC, address: core.BitcoinDonationAddress, expected: b.Addresses[:2]},
+		{name: "coin in another case", coinType: currency.NewCode("btc"), address: core.BitcoinDonationAddress, expected: b.Addresses[:2]},
+		{name: "tagged", coinType: currency.XRP, address: testXRPAddress, tag: "1337", expected: b.Addresses[3:4]},
+		{name: "another tag", coinType: currency.XRP, address: testXRPAddress, tag: "1339"},
+		{name: "without its tag", coinType: currency.XRP, address: testXRPAddress},
+		{name: "a tag on an address without one", coinType: currency.BTC, address: core.BitcoinDonationAddress, tag: "1337"},
+		{name: "another coin", coinType: currency.LTC, address: core.BitcoinDonationAddress},
+		{name: "no coin", address: core.BitcoinDonationAddress},
+		{name: "not whitelisted", coinType: currency.BTC, address: testBTCAddress},
+		{name: "tag that is not whitelisted", coinType: currency.XRP, address: testXRPAddress, tag: "1338"},
+		{name: "unknown address", coinType: currency.LTC, address: testLTCAddress},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.expected, b.GetWhitelistedAddresses(tc.coinType, tc.address, tc.tag), "GetWhitelistedAddresses should return the matching addresses")
+		})
+	}
+
+	got := b.GetWhitelistedAddresses(currency.XRP, testXRPAddress, "1337")
+	require.Len(t, got, 1, "GetWhitelistedAddresses must return the address")
+	got[0].WhiteListed = false
+	assert.True(t, b.Addresses[3].WhiteListed, "GetWhitelistedAddresses should return a copy")
 }
 
 func TestStartPortfolioWatcher(t *testing.T) {

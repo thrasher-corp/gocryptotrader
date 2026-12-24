@@ -62,11 +62,8 @@ func (m *WithdrawManager) SubmitWithdrawal(ctx context.Context, req *withdraw.Re
 	} else {
 		var ret *withdraw.ExchangeResponse
 		if req.Type == withdraw.Crypto {
-			if !m.portfolioManager.IsWhiteListed(req.Crypto.Address) {
-				return nil, withdraw.ErrStrAddressNotWhiteListed
-			}
-			if !m.portfolioManager.IsExchangeSupported(req.Exchange, req.Crypto.Address) {
-				return nil, withdraw.ErrStrExchangeNotSupportedByAddress
+			if err := m.checkWhitelist(req); err != nil {
+				return nil, err
 			}
 		}
 		switch req.Type {
@@ -87,6 +84,21 @@ func (m *WithdrawManager) SubmitWithdrawal(ctx context.Context, req *withdraw.Re
 	}
 	dbwithdraw.Event(resp)
 	return resp, err
+}
+
+// checkWhitelist returns an error unless one whitelisted portfolio address matches a cryptocurrency withdrawal's coin,
+// address and tag and lists its exchange
+func (m *WithdrawManager) checkWhitelist(req *withdraw.Request) error {
+	addresses := m.portfolioManager.GetWhitelistedAddresses(req.Currency, req.Crypto.Address, req.Crypto.AddressTag)
+	if len(addresses) == 0 {
+		return fmt.Errorf("%w: no whitelisted portfolio address has coin type %s, address %q and address tag %q", withdraw.ErrStrAddressNotWhiteListed, req.Currency, req.Crypto.Address, req.Crypto.AddressTag)
+	}
+	for i := range addresses {
+		if addresses[i].SupportsExchange(req.Exchange) {
+			return nil
+		}
+	}
+	return fmt.Errorf("%w: the whitelisted portfolio address must have %q in its supported exchanges", withdraw.ErrStrExchangeNotSupportedByAddress, req.Exchange)
 }
 
 // WithdrawalEventByID returns a withdrawal request by ID

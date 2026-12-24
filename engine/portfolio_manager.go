@@ -269,18 +269,10 @@ func (m *portfolioManager) GetPortfolio() *portfolio.Base {
 	return resp
 }
 
-// IsWhiteListed checks if an address is whitelisted to withdraw to
-func (m *portfolioManager) IsWhiteListed(address string) bool {
+// GetWhitelistedAddresses returns the whitelisted addresses that match a withdrawal's coin, address and tag
+func (m *portfolioManager) GetWhitelistedAddresses(coinType currency.Code, address, addressTag string) []portfolio.Address {
 	if m == nil || !m.IsRunning() {
-		return false
+		return nil
 	}
-	return m.base.IsWhiteListed(address)
-}
-
-// IsExchangeSupported checks if an exchange is supported
-func (m *portfolioManager) IsExchangeSupported(exch, address string) bool {
-	if m == nil || !m.IsRunning() {
-		return false
-	}
-	return m.base.IsExchangeSupported(exch, address)
+	return m.base.GetWhitelistedAddresses(coinType, address, addressTag)
 }

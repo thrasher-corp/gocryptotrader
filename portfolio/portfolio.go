@@ -180,16 +180,19 @@ func (b *Base) AddExchangeAddress(exchangeName string, coinType currency.Code, b
 	})
 }
 
-// UpdateAddressBalance updates the portfolio base balance.
-func (b *Base) UpdateAddressBalance(address string, amount float64) {
+// UpdateAddressBalance updates the balance of an address's entries for a coin and reports whether it has any
+func (b *Base) UpdateAddressBalance(address string, coinType currency.Code, balance float64) bool {
 	b.mtx.Lock()
 	defer b.mtx.Unlock()
 
+	var updated bool
 	for x := range b.Addresses {
-		if b.Addresses[x].Address == address {
-			b.Addresses[x].Balance = amount
+		if b.Addresses[x].Address == address && b.Addresses[x].CoinType.Equal(coinType) {
+			b.Addresses[x].Balance = balance
+			updated = true
 		}
 	}
+	return updated
 }
 
 // RemoveExchangeAddress removes an exchange address from the portfolio.
@@ -214,7 +217,7 @@ func (b *Base) UpdateExchangeAddressBalance(exchangeName string, coinType curren
 	}
 }
 
-// AddAddress adds an address to the portfolio base or updates its balance if it already exists.
+// AddAddress adds an address to the portfolio base or updates its balance if it already has an entry for the coin.
 func (b *Base) AddAddress(address, description string, coinType currency.Code, balance float64) error {
 	if address == "" {
 		return common.ErrAddressIsEmptyOrInvalid
@@ -229,20 +232,19 @@ func (b *Base) AddAddress(address, description string, coinType currency.Code, b
 		return nil
 	}
 
-	if !b.AddressExists(address) {
-		b.mtx.Lock()
-		defer b.mtx.Unlock()
-
-		b.Addresses = append(b.Addresses, Address{
-			Address:     address,
-			CoinType:    coinType,
-			Balance:     balance,
-			Description: description,
-		})
+	if b.UpdateAddressBalance(address, coinType, balance) {
 		return nil
 	}
 
-	b.UpdateAddressBalance(address, balance)
+	b.mtx.Lock()
+	defer b.mtx.Unlock()
+
+	b.Addresses = append(b.Addresses, Address{
+		Address:     address,
+		CoinType:    coinType,
+		Balance:     balance,
+		Description: description,
+	})
 	return nil
 }
 
@@ -538,20 +540,6 @@ func (b *Base) StartPortfolioWatcher(ctx context.Context, interval time.Duration
 	}
 }
 
-// IsExchangeSupported checks if exchange is supported by portfolio address
-func (b *Base) IsExchangeSupported(exchange, address string) bool {
-	b.mtx.RLock()
-	defer b.mtx.RUnlock()
-
-	return slices.ContainsFunc(b.Addresses, func(a Address) bool {
-		if a.Address != address {
-			return false
-		}
-		exchangeList := strings.Split(a.SupportedExchanges, ",")
-		return common.StringSliceContainsInsensitive(exchangeList, exchange)
-	})
-}
-
 // IsColdStorage checks if address is a cold storage wallet
 func (b *Base) IsColdStorage(address string) bool {
 	b.mtx.RLock()
@@ -569,14 +557,31 @@ func (b *Base) GetAddresses() []Address {
 	return slices.Clone(b.Addresses)
 }
 
-// IsWhiteListed checks if address is whitelisted for withdraw transfers
-func (b *Base) IsWhiteListed(address string) bool {
+// GetWhitelistedAddresses returns the whitelisted addresses that match a withdrawal's coin, address and tag
+func (b *Base) GetWhitelistedAddresses(coinType currency.Code, address, addressTag string) []Address {
 	b.mtx.RLock()
 	defer b.mtx.RUnlock()
 
-	return slices.ContainsFunc(b.Addresses, func(a Address) bool {
-		return a.Address == address && a.WhiteListed
-	})
+	var matches []Address
+	for _, a := range b.Addresses {
+		if a.WhiteListed && a.Address == address && a.AddressTag == addressTag && a.CoinType.Equal(coinType) {
+			matches = append(matches, a)
+		}
+	}
+	return matches
+}
+
+// SupportsExchange reports whether the address lists an exchange by its whole name, in any case
+func (a *Address) SupportsExchange(exchangeName string) bool {
+	if exchangeName == "" {
+		return false
+	}
+	for name := range strings.SplitSeq(a.SupportedExchanges, ",") {
+		if strings.EqualFold(strings.TrimSpace(name), exchangeName) {
+			return true
+		}
+	}
+	return false
 }
 
 // GetProvider returns a provider by name
