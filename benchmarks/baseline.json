@@ -283,7 +283,7 @@
   },
   "exchanges/binance.BenchmarkWsHandleData/ExecutionReport": {
     "allocs": 7,
-    "bytes": 969
+    "bytes": 1000
   },
   "exchanges/binance.BenchmarkWsHandleData/Kline": {
     "allocs": 4,
@@ -640,6 +640,10 @@
   "exchanges/request.BenchmarkPathForLog/https://example.com/api?timestamp=1789610256254&signature=example-signature": {
     "allocs": 2,
     "bytes": 144
+  },
+  "exchanges/request.BenchmarkRateLimitWithSharedSaturated": {
+    "allocs": 3,
+    "bytes": 160
   },
   "exchanges/request.BenchmarkRedactEncodedValues/empty": {
     "allocs": 0,

@@ -7,15 +7,20 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	gws "github.com/gorilla/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common"
+	"github.com/thrasher-corp/gocryptotrader/encoding/json"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
+	"github.com/thrasher-corp/gocryptotrader/internal/testing/logtest"
 	testsubs "github.com/thrasher-corp/gocryptotrader/internal/testing/subscriptions"
 	mockws "github.com/thrasher-corp/gocryptotrader/internal/testing/websocket"
 )
@@ -79,6 +84,183 @@ func TestConnectionSubscriptions(t *testing.T) {
 	ws.subscriptions = subscription.NewStore()
 	require.NotNil(t, ws.Subscriptions())
 	testsubs.EqualLists(t, ws.subscriptions.List(), ws.Subscriptions().List())
+}
+
+// sendTimedRequest is a request that carries the time it is sent
+type sendTimedRequest struct {
+	RequestID int64     `json:"reqid"`
+	SentAt    time.Time `json:"sentAt"`
+}
+
+// StampSendTime returns a copy of the request carrying the time it is sent
+func (r *sendTimedRequest) StampSendTime(t time.Time) any {
+	stamped := *r
+	stamped.SentAt = t
+	return &stamped
+}
+
+// unmarshalableSendTimedRequest is a request that carries the time it is sent and cannot be marshalled
+type unmarshalableSendTimedRequest struct {
+	RequestID int64    `json:"reqid"`
+	Updates   chan int `json:"updates"`
+}
+
+// StampSendTime returns the request, which cannot be marshalled whatever its send time
+func (r *unmarshalableSendTimedRequest) StampSendTime(time.Time) any {
+	return r
+}
+
+func TestSendTimeStamper(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		mock, dialer := mockws.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { mockws.WsMockUpgrader(t, w, r, mockws.EchoHandler) }))
+		const wait = time.Second
+		wc := &connection{
+			URL:              "ws" + mock.URL[len("http"):] + "/ws",
+			ResponseMaxLimit: time.Minute,
+			Match:            NewMatch(),
+			RateLimit:        request.NewWeightedRateLimitByDuration(wait),
+		}
+		require.NoError(t, wc.Dial(t.Context(), dialer, http.Header{}, nil), "Dial must not error")
+		// the bubble waits for every goroutine, including the reader below and the mock server's handler, which only
+		// return once the connection closes
+		t.Cleanup(func() { assert.NoError(t, wc.Shutdown(), "Shutdown should not error") })
+		echoes := make(chan sendTimedRequest, 3)
+		go func() {
+			for {
+				resp := wc.ReadMessage()
+				if resp.Raw == nil {
+					return
+				}
+				var echoed sendTimedRequest
+				if assert.NoError(t, json.Unmarshal(resp.Raw, &echoed), "echoed request should decode") {
+					wc.Match.IncomingWithData(echoed.RequestID, resp.Raw)
+					echoes <- echoed
+				}
+			}
+		}()
+
+		// The first request takes the rate limit's only token, so each later one waits a second for the next
+		first := &sendTimedRequest{RequestID: 1}
+		_, err := wc.SendMessageReturnResponse(t.Context(), request.Unset, first.RequestID, first)
+		require.NoError(t, err, "SendMessageReturnResponse must not error")
+		second := &sendTimedRequest{RequestID: 2}
+		_, err = wc.SendMessageReturnResponse(t.Context(), request.Unset, second.RequestID, second)
+		require.NoError(t, err, "SendMessageReturnResponse must not error")
+		third := &sendTimedRequest{RequestID: 3}
+		require.NoError(t, wc.SendJSONMessage(t.Context(), request.Unset, third), "SendJSONMessage must not error")
+
+		// The rate limit has no token to spare, so only a payload refused before its rate limit wait fails to marshal
+		_, err = wc.SendMessageReturnResponse(request.WithDelayNotAllowed(t.Context()), request.Unset, int64(4), &unmarshalableSendTimedRequest{RequestID: 4})
+		assert.ErrorContains(t, err, "error marshaling json", "SendMessageReturnResponse should refuse a payload it cannot marshal before its rate limit wait")
+
+		// Every echo is read before the bubble ends, since the mock server sleeps before each one and the bubble's time
+		// stops once this function returns
+		sent := make(map[int64]time.Time, 3)
+		for range 3 {
+			echoed := <-echoes
+			sent[echoed.RequestID] = echoed.SentAt
+		}
+		assert.WithinDuration(t, sent[1].Add(wait), sent[2], time.Millisecond, "SendMessageReturnResponse should send a payload stamped once its rate limit wait is over")
+		assert.WithinDuration(t, sent[2].Add(wait), sent[3], time.Millisecond, "SendJSONMessage should send a payload stamped once its rate limit wait is over")
+		assert.Equal(t, &sendTimedRequest{RequestID: 2}, second, "SendMessageReturnResponse should leave the payload it was given unchanged")
+		assert.Equal(t, &sendTimedRequest{RequestID: 3}, third, "SendJSONMessage should leave the payload it was given unchanged")
+	})
+}
+
+func TestConnectionWriteMessage(t *testing.T) {
+	// Not parallel: the verbose cases capture the process-wide logger
+	type frame struct {
+		messageType int
+		data        []byte
+	}
+	frames := make(chan frame, 1)
+	stopped, handled := make(chan struct{}), make(chan struct{})
+	mock, dialer := mockws.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(handled)
+		c, err := new(gws.Upgrader).Upgrade(w, r, nil)
+		if !assert.NoError(t, err, "Upgrade should not error") {
+			return
+		}
+		defer c.Close()
+		for {
+			messageType, data, err := c.ReadMessage()
+			if err != nil {
+				return
+			}
+			select {
+			case frames <- frame{messageType, data}:
+			case <-stopped:
+				return
+			}
+		}
+	}))
+	// The server does not wait for a handler whose connection it upgraded, so one waiting on a frame nothing receives
+	// would outlive the test
+	t.Cleanup(func() { close(stopped) })
+	streamURL := "ws" + mock.URL[len("http"):] + "/ws"
+	exchangeName := t.Name()
+	wc := &connection{ExchangeName: exchangeName, URL: streamURL + "?listenKey=placeholder", Match: NewMatch()}
+	require.NoError(t, wc.Dial(t.Context(), dialer, http.Header{}, nil), "Dial must not error")
+	t.Cleanup(func() {
+		if wc.IsConnected() {
+			assert.NoError(t, wc.Shutdown(), "Shutdown should not error")
+		}
+	})
+	received := func(t *testing.T) frame {
+		t.Helper()
+		select {
+		case f := <-frames:
+			return f
+		case <-time.After(time.Minute):
+			require.FailNow(t, "the server must receive the message written")
+			return frame{}
+		}
+	}
+
+	logged := logtest.Capture(t)
+	for _, tc := range []struct {
+		name           string
+		messageType    int
+		data           []byte
+		verbose        bool
+		verboseRequest bool
+	}{
+		{name: "text", messageType: gws.TextMessage, data: []byte(`{"op":"ping"}`)},
+		{name: "binary", messageType: gws.BinaryMessage, data: []byte{0x00, 0xff, 0x10}},
+		{name: "verbose connection", messageType: gws.TextMessage, data: []byte(`{"op":"subscribe"}`), verbose: true},
+		{name: "verbose request", messageType: gws.TextMessage, data: []byte(`{"op":"unsubscribe"}`), verboseRequest: true},
+	} {
+		// The cases share the connection and the log, so they run in order
+		t.Run(tc.name, func(t *testing.T) {
+			before := len(logged())
+			wc.Verbose = tc.verbose
+			ctx := t.Context()
+			if tc.verboseRequest {
+				ctx = request.WithVerbose(ctx)
+			}
+			want := frame{tc.messageType, slices.Clone(tc.data)}
+			require.NoError(t, wc.writeMessage(ctx, tc.messageType, tc.data), "writeMessage must not error")
+			assert.Equal(t, want, received(t), "writeMessage should write the message as given")
+			written := logged()[before:]
+			if tc.verbose || tc.verboseRequest {
+				assert.Equal(t, []logtest.Line{{Header: "[DEBUG]", SubLogger: "WEBSOCKET", Message: exchangeName + " " + streamURL + ": Sending message: " + string(want.data)}}, written, "writeMessage should log a verbose write's message as text to the websocket logger, naming the connection's URL without its query")
+			} else {
+				assert.Empty(t, written, "writeMessage should not log a write that is not verbose")
+			}
+		})
+	}
+
+	t.Run("closed connection", func(t *testing.T) {
+		require.NoError(t, wc.Shutdown(), "Shutdown must not error")
+		assert.Error(t, wc.writeMessage(t.Context(), gws.TextMessage, []byte(`{"op":"ping"}`)), "writeMessage should return the error of a write to a closed connection")
+		select {
+		case <-handled:
+		case <-time.After(time.Minute):
+			require.FailNow(t, "the server must stop reading once the connection closes")
+		}
+		assert.Empty(t, frames, "writeMessage should write each message once")
+	})
 }
 
 func TestDialNilDialer(t *testing.T) {

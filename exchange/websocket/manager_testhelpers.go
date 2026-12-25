@@ -85,6 +85,63 @@ func (m *Manager) TrackTestConnection(messageFilter any, conn Connection) error 
 	return nil
 }
 
+// ConnectionSubscriptionCaps returns, by message filter, the cap on each
+// connection of the setups registered for url: the most subscriptions it may
+// carry, or with a SubscriptionWeight the most their weights may add up to;
+// zero means no cap.
+//
+// This exported helper exists for cross-package test harnesses only. It lets
+// exchange-package tests check the cap each of their connection setups applies
+// without connecting.
+func (m *Manager) ConnectionSubscriptionCaps(url string) (map[any]int, error) {
+	if err := common.NilGuard(m); err != nil {
+		return nil, err
+	}
+
+	m.m.Lock()
+	defer m.m.Unlock()
+
+	caps := make(map[any]int)
+	for _, ws := range m.snapshotConnectionManager() {
+		if ws.setup == nil {
+			return nil, fmt.Errorf("%w: ConnectionSetup", common.ErrNilPointer)
+		}
+		if ws.setup.URL != url {
+			continue
+		}
+		caps[ws.setup.MessageFilter] = m.maxSubscriptions(ws)
+	}
+	return caps, nil
+}
+
+// ConnectionSubscriptionWeights returns, by message filter, how much of the cap
+// ConnectionSubscriptionCaps returns s takes on each connection of the setups
+// registered for url.
+//
+// This exported helper exists for cross-package test harnesses only. It lets
+// exchange-package tests check how each of their connection setups weighs a
+// subscription without connecting.
+func (m *Manager) ConnectionSubscriptionWeights(url string, s *subscription.Subscription) (map[any]int, error) {
+	if err := common.NilGuard(m, s); err != nil {
+		return nil, err
+	}
+
+	m.m.Lock()
+	defer m.m.Unlock()
+
+	weights := make(map[any]int)
+	for _, ws := range m.snapshotConnectionManager() {
+		if ws.setup == nil {
+			return nil, fmt.Errorf("%w: ConnectionSetup", common.ErrNilPointer)
+		}
+		if ws.setup.URL != url {
+			continue
+		}
+		weights[ws.setup.MessageFilter] = subscriptionsWeight(ws, subscription.List{s})
+	}
+	return weights, nil
+}
+
 // SetAllConnectionURLs configures every managed websocket connection to use the
 // same URL.
 //
