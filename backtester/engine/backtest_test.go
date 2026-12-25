@@ -989,10 +989,10 @@ func TestStop(t *testing.T) {
 
 	t.Run("order manager runs until positions are closed", func(t *testing.T) {
 		t.Parallel()
-		strat := &closingStrat{}
+		closer := &closingStrat{}
 		bt := &BackTest{
 			shutdown:        make(chan struct{}),
-			Strategy:        strat,
+			Strategy:        closer,
 			Portfolio:       &fakeFolio{},
 			DataHolder:      &fakeDataHolder{},
 			LiveDataHandler: &dataChecker{funding: &fakeFunding{}},
@@ -1000,7 +1000,7 @@ func TestStop(t *testing.T) {
 		bt.MetaData.ClosePositionsOnStop = true
 		startOrderManager(t, bt)
 		var running bool
-		strat.closing = func() { running = bt.orderManager.IsRunning() }
+		closer.closing = func() { running = bt.orderManager.IsRunning() }
 		require.NoError(t, bt.Stop(), "Stop must not error")
 		assert.True(t, running, "the order manager should run while Stop closes positions")
 		assert.False(t, bt.orderManager.IsRunning(), "Stop should stop the order manager")
