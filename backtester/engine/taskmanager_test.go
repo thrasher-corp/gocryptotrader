@@ -125,11 +125,13 @@ func TestStopTask(t *testing.T) {
 		Reports:   &fakeReport{},
 		shutdown:  make(chan struct{}),
 	}
+	startOrderManager(t, bt)
 	err = rm.AddTask(bt)
 	require.NoError(t, err, "AddTask must not error")
 
 	_, err = rm.StopTask(bt.MetaData.ID)
 	assert.ErrorIs(t, err, errTaskHasNotRan)
+	assert.True(t, bt.orderManager.IsRunning(), "StopTask should not stop the order manager of a task that has not started")
 
 	bt.m.Lock()
 	bt.MetaData.DateStarted = time.Now()
@@ -138,6 +140,7 @@ func TestStopTask(t *testing.T) {
 	require.NoError(t, err, "StopTask must not error")
 	require.Equal(t, &TaskSummary{MetaData: bt.MetaData}, summary, "StopTask must return the stopped task's summary")
 	assert.True(t, summary.MetaData.Closed, "StopTask's summary should show the task closed")
+	assert.False(t, bt.orderManager.IsRunning(), "StopTask should stop the order manager")
 
 	_, err = rm.StopTask(bt.MetaData.ID)
 	assert.ErrorIs(t, err, errAlreadyRan)
@@ -182,6 +185,7 @@ func TestStopAllRuns(t *testing.T) {
 		Reports:   &fakeReport{},
 		shutdown:  make(chan struct{}),
 	}
+	startOrderManager(t, bt)
 	err = rm.AddTask(bt)
 	assert.NoError(t, err)
 
@@ -194,6 +198,7 @@ func TestStopAllRuns(t *testing.T) {
 	if len(stoppedRuns) != 1 {
 		t.Errorf("received '%v' expected '%v'", len(stoppedRuns), 1)
 	}
+	assert.False(t, bt.orderManager.IsRunning(), "StopAllTasks should stop the order manager")
 
 	rm = nil
 	_, err = rm.StopAllTasks()
@@ -317,6 +322,7 @@ func TestClearRun(t *testing.T) {
 		Statistic:  &statistics.Statistic{},
 		shutdown:   make(chan struct{}),
 	}
+	startOrderManager(t, bt)
 	err = rm.AddTask(bt)
 	assert.NoError(t, err)
 
@@ -325,12 +331,15 @@ func TestClearRun(t *testing.T) {
 	bt.m.Unlock()
 	err = rm.ClearTask(bt.MetaData.ID)
 	assert.ErrorIs(t, err, errCannotClear)
+	assert.True(t, bt.orderManager.IsRunning(), "ClearTask should not stop the order manager of a running task")
 
 	bt.m.Lock()
 	bt.MetaData.DateStarted = time.Time{}
 	bt.m.Unlock()
 	err = rm.ClearTask(bt.MetaData.ID)
 	assert.NoError(t, err)
+	assert.False(t, bt.orderManager.IsRunning(), "ClearTask should stop the order manager of a task that never ran")
+	assert.ErrorIs(t, bt.ExecuteStrategy(false), errAlreadyRan, "a cleared task should not start without its order manager")
 
 	list, err := rm.List()
 	assert.NoError(t, err)
@@ -364,6 +373,7 @@ func TestClearAllRuns(t *testing.T) {
 		Statistic:  &statistics.Statistic{},
 		shutdown:   make(chan struct{}),
 	}
+	startOrderManager(t, bt)
 	err = rm.AddTask(bt)
 	assert.NoError(t, err)
 
@@ -378,6 +388,7 @@ func TestClearAllRuns(t *testing.T) {
 		t.Errorf("received '%v' expected '%v'", len(remainingRuns), 1)
 	}
 	assert.NoError(t, err)
+	assert.True(t, bt.orderManager.IsRunning(), "ClearAllTasks should not stop the order manager of a running task")
 
 	bt.m.Lock()
 	bt.MetaData.DateStarted = time.Time{}
@@ -386,6 +397,8 @@ func TestClearAllRuns(t *testing.T) {
 	if len(clearedRuns) != 1 {
 		t.Errorf("received '%v' expected '%v'", len(clearedRuns), 1)
 	}
+	assert.False(t, bt.orderManager.IsRunning(), "ClearAllTasks should stop the order manager of a task that never ran")
+	assert.ErrorIs(t, bt.ExecuteStrategy(false), errAlreadyRan, "a cleared task should not start without its order manager")
 	if len(remainingRuns) != 0 {
 		t.Errorf("received '%v' expected '%v'", len(remainingRuns), 0)
 	}

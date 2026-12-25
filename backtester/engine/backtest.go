@@ -32,13 +32,8 @@ func (bt *BackTest) Reset() error {
 	if bt == nil {
 		return gctcommon.ErrNilPointer
 	}
+	bt.stopOrderManager()
 	var err error
-	if bt.orderManager != nil {
-		err = bt.orderManager.Stop()
-		if err != nil {
-			return err
-		}
-	}
 	if bt.databaseManager != nil {
 		err = bt.databaseManager.Stop()
 		if err != nil {
@@ -157,7 +152,16 @@ func (bt *BackTest) ExecuteStrategy(waitForOfflineCompletion bool) error {
 		}
 		return bt.Stop()
 	case !waitForOfflineCompletion && liveTesting:
-		return bt.RunLive()
+		err = bt.RunLive()
+		if err != nil {
+			// Nothing else ends a live task that failed to start
+			bt.m.Lock()
+			defer bt.m.Unlock()
+			bt.MetaData.Closed = true
+			bt.MetaData.DateEnded = time.Now()
+			bt.stopOrderManager()
+		}
+		return err
 	case !waitForOfflineCompletion && !liveTesting:
 		go func() {
 			err = bt.Run()
@@ -183,7 +187,8 @@ func (bt *BackTest) Run() error {
 	}
 	for ev := bt.EventQueue.NextEvent(); ; ev = bt.EventQueue.NextEvent() {
 		if ev == nil {
-			if bt.hasShutdown {
+			// A stopped live task still runs to close its positions
+			if bt.LiveDataHandler == nil && bt.HasRan() {
 				return nil
 			}
 			if doubleNil {
@@ -602,7 +607,30 @@ func (bt *BackTest) processFuturesFillEvent(ev fill.Event, funds funding.IFundRe
 	return nil
 }
 
-// Stop shuts down the live data loop
+// stopOrderManager stops the task's order manager if it is running
+func (bt *BackTest) stopOrderManager() {
+	if !bt.orderManager.IsRunning() {
+		return
+	}
+	if err := bt.orderManager.Stop(); err != nil {
+		log.Errorf(common.Backtester, "Could not stop the order manager: %s", err)
+	}
+}
+
+// discard closes a task that isn't running, so that it can't start later, and stops its order manager. It returns
+// false for a running task
+func (bt *BackTest) discard() bool {
+	bt.m.Lock()
+	defer bt.m.Unlock()
+	if !bt.MetaData.DateStarted.IsZero() && !bt.MetaData.Closed {
+		return false
+	}
+	bt.MetaData.Closed = true
+	bt.stopOrderManager()
+	return true
+}
+
+// Stop shuts down the live data loop and the order manager
 func (bt *BackTest) Stop() error {
 	if bt == nil {
 		return gctcommon.ErrNilPointer
@@ -621,6 +649,8 @@ func (bt *BackTest) Stop() error {
 			log.Errorf(common.Backtester, "Could not close all positions on stop: %s", err)
 		}
 	}
+	// Closing positions submits orders, so the order manager stops after it
+	bt.stopOrderManager()
 	if !bt.hasProcessedAnEvent {
 		return nil
 	}
