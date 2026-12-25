@@ -583,9 +583,15 @@ func (e *Exchange) PlaceFuturesTakeProfitStopLossOrder(ctx context.Context, req 
 	if (req.TakeProfitType == 1 && req.TakeProfitOrderPrice <= 0) || (req.StopLossType == 1 && req.StopLossOrderPrice <= 0) {
 		return "", fmt.Errorf("%w: take-profit order price %v, stop-loss order price %v", limits.ErrPriceBelowMin, req.TakeProfitOrderPrice, req.StopLossOrderPrice)
 	}
-	var resp FuturesID
+	var resp futuresTakeProfitStopLossPlacementResponse
 	// Not retried: a timed-out attempt may already have been applied, and a retry would repeat it
-	return resp, e.SendFuturesHTTPRequest(request.WithRetryNotAllowed(ctx), futuresPlaceTakeProfitStopLossEPL, http.MethodPost, "private/stoporder/place", nil, req, &resp, true)
+	if err := e.SendFuturesHTTPRequest(request.WithRetryNotAllowed(ctx), futuresPlaceTakeProfitStopLossEPL, http.MethodPost, "private/stoporder/place", nil, req, &resp, true); err != nil {
+		return "", err
+	}
+	if resp.ErrorCode != 0 {
+		return "", fmt.Errorf("%w: order %q, code %d", errFuturesRequestFailed, resp.ID, resp.ErrorCode)
+	}
+	return resp.ID, nil
 }
 
 // CancelFuturesTakeProfitStopLossOrders cancels up to 50 take-profit and stop-loss orders

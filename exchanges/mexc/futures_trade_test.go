@@ -1777,6 +1777,63 @@ func TestPlaceFuturesTakeProfitStopLossOrder(t *testing.T) {
 			assert.Equal(t, FuturesID("357859177"), result, "the order's ID should be returned")
 		})
 	}
+
+	for _, tc := range []struct {
+		name, data, quoted string
+		exp                FuturesID
+		err                error
+	}{
+		{name: "no order", data: "null"},
+		{name: "the order itself", data: `{"id":357859177,"symbol":"BTC_USDT","orderId":0,"errorCode":0}`, exp: "357859177"},
+		{name: "the order listed", data: `[{"id":357859177,"symbol":"BTC_USDT","orderId":0,"errorCode":0}]`, exp: "357859177"},
+		{name: "the order listed with an error code", data: `[{"id":357859177,"symbol":"BTC_USDT","orderId":0,"errorCode":2009}]`, err: errFuturesRequestFailed, quoted: `order "357859177", code 2009`},
+		{name: "an error code without an order ID", data: `{"id":0,"errorCode":2009}`, err: errFuturesRequestFailed, quoted: `order "", code 2009`},
+		{name: "two orders listed", data: `[{"id":357859177,"errorCode":0},{"id":357859178,"errorCode":2009}]`, err: errInvalidFuturesID, quoted: "357859178"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			handler, requests := countRequests(futuresHandler(t, futuresRoute{method: http.MethodPost, path: "private/stoporder/place", anyBody: true, data: tc.data}))
+			ex := testExchangeFor(t, handler, liveUnavailable)
+			result, err := ex.PlaceFuturesTakeProfitStopLossOrder(t.Context(), &FuturesTakeProfitStopLossRequest{PositionID: 1, Volume: 1, LossTrend: 1, ProfitTrend: 1, StopLossPrice: 1})
+			assert.EqualValues(t, 1, requests.Load(), "the request should be sent once")
+			assert.ErrorIs(t, err, tc.err, "PlaceFuturesTakeProfitStopLossOrder should return the error expected")
+			if tc.quoted != "" {
+				assert.ErrorContains(t, err, tc.quoted, "the error should name the order")
+			}
+			assert.Equal(t, tc.exp, result, "the order's ID should be returned")
+		})
+	}
+}
+
+func TestFuturesTakeProfitStopLossPlacementResponseUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, data string
+		exp        futuresTakeProfitStopLossPlacementResponse
+		err        error
+	}{
+		{name: "an ID", data: `"357859177"`, exp: futuresTakeProfitStopLossPlacementResponse{ID: "357859177"}},
+		{name: "a numeric ID", data: `357859177`, exp: futuresTakeProfitStopLossPlacementResponse{ID: "357859177"}},
+		{name: "an order", data: `{"id":357859177,"errorCode":0}`, exp: futuresTakeProfitStopLossPlacementResponse{ID: "357859177"}},
+		{name: "an order with a quoted ID", data: `{"id":"357859177","errorCode":0}`, exp: futuresTakeProfitStopLossPlacementResponse{ID: "357859177"}},
+		{name: "an order with an error code", data: `{"id":0,"errorCode":2009}`, exp: futuresTakeProfitStopLossPlacementResponse{ErrorCode: 2009}},
+		{name: "an order with neither an ID nor an error code", data: `{"id":0,"errorCode":0}`, err: errInvalidFuturesID},
+		{name: "a list", data: `[{"id":357859177,"errorCode":0}]`, exp: futuresTakeProfitStopLossPlacementResponse{ID: "357859177"}},
+		{name: "a list with an error code", data: `[{"id":0,"errorCode":2009}]`, exp: futuresTakeProfitStopLossPlacementResponse{ErrorCode: 2009}},
+		{name: "a list of two orders", data: `[{"id":357859177,"errorCode":0},{"id":357859178,"errorCode":0}]`, err: errInvalidFuturesID},
+		{name: "null", data: `null`},
+		{name: "an empty list", data: `[]`, err: errInvalidFuturesID},
+		{name: "a list of a null order", data: `[null]`, err: errInvalidFuturesID},
+		{name: "a list with neither an ID nor an error code", data: `[{"id":0,"errorCode":0}]`, err: errInvalidFuturesID},
+		{name: "a list of an ID", data: `[1]`, err: errInvalidFuturesID},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var result futuresTakeProfitStopLossPlacementResponse
+			assert.ErrorIs(t, json.Unmarshal([]byte(tc.data), &result), tc.err, "Unmarshal should return the error expected")
+			assert.Equal(t, tc.exp, result, "the order's ID and error code should be decoded")
+		})
+	}
 }
 
 func TestCancelFuturesTakeProfitStopLossOrders(t *testing.T) {

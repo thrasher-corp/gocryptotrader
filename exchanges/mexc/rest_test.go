@@ -309,7 +309,7 @@ func TestSendFuturesHTTPRequest(t *testing.T) {
 			if method == http.MethodPost {
 				values, body = nil, map[string]any{"b": 2, "a": "x y"}
 			}
-			ex := newPrivateTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+			handler, requests := countRequests(func(w http.ResponseWriter, r *http.Request) {
 				sent, err := io.ReadAll(r.Body)
 				assert.NoError(t, err, "reading the request body should not error")
 				signed := r.URL.RawQuery
@@ -325,7 +325,9 @@ func TestSendFuturesHTTPRequest(t *testing.T) {
 				assert.Equal(t, signature(t, r, signed), r.Header.Get("Signature"), "the request should be signed over what it sends")
 				_, _ = w.Write([]byte(`{"success":true,"code":0}`))
 			})
+			ex := newPrivateTestExchange(t, handler)
 			require.NoError(t, ex.SendFuturesHTTPRequest(t.Context(), futuresAccountAssetsEPL, method, "private/probe", values, body, nil, true), "SendFuturesHTTPRequest must not error")
+			assert.EqualValues(t, 1, requests.Load(), "the request should be sent once")
 		})
 	}
 
@@ -378,8 +380,10 @@ func TestSendFuturesHTTPRequest(t *testing.T) {
 	} {
 		t.Run(reply, func(t *testing.T) {
 			t.Parallel()
-			ex := newPrivateTestExchange(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(reply)) })
+			handler, requests := countRequests(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(reply)) })
+			ex := newPrivateTestExchange(t, handler)
 			err := ex.SendFuturesHTTPRequest(t.Context(), futuresServerTimeEPL, http.MethodGet, "contract/ping", nil, nil, nil, false)
+			assert.EqualValues(t, 1, requests.Load(), "the request should be sent once")
 			assert.ErrorIsf(t, err, exp.err, "the reply %s should be read", reply)
 			if exp.err != nil {
 				assert.ErrorContainsf(t, err, exp.message, "the refusal %s should carry its code and message", reply)
@@ -413,9 +417,11 @@ func TestSendFuturesHTTPRequest(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			ex := newPrivateTestExchange(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(tc.reply)) })
+			handler, requests := countRequests(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(tc.reply)) })
+			ex := newPrivateTestExchange(t, handler)
 			var result FuturesID
 			err := ex.SendFuturesHTTPRequest(t.Context(), futuresPlaceTakeProfitStopLossEPL, http.MethodPost, "private/stoporder/place", nil, nil, &result, true)
+			assert.EqualValues(t, 1, requests.Load(), "the request should be sent once")
 			if tc.err == nil {
 				require.NoError(t, err, "SendFuturesHTTPRequest must not error")
 			} else {
@@ -532,7 +538,7 @@ func TestSendFuturesHTTPRequest(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			venue := futuresHandler(t, futuresRoute{method: http.MethodPost, path: "private/position/close_all", body: `{}`, data: tc.data})
-			ex := newPrivateTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+			handler, requests := countRequests(func(w http.ResponseWriter, r *http.Request) {
 				if !tc.noContent {
 					venue(w, r)
 					return
@@ -540,8 +546,10 @@ func TestSendFuturesHTTPRequest(t *testing.T) {
 				venue(httptest.NewRecorder(), r)
 				w.WriteHeader(http.StatusNoContent)
 			})
+			ex := newPrivateTestExchange(t, handler)
 			result := tc.result()
 			err := ex.SendFuturesHTTPRequest(t.Context(), futuresCloseAllPositionsEPL, http.MethodPost, "private/position/close_all", nil, struct{}{}, result, true)
+			assert.EqualValues(t, 1, requests.Load(), "the request should be sent once")
 			assert.ErrorIs(t, err, tc.err, "SendFuturesHTTPRequest should report a reply which leaves a pointer result nil, or data no result reads, and only that")
 			if result != nil {
 				assert.Equal(t, tc.exp, reflect.ValueOf(result).Elem().Interface(), "the result should hold what the reply's data gives it")
@@ -655,7 +663,7 @@ func TestSendFuturesHTTPRequestWithContentType(t *testing.T) {
 	for _, contentType := range []string{"application/x-www-form-urlencoded", "application/json"} {
 		t.Run(contentType, func(t *testing.T) {
 			t.Parallel()
-			ex := newPrivateTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+			handler, requests := countRequests(func(w http.ResponseWriter, r *http.Request) {
 				sent, err := io.ReadAll(r.Body)
 				assert.NoError(t, err, "reading the request body should not error")
 				assert.Empty(t, sent, "a POST without a body should send none")
@@ -665,8 +673,10 @@ func TestSendFuturesHTTPRequestWithContentType(t *testing.T) {
 				assert.Equal(t, hex.EncodeToString(mac), r.Header.Get("Signature"), "the request should be signed over its empty payload")
 				_, _ = w.Write([]byte(`{"success":true,"code":0}`))
 			})
+			ex := newPrivateTestExchange(t, handler)
 			err := ex.sendFuturesHTTPRequestWithContentType(t.Context(), futuresMultiAssetModeEPL, http.MethodPost, "private/multiAssets/changeMultiAssetMode/true", contentType, nil, nil, nil, true)
 			require.NoError(t, err, "sendFuturesHTTPRequestWithContentType must not error")
+			assert.EqualValues(t, 1, requests.Load(), "the request should be sent once")
 		})
 	}
 }

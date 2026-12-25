@@ -37,6 +37,8 @@ type Exchange struct {
 	// counted in contracts, and turning them into currency amounts needs each contract's size.
 	futuresContractsMu sync.RWMutex
 	futuresContracts   map[string]*FuturesContractResponse
+	// futuresContractsReading is set while contract details a pushed ticker or candle asked for are being read
+	futuresContractsReading atomic.Bool
 
 	// futuresConnections holds each futures connection's request lock and the replies it may still owe
 	futuresConnectionsMu sync.Mutex
@@ -112,6 +114,7 @@ var (
 	errStopPlanOrderIDRequired              = errors.New("take-profit and stop-loss order id is required")
 	errSelfTradePreventionUIDsShort         = errors.New("a self-trade prevention group needs at least two sub-account uids")
 	errContractNotFound                     = errors.New("futures contract not found")
+	errContractUnread                       = errors.New("futures contract details not read yet")
 	errInvalidFairPrice                     = errors.New("invalid futures fair price")
 	errPositionValueOverflow                = errors.New("futures position value too large")
 	errFuturesWebsocketRejected             = errors.New("futures websocket request rejected")

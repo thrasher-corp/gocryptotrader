@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -328,9 +329,7 @@ func TestGetFuturesContracts(t *testing.T) {
 		stored, err := ex.futuresContract(t.Context(), "BTC_USDT")
 		require.NoError(t, err, "futuresContract must not error")
 		assert.Equal(t, exp, stored, "futuresContract should serve the contract read")
-		served, err := ex.futuresContractsFor(t.Context(), []*FuturesTickerResponse{{Symbol: "BTC_USDT"}})
-		require.NoError(t, err, "futuresContractsFor must not error")
-		assert.Equal(t, map[string]*FuturesContractResponse{"BTC_USDT": exp}, served, "futuresContractsFor should serve the contract read")
+		assert.NoError(t, ex.readFuturesContractsFor(t.Context(), []*FuturesTickerResponse{{Symbol: "BTC_USDT"}}), "readFuturesContractsFor should not error")
 		assert.EqualValues(t, 1, requests.Load(), "the store should serve the contract without another request")
 		ex.futuresContractsMu.RLock()
 		defer ex.futuresContractsMu.RUnlock()
@@ -670,6 +669,21 @@ func TestStoreFuturesContracts(t *testing.T) {
 	}
 }
 
+func TestHeldFuturesContract(t *testing.T) {
+	t.Parallel()
+	ex := newUnsentTestExchange(t)
+	assert.Nil(t, ex.heldFuturesContract("BTC_USDT"), "nothing should be returned before any details are read")
+	ex.storeFuturesContracts([]*FuturesContractResponse{wrapperLinearContract(), wrapperInverseContract()})
+	assert.Equal(t, wrapperLinearContract(), ex.heldFuturesContract("BTC_USDT"), "the details held should be returned")
+	assert.Nil(t, ex.heldFuturesContract("ETH_USDT"), "nothing should be returned for a contract without details held")
+
+	// Run with -race, this shows a look-up made without the lock
+	var wg sync.WaitGroup
+	wg.Go(func() { ex.storeFuturesContracts([]*FuturesContractResponse{wrapperLinearContract()}) })
+	assert.Equal(t, wrapperLinearContract(), ex.heldFuturesContract("BTC_USDT"), "the details held should be returned while others are stored")
+	wg.Wait()
+}
+
 func TestFuturesContract(t *testing.T) {
 	t.Parallel()
 	apiOff := wrapperLinearContract()
@@ -755,25 +769,36 @@ func TestFuturesContract(t *testing.T) {
 		})
 	}
 
-	for _, tc := range []struct {
-		name string
-		held []*FuturesContractResponse
-	}{
-		{name: "a contract the venue does not list"},
-		{name: "a contract the venue does not list, beside one held", held: []*FuturesContractResponse{wrapperLinearContract()}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			handler, requests := countRequests(futuresHandler(t, futuresContractsRoute))
-			ex := testExchangeFor(t, handler, liveUnavailable)
-			ex.storeFuturesContracts(tc.held)
+	t.Run("a contract the list leaves out is read by its symbol", func(t *testing.T) {
+		t.Parallel()
+		handler, requests := countRequests(futuresHandler(t, futuresContractsRoute, futuresDelistedETHRoute))
+		ex := testExchangeFor(t, handler, liveUnavailable)
+		var exp *FuturesContractResponse
+		require.NoError(t, json.Unmarshal([]byte(futuresDelistedETHRoute.data), &exp), "the contract answered must decode")
+		for range 2 {
 			c, err := ex.futuresContract(t.Context(), "ETH_USDT")
-			assert.ErrorIs(t, err, errContractNotFound, "futuresContract should report a contract the venue does not list")
-			assert.ErrorContains(t, err, "ETH_USDT", "the error should name the contract asked for")
-			assert.Nil(t, c, "no contract should be returned")
-			assert.EqualValues(t, 1, requests.Load(), "every contract should be read in one request")
-		})
-	}
+			require.NoError(t, err, "futuresContract must not error")
+			assert.Equal(t, exp, c, "the contract's details should be returned")
+			assert.EqualValues(t, 2, requests.Load(), "the list, then the contract, should be read once for both calls")
+		}
+	})
+
+	t.Run("a cancelled call", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		c, err := newUnsentTestExchange(t).futuresContract(ctx, "ETH_USDT")
+		assert.ErrorIs(t, err, context.Canceled, "futuresContract should return the cancellation")
+		assert.Nil(t, c, "no contract should be returned once cancelled")
+	})
+
+	t.Run("a call cancelled while a contract the list leaves out is read", func(t *testing.T) {
+		t.Parallel()
+		ctx, venue := cancelDuringCatalogueRead(t, "symbol=ETH_USDT", futuresHandler(t, futuresContractsRoute))
+		c, err := testExchangeFor(t, venue, liveUnavailable).futuresContract(ctx, "ETH_USDT")
+		assert.ErrorIs(t, err, context.Canceled, "futuresContract should return the cancellation")
+		assert.Nil(t, c, "no contract should be returned once cancelled")
+	})
 
 	for _, tc := range []struct {
 		name string
@@ -793,7 +818,7 @@ func TestFuturesContract(t *testing.T) {
 			c, err := ex.futuresContract(t.Context(), "BTC_USDT")
 			assert.ErrorIs(t, err, errFuturesRequestFailed, "the venue's refusal should be returned")
 			assert.NotErrorIs(t, err, errContractNotFound, "the venue's refusal should not be reported as a contract it does not list")
-			assert.ErrorContains(t, err, "code 510: Requests are too frequent, please try again later", "the refusal should carry the venue's code and message")
+			assert.ErrorContains(t, err, "contract BTC_USDT: futures request failed: code 510: Requests are too frequent, please try again later", "the refusal should name the contract and carry the venue's code and message")
 			assert.Nil(t, c, "no contract should be returned with the refusal")
 			assert.EqualValues(t, 1, requests.Load(), "the refused read should be sent once")
 		})
@@ -806,6 +831,76 @@ func TestFuturesContract(t *testing.T) {
 		ex := newIsolatedTestExchange(t)
 		c, err := ex.futuresContract(t.Context(), futuresTradablePair.String())
 		require.NoError(t, err, "futuresContract must not error")
+		assertLiveFuturesContract(t, c)
+		assert.Equal(t, futuresTradablePair.String(), c.Symbol, "the contract asked for should be returned")
+	})
+}
+
+func TestFuturesContractBySymbol(t *testing.T) {
+	t.Parallel()
+	answered := func(data string) futuresRoute {
+		return futuresRoute{method: http.MethodGet, path: "contract/detail/country", query: "symbol=ETH_USDT", data: data}
+	}
+	held := []*FuturesContractResponse{wrapperLinearContract()}
+	for _, tc := range []struct {
+		name  string
+		held  []*FuturesContractResponse
+		route futuresRoute
+		err   error
+	}{
+		{name: "a contract not held", route: futuresDelistedETHRoute},
+		{name: "a contract not held, beside one held", held: held, route: futuresDelistedETHRoute},
+		{name: "a contract the venue does not know", route: futuresUnknownContractRoute("ETH_USDT"), err: errFuturesRequestFailed},
+		{name: "a contract the venue answers with another", route: answered(`{"symbol":"SOL_USDT"}`), err: errContractNotFound},
+		{name: "a contract the venue answers without, beside one held", held: held, route: answered("[]"), err: errContractNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			handler, requests := countRequests(futuresHandler(t, tc.route))
+			ex := testExchangeFor(t, handler, liveUnavailable)
+			ex.storeFuturesContracts(tc.held)
+			c, err := ex.futuresContractBySymbol(t.Context(), "ETH_USDT")
+			assert.EqualValues(t, 1, requests.Load(), "the contract alone should be read, once")
+			if tc.err != nil {
+				assert.ErrorIs(t, err, tc.err, "futuresContractBySymbol should return why it has no details")
+				assert.ErrorContains(t, err, "ETH_USDT", "the error should name the contract asked for")
+				assert.Nil(t, c, "no contract should be returned with an error")
+				return
+			}
+			require.NoError(t, err, "futuresContractBySymbol must not error")
+			var exp *FuturesContractResponse
+			require.NoError(t, json.Unmarshal([]byte(tc.route.data), &exp), "the contract answered must decode")
+			assert.Equal(t, exp, c, "the contract's details should be returned")
+			c, err = ex.futuresContractBySymbol(t.Context(), "ETH_USDT")
+			require.NoError(t, err, "futuresContractBySymbol must not error for a contract already read")
+			assert.Equal(t, exp, c, "the details held should be returned")
+			assert.EqualValues(t, 1, requests.Load(), "a contract already read should be served without a request")
+		})
+	}
+
+	t.Run("a symbol which names no pair", func(t *testing.T) {
+		t.Parallel()
+		c, err := newUnsentTestExchange(t).futuresContractBySymbol(t.Context(), "UNLISTED")
+		assert.ErrorContains(t, err, "delimiter not found", "futuresContractBySymbol should refuse a symbol it can't ask for")
+		assert.Nil(t, c, "no contract should be returned with an error")
+	})
+
+	t.Run("a cancelled call", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		c, err := newUnsentTestExchange(t).futuresContractBySymbol(ctx, "ETH_USDT")
+		assert.ErrorIs(t, err, context.Canceled, "futuresContractBySymbol should return the cancellation")
+		assert.Nil(t, c, "no contract should be returned once cancelled")
+	})
+
+	t.Run("live", func(t *testing.T) {
+		t.Parallel()
+		liveExchange(t, livePublic)
+		// An exchange of its own, which holds no contract until it reads one
+		ex := newIsolatedTestExchange(t)
+		c, err := ex.futuresContractBySymbol(t.Context(), futuresTradablePair.String())
+		require.NoError(t, err, "futuresContractBySymbol must not error")
 		assertLiveFuturesContract(t, c)
 		assert.Equal(t, futuresTradablePair.String(), c.Symbol, "the contract asked for should be returned")
 	})

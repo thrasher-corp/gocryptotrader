@@ -493,26 +493,23 @@ func (e *Exchange) UpdateTickers(ctx context.Context, assetType asset.Item) erro
 			pairs = append(pairs, pair)
 			enabled = append(enabled, isEnabled)
 		}
-		contracts, err := e.futuresContractsFor(ctx, available)
-		if err != nil {
+		if err := e.readFuturesContractsFor(ctx, available); err != nil {
 			return err
 		}
 		var errs error
 		for i, t := range available {
-			var err error
-			if c, ok := contracts[t.Symbol]; ok {
+			c, err := e.futuresContractBySymbol(ctx, t.Symbol)
+			if err == nil {
 				err = ticker.ProcessTicker(e.futuresTickerPrice(t, c, pairs[i]))
-			} else {
-				err = fmt.Errorf("%w: %s", errContractNotFound, t.Symbol)
 			}
 			switch {
 			case err == nil:
-			case enabled[i]:
+			case enabled[i], c == nil && ctx.Err() != nil:
 				errs = common.AppendError(errs, err)
 			default:
 				// The sync manager calls this to sync enabled contracts only and counts an error against the pair
 				// whose sync made the call, even when that pair's ticker was stored, so a failure for a contract that
-				// is not enabled is only reported
+				// is not enabled is only reported, unless the call ended before its details were read
 				log.Warnf(log.ExchangeSys, "%s: futures ticker for %s, which is not enabled, failed processing: %v", e.Name, pairs[i], err)
 			}
 		}
@@ -1996,6 +1993,7 @@ func futuresPagesKeepRepeating(read, kept int) bool {
 // orders than one request returns is read in smaller windows, which needs a start and an end time.
 // Futures orders are read in 90 day parts up to now, and without a start and end time the venue returns
 // the last 7 days. If so many finish meanwhile that a contract's orders can't be read in full, it returns an error.
+// The venue applies the window to them, and doesn't document which of an order's times it goes by.
 func (e *Exchange) GetOrderHistory(ctx context.Context, getOrdersRequest *order.MultiOrderRequest) (order.FilteredOrders, error) {
 	if err := getOrdersRequest.Validate(); err != nil {
 		return nil, err
@@ -2059,7 +2057,9 @@ func (e *Exchange) GetOrderHistory(ctx context.Context, getOrdersRequest *order.
 				}
 			}
 		}
-		return e.filterOrders(getOrdersRequest, details), nil
+		// The filter is given no times: it goes by when an order was placed, while MEXC, which has applied the window, may
+		// go by its last update
+		return e.filterOrders(&order.MultiOrderRequest{Pairs: getOrdersRequest.Pairs, Side: getOrdersRequest.Side, Type: getOrdersRequest.Type}, details), nil
 	default:
 		return nil, fmt.Errorf("%w %v", asset.ErrNotSupported, getOrdersRequest.AssetType)
 	}
@@ -2137,17 +2137,22 @@ func (e *Exchange) spotOrderHistory(ctx context.Context, pair currency.Pair, sta
 	return keep(unlisted)
 }
 
-// futuresHistoryWindows splits a window into the 90 day windows the futures history endpoints serve. A window missing
-// a bound is sent as it is, and the venue then returns the last 7 days
+// futuresHistoryWindows splits a window into the 90 day windows the futures history endpoints serve. A start alone is
+// read up to now. One from now on, at the Unix epoch, which counts as unset, or before it, which the request refuses, is
+// sent as it is, as is a window without a start
 func futuresHistoryWindows(start, end time.Time) []historyWindow {
+	now := time.Now()
+	if end.IsZero() && start.After(time.Unix(0, 0)) && start.Before(now) {
+		end = now
+	}
 	if start.IsZero() || end.IsZero() || !end.After(start) {
 		return []historyWindow{{start: start, end: end}}
 	}
-	now := time.Now()
 	var windows []historyWindow
 	for from := start; from.Before(end); from = from.Add(futuresHistoryWindow) {
-		if len(windows) > 0 && from.After(now) {
-			// A later window starting after now could hold no orders, and its request would be refused
+		if len(windows) > 0 && (from.After(now) || from.UnixMilli() == end.UnixMilli()) {
+			// A later window starting after now could hold no orders, and its request would be refused. One starting in the
+			// end's millisecond has no length, as requests carry whole milliseconds
 			break
 		}
 		to := from.Add(futuresHistoryWindow)
@@ -2335,7 +2340,7 @@ func (e *Exchange) futuresCandles(ctx context.Context, pair currency.Pair, inter
 	return candles, nil
 }
 
-// GetFuturesContractDetails returns the details of every futures contract
+// GetFuturesContractDetails returns the details of every futures contract the venue lists
 func (e *Exchange) GetFuturesContractDetails(ctx context.Context, a asset.Item) ([]futures.Contract, error) {
 	if !a.IsFutures() {
 		return nil, futures.ErrNotFuturesAsset
@@ -2455,7 +2460,7 @@ func (e *Exchange) GetLatestFundingRates(ctx context.Context, r *fundingrate.Lat
 			Exchange:       e.Name,
 			Asset:          r.Asset,
 			Pair:           p,
-			LatestRate:     fundingrate.Rate{Rate: decimal.MustFromFloat(rate.FundingRate)},
+			LatestRate:     fundingrate.Rate{Rate: decimal.MustFromFloat(futuresSettlingRate(rate))},
 			TimeOfNextRate: rate.NextSettleTime.Time(),
 			TimeChecked:    checked,
 		}
@@ -2560,10 +2565,19 @@ func (e *Exchange) GetHistoricalFundingRates(ctx context.Context, r *fundingrate
 		resp.TimeOfNextRate = rate.NextSettleTime.Time()
 		resp.PredictedUpcomingRate = fundingrate.Rate{
 			Time: rate.NextSettleTime.Time(),
-			Rate: decimal.MustFromFloat(rate.FundingRate),
+			Rate: decimal.MustFromFloat(futuresSettlingRate(rate)),
 		}
 	}
 	return resp, nil
+}
+
+// futuresSettlingRate returns the rate the venue settles next: the stated one, held within the contract's bounds if both
+// are set. Before a special dividend it moves the bounds to the dividend's rate and leaves the stated rate outside them
+func futuresSettlingRate(r *FuturesFundingRateResponse) float64 {
+	if r.MinFundingRate == 0 || r.MaxFundingRate == 0 {
+		return r.FundingRate
+	}
+	return min(max(r.FundingRate, r.MinFundingRate), r.MaxFundingRate)
 }
 
 // IsPerpetualFutureCurrency reports whether a contract is perpetual; every contract the venue lists is
@@ -2583,10 +2597,8 @@ func (e *Exchange) GetCollateralCurrencyForContract(a asset.Item, cp currency.Pa
 	if err != nil {
 		return currency.EMPTYCODE, asset.Empty, err
 	}
-	e.futuresContractsMu.RLock()
-	c, ok := e.futuresContracts[fPair.String()]
-	e.futuresContractsMu.RUnlock()
-	if !ok {
+	c := e.heldFuturesContract(fPair.String())
+	if c == nil {
 		return currency.EMPTYCODE, asset.Empty, fmt.Errorf("%w: %s", errContractNotFound, fPair)
 	}
 	return c.SettleCoin, a, nil
@@ -2631,16 +2643,15 @@ func (e *Exchange) GetOpenInterest(ctx context.Context, keys ...key.PairAsset) (
 		wanted = append(wanted, t)
 		pairs = append(pairs, pair)
 	}
-	contracts, err := e.futuresContractsFor(ctx, wanted)
-	if err != nil {
+	if err := e.readFuturesContractsFor(ctx, wanted); err != nil {
 		return nil, err
 	}
 	resp := make([]futures.OpenInterest, 0, len(wanted))
 	var missing error
 	for i, t := range wanted {
-		c, ok := contracts[t.Symbol]
-		if !ok {
-			missing = common.AppendError(missing, fmt.Errorf("%w: %s", errContractNotFound, t.Symbol))
+		c, err := e.futuresContractBySymbol(ctx, t.Symbol)
+		if err != nil {
+			missing = common.AppendError(missing, err)
 			continue
 		}
 		resp = append(resp, futures.OpenInterest{
@@ -3347,7 +3358,7 @@ func (e *Exchange) futuresOrderDetail(ctx context.Context, o *FuturesOrderRespon
 	if o.DealVolume > 0 && o.DealAveragePrice > 0 {
 		contract, err := e.futuresContract(ctx, o.Symbol)
 		if err != nil {
-			// The cost only enriches the order, so a contract the venue no longer lists does not sink it
+			// The cost only enriches the order, so a contract whose details can't be read does not sink it
 			log.Warnf(log.ExchangeSys, "%s: cost unknown for futures order %s: %v", e.Name, detail.OrderID, err)
 			return detail, nil
 		}
@@ -3413,33 +3424,12 @@ func futuresEntryFor[T any](entries []*T, symbol string, symbolOf func(*T) strin
 	return found
 }
 
-// futuresContractsFor returns the details of the contracts behind tickers, reading every contract's once when one is
-// not yet known
-func (e *Exchange) futuresContractsFor(ctx context.Context, tickers []*FuturesTickerResponse) (map[string]*FuturesContractResponse, error) {
-	snapshot := func() (map[string]*FuturesContractResponse, bool) {
-		e.futuresContractsMu.RLock()
-		defer e.futuresContractsMu.RUnlock()
-		contracts := make(map[string]*FuturesContractResponse, len(e.futuresContracts))
-		complete := true
-		for _, t := range tickers {
-			if t == nil {
-				continue
-			}
-			c, ok := e.futuresContracts[t.Symbol]
-			if !ok {
-				complete = false
-				continue
-			}
-			contracts[t.Symbol] = c
-		}
-		return contracts, complete
+// readFuturesContractsFor reads the details of every contract the venue lists, in one request, if a contract behind
+// tickers isn't held
+func (e *Exchange) readFuturesContractsFor(ctx context.Context, tickers []*FuturesTickerResponse) error {
+	if !slices.ContainsFunc(tickers, func(t *FuturesTickerResponse) bool { return t != nil && e.heldFuturesContract(t.Symbol) == nil }) {
+		return nil
 	}
-	if contracts, complete := snapshot(); complete {
-		return contracts, nil
-	}
-	if _, err := e.GetFuturesContracts(ctx, currency.EMPTYPAIR); err != nil {
-		return nil, err
-	}
-	contracts, _ := snapshot()
-	return contracts, nil
+	_, err := e.GetFuturesContracts(ctx, currency.EMPTYPAIR)
+	return err
 }

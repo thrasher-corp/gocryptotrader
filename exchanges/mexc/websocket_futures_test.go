@@ -242,6 +242,149 @@ func requireNothingRelayed(t *testing.T, ex *Exchange) {
 	}
 }
 
+func TestFuturesPushContract(t *testing.T) {
+	t.Parallel()
+	for name, reading := range map[string]bool{"details held are returned": false, "details held are returned while others are read": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ex := newPrivateTestExchange(t, futuresHandler(t))
+			ex.storeFuturesContracts([]*FuturesContractResponse{wrapperLinearContract()})
+			ex.futuresContractsReading.Store(reading)
+			c, err := ex.futuresPushContract(t.Context(), "BTC_USDT")
+			require.NoError(t, err, "futuresPushContract must not error")
+			assert.Equal(t, wrapperLinearContract(), c, "the details held should be returned")
+			assert.Equal(t, reading, ex.futuresContractsReading.Load(), "no read should be asked for")
+		})
+	}
+
+	var delisted *FuturesContractResponse
+	require.NoError(t, json.Unmarshal([]byte(futuresDelistedETHRoute.data), &delisted), "the delisted contract must decode")
+	// A fake clock moves only while something waits, so it shows whether a push did
+	for _, tc := range []struct {
+		name     string
+		exp      *FuturesContractResponse
+		requests int32
+	}{
+		{name: "details not held are read while pushes go on", exp: wrapperLinearContract(), requests: 1},
+		{name: "a delisted contract's details are read by its symbol while pushes go on", exp: delisted, requests: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				// Lets a read under way end, should a failed assertion end the case early
+				defer synctest.Sleep(time.Hour)
+				const answer = 8 * time.Second
+				details := futuresHandler(t, futuresContractsRoute, futuresDelistedETHRoute, futuresUnknownContractRoute("SOL_USDT"))
+				handler, requests := countRequests(func(w http.ResponseWriter, r *http.Request) {
+					time.Sleep(answer)
+					details(w, r)
+				})
+				ex := newPrivateTestExchange(t, handler)
+				began := time.Now()
+				for _, symbol := range []string{tc.exp.Symbol, "BTC_USD"} {
+					c, err := ex.futuresPushContract(t.Context(), symbol)
+					require.ErrorIs(t, err, errContractUnread, "futuresPushContract must return an error without the details")
+					assert.ErrorContains(t, err, symbol, "the error should name the contract")
+					assert.Nil(t, c, "no details should be returned with an error")
+				}
+				assert.Zero(t, time.Since(began), "no push should wait for the read")
+				synctest.Sleep(time.Duration(tc.requests) * answer)
+				assert.Equal(t, tc.exp, ex.heldFuturesContract(tc.exp.Symbol), "the details read should be held")
+				assert.Equal(t, tc.requests, requests.Load(), "a push during the read should not start another")
+				_, err := ex.futuresPushContract(t.Context(), "SOL_USDT")
+				require.ErrorIs(t, err, errContractUnread, "futuresPushContract must return an error without the details")
+				synctest.Wait()
+				assert.Equal(t, tc.requests+1, requests.Load(), "a push for a contract the read left out should start another")
+			})
+		})
+	}
+
+	t.Run("a failed read is sent again by a later push, one at a time", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			defer synctest.Sleep(time.Hour)
+			const answer = time.Second
+			handler, requests := countRequests(func(w http.ResponseWriter, _ *http.Request) {
+				time.Sleep(answer)
+				http.Error(w, "refused", http.StatusForbidden)
+			})
+			ex := newPrivateTestExchange(t, handler)
+			for reads := range int32(2) {
+				for range 2 {
+					_, err := ex.futuresPushContract(t.Context(), "BTC_USDT")
+					require.ErrorIs(t, err, errContractUnread, "futuresPushContract must return an error without the details")
+					synctest.Wait()
+					assert.Equal(t, reads+1, requests.Load(), "a push should have the details read only when no read is under way")
+				}
+				synctest.Sleep(answer)
+			}
+		})
+	})
+
+	for _, tc := range []struct{ name, push string }{
+		{name: "ticker", push: futuresTickerPush},
+		{name: "candle", push: futuresLinearKlinePush},
+	} {
+		t.Run("a pushed "+tc.name+" is skipped until the details are read", func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				defer synctest.Sleep(time.Hour)
+				ex := newPrivateTestExchange(t, futuresHandler(t, futuresContractsRoute))
+				ex.Name = testExchangeName(t)
+				push := futuresPush(t, tc.push)
+				require.ErrorIs(t, ex.WebsocketFuturesHandleData(t.Context(), nil, push), errContractUnread, "WebsocketFuturesHandleData must return an error without the details")
+				requireNothingRelayed(t, ex)
+				ex.Websocket.Wg.Wait()
+				// A shutdown renews the channel once this wait ends, so the race detector reports a routine still to read it
+				ex.Websocket.ShutdownC = make(chan struct{})
+				require.NoError(t, ex.WebsocketFuturesHandleData(t.Context(), nil, push), "WebsocketFuturesHandleData must not error once the details are read")
+				relayed(t, ex)
+			})
+		})
+		for name, end := range map[string]func(*Exchange, context.CancelFunc){
+			"the connection's context ends": func(_ *Exchange, cancel context.CancelFunc) { cancel() },
+			"the websocket shuts down":      func(ex *Exchange, _ context.CancelFunc) { close(ex.Websocket.ShutdownC) },
+		} {
+			t.Run("the read a pushed "+tc.name+" asks for ends when "+name, func(t *testing.T) {
+				t.Parallel()
+				synctest.Test(t, func(t *testing.T) {
+					ctx, cancel := context.WithCancel(t.Context())
+					defer cancel()
+					ex := newPrivateTestExchange(t, func(w http.ResponseWriter, r *http.Request) { holdUntilClientGivesUp(t, w, r) })
+					push, began := futuresPush(t, tc.push), time.Now()
+					for range 2 {
+						require.ErrorIs(t, ex.WebsocketFuturesHandleData(ctx, nil, push), errContractUnread, "WebsocketFuturesHandleData must return an error without the details")
+						synctest.Wait()
+						require.True(t, ex.futuresContractsReading.Load(), "the read must be under way")
+					}
+					end(ex, cancel)
+					ex.Websocket.Wg.Wait()
+					assert.False(t, ex.futuresContractsReading.Load(), "a shutdown should wait for the read to end")
+					assert.Zero(t, time.Since(began), "neither a push nor a shutdown should wait for a reply")
+				})
+			})
+		}
+	}
+
+	// A position's collateral currency and a filled order's cost come from the details, so these pushes wait for them
+	for _, tc := range []struct{ name, channel, push string }{
+		{name: "position", channel: FuturesPositionsChannel, push: futuresPositionFrame},
+		{name: "filled order", channel: subscription.MyOrdersChannel, push: futuresOrderFrame},
+	} {
+		t.Run("a pushed "+tc.name+" waits for the details", func(t *testing.T) {
+			t.Parallel()
+			holds, reads := newFuturesWebsocketTestExchange(t), newPrivateTestExchange(t, futuresHandler(t, futuresContractsRoute))
+			reads.Name = holds.Name
+			reads.futuresContractsReading.Store(true)
+			for _, ex := range []*Exchange{holds, reads} {
+				subscribeFuturesPrivate(t, ex, tc.channel)
+				require.NoError(t, ex.WebsocketFuturesHandleData(t.Context(), nil, []byte(tc.push)), "WebsocketFuturesHandleData must not error")
+			}
+			assert.Equal(t, relayed(t, holds), relayed(t, reads), "the push should be relayed as it is when the details are held")
+		})
+	}
+}
+
 func TestProcessFuturesTicker(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -285,6 +428,11 @@ func TestProcessFuturesTicker(t *testing.T) {
 			err:  ticker.ErrBidEqualsAsk,
 		},
 		{
+			name: "a contract not held as an available pair",
+			edit: func(w *futurespb.ContractWrapper) { w.GetTickerDetail().Symbol = "ETH_USDT" },
+			err:  currency.ErrPairNotFound,
+		},
+		{
 			name:  "a malformed number",
 			edit:  func(w *futurespb.ContractWrapper) { w.GetTickerDetail().LastPrice = "56397,2" },
 			err:   strconv.ErrSyntax,
@@ -310,8 +458,8 @@ func TestProcessFuturesTicker(t *testing.T) {
 					assert.ErrorContains(t, err, "futures push field "+tc.field+":", "the refusal should name the field")
 				}
 				requireNothingRelayed(t, ex)
-				_, err = ticker.GetTicker(ex.Name, exp.Pair, asset.Futures)
-				assert.ErrorIs(t, err, ticker.ErrTickerNotFound, "no ticker should be stored")
+				_, err = ticker.GetExchangeTickers(ex.Name)
+				assert.ErrorContains(t, err, "exchange not found", "no ticker should be stored")
 				return
 			}
 			require.NoError(t, err, "WebsocketFuturesHandleData must not error")
@@ -712,6 +860,13 @@ func TestProcessFuturesCandle(t *testing.T) {
 			field:   "Second1",
 		},
 		{
+			name:    "a contract not held as an available pair",
+			pushHex: futuresKlinePush,
+			edit:    func(w *futurespb.ContractWrapper) { w.GetWsKline().Symbol = "ETH_USDT" },
+			err:     currency.ErrPairNotFound,
+			field:   "ethusdt",
+		},
+		{
 			name:    "a malformed number",
 			pushHex: futuresKlinePush,
 			edit:    func(w *futurespb.ContractWrapper) { w.GetWsKline().O = "fifty-six thousand" },
@@ -781,14 +936,19 @@ func TestProcessFuturesFill(t *testing.T) {
 
 func TestProcessFuturesPosition(t *testing.T) {
 	t.Parallel()
+	relay := func(t *testing.T, ex *Exchange, frame string) []futures.Position {
+		t.Helper()
+		subscribeFuturesPrivate(t, ex, FuturesPositionsChannel)
+		require.NoError(t, ex.WebsocketFuturesHandleData(t.Context(), nil, []byte(frame)), "WebsocketFuturesHandleData must not error")
+		positions, ok := relayed(t, ex).([]futures.Position)
+		require.True(t, ok, "the position must be relayed")
+		return positions
+	}
 	ex := newFuturesWebsocketTestExchange(t)
 	require.NoError(t, ex.WebsocketFuturesHandleData(t.Context(), nil, []byte(futuresPositionFrame)), "WebsocketFuturesHandleData must not error")
 	requireNothingRelayed(t, ex)
 
-	subscribeFuturesPrivate(t, ex, FuturesPositionsChannel)
-	require.NoError(t, ex.WebsocketFuturesHandleData(t.Context(), nil, []byte(futuresPositionFrame)), "WebsocketFuturesHandleData must not error")
-	positions, ok := relayed(t, ex).([]futures.Position)
-	require.True(t, ok, "the position must be relayed")
+	positions := relay(t, ex, futuresPositionFrame)
 	// A held short position is open and short, its size is in contracts, its unrealised PNL is read from the push's
 	// pnl, its version is the update ID and its collateral the settlement currency
 	exp := []futures.Position{{
@@ -817,7 +977,7 @@ func TestProcessFuturesPosition(t *testing.T) {
 
 	require.NoError(t, ex.WebsocketFuturesHandleData(t.Context(), nil, []byte(strings.Replace(futuresPositionFrame, `"state":1`, `"state":3`, 1))),
 		"WebsocketFuturesHandleData must not error for a closed position")
-	positions, ok = relayed(t, ex).([]futures.Position)
+	positions, ok := relayed(t, ex).([]futures.Position)
 	require.True(t, ok, "the closed position must be relayed")
 	// A closed position closes at its update
 	exp[0].Status, exp[0].CloseDate = order.Closed, time.UnixMilli(1760942213000)
@@ -859,10 +1019,7 @@ func TestProcessFuturesPosition(t *testing.T) {
 							frame = strings.Replace(frame, field[0], field[1], 1)
 						}
 						ex := newFuturesWebsocketTestExchange(t)
-						subscribeFuturesPrivate(t, ex, FuturesPositionsChannel)
-						require.NoError(t, ex.WebsocketFuturesHandleData(t.Context(), nil, []byte(frame)), "WebsocketFuturesHandleData must not error")
-						positions, ok := relayed(t, ex).([]futures.Position)
-						require.True(t, ok, "the position must be relayed")
+						positions := relay(t, ex, frame)
 						want := open
 						want.Exchange = ex.Name
 						want.Status, want.CloseDate = state.status, state.closeDate
@@ -877,10 +1034,20 @@ func TestProcessFuturesPosition(t *testing.T) {
 		}
 	}
 
+	t.Run("on a contract whose details can't be read", func(t *testing.T) {
+		t.Parallel()
+		ex := newPrivateTestExchange(t, futuresHandler(t, futuresRoute{
+			method: http.MethodGet, path: "contract/detail/country", envelope: `"success":false,"code":510,"message":"Requests are too frequent, please try again later"`,
+		}))
+		positions := relay(t, ex, futuresPositionFrame)
+		want := open
+		want.Exchange, want.CollateralCurrency = ex.Name, currency.EMPTYCODE
+		assert.Equal(t, []futures.Position{want}, positions, "the position should be relayed without its collateral currency")
+	})
+
 	t.Run("MEXC's documented push", func(t *testing.T) {
 		t.Parallel()
 		ex := newFuturesWebsocketTestExchange(t)
-		subscribeFuturesPrivate(t, ex, FuturesPositionsChannel)
 		const frame = `{"channel":"push.personal.position","data":{"positionId":123456789,"symbol":"BTC_USDT","holdVol":10,` +
 			`"positionType":1,"openType":1,"state":1,"frozenVol":0,"closeVol":0,"holdAvgPrice":45000.5,` +
 			`"holdAvgPriceFullyScale":"45000.500000000000000000","closeAvgPrice":0,"openAvgPrice":45000.5,` +
@@ -889,9 +1056,7 @@ func TestProcessFuturesPosition(t *testing.T) {
 			`"newOpenAvgPrice":45000.5,"newCloseAvgPrice":0,"closeProfitLoss":0,"fee":0,` +
 			`"deductFeeList":[{"currency":"USDT","deductFee":0.1125,"convertSettleFee":0.1125}],"makerFeeRate":0.0002,` +
 			`"takerFeeRate":0.0004,"createTime":1760942212000,"updateTime":1760942212000,"version":1},"ts":1760942212000}`
-		require.NoError(t, ex.WebsocketFuturesHandleData(t.Context(), nil, []byte(frame)), "WebsocketFuturesHandleData must not error")
-		positions, ok := relayed(t, ex).([]futures.Position)
-		require.True(t, ok, "the position must be relayed")
+		positions := relay(t, ex, frame)
 		assert.Equal(t, []futures.Position{{
 			Exchange:                  ex.Name,
 			Asset:                     asset.Futures,
@@ -920,11 +1085,8 @@ func TestProcessFuturesPosition(t *testing.T) {
 		t.Parallel()
 		require.Contains(t, futuresPositionFrame, `"marginRatio":0.2,`, "the position frame must carry its margin ratio")
 		ex := newFuturesWebsocketTestExchange(t)
-		subscribeFuturesPrivate(t, ex, FuturesPositionsChannel)
 		frame := strings.Replace(futuresPositionFrame, `"marginRatio":0.2,`, `"marginRatio":0,"profitRatio":0.07,`, 1)
-		require.NoError(t, ex.WebsocketFuturesHandleData(t.Context(), nil, []byte(frame)), "WebsocketFuturesHandleData must not error")
-		positions, ok := relayed(t, ex).([]futures.Position)
-		require.True(t, ok, "the position must be relayed")
+		positions := relay(t, ex, frame)
 		require.Len(t, positions, 1, "one position must be relayed")
 		assert.Truef(t, positions[0].MaintenanceMarginFraction.IsZero(), "a zero margin ratio should be relayed as zero, not %s", positions[0].MaintenanceMarginFraction)
 	})
@@ -942,11 +1104,8 @@ func TestProcessFuturesPosition(t *testing.T) {
 			require.Contains(t, futuresPositionFrame, `"symbol":"BTC_USDT",`, "the position frame must carry its symbol")
 			ex := newFuturesWebsocketTestExchange(t)
 			ex.storeFuturesContracts([]*FuturesContractResponse{{Symbol: "ETH_USD", BaseCoin: currency.ETH, QuoteCoin: currency.USD, SettleCoin: currency.ETH, ContractSize: 10}})
-			subscribeFuturesPrivate(t, ex, FuturesPositionsChannel)
 			frame := strings.Replace(futuresPositionFrame, `"symbol":"BTC_USDT",`, `"symbol":"`+contract.symbol+`",`, 1)
-			require.NoError(t, ex.WebsocketFuturesHandleData(t.Context(), nil, []byte(frame)), "WebsocketFuturesHandleData must not error")
-			positions, ok := relayed(t, ex).([]futures.Position)
-			require.True(t, ok, "the position must be relayed")
+			positions := relay(t, ex, frame)
 			want := open
 			want.Exchange, want.Pair, want.Underlying, want.CollateralCurrency = ex.Name, contract.pair, contract.pair.Base, contract.settle
 			assert.Equal(t, []futures.Position{want}, positions, "the position should be collateralised in the contract's settlement currency")
@@ -957,7 +1116,6 @@ func TestProcessFuturesPosition(t *testing.T) {
 	t.Run("a push carrying every field the position decodes", func(t *testing.T) {
 		t.Parallel()
 		ex := newFuturesWebsocketTestExchange(t)
-		subscribeFuturesPrivate(t, ex, FuturesPositionsChannel)
 		const frame = `{"channel":"push.personal.position","data":{"positionId":123456789,"symbol":"BTC_USDT","holdVol":11,` +
 			`"positionType":2,"openType":1,"state":3,"frozenVol":5,"closeVol":4,"holdAvgPrice":45001.5,` +
 			`"holdAvgPriceFullyScale":"45002.5","closeAvgPrice":45003.5,"openAvgPrice":45004.5,"openAvgPriceFullyScale":"45005.5",` +
@@ -968,9 +1126,7 @@ func TestProcessFuturesPosition(t *testing.T) {
 			`"positionDrop":true,"lowSaveTotalFee":"1.125","feeRates":{"min":0.0001,"max":0.0006},"unRealizedPnl":99.5,` +
 			`"pnl":100.5,"zeroSaveTotalFeeBinance":1.25,"zeroTradeTotalFeeBinance":1.375,"version":7,` +
 			`"createTime":1760942211000,"updateTime":1760942214000},"ts":1760942214000}`
-		require.NoError(t, ex.WebsocketFuturesHandleData(t.Context(), nil, []byte(frame)), "WebsocketFuturesHandleData must not error")
-		positions, ok := relayed(t, ex).([]futures.Position)
-		require.True(t, ok, "the position must be relayed")
+		positions := relay(t, ex, frame)
 		assert.Equal(t, []futures.Position{{
 			Exchange:                  ex.Name,
 			Asset:                     asset.Futures,

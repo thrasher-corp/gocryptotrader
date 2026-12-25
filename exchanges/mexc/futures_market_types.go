@@ -284,7 +284,8 @@ type FuturesFairPriceResponse struct {
 	Timestamp types.Time `json:"timestamp"`
 }
 
-// FuturesFundingRateResponse holds a contract's current funding rate, settled at NextSettleTime
+// FuturesFundingRateResponse holds a contract's current funding rate, settled at NextSettleTime. Before a special
+// dividend MEXC moves MinFundingRate and MaxFundingRate to the dividend's rate, and settles the nearer to FundingRate
 type FuturesFundingRateResponse struct {
 	Symbol            string     `json:"symbol"`
 	FundingRate       float64    `json:"fundingRate"`
@@ -340,7 +341,8 @@ type FuturesTradeResponse struct {
 }
 
 // FuturesTickerResponse holds a contract's ticker. Volume24Hour and HoldVolume are in contracts, and Amount24Hour
-// is the turnover in the quote currency for a linear contract and in the base currency for an inverse one
+// is the turnover in the quote currency for a linear contract and in the base currency for an inverse one. FundingRate
+// is as FuturesFundingRateResponse holds it, without the bounds
 type FuturesTickerResponse struct {
 	ContractID              uint64                   `json:"contractId"`
 	Symbol                  string                   `json:"symbol"`

@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/thrasher-corp/gocryptotrader/currency"
+	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
@@ -393,6 +394,25 @@ type FuturesTakeProfitStopLossRequest struct {
 	TakeProfitOrderPrice float64 `json:"takeProfitOrderPrice,omitempty"`
 	StopLossType         uint8   `json:"stopLossType"`
 	StopLossOrderPrice   float64 `json:"stopLossOrderPrice,omitempty"`
+}
+
+// futuresTakeProfitStopLossPlacementResponse holds a placed take-profit and stop-loss order. The venue documents an
+// order's fields, shown in a list, while other clients of the endpoint read a bare ID; a non-zero ErrorCode is a failure
+type futuresTakeProfitStopLossPlacementResponse struct {
+	ID        FuturesID `json:"id"`
+	ErrorCode uint64    `json:"errorCode"`
+}
+
+// UnmarshalJSON decodes an ID as FuturesID does, an order or a list of one, and null as no order. Anything else is refused
+// with its text, so that no order is lost
+func (p *futuresTakeProfitStopLossPlacementResponse) UnmarshalJSON(data []byte) error {
+	type placement futuresTakeProfitStopLossPlacementResponse
+	var orders oneOrMany[placement]
+	if json.Unmarshal(data, &orders) == nil && len(orders) == 1 && orders[0] != (placement{}) {
+		*p = futuresTakeProfitStopLossPlacementResponse(orders[0])
+		return nil
+	}
+	return json.Unmarshal(data, &p.ID)
 }
 
 // FuturesModifyTakeProfitStopLossRequest holds the new take-profit and stop-loss prices of a limit order, named by

@@ -105,7 +105,8 @@ func (e *Exchange) GetFuturesServerTime(ctx context.Context) (time.Time, error) 
 	return resp.Time(), nil
 }
 
-// GetFuturesContracts returns the details of every contract, or of one when symbol is set
+// GetFuturesContracts returns the details of every contract the venue lists, or of one when symbol is set. The list leaves
+// out contracts the venue has delisted or hides, whose details it returns only when asked for one by symbol
 func (e *Exchange) GetFuturesContracts(ctx context.Context, symbol currency.Pair) ([]*FuturesContractResponse, error) {
 	params := url.Values{}
 	if !symbol.IsEmpty() {
@@ -315,21 +316,39 @@ func (e *Exchange) storeFuturesContracts(contracts []*FuturesContractResponse) {
 	}
 }
 
-// futuresContract returns the details last read for a contract, reading every contract's when it is not yet known
-func (e *Exchange) futuresContract(ctx context.Context, symbol string) (*FuturesContractResponse, error) {
-	e.futuresContractsMu.RLock()
-	c, ok := e.futuresContracts[symbol]
-	e.futuresContractsMu.RUnlock()
-	if ok {
-		return c, nil
-	}
-	if _, err := e.GetFuturesContracts(ctx, currency.EMPTYPAIR); err != nil {
-		return nil, err
-	}
+// heldFuturesContract returns the details last read for a contract, or nil when none are held
+func (e *Exchange) heldFuturesContract(symbol string) *FuturesContractResponse {
 	e.futuresContractsMu.RLock()
 	defer e.futuresContractsMu.RUnlock()
-	if c, ok = e.futuresContracts[symbol]; !ok {
-		return nil, fmt.Errorf("%w: %s", errContractNotFound, symbol)
+	return e.futuresContracts[symbol]
+}
+
+// futuresContract returns the details last read for a contract, reading every contract's when it is not yet known, and then
+// its own if the list leaves it out
+func (e *Exchange) futuresContract(ctx context.Context, symbol string) (*FuturesContractResponse, error) {
+	if e.heldFuturesContract(symbol) == nil {
+		if _, err := e.GetFuturesContracts(ctx, currency.EMPTYPAIR); err != nil {
+			return nil, fmt.Errorf("error reading the details of contract %s: %w", symbol, err)
+		}
 	}
-	return c, nil
+	return e.futuresContractBySymbol(ctx, symbol)
+}
+
+// futuresContractBySymbol returns the details last read for a contract, reading that contract's alone when it is not yet
+// known
+func (e *Exchange) futuresContractBySymbol(ctx context.Context, symbol string) (*FuturesContractResponse, error) {
+	if c := e.heldFuturesContract(symbol); c != nil {
+		return c, nil
+	}
+	pair, err := currency.NewPairDelimiter(symbol, currency.UnderscoreDelimiter)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := e.GetFuturesContracts(ctx, pair); err != nil {
+		return nil, fmt.Errorf("error reading the details of contract %s: %w", symbol, err)
+	}
+	if c := e.heldFuturesContract(symbol); c != nil {
+		return c, nil
+	}
+	return nil, fmt.Errorf("%w: %s", errContractNotFound, symbol)
 }

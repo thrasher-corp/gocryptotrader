@@ -98,7 +98,7 @@ func (e *Exchange) WebsocketFuturesConnect(ctx context.Context, conn websocket.C
 		return websocket.ErrWebsocketNotEnabled
 	}
 	// The pushes count volumes in contracts and are restated with each contract's size, so the sizes are read
-	// before the pushes start; the handler reads them itself should this fail
+	// before the pushes start; should this fail, the pushes that need them have them read
 	e.futuresContractsMu.RLock()
 	known := len(e.futuresContracts) > 0
 	e.futuresContractsMu.RUnlock()
@@ -676,6 +676,33 @@ func futuresPushTime(ms int64) time.Time {
 	return time.UnixMilli(ms)
 }
 
+// futuresPushContract returns the details a pushed ticker or candle needs if they are held. If not, it has them read for
+// later ones, unless a read is under way already. It can't wait for them, as the connection's order books would too
+func (e *Exchange) futuresPushContract(ctx context.Context, symbol string) (*FuturesContractResponse, error) {
+	if c := e.heldFuturesContract(symbol); c != nil {
+		return c, nil
+	}
+	if e.futuresContractsReading.CompareAndSwap(false, true) {
+		readCtx, cancel := context.WithCancel(ctx)
+		e.Websocket.Wg.Go(func() {
+			defer e.futuresContractsReading.Store(false)
+			defer cancel()
+			if _, err := e.futuresContract(readCtx, symbol); err != nil {
+				log.Warnf(log.WebsocketMgr, "%s: futures contract details unavailable: %v", e.Name, err)
+			}
+		})
+		// A shutdown waits for the read, and a flush opens connections whose context the shutdown doesn't end
+		e.Websocket.Wg.Go(func() {
+			defer cancel()
+			select {
+			case <-readCtx.Done():
+			case <-e.Websocket.ShutdownC:
+			}
+		})
+	}
+	return nil, fmt.Errorf("%w: %s", errContractUnread, symbol)
+}
+
 // processFuturesTicker stores a contract's pushed ticker and relays it
 func (e *Exchange) processFuturesTicker(ctx context.Context, t *futurespb.TickerDetail) error {
 	var last, high, low, bid, ask, contracts, turnover, holdVolume, fairPrice, indexPrice float64
@@ -697,7 +724,7 @@ func (e *Exchange) processFuturesTicker(ctx context.Context, t *futurespb.Ticker
 	if err != nil {
 		return err
 	}
-	contract, err := e.futuresContract(ctx, t.GetSymbol())
+	contract, err := e.futuresPushContract(ctx, t.GetSymbol())
 	if err != nil {
 		return err
 	}
@@ -838,7 +865,7 @@ func (e *Exchange) processFuturesCandle(ctx context.Context, c *futurespb.WsKLin
 	if err != nil {
 		return err
 	}
-	contract, err := e.futuresContract(ctx, c.GetSymbol())
+	contract, err := e.futuresPushContract(ctx, c.GetSymbol())
 	if err != nil {
 		return err
 	}
