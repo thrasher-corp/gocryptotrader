@@ -1077,3 +1077,109 @@ func BenchmarkWebsocketDataHandler(b *testing.B) {
 		}
 	})
 }
+
+func TestWebsocketDataReceiverWaitsForDrain(t *testing.T) {
+	t.Parallel()
+
+	newManager := func(t *testing.T) (*WebsocketRoutineManager, chan struct{}, chan struct{}, *[]string, *sync.Mutex) {
+		t.Helper()
+		m, err := setupWebsocketRoutineManager(NewExchangeManager(), &OrderManager{}, &SyncManager{}, &currency.Config{CurrencyPairFormat: &currency.PairFormat{}}, false)
+		require.NoError(t, err)
+		require.NoError(t, m.Start(t.Context()))
+		t.Cleanup(func() { stopWebsocketRoutineManager(t, m) })
+		require.Eventually(t, m.IsRunning, time.Second, 10*time.Millisecond)
+
+		firstStarted := make(chan struct{})
+		releaseFirst := make(chan struct{})
+		var mu sync.Mutex
+		var order []string
+		require.NoError(t, m.setWebsocketDataHandler(func(_ string, data any) error {
+			msg, ok := data.(string)
+			if !ok {
+				return nil
+			}
+			if msg == "old-1" {
+				close(firstStarted)
+				<-releaseFirst
+			}
+			mu.Lock()
+			order = append(order, msg)
+			mu.Unlock()
+			return nil
+		}))
+		return m, firstStarted, releaseFirst, &order, &mu
+	}
+
+	t.Run("replace waits for previous receiver to finish draining", func(t *testing.T) {
+		t.Parallel()
+		m, firstStarted, releaseFirst, order, mu := newManager(t)
+
+		var connects atomic.Int32
+		oldWS, err := testWebsocketManager(&connects)
+		require.NoError(t, err)
+		require.NoError(t, m.websocketDataReceiver(t.Context(), oldWS))
+		require.NoError(t, oldWS.DataHandler.Send(t.Context(), "old-1"))
+		<-firstStarted
+		require.NoError(t, oldWS.DataHandler.Send(t.Context(), "old-2"))
+
+		newWS, err := testWebsocketManager(&connects)
+		require.NoError(t, err)
+		require.NoError(t, newWS.DataHandler.Send(t.Context(), "new-1"))
+
+		replaced := make(chan error, 1)
+		go func() {
+			replaced <- m.websocketDataReceiver(t.Context(), newWS)
+		}()
+
+		select {
+		case err := <-replaced:
+			close(releaseFirst)
+			t.Fatalf("websocketDataReceiver returned before previous receiver finished draining (err=%v)", err)
+		case <-time.After(50 * time.Millisecond):
+		}
+
+		close(releaseFirst)
+		require.NoError(t, <-replaced)
+		require.Eventually(t, func() bool {
+			mu.Lock()
+			defer mu.Unlock()
+			return len(*order) == 3
+		}, time.Second, 5*time.Millisecond)
+
+		mu.Lock()
+		assert.Equal(t, []string{"old-1", "old-2", "new-1"}, *order)
+		mu.Unlock()
+	})
+
+	t.Run("unregisterExchange waits for receiver to finish draining", func(t *testing.T) {
+		t.Parallel()
+		m, firstStarted, releaseFirst, order, mu := newManager(t)
+
+		var connects atomic.Int32
+		oldWS, err := testWebsocketManager(&connects)
+		require.NoError(t, err)
+		require.NoError(t, m.websocketDataReceiver(t.Context(), oldWS))
+		require.NoError(t, oldWS.DataHandler.Send(t.Context(), "old-1"))
+		<-firstStarted
+		require.NoError(t, oldWS.DataHandler.Send(t.Context(), "old-2"))
+
+		unregistered := make(chan error, 1)
+		go func() {
+			unregistered <- m.unregisterExchange(websocketTestExchangeName)
+		}()
+
+		select {
+		case err := <-unregistered:
+			close(releaseFirst)
+			t.Fatalf("unregisterExchange returned before receiver finished draining (err=%v)", err)
+		case <-time.After(50 * time.Millisecond):
+		}
+
+		close(releaseFirst)
+		require.NoError(t, <-unregistered)
+
+		mu.Lock()
+		assert.Equal(t, []string{"old-1", "old-2"}, *order)
+		mu.Unlock()
+	})
+}

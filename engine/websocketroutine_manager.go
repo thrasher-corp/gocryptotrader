@@ -42,8 +42,9 @@ func setupWebsocketRoutineManager(exchangeManager iExchangeManager, orderManager
 		exchangeManager: exchangeManager,
 		orderManager:    orderManager,
 		syncer:          syncer,
-		currencyConfig:  cfg,
-		dataReceivers:   make(map[string]context.CancelFunc),
+		currencyConfig:   cfg,
+		dataReceivers:    make(map[string]context.CancelFunc),
+		dataReceiverDone: make(map[string]chan struct{}),
 	}
 	return man, man.registerWebsocketDataHandler(man.websocketDataHandler, false)
 }
@@ -110,6 +111,7 @@ func (m *WebsocketRoutineManager) Stop() error {
 	m.receiversMu.Lock()
 	receivers := m.dataReceivers
 	m.dataReceivers = make(map[string]context.CancelFunc)
+	m.dataReceiverDone = make(map[string]chan struct{})
 	m.receiversMu.Unlock()
 
 	for _, cancel := range receivers {
@@ -231,15 +233,24 @@ func (m *WebsocketRoutineManager) unregisterExchange(name string) error {
 
 	name = strings.ToLower(name)
 	m.receiversMu.Lock()
-	if cancel, ok := m.dataReceivers[name]; ok {
+	cancel, ok := m.dataReceivers[name]
+	var done chan struct{}
+	if ok {
 		delete(m.dataReceivers, name)
+		done = m.dataReceiverDone[name]
+		delete(m.dataReceiverDone, name)
 		if cancel == nil {
 			m.receiversMu.Unlock()
 			return fmt.Errorf("no cancel function found for exchange %s", name)
 		}
-		defer cancel()
 	}
 	m.receiversMu.Unlock()
+	if ok {
+		cancel()
+		if done != nil {
+			<-done
+		}
+	}
 	return nil
 }
 
@@ -271,17 +282,34 @@ func (m *WebsocketRoutineManager) websocketDataReceiver(ctx context.Context, ws 
 		cancel()
 	}
 
-	m.receiversMu.Lock()
-	if m.state.Load() == stoppedState {
-		m.receiversMu.Unlock()
-		cancel()
-		return errRoutineManagerNotStarted
-	}
 	name := strings.ToLower(ws.GetName())
-	if previousCancel := m.dataReceivers[name]; previousCancel != nil {
+	m.receiversMu.Lock()
+	for {
+		if m.state.Load() == stoppedState {
+			m.receiversMu.Unlock()
+			cancel()
+			return errRoutineManagerNotStarted
+		}
+		previousCancel := m.dataReceivers[name]
+		if previousCancel == nil {
+			break
+		}
+		previousDone := m.dataReceiverDone[name]
+		delete(m.dataReceivers, name)
+		delete(m.dataReceiverDone, name)
+		m.receiversMu.Unlock()
 		previousCancel()
+		if previousDone != nil {
+			<-previousDone
+		}
+		m.receiversMu.Lock()
 	}
+	done := make(chan struct{})
 	m.dataReceivers[name] = stop
+	if m.dataReceiverDone == nil {
+		m.dataReceiverDone = make(map[string]chan struct{})
+	}
+	m.dataReceiverDone[name] = done
 
 	deliver := func(data any) {
 		if data == nil {
@@ -299,6 +327,7 @@ func (m *WebsocketRoutineManager) websocketDataReceiver(ctx context.Context, ws 
 	// The receiver is counted in m.wg before releasing receiversMu so Stop
 	// cannot reach wg.Wait ahead of it.
 	m.wg.Go(func() {
+		defer close(done)
 		for receiverCtx.Err() == nil {
 			select {
 			case <-receiverCtx.Done():
