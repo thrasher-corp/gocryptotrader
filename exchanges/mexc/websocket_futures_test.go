@@ -4281,7 +4281,7 @@ func TestMigratedSubscriptionsCoverFutures(t *testing.T) {
 // TestExampleConfigLeavesFuturesOff is an integration test of the shipped example config: while the websocket manager
 // can't dial a futures connection it keeps spot's private one closed, and it dials neither without subscriptions
 func TestExampleConfigLeavesFuturesOff(t *testing.T) {
-	t.Parallel()
+	// Serial: other tests running beside it could run out its connection's reply limit
 	root, err := testutils.RootPathFromCWD()
 	require.NoError(t, err, "RootPathFromCWD must not error")
 	var cfg config.Config

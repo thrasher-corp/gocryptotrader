@@ -86,12 +86,10 @@ func (e *Exchange) SetDefaults() {
 				// Spot and futures are separate wallets, funded by transfers, so each is polled for balances
 				HasAssetTypeAccountSegregation: true,
 			},
-			// The spot websocket carries market data and account pushes only; orders are placed over REST.
-			// Subscribe and Unsubscribe are left off, so a flush reconnects from scratch: the websocket
-			// manager records a connection's subscriptions only when its subscriber returns no error, and
-			// the venue refuses a duplicate subscription, so updating a partly refused connection in place
-			// would strand the channels it accepted. The incremental flush can be enabled once the manager
-			// keeps partial registrations.
+			// The websocket carries market data and account pushes only; orders are placed over REST.
+			// Subscribe and Unsubscribe are left off, so a flush reconnects from scratch. Updating in place could lose
+			// spot's order or balance pushes: when a private spot unsubscription times out, the channels MEXC has
+			// dropped stay registered.
 			WebsocketCapabilities: protocol.Features{
 				TickerFetching:         true,
 				OrderbookFetching:      true,
