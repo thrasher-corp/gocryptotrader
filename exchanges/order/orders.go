@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -41,6 +42,7 @@ var (
 	ErrUnknownSubmissionAmountType = errors.New("unknown submission amount type")
 	ErrUnrecognisedOrderType       = errors.New("unrecognised order type")
 	ErrPositionSideUnsupported     = errors.New("position side unsupported")
+	ErrValueNotFinite              = errors.New("order value must be a finite number")
 )
 
 var (
@@ -88,6 +90,25 @@ func (s *Submit) Validate(requirements protocol.TradingRequirements, opt ...vali
 
 	if !s.TimeInForce.IsValid() {
 		return ErrInvalidTimeInForce
+	}
+
+	if err := checkFinite(
+		numericField{"Leverage", s.Leverage},
+		numericField{"Price", s.Price},
+		numericField{"Amount", s.Amount},
+		numericField{"QuoteAmount", s.QuoteAmount},
+		numericField{"TriggerPrice", s.TriggerPrice},
+		numericField{"TrackingValue", s.TrackingValue},
+		numericField{"LimitTrackingValue", s.LimitTrackingValue},
+		numericField{"RiskManagementModes.TakeProfit.Price", s.RiskManagementModes.TakeProfit.Price},
+		numericField{"RiskManagementModes.TakeProfit.LimitPrice", s.RiskManagementModes.TakeProfit.LimitPrice},
+		numericField{"RiskManagementModes.StopLoss.Price", s.RiskManagementModes.StopLoss.Price},
+		numericField{"RiskManagementModes.StopLoss.LimitPrice", s.RiskManagementModes.StopLoss.LimitPrice},
+		numericField{"RiskManagementModes.StopEntry.Price", s.RiskManagementModes.StopEntry.Price},
+		numericField{"RiskManagementModes.StopEntry.LimitPrice", s.RiskManagementModes.StopEntry.LimitPrice},
+		numericField{"SlippageTolerance", s.SlippageTolerance},
+	); err != nil {
+		return err
 	}
 
 	if s.Amount == 0 && s.QuoteAmount == 0 {
@@ -233,6 +254,10 @@ func (d *Detail) UpdateOrderFromDetail(m *Detail) error {
 	}
 	if m.ClientOrderID != "" && m.ClientOrderID != d.ClientOrderID {
 		d.ClientOrderID = m.ClientOrderID
+		updated = true
+	}
+	if m.TriggeredOrderID != "" && m.TriggeredOrderID != d.TriggeredOrderID {
+		d.TriggeredOrderID = m.TriggeredOrderID
 		updated = true
 	}
 	if m.Type != UnknownType && m.Type != d.Type {
@@ -385,10 +410,11 @@ func (d *Detail) UpdateOrderFromModifyResponse(m *ModifyResponse) {
 }
 
 // MatchFilter will return true if a detail matches the filter criteria
-// empty elements are ignored
+// empty elements are ignored. Exchange names match in any case, as exchanges are looked up by name in any case and
+// futures position tracking lower-cases the name of each order it tracks
 func (d *Detail) MatchFilter(f *Filter) bool {
 	switch {
-	case f.Exchange != "" && d.Exchange != f.Exchange:
+	case f.Exchange != "" && !strings.EqualFold(d.Exchange, f.Exchange):
 		return false
 	case f.AssetType != asset.Empty && d.AssetType != f.AssetType:
 		return false
@@ -1346,6 +1372,21 @@ func (m *Modify) Validate(opt ...validate.Checker) error {
 		return ErrAssetNotSet
 	}
 
+	if err := checkFinite(
+		numericField{"Price", m.Price},
+		numericField{"Amount", m.Amount},
+		numericField{"TriggerPrice", m.TriggerPrice},
+		numericField{"RiskManagementModes.TakeProfit.Price", m.RiskManagementModes.TakeProfit.Price},
+		numericField{"RiskManagementModes.TakeProfit.LimitPrice", m.RiskManagementModes.TakeProfit.LimitPrice},
+		numericField{"RiskManagementModes.StopLoss.Price", m.RiskManagementModes.StopLoss.Price},
+		numericField{"RiskManagementModes.StopLoss.LimitPrice", m.RiskManagementModes.StopLoss.LimitPrice},
+		numericField{"RiskManagementModes.StopEntry.Price", m.RiskManagementModes.StopEntry.Price},
+		numericField{"RiskManagementModes.StopEntry.LimitPrice", m.RiskManagementModes.StopEntry.LimitPrice},
+		numericField{"SlippageTolerance", m.SlippageTolerance},
+	); err != nil {
+		return err
+	}
+
 	var errs error
 	for _, o := range opt {
 		err := o.Check()
@@ -1358,6 +1399,17 @@ func (m *Modify) Validate(opt ...validate.Checker) error {
 	}
 	if m.ClientOrderID == "" && m.OrderID == "" {
 		return ErrOrderIDNotSet
+	}
+	return nil
+}
+
+// checkFinite returns an error naming the first of fields which is NaN or infinite. NaN compares false with every
+// number, so range checks alone let it through
+func checkFinite(fields ...numericField) error {
+	for _, f := range fields {
+		if math.IsNaN(f.value) || math.IsInf(f.value, 0) {
+			return fmt.Errorf("%w: %s is %v", ErrValueNotFinite, f.name, f.value)
+		}
 	}
 	return nil
 }

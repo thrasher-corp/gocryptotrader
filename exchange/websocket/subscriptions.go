@@ -356,10 +356,7 @@ func (m *Manager) flushChannels(ctx context.Context) error {
 	// If the exchange does not support subscribing and or unsubscribing the full connection needs to be flushed to
 	// maintain consistency.
 	if !m.features.Subscribe || !m.features.Unsubscribe {
-		if err := m.shutdown(); err != nil {
-			return err
-		}
-		return m.connect(ctx)
+		return m.restart(ctx)
 	}
 
 	if !m.useMultiConnectionManagement {
@@ -395,6 +392,9 @@ func (m *Manager) flushChannels(ctx context.Context) error {
 		}
 
 		if err := m.scaleConnectionsToSubscriptions(ctx, ws, newSubs); err != nil {
+			if errors.Is(err, errAuthenticatedEndpointsUnavailable) {
+				continue
+			}
 			// A failed login must not stop later setups from flushing
 			if errors.Is(err, errFailedToAuthenticate) {
 				subscriptionError = common.AppendError(subscriptionError, err)

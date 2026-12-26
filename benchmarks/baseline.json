@@ -116,10 +116,10 @@
     "bytes": 184753
   },
   "config.BenchmarkUpdateConfig": {
-    "allocs": 1986,
-    "bytes": 4476863,
+    "allocs": 2046,
+    "bytes": 4654009,
     "allocs_tolerance": 0.02,
-    "reason": "the median moves by tens of allocations between runs: 14 BENCH_FLAGS runs on 21 December 2026, with LBank's contracts, Bitstamp's perpetual contracts and Crypto.com in testdata/configtest.json, gave medians from 1981 to 2014 and single samples from 1950 to 2045. 2% is about 40 allocations above the budget, which covers the highest median"
+    "reason": "the median moves by tens of allocations between runs: 16 BENCH_FLAGS runs in December 2026, with LBank's contracts, Bitstamp's perpetual contracts, Binance's options pairs and Crypto.com in testdata/configtest.json, gave medians from 2032 to 2057 and single samples from 2004 to 2102. 2% is about 40 allocations above the budget, which covers the highest median"
   },
   "currency.BenchmarkContainsAll/linear_search/exact=false": {
     "allocs": 0,
@@ -273,37 +273,41 @@
     "allocs": 1,
     "bytes": 32
   },
-  "exchanges/binance.BenchmarkWsHandleData/BalanceUpdate": {
-    "allocs": 2,
-    "bytes": 192
-  },
-  "exchanges/binance.BenchmarkWsHandleData/Depth": {
-    "allocs": 8,
-    "bytes": 400
-  },
-  "exchanges/binance.BenchmarkWsHandleData/ExecutionReport": {
-    "allocs": 7,
-    "bytes": 969
-  },
-  "exchanges/binance.BenchmarkWsHandleData/Kline": {
-    "allocs": 4,
-    "bytes": 560
-  },
-  "exchanges/binance.BenchmarkWsHandleData/ListStatus": {
-    "allocs": 4,
-    "bytes": 513
-  },
-  "exchanges/binance.BenchmarkWsHandleData/OutboundAccountPosition": {
-    "allocs": 5,
-    "bytes": 416
-  },
-  "exchanges/binance.BenchmarkWsHandleData/Ticker": {
+  "exchanges/binance.BenchmarkWebsocketHandleData/BalanceUpdate": {
     "allocs": 3,
-    "bytes": 577
+    "bytes": 128
   },
-  "exchanges/binance.BenchmarkWsHandleData/Trade": {
-    "allocs": 1,
-    "bytes": 32
+  "exchanges/binance.BenchmarkWebsocketHandleData/Depth": {
+    "allocs": 9,
+    "bytes": 584
+  },
+  "exchanges/binance.BenchmarkWebsocketHandleData/ExecutionReport": {
+    "allocs": 10,
+    "bytes": 1320
+  },
+  "exchanges/binance.BenchmarkWebsocketHandleData/Kline": {
+    "allocs": 4,
+    "bytes": 548
+  },
+  "exchanges/binance.BenchmarkWebsocketHandleData/ListStatus": {
+    "allocs": 6,
+    "bytes": 787
+  },
+  "exchanges/binance.BenchmarkWebsocketHandleData/OutboundAccountPosition": {
+    "allocs": 22,
+    "bytes": 2858
+  },
+  "exchanges/binance.BenchmarkWebsocketHandleData/PartialDepth": {
+    "allocs": 11,
+    "bytes": 788
+  },
+  "exchanges/binance.BenchmarkWebsocketHandleData/Ticker": {
+    "allocs": 3,
+    "bytes": 566
+  },
+  "exchanges/binance.BenchmarkWebsocketHandleData/Trade": {
+    "allocs": 5,
+    "bytes": 314
   },
   "exchanges/currencystate.BenchmarkGetCurrencyStateSnapshot/1": {
     "allocs": 2,
@@ -674,10 +678,10 @@
     "bytes": 0
   },
   "internal/testing/exchange.BenchmarkSetup": {
-    "allocs": 309,
-    "bytes": 459861,
-    "allocs_tolerance": 0.01,
-    "reason": "the median moves by an allocation between runs: 30 BENCH_FLAGS runs on 2 December 2026 gave medians of 309 allocs/op in 23 and 310 in 7, with single samples from 308 to 311. 1% is three allocations above the budget, which covers that range"
+    "allocs": 1223,
+    "bytes": 684854,
+    "allocs_tolerance": 0.0025,
+    "reason": "Binance's setup on this branch configures more websocket connections and assets than master's, so the budget is this branch's own. The median moves by an allocation or two between runs: 16 BENCH_FLAGS runs in December 2026 gave medians from 1222 to 1224 allocs/op, with single samples from 1221 to 1225. 0.25% is three allocations above the budget, which covers that range"
   },
   "log.BenchmarkCustomLogHookBypass/Infof": {
     "allocs": 4,

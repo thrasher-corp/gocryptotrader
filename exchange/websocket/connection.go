@@ -81,6 +81,20 @@ type ConnectionSetup struct {
 	// limit differs from the manager's. Zero uses the manager's MaxSubscriptionsPerConnection. Multi-connection
 	// management only; SetupNewConnection rejects a positive value otherwise.
 	MaxSubscriptions int
+	// Optional lets the websocket connect without this connection when it cannot be established, so that a request-only
+	// connection such as an order API cannot take the market data connections down with it. While the websocket is
+	// connected, the connection monitor tries it again, and releases and replaces it on its own when it is lost, once the
+	// lost connection's reader has returned; its handler therefore must not wait on the websocket's ShutdownC, which
+	// shutting the connection down leaves open. If a fault dropped it, the monitor reports ConnectionLost as it releases
+	// it, and it reports ConnectionRestored once it replaces a connection reported lost, with the websocket or on its
+	// own; one shut down before a fault drops it is replaced unreported, as a websocket shut down is. Only a
+	// multi-connection setup without subscriptions can be optional.
+	//
+	// It is dialled and logged in without the websocket's lock and alongside any other optional connection, so only
+	// Connect, which Enable calls, waits for a server slow to answer, and GetConnection finds it once it has logged in.
+	// Shutting it or the websocket down ends the context its Connector, Authenticate and Handler are given, and shutting
+	// the websocket down waits for them to return
+	Optional bool
 	// AuthenticatedOnly skips connecting and flushing subscriptions while authenticated endpoints cannot be used, for a
 	// connection that only carries authenticated requests and whose failure would otherwise stop the public connections
 	AuthenticatedOnly bool
@@ -148,11 +162,13 @@ type connection struct {
 	ResponseMaxLimit     time.Duration
 	Traffic              chan struct{}
 	readMessageErrors    chan error
+	// stopRoutines closes shutdown when the connection owns it, as one released while the websocket stays connected does
+	stopRoutines func()
 }
 
 // Dial sets proxy URLs and then connects to the websocket.
 // The dialer is copied so the caller's dialer is left unmodified, and the handshake is bounded by defaultHandshakeTimeout
-// when the dialer does not set a HandshakeTimeout.
+// when the dialer does not set a HandshakeTimeout. A cancelled ctx ends the handshake at once.
 func (c *connection) Dial(ctx context.Context, dialer *gws.Dialer, headers http.Header, values url.Values) error {
 	if err := common.NilGuard(dialer); err != nil {
 		return err
@@ -169,8 +185,35 @@ func (c *connection) Dial(ctx context.Context, dialer *gws.Dialer, headers http.
 		d.HandshakeTimeout = defaultHandshakeTimeout
 	}
 
+	netDial := d.NetDialContext
+	if netDial == nil {
+		netDial = new(net.Dialer).DialContext
+		if d.NetDial != nil {
+			netDial = func(_ context.Context, network, addr string) (net.Conn, error) { return d.NetDial(network, addr) }
+		}
+	}
+	// gorilla waits for the reply to the upgrade, or to a proxy's CONNECT, until the handshake's deadline even once ctx is
+	// cancelled, so the network connection is closed to end that wait
+	stop := func() bool { return true }
+	closeOnceCancelled := func(dial func(context.Context, string, string) (net.Conn, error)) func(context.Context, string, string) (net.Conn, error) {
+		return func(dialCtx context.Context, network, addr string) (net.Conn, error) {
+			netConn, err := dial(dialCtx, network, addr)
+			if err == nil {
+				stop = context.AfterFunc(ctx, func() { _ = netConn.Close() })
+			}
+			return netConn, err
+		}
+	}
+	d.NetDialContext = closeOnceCancelled(netDial)
+	if d.NetDialTLSContext != nil {
+		d.NetDialTLSContext = closeOnceCancelled(d.NetDialTLSContext)
+	}
+
 	path := common.EncodeURLValues(c.URL, values)
 	conn, resp, err := d.DialContext(ctx, path, headers)
+	if !stop() {
+		err = ctx.Err() // The network connection is closed, even if the upgrade was answered first
+	}
 	if err != nil {
 		if resp != nil {
 			_ = resp.Body.Close()
@@ -373,7 +416,13 @@ func parseBinaryResponse(resp []byte) ([]byte, error) {
 // deadline that any write starting meanwhile clears. Taking writeControl afterwards waits for a write in progress to
 // return, so a reconnect cannot replace c.Connection underneath it.
 func (c *connection) Shutdown() error {
-	if c == nil || c.Connection == nil {
+	if c == nil {
+		return nil
+	}
+	if c.stopRoutines != nil {
+		defer c.stopRoutines() // Last, as ending the context of a login under way shuts the connection down too
+	}
+	if c.Connection == nil {
 		return nil // Allow Shutdown to be called during early startup/teardown when the socket hasn't been created yet.
 	}
 	c.setConnectedStatus(false)

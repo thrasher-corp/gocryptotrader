@@ -1514,7 +1514,7 @@ func (e *Exchange) SubmitOrder(ctx context.Context, s *order.Submit) (*order.Sub
 		if s.ReduceOnly {
 			offset = orderOffsetClose
 		}
-		if math.IsNaN(s.Leverage) || math.IsInf(s.Leverage, 0) || s.Leverage < 0 || s.Leverage >= math.Exp2(64) || math.Trunc(s.Leverage) != s.Leverage {
+		if s.Leverage < 0 || s.Leverage >= math.Exp2(64) || math.Trunc(s.Leverage) != s.Leverage {
 			return nil, errInvalidLeverage
 		}
 		o, err := e.FuturesOrder(ctx,

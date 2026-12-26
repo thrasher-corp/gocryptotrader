@@ -1,7 +1,9 @@
 package futures
 
 import (
+	"cmp"
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -69,7 +71,7 @@ func TestUpsertPNLEntry(t *testing.T) {
 	}
 }
 
-func TestTrackNewOrder(t *testing.T) {
+func TestPositionTrackerTrackNewOrder(t *testing.T) {
 	t.Parallel()
 	exch := testExchange
 	item := asset.Futures
@@ -394,7 +396,7 @@ func TestSetupPositionControllerReal(t *testing.T) {
 	}
 }
 
-func TestPositionControllerTestTrackNewOrder(t *testing.T) {
+func TestPositionControllerTrackNewOrder(t *testing.T) {
 	t.Parallel()
 	pc := SetupPositionController()
 	err := pc.TrackNewOrder(nil)
@@ -432,6 +434,132 @@ func TestPositionControllerTestTrackNewOrder(t *testing.T) {
 	var pcp *PositionController
 	err = pcp.TrackNewOrder(nil)
 	assert.ErrorIs(t, err, common.ErrNilPointer)
+
+	conditional := []order.Type{order.Stop, order.StopLimit, order.StopMarket, order.TakeProfit, order.TakeProfitLimit, order.TakeProfitMarket, order.TrailingStop, order.TrailingStopLimit}
+	for _, tc := range []struct {
+		name     string
+		types    []order.Type
+		status   order.Status
+		executed float64
+		// size is the size of the position the order opens, or nothing when it opens none
+		size   string
+		change func(*order.Detail)
+		err    error
+	}{
+		{name: "resting", types: conditional, status: order.New},
+		{name: "resting on the long side", types: conditional, status: order.New, change: func(d *order.Detail) { d.Side = order.Long }},
+		{name: "resting on the sell side", types: conditional, status: order.New, change: func(d *order.Detail) { d.Side = order.Sell }},
+		{name: "resting on the buy side", types: conditional, status: order.New, change: func(d *order.Detail) { d.Side = order.Buy }},
+		{name: "resting without a side", types: conditional, status: order.New, change: func(d *order.Detail) { d.Side = order.UnknownSide }, err: order.ErrSideIsInvalid},
+		{name: "resting without an exchange order ID", types: conditional, status: order.New, change: func(d *order.Detail) { d.OrderID, d.ClientOrderID = "", d.OrderID }, err: order.ErrOrderIDNotSet},
+		{name: "resting without a date", types: conditional, status: order.New, change: func(d *order.Detail) { d.Date = time.Time{} }, err: errTimeUnset},
+		{name: "triggered", types: conditional, status: order.Active, change: func(d *order.Detail) { d.TriggeredOrderID = "901" }},
+		{name: "cancelled", types: conditional, status: order.Cancelled},
+		{name: "closed without executions", types: conditional, status: order.Closed, change: func(d *order.Detail) { d.TriggeredOrderID = "901" }},
+		{name: "partly executed", types: conditional, status: order.PartiallyFilled, executed: .5, size: "4"},
+		{name: "partly executed by the order it placed", types: conditional, status: order.PartiallyFilled, executed: .5, size: "0.5", change: func(d *order.Detail) { d.TriggeredOrderID = "901" }},
+		{name: "partly executed by the order it placed, which has its number", types: conditional, status: order.PartiallyFilled, executed: .5, size: "0.5", change: func(d *order.Detail) { d.TriggeredOrderID = d.OrderID }},
+		{name: "cancelled after executing in part", types: conditional, status: order.Cancelled, executed: .5, size: "4"},
+		{name: "cancelled after the order it placed executed in part", types: conditional, status: order.Cancelled, executed: .5, size: "0.5", change: func(d *order.Detail) { d.TriggeredOrderID = "901" }},
+		{name: "closed with executions", types: conditional, status: order.Closed, executed: 4, size: "4"},
+		{name: "filled by the order it placed", types: conditional, status: order.Filled, executed: 4, size: "4", change: func(d *order.Detail) { d.TriggeredOrderID = "901" }},
+		{name: "partly filled without an executed amount", types: conditional, status: order.PartiallyFilled, size: "4"},
+		{name: "filled without an executed amount", types: conditional, status: order.Filled, size: "4", change: func(d *order.Detail) { d.TriggeredOrderID = "901" }},
+		{name: "resting", types: []order.Type{order.Limit, order.Market, order.Bracket}, status: order.New, size: "4"},
+	} {
+		for _, oType := range tc.types {
+			t.Run(tc.name+" "+oType.Lower(), func(t *testing.T) {
+				t.Parallel()
+				pc := SetupPositionController()
+				d := &order.Detail{Exchange: testExchange, Date: time.Now(), Pair: currency.NewBTCUSDT(), AssetType: asset.Futures, Side: order.Short, OrderID: "900", ClientOrderID: "client-900", Type: oType, Status: tc.status, Amount: 4, ExecutedAmount: tc.executed}
+				if tc.change != nil {
+					tc.change(d)
+				}
+				given := d.CopyToPointer()
+				require.ErrorIs(t, pc.TrackNewOrder(d), tc.err, "TrackNewOrder must refuse only an order whose executions it could not track")
+				assert.Equal(t, given, d, "the caller's order should be left as it was")
+				positions, err := pc.GetPositionsForExchange(testExchange, asset.Futures, currency.NewBTCUSDT())
+				if tc.size == "" {
+					require.ErrorIs(t, err, ErrPositionNotFound, "an order that executed nothing must open no position")
+					return
+				}
+				require.NoError(t, err, "GetPositionsForExchange must not error")
+				require.Len(t, positions, 1, "a tracked order must open a position")
+				assert.Equal(t, tc.size, positions[0].LatestSize.String(), "the position should have the size of the order, or what the one it placed executed")
+				require.Len(t, positions[0].Orders, 1, "the position must have the order")
+				tracked := positions[0].Orders[0]
+				assert.Equal(t, cmp.Or(given.TriggeredOrderID, "900"), tracked.OrderID, "an order that placed another should be tracked by the ID of the one it placed")
+				assert.Equal(t, given.TriggeredOrderID, tracked.TriggeredOrderID, "the tracked order should name the one it placed")
+				assert.Equal(t, "client-900", tracked.ClientOrderID, "the tracked order should keep its client order ID")
+				assert.Equal(t, oType, tracked.Type, "the tracked order should keep its type")
+				assert.Equal(t, tc.status, tracked.Status, "the tracked order should keep its status")
+				assert.Equal(t, tc.executed, tracked.ExecutedAmount, "the tracked order should keep its executed amount")
+			})
+		}
+	}
+
+	for _, tc := range []struct {
+		name       string
+		stopType   order.Type
+		stopAmount float64
+		stopFirst  bool
+	}{
+		{name: "the placed order reported first", stopType: order.StopMarket, stopAmount: 4},
+		{name: "the stop reported first", stopType: order.StopMarket, stopAmount: 4, stopFirst: true},
+		{name: "a stop for the whole position reported last", stopType: order.StopMarket},
+		{name: "a stop for the whole position reported first", stopType: order.StopMarket, stopFirst: true},
+		{name: "a take profit reported first", stopType: order.TakeProfitMarket, stopAmount: 4, stopFirst: true},
+		{name: "a trailing stop reported first", stopType: order.TrailingStop, stopAmount: 4, stopFirst: true},
+	} {
+		t.Run("a stop and the order it placed close one position, "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			pc := SetupPositionController()
+			entry := order.Detail{Exchange: testExchange, Date: time.Now(), Pair: currency.NewBTCUSDT(), AssetType: asset.Futures, Side: order.Long, OrderID: "900", Type: order.Limit, Status: order.Filled, Price: 100, Amount: 4, ExecutedAmount: 4}
+			stop := entry
+			stop.OrderID, stop.Type, stop.Side, stop.Status, stop.Price, stop.Amount, stop.ExecutedAmount = "algo-7", tc.stopType, order.Short, order.New, 0, tc.stopAmount, 0
+			finished := stop
+			finished.TriggeredOrderID, finished.Status, finished.ExecutedAmount = "901", order.Closed, 4
+			placed := entry
+			placed.OrderID, placed.Type, placed.Side = "901", order.Market, order.Short
+			require.NoError(t, pc.TrackNewOrder(&entry), "TrackNewOrder must not error for the order that opens the position")
+			require.NoError(t, pc.TrackNewOrder(&stop), "TrackNewOrder must not error for the resting stop")
+			positions, err := pc.GetPositionsForExchange(testExchange, asset.Futures, currency.NewBTCUSDT())
+			require.NoError(t, err, "GetPositionsForExchange must not error")
+			require.Len(t, positions, 1, "the resting stop must open no position")
+			assert.Equal(t, order.Open, positions[0].Status, "the resting stop should leave the position open")
+			assert.Equal(t, "4", positions[0].LatestSize.String(), "the resting stop should leave the position's size")
+			assert.Len(t, positions[0].Orders, 1, "the resting stop should not count among the position's orders")
+
+			reports := []*order.Detail{&placed, &finished}
+			if tc.stopFirst {
+				slices.Reverse(reports)
+			}
+			for _, d := range reports {
+				require.NoError(t, pc.TrackNewOrder(d), "TrackNewOrder must not error once the stop executes")
+				positions, err = pc.GetPositionsForExchange(testExchange, asset.Futures, currency.NewBTCUSDT())
+				require.NoError(t, err, "GetPositionsForExchange must not error")
+				require.Len(t, positions, 1, "the stop's executions must count once")
+				assert.Equal(t, order.Closed, positions[0].Status, "the stop's executions should close the position")
+			}
+			assert.Equal(t, "algo-7", finished.OrderID, "the caller's order should keep its ID")
+			assert.Equal(t, tc.stopAmount, finished.Amount, "the caller's order should keep its amount")
+		})
+	}
+
+	t.Run("a stop that executed in part closes that part of a position", func(t *testing.T) {
+		t.Parallel()
+		pc := SetupPositionController()
+		entry := order.Detail{Exchange: testExchange, Date: time.Now(), Pair: currency.NewBTCUSDT(), AssetType: asset.Futures, Side: order.Long, OrderID: "900", Type: order.Limit, Status: order.Filled, Price: 100, Amount: 4, ExecutedAmount: 4}
+		stop := entry
+		stop.OrderID, stop.TriggeredOrderID, stop.Type, stop.Side, stop.Status, stop.ExecutedAmount = "algo-7", "901", order.StopMarket, order.Short, order.Closed, 1
+		require.NoError(t, pc.TrackNewOrder(&entry), "TrackNewOrder must not error for the order that opens the position")
+		require.NoError(t, pc.TrackNewOrder(&stop), "TrackNewOrder must not error for the stop")
+		positions, err := pc.GetPositionsForExchange(testExchange, asset.Futures, currency.NewBTCUSDT())
+		require.NoError(t, err, "GetPositionsForExchange must not error")
+		require.Len(t, positions, 1, "the stop must open no position")
+		assert.Equal(t, order.Open, positions[0].Status, "the position should stay open")
+		assert.Equal(t, "3", positions[0].LatestSize.String(), "the position should lose what the stop executed")
+	})
 }
 
 func TestGetLatestPNLSnapshot(t *testing.T) {
@@ -1298,5 +1426,33 @@ func TestCheckTrackerPrerequisitesLowerExchange(t *testing.T) {
 
 	if lowerExch != "im uppercase" {
 		t.Error("expected lowercase")
+	}
+}
+
+func TestCheckOrderTrackable(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		d    order.Detail
+		err  error
+		text string
+	}{
+		{name: "complete short", d: order.Detail{Side: order.Short, OrderID: "900", Date: time.Now()}},
+		{name: "complete buy", d: order.Detail{Side: order.Buy, OrderID: "900", Date: time.Now()}},
+		{name: "complete sell", d: order.Detail{Side: order.Sell, OrderID: "900", Date: time.Now()}},
+		{name: "without a side, an exchange order ID or a date", d: order.Detail{ClientOrderID: "900"}, err: order.ErrSideIsInvalid},
+		{name: "without an exchange order ID or a date", d: order.Detail{Side: order.Short, ClientOrderID: "900"}, err: order.ErrOrderIDNotSet},
+		{name: "buy without an exchange order ID", d: order.Detail{Side: order.Buy, Date: time.Now()}, err: order.ErrOrderIDNotSet},
+		{name: "without an exchange order ID of its own", d: order.Detail{Side: order.Short, TriggeredOrderID: "901", Date: time.Now()}, err: order.ErrOrderIDNotSet},
+		{name: "without a date", d: order.Detail{Exchange: testExchange, AssetType: asset.Futures, Pair: currency.NewBTCUSDT(), Side: order.Short, OrderID: "900", ClientOrderID: "client-900", LastUpdated: time.Now()}, err: errTimeUnset, text: "for " + testExchange + " futures BTCUSDT order ID: 900 unset"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			err := checkOrderTrackable(&tc.d)
+			require.ErrorIs(t, err, tc.err, "checkOrderTrackable must name the first thing the order lacks")
+			if tc.text != "" {
+				assert.ErrorContains(t, err, tc.text, "checkOrderTrackable should name the order by its exchange, asset, pair and exchange order ID")
+			}
+		})
 	}
 }

@@ -595,8 +595,8 @@ func (m *OrderManager) GetOrdersFiltered(f *order.Filter) ([]order.Detail, error
 	return m.orderStore.getFilteredOrders(f)
 }
 
-// GetOrdersActive returns a snapshot of all orders in the order store
-// that have a status that indicates it's currently tradable
+// GetOrdersActive returns a snapshot of the orders in the order store that match the filter and are open or have an
+// unknown status
 func (m *OrderManager) GetOrdersActive(f *order.Filter) ([]order.Detail, error) {
 	if m == nil {
 		return nil, fmt.Errorf("order manager %w", ErrNilSubsystem)
@@ -621,8 +621,11 @@ func (m *OrderManager) processSubmittedOrder(newOrderResp *order.SubmitResponse)
 	}
 
 	if err := m.orderStore.add(detail.CopyToPointer()); errors.Is(err, ErrOrdersAlreadyExists) {
-		// Streamed by ws before we got here. Details from ws supersede since they are more recent.
-		detail = m.orderStore.getByDetail(detail)
+		// Streamed by ws before we got here. Details from ws supersede since they are more recent, but an update need not
+		// carry what was submitted, so that is filled in where the stream left it unset
+		if stored := m.orderStore.fillSubmitted(detail); stored != nil {
+			detail = stored
+		}
 	} else if err != nil {
 		// Non-fatal error: Unable to store order, but error does not need to be returned to caller
 		log.Errorf(log.OrderMgr, "Unable to add %v order %v to orderStore: %s", detail.Exchange, detail.OrderID, err)
@@ -1027,6 +1030,14 @@ func (s *store) modifyExisting(id string, mod *order.ModifyResponse) error {
 		if r[x].OrderID != id {
 			continue
 		}
+		if r[x].Status.IsInactive() {
+			if mod.OrderID == "" || mod.OrderID == id {
+				// A stream can report the order's end before the modification's reply comes, which is then out of date
+				return nil
+			}
+			// The new ID names the order that replaced this one, whose status is unknown when the reply gives none
+			r[x].Status = order.UnknownStatus
+		}
 		r[x].UpdateOrderFromModifyResponse(mod)
 		if !r[x].AssetType.IsFutures() {
 			return nil
@@ -1103,6 +1114,65 @@ func (s *store) getByDetail(det *order.Detail) *order.Detail {
 	return nil
 }
 
+// fillSubmitted returns a copy of the stored order with det's exchange and ID, or nil when there is none, having filled
+// in the submitted values it lacks, as an order list's updates carry no side, amounts or prices. The stored order's
+// status, fills and times stand, since an update streamed before the submission returned is as new. Only an order of
+// det's asset and pair is filled in: venues number some orders alike, such as Binance's spot order lists and
+// derivatives orders, while a stream can label the submitted order with another asset, as Bitfinex's can a margin one,
+// so an order that differs is returned as it is stored
+func (s *store) fillSubmitted(det *order.Detail) *order.Detail {
+	if det == nil {
+		return nil
+	}
+	s.m.Lock()
+	defer s.m.Unlock()
+	orders := s.Orders[strings.ToLower(det.Exchange)]
+	for i, stored := range orders {
+		if stored.OrderID != det.OrderID {
+			continue
+		}
+		if stored.AssetType != det.AssetType || !stored.Pair.Equal(det.Pair) {
+			return stored.CopyToPointer()
+		}
+		// The stored order can be the one a websocket handler added and still reads, so the submitted values go into a
+		// copy that takes its place
+		o := stored.CopyToPointer()
+		if o.Side == order.UnknownSide {
+			o.Side = det.Side
+		}
+		if o.Type == order.UnknownType {
+			o.Type = det.Type
+		}
+		if o.TimeInForce == order.UnknownTIF {
+			o.TimeInForce = det.TimeInForce
+		}
+		if o.Price == 0 {
+			o.Price = det.Price
+		}
+		if o.Amount == 0 {
+			o.Amount = det.Amount
+		}
+		if o.QuoteAmount == 0 {
+			o.QuoteAmount = det.QuoteAmount
+		}
+		if o.TriggerPrice == 0 {
+			o.TriggerPrice = det.TriggerPrice
+		}
+		if o.Leverage == 0 {
+			o.Leverage = det.Leverage
+		}
+		if o.ClientOrderID == "" {
+			o.ClientOrderID = det.ClientOrderID
+		}
+		if o.ClientID == "" {
+			o.ClientID = det.ClientID
+		}
+		orders[i] = o
+		return o.CopyToPointer()
+	}
+	return nil
+}
+
 // add adds an order to the orderStore for tracking the lifecycle
 func (s *store) add(det *order.Detail) error {
 	if det == nil {
@@ -1165,7 +1235,7 @@ func (s *store) getFilteredOrders(f *order.Filter) ([]order.Detail, error) {
 	return os, nil
 }
 
-// getActiveOrders returns copy of the orders that are active
+// getActiveOrders returns copies of the orders that match the filter and are open or have an unknown status
 func (s *store) getActiveOrders(f *order.Filter) []order.Detail {
 	s.m.RLock()
 	defer s.m.RUnlock()
@@ -1175,7 +1245,7 @@ func (s *store) getActiveOrders(f *order.Filter) []order.Detail {
 	case f == nil:
 		for _, e := range s.Orders {
 			for i := range e {
-				if e[i].Status != order.UnknownStatus && !e[i].IsActive() {
+				if e[i].Status != order.UnknownStatus && !isOpen(e[i]) {
 					continue
 				}
 				orders = append(orders, e[i].Copy())
@@ -1185,7 +1255,7 @@ func (s *store) getActiveOrders(f *order.Filter) []order.Detail {
 		// optimisation if Exchange is filtered
 		if e, ok := s.Orders[strings.ToLower(f.Exchange)]; ok {
 			for i := range e {
-				if e[i].Status != order.UnknownStatus && (!e[i].IsActive() || !e[i].MatchFilter(f)) {
+				if !e[i].MatchFilter(f) || (e[i].Status != order.UnknownStatus && !isOpen(e[i])) {
 					continue
 				}
 				orders = append(orders, e[i].Copy())
@@ -1194,7 +1264,7 @@ func (s *store) getActiveOrders(f *order.Filter) []order.Detail {
 	default:
 		for _, e := range s.Orders {
 			for i := range e {
-				if e[i].Status != order.UnknownStatus && (!e[i].IsActive() || !e[i].MatchFilter(f)) {
+				if !e[i].MatchFilter(f) || (e[i].Status != order.UnknownStatus && !isOpen(e[i])) {
 					continue
 				}
 				orders = append(orders, e[i].Copy())
@@ -1203,4 +1273,11 @@ func (s *store) getActiveOrders(f *order.Filter) []order.Detail {
 	}
 
 	return orders
+}
+
+// isOpen returns whether an order can still change on its exchange. A futures stop or take profit market order without
+// an amount closes a whole position when it triggers, so its status alone tells
+func isOpen(d *order.Detail) bool {
+	closesPosition := d.Amount == 0 && d.AssetType.IsFutures() && (d.Type == order.StopMarket || d.Type == order.TakeProfitMarket)
+	return d.IsActive() || (closesPosition && d.Status != order.UnknownStatus && !d.Status.IsInactive())
 }
