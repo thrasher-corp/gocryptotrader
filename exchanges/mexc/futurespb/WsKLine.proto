@@ -1,0 +1,29 @@
+syntax = "proto3";
+
+package mexc.futures;
+
+import "QuotationEnums.proto";
+
+option go_package = "github.com/thrasher-corp/gocryptotrader/exchanges/mexc/futurespb";
+option java_multiple_files = true;
+option java_outer_classname = "WsKLineProto";
+option java_package = "com.mxc.quotation.common.data.vo.pb";
+option optimize_for = SPEED;
+
+message WsKLine {
+  string symbol = 1; // Trading pair
+  Interval interval = 2; // Candle interval
+  int64 t = 3; // Trading time in seconds (s), the window's start time (windowStart)
+
+  // Using string to represent BigDecimal values to preserve precision
+  string o = 4; // Opening price, openPrice
+  string c = 5; // Closing price, closePrice
+  string h = 6; // Highest price, highestPrice
+  string l = 7; // Lowest price, lowestPrice
+  string a = 8; // Total traded amount, totalAmount
+  string q = 9; // Total traded quantity, totalQuantity
+  optional string ro = 10; // Real opening price
+  optional string rc = 11; // Real closing price
+  optional string rh = 12; // Real highest price
+  optional string rl = 13; // Real lowest price
+}

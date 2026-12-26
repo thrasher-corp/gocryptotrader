@@ -21,23 +21,43 @@ Join our slack to discuss all things related to GoCryptoTrader! [GoCryptoTrader 
 
 + REST Support
 + Websocket Support
++ Spot and perpetual futures assets; futures pairs are the venue's contract symbols, for example `BTC_USDT` for a USDT margined contract and `BTC_USD` for a coin margined one
++ Futures support for contract details, funding rates, open interest, leverage, positions and position margin
+
+### Futures
+
++ Futures is disabled by default, with no pair enabled: enable the asset, then the pairs wanted. While a futures pair is enabled, a futures websocket connection that cannot be dialled, or drops once every connection is set up, takes spot's connections down with it, as the websocket manager has no optional connections, so spot's order and balance pushes can be missed until every connection is set up again. For a new exchange, `GetDefaultConfig` enables both assets, but no pair
++ Order, order book and trade amounts are in contracts, as the venue counts them; a contract's size is in its details, the `Multiplier` of `GetFuturesContractDetails`
++ Ticker volumes, candle volumes and open interest are restated in currency with each contract's size
++ An order without a margin type is isolated, and an isolated order opening a position without leverage takes the account's leverage for that side of the contract
++ Every order carries the account's position mode, read before it is sent, as the venue takes an order without one as hedge mode and refuses one whose mode differs from the account's
++ A reduce-only order names the position it closes, and takes that position's margin type when it names none; in one-way mode it is also sent reduce-only
++ `GetLatestFundingRates` returns each contract's rate for the current funding period, which the venue settles at the next funding time; its reply has no rate for the period after, so a request for the predicted rate is refused
++ `GetHistoricTrades` is not supported for futures, since the venue serves only the latest trades, which `GetRecentTrades` returns
 
 ### Subscriptions
 
 Default Public Subscriptions:
 
-+ Orderbook for spot
-+ Candles for spot
-+ Ticker for spot
-+ All trades for spot
++ Orderbook for spot and futures
++ Candles for spot and futures
++ Ticker for spot and futures
++ All trades for spot and futures
 
 Default Authenticated Subscriptions:
 
-+ Account Balance events for spot
-+ Order events for spot
-+ Trade fill events for spot
++ Account Balance events for spot and futures
++ Order events for spot and futures
++ Trade fill events for spot and futures
++ Position events for futures
 
 Subscriptions are subject to enabled assets and pairs.
+
+### Testing
+
++ Tests run against recorded mock responses in `testdata/http.json` by default
++ Live tests are enabled with the `mock_test_off` build tag, for example `go test -tags=mock_test_off ./exchanges/mexc/...`
++ Authenticated live tests require credentials in `rest_test.go` or the `MEXC_API_KEY` and `MEXC_API_SECRET` environment variables, and order placement tests also require `canManipulateRealOrders` to be enabled in `rest_test.go`
 
 ## Donations
 

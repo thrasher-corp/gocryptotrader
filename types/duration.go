@@ -70,6 +70,35 @@ func (d DurationMilliseconds) String() string {
 	return time.Duration(d).String()
 }
 
+// DurationMinutes is a time.Duration that JSON carries as a number of minutes, quoted or bare, such as 5 or "1.5".
+// It marshals as a bare number of minutes
+type DurationMinutes time.Duration
+
+// UnmarshalJSON implements json.Unmarshaler
+func (d *DurationMinutes) UnmarshalJSON(data []byte) error {
+	v, err := unmarshalDuration(data, time.Minute)
+	if err != nil {
+		return err
+	}
+	*d = DurationMinutes(v)
+	return nil
+}
+
+// MarshalJSON implements json.Marshaler
+func (d DurationMinutes) MarshalJSON() ([]byte, error) {
+	return formatDuration(time.Duration(d), time.Minute), nil
+}
+
+// Duration returns the underlying time.Duration
+func (d DurationMinutes) Duration() time.Duration {
+	return time.Duration(d)
+}
+
+// String returns the duration in time.Duration's format, such as 5m0s
+func (d DurationMinutes) String() string {
+	return time.Duration(d).String()
+}
+
 // unmarshalDuration reads a JSON number of units, quoted or bare, as a time.Duration, exactly and dropping any fraction
 // of a nanosecond as time.ParseDuration does. null and an empty string read as zero, as they do for Number
 func unmarshalDuration(data []byte, unit time.Duration) (time.Duration, error) {
@@ -98,7 +127,8 @@ func unmarshalDuration(data []byte, unit time.Duration) (time.Duration, error) {
 
 // parseDuration reads s, a decimal number with an optional sign, decimal point and exponent, as a number of units.
 // It shifts the digits rather than computing a power of ten, so the result is exact and an exponent of any size is
-// cheap. The unit must be a power of ten nanoseconds
+// cheap. The unit must be a power of ten nanoseconds, or one times a small multiplier, as a minute is six times ten to
+// the tenth
 func parseDuration(s string, unit time.Duration) (time.Duration, error) {
 	rest := s
 	negative := rest[0] == '-'
@@ -106,7 +136,8 @@ func parseDuration(s string, unit time.Duration) (time.Duration, error) {
 		rest = rest[1:]
 	}
 	var digits []byte // Significant digits, without leading zeros
-	exponent := int64(len(strconv.FormatInt(int64(unit), 10)) - 1)
+	multiplier, places := splitUnit(unit)
+	exponent := int64(places)
 	seenDigit, seenPoint := false, false
 	i := 0
 	for ; i < len(rest); i++ {
@@ -154,6 +185,9 @@ func parseDuration(s string, unit time.Duration) (time.Duration, error) {
 		}
 		exponent += e
 	}
+	if multiplier != 1 {
+		digits = multiplyDigits(digits, multiplier)
+	}
 	// The digits that end up before the decimal point once in nanoseconds; the rest are the fraction dropped
 	whole := int64(len(digits)) + exponent
 	if len(digits) == 0 || whole <= 0 {
@@ -177,7 +211,10 @@ func parseDuration(s string, unit time.Duration) (time.Duration, error) {
 	return time.Duration(ns), nil
 }
 
-// formatDuration writes d as a bare JSON number of units, exactly to the nanosecond
+// formatDuration writes d as a bare JSON number of units in decimal notation, with the fewest decimal places that read
+// back as d. That is exact for a unit that is a power of ten nanoseconds; a fraction of another unit can need more
+// digits than any decimal has, as a third of a minute does, so it is rounded away from zero by less than the
+// nanosecond that reading it back drops
 func formatDuration(d, unit time.Duration) []byte {
 	whole, fraction := d/unit, d%unit
 	if fraction == 0 {
@@ -189,9 +226,47 @@ func formatDuration(d, unit time.Duration) []byte {
 		b = append(b, '-')
 		whole, fraction = -whole, -fraction
 	}
-	b = strconv.AppendInt(b, int64(whole), 10)
-	digits := len(strconv.FormatInt(int64(unit), 10)) - 1
-	padded := strconv.FormatInt(int64(fraction), 10)
-	padded = strings.Repeat("0", digits-len(padded)) + padded
-	return append(append(b, '.'), strings.TrimRight(padded, "0")...)
+	b = append(strconv.AppendInt(b, int64(whole), 10), '.')
+	multiplier, places := splitUnit(unit)
+	exact, remainder := int64(fraction)/multiplier, int64(fraction)%multiplier
+	padded := strconv.FormatInt(exact, 10)
+	padded = strings.Repeat("0", places-len(padded)) + padded
+	if remainder == 0 {
+		return append(b, strings.TrimRight(padded, "0")...)
+	}
+	b = append(b, padded...)
+	// The remainder, in units of the multiplier, takes the fewest further digits that round it up by less than a
+	// nanosecond
+	for extra, scale := 1, int64(10); ; extra, scale = extra+1, scale*10 {
+		if n := (remainder*scale + multiplier - 1) / multiplier; n*multiplier < (remainder+1)*scale {
+			rounded := strconv.FormatInt(n, 10)
+			return append(append(b, strings.Repeat("0", extra-len(rounded))...), rounded...)
+		}
+	}
+}
+
+// splitUnit returns a unit as a multiplier of a power of ten nanoseconds, and that power: a second is 1 and 9, a minute
+// 6 and 10
+func splitUnit(unit time.Duration) (multiplier int64, places int) {
+	multiplier = int64(unit)
+	for multiplier%10 == 0 {
+		multiplier /= 10
+		places++
+	}
+	return multiplier, places
+}
+
+// multiplyDigits returns the decimal digits of a number, given as digits without leading zeros, times multiplier
+func multiplyDigits(digits []byte, multiplier int64) []byte {
+	product := make([]byte, len(digits))
+	var carry int64
+	for i := len(digits) - 1; i >= 0; i-- {
+		v := int64(digits[i]-'0')*multiplier + carry
+		product[i] = byte('0' + v%10)
+		carry = v / 10
+	}
+	if carry == 0 {
+		return product
+	}
+	return append(strconv.AppendInt(nil, carry, 10), product...)
 }

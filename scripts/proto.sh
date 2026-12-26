@@ -23,7 +23,7 @@ trap 'rm -rf "$work"' EXIT
 GOBIN="$work/bin" go install tool
 export PATH="$work/bin:$PATH"
 
-dirs=(gctrpc backtester/btrpc)
+dirs=(gctrpc backtester/btrpc exchanges/mexc/futurespb)
 generated=(-name '*.pb.go' -o -name '*.pb.gw.go' -o -name '*.swagger.json')
 
 for dir in "${dirs[@]}"; do

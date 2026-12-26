@@ -42,6 +42,9 @@ const (
 	NumberCharacters = "0123456789"
 )
 
+// symbolDelimiterRemover strips the underscore, hyphen and slash delimiters APIs write between a symbol's parts
+var symbolDelimiterRemover = strings.NewReplacer("_", "", "-", "", "/", "")
+
 // emailRX represents email address matching pattern
 var emailRX = regexp.MustCompile("^[a-zA-Z0-9.!#$%&'*+\\/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$")
 
@@ -204,6 +207,12 @@ func StringSliceContainsInsensitive(haystack []string, needle string) bool {
 	return slices.ContainsFunc(haystack, func(s string) bool {
 		return strings.Contains(strings.ToUpper(s), needleUpper)
 	})
+}
+
+// EqualFoldIgnoringDelimiters reports whether two symbols match ignoring case, surrounding spaces and any underscore,
+// hyphen or slash, such as BTC_USDT and btc-usdt
+func EqualFoldIgnoringDelimiters(a, b string) bool {
+	return strings.EqualFold(symbolDelimiterRemover.Replace(strings.TrimSpace(a)), symbolDelimiterRemover.Replace(strings.TrimSpace(b)))
 }
 
 // IsEnabled takes in a boolean param and returns a string if it is enabled
@@ -649,6 +658,29 @@ func UnixNanoParam(t time.Time) (uint64, error) {
 		return 0, fmt.Errorf("%w: %s", ErrTimeTooLate, t)
 	}
 	return uint64(t.UnixNano()), nil
+}
+
+// SetTimeWindowParams checks a request's optional start and end times and sets each under its param name, converted by
+// toParam, such as UnixMilliParam. The zero time is left unset, and a window it refuses sets neither
+func SetTimeWindowParams(params url.Values, startName string, start time.Time, endName string, end time.Time, toParam func(time.Time) (uint64, error)) error {
+	if err := StartEndTimeCheckSkipZero(start, end); err != nil {
+		return err
+	}
+	startParam, err := toParam(start)
+	if err != nil {
+		return err
+	}
+	endParam, err := toParam(end)
+	if err != nil {
+		return err
+	}
+	if !start.IsZero() {
+		params.Set(startName, strconv.FormatUint(startParam, 10))
+	}
+	if !end.IsZero() {
+		params.Set(endName, strconv.FormatUint(endParam, 10))
+	}
+	return nil
 }
 
 // GenerateRandomString generates a random string provided a length and list of Character types { SmallLetters, CapitalLetters, NumberCharacters}.

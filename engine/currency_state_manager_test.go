@@ -3,11 +3,13 @@ package engine
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
@@ -55,14 +57,22 @@ func (f *fakeExchangeManagerino) GetExchangeByName(_ string) (exchange.IBotExcha
 
 type fakerino struct {
 	exchange.IBotExchange
-	errorMe                bool
-	GetAvailablePairsError bool
-	GetBaseError           bool
+	errorMe          bool
+	reportedStates   asset.Item // the asset the exchange reports states of its own for, with BTC suspended
+	unreadableStates asset.Item // the asset whose own states cannot be read
+	unreadablePairs  asset.Item // the asset whose available pairs cannot be read
+	base             *exchange.Base
 }
 
-func (f *fakerino) UpdateCurrencyStates(_ context.Context, _ asset.Item) error {
+func (f *fakerino) UpdateCurrencyStates(_ context.Context, a asset.Item) error {
+	switch a {
+	case f.reportedStates:
+		return f.base.States.Update(currency.BTC, a, currencystate.Options{Trade: new(false)})
+	case f.unreadableStates:
+		return errExchange
+	}
 	if f.errorMe {
-		return common.ErrNotYetImplemented
+		return fmt.Errorf("%w %v", common.ErrNotYetImplemented, a) // Wrapped, as HTX returns it for its futures
 	}
 	return nil
 }
@@ -112,18 +122,18 @@ func (f *fakerino) CanTradePair(_ currency.Pair, _ asset.Item) error {
 	return nil
 }
 
-func (f *fakerino) GetAvailablePairs(_ asset.Item) (currency.Pairs, error) {
-	if f.GetAvailablePairsError {
+func (f *fakerino) GetAvailablePairs(a asset.Item) (currency.Pairs, error) {
+	switch a {
+	case f.unreadablePairs:
 		return nil, errExchange
+	case asset.MarginFunding:
+		return currency.Pairs{currency.NewPair(currency.BTC, currency.EMPTYCODE)}, nil
 	}
 	return currency.Pairs{currency.NewBTCUSD()}, nil
 }
 
 func (f *fakerino) GetBase() *exchange.Base {
-	if f.GetBaseError {
-		return nil
-	}
-	return &exchange.Base{States: currencystate.NewCurrencyStates()}
+	return f.base
 }
 
 func startedCurrencyStateManager(em iExchangeManager) *CurrencyStateManager {
@@ -245,11 +255,51 @@ func TestCanTradePairRPC(t *testing.T) {
 	require.NoError(t, err)
 }
 
-func TestUpdate(t *testing.T) {
-	man := &CurrencyStateManager{}
-	var wg sync.WaitGroup
-	wg.Add(3)
-	man.update(t.Context(), &fakerino{errorMe: true, GetAvailablePairsError: true}, &wg, asset.Items{asset.Spot})
-	man.update(t.Context(), &fakerino{errorMe: true, GetBaseError: true}, &wg, asset.Items{asset.Spot})
-	man.update(t.Context(), &fakerino{errorMe: true}, &wg, asset.Items{asset.Spot})
+func TestCurrencyStateManagerUpdate(t *testing.T) {
+	t.Parallel()
+	open := currencystate.Options{Withdraw: new(true), Deposit: new(true), Trade: new(true)}
+	suspended := currencystate.Options{Withdraw: new(true), Deposit: new(true), Trade: new(false)}
+	for _, tc := range []struct {
+		name             string
+		reportedStates   asset.Item
+		unreadableStates asset.Item
+		unreadablePairs  asset.Item
+		suspendedBefore  asset.Item // the asset that has BTC suspended before the refresh
+		withoutBase      bool
+		assets           asset.Items
+		want             map[string]currencystate.Options // the state of each currency that has one, by asset and code
+	}{
+		{name: "one asset", assets: asset.Items{asset.Spot}, want: map[string]currencystate.Options{"spot btc": open, "spot usd": open}},
+		{name: "every asset", assets: asset.Items{asset.Spot, asset.Futures}, want: map[string]currencystate.Options{"spot btc": open, "spot usd": open, "futures btc": open, "futures usd": open}},
+		{name: "an asset with a state from before", suspendedBefore: asset.Spot, assets: asset.Items{asset.Spot}, want: map[string]currencystate.Options{"spot btc": open, "spot usd": open}},
+		{name: "an asset with reported states after one without", reportedStates: asset.Spot, assets: asset.Items{asset.Futures, asset.Spot}, want: map[string]currencystate.Options{"spot btc": suspended, "futures btc": open, "futures usd": open}},
+		{name: "an asset after one with reported states", reportedStates: asset.Spot, assets: asset.Items{asset.Spot, asset.Futures}, want: map[string]currencystate.Options{"spot btc": suspended, "futures btc": open, "futures usd": open}},
+		{name: "an asset after one whose own states cannot be read", unreadableStates: asset.Spot, assets: asset.Items{asset.Spot, asset.Futures}, want: map[string]currencystate.Options{"futures btc": open, "futures usd": open}},
+		{name: "an asset whose pairs have no quote", assets: asset.Items{asset.MarginFunding}, want: map[string]currencystate.Options{"marginfunding btc": open}},
+		{name: "an asset whose pairs cannot be read", unreadablePairs: asset.Spot, assets: asset.Items{asset.Spot}, want: map[string]currencystate.Options{}},
+		{name: "an asset after one whose pairs cannot be read", unreadablePairs: asset.Spot, assets: asset.Items{asset.Spot, asset.Futures}, want: map[string]currencystate.Options{"futures btc": open, "futures usd": open}},
+		{name: "an exchange without a base", withoutBase: true, assets: asset.Items{asset.Spot}, want: map[string]currencystate.Options{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			states := currencystate.NewCurrencyStates()
+			if tc.suspendedBefore != asset.Empty {
+				require.NoError(t, states.Update(currency.BTC, tc.suspendedBefore, suspended), "Update must not error")
+			}
+			exch := &fakerino{errorMe: true, reportedStates: tc.reportedStates, unreadableStates: tc.unreadableStates, unreadablePairs: tc.unreadablePairs}
+			if !tc.withoutBase {
+				exch.base = &exchange.Base{States: states}
+			}
+			var wg sync.WaitGroup
+			wg.Add(1)
+			new(CurrencyStateManager).update(t.Context(), exch, &wg, tc.assets)
+			snapshots, err := states.GetCurrencyStateSnapshot()
+			require.NoError(t, err, "GetCurrencyStateSnapshot must not error")
+			got := make(map[string]currencystate.Options, len(snapshots))
+			for i := range snapshots {
+				got[snapshots[i].Asset.String()+" "+snapshots[i].Code.String()] = snapshots[i].Options
+			}
+			assert.Equal(t, tc.want, got, "update should give each asset whose pairs can be read its states")
+		})
+	}
 }

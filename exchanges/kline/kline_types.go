@@ -14,6 +14,7 @@ const (
 	Raw                            = Interval(-1)
 	TenMilliseconds                = Interval(10 * time.Millisecond)
 	TwentyMilliseconds             = 2 * TenMilliseconds
+	FiftyMilliseconds              = 5 * TenMilliseconds
 	HundredMilliseconds            = Interval(100 * time.Millisecond)
 	TwoHundredAndFiftyMilliseconds = Interval(250 * time.Millisecond)
 	ThousandMilliseconds           = 10 * HundredMilliseconds

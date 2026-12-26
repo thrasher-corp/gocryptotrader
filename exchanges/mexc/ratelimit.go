@@ -13,6 +13,11 @@ const (
 	oneSecondInterval   = time.Second
 )
 
+// futuresWindowMargin lengthens the window each futures budget is spread over. Two requests let through a window apart
+// can be sent less than a window apart, as when the first waits for its connection, and at the documented pace itself
+// MEXC refuses some of those with code 510
+const futuresWindowMargin = 200 * time.Millisecond
+
 const (
 	systemTimeEPL request.EndpointLimit = iota
 	defaultSymbolsEPL
@@ -22,8 +27,8 @@ const (
 	aggregatedTradesEPL
 	candlestickEPL
 	currentAveragePriceEPL
-	symbolTickerPriceChangeStatEPL
-	symbolsTickerPriceChangeStatEPL
+	symbolTickerPriceChangeStatisticsEPL
+	symbolsTickerPriceChangeStatisticsEPL
 	symbolPriceTickerEPL
 	symbolsPriceTickerEPL
 	symbolOrderbookTickerEPL
@@ -38,6 +43,7 @@ const (
 	getKYCStatusEPL
 	selfSymbolsEPL
 	newOrderEPL
+	testNewOrderEPL
 	createBatchOrdersEPL
 	cancelTradeOrderEPL
 	cancelAllOpenOrdersBySymbolEPL
@@ -89,6 +95,90 @@ const (
 	deleteSelfTradePreventionGroupUIDsEPL
 	listenKeyEPL
 	brokerEPL
+
+	futuresServerTimeEPL
+	futuresContractsEPL
+	futuresTransferableCurrenciesEPL
+	futuresOrderbookEPL
+	futuresDepthSnapshotsEPL
+	futuresIndexPriceEPL
+	futuresFairPriceEPL
+	futuresFundingRateEPL
+	futuresCandlesEPL
+	futuresIndexPriceCandlesEPL
+	futuresFairPriceCandlesEPL
+	futuresRecentTradesEPL
+	futuresTickersEPL
+	futuresInsuranceFundEPL
+	futuresInsuranceFundHistoryEPL
+	futuresFundingRateHistoryEPL
+
+	futuresAccountAssetsEPL
+	futuresAccountAssetEPL
+	futuresTransferRecordsEPL
+	futuresProfitRateEPL
+	futuresFeeDeductionConfigsEPL
+	futuresDiscountConfigsEPL
+	futuresFeeDeductionDetailsEPL
+	futuresDiscountTypeEPL
+	futuresFeeStatisticsEPL
+	futuresHistoricalPositionsEPL
+	futuresOpenPositionsEPL
+	futuresFundingFeesEPL
+	futuresRiskLimitsEPL
+	futuresFeeDetailsEPL
+	futuresChangeMarginEPL
+	futuresAutoAddMarginEPL
+	futuresLeverageEPL
+	futuresSubAccountLeverageEPL
+	futuresChangeLeverageEPL
+	futuresPositionModeEPL
+	futuresSubAccountPositionModeEPL
+	futuresChangePositionModeEPL
+	futuresMultiAssetModeEPL
+	futuresSelfTradePreventionGroupsEPL
+	futuresSelfTradePreventionGroupEPL
+	futuresCreateSelfTradePreventionGroupEPL
+	futuresUpdateSelfTradePreventionGroupEPL
+	futuresDeleteSelfTradePreventionGroupEPL
+
+	futuresPlaceOrderEPL
+	futuresBatchPlaceOrdersEPL
+	futuresChaseOrderEPL
+	futuresModifyOrderEPL
+	futuresCancelOrdersEPL
+	futuresBatchCancelByExternalIDEPL
+	futuresCancelByExternalIDEPL
+	futuresCancelAllOrdersEPL
+	futuresReversePositionEPL
+	futuresCloseAllPositionsEPL
+	futuresOpenOrderCountsEPL
+	futuresOrderByExternalIDEPL
+	futuresOrderEPL
+	futuresOrdersByIDEPL
+	futuresOrdersByExternalIDEPL
+	futuresOpenOrdersEPL
+	futuresOrderHistoryEPL
+	futuresOrderDealsEPL
+	futuresOrderDealDetailsEPL
+	futuresClosedOrdersEPL
+	futuresPlanOrdersEPL
+	futuresPlacePlanOrderEPL
+	futuresModifyPlanOrderEPL
+	futuresCancelPlanOrdersEPL
+	futuresCancelAllPlanOrdersEPL
+	futuresPlaceTakeProfitStopLossEPL
+	futuresCancelTakeProfitStopLossEPL
+	futuresCancelAllTakeProfitStopLossEPL
+	futuresModifyLimitOrderTakeProfitStopLossEPL
+	futuresModifyTakeProfitStopLossEPL
+	futuresModifyPlanOrderTakeProfitStopLossEPL
+	futuresTakeProfitStopLossOrdersEPL
+	futuresOpenTakeProfitStopLossOrdersEPL
+	futuresPlaceTrailingOrderEPL
+	futuresCancelTrailingOrderEPL
+	futuresModifyTrailingOrderEPL
+	futuresTrailingOrdersEPL
 )
 
 // rateLimits holds the endpoint limits. The venue's budgets are per IP address and per account, not per
@@ -102,6 +192,9 @@ var rateLimits = func() request.RateLimitDefinitions {
 	orderRate := request.NewRateLimit(oneSecondInterval, 12)
 	// Announcements are limited on their own at 5 requests per 2 seconds, outside the weighted pool.
 	announcementsRate := request.NewRateLimit(twoSecondsInterval, 5)
+	futuresLimit := func(window time.Duration, requests int) *request.RateLimiterWithWeight {
+		return request.NewRateLimitWithWeight(window+futuresWindowMargin, requests, 1)
+	}
 
 	return request.RateLimitDefinitions{
 		systemTimeEPL:          request.GetRateLimiterWithWeight(ipModeRate, 1),
@@ -114,8 +207,8 @@ var rateLimits = func() request.RateLimitDefinitions {
 		currentAveragePriceEPL: request.GetRateLimiterWithWeight(ipModeRate, 1),
 
 		// The 24hr ticker costs 25 whether one symbol or the whole catalogue is requested.
-		symbolTickerPriceChangeStatEPL:  request.GetRateLimiterWithWeight(ipModeRate, 25),
-		symbolsTickerPriceChangeStatEPL: request.GetRateLimiterWithWeight(ipModeRate, 25),
+		symbolTickerPriceChangeStatisticsEPL:  request.GetRateLimiterWithWeight(ipModeRate, 25),
+		symbolsTickerPriceChangeStatisticsEPL: request.GetRateLimiterWithWeight(ipModeRate, 25),
 
 		symbolPriceTickerEPL:               request.GetRateLimiterWithWeight(ipModeRate, 10),
 		symbolsPriceTickerEPL:              request.GetRateLimiterWithWeight(ipModeRate, 10),
@@ -131,6 +224,7 @@ var rateLimits = func() request.RateLimitDefinitions {
 		getKYCStatusEPL:                    request.GetRateLimiterWithWeight(ipModeRate, 1),
 		selfSymbolsEPL:                     request.GetRateLimiterWithWeight(ipModeRate, 1),
 		newOrderEPL:                        request.GetRateLimiterWithWeight(orderRate, 1),
+		testNewOrderEPL:                    request.GetRateLimiterWithWeight(ipModeRate, 1), // only validated, so outside the order budget
 		createBatchOrdersEPL:               request.GetRateLimiterWithWeight(orderRate, 1),
 		cancelTradeOrderEPL:                request.GetRateLimiterWithWeight(orderRate, 1),
 		cancelAllOpenOrdersBySymbolEPL:     request.GetRateLimiterWithWeight(orderRate, 1),
@@ -189,5 +283,90 @@ var rateLimits = func() request.RateLimitDefinitions {
 		// The broker endpoints share one limit; their weight is undocumented, so they are charged at 1
 		// on the IP pool.
 		brokerEPL: request.GetRateLimiterWithWeight(ipModeRate, 1),
+
+		// The futures API documents a budget for each endpoint on its own, rather than a shared weighted pool
+		futuresServerTimeEPL:             futuresLimit(twoSecondsInterval, 20),
+		futuresContractsEPL:              futuresLimit(twoSecondsInterval, 10),
+		futuresTransferableCurrenciesEPL: futuresLimit(twoSecondsInterval, 20),
+		futuresOrderbookEPL:              futuresLimit(twoSecondsInterval, 10),
+		futuresDepthSnapshotsEPL:         futuresLimit(twoSecondsInterval, 20),
+		futuresIndexPriceEPL:             futuresLimit(twoSecondsInterval, 20),
+		futuresFairPriceEPL:              futuresLimit(twoSecondsInterval, 20),
+		futuresFundingRateEPL:            futuresLimit(twoSecondsInterval, 20),
+		futuresCandlesEPL:                futuresLimit(twoSecondsInterval, 20),
+		futuresIndexPriceCandlesEPL:      futuresLimit(twoSecondsInterval, 20),
+		futuresFairPriceCandlesEPL:       futuresLimit(twoSecondsInterval, 20),
+		futuresRecentTradesEPL:           futuresLimit(twoSecondsInterval, 20),
+		futuresTickersEPL:                futuresLimit(twoSecondsInterval, 10),
+		futuresInsuranceFundEPL:          futuresLimit(twoSecondsInterval, 20),
+		futuresInsuranceFundHistoryEPL:   futuresLimit(twoSecondsInterval, 20),
+		futuresFundingRateHistoryEPL:     futuresLimit(twoSecondsInterval, 20),
+
+		futuresAccountAssetsEPL:                  futuresLimit(twoSecondsInterval, 20),
+		futuresAccountAssetEPL:                   futuresLimit(twoSecondsInterval, 20),
+		futuresTransferRecordsEPL:                futuresLimit(twoSecondsInterval, 20),
+		futuresProfitRateEPL:                     futuresLimit(twoSecondsInterval, 20),
+		futuresFeeDeductionConfigsEPL:            futuresLimit(twoSecondsInterval, 20),
+		futuresDiscountConfigsEPL:                futuresLimit(twoSecondsInterval, 20),
+		futuresFeeDeductionDetailsEPL:            futuresLimit(twoSecondsInterval, 20),
+		futuresDiscountTypeEPL:                   futuresLimit(twoSecondsInterval, 20),
+		futuresFeeStatisticsEPL:                  futuresLimit(twoSecondsInterval, 20),
+		futuresHistoricalPositionsEPL:            futuresLimit(twoSecondsInterval, 20),
+		futuresOpenPositionsEPL:                  futuresLimit(twoSecondsInterval, 20),
+		futuresFundingFeesEPL:                    futuresLimit(twoSecondsInterval, 20),
+		futuresRiskLimitsEPL:                     futuresLimit(twoSecondsInterval, 20),
+		futuresFeeDetailsEPL:                     futuresLimit(twoSecondsInterval, 20),
+		futuresChangeMarginEPL:                   futuresLimit(twoSecondsInterval, 20),
+		futuresAutoAddMarginEPL:                  futuresLimit(twoSecondsInterval, 20),
+		futuresLeverageEPL:                       futuresLimit(twoSecondsInterval, 20),
+		futuresSubAccountLeverageEPL:             futuresLimit(twoSecondsInterval, 20),
+		futuresChangeLeverageEPL:                 futuresLimit(tenSecondsInterval, 10),
+		futuresPositionModeEPL:                   futuresLimit(twoSecondsInterval, 20),
+		futuresSubAccountPositionModeEPL:         futuresLimit(twoSecondsInterval, 20),
+		futuresChangePositionModeEPL:             futuresLimit(twoSecondsInterval, 20),
+		futuresMultiAssetModeEPL:                 futuresLimit(twoSecondsInterval, 20),
+		futuresSelfTradePreventionGroupsEPL:      futuresLimit(twoSecondsInterval, 20),
+		futuresSelfTradePreventionGroupEPL:       futuresLimit(twoSecondsInterval, 20),
+		futuresCreateSelfTradePreventionGroupEPL: futuresLimit(twoSecondsInterval, 20),
+		futuresUpdateSelfTradePreventionGroupEPL: futuresLimit(twoSecondsInterval, 20),
+		futuresDeleteSelfTradePreventionGroupEPL: futuresLimit(twoSecondsInterval, 20),
+
+		futuresPlaceOrderEPL:                         futuresLimit(twoSecondsInterval, 4),
+		futuresBatchPlaceOrdersEPL:                   futuresLimit(twoSecondsInterval, 4),
+		futuresChaseOrderEPL:                         futuresLimit(twoSecondsInterval, 4),
+		futuresModifyOrderEPL:                        futuresLimit(twoSecondsInterval, 4),
+		futuresCancelOrdersEPL:                       futuresLimit(twoSecondsInterval, 20),
+		futuresBatchCancelByExternalIDEPL:            futuresLimit(twoSecondsInterval, 20),
+		futuresCancelByExternalIDEPL:                 futuresLimit(twoSecondsInterval, 20),
+		futuresCancelAllOrdersEPL:                    futuresLimit(twoSecondsInterval, 20),
+		futuresReversePositionEPL:                    futuresLimit(twoSecondsInterval, 4),
+		futuresCloseAllPositionsEPL:                  futuresLimit(twoSecondsInterval, 4),
+		futuresOpenOrderCountsEPL:                    futuresLimit(twoSecondsInterval, 20),
+		futuresOrderByExternalIDEPL:                  futuresLimit(twoSecondsInterval, 20),
+		futuresOrderEPL:                              futuresLimit(twoSecondsInterval, 20),
+		futuresOrdersByIDEPL:                         futuresLimit(twoSecondsInterval, 5),
+		futuresOrdersByExternalIDEPL:                 futuresLimit(twoSecondsInterval, 20),
+		futuresOpenOrdersEPL:                         futuresLimit(twoSecondsInterval, 20),
+		futuresOrderHistoryEPL:                       futuresLimit(twoSecondsInterval, 20),
+		futuresOrderDealsEPL:                         futuresLimit(twoSecondsInterval, 20),
+		futuresOrderDealDetailsEPL:                   futuresLimit(twoSecondsInterval, 20),
+		futuresClosedOrdersEPL:                       futuresLimit(twoSecondsInterval, 20),
+		futuresPlanOrdersEPL:                         futuresLimit(twoSecondsInterval, 20),
+		futuresPlacePlanOrderEPL:                     futuresLimit(twoSecondsInterval, 4),
+		futuresModifyPlanOrderEPL:                    futuresLimit(twoSecondsInterval, 4),
+		futuresCancelPlanOrdersEPL:                   futuresLimit(twoSecondsInterval, 20),
+		futuresCancelAllPlanOrdersEPL:                futuresLimit(twoSecondsInterval, 20),
+		futuresPlaceTakeProfitStopLossEPL:            futuresLimit(twoSecondsInterval, 5),
+		futuresCancelTakeProfitStopLossEPL:           futuresLimit(twoSecondsInterval, 20),
+		futuresCancelAllTakeProfitStopLossEPL:        futuresLimit(twoSecondsInterval, 20),
+		futuresModifyLimitOrderTakeProfitStopLossEPL: futuresLimit(twoSecondsInterval, 4),
+		futuresModifyTakeProfitStopLossEPL:           futuresLimit(twoSecondsInterval, 4),
+		futuresModifyPlanOrderTakeProfitStopLossEPL:  futuresLimit(twoSecondsInterval, 4),
+		futuresTakeProfitStopLossOrdersEPL:           futuresLimit(twoSecondsInterval, 20),
+		futuresOpenTakeProfitStopLossOrdersEPL:       futuresLimit(twoSecondsInterval, 20),
+		futuresPlaceTrailingOrderEPL:                 futuresLimit(twoSecondsInterval, 4),
+		futuresCancelTrailingOrderEPL:                futuresLimit(twoSecondsInterval, 20),
+		futuresModifyTrailingOrderEPL:                futuresLimit(twoSecondsInterval, 4),
+		futuresTrailingOrdersEPL:                     futuresLimit(twoSecondsInterval, 20),
 	}
 }()
