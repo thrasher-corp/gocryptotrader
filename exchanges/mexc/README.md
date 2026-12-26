@@ -26,6 +26,7 @@ Join our slack to discuss all things related to GoCryptoTrader! [GoCryptoTrader 
 
 ### Futures
 
++ Futures is disabled by default, with no pair enabled: enable the asset, then the pairs wanted. While a futures pair is enabled, a futures websocket connection that cannot be dialled, or drops once every connection is set up, takes spot's connections down with it, as the websocket manager has no optional connections, so spot's order and balance pushes can be missed until every connection is set up again. For a new exchange, `GetDefaultConfig` enables both assets, but no pair
 + Order, order book and trade amounts are in contracts, as the venue counts them; a contract's size is in its details, the `Multiplier` of `GetFuturesContractDetails`
 + Ticker volumes, candle volumes and open interest are restated in currency with each contract's size
 + An order without a margin type is isolated, and an isolated order opening a position without leverage takes the account's leverage for that side of the contract

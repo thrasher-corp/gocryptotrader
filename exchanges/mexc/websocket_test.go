@@ -21,6 +21,7 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/thrasher-corp/gocryptotrader/config"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
@@ -351,7 +352,7 @@ func TestWebsocketDial(t *testing.T) { //nolint:tparallel // Other tests running
 					}
 				}
 			}()
-		}))
+		}), nil)
 		ex.Features.Subscriptions = subscription.List{
 			{Enabled: true, Asset: asset.Spot, Channel: channelMiniTickerV3},
 			{Enabled: true, Asset: asset.Spot, Channel: subscription.MyOrdersChannel, Authenticated: true},
@@ -414,7 +415,7 @@ func TestWebsocketDial(t *testing.T) { //nolint:tparallel // Other tests running
 					}
 				}
 			}()
-		}))
+		}), nil)
 		ex.Features.Subscriptions = subscription.List{
 			{Enabled: true, Asset: asset.Spot, Channel: channelMiniTickerV3},
 			{Enabled: true, Asset: asset.Spot, Channel: subscription.MyOrdersChannel, Authenticated: true},
@@ -703,8 +704,8 @@ func holdUntilClientGivesUp(t *testing.T, w http.ResponseWriter, r *http.Request
 // newLocalVenueExchange returns an exchange with credentials whose REST and websocket endpoints are a local server answered
 // by venue, the futures REST ones under its /futures path, so that a request shows which REST URL it was sent to. The
 // websocket is shut down and disabled once the test ends, or a connection monitor, which a failed connect starts too, would
-// go on redialling the closed server
-func newLocalVenueExchange(t *testing.T, venue http.Handler) *Exchange {
+// go on redialling the closed server. configure, if set, edits the test configuration before the exchange is set up with it
+func newLocalVenueExchange(t *testing.T, venue http.Handler, configure func(*config.Exchange)) *Exchange {
 	t.Helper()
 	// Another process still redialling a closed server of its own reaches this one if both were given the same port, so the
 	// exchange dials a path nobody else knows
@@ -718,7 +719,7 @@ func newLocalVenueExchange(t *testing.T, venue http.Handler) *Exchange {
 	}))
 	t.Cleanup(srv.Close)
 	ex := new(Exchange)
-	require.NoError(t, testexch.Setup(ex), "Setup must not error")
+	require.NoError(t, testexch.SetupWithConfig(ex, configure), "SetupWithConfig must not error")
 	ex.Name = testExchangeName(t)
 	sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: testCredentialKey, Secret: testCredentialSecret})
 	ex.SkipAuthCheck = true
@@ -744,7 +745,7 @@ func newLocalVenueExchange(t *testing.T, venue http.Handler) *Exchange {
 func newListenKeyVenueExchange(t *testing.T, listenKeys http.HandlerFunc) (*Exchange, *listenKeyVenue) {
 	t.Helper()
 	venue := &listenKeyVenue{listenKeys: listenKeys}
-	return newLocalVenueExchange(t, venue), venue
+	return newLocalVenueExchange(t, venue, nil), venue
 }
 
 // shutDownWebsocket shuts an exchange's websocket down, waiting localVenueWait at most, so that a goroutine missing the

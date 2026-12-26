@@ -270,6 +270,16 @@ func TestGetSymbols(t *testing.T) {
 	}
 }
 
+var marketDataLimitRequestCases = []struct {
+	name  string
+	limit uint64
+	want  url.Values
+}{
+	{name: "a limit", limit: 10, want: url.Values{"symbol": {"BTCUSDT"}, "limit": {"10"}}},
+	{name: "no limit", want: url.Values{"symbol": {"BTCUSDT"}}},
+	{name: "a limit at or above 2^63", limit: math.MaxUint64, want: url.Values{"symbol": {"BTCUSDT"}, "limit": {"18446744073709551615"}}},
+}
+
 func TestGetOrderbook(t *testing.T) {
 	t.Parallel()
 	t.Run("empty pair is refused", func(t *testing.T) {
@@ -279,15 +289,7 @@ func TestGetOrderbook(t *testing.T) {
 	})
 	t.Run("request fields", func(t *testing.T) {
 		t.Parallel()
-		for _, tc := range []struct {
-			name  string
-			limit uint64
-			want  url.Values
-		}{
-			{name: "a limit", limit: 10, want: url.Values{"symbol": {"BTCUSDT"}, "limit": {"10"}}},
-			{name: "no limit", want: url.Values{"symbol": {"BTCUSDT"}}},
-			{name: "a limit at or above 2^63", limit: math.MaxUint64, want: url.Values{"symbol": {"BTCUSDT"}, "limit": {"18446744073709551615"}}},
-		} {
+		for _, tc := range marketDataLimitRequestCases {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
 				marketDataTestSentRequest(t, `{}`, func(ex *Exchange) error {
@@ -352,15 +354,7 @@ func TestGetRecentTradesList(t *testing.T) {
 	})
 	t.Run("request fields", func(t *testing.T) {
 		t.Parallel()
-		for _, tc := range []struct {
-			name  string
-			limit uint64
-			want  url.Values
-		}{
-			{name: "a limit", limit: 10, want: url.Values{"symbol": {"BTCUSDT"}, "limit": {"10"}}},
-			{name: "no limit", want: url.Values{"symbol": {"BTCUSDT"}}},
-			{name: "a limit at or above 2^63", limit: math.MaxUint64, want: url.Values{"symbol": {"BTCUSDT"}, "limit": {"18446744073709551615"}}},
-		} {
+		for _, tc := range marketDataLimitRequestCases {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
 				marketDataTestSentRequest(t, `[]`, func(ex *Exchange) error {

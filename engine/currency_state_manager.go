@@ -137,14 +137,16 @@ func (c *CurrencyStateManager) update(ctx context.Context, exch exchange.IBotExc
 						exch.GetName(),
 						enabledAssets[y],
 						err)
-					return
+					continue
 				}
 
 				// Deploys a full spectrum supported list for the currency states
 				update := map[currency.Code]currencystate.Options{}
 				for x := range pairs {
 					update[pairs[x].Base] = currencystate.Options{}
-					update[pairs[x].Quote] = currencystate.Options{}
+					if !pairs[x].Quote.IsEmpty() { // Margin funding pairs have no quote
+						update[pairs[x].Quote] = currencystate.Options{}
+					}
 				}
 
 				b := exch.GetBase()
@@ -162,7 +164,7 @@ func (c *CurrencyStateManager) update(ctx context.Context, exch exchange.IBotExc
 						enabledAssets[y],
 						err)
 				}
-				return
+				continue
 			}
 			log.Errorf(log.ExchangeSys, "Currency state manager %s %s: %v",
 				exch.GetName(),

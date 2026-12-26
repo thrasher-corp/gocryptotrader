@@ -460,6 +460,38 @@ func TestGetBrokerSubAccountDepositAddress(t *testing.T) {
 	assert.Equal(t, exp, result, "GetBrokerSubAccountDepositAddress should decode every address")
 }
 
+var subAccountDepositRequestCases = []struct {
+	name string
+	req  SubAccountDepositHistoryRequest
+	want url.Values
+}{
+	{
+		name: "every field",
+		req:  SubAccountDepositHistoryRequest{Coin: currency.USDT, Status: "5", StartTime: requestFieldsStart, EndTime: requestFieldsEnd, Limit: 50, Page: 2},
+		want: url.Values{"coin": {"USDT"}, "status": {"5"}, "startTime": {"1793491200123"}, "endTime": {"1793577600456"}, "limit": {"50"}, "page": {"2"}},
+	},
+	{
+		name: "every field but the window",
+		req:  SubAccountDepositHistoryRequest{Coin: currency.USDT, Status: "5", Limit: 50, Page: 2},
+		want: url.Values{"coin": {"USDT"}, "status": {"5"}, "limit": {"50"}, "page": {"2"}},
+	},
+	{
+		name: "a start without an end",
+		req:  SubAccountDepositHistoryRequest{StartTime: requestFieldsStart},
+		want: url.Values{"startTime": {"1793491200123"}},
+	},
+	{
+		name: "an end without a start",
+		req:  SubAccountDepositHistoryRequest{EndTime: requestFieldsEnd},
+		want: url.Values{"endTime": {"1793577600456"}},
+	},
+	{
+		name: "a limit and page beyond the largest int64",
+		req:  SubAccountDepositHistoryRequest{Limit: 1 << 63, Page: math.MaxUint64},
+		want: url.Values{"limit": {"9223372036854775808"}, "page": {"18446744073709551615"}},
+	},
+}
+
 func TestGetSubAccountDepositHistory(t *testing.T) {
 	t.Parallel()
 	t.Run("nil request is refused", func(t *testing.T) {
@@ -470,41 +502,11 @@ func TestGetSubAccountDepositHistory(t *testing.T) {
 
 	t.Run("request fields", func(t *testing.T) {
 		t.Parallel()
-		for _, tc := range []struct {
-			name string
-			req  *SubAccountDepositHistoryRequest
-			want url.Values
-		}{
-			{
-				name: "every field",
-				req:  &SubAccountDepositHistoryRequest{Coin: currency.USDT, Status: "5", StartTime: requestFieldsStart, EndTime: requestFieldsEnd, Limit: 50, Page: 2},
-				want: url.Values{"coin": {"USDT"}, "status": {"5"}, "startTime": {"1793491200123"}, "endTime": {"1793577600456"}, "limit": {"50"}, "page": {"2"}},
-			},
-			{
-				name: "every field but the window",
-				req:  &SubAccountDepositHistoryRequest{Coin: currency.USDT, Status: "5", Limit: 50, Page: 2},
-				want: url.Values{"coin": {"USDT"}, "status": {"5"}, "limit": {"50"}, "page": {"2"}},
-			},
-			{
-				name: "a start without an end",
-				req:  &SubAccountDepositHistoryRequest{StartTime: requestFieldsStart},
-				want: url.Values{"startTime": {"1793491200123"}},
-			},
-			{
-				name: "an end without a start",
-				req:  &SubAccountDepositHistoryRequest{EndTime: requestFieldsEnd},
-				want: url.Values{"endTime": {"1793577600456"}},
-			},
-			{
-				name: "a limit and page beyond the largest int64",
-				req:  &SubAccountDepositHistoryRequest{Limit: 1 << 63, Page: math.MaxUint64},
-				want: url.Values{"limit": {"9223372036854775808"}, "page": {"18446744073709551615"}},
-			},
-		} {
+		for _, tc := range subAccountDepositRequestCases {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
 				testSentRequest(t, `[]`, func(ex *Exchange) error {
-					_, err := ex.GetSubAccountDepositHistory(t.Context(), tc.req)
+					_, err := ex.GetSubAccountDepositHistory(t.Context(), &tc.req)
 					return err
 				}, http.MethodGet, "/api/v3/broker/capital/deposit/subHisrec", tc.want)
 			})
@@ -589,41 +591,11 @@ func TestGetAllRecentSubAccountDepositHistory(t *testing.T) {
 
 	t.Run("request fields", func(t *testing.T) {
 		t.Parallel()
-		for _, tc := range []struct {
-			name string
-			req  *SubAccountDepositHistoryRequest
-			want url.Values
-		}{
-			{
-				name: "every field",
-				req:  &SubAccountDepositHistoryRequest{Coin: currency.USDT, Status: "5", StartTime: requestFieldsStart, EndTime: requestFieldsEnd, Limit: 50, Page: 2},
-				want: url.Values{"coin": {"USDT"}, "status": {"5"}, "startTime": {"1793491200123"}, "endTime": {"1793577600456"}, "limit": {"50"}, "page": {"2"}},
-			},
-			{
-				name: "every field but the window",
-				req:  &SubAccountDepositHistoryRequest{Coin: currency.USDT, Status: "5", Limit: 50, Page: 2},
-				want: url.Values{"coin": {"USDT"}, "status": {"5"}, "limit": {"50"}, "page": {"2"}},
-			},
-			{
-				name: "a start without an end",
-				req:  &SubAccountDepositHistoryRequest{StartTime: requestFieldsStart},
-				want: url.Values{"startTime": {"1793491200123"}},
-			},
-			{
-				name: "an end without a start",
-				req:  &SubAccountDepositHistoryRequest{EndTime: requestFieldsEnd},
-				want: url.Values{"endTime": {"1793577600456"}},
-			},
-			{
-				name: "a limit and page beyond the largest int64",
-				req:  &SubAccountDepositHistoryRequest{Limit: 1 << 63, Page: math.MaxUint64},
-				want: url.Values{"limit": {"9223372036854775808"}, "page": {"18446744073709551615"}},
-			},
-		} {
+		for _, tc := range subAccountDepositRequestCases {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
 				testSentRequest(t, `[]`, func(ex *Exchange) error {
-					_, err := ex.GetAllRecentSubAccountDepositHistory(t.Context(), tc.req)
+					_, err := ex.GetAllRecentSubAccountDepositHistory(t.Context(), &tc.req)
 					return err
 				}, http.MethodGet, "/api/v3/broker/capital/deposit/subHisrec/getall", tc.want)
 			})

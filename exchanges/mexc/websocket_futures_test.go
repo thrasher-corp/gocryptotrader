@@ -50,6 +50,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/trade"
 	"github.com/thrasher-corp/gocryptotrader/internal/testing/configversion"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
+	testutils "github.com/thrasher-corp/gocryptotrader/internal/testing/utils"
 	mockws "github.com/thrasher-corp/gocryptotrader/internal/testing/websocket"
 	"github.com/thrasher-corp/gocryptotrader/types/decimal"
 	"google.golang.org/protobuf/encoding/protowire"
@@ -4275,6 +4276,32 @@ func TestMigratedSubscriptionsCoverFutures(t *testing.T) {
 	for _, s := range spot {
 		assert.NotContainsf(t, s.QualifiedChannel, "bookTicker.batch", "the disabled subscription should not subscribe, but %s does", s.QualifiedChannel)
 	}
+}
+
+// TestExampleConfigLeavesFuturesOff is an integration test of the shipped example config: while the websocket manager
+// can't dial a futures connection it keeps spot's private one closed, and it dials neither without subscriptions
+func TestExampleConfigLeavesFuturesOff(t *testing.T) {
+	t.Parallel()
+	root, err := testutils.RootPathFromCWD()
+	require.NoError(t, err, "RootPathFromCWD must not error")
+	var cfg config.Config
+	require.NoError(t, cfg.ReadConfigFromFile(filepath.Join(root, "config_example.json"), true), "ReadConfigFromFile must read the example config")
+	require.NoError(t, cfg.CheckExchangeConfigValues(), "CheckExchangeConfigValues must accept the example config")
+	example, err := cfg.GetExchangeConfig("MEXC")
+	require.NoError(t, err, "GetExchangeConfig must find MEXC")
+	venue := &listenKeyVenue{listenKeys: func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"listenKey":"key-minted"}`))
+	}}
+	ex := newLocalVenueExchange(t, venue, func(exchConf *config.Exchange) { *exchConf = *example })
+
+	// A refresh that has to change a disabled asset's enabled pairs, as one that no longer lists them does, turns it on
+	require.NoError(t, ex.UpdatePairs(coinPairs(1), asset.Futures, false), "UpdatePairs must not error")
+	require.ErrorIs(t, ex.CurrencyPairs.IsAssetEnabled(asset.Futures), asset.ErrNotEnabled, "futures must stay off")
+	// Subscribed at two a second, spot's public channels would take most of the test's time
+	ex.Features.Subscriptions = slices.DeleteFunc(ex.Features.Subscriptions.Clone(), func(s *subscription.Subscription) bool { return s.Asset == asset.Spot && !s.Authenticated })
+	require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
+	assert.Equal(t, []string{"key-minted"}, venue.dialled(), "only spot's private connection should be dialled")
+	assert.ElementsMatch(t, []string{"spot@" + channelPrivateOrdersAPI, "spot@" + channelPrivateDealsV3, "spot@" + channelAccountV3}, venue.subscribed(), "spot's orders, fills and balances should be subscribed")
 }
 
 // futuresVenue is a mock futures websocket venue. It acknowledges subscriptions and logins, refuses the contract or API
