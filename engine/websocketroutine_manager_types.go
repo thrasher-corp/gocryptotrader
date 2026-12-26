@@ -36,8 +36,10 @@ type WebsocketRoutineManager struct {
 	connectionCancel context.CancelFunc
 	dataHandlers     []WebsocketDataHandler
 	dataReceivers    map[string]context.CancelFunc
-	// receiversMu guards dataReceivers registration and cancellation without
-	// waiting on mu, which each receiver holds while running data handlers.
+	dataReceiverDone map[string]chan struct{}
+	// receiversMu guards dataReceivers and dataReceiverDone registration and
+	// cancellation without waiting on mu, which each receiver holds while
+	// running data handlers.
 	receiversMu sync.Mutex
 	wg          sync.WaitGroup
 	mu          sync.RWMutex
