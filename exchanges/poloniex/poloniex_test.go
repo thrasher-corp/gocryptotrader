@@ -2624,6 +2624,53 @@ func TestWsFuturesHandleData(t *testing.T) {
 	require.NoError(t, err, "Futures Orderbook Level-2 Snapshot must not error")
 	err = e.wsFuturesHandleData(t.Context(), e.Websocket.Conn, []byte(`{"channel":"book_lv2","data":[{"asks":[],"bids":[["87807.27","4"]],"lid":3206980819,"id":3206980843,"ts":1765921828626,"s":"BTC_USDT_PERP","cT":1765921828619}],"action":"update"}`))
 	assert.NoError(t, err, "Futures Orderbook Level-2 Update should not error")
+
+	t.Run("book_lv2 updates match levels by price", func(t *testing.T) {
+		t.Parallel()
+		pair := currency.NewPairWithDelimiter("BTC", "USDT_PERP", "_")
+		for _, tc := range []struct {
+			name       string
+			update     string
+			asks, bids orderbook.Levels
+		}{
+			{
+				name:   "changed amount",
+				update: `"asks":[["104","9"]],"bids":[["101","9"]]`,
+				asks:   orderbook.Levels{{Price: 103, Amount: 1}, {Price: 104, Amount: 9}, {Price: 105, Amount: 3}},
+				bids:   orderbook.Levels{{Price: 102, Amount: 4}, {Price: 101, Amount: 9}, {Price: 100, Amount: 6}},
+			},
+			{
+				name:   "removed level",
+				update: `"asks":[["104","0"]],"bids":[["101","0"]]`,
+				asks:   orderbook.Levels{{Price: 103, Amount: 1}, {Price: 105, Amount: 3}},
+				bids:   orderbook.Levels{{Price: 102, Amount: 4}, {Price: 100, Amount: 6}},
+			},
+			{
+				name:   "new level",
+				update: `"asks":[["104.5","9"]],"bids":[["100.5","9"]]`,
+				asks:   orderbook.Levels{{Price: 103, Amount: 1}, {Price: 104, Amount: 2}, {Price: 104.5, Amount: 9}, {Price: 105, Amount: 3}},
+				bids:   orderbook.Levels{{Price: 102, Amount: 4}, {Price: 101, Amount: 5}, {Price: 100.5, Amount: 9}, {Price: 100, Amount: 6}},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				ex := new(Exchange)
+				require.NoError(t, testexch.Setup(ex), "Test instance Setup must not error")
+				ex.Name = t.Name() // The orderbook store is global, so each case needs its own exchange name
+				err := ex.wsFuturesHandleData(t.Context(), ex.Websocket.Conn, []byte(`{"channel":"book_lv2","data":[{"asks":[["103","1"],["104","2"],["105","3"]],"bids":[["102","4"],["101","5"],["100","6"]],"lid":1,"id":2,"ts":1765921828543,"s":"BTC_USDT_PERP","cT":1765921827839}],"action":"snapshot"}`))
+				require.NoError(t, err, "book_lv2 snapshot must not error")
+				err = ex.wsFuturesHandleData(t.Context(), ex.Websocket.Conn, []byte(`{"channel":"book_lv2","data":[{`+tc.update+`,"lid":2,"id":3,"ts":1765921828626,"s":"BTC_USDT_PERP","cT":1765921828619}],"action":"update"}`))
+				require.NoError(t, err, "book_lv2 update must not error")
+				book, err := ex.Websocket.Orderbook.GetOrderbook(pair, asset.Futures)
+				require.NoError(t, err, "GetOrderbook must not error")
+				assert.Equal(t, tc.asks, book.Asks, "asks should match")
+				assert.Equal(t, tc.bids, book.Bids, "bids should match")
+				assert.Equal(t, int64(3), book.LastUpdateID, "LastUpdateID should match the update ID")
+				assert.Equal(t, int64(1765921828619), book.LastUpdated.UnixMilli(), "LastUpdated should match the update creation time")
+				assert.Equal(t, int64(1765921828626), book.LastPushed.UnixMilli(), "LastPushed should match the update push time")
+			})
+		}
+	})
 }
 
 var futuresPrivatePushDataMap = []struct {
