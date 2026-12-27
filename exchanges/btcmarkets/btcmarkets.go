@@ -68,8 +68,6 @@ const (
 	orderPlaced             = "Placed"
 	orderAccepted           = "Accepted"
 
-	ask = "ask"
-
 	// order types
 	limit      = "Limit"
 	market     = "Market"

@@ -27,6 +27,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/ticker"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/trade"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
+	"github.com/thrasher-corp/gocryptotrader/internal/testing/standin"
 	testsubs "github.com/thrasher-corp/gocryptotrader/internal/testing/subscriptions"
 )
 
@@ -484,18 +485,51 @@ func TestCancelBatch(t *testing.T) {
 	}
 }
 
+// orderExchange returns an exchange with a buy, order 1, and a sell, order 2, which are open unless asked for in a batch
+func orderExchange(t *testing.T) *Exchange {
+	t.Helper()
+	const buy = `{"orderId":"1","marketId":"BTC-AUD","side":"Bid","type":"Limit","creationTime":"2019-08-30T11:08:21.956000Z","price":"100.12","amount":"1.034","openAmount":"1.034","status":"Placed"}`
+	sell := strings.NewReplacer(`"1"`, `"2"`, "Bid", "Ask").Replace(buy)
+	ex := new(Exchange)
+	require.NoError(t, testexch.Setup(ex), "Setup must not error")
+	require.NoError(t, ex.DisableRateLimiter(), "DisableRateLimiter must not error")
+	ex.SkipAuthCheck = true
+	ex.SetCredentials(&accounts.Credentials{Key: "key", Secret: "c2VjcmV0"})
+	require.NoError(t, ex.SetHTTPClient(standin.Client(func(r *http.Request) (standin.Reply, error) {
+		reply := "[" + buy + "," + sell + "]"
+		switch path := r.URL.Path; {
+		case strings.Contains(path, btcMarketsBatchOrders):
+			reply = `{"orders":` + strings.ReplaceAll(reply, `"1.034","status":"Placed"`, `"0","status":"Fully Matched"`) + "}"
+		case strings.HasSuffix(path, "/1"):
+			reply = buy
+		case strings.HasSuffix(path, "/2"):
+			reply = sell
+		}
+		return standin.Reply{Status: http.StatusOK, Body: reply}, nil
+	})), "SetHTTPClient must not error")
+	return ex
+}
+
 func TestGetOrderHistory(t *testing.T) {
 	t.Parallel()
-	sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-
-	_, err := e.GetOrderHistory(t.Context(), &order.MultiOrderRequest{
-		Side:      order.Buy,
-		AssetType: asset.Spot,
-		Type:      order.AnyType,
+	t.Run("tells buys from sells", func(t *testing.T) {
+		t.Parallel()
+		orders, err := orderExchange(t).GetOrderHistory(t.Context(), &order.MultiOrderRequest{AssetType: asset.Spot, Side: order.AnySide, Type: order.AnyType})
+		require.NoError(t, err, "GetOrderHistory must not error")
+		require.Len(t, orders, 2, "GetOrderHistory must list both orders")
+		assert.Equal(t, order.Bid, orders[0].Side, "the buy should be a bid")
+		assert.Equal(t, order.Ask, orders[1].Side, "the sell should be an ask")
 	})
-	if err != nil {
-		t.Error(err)
-	}
+	t.Run("live", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
+		_, err := e.GetOrderHistory(t.Context(), &order.MultiOrderRequest{
+			Side:      order.Buy,
+			AssetType: asset.Spot,
+			Type:      order.AnyType,
+		})
+		assert.NoError(t, err, "GetOrderHistory should not error")
+	})
 }
 
 func TestUpdateOrderbook(t *testing.T) {
@@ -527,15 +561,41 @@ func TestUpdateTickers(t *testing.T) {
 	}
 }
 
+func TestGetOrderInfo(t *testing.T) {
+	t.Parallel()
+	t.Run("tells buys from sells", func(t *testing.T) {
+		t.Parallel()
+		ex := orderExchange(t)
+		for id, side := range map[string]order.Side{"1": order.Bid, "2": order.Ask} {
+			detail, err := ex.GetOrderInfo(t.Context(), id, spotTestPair, asset.Spot)
+			require.NoErrorf(t, err, "GetOrderInfo must not error for order %s", id)
+			assert.Equalf(t, side, detail.Side, "order %s should have the right side", id)
+		}
+	})
+	t.Run("live", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
+		_, err := e.GetOrderInfo(t.Context(), "4477045999", spotTestPair, asset.Spot)
+		assert.NoError(t, err, "GetOrderInfo should not error")
+	})
+}
+
 func TestGetActiveOrders(t *testing.T) {
 	t.Parallel()
-	sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-
-	_, err := e.GetActiveOrders(t.Context(),
-		&order.MultiOrderRequest{AssetType: asset.Spot, Side: order.AnySide, Type: order.AnyType})
-	if err != nil {
-		t.Fatal(err)
-	}
+	t.Run("tells buys from sells", func(t *testing.T) {
+		t.Parallel()
+		orders, err := orderExchange(t).GetActiveOrders(t.Context(), &order.MultiOrderRequest{Pairs: currency.Pairs{spotTestPair}, AssetType: asset.Spot, Side: order.AnySide, Type: order.AnyType})
+		require.NoError(t, err, "GetActiveOrders must not error")
+		require.Len(t, orders, 2, "GetActiveOrders must list both orders")
+		assert.Equal(t, order.Bid, orders[0].Side, "the buy should be a bid")
+		assert.Equal(t, order.Ask, orders[1].Side, "the sell should be an ask")
+	})
+	t.Run("live", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
+		_, err := e.GetActiveOrders(t.Context(), &order.MultiOrderRequest{AssetType: asset.Spot, Side: order.AnySide, Type: order.AnyType})
+		assert.NoError(t, err, "GetActiveOrders should not error")
+	})
 }
 
 func TestWsTicker(t *testing.T) {
