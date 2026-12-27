@@ -574,7 +574,8 @@ func (bot *Engine) GetCryptocurrenciesByExchange(exchangeName string, enabledExc
 	return cryptocurrencies, nil
 }
 
-// GetCryptocurrencyDepositAddressesByExchange returns the cryptocurrency deposit addresses for a particular exchange
+// GetCryptocurrencyDepositAddressesByExchange returns the configured account's cryptocurrency deposit addresses for a
+// particular exchange
 func (bot *Engine) GetCryptocurrencyDepositAddressesByExchange(exchName string) (map[string][]deposit.Address, error) {
 	if bot.DepositAddressManager != nil {
 		if bot.DepositAddressManager.IsSynced() {
@@ -591,20 +592,34 @@ func (bot *Engine) GetCryptocurrencyDepositAddressesByExchange(exchName string) 
 	return r, nil
 }
 
-// GetExchangeCryptocurrencyDepositAddress returns the cryptocurrency deposit address for a particular
-// exchange
+// GetExchangeCryptocurrencyDepositAddress returns the cryptocurrency deposit address for a particular exchange. The
+// deposit address manager stores the configured account's, so the exchange is asked for any other account's
 func (bot *Engine) GetExchangeCryptocurrencyDepositAddress(ctx context.Context, exchName, accountID, chain string, item currency.Code, bypassCache bool) (*deposit.Address, error) {
-	if bot.DepositAddressManager != nil &&
-		bot.DepositAddressManager.IsSynced() &&
-		!bypassCache {
-		resp, err := bot.DepositAddressManager.GetDepositAddressByExchangeAndCurrency(exchName, chain, item)
-		return &resp, err
-	}
 	exch, err := bot.GetExchangeByName(exchName)
 	if err != nil {
 		return nil, err
 	}
+	if accountID == "" && !bypassCache && bot.DepositAddressManager != nil && bot.DepositAddressManager.IsSynced() {
+		configured, err := isConfiguredAccount(ctx, exch)
+		if err != nil {
+			return nil, err
+		}
+		if configured {
+			resp, err := bot.DepositAddressManager.GetDepositAddressByExchangeAndCurrency(exchName, chain, item)
+			return &resp, err
+		}
+	}
 	return exch.GetDepositAddress(ctx, item, accountID, chain)
+}
+
+// isConfiguredAccount reports whether a call acts for the account that the exchange is configured with
+func isConfiguredAccount(ctx context.Context, exch exchange.IBotExchange) (bool, error) {
+	b := exch.GetBase()
+	creds, err := b.GetCredentials(ctx)
+	if err != nil {
+		return false, err
+	}
+	return creds.Equal(b.GetDefaultCredentials()), nil
 }
 
 // GetAllExchangeCryptocurrencyDepositAddresses obtains an exchanges deposit cryptocurrency list

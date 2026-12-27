@@ -19,6 +19,7 @@ Join our slack to discuss all things related to GoCryptoTrader! [GoCryptoTrader 
 
 + The deposit address manager subsystem stores Exchange deposit addresses.
 + On start of the application the engine Bot will retrieve deposit addresses from exchanges if you have API keys set
++ The stored addresses are the configured account's. A request for one currency's address with other credentials, a sub-account or an account ID goes to the exchange
 
 ## Donations
 

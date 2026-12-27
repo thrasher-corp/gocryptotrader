@@ -73,6 +73,7 @@ var (
 	errInvalidStrategy         = errors.New("invalid strategy")
 	errSpecificPairNotEnabled  = errors.New("specified pair is not enabled")
 	errDuplicateOrderID        = errors.New("duplicate order id received")
+	errNotConfiguredAccount    = errors.New("only the configured account's deposit addresses can be listed, request another account's by currency")
 )
 
 // maxRequestIntervals bounds the candle or trade intervals a single request may span, as handlers allocate for every
@@ -1505,9 +1506,9 @@ func (s *RPCServer) RemoveEvent(_ context.Context, r *gctrpc.RemoveEventRequest)
 	}, nil
 }
 
-// GetCryptocurrencyDepositAddresses returns a list of cryptocurrency deposit
-// addresses specified by an exchange
-func (s *RPCServer) GetCryptocurrencyDepositAddresses(_ context.Context, r *gctrpc.GetCryptocurrencyDepositAddressesRequest) (*gctrpc.GetCryptocurrencyDepositAddressesResponse, error) {
+// GetCryptocurrencyDepositAddresses returns a list of the configured account's
+// cryptocurrency deposit addresses specified by an exchange
+func (s *RPCServer) GetCryptocurrencyDepositAddresses(ctx context.Context, r *gctrpc.GetCryptocurrencyDepositAddressesRequest) (*gctrpc.GetCryptocurrencyDepositAddressesResponse, error) {
 	exch, err := s.GetExchangeByName(r.Exchange)
 	if err != nil {
 		return nil, err
@@ -1515,6 +1516,14 @@ func (s *RPCServer) GetCryptocurrencyDepositAddresses(_ context.Context, r *gctr
 
 	if !exch.IsRESTAuthenticationSupported() {
 		return nil, fmt.Errorf("%s, %w", r.Exchange, exchange.ErrAuthenticationSupportNotEnabled)
+	}
+
+	configured, err := isConfiguredAccount(ctx, exch)
+	if err != nil {
+		return nil, err
+	}
+	if !configured {
+		return nil, fmt.Errorf("%s, %w", r.Exchange, errNotConfiguredAccount)
 	}
 
 	result, err := s.GetCryptocurrencyDepositAddressesByExchange(r.Exchange)

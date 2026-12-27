@@ -6386,6 +6386,84 @@ func TestGetOrderbooks(t *testing.T) {
 	}
 }
 
+func TestGetCryptocurrencyDepositAddresses(t *testing.T) {
+	t.Parallel()
+	const exchName = "fake"
+	r := &gctrpc.GetCryptocurrencyDepositAddressesRequest{Exchange: exchName}
+	for _, tc := range []struct {
+		name   string
+		synced bool
+		item   string
+		exp    string
+	}{
+		{name: "with the deposit address manager", synced: true, item: "BTC", exp: "stored"},
+		{name: "without the deposit address manager", item: "btc", exp: "fakeaddr"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := &RPCServer{Engine: createDepositEngine(&fakeDepositExchangeOpts{SupportsAuth: true, SupportsMultiChain: true})}
+			if tc.synced {
+				s.DepositAddressManager = SetupDepositAddressManager()
+				require.NoError(t, s.DepositAddressManager.Sync(map[string]ExchangeDepositAddresses{exchName: {tc.item: {{Address: tc.exp}}}}), "Sync must not error")
+			}
+			resp, err := s.GetCryptocurrencyDepositAddresses(t.Context(), r)
+			require.NoError(t, err, "GetCryptocurrencyDepositAddresses must not error")
+			require.NotEmpty(t, resp.Addresses[tc.item].GetAddresses(), "GetCryptocurrencyDepositAddresses must return the currency's addresses")
+			assert.Equal(t, tc.exp, resp.Addresses[tc.item].Addresses[0].Address, "GetCryptocurrencyDepositAddresses should return the configured account's address")
+
+			_, err = s.GetCryptocurrencyDepositAddresses(accountContext(t.Context(), &accounts.Credentials{Key: "other"}, ""), r)
+			assert.ErrorIs(t, err, errNotConfiguredAccount, "GetCryptocurrencyDepositAddresses should refuse another account's credentials")
+			_, err = s.GetCryptocurrencyDepositAddresses(accountContext(t.Context(), nil, "sub"), r)
+			assert.ErrorIs(t, err, errNotConfiguredAccount, "GetCryptocurrencyDepositAddresses should refuse a sub-account")
+			_, err = s.GetCryptocurrencyDepositAddresses(context.WithValue(t.Context(), accounts.ContextCredentialsFlag, "other"), r)
+			assert.ErrorIs(t, err, common.ErrTypeAssertFailure, "GetCryptocurrencyDepositAddresses should return the credentials' error")
+		})
+	}
+
+	s := &RPCServer{Engine: createDepositEngine(&fakeDepositExchangeOpts{})}
+	_, err := s.GetCryptocurrencyDepositAddresses(t.Context(), r)
+	assert.ErrorIs(t, err, exchange.ErrAuthenticationSupportNotEnabled)
+	_, err = s.GetCryptocurrencyDepositAddresses(t.Context(), &gctrpc.GetCryptocurrencyDepositAddressesRequest{Exchange: "non-existent"})
+	assert.ErrorIs(t, err, ErrExchangeNotFound)
+}
+
+func TestGetCryptocurrencyDepositAddress(t *testing.T) {
+	t.Parallel()
+	const exchName = "fake"
+	s := &RPCServer{Engine: createDepositEngine(&fakeDepositExchangeOpts{SupportsAuth: true, SupportsMultiChain: true})}
+	s.DepositAddressManager = SetupDepositAddressManager()
+	require.NoError(t, s.DepositAddressManager.Sync(map[string]ExchangeDepositAddresses{exchName: {"BTC": {{Address: "stored"}}}}), "Sync must not error")
+	other := &accounts.Credentials{Key: "other"}
+	for _, tc := range []struct {
+		name   string
+		creds  *accounts.Credentials
+		bypass bool
+		exp    string
+	}{
+		{name: "the configured account", exp: "stored"},
+		{name: "the configured account past the store", bypass: true, exp: "fakeaddr"},
+		{name: "another account", creds: other, exp: "fakeaddr of other//"},
+		{name: "another account past the store", creds: other, bypass: true, exp: "fakeaddr of other//"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			resp, err := s.GetCryptocurrencyDepositAddress(accountContext(t.Context(), tc.creds, ""), &gctrpc.GetCryptocurrencyDepositAddressRequest{
+				Exchange:       exchName,
+				Cryptocurrency: "BTC",
+				Bypass:         tc.bypass,
+			})
+			require.NoError(t, err, "GetCryptocurrencyDepositAddress must not error")
+			assert.Equal(t, tc.exp, resp.Address, "GetCryptocurrencyDepositAddress should return the address of the account the call acts for")
+		})
+	}
+
+	_, err := s.GetCryptocurrencyDepositAddress(t.Context(), &gctrpc.GetCryptocurrencyDepositAddressRequest{Exchange: "non-existent"})
+	assert.ErrorIs(t, err, ErrExchangeNotFound)
+	unauthenticated := &RPCServer{Engine: createDepositEngine(&fakeDepositExchangeOpts{})}
+	_, err = unauthenticated.GetCryptocurrencyDepositAddress(t.Context(), &gctrpc.GetCryptocurrencyDepositAddressRequest{Exchange: exchName})
+	assert.ErrorIs(t, err, exchange.ErrAuthenticationSupportNotEnabled)
+}
+
 func TestWithdrawalEventByID(t *testing.T) {
 	t.Parallel()
 	withdrawManager, err := SetupWithdrawManager(NewExchangeManager(), nil, false)
