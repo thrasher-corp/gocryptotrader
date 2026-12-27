@@ -24,6 +24,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common"
+	"github.com/thrasher-corp/gocryptotrader/common/timedmutex"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/nonce"
 )
 
@@ -211,7 +212,7 @@ func TestMain(m *testing.M) {
 	os.Exit(issues)
 }
 
-func TestCheckRequest(t *testing.T) {
+func TestValidateRequest(t *testing.T) {
 	t.Parallel()
 
 	r, err := New("TestRequest",
@@ -296,6 +297,7 @@ func TestCheckRequest(t *testing.T) {
 	assert.Equal(t, "context agent", req.UserAgent(), "context header should override requester user agent")
 	assert.Equal(t, []string{"one", "two"}, req.Header.Values("X-Values"), "context header values should be preserved")
 	assert.Equal(t, "true", req.Header.Get("preserved"), "item header should be preserved when not overridden by context")
+	assert.Zero(t, r.timedLock.Hold(), "validateRequest should not take the lock, which is for nonces")
 }
 
 var globalshell = RateLimitDefinitions{
@@ -1229,7 +1231,7 @@ func BenchmarkGetNonce(b *testing.B) {
 	require.NoError(b, err)
 	for b.Loop() {
 		r.GetNonce(nonce.UnixNano)
-		r.timedLock.UnlockIfLocked()
+		r.timedLock.UnlockHold(r.timedLock.Hold())
 	}
 }
 
@@ -1289,6 +1291,99 @@ func TestBasicLimiter(t *testing.T) {
 	defer cancel()
 	err = r.SendPayload(ctx, Unset, func() (*Item, error) { return &i, nil }, UnauthenticatedRequest)
 	require.ErrorIs(t, err, context.DeadlineExceeded)
+}
+
+// receive returns the next value from a channel, and fails the test when none comes
+func receive[T any](t *testing.T, values <-chan T) T {
+	t.Helper()
+	select {
+	case value := <-values:
+		return value
+	case <-time.After(10 * time.Second):
+		require.Fail(t, "a value must arrive in time")
+		return *new(T)
+	}
+}
+
+func TestSendPayload(t *testing.T) {
+	t.Parallel()
+	t.Run("a request with a nonce holds back the next nonce until it is answered", func(t *testing.T) {
+		t.Parallel()
+		const plain, numbered = "https://example.com/plain", "https://example.com/numbered"
+		sent := make(chan chan int, 2)
+		r, err := New("hold", &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			status := http.StatusOK
+			if req.URL.String() == numbered {
+				reply := make(chan int, 1)
+				sent <- reply
+				select {
+				case status = <-reply:
+				case <-req.Context().Done():
+					return nil, req.Context().Err()
+				}
+			}
+			return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader("{}")), Request: req}, nil
+		})}, WithBackoff(func(int) time.Duration { return 0 }))
+		require.NoError(t, err, "New must not error")
+		t.Cleanup(func() { assert.NoError(t, r.Shutdown(), "Shutdown should not error") })
+		// Longer than receive waits, so that a request that waits for the lock fails the test
+		r.timedLock = timedmutex.NewTimedMutex(time.Minute)
+		send := func(ctx context.Context, path string, requestType AuthType) <-chan error {
+			result := make(chan error, 1)
+			go func() {
+				result <- r.SendPayload(ctx, Unset, func() (*Item, error) {
+					if path != plain {
+						r.GetNonce(nonce.UnixNano)
+					}
+					return &Item{Method: http.MethodGet, Path: path, NonceEnabled: path != plain}, nil
+				}, requestType)
+			}()
+			return result
+		}
+		sendPlain := func() {
+			t.Helper()
+			for _, requestType := range []AuthType{UnauthenticatedRequest, AuthenticatedRequest} {
+				require.NoError(t, receive(t, send(t.Context(), plain, requestType)), "SendPayload must not error for a request without a nonce")
+			}
+		}
+
+		sendPlain()
+		assert.Zero(t, r.timedLock.Hold(), "requests without a nonce should not take the lock")
+
+		firstResult := send(t.Context(), numbered, AuthenticatedRequest)
+		firstReply, first := receive(t, sent), r.timedLock.Hold()
+		sendPlain()
+		cancelled, cancel := context.WithCancel(t.Context())
+		cancel()
+		assert.ErrorIs(t, receive(t, send(cancelled, numbered, AuthenticatedRequest)), context.Canceled, "SendPayload should refuse a cancelled request")
+		assert.True(t, r.timedLock.UnlockHold(first), "other requests should leave the lock to the one that holds it")
+
+		secondResult := send(t.Context(), numbered, AuthenticatedRequest)
+		secondReply, second := receive(t, sent), r.timedLock.Hold()
+		firstReply <- http.StatusOK
+		require.NoError(t, receive(t, firstResult), "SendPayload must not error for a late answer")
+		assert.True(t, r.timedLock.UnlockHold(second), "a late answer should leave the lock to the request that holds it by then")
+		secondReply <- http.StatusOK
+		require.NoError(t, receive(t, secondResult), "SendPayload must not error for a late answer")
+
+		for _, tc := range []struct {
+			path    string
+			replies []int
+			err     error
+		}{
+			{path: numbered, replies: []int{http.StatusOK}},
+			{path: numbered, replies: []int{http.StatusTooManyRequests, http.StatusOK}}, // The retry's own nonce needs the lock
+			{path: numbered, replies: []int{http.StatusBadRequest}, err: ErrBadStatus},
+			{err: errInvalidPath},
+		} {
+			result := send(t.Context(), tc.path, AuthenticatedRequest)
+			for _, status := range tc.replies {
+				receive(t, sent) <- status
+			}
+			require.ErrorIsf(t, receive(t, result), tc.err, "SendPayload must return the right error after replies %v", tc.replies)
+			assert.Falsef(t, r.timedLock.UnlockHold(r.timedLock.Hold()), "a request should end its hold after replies %v", tc.replies)
+		}
+	})
 }
 
 func TestSendPayloadRateLimitBarrierWithoutLimiter(t *testing.T) {

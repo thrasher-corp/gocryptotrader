@@ -40,11 +40,14 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
+// setEnabledPairs stores pairs that the recorded markets list, as updating the pairs would leave any other enabled for a
+// moment without being available, and fail the tests that read them then
 func (e *Exchange) setEnabledPairs(spotTradablePair, futuresTradablePair currency.Pair) error {
-	if err := e.CurrencyPairs.StorePairs(asset.Spot, []currency.Pair{spotTradablePair, currency.NewPairWithDelimiter("BTC", "ETH", "_")}, false); err != nil {
+	spotPairs := currency.Pairs{spotTradablePair, currency.NewPairWithDelimiter("LTC", "BTC", "_")}
+	if err := e.CurrencyPairs.StorePairs(asset.Spot, spotPairs, false); err != nil {
 		return err
 	}
-	if err := e.CurrencyPairs.StorePairs(asset.Spot, []currency.Pair{spotTradablePair, currency.NewPairWithDelimiter("BTC", "ETH", "_")}, true); err != nil {
+	if err := e.CurrencyPairs.StorePairs(asset.Spot, spotPairs, true); err != nil {
 		return err
 	}
 	if err := e.CurrencyPairs.StorePairs(asset.Futures, []currency.Pair{futuresTradablePair}, false); err != nil {
