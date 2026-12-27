@@ -1,6 +1,7 @@
 package binance
 
 import (
+	"context"
 	"math"
 	"net/http"
 	"net/url"
@@ -49,6 +50,9 @@ func TestGetAccountFundingFlow(t *testing.T) {
 	_, err = e.GetAccountFundingFlow(t.Context(), &OptionsAccountFundingFlowRequest{Currency: currency.USDT, StartTime: endTime, EndTime: startTime})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetAccountFundingFlow must reject a start time after the end time")
 
+	testRequestFields(t, exactRequest{"signed GET eapi.test/eapi/v1/bill?currency=USDT&limit=100&recordId=1234", "[]"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.GetAccountFundingFlow(ctx, &OptionsAccountFundingFlowRequest{Currency: currency.USDT, RecordID: 1234, Limit: 100})
+	})
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAccountFundingFlow(t.Context(), &OptionsAccountFundingFlowRequest{Currency: currency.USDT, StartTime: startTime, EndTime: endTime})
 	require.NoError(t, err, "GetAccountFundingFlow must not error")
@@ -918,6 +922,9 @@ func TestSetOptionsMarketMakerProtectionConfig(t *testing.T) {
 		})
 	}
 
+	testRequestFields(t, exactRequest{"signed POST eapi.test/eapi/v1/mmpSet?deltaLimit=2.5&frozenTimeInMilliseconds=300000&qtyLimit=1.5&underlying=BTCUSDT&windowTimeInMilliseconds=3000", "{}"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.SetOptionsMarketMakerProtectionConfig(ctx, &OptionsMarketMakerProtectionConfigRequest{Underlying: "BTCUSDT", WindowTime: 3 * time.Second, FrozenTime: 5 * time.Minute, QuantityLimit: 1.5, DeltaLimit: 2.5})
+	})
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.SetOptionsMarketMakerProtectionConfig(t.Context(), &OptionsMarketMakerProtectionConfigRequest{
 		Underlying:    "BTCUSDT",
@@ -955,6 +962,9 @@ func TestGetEOptionsAccountTradeList(t *testing.T) {
 	_, err = e.GetEOptionsAccountTradeList(t.Context(), &OptionsAccountTradeListRequest{Symbol: optionsTradablePair, StartTime: endTime, EndTime: startTime})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetEOptionsAccountTradeList must reject a start time after the end time")
 
+	testRequestFields(t, exactRequest{"signed GET eapi.test/eapi/v1/userTrades?fromId=1234&limit=5&symbol=BTC-261030-85000-C", "[]"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.GetEOptionsAccountTradeList(ctx, &OptionsAccountTradeListRequest{Symbol: testOptionsPair, FromID: 1234, Limit: 5})
+	})
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetEOptionsAccountTradeList(t.Context(), &OptionsAccountTradeListRequest{Symbol: optionsTradablePair, StartTime: startTime, EndTime: endTime})
 	require.NoError(t, err, "GetEOptionsAccountTradeList must not error")

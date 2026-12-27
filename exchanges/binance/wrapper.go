@@ -74,7 +74,6 @@ var defaultAssetPairStores = map[asset.Item]currency.PairStore{
 var (
 	errDefaultNetworkNotFound = errors.New("default network not found")
 	errStreamEndpointNotHost  = errors.New("a derivatives stream endpoint must be a host, as each connection adds its own route")
-	errBalancesBehindStream   = errors.New("balance snapshot is behind the user data stream")
 )
 
 // SetDefaults sets the basic defaults for Binance
@@ -229,8 +228,7 @@ func (e *Exchange) SetDefaults() {
 // snapshots with fetch after delay and giving up on one after deadline. Binance's local order book procedure loads the
 // snapshot, then checks the next event to arrive against it, so a book that changes rarely, such as an option's, loads
 // from its first event without waiting for another. A stream sends nothing until its book changes, so a book that does
-// not change stays empty until it does, as the engine does not fetch order books over REST while the websocket is
-// connected
+// not change stays empty until it does, as the engine turns to REST only for a book whose stream is missing
 func (e *Exchange) newOrderbookSync(fetch func(context.Context, currency.Pair, asset.Item) (*orderbook.Book, error), delay, deadline time.Duration) *orderbookmanager.UpdateManager {
 	return orderbookmanager.NewUpdateManager(&orderbookmanager.UpdateManagerParams{
 		FetchDelay:          delay,
@@ -296,6 +294,39 @@ func (e *Exchange) Setup(exch *config.Exchange) error {
 		}
 		urlConf[urlType] = host
 	}
+	// A configuration saved before these endpoints existed has their defaults, which are the live venue's, though it may
+	// send REST requests to a testnet, to Demo Mode or to a gateway. Margin's user data stream shares USDⓈ-M's endpoint,
+	// while its listen keys come from the spot REST one
+	marginHost := urlConf[exchange.WebsocketUSDTMargined]
+	for _, v := range []struct {
+		a               asset.Item
+		websocket, rest exchange.URL
+	}{
+		{asset.Margin, exchange.WebsocketUSDTMargined, exchange.RestSpotSupplementary},
+		{asset.Spot, exchange.WebsocketTrade, exchange.RestSpotSupplementary},
+		{asset.USDTMarginedFutures, exchange.WebsocketUSDTMargined, exchange.RestUSDTMargined},
+		{asset.CoinMarginedFutures, exchange.WebsocketCoinMargined, exchange.RestCoinMargined},
+		{asset.Options, exchange.WebsocketOptions, exchange.RestOptions},
+	} {
+		restURL, err := e.API.Endpoints.GetURL(v.rest)
+		if err != nil {
+			return err
+		}
+		if servesRESTVenue(urlConf[v.websocket], restURL) {
+			continue
+		}
+		log.Warnf(log.ExchangeSys, "%s %s doesn't connect to %s, as that is the live venue's endpoint while %s isn't: set it to the same venue's", e.Name, v.a, v.websocket, v.rest)
+		if v.a == asset.Margin {
+			marginHost = ""
+			continue
+		}
+		delete(urlConf, v.websocket)
+		if v.a != asset.Spot {
+			if err := e.DisableAssetWebsocketSupport(v.a); err != nil {
+				return err
+			}
+		}
+	}
 
 	// A configured WebsocketSpot endpoint, such as the market data only host or a testnet, carries the spot streams
 	spotStreams := e.spotStreamConnectionSetup(exch)
@@ -310,6 +341,8 @@ func (e *Exchange) Setup(exch *config.Exchange) error {
 	// - Margin private, which Binance serves from the USDⓈ-M host's /private route
 	// A generator returns nothing for a disabled asset, or for a private connection when not authenticated
 	// so the manager skips that connection instead of failing all
+	// Each is optional, so an outage of one of these hosts leaves the other streams up while the connection monitor tries
+	// its connections again
 	// Binance documents each product's market stream limit, 1024 streams a connection for USDⓈ-M and COIN-M and 200 for
 	// options; a private connection, carrying its account's listen key, takes its product's limit, and margin's takes
 	// the USDⓈ-M limit of its host
@@ -329,8 +362,11 @@ func (e *Exchange) Setup(exch *config.Exchange) error {
 		{optionsPublicFilter, urlConf[exchange.WebsocketOptions] + fstreamPublicRoute, e.generateOptionsPublicSubscriptions, e.SubscribeDerivatives, e.UnsubscribeDerivatives, e.wsHandleOptionsData, 200},
 		{optionsMarketFilter, urlConf[exchange.WebsocketOptions] + fstreamMarketRoute, e.generateOptionsMarketSubscriptions, e.SubscribeDerivatives, e.UnsubscribeDerivatives, e.wsHandleOptionsData, 200},
 		{optionsPrivateFilter, urlConf[exchange.WebsocketOptions] + fstreamPrivateRoute, e.generateOptionsUserDataSubscriptions, e.SubscribeUserData, e.UnsubscribeUserData, e.wsHandleOptionsUserData, 200},
-		{marginPrivateFilter, urlConf[exchange.WebsocketUSDTMargined] + fstreamPrivateRoute, e.generateMarginUserDataSubscriptions, e.SubscribeUserData, e.UnsubscribeUserData, e.wsHandleMarginUserData, 1024},
+		{marginPrivateFilter, marginHost + fstreamPrivateRoute, e.generateMarginUserDataSubscriptions, e.SubscribeUserData, e.UnsubscribeUserData, e.wsHandleMarginUserData, 1024},
 	} {
+		if strings.HasPrefix(c.url, "/") {
+			continue // Its endpoint was dropped above
+		}
 		if err := e.Websocket.SetupNewConnection(&websocket.ConnectionSetup{
 			MessageFilter:         c.filter,
 			URL:                   c.url,
@@ -343,12 +379,12 @@ func (e *Exchange) Setup(exch *config.Exchange) error {
 			ResponseMaxLimit:      exch.WebsocketResponseMaxLimit,
 			RateLimit:             request.NewWeightedRateLimitByDuration(250 * time.Millisecond),
 			MaxSubscriptions:      c.maxSubscriptions,
+			Optional:              true,
 		}); err != nil {
 			return err
 		}
 	}
-	// The WebSocket API connects after the market data connections, so a slow WebSocket API host does not hold them
-	// back. A WebSocket API connection kept from an earlier setup must not serve requests once this one connects
+	// A WebSocket API connection kept from an earlier setup must not serve requests once this one connects
 	e.wsAPI.set(nil, 0)
 	// The WebSocket API serves order requests, the spot User Data Stream and market data requests. It is an optional
 	// connection, so an outage of it leaves the market data streams up, with orders going over REST, while the
@@ -357,7 +393,7 @@ func (e *Exchange) Setup(exch *config.Exchange) error {
 	// websocket use it subscribes, each time it connects, the spot account's User Data Stream when spot is then enabled,
 	// so spot enabled later gets its stream when the connection next connects, or after a restart when neither was
 	// enabled here, with polls standing in for its stream until then
-	if e.CurrencyPairs.IsAssetEnabled(asset.Spot) == nil || e.CurrencyPairs.IsAssetEnabled(asset.Margin) == nil {
+	if urlConf[exchange.WebsocketTrade] != "" && (e.CurrencyPairs.IsAssetEnabled(asset.Spot) == nil || e.CurrencyPairs.IsAssetEnabled(asset.Margin) == nil) {
 		apiSetup := e.spotWebsocketAPIConnectionSetup(exch)
 		// Spot orders go to a configured WebsocketTrade endpoint, such as a testnet's, as REST requests go to the
 		// configured REST endpoints
@@ -368,6 +404,32 @@ func (e *Exchange) Setup(exch *config.Exchange) error {
 	}
 
 	return nil
+}
+
+// servesRESTVenue reports whether a stream or WebSocket API endpoint can be used beside a REST one. The defaults are of
+// Binance's live venue, so they go with its REST hosts alone, as orders and listen keys must not go to it from a
+// configuration for another. Any other endpoint was configured, and is taken as it is
+func servesRESTVenue(websocketURL, restURL string) bool {
+	switch websocketURL {
+	case binanceWebsocketAPIURL, fstreamHost, dstreamHost:
+	default:
+		return true
+	}
+	switch restURL {
+	case apiURL, ufuturesAPIURL, cfuturesAPIURL, eOptionAPIURL:
+		return true // Unparsed, as parsing allocates and each setup's allocations are budgeted
+	}
+	u, err := url.Parse(restURL)
+	if err != nil {
+		return false
+	}
+	switch strings.ToLower(u.Hostname()) {
+	case "api.binance.com", "api-gcp.binance.com", "api1.binance.com", "api2.binance.com", "api3.binance.com", "api4.binance.com",
+		"fapi.binance.com", "dapi.binance.com", "eapi.binance.com":
+		return true
+	default:
+		return false
+	}
 }
 
 // symbolStatusTrading is the status of a symbol or contract that is open for trading
@@ -745,102 +807,61 @@ func (e *Exchange) UpdateOrderbook(ctx context.Context, p currency.Pair, a asset
 	return orderbook.Get(e.Name, p, a)
 }
 
-// UpdateAccountBalances retrieves an account's currency balances over REST and stores them. A currency keeps its stored
-// balance, which is returned in place of the reply's, when a user data stream event or another REST reply stored a later
-// one, as keepStreamedBalances and, for spot, keepStreamedSpotBalances judge by their update times. It makes up to
-// balanceRefreshAttempts attempts, another one when:
-//   - A USDⓈ-M, COIN-M or options reply is behind the stream. REST is asked again after balanceRefreshInterval.
-//   - Another REST reply recorded for a currency since the request shows a different balance of it, and nothing tells
-//     which of the two is the later. A currency that either leaves out counts as zero there. The store is left as it is
-//     for that currency and REST asked again, at once unless the reply is behind the stream too.
-//
-// A request that fails ends the poll with its error, unless an earlier reply wasn't behind the stream: the balances
-// stored by then are returned instead. After the last attempt, the balances it stored are returned even if its reply
-// still contradicts another or is behind the stream, but if every reply was behind the stream, only
-// errBalancesBehindStream is. An error from storing them is always returned.
-//
-// Every request is signed with the credentials the poll starts with, and the balances are stored for that account
+// UpdateAccountBalances retrieves an account's currency balances over REST, stores them and returns them as Binance gives
+// them, but for a spot currency that the user data stream has reported since, which keeps the stream's balance. The store
+// keeps the later reply: the one with the later account time, or that of the later request where the times are the same or
+// either has none. An older reply is returned as it is and not stored
 func (e *Exchange) UpdateAccountBalances(ctx context.Context, assetType asset.Item) (accounts.SubAccounts, error) {
-	ctx = e.signingContext(ctx)
-	interval := cmp.Or(e.balanceRefresh.interval, balanceRefreshInterval)
-	var subAccts accounts.SubAccounts
-	var behind, answered bool
-	for range balanceRefreshAttempts {
-		if behind {
-			select {
-			case <-ctx.Done(): // The request returns its error
-			case <-time.After(interval):
-			}
-		}
-		// Each attempt counts the events and snapshots recorded before its request, so one recorded during an earlier
-		// attempt is not taken as recorded during this one
-		updatesBefore := e.balanceUpdatesRecorded()
-		subAccount, updated, asOf, err := e.accountBalances(ctx, assetType)
-		if err != nil {
-			if answered {
-				log.Warnf(log.ExchangeSys, "%s %s balances kept as stored, as the request to tell which are the latest failed: %v", e.Name, assetType, err)
-				// Another request may have stored later balances since this poll did
-				return e.GetCachedSubAccounts(ctx, assetType)
-			}
-			return nil, err
-		}
-		subAccts = accounts.SubAccounts{subAccount}
-		var contradicted, partial bool
-		err = e.withBalanceStore(func() error {
-			if assetType == asset.Spot {
-				e.keepStreamedSpotBalances(ctx, subAccount, updated, asOf, updatesBefore)
-			} else {
-				behind = e.keepStreamedBalances(ctx, assetType, subAccount, updated, asOf, updatesBefore)
-			}
-			kept := e.contradictedBalances(ctx, assetType, subAccount, updated, asOf, updatesBefore)
-			for c, stored := range kept {
-				delete(updated, c.Item)
-				if stored.Currency.IsEmpty() {
-					// Recorded whole, the reply would count as one that leaves out the currency
-					delete(subAccount.Balances, c)
-					partial = true
-				} else {
-					subAccount.Balances[c] = stored
-				}
-			}
-			contradicted = len(kept) > 0
-			// Recorded first, as Save can fail to publish balances that it has stored
-			e.recordBalanceSnapshot(ctx, assetType, asOf, updated, partial)
-			return e.Accounts.Save(ctx, subAccts, true)
-		})
-		if err != nil {
-			return subAccts, err
-		}
-		if !behind && !contradicted {
-			return subAccts, nil
-		}
-		answered = answered || !behind
+	ctx, creds, credsErr := e.pinCredentials(ctx)
+	o := &e.balanceOrder
+	number := o.number.Add(1)
+	subAccount, asOf, err := e.accountBalances(ctx, assetType)
+	// An unsupported asset is refused as one, whether or not there are credentials
+	if err := cmp.Or(err, credsErr); err != nil {
+		return nil, err
 	}
-	if !answered {
-		return nil, fmt.Errorf("%w: %s", errBalancesBehindStream, assetType)
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	subAccts := accounts.SubAccounts{subAccount}
+	state := o.stateOf(creds, assetType)
+	overtaken := number < state.request
+	if !asOf.IsZero() && !state.replyTime.IsZero() && !asOf.Equal(state.replyTime) {
+		overtaken = asOf.Before(state.replyTime)
 	}
-	return subAccts, nil
+	if overtaken {
+		now := time.Now() // As Save dates only what it stores
+		for c, balance := range subAccount.Balances {
+			balance.UpdatedAt = now
+			subAccount.Balances[c] = balance
+		}
+		return subAccts, nil
+	}
+	if assetType == asset.Spot {
+		e.keepStreamedSpotBalances(creds, subAccount, asOf, number)
+	}
+	// Recorded first, as Save can fail to publish balances that it has stored
+	state.request, state.replyTime = number, asOf
+	return subAccts, e.Accounts.Save(ctx, subAccts, true)
 }
 
-// accountBalances fetches an asset's balances over REST, with the time Binance last updated each currency's balance and
-// the snapshot's own time, each zero where it gives none: USDⓈ-M and COIN-M report the update time by currency, while spot
-// gives the account's update time and options the snapshot's time, which stand for every currency, and margin gives none
-func (e *Exchange) accountBalances(ctx context.Context, assetType asset.Item) (subAccount *accounts.SubAccount, updated map[*currency.Item]time.Time, asOf time.Time, err error) {
+// accountBalances fetches an asset's balances over REST, with the time that dates them all: spot's account update time,
+// options' reply time and zero elsewhere. Margin and USDⓈ-M replies give none, and Binance doesn't say what a COIN-M
+// account's update time covers, which its documentation shows as 0
+func (e *Exchange) accountBalances(ctx context.Context, assetType asset.Item) (subAccount *accounts.SubAccount, asOf time.Time, err error) {
 	subAccount = accounts.NewSubAccount(assetType, "")
-	updated = make(map[*currency.Item]time.Time)
 	switch assetType {
 	case asset.Spot:
 		creds, err := e.GetCredentials(ctx)
 		if err != nil {
-			return nil, nil, time.Time{}, err
+			return nil, time.Time{}, err
 		}
 		if creds.SubAccount != "" {
 			// TODO: implement sub-account endpoints
-			return nil, nil, time.Time{}, common.ErrNotYetImplemented
+			return nil, time.Time{}, common.ErrNotYetImplemented
 		}
 		resp, err := e.GetAccount(ctx, false)
 		if err != nil {
-			return nil, nil, time.Time{}, err
+			return nil, time.Time{}, err
 		}
 		asOf = resp.UpdateTime.Time()
 		for i := range resp.Balances {
@@ -851,12 +872,11 @@ func (e *Exchange) accountBalances(ctx context.Context, assetType asset.Item) (s
 				Hold:  locked,
 				Free:  free,
 			})
-			updated[resp.Balances[i].Asset.Item] = asOf
 		}
 	case asset.Margin:
 		resp, err := e.GetCrossMarginAccountDetail(ctx)
 		if err != nil {
-			return nil, nil, time.Time{}, err
+			return nil, time.Time{}, err
 		}
 		for i := range resp.UserAssets {
 			free := resp.UserAssets[i].Free.Float64()
@@ -868,44 +888,39 @@ func (e *Exchange) accountBalances(ctx context.Context, assetType asset.Item) (s
 				AvailableWithoutBorrow: free - borrowed,
 				Borrowed:               borrowed,
 			})
-			updated[resp.UserAssets[i].Asset.Item] = time.Time{}
 		}
 	case asset.USDTMarginedFutures:
 		resp, err := e.USDTMarginedFuturesAccountBalanceV3(ctx)
 		if err != nil {
-			return nil, nil, time.Time{}, err
+			return nil, time.Time{}, err
 		}
-		// The account alias names the account itself, which the user data stream does not send, so the balances are kept
-		// under the main account where the stream updates them
+		// The account alias names the account itself, so the balances are kept under the main account
 		for i := range resp {
 			subAccount.Balances.Set(resp[i].Asset, futuresBalance(resp[i].Balance, resp[i].AvailableBalance))
-			updated[resp[i].Asset.Item] = resp[i].UpdateTime.Time()
 		}
 	case asset.CoinMarginedFutures:
 		resp, err := e.GetCoinMarginedFuturesAccountInfo(ctx)
 		if err != nil {
-			return nil, nil, time.Time{}, err
+			return nil, time.Time{}, err
 		}
 		for i := range resp.Assets {
 			subAccount.Balances.Set(resp.Assets[i].Asset, futuresBalance(resp.Assets[i].WalletBalance, resp.Assets[i].AvailableBalance))
-			updated[resp.Assets[i].Asset.Item] = resp.Assets[i].UpdateTime.Time()
 		}
 	case asset.Options:
 		resp, err := e.GetOptionMarginAccountInformation(ctx)
 		if err != nil {
-			return nil, nil, time.Time{}, err
+			return nil, time.Time{}, err
 		}
 		// Binance's available balance is not the margin balance less the initial margin, so the balance is held the way
-		// USDⓈ-M and COIN-M balances are, which keeps a user data stream update of an unchanged balance unchanged
+		// USDⓈ-M and COIN-M balances are
 		asOf = resp.Time.Time()
 		for i := range resp.Asset {
 			subAccount.Balances.Set(resp.Asset[i].Asset, futuresBalance(resp.Asset[i].MarginBalance, resp.Asset[i].Available))
-			updated[resp.Asset[i].Asset.Item] = asOf
 		}
 	default:
-		return nil, nil, time.Time{}, fmt.Errorf("%w %v", asset.ErrNotSupported, assetType)
+		return nil, time.Time{}, fmt.Errorf("%w %v", asset.ErrNotSupported, assetType)
 	}
-	return subAccount, updated, asOf, nil
+	return subAccount, asOf, nil
 }
 
 // futuresBalance returns a USDⓈ-M, COIN-M or options margin asset's balance from its wallet, or account, balance and its
@@ -2525,24 +2540,14 @@ func isUnknownOrder(err error) bool {
 		(apiErr.Code == -2011 || apiErr.Code == -2018) && strings.HasPrefix(apiErr.Message, "Order list does not exist")
 }
 
-// isUnprocessedRequest reports whether Binance answered that it could not process a request, as when it is busy or the
-// request breaks a rate limit or arrives outside of its receive window, or that it does not know whether it did, which
-// says nothing about the order it names
-func isUnprocessedRequest(err error) bool {
+// isMissingMarginAccount reports whether Binance answered that the account has no such margin account, cross or isolated
+func isMissingMarginAccount(err error) bool {
 	var apiErr *APIError
-	if !errors.As(err, &apiErr) {
-		return false
-	}
-	switch apiErr.Code {
-	case -1000, -1001, -1003, -1004, -1006, -1007, -1008, -1016, -1021, -3000, -3037, -3044:
-		return true
-	default:
-		return false
-	}
+	return errors.As(err, &apiErr) && (apiErr.Code == -3003 || apiErr.Code == -11001)
 }
 
-// cancelFirstFound runs cancellation attempts until one succeeds or returns an error which isn't isUnknownOrder.
-// If every attempt returns an isUnknownOrder error then it returns all of them
+// cancelFirstFound runs cancellation attempts until one succeeds or returns an error which is neither isUnknownOrder nor
+// isMissingMarginAccount, as an order can be in either margin account. If no attempt does then it returns all their errors
 func cancelFirstFound(attempts ...func() error) error {
 	var errs error
 	for _, attempt := range attempts {
@@ -2550,7 +2555,7 @@ func cancelFirstFound(attempts ...func() error) error {
 		if err == nil {
 			return nil
 		}
-		if !isUnknownOrder(err) {
+		if !isUnknownOrder(err) && !isMissingMarginAccount(err) {
 			return err
 		}
 		errs = common.AppendError(errs, err)
@@ -2624,7 +2629,7 @@ func (e *Exchange) cancelSpotOrder(ctx context.Context, o *order.Cancel, orderID
 }
 
 // cancelMarginOrder cancels a margin order, or an OCO order list, of the account MarginType names. A request naming no
-// account, as the order manager's do, is tried in the cross margin account, then in the isolated one when it names an
+// account, as the RPC server's do, is tried in the cross margin account, then in the isolated one when it names an
 // order ID: a client order ID is unique only among an account's open orders, so in the other account it may name an
 // order the caller did not mean. An order list ID or the OCO type names an order list, and an untyped request's
 // untagged ID is cancelled as the pair's order or order list with it in those accounts, as untaggedOrderList finds, or
@@ -3267,28 +3272,53 @@ func (e *Exchange) cancelAllMarginOrders(ctx context.Context, pair currency.Pair
 	return errs
 }
 
-// cancelAllIsolatedAccountOrders cancels the open orders and order lists of pair's isolated margin account, or of every
-// isolated account when the pair is empty. The accounts Binance lists as enabled say which symbols can have such orders,
-// as it lists those orders by symbol alone
-func (e *Exchange) cancelAllIsolatedAccountOrders(ctx context.Context, pair currency.Pair, resp *order.CancelAllResponse) error {
-	var symbol string
-	if !pair.IsEmpty() {
-		var err error
-		if symbol, err = e.FormatSymbol(pair, asset.Margin); err != nil {
-			return err
+// isolatedAccountPairs returns the requested pairs with an enabled isolated margin account or, when none or only an empty
+// one is requested, as order.FilterOrdersByPairs takes it, every enabled account's pair. The accounts say which symbols
+// can have isolated margin orders, which Binance lists by symbol alone
+func (e *Exchange) isolatedAccountPairs(ctx context.Context, requested currency.Pairs) (currency.Pairs, error) {
+	everyAccount := len(requested) == 0 || len(requested) == 1 && requested[0].IsEmpty()
+	pairs := make(map[string]currency.Pair, len(requested))
+	for _, p := range requested {
+		if p.IsEmpty() {
+			continue
 		}
+		symbol, err := e.FormatSymbol(p, asset.Margin)
+		if err != nil {
+			return nil, err
+		}
+		pairs[symbol] = p
 	}
 	info, err := e.GetIsolatedMarginAccountInfo(ctx, nil)
 	if err != nil {
-		return fmt.Errorf("error listing the isolated margin accounts whose orders to cancel: %w", err)
-	}
-	var symbols []string
-	for i := range info.Assets {
-		if info.Assets[i].Enabled && (symbol == "" || info.Assets[i].Symbol == symbol) {
-			symbols = append(symbols, info.Assets[i].Symbol)
+		if isMissingMarginAccount(err) {
+			return nil, nil
 		}
+		return nil, fmt.Errorf("error listing the isolated margin accounts: %w", err)
 	}
-	pairs, err := e.symbolPairs(symbols, asset.Margin)
+	var enabled currency.Pairs
+	for i := range info.Assets {
+		account := &info.Assets[i]
+		p, ok := pairs[account.Symbol]
+		if !account.Enabled || !ok && !everyAccount {
+			continue
+		}
+		if !ok {
+			if p, err = e.MatchSymbolWithAvailablePairs(account.Symbol, asset.Margin, false); err != nil {
+				// Its symbol alone does not say where its base currency ends
+				if p, err = currency.NewPairFromString(account.BaseAsset.Asset.String() + currency.DashDelimiter + account.QuoteAsset.Asset.String()); err != nil {
+					return nil, fmt.Errorf("error naming the pair of isolated margin account %q: %w", account.Symbol, err)
+				}
+			}
+		}
+		enabled = append(enabled, p)
+	}
+	return enabled, nil
+}
+
+// cancelAllIsolatedAccountOrders cancels the open orders and order lists of pair's isolated margin account, or of every
+// enabled isolated account when the pair is empty
+func (e *Exchange) cancelAllIsolatedAccountOrders(ctx context.Context, pair currency.Pair, resp *order.CancelAllResponse) error {
+	pairs, err := e.isolatedAccountPairs(ctx, currency.Pairs{pair})
 	if err != nil {
 		return err
 	}
@@ -3679,12 +3709,11 @@ func (e *Exchange) marginOrderList(ctx context.Context, orderListID uint64, list
 // marginLookup returns what fetch finds in the first of the margin accounts isolated names, the cross margin account as
 // false and the isolated one as true, to have it, trying the next account after an error Binance answered with or one
 // wrapping order.ErrOrderNotFound, as fetch returns for an answer that is not what it looks for. The error wraps
-// order.ErrOrderNotFound only when no account has it: the first reported it unknown and each later one answered with an
-// error which isn't isUnprocessedRequest, as Binance's answer for a pair without an isolated margin account need not say
-// it is unknown. Otherwise the error is the first answer that cannot rule the account out
+// order.ErrOrderNotFound only when no account has it: each answered that it is unknown or that there is no such margin
+// account, and one or both that it is unknown. Otherwise the error is the first answer that cannot rule the account out
 func marginLookup[T any](isolated []bool, what string, fetch func(isIsolated bool) (*T, error)) (*T, error) {
 	var errs, inconclusive error
-	for i, isIsolated := range isolated {
+	for _, isIsolated := range isolated {
 		found, err := fetch(isIsolated)
 		if err == nil {
 			return found, nil
@@ -3694,19 +3723,18 @@ func marginLookup[T any](isolated []bool, what string, fetch func(isIsolated boo
 			account = "isolated"
 		}
 		err = fmt.Errorf("error fetching %s margin %s: %w", account, what, err)
-		answered := errors.Is(err, errAPIResponse) || errors.Is(err, order.ErrOrderNotFound)
-		if inconclusive == nil && (!answered || isUnprocessedRequest(err) || i == 0 && !isUnknownOrder(err)) {
+		if inconclusive == nil && !isUnknownOrder(err) && !isMissingMarginAccount(err) {
 			inconclusive = err
 		}
-		errs = common.AppendError(errs, err)
-		if !answered {
+		errs = common.AppendError(errs, cancelError(err))
+		if !errors.Is(err, errAPIResponse) && !errors.Is(err, order.ErrOrderNotFound) {
 			break
 		}
 	}
 	if inconclusive != nil {
 		return nil, inconclusive
 	}
-	return nil, cancelError(errs)
+	return nil, errs
 }
 
 // checkPairOrderList returns order.ErrOrderNotFound unless an order list a lookup found, with symbol, contingencyType,
@@ -4234,8 +4262,8 @@ func (e *Exchange) cryptocurrencyWithdrawalFee(ctx context.Context, c currency.C
 // GetActiveOrders returns the open orders of the requested pairs, or of every symbol when none are requested. OCO order
 // lists are listed as orders identified by their order list ID, tagged as an order list's, when the OCO type is
 // requested, while their orders are listed among the open orders otherwise. USDⓈ-M and COIN-M algo orders are listed
-// unless only limit or market orders are requested, and a margin listing is of the isolated account, which needs pairs,
-// when the isolated margin type is requested
+// unless only limit or market orders are requested. A margin listing is of the account MarginType names, the isolated one
+// needing pairs, or of the cross margin account and every enabled isolated one when it names none
 func (e *Exchange) GetActiveOrders(ctx context.Context, req *order.MultiOrderRequest) (order.FilteredOrders, error) {
 	ctx = e.signingContext(ctx)
 	if err := req.Validate(); err != nil {
@@ -4247,7 +4275,7 @@ func (e *Exchange) GetActiveOrders(ctx context.Context, req *order.MultiOrderReq
 	case asset.Spot:
 		orders, err = e.spotActiveOrders(ctx, req)
 	case asset.Margin:
-		orders, err = e.marginActiveOrders(ctx, req)
+		orders, err = e.marginAccountsOrders(ctx, req, e.marginActiveOrders)
 	case asset.USDTMarginedFutures:
 		orders, err = e.usdtMarginedFuturesActiveOrders(ctx, req)
 	case asset.CoinMarginedFutures:
@@ -4368,6 +4396,31 @@ func (e *Exchange) appendMarginOrderLists(orders []order.Detail, requested curre
 		})
 	}
 	return orders
+}
+
+// marginAccountsOrders lists orders with list for the margin account req's MarginType names. A request naming none, as the
+// RPC server's and the order manager's do, is listed for the cross margin account and for each enabled isolated one of
+// the requested pairs, or of every symbol when none are requested, so that the orders of either are found. A missing
+// cross margin account is an error only without an isolated one to list
+func (e *Exchange) marginAccountsOrders(ctx context.Context, req *order.MultiOrderRequest, list func(context.Context, *order.MultiOrderRequest) ([]order.Detail, error)) ([]order.Detail, error) {
+	orders, crossErr := list(ctx, req)
+	if req.MarginType != margin.Unset || crossErr != nil && !isMissingMarginAccount(crossErr) {
+		return orders, crossErr
+	}
+	pairs, err := e.isolatedAccountPairs(ctx, req.Pairs)
+	if err != nil {
+		return nil, common.AppendError(crossErr, err)
+	}
+	if len(pairs) == 0 {
+		return orders, crossErr
+	}
+	isolatedReq := *req
+	isolatedReq.MarginType, isolatedReq.Pairs = margin.Isolated, pairs
+	isolated, err := list(ctx, &isolatedReq)
+	if err != nil {
+		return nil, fmt.Errorf("error listing the isolated margin accounts' orders: %w", err)
+	}
+	return append(orders, isolated...), nil
 }
 
 // marginActiveOrders returns open margin orders, or open order lists for the OCO type
@@ -4494,7 +4547,7 @@ func (e *Exchange) optionsActiveOrders(ctx context.Context, req *order.MultiOrde
 // time alone up to a receive window past now. Without an order ID or a start time, it returns the one page Binance
 // answers each list's request with. OCO order lists are listed when the OCO type is requested, for every symbol at once
 // on spot and cross margin, whose order list queries take no symbol, and USDⓈ-M and COIN-M algo orders unless only limit
-// or market orders are requested
+// or market orders are requested. Margin orders are those of the accounts GetActiveOrders lists
 func (e *Exchange) GetOrderHistory(ctx context.Context, req *order.MultiOrderRequest) (order.FilteredOrders, error) {
 	ctx = e.signingContext(ctx)
 	if err := req.Validate(); err != nil {
@@ -4527,7 +4580,9 @@ func (e *Exchange) GetOrderHistory(ctx context.Context, req *order.MultiOrderReq
 	case asset.Spot:
 		orders, err = e.spotOrderHistory(ctx, req, fromID)
 	case asset.Margin:
-		orders, err = e.marginOrderHistory(ctx, req, fromID)
+		orders, err = e.marginAccountsOrders(ctx, req, func(ctx context.Context, req *order.MultiOrderRequest) ([]order.Detail, error) {
+			return e.marginOrderHistory(ctx, req, fromID)
+		})
 	case asset.USDTMarginedFutures:
 		orders, err = e.usdtMarginedFuturesOrderHistory(ctx, req, fromID, algoFromID)
 	case asset.CoinMarginedFutures:
@@ -4906,13 +4961,9 @@ func (e *Exchange) optionsOrderHistory(ctx context.Context, req *order.MultiOrde
 	return orders, nil
 }
 
-// ValidateAPICredentials validates current credentials used for wrapper functionality. Balances still behind the user
-// data stream after the poll's last attempt validate them, as Binance answered each of its signed requests
+// ValidateAPICredentials validates current credentials used for wrapper functionality
 func (e *Exchange) ValidateAPICredentials(ctx context.Context, assetType asset.Item) error {
 	_, err := e.UpdateAccountBalances(ctx, assetType)
-	if errors.Is(err, errBalancesBehindStream) {
-		return nil
-	}
 	return e.CheckTransientError(err)
 }
 
@@ -5983,12 +6034,16 @@ func positionSideFor(direction order.Side) PositionSide {
 }
 
 // summaryPositionSide returns the side of the symbol's position a summary is of, from the amount of each position the
-// account reports for the symbol by side. A direction selects Hedge Mode's long or short position, and without one the
-// summary is of the one-way position. Hedge Mode has no one-way position, so without a direction its one open side is
-// taken, and a direction is required while both sides are open
+// account reports for the symbol by side. A direction selects Hedge Mode's long or short position, or the one-way
+// position when the account reports that one and not the side selected. Hedge Mode has no open one-way position, so
+// without a direction its one open side is taken, and a direction is required while both sides are open
 func summaryPositionSide(direction order.Side, symbol string, sides map[PositionSide]types.Number) (PositionSide, error) {
 	positionSide := positionSideFor(direction)
 	if positionSide != "BOTH" {
+		_, hedged := sides[positionSide]
+		if _, oneWay := sides["BOTH"]; oneWay && !hedged {
+			return "BOTH", nil
+		}
 		return positionSide, nil
 	}
 	long, short := sides["LONG"] != 0, sides["SHORT"] != 0

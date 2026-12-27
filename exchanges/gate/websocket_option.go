@@ -558,8 +558,7 @@ func (e *Exchange) processOptionsOrderPushData(ctx context.Context, data []byte)
 			}
 		}
 		side, amount, remaining := getSideAndAmountFromSize(resp.Result[x].Size.Float64(), resp.Result[x].RemainingAmount.Float64())
-		// The remaining amount is left out, as the order store ignores a zero and a filled order would keep the
-		// remainder of its last partial fill
+		// The remaining amount is left out, as the order store clears a filled order's and keeps the last one of any other
 		orderDetails[x] = order.Detail{
 			Amount:               amount,
 			Exchange:             e.Name,

@@ -32,16 +32,14 @@ type Exchange struct {
 	positionModes positionModeCache
 	// orderbookSync synchronises every asset's websocket diff depth with REST snapshots
 	orderbookSync *orderbookmanager.UpdateManager
-	// balanceRefresh refreshes the derivatives balances user data stream balance events change
-	balanceRefresh balanceRefresher
+	// balanceOrder orders the REST replies and stream events that set the stored balances
+	balanceOrder balanceOrder
 	// wsAPI is the WebSocket API connection requests are sent on
 	wsAPI websocketAPIConnection
 	// userDataRetry tries failed user data stream subscriptions again
 	userDataRetry userDataRetries
 	// listenKeyExpiries holds the user data stream expiries awaiting a ListenKeyRenewed
 	listenKeyExpiries listenKeyExpiries
-	// listenKeyAccounts holds the accounts the user data streams' listen keys were requested for
-	listenKeyAccounts listenKeyAccounts
 }
 
 const (

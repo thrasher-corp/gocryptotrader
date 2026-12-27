@@ -1,6 +1,7 @@
 package binance
 
 import (
+	"context"
 	"net/url"
 	"strconv"
 	"testing"
@@ -51,6 +52,12 @@ func TestGetSpotClientEmailCustomisedID(t *testing.T) {
 	_, err := e.GetSpotClientEmailCustomisedID(t.Context(), "abc123", "test@example.com")
 	require.ErrorIs(t, err, errCustomerIDAndEmailExclusive, "GetSpotClientEmailCustomisedID must reject both filters")
 
+	testRequestFields(t, exactRequest{"signed GET sapi.test/sapi/v1/apiReferral/customization?customerId=abc123", "[]"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.GetSpotClientEmailCustomisedID(ctx, "abc123", "")
+	})
+	testRequestFields(t, exactRequest{"signed GET sapi.test/sapi/v1/apiReferral/customization?email=someone%40example.com", "[]"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.GetSpotClientEmailCustomisedID(ctx, "", "someone@example.com")
+	})
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSpotClientEmailCustomisedID(t.Context(), "", "")
 	require.NoError(t, err, "GetSpotClientEmailCustomisedID must not error")
@@ -193,6 +200,12 @@ func TestGetFuturesClientEmailCustomisedID(t *testing.T) {
 	_, err = e.GetFuturesClientEmailCustomisedID(t.Context(), &ReferralCustomerEmailRequest{CustomerID: "abc123", Email: "test@example.com"})
 	require.ErrorIs(t, err, errCustomerIDAndEmailExclusive, "GetFuturesClientEmailCustomisedID must reject both filters")
 
+	testRequestFields(t, exactRequest{"signed GET fapi.test/fapi/v1/apiReferral/customization?customerId=abc123&limit=100&page=2", "[]"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.GetFuturesClientEmailCustomisedID(ctx, &ReferralCustomerEmailRequest{CustomerID: "abc123", Page: 2, Limit: 100})
+	})
+	testRequestFields(t, exactRequest{"signed GET fapi.test/fapi/v1/apiReferral/customization?email=someone%40example.com", "[]"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.GetFuturesClientEmailCustomisedID(ctx, &ReferralCustomerEmailRequest{Email: "someone@example.com"})
+	})
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFuturesClientEmailCustomisedID(t.Context(), &ReferralCustomerEmailRequest{})
 	require.NoError(t, err, "GetFuturesClientEmailCustomisedID must not error")
@@ -385,6 +398,9 @@ func TestGetFuturesClientIfNewUser(t *testing.T) {
 	_, err := e.GetFuturesClientIfNewUser(t.Context(), "", false)
 	require.ErrorIs(t, err, errInvalidBrokerID, "GetFuturesClientIfNewUser must reject an empty broker ID")
 
+	testRequestFields(t, exactRequest{"signed GET fapi.test/fapi/v1/apiReferral/ifNewUser?brokerId=1234&type=2", "{}"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.GetFuturesClientIfNewUser(ctx, "1234", true)
+	})
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFuturesClientIfNewUser(t.Context(), "1234", false)
 	require.NoError(t, err, "GetFuturesClientIfNewUser must not error")

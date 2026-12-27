@@ -3,6 +3,7 @@ package binance
 import (
 	"bufio"
 	"context"
+	"fmt"
 	"os"
 	"sync"
 	"testing"
@@ -14,6 +15,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
+	"github.com/thrasher-corp/gocryptotrader/exchange/stream"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
@@ -93,9 +95,9 @@ func fixtureFrames(tb testing.TB, path string) [][]byte {
 func fixtureFrame(tb testing.TB, path, streamOrEvent string) []byte {
 	tb.Helper()
 	for _, frame := range fixtureFrames(tb, path) {
-		stream, _ := jsonparser.GetString(frame, "stream")
+		streamName, _ := jsonparser.GetString(frame, "stream")
 		event, _ := jsonparser.GetString(frame, "data", "e")
-		if stream == streamOrEvent || event == streamOrEvent {
+		if streamName == streamOrEvent || event == streamOrEvent {
 			return frame
 		}
 	}
@@ -144,6 +146,42 @@ func relayedPayloads(ex *Exchange) []any {
 		default:
 			return got
 		}
+	}
+}
+
+// testConsumerChangesEvent tests that a handler, which process calls, relays an event and then one payload made from it,
+// and is finished with the event by the time it relays it. Otherwise the race detector reports what change writes to the
+// event as its consumer
+func testConsumerChangesEvent[T any](t *testing.T, ex *Exchange, change func(event *T), process func() error) {
+	t.Helper()
+	changed := make(chan struct{})
+	go func() {
+		defer close(changed)
+		event, ok := (<-ex.Websocket.DataHandler.C).Data.(*T)
+		if ok {
+			change(event) // Before any assertion, whose lock would order the change after what the handler has read
+		}
+		assert.Truef(t, ok, "a %T should be relayed first", event)
+	}()
+	require.NoError(t, process(), "processing the event must not error")
+	waitFor(t, changed, "the event must be relayed")
+	assert.Len(t, relayedPayloads(ex), 1, "what the event reports should be relayed after it")
+}
+
+// testFullRelay tests that a handler, which process calls, stops at whichever of an event's payloads finds the relay full
+// and returns its error. The payloads give the types relayed, in order
+func testFullRelay(t *testing.T, ex *Exchange, process func(context.Context) error, payloads ...any) {
+	t.Helper()
+	registerRelayPauseKey()
+	for room, payload := range payloads {
+		ex.Websocket.DataHandler = stream.NewRelay(uint(len(payloads)))
+		for range payloads[room:] {
+			require.NoError(t, ex.Websocket.DataHandler.Send(t.Context(), "backlog"), "Send must not error")
+		}
+		var relays int
+		err := process(&relayPauseContext{Context: t.Context(), pause: func() { relays++ }})
+		assert.EqualErrorf(t, err, fmt.Sprintf("channel buffer is full: failed to relay <%T>", payload), "an event should return an error when the relay has room for %d of its payloads", room)
+		assert.Equalf(t, room+1, relays, "nothing further of an event should be relayed when the relay has room for %d of its payloads", room)
 	}
 }
 

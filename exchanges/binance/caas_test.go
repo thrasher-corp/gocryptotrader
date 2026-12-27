@@ -1,6 +1,7 @@
 package binance
 
 import (
+	"context"
 	"math"
 	"net/http"
 	"net/url"
@@ -27,6 +28,9 @@ func TestChangeSubAccountAPIPermission(t *testing.T) {
 	_, err = e.ChangeSubAccountAPIPermission(t.Context(), &BrokerSubAccountAPIPermissionRequest{SubAccountID: "1"})
 	require.ErrorIs(t, err, errEmptySubAccountAPIKey, "ChangeSubAccountAPIPermission must reject an empty API key")
 
+	testRequestFields(t, exactRequest{"signed POST sapi.test/sapi/v1/broker/subAccountApi/permission?canTrade=false&futuresTrade=false&marginTrade=true&subAccountApiKey=test-key&subAccountId=1", "{}"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.ChangeSubAccountAPIPermission(ctx, &BrokerSubAccountAPIPermissionRequest{SubAccountID: "1", SubAccountAPIKey: "test-key", MarginTrade: true})
+	})
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateAPICredentials)
 	for _, tc := range []struct {
 		name     string
@@ -109,6 +113,9 @@ func TestCreateAPIKeyForSubAccount(t *testing.T) {
 	_, err = e.CreateAPIKeyForSubAccount(t.Context(), &BrokerSubAccountAPIKeyRequest{CanTrade: true})
 	require.ErrorIs(t, err, errSubAccountIDMissing, "CreateAPIKeyForSubAccount must reject an empty sub-account ID")
 
+	testRequestFields(t, exactRequest{"signed POST sapi.test/sapi/v1/broker/subAccountApi?canTrade=false&marginTrade=true&subAccountId=1", "{}"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.CreateAPIKeyForSubAccount(ctx, &BrokerSubAccountAPIKeyRequest{SubAccountID: "1", MarginTrade: true})
+	})
 	t.Run("public key", func(t *testing.T) {
 		t.Parallel()
 		// Checked here, as the recorded requests are matched by a key's presence alone
@@ -350,6 +357,9 @@ func TestGetSubAccountDepositHistoryWithBroker(t *testing.T) {
 	_, err = e.GetSubAccountDepositHistoryWithBroker(t.Context(), arg)
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetSubAccountDepositHistoryWithBroker must reject a reversed window")
 
+	testRequestFields(t, exactRequest{"signed GET sapi.test/sapi/v1/broker/subAccount/depositHist?coin=BTC&limit=100&offset=2&status=1&subAccountId=3", "[]"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.GetSubAccountDepositHistoryWithBroker(ctx, &BrokerSubAccountDepositHistoryRequest{SubAccountID: "3", Coin: currency.BTC, Status: "1", Limit: 100, Offset: 2})
+	})
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	arg.StartTime, arg.EndTime = startTime, endTime
 	result, err := e.GetSubAccountDepositHistoryWithBroker(t.Context(), arg)
@@ -492,6 +502,9 @@ func TestGetFuturesBrokerSubAccountTransferHistory(t *testing.T) {
 	_, err = e.GetFuturesBrokerSubAccountTransferHistory(t.Context(), arg)
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetFuturesBrokerSubAccountTransferHistory must reject a reversed window")
 
+	testRequestFields(t, exactRequest{"signed GET sapi.test/sapi/v1/broker/transfer/futures?clientTranId=transfer-1&futuresType=2&limit=100&page=3&subAccountId=1", "{}"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.GetFuturesBrokerSubAccountTransferHistory(ctx, &BrokerFuturesTransferHistoryRequest{SubAccountID: "1", CoinMargined: true, ClientTransferID: "transfer-1", Page: 3, Limit: 100})
+	})
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	arg.StartTime, arg.EndTime = startTime, endTime
 	result, err := e.GetFuturesBrokerSubAccountTransferHistory(t.Context(), arg)
@@ -555,6 +568,9 @@ func TestGetSpotBrokerSubAccountTransferHistory(t *testing.T) {
 	_, err = e.GetSpotBrokerSubAccountTransferHistory(t.Context(), arg)
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetSpotBrokerSubAccountTransferHistory must reject a reversed window")
 
+	testRequestFields(t, exactRequest{"signed GET sapi.test/sapi/v1/broker/transfer?clientTranId=transfer-1&fromId=1&limit=100&page=3&toId=2", "[]"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.GetSpotBrokerSubAccountTransferHistory(ctx, &BrokerSpotTransferHistoryRequest{FromID: "1", ToID: "2", ClientTransferID: "transfer-1", Page: 3, Limit: 100})
+	})
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	arg.StartTime, arg.EndTime = startTime, endTime
 	result, err := e.GetSpotBrokerSubAccountTransferHistory(t.Context(), arg)
@@ -613,6 +629,9 @@ func TestGetUniversalTransferHistoryThroughBroker(t *testing.T) {
 	_, err = e.GetUniversalTransferHistoryThroughBroker(t.Context(), arg)
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetUniversalTransferHistoryThroughBroker must reject a reversed window")
 
+	testRequestFields(t, exactRequest{"signed GET sapi.test/sapi/v1/broker/universalTransfer?clientTranId=transfer-1&fromId=1&limit=100&page=3&toId=2", "[]"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.GetUniversalTransferHistoryThroughBroker(ctx, &BrokerUniversalTransferHistoryRequest{FromID: "1", ToID: "2", ClientTransferID: "transfer-1", Page: 3, Limit: 100})
+	})
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	arg.StartTime, arg.EndTime = startTime, endTime
 	result, err := e.GetUniversalTransferHistoryThroughBroker(t.Context(), arg)
@@ -710,6 +729,9 @@ func TestGetSpotBrokerCommissionRebateRecentRecord(t *testing.T) {
 	_, err = e.GetSpotBrokerCommissionRebateRecentRecord(t.Context(), arg)
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetSpotBrokerCommissionRebateRecentRecord must reject a reversed window")
 
+	testRequestFields(t, exactRequest{"signed GET sapi.test/sapi/v1/broker/rebate/recentRecord?page=2&size=100&subAccountId=1", "[]"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.GetSpotBrokerCommissionRebateRecentRecord(ctx, &BrokerSpotCommissionRebateRequest{SubAccountID: "1", Page: 2, Size: 100})
+	})
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	arg.StartTime, arg.EndTime = startTime, endTime
 	result, err := e.GetSpotBrokerCommissionRebateRecentRecord(t.Context(), arg)
@@ -744,6 +766,9 @@ func TestGetFuturesBrokerCommissionRebateRecentRecord(t *testing.T) {
 	_, err = e.GetFuturesBrokerCommissionRebateRecentRecord(t.Context(), arg)
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetFuturesBrokerCommissionRebateRecentRecord must reject a reversed window")
 
+	testRequestFields(t, exactRequest{"signed GET sapi.test/sapi/v1/broker/rebate/futures/recentRecord?endTime=1744236400000&filterResult=true&futuresType=2&page=3&size=10&startTime=1744150000000", "[]"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.GetFuturesBrokerCommissionRebateRecentRecord(ctx, &BrokerFuturesCommissionRebateRequest{CoinMargined: true, StartTime: time.UnixMilli(1744150000000), EndTime: time.UnixMilli(1744236400000), Page: 3, Size: 10, FilterResult: true})
+	})
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	arg.StartTime, arg.EndTime = startTime, endTime
 	result, err := e.GetFuturesBrokerCommissionRebateRecentRecord(t.Context(), arg)

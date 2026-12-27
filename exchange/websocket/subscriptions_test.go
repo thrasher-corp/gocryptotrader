@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	mockws "github.com/thrasher-corp/gocryptotrader/internal/testing/websocket"
 )
@@ -1285,6 +1286,197 @@ func TestFlushChannels(t *testing.T) {
 		})
 	}
 
+	streaming := func(t *testing.T, m *Manager, filter string) (channels []string) {
+		t.Helper()
+		for _, sub := range requireManagedConnection(t, m, filter).Subscriptions().List() {
+			channels = append(channels, sub.Channel)
+		}
+		return channels
+	}
+
+	for _, state := range []string{"refused", "lost", "still being made"} {
+		t.Run("a setup whose optional connection is "+state+" is dialled at once for what it is to stream now", func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				var dials atomic.Int32
+				var dial func(context.Context, Connection) error
+				answer := make(chan struct{})
+				optional := &ConnectionSetup{MessageFilter: "optional", Optional: true, GenerateSubscriptions: generate("old"), Connector: func(ctx context.Context, conn Connection) error {
+					switch {
+					case dials.Add(1) != 1:
+						if err := awaitAnswer(ctx, answer); err != nil {
+							return err
+						}
+					case state == "refused":
+						return errDastardlyReason
+					case state == "still being made":
+						<-ctx.Done()
+						return ctx.Err()
+					}
+					return dial(ctx, conn)
+				}}
+				later := &ConnectionSetup{MessageFilter: "later", GenerateSubscriptions: generate("old")}
+				m, dial, _ := newOptionalTestManager(t, optional, later)
+				connected := make(chan error, 1)
+				go func() { connected <- m.Connect(t.Context()) }()
+				synctest.Wait()
+				if state == "lost" {
+					require.NoError(t, faultConnection(requireManagedConnection(t, m, "optional")), "the optional connection must be dropped")
+				}
+				optional.GenerateSubscriptions, later.GenerateSubscriptions = generate("new"), generate("new")
+				require.NoError(t, <-returnAtOnce(t, func() error {
+					ctx, cancel := context.WithCancel(t.Context())
+					defer cancel() // The connection being made must outlive the caller's context
+					return m.FlushChannels(ctx)
+				}), "FlushChannels must not error")
+				if err := <-connected; state == "refused" {
+					assert.ErrorIs(t, err, errDastardlyReason, "Connect should return why the optional connection was refused")
+				} else {
+					assert.NoError(t, err, "neither a connection lost later nor an attempt the flush ended should fail Connect")
+				}
+				assert.Equal(t, []string{"new"}, streaming(t, m, "later"), "the flush should carry on to the later setup")
+				assert.True(t, m.MissingSubscription("new", asset.Futures, currency.NewBTCUSD()), "what the setup is to stream should be missing until its server answers")
+				assert.False(t, m.MissingSubscription("old", asset.Futures, currency.NewBTCUSD()), "what the setup is no longer to stream should not be missing")
+				close(answer)
+				synctest.Wait()
+				assert.Equal(t, int32(2), dials.Load(), "the flush should dial the setup once")
+				assert.Equal(t, []string{"new"}, streaming(t, m, "optional"), "the setup should stream only what it is to stream now")
+				assert.False(t, m.MissingSubscription("new", asset.Futures, currency.NewBTCUSD()), "nothing should be missing once the setup is connected")
+				if state == "lost" {
+					assert.Equal(t, "optional", requireConnectionReport[ConnectionLost](t, m).MessageFilter, "the flush should report the loss")
+					assert.Equal(t, "optional", requireConnectionReport[ConnectionRestored](t, m).MessageFilter, "the setup should be reported restored")
+				}
+				assert.Empty(t, m.DataHandler.C, "nothing else should be reported")
+			})
+		})
+	}
+
+	for _, tc := range []struct {
+		name     string
+		generate func(context.Context) (subscription.List, error)
+		missing  bool
+	}{
+		{name: "whose subscriptions cannot be generated", generate: func(context.Context) (subscription.List, error) { return nil, errDastardlyReason }},
+		{name: "whose further connection is refused", generate: generate("old", "new"), missing: true},
+	} {
+		t.Run("a setup "+tc.name+" keeps the optional connection it has", func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				var refused atomic.Bool
+				var dial func(context.Context, Connection) error
+				optional := &ConnectionSetup{MessageFilter: "optional", Optional: true, MaxSubscriptions: 1, GenerateSubscriptions: generate("old"), Connector: func(ctx context.Context, conn Connection) error {
+					if refused.Load() {
+						return errDastardlyReason
+					}
+					return dial(ctx, conn)
+				}}
+				later := &ConnectionSetup{MessageFilter: "later", GenerateSubscriptions: generate("old")}
+				m, dial, _ := newOptionalTestManager(t, optional, later)
+				require.NoError(t, m.Connect(t.Context()), "Connect must not error")
+				held := requireManagedConnection(t, m, "optional")
+				refused.Store(true)
+				optional.GenerateSubscriptions, later.GenerateSubscriptions = tc.generate, generate("new")
+				assert.ErrorIs(t, m.FlushChannels(t.Context()), errDastardlyReason, "FlushChannels should return why the setup was not flushed")
+				assert.True(t, m.IsConnected(), "the websocket should stay connected")
+				assert.Same(t, held, requireManagedConnection(t, m, "optional"), "the setup should keep its connection")
+				assert.True(t, held.IsConnected(), "the setup's connection should be left up")
+				assert.Equal(t, []string{"old"}, streaming(t, m, "optional"), "the setup should keep its stream")
+				assert.Equal(t, []string{"new"}, streaming(t, m, "later"), "the flush should carry on to the later setup")
+				assert.Equal(t, tc.missing, m.MissingSubscription("new", asset.Futures, currency.NewBTCUSD()), "a stream should be missing once the setup is refused it")
+				assert.False(t, m.MissingSubscription("old", asset.Futures, currency.NewBTCUSD()), "the stream kept should not be missing")
+				refused.Store(false)
+				optional.GenerateSubscriptions = generate("old", "new")
+				require.NoError(t, m.FlushChannels(t.Context()), "FlushChannels must not error once the setup can be flushed")
+				assert.False(t, m.MissingSubscription("new", asset.Futures, currency.NewBTCUSD()), "the stream should not be missing once a flush subscribes it")
+			})
+		})
+	}
+
+	t.Run("a further connection its caller cuts off leaves the setup the one it has", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			var slow atomic.Bool
+			var m *Manager
+			optional := &ConnectionSetup{MessageFilter: "optional", Optional: true, MaxSubscriptions: 1, GenerateSubscriptions: generate("old"), Subscriber: func(ctx context.Context, conn Connection, subs subscription.List) error {
+				if slow.Load() {
+					if err := awaitAnswer(ctx, nil); err != nil {
+						return err
+					}
+				}
+				return m.AddSuccessfulSubscriptions(conn, subs...)
+			}}
+			m, _, open := newOptionalTestManager(t, optional)
+			require.NoError(t, m.Connect(t.Context()), "Connect must not error")
+			held := requireManagedConnection(t, m, "optional")
+			slow.Store(true)
+			optional.GenerateSubscriptions = generate("old", "new")
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			require.ErrorIs(t, m.FlushChannels(ctx), context.DeadlineExceeded, "FlushChannels must return why it was cut off")
+			m.retryOptional(t.Context()) // The connection monitor's next pass
+			synctest.Wait()
+			assert.Same(t, held, requireManagedConnection(t, m, "optional"), "the setup should keep its connection")
+			assert.True(t, held.IsConnected(), "the setup's connection should be left up")
+			assert.Equal(t, int64(2), open.Load(), "only the connection being added should be closed")
+			assert.True(t, m.MissingSubscription("new", asset.Futures, currency.NewBTCUSD()), "the stream being added should be missing")
+			assert.False(t, m.MissingSubscription("old", asset.Futures, currency.NewBTCUSD()), "the stream kept should not be missing")
+			slow.Store(false)
+			require.NoError(t, m.FlushChannels(t.Context()), "FlushChannels must not error")
+			assert.False(t, m.MissingSubscription("new", asset.Futures, currency.NewBTCUSD()), "the next flush should subscribe the stream")
+			requireNoConnectionReport(t, m)
+		})
+	})
+
+	t.Run("an attempt that lost a connection is ended without reporting a loss", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			answer := make(chan struct{})
+			var m *Manager
+			m, _, _ = newOptionalTestManager(t, &ConnectionSetup{MessageFilter: "optional", Optional: true, MaxSubscriptions: 1, GenerateSubscriptions: generate("one", "two"), Subscriber: func(ctx context.Context, conn Connection, subs subscription.List) error {
+				if subs[0].Channel == "two" {
+					if err := awaitAnswer(ctx, answer); err != nil {
+						return err
+					}
+				}
+				return m.AddSuccessfulSubscriptions(conn, subs...)
+			}})
+			require.NoError(t, connectRequired(t, m), "connect must not error")
+			m.retryOptional(t.Context())
+			synctest.Wait()
+			ws := m.connectionManager[1]
+			require.NotNil(t, ws.optionalAttempt, "the setup must have an attempt under way")
+			require.Len(t, ws.connections, 2, "the attempt must be making its second connection")
+			require.NoError(t, faultConnection(ws.connections[0]), "faulting the attempt's first connection must not error")
+			require.NoError(t, m.FlushChannels(t.Context()), "FlushChannels must not error")
+			close(answer)
+			synctest.Wait()
+			m.retryOptional(t.Context()) // The connection monitor's next pass, with the attempt's connections no longer read
+			synctest.Wait()
+			assert.Equal(t, 2, ws.subscriptions.Len(), "the setup should be connected anew")
+			assert.Zero(t, m.subscriptions.Len(), "nothing should be recorded for a connection that is no setup's")
+			requireNoConnectionReport(t, m)
+		})
+	})
+
+	t.Run("what an optional setup was refused stays missing until a flush leaves it out", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			var m *Manager
+			optional := &ConnectionSetup{MessageFilter: "optional", Optional: true, GenerateSubscriptions: generate("refused"), Subscriber: func(context.Context, Connection, subscription.List) error { return errDastardlyReason }}
+			m, _, _ = newOptionalTestManager(t, optional)
+			require.ErrorIs(t, m.Connect(t.Context()), errDastardlyReason, "Connect must return why the subscription was refused")
+			missing := func() bool { return m.MissingSubscription("refused", asset.Futures, currency.NewBTCUSD()) }
+			require.True(t, missing(), "the refused stream must be missing")
+			errGeneration := errors.New("generation failed")
+			optional.GenerateSubscriptions = func(context.Context) (subscription.List, error) { return nil, errGeneration }
+			require.ErrorIs(t, m.FlushChannels(t.Context()), errGeneration, "FlushChannels must return why the subscriptions were not generated")
+			assert.True(t, missing(), "a stream should stay missing while it is not known whether the setup is to have it")
+			optional.GenerateSubscriptions = generate()
+			require.NoError(t, m.FlushChannels(t.Context()), "FlushChannels must not error")
+			assert.False(t, missing(), "nothing should be missing from a setup with nothing to stream")
+		})
+	})
+
 	t.Run("a full reconnection leaves out why an optional connection was refused", func(t *testing.T) {
 		t.Parallel()
 		synctest.Test(t, func(t *testing.T) {
@@ -1326,6 +1518,7 @@ func TestFlushChannels(t *testing.T) {
 			err := m.FlushChannels(ctx)
 			require.ErrorIs(t, err, errDastardlyReason, "FlushChannels must return why the subscription was refused")
 			assert.ErrorContains(t, err, "subscription error on [conn:2] [URL:"+later.URL+"]", "FlushChannels should name the setup")
+			assert.False(t, m.MissingSubscription("later", asset.Empty, currency.EMPTYPAIR), "only what an optional connection was to carry should be missing")
 		})
 	})
 
@@ -2978,6 +3171,22 @@ func TestReleaseConnectionSubscriptions(t *testing.T) {
 
 	err = releaseConnectionSubscriptions(subscription.NewStore(), subscription.NewStore(), subscription.List{sub})
 	assert.ErrorIs(t, err, subscription.ErrNotFound, "releaseConnectionSubscriptions should return the connection store error")
+}
+
+func TestRemoveFromStore(t *testing.T) {
+	t.Parallel()
+	absent, first, unsubscribed := &subscription.Subscription{Channel: "absent"}, &subscription.Subscription{Channel: "first"}, &subscription.Subscription{Channel: "unsubscribed"}
+	require.NoError(t, unsubscribed.SetState(subscription.UnsubscribedState), "SetState must not error")
+	store, err := subscription.NewStoreFromList(subscription.List{first, unsubscribed})
+	require.NoError(t, err, "NewStoreFromList must not error")
+
+	err = removeFromStore(store, absent, unsubscribed, first)
+	assert.ErrorIs(t, err, subscription.ErrNotFound, "removeFromStore should report one that the store doesn't hold")
+	assert.ErrorIs(t, err, subscription.ErrInStateAlready, "removeFromStore should report one that was unsubscribed already")
+	assert.ErrorContains(t, err, unsubscribed.String(), "removeFromStore should name the one that was unsubscribed already")
+	assert.Zero(t, store.Len(), "removeFromStore should remove what the store holds whatever it reports")
+	assert.Equal(t, subscription.UnsubscribedState, first.State(), "removeFromStore should unsubscribe what it removes")
+	assert.Equal(t, subscription.UnsubscribedState, absent.State(), "removeFromStore should unsubscribe what the store doesn't hold")
 }
 
 func TestScaleConnectionsToSubscriptionsDuplicateAcrossBatches(t *testing.T) {

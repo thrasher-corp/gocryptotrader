@@ -418,7 +418,7 @@ func (e *Exchange) USDTMarginedFuturesGetFundingHistory(ctx context.Context, sym
 		params.Set("limit", strconv.FormatUint(limit, 10))
 	}
 	var resp []FundingRateHistoryResponse
-	return resp, e.SendHTTPRequest(ctx, exchange.RestUSDTMargined, common.EncodeURLValues("/fapi/v1/fundingRate", params), usdtMarginedFuturesFundingRateHistoryRate, &resp)
+	return resp, e.SendHTTPRequest(ctx, exchange.RestUSDTMargined, common.EncodeURLValues("/fapi/v1/fundingRate", params), usdtMarginedFuturesFundingRateHistoryLimit(limit), &resp)
 }
 
 // USDTMarginedFuturesGetFundingRateInfo returns the symbols whose funding rate cap, floor or interval was adjusted,

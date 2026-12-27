@@ -1,6 +1,7 @@
 package binance
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -19,6 +20,9 @@ func TestGetAllConvertPairs(t *testing.T) {
 	_, err := e.GetAllConvertPairs(t.Context(), currency.EMPTYCODE, currency.EMPTYCODE)
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "GetAllConvertPairs must reject missing assets")
 
+	testRequestFields(t, exactRequest{"GET sapi.test/sapi/v1/convert/exchangeInfo?fromAsset=BTC&toAsset=USDT", "[]"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.GetAllConvertPairs(ctx, currency.BTC, currency.USDT)
+	})
 	result, err := e.GetAllConvertPairs(t.Context(), currency.BTC, currency.EMPTYCODE)
 	require.NoError(t, err, "GetAllConvertPairs must not error")
 	if mockTests && !e.HTTPRecording {
@@ -124,6 +128,9 @@ func TestGetConvertOrderStatus(t *testing.T) {
 	_, err := e.GetConvertOrderStatus(t.Context(), "", "")
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "GetConvertOrderStatus must reject missing IDs")
 
+	testRequestFields(t, exactRequest{"signed GET sapi.test/sapi/v1/convert/orderStatus?quoteId=12415572564", "{}"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.GetConvertOrderStatus(ctx, "", "12415572564")
+	})
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetConvertOrderStatus(t.Context(), "933256278426274426", "")
 	require.NoError(t, err, "GetConvertOrderStatus must not error")
@@ -179,6 +186,9 @@ func TestPlaceLimitOrder(t *testing.T) {
 	_, err = e.PlaceLimitOrder(t.Context(), arg)
 	require.ErrorIs(t, err, errExpiredTypeRequired, "PlaceLimitOrder must reject an empty expiry type")
 
+	testRequestFields(t, exactRequest{"signed POST sapi.test/sapi/v1/convert/limit/placeOrder?baseAmount=0.01&baseAsset=BTC&expiredType=7_D&limitPrice=0.0122&quoteAsset=ETH&side=SELL&walletType=SPOT", "{}"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.PlaceLimitOrder(ctx, &ConvertLimitOrderRequest{BaseAsset: currency.BTC, QuoteAsset: currency.ETH, LimitPrice: 0.0122, BaseAmount: 0.01, Side: SideSell, WalletType: ConvertWalletTypeSpot, ExpiredType: "7_D"})
+	})
 	t.Run("negative base amount", func(t *testing.T) {
 		t.Parallel()
 		ex, sent := newExactRequestsExchange(t, exactRequest{"signed POST sapi.test/sapi/v1/convert/limit/placeOrder?baseAmount=-0.01&baseAsset=BTC&expiredType=7_D&limitPrice=0.0122&quoteAsset=ETH&side=SELL", `{"code":-1100,"msg":"Illegal characters found in a parameter."}`})

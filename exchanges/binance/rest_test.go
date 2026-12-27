@@ -389,7 +389,7 @@ func TestGetExchangeServerTime(t *testing.T) {
 	assert.WithinRange(t, result.ServerTime.Time(), time.Now().Add(-time.Hour), time.Now().Add(time.Hour), "ServerTime should be within an hour of now")
 }
 
-func TestGetAggregatedTrades(t *testing.T) { //nolint:tparallel // The limit cases run in order before the request, which calls the same method
+func TestGetAggregatedTrades(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetAggregatedTrades(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetAggregatedTrades must reject a nil request")
@@ -409,6 +409,9 @@ func TestGetAggregatedTrades(t *testing.T) { //nolint:tparallel // The limit cas
 		})
 	}
 
+	testRequestFields(t, exactRequest{"GET sapi.test/api/v3/aggTrades?fromId=1234&limit=5&symbol=BTCUSDT", "[]"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.GetAggregatedTrades(ctx, &AggregatedTradeRequest{Symbol: currency.NewBTCUSDT(), FromID: 1234, Limit: 5})
+	})
 	ensureTradablePairs(t)
 	result, err := e.GetAggregatedTrades(t.Context(), &AggregatedTradeRequest{Symbol: spotTradablePair, Limit: 5})
 	require.NoError(t, err, "GetAggregatedTrades must not error")
@@ -790,6 +793,9 @@ func TestGetHistoricalTrades(t *testing.T) {
 	_, err := e.GetHistoricalTrades(t.Context(), currency.EMPTYPAIR, 5, 0)
 	require.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "GetHistoricalTrades must reject an empty pair")
 
+	testRequestFields(t, exactRequest{"GET sapi.test/api/v3/historicalTrades?fromId=1234&limit=5&symbol=BTCUSDT", "[]"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.GetHistoricalTrades(ctx, currency.NewBTCUSDT(), 5, 1234)
+	})
 	ensureTradablePairs(t)
 	result, err := e.GetHistoricalTrades(t.Context(), spotTradablePair, 5, 0)
 	require.NoError(t, err, "GetHistoricalTrades must not error")
@@ -965,6 +971,9 @@ func TestGetTickerData(t *testing.T) {
 		})
 	}
 
+	testRequestFields(t, exactRequest{"GET sapi.test/api/v3/ticker?symbol=BTCUSDT&symbolStatus=TRADING", "{}"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.GetTickerData(ctx, &RollingWindowTickerRequest{Symbols: currency.Pairs{currency.NewBTCUSDT()}, SymbolStatus: SymbolStatusTrading})
+	})
 	t.Run("sends the window size as Binance writes it", func(t *testing.T) {
 		t.Parallel()
 		for _, tc := range []struct {
@@ -1112,6 +1121,9 @@ func TestGetBestPrice(t *testing.T) {
 	_, err := e.GetBestPrice(t.Context(), currency.Pairs{currency.EMPTYPAIR}, "")
 	require.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "GetBestPrice must reject an empty pair")
 
+	testRequestFields(t, exactRequest{"GET sapi.test/api/v3/ticker/bookTicker?symbol=BTCUSDT&symbolStatus=TRADING", "{}"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.GetBestPrice(ctx, currency.Pairs{currency.NewBTCUSDT()}, SymbolStatusTrading)
+	})
 	ensureTradablePairs(t)
 	result, err := e.GetBestPrice(t.Context(), currency.Pairs{spotTradablePair}, "")
 	require.NoError(t, err, "GetBestPrice must not error")
@@ -1161,6 +1173,9 @@ func TestGetLatestSpotPrice(t *testing.T) {
 	_, err := e.GetLatestSpotPrice(t.Context(), currency.Pairs{currency.EMPTYPAIR}, "")
 	require.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "GetLatestSpotPrice must reject an empty pair")
 
+	testRequestFields(t, exactRequest{"GET sapi.test/api/v3/ticker/price?symbol=BTCUSDT&symbolStatus=TRADING", "{}"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.GetLatestSpotPrice(ctx, currency.Pairs{currency.NewBTCUSDT()}, SymbolStatusTrading)
+	})
 	ensureTradablePairs(t)
 	result, err := e.GetLatestSpotPrice(t.Context(), currency.Pairs{spotTradablePair}, "")
 	require.NoError(t, err, "GetLatestSpotPrice must not error")
@@ -2546,6 +2561,13 @@ func TestNewOneCancelsTheOtherOrderList(t *testing.T) {
 	_, err = e.NewOneCancelsTheOtherOrderList(t.Context(), req)
 	require.ErrorIs(t, err, order.ErrTypeIsInvalid, "NewOneCancelsTheOtherOrderList must reject an empty below type")
 
+	testRequestFields(t, exactRequest{"signed POST sapi.test/api/v3/orderList/oco?aboveStopPrice=80000&aboveTrailingDelta=100&aboveType=STOP_LOSS&belowPegOffsetType=PRICE_LEVEL&belowPegOffsetValue=5&belowPegPriceType=PRIMARY_PEG&belowType=LIMIT_MAKER&quantity=0.01&side=BUY&symbol=BTCUSDT", "{}"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.NewOneCancelsTheOtherOrderList(ctx, &OneCancelsTheOtherOrderListRequest{
+			Symbol: currency.NewBTCUSDT(), Side: SideBuy, Quantity: 0.01,
+			Above: OneCancelsTheOtherOrderListLeg{Type: "STOP_LOSS", StopPrice: 80000, TrailingDeltaInBasisPoints: 100},
+			Below: OneCancelsTheOtherOrderListLeg{Type: "LIMIT_MAKER", PegPriceType: "PRIMARY_PEG", PegOffsetType: "PRICE_LEVEL", PegOffsetValue: 5},
+		})
+	})
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.NewOneCancelsTheOtherOrderList(t.Context(), &OneCancelsTheOtherOrderListRequest{
 		Symbol:            currency.NewPair(currency.LTC, currency.BTC),
@@ -4057,6 +4079,9 @@ func TestGetAllocations(t *testing.T) {
 	_, err = e.GetAllocations(t.Context(), &AllocationsRequest{Symbol: currency.NewBTCUSDT(), StartTime: endTime, EndTime: startTime})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetAllocations must reject a start after the end")
 
+	testRequestFields(t, exactRequest{"signed GET sapi.test/api/v3/myAllocations?fromAllocationId=9&limit=100&orderId=10&symbol=BTCUSDT", "[]"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.GetAllocations(ctx, &AllocationsRequest{Symbol: currency.NewBTCUSDT(), FromAllocationID: 9, Limit: 100, OrderID: 10})
+	})
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	ensureTradablePairs(t)
 	result, err := e.GetAllocations(t.Context(), &AllocationsRequest{Symbol: spotTradablePair, StartTime: startTime, EndTime: endTime, FromAllocationID: 10, Limit: 10, OrderID: 10})
@@ -4419,6 +4444,20 @@ func newExactRequestsExchange(t *testing.T, wants ...exactRequest) (ex *Exchange
 		require.NoErrorf(t, ex.API.Endpoints.SetRunningURL(u.String(), "http://"+host), "SetRunningURL must not error for %s", u)
 	}
 	return ex, func() int { return int(count.Load()) }
+}
+
+// testRequestFields runs send in a subtest named after the query of want, against a test server that reports any other
+// request. So a misspelt field fails, and so do two whose values are swapped when want gives them different ones
+func testRequestFields(t *testing.T, want exactRequest, send func(context.Context, *Exchange) (any, error)) {
+	t.Helper()
+	_, query, _ := strings.Cut(want.request, "?")
+	t.Run(query, func(t *testing.T) {
+		t.Parallel()
+		ex, sent := newExactRequestsExchange(t, want)
+		_, err := send(t.Context(), ex)
+		require.NoError(t, err, "the request must not error")
+		assert.Equal(t, 1, sent(), "one request should be sent")
+	})
 }
 
 // testRouteRequest sends a request with send to a test server exchange replying with reply, whose requester holds only

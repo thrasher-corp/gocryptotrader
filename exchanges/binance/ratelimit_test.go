@@ -48,6 +48,7 @@ func TestPoolBudgets(t *testing.T) {
 		{"withdrawal history", withdrawalHistoryPool, time.Second, 10},
 		{"sub-account futures transfer", subAccountFuturesTransferPool, time.Minute, 2000},
 		{"portfolio margin pro BNB transfer", portfolioMarginProBNBTransferPool, 10 * time.Minute, 2},
+		{"USDⓈ-M funding history above 200 records", usdtMarginedFuturesLargeFundingHistoryPool, 5 * time.Minute, 100},
 		{"auto-invest plan creation", autoInvestPlanCreationPool, 3 * time.Second, 1},
 		{"auto-invest plan adjustment", autoInvestPlanAdjustmentPool, 3 * time.Second, 1},
 		{"auto-invest plan status", autoInvestPlanStatusPool, 3 * time.Second, 1},
@@ -364,7 +365,8 @@ func TestEndpointCosts(t *testing.T) { //nolint:tparallel // Each case marks see
 		{usdtMarginedFuturesIncomeHistoryRate, derivativesIPPool, 30, "GET /fapi/v1/income"},
 		{usdtMarginedFuturesUserCommissionRate, derivativesIPPool, 20, "GET /fapi/v1/commissionRate"},
 		{usdtMarginedFuturesAggregateTradesRate, derivativesIPPool, 20, "GET /fapi/v1/aggTrades"},
-		{usdtMarginedFuturesFundingRateHistoryRate, usdtMarginedFuturesFundingPool, 1, "GET /fapi/v1/fundingRate: shares 500 per 5 minutes with fundingInfo"},
+		{usdtMarginedFuturesFundingRateHistoryRate, usdtMarginedFuturesFundingPool, 1, "GET /fapi/v1/fundingRate for up to 200 records: shares 500 per 5 minutes with fundingInfo"},
+		{usdtMarginedFuturesLargeFundingRateHistoryRate, usdtMarginedFuturesLargeFundingHistoryPool, 1, "GET /fapi/v1/fundingRate for more than 200 records: 100 per 5 minutes"},
 		{usdtMarginedFuturesFundingInfoRate, usdtMarginedFuturesFundingPool, 1, "GET /fapi/v1/fundingInfo: weight 0, shares 500 per 5 minutes with fundingRate"},
 		{usdtMarginedFuturesKline100Rate, derivativesIPPool, 1, "USDⓈ-M klines, limit [1,100)"},
 		{usdtMarginedFuturesKline500Rate, derivativesIPPool, 2, "USDⓈ-M klines, limit [100,500)"},
@@ -615,6 +617,7 @@ func TestRateLimitPoolPerEndpoint(t *testing.T) {
 		{"withdrawal history", withdrawalHistoryPool, false},
 		{"sub-account futures transfer", subAccountFuturesTransferPool, false},
 		{"portfolio margin pro BNB transfer", portfolioMarginProBNBTransferPool, false},
+		{"USDⓈ-M funding history above 200 records", usdtMarginedFuturesLargeFundingHistoryPool, false},
 		{"auto-invest plan creation", autoInvestPlanCreationPool, false},
 		{"auto-invest plan adjustment", autoInvestPlanAdjustmentPool, false},
 		{"auto-invest plan status", autoInvestPlanStatusPool, false},
@@ -673,6 +676,7 @@ func TestNewPoolLimiter(t *testing.T) {
 		{"withdrawal history", withdrawalHistoryPool, 10.0 / 1, 1},
 		{"sub-account futures transfer", subAccountFuturesTransferPool, 2000.0 / 60, 1},
 		{"portfolio margin pro BNB transfer", portfolioMarginProBNBTransferPool, 2.0 / 600, 1},
+		{"USDⓈ-M funding history above 200 records", usdtMarginedFuturesLargeFundingHistoryPool, 100.0 / 300, 1},
 		{"auto-invest plan creation", autoInvestPlanCreationPool, 1.0 / 3, 1},
 		{"auto-invest plan adjustment", autoInvestPlanAdjustmentPool, 1.0 / 3, 1},
 		{"auto-invest plan status", autoInvestPlanStatusPool, 1.0 / 3, 1},
@@ -1030,6 +1034,16 @@ func TestMarginNewOrderLimit(t *testing.T) {
 		{"margin order AUTO_REPAY", marginNewOrderLimit("AUTO_REPAY"), sapiUIDPool, 6},
 		{"margin order MARGIN_BUY", marginNewOrderLimit("MARGIN_BUY"), sapiUIDPool, 1500},
 		{"margin order AUTO_BORROW_REPAY", marginNewOrderLimit("AUTO_BORROW_REPAY"), sapiUIDPool, 1500},
+	})
+}
+
+func TestUSDTMarginedFuturesFundingRateHistoryLimit(t *testing.T) {
+	t.Parallel()
+	testEndpointLimitCases(t, []endpointLimitCase{
+		{"USDⓈ-M funding history by default", usdtMarginedFuturesFundingRateHistoryLimit(0), usdtMarginedFuturesFundingPool, 1},
+		{"USDⓈ-M funding history 200", usdtMarginedFuturesFundingRateHistoryLimit(200), usdtMarginedFuturesFundingPool, 1},
+		{"USDⓈ-M funding history 201", usdtMarginedFuturesFundingRateHistoryLimit(201), usdtMarginedFuturesLargeFundingHistoryPool, 1},
+		{"USDⓈ-M funding history 1000", usdtMarginedFuturesFundingRateHistoryLimit(1000), usdtMarginedFuturesLargeFundingHistoryPool, 1},
 	})
 }
 

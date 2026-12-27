@@ -1,6 +1,7 @@
 package binance
 
 import (
+	"context"
 	"math"
 	"net/url"
 	"testing"
@@ -70,6 +71,9 @@ func TestGetFlexibleProductPosition(t *testing.T) {
 	_, err := e.GetFlexibleProductPosition(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetFlexibleProductPosition must reject a nil request")
 
+	testRequestFields(t, exactRequest{"signed GET sapi.test/sapi/v1/simple-earn/flexible/position?asset=BTC&current=2&productId=BTC001&size=10", "{}"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.GetFlexibleProductPosition(ctx, &SimpleEarnFlexiblePositionRequest{Asset: currency.BTC, ProductID: "BTC001", Current: 2, Size: 10})
+	})
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFlexibleProductPosition(t.Context(), &SimpleEarnFlexiblePositionRequest{Asset: currency.BTC, Size: 10})
 	require.NoError(t, err, "GetFlexibleProductPosition must not error")
@@ -112,6 +116,9 @@ func TestGetFlexibleRedemptionRecord(t *testing.T) {
 	_, err = e.GetFlexibleRedemptionRecord(t.Context(), &SimpleEarnFlexibleRedemptionRecordRequest{StartTime: endTime, EndTime: startTime})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetFlexibleRedemptionRecord must reject a start after the end")
 
+	testRequestFields(t, exactRequest{"signed GET sapi.test/sapi/v1/simple-earn/flexible/history/redemptionRecord?asset=LTC&current=2&productId=LTC001&redeemId=1234&size=12", "{}"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.GetFlexibleRedemptionRecord(ctx, &SimpleEarnFlexibleRedemptionRecordRequest{ProductID: "LTC001", RedeemID: 1234, Asset: currency.LTC, Current: 2, Size: 12})
+	})
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFlexibleRedemptionRecord(t.Context(), &SimpleEarnFlexibleRedemptionRecordRequest{RedeemID: 1234, Asset: currency.LTC, StartTime: startTime, EndTime: endTime, Size: 12})
 	require.NoError(t, err, "GetFlexibleRedemptionRecord must not error")
@@ -207,6 +214,9 @@ func TestGetFlexibleSubscriptionRecord(t *testing.T) {
 	_, err = e.GetFlexibleSubscriptionRecord(t.Context(), &SimpleEarnFlexibleSubscriptionRecordRequest{StartTime: endTime, EndTime: startTime})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetFlexibleSubscriptionRecord must reject a start after the end")
 
+	testRequestFields(t, exactRequest{"signed GET sapi.test/sapi/v1/simple-earn/flexible/history/subscriptionRecord?asset=ETH&current=2&productId=ETH001&purchaseId=26055&size=100", "{}"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.GetFlexibleSubscriptionRecord(ctx, &SimpleEarnFlexibleSubscriptionRecordRequest{ProductID: "ETH001", PurchaseID: 26055, Asset: currency.ETH, Current: 2, Size: 100})
+	})
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFlexibleSubscriptionRecord(t.Context(), &SimpleEarnFlexibleSubscriptionRecordRequest{Asset: currency.ETH, StartTime: startTime, EndTime: endTime, Current: 1, Size: 100})
 	require.NoError(t, err, "GetFlexibleSubscriptionRecord must not error")
@@ -257,6 +267,9 @@ func TestGetLockedProductPosition(t *testing.T) {
 	_, err := e.GetLockedProductPosition(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetLockedProductPosition must reject a nil request")
 
+	testRequestFields(t, exactRequest{"signed GET sapi.test/sapi/v1/simple-earn/locked/position?asset=ETH&current=2&positionId=123123&projectId=Eth%2A90&size=12", "{}"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.GetLockedProductPosition(ctx, &SimpleEarnLockedPositionRequest{Asset: currency.ETH, PositionID: 123123, ProjectID: "Eth*90", Current: 2, Size: 12})
+	})
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetLockedProductPosition(t.Context(), &SimpleEarnLockedPositionRequest{Asset: currency.ETH, Size: 12})
 	require.NoError(t, err, "GetLockedProductPosition must not error")
@@ -315,6 +328,9 @@ func TestGetLockedRedemptionRecord(t *testing.T) {
 	_, err = e.GetLockedRedemptionRecord(t.Context(), &SimpleEarnLockedRedemptionRecordRequest{StartTime: endTime, EndTime: startTime})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetLockedRedemptionRecord must reject a start after the end")
 
+	testRequestFields(t, exactRequest{"signed GET sapi.test/sapi/v1/simple-earn/locked/history/redemptionRecord?asset=LTC&current=2&positionId=123123&redeemId=1234&size=12", "{}"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.GetLockedRedemptionRecord(ctx, &SimpleEarnLockedRedemptionRecordRequest{PositionID: 123123, RedeemID: 1234, Asset: currency.LTC, Current: 2, Size: 12})
+	})
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetLockedRedemptionRecord(t.Context(), &SimpleEarnLockedRedemptionRecordRequest{RedeemID: 1234, Asset: currency.LTC, StartTime: startTime, EndTime: endTime, Size: 12})
 	require.NoError(t, err, "GetLockedRedemptionRecord must not error")
@@ -420,6 +436,9 @@ func TestGetLockedSubscriptionRecord(t *testing.T) {
 	_, err = e.GetLockedSubscriptionRecord(t.Context(), &SimpleEarnLockedSubscriptionRecordRequest{StartTime: endTime, EndTime: startTime})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetLockedSubscriptionRecord must reject a start after the end")
 
+	testRequestFields(t, exactRequest{"signed GET sapi.test/sapi/v1/simple-earn/locked/history/subscriptionRecord?asset=ETH&current=2&purchaseId=26055&size=100", "{}"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.GetLockedSubscriptionRecord(ctx, &SimpleEarnLockedSubscriptionRecordRequest{PurchaseID: 26055, Asset: currency.ETH, Current: 2, Size: 100})
+	})
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetLockedSubscriptionRecord(t.Context(), &SimpleEarnLockedSubscriptionRecordRequest{Asset: currency.ETH, StartTime: startTime, EndTime: endTime, Current: 1, Size: 100})
 	require.NoError(t, err, "GetLockedSubscriptionRecord must not error")

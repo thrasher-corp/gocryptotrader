@@ -8,7 +8,6 @@ import (
 	"github.com/buger/jsonparser"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
-	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/futures"
@@ -246,9 +245,9 @@ func (e *Exchange) wsHandleOptionsUserData(ctx context.Context, conn websocket.C
 	case "ACCOUNT_UPDATE":
 		return sendDecoded[OptionsAccountUpdate](ctx, e, data)
 	case "BALANCE_POSITION_UPDATE":
-		return e.processOptionsBalancePositionUpdate(e.listenKeyAccounts.accountContext(ctx, respRaw), data)
+		return e.processOptionsBalancePositionUpdate(ctx, data)
 	case "ORDER_TRADE_UPDATE":
-		return e.processOptionsOrderTradeUpdate(e.listenKeyAccounts.accountContext(ctx, respRaw), data)
+		return e.processOptionsOrderTradeUpdate(ctx, data)
 	case "GREEK_UPDATE":
 		return sendDecoded[OptionsGreekUpdate](ctx, e, data)
 	case "RISK_LEVEL_CHANGE":
@@ -260,52 +259,15 @@ func (e *Exchange) wsHandleOptionsUserData(ctx context.Context, conn websocket.C
 	}
 }
 
-// processOptionsBalancePositionUpdate stores changed balances and relays them with the changed positions. The event
-// carries account balances only, so the margin held from the last REST snapshot is kept and the free balance follows
-// the account balance until a REST refresh reports the margin the change took or released. A position whose symbol
-// has no pair is left out, so it cannot hold back the others
+// processOptionsBalancePositionUpdate relays a balance and position update as it is when it reports balances, then the
+// positions it reports. The event carries no available balance, so options balances come from REST alone. A position whose
+// symbol has no pair is left out, so it cannot hold back the others
 func (e *Exchange) processOptionsBalancePositionUpdate(ctx context.Context, data []byte) error {
 	var resp OptionsBalancePositionUpdate
 	if err := json.Unmarshal(data, &resp); err != nil {
 		return err
 	}
-	if len(resp.Balances) > 0 {
-		codes := make([]currency.Code, len(resp.Balances))
-		for i := range resp.Balances {
-			codes[i] = resp.Balances[i].MarginAsset
-		}
-		subAccount := accounts.NewSubAccount(asset.Options, "")
-		var relayErr error
-		if err := e.storeBalanceEvent(ctx, asset.Options, resp.TransactionTime.Time(), codes, func(ctx context.Context, creds *accounts.Credentials, accepted map[*currency.Item]bool) error {
-			for _, b := range resp.Balances {
-				if !accepted[b.MarginAsset.Item] {
-					continue
-				}
-				// A currency without a stored balance has an empty one
-				balance, _ := e.Accounts.GetBalance("", creds, asset.Options, b.MarginAsset)
-				// Unrealised profit can lift the free balance above the account balance, which the hold cannot show, so an
-				// unchanged account balance keeps the free balance REST reported
-				if total := b.AccountBalance.Float64(); total != balance.Total {
-					balance.Total = total
-					balance.Free = max(total-balance.Hold, 0)
-				}
-				subAccount.Balances.Set(b.MarginAsset, balance)
-			}
-			if err := e.saveEventBalances(ctx, subAccount); err != nil {
-				return err
-			}
-			if len(subAccount.Balances) > 0 {
-				// Relayed under the balance store lock, which a refresh relays under too, so neither overtakes the other
-				relayErr = e.Websocket.DataHandler.Send(ctx, accounts.SubAccounts{subAccount})
-			}
-			return nil
-		}); err != nil {
-			return err
-		}
-		if relayErr != nil {
-			return relayErr
-		}
-	}
+	// Converted before the event is relayed, as a consumer may change the event it receives
 	positions := make([]futures.Position, 0, len(resp.Positions))
 	for i := range resp.Positions {
 		p := &resp.Positions[i]
@@ -319,6 +281,11 @@ func (e *Exchange) processOptionsBalancePositionUpdate(ctx context.Context, data
 		position.NotionalSize = p.PositionValue.Decimal().Abs()
 		positions = append(positions, position)
 	}
+	if len(resp.Balances) > 0 {
+		if err := e.Websocket.DataHandler.Send(ctx, &resp); err != nil {
+			return err
+		}
+	}
 	if len(positions) == 0 {
 		return nil
 	}
@@ -327,17 +294,13 @@ func (e *Exchange) processOptionsBalancePositionUpdate(ctx context.Context, data
 
 // processOptionsOrderTradeUpdate relays an order update as an order detail. The event carries no creation time, so the
 // order is dated by the update, which order stores keep from the first update they see. A fill's commission is reported
-// as the update's fee too: see docs/WS_ORDER_EVENTS.md. An update changing the margin open orders hold refreshes the
-// options balances, as no balance event reports that change
+// as the update's fee too: see docs/WS_ORDER_EVENTS.md.
 func (e *Exchange) processOptionsOrderTradeUpdate(ctx context.Context, data []byte) error {
 	var resp OptionsOrderTradeUpdate
 	if err := json.Unmarshal(data, &resp); err != nil {
 		return err
 	}
 	o := &resp.Order
-	if changesOpenOrderMargin(o.ExecutionType) {
-		e.refreshBalances(ctx, asset.Options, true)
-	}
 	pair, err := e.userDataPair(o.Symbol, asset.Options)
 	if err != nil {
 		log.Warnf(log.WebsocketMgr, "%s %s order update: skipping order %d: %v", e.Name, asset.Options, o.OrderID, err)

@@ -151,8 +151,6 @@ func TestWebsocketHandleCoinMarginedFuturesUserData(t *testing.T) {
 		}
 		require.NoErrorf(t, ex.wsHandleCoinMarginedFuturesUserData(t.Context(), nil, frame), "wsHandleCoinMarginedFuturesUserData must not error for %s", frame)
 	}
-	payloads := relayedPayloads(ex)
-	normaliseBalanceTimes(t, payloads)
 	exp := []any{
 		&FuturesMarginCall{
 			EventType: "MARGIN_CALL", EventTime: fixtureTime(1587727187525), AccountAlias: "SfsR", CrossWalletBalance: 3.16812045,
@@ -161,9 +159,18 @@ func TestWebsocketHandleCoinMarginedFuturesUserData(t *testing.T) {
 				UnrealisedPNL: -0.0001166074, MaintenanceMarginRequired: 0.0001614445,
 			}},
 		},
-		accounts.SubAccounts{{AssetType: asset.CoinMarginedFutures, Balances: accounts.CurrencyBalances{
-			currency.BTC: {Currency: currency.BTC, Total: 1.12345678, Free: 1.12345678},
-		}}},
+		&FuturesAccountUpdate{
+			EventType: "ACCOUNT_UPDATE", EventTime: fixtureTime(1564745798939), TransactionTime: fixtureTime(1564745798938), AccountAlias: "SfsR",
+			UpdateData: FuturesAccountChange{
+				EventReasonType: "ORDER",
+				Balances:        []FuturesAccountUpdateBalance{{Asset: currency.BTC, WalletBalance: 1.12345678, CrossWalletBalance: 1.00345678, BalanceChange: 0.02345678}},
+				Positions: []FuturesAccountUpdatePosition{{
+					Symbol: "BTCUSD_PERP", PositionAmount: 20, EntryPrice: 86000, BreakevenPrice: 86012.5, AccumulatedRealised: 0.0002, UnrealisedPNL: 0.00001,
+					MarginType: "isolated", IsolatedWallet: 0.00002325, PositionSide: "LONG",
+				}},
+				Symbol: "BTCUSD_PERP",
+			},
+		},
 		[]futures.Position{{
 			Exchange: ex.Name, Asset: asset.CoinMarginedFutures, Pair: testCoinMarginedFuturesPair, PositionMargin: decimal.MustFromFloat(0.00002325),
 			RealisedPNL: decimal.MustFromFloat(0.0002), UnrealisedPNL: decimal.MustFromFloat(0.00001), Status: order.Open,
@@ -196,10 +203,7 @@ func TestWebsocketHandleCoinMarginedFuturesUserData(t *testing.T) {
 			},
 		},
 	}
-	assert.Equal(t, exp, payloads, "wsHandleCoinMarginedFuturesUserData should relay every user data event")
-	creds, err := ex.GetCredentials(t.Context())
-	require.NoError(t, err, "GetCredentials must not error")
-	stored, err := ex.Accounts.GetBalance("", creds, asset.CoinMarginedFutures, currency.BTC)
-	require.NoError(t, err, "the account update must store the balance")
-	assert.Equal(t, 1.12345678, stored.Total, "the account update should store the wallet balance")
+	assert.Equal(t, exp, relayedPayloads(ex), "wsHandleCoinMarginedFuturesUserData should relay every user data event")
+	_, err := ex.Accounts.SubAccounts(ex.GetDefaultCredentials(), asset.CoinMarginedFutures)
+	assert.ErrorIs(t, err, accounts.ErrNoSubAccounts, "the account update should store no balance")
 }

@@ -282,6 +282,9 @@ func TestAddIPRestrictionForSubAccountAPIKey(t *testing.T) {
 	_, err = e.AddIPRestrictionForSubAccountAPIKey(t.Context(), &SubAccountAPIIPRestrictionRequest{Email: "address@example.com"})
 	require.ErrorIs(t, err, errEmptySubAccountAPIKey, "AddIPRestrictionForSubAccountAPIKey must reject an empty API key")
 
+	testRequestFields(t, exactRequest{"signed POST sapi.test/sapi/v2/sub-account/subAccountApi/ipRestriction?email=address%40example.com&status=1&subAccountApiKey=" + testSubAccountAPIKey, "{}"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.AddIPRestrictionForSubAccountAPIKey(ctx, &SubAccountAPIIPRestrictionRequest{Email: "address@example.com", SubAccountAPIKey: testSubAccountAPIKey})
+	})
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.AddIPRestrictionForSubAccountAPIKey(t.Context(), &SubAccountAPIIPRestrictionRequest{
 		Email:                "address@example.com",
@@ -750,6 +753,9 @@ func TestGetSubAccountDepositHistory(t *testing.T) {
 	_, err = e.GetSubAccountDepositHistory(t.Context(), &SubAccountDepositHistoryRequest{Email: "someone@example.com", StartTime: endTime, EndTime: startTime})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetSubAccountDepositHistory must reject a start after the end")
 
+	testRequestFields(t, exactRequest{"signed GET sapi.test/sapi/v1/capital/deposit/subHisrec?email=someone%40example.com&limit=100&offset=2&status=1", "[]"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.GetSubAccountDepositHistory(ctx, &SubAccountDepositHistoryRequest{Email: "someone@example.com", Status: new(uint64(1)), Limit: 100, Offset: 2})
+	})
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	for _, tc := range []struct {
 		name string

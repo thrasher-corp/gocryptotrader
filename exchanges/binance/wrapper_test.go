@@ -1389,8 +1389,9 @@ func TestGetActiveOrders(t *testing.T) {
 			},
 		},
 		{
-			// The cross margin order lists of every symbol are requested, and the ETHUSDT list is left out
-			name: "margin cross OCO",
+			// The cross margin order lists of every symbol are requested, and the ETHUSDT list is left out. The pair's
+			// isolated account is listed too, as the request names no margin type
+			name: "margin OCO",
 			req:  &order.MultiOrderRequest{AssetType: asset.Margin, Type: order.OCO},
 			exp: []order.Detail{
 				{
@@ -1404,6 +1405,18 @@ func TestGetActiveOrders(t *testing.T) {
 					LastUpdated:   time.Unix(1744151000, 0),
 					Pair:          currency.NewBTCUSDT(),
 					MarginType:    margin.Multi,
+				},
+				{
+					Exchange:      "Binance",
+					OrderID:       "list-31",
+					ClientOrderID: "wuB13fmulKj3YjdqWEcsnp",
+					Type:          order.OCO,
+					Status:        order.Active,
+					AssetType:     asset.Margin,
+					Date:          time.Unix(1744150000, 0),
+					LastUpdated:   time.Unix(1744150000, 0),
+					Pair:          currency.NewBTCUSDT(),
+					MarginType:    margin.Isolated,
 				},
 			},
 		},
@@ -2362,6 +2375,85 @@ func TestAppendMarginOrderLists(t *testing.T) {
 	})
 }
 
+func TestMarginAccountsOrders(t *testing.T) {
+	t.Parallel()
+	btc, eth, ltc := currency.NewBTCUSDT(), currency.NewPair(currency.ETH, currency.USDT), currency.NewPair(currency.LTC, currency.USDT)
+	noAccount, busy := &APIError{Code: -3003, Message: "Margin account does not exist."}, &APIError{Code: -1003, Message: "Too many requests."}
+	const (
+		twoAccounts = `{"assets":[{"symbol":"ETHUSDT","enabled":true},{"symbol":"LTCUSDT","enabled":true}]}`
+		noAccounts  = `{"assets":[]}`
+		refused     = `{"code":-1000,"msg":"An unknown error occurred while processing the request."}`
+	)
+	for _, tc := range []struct {
+		name       string
+		marginType margin.Type
+		accounts   string // Binance's answer to the isolated accounts' request, empty when none is expected
+		refusals   map[margin.Type]error
+		listed     []margin.Type // the margin types listed, in order
+		exp        []string      // the accounts whose two orders are returned
+		msgs       []string      // the refusals the error names, or none
+	}{
+		{name: "no margin type", accounts: twoAccounts, listed: []margin.Type{margin.Unset, margin.Isolated}, exp: []string{"cross", "isolated"}},
+		{name: "no margin type nor isolated account", accounts: noAccounts, listed: []margin.Type{margin.Unset}, exp: []string{"cross"}},
+		{name: "no margin type nor cross account", accounts: twoAccounts, refusals: map[margin.Type]error{margin.Unset: noAccount}, listed: []margin.Type{margin.Unset, margin.Isolated}, exp: []string{"isolated"}},
+		{name: "no margin type nor account", accounts: noAccounts, refusals: map[margin.Type]error{margin.Unset: noAccount}, listed: []margin.Type{margin.Unset}, msgs: []string{noAccount.Message}},
+		{name: "no margin type with the cross account refused", refusals: map[margin.Type]error{margin.Unset: busy}, listed: []margin.Type{margin.Unset}, msgs: []string{busy.Message}},
+		{name: "no margin type with the isolated accounts refused", accounts: refused, listed: []margin.Type{margin.Unset}, msgs: []string{"error listing the isolated margin accounts"}},
+		{name: "no margin type nor cross account with the isolated accounts refused", accounts: refused, refusals: map[margin.Type]error{margin.Unset: noAccount}, listed: []margin.Type{margin.Unset}, msgs: []string{noAccount.Message, "error listing the isolated margin accounts"}},
+		{name: "no margin type with an isolated account refused", accounts: twoAccounts, refusals: map[margin.Type]error{margin.Isolated: busy}, listed: []margin.Type{margin.Unset, margin.Isolated}, msgs: []string{"error listing the isolated margin accounts' orders", busy.Message}},
+		{name: "cross margin type", marginType: margin.Multi, listed: []margin.Type{margin.Multi}, exp: []string{"cross"}},
+		{name: "cross margin type without a cross account", marginType: margin.Multi, refusals: map[margin.Type]error{margin.Multi: noAccount}, listed: []margin.Type{margin.Multi}, msgs: []string{noAccount.Message}},
+		{name: "isolated margin type", marginType: margin.Isolated, listed: []margin.Type{margin.Isolated}, exp: []string{"isolated"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var steps []venueStep
+			if tc.accounts != "" {
+				steps = []venueStep{{"GET api.test/sapi/v1/margin/isolated/account", getIsolatedMarginAccountInfoRate, tc.accounts}}
+			}
+			ctx, ex := newVenueStepsExchange(t, false, steps...)
+			end := time.UnixMilli(1791284820000)
+			original := order.MultiOrderRequest{AssetType: asset.Margin, MarginType: tc.marginType, Type: order.Limit, Side: order.Buy, Pairs: currency.Pairs{btc, eth, ltc}, FromOrderID: "5", StartTime: end.Add(-time.Hour), EndTime: end}
+			req := original
+			var listed []margin.Type
+			orders, err := ex.marginAccountsOrders(ctx, &req, func(_ context.Context, r *order.MultiOrderRequest) ([]order.Detail, error) {
+				listed = append(listed, r.MarginType)
+				id, exp := "cross", original
+				if r.MarginType == margin.Isolated {
+					id, exp.MarginType = "isolated", margin.Isolated
+					if tc.accounts != "" {
+						exp.Pairs = currency.Pairs{eth, ltc}
+					}
+				}
+				assert.Equal(t, exp, *r, "each account should be listed as requested, for the pairs that have one")
+				if refusal := tc.refusals[r.MarginType]; refusal != nil {
+					return nil, refusal
+				}
+				return []order.Detail{{OrderID: id + " 1"}, {OrderID: id + " 2"}}, nil
+			})
+			if len(tc.msgs) == 0 {
+				require.NoError(t, err, "marginAccountsOrders must not error")
+			}
+			for _, msg := range tc.msgs {
+				require.ErrorContains(t, err, msg, "marginAccountsOrders must return each refusal")
+			}
+			if refusal := tc.refusals[margin.Isolated]; refusal != nil {
+				require.ErrorIs(t, err, refusal, "marginAccountsOrders must wrap an isolated account's refusal")
+			}
+			assert.Equal(t, tc.listed, listed, "marginAccountsOrders should list the expected accounts")
+			assert.Equal(t, original, req, "marginAccountsOrders should leave the request as it was")
+			var ids, exp []string
+			for i := range orders {
+				ids = append(ids, orders[i].OrderID)
+			}
+			for _, account := range tc.exp {
+				exp = append(exp, account+" 1", account+" 2")
+			}
+			assert.Equal(t, exp, ids, "marginAccountsOrders should return each account's orders")
+		})
+	}
+}
+
 func TestMarginActiveOrders(t *testing.T) {
 	storedBTC, storedETH := currency.NewPairWithDelimiter("BTC", "USDT", currency.DashDelimiter), currency.NewPairWithDelimiter("ETH", "USDT", currency.DashDelimiter)
 	btc, eth := currency.NewBTCUSDT(), currency.NewPair(currency.ETH, currency.USDT)
@@ -2942,8 +3034,8 @@ func TestGetOrderHistory(t *testing.T) {
 				},
 			},
 			{
-				name: "margin",
-				req:  &order.MultiOrderRequest{AssetType: asset.Margin, FromOrderID: "1"},
+				name: "margin cross",
+				req:  &order.MultiOrderRequest{AssetType: asset.Margin, MarginType: margin.Multi, FromOrderID: "1"},
 				exp: []order.Detail{
 					{
 						TimeInForce:          order.GoodTillCancel,
@@ -2987,8 +3079,9 @@ func TestGetOrderHistory(t *testing.T) {
 				},
 			},
 			{
-				// The cross margin order lists of every symbol are requested, and the ETHUSDT list is left out
-				name: "margin cross OCO",
+				// The cross margin order lists of every symbol are requested, and the ETHUSDT list is left out. The pair's
+				// isolated account is listed too, as the request names no margin type
+				name: "margin OCO",
 				req:  &order.MultiOrderRequest{AssetType: asset.Margin, Type: order.OCO},
 				exp: []order.Detail{
 					{
@@ -3003,6 +3096,19 @@ func TestGetOrderHistory(t *testing.T) {
 						CloseTime:     time.Unix(1791284821, 0),
 						Pair:          currency.NewBTCUSDT(),
 						MarginType:    margin.Multi,
+					},
+					{
+						Exchange:      "Binance",
+						OrderID:       "list-1002",
+						ClientOrderID: "gct-margin-isolated-oco",
+						Type:          order.OCO,
+						Status:        order.Closed,
+						AssetType:     asset.Margin,
+						Date:          time.Unix(1791284820, 0),
+						LastUpdated:   time.Unix(1791284820, 0),
+						CloseTime:     time.Unix(1791284820, 0),
+						Pair:          currency.NewBTCUSDT(),
+						MarginType:    margin.Isolated,
 					},
 				},
 			},
@@ -3379,13 +3485,13 @@ func TestGetOrderHistory(t *testing.T) {
 		// window, even one longer than the endpoints take
 		var mu sync.Mutex
 		var queries []map[string][]string
-		ex := newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+		ex := newTradingTestExchange(t, withoutIsolatedAccounts(t, func(w http.ResponseWriter, r *http.Request) {
 			mu.Lock()
 			queries = append(queries, r.URL.Query())
 			mu.Unlock()
 			_, err := w.Write([]byte(`[]`))
 			assert.NoError(t, err, "Write should not error")
-		})
+		}))
 		end := time.Now()
 		// The cases share ex and its recorded queries in order, so each also checks that a request keeps nothing from the last
 		for _, tc := range []struct {
@@ -3556,7 +3662,7 @@ func TestGetOrderHistory(t *testing.T) {
 					}
 					t.Run(name, func(t *testing.T) {
 						t.Parallel()
-						ex := newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+						ex := newTradingTestExchange(t, withoutIsolatedAccounts(t, func(w http.ResponseWriter, r *http.Request) {
 							reply := "[]"
 							// COIN-M lists its orders for a conditional type as well, which this venue holds none of
 							if r.URL.Path == route.path {
@@ -3584,7 +3690,7 @@ func TestGetOrderHistory(t *testing.T) {
 							}
 							_, err := w.Write([]byte(reply))
 							assert.NoError(t, err, "Write should not error")
-						})
+						}))
 						history, err := ex.GetOrderHistory(t.Context(), &order.MultiOrderRequest{AssetType: route.a, Pairs: currency.Pairs{route.pair}, Type: route.orderType, Side: order.AnySide, StartTime: start, EndTime: start.Add(time.Hour)})
 						require.NoError(t, err, "GetOrderHistory must not error")
 						exp := make([]string, route.pageSize+1)
@@ -7852,57 +7958,6 @@ func TestSubmitOptionsOrder(t *testing.T) { //nolint:tparallel // the case captu
 	})
 }
 
-// TestPostOnlyOrdersReadAsPostOnly ensures that order queries read a spot or margin LIMIT_MAKER order, which Binance
-// reports as GTC, and a USDⓈ-M GTX order as post only, as SubmitOrder reports them
-func TestPostOnlyOrdersReadAsPostOnly(t *testing.T) {
-	t.Parallel()
-	ex := newRoutedTestExchange(t, map[string]string{
-		"/api/v3/order":         `{"symbol":"BTCUSDT","orderId":50,"orderListId":-1,"clientOrderId":"spot-maker","price":"90000","origQty":"0.001","executedQty":"0","cummulativeQuoteQty":"0","status":"NEW","timeInForce":"GTC","type":"LIMIT_MAKER","side":"SELL","stopPrice":"0","time":1791284980615,"updateTime":1791284980615,"isWorking":true,"workingTime":1791284980615,"origQuoteOrderQty":"0","selfTradePreventionMode":"EXPIRE_MAKER"}`,
-		"/sapi/v1/margin/order": `{"clientOrderId":"margin-maker","cummulativeQuoteQty":"0","executedQty":"0","icebergQty":"0","isWorking":true,"orderId":51,"origQty":"0.001","price":"90000","side":"SELL","status":"NEW","stopPrice":"0","symbol":"BTCUSDT","isIsolated":false,"time":1791284980615,"timeInForce":"GTC","type":"LIMIT_MAKER","selfTradePreventionMode":"EXPIRE_MAKER","updateTime":1791284980615}`,
-		"/fapi/v1/order":        `{"orderId":52,"symbol":"BTCUSDT","status":"NEW","clientOrderId":"usdtm-gtx","price":"90000","avgPrice":"0","origQty":"0.002","executedQty":"0","cumQuote":"0","timeInForce":"GTX","type":"LIMIT","reduceOnly":false,"closePosition":false,"side":"SELL","positionSide":"BOTH","stopPrice":"0","workingType":"CONTRACT_PRICE","priceProtect":false,"origType":"LIMIT","priceMatch":"NONE","selfTradePreventionMode":"EXPIRE_MAKER","goodTillDate":0,"time":1791284980615,"updateTime":1791284980615}`,
-		"/fapi/v1/algoOrder":    `{"code":-2013,"msg":"Order does not exist."}`,
-		// No order list has the orders' numbers
-		"/api/v3/orderList":         `{"code":-2011,"msg":"Order list does not exist."}`,
-		"/sapi/v1/margin/orderList": `{"code":-2011,"msg":"Order list does not exist."}`,
-	})
-	placed := time.UnixMilli(1791284980615)
-	pair := currency.NewBTCUSDT()
-	for _, tc := range []struct {
-		a       asset.Item
-		orderID string
-		exp     *order.Detail
-	}{
-		{
-			a: asset.Spot, orderID: "50",
-			exp: &order.Detail{
-				TimeInForce: order.PostOnly, Price: 90000, Amount: 0.001, RemainingAmount: 0.001, Exchange: ex.Name, OrderID: "50", ClientOrderID: "spot-maker",
-				Type: order.LimitMaker, Side: order.Sell, Status: order.New, AssetType: asset.Spot, Date: placed, LastUpdated: placed, Pair: pair,
-			},
-		},
-		{
-			a: asset.Margin, orderID: "51",
-			exp: &order.Detail{
-				TimeInForce: order.PostOnly, Price: 90000, Amount: 0.001, RemainingAmount: 0.001, Exchange: ex.Name, OrderID: "51", ClientOrderID: "margin-maker",
-				Type: order.LimitMaker, Side: order.Sell, Status: order.New, AssetType: asset.Margin, Date: placed, LastUpdated: placed, Pair: pair, MarginType: margin.Multi,
-			},
-		},
-		{
-			a: asset.USDTMarginedFutures, orderID: "52",
-			exp: &order.Detail{
-				TimeInForce: order.PostOnly, Price: 90000, Amount: 0.002, RemainingAmount: 0.002, CostAsset: currency.USDT, Exchange: ex.Name, OrderID: "52", ClientOrderID: "usdtm-gtx",
-				Type: order.Limit, Side: order.Sell, Status: order.New, AssetType: asset.USDTMarginedFutures, Date: placed, LastUpdated: placed, Pair: pair,
-			},
-		},
-	} {
-		t.Run(tc.a.String(), func(t *testing.T) {
-			t.Parallel()
-			d, err := ex.GetOrderInfo(t.Context(), tc.orderID, pair, tc.a)
-			require.NoError(t, err, "GetOrderInfo must not error")
-			assert.Equal(t, tc.exp, d, "GetOrderInfo should read the post only order as post only")
-		})
-	}
-}
-
 func TestOptionsListingsReadPostOnly(t *testing.T) {
 	t.Parallel()
 	// Binance documents postOnly on the placement and single order query replies only, so a post only order listed
@@ -8391,6 +8446,20 @@ type venueStep struct {
 	reply   string
 }
 
+// withoutIsolatedAccounts returns handler for a venue whose account has no isolated margin account, which a margin
+// listing that names no margin type asks for besides its orders
+func withoutIsolatedAccounts(t *testing.T, handler http.HandlerFunc) http.HandlerFunc {
+	t.Helper()
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method+" "+r.URL.Path != "GET /sapi/v1/margin/isolated/account" {
+			handler(w, r)
+			return
+		}
+		_, err := w.Write([]byte(`{"assets":[]}`))
+		assert.NoError(t, err, "Write should not error")
+	}
+}
+
 // newVenueStepsExchange returns a test exchange that must send exactly the requests of steps, in order, by the end of
 // the test, and the context to send them with, whose credentials each of them must be signed with. websocketAPI connects
 // its WebSocket API for spot orders. A reply holding a Binance error is sent as a refusal
@@ -8745,6 +8814,41 @@ func TestCancelAllMarginOrders(t *testing.T) {
 	})
 }
 
+func TestIsolatedAccountPairs(t *testing.T) {
+	t.Parallel()
+	btc, eth, ltc := currency.NewBTCUSDT(), currency.NewPair(currency.ETH, currency.USDT), currency.NewPair(currency.LTC, currency.USDT)
+	const accountsReply = `{"assets":[{"baseAsset":{"asset":"BTC"},"quoteAsset":{"asset":"USDT"},"symbol":"BTCUSDT","enabled":true},{"baseAsset":{"asset":"LTC"},"quoteAsset":{"asset":"USDT"},"symbol":"LTCUSDT","enabled":false},{"baseAsset":{"asset":"DOGE"},"quoteAsset":{"asset":"XUSDT"},"symbol":"DOGEXUSDT","enabled":true},{"baseAsset":{"asset":"ETH"},"quoteAsset":{"asset":"USDT"},"symbol":"ETHUSDT","enabled":true}]}`
+	every := currency.Pairs{btc, currency.NewPair(currency.DOGE, currency.NewCode("XUSDT")), eth} // DOGEXUSDT also ends in an available quote currency
+	for _, tc := range []struct {
+		name      string
+		requested currency.Pairs
+		reply     string
+		exp       currency.Pairs
+		err       error
+	}{
+		{name: "requested pairs with an enabled account", requested: currency.Pairs{ltc, eth, btc, currency.NewPair(currency.XRP, currency.USDT)}, reply: accountsReply, exp: currency.Pairs{btc, eth}},
+		{name: "every enabled account", reply: accountsReply, exp: every},
+		{name: "every enabled account for an empty pair", requested: currency.Pairs{currency.EMPTYPAIR}, reply: accountsReply, exp: every},
+		{name: "a pair requested beside an empty one", requested: currency.Pairs{currency.EMPTYPAIR, eth}, reply: accountsReply, exp: currency.Pairs{eth}},
+		{name: "no isolated margin account", reply: `{"code":-11001,"msg":"Isolated margin account does not exist."}`},
+		{name: "no margin account", reply: `{"code":-3003,"msg":"Margin account does not exist."}`},
+		{name: "refused", reply: `{"code":-1003,"msg":"Too many requests."}`, err: errAPIResponse},
+		{name: "an enabled account without its currencies", reply: `{"assets":[{"symbol":"NEWPAIR","enabled":true}]}`, err: currency.ErrCreatingPair},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, ex := newVenueStepsExchange(t, false, venueStep{"GET api.test/sapi/v1/margin/isolated/account", getIsolatedMarginAccountInfoRate, tc.reply})
+			require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Spot, currency.Pairs{currency.NewPair(currency.NewCode("DOGEX"), currency.USDT)}, false), "StorePairs must not error")
+			pairs, err := ex.isolatedAccountPairs(ctx, tc.requested)
+			require.ErrorIs(t, err, tc.err, "isolatedAccountPairs must return the expected error")
+			require.Len(t, pairs, len(tc.exp), "isolatedAccountPairs must return each enabled account's pair")
+			for i := range tc.exp {
+				assert.Truef(t, tc.exp[i].Equal(pairs[i]), "isolatedAccountPairs should return %s, not %s", tc.exp[i], pairs[i])
+			}
+		})
+	}
+}
+
 func TestCancelAllIsolatedAccountOrders(t *testing.T) {
 	t.Parallel()
 	accountsStep := venueStep{"GET api.test/sapi/v1/margin/isolated/account", getIsolatedMarginAccountInfoRate, `{"assets":[{"symbol":"BTCUSDT","enabled":true},{"symbol":"LTCUSDT","enabled":false},{"symbol":"ETHUSDT","enabled":true}]}`}
@@ -8776,6 +8880,7 @@ func TestCancelAllIsolatedAccountOrders(t *testing.T) {
 			exp:   map[string]string{"12": "CANCELED"},
 		},
 		{name: "a pair without an enabled account", pair: currency.NewPair(currency.LTC, currency.USDT), steps: []venueStep{accountsStep}},
+		{name: "no isolated margin account", steps: []venueStep{{accountsStep.request, accountsStep.limit, `{"code":-11001,"msg":"Isolated margin account does not exist."}`}}},
 		{name: "a pair without an account whose symbol starts another's", pair: currency.NewPair(currency.BTC, currency.NewCode("U")), steps: []venueStep{accountsStep}},
 		{
 			name:  "accounts not listed",
@@ -9201,1703 +9306,252 @@ func TestSymbolPairs(t *testing.T) {
 	}
 }
 
-// pollWithoutWaiting returns the balances of a poll that must ask again at once if it does, as one behind the stream alone
-// waits. Any wait outlasts the poll's context
-func pollWithoutWaiting(t *testing.T, ex *Exchange, a asset.Item) accounts.SubAccounts {
-	t.Helper()
-	ex.balanceRefresh.interval = time.Hour
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	defer cancel()
-	got, err := ex.UpdateAccountBalances(ctx, a)
-	require.NoError(t, err, "UpdateAccountBalances must not error")
-	return got
-}
-
-// scriptedExchange is an exchange whose balance requests each wait for the test to answer them, in any order
-type scriptedExchange struct {
-	*Exchange
-	arrived chan struct{}
-	// answers takes the reply to each request yet to arrive
-	answers []chan string
-}
-
-// newScriptedExchange returns a scripted exchange that expects a number of requests at most
-func newScriptedExchange(t *testing.T, requests int) *scriptedExchange {
-	t.Helper()
-	answers := make([]chan string, requests)
-	for i := range answers {
-		answers[i] = make(chan string, 1)
+// balanceReply returns a REST balance reply for an asset that lists 2 of each currency given, 1 of them available.
+// updateTime dates the account on spot and options and each balance on USDⓈ-M and COIN-M, and margin replies have no time
+func balanceReply(a asset.Item, updateTime int64, listed ...currency.Code) string {
+	var reply, balance string
+	switch a {
+	case asset.Spot:
+		reply, balance = `{"updateTime":TIME,"balances":[LIST]}`, `{"asset":"CODE","free":"1","locked":"1"}`
+	case asset.Margin:
+		reply, balance = `{"userAssets":[LIST]}`, `{"asset":"CODE","free":"1","locked":"1"}`
+	case asset.USDTMarginedFutures:
+		reply, balance = `[LIST]`, `{"asset":"CODE","balance":"2","availableBalance":"1","updateTime":TIME}`
+	case asset.CoinMarginedFutures:
+		reply, balance = `{"assets":[LIST]}`, `{"asset":"CODE","walletBalance":"2","availableBalance":"1","updateTime":TIME}`
+	default:
+		reply, balance = `{"asset":[LIST],"time":TIME}`, `{"asset":"CODE","marginBalance":"2","available":"1"}`
 	}
-	arrived := make(chan struct{}, requests)
-	var made atomic.Int32
-	return &scriptedExchange{arrived: arrived, answers: answers, Exchange: newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
-		n := int(made.Add(1))
-		if !assert.LessOrEqual(t, n, requests, "no further request should be made") {
-			return
-		}
-		arrived <- struct{}{}
-		select {
-		case reply := <-answers[n-1]:
-			if reply == "" {
-				w.WriteHeader(http.StatusBadRequest)
-				return
-			}
-			_, err := w.Write([]byte(reply))
-			assert.NoError(t, err, "Write should not error")
-		case <-r.Context().Done():
-		}
-	})}
-}
-
-// scriptedCall is a poll or a refresh of a scripted exchange, whose latest request answer is for
-type scriptedCall struct {
-	ex     *scriptedExchange
-	answer chan<- string
-	done   chan error
-}
-
-// call runs a poll or a refresh and returns once its request has arrived
-func (s *scriptedExchange) call(t *testing.T, run func() error) *scriptedCall {
-	t.Helper()
-	c := &scriptedCall{ex: s, done: make(chan error, 1)}
-	go func() { c.done <- run() }()
-	c.arrives(t, "the balances must be requested")
-	return c
-}
-
-func (s *scriptedExchange) poll(t *testing.T, a asset.Item) *scriptedCall {
-	t.Helper()
-	return s.call(t, func() error {
-		_, err := s.UpdateAccountBalances(t.Context(), a)
-		return err
-	})
-}
-
-func (s *scriptedExchange) refresh(t *testing.T, a asset.Item) *scriptedCall {
-	t.Helper()
-	return s.call(t, func() error {
-		_, err := s.refreshAvailableBalances(t.Context(), a)
-		return err
-	})
-}
-
-// arrives waits for the next request, which must be c's
-func (c *scriptedCall) arrives(t *testing.T, msg string) {
-	t.Helper()
-	waitFor(t, c.ex.arrived, msg)
-	c.answer, c.ex.answers = c.ex.answers[0], c.ex.answers[1:]
-}
-
-// ends answers c's request, refusing it when reply is empty, and returns once c has ended without an error
-func (c *scriptedCall) ends(t *testing.T, reply string) {
-	t.Helper()
-	c.answer <- reply
-	receiveNoError(t, c.done, "a poll or a refresh that is answered must end without an error")
-}
-
-// asksAgain answers c's request with a reply that contradicts the store and returns once c has made another
-func (c *scriptedCall) asksAgain(t *testing.T, reply string) {
-	t.Helper()
-	c.answer <- reply
-	c.arrives(t, "a poll whose reply contradicts the store must ask again")
-}
-
-// currencyBalances returns the balances stored for an asset, without when each was stored
-func (s *scriptedExchange) currencyBalances(a asset.Item) accounts.CurrencyBalances {
-	balances := s.storedBalances(s.GetDefaultCredentials(), a, "")
-	for code, balance := range balances {
-		balance.UpdatedAt = time.Time{}
-		balances[code] = balance
+	balances := make([]string, len(listed))
+	for i, c := range listed {
+		balances[i] = strings.Replace(balance, "CODE", c.String(), 1)
 	}
-	return balances
+	return strings.ReplaceAll(strings.Replace(reply, "LIST", strings.Join(balances, ","), 1), "TIME", strconv.FormatInt(updateTime, 10))
 }
 
-func TestUpdateAccountBalances(t *testing.T) { //nolint:tparallel // the cases capturing the process-wide logger run alone, before the parallel cases
-	t.Run("REST snapshot ordering", func(t *testing.T) {
+func TestUpdateAccountBalances(t *testing.T) {
+	t.Parallel()
+	const at int64 = 1791300000000
+	// checkReturned checks that a call returned the reply that lists the currencies, dated no earlier than since
+	checkReturned := func(t *testing.T, returned accounts.SubAccounts, a asset.Item, listed []currency.Code, since time.Time) {
+		t.Helper()
+		require.Len(t, returned, 1, "each call must return the main account")
+		assert.Empty(t, returned[0].ID, "each call should return the main account")
+		assert.Equal(t, a, returned[0].AssetType, "each call should return the asset's balances")
+		require.Len(t, returned[0].Balances, len(listed), "each call must return the currencies of a reply")
+		for _, c := range listed {
+			balance := returned[0].Balances[c]
+			assert.Equalf(t, c, balance.Currency, "each call should return %s as a balance in it", c)
+			assert.Equalf(t, [3]float64{2, 1, 1}, [3]float64{balance.Total, balance.Hold, balance.Free}, "each call should return its own reply's %s", c)
+			assert.WithinRangef(t, balance.UpdatedAt, since, time.Now(), "each call should return %s with the time it arrived", c)
+		}
+	}
+	t.Run("overlapping requests", func(t *testing.T) {
 		t.Parallel()
-		testRESTBalanceSnapshotOrdering(t, false)
-	})
-	t.Run("behind the stream", func(t *testing.T) {
-		t.Parallel()
-		firstCatchesUp := func(t *testing.T, tc *balanceEvent) {
-			t.Helper()
-			var requests atomic.Int32
-			ex := newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
-				if !assert.Equal(t, tc.path, r.URL.Path, "only the balance endpoint should be requested") {
-					return
-				}
-				reply := balanceRefreshReplies[tc.path]
-				if requests.Add(1) == 1 {
-					reply = tc.flatReply
-				} else {
-					reply = strings.ReplaceAll(reply, "1791300000000", "1791300000001")
-				}
-				_, err := w.Write([]byte(reply))
-				assert.NoError(t, err, "Write should not error")
-			})
-			ex.balanceRefresh.interval = time.Millisecond
-			require.NoError(t, tc.processedBy(ex)(t.Context(), tc.walletEvent(tc.eventTotal)), "processing the balance event must not error")
-			resp, err := ex.UpdateAccountBalances(t.Context(), tc.a)
-			require.NoError(t, err, "UpdateAccountBalances must not error once the snapshot catches up")
-			assert.Equal(t, int32(2), requests.Load(), "the poll should ask again once")
-			require.Len(t, resp, 1, "UpdateAccountBalances must return the asset's balances")
-			assert.Equal(t, tc.restTotal, resp[0].Balances[tc.code].Total, "the poll should return the wallet balance REST reports")
-			assert.Equal(t, tc.restFree, resp[0].Balances[tc.code].Free, "the poll should return the available balance REST reports")
-			stored := storedBalance(t, ex, tc.a, tc.code)
-			assert.Equal(t, tc.restTotal, stored.Total, "the caught-up snapshot should store the wallet balance REST reports")
-			assert.Equal(t, tc.restFree, stored.Free, "the caught-up snapshot should store the available balance REST reports")
-		}
-		everySnapshotBehind := func(t *testing.T, tc *balanceEvent) {
-			t.Helper()
-			synctest.Test(t, func(t *testing.T) {
-				var requests atomic.Int32
-				ex := newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
-					if !assert.Equal(t, tc.path, r.URL.Path, "only the balance endpoint should be requested") {
-						return
-					}
-					requests.Add(1)
-					_, err := w.Write([]byte(tc.flatReply))
-					assert.NoError(t, err, "Write should not error")
-				})
-				require.NoError(t, tc.processedBy(ex)(t.Context(), tc.walletEvent(tc.eventTotal)), "processing the balance event must not error")
-				streamed := storedBalance(t, ex, tc.a, tc.code)
-				started := time.Now()
-				got, err := ex.UpdateAccountBalances(t.Context(), tc.a)
-				require.ErrorIs(t, err, errBalancesBehindStream, "the poll must report a snapshot that stays behind the stream")
-				assert.Equal(t, (balanceRefreshAttempts-1)*balanceRefreshInterval, time.Since(started), "the poll should wait an interval each time before it asks again")
-				assert.ErrorContains(t, err, tc.a.String(), "the error should name the asset")
-				assert.Nil(t, got, "the poll should return no balances that are behind the stream")
-				assert.Equal(t, int32(balanceRefreshAttempts), requests.Load(), "the poll should ask up to the refresh attempts")
-				assert.Equal(t, streamed, storedBalance(t, ex, tc.a, tc.code), "a snapshot behind the stream should leave its balance stored")
-			})
-		}
-		cancelledOnLastAttempt := func(t *testing.T, tc *balanceEvent) {
-			t.Helper()
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			var requests atomic.Int32
-			ex := newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
-				if !assert.Equal(t, tc.path, r.URL.Path, "only the balance endpoint should be requested") {
-					return
-				}
-				requests.Add(1)
-				_, err := w.Write([]byte(tc.flatReply))
-				assert.NoError(t, err, "Write should not error")
-			})
-			ex.balanceRefresh.interval = time.Millisecond
-			require.NoError(t, tc.processedBy(ex)(t.Context(), tc.walletEvent(tc.eventTotal)), "processing the balance event must not error")
-			var stores atomic.Int32
-			ex.Accounts.Exchange = &storeWatchingExchange{Exchange: ex, beforeStore: func() {
-				if stores.Add(1) == balanceRefreshAttempts {
-					cancel()
-				}
-			}}
-			_, err := ex.UpdateAccountBalances(ctx, tc.a)
-			require.ErrorIs(t, err, errBalancesBehindStream, "the poll must report the last snapshot behind the stream after the context is cancelled")
-			assert.Equal(t, int32(balanceRefreshAttempts), requests.Load(), "the poll should make every attempt")
-		}
-		eventDuringRequest := func(t *testing.T, tc *balanceEvent) {
-			t.Helper()
-			requested, release := make(chan struct{}), make(chan struct{})
-			var requests atomic.Int32
-			ex := newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
-				if !assert.Equal(t, tc.path, r.URL.Path, "only the balance endpoint should be requested") {
-					return
-				}
-				n := requests.Add(1)
-				reply := balanceRefreshReplies[tc.path]
-				if n == 1 {
-					close(requested)
-					select {
-					case <-release:
-					case <-r.Context().Done():
-						return
-					}
-				} else {
-					reply = strings.ReplaceAll(reply, strconv.FormatFloat(tc.restTotal, 'f', -1, 64), strconv.FormatFloat(tc.eventTotal, 'f', -1, 64))
-				}
-				_, err := w.Write([]byte(reply))
-				assert.NoError(t, err, "Write should not error")
-			})
-			ex.balanceRefresh.interval = time.Millisecond
-			type poll struct {
-				subAccounts accounts.SubAccounts
-				err         error
-			}
-			polled := make(chan poll, 1)
-			go func() {
-				subAccounts, err := ex.UpdateAccountBalances(t.Context(), tc.a)
-				polled <- poll{subAccounts, err}
-			}()
-			select {
-			case <-requested:
-			case <-time.After(30 * time.Second):
-				require.FailNow(t, "the poll must request its snapshot")
-			}
-			require.NoError(t, tc.processedBy(ex)(t.Context(), tc.walletEvent(tc.eventTotal)), "processing the balance event must not error")
-			close(release)
-			select {
-			case got := <-polled:
-				require.NoError(t, got.err, "UpdateAccountBalances must not error once the event is before its request")
-				require.Len(t, got.subAccounts, 1, "UpdateAccountBalances must return the asset's balances")
-				assert.Equal(t, tc.eventTotal, got.subAccounts[0].Balances[tc.code].Total, "the second snapshot's wallet balance should be returned")
-				assert.Equal(t, tc.restFree, got.subAccounts[0].Balances[tc.code].Free, "the second snapshot's available balance should be returned")
-			case <-time.After(30 * time.Second):
-				require.FailNow(t, "the poll must return")
-			}
-			assert.Equal(t, int32(2), requests.Load(), "the poll should ask again once the event is before its request")
-			stored := storedBalance(t, ex, tc.a, tc.code)
-			assert.Equal(t, tc.eventTotal, stored.Total, "the second snapshot's wallet balance should be stored")
-			assert.Equal(t, tc.restFree, stored.Free, "the second snapshot's available balance should be stored")
-		}
-		twoEventsInMillisecond := func(t *testing.T, tc *balanceEvent) {
-			t.Helper()
-			requested, release := make(chan struct{}), make(chan struct{})
-			var requests atomic.Int32
-			ex := newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
-				if !assert.Equal(t, tc.path, r.URL.Path, "only the balance endpoint should be requested") {
-					return
-				}
-				if requests.Add(1) == 1 {
-					close(requested)
-					select {
-					case <-release:
-					case <-r.Context().Done():
-						return
-					}
-				}
-				_, err := w.Write([]byte(balanceRefreshReplies[tc.path]))
-				assert.NoError(t, err, "Write should not error")
-			})
-			ex.balanceRefresh.interval = time.Millisecond
-			require.NoError(t, tc.processedBy(ex)(t.Context(), tc.walletEvent(tc.restTotal)), "processing the first balance event must not error")
-			type poll struct {
-				subAccounts accounts.SubAccounts
-				err         error
-			}
-			polled := make(chan poll, 1)
-			go func() {
-				subAccounts, err := ex.UpdateAccountBalances(t.Context(), tc.a)
-				polled <- poll{subAccounts, err}
-			}()
-			select {
-			case <-requested:
-			case <-time.After(30 * time.Second):
-				require.FailNow(t, "the poll must request its snapshot")
-			}
-			require.NoError(t, tc.processedBy(ex)(t.Context(), tc.walletEvent(tc.eventTotal)), "processing the second balance event must not error")
-			streamed := storedBalance(t, ex, tc.a, tc.code)
-			require.Equal(t, tc.eventTotal, streamed.Total, "the second event must store its wallet balance")
-			close(release)
-			select {
-			case got := <-polled:
-				require.ErrorIs(t, got.err, errBalancesBehindStream, "the poll must report a snapshot with the first event's wallet balance as behind")
-			case <-time.After(30 * time.Second):
-				require.FailNow(t, "the poll must return")
-			}
-			assert.Equal(t, int32(balanceRefreshAttempts), requests.Load(), "the poll should use every attempt")
-			assert.Equal(t, streamed, storedBalance(t, ex, tc.a, tc.code), "the second event's balance should stand")
-		}
-		cancelledWhileWaiting := func(t *testing.T, tc *balanceEvent) {
-			t.Helper()
-			var requests atomic.Int32
-			ex := newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
-				if !assert.Equal(t, tc.path, r.URL.Path, "only the balance endpoint should be requested") {
-					return
-				}
-				requests.Add(1)
-				_, err := w.Write([]byte(tc.flatReply))
-				assert.NoError(t, err, "Write should not error")
-			})
-			// Cancellation is the only way the wait can end, so the interval must outlast the test
-			ex.balanceRefresh.interval = time.Hour
-			require.NoError(t, tc.processedBy(ex)(t.Context(), tc.walletEvent(tc.eventTotal)), "processing the balance event must not error")
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			ex.Accounts.Exchange = &storeWatchingExchange{Exchange: ex, beforeStore: cancel}
-			err := returnWithin(func() error {
-				_, err := ex.UpdateAccountBalances(ctx, tc.a)
-				return err
-			})
-			require.ErrorIs(t, err, context.Canceled, "the poll must return the context's error when cancelled while waiting")
-			assert.Equal(t, int32(1), requests.Load(), "a cancelled poll should make no further request")
-		}
-		otherAccount := func(t *testing.T, tc *balanceEvent) {
-			t.Helper()
-			var requests atomic.Int32
-			ex := newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
-				if !assert.Equal(t, tc.path, r.URL.Path, "only the balance endpoint should be requested") {
-					return
-				}
-				requests.Add(1)
-				_, err := w.Write([]byte(balanceRefreshReplies[tc.path]))
-				assert.NoError(t, err, "Write should not error")
-			})
-			ex.balanceRefresh.interval = time.Millisecond
-			require.NoError(t, tc.processedBy(ex)(t.Context(), tc.walletEvent(tc.eventTotal)), "processing the balance event must not error")
-			creds := &accounts.Credentials{Key: "other-key", Secret: "other-secret"}
-			ctx := accounts.DeployCredentialsToContext(t.Context(), creds)
-			_, err := ex.UpdateAccountBalances(ctx, tc.a)
-			require.NoError(t, err, "another account's poll must not error")
-			assert.Equal(t, int32(1), requests.Load(), "another account's poll should not ask again")
-			got, err := ex.Accounts.GetBalance("", creds, tc.a, tc.code)
-			require.NoError(t, err, "GetBalance must not error for another account")
-			assert.Equal(t, tc.restTotal, got.Total, "another account's poll should store the wallet balance REST reports")
-			assert.Equal(t, tc.restFree, got.Free, "another account's poll should store the available balance REST reports")
-		}
-		credentialsChangedBeforeRetry := func(t *testing.T, tc *balanceEvent) {
-			t.Helper()
-			var requests atomic.Int32
-			ex := newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
-				if !assert.Equal(t, tc.path, r.URL.Path, "only the balance endpoint should be requested") {
-					return
-				}
-				assert.Equal(t, "test-key", r.Header.Get("X-MBX-APIKEY"), "each request should be signed for the account the poll started with")
-				reply := tc.flatReply
-				if requests.Add(1) == 2 {
-					reply = strings.ReplaceAll(balanceRefreshReplies[tc.path], "1791300000000", "1791300000001")
-				}
-				_, err := w.Write([]byte(reply))
-				assert.NoError(t, err, "Write should not error")
-			})
-			ex.balanceRefresh.interval = time.Millisecond
-			require.NoError(t, tc.processedBy(ex)(t.Context(), tc.walletEvent(tc.eventTotal)), "processing the balance event must not error")
-			ex.Accounts.Exchange = &storeWatchingExchange{Exchange: ex, beforeStore: sync.OnceFunc(func() {
-				ex.SetCredentials(&accounts.Credentials{Key: "other-key", Secret: "other-secret"})
-			})}
-			resp, err := ex.UpdateAccountBalances(t.Context(), tc.a)
-			require.NoError(t, err, "UpdateAccountBalances must not error once the snapshot is current")
-			assert.Equal(t, int32(2), requests.Load(), "the poll should ask again once")
-			require.Len(t, resp, 1, "UpdateAccountBalances must return the asset's balances")
-			assert.Equal(t, tc.restTotal, resp[0].Balances[tc.code].Total, "the poll should return the balances of the account it started with")
-			assertStoredForSigner(t, ex, tc.a, tc.code, tc.restTotal)
-		}
-		for _, c := range []struct {
-			name string
-			run  func(*testing.T, *balanceEvent)
-		}{
-			{name: "first snapshot predates the event and the second catches up", run: firstCatchesUp},
-			{name: "every snapshot predates the event", run: everySnapshotBehind},
-			{name: "context cancelled on the last attempt", run: cancelledOnLastAttempt},
-			{name: "event arrives while the first request is in flight", run: eventDuringRequest},
-			{name: "two events share a millisecond, the second during the first request", run: twoEventsInMillisecond},
-			{name: "context cancelled while the poll waits", run: cancelledWhileWaiting},
-			{name: "another account's poll", run: otherAccount},
-			{name: "credentials changed before a retry", run: credentialsChangedBeforeRetry},
-		} {
-			t.Run(c.name, func(t *testing.T) {
-				t.Parallel()
-				for i := range balanceEvents {
-					tc := &balanceEvents[i]
-					t.Run(tc.a.String(), func(t *testing.T) {
+		// Every request is made before any is answered, each by a reply that lists a currency of its own. Whichever is
+		// answered last, the store keeps the later reply alone
+		either := [][]int{{0, 1}, {1, 0}}
+		for _, a := range e.GetAssetTypes(false) {
+			for _, tc := range []struct {
+				name     string
+				times    []int64 // of the reply to each request
+				answered [][]int // the orders the requests are answered in
+				later    int     // where a reply's time dates the account, and otherwise the last request's
+			}{
+				{"of the same time", []int64{at, at}, either, 1},
+				{"the second later", []int64{at, at + 1}, either, 1},
+				{"the first later", []int64{at + 1, at}, either, 0},
+				{"the first without a time", []int64{0, at}, either, 1},
+				{"the second without a time", []int64{at, 0}, either, 1},
+				{"the third earlier than two of the same time", []int64{at + 1, at + 1, at}, [][]int{{2, 0, 1}}, 1},
+			} {
+				for _, answered := range tc.answered {
+					t.Run(fmt.Sprintf("%s replies, %s, answered in the order %v", a, tc.name, answered), func(t *testing.T) {
 						t.Parallel()
-						c.run(t, tc)
-					})
-				}
-			})
-		}
-	})
-
-	t.Run("orders each account's balances by its own updates", func(t *testing.T) {
-		t.Parallel()
-		// The websocket can stream another account's balances than the configured one's: a program can subscribe an account
-		// of its own, and a stream stays subscribed when the configured account changes
-		const start int64 = 1791300000000
-		spot := balanceEvent{
-			a: asset.Spot, code: currency.USDT, path: "/api/v3/account",
-			walletEvent: walletBalanceEvent(`{"e":"outboundAccountPosition","E":1791300000001,"u":1791300000000,"B":[{"a":"USDT","f":%[1]q,"l":"0"}]}`),
-			processedBy: func(ex *Exchange) func(context.Context, []byte) error {
-				return func(ctx context.Context, data []byte) error { return ex.processAccountPosition(ctx, asset.Spot, data) }
-			},
-		}
-		for _, tc := range append([]balanceEvent{spot}, balanceEvents...) {
-			for _, configuredStreams := range []bool{true, false} {
-				t.Run(tc.a.String()+map[bool]string{true: " configured account's stream", false: " context account's stream"}[configuredStreams], func(t *testing.T) {
-					t.Parallel()
-					var mu sync.Mutex
-					replies := make(map[string]string)
-					ex := newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
-						mu.Lock()
-						defer mu.Unlock()
-						_, err := w.Write([]byte(replies[r.Header.Get("X-MBX-APIKEY")]))
-						assert.NoError(t, err, "Write should not error")
-					})
-					ex.balanceRefresh.interval = time.Millisecond
-					streamed := &accounts.Credentials{Key: "test-key", Secret: "test-secret"}
-					polled := &accounts.Credentials{Key: "other-key", Secret: "other-secret"}
-					if !configuredStreams {
-						streamed, polled = polled, streamed
-					}
-					event := func(at int64, total float64) {
-						require.NoError(t, tc.processedBy(ex)(accounts.DeployCredentialsToContext(t.Context(), streamed), tc.walletEventAt(total, start+at)), "processing the balance event must not error")
-					}
-					poll := func(creds *accounts.Credentials, at int64, total float64) error {
-						mu.Lock()
-						replies[creds.Key] = balanceReply(&tc, total, total, start+at)
-						mu.Unlock()
-						_, err := ex.UpdateAccountBalances(accounts.DeployCredentialsToContext(t.Context(), creds), tc.a)
-						return err
-					}
-					assertStored := func(creds *accounts.Credentials, total float64, msg string) {
-						balance, err := ex.Accounts.GetBalance("", creds, tc.a, tc.code)
-						require.NoError(t, err, "GetBalance must not error")
-						assert.Equal(t, total, balance.Total, msg)
-					}
-					require.NoError(t, poll(polled, 0, 1000), "the first poll must not error")
-					event(200, 300)
-					assertStored(streamed, 300, "the event should store its account's balance")
-					assertStored(polled, 1000, "the event should leave the other account's balance alone")
-					require.NoError(t, poll(polled, 100, 700), "another account's event must not put a poll behind the stream")
-					assertStored(polled, 700, "a poll should be stored whatever the time of another account's event")
-					if err := poll(streamed, 0, 1000); tc.a == asset.Spot {
-						require.NoError(t, err, "a spot poll older than its account's event must not error")
-					} else {
-						require.ErrorIs(t, err, errBalancesBehindStream, "a poll older than its account's event must be reported as behind")
-					}
-					assertStored(streamed, 300, "a poll older than its account's event should keep the event's balance")
-					require.NoError(t, poll(polled, 900, 800), "the other account's later poll must not error")
-					require.NoError(t, poll(streamed, 400, 750), "a poll newer than its account's event must not error")
-					assertStored(streamed, 750, "a poll newer than its account's event should be stored whatever the time of another account's poll")
-					event(500, 600)
-					assertStored(streamed, 600, "an event newer than its account's poll should be stored whatever the time of another account's poll")
-					if tc.a == asset.Spot {
-						event(300, 500)
-						assertStored(streamed, 600, "a spot event older than its account's poll should be left out")
-					}
-				})
-			}
-		}
-	})
-
-	t.Run("keeps a balance streamed during its request", func(t *testing.T) {
-		t.Parallel()
-		// Transactions can share a millisecond, so a snapshot showing a stream event's time may predate the event: a
-		// currency the snapshot leaves out while the event stores its balance during the poll's request keeps the event's
-		// balance, while a snapshot showing the currency after the event, or one requested after the event, is stored as
-		// REST reports it
-		const eventTime int64 = 1791300000000
-		for _, tc := range balanceEvents {
-			// Where currencies show update times of their own, another currency's is the snapshot's latest
-			atEvent := strings.ReplaceAll(balanceRefreshReplies[tc.path], "1791200000000", strconv.FormatInt(eventTime+1, 10))
-			atEvent = strings.ReplaceAll(atEvent, strconv.FormatFloat(tc.restTotal, 'f', -1, 64), strconv.FormatFloat(tc.eventTotal, 'f', -1, 64))
-			afterEvent := strings.ReplaceAll(balanceRefreshReplies[tc.path], strconv.FormatInt(eventTime, 10), strconv.FormatInt(eventTime+1, 10))
-			for _, c := range []struct {
-				name  string
-				reply string
-				// earlierPoll has a poll store the reply before the poll whose request is held, eventBefore processes the
-				// event before that request rather than during it, and spotEventDuring processes a spot event during it
-				earlierPoll, eventBefore, spotEventDuring bool
-				stored                                    bool
-				total                                     float64
-			}{
-				{name: "left out", reply: fmt.Sprintf(tc.restOnlyReply, eventTime)},
-				{name: "reported after the event", reply: afterEvent, stored: true, total: tc.restTotal},
-				{name: "reported after the event, as an earlier poll stored", reply: afterEvent, earlierPoll: true, stored: true, total: tc.restTotal},
-				{name: "reported at an event before the request, with a spot event during it", reply: atEvent, eventBefore: true, spotEventDuring: true, stored: true, total: tc.eventTotal},
-			} {
-				t.Run(tc.a.String()+" "+c.name, func(t *testing.T) {
-					t.Parallel()
-					requested, release := make(chan struct{}), make(chan struct{})
-					var requests atomic.Int32
-					ex := newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
-						if !assert.Equal(t, tc.path, r.URL.Path, "only the balance endpoint should be requested") {
-							return
-						}
-						if !c.earlierPoll || requests.Add(1) > 1 {
-							close(requested)
+						arrived, answers := make(chan struct{}), make([]chan string, len(tc.times))
+						var requests atomic.Int32
+						ex := newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+							n := int(requests.Add(1))
+							if !assert.LessOrEqual(t, n, len(answers), "each call should make one request") {
+								return
+							}
+							arrived <- struct{}{}
 							select {
-							case <-release:
+							case reply := <-answers[n-1]:
+								_, err := w.Write([]byte(reply))
+								assert.NoError(t, err, "Write should not error")
 							case <-r.Context().Done():
-								return
 							}
+						})
+						returned, done := make([]accounts.SubAccounts, len(answers)), make([]chan error, len(answers))
+						for i := range answers {
+							answers[i] = make(chan string, 1)
 						}
-						_, err := w.Write([]byte(c.reply))
-						assert.NoError(t, err, "Write should not error")
+						for i := range done {
+							done[i] = make(chan error, 1)
+							go func() {
+								var err error
+								returned[i], err = ex.UpdateAccountBalances(t.Context(), a)
+								done[i] <- err
+							}()
+							waitFor(t, arrived, "each call must make its request")
+						}
+						ex.balanceOrder.number.Add(1) // As a further request would, before any is answered
+						for _, i := range answered {
+							listed := []currency.Code{[]currency.Code{currency.BTC, currency.ETH, currency.SOL}[i], currency.USDT}
+							replied := time.Now()
+							answers[i] <- balanceReply(a, tc.times[i], listed...)
+							receiveNoError(t, done[i], "each call must return once its request is answered")
+							checkReturned(t, returned[i], a, listed, replied)
+						}
+						later := len(returned) - 1
+						if a == asset.Spot || a == asset.Options {
+							later = tc.later
+						}
+						stored, err := ex.Accounts.SubAccounts(ex.GetDefaultCredentials(), a)
+						require.NoError(t, err, "SubAccounts must not error")
+						assert.Equal(t, returned[later], stored, "the later reply alone should stand in the store")
 					})
-					if c.earlierPoll {
-						_, err := ex.UpdateAccountBalances(t.Context(), tc.a)
-						require.NoError(t, err, "UpdateAccountBalances must not error for the earlier poll")
-					}
-					if c.eventBefore {
-						require.NoError(t, tc.processedBy(ex)(t.Context(), tc.walletEvent(tc.eventTotal)), "processing the balance event must not error")
-					}
-					polled := make(chan error, 1)
-					go func() {
-						_, err := ex.UpdateAccountBalances(t.Context(), tc.a)
-						polled <- err
-					}()
-					select {
-					case <-requested:
-					case <-time.After(30 * time.Second):
-						require.FailNow(t, "the poll must request its snapshot")
-					}
-					if c.spotEventDuring {
-						spotEvent := []byte(`{"e":"outboundAccountPosition","E":1791300000001,"u":1791300000000,"B":[{"a":"BTC","f":"1","l":"0"}]}`)
-						require.NoError(t, ex.processAccountPosition(t.Context(), asset.Spot, spotEvent), "processing the spot balance event must not error")
-					}
-					if !c.eventBefore {
-						require.NoError(t, tc.processedBy(ex)(t.Context(), tc.walletEvent(tc.eventTotal)), "processing the balance event must not error")
-					}
-					streamed := storedBalance(t, ex, tc.a, tc.code)
-					require.Equal(t, tc.eventTotal, streamed.Total, "the event must store its wallet balance")
-					close(release)
-					select {
-					case err := <-polled:
-						require.NoError(t, err, "UpdateAccountBalances must not error")
-					case <-time.After(30 * time.Second):
-						require.FailNow(t, "the poll must return")
-					}
-					got := storedBalance(t, ex, tc.a, tc.code)
-					if c.stored {
-						assert.Equal(t, c.total, got.Total, "the snapshot should store the wallet balance REST reports")
-						assert.Equal(t, tc.restFree, got.Free, "the snapshot should store the available balance REST reports")
-						return
-					}
-					assert.Equal(t, streamed, got, "a balance streamed during the poll's request should stand")
-				})
-			}
-		}
-	})
-
-	t.Run("an event stored as an earlier request's snapshot arrives", func(t *testing.T) {
-		t.Parallel()
-		// A poll checks its snapshot against the stream's events under the balance store lock, as it stores it, so no event
-		// is stored between the check and the store: an event about to be stored as an earlier request's snapshot arrives
-		// stands
-		for _, tc := range balanceEvents {
-			t.Run(tc.a.String(), func(t *testing.T) {
-				t.Parallel()
-				requested, answer := make(chan struct{}), make(chan struct{})
-				ex := newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
-					close(requested)
-					select {
-					case <-answer:
-					case <-r.Context().Done():
-						return
-					}
-					_, err := fmt.Fprintf(w, tc.restOnlyReply, int64(1791300000000))
-					assert.NoError(t, err, "Fprintf should not error")
-				})
-				ex.Accounts.Exchange = &storeWatchingExchange{Exchange: ex, beforeStore: sync.OnceFunc(func() {
-					close(answer)
-					time.Sleep(50 * time.Millisecond) // For a poll that doesn't wait for the lock to check its snapshot
-				})}
-				polled := make(chan error, 1)
-				go func() {
-					_, err := ex.UpdateAccountBalances(t.Context(), tc.a)
-					polled <- err
-				}()
-				waitFor(t, requested, "the poll must request its snapshot")
-				require.NoError(t, tc.processedBy(ex)(t.Context(), tc.walletEvent(tc.eventTotal)), "processing the balance event must not error")
-				receiveNoError(t, polled, "UpdateAccountBalances must not error")
-				assert.Equal(t, tc.eventTotal, storedBalance(t, ex, tc.a, tc.code).Total, "the event's balance should stand")
-			})
-		}
-	})
-
-	// Two replies can show different balances with the same update time, or with none, and nothing then tells which is the
-	// later: a request made first is answered last with the later balances when it waited on the rate limiter, was sent
-	// again or was slow to arrive
-	overlapping := append([]balanceEvent{
-		{a: asset.Spot, code: currency.BTC, path: "/api/v3/account"},
-		{a: asset.Margin, code: currency.BTC, path: "/sapi/v1/margin/account"},
-	}, balanceEvents...)
-	const snapshotTime int64 = 1791300000000
-	t.Run("another reply stored during its request", func(t *testing.T) {
-		t.Parallel()
-		// The poll's request is answered once another request, made after it, has been. REST then reports 55 available. An
-		// account has 100 in all while any of it is available
-		const since = 55.0
-		total := func(free float64) float64 {
-			if free == 0 {
-				return 0
-			}
-			return 100
-		}
-		for _, tc := range overlapping {
-			derivatives := tc.a != asset.Spot && tc.a != asset.Margin
-			for _, c := range []struct {
-				name string
-				// polled and stored are the balances available in the poll's reply and in the other one
-				polled, stored float64
-				// later is by how many milliseconds the poll's reply shows a later update time
-				later int64
-				// sentAgain refuses the poll's request once the other reply is stored, so that it is sent again, and refreshed has
-				// a refresh make the other request
-				sentAgain, refreshed bool
-				requests             int32
-				exp                  float64
-			}{
-				{name: "older balances", polled: 100, stored: 60, requests: 3, exp: since},
-				{name: "older balances than a refresh's", polled: 100, stored: 60, refreshed: true, requests: 3, exp: since},
-				{name: "later balances", polled: 60, stored: 100, requests: 3, exp: since},
-				{name: "later balances in reply to a request sent again", polled: 60, stored: 100, sentAgain: true, requests: 4, exp: since},
-				{name: "the same balances", polled: 60, stored: 60, requests: 2, exp: 60},
-				{name: "a later update time", polled: 60, stored: 100, later: 1, requests: 2, exp: 60},
-				{name: "an earlier update time", polled: 100, stored: 60, later: -1, requests: 2, exp: 60},
-				{name: "a balance of zero", stored: 60, requests: 3, exp: since},
-				{name: "another balance than zero", polled: 60, requests: 3, exp: since},
-				{name: "an earlier update time than a balance of zero", polled: 60, later: -1, requests: 2},
-			} {
-				if c.refreshed && !derivatives || c.later != 0 && tc.a == asset.Margin {
-					continue
 				}
-				t.Run(tc.a.String()+" "+c.name, func(t *testing.T) {
+			}
+		}
+	})
+	t.Run("requests in turn", func(t *testing.T) {
+		t.Parallel()
+		type reply struct {
+			at     int64
+			listed []currency.Code
+		}
+		btc, eth := []currency.Code{currency.BTC}, []currency.Code{currency.ETH}
+		for _, a := range e.GetAssetTypes(false) {
+			for _, tc := range []struct {
+				name    string
+				replies []reply
+				later   int // where a reply's time dates the account, and otherwise the last
+			}{
+				{"a later reply that lists nothing", []reply{{at, btc}, {at + 1, nil}}, 1},
+				{"a reply of the same time that lists nothing", []reply{{at, btc}, {at, nil}}, 1},
+				{"an earlier reply", []reply{{at + 1, btc}, {at, eth}}, 0},
+				{"an earlier reply that lists nothing", []reply{{at + 1, btc}, {at, nil}}, 0},
+				{"a reply later than one left out alone", []reply{{at + 2, btc}, {at, eth}, {at + 1, eth}}, 0},
+				{"a reply of any time after one without a time", []reply{{at + 1, btc}, {0, btc}, {at, eth}}, 2},
+			} {
+				t.Run(a.String()+", "+tc.name, func(t *testing.T) {
 					t.Parallel()
 					var requests atomic.Int32
-					var ex *Exchange
-					ex = newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
-						if !assert.Equal(t, tc.path, r.URL.Path, "only the balance endpoint should be requested") {
+					ex := newTradingTestExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+						n := int(requests.Add(1))
+						if !assert.LessOrEqual(t, n, len(tc.replies), "each call should make one request") {
 							return
 						}
-						n := requests.Add(1)
-						if n == 1 {
-							var err error
-							if c.refreshed {
-								_, err = ex.refreshAvailableBalances(t.Context(), tc.a)
-							} else {
-								_, err = ex.UpdateAccountBalances(t.Context(), tc.a)
-							}
-							assert.NoError(t, err, "the other request should not error")
-							if c.sentAgain {
-								w.WriteHeader(http.StatusTooManyRequests)
-								return
-							}
-						}
-						reply := balanceReply(&tc, total(since), since, snapshotTime+c.later)
-						switch {
-						case n == 2:
-							reply = balanceReply(&tc, total(c.stored), c.stored, snapshotTime)
-						case n == 1, n == 3 && c.sentAgain:
-							reply = balanceReply(&tc, total(c.polled), c.polled, snapshotTime+c.later)
-						default:
-							balance, err := ex.Accounts.GetBalance("", ex.GetDefaultCredentials(), tc.a, tc.code)
-							assert.NoError(t, err, "GetBalance should not error")
-							assert.Equal(t, c.stored, balance.Free, "a reply that may be the older one should not be stored")
-						}
-						_, err := w.Write([]byte(reply))
+						_, err := w.Write([]byte(balanceReply(a, tc.replies[n-1].at, tc.replies[n-1].listed...)))
 						assert.NoError(t, err, "Write should not error")
 					})
-					got := pollWithoutWaiting(t, ex, tc.a)
-					assert.Equal(t, c.requests, requests.Load(), "the poll should ask again only when neither reply shows a later update")
-					stored := storedBalance(t, ex, tc.a, tc.code)
-					assert.Equal(t, c.exp, stored.Free, "the later available balance should be stored")
-					assert.Equal(t, total(c.exp)-c.exp, stored.Hold, "the later held balance should be stored")
-					require.Len(t, got, 1, "UpdateAccountBalances must return the asset's balances")
-					assert.Equal(t, stored, got[0].Balances[tc.code], "the poll should return the balance stored")
-				})
-			}
-		}
-	})
-	t.Run("an older reply arriving during its request", func(t *testing.T) {
-		t.Parallel()
-		// The older poll's reply isn't stored, so the last poll, asked once the balance was stored, still shows the later one
-		for _, tc := range overlapping {
-			if tc.a == asset.Margin {
-				continue // Nothing tells the older of two replies
-			}
-			t.Run(tc.a.String(), func(t *testing.T) {
-				t.Parallel()
-				requested, answer, polled := make(chan struct{}), make(chan struct{}), make(chan error, 1)
-				var requests atomic.Int32
-				ex := newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
-					free, updateTime := 60.0, snapshotTime
-					switch requests.Add(1) {
-					case 1:
-						close(requested)
-						select {
-						case <-answer:
-						case <-r.Context().Done():
-							return
-						}
-						free, updateTime = 100, snapshotTime-1
-					case 2:
-						free = 80
-					case 3:
-						close(answer)
-						assert.NoError(t, <-polled, "the older poll should not error")
+					returned := make([]accounts.SubAccounts, len(tc.replies))
+					for i, reply := range tc.replies {
+						asked := time.Now()
+						var err error
+						returned[i], err = ex.UpdateAccountBalances(t.Context(), a)
+						require.NoError(t, err, "UpdateAccountBalances must not error")
+						checkReturned(t, returned[i], a, reply.listed, asked)
 					}
-					_, err := w.Write([]byte(balanceReply(&tc, 100, free, updateTime)))
-					assert.NoError(t, err, "Write should not error")
-				})
-				go func() {
-					_, err := ex.UpdateAccountBalances(t.Context(), tc.a)
-					polled <- err
-				}()
-				waitFor(t, requested, "the older poll must request its snapshot")
-				for range 2 {
-					_, err := ex.UpdateAccountBalances(t.Context(), tc.a)
-					require.NoError(t, err, "UpdateAccountBalances must not error")
-				}
-				assert.Equal(t, int32(3), requests.Load(), "no poll should ask again for a reply that wasn't stored")
-				assert.Equal(t, 60.0, storedBalance(t, ex, tc.a, tc.code).Free, "the last poll's balance should be stored")
-			})
-		}
-	})
-	t.Run("an older reply once other credentials are set", func(t *testing.T) {
-		t.Parallel()
-		// The reply, which lists the currency or none, belongs to the account that signed its request
-		for i := range 2 * len(overlapping) {
-			tc, empty := overlapping[i/2], i%2 == 1
-			if tc.a == asset.Margin {
-				continue // Nothing tells the older of two replies
-			}
-			t.Run(tc.a.String()+map[bool]string{true: " that lists no currency"}[empty], func(t *testing.T) {
-				t.Parallel()
-				var requests atomic.Int32
-				var ex *Exchange
-				ex = newTradingTestExchange(t, func(w http.ResponseWriter, _ *http.Request) {
-					reply := balanceReply(&tc, 100, 60, snapshotTime)
-					if requests.Add(1) > 1 {
-						ex.SetCredentials(&accounts.Credentials{Key: "other-key", Secret: "other-secret"})
-						if reply = balanceReply(&tc, 200, 80, snapshotTime-1); empty {
-							reply = emptyBalanceReply(tc.a, snapshotTime-1)
-						}
+					later := len(returned) - 1
+					if a == asset.Spot || a == asset.Options {
+						later = tc.later
 					}
-					_, err := w.Write([]byte(reply))
-					assert.NoError(t, err, "Write should not error")
+					stored, err := ex.Accounts.SubAccounts(ex.GetDefaultCredentials(), a)
+					require.NoError(t, err, "SubAccounts must not error")
+					assert.Equal(t, returned[later], stored, "the later reply alone should stand in the store")
 				})
-				for range 2 {
-					got, err := ex.UpdateAccountBalances(t.Context(), tc.a)
-					require.NoError(t, err, "UpdateAccountBalances must not error")
-					require.Len(t, got, 1, "UpdateAccountBalances must return the asset's balances")
-					assert.Equal(t, 60.0, got[0].Balances[tc.code].Free, "the poll should return the later balance")
-				}
-				assert.Equal(t, int32(2), requests.Load(), "the poll should not ask again for an older reply")
-				assertStoredForSigner(t, ex, tc.a, tc.code, 100)
-			})
+			}
 		}
 	})
-	t.Run("another reply stored during its request, and other credentials set during this one and the next", func(t *testing.T) {
+	t.Run("replaces every stored balance of the account that signed the request", func(t *testing.T) {
 		t.Parallel()
-		// The account whose stored balance the reply contradicts is the one to ask again, whatever credentials are set by then
-		for i := range 2 * len(overlapping) {
-			tc, refused, exp := overlapping[i/2], i%2 == 1, 90.0
-			if refused {
-				exp = 100
-			}
-			t.Run(tc.a.String()+map[bool]string{true: ", its next one refused"}[refused], func(t *testing.T) {
+		signer, other := &accounts.Credentials{Key: "test-key", Secret: "test-secret"}, &accounts.Credentials{Key: "other-key", Secret: "other-secret"}
+		for _, a := range e.GetAssetTypes(false) {
+			t.Run(a.String(), func(t *testing.T) {
 				t.Parallel()
-				var requests atomic.Int32
 				var ex *Exchange
 				ex = newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
-					assert.Equal(t, "test-key", r.Header.Get("X-MBX-APIKEY"), "each request should be signed for the account the poll started with")
-					total := 90.0
-					switch requests.Add(1) {
-					case 1:
-						_, err := ex.UpdateAccountBalances(t.Context(), tc.a)
-						assert.NoError(t, err, "the other poll should not error")
-						ex.SetCredentials(&accounts.Credentials{Key: "other-key", Secret: "other-secret"})
-						total = 110
-					case 2:
-						total = 100
-					case 3:
-						ex.SetCredentials(&accounts.Credentials{Key: "third-key", Secret: "third-secret"})
-						if refused {
-							w.WriteHeader(http.StatusBadRequest)
-							return
-						}
-					}
-					_, err := w.Write([]byte(balanceReply(&tc, total, 60, snapshotTime)))
+					assert.Equal(t, signer.Key, r.Header.Get("X-MBX-APIKEY"), "the request should be signed with the credentials set as it starts")
+					ex.SetCredentials(other)
+					_, err := w.Write([]byte(balanceReply(a, at, currency.BTC)))
 					assert.NoError(t, err, "Write should not error")
 				})
-				got, err := ex.UpdateAccountBalances(t.Context(), tc.a)
-				require.NoError(t, err, "UpdateAccountBalances must not error")
-				assert.Equal(t, int32(3), requests.Load(), "the poll should ask again once")
-				require.Len(t, got, 1, "UpdateAccountBalances must return the asset's balances")
-				assert.Equal(t, exp, got[0].Balances[tc.code].Total, "the poll should return the last balance stored for the account it started with")
-				assertStoredForSigner(t, ex, tc.a, tc.code, exp)
-			})
-		}
-	})
-	t.Run("another reply stored during every request", func(t *testing.T) {
-		t.Parallel()
-		for i := range 2 * len(overlapping) {
-			tc, butTheLast := overlapping[i/2], i%2 == 1
-			exp := 50 + float64(balanceRefreshAttempts)
-			if butTheLast {
-				exp = 10 + float64(balanceRefreshAttempts)
-			}
-			t.Run(tc.a.String()+map[bool]string{true: " but the last"}[butTheLast], func(t *testing.T) {
-				t.Parallel()
-				var polls, others atomic.Int32
-				var other atomic.Bool
-				var ex *Exchange
-				ex = newTradingTestExchange(t, func(w http.ResponseWriter, _ *http.Request) {
-					var free float64
-					if other.Load() {
-						free = 50 + float64(others.Add(1))
-					} else {
-						n := polls.Add(1)
-						if n < balanceRefreshAttempts || !butTheLast {
-							other.Store(true)
-							_, err := ex.UpdateAccountBalances(t.Context(), tc.a)
-							assert.NoError(t, err, "the other poll should not error")
-							other.Store(false)
-						}
-						free = 10 + float64(n)
-					}
-					_, err := w.Write([]byte(balanceReply(&tc, 100, free, snapshotTime)))
-					assert.NoError(t, err, "Write should not error")
-				})
-				got := pollWithoutWaiting(t, ex, tc.a)
-				assert.Equal(t, int32(balanceRefreshAttempts), polls.Load(), "the poll should ask up to the refresh attempts")
-				stored := storedBalance(t, ex, tc.a, tc.code)
-				assert.Equal(t, exp, stored.Free, "the last reply should be stored only when no other was during its request")
-				require.Len(t, got, 1, "UpdateAccountBalances must return the asset's balances")
-				assert.Equal(t, stored, got[0].Balances[tc.code], "the poll should return the balance stored")
-			})
-		}
-	})
-	t.Run("several polls at once", func(t *testing.T) {
-		t.Parallel()
-		// Two polls contradict the reply stored first. Neither stores the balance it asks again for, or counts as leaving out
-		// a currency that it lists, so it contradicts nothing in the other's next reply
-		for _, tc := range overlapping {
-			listing := func(code currency.Code) string {
-				listed := tc
-				listed.code = code
-				return balanceReply(&listed, 5, 5, snapshotTime)
-			}
-			other := listing(currency.ETH)
-			// Enough balances for the polls to keep that one of them nearly always comes after the one they set aside
-			several := other
-			for _, code := range []currency.Code{currency.LTC, currency.XRP, currency.SOL, currency.DOGE, currency.ADA} {
-				several = joinBalanceReplies(several, listing(code))
-			}
-			for _, c := range []struct {
-				name, first string
-				// both has the two polls' replies list the other currency too
-				both bool
-			}{
-				{"", balanceReply(&tc, 100, 60, snapshotTime), false},
-				{" after a reply that lists no currency", emptyBalanceReply(tc.a, snapshotTime), false},
-				{" after a reply that lists other currencies", several, false},
-				{" after a reply that lists only one of the two currencies in theirs", other, true},
-				{" after a reply that lists neither of the two currencies in theirs", emptyBalanceReply(tc.a, snapshotTime), true},
-			} {
-				t.Run(tc.a.String()+c.name, func(t *testing.T) {
-					t.Parallel()
-					reply := func(free float64) string {
-						if c.both {
-							return joinBalanceReplies(balanceReply(&tc, 100, free, snapshotTime), other)
-						}
-						return balanceReply(&tc, 100, free, snapshotTime)
-					}
-					ex := newScriptedExchange(t, 5)
-					first, others := ex.poll(t, tc.a), []*scriptedCall{ex.poll(t, tc.a), ex.poll(t, tc.a)}
-					first.ends(t, c.first)
-					stored := ex.currencyBalances(tc.a)
-					for _, poll := range others {
-						poll.asksAgain(t, reply(100))
-					}
-					assert.Equal(t, stored, ex.currencyBalances(tc.a), "the reply stored first should stand while the others ask again")
-					for _, poll := range others {
-						poll.ends(t, reply(55))
-					}
-					assert.Equal(t, 55.0, storedBalance(t, ex.Exchange, tc.a, tc.code).Free, "the balance REST reports when asked again should be stored")
-				})
-			}
-		}
-	})
-	t.Run("two currencies", func(t *testing.T) {
-		t.Parallel()
-		// The poll's reply contradicts the other one for one currency, and for another it shows either a later update or a
-		// contradiction too. Asked again, REST answers from a copy that lags the later update
-		const restOnlyTime int64 = 1791200000000
-		for i := range balanceEvents {
-			tc := &balanceEvents[i]
-			for _, c := range []struct {
-				name string
-				// first and second are by how many milliseconds the poll's replies show later updates of the other currency, which
-				// has the meanwhile balance as the poll asks again and the exp one in the end
-				first, second  int64
-				meanwhile, exp float64
-			}{
-				{name: "another currency's later balance", first: 2, second: 1, meanwhile: 0.75, exp: 0.75},
-				{name: "both balances at the same update time", meanwhile: tc.restOnlyTotal, exp: 0.25},
-			} {
-				if c.first != 0 && tc.a == asset.Options {
-					continue // The account's update time is every currency's
+				held := accounts.NewSubAccount(a, "")
+				held.Balances.Set(currency.ETH, accounts.Balance{Total: 1, Free: 1})
+				require.NoError(t, ex.Accounts.Save(t.Context(), accounts.SubAccounts{held}, true), "Save must not error")
+				if a != asset.Spot { // Whose stream's later balances are kept on spot alone
+					event := fmt.Appendf(nil, `{"e":"outboundAccountPosition","u":%d,"B":[{"a":"BTC","f":"5","l":"0"}]}`, at+1)
+					require.NoError(t, ex.processAccountPosition(t.Context(), asset.Spot, event), "processAccountPosition must not error")
 				}
-				t.Run(tc.a.String()+" "+c.name, func(t *testing.T) {
-					t.Parallel()
-					reply := func(free, restOnlyTotal float64, later int64) string {
-						return strings.NewReplacer(quotedNumber(tc.restFree), quotedNumber(free), quotedNumber(tc.restOnlyTotal), quotedNumber(restOnlyTotal), strconv.FormatInt(restOnlyTime, 10), strconv.FormatInt(restOnlyTime+later, 10)).Replace(balanceRefreshReplies[tc.path])
+				ex.Accounts.Exchange = &storeWatchingExchange{Exchange: ex, beforeStore: func() {
+					if !assert.False(t, ex.balanceOrder.mu.TryLock(), "the balances should be stored holding the lock that orders them") {
+						ex.balanceOrder.mu.Unlock()
 					}
-					const free = 0.3
-					var requests atomic.Int32
-					var ex *Exchange
-					ex = newTradingTestExchange(t, func(w http.ResponseWriter, _ *http.Request) {
-						var body string
-						switch requests.Add(1) {
-						case 1:
-							_, err := ex.UpdateAccountBalances(t.Context(), tc.a)
-							assert.NoError(t, err, "the other poll should not error")
-							body = reply(free, 0.75, c.first)
-						case 2:
-							body = reply(tc.restFree, tc.restOnlyTotal, 0)
-						default:
-							assert.Equal(t, tc.restFree, storedBalance(t, ex, tc.a, tc.code).Free, "a balance that may be the older one should not be stored")
-							assert.Equal(t, c.meanwhile, storedBalance(t, ex, tc.a, tc.restOnly).Total, "the other currency's balance should be stored at once only when it is the later one")
-							body = reply(free, 0.25, c.second)
-						}
-						_, err := w.Write([]byte(body))
-						assert.NoError(t, err, "Write should not error")
-					})
-					got, err := ex.UpdateAccountBalances(t.Context(), tc.a)
-					require.NoError(t, err, "UpdateAccountBalances must not error")
-					assert.Equal(t, int32(3), requests.Load(), "the poll should ask again once")
-					assert.Equal(t, free, storedBalance(t, ex, tc.a, tc.code).Free, "the balance REST reports when asked again should be stored")
-					stored := storedBalance(t, ex, tc.a, tc.restOnly)
-					assert.Equal(t, c.exp, stored.Total, "a lagging reply should not replace the other currency's later balance")
-					require.Len(t, got, 1, "UpdateAccountBalances must return the asset's balances")
-					assert.Equal(t, stored, got[0].Balances[tc.restOnly], "the poll should return the balance stored")
-				})
-			}
+				}}
+				got, err := ex.UpdateAccountBalances(t.Context(), a)
+				require.NoError(t, err, "UpdateAccountBalances must not error")
+				stored, err := ex.Accounts.SubAccounts(signer, a)
+				require.NoError(t, err, "SubAccounts must not error for the account that signed the request")
+				assert.Equal(t, got, stored, "the reply should replace the account's stored balances")
+				require.Len(t, got, 1, "UpdateAccountBalances must return the main account")
+				require.Len(t, got[0].Balances, 1, "UpdateAccountBalances must return the currencies that the reply lists")
+				assert.Equal(t, 1.0, got[0].Balances[currency.BTC].Free, "UpdateAccountBalances should return the balance that the reply gives")
+				_, err = ex.Accounts.SubAccounts(other, a)
+				assert.ErrorIs(t, err, accounts.ErrNoSubAccounts, "nothing should be stored for the account set since the request")
+			})
 		}
 	})
-	t.Run("another currency refreshed during its request", func(t *testing.T) {
+	t.Run("a refused request leaves the stored balances alone", func(t *testing.T) {
 		t.Parallel()
-		// REST shows a wallet balance that no event reported, so the refresh leaves that currency alone and the poll, asked
-		// before the refresh, contradicts nothing that it stored
-		for i := range balanceEvents {
-			tc := &balanceEvents[i]
-			t.Run(tc.a.String(), func(t *testing.T) {
+		for _, a := range e.GetAssetTypes(false) {
+			t.Run(a.String(), func(t *testing.T) {
 				t.Parallel()
 				var requests atomic.Int32
-				var ex *Exchange
-				ex = newTradingTestExchange(t, func(w http.ResponseWriter, _ *http.Request) {
-					reply := balanceRefreshReplies[tc.path]
-					switch requests.Add(1) {
-					case 1:
-					case 2:
-						_, err := ex.refreshAvailableBalances(t.Context(), tc.a)
-						assert.NoError(t, err, "refreshAvailableBalances should not error")
-						assert.Equal(t, tc.restTotal, storedBalance(t, ex, tc.a, tc.code).Total, "the refresh should leave a wallet balance that differs alone")
-						assert.Equal(t, map[*currency.Item]uint64{tc.code.Item: 1, tc.restOnly.Item: 2}, ex.balanceRefresh.stateOf(ex.GetDefaultCredentials(), tc.a).currencySnapshotNumbers, "the refresh should be recorded for the other currency alone")
-						fallthrough
-					default:
-						reply = strings.ReplaceAll(reply, quotedNumber(tc.restTotal), quotedNumber(tc.eventTotal))
+				ex := newTradingTestExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+					reply := balanceReply(a, at, currency.BTC)
+					if requests.Add(1) != 1 {
+						w.WriteHeader(http.StatusBadRequest)
+						reply = `{"code":-2015,"msg":"Invalid API-key, IP, or permissions for action."}`
 					}
 					_, err := w.Write([]byte(reply))
 					assert.NoError(t, err, "Write should not error")
 				})
-				for range 2 {
-					_, err := ex.UpdateAccountBalances(t.Context(), tc.a)
-					require.NoError(t, err, "UpdateAccountBalances must not error")
-				}
-				assert.Equal(t, int32(3), requests.Load(), "the poll should not ask again for a currency nothing stored since its request")
-				assert.Equal(t, tc.eventTotal, storedBalance(t, ex, tc.a, tc.code).Total, "the poll's balance should be stored")
-			})
-		}
-	})
-	t.Run("a currency its reply leaves out", func(t *testing.T) {
-		t.Parallel()
-		// Another poll stores the currency during the request. Only a reply to a later request shows that it has been emptied
-		for _, tc := range overlapping {
-			if tc.a == asset.USDTMarginedFutures || tc.a == asset.CoinMarginedFutures {
-				continue // Nothing dates what an empty reply leaves out, so its currency stays stored
-			}
-			t.Run(tc.a.String(), func(t *testing.T) {
-				t.Parallel()
-				var requests atomic.Int32
-				var ex *Exchange
-				ex = newTradingTestExchange(t, func(w http.ResponseWriter, _ *http.Request) {
-					reply := emptyBalanceReply(tc.a, snapshotTime)
-					switch requests.Add(1) {
-					case 1:
-						_, err := ex.UpdateAccountBalances(t.Context(), tc.a)
-						assert.NoError(t, err, "the other poll should not error")
-					case 2:
-						reply = balanceReply(&tc, 100, 60, snapshotTime)
-					default:
-						assert.Equal(t, 60.0, storedBalance(t, ex, tc.a, tc.code).Free, "a reply that may be the older one should not remove a currency")
-					}
-					_, err := w.Write([]byte(reply))
-					assert.NoError(t, err, "Write should not error")
-				})
-				got, err := ex.UpdateAccountBalances(t.Context(), tc.a)
+				_, err := ex.UpdateAccountBalances(t.Context(), a)
 				require.NoError(t, err, "UpdateAccountBalances must not error")
-				assert.Equal(t, int32(3), requests.Load(), "the poll should ask again once")
-				assert.Empty(t, ex.storedBalances(ex.GetDefaultCredentials(), tc.a, ""), "the later reply should remove the currency")
-				require.Len(t, got, 1, "UpdateAccountBalances must return the asset's balances")
-				assert.Empty(t, got[0].Balances, "the poll should return the balances stored")
+				balance := storedBalance(t, ex, a, currency.BTC)
+				got, err := ex.UpdateAccountBalances(t.Context(), a)
+				require.ErrorIs(t, err, request.ErrBadStatus, "UpdateAccountBalances must return the refusal")
+				assert.Nil(t, got, "UpdateAccountBalances should return no balances with a refusal")
+				assert.Equal(t, balance, storedBalance(t, ex, a, currency.BTC), "a refused request should leave the stored balance alone")
 			})
 		}
 	})
-	t.Run("storing its balances ends in an error", func(t *testing.T) {
+	t.Run("returns the store's error with the balances", func(t *testing.T) {
 		t.Parallel()
-		// The store can fail to publish balances that it has stored
-		for _, tc := range overlapping {
-			t.Run(tc.a.String(), func(t *testing.T) {
+		for _, a := range e.GetAssetTypes(false) {
+			t.Run(a.String(), func(t *testing.T) {
 				t.Parallel()
 				ex := newTradingTestExchange(t, func(w http.ResponseWriter, _ *http.Request) {
-					_, err := w.Write([]byte(balanceReply(&tc, 100, 60, snapshotTime)))
+					_, err := w.Write([]byte(balanceReply(a, at, currency.BTC)))
 					assert.NoError(t, err, "Write should not error")
 				})
-				storeAheadOfClock(t, ex, &tc, 100)
-				got, err := ex.UpdateAccountBalances(t.Context(), tc.a)
+				ahead := accounts.NewSubAccount(a, "")
+				ahead.Balances.Set(currency.BTC, accounts.Balance{Total: 3, Free: 3, UpdatedAt: time.Now().Add(time.Hour)})
+				require.NoError(t, ex.Accounts.Save(t.Context(), accounts.SubAccounts{ahead}, true), "Save must not error")
+				got, err := ex.UpdateAccountBalances(t.Context(), a)
 				require.ErrorContains(t, err, "out of sequence", "UpdateAccountBalances must return the store's error")
-				require.Len(t, got, 1, "UpdateAccountBalances must return the asset's balances with the error")
-				assert.Equal(t, 60.0, got[0].Balances[tc.code].Free, "the poll should return the balance REST reports")
-				assert.Equal(t, uint64(1), ex.balanceUpdatesRecorded(), "the poll should be recorded, as the store may hold its balances")
-			})
-		}
-	})
-	t.Run("asking again fails", func(t *testing.T) {
-		for i, tc := range overlapping {
-			for _, c := range []struct {
-				name string
-				// emptied has the other reply list no currency, behind has an event overtake the poll's next reply, so that it waits,
-				// lagged has one overtake its first reply, overtaken has a later balance stored before its last request is refused,
-				// and cancelled has the poll cancelled rather than refused: with behind, as it goes to store the reply behind the
-				// stream, or 200 milliseconds after that with waiting
-				emptied, behind, lagged, overtaken, cancelled, waiting bool
-			}{
-				{},
-				{name: " and the other reply lists no currency", emptied: true},
-				{name: " once a later balance is stored", overtaken: true},
-				{name: " once a later balance is stored for a currency the other reply doesn't list", emptied: true, overtaken: true},
-				{name: " as the poll is cancelled", cancelled: true},
-				{name: " as the poll is cancelled once a later balance is stored", overtaken: true, cancelled: true},
-				{name: " after a reply behind the stream", lagged: true},
-				{name: " once behind the stream", behind: true},
-				{name: " as the poll is cancelled when it goes to store a reply behind the stream", behind: true, cancelled: true},
-				{name: " as the poll is cancelled a little after it goes to store a reply behind the stream", behind: true, cancelled: true, waiting: true},
-			} {
-				if (c.behind || c.lagged) && (tc.a == asset.Spot || tc.a == asset.Margin) {
-					continue // Their polls don't wait
-				}
-				t.Run(tc.a.String()+c.name, func(t *testing.T) {
-					ctx, cancel := context.WithCancel(t.Context())
-					defer cancel()
-					var requests atomic.Int32
-					var cancelOnStore atomic.Bool
-					var ex *Exchange
-					ex = newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
-						reply := balanceReply(&tc, 100, 60, snapshotTime)
-						n := requests.Add(1)
-						if c.lagged {
-							n--
-						}
-						switch {
-						case n == 0:
-							assert.NoError(t, tc.processedBy(ex)(t.Context(), tc.walletEventAt(90, snapshotTime-1)), "processing the balance event should not error")
-							reply = balanceReply(&tc, 80, 80, snapshotTime-2)
-						case n == 1:
-							_, err := ex.UpdateAccountBalances(t.Context(), tc.a)
-							assert.NoError(t, err, "the other poll should not error")
-							reply = balanceReply(&tc, 100, 100, snapshotTime)
-						case n == 2 && c.emptied:
-							reply = emptyBalanceReply(tc.a, snapshotTime)
-						case n == 3 && c.behind:
-							assert.NoError(t, tc.processedBy(ex)(t.Context(), tc.walletEventAt(103, snapshotTime+1)), "processing the balance event should not error")
-							cancelOnStore.Store(c.cancelled)
-						case n == 4 && c.overtaken:
-							reply = balanceReply(&tc, 100, 40, snapshotTime+1)
-						case n >= 3:
-							if c.overtaken {
-								_, err := ex.UpdateAccountBalances(t.Context(), tc.a)
-								assert.NoError(t, err, "the last poll should not error")
-							}
-							if c.cancelled {
-								cancel()
-								<-r.Context().Done()
-								return
-							}
-							w.WriteHeader(http.StatusBadRequest)
-							return
-						}
-						_, err := w.Write([]byte(reply))
-						assert.NoError(t, err, "Write should not error")
-					})
-					ex.Accounts.Exchange = &storeWatchingExchange{Exchange: ex, beforeStore: func() {
-						switch {
-						case !cancelOnStore.CompareAndSwap(true, false):
-						case c.waiting:
-							time.AfterFunc(200*time.Millisecond, cancel) // A poll that doesn't wait asks again before that
-						default:
-							cancel()
-						}
-					}}
-					expRequests, exp := int32(3), 60.0
-					switch {
-					case c.behind && c.cancelled:
-						exp, ex.balanceRefresh.interval = 63, time.Hour // The event adds 3 to the wallet balance
-					case c.behind:
-						expRequests, exp, ex.balanceRefresh.interval = 4, 63, time.Millisecond
-					case c.lagged:
-						expRequests, ex.balanceRefresh.interval = 4, time.Millisecond
-					case c.overtaken:
-						expRequests, exp = 4, 40
-					}
-					another := accounts.NewSubAccount(overlapping[(i+1)%len(overlapping)].a, "")
-					another.Balances.Set(tc.code, accounts.Balance{Total: 1, Free: 1})
-					require.NoError(t, ex.Accounts.Save(t.Context(), accounts.SubAccounts{another}, true), "Save must not error for another asset")
-					logged := logtest.CaptureText(t, ex.Name+" ")
-					var got accounts.SubAccounts
-					poll := func() (err error) {
-						got, err = ex.UpdateAccountBalances(ctx, tc.a)
-						return err
-					}
-					var err error
-					if c.cancelled {
-						err = returnWithin(poll)
-					} else {
-						err = poll()
-					}
-					require.NoError(t, err, "a poll that Binance answered must not error when asking again does")
-					warnings := logged()
-					require.Len(t, warnings, 1, "the poll must log one line")
-					var reason string
-					warnings[0].Message, reason, _ = strings.Cut(warnings[0].Message, ":")
-					assert.Equal(t, exchangeWarning(ex.Name+" "+tc.a.String()+" balances kept as stored, as the request to tell which are the latest failed"), warnings, "the poll should warn that the balances may not be the latest")
-					assert.Contains(t, reason, map[bool]string{false: strconv.Itoa(http.StatusBadRequest), true: context.Canceled.Error()}[c.cancelled], "the poll should warn why the request failed")
-					assert.Equal(t, expRequests, requests.Load(), "the poll should ask again until it fails")
-					stored := accounts.NewSubAccount(tc.a, "")
-					if c.emptied && !c.overtaken {
-						assert.Empty(t, ex.storedBalances(ex.GetDefaultCredentials(), tc.a, ""), "a reply that may be the older one should not bring a currency back")
-					} else {
-						stored.Balances.Set(tc.code, storedBalance(t, ex, tc.a, tc.code))
-						assert.Equal(t, exp, stored.Balances[tc.code].Free, "a reply that may be the older one should not be stored")
-					}
-					assert.Equal(t, accounts.SubAccounts{stored}, got, "the poll should return the balances stored for its asset alone")
-				})
-			}
-		}
-	})
-	t.Run("a margin balance that another poll stored in part", func(t *testing.T) {
-		t.Parallel()
-		// The other poll's reply is the latest, but it was asked first, so it contradicts the BTC loan stored since and stores
-		// USDT alone. REST then refuses it, which leaves its USDT balance to the poll asked in between
-		requested, answer, polled := make(chan struct{}), make(chan struct{}), make(chan error, 1)
-		var requests atomic.Int32
-		var ex *Exchange
-		ex = newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
-			btc, usdt := 0, 30
-			switch requests.Add(1) {
-			case 1:
-				_, err := ex.UpdateAccountBalances(t.Context(), asset.Margin)
-				assert.NoError(t, err, "the poll that stores the BTC loan should not error")
-				go func() {
-					_, err := ex.UpdateAccountBalances(t.Context(), asset.Margin)
-					polled <- err
-				}()
-				select {
-				case <-requested:
-				case <-r.Context().Done():
-					return
-				}
-				btc = 100
-			case 3:
-				close(requested)
-				select {
-				case <-answer:
-				case <-r.Context().Done():
-					return
-				}
-				usdt = 10
-			case 4:
-				w.WriteHeader(http.StatusBadRequest)
-				return
-			}
-			_, err := fmt.Fprintf(w, `{"userAssets":[{"asset":"BTC","free":"%d","borrowed":"10"},{"asset":"USDT","free":"%d"}]}`, btc, usdt)
-			assert.NoError(t, err, "Fprintf should not error")
-		})
-		got, err := ex.UpdateAccountBalances(t.Context(), asset.Margin)
-		require.NoError(t, err, "a poll that Binance answered must not error when asking again does")
-		loan := storedBalance(t, ex, asset.Margin, currency.BTC)
-		assert.True(t, sameBalance(&accounts.Balance{Borrowed: 10, AvailableWithoutBorrow: -10}, &loan), "a loan with no funds left should stay stored as it was")
-		require.Len(t, got, 1, "UpdateAccountBalances must return the asset's balances")
-		assert.Equal(t, ex.storedBalances(ex.GetDefaultCredentials(), asset.Margin, ""), got[0].Balances, "the poll should return the balances stored")
-		close(answer)
-		receiveNoError(t, polled, "UpdateAccountBalances must not error for the poll asked in between")
-		assert.Equal(t, int32(5), requests.Load(), "the poll asked in between should ask again")
-		assert.Equal(t, 30.0, storedBalance(t, ex, asset.Margin, currency.USDT).Free, "the older reply's balance should not be stored")
-	})
-	t.Run("a currency left out since its request", func(t *testing.T) {
-		t.Parallel()
-		// The poll's reply is an older one that lists LTC too. One request alone has shown since that LTC is gone, though its
-		// reply keeps a balance stored since its own request or an earlier one contradicted the store
-		for _, tc := range overlapping {
-			ltc, eth := tc, tc
-			ltc.code, eth.code = currency.LTC, currency.ETH
-			older, latest := balanceReply(&tc, 100, 60, snapshotTime), balanceReply(&tc, 100, 50, snapshotTime+2)
-			withETH := joinBalanceReplies(older, balanceReply(&eth, 1, 1, snapshotTime))
-			withLTC := func(reply string) string {
-				return joinBalanceReplies(reply, balanceReply(&ltc, 5, 5, snapshotTime))
-			}
-			for _, c := range []struct {
-				name     string
-				requests int
-				// refreshes marks what only an asset with refreshes can show
-				refreshes bool
-				// listed is the poll's reply
-				listed string
-				// before makes the requests before the poll's, and returns what leaves LTC out once the poll's has arrived
-				before func(t *testing.T, ex *scriptedExchange) (leaveOut func())
-			}{
-				{"by a poll contradicting another balance", 5, false, withLTC(older), func(t *testing.T, ex *scriptedExchange) func() {
-					t.Helper()
-					first := ex.poll(t, tc.a)
-					ex.poll(t, tc.a).ends(t, older)
-					return func() {
-						first.asksAgain(t, balanceReply(&tc, 100, 50, snapshotTime))
-						first.ends(t, "")
-					}
-				}},
-				{"by a poll asking again as its first reply lists it", 5, false, withLTC(older), func(t *testing.T, ex *scriptedExchange) func() {
-					t.Helper()
-					first := ex.poll(t, tc.a)
-					ex.poll(t, tc.a).ends(t, older)
-					first.asksAgain(t, withLTC(older))
-					return func() { first.ends(t, older) }
-				}},
-				{"by a refresh that leaves out a balance stored since its request too", 4, true, withLTC(older), func(t *testing.T, ex *scriptedExchange) func() {
-					t.Helper()
-					refresh := ex.refresh(t, tc.a)
-					ex.poll(t, tc.a).ends(t, older)
-					return func() { refresh.ends(t, emptyBalanceReply(tc.a, snapshotTime)) }
-				}},
-				// The refresh doesn't count as leaving LTC out, as it leaves the other wallet balance that REST shows unstored
-				{"by a poll keeping a refresh's later balance", 6, true, withLTC(withETH), func(t *testing.T, ex *scriptedExchange) func() {
-					t.Helper()
-					ex.poll(t, tc.a).ends(t, withETH)
-					return func() {
-						poll := ex.poll(t, tc.a)
-						ex.refresh(t, tc.a).ends(t, joinBalanceReplies(balanceReply(&tc, 100, 55, snapshotTime+1), balanceReply(&eth, 2, 2, snapshotTime+1)))
-						poll.ends(t, withETH)
-					}
-				}},
-			} {
-				if c.refreshes && (tc.a == asset.Spot || tc.a == asset.Margin) {
-					continue
-				}
-				t.Run(tc.a.String()+" "+c.name, func(t *testing.T) {
-					t.Parallel()
-					ex := newScriptedExchange(t, c.requests)
-					leaveOut := c.before(t, ex)
-					poll := ex.poll(t, tc.a)
-					leaveOut()
-					stored := ex.currencyBalances(tc.a)
-					poll.asksAgain(t, c.listed)
-					assert.Equal(t, stored, ex.currencyBalances(tc.a), "an older reply should change no balance, nor store a currency that a later one leaves out")
-					poll.ends(t, latest)
-					assert.Equal(t, map[string]float64{tc.code.String(): 100}, balanceTotals(ex.currencyBalances(tc.a)), "a currency that the latest reply leaves out should not be stored")
-					assert.Equal(t, 50.0, storedBalance(t, ex.Exchange, tc.a, tc.code).Free, "the latest balance should be stored")
-				})
-			}
-		}
-	})
-	t.Run("a currency that the last of three requests' replies leaves out", func(t *testing.T) {
-		t.Parallel()
-		// The reply to the last request arrives first. That to the first, a poll or a refresh, then lists ETH with a balance of
-		// zero, and that to the second, the last to arrive, with one of 5
-		for i := range 2 * len(overlapping) {
-			tc, refreshed := overlapping[i/2], i%2 == 1
-			if refreshed && (tc.a == asset.Spot || tc.a == asset.Margin) {
-				continue // Their balances aren't refreshed
-			}
-			t.Run(tc.a.String()+map[bool]string{true: " after a refresh"}[refreshed], func(t *testing.T) {
-				t.Parallel()
-				eth := tc
-				eth.code = currency.ETH
-				reply := func(ethTotal float64, later int64) string {
-					return joinBalanceReplies(balanceReply(&tc, 100, 60, snapshotTime+later), balanceReply(&eth, ethTotal, ethTotal, snapshotTime+later))
-				}
-				ex := newScriptedExchange(t, 4)
-				start := ex.poll
-				if refreshed {
-					start = ex.refresh
-				}
-				first, second, last := start(t, tc.a), ex.poll(t, tc.a), ex.poll(t, tc.a)
-				last.ends(t, balanceReply(&tc, 100, 60, snapshotTime+2))
-				first.ends(t, reply(0, 0))
-				if tc.a == asset.Spot || tc.a == asset.Options {
-					second.ends(t, reply(5, 1)) // The account's update time shows it to be older
-				} else {
-					second.asksAgain(t, reply(5, 1))
-					second.ends(t, "")
-				}
-				assert.NotContains(t, ex.currencyBalances(tc.a), currency.ETH, "an older reply should not bring back a currency that a later one leaves out")
-			})
-		}
-	})
-	t.Run("a balance of zero, asked before a refresh that lists no currency", func(t *testing.T) {
-		t.Parallel()
-		// A refresh removes no currency, so the balance that it keeps is older than either reply. Only the options refresh has
-		// a time, which is later than the poll's
-		for _, tc := range balanceEvents {
-			t.Run(tc.a.String(), func(t *testing.T) {
-				t.Parallel()
-				ex := newScriptedExchange(t, 3)
-				ex.poll(t, tc.a).ends(t, balanceReply(&tc, 100, 60, snapshotTime))
-				poll := ex.poll(t, tc.a)
-				ex.refresh(t, tc.a).ends(t, emptyBalanceReply(tc.a, snapshotTime+2))
-				require.Equal(t, 100.0, storedBalance(t, ex.Exchange, tc.a, tc.code).Total, "the refresh must keep the balance")
-				poll.ends(t, balanceReply(&tc, 0, 0, snapshotTime+1))
-				balance := ex.currencyBalances(tc.a)[tc.code]
-				assert.True(t, sameBalance(&accounts.Balance{}, &balance), "the balance should not outlast two later replies that show none")
-			})
-		}
-	})
-	t.Run("a margin currency that another poll stored in part removed", func(t *testing.T) {
-		t.Parallel()
-		// The poll that removes BTC lists another USDT balance than the first poll's reply has stored since its request, and
-		// ETH, which that reply left out. It counts as removing BTC all the same, though not as leaving ETH out
-		const older, latest = `{"userAssets":[{"asset":"BTC","free":"100"},{"asset":"USDT","free":"50"}]}`, `{"userAssets":[{"asset":"USDT","free":"60"},{"asset":"ETH","free":"7"}]}`
-		ex := newScriptedExchange(t, 7)
-		first := ex.poll(t, asset.Margin)
-		ex.poll(t, asset.Margin).ends(t, older)
-		removing := ex.poll(t, asset.Margin)
-		first.asksAgain(t, strings.Replace(older, "100", "90", 1))
-		first.ends(t, "")
-		between := ex.poll(t, asset.Margin)
-		removing.asksAgain(t, latest)
-		removing.ends(t, "")
-		require.Equal(t, map[string]float64{"USDT": 50}, balanceTotals(ex.currencyBalances(asset.Margin)), "the poll must remove BTC and not store the balances that may be the older ones")
-		between.asksAgain(t, older)
-		between.ends(t, latest)
-		assert.Equal(t, map[string]float64{"USDT": 60, "ETH": 7}, balanceTotals(ex.currencyBalances(asset.Margin)), "the older reply should not bring BTC back")
-	})
-	t.Run("a spot balance kept from an event of its reply's time", func(t *testing.T) {
-		t.Parallel()
-		// A poll asked before the event keeps its balance, so it stores none for a poll asked after the event to contradict
-		spot := overlapping[0]
-		for _, c := range []struct {
-			name string
-			// polledAt is the update time that an earlier poll shows, zero for none, and free and reply are what the event and
-			// the reply to the request made before it show available
-			polledAt    int64
-			free, reply float64
-		}{
-			{"another balance with no earlier poll", 0, 80, 100},
-			{"another balance", snapshotTime - 1, 80, 100},
-			{"the same balance", snapshotTime - 1, 80, 80},
-			{"a balance wholly held", snapshotTime - 1, 0, 100},
-			{"another balance after an earlier poll of that time", snapshotTime, 80, 100},
-		} {
-			t.Run(c.name, func(t *testing.T) {
-				t.Parallel()
-				polls := 3
-				if c.polledAt == 0 {
-					polls = 2
-				}
-				ex := newScriptedExchange(t, polls)
-				if c.polledAt != 0 {
-					ex.poll(t, spot.a).ends(t, balanceReply(&spot, 100, 15, c.polledAt))
-				}
-				before := ex.poll(t, spot.a)
-				event := fmt.Appendf(nil, `{"e":"outboundAccountPosition","E":%[1]d,"u":%[1]d,"B":[{"a":"BTC","f":%[2]s,"l":%[3]s}]}`, snapshotTime, quotedNumber(c.free), quotedNumber(100-c.free))
-				require.NoError(t, ex.processAccountPosition(t.Context(), spot.a, event), "processAccountPosition must not error")
-				after := ex.poll(t, spot.a)
-				before.ends(t, balanceReply(&spot, 100, c.reply, snapshotTime))
-				require.Equal(t, c.free, storedBalance(t, ex.Exchange, spot.a, spot.code).Free, "the event's balance must stand")
-				after.ends(t, balanceReply(&spot, 100, 60, snapshotTime))
-				assert.Equal(t, 60.0, storedBalance(t, ex.Exchange, spot.a, spot.code).Free, "the balance of the poll asked after the event should be stored")
-			})
-		}
-	})
-	t.Run("another reply stored as an earlier request's arrives", func(t *testing.T) {
-		t.Parallel()
-		// A poll compares its reply under the balance store lock, as it stores it, so no other is stored between the two
-		for _, tc := range overlapping {
-			t.Run(tc.a.String(), func(t *testing.T) {
-				t.Parallel()
-				requested, answer := make(chan struct{}), make(chan struct{})
-				var requests atomic.Int32
-				ex := newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
-					free := 55.0
-					switch requests.Add(1) {
-					case 1:
-						close(requested)
-						select {
-						case <-answer:
-						case <-r.Context().Done():
-							return
-						}
-						free = 100
-					case 2:
-						free = 60
-					}
-					_, err := w.Write([]byte(balanceReply(&tc, 100, free, snapshotTime)))
-					assert.NoError(t, err, "Write should not error")
-				})
-				ex.Accounts.Exchange = &storeWatchingExchange{Exchange: ex, beforeStore: sync.OnceFunc(func() {
-					assert.Equal(t, uint64(1), ex.balanceUpdatesRecorded(), "a reply should be recorded before it is stored, as storing it can end in an error")
-					close(answer)
-					time.Sleep(50 * time.Millisecond) // For a poll that doesn't wait for the lock to compare its reply
-				})}
-				polled := make(chan error, 1)
-				go func() {
-					_, err := ex.UpdateAccountBalances(t.Context(), tc.a)
-					polled <- err
-				}()
-				waitFor(t, requested, "the poll must request its snapshot")
-				_, err := ex.UpdateAccountBalances(t.Context(), tc.a)
-				require.NoError(t, err, "UpdateAccountBalances must not error for the later poll")
-				receiveNoError(t, polled, "UpdateAccountBalances must not error for the earlier poll")
-				assert.Equal(t, 55.0, storedBalance(t, ex, tc.a, tc.code).Free, "the earlier poll should ask again rather than store its reply")
-			})
-		}
-	})
-	t.Run("another reply stored while behind the stream", func(t *testing.T) {
-		t.Parallel()
-		// The poll's first reply predates an event of one currency, and shows another currency's balance as another at the
-		// time a refresh stored it. REST lags, so the poll waits before it asks again
-		const interval = 50 * time.Millisecond
-		for i := range 2 * len(balanceEvents) {
-			tc, refused := &balanceEvents[i/2], i%2 == 1
-			t.Run(tc.a.String()+map[bool]string{true: " and REST then refuses the poll"}[refused], func(t *testing.T) {
-				t.Parallel()
-				current := balanceRefreshReplies[tc.path]
-				behind := strings.ReplaceAll(current, strconv.FormatInt(snapshotTime, 10), strconv.FormatInt(snapshotTime-1, 10))
-				var requests atomic.Int32
-				var answered time.Time
-				var ex *Exchange
-				ex = newTradingTestExchange(t, func(w http.ResponseWriter, _ *http.Request) {
-					reply := current
-					switch requests.Add(1) {
-					case 1:
-						_, err := ex.refreshAvailableBalances(t.Context(), tc.a)
-						assert.NoError(t, err, "refreshAvailableBalances should not error")
-						reply = strings.ReplaceAll(behind, quotedNumber(tc.restOnlyTotal), `"0.25"`)
-						defer func() { answered = time.Now() }()
-					case 2:
-						reply = behind
-					case 3:
-						assert.GreaterOrEqual(t, time.Since(answered), interval, "a poll behind the stream should wait before it asks again")
-						balance, err := ex.Accounts.GetBalance("", ex.GetDefaultCredentials(), tc.a, tc.restOnly)
-						assert.NoError(t, err, "GetBalance should not error")
-						assert.Equal(t, tc.restOnlyTotal, balance.Total, "a reply that may be the older one should not be stored")
-						if refused {
-							w.WriteHeader(http.StatusBadRequest)
-							return
-						}
-					}
-					_, err := w.Write([]byte(reply))
-					assert.NoError(t, err, "Write should not error")
-				})
-				ex.balanceRefresh.interval = interval
-				require.NoError(t, tc.processedBy(ex)(t.Context(), tc.walletEvent(tc.restTotal)), "processing the balance event must not error")
-				_, err := ex.UpdateAccountBalances(t.Context(), tc.a)
-				if refused {
-					require.ErrorIs(t, err, request.ErrBadStatus, "a poll still behind the stream must return the refusal")
-					return
-				}
-				require.NoError(t, err, "UpdateAccountBalances must not error once the snapshot catches up")
-				assert.Equal(t, int32(3), requests.Load(), "the poll should ask again once")
-				assert.Equal(t, tc.restFree, storedBalance(t, ex, tc.a, tc.code).Free, "the caught-up snapshot should be stored")
-			})
-		}
-	})
-
-	t.Run("another reply stored during every request while behind the stream", func(t *testing.T) {
-		t.Parallel()
-		// Each of the poll's replies predates an event of one currency, and shows another currency's balance as another at the
-		// time a refresh stored it
-		for i := range balanceEvents {
-			tc := &balanceEvents[i]
-			t.Run(tc.a.String(), func(t *testing.T) {
-				t.Parallel()
-				current := balanceRefreshReplies[tc.path]
-				behind := strings.NewReplacer(strconv.FormatInt(snapshotTime, 10), strconv.FormatInt(snapshotTime-1, 10), quotedNumber(tc.restOnlyTotal), `"0.25"`).Replace(current)
-				if tc.a == asset.Options { // The account's update time is every currency's
-					current = strings.ReplaceAll(current, strconv.FormatInt(snapshotTime, 10), strconv.FormatInt(snapshotTime-1, 10))
-				}
-				var requests atomic.Int32
-				var ex *Exchange
-				ex = newTradingTestExchange(t, func(w http.ResponseWriter, _ *http.Request) {
-					reply := current
-					if requests.Add(1)%2 == 1 {
-						_, err := ex.refreshAvailableBalances(t.Context(), tc.a)
-						assert.NoError(t, err, "refreshAvailableBalances should not error")
-						reply = behind
-					}
-					_, err := w.Write([]byte(reply))
-					assert.NoError(t, err, "Write should not error")
-				})
-				ex.balanceRefresh.interval = time.Millisecond
-				require.NoError(t, tc.processedBy(ex)(t.Context(), tc.walletEvent(tc.restTotal)), "processing the balance event must not error")
-				got, err := ex.UpdateAccountBalances(t.Context(), tc.a)
-				require.ErrorIs(t, err, errBalancesBehindStream, "a poll whose last reply is behind the stream must return an error, whatever else it contradicts")
-				assert.Nil(t, got, "the poll should return no balances that are behind the stream")
-				assert.Equal(t, int32(2*balanceRefreshAttempts), requests.Load(), "the poll should ask up to the refresh attempts")
-			})
-		}
-	})
-
-	t.Run("its request fails after another poll", func(t *testing.T) {
-		for _, tc := range overlapping {
-			t.Run(tc.a.String(), func(t *testing.T) {
-				ex := newScriptedExchange(t, 2)
-				ex.poll(t, tc.a).ends(t, balanceReply(&tc, 100, 60, snapshotTime))
-				ex.answers[0] <- ""
-				logged := logtest.CaptureText(t, ex.Name+" ")
-				got, err := ex.UpdateAccountBalances(t.Context(), tc.a)
-				require.ErrorIs(t, err, request.ErrBadStatus, "a poll without an answer must return its request's error")
-				assert.Nil(t, got, "the poll should return no balances")
-				assert.Empty(t, logged(), "a poll that returns its error should not log it too")
-			})
-		}
-	})
-	t.Run("behind the stream after a reply that wasn't", func(t *testing.T) {
-		t.Parallel()
-		// The poll's first reply contradicts one stored since its request. An event then overtakes each later reply, so none
-		// tells which balance is the latest, but the poll has been answered all the same. Or REST catches up with the first
-		// event
-		for i := range 2 * len(balanceEvents) {
-			tc, catchesUp := &balanceEvents[i/2], i%2 == 1
-			t.Run(tc.a.String()+map[bool]string{true: " until REST catches up"}[catchesUp], func(t *testing.T) {
-				t.Parallel()
-				var requests atomic.Int32
-				var ex *Exchange
-				ex = newTradingTestExchange(t, func(w http.ResponseWriter, _ *http.Request) {
-					total, free, updateTime := 100.0, 60.0, snapshotTime
-					switch n := requests.Add(1); {
-					case n == 1:
-						_, err := ex.UpdateAccountBalances(t.Context(), tc.a)
-						assert.NoError(t, err, "the other poll should not error")
-						free = 80
-					case n == 4 && catchesUp:
-						total, updateTime = 103, snapshotTime+3
-					case n > 2:
-						updateTime += int64(n)
-						assert.NoError(t, tc.processedBy(ex)(t.Context(), tc.walletEventAt(total+float64(n), updateTime)), "processing the balance event should not error")
-						updateTime--
-					}
-					_, err := w.Write([]byte(balanceReply(tc, total, free, updateTime)))
-					assert.NoError(t, err, "Write should not error")
-				})
-				ex.balanceRefresh.interval = time.Millisecond
-				got, err := ex.UpdateAccountBalances(t.Context(), tc.a)
-				require.NoError(t, err, "a poll that Binance answered must not error when asking again does not help")
-				expRequests, expTotal, expFree := int32(balanceRefreshAttempts+1), 101.0+balanceRefreshAttempts, 61.0+balanceRefreshAttempts // With the other poll's request
-				if catchesUp {
-					expRequests, expTotal, expFree = 4, 103, 60
-				}
-				assert.Equal(t, expRequests, requests.Load(), "the poll should ask up to the refresh attempts, or until REST catches up")
-				stored := storedBalance(t, ex, tc.a, tc.code)
-				assert.Equal(t, expTotal, stored.Total, "the last event's balance should stand")
-				assert.Equal(t, expFree, stored.Free, "the available balance should follow the wallet balance until REST catches up")
-				require.Len(t, got, 1, "UpdateAccountBalances must return the asset's balances")
-				assert.Equal(t, ex.storedBalances(ex.GetDefaultCredentials(), tc.a, ""), got[0].Balances, "the poll should return the balances stored")
-			})
-		}
-	})
-	t.Run("keeps omitted streamed currency", func(t *testing.T) {
-		t.Parallel()
-		// A snapshot that leaves out a currency the stream reported removes it only when it shows an update at or after the
-		// currency's latest event; otherwise it may predate the event, so the event's balance stands
-		const eventTime = 1791300000000
-		for _, tc := range balanceEvents {
-			for _, c := range []struct {
-				name       string
-				updateTime int64
-				kept       bool
-			}{
-				{name: "snapshot without an update after the event", updateTime: eventTime - 1, kept: true},
-				{name: "snapshot with an update at the event", updateTime: eventTime},
-				{name: "snapshot with an update after the event", updateTime: eventTime + 1},
-			} {
-				t.Run(tc.a.String()+" "+c.name, func(t *testing.T) {
-					t.Parallel()
-					ex := newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
-						if !assert.Equal(t, tc.path, r.URL.Path, "only the balance endpoint should be requested") {
-							return
-						}
-						_, err := fmt.Fprintf(w, tc.restOnlyReply, c.updateTime)
-						assert.NoError(t, err, "Fprintf should not error")
-					})
-					require.NoError(t, tc.processedBy(ex)(t.Context(), tc.walletEvent(tc.eventTotal)), "processing the balance event must not error")
-					streamed := storedBalance(t, ex, tc.a, tc.code)
-					_, err := ex.UpdateAccountBalances(t.Context(), tc.a)
-					require.NoError(t, err, "UpdateAccountBalances must not error")
-					assert.Equal(t, tc.restOnlyTotal, storedBalance(t, ex, tc.a, tc.restOnly).Total, "the poll should store the currency it reports")
-					creds, err := ex.GetCredentials(t.Context())
-					require.NoError(t, err, "GetCredentials must not error")
-					got, err := ex.Accounts.GetBalance("", creds, tc.a, tc.code)
-					if c.kept {
-						require.NoError(t, err, "the streamed currency must stay stored")
-						assert.Equal(t, streamed, got, "the streamed currency should keep its stored balance")
-						return
-					}
-					assert.ErrorIs(t, err, accounts.ErrNoBalances, "the snapshot should remove the currency it leaves out")
-				})
-			}
-		}
-	})
-
-	t.Run("empty snapshot", func(t *testing.T) {
-		t.Parallel()
-		// An empty snapshot shows no update of its own, so it removes a streamed currency only when it has a time of its own,
-		// as options snapshots do, at or after the currency's latest event
-		const eventTime = 1791300000000
-		for _, tc := range balanceEvents {
-			for _, snapshotTime := range []int64{eventTime - 1, eventTime, eventTime + 1} {
-				t.Run(fmt.Sprintf("%s %+d ms", tc.a, snapshotTime-eventTime), func(t *testing.T) {
-					t.Parallel()
-					ex := newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
-						if !assert.Equal(t, tc.path, r.URL.Path, "only the balance endpoint should be requested") {
-							return
-						}
-						_, err := w.Write([]byte(emptyBalanceReply(tc.a, snapshotTime)))
-						assert.NoError(t, err, "Write should not error")
-					})
-					require.NoError(t, tc.processedBy(ex)(t.Context(), tc.walletEvent(tc.eventTotal)), "processing the balance event must not error")
-					streamed := storedBalance(t, ex, tc.a, tc.code)
-					_, err := ex.UpdateAccountBalances(t.Context(), tc.a)
-					require.NoError(t, err, "UpdateAccountBalances must not error")
-					creds, err := ex.GetCredentials(t.Context())
-					require.NoError(t, err, "GetCredentials must not error")
-					got, err := ex.Accounts.GetBalance("", creds, tc.a, tc.code)
-					if tc.a == asset.Options && snapshotTime >= eventTime {
-						assert.ErrorIs(t, err, accounts.ErrNoBalances, "an options snapshot taken at or after the event should remove the currency it leaves out")
-						return
-					}
-					require.NoError(t, err, "the streamed currency must stay stored")
-					assert.Equal(t, streamed, got, "the streamed currency should keep its stored balance")
-				})
-			}
-		}
-	})
-	t.Run("stores the balances for the account that signed the request", func(t *testing.T) {
-		t.Parallel()
-		for _, tc := range []struct {
-			a     asset.Item
-			path  string
-			reply string
-			code  currency.Code
-			total float64
-		}{
-			{asset.Spot, "/api/v3/account", `{"updateTime":1791300000000,"balances":[{"asset":"BTC","free":"1.25","locked":"0.01"}]}`, currency.BTC, 1.26},
-			{asset.Margin, "/sapi/v1/margin/account", `{"userAssets":[{"asset":"BTC","free":"1.25","locked":"0.01","borrowed":"0"}]}`, currency.BTC, 1.26},
-			{asset.USDTMarginedFutures, "/fapi/v3/balance", balanceRefreshReplies["/fapi/v3/balance"], currency.USDT, 999.96},
-			{asset.CoinMarginedFutures, "/dapi/v1/account", balanceRefreshReplies["/dapi/v1/account"], currency.BTC, 1.5},
-			{asset.Options, "/eapi/v1/marginAccount", balanceRefreshReplies["/eapi/v1/marginAccount"], currency.USDT, 10099.448},
-		} {
-			t.Run(tc.a.String(), func(t *testing.T) {
-				t.Parallel()
-				var ex *Exchange
-				ex = newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
-					assert.Equal(t, tc.path, r.URL.Path, "only the balance endpoint should be requested")
-					assert.Equal(t, "test-key", r.Header.Get("X-MBX-APIKEY"), "the request should be signed with the credentials set as it starts")
-					ex.SetCredentials(&accounts.Credentials{Key: "other-key", Secret: "other-secret"})
-					_, err := w.Write([]byte(tc.reply))
-					assert.NoError(t, err, "Write should not error")
-				})
-				_, err := ex.UpdateAccountBalances(t.Context(), tc.a)
-				require.NoError(t, err, "UpdateAccountBalances must not error")
-				assertStoredForSigner(t, ex, tc.a, tc.code, tc.total)
+				require.Len(t, got, 1, "UpdateAccountBalances must return the main account with the error")
+				assert.Equal(t, 1.0, got[0].Balances[currency.BTC].Free, "UpdateAccountBalances should return the balance REST gave")
+				assert.Equal(t, uint64(1), ex.balanceOrder.stateOf(ex.GetDefaultCredentials(), a).request, "the request should be recorded, as the store can hold its reply")
 			})
 		}
 	})
 	t.Run("an unsupported asset is refused without credentials", func(t *testing.T) {
 		t.Parallel()
-		ex := newTradingTestExchange(t, func(http.ResponseWriter, *http.Request) {
-			assert.Fail(t, "nothing should be requested for an unsupported asset")
-		})
+		ex := newSilentTestExchange(t)
 		ex.SkipAuthCheck, ex.API.AuthenticatedSupport = false, true
 		ex.SetCredentials(&accounts.Credentials{})
 		_, err := ex.UpdateAccountBalances(t.Context(), asset.Futures)
@@ -11015,12 +9669,11 @@ func TestAccountBalances(t *testing.T) {
 	t.Parallel()
 	type snapshot struct {
 		subAccount *accounts.SubAccount
-		updated    map[*currency.Item]time.Time
 		asOf       time.Time
 	}
 	balances := func(ctx context.Context, ex *Exchange, a asset.Item) (snapshot, error) {
-		subAccount, updated, asOf, err := ex.accountBalances(ctx, a)
-		return snapshot{subAccount, updated, asOf}, err
+		subAccount, asOf, err := ex.accountBalances(ctx, a)
+		return snapshot{subAccount, asOf}, err
 	}
 	asOf := time.UnixMilli(1791284811099)
 	for _, tc := range []struct {
@@ -11045,16 +9698,14 @@ func TestAccountBalances(t *testing.T) {
 					currency.ETH:  {Currency: currency.ETH, Total: 0.00000001, Hold: 0.00000001},
 					currency.BNB:  {Currency: currency.BNB},
 				}},
-				updated: map[*currency.Item]time.Time{currency.BTC.Item: asOf, currency.USDT.Item: asOf, currency.ETH.Item: asOf, currency.BNB.Item: asOf},
-				asOf:    asOf,
+				asOf: asOf,
 			},
 			mocked: snapshot{
 				subAccount: &accounts.SubAccount{AssetType: asset.Spot, Balances: accounts.CurrencyBalances{
 					currency.BTC:  {Currency: currency.BTC, Total: 1.26, Hold: 0.01, Free: 1.25},
 					currency.USDT: {Currency: currency.USDT, Total: 86288.63, Hold: 120.5, Free: 86168.13},
 				}},
-				updated: map[*currency.Item]time.Time{currency.BTC.Item: time.UnixMilli(1791284811009), currency.USDT.Item: time.UnixMilli(1791284811009)},
-				asOf:    time.UnixMilli(1791284811009),
+				asOf: time.UnixMilli(1791284811009),
 			},
 		},
 		{
@@ -11070,13 +9721,11 @@ func TestAccountBalances(t *testing.T) {
 					currency.USDT: {Currency: currency.USDT, Total: 1, Free: 1, AvailableWithoutBorrow: -1.5, Borrowed: 2.5},
 					currency.ETH:  {Currency: currency.ETH},
 				}},
-				updated: map[*currency.Item]time.Time{currency.BTC.Item: {}, currency.USDT.Item: {}, currency.ETH.Item: {}},
 			},
 			mocked: snapshot{
 				subAccount: &accounts.SubAccount{AssetType: asset.Margin, Balances: accounts.CurrencyBalances{
 					currency.BTC: {Currency: currency.BTC, Total: 6.82728457, Hold: 0.01, Free: 6.81728457, AvailableWithoutBorrow: 6.2309524199999995, Borrowed: 0.58633215},
 				}},
-				updated: map[*currency.Item]time.Time{currency.BTC.Item: {}},
 			},
 		},
 		{
@@ -11094,13 +9743,11 @@ func TestAccountBalances(t *testing.T) {
 					currency.BNB:  {Currency: currency.BNB, Total: 2, Free: 2.25},
 					currency.USDC: {Currency: currency.USDC},
 				}},
-				updated: map[*currency.Item]time.Time{currency.USDT.Item: time.UnixMilli(1791284811001), currency.BNB.Item: time.UnixMilli(1791284811002), currency.USDC.Item: {}},
 			},
 			mocked: snapshot{
 				subAccount: &accounts.SubAccount{AssetType: asset.USDTMarginedFutures, Balances: accounts.CurrencyBalances{
 					currency.USDT: {Currency: currency.USDT, Total: 122607.35137903, Hold: 122583.62668697, Free: 23.72469206},
 				}},
-				updated: map[*currency.Item]time.Time{currency.USDT.Item: time.UnixMilli(1617939110373)},
 			},
 		},
 		{
@@ -11117,13 +9764,11 @@ func TestAccountBalances(t *testing.T) {
 					currency.ETH: {Currency: currency.ETH, Total: 3, Free: 3.25},
 					currency.ADA: {Currency: currency.ADA},
 				}},
-				updated: map[*currency.Item]time.Time{currency.BTC.Item: time.UnixMilli(1791284811003), currency.ETH.Item: time.UnixMilli(1791284811004), currency.ADA.Item: {}},
 			},
 			mocked: snapshot{
 				subAccount: &accounts.SubAccount{AssetType: asset.CoinMarginedFutures, Balances: accounts.CurrencyBalances{
 					currency.BTC: {Currency: currency.BTC, Total: 0.00241969, Hold: 0.00004614000000000007, Free: 0.00237355},
 				}},
-				updated: map[*currency.Item]time.Time{currency.BTC.Item: time.UnixMilli(1625474304765)},
 			},
 		},
 		{
@@ -11140,15 +9785,13 @@ func TestAccountBalances(t *testing.T) {
 					currency.USDC: {Currency: currency.USDC, Total: 10, Free: 12.5},
 					currency.BNB:  {Currency: currency.BNB},
 				}},
-				updated: map[*currency.Item]time.Time{currency.USDT.Item: asOf, currency.USDC.Item: asOf, currency.BNB.Item: asOf},
-				asOf:    asOf,
+				asOf: asOf,
 			},
 			mocked: snapshot{
 				subAccount: &accounts.SubAccount{AssetType: asset.Options, Balances: accounts.CurrencyBalances{
 					currency.USDT: {Currency: currency.USDT, Total: 10099.448, Hold: 1373.5227599999998, Free: 8725.92524},
 				}},
-				updated: map[*currency.Item]time.Time{currency.USDT.Item: time.UnixMilli(1762843368098)},
-				asOf:    time.UnixMilli(1762843368098),
+				asOf: time.UnixMilli(1762843368098),
 			},
 		},
 	} {
@@ -11159,14 +9802,14 @@ func TestAccountBalances(t *testing.T) {
 				exp         snapshot
 			}{
 				{"balances", tc.reply, tc.exp},
-				{"no balances", tc.empty, snapshot{&accounts.SubAccount{AssetType: tc.a, Balances: accounts.CurrencyBalances{}}, map[*currency.Item]time.Time{}, tc.exp.asOf}},
+				{"no balances", tc.empty, snapshot{&accounts.SubAccount{AssetType: tc.a, Balances: accounts.CurrencyBalances{}}, tc.exp.asOf}},
 			} {
 				t.Run(account.name, func(t *testing.T) {
 					t.Parallel()
 					ex, sent := newSignedRequestExchange(t, tc.limit, func(*http.Request) string { return account.reply })
 					got, err := balances(t.Context(), ex, tc.a)
 					require.NoError(t, err, "accountBalances must not error")
-					assert.Equal(t, account.exp, got, "accountBalances should return every balance and when Binance updated it")
+					assert.Equal(t, account.exp, got, "accountBalances should return every balance and the time that dates them all")
 					assert.Equal(t, []string{tc.request}, sent(), "accountBalances should send one request")
 				})
 			}
@@ -11198,7 +9841,7 @@ func TestAccountBalances(t *testing.T) {
 				got, err := balances(t.Context(), e, tc.a)
 				require.NoError(t, err, "accountBalances must not error")
 				if mockTests && !e.HTTPRecording {
-					assert.Equal(t, tc.mocked, got, "accountBalances should return every balance and when Binance updated it")
+					assert.Equal(t, tc.mocked, got, "accountBalances should return every balance and the time that dates them all")
 					return
 				}
 				require.NotNil(t, got.subAccount, "accountBalances must return the asset's balances")
@@ -11662,6 +10305,35 @@ func TestCancelOrderUntyped(t *testing.T) {
 				marginOrder("", unknownOrder), marginOrder("TRUE", noMarginAccount),
 			},
 			errMsg: "Margin account does not exist.",
+			err:    order.ErrOrderNotFound,
+		},
+		{
+			name:   "margin isolated order without a cross margin account",
+			cancel: order.Cancel{AssetType: asset.Margin, OrderID: "28"},
+			steps: []cancelStep{
+				marginListLookup("", noMarginAccount), marginListLookup("TRUE", unknownList),
+				marginOrder("", noMarginAccount), marginOrder("TRUE", cancelled),
+			},
+		},
+		{
+			name:   "margin unknown ID without a cross margin account",
+			cancel: order.Cancel{AssetType: asset.Margin, OrderID: "28"},
+			steps: []cancelStep{
+				marginListLookup("", noMarginAccount), marginListLookup("TRUE", unknownList),
+				marginOrder("", noMarginAccount), marginOrder("TRUE", unknownOrder),
+			},
+			errMsg: "Unknown order sent.",
+			err:    order.ErrOrderNotFound,
+		},
+		{
+			name:   "margin without a margin account",
+			cancel: order.Cancel{AssetType: asset.Margin, OrderID: "28"},
+			steps: []cancelStep{
+				marginListLookup("", noMarginAccount), marginListLookup("TRUE", noMarginAccount),
+				marginOrder("", noMarginAccount), marginOrder("TRUE", noMarginAccount),
+			},
+			errMsg: "Margin account does not exist.",
+			err:    errUntaggedLookupFailed,
 		},
 		{
 			name:   "margin order list lookup failure",
@@ -11680,7 +10352,7 @@ func TestCancelOrderUntyped(t *testing.T) {
 				marginListLookup("", outsideWindow), marginListLookup("TRUE", noMarginAccount),
 				marginOrder("", unknownOrder), marginOrder("TRUE", noMarginAccount),
 			},
-			errMsg: "Margin account does not exist.",
+			errMsg: "outside of the recvWindow",
 			err:    errUntaggedLookupFailed,
 		},
 		{
@@ -12234,6 +10906,7 @@ func TestCancelFirstFound(t *testing.T) {
 	unknownOrder := &APIError{Code: -2011, Message: "Unknown order sent."}
 	unknownList := &APIError{Code: -2011, Message: "Order list does not exist."}
 	failure := &APIError{Code: -1021, Message: "Timestamp for this request is outside of the recvWindow."}
+	noAccount := &APIError{Code: -3003, Message: "Margin account does not exist."}
 	for _, tc := range []struct {
 		name     string
 		results  []error
@@ -12249,6 +10922,14 @@ func TestCancelFirstFound(t *testing.T) {
 			attempts: 2,
 			notFound: []string{unknownOrder.Message, unknownList.Message},
 		},
+		{name: "later attempt succeeds after a missing account", results: []error{noAccount, nil}, attempts: 2},
+		{
+			name:     "no attempt finds the order, one for want of an account",
+			results:  []error{noAccount, cancelError(unknownOrder)},
+			attempts: 2,
+			notFound: []string{noAccount.Message, unknownOrder.Message},
+		},
+		{name: "no account", results: []error{noAccount, noAccount}, attempts: 2, err: common.AppendError(noAccount, noAccount)},
 		{name: "failure stops the attempts", results: []error{cancelError(unknownOrder), failure, cancelError(unknownList)}, attempts: 2, err: failure},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -12274,6 +10955,29 @@ func TestCancelFirstFound(t *testing.T) {
 			default:
 				assert.NoError(t, err, "cancelFirstFound should succeed")
 			}
+		})
+	}
+}
+
+func TestIsMissingMarginAccount(t *testing.T) {
+	t.Parallel()
+	noAccount := &APIError{Code: -3003, Message: "Margin account does not exist."}
+	for _, tc := range []struct {
+		name string
+		err  error
+		exp  bool
+	}{
+		{"no margin account", noAccount, true},
+		{"no isolated margin account", &APIError{Code: -11001, Message: "Isolated margin account does not exist."}, true},
+		{"wrapped with its HTTP status", fmt.Errorf("error fetching order: %w", fmt.Errorf("%w: %w", noAccount, request.ErrBadStatus)), true},
+		{"unknown order", &APIError{Code: -2011, Message: "Unknown order sent."}, false},
+		{"internal server error", &APIError{Code: -3000, Message: "Internal server error"}, false},
+		{"message without Binance's error", errors.New("margin account does not exist"), false},
+		{"no error", nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.exp, isMissingMarginAccount(tc.err), "isMissingMarginAccount should report only answers that the margin account does not exist")
 		})
 	}
 }
@@ -12314,42 +11018,6 @@ func TestIsUnknownOrder(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			assert.Equal(t, tc.exp, isUnknownOrder(tc.err), "isUnknownOrder should report only answers that Binance knows no such order or order list")
-		})
-	}
-}
-
-func TestIsUnprocessedRequest(t *testing.T) {
-	t.Parallel()
-	busy := &APIError{Code: -1008, Message: "Spot server is currently overloaded with other requests. Please try again in a few minutes."}
-	for _, tc := range []struct {
-		name string
-		err  error
-		exp  bool
-	}{
-		{"no error", nil, false},
-		{"unknown error", &APIError{Code: -1000, Message: "An unknown error occurred while processing the request."}, true},
-		{"internal error", &APIError{Code: -1001, Message: "Internal error; unable to process your request. Please try again."}, true},
-		{"too many requests", &APIError{Code: -1003, Message: "Too many requests queued."}, true},
-		{"busy server", &APIError{Code: -1004, Message: "Server is busy, please wait and try again"}, true},
-		{"unexpected reply within Binance", &APIError{Code: -1006, Message: "An unexpected response was received from the message bus. Execution status unknown."}, true},
-		{"timeout within Binance", &APIError{Code: -1007, Message: "Timeout waiting for response from backend server. Send status unknown; execution status unknown."}, true},
-		{"overloaded server", busy, true},
-		{"service shutting down", &APIError{Code: -1016, Message: "This service is no longer available."}, true},
-		{"timestamp outside of the window", &APIError{Code: -1021, Message: "Timestamp for this request is outside of the recvWindow."}, true},
-		{"internal error of a margin request", &APIError{Code: -3000, Message: "Internal server error."}, true},
-		{"margin accounts being settled", &APIError{Code: -3037, Message: "PNL is clearing. Wait a second."}, true},
-		{"busy system of a margin request", &APIError{Code: -3044, Message: "System busy."}, true},
-		{"wrapped with its HTTP status", fmt.Errorf("error fetching order: %w", fmt.Errorf("%w: %w", busy, request.ErrBadStatus)), true},
-		{"unauthorised request", &APIError{Code: -1002, Message: "You are not authorized to execute this request."}, false},
-		{"not found or not authorised", &APIError{Code: -1099, Message: "Not found, authenticated, or authorized"}, false},
-		{"order that does not exist", &APIError{Code: -2013, Message: "Order does not exist."}, false},
-		{"no margin account", &APIError{Code: -3003, Message: "Margin account does not exist."}, false},
-		{"message without Binance's error", errors.New("Internal server error"), false},
-		{"lost reply", io.EOF, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			assert.Equal(t, tc.exp, isUnprocessedRequest(tc.err), "isUnprocessedRequest should report only answers that Binance could not process the request")
 		})
 	}
 }
@@ -13603,7 +12271,7 @@ func (v *orderListVenue) requests() []string {
 // websocketAPI is set
 func (v *orderListVenue) newExchange(t *testing.T, websocketAPI bool) *Exchange {
 	t.Helper()
-	ex := newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+	ex := newTradingTestExchange(t, withoutIsolatedAccounts(t, func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		method := r.Method + " " + r.URL.Path
 		v.record(method, q.Get)
@@ -13614,7 +12282,7 @@ func (v *orderListVenue) newExchange(t *testing.T, websocketAPI bool) *Exchange 
 		}
 		_, err := w.Write([]byte(reply))
 		assert.NoError(t, err, "Write should not error")
-	})
+	}))
 	if websocketAPI {
 		useFakeVenueWebsocketAPI(t, ex, v.record, v.reply)
 	}
@@ -14124,10 +12792,10 @@ func TestListedOrderListWarningsNameOrderListID(t *testing.T) {
 	// Not parallel: the logger captured is process-wide
 	logged := logtest.CaptureText(t, t.Name()+" ")
 	// The symbol ends in the quote currency of no available pair, so each listing warns that the order list has no pair
-	ex := newTestServerExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+	ex := newTestServerExchange(t, withoutIsolatedAccounts(t, func(w http.ResponseWriter, _ *http.Request) {
 		_, err := w.Write([]byte(`[{"orderListId":5,"contingencyType":"OCO","listStatusType":"EXEC_STARTED","listOrderStatus":"EXECUTING","listClientOrderId":"gct-oco","transactionTime":1791284812300,"symbol":"XYZABC"}]`))
 		assert.NoError(t, err, "Write should not error")
-	})
+	}))
 	pairs := currency.Pairs{currency.NewBTCUSDT()}
 	for _, a := range []asset.Item{asset.Spot, asset.Margin} {
 		for _, everyPair := range []currency.Pairs{nil, {currency.EMPTYPAIR}} { // An RPC request names every pair with an empty one
@@ -15402,6 +14070,56 @@ func TestGetOrderInfo(t *testing.T) {
 			assert.Equal(t, tc.exp, got, "GetOrderInfo should return the order")
 		})
 	}
+
+	// Binance reports a spot or margin LIMIT_MAKER order as GTC
+	t.Run("post only orders", func(t *testing.T) {
+		t.Parallel()
+		ex := newRoutedTestExchange(t, map[string]string{
+			"/api/v3/order":         `{"symbol":"BTCUSDT","orderId":50,"orderListId":-1,"clientOrderId":"spot-maker","price":"90000","origQty":"0.001","executedQty":"0","cummulativeQuoteQty":"0","status":"NEW","timeInForce":"GTC","type":"LIMIT_MAKER","side":"SELL","stopPrice":"0","time":1791284980615,"updateTime":1791284980615,"isWorking":true,"workingTime":1791284980615,"origQuoteOrderQty":"0","selfTradePreventionMode":"EXPIRE_MAKER"}`,
+			"/sapi/v1/margin/order": `{"clientOrderId":"margin-maker","cummulativeQuoteQty":"0","executedQty":"0","icebergQty":"0","isWorking":true,"orderId":51,"origQty":"0.001","price":"90000","side":"SELL","status":"NEW","stopPrice":"0","symbol":"BTCUSDT","isIsolated":false,"time":1791284980615,"timeInForce":"GTC","type":"LIMIT_MAKER","selfTradePreventionMode":"EXPIRE_MAKER","updateTime":1791284980615}`,
+			"/fapi/v1/order":        `{"orderId":52,"symbol":"BTCUSDT","status":"NEW","clientOrderId":"usdtm-gtx","price":"90000","avgPrice":"0","origQty":"0.002","executedQty":"0","cumQuote":"0","timeInForce":"GTX","type":"LIMIT","reduceOnly":false,"closePosition":false,"side":"SELL","positionSide":"BOTH","stopPrice":"0","workingType":"CONTRACT_PRICE","priceProtect":false,"origType":"LIMIT","priceMatch":"NONE","selfTradePreventionMode":"EXPIRE_MAKER","goodTillDate":0,"time":1791284980615,"updateTime":1791284980615}`,
+			"/fapi/v1/algoOrder":    `{"code":-2013,"msg":"Order does not exist."}`,
+			// No order list has the orders' numbers
+			"/api/v3/orderList":         `{"code":-2011,"msg":"Order list does not exist."}`,
+			"/sapi/v1/margin/orderList": `{"code":-2011,"msg":"Order list does not exist."}`,
+		})
+		placed := time.UnixMilli(1791284980615)
+		pair := currency.NewBTCUSDT()
+		for _, tc := range []struct {
+			a       asset.Item
+			orderID string
+			exp     *order.Detail
+		}{
+			{
+				a: asset.Spot, orderID: "50",
+				exp: &order.Detail{
+					TimeInForce: order.PostOnly, Price: 90000, Amount: 0.001, RemainingAmount: 0.001, Exchange: ex.Name, OrderID: "50", ClientOrderID: "spot-maker",
+					Type: order.LimitMaker, Side: order.Sell, Status: order.New, AssetType: asset.Spot, Date: placed, LastUpdated: placed, Pair: pair,
+				},
+			},
+			{
+				a: asset.Margin, orderID: "51",
+				exp: &order.Detail{
+					TimeInForce: order.PostOnly, Price: 90000, Amount: 0.001, RemainingAmount: 0.001, Exchange: ex.Name, OrderID: "51", ClientOrderID: "margin-maker",
+					Type: order.LimitMaker, Side: order.Sell, Status: order.New, AssetType: asset.Margin, Date: placed, LastUpdated: placed, Pair: pair, MarginType: margin.Multi,
+				},
+			},
+			{
+				a: asset.USDTMarginedFutures, orderID: "52",
+				exp: &order.Detail{
+					TimeInForce: order.PostOnly, Price: 90000, Amount: 0.002, RemainingAmount: 0.002, CostAsset: currency.USDT, Exchange: ex.Name, OrderID: "52", ClientOrderID: "usdtm-gtx",
+					Type: order.Limit, Side: order.Sell, Status: order.New, AssetType: asset.USDTMarginedFutures, Date: placed, LastUpdated: placed, Pair: pair,
+				},
+			},
+		} {
+			t.Run(tc.a.String(), func(t *testing.T) {
+				t.Parallel()
+				d, err := ex.GetOrderInfo(t.Context(), tc.orderID, pair, tc.a)
+				require.NoError(t, err, "GetOrderInfo must not error")
+				assert.Equal(t, tc.exp, d, "GetOrderInfo should read the post only order as post only")
+			})
+		}
+	})
 }
 
 func TestFuturesOrderInfo(t *testing.T) {
@@ -16390,13 +15108,13 @@ func TestListedOrderListsAreOneCancelsTheOther(t *testing.T) { //nolint:tparalle
 	// of an OTO list are listed as orders
 	const lists = `[{"orderListId":1,"contingencyType":"OCO","listStatusType":"EXEC_STARTED","listOrderStatus":"EXECUTING","listClientOrderId":"gct-oco","transactionTime":1791284812300,"symbol":"BTCUSDT"},` +
 		`{"orderListId":2,"contingencyType":"OTO","listStatusType":"EXEC_STARTED","listOrderStatus":"EXECUTING","listClientOrderId":"gct-oto","transactionTime":1791284812300,"symbol":"BTCUSDT"}]`
-	ex := newTestServerExchange(t, func(w http.ResponseWriter, r *http.Request) {
+	ex := newTestServerExchange(t, withoutIsolatedAccounts(t, func(w http.ResponseWriter, r *http.Request) {
 		if !assert.Contains(t, []string{"/api/v3/openOrderList", "/api/v3/allOrderList", "/sapi/v1/margin/openOrderList", "/sapi/v1/margin/allOrderList"}, r.URL.Path, "only the order list endpoints should be requested") {
 			return
 		}
 		_, err := w.Write([]byte(lists))
 		assert.NoError(t, err, "Write should not error")
-	})
+	}))
 	// The cases share ex and its server in order, so each also checks that a listing keeps nothing from the last
 	for _, a := range []asset.Item{asset.Spot, asset.Margin} {
 		t.Run(a.String(), func(t *testing.T) {
@@ -18962,14 +17680,7 @@ func TestValidateAPICredentials(t *testing.T) {
 			ex := newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
 				requests.Add(1)
 				assert.Equal(t, tc.path, r.URL.Path, "credential validation should query the asset's own account endpoint")
-				reply := balanceRefreshReplies[r.URL.Path]
-				switch r.URL.Path {
-				case "/api/v3/account":
-					reply = `{"balances":[{"asset":"USDT","free":"100","locked":"0"}]}`
-				case "/sapi/v1/margin/account":
-					reply = `{"userAssets":[{"asset":"USDT","free":"100","locked":"0","borrowed":"0","interest":"0"}]}`
-				}
-				_, err := w.Write([]byte(reply))
+				_, err := w.Write([]byte(balanceReply(tc.a, 1791300000000, currency.BTC)))
 				assert.NoError(t, err, "the account response should be written")
 			})
 			assert.NoError(t, ex.ValidateAPICredentials(t.Context(), tc.a), "valid account credentials should be accepted")
@@ -18996,33 +17707,9 @@ func TestValidateAPICredentials(t *testing.T) {
 		})
 		assert.ErrorIs(t, ex.ValidateAPICredentials(t.Context(), asset.Spot), errAPIResponse, "credential validation should preserve the venue rejection")
 	})
-	t.Run("balances behind the stream on every attempt", func(t *testing.T) {
-		t.Parallel()
-		for i := range balanceEvents {
-			tc := &balanceEvents[i]
-			t.Run(tc.a.String(), func(t *testing.T) {
-				t.Parallel()
-				var requests atomic.Int32
-				ex := newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
-					if !assert.Equal(t, tc.path, r.URL.Path, "only the balance endpoint should be requested") {
-						return
-					}
-					requests.Add(1)
-					_, err := w.Write([]byte(tc.flatReply))
-					assert.NoError(t, err, "Write should not error")
-				})
-				ex.balanceRefresh.interval = time.Millisecond
-				require.NoError(t, tc.processedBy(ex)(t.Context(), tc.walletEvent(tc.eventTotal)), "processing the balance event must not error")
-				assert.NoError(t, ex.ValidateAPICredentials(t.Context(), tc.a), "credentials the venue answered should be accepted while their balances stay behind the stream")
-				assert.Equal(t, int32(balanceRefreshAttempts), requests.Load(), "every attempt should find the balances behind the stream")
-			})
-		}
-	})
 	t.Run("unsupported asset", func(t *testing.T) {
 		t.Parallel()
-		ex := newTradingTestExchange(t, func(_ http.ResponseWriter, _ *http.Request) {
-			assert.Fail(t, "an unsupported asset should make no request")
-		})
+		ex := newSilentTestExchange(t)
 		assert.ErrorIs(t, ex.ValidateAPICredentials(t.Context(), asset.Empty), asset.ErrNotSupported, "credential validation should reject an unsupported asset")
 	})
 }
@@ -20813,7 +19500,7 @@ func TestGetFuturesPositionSummary(t *testing.T) {
 			err  error
 		}{
 			{name: "USDⓈ-M", req: &futures.PositionSummaryRequest{Asset: asset.USDTMarginedFutures}, exp: usdtm},
-			{name: "USDⓈ-M hedge mode long", req: &futures.PositionSummaryRequest{Asset: asset.USDTMarginedFutures, Direction: order.Long}, err: futures.ErrNoPositionsFound},
+			{name: "USDⓈ-M long direction on a one-way account", req: &futures.PositionSummaryRequest{Asset: asset.USDTMarginedFutures, Direction: order.Long}, exp: usdtm},
 			{name: "COIN-M", req: &futures.PositionSummaryRequest{Asset: asset.CoinMarginedFutures, UnderlyingPair: currency.NewBTCUSD()}, exp: coinm},
 			{name: "COIN-M margin asset from exchange information", req: &futures.PositionSummaryRequest{Asset: asset.CoinMarginedFutures}, exp: coinm},
 			{name: "COIN-M unknown collateral", req: &futures.PositionSummaryRequest{Asset: asset.CoinMarginedFutures, UnderlyingPair: currency.NewPair(currency.ETH, currency.USD)}, err: currency.ErrCurrencyNotFound},
@@ -21031,6 +19718,7 @@ func TestGetFuturesPositionSummary(t *testing.T) {
 func TestSummaryPositionSide(t *testing.T) {
 	t.Parallel()
 	bothOpen := map[PositionSide]types.Number{"LONG": 0.5, "SHORT": -0.25}
+	allReported := map[PositionSide]types.Number{"BOTH": 0, "LONG": 0.5, "SHORT": -0.25}
 	for _, tc := range []struct {
 		name      string
 		direction order.Side
@@ -21040,11 +19728,23 @@ func TestSummaryPositionSide(t *testing.T) {
 	}{
 		{name: "long direction, both sides open", direction: order.Long, sides: bothOpen, exp: "LONG"},
 		{name: "buy direction, both sides open", direction: order.Buy, sides: bothOpen, exp: "LONG"},
+		{name: "bid direction, both sides open", direction: order.Bid, sides: bothOpen, exp: "LONG"},
 		{name: "short direction, both sides open", direction: order.Short, sides: bothOpen, exp: "SHORT"},
 		{name: "sell direction, both sides open", direction: order.Sell, sides: bothOpen, exp: "SHORT"},
+		{name: "ask direction, both sides open", direction: order.Ask, sides: bothOpen, exp: "SHORT"},
 		{name: "long direction, short side open", direction: order.Long, sides: map[PositionSide]types.Number{"LONG": 0, "SHORT": -0.25}, exp: "LONG"},
 		{name: "short direction, long side open", direction: order.Short, sides: map[PositionSide]types.Number{"LONG": 0.5, "SHORT": 0}, exp: "SHORT"},
 		{name: "long direction, no position reported", direction: order.Long, exp: "LONG"},
+		{name: "long direction, short side alone reported", direction: order.Long, sides: map[PositionSide]types.Number{"SHORT": -0.25}, exp: "LONG"},
+		{name: "long direction, one-way position open", direction: order.Long, sides: map[PositionSide]types.Number{"BOTH": 0.5}, exp: "BOTH"},
+		{name: "short direction, one-way position not open", direction: order.Short, sides: map[PositionSide]types.Number{"BOTH": 0}, exp: "BOTH"},
+		{name: "bid direction, one-way position open", direction: order.Bid, sides: map[PositionSide]types.Number{"BOTH": -0.5}, exp: "BOTH"},
+		{name: "ask direction, one-way position open", direction: order.Ask, sides: map[PositionSide]types.Number{"BOTH": 0.5}, exp: "BOTH"},
+		{name: "long direction, short side open beside a one-way position", direction: order.Long, sides: map[PositionSide]types.Number{"BOTH": 0, "LONG": 0, "SHORT": -0.25}, exp: "LONG"},
+		{name: "long direction, long side alone beside a one-way position", direction: order.Long, sides: map[PositionSide]types.Number{"BOTH": 0, "LONG": 0.5}, exp: "LONG"},
+		{name: "short direction, short side alone beside a one-way position", direction: order.Short, sides: map[PositionSide]types.Number{"BOTH": 0, "SHORT": -0.25}, exp: "SHORT"},
+		{name: "buy direction, both sides open beside a one-way position", direction: order.Buy, sides: allReported, exp: "LONG"},
+		{name: "sell direction, both sides open beside a one-way position", direction: order.Sell, sides: allReported, exp: "SHORT"},
 		{name: "both sides open", sides: bothOpen, err: errPositionDirectionRequired},
 		{name: "any side as the direction, both sides open", direction: order.AnySide, sides: bothOpen, err: errPositionDirectionRequired},
 		{name: "long side open", sides: map[PositionSide]types.Number{"LONG": 0.00000001, "SHORT": 0}, exp: "LONG"},
@@ -21170,7 +19870,7 @@ func TestUSDTMarginedFuturesPositionSummary(t *testing.T) {
 		{name: "hedge mode's short side of two in Multi-Assets Mode", request: &perpetualShort, requests: []exactRequest{multiAssets(hedge("0.4", "-0.2")), bothSides}, exp: &shortSummary},
 		{name: "hedge mode's two sides without a direction", request: &perpetual, requests: []exactRequest{singleAsset(hedge("0.4", "-0.2"))}, err: errPositionDirectionRequired},
 		{name: "hedge mode without an open side", request: &perpetual, requests: []exactRequest{singleAsset(hedge("0", "0"))}, err: futures.ErrNoPositionsFound},
-		{name: "a direction in one-way mode", request: &perpetualLong, requests: []exactRequest{singleAsset(oneWay)}, err: futures.ErrNoPositionsFound},
+		{name: "a direction in one-way mode", request: &perpetualLong, requests: []exactRequest{singleAsset(oneWay), information("BTCUSDT", long("BOTH"))}, exp: &longSummary},
 		{name: "a symbol the account does not list", request: &perpetual, requests: []exactRequest{singleAsset(accountPosition("BTCUSDT_261225", "BOTH", "-0.2", "20", false))}, err: futures.ErrNoPositionsFound},
 		{name: "a position closed since the account's reply", request: &perpetual, requests: []exactRequest{singleAsset(oneWay), information("BTCUSDT")}, err: futures.ErrNoPositionsFound},
 		{name: "position information of the other side", request: &perpetualLong, requests: []exactRequest{singleAsset(hedge("0.4", "-0.2")), information("BTCUSDT", short("BTCUSDT", "SHORT"))}, err: futures.ErrNoPositionsFound},
@@ -21278,7 +19978,7 @@ func TestCoinMarginedFuturesPositionSummary(t *testing.T) {
 		{name: "hedge mode's short side of two", request: &underlyingShort, requests: []exactRequest{hedge("40", "-20"), bothSides}, exp: &shortSummary},
 		{name: "hedge mode's two sides without a direction", request: &underlying, requests: []exactRequest{hedge("40", "-20")}, err: errPositionDirectionRequired},
 		{name: "hedge mode without an open side", request: &underlying, requests: []exactRequest{hedge("0", "0")}, err: futures.ErrNoPositionsFound},
-		{name: "a direction in one-way mode", request: &underlyingLong, requests: []exactRequest{oneWay}, err: futures.ErrNoPositionsFound},
+		{name: "a direction in one-way mode", request: &underlyingLong, requests: []exactRequest{oneWay, oneWayInformation}, exp: &longSummary},
 		{name: "a symbol the account does not list", request: &underlying, requests: []exactRequest{account("0.8", "0.65", accountShort("BTCUSD_261225", "BOTH", "-20"))}, err: futures.ErrNoPositionsFound},
 		{name: "a position closed since the account's reply", request: &underlying, requests: []exactRequest{oneWay, information(short("BTCUSD_261225", "BOTH"))}, err: futures.ErrNoPositionsFound},
 		{name: "position information of the other side", request: &underlyingLong, requests: []exactRequest{hedge("40", "-20"), information(short("BTCUSD_PERP", "SHORT"))}, err: futures.ErrNoPositionsFound},
@@ -23031,6 +21731,14 @@ func newTradingTestExchange(t *testing.T, handler http.HandlerFunc) *Exchange {
 	return ex
 }
 
+// newSilentTestExchange is newTradingTestExchange for tests that must send no REST request
+func newSilentTestExchange(t *testing.T) *Exchange {
+	t.Helper()
+	return newTradingTestExchange(t, func(_ http.ResponseWriter, r *http.Request) {
+		assert.Failf(t, "no REST request should be sent", "got %s %s", r.Method, r.URL.Path)
+	})
+}
+
 // TestCallsKeepOneAccount changes the account, the exchange's own or the one in the caller's context, before the reply to
 // a call's first signed request arrives, and checks that the call still signs its later ones for the account it began with
 func TestCallsKeepOneAccount(t *testing.T) {
@@ -23066,12 +21774,6 @@ func TestCallsKeepOneAccount(t *testing.T) {
 		replies      []string // To the signed requests, in order
 		call         func(context.Context, *Exchange) error
 	}{
-		{name: "UpdateAccountBalances, behind the stream", replies: []string{`[{"asset":"USDT","updateTime":1791300000000}]`, `[{"asset":"USDT","updateTime":1791300000001}]`}, call: func(ctx context.Context, ex *Exchange) error {
-			ex.balanceRefresh.interval = time.Millisecond
-			ex.recordBalanceEvent(&accounts.Credentials{Key: "first", Secret: "secret"}, usdtm, time.UnixMilli(1791300000001), currency.USDT)
-			_, err := ex.UpdateAccountBalances(ctx, usdtm)
-			return err
-		}},
 		{name: "GetAccountFundingHistory", replies: []string{`[]`, `[]`}, call: func(ctx context.Context, ex *Exchange) error {
 			_, err := ex.GetAccountFundingHistory(ctx)
 			return err
@@ -23391,7 +22093,9 @@ func TestMarginLookup(t *testing.T) {
 	noAccount := &APIError{Code: -3003, Message: "Margin account does not exist."}
 	outsideWindow := &APIError{Code: -1021, Message: "Timestamp for this request is outside of the recvWindow."}
 	rejectedKey := &APIError{Code: -2015, Message: "Invalid API-key, IP, or permissions for action."}
+	invalidSymbol := &APIError{Code: -1121, Message: "Invalid symbol."}
 	connectionFailure := errors.New("connection reset")
+	unknownOrder := &APIError{Code: -2011, Message: "Unknown order sent."}
 	// An answer that is not what the lookup looks for, such as an order list without each ID it names
 	notNamed := fmt.Errorf("%w: no BTCUSDT OCO order list has each ID", order.ErrOrderNotFound)
 	for _, tc := range []struct {
@@ -23405,18 +22109,24 @@ func TestMarginLookup(t *testing.T) {
 		{name: "cross margin order", isolated: []bool{false, true}, answers: []error{nil}, found: true},
 		{name: "isolated margin order", isolated: []bool{false, true}, answers: []error{notFound, nil}, found: true},
 		{name: "isolated margin order after another in the cross margin account", isolated: []bool{false, true}, answers: []error{notNamed, nil}, found: true},
-		{name: "another in both accounts", isolated: []bool{false, true}, answers: []error{notNamed, notNamed}, err: order.ErrOrderNotFound, errMsg: "error fetching isolated margin order: order not found: no BTCUSDT OCO order list has each ID"},
-		{name: "unknown in both accounts", isolated: []bool{false, true}, answers: []error{notFound, notFound}, err: order.ErrOrderNotFound},
+		{name: "another in both accounts", isolated: []bool{false, true}, answers: []error{notNamed, notNamed}, err: order.ErrOrderNotFound, errMsg: "error fetching cross margin order: " + notNamed.Error() + ", error fetching isolated margin order: " + notNamed.Error()},
+		{name: "unknown in both accounts", isolated: []bool{false, true}, answers: []error{notFound, notFound}, err: order.ErrOrderNotFound, errMsg: "error fetching cross margin order: " + notFound.Error() + ", error fetching isolated margin order: " + notFound.Error()},
 		{name: "unknown order list without an isolated margin account", isolated: []bool{false, true}, answers: []error{unknownList, noAccount}, err: order.ErrOrderNotFound, errMsg: "Margin account does not exist."},
+		{name: "unknown order list without a cross margin account", isolated: []bool{false, true}, answers: []error{noAccount, unknownList}, err: order.ErrOrderNotFound, errMsg: "Margin account does not exist."},
+		{name: "neither margin account", isolated: []bool{false, true}, answers: []error{noAccount, noAccount}, err: noAccount, errMsg: "error fetching cross margin order: " + noAccount.Error() + ", error fetching isolated margin order: " + noAccount.Error()},
 		{name: "isolated margin order after a cross margin failure", isolated: []bool{false, true}, answers: []error{outsideWindow, nil}, found: true},
-		{name: "cross margin failure", isolated: []bool{false, true}, answers: []error{outsideWindow, notFound}, errMsg: "error fetching cross margin order: "},
-		{name: "key the cross margin account rejects", isolated: []bool{false, true}, answers: []error{rejectedKey, notFound}, errMsg: "error fetching cross margin order: "},
-		{name: "cross margin connection failure", isolated: []bool{false, true}, answers: []error{connectionFailure}, errMsg: "connection reset"},
-		{name: "isolated margin failure", isolated: []bool{false, true}, answers: []error{notFound, outsideWindow}, errMsg: "error fetching isolated margin order: "},
-		{name: "isolated margin connection failure", isolated: []bool{false, true}, answers: []error{notFound, connectionFailure}, errMsg: "error fetching isolated margin order: connection reset"},
-		{name: "isolated margin account alone without one", isolated: []bool{true}, answers: []error{noAccount}, errMsg: "Margin account does not exist."},
-		{name: "unknown in the isolated margin account alone", isolated: []bool{true}, answers: []error{notFound}, err: order.ErrOrderNotFound},
-		{name: "unknown in the cross margin account alone", isolated: []bool{false}, answers: []error{&APIError{Code: -2011, Message: "Unknown order sent."}}, err: order.ErrOrderNotFound},
+		{name: "cross margin failure", isolated: []bool{false, true}, answers: []error{outsideWindow, notFound}, err: outsideWindow, errMsg: "error fetching cross margin order: "},
+		{name: "key the cross margin account rejects", isolated: []bool{false, true}, answers: []error{rejectedKey, notFound}, err: rejectedKey, errMsg: "error fetching cross margin order: "},
+		{name: "failures of both margin accounts", isolated: []bool{false, true}, answers: []error{outsideWindow, rejectedKey}, err: outsideWindow, errMsg: "error fetching cross margin order: "},
+		{name: "cross margin failure before an isolated margin connection failure", isolated: []bool{false, true}, answers: []error{outsideWindow, connectionFailure}, err: outsideWindow, errMsg: "error fetching cross margin order: "},
+		{name: "cross margin connection failure", isolated: []bool{false, true}, answers: []error{connectionFailure}, err: connectionFailure, errMsg: "error fetching cross margin order: connection reset"},
+		{name: "isolated margin failure", isolated: []bool{false, true}, answers: []error{notFound, outsideWindow}, err: outsideWindow, errMsg: "error fetching isolated margin order: "},
+		{name: "key the isolated margin account rejects", isolated: []bool{false, true}, answers: []error{notFound, rejectedKey}, err: rejectedKey, errMsg: "error fetching isolated margin order: "},
+		{name: "symbol the isolated margin account refuses", isolated: []bool{false, true}, answers: []error{notFound, invalidSymbol}, err: invalidSymbol, errMsg: "error fetching isolated margin order: "},
+		{name: "isolated margin connection failure", isolated: []bool{false, true}, answers: []error{notFound, connectionFailure}, err: connectionFailure, errMsg: "error fetching isolated margin order: connection reset"},
+		{name: "isolated margin account alone without one", isolated: []bool{true}, answers: []error{noAccount}, err: noAccount, errMsg: "error fetching isolated margin order: " + noAccount.Error()},
+		{name: "unknown in the isolated margin account alone", isolated: []bool{true}, answers: []error{notFound}, err: order.ErrOrderNotFound, errMsg: "error fetching isolated margin order: " + notFound.Error()},
+		{name: "unknown in the cross margin account alone", isolated: []bool{false}, answers: []error{unknownOrder}, err: order.ErrOrderNotFound, errMsg: "error fetching cross margin order: " + unknownOrder.Error()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -23435,14 +22145,9 @@ func TestMarginLookup(t *testing.T) {
 				return
 			}
 			assert.Nil(t, got, "marginLookup should return nothing")
-			if tc.errMsg != "" {
-				assert.ErrorContains(t, err, tc.errMsg, "marginLookup should return the expected error")
-			}
-			if tc.err != nil {
-				assert.ErrorIs(t, err, tc.err, "marginLookup should return the expected error")
-			} else {
-				assert.NotErrorIs(t, err, order.ErrOrderNotFound, "marginLookup should not report a failed lookup as no account having it")
-			}
+			require.ErrorIs(t, err, tc.err, "marginLookup must return the expected error")
+			assert.ErrorContains(t, err, tc.errMsg, "marginLookup should tell which account it is of")
+			assert.Equal(t, errors.Is(tc.err, order.ErrOrderNotFound), errors.Is(err, order.ErrOrderNotFound), "marginLookup should report an order as unknown only when no account has it")
 		})
 	}
 }

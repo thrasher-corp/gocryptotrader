@@ -5,7 +5,6 @@ import (
 	"cmp"
 	"context"
 	"fmt"
-	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -659,17 +658,17 @@ func TestWebsocketHandleOptionsUserData(t *testing.T) {
 		}
 		require.NoErrorf(t, ex.wsHandleOptionsUserData(t.Context(), nil, frame), "wsHandleOptionsUserData must not error for %s", frame)
 	}
-	payloads := relayedPayloads(ex)
-	normaliseBalanceTimes(t, payloads)
 	exp := []any{
 		&OptionsAccountUpdate{
 			EventType: "ACCOUNT_UPDATE", EventTime: fixtureTime(1762914568643), TransactionTime: fixtureTime(1762914568619), Equity: 10000371.61462086,
 			AdjustedEquity: 10000475.51032086, WalletBalance: 10000475.51032086, PositionValue: -103.8957, UnrealisedPNL: 16.1043,
 			InitialMargin: 32354.38562539, MaintenanceMargin: 6089.28766956,
 		},
-		accounts.SubAccounts{{AssetType: asset.Options, Balances: accounts.CurrencyBalances{
-			currency.USDT: {Currency: currency.USDT, Total: 10000471.379409, Free: 10000471.379409},
-		}}},
+		&OptionsBalancePositionUpdate{
+			EventType: "BALANCE_POSITION_UPDATE", EventTime: fixtureTime(1762917544216), TransactionTime: fixtureTime(1762917544206), EventReasonType: "ORDER",
+			Balances:  []OptionsBalanceUpdate{{MarginAsset: currency.USDT, AccountBalance: 10000471.379409, BalanceChange: -120.5}},
+			Positions: []OptionsPositionUpdate{{Symbol: "BTC-261030-85000-C", PositionQuantity: -0.1, PositionValue: -366, AverageEntryPrice: 3660}},
+		},
 		[]futures.Position{{
 			Exchange: ex.Name, Asset: asset.Options, Pair: testOptionsPair, NotionalSize: decimal.MustFromFloat(-366).Abs(), Status: order.Open,
 			OpeningPrice: decimal.MustFromFloat(3660), OpeningDirection: order.Short, LatestSize: decimal.MustFromFloat(-0.1).Abs(),
@@ -691,12 +690,9 @@ func TestWebsocketHandleOptionsUserData(t *testing.T) {
 		},
 		&OptionsRiskLevelChange{EventType: "RISK_LEVEL_CHANGE", EventTime: fixtureTime(1587727187525), RiskLevel: "REDUCE_ONLY", MarginBalance: 1534.11708371, MaintenanceMargin: 254789.11708371},
 	}
-	assert.Equal(t, exp, payloads, "wsHandleOptionsUserData should relay every user data event")
-	creds, err := ex.GetCredentials(t.Context())
-	require.NoError(t, err, "GetCredentials must not error")
-	stored, err := ex.Accounts.GetBalance("", creds, asset.Options, currency.USDT)
-	require.NoError(t, err, "the balance update must store the balance")
-	assert.Equal(t, 10000471.379409, stored.Total, "the balance update should store the account balance")
+	assert.Equal(t, exp, relayedPayloads(ex), "wsHandleOptionsUserData should relay every user data event")
+	_, err := ex.Accounts.SubAccounts(ex.GetDefaultCredentials(), asset.Options)
+	assert.ErrorIs(t, err, accounts.ErrNoSubAccounts, "the balance update should store no balance")
 }
 
 func TestProcessOptionsOrderTradeUpdate(t *testing.T) {
@@ -762,17 +758,12 @@ func TestProcessOptionsOrderTradeUpdate(t *testing.T) {
 	assert.Equal(t, 1098.0, stored.Cost, "the stored order should keep the cost of its latest update")
 	assert.Equal(t, time.UnixMilli(1791300000000), stored.Date, "the stored order should be dated when it was placed")
 
-	t.Run("refreshes balances", func(t *testing.T) {
+	t.Run("leaves the balances to REST", func(t *testing.T) {
 		t.Parallel()
-		for i := range balanceEvents {
-			if tc := &balanceEvents[i]; tc.a == asset.Options {
-				testOrderUpdateBalanceRefresh(t, tc, func(ex *Exchange) func(context.Context, []byte) error {
-					return ex.processOptionsOrderTradeUpdate
-				}, func(executionType, status string) []byte {
-					return fmt.Appendf(nil, `{"e":"ORDER_TRADE_UPDATE","E":1791300000001,"T":1791300000000,"o":{"s":"BTC-261030-85000-C","c":"margin","S":"SELL","o":"LIMIT","f":"GTC","q":"0.3","p":"3660","x":%q,"X":%q,"i":1,"T":1791300000000}}`, executionType, status)
-				})
-			}
-		}
+		event := []byte(`{"e":"ORDER_TRADE_UPDATE","E":1791300000001,"T":1791300000000,"o":{"s":"BTC-261030-85000-C","S":"SELL","o":"LIMIT","f":"GTC","q":"0.3","p":"3660","x":"NEW","X":"NEW","i":1,"T":1791300000000}}`)
+		testEventLeavesBalances(t, asset.Options, func(ctx context.Context, ex *Exchange) error {
+			return ex.processOptionsOrderTradeUpdate(ctx, event)
+		}, new(order.Detail))
 	})
 
 	t.Run("relays each execution with its own fill", func(t *testing.T) {
@@ -1629,63 +1620,75 @@ func TestOptionsPayloadDecoding(t *testing.T) {
 
 func TestProcessOptionsBalancePositionUpdate(t *testing.T) {
 	t.Parallel()
-	for i := range balanceEvents {
-		tc := &balanceEvents[i]
-		if tc.a == asset.Options {
-			testBalanceEventOrdering(t, tc)
-		}
+	const balance, position = `{"a":"BTC","b":"3","bc":"1"}`, `{"s":"BTC-261030-85000-C","c":"1","p":"500","a":"500"}`
+	update := func(balances, positions string) []byte {
+		return fmt.Appendf(nil, `{"e":"BALANCE_POSITION_UPDATE","E":1791300000002,"T":1791300000001,"m":"ORDER","B":[%s],"P":[%s]}`, balances, positions)
 	}
-	t.Run("stores only the currencies no later event reported", func(t *testing.T) {
-		t.Parallel()
-		// One event can report a currency an earlier event already reported beside one none did, and only the latter is
-		// stored and relayed
-		ex := newTradingTestExchange(t, serveBalanceRefreshReplies(t))
-		first := `{"e":"BALANCE_POSITION_UPDATE","E":1791300000001,"T":1791300000000,"m":"ORDER","B":[{"a":"USDT","b":"100","bc":"0"}],"P":[]}`
-		require.NoError(t, ex.processOptionsBalancePositionUpdate(t.Context(), []byte(first)), "processOptionsBalancePositionUpdate must not error")
-		relayedPayloads(ex)
-		event := `{"e":"BALANCE_POSITION_UPDATE","E":1791299999001,"T":1791299999000,"m":"ORDER","B":[{"a":"USDT","b":"110","bc":"0"},{"a":"BTC","b":"4","bc":"0"}],"P":[]}`
-		require.NoError(t, ex.processOptionsBalancePositionUpdate(t.Context(), []byte(event)), "processOptionsBalancePositionUpdate must not error")
-		assert.Equal(t, 100.0, storedBalance(t, ex, asset.Options, currency.USDT).Total, "a currency with a later event should keep that event's balance")
-		assert.Equal(t, 4.0, storedBalance(t, ex, asset.Options, currency.BTC).Total, "a currency without a later event should take this event's balance")
-		payloads := relayedPayloads(ex)
-		require.Len(t, payloads, 1, "the event's accepted balances must be relayed once")
-		relayed, ok := payloads[0].(accounts.SubAccounts)
-		require.True(t, ok, "the relayed payload must hold balances")
-		require.Len(t, relayed, 1, "one sub-account must be relayed")
-		assert.Len(t, relayed[0].Balances, 1, "only the accepted currency should be relayed")
-		assert.Contains(t, relayed[0].Balances, currency.BTC, "the accepted currency should be relayed")
-	})
-}
-
-func TestOptionsOlderReplyKeepsOmittedCurrencyOut(t *testing.T) {
-	t.Parallel()
-	// A full snapshot that leaves a currency out removes it, and an older reply that still lists it, by a poll or a
-	// refresh, does not bring it back
-	for _, refresh := range []bool{false, true} {
-		t.Run(map[bool]string{false: "poll", true: "refresh"}[refresh], func(t *testing.T) {
+	for _, tc := range []struct {
+		name, balances, positions string
+		relayed                   []any
+	}{
+		{"balance and position", balance, position, []any{new(OptionsBalancePositionUpdate), []futures.Position{}}},
+		{"balance alone", balance, "", []any{new(OptionsBalancePositionUpdate)}},
+		{"position alone", "", position, []any{[]futures.Position{}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			var older atomic.Bool
-			ex := newTradingTestExchange(t, func(w http.ResponseWriter, _ *http.Request) {
-				reply := `{"asset":[{"asset":"USDT","marginBalance":"100","available":"80"}],"time":1791300000000}`
-				if older.Load() {
-					reply = `{"asset":[{"asset":"BTC","marginBalance":"4","available":"4"}],"time":1791299999000}`
-				}
-				_, err := w.Write([]byte(reply))
-				assert.NoError(t, err, "Write should not error")
-			})
-			_, err := ex.UpdateAccountBalances(t.Context(), asset.Options)
-			require.NoError(t, err, "the newer poll must not error")
-			older.Store(true)
-			if refresh {
-				lagging, err := ex.refreshAvailableBalances(t.Context(), asset.Options)
-				require.NoError(t, err, "the older refresh must not error")
-				assert.True(t, lagging, "the older refresh should be asked again")
-			} else {
-				_, err := ex.UpdateAccountBalances(t.Context(), asset.Options)
-				require.NoError(t, err, "the older poll must not error")
-			}
-			_, err = ex.Accounts.GetBalance("", ex.GetDefaultCredentials(), asset.Options, currency.BTC)
-			assert.ErrorIs(t, err, accounts.ErrNoBalances, "an older reply should not restore a currency a newer snapshot left out")
+			testEventLeavesBalances(t, asset.Options, func(ctx context.Context, ex *Exchange) error {
+				return ex.processOptionsBalancePositionUpdate(ctx, update(tc.balances, tc.positions))
+			}, tc.relayed...)
 		})
 	}
+	t.Run("consumer changing the event", func(t *testing.T) {
+		t.Parallel()
+		ex := newDerivativesTestExchange(t)
+		var relayed OptionsBalanceUpdate
+		testConsumerChangesEvent(t, ex, func(event *OptionsBalancePositionUpdate) {
+			relayed = event.Balances[0]
+			// The race detector misses what clear writes
+			event.Balances[0], event.Positions[0] = OptionsBalanceUpdate{}, OptionsPositionUpdate{}
+			*event = OptionsBalancePositionUpdate{}
+		}, func() error {
+			return ex.processOptionsBalancePositionUpdate(t.Context(), update(balance, position))
+		})
+		assert.Equal(t, OptionsBalanceUpdate{MarginAsset: currency.BTC, AccountBalance: 3, BalanceChange: 1}, relayed, "the event should be relayed with its balances")
+	})
+	t.Run("closed, long and short positions", func(t *testing.T) {
+		t.Parallel()
+		ex := newDerivativesTestExchange(t)
+		require.NoError(t, ex.processOptionsBalancePositionUpdate(t.Context(), update("", `{"s":"BTC-261030-90000-P","c":"0","p":"0","a":"0"},`+position+`,{"s":"BTC-261030-95000-C","c":"-2","p":"-800","a":"400"}`)), "processOptionsBalancePositionUpdate must not error")
+		payloads := relayedPayloads(ex)
+		require.Len(t, payloads, 1, "processOptionsBalancePositionUpdate must relay the positions together")
+		positions, ok := payloads[0].([]futures.Position)
+		require.True(t, ok, "processOptionsBalancePositionUpdate must relay positions")
+		require.Len(t, positions, 3, "processOptionsBalancePositionUpdate must relay each position")
+		assert.Equal(t, order.Closed, positions[0].Status, "a position without a quantity should be relayed as closed")
+		assert.Equal(t, "BTC-261030-90000-P", positions[0].Pair.String(), "a closed position should be relayed under its own pair")
+		for i, exp := range []struct {
+			pair                  string
+			side                  order.Side
+			size, price, notional float64
+		}{
+			{"BTC-261030-85000-C", order.Long, 1, 500, 500},
+			{"BTC-261030-95000-C", order.Short, 2, 400, 800},
+		} {
+			position := positions[i+1]
+			assert.Equal(t, order.Open, position.Status, "a position with a quantity should be relayed as open")
+			assert.Equal(t, exp.pair, position.Pair.String(), "a position should be relayed under its own pair")
+			assert.Equal(t, exp.side, position.LatestDirection, "a position should be relayed with the direction of its quantity's sign")
+			assert.Equal(t, exp.size, position.LatestSize.InexactFloat64(), "a position should be relayed with its quantity's magnitude")
+			assert.Equal(t, exp.price, position.OpeningPrice.InexactFloat64(), "a position should be relayed with its average entry price")
+			assert.Equal(t, exp.notional, position.NotionalSize.InexactFloat64(), "a position should be relayed with its value's magnitude")
+		}
+	})
+	t.Run("full relay", func(t *testing.T) {
+		t.Parallel()
+		ex := newDerivativesTestExchange(t)
+		testFullRelay(t, ex, func(ctx context.Context) error {
+			return ex.processOptionsBalancePositionUpdate(ctx, update(balance, position))
+		}, new(OptionsBalancePositionUpdate), []futures.Position{})
+		testFullRelay(t, ex, func(ctx context.Context) error {
+			return ex.processOptionsBalancePositionUpdate(ctx, update(balance, ""))
+		}, new(OptionsBalancePositionUpdate))
+	})
 }

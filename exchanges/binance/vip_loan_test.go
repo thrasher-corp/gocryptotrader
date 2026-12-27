@@ -1,6 +1,7 @@
 package binance
 
 import (
+	"context"
 	"net/http"
 	"net/url"
 	"testing"
@@ -166,6 +167,9 @@ func TestVIPLoanBorrow(t *testing.T) {
 		})
 	}
 
+	testRequestFields(t, exactRequest{"signed POST sapi.test/sapi/v1/loan/vip/borrow?collateralAccountId=5678&collateralCoin=LTC&isFlexibleRate=false&loanAccountId=1234&loanAmount=123&loanCoin=ETH&loanTerm=30", "{}"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.VIPLoanBorrow(ctx, &VIPLoanBorrowRequest{LoanAccountID: 1234, LoanCoin: currency.ETH, LoanAmount: 123, CollateralAccountIDs: []uint64{5678}, CollateralCoins: []string{"LTC"}, LoanTermInDays: 30})
+	})
 	t.Run("borrows", func(t *testing.T) {
 		t.Parallel()
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
@@ -361,6 +365,9 @@ func TestGetVIPLoanOngoingOrders(t *testing.T) {
 	_, err := e.GetVIPLoanOngoingOrders(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetVIPLoanOngoingOrders must reject a nil request")
 
+	testRequestFields(t, exactRequest{"signed GET sapi.test/sapi/v1/loan/vip/ongoing/orders?collateralAccountId=21231&collateralCoin=ETH&current=2&limit=10&loanCoin=BTC&orderId=1232", "{}"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.GetVIPLoanOngoingOrders(ctx, &VIPLoanOngoingOrdersRequest{OrderID: 1232, CollateralAccountID: 21231, LoanCoin: currency.BTC, CollateralCoin: currency.ETH, Current: 2, Limit: 10})
+	})
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetVIPLoanOngoingOrders(t.Context(), &VIPLoanOngoingOrdersRequest{
 		OrderID:             1232,

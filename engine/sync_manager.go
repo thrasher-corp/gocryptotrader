@@ -18,6 +18,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/orderbook"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/stats"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/ticker"
 	"github.com/thrasher-corp/gocryptotrader/log"
 )
@@ -536,6 +537,42 @@ func (m *SyncManager) worker(ctx context.Context) {
 	}
 }
 
+// downgradeToREST switches a pair's item from the websocket to REST once channel has not updated it for the websocket
+// timeout, or for REST's where that is shorter and the websocket lacks the channel's subscription
+// assumes the item's lock is held
+func (m *SyncManager) downgradeToREST(c *currencyPairSyncAgent, e exchange.IBotExchange, item syncItemType, channel string) {
+	s := c.trackers[item]
+	if !s.IsUsingWebsocket || !e.SupportsREST() {
+		return
+	}
+	timeout := m.config.TimeoutWebsocket
+	if w, err := e.GetWebsocket(); err == nil {
+		if w.MissingSubscription(channel, c.Key.Asset, c.Pair) {
+			timeout = min(timeout, m.config.TimeoutREST)
+		} else if item == SyncItemOrderbook && w.IsConnected() {
+			// With an active websocket connection, we can assume the orderbook
+			// is being updated via the websocket connection, It could be very
+			// illiquid. There is no need to fall over to rest.
+			return
+		}
+	}
+	if time.Since(s.LastUpdated) <= timeout || time.Since(c.Created) <= timeout {
+		return
+	}
+	s.IsUsingWebsocket = false
+	s.IsUsingREST = true
+	if m.config.LogSwitchProtocolEvents {
+		log.Warnf(log.SyncMgr,
+			"%s %s %s: No %s update after %s, switching from websocket to rest",
+			c.Key.Exchange,
+			m.FormatCurrency(c.Pair),
+			strings.ToUpper(c.Key.Asset.String()),
+			channel,
+			timeout,
+		)
+	}
+}
+
 func (m *SyncManager) syncTicker(ctx context.Context, c *currencyPairSyncAgent, e exchange.IBotExchange) {
 	if !c.locks[SyncItemTicker].TryLock() {
 		return
@@ -546,23 +583,7 @@ func (m *SyncManager) syncTicker(ctx context.Context, c *currencyPairSyncAgent, 
 
 	s := c.trackers[SyncItemTicker]
 
-	if s.IsUsingWebsocket &&
-		e.SupportsREST() &&
-		time.Since(s.LastUpdated) > m.config.TimeoutWebsocket &&
-		time.Since(c.Created) > m.config.TimeoutWebsocket {
-		// Downgrade to REST
-		s.IsUsingWebsocket = false
-		s.IsUsingREST = true
-		if m.config.LogSwitchProtocolEvents {
-			log.Warnf(log.SyncMgr,
-				"%s %s %s: No ticker update after %s, switching from websocket to rest",
-				c.Key.Exchange,
-				m.FormatCurrency(c.Pair),
-				strings.ToUpper(c.Key.Asset.String()),
-				m.config.TimeoutWebsocket,
-			)
-		}
-	}
+	m.downgradeToREST(c, e, SyncItemTicker, subscription.TickerChannel)
 
 	if s.IsUsingREST && time.Since(s.LastUpdated) > m.config.TimeoutREST {
 		restCounter, admitted := m.tryAcquireExchangeREST(exchangeName)
@@ -628,29 +649,7 @@ func (m *SyncManager) syncOrderbook(ctx context.Context, c *currencyPairSyncAgen
 
 	s := c.trackers[SyncItemOrderbook]
 
-	if s.IsUsingWebsocket &&
-		e.SupportsREST() &&
-		time.Since(s.LastUpdated) > m.config.TimeoutWebsocket &&
-		time.Since(c.Created) > m.config.TimeoutWebsocket {
-		if w, err := e.GetWebsocket(); err == nil && w.IsConnected() {
-			// With an active websocket connection, we can assume the orderbook
-			// is being updated via the websocket connection, It could be very
-			// illiquid. There is no need to fall over to rest.
-			return
-		}
-		// Downgrade to REST
-		s.IsUsingWebsocket = false
-		s.IsUsingREST = true
-		if m.config.LogSwitchProtocolEvents {
-			log.Warnf(log.SyncMgr,
-				"%s %s %s: No orderbook update after %s, switching from websocket to rest",
-				c.Key.Exchange,
-				m.FormatCurrency(c.Pair),
-				strings.ToUpper(c.Key.Asset.String()),
-				m.config.TimeoutWebsocket,
-			)
-		}
-	}
+	m.downgradeToREST(c, e, SyncItemOrderbook, subscription.OrderbookChannel)
 
 	if s.IsUsingREST && time.Since(s.LastUpdated) > m.config.TimeoutREST {
 		restCounter, ok := m.tryAcquireExchangeREST(e.GetName())

@@ -1,6 +1,7 @@
 package binance
 
 import (
+	"context"
 	"net/http"
 	"net/url"
 	"testing"
@@ -486,6 +487,9 @@ func TestGetListOfPlans(t *testing.T) {
 
 func TestGetHoldingDetailsOfPlan(t *testing.T) {
 	t.Parallel()
+	testRequestFields(t, exactRequest{"signed GET sapi.test/sapi/v1/lending/auto-invest/plan/id?requestId=TR12354859", "{}"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.GetHoldingDetailsOfPlan(ctx, 0, "TR12354859")
+	})
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetHoldingDetailsOfPlan(t.Context(), 1234, "")
 	require.NoError(t, err, "GetHoldingDetailsOfPlan must not error")
@@ -599,6 +603,9 @@ func TestOneTimeTransaction(t *testing.T) {
 		})
 	}
 
+	testRequestFields(t, exactRequest{"signed POST sapi.test/sapi/v1/lending/auto-invest/one-off?flexibleAllowedToUse=true&planId=17&requestId=TR12354859&sourceAsset=USDT&sourceType=TR&subscriptionAmount=12.5", "{}"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.OneTimeTransaction(ctx, &OneTimeTransactionRequest{SourceType: "TR", RequestID: "TR12354859", SubscriptionAmount: 12.5, SourceAsset: currency.USDT, FlexibleAllowedToUse: true, PlanID: 17})
+	})
 	t.Run("plan without details", func(t *testing.T) {
 		t.Parallel()
 		ex := newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
@@ -636,6 +643,9 @@ func TestGetOneTimeTransactionStatus(t *testing.T) {
 	_, err := e.GetOneTimeTransactionStatus(t.Context(), 0, "")
 	require.ErrorIs(t, err, errTransactionIDRequired, "GetOneTimeTransactionStatus must reject neither a transaction nor request ID")
 
+	testRequestFields(t, exactRequest{"signed GET sapi.test/sapi/v1/lending/auto-invest/one-off/status?requestId=TR12354859&transactionId=1234", "{}"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.GetOneTimeTransactionStatus(ctx, 1234, "TR12354859")
+	})
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetOneTimeTransactionStatus(t.Context(), 1234, "")
 	require.NoError(t, err, "GetOneTimeTransactionStatus must not error")

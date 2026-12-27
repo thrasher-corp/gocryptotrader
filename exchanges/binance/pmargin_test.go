@@ -2015,6 +2015,9 @@ func TestGetPortfolioMarginMarginAccountOneCancelsTheOtherOrder(t *testing.T) {
 	_, err := e.GetPortfolioMarginMarginAccountOneCancelsTheOtherOrder(t.Context(), 0, "")
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "GetPortfolioMarginMarginAccountOneCancelsTheOtherOrder must reject a request without an order list ID")
 
+	testRequestFields(t, exactRequest{"signed GET papi.test/papi/v1/margin/orderList?orderListId=27", "{}"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.GetPortfolioMarginMarginAccountOneCancelsTheOtherOrder(ctx, 27, "")
+	})
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetPortfolioMarginMarginAccountOneCancelsTheOtherOrder(t.Context(), 0, "123421-abcde")
 	require.NoError(t, err, "GetPortfolioMarginMarginAccountOneCancelsTheOtherOrder must not error")
@@ -2834,6 +2837,9 @@ func TestGetAllPortfolioMarginCoinMarginedOrders(t *testing.T) {
 	_, err = e.GetAllPortfolioMarginCoinMarginedOrders(t.Context(), &PortfolioMarginCoinMarginedOrdersRequest{Pair: currency.NewCode("BTCUSD"), StartTime: endTime, EndTime: startTime})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetAllPortfolioMarginCoinMarginedOrders must reject a start time after the end time")
 
+	testRequestFields(t, exactRequest{"signed GET papi.test/papi/v1/cm/allOrders?limit=20&orderId=1234&symbol=BTCUSD_PERP", "[]"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.GetAllPortfolioMarginCoinMarginedOrders(ctx, &PortfolioMarginCoinMarginedOrdersRequest{Symbol: testCoinMarginedFuturesPair, OrderID: 1234, Limit: 20})
+	})
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	ensureTradablePairs(t)
 	result, err := e.GetAllPortfolioMarginCoinMarginedOrders(t.Context(), &PortfolioMarginCoinMarginedOrdersRequest{Symbol: coinmTradablePair, Pair: currency.NewCode("BTCUSD"), StartTime: startTime, EndTime: endTime, Limit: 20})
@@ -3586,6 +3592,9 @@ func TestNewPortfolioMarginUSDTMarginedAlgoOrder(t *testing.T) {
 	_, err = e.NewPortfolioMarginUSDTMarginedAlgoOrder(t.Context(), arg)
 	require.ErrorIs(t, err, errClosePositionConflict, "NewPortfolioMarginUSDTMarginedAlgoOrder must reject closePosition with reduceOnly")
 
+	testRequestFields(t, exactRequest{"signed POST papi.test/papi/v1/um/algo/order?algoType=CONDITIONAL&quantity=0.01&reduceOnly=true&side=SELL&symbol=BTCUSDT&triggerPrice=75000&type=STOP_MARKET", "{}"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.NewPortfolioMarginUSDTMarginedAlgoOrder(ctx, &PortfolioMarginUSDTMarginedAlgoOrderRequest{AlgoType: "CONDITIONAL", Symbol: currency.NewBTCUSDT(), Side: order.Sell, OrderType: "STOP_MARKET", Quantity: 0.01, TriggerPrice: 75000, ReduceOnly: true})
+	})
 	t.Run("negative values", func(t *testing.T) {
 		t.Parallel()
 		ex, sent := newExactRequestsExchange(t, exactRequest{"signed POST papi.test/papi/v1/um/algo/order?activatePrice=-76000&algoType=CONDITIONAL&callbackRate=-1&quantity=-0.01&side=SELL&symbol=BTCUSDT&triggerPrice=-74000&type=TRAILING_STOP_MARKET", `{"code":-1100,"msg":"Illegal characters found in a parameter."}`})
@@ -4042,6 +4051,9 @@ func TestNewPortfolioMarginCoinMarginedAlgoOrder(t *testing.T) {
 	_, err = e.NewPortfolioMarginCoinMarginedAlgoOrder(t.Context(), arg)
 	require.ErrorIs(t, err, errClosePositionConflict, "NewPortfolioMarginCoinMarginedAlgoOrder must reject closePosition with reduceOnly")
 
+	testRequestFields(t, exactRequest{"signed POST papi.test/papi/v1/cm/algo/order?algoType=CONDITIONAL&quantity=2&reduceOnly=true&side=SELL&symbol=BTCUSD_PERP&triggerPrice=75000&type=STOP_MARKET", "{}"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.NewPortfolioMarginCoinMarginedAlgoOrder(ctx, &PortfolioMarginCoinMarginedAlgoOrderRequest{AlgoType: "CONDITIONAL", Symbol: testCoinMarginedFuturesPair, Side: order.Sell, OrderType: "STOP_MARKET", Quantity: 2, TriggerPrice: 75000, ReduceOnly: true})
+	})
 	t.Run("negative values", func(t *testing.T) {
 		t.Parallel()
 		ex, sent := newExactRequestsExchange(t, exactRequest{"signed POST papi.test/papi/v1/cm/algo/order?activatePrice=-76000&algoType=CONDITIONAL&callbackRate=-1&quantity=-2&side=SELL&symbol=BTCUSD_PERP&triggerPrice=-74000&type=TRAILING_STOP_MARKET", `{"code":-1100,"msg":"Illegal characters found in a parameter."}`})

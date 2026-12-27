@@ -1,6 +1,7 @@
 package binance
 
 import (
+	"context"
 	"math"
 	"net/http"
 	"net/url"
@@ -176,7 +177,7 @@ func TestGetFuturesSubOrders(t *testing.T) {
 	assert.NotNil(t, result, "GetFuturesSubOrders should return a result")
 }
 
-func TestFuturesTWAPOrder(t *testing.T) { //nolint:tparallel // The duration cases share arg with the order placed after them
+func TestFuturesTWAPOrder(t *testing.T) {
 	t.Parallel()
 	_, err := e.FuturesTWAPOrder(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "FuturesTWAPOrder must reject a nil request")
@@ -201,6 +202,9 @@ func TestFuturesTWAPOrder(t *testing.T) { //nolint:tparallel // The duration cas
 		})
 	}
 
+	testRequestFields(t, exactRequest{"signed POST sapi.test/sapi/v1/algo/futures/newOrderTwap?duration=1000&quantity=0.12&reduceOnly=true&side=SELL&symbol=BTCUSDT", "{}"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.FuturesTWAPOrder(ctx, &FuturesTWAPOrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideSell, Quantity: 0.12, Duration: 1000 * time.Second, ReduceOnly: true})
+	})
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	arg.Duration = 1000 * time.Second
 	result, err := e.FuturesTWAPOrder(t.Context(), arg)
@@ -230,6 +234,9 @@ func TestVolumeParticipationNewOrder(t *testing.T) {
 	_, err = e.VolumeParticipationNewOrder(t.Context(), arg)
 	require.ErrorIs(t, err, errPossibleValuesRequired, "VolumeParticipationNewOrder must reject an empty urgency")
 
+	testRequestFields(t, exactRequest{"signed POST sapi.test/sapi/v1/algo/futures/newOrderVp?quantity=0.12&reduceOnly=true&side=SELL&symbol=BTCUSDT&urgency=HIGH", "{}"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.VolumeParticipationNewOrder(ctx, &VolumeParticipationOrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideSell, Quantity: 0.12, Urgency: "HIGH", ReduceOnly: true})
+	})
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	arg.Urgency = "HIGH"
 	result, err := e.VolumeParticipationNewOrder(t.Context(), arg)

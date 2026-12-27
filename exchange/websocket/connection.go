@@ -81,19 +81,24 @@ type ConnectionSetup struct {
 	// limit differs from the manager's. Zero uses the manager's MaxSubscriptionsPerConnection. Multi-connection
 	// management only; SetupNewConnection rejects a positive value otherwise.
 	MaxSubscriptions int
-	// Optional lets the websocket connect without this connection when it cannot be established, so that a request-only
-	// connection such as an order API cannot take the market data connections down with it. While the websocket is
-	// connected, the connection monitor tries it again, and releases and replaces it on its own when it is lost, once the
-	// lost connection's reader has returned; its handler therefore must not wait on the websocket's ShutdownC, which
-	// shutting the connection down leaves open. If a fault dropped it, the monitor reports ConnectionLost as it releases
-	// it, and it reports ConnectionRestored once it replaces a connection reported lost, with the websocket or on its
-	// own; one shut down before a fault drops it is replaced unreported, as a websocket shut down is. Only a
-	// multi-connection setup without subscriptions can be optional.
+	// Optional lets the websocket connect without this setup's connections when they cannot be established, so that an
+	// order API's host, or that of one asset's streams, cannot take the other connections down with it. While the
+	// websocket is connected, the connection monitor tries the setup again, generating its subscriptions afresh. When one
+	// of its connections is lost, the monitor releases them all and replaces them on their own once their readers have
+	// returned; its handler therefore must not wait on the websocket's ShutdownC, which shutting a connection down leaves
+	// open. If a fault dropped one, the monitor reports ConnectionLost as it releases them, and it reports
+	// ConnectionRestored once it replaces connections reported lost, with the websocket or on their own; those shut down
+	// before a fault drops one are replaced unreported, as a websocket shut down is. MissingSubscription tells what the
+	// websocket is connected without. A websocket with nothing but optional streams is disconnected once all of them are
+	// down and none is being connected. Only a multi-connection setup can be optional.
 	//
-	// It is dialled and logged in without the websocket's lock and alongside any other optional connection, so only
-	// Connect, which Enable calls, waits for a server slow to answer, and GetConnection finds it once it has logged in.
-	// Shutting it or the websocket down ends the context its Connector, Authenticate and Handler are given, and shutting
-	// the websocket down waits for them to return
+	// A setup that is down is dialled, logged in and subscribed alongside any other optional setup and without the
+	// websocket's lock, so a server slow to answer holds up only Connect, which Enable calls. With nothing but optional
+	// streams, the lock is held until the first of them is up or all have failed. GetConnection finds a setup's connection
+	// once all of them are up. Unless it restarts the websocket, a flush connects a setup that has subscriptions and is down
+	// without waiting for it, and holds the lock while it changes those of one that is up, as it does for any other setup.
+	// Shutting a connection or the websocket down ends the context its Handler is given, and the one its Connector,
+	// Authenticate and Subscriber are given as it is made; shutting the websocket down waits for them to return
 	Optional bool
 	// AuthenticatedOnly skips connecting and flushing subscriptions while authenticated endpoints cannot be used, for a
 	// connection that only carries authenticated requests and whose failure would otherwise stop the public connections
@@ -164,6 +169,8 @@ type connection struct {
 	readMessageErrors    chan error
 	// stopRoutines closes shutdown when the connection owns it, as one released while the websocket stays connected does
 	stopRoutines func()
+	// readerReturned is set once a managed connection's reader has returned, after any fault it found was reported
+	readerReturned atomic.Bool
 }
 
 // Dial sets proxy URLs and then connects to the websocket.

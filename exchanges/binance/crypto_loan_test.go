@@ -1,6 +1,7 @@
 package binance
 
 import (
+	"context"
 	"net/url"
 	"testing"
 	"time"
@@ -257,6 +258,9 @@ func TestFlexibleLoanRepay(t *testing.T) {
 
 func TestFlexibleLoanAssetsData(t *testing.T) {
 	t.Parallel()
+	testRequestFields(t, exactRequest{"signed GET sapi.test/sapi/v2/loan/flexible/loanable/data?loanCoin=ATOM", "{}"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.FlexibleLoanAssetsData(ctx, currency.ATOM)
+	})
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.FlexibleLoanAssetsData(t.Context(), currency.EMPTYCODE)
 	require.NoError(t, err, "FlexibleLoanAssetsData must not error")
@@ -317,6 +321,9 @@ func TestFlexibleLoanBorrowHistory(t *testing.T) {
 
 func TestFlexibleCollateralAssetsData(t *testing.T) {
 	t.Parallel()
+	testRequestFields(t, exactRequest{"signed GET sapi.test/sapi/v2/loan/flexible/collateral/data?collateralCoin=USDC", "{}"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.FlexibleCollateralAssetsData(ctx, currency.USDC)
+	})
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.FlexibleCollateralAssetsData(t.Context(), currency.EMPTYCODE)
 	require.NoError(t, err, "FlexibleCollateralAssetsData must not error")
@@ -410,6 +417,9 @@ func TestFlexibleLoanOngoingOrders(t *testing.T) {
 	_, err := e.FlexibleLoanOngoingOrders(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "FlexibleLoanOngoingOrders must reject a nil request")
 
+	testRequestFields(t, exactRequest{"signed GET sapi.test/sapi/v2/loan/flexible/ongoing/orders?collateralCoin=USDC&current=2&limit=10&loanCoin=ATOM", "{}"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.FlexibleLoanOngoingOrders(ctx, &FlexibleLoanOngoingOrdersRequest{LoanCoin: currency.ATOM, CollateralCoin: currency.USDC, Current: 2, Limit: 10})
+	})
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.FlexibleLoanOngoingOrders(t.Context(), &FlexibleLoanOngoingOrdersRequest{})
 	require.NoError(t, err, "FlexibleLoanOngoingOrders must not error")

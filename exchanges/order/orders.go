@@ -14,6 +14,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/margin"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/protocol"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/validate"
 	"github.com/thrasher-corp/gocryptotrader/internal/bsonwire"
@@ -276,6 +277,10 @@ func (d *Detail) UpdateOrderFromDetail(m *Detail) error {
 		d.AssetType = m.AssetType
 		updated = true
 	}
+	if m.MarginType != margin.Unset && m.MarginType != d.MarginType {
+		d.MarginType = m.MarginType
+		updated = true
+	}
 	if !m.CloseTime.IsZero() && !m.CloseTime.Equal(d.CloseTime) {
 		d.CloseTime = m.CloseTime
 		updated = true
@@ -326,8 +331,10 @@ func (d *Detail) UpdateOrderFromDetail(m *Detail) error {
 		}
 	}
 	// Do not derive RemainingAmount from Trades: trade lists may be cumulative
-	// or from a different snapshot. A supplied non-zero value is preserved.
-	if m.RemainingAmount > 0 && m.RemainingAmount != d.RemainingAmount {
+	// or from a different snapshot. A supplied positive value is taken, and a
+	// zero one only from a filled order, since a detail which does not know its
+	// remainder leaves it zero.
+	if (m.RemainingAmount > 0 || m.RemainingAmount == 0 && m.Status == Filled) && m.RemainingAmount != d.RemainingAmount {
 		d.RemainingAmount = m.RemainingAmount
 		updated = true
 	}
@@ -621,6 +628,7 @@ func (s *SubmitResponse) DeriveDetail(internal uuid.UUID) (*Detail, error) {
 		TriggerPrice:  s.TriggerPrice,
 		ClientID:      s.ClientID,
 		ClientOrderID: s.ClientOrderID,
+		MarginType:    s.MarginType,
 
 		InternalOrderID: internal,
 
@@ -699,6 +707,7 @@ func (d *Detail) DeriveCancel() (*Cancel, error) {
 		Side:          d.Side,
 		Pair:          d.Pair,
 		AssetType:     d.AssetType,
+		MarginType:    d.MarginType,
 	}, nil
 }
 

@@ -31,7 +31,6 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
-	"github.com/thrasher-corp/gocryptotrader/exchange/stream"
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket/orderbookmanager"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
@@ -46,8 +45,8 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/trade"
 	"github.com/thrasher-corp/gocryptotrader/internal/testing/configversion"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
+	"github.com/thrasher-corp/gocryptotrader/internal/testing/logtest"
 	testsubs "github.com/thrasher-corp/gocryptotrader/internal/testing/subscriptions"
-	testutils "github.com/thrasher-corp/gocryptotrader/internal/testing/utils"
 	mockws "github.com/thrasher-corp/gocryptotrader/internal/testing/websocket"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
@@ -135,6 +134,18 @@ func shutdownWithin(ex *Exchange) error {
 		return err
 	case <-time.After(30 * time.Second):
 		return fmt.Errorf("%w after 30s", errShutdownStalled)
+	}
+}
+
+// disableWebsocket disables the websocket and shuts it down, for a test to clean up with. The connection monitor would
+// reconnect a websocket that is only shut down, and shuts a disabled one down itself, so it can be the first to
+func disableWebsocket(tb testing.TB, ex *Exchange) {
+	tb.Helper()
+	if ex.Websocket.IsEnabled() {
+		assert.NoError(tb, ex.Websocket.Disable(), "Disable should not error")
+	}
+	if err := shutdownWithin(ex); err != nil {
+		assert.ErrorIs(tb, err, websocket.ErrNotConnected, "Shutdown should return, and only fail once the monitor has shut the websocket down")
 	}
 }
 
@@ -1394,10 +1405,9 @@ func (s *spotDepthServer) use(t *testing.T, ex *Exchange, maxSubscriptions int) 
 	setup := ex.spotStreamConnectionSetup(ex.Config)
 	setup.URL = "ws" + strings.TrimPrefix(streams.URL, "http")
 	ex.Config.ConnectionMonitorDelay = time.Hour
-	ex.Websocket = websocket.NewManager()
 	// A book relays each update queued behind its snapshot together once the snapshot loads, and a full relay fails
 	// the synchronisation, so the relay holds what a stalled test run can queue rather than the test default
-	ex.Websocket.DataHandler = stream.NewRelay(sharedtestvalues.WebsocketRelayBufferCapacity)
+	ex.Websocket = websocket.NewManager(websocket.WithDataHandlerCapacity(sharedtestvalues.WebsocketRelayBufferCapacity))
 	require.NoError(t, ex.Websocket.Setup(&websocket.ManagerSetup{
 		ExchangeConfig:                         ex.Config,
 		Features:                               &ex.Features.Supports.WebsocketCapabilities,
@@ -2721,24 +2731,57 @@ func TestManageSubs(t *testing.T) {
 	})
 }
 
+func TestServesRESTVenue(t *testing.T) {
+	t.Parallel()
+	const (
+		testnetAPIURL = "wss://ws-api.testnet.binance.vision/ws-api/v3"
+		testnetHost   = "wss://fstream.binancefuture.com"
+	)
+	for _, tc := range []struct {
+		name, websocketURL, restURL string
+		exp                         bool
+	}{
+		{"defaults", binanceWebsocketAPIURL, apiURL, true},
+		{"spot live host", binanceWebsocketAPIURL, apiURL + "/", true},
+		{"USDⓈ-M live host", fstreamHost, ufuturesAPIURL + "/", true},
+		{"COIN-M live host", dstreamHost, cfuturesAPIURL + "/", true},
+		{"options live host", fstreamHost, eOptionAPIURL + "/", true},
+		{"live host with a port", binanceWebsocketAPIURL, "https://api.binance.com:8443", true},
+		{"live host with a path", binanceWebsocketAPIURL, "https://api.binance.com/api/v3", true},
+		{"live host in capitals", binanceWebsocketAPIURL, "https://API.BINANCE.COM", true},
+		{"Google Cloud host", binanceWebsocketAPIURL, "https://api-gcp.binance.com", true},
+		{"first alternative host", binanceWebsocketAPIURL, "https://api1.binance.com", true},
+		{"second alternative host", binanceWebsocketAPIURL, "https://api2.binance.com", true},
+		{"third alternative host", binanceWebsocketAPIURL, "https://api3.binance.com", true},
+		{"fourth alternative host", binanceWebsocketAPIURL, "https://api4.binance.com", true},
+		{"spot testnet", binanceWebsocketAPIURL, "https://testnet.binance.vision", false},
+		{"spot testnet with its WebSocket API", testnetAPIURL, "https://testnet.binance.vision", true},
+		{"spot Demo Mode", binanceWebsocketAPIURL, "https://demo-api.binance.com", false},
+		{"USDⓈ-M testnet", fstreamHost, "https://demo-fapi.binance.com", false},
+		{"COIN-M testnet", dstreamHost, "https://demo-dapi.binance.com", false},
+		{"options testnet", fstreamHost, "https://testnet.binancefuture.com", false},
+		{"options testnet with its streams", testnetHost, "https://testnet.binancefuture.com", true},
+		{"live host with a user name", binanceWebsocketAPIURL, "https://user@api.binance.com", true},
+		{"live host with a query alone", binanceWebsocketAPIURL, "https://api.binance.com?a=b", true},
+		{"gateway named after a live host", binanceWebsocketAPIURL, "https://api.binance.com.gateway.example", false},
+		{"gateway with a live host as its user name", binanceWebsocketAPIURL, "https://api.binance.com:@gateway.example", false},
+		{"address that cannot be parsed", binanceWebsocketAPIURL, "https://api.binance.com:port", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.exp, servesRESTVenue(tc.websocketURL, tc.restURL), "servesRESTVenue should report whether the endpoint can be used beside the REST one")
+		})
+	}
+}
+
 func TestSetup(t *testing.T) {
 	t.Parallel()
 	t.Run("sets up the stream connections", func(t *testing.T) {
 		t.Parallel()
-		root, err := testutils.RootPathFromCWD()
-		require.NoError(t, err, "RootPathFromCWD must not error")
 		setup := func(t *testing.T, configure func(*testing.T, *config.Exchange)) *Exchange {
 			t.Helper()
-			cfg := &config.Config{}
-			require.NoError(t, cfg.LoadConfig(filepath.Join(root, "testdata", "configtest.json"), true), "LoadConfig must not error")
-			exchCfg, err := cfg.GetExchangeConfig("Binance")
-			require.NoError(t, err, "GetExchangeConfig must not error")
-			configure(t, exchCfg)
 			ex := new(Exchange)
-			ex.SetDefaults()
-			ex.Websocket = sharedtestvalues.NewTestWebsocket()
-			ex.Accounts = accounts.MustNewAccounts(ex)
-			require.NoError(t, ex.Setup(exchCfg), "Setup must not error")
+			require.NoError(t, testexch.SetupWithConfig(ex, func(c *config.Exchange) { configure(t, c) }), "SetupWithConfig must not error")
 			return ex
 		}
 		authenticated := func(_ *testing.T, c *config.Exchange) {
@@ -2767,6 +2810,10 @@ func TestSetup(t *testing.T) {
 					require.NoErrorf(t, c.CurrencyPairs.SetAssetEnabled(a, false), "SetAssetEnabled must not error for %s", a)
 				}
 			}, false},
+			{"margin enabled without spot", func(t *testing.T, c *config.Exchange) {
+				t.Helper()
+				require.NoError(t, c.CurrencyPairs.SetAssetEnabled(asset.Spot, false), "SetAssetEnabled must not error")
+			}, true},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
@@ -2791,30 +2838,28 @@ func TestSetup(t *testing.T) {
 		require.NoError(t, err, "GetConfiguredWebsocketURLs must not error")
 		assert.Contains(t, urls, spotStreamsURL, "Setup should connect the spot streams to the configured WebsocketSpotURL")
 		assert.NotContains(t, urls, binanceDefaultWebsocketURL, "Setup should not connect the spot streams to the default URL when another is configured")
-		// Connections connect in the order they are set up, so a slow WebSocket API host must come after every market data
-		// connection to hold none of them back
-		require.NotEmpty(t, urls, "GetConfiguredWebsocketURLs must return the configured URLs")
-		assert.Equal(t, binanceWebsocketAPIURL, urls[len(urls)-1], "Setup should set the WebSocket API up after the market data connections")
 
 		const (
 			testnetFstreamHost    = "wss://fstream.binancefuture.com"
 			testnetDstreamHost    = "wss://dstream.binancefuture.com"
 			productionFstreamHost = "wss://fstream.binance.com"
 			productionDstreamHost = "wss://dstream.binance.com"
+			testnetRESTURL        = "https://testnet.binancefuture.com"
 		)
 		for _, tc := range []struct {
 			name, filter, route, configuredHost, productionHost string
-			endpoint                                            exchange.URL
+			endpoint, rest                                      exchange.URL
+			asset                                               asset.Item
 		}{
-			{"USD-M public", usdtmPublicFilter, "/public/stream", testnetFstreamHost, productionFstreamHost, exchange.WebsocketUSDTMargined},
-			{"USD-M market", usdtmMarketFilter, "/market/stream", testnetFstreamHost, productionFstreamHost, exchange.WebsocketUSDTMargined},
-			{"USD-M private", usdtmPrivateFilter, "/private/stream", testnetFstreamHost, productionFstreamHost, exchange.WebsocketUSDTMargined},
-			{"COIN-M market", coinmFilter, "/stream", testnetDstreamHost, productionDstreamHost, exchange.WebsocketCoinMargined},
-			{"COIN-M private", coinmPrivateFilter, "/stream", testnetDstreamHost, productionDstreamHost, exchange.WebsocketCoinMargined},
-			{"options public", optionsPublicFilter, "/public/stream", testnetFstreamHost, productionFstreamHost, exchange.WebsocketOptions},
-			{"options market", optionsMarketFilter, "/market/stream", testnetFstreamHost, productionFstreamHost, exchange.WebsocketOptions},
-			{"options private", optionsPrivateFilter, "/private/stream", testnetFstreamHost, productionFstreamHost, exchange.WebsocketOptions},
-			{"margin private on the USD-M host", marginPrivateFilter, "/private/stream", testnetFstreamHost, productionFstreamHost, exchange.WebsocketUSDTMargined},
+			{"USD-M public", usdtmPublicFilter, "/public/stream", testnetFstreamHost, productionFstreamHost, exchange.WebsocketUSDTMargined, exchange.RestUSDTMargined, asset.USDTMarginedFutures},
+			{"USD-M market", usdtmMarketFilter, "/market/stream", testnetFstreamHost, productionFstreamHost, exchange.WebsocketUSDTMargined, exchange.RestUSDTMargined, asset.USDTMarginedFutures},
+			{"USD-M private", usdtmPrivateFilter, "/private/stream", testnetFstreamHost, productionFstreamHost, exchange.WebsocketUSDTMargined, exchange.RestUSDTMargined, asset.USDTMarginedFutures},
+			{"COIN-M market", coinmFilter, "/stream", testnetDstreamHost, productionDstreamHost, exchange.WebsocketCoinMargined, exchange.RestCoinMargined, asset.CoinMarginedFutures},
+			{"COIN-M private", coinmPrivateFilter, "/stream", testnetDstreamHost, productionDstreamHost, exchange.WebsocketCoinMargined, exchange.RestCoinMargined, asset.CoinMarginedFutures},
+			{"options public", optionsPublicFilter, "/public/stream", testnetFstreamHost, productionFstreamHost, exchange.WebsocketOptions, exchange.RestOptions, asset.Options},
+			{"options market", optionsMarketFilter, "/market/stream", testnetFstreamHost, productionFstreamHost, exchange.WebsocketOptions, exchange.RestOptions, asset.Options},
+			{"options private", optionsPrivateFilter, "/private/stream", testnetFstreamHost, productionFstreamHost, exchange.WebsocketOptions, exchange.RestOptions, asset.Options},
+			{"margin private on the USD-M host", marginPrivateFilter, "/private/stream", testnetFstreamHost, productionFstreamHost, exchange.WebsocketUSDTMargined, exchange.RestSpotSupplementary, asset.Empty},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
@@ -2822,9 +2867,12 @@ func TestSetup(t *testing.T) {
 					name       string
 					host       string
 					configured bool
+					testnet    bool // the REST endpoint is a testnet's
 				}{
-					{"configured endpoint", tc.configuredHost, true},
-					{"no configured endpoint", tc.productionHost, false},
+					{"configured endpoint", tc.configuredHost, true, false},
+					{"no configured endpoint", tc.productionHost, false, false},
+					{"configured endpoint for a testnet", tc.configuredHost, true, true},
+					{"no configured endpoint for a testnet", "", false, true},
 				} {
 					t.Run(cfg.name, func(t *testing.T) {
 						t.Parallel()
@@ -2833,14 +2881,51 @@ func TestSetup(t *testing.T) {
 							if cfg.configured {
 								c.API.Endpoints[tc.endpoint.String()] = cfg.host
 							}
+							if cfg.testnet {
+								c.API.Endpoints[tc.rest.String()] = testnetRESTURL
+							}
 						})
+						for _, a := range []asset.Item{asset.Spot, asset.USDTMarginedFutures, asset.CoinMarginedFutures, asset.Options} {
+							assert.Equalf(t, cfg.host != "" || a != tc.asset, ex.IsAssetWebsocketSupported(a), "%s should be left to REST only without its stream", a)
+						}
 						conn, err := ex.Websocket.CreateTestConnection(tc.filter)
+						if cfg.host == "" {
+							require.ErrorIs(t, err, websocket.ErrRequestRouteNotFound, "the derivatives stream connection must not be registered")
+							for filter, rest := range map[any]exchange.URL{
+								usdtmPrivateFilter:   exchange.RestUSDTMargined,
+								coinmPrivateFilter:   exchange.RestCoinMargined,
+								optionsPrivateFilter: exchange.RestOptions,
+								marginPrivateFilter:  exchange.RestSpotSupplementary,
+								spotWebsocketAPI:     exchange.RestSpotSupplementary,
+							} {
+								_, err := ex.Websocket.CreateTestConnection(filter)
+								assert.Equalf(t, rest != tc.rest, err == nil, "the %v connection should be registered unless its own REST endpoint is a testnet's", filter)
+							}
+							_, err := ex.Websocket.CreateTestConnection(asset.Spot)
+							assert.NoError(t, err, "the spot stream connection should be registered whatever the REST endpoints are")
+							return
+						}
 						require.NoError(t, err, "the derivatives stream connection must be registered")
 						assert.Equal(t, cfg.host+tc.route, conn.GetURL(), "the derivatives stream connection should take its product's configured host plus its route")
 					})
 				}
 			})
 		}
+
+		t.Run("no stream but spot's market data beside a testnet for each product", func(t *testing.T) {
+			t.Parallel()
+			ex := setup(t, func(_ *testing.T, c *config.Exchange) {
+				for _, u := range []exchange.URL{exchange.RestSpotSupplementary, exchange.RestUSDTMargined, exchange.RestCoinMargined, exchange.RestOptions} {
+					c.API.Endpoints[u.String()] = testnetRESTURL
+				}
+			})
+			for _, filter := range []any{usdtmPublicFilter, usdtmMarketFilter, usdtmPrivateFilter, coinmFilter, coinmPrivateFilter, optionsPublicFilter, optionsMarketFilter, optionsPrivateFilter, marginPrivateFilter, spotWebsocketAPI} {
+				_, err := ex.Websocket.CreateTestConnection(filter)
+				assert.ErrorIsf(t, err, websocket.ErrRequestRouteNotFound, "the %v connection should not be registered", filter)
+			}
+			_, err := ex.Websocket.CreateTestConnection(asset.Spot)
+			assert.NoError(t, err, "the spot stream connection should be registered")
+		})
 
 		// Binance documents each product's market stream limit, but none for COIN-M user data streams or the options
 		// /private route, so those private connections take their product's market stream limit
@@ -2890,13 +2975,19 @@ func TestSetup(t *testing.T) {
 		})
 
 		// The WebSocket API carries spot orders, so it goes to a configured WebsocketTradeURL, such as a testnet's, and a
-		// configuration saved before the endpoint existed keeps the production one
-		const testnetAPIURL = "wss://ws-api.testnet.binance.vision/ws-api/v3"
+		// configuration saved before the endpoint existed keeps the production one, unless its spot orders go to another
+		// venue over REST. The stream connections apart from margin's are set up either way
+		const (
+			testnetAPIURL      = "wss://ws-api.testnet.binance.vision/ws-api/v3"
+			testnetSpotRESTURL = "https://testnet.binance.vision"
+		)
 		for _, tc := range []struct {
-			name, configured, exp string
+			name, configured, rest, exp string
 		}{
-			{"WebSocket API endpoint not configured", "", binanceWebsocketAPIURL},
-			{"WebSocket API endpoint configured", testnetAPIURL, testnetAPIURL},
+			{"WebSocket API endpoint not configured", "", apiURL, binanceWebsocketAPIURL},
+			{"WebSocket API endpoint configured", testnetAPIURL, apiURL, testnetAPIURL},
+			{"WebSocket API endpoint not configured for a testnet", "", testnetSpotRESTURL, ""},
+			{"WebSocket API endpoint configured for a testnet", testnetAPIURL, testnetSpotRESTURL, testnetAPIURL},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
@@ -2905,8 +2996,17 @@ func TestSetup(t *testing.T) {
 					if tc.configured != "" {
 						c.API.Endpoints[exchange.WebsocketTrade.String()] = tc.configured
 					}
+					c.API.Endpoints[exchange.RestSpotSupplementary.String()] = tc.rest
 				})
+				for _, filter := range []any{asset.Spot, usdtmPrivateFilter, coinmPrivateFilter, optionsPrivateFilter} {
+					_, err := ex.Websocket.CreateTestConnection(filter)
+					assert.NoErrorf(t, err, "the %s connection should be registered whatever spot's REST endpoint is", filter)
+				}
 				conn, err := ex.Websocket.CreateTestConnection(spotWebsocketAPI)
+				if tc.exp == "" {
+					require.ErrorIs(t, err, websocket.ErrRequestRouteNotFound, "the WebSocket API connection must not be registered")
+					return
+				}
 				require.NoError(t, err, "the WebSocket API connection must be registered")
 				assert.Equal(t, tc.exp, conn.GetURL(), "the WebSocket API connection should take the configured WebsocketTradeURL")
 			})
@@ -2914,8 +3014,6 @@ func TestSetup(t *testing.T) {
 	})
 	t.Run("takes only a host for each derivatives stream endpoint", func(t *testing.T) {
 		t.Parallel()
-		root, err := testutils.RootPathFromCWD()
-		require.NoError(t, err, "RootPathFromCWD must not error")
 		for _, tc := range []struct {
 			name, configured string
 			endpoint         exchange.URL
@@ -2940,16 +3038,8 @@ func TestSetup(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
-				cfg := &config.Config{}
-				require.NoError(t, cfg.LoadConfig(filepath.Join(root, "testdata", "configtest.json"), true), "LoadConfig must not error")
-				exchCfg, err := cfg.GetExchangeConfig("Binance")
-				require.NoError(t, err, "GetExchangeConfig must not error")
-				exchCfg.API.Endpoints[tc.endpoint.String()] = tc.configured
 				ex := new(Exchange)
-				ex.SetDefaults()
-				ex.Websocket = sharedtestvalues.NewTestWebsocket()
-				ex.Accounts = accounts.MustNewAccounts(ex)
-				err = ex.Setup(exchCfg)
+				err := testexch.SetupWithConfig(ex, func(c *config.Exchange) { c.API.Endpoints[tc.endpoint.String()] = tc.configured })
 				require.ErrorIsf(t, err, tc.err, "Setup must return the expected error for %s", tc.name)
 				if tc.err != nil {
 					assert.ErrorContainsf(t, err, tc.endpoint.String(), "Setup should name the endpoint for %s", tc.name)
@@ -2961,19 +3051,53 @@ func TestSetup(t *testing.T) {
 			})
 		}
 	})
+	t.Run("returns why an endpoint cannot be judged by its REST one", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name      string
+			configure func(*testing.T, *Exchange, *config.Exchange)
+			err       error
+		}{
+			{"no REST endpoint", func(t *testing.T, ex *Exchange, c *config.Exchange) {
+				t.Helper()
+				urls := make(map[exchange.URL]string)
+				for _, u := range []exchange.URL{exchange.WebsocketSpot, exchange.WebsocketUSDTMargined, exchange.WebsocketCoinMargined, exchange.WebsocketOptions, exchange.WebsocketTrade} {
+					var err error
+					urls[u], err = ex.API.Endpoints.GetURL(u)
+					require.NoErrorf(t, err, "GetURL must not error for %s", u)
+				}
+				ex.API.Endpoints = ex.NewEndpoints()
+				require.NoError(t, ex.API.Endpoints.SetDefaultEndpoints(urls), "SetDefaultEndpoints must not error")
+				clear(c.API.Endpoints)
+			}, exchange.ErrEndpointPathNotFound},
+			{"an asset the exchange does not have beside a testnet", func(_ *testing.T, ex *Exchange, c *config.Exchange) {
+				delete(ex.CurrencyPairs.Pairs, asset.Options)
+				c.API.Endpoints[exchange.RestOptions.String()] = "https://testnet.binancefuture.com"
+			}, asset.ErrNotSupported},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				ex := new(Exchange)
+				err := testexch.SetupWithConfig(ex, func(c *config.Exchange) { tc.configure(t, ex, c) })
+				assert.ErrorIs(t, err, tc.err, "Setup should return the expected error")
+			})
+		}
+	})
 	t.Run("streams a saved configuration's subscriptions and the derivatives defaults it leaves out", func(t *testing.T) {
 		t.Parallel()
 		// The version before the options endpoint version is the last before Binance had derivatives streams
 		saved := configversion.SavedConfig(t, configversion.Number(t, new(optionsendpoint.Version))-1)
-		binanceIndex, i := -1, 0
+		var binance []byte
 		_, err := jsonparser.ArrayEach(saved, func(exch []byte, _ jsonparser.ValueType, _ int, _ error) {
 			if name, _ := jsonparser.GetString(exch, "name"); name == "Binance" {
-				binanceIndex = i
+				binance = slices.Clone(exch)
 			}
-			i++
 		}, "exchanges")
 		require.NoError(t, err, "ArrayEach must read the configuration's exchanges")
-		require.NotEqual(t, -1, binanceIndex, "the test configuration must hold Binance")
+		require.NotNil(t, binance, "the test configuration must hold Binance")
+		// Each case loads the configuration, so it holds only Binance to keep that quick
+		saved, err = jsonparser.Set(saved, slices.Concat([]byte("["), binance, []byte("]")), "exchanges")
+		require.NoError(t, err, "Set must leave only Binance in the configuration")
 		derivatives := []asset.Item{asset.USDTMarginedFutures, asset.CoinMarginedFutures, asset.Options}
 		spotTicker := func() *subscription.Subscription {
 			return &subscription.Subscription{Enabled: true, Channel: subscription.TickerChannel, Asset: asset.Spot}
@@ -3173,10 +3297,10 @@ func TestSetup(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
-				data, err := jsonparser.Set(slices.Clone(saved), []byte(tc.subscriptions), "exchanges", "["+strconv.Itoa(binanceIndex)+"]", "features", "subscriptions")
+				data, err := jsonparser.Set(slices.Clone(saved), []byte(tc.subscriptions), "exchanges", "[0]", "features", "subscriptions")
 				require.NoError(t, err, "Set must replace Binance's subscriptions")
 				if tc.mixedCaseFields {
-					exch, _, _, err := jsonparser.Get(data, "exchanges", "["+strconv.Itoa(binanceIndex)+"]")
+					exch, _, _, err := jsonparser.Get(data, "exchanges", "[0]")
 					require.NoError(t, err, "Get must read Binance's configuration")
 					features, _, _, err := jsonparser.Get(exch, "features")
 					require.NoError(t, err, "Get must read Binance's features")
@@ -3184,7 +3308,7 @@ func TestSetup(t *testing.T) {
 					require.NoError(t, err, "Set must save the subscriptions in mixed case")
 					exch, err = jsonparser.Set(jsonparser.Delete(slices.Clone(exch), "features"), features, "FeAtUrEs")
 					require.NoError(t, err, "Set must save the features in mixed case")
-					data, err = jsonparser.Set(data, exch, "exchanges", "["+strconv.Itoa(binanceIndex)+"]")
+					data, err = jsonparser.Set(data, exch, "exchanges", "[0]")
 					require.NoError(t, err, "Set must replace Binance's configuration")
 				}
 				path := filepath.Join(t.TempDir(), "config.json")
@@ -3195,10 +3319,7 @@ func TestSetup(t *testing.T) {
 				require.NoError(t, err, "GetExchangeConfig must not error")
 				assert.Equal(t, tc.exp, exchCfg.Features.Subscriptions, "the saved subscriptions should load as expected")
 				ex := new(Exchange)
-				ex.SetDefaults()
-				ex.Websocket = sharedtestvalues.NewTestWebsocket()
-				ex.Accounts = accounts.MustNewAccounts(ex)
-				require.NoError(t, ex.Setup(exchCfg), "Setup must not error")
+				require.NoError(t, testexch.SetupWithConfig(ex, func(c *config.Exchange) { *c = *exchCfg }), "SetupWithConfig must not error")
 				taken := tc.exp.Enabled()
 				for _, s := range defaultSubscriptions {
 					if slices.Contains(tc.defaults, s.Asset) {
@@ -3361,7 +3482,7 @@ func TestSetup(t *testing.T) {
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					t.Parallel()
-					data, err := jsonparser.Set(slices.Clone(saved), []byte(tc.list), "exchanges", "["+strconv.Itoa(binanceIndex)+"]", "features", "subscriptions")
+					data, err := jsonparser.Set(slices.Clone(saved), []byte(tc.list), "exchanges", "[0]", "features", "subscriptions")
 					require.NoError(t, err, "Set must replace Binance's subscriptions")
 					path := filepath.Join(t.TempDir(), "config.json")
 					require.NoError(t, os.WriteFile(path, data, 0o600), "WriteFile must save the configuration")
@@ -3407,17 +3528,8 @@ func TestSetup(t *testing.T) {
 						exchCfg.API.Endpoints[endpoint.url.String()] = "ws" + strings.TrimPrefix(s.URL, "http") + endpoint.path
 					}
 					ex := new(Exchange)
-					ex.SetDefaults()
-					ex.Websocket = sharedtestvalues.NewTestWebsocket()
-					ex.Accounts = accounts.MustNewAccounts(ex)
-					require.NoError(t, ex.Setup(exchCfg), "Setup must not error")
-					t.Cleanup(func() {
-						// Disabled first, as the connection monitor would otherwise redial the closed mock servers
-						assert.NoError(t, ex.Websocket.Disable(), "Disable should not error")
-						if err := ex.Websocket.Shutdown(); err != nil {
-							assert.ErrorIs(t, err, websocket.ErrNotConnected, "Shutdown should only fail once the monitor has shut the websocket down")
-						}
-					})
+					require.NoError(t, testexch.SetupWithConfig(ex, func(c *config.Exchange) { *c = *exchCfg }), "SetupWithConfig must not error")
+					t.Cleanup(func() { disableWebsocket(t, ex) })
 					err = ex.Websocket.Connect(t.Context())
 					if tc.refused {
 						require.ErrorIs(t, err, websocket.ErrSubscriptionPartial, "Connect must report the order book the futures and options streams refuse")
@@ -3452,39 +3564,21 @@ func TestSetup(t *testing.T) {
 	})
 	t.Run("takes the exchange's own subscriptions once for a configuration without features", func(t *testing.T) {
 		t.Parallel()
-		root, err := testutils.RootPathFromCWD()
-		require.NoError(t, err, "RootPathFromCWD must not error")
-		cfg := &config.Config{}
-		require.NoError(t, cfg.LoadConfig(filepath.Join(root, "testdata", "configtest.json"), true), "LoadConfig must not error")
-		exchCfg, err := cfg.GetExchangeConfig("Binance")
-		require.NoError(t, err, "GetExchangeConfig must not error")
-		exchCfg.Features = nil
 		ex := new(Exchange)
-		ex.SetDefaults()
-		ex.Websocket = sharedtestvalues.NewTestWebsocket()
-		ex.Accounts = accounts.MustNewAccounts(ex)
-		require.NoError(t, ex.Setup(exchCfg), "Setup must not error")
+		require.NoError(t, testexch.SetupWithConfig(ex, func(c *config.Exchange) { c.Features = nil }), "SetupWithConfig must not error")
 		assert.Equal(t, defaultSubscriptions.Clone(), ex.Features.Subscriptions, "Setup should take the exchange's own subscriptions once each")
 	})
 	t.Run("adds the derivatives defaults a saved list leaves out with the websocket and every asset disabled", func(t *testing.T) {
 		t.Parallel()
-		root, err := testutils.RootPathFromCWD()
-		require.NoError(t, err, "RootPathFromCWD must not error")
-		cfg := &config.Config{}
-		require.NoError(t, cfg.LoadConfig(filepath.Join(root, "testdata", "configtest.json"), true), "LoadConfig must not error")
-		exchCfg, err := cfg.GetExchangeConfig("Binance")
-		require.NoError(t, err, "GetExchangeConfig must not error")
 		spotTicker := &subscription.Subscription{Enabled: true, Channel: subscription.TickerChannel, Asset: asset.Spot}
-		exchCfg.Features.Subscriptions = subscription.List{spotTicker}
-		exchCfg.Features.Enabled.Websocket = false
-		for _, a := range exchCfg.CurrencyPairs.GetAssetTypes(false) {
-			require.NoErrorf(t, exchCfg.CurrencyPairs.SetAssetEnabled(a, false), "SetAssetEnabled must not error for %s", a)
-		}
 		ex := new(Exchange)
-		ex.SetDefaults()
-		ex.Websocket = sharedtestvalues.NewTestWebsocket()
-		ex.Accounts = accounts.MustNewAccounts(ex)
-		require.NoError(t, ex.Setup(exchCfg), "Setup must not error")
+		require.NoError(t, testexch.SetupWithConfig(ex, func(c *config.Exchange) {
+			c.Features.Subscriptions = subscription.List{spotTicker}
+			c.Features.Enabled.Websocket = false
+			for _, a := range c.CurrencyPairs.GetAssetTypes(false) {
+				require.NoErrorf(t, c.CurrencyPairs.SetAssetEnabled(a, false), "SetAssetEnabled must not error for %s", a)
+			}
+		}), "SetupWithConfig must not error")
 		exp := subscription.List{spotTicker}
 		for _, s := range defaultSubscriptions {
 			if s.Asset != asset.Spot {
@@ -3533,13 +3627,7 @@ func TestSetup(t *testing.T) {
 			return slices.Clone(requests)
 		}
 		require.NoError(t, ex.Websocket.SetAllConnectionURLs("ws"+strings.TrimPrefix(s.URL, "http")), "SetAllConnectionURLs must not error")
-		t.Cleanup(func() {
-			// Disabled first, as the connection monitor would otherwise redial the closed mock server
-			assert.NoError(t, ex.Websocket.Disable(), "Disable should not error")
-			if err := ex.Websocket.Shutdown(); err != nil {
-				assert.ErrorIs(t, err, websocket.ErrNotConnected, "Shutdown should only fail once the monitor has shut the websocket down")
-			}
-		})
+		t.Cleanup(func() { disableWebsocket(t, ex) })
 		require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
 		_, err := ex.Websocket.GetConnection(marginPrivateFilter)
 		require.NoError(t, err, "the margin private connection must be connected")
@@ -3559,5 +3647,215 @@ func TestSetup(t *testing.T) {
 		got = recorded()
 		require.Len(t, got, 2, "the flush must unsubscribe the margin stream")
 		assert.Equal(t, DerivativesStreamRequest{Method: "UNSUBSCRIBE", Params: []any{testMarginListenKey}, ID: got[1].ID}, got[1], "the flush should unsubscribe the margin listen key")
+	})
+}
+
+// TestSetupWarnsOfLiveEndpoints tests that Setup names, for each live default it leaves unused, the setting to add and the
+// REST one it goes by
+func TestSetupWarnsOfLiveEndpoints(t *testing.T) {
+	// Not parallel: the logger captured is process-wide
+	logged := logtest.CaptureText(t, " doesn't connect to ")
+	require.NoError(t, testexch.SetupWithConfig(new(Exchange), func(c *config.Exchange) {
+		c.API.AuthenticatedWebsocketSupport = true
+		for _, rest := range []exchange.URL{exchange.RestSpotSupplementary, exchange.RestUSDTMargined, exchange.RestCoinMargined, exchange.RestOptions} {
+			c.API.Endpoints[rest.String()] = "https://testnet.binancefuture.com"
+		}
+	}), "SetupWithConfig must not error")
+	warning := func(a asset.Item, websocketSetting, restSetting string) []logtest.Line {
+		return exchangeWarning(fmt.Sprintf("Binance %s doesn't connect to %s, as that is the live venue's endpoint while %s isn't: set it to the same venue's", a, websocketSetting, restSetting))
+	}
+	assert.Equal(t, slices.Concat(
+		warning(asset.Margin, "WebsocketUSDTMarginedURL", "RestSpotSupplementaryURL"),
+		warning(asset.Spot, "WebsocketTradeURL", "RestSpotSupplementaryURL"),
+		warning(asset.USDTMarginedFutures, "WebsocketUSDTMarginedURL", "RestUSDTMarginedFuturesURL"),
+		warning(asset.CoinMarginedFutures, "WebsocketCoinMarginedURL", "RestCoinMarginedFuturesURL"),
+		warning(asset.Options, "WebsocketOptionsURL", "RestOptionsURL"),
+	), logged(), "Setup should warn of each live default it leaves unused")
+}
+
+// mockStreamHost is a stream host that refuses connections while it is down. It sends tickers to those subscribed to them
+type mockStreamHost struct {
+	mu      sync.Mutex
+	down    bool
+	dials   int
+	refused int
+	streams map[string]*gws.Conn
+}
+
+func (h *mockStreamHost) start(tb testing.TB) string {
+	tb.Helper()
+	h.streams = make(map[string]*gws.Conn)
+	s := httptest.NewTestServer(tb, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h.mu.Lock()
+		down := h.down
+		if down {
+			h.refused++
+		} else {
+			h.dials++
+		}
+		h.mu.Unlock()
+		if down {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		mockws.WsMockUpgrader(tb, w, r, func(_ testing.TB, msg []byte, conn *gws.Conn) error {
+			var req struct {
+				ID     json.RawMessage `json:"id"`
+				Params []string        `json:"params"`
+			}
+			if err := json.Unmarshal(msg, &req); err != nil {
+				return err
+			}
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			for _, stream := range req.Params {
+				h.streams[stream] = conn
+			}
+			return conn.WriteMessage(gws.TextMessage, fmt.Appendf(nil, `{"result":null,"id":%s}`, req.ID))
+		})
+	}))
+	s.Start()
+	return "ws" + strings.TrimPrefix(s.URL, "http")
+}
+
+// setDown takes the host away with every connection subscribed to a stream, or brings it back
+func (h *mockStreamHost) setDown(down bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.down = down
+	if down {
+		for _, conn := range h.streams {
+			conn.Close()
+		}
+		clear(h.streams)
+	}
+}
+
+// send sends a ticker of price on every stream subscribed to and returns how many there are
+func (h *mockStreamHost) send(tb testing.TB, price int) int {
+	tb.Helper()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for stream, conn := range h.streams {
+		symbol, _, _ := strings.Cut(stream, "@")
+		frame := fmt.Appendf(nil, `{"stream":%q,"data":{"e":"24hrTicker","s":%q,"c":"%d"}}`, stream, strings.ToUpper(symbol), price)
+		assert.NoErrorf(tb, conn.WriteMessage(gws.TextMessage, frame), "WriteMessage should not error for %s", stream)
+	}
+	return len(h.streams)
+}
+
+func TestStreamHostOutageLeavesOtherStreams(t *testing.T) {
+	t.Parallel()
+	for _, outage := range []asset.Item{asset.USDTMarginedFutures, asset.CoinMarginedFutures, asset.Options} {
+		t.Run(outage.String(), func(t *testing.T) {
+			t.Parallel()
+			hosts := map[asset.Item]*mockStreamHost{asset.Spot: {}, asset.USDTMarginedFutures: {}, asset.CoinMarginedFutures: {}, asset.Options: {}}
+			hosts[outage].down = true
+			ex := new(Exchange)
+			require.NoError(t, testexch.SetupWithConfig(ex, func(c *config.Exchange) {
+				c.ConnectionMonitorDelay = 5 * time.Millisecond
+				for a, endpoint := range map[asset.Item]exchange.URL{
+					asset.Spot:                exchange.WebsocketSpot,
+					asset.USDTMarginedFutures: exchange.WebsocketUSDTMargined,
+					asset.CoinMarginedFutures: exchange.WebsocketCoinMargined,
+					asset.Options:             exchange.WebsocketOptions,
+				} {
+					c.API.Endpoints[endpoint.String()] = hosts[a].start(t)
+				}
+				c.API.Endpoints[exchange.WebsocketTrade.String()] = new(mockStreamHost).start(t)
+			}), "SetupWithConfig must not error")
+			ex.Name = t.Name()
+			ex.Features.Subscriptions = subscription.List{{Enabled: true, Channel: subscription.TickerChannel, Asset: asset.All}}
+			t.Cleanup(func() { disableWebsocket(t, ex) })
+
+			price := 0
+			requireTickers := func(without asset.Item) {
+				t.Helper()
+				price++
+				for a, h := range hosts {
+					sent := h.send(t, price)
+					if a == without {
+						require.Zerof(t, sent, "the %s host must have no stream to send a ticker on while it is down", a)
+						continue
+					}
+					require.NotZerof(t, sent, "the %s host must have a stream to send a ticker on", a)
+					pairs, err := ex.GetEnabledPairs(a)
+					require.NoErrorf(t, err, "GetEnabledPairs must not error for %s", a)
+					require.Eventuallyf(t, func() bool {
+						tick, err := ticker.GetTicker(ex.Name, pairs[0], a)
+						return err == nil && tick.Last == float64(price)
+					}, 10*time.Second, time.Millisecond, "the %s ticker must arrive", a)
+				}
+			}
+			// restore brings the host back. A flush connects its streams at once, where the connection monitor waits for the
+			// next attempt to be due
+			restore := func() {
+				t.Helper()
+				hosts[outage].setDown(false)
+				require.NoError(t, ex.Websocket.FlushChannels(t.Context()), "FlushChannels must not error")
+				pairs, err := ex.GetEnabledPairs(outage)
+				require.NoError(t, err, "GetEnabledPairs must not error")
+				require.Eventuallyf(t, func() bool {
+					return !ex.Websocket.MissingSubscription(subscription.TickerChannel, outage, pairs[0])
+				}, 10*time.Second, time.Millisecond, "the %s streams must be subscribed to again", outage)
+				requireTickers(asset.Empty)
+			}
+
+			require.ErrorIs(t, ex.Websocket.Connect(t.Context()), gws.ErrBadHandshake, "Connect must return why the host's streams were not connected")
+			requireTickers(outage)
+			restore()
+			hosts[outage].setDown(true)
+			for lost := false; !lost; {
+				select {
+				case payload := <-ex.Websocket.DataHandler.C:
+					_, lost = payload.Data.(websocket.ConnectionLost)
+				case <-time.After(10 * time.Second):
+					require.Fail(t, "the loss of the host's connections must be reported")
+				}
+			}
+			requireTickers(outage)
+			restore()
+			for a, h := range hosts {
+				h.mu.Lock()
+				if a == outage {
+					assert.Equalf(t, 2, h.dials, "the %s streams should be connected again after each outage", a)
+				} else {
+					assert.Equalf(t, 1, h.dials, "the %s streams should stay on the connection they were first given", a)
+				}
+				h.mu.Unlock()
+			}
+		})
+	}
+
+	t.Run("every host but spot's", func(t *testing.T) {
+		t.Parallel()
+		spot, others := new(mockStreamHost), &mockStreamHost{down: true}
+		ex := new(Exchange)
+		require.NoError(t, testexch.SetupWithConfig(ex, func(c *config.Exchange) {
+			c.API.AuthenticatedWebsocketSupport = true
+			c.API.Credentials.Key, c.API.Credentials.Secret = "test-api-key", "test-api-secret"
+			c.API.Endpoints[exchange.WebsocketSpot.String()] = spot.start(t)
+			refused := others.start(t)
+			for _, endpoint := range []exchange.URL{exchange.WebsocketUSDTMargined, exchange.WebsocketCoinMargined, exchange.WebsocketOptions, exchange.WebsocketTrade} {
+				c.API.Endpoints[endpoint.String()] = refused
+			}
+		}), "SetupWithConfig must not error")
+		ex.Features.Subscriptions = defaultSubscriptions.Clone()
+		t.Cleanup(func() { disableWebsocket(t, ex) })
+
+		require.ErrorIs(t, ex.Websocket.Connect(t.Context()), gws.ErrBadHandshake, "Connect must return why the other hosts were not connected to")
+		assert.True(t, ex.Websocket.IsConnected(), "the websocket should be connected for spot's streams")
+		assert.Equal(t, 10, others.refused, "the WebSocket API and each stream connection of the other hosts should be tried")
+		for _, a := range []asset.Item{asset.Margin, asset.USDTMarginedFutures, asset.CoinMarginedFutures, asset.Options} {
+			assert.Truef(t, ex.Websocket.MissingSubscription(userDataStreamChannel, a, currency.EMPTYPAIR), "the %s user data stream should be missing", a)
+			if a == asset.Margin {
+				continue // Its market data is spot's
+			}
+			pairs, err := ex.GetEnabledPairs(a)
+			require.NoErrorf(t, err, "GetEnabledPairs must not error for %s", a)
+			for _, channel := range []string{subscription.TickerChannel, subscription.OrderbookChannel} {
+				assert.Truef(t, ex.Websocket.MissingSubscription(channel, a, pairs[0]), "the %s %s stream should be missing", a, channel)
+			}
+		}
 	})
 }

@@ -642,9 +642,7 @@ func TestForgetPositionMode(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			ex := newTradingTestExchange(t, func(http.ResponseWriter, *http.Request) {
-				assert.Fail(t, "forgetPositionMode should not send a request")
-			})
+			ex := newSilentTestExchange(t)
 			ex.positionModes.hedgeMode = map[string]bool{"test-key": true, "context-key": false}
 			ctx := t.Context()
 			if tc.withCredentials != nil {
@@ -1480,6 +1478,27 @@ func TestUSDTMarginedFuturesGetFundingHistory(t *testing.T) {
 	startTime, endTime := getTime()
 	_, err := e.USDTMarginedFuturesGetFundingHistory(t.Context(), currency.NewBTCUSDT(), endTime, startTime, 1000)
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "USDTMarginedFuturesGetFundingHistory must reject a start time after the end time")
+
+	for _, tc := range []struct {
+		limit   uint64
+		query   string
+		drawsOn request.EndpointLimit
+	}{
+		{0, "symbol=BTCUSDT", usdtMarginedFuturesFundingRateHistoryRate},
+		{1, "limit=1&symbol=BTCUSDT", usdtMarginedFuturesFundingRateHistoryRate},
+		{200, "limit=200&symbol=BTCUSDT", usdtMarginedFuturesFundingRateHistoryRate},
+		{201, "limit=201&symbol=BTCUSDT", usdtMarginedFuturesLargeFundingRateHistoryRate},
+		{1000, "limit=1000&symbol=BTCUSDT", usdtMarginedFuturesLargeFundingRateHistoryRate},
+	} {
+		t.Run("rate limit of "+strconv.FormatUint(tc.limit, 10)+" records", func(t *testing.T) {
+			t.Parallel()
+			ex, sent := newExactRequestsExchange(t, exactRequest{"GET fapi.test/fapi/v1/fundingRate?" + tc.query, "[]"})
+			limitRequestsTo(t, ex, tc.drawsOn)
+			_, err := ex.USDTMarginedFuturesGetFundingHistory(t.Context(), currency.NewBTCUSDT(), time.Time{}, time.Time{}, tc.limit)
+			assert.NoError(t, err, "USDTMarginedFuturesGetFundingHistory should draw on its size's rate limit")
+			assert.Equal(t, 1, sent(), "USDTMarginedFuturesGetFundingHistory should send one request")
+		})
+	}
 
 	result, err := e.USDTMarginedFuturesGetFundingHistory(t.Context(), currency.NewBTCUSDT(), startTime, endTime, 1000)
 	require.NoError(t, err, "USDTMarginedFuturesGetFundingHistory must not error")
@@ -2739,6 +2758,9 @@ func TestUSDTMarginedFuturesAccountTradesHistory(t *testing.T) {
 	_, err = e.USDTMarginedFuturesAccountTradesHistory(t.Context(), &USDTMarginedFuturesAccountTradeListRequest{Symbol: currency.NewBTCUSDT(), StartTime: endTime, EndTime: startTime})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "USDTMarginedFuturesAccountTradesHistory must reject a start time after the end time")
 
+	testRequestFields(t, exactRequest{"signed GET fapi.test/fapi/v1/userTrades?fromId=1234&limit=5&orderId=678&symbol=BTCUSDT", "[]"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.USDTMarginedFuturesAccountTradesHistory(ctx, &USDTMarginedFuturesAccountTradeListRequest{Symbol: currency.NewBTCUSDT(), OrderID: 678, FromID: 1234, Limit: 5})
+	})
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.USDTMarginedFuturesAccountTradesHistory(t.Context(), &USDTMarginedFuturesAccountTradeListRequest{Symbol: currency.NewBTCUSDT(), StartTime: startTime, EndTime: endTime, Limit: 5})
 	require.NoError(t, err, "USDTMarginedFuturesAccountTradesHistory must not error")

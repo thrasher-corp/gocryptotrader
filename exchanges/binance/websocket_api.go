@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/buger/jsonparser"
@@ -524,80 +525,111 @@ func (e *Exchange) processAccountPosition(ctx context.Context, a asset.Item, eve
 	if err != nil {
 		return err
 	}
-	updated := resp.LastAccountUpdateTime.Time()
-	subAccount := accounts.NewSubAccount(a, "")
-	if err := e.withBalanceStore(func() error {
-		if updated.Before(e.balanceSnapshotTime(creds, a)) {
-			return nil
-		}
-		codes := make([]currency.Code, len(resp.Balances))
-		for i := range resp.Balances {
-			codes[i] = resp.Balances[i].Asset
-		}
-		e.recordBalanceEvent(creds, a, updated, codes...)
-		for i := range resp.Balances {
-			free := resp.Balances[i].Free.Float64()
-			locked := resp.Balances[i].Locked.Float64()
-			subAccount.Balances.Set(resp.Balances[i].Asset, accounts.Balance{Total: free + locked, Free: free, Hold: locked})
-		}
-		return e.saveEventBalances(ctx, subAccount)
-	}); err != nil {
-		return err
-	}
-	if len(subAccount.Balances) == 0 {
+	o := &e.balanceOrder
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	state := o.stateOf(creds, a)
+	// REST gives this time in milliseconds, while the WebSocket API's URL can ask for microseconds
+	updated := resp.LastAccountUpdateTime.Time().Truncate(time.Millisecond)
+	if len(resp.Balances) == 0 || updated.Before(state.replyTime) {
 		return nil
+	}
+	latest := spotBalanceEvent{updated: updated, number: o.number.Add(1)}
+	subAccount := accounts.NewSubAccount(a, "")
+	for i := range resp.Balances {
+		b := &resp.Balances[i]
+		free, locked := b.Free.Float64(), b.Locked.Float64()
+		subAccount.Balances.Set(b.Asset, accounts.Balance{Total: free + locked, Free: free, Hold: locked})
+		state.events[b.Asset.Item] = latest
+	}
+	if err := e.saveEventBalances(ctx, subAccount); err != nil {
+		return err
 	}
 	return e.Websocket.DataHandler.Send(ctx, accounts.SubAccounts{subAccount})
 }
 
-// keepStreamedSpotBalances keeps the stored balances that may be later than those of a spot REST poll's snapshot, whose
-// account update time is asOf. A snapshot without one is left as it is. Where a snapshot with a later one is stored, all
-// of the stored balances take the place of this one's, as that snapshot holds its changes and maybe later ones.
-//
-// Otherwise a currency keeps its stored balance when the user data stream reported it after asOf, or in asOf's
-// millisecond and since the poll's request, after updatesBefore updates, as the snapshot may then predate the event. A
-// snapshot requested after an event of its own millisecond is taken to hold that event's balance or a later one, as the
-// stream misses the account's changes while it is down. The same goes for a currency that the snapshot leaves out. One
-// kept for an event is taken out of updated, as the snapshot isn't recorded for it.
-//
-// The caller holds the balance store lock until the snapshot is stored
-func (e *Exchange) keepStreamedSpotBalances(ctx context.Context, subAccount *accounts.SubAccount, updated map[*currency.Item]time.Time, asOf time.Time, updatesBefore uint64) {
+// saveEventBalances stores the balances of a user data stream event with one save, so that no read of the account falls
+// between the two sides of a trade. A balance that names no asset is left out and its error returned, rather than holding
+// back the others: the event is recorded for the currencies it names by then, so an older reply leaves their stored
+// balances as they are. The caller holds e.balanceOrder.mu
+func (e *Exchange) saveEventBalances(ctx context.Context, subAccount *accounts.SubAccount) error {
+	var errs error
+	arrived := time.Now()
+	for c, balance := range subAccount.Balances {
+		if c.IsEmpty() {
+			errs = common.AppendError(errs, currency.ErrCurrencyCodeEmpty)
+			delete(subAccount.Balances, c)
+			continue
+		}
+		balance.UpdatedAt = arrived
+		subAccount.Balances[c] = balance
+	}
+	if len(subAccount.Balances) == 0 {
+		return errs
+	}
+	// Save hands subscribers the balances it is given, so they are given a copy of those the event relays
+	saved := &accounts.SubAccount{AssetType: subAccount.AssetType, Balances: maps.Clone(subAccount.Balances)}
+	return common.AppendError(errs, e.Accounts.Save(ctx, accounts.SubAccounts{saved}, false))
+}
+
+// keepStreamedSpotBalances gives a spot reply the stored balance of each currency that the user data stream reported after
+// the reply's account update time, or in its millisecond and since its request, as the reply may then predate the event.
+// The same goes for a currency that the reply leaves out. A reply without an update time is left as it is. The caller
+// holds e.balanceOrder.mu until the reply is stored
+func (e *Exchange) keepStreamedSpotBalances(creds *accounts.Credentials, subAccount *accounts.SubAccount, asOf time.Time, number uint64) {
 	if asOf.IsZero() {
 		return
 	}
-	creds, err := e.GetCredentials(ctx)
-	if err != nil {
-		return
-	}
-	reported := make(map[*currency.Item]currency.Code, len(subAccount.Balances))
-	for c := range subAccount.Balances {
-		reported[c.Item] = c
-	}
-	r := &e.balanceRefresh
-	r.mu.Lock()
-	state := r.stateOf(creds, asset.Spot)
-	eventTimes, eventNumbers, snapshotTime := maps.Clone(state.eventTimes), maps.Clone(state.eventNumbers), state.snapshotTime
-	r.mu.Unlock()
-	laterSnapshotStored := snapshotTime.After(asOf)
-	if laterSnapshotStored {
-		if stored := e.storedBalances(creds, asset.Spot, subAccount.ID); stored != nil {
-			subAccount.Balances = stored
-			return
-		}
-	}
-	for item, eventTime := range eventTimes {
-		if eventTime.Before(asOf) || eventTime.Equal(asOf) && eventNumbers[item] <= updatesBefore && !laterSnapshotStored {
+	for item, event := range e.balanceOrder.stateOf(creds, asset.Spot).events {
+		if event.updated.Before(asOf) || event.updated.Equal(asOf) && event.number < number {
 			continue
 		}
-		c, ok := reported[item]
-		if !ok {
-			c = item.Currency()
-		}
+		c := item.Currency()
 		if stored, err := e.Accounts.GetBalance("", creds, asset.Spot, c); err == nil {
 			subAccount.Balances.Set(c, stored)
-			delete(updated, item)
 		}
 	}
+}
+
+// balanceOrder orders the replies to REST balance requests, and spot's against the balance events of its user data
+// stream, by the account time they give and then by their number, so that the store keeps the later. The events come
+// over one connection, so they are taken in the order they arrive
+type balanceOrder struct {
+	// number is raised by each request as it is made and by each event as it is stored, which orders those that carry no
+	// time or the same one
+	number atomic.Uint64
+	// mu is held while balances are stored, so that each reply and event is judged against all of those stored before it
+	mu     sync.Mutex
+	states map[assetAccount]*balanceState
+}
+
+// balanceState holds what an account's balances of an asset were last taken from
+type balanceState struct {
+	// request is the number of the request whose reply was taken last, and replyTime the time the reply gives the account
+	request   uint64
+	replyTime time.Time
+	// events holds the last spot event taken for each currency
+	events map[*currency.Item]spotBalanceEvent
+}
+
+// spotBalanceEvent holds a spot balance event's account update time and its number
+type spotBalanceEvent struct {
+	updated time.Time
+	number  uint64
+}
+
+// stateOf returns the state of an account's asset, adding it on first use. The caller holds o.mu
+func (o *balanceOrder) stateOf(creds *accounts.Credentials, a asset.Item) *balanceState {
+	account := assetAccount{creds: *creds, asset: a}
+	state, ok := o.states[account]
+	if !ok {
+		state = &balanceState{events: make(map[*currency.Item]spotBalanceEvent)}
+		if o.states == nil {
+			o.states = make(map[assetAccount]*balanceState)
+		}
+		o.states[account] = state
+	}
+	return state
 }
 
 // allocationMatchType is the match type of a fill that smart order routing (SOR) makes by allocation rather than by a
@@ -698,17 +730,18 @@ func (e *Exchange) processListStatus(ctx context.Context, a asset.Item, event []
 	if err := json.Unmarshal(event, &resp); err != nil {
 		return err
 	}
+	list := resp // As a consumer may change the event it receives
 	if err := e.Websocket.DataHandler.Send(ctx, &resp); err != nil {
 		return err
 	}
-	if resp.ContingencyType != oneCancelsTheOtherContingencyType || resp.ListOrderStatus == "REJECT" {
+	if list.ContingencyType != oneCancelsTheOtherContingencyType || list.ListOrderStatus == "REJECT" {
 		return nil
 	}
-	pair, err := e.userDataPair(resp.Symbol, a)
+	pair, err := e.userDataPair(list.Symbol, a)
 	if err != nil {
 		return err
 	}
-	detail, err := e.orderListDetail(a, resp.OrderListID, resp.ListClientOrderID, resp.ListOrderStatus, resp.TransactionTime.Time(), pair)
+	detail, err := e.orderListDetail(a, list.OrderListID, list.ListClientOrderID, list.ListOrderStatus, list.TransactionTime.Time(), pair)
 	if err != nil {
 		return e.Websocket.DataHandler.Send(ctx, order.ClassificationError{Exchange: e.Name, OrderID: detail.OrderID, Err: err})
 	}

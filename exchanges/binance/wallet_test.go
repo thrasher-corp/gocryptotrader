@@ -478,6 +478,9 @@ func TestGetUserDelegationHistory(t *testing.T) {
 	_, err = e.GetUserDelegationHistory(t.Context(), &UserDelegationHistoryRequest{Email: "someone@example.com", StartTime: endTime, EndTime: startTime})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetUserDelegationHistory must reject a start after the end")
 
+	testRequestFields(t, exactRequest{"signed GET sapi.test/sapi/v1/asset/custody/transfer-history?asset=BTC&current=2&email=someone%40example.com&endTime=1744236400000&size=50&startTime=1744150000000&type=DELEGATE", "{}"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.GetUserDelegationHistory(ctx, &UserDelegationHistoryRequest{Email: "someone@example.com", StartTime: time.UnixMilli(1744150000000), EndTime: time.UnixMilli(1744236400000), Type: "DELEGATE", Asset: currency.BTC, Current: 2, Size: 50})
+	})
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetUserDelegationHistory(t.Context(), &UserDelegationHistoryRequest{
 		Email:     "someone@example.com",
@@ -558,6 +561,9 @@ func TestUserUniversalTransfer(t *testing.T) {
 	_, err = e.UserUniversalTransfer(t.Context(), &UserUniversalTransferRequest{Type: "MAIN_UMFUTURE", Asset: currency.BTC})
 	require.ErrorIs(t, err, limits.ErrAmountBelowMin, "UserUniversalTransfer must reject a zero amount")
 
+	testRequestFields(t, exactRequest{"signed POST sapi.test/sapi/v1/asset/transfer?amount=12.5&asset=USDT&fromSymbol=BTCUSDT&toSymbol=ETHUSDT&type=ISOLATEDMARGIN_ISOLATEDMARGIN", "{}"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.UserUniversalTransfer(ctx, &UserUniversalTransferRequest{Type: UniversalTransferTypeIsolatedMarginIsolatedMargin, Asset: currency.USDT, Amount: 12.5, FromSymbol: currency.NewBTCUSDT(), ToSymbol: currency.NewPair(currency.ETH, currency.USDT)})
+	})
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.UserUniversalTransfer(t.Context(), &UserUniversalTransferRequest{Type: "MAIN_UMFUTURE", Asset: currency.BTC, Amount: 123.234})
 	require.NoError(t, err, "UserUniversalTransfer must not error")

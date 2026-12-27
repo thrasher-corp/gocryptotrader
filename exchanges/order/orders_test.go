@@ -332,10 +332,21 @@ func TestSubmitResponse_DeriveDetail(t *testing.T) {
 
 	id := uuid.NewV4()
 
-	s = &SubmitResponse{}
+	s = &SubmitResponse{MarginType: margin.Isolated}
 	deets, err := s.DeriveDetail(id)
 	require.NoError(t, err)
 	assert.Equal(t, id, deets.InternalOrderID)
+	assert.Equal(t, margin.Isolated, deets.MarginType, "DeriveDetail should set MarginType correctly")
+
+	for _, marginType := range []margin.Type{margin.Isolated, margin.Multi} {
+		t.Run(marginType.String()+" margin order", func(t *testing.T) {
+			t.Parallel()
+			deets, err := (&SubmitResponse{AssetType: asset.Margin, MarginType: marginType}).DeriveDetail(uuid.NewV4())
+			require.NoError(t, err, "DeriveDetail must not error")
+			assert.Equal(t, marginType, deets.MarginType, "DeriveDetail should set MarginType correctly")
+			assert.Equal(t, asset.Margin, deets.AssetType, "DeriveDetail should set AssetType correctly")
+		})
+	}
 }
 
 func TestOrderSides(t *testing.T) {
@@ -1066,6 +1077,7 @@ func TestUpdateOrderFromDetail(t *testing.T) {
 		Side:             1,
 		Status:           1,
 		AssetType:        1,
+		MarginType:       margin.Isolated,
 		LastUpdated:      updated,
 		Pair:             currency.NewBTCUSD(),
 		Trades:           []TradeHistory{},
@@ -1102,6 +1114,7 @@ func TestUpdateOrderFromDetail(t *testing.T) {
 	assert.Equal(t, Side(1), od.Side)
 	assert.Equal(t, Status(1), od.Status)
 	assert.Equal(t, asset.Item(1), od.AssetType)
+	assert.Equal(t, margin.Isolated, od.MarginType)
 	assert.Equal(t, updated, od.LastUpdated)
 	assert.Equal(t, "BTCUSD", od.Pair.String())
 	assert.Zero(t, od.ContractAmount)
@@ -1169,6 +1182,7 @@ func TestUpdateOrderFromDetail(t *testing.T) {
 	assert.Equal(t, nextCloseTime, od.CloseTime)
 	assert.Equal(t, lastUpdatedWithoutIncoming, od.LastUpdated)
 	assert.Equal(t, "8886776", od.TriggeredOrderID)
+	assert.Equal(t, margin.Isolated, od.MarginType)
 
 	id = uuid.NewV4()
 
@@ -1242,6 +1256,74 @@ func TestUpdateOrderFromDetail(t *testing.T) {
 				assert.Equal(t, stored, d, "UpdateOrderFromDetail should leave the stored order's other fields unchanged")
 			})
 		}
+	}
+
+	for _, tc := range []struct {
+		name     string
+		incoming Detail
+		exp      float64
+	}{
+		{"nothing remaining of a filled order", Detail{Amount: 5, ExecutedAmount: 5, Status: Filled}, 0},
+		{"a filled status alone", Detail{Status: Filled}, 0},
+		{"nothing said of a filled order's executed amount", Detail{Amount: 5, Status: Filled}, 0},
+		{"a filled order with a negative remainder", Detail{Amount: 5, ExecutedAmount: 5, RemainingAmount: -1, Status: Filled}, 3},
+		{"a filled order with an amount remaining", Detail{Amount: 5, ExecutedAmount: 4, RemainingAmount: 1, Status: Filled}, 1},
+		{"nothing said of a partly filled order's remainder", Detail{Amount: 5, ExecutedAmount: 4, Status: PartiallyFilled}, 3},
+		{"a partly filled order's remainder", Detail{Amount: 5, ExecutedAmount: 4, RemainingAmount: 1, Status: PartiallyFilled}, 1},
+		{"nothing said of a cancelled order's remainder", Detail{Amount: 5, ExecutedAmount: 2, Status: Cancelled}, 3},
+		{"a cancelled status alone", Detail{Status: Cancelled}, 3},
+		{"nothing said of the remainder of an order cancelled once partly filled", Detail{Amount: 5, ExecutedAmount: 2, Status: PartiallyFilledCancelled}, 3},
+		{"nothing said of an expired order's remainder", Detail{Amount: 5, ExecutedAmount: 2, Status: Expired}, 3},
+		{"nothing said of a closed order's remainder", Detail{Amount: 5, ExecutedAmount: 2, Status: Closed}, 3},
+		{"no status nor remainder", Detail{ExecutedAmount: 5}, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			stored := &Detail{OrderID: "1", Amount: 5, ExecutedAmount: 2, RemainingAmount: 3, Status: PartiallyFilled}
+			require.NoError(t, stored.UpdateOrderFromDetail(&tc.incoming), "UpdateOrderFromDetail must not error")
+			assert.Equal(t, tc.exp, stored.RemainingAmount, "UpdateOrderFromDetail should clear the remainder only of a filled order")
+		})
+	}
+
+	for _, tc := range []struct {
+		name      string
+		status    Status
+		remaining float64
+	}{
+		{"a filled order's remainder alone", Filled, 0},
+		{"a partly filled order's remainder alone", PartiallyFilled, 0.5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			stored := &Detail{OrderID: "1", Amount: 5, ExecutedAmount: 5, RemainingAmount: 3, Status: tc.status, LastUpdated: storedAt}
+			for _, at := range []time.Time{incomingAt, incomingAt.Add(time.Second)} {
+				require.NoError(t, stored.UpdateOrderFromDetail(&Detail{Status: tc.status, RemainingAmount: tc.remaining, LastUpdated: at}), "UpdateOrderFromDetail must not error")
+				assert.Equal(t, tc.remaining, stored.RemainingAmount, "UpdateOrderFromDetail should take the remainder")
+				assert.Equal(t, incomingAt, stored.LastUpdated, "UpdateOrderFromDetail should set LastUpdated when it takes the remainder, and not again")
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		name                  string
+		stored, incoming, exp margin.Type
+		expLastUpdated        time.Time
+	}{
+		{"a margin type where none is stored", margin.Unset, margin.Multi, margin.Multi, incomingAt},
+		{"an isolated margin type where none is stored", margin.Unset, margin.Isolated, margin.Isolated, incomingAt},
+		{"an isolated margin type over a cross margin one", margin.Multi, margin.Isolated, margin.Isolated, incomingAt},
+		{"a cross margin type over an isolated one", margin.Isolated, margin.Multi, margin.Multi, incomingAt},
+		{"the same margin type", margin.Isolated, margin.Isolated, margin.Isolated, storedAt},
+		{"no margin type", margin.Multi, margin.Unset, margin.Multi, storedAt},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			stored := &Detail{OrderID: "1", AssetType: asset.Margin, MarginType: tc.stored, LastUpdated: storedAt}
+			require.NoError(t, stored.UpdateOrderFromDetail(&Detail{AssetType: asset.Margin, MarginType: tc.incoming, LastUpdated: incomingAt}), "UpdateOrderFromDetail must not error")
+			assert.Equal(t, tc.exp, stored.MarginType, "UpdateOrderFromDetail should take the margin type of an update that has one")
+			assert.Equal(t, asset.Margin, stored.AssetType, "UpdateOrderFromDetail should keep the asset")
+			assert.Equal(t, tc.expLastUpdated, stored.LastUpdated, "UpdateOrderFromDetail should set LastUpdated only when it takes another margin type")
+		})
 	}
 }
 
@@ -1755,6 +1837,7 @@ func TestDeriveCancel(t *testing.T) {
 		Side:          Long,
 		Pair:          pair,
 		AssetType:     asset.Futures,
+		MarginType:    margin.Isolated,
 	}
 	cancel, err := o.DeriveCancel()
 	require.NoError(t, err)
@@ -1767,6 +1850,17 @@ func TestDeriveCancel(t *testing.T) {
 	assert.Equal(t, Long, cancel.Side, "DeriveCancel should set Side correctly")
 	assert.True(t, pair.Equal(cancel.Pair), "DeriveCancel should set Pair correctly")
 	assert.Equal(t, asset.Futures, cancel.AssetType, "DeriveCancel should set AssetType correctly")
+	assert.Equal(t, margin.Isolated, cancel.MarginType, "DeriveCancel should set MarginType correctly")
+
+	for _, marginType := range []margin.Type{margin.Isolated, margin.Multi} {
+		t.Run(marginType.String()+" margin order", func(t *testing.T) {
+			t.Parallel()
+			cancel, err := (&Detail{AssetType: asset.Margin, MarginType: marginType}).DeriveCancel()
+			require.NoError(t, err, "DeriveCancel must not error")
+			assert.Equal(t, marginType, cancel.MarginType, "DeriveCancel should set MarginType correctly")
+			assert.Equal(t, asset.Margin, cancel.AssetType, "DeriveCancel should set AssetType correctly")
+		})
+	}
 }
 
 func TestGetOrdersRequest_Filter(t *testing.T) {

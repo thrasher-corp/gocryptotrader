@@ -44,6 +44,7 @@ const (
 	withdrawalHistoryPool
 	subAccountFuturesTransferPool
 	portfolioMarginProBNBTransferPool
+	usdtMarginedFuturesLargeFundingHistoryPool
 	autoInvestPlanCreationPool
 	autoInvestPlanAdjustmentPool
 	autoInvestPlanStatusPool
@@ -91,7 +92,7 @@ var poolBudgets = map[rateLimitPool]rateLimitBudget{
 	derivativesHeartbeatPool:       {time.Minute, 150},
 	derivativesOrderPool:           {time.Minute, 1200},
 	futuresDataPool:                {5 * time.Minute, 1000}, // per IP, for the /futures/data endpoints of both hosts
-	usdtMarginedFuturesFundingPool: {5 * time.Minute, 500},  // per IP, shared by /fapi/v1/fundingRate and /fapi/v1/fundingInfo
+	usdtMarginedFuturesFundingPool: {5 * time.Minute, 500},  // per IP, shared by /fapi/v1/fundingInfo and /fapi/v1/fundingRate for up to 200 records
 	optionsIPPool:                  {time.Minute, 240},      // 400 less the cancellations' and heartbeats' shares
 	optionsCancelPool:              {time.Minute, 100},
 	optionsHeartbeatPool:           {time.Minute, 60},
@@ -106,6 +107,8 @@ var poolBudgets = map[rateLimitPool]rateLimitBudget{
 	// POST /sapi/v1/sub-account/futures/internalTransfer, per master account
 	subAccountFuturesTransferPool:     {time.Minute, 2000},
 	portfolioMarginProBNBTransferPool: {10 * time.Minute, 2}, // POST /sapi/v1/portfolio/bnb-transfer
+	// GET /fapi/v1/fundingRate for more than 200 records, per IP
+	usdtMarginedFuturesLargeFundingHistoryPool: {5 * time.Minute, 100},
 	// Auto-Invest allowed one request every 3 seconds on each of these endpoints when it was last documented
 	autoInvestPlanCreationPool:           {3 * time.Second, 1},
 	autoInvestPlanAdjustmentPool:         {3 * time.Second, 1},
@@ -407,6 +410,7 @@ const (
 	usdtMarginedFuturesUserCommissionRate
 	usdtMarginedFuturesAggregateTradesRate
 	usdtMarginedFuturesFundingRateHistoryRate
+	usdtMarginedFuturesLargeFundingRateHistoryRate
 	usdtMarginedFuturesFundingInfoRate
 	usdtMarginedFuturesKline100Rate
 	usdtMarginedFuturesKline500Rate
@@ -840,6 +844,7 @@ var endpointCosts = map[request.EndpointLimit]endpointCost{
 	usdtMarginedFuturesUserCommissionRate:                  {derivativesIPPool, 20},
 	usdtMarginedFuturesAggregateTradesRate:                 {derivativesIPPool, 20},
 	usdtMarginedFuturesFundingRateHistoryRate:              {usdtMarginedFuturesFundingPool, 1},
+	usdtMarginedFuturesLargeFundingRateHistoryRate:         {usdtMarginedFuturesLargeFundingHistoryPool, 1},
 	usdtMarginedFuturesFundingInfoRate:                     {usdtMarginedFuturesFundingPool, 1},
 	usdtMarginedFuturesKline100Rate:                        {derivativesIPPool, 1},
 	usdtMarginedFuturesKline500Rate:                        {derivativesIPPool, 2},
@@ -1104,6 +1109,15 @@ func marginNewOrderLimit(sideEffectType SideEffectType) request.EndpointLimit {
 		return marginAccountNewOrderBorrowRate
 	}
 	return marginAccountNewOrderRate
+}
+
+// usdtMarginedFuturesFundingRateHistoryLimit returns the limit of a USDⓈ-M funding rate history request for its limit;
+// 0 leaves it out, which requests at most 200 records
+func usdtMarginedFuturesFundingRateHistoryLimit(limit uint64) request.EndpointLimit {
+	if limit > 200 {
+		return usdtMarginedFuturesLargeFundingRateHistoryRate
+	}
+	return usdtMarginedFuturesFundingRateHistoryRate
 }
 
 // usdtMarginedFuturesKlineLimit returns the limit of a USDⓈ-M kline request for its limit; 0 requests the default of

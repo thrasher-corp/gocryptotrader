@@ -327,6 +327,9 @@ func TestGetCoinMarginedFuturesAggregatedTradesList(t *testing.T) {
 	_, err = e.GetCoinMarginedFuturesAggregatedTradesList(t.Context(), &CoinMarginedFuturesAggregatedTradesRequest{Limit: 5})
 	require.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "GetCoinMarginedFuturesAggregatedTradesList must reject an empty symbol")
 
+	testRequestFields(t, exactRequest{"GET dapi.test/dapi/v1/aggTrades?fromId=1234&limit=5&symbol=BTCUSD_PERP", "[]"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.GetCoinMarginedFuturesAggregatedTradesList(ctx, &CoinMarginedFuturesAggregatedTradesRequest{Symbol: testCoinMarginedFuturesPair, FromID: 1234, Limit: 5})
+	})
 	ensureTradablePairs(t)
 	_, endTime := getTime()
 	// Binance only serves the last 48 hours of aggregate trades, in windows shorter than an hour
@@ -1011,6 +1014,9 @@ func TestGetCoinMarginedFuturesHistoricalTrades(t *testing.T) {
 	_, err := e.GetCoinMarginedFuturesHistoricalTrades(t.Context(), currency.EMPTYPAIR, 0, 5)
 	require.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "GetCoinMarginedFuturesHistoricalTrades must reject an empty symbol")
 
+	testRequestFields(t, exactRequest{"GET dapi.test/dapi/v1/historicalTrades?fromId=1234&limit=5&symbol=BTCUSD_PERP", "[]"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.GetCoinMarginedFuturesHistoricalTrades(ctx, testCoinMarginedFuturesPair, 1234, 5)
+	})
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	ensureTradablePairs(t)
 	result, err := e.GetCoinMarginedFuturesHistoricalTrades(t.Context(), coinmTradablePair, 0, 5)
@@ -1596,6 +1602,9 @@ func TestCoinMarginedFuturesTradeHistory(t *testing.T) {
 	_, err = e.CoinMarginedFuturesTradeHistory(t.Context(), &CoinMarginedFuturesAccountTradeListRequest{Symbol: coinmTradablePair, StartTime: endTime, EndTime: startTime, Limit: 5})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "CoinMarginedFuturesTradeHistory must reject a start time after the end time")
 
+	testRequestFields(t, exactRequest{"signed GET dapi.test/dapi/v1/userTrades?fromId=1234&limit=5&orderId=678&symbol=BTCUSD_PERP", "[]"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.CoinMarginedFuturesTradeHistory(ctx, &CoinMarginedFuturesAccountTradeListRequest{Symbol: testCoinMarginedFuturesPair, OrderID: 678, FromID: 1234, Limit: 5})
+	})
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	// The endpoint also returns USDⓈ-M trades since the integration, which carry a quote quantity instead of a base one
 	for _, tc := range []struct {
@@ -1811,6 +1820,19 @@ func TestFuturesOrderParams(t *testing.T) {
 	_, err = e.futuresOrderParams(&CoinMarginedFuturesNewOrderRequest{Symbol: symbol, Side: "BUY"})
 	require.ErrorIs(t, err, order.ErrTypeIsInvalid, "futuresOrderParams must reject an empty order type")
 
+	for flag, req := range map[string]*CoinMarginedFuturesNewOrderRequest{
+		"closePosition": {ClosePosition: true},
+		"priceProtect":  {PriceProtect: true},
+		"reduceOnly":    {ReduceOnly: true},
+	} {
+		t.Run(flag+" alone", func(t *testing.T) {
+			t.Parallel()
+			req.Symbol, req.Side, req.OrderType = symbol, SideSell, "STOP_MARKET"
+			params, err := e.futuresOrderParams(req)
+			require.NoError(t, err, "futuresOrderParams must not error")
+			assert.Equal(t, url.Values{"symbol": {"BTCUSD_PERP"}, "side": {"SELL"}, "type": {"STOP_MARKET"}, flag: {"true"}}, params, "futuresOrderParams should send the flag in its own field")
+		})
+	}
 	params, err := e.futuresOrderParams(&CoinMarginedFuturesNewOrderRequest{
 		Symbol:                  symbol,
 		Side:                    "SELL",
@@ -3347,6 +3369,9 @@ func TestCoinMarginedFuturesModifyIsolatedPositionMargin(t *testing.T) {
 
 func TestCoinMarginedFuturesPositionsAutoDeleveragingEstimate(t *testing.T) {
 	t.Parallel()
+	testRequestFields(t, exactRequest{"signed GET dapi.test/dapi/v1/adlQuantile?symbol=BTCUSD_PERP", "[]"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.CoinMarginedFuturesPositionsAutoDeleveragingEstimate(ctx, testCoinMarginedFuturesPair)
+	})
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.CoinMarginedFuturesPositionsAutoDeleveragingEstimate(t.Context(), currency.EMPTYPAIR)
 	require.NoError(t, err, "CoinMarginedFuturesPositionsAutoDeleveragingEstimate must not error")
@@ -3375,6 +3400,9 @@ func TestCoinMarginedFuturesPositionsAutoDeleveragingEstimate(t *testing.T) {
 
 func TestCoinMarginedFuturesPositionsInfo(t *testing.T) {
 	t.Parallel()
+	testRequestFields(t, exactRequest{"signed GET dapi.test/dapi/v1/positionRisk?marginAsset=BTC&pair=BTCUSD", "[]"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.CoinMarginedFuturesPositionsInfo(ctx, currency.BTC, currency.NewCode("btcusd"))
+	})
 	t.Run("own request weight", func(t *testing.T) {
 		t.Parallel()
 		ex, sent := newCancelStepsExchange(t, []cancelStep{{http.MethodGet, "/dapi/v1/positionRisk", map[string]string{"pair": "BTCUSD"}, "[]"}})
@@ -3477,6 +3505,9 @@ func TestCoinMarginedFuturesForceOrders(t *testing.T) {
 	_, err = e.CoinMarginedFuturesForceOrders(t.Context(), &CoinMarginedFuturesForceOrdersRequest{AutoCloseType: "ADL", StartTime: endTime, EndTime: startTime})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "CoinMarginedFuturesForceOrders must reject a start time after the end time")
 
+	testRequestFields(t, exactRequest{"signed GET dapi.test/dapi/v1/forceOrders?autoCloseType=ADL&limit=5&symbol=BTCUSD_PERP", "[]"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.CoinMarginedFuturesForceOrders(ctx, &CoinMarginedFuturesForceOrdersRequest{Symbol: testCoinMarginedFuturesPair, AutoCloseType: "ADL", Limit: 5})
+	})
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.CoinMarginedFuturesForceOrders(t.Context(), &CoinMarginedFuturesForceOrdersRequest{AutoCloseType: "ADL", StartTime: startTime, EndTime: endTime})
 	require.NoError(t, err, "CoinMarginedFuturesForceOrders must not error")

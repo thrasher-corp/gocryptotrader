@@ -1,6 +1,7 @@
 package binance
 
 import (
+	"context"
 	"net/http"
 	"net/url"
 	"sync/atomic"
@@ -705,6 +706,9 @@ func TestGetAllCrossMarginPairs(t *testing.T) {
 
 func TestGetAllIsolatedMarginSymbols(t *testing.T) {
 	t.Parallel()
+	testRequestFields(t, exactRequest{"GET sapi.test/sapi/v1/margin/isolated/allPairs?symbol=BTCUSDT", "[]"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.GetAllIsolatedMarginSymbols(ctx, currency.NewBTCUSDT())
+	})
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAllIsolatedMarginSymbols(t.Context(), currency.EMPTYPAIR)
 	require.NoError(t, err, "GetAllIsolatedMarginSymbols must not error")
@@ -918,6 +922,9 @@ func TestGetForceLiquidationRecord(t *testing.T) {
 	_, err = e.GetForceLiquidationRecord(t.Context(), &ForceLiquidationRecordRequest{StartTime: endTime, EndTime: startTime})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetForceLiquidationRecord must reject a start after the end")
 
+	testRequestFields(t, exactRequest{"signed GET sapi.test/sapi/v1/margin/forceLiquidationRec?current=2&isolatedSymbol=BTCUSDT&size=12", "{}"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.GetForceLiquidationRecord(ctx, &ForceLiquidationRecordRequest{IsolatedSymbol: currency.NewBTCUSDT(), Current: 2, Size: 12})
+	})
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetForceLiquidationRecord(t.Context(), &ForceLiquidationRecordRequest{StartTime: startTime, EndTime: endTime, IsolatedSymbol: currency.NewBTCUSDT(), Size: 12})
 	require.NoError(t, err, "GetForceLiquidationRecord must not error")
@@ -1182,6 +1189,9 @@ func TestCancelMarginAccountOneCancelsTheOtherOrder(t *testing.T) {
 	_, err = e.CancelMarginAccountOneCancelsTheOtherOrder(t.Context(), &MarginOneCancelsTheOtherCancelRequest{Symbol: currency.NewBTCUSDT()})
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "CancelMarginAccountOneCancelsTheOtherOrder must reject a request naming no order list")
 
+	testRequestFields(t, exactRequest{"signed DELETE sapi.test/sapi/v1/margin/orderList?listClientOrderId=list-1&newClientOrderId=cancel-1&orderListId=678&symbol=BTCUSDT", "{}"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.CancelMarginAccountOneCancelsTheOtherOrder(ctx, &MarginOneCancelsTheOtherCancelRequest{Symbol: currency.NewBTCUSDT(), OrderListID: 678, ListClientOrderID: "list-1", NewClientOrderID: "cancel-1"})
+	})
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CancelMarginAccountOneCancelsTheOtherOrder(t.Context(), &MarginOneCancelsTheOtherCancelRequest{Symbol: currency.NewBTCUSDT(), IsIsolated: true, ListClientOrderID: "12345678"})
 	require.NoError(t, err, "CancelMarginAccountOneCancelsTheOtherOrder must not error")
@@ -1298,6 +1308,9 @@ func TestPostMarginAccountOrder(t *testing.T) {
 	_, err = e.PostMarginAccountOrder(t.Context(), req)
 	require.ErrorIs(t, err, order.ErrTypeIsInvalid, "PostMarginAccountOrder must reject an empty order type")
 
+	testRequestFields(t, exactRequest{"signed POST sapi.test/sapi/v1/margin/order?icebergQty=0.001&price=65000&quantity=0.01&side=SELL&symbol=BTCUSDT&timeInForce=GTC&trailingDelta=100&type=STOP_LOSS_LIMIT", "{}"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.PostMarginAccountOrder(ctx, &MarginAccountOrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideSell, OrderType: OrderTypeStopLossLimit, Quantity: 0.01, Price: 65000, IcebergQuantity: 0.001, TimeInForce: TimeInForceGoodTillCancel, TrailingDeltaInBasisPoints: 100})
+	})
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.PostMarginAccountOrder(t.Context(), &MarginAccountOrderRequest{
 		Symbol:                  currency.NewBTCUSDT(),
@@ -1357,6 +1370,9 @@ func TestCancelMarginAccountOrder(t *testing.T) {
 	_, err = e.CancelMarginAccountOrder(t.Context(), &MarginOrderCancelRequest{Symbol: currency.NewBTCUSDT()})
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "CancelMarginAccountOrder must reject a missing order ID")
 
+	testRequestFields(t, exactRequest{"signed DELETE sapi.test/sapi/v1/margin/order?newClientOrderId=cancel-1&orderId=678&origClientOrderId=order-1&symbol=BTCUSDT", "{}"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.CancelMarginAccountOrder(ctx, &MarginOrderCancelRequest{Symbol: currency.NewBTCUSDT(), OrderID: 678, OriginalClientOrderID: "order-1", NewClientOrderID: "cancel-1"})
+	})
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CancelMarginAccountOrder(t.Context(), &MarginOrderCancelRequest{Symbol: currency.NewBTCUSDT(), IsIsolated: true, OrderID: 12314234})
 	require.NoError(t, err, "CancelMarginAccountOrder must not error")
@@ -1406,6 +1422,13 @@ func TestNewMarginAccountOneCancelsTheOtherOrder(t *testing.T) {
 	_, err = e.NewMarginAccountOneCancelsTheOtherOrder(t.Context(), req)
 	require.ErrorIs(t, err, order.ErrInvalidTimeInForce, "NewMarginAccountOneCancelsTheOtherOrder must reject a stop limit price without a time in force")
 
+	testRequestFields(t, exactRequest{"signed POST sapi.test/sapi/v1/margin/order/oco?autoRepayAtCancel=false&limitClientOrderId=limit-1&limitIcebergQty=0.001&listClientOrderId=list-1&price=70000&quantity=0.01&selfTradePreventionMode=EXPIRE_MAKER&side=SELL&sideEffectType=MARGIN_BUY&stopClientOrderId=stop-1&stopIcebergQty=0.002&stopLimitPrice=59900&stopLimitTimeInForce=GTC&stopPrice=60000&symbol=BTCUSDT", "{}"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.NewMarginAccountOneCancelsTheOtherOrder(ctx, &MarginOneCancelsTheOtherOrderRequest{
+			Symbol: currency.NewBTCUSDT(), Side: SideSell, Quantity: 0.01, ListClientOrderID: "list-1", SideEffectType: SideEffectTypeMarginBuy, SelfTradePreventionMode: "EXPIRE_MAKER", AutoRepayAtCancel: new(bool),
+			LimitClientOrderID: "limit-1", Price: 70000, LimitIcebergQuantity: 0.001,
+			StopClientOrderID: "stop-1", StopPrice: 60000, StopLimitPrice: 59900, StopIcebergQuantity: 0.002, StopLimitTimeInForce: TimeInForceGoodTillCancel,
+		})
+	})
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.NewMarginAccountOneCancelsTheOtherOrder(t.Context(), &MarginOneCancelsTheOtherOrderRequest{
 		Symbol:               currency.NewBTCUSDT(),
@@ -1717,6 +1740,9 @@ func TestGetMarginAccountTradeList(t *testing.T) {
 	_, err = e.GetMarginAccountTradeList(t.Context(), &MarginAccountTradeListRequest{Symbol: currency.NewBTCUSDT(), StartTime: endTime, EndTime: startTime})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetMarginAccountTradeList must reject a start after the end")
 
+	testRequestFields(t, exactRequest{"signed GET sapi.test/sapi/v1/margin/myTrades?fromId=1234&limit=5&orderId=678&symbol=BTCUSDT", "[]"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.GetMarginAccountTradeList(ctx, &MarginAccountTradeListRequest{Symbol: currency.NewBTCUSDT(), OrderID: 678, FromID: 1234, Limit: 5})
+	})
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetMarginAccountTradeList(t.Context(), &MarginAccountTradeListRequest{Symbol: currency.NewBTCUSDT(), IsIsolated: true, StartTime: startTime, EndTime: endTime})
 	require.NoError(t, err, "GetMarginAccountTradeList must not error")
@@ -1802,6 +1828,9 @@ func TestGetMaxTransferOutAmount(t *testing.T) {
 	_, err := e.GetMaxTransferOutAmount(t.Context(), currency.EMPTYCODE, currency.EMPTYPAIR)
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "GetMaxTransferOutAmount must reject an empty asset")
 
+	testRequestFields(t, exactRequest{"signed GET sapi.test/sapi/v1/margin/maxTransferable?asset=ETH&isolatedSymbol=ETHUSDT", "{}"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.GetMaxTransferOutAmount(ctx, currency.ETH, currency.NewPair(currency.ETH, currency.USDT))
+	})
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetMaxTransferOutAmount(t.Context(), currency.ETH, currency.EMPTYPAIR)
 	require.NoError(t, err, "GetMaxTransferOutAmount must not error")
