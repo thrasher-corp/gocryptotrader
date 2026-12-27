@@ -371,12 +371,6 @@ func TestEarliestTime(t *testing.T) {
 	}
 }
 
-func BenchmarkMessageID(b *testing.B) {
-	for b.Loop() {
-		_ = e.MessageID()
-	}
-}
-
 func TestFetchOrderbook(t *testing.T) {
 	t.Parallel()
 
