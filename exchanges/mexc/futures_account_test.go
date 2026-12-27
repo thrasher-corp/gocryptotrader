@@ -661,6 +661,12 @@ func TestGetFuturesOpenPositions(t *testing.T) {
 	assert.Equal(t, exp, result, "GetFuturesOpenPositions should decode every field")
 }
 
+func TestFuturesPositionResponseOpeningPrice(t *testing.T) {
+	t.Parallel()
+	assert.Equal(t, 109777.463, (&FuturesPositionResponse{OpenAveragePrice: 109777.5, OpenAveragePriceExact: 109777.463}).openingPrice(), "the opening price in full precision should be preferred")
+	assert.Equal(t, 109777.5, (&FuturesPositionResponse{OpenAveragePrice: 109777.5}).openingPrice(), "the rounded opening price should be returned without one in full precision")
+}
+
 func TestFuturesPositionResponseUnrealisedPNL(t *testing.T) {
 	t.Parallel()
 	assert.Equal(t, 1.5, (&FuturesPositionResponse{UnrealisedPNL: 1.5, PushedUnrealisedPNL: 2}).unrealisedPNL(), "a REST reply's unrealised PNL should be preferred")
@@ -675,6 +681,9 @@ func TestGetFuturesFundingFees(t *testing.T) {
 		_, err := ex.GetFuturesFundingFees(ctx, &FuturesPositionsRequest{StartTime: start, EndTime: end})
 		return err
 	})
+	testFuturesFilters(t, (*Exchange).GetFuturesFundingFees,
+		&FuturesPositionsRequest{Symbol: futuresTradablePair, PositionID: "7", PositionType: FuturesPositionTypeShort, StartTime: requestFieldsStart, EndTime: requestFieldsEnd, PageNumber: 3, PageSize: 10},
+		"private/position/funding_records", "end_time=1793577600456&page_num=3&page_size=10&position_id=7&position_type=2&start_time=1793491200123&symbol=BTC_USDT")
 
 	t.Run("the venue's example", func(t *testing.T) {
 		t.Parallel()
@@ -1191,6 +1200,9 @@ func TestGetFuturesSubAccountLeverage(t *testing.T) {
 
 func TestChangeFuturesLeverage(t *testing.T) {
 	t.Parallel()
+	testRequestNames(t, &FuturesChangeLeverageRequest{
+		PositionID: 1, Leverage: 2, OpenType: 3, Symbol: "BTC_USDT", PositionType: 4, LeverageMode: 5, MarginSelected: new(true), LeverageSelected: new(false),
+	}, `{"positionId":1,"leverage":2,"openType":3,"symbol":"BTC_USDT","positionType":4,"leverageMode":5,"marginSelected":true,"leverageSelected":false}`)
 	t.Run("a venue refusal is returned", func(t *testing.T) {
 		t.Parallel()
 		assertFuturesRefusalReturned(t, func(ex *Exchange) error {

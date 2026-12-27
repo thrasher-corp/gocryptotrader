@@ -2,6 +2,7 @@ package mexc
 
 import (
 	"bytes"
+	"cmp"
 	"time"
 
 	"github.com/thrasher-corp/gocryptotrader/currency"
@@ -396,6 +397,12 @@ type FuturesSelfTradePreventionGroupResponse struct {
 type FuturesSelfTradePreventionGroupRequest struct {
 	ConfigName string   `json:"configName"`
 	Blacklist  []uint64 `json:"blacklist,omitempty"`
+}
+
+// openingPrice returns the position's average opening price, from MEXC's full-precision field unless that is zero or
+// left out
+func (p *FuturesPositionResponse) openingPrice() float64 {
+	return cmp.Or(p.OpenAveragePriceExact.Float64(), p.OpenAveragePrice)
 }
 
 // unrealisedPNL returns the position's unrealised PNL, which REST replies and websocket pushes carry in different

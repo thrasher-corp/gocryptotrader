@@ -148,6 +148,15 @@ func TestGetSymbols(t *testing.T) {
 		assert.True(t, symbol.QuoteAsset.Equal(currency.USDT), "QuoteAsset should decode as USDT")
 	})
 
+	t.Run("two symbols", func(t *testing.T) {
+		t.Parallel()
+		handler, requests := countRequests(spotHandler(t, spotRoute{method: http.MethodGet, path: "exchangeInfo", params: url.Values{"symbols": {"BTCUSDT,ETHUSDT"}}, public: true, reply: "{}"}))
+		ex := testExchangeFor(t, handler, liveUnavailable)
+		_, err := ex.GetSymbols(t.Context(), []string{"BTCUSDT", "ETHUSDT"})
+		require.NoError(t, err, "GetSymbols must ask for both symbols")
+		assert.EqualValues(t, 1, requests.Load(), "the request should be sent once")
+	})
+
 	btcUSDT := &SymbolDetail{
 		Symbol:                     "BTCUSDT",
 		Status:                     1,

@@ -251,6 +251,35 @@ func eachSideAndTypeAlone(pair currency.Pair) map[string]order.Cancel {
 	return cancellations
 }
 
+// eachNamingAnOrder returns cancellations naming an order by its ID, its client order ID or both, of the pair and of
+// every pair, alone and with other fields set, so that an ID check another field turns off fails a case
+func eachNamingAnOrder(pair currency.Pair) map[string]order.Cancel {
+	cancellations := make(map[string]order.Cancel)
+	add := func(name string, c order.Cancel) {
+		for ids, named := range map[string][2]string{
+			"order ID":          {"77", ""},
+			"lettered order ID": {"C02__728298455591530497024", ""}, // MEXC's spot IDs can have letters
+			"client order ID":   {"", "mine"},
+			"both IDs":          {"77", "mine"},
+		} {
+			c.OrderID, c.ClientOrderID = named[0], named[1]
+			c.Pair = pair
+			cancellations[ids+name] = c
+			c.Pair = currency.EMPTYPAIR
+			cancellations[ids+name+", no pair"] = c
+		}
+	}
+	add("", order.Cancel{})
+	add(", any side", order.Cancel{Side: order.AnySide})
+	add(", any type", order.Cancel{Type: order.AnyType})
+	add(" of a limit buy", order.Cancel{Side: order.Buy, Type: order.Limit})
+	add(" of a cash order", order.Cancel{MarginType: margin.NoMargin})
+	add(" of an isolated order", order.Cancel{MarginType: margin.Isolated, Side: order.AnySide, Type: order.AnyType})
+	add(" of a post-only order", order.Cancel{TimeInForce: order.PostOnly, Side: order.AnySide, Type: order.AnyType})
+	add(", other fields set", order.Cancel{Exchange: "MEXC", AccountID: "1", ClientID: "1", Side: order.AnySide, Type: order.AnyType})
+	return cancellations
+}
+
 // eachNarrowingMarginTypeOrTimeInForce returns cancellations naming a margin type or a time in force, of the pair and
 // of every pair: each bit of either alone, and a few mixed with one another or with other fields, so that a check of
 // only some of them, or one another field turns off, fails a case. Spot's cash margin type alone is left out, as it
@@ -281,9 +310,6 @@ func eachNarrowingMarginTypeOrTimeInForce(a asset.Item, pair currency.Pair) map[
 	otherFieldsSet := func(c order.Cancel) order.Cancel {
 		c.Exchange, c.AccountID, c.ClientID = "MEXC", "1", "1"
 		c.Side, c.Type = order.AnySide, order.AnyType
-		if a == asset.Spot { // On futures either ID has the cancellation refused by itself
-			c.OrderID, c.ClientOrderID = "42", "client-42"
-		}
 		return c
 	}
 	add("isolated, other fields set", otherFieldsSet(order.Cancel{MarginType: margin.Isolated}))
@@ -2216,6 +2242,31 @@ func testTimeOutOfRangeRefused(t *testing.T, call func(ctx context.Context, ex *
 			assert.ErrorIsf(t, err, tc.err, "the request should be refused for %s before it is sent", name)
 		})
 	}
+}
+
+// testRequestNames checks req marshals to exp. Its values are there to tell its fields apart, so they needn't make a
+// request MEXC would take
+func testRequestNames(t *testing.T, req any, exp string) {
+	t.Helper()
+	t.Run("field names", func(t *testing.T) {
+		t.Parallel()
+		got, err := json.Marshal(req)
+		require.NoError(t, err, "Marshal must not error")
+		assert.JSONEq(t, exp, string(got), "each field should be sent under its own name")
+	})
+}
+
+// testFuturesFilters checks call sends every filter of req, a list request, in the query given
+func testFuturesFilters[R, T any](t *testing.T, call func(*Exchange, context.Context, *R) ([]*T, error), req *R, path, query string) {
+	t.Helper()
+	t.Run("every filter", func(t *testing.T) {
+		t.Parallel()
+		handler, requests := countRequests(futuresHandler(t, futuresRoute{method: http.MethodGet, path: path, query: query, data: "[]"}))
+		ex := testExchangeFor(t, handler, liveUnavailable)
+		_, err := call(ex, t.Context(), req)
+		require.NoError(t, err, "the request must be answered")
+		assert.EqualValues(t, 1, requests.Load(), "the request should be sent once")
+	})
 }
 
 // testWindowBefore1970Refused checks that call, given a window that ends before 1970, is refused before it is sent

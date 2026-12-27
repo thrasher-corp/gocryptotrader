@@ -983,7 +983,7 @@ func (e *Exchange) processFuturesPosition(ctx context.Context, data []byte) erro
 		UnrealisedPNL:             decimal.MustFromFloat(p.unrealisedPNL()),
 		Status:                    status,
 		OpeningDate:               p.CreateTime.Time(),
-		OpeningPrice:              decimal.MustFromFloat(p.OpenAveragePrice),
+		OpeningPrice:              decimal.MustFromFloat(p.openingPrice()),
 		OpeningDirection:          direction,
 		LatestSize:                decimal.MustFromFloat(p.HoldVolume),
 		LatestDirection:           direction,

@@ -311,7 +311,7 @@ func (e *Exchange) storeFuturesContracts(contracts []*FuturesContractResponse) {
 	}
 	for _, c := range contracts {
 		if c != nil && c.Symbol != "" {
-			e.futuresContracts[c.Symbol] = c
+			e.futuresContracts[c.Symbol] = new(*c) // GetFuturesContracts' caller gets c, and may change it
 		}
 	}
 }

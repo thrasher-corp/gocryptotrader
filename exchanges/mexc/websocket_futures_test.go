@@ -1119,7 +1119,7 @@ func TestProcessFuturesPosition(t *testing.T) {
 		ex := newFuturesWebsocketTestExchange(t)
 		const frame = `{"channel":"push.personal.position","data":{"positionId":123456789,"symbol":"BTC_USDT","holdVol":11,` +
 			`"positionType":2,"openType":1,"state":3,"frozenVol":5,"closeVol":4,"holdAvgPrice":45001.5,` +
-			`"holdAvgPriceFullyScale":"45002.5","closeAvgPrice":45003.5,"openAvgPrice":45004.5,"openAvgPriceFullyScale":"45005.5",` +
+			`"holdAvgPriceFullyScale":"45002.5","closeAvgPrice":45003.5,"openAvgPrice":45004.5,"openAvgPriceFullyScale":"45005.503",` +
 			`"liquidatePrice":50006.5,"oim":2250.75,"im":2251.25,"adlLevel":6,"holdFee":0.375,"realised":-0.125,"leverage":25,` +
 			`"marginRatio":0.0625,"autoAddIm":true,"profitRatio":0.07,"newOpenAvgPrice":45007.5,"newCloseAvgPrice":45008.5,` +
 			`"closeProfitLoss":1.5,"fee":0.25,"totalFee":0.5,` +
@@ -1144,7 +1144,7 @@ func TestProcessFuturesPosition(t *testing.T) {
 			UnrealisedPNL:             decimal.MustFromFloat(99.5),
 			Status:                    order.Closed,
 			OpeningDate:               time.UnixMilli(1760942211000),
-			OpeningPrice:              decimal.MustFromFloat(45004.5),
+			OpeningPrice:              decimal.MustFromFloat(45005.503),
 			OpeningDirection:          order.Short,
 			LatestSize:                decimal.MustFromFloat(11),
 			LatestDirection:           order.Short,
@@ -1154,7 +1154,6 @@ func TestProcessFuturesPosition(t *testing.T) {
 	})
 }
 
-//nolint:tparallel // the cases share ex in order
 func TestWebsocketFuturesHandleData(t *testing.T) {
 	t.Parallel()
 	ex := newFuturesWebsocketTestExchange(t)
@@ -1191,6 +1190,25 @@ func TestWebsocketFuturesHandleData(t *testing.T) {
 	assert.ErrorIs(t, err, errFuturesWebsocketRejected, "a refusal no request waits for should be reported")
 	assert.Error(t, ex.WebsocketFuturesHandleData(t.Context(), nil, []byte(`{"channel":`)), "a malformed frame should be refused")
 	assert.ErrorIs(t, ex.WebsocketFuturesHandleData(t.Context(), nil, []byte(`null`)), proto.Error, "a frame neither a JSON object nor protobuf should be refused")
+
+	for name, tc := range map[string]struct{ channel, frame, field, changed string }{
+		"order with an unreadable amount filled": {subscription.MyOrdersChannel, futuresOrderFrame, `"dealVol":5`, `"dealVol":{}`},
+		"order on a symbol naming no pair":       {subscription.MyOrdersChannel, futuresOrderFrame, `"symbol":"BTC_USDT"`, `"symbol":"BTC"`},
+		"fill with an unreadable volume":         {subscription.MyTradesChannel, futuresFillFrame, `"vol":10`, `"vol":{}`},
+		"fill on a symbol naming no pair":        {subscription.MyTradesChannel, futuresFillFrame, `"symbol":"BTC_USDT"`, `"symbol":"BTC"`},
+		"balance with an unreadable amount":      {subscription.MyAccountChannel, futuresAssetFrame, `"availableBalance":9000.0`, `"availableBalance":{}`},
+		"position with an unreadable size":       {FuturesPositionsChannel, futuresPositionFrame, `"holdVol":10`, `"holdVol":{}`},
+		"position on a symbol naming no pair":    {FuturesPositionsChannel, futuresPositionFrame, `"symbol":"BTC_USDT"`, `"symbol":"BTC"`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			require.Contains(t, tc.frame, tc.field, "the frame must carry the field changed")
+			ex := newUnsentTestExchange(t)
+			subscribeFuturesPrivate(t, ex, tc.channel)
+			assert.Error(t, ex.WebsocketFuturesHandleData(t.Context(), nil, []byte(strings.Replace(tc.frame, tc.field, tc.changed, 1))), "the push should be refused")
+			requireNothingRelayed(t, ex)
+		})
+	}
 }
 
 func TestHandleFuturesMarketPush(t *testing.T) {

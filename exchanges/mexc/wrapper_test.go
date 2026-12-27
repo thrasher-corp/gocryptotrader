@@ -3001,6 +3001,39 @@ func TestSubmitFuturesOrder(t *testing.T) {
 		}
 	}
 
+	// An isolated opening order without leverage takes the account's for the side it opens
+	const accountLeverage = "private/position/leverage"
+	for _, tc := range []struct {
+		side     order.Side
+		leverage float64
+		body     string
+	}{
+		{order.Buy, 20, `{"symbol":"BTC_USDT","vol":1,"leverage":20,"side":1,"sideType":"buy","type":5,"openType":1,"positionMode":1,"stpMode":0}`},
+		{order.Sell, 10, `{"symbol":"BTC_USDT","vol":1,"leverage":10,"side":3,"sideType":"sell","type":5,"openType":1,"positionMode":1,"stpMode":0}`},
+	} {
+		t.Run("isolated market "+tc.side.String()+" at the account's leverage", func(t *testing.T) {
+			t.Parallel()
+			ex := testExchangeFor(t, futuresHandler(t,
+				futuresRoute{method: http.MethodGet, path: "private/position/position_mode", data: "1"},
+				futuresRoute{
+					method: http.MethodGet, path: accountLeverage, query: "symbol=BTC_USDT",
+					data: `[{"positionType":1,"openType":2,"leverage":5},{"positionType":2,"openType":2,"leverage":5},{"positionType":1,"openType":1,"leverage":20},{"positionType":2,"openType":1,"leverage":10}]`,
+				},
+				futuresRoute{method: http.MethodPost, path: "private/order/create", body: tc.body, data: placed},
+			), liveUnavailable)
+			s := order.Submit{Side: tc.side, Type: order.Market}
+			resp, err := submit(ex, s)
+			require.NoError(t, err, "submitFuturesOrder must not error")
+			assert.Equal(t, placedAs(ex, s, margin.Isolated, tc.leverage), resp, "the order should be placed at its side's leverage")
+		})
+	}
+	t.Run("account's leverage refused", func(t *testing.T) {
+		t.Parallel()
+		ex := testExchangeFor(t, refuse(accountLeverage, futuresHandler(t, futuresRoute{method: http.MethodGet, path: "private/position/position_mode", data: "1"})), liveUnavailable)
+		_, err := submit(ex, order.Submit{Side: order.Sell, Type: order.Market})
+		assert.ErrorIs(t, err, errFuturesRequestFailed, "the refusal should be returned")
+	})
+
 	// A reducing order reads the account's position mode once, then the position it closes. On a hedge account its body
 	// is the one listed with positionMode 1; on a one-way account it carries positionMode 2 and reduceOnly
 	position := func(id, positionType, openType string) string {
@@ -3864,28 +3897,28 @@ func TestGetOrderHistory(t *testing.T) {
 	})
 
 	// MEXC lists an order for 7 days only, so orders on a full page can be gone by the time its windows are read
-	t.Run("orders only a full page lists returned after the windows', as listed", func(t *testing.T) {
-		t.Parallel()
-		start := time.UnixMilli(1793491200000)
-		end := start.Add(8 * time.Second)
-		v := &allOrdersVenue{t: t, placed: placedFrom(start, append(offsetsUpTo(1000), 7999)...), startIncluded: true, endIncluded: true, listedUntil: map[int]int{1: 1, 2: 1}}
-		ex := newPrivateTestExchange(t, v.serve)
-		pairFormat, err := ex.GetPairFormat(asset.Spot, true)
-		require.NoError(t, err, "GetPairFormat must not error")
-		v.symbol = spotTradablePair.Format(pairFormat).String()
-		orders, err := ex.GetOrderHistory(t.Context(), &order.MultiOrderRequest{
-			AssetType: asset.Spot, Pairs: currency.Pairs{spotTradablePair}, Side: order.AnySide, Type: order.AnyType, StartTime: start, EndTime: end,
+	for name, newestFirst := range map[string]bool{"oldest first": false, "newest first": true} {
+		t.Run("orders only a full page lists returned in the place it lists them, "+name, func(t *testing.T) {
+			t.Parallel()
+			start := time.UnixMilli(1793491200000)
+			end := start.Add(8 * time.Second)
+			v := &allOrdersVenue{t: t, placed: placedFrom(start, append(offsetsUpTo(1000), 7999)...), newestFirst: newestFirst, startIncluded: true, endIncluded: true, listedUntil: map[int]int{1: 1, 2: 1}}
+			ex := newPrivateTestExchange(t, v.serve)
+			pairFormat, err := ex.GetPairFormat(asset.Spot, true)
+			require.NoError(t, err, "GetPairFormat must not error")
+			v.symbol = spotTradablePair.Format(pairFormat).String()
+			orders, err := ex.GetOrderHistory(t.Context(), &order.MultiOrderRequest{
+				AssetType: asset.Spot, Pairs: currency.Pairs{spotTradablePair}, Side: order.AnySide, Type: order.AnyType, StartTime: start, EndTime: end,
+			})
+			require.NoError(t, err, "GetOrderHistory must not error")
+			want := v.placedOrders(ex.Name, v.within(start.UnixMilli(), end.UnixMilli()))
+			slices.SortFunc(want, func(a, b order.Detail) int { return a.Date.Compare(b.Date) })
+			if newestFirst {
+				slices.Reverse(want)
+			}
+			requireDetails(t, want, orders)
 		})
-		require.NoError(t, err, "GetOrderHistory must not error")
-		ids := v.within(start.UnixMilli(), end.UnixMilli())
-		want := v.placedOrders(ex.Name, ids)
-		listed := func(id string) order.Detail { return want[slices.Index(ids, id)] }
-		wantListed := []order.Detail{listed("o0")}
-		for i := 3; i <= 1000; i++ {
-			wantListed = append(wantListed, listed("o"+strconv.Itoa(i)))
-		}
-		requireDetails(t, append(wantListed, listed("o1"), listed("o2")), orders)
-	})
+	}
 
 	// Pairs sharing a base or a quote, each listing an order with the same ID
 	t.Run("spot pairs listing the same order ID", func(t *testing.T) {
@@ -4237,7 +4270,7 @@ func TestGetOrderHistory(t *testing.T) {
 }
 
 // orderRevision is the state an order is listed in. The order is priced 1, so its quantity executed is also the quote
-// spent
+// spent. One without an update time is listed with none, as MEXC can list an open order
 type orderRevision struct {
 	status, executed string
 	updated          int64
@@ -4353,13 +4386,17 @@ func (v *allOrdersVenue) serve(w http.ResponseWriter, r *http.Request) {
 			if revisions := v.revisions[i]; len(revisions) != 0 {
 				state = revisions[min(nth, len(revisions))-1]
 			}
+			updated := "null"
+			if state.updated != 0 {
+				updated = strconv.FormatInt(state.updated, 10)
+			}
 			orderID := `"orderId":"o` + strconv.Itoa(i) + `",`
 			if v.unnamed[i] {
 				orderID = ""
 			}
 			page = append(page, `{"symbol":"`+v.symbol+`",`+orderID+`"price":"1","origQty":"1","executedQty":"`+state.executed+`",`+
 				`"cummulativeQuoteQty":"`+state.executed+`","type":"`+orderType+`","side":"BUY","status":"`+state.status+`",`+
-				`"time":`+strconv.FormatInt(at, 10)+`,"updateTime":`+strconv.FormatInt(state.updated, 10)+`}`)
+				`"time":`+strconv.FormatInt(at, 10)+`,"updateTime":`+updated+`}`)
 		}
 	}
 	_, _ = w.Write([]byte("[" + strings.Join(page, ",") + "]"))
@@ -4441,7 +4478,7 @@ func TestSpotOrderHistory(t *testing.T) {
 		pair := spotTradablePair.Format(pairFormat)
 		v.symbol = pair.String()
 		var details []order.Detail
-		err = ex.spotOrderHistory(t.Context(), pair, from, to, make(common.Seen[string]), &details)
+		err = ex.spotOrderHistory(t.Context(), pair, from, to, &details)
 		return ex, details, err
 	}
 	byOrderID := func(a, b order.Detail) int { return strings.Compare(a.OrderID, b.OrderID) }
@@ -4450,6 +4487,14 @@ func TestSpotOrderHistory(t *testing.T) {
 		ex, details, err := readAsListed(t, v, from, to)
 		slices.SortFunc(details, byOrderID)
 		return ex, details, err
+	}
+	// revise changes an order's details to those of a revision, which has an average price only once something is filled
+	revise := func(d *order.Detail, status order.Status, executed float64, updated int64) {
+		d.Status, d.LastUpdated = status, time.UnixMilli(updated)
+		d.ExecutedAmount, d.RemainingAmount, d.QuoteAmount, d.Cost = executed, d.Amount-executed, executed, executed
+		if executed > 0 {
+			d.AverageExecutedPrice = 1
+		}
 	}
 	requireDistinctWindows := func(t *testing.T, windows [][2]int64) {
 		t.Helper()
@@ -4588,7 +4633,7 @@ func TestSpotOrderHistory(t *testing.T) {
 			t.Parallel()
 			ex := newPrivateTestExchange(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(tc.reply)) })
 			var details []order.Detail
-			err := ex.spotOrderHistory(t.Context(), spotTradablePair, start, end, make(common.Seen[string]), &details)
+			err := ex.spotOrderHistory(t.Context(), spotTradablePair, start, end, &details)
 			require.ErrorIs(t, err, errOrderIDMissing, "spotOrderHistory must refuse an order without an ID")
 			assert.Empty(t, details, "no order should be read")
 		})
@@ -4613,33 +4658,80 @@ func TestSpotOrderHistory(t *testing.T) {
 		v.requireOrdersRead(t, ex.Name, v.within(math.MinInt64, math.MaxInt64), details)
 	})
 
-	// An order at the millisecond both windows take is listed by each, and can change between the two reads
-	t.Run("an order listed by both windows keeps its first read", func(t *testing.T) {
+	// An order at the millisecond both windows take is listed by each, and can change between the reads
+	t.Run("an order both windows list", func(t *testing.T) {
 		t.Parallel()
 		middle := start.UnixMilli() + (end.UnixMilli()-start.UnixMilli())/2
-		placed := append(placedFrom(start, offsetsUpTo(500)...), middle)
-		// After the page is listed, the order fills in part, and after the earlier window is listed, in full
-		v := &allOrdersVenue{
-			placed:        append(placed, placedFrom(time.UnixMilli(middle+2), offsetsUpTo(499)...)...),
-			startIncluded: true,
-			endIncluded:   true,
-			revisions: map[int][]orderRevision{500: {
+		for _, tc := range []struct {
+			name string
+			// revisions holds the order as the page lists it, then its earlier window, then its later one
+			revisions []orderRevision
+			status    order.Status
+			executed  float64
+			updated   int64
+		}{
+			{"fills in part, then in full", []orderRevision{
 				{status: "NEW", executed: "0", updated: middle},
 				{status: "PARTIALLY_FILLED", executed: "0.5", updated: middle + 600},
 				{status: "FILLED", executed: "1", updated: middle + 700},
-			}},
+			}, order.Filled, 1, middle + 700},
+			{"fills in part twice, without an update time", []orderRevision{
+				{status: "NEW", executed: "0"}, {status: "PARTIALLY_FILLED", executed: "0.25"}, {status: "PARTIALLY_FILLED", executed: "0.5"},
+			}, order.PartiallyFilled, 0.5, middle},
+			{"fills in part twice, without the update time it had", []orderRevision{
+				{status: "NEW", executed: "0", updated: middle}, {status: "PARTIALLY_FILLED", executed: "0.25"}, {status: "PARTIALLY_FILLED", executed: "0.5"},
+			}, order.PartiallyFilled, 0.5, middle},
+			{"is filled in the read with the earliest update time", []orderRevision{
+				{status: "PARTIALLY_FILLED", executed: "0.25", updated: middle + 700},
+				{status: "FILLED", executed: "1", updated: middle + 600},
+				{status: "PARTIALLY_FILLED", executed: "0.5", updated: middle + 700},
+			}, order.Filled, 1, middle + 600},
+			{"is cancelled with nothing filled", []orderRevision{
+				{status: "NEW", executed: "0"}, {status: "NEW", executed: "0"}, {status: "CANCELED", executed: "0", updated: middle + 700},
+			}, order.Cancelled, 0, middle + 700},
+			{"is cancelled with no more filled", []orderRevision{
+				{status: "PARTIALLY_FILLED", executed: "0.5"}, {status: "PARTIALLY_FILLED", executed: "0.5"}, {status: "PARTIALLY_CANCELED", executed: "0.5", updated: middle + 700},
+			}, order.PartiallyCancelled, 0.5, middle + 700},
+			{"is cancelled within a millisecond of a fill", []orderRevision{
+				{status: "NEW", executed: "0", updated: middle},
+				{status: "PARTIALLY_FILLED", executed: "0.5", updated: middle + 600},
+				{status: "PARTIALLY_CANCELED", executed: "0.5", updated: middle + 600},
+			}, order.PartiallyCancelled, 0.5, middle + 600},
+			{"is cancelled, without an update time", []orderRevision{
+				{status: "NEW", executed: "0"}, {status: "PARTIALLY_FILLED", executed: "0.5"}, {status: "PARTIALLY_CANCELED", executed: "0.5"},
+			}, order.PartiallyCancelled, 0.5, middle},
+			{"is read twice more as it was before it filled", []orderRevision{
+				{status: "FILLED", executed: "1", updated: middle + 700}, {status: "PARTIALLY_FILLED", executed: "0.5", updated: middle + 600}, {status: "PARTIALLY_FILLED", executed: "0.5"},
+			}, order.Filled, 1, middle + 700},
+			{"is read last as it was earlier in the same millisecond", []orderRevision{
+				{status: "NEW", executed: "0"}, {status: "FILLED", executed: "1", updated: middle + 600}, {status: "PARTIALLY_FILLED", executed: "0.5", updated: middle + 600},
+			}, order.Filled, 1, middle + 600},
+			{"fills twice in a millisecond, read last as it was between the fills", []orderRevision{
+				{status: "NEW", executed: "0"}, {status: "PARTIALLY_FILLED", executed: "0.5", updated: middle + 600}, {status: "PARTIALLY_FILLED", executed: "0.25", updated: middle + 600},
+			}, order.PartiallyFilled, 0.5, middle + 600},
+			{"is read twice more as it was before it was cancelled", []orderRevision{
+				{status: "PARTIALLY_CANCELED", executed: "0.5", updated: middle + 700}, {status: "PARTIALLY_FILLED", executed: "0.5", updated: middle + 600}, {status: "PARTIALLY_FILLED", executed: "0.5"},
+			}, order.PartiallyCancelled, 0.5, middle + 700},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				placed := append(placedFrom(start, offsetsUpTo(500)...), middle)
+				v := &allOrdersVenue{
+					placed:        append(placed, placedFrom(time.UnixMilli(middle+2), offsetsUpTo(499)...)...),
+					startIncluded: true,
+					endIncluded:   true,
+					revisions:     map[int][]orderRevision{500: tc.revisions},
+				}
+				ex, details, err := read(t, v, start, end)
+				require.NoError(t, err, "spotOrderHistory must not error")
+				assert.Equal(t, [][2]int64{{start.UnixMilli(), end.UnixMilli()}, {start.UnixMilli(), middle + 1}, {middle, end.UnixMilli()}}, v.asked(),
+					"the page should be asked for, then its earlier window and its later one")
+				ids := v.within(start.UnixMilli(), end.UnixMilli())
+				want := v.placedOrders(ex.Name, ids)
+				revise(&want[slices.Index(ids, "o500")], tc.status, tc.executed, tc.updated)
+				requireDetails(t, want, details)
+			})
 		}
-		ex, details, err := read(t, v, start, end)
-		require.NoError(t, err, "spotOrderHistory must not error")
-		assert.Equal(t, [][2]int64{{start.UnixMilli(), end.UnixMilli()}, {start.UnixMilli(), middle + 1}, {middle, end.UnixMilli()}}, v.asked(),
-			"the page should be asked for, then its earlier window and its later one")
-		ids := v.within(start.UnixMilli(), end.UnixMilli())
-		want := v.placedOrders(ex.Name, ids)
-		partlyFilled := &want[slices.Index(ids, "o500")]
-		partlyFilled.Status, partlyFilled.LastUpdated = order.PartiallyFilled, time.UnixMilli(middle+600)
-		partlyFilled.ExecutedAmount, partlyFilled.RemainingAmount, partlyFilled.AverageExecutedPrice = 0.5, 0.5, 1
-		partlyFilled.QuoteAmount, partlyFilled.Cost = 0.5, 0.5
-		requireDetails(t, want, details)
 	})
 
 	// MEXC lists an order for 7 days only, so an order on a full page can be gone by the time the page's windows are read
@@ -4650,9 +4742,7 @@ func TestSpotOrderHistory(t *testing.T) {
 		for _, ordering := range []struct {
 			name        string
 			newestFirst bool
-			// last holds the orders only the page lists, as they should end the details
-			last []string
-		}{{"oldest first", false, []string{"o1", "o2"}}, {"newest first", true, []string{"o2", "o1"}}} {
+		}{{"oldest first", false}, {"newest first", true}} {
 			t.Run("is kept as the page read it, "+ordering.name, func(t *testing.T) {
 				t.Parallel()
 				v := &allOrdersVenue{
@@ -4662,8 +4752,15 @@ func TestSpotOrderHistory(t *testing.T) {
 				ex, details, err := readAsListed(t, v, start, end)
 				require.NoError(t, err, "spotOrderHistory must not error")
 				assert.Equal(t, asked, v.asked(), "the page should be asked for, then its earlier window and its later one")
-				require.GreaterOrEqual(t, len(details), len(ordering.last), "the orders only the page lists must be read")
-				assert.Equal(t, ordering.last, orderIDs(details[len(details)-len(ordering.last):]), "the orders only the page lists should follow the windows', as the page lists them")
+				// The page lists every order but the last, which one of its windows adds
+				want := make([]string, len(v.placed))
+				for i := range want {
+					want[i] = "o" + strconv.Itoa(i)
+				}
+				if ordering.newestFirst {
+					slices.Reverse(want)
+				}
+				require.Equal(t, want, orderIDs(details), "each order must be in the place it was first read")
 				slices.SortFunc(details, byOrderID)
 				v.requireOrdersRead(t, ex.Name, v.within(start.UnixMilli(), end.UnixMilli()), details)
 			})
@@ -4696,7 +4793,7 @@ func TestSpotOrderHistory(t *testing.T) {
 	// than the page it splits. Of the orders no window of fewer than 1,000 orders lists, one is listed only by the first
 	// page, one only by the earlier window, one only by the later window's earlier window, and one by the first page
 	// and the later window, filled in part by the later window's read
-	t.Run("orders only full pages list follow the windows', each page's once both its windows are read", func(t *testing.T) {
+	t.Run("orders only full pages list are kept, each in the place it was first read", func(t *testing.T) {
 		t.Parallel()
 		ms := start.UnixMilli()
 		var offsets []int64
@@ -4730,32 +4827,26 @@ func TestSpotOrderHistory(t *testing.T) {
 			{ms + 5000, ms + 6001},
 			{ms + 6000, ms + 8000},
 		}, v.asked(), "each full page should be asked for, then its earlier window and its later one")
-		newestFirst := func(from, to, unlisted int) []string {
+		newestFirst := func(from, to int) []string {
 			var ids []string
 			for i := to; i >= from; i-- {
-				if i != unlisted {
-					ids = append(ids, "o"+strconv.Itoa(i))
-				}
+				ids = append(ids, "o"+strconv.Itoa(i))
 			}
 			return ids
 		}
-		want := slices.Concat(newestFirst(0, 599, earlierOnly), newestFirst(600, 1049, -1), newestFirst(1050, 1649, laterEarlierOnly),
-			newestFirst(1650, 2099, firstPageOnly), newestFirst(2100, 2109, firstAndLater), []string{
-				"o" + strconv.Itoa(earlierOnly), "o" + strconv.Itoa(laterEarlierOnly), "o" + strconv.Itoa(firstAndLater), "o" + strconv.Itoa(firstPageOnly),
-			})
-		require.Equal(t, want, orderIDs(details), "each window's orders must be read as listed, then each full page's others as it finished")
+		// The first page is the first to list the newest 1,000 orders, the earlier window and its own windows the oldest
+		// 1,050, and the later window and its own windows the 60 between them
+		want := slices.Concat(newestFirst(1110, 2109), newestFirst(0, 1049), newestFirst(1050, 1109))
+		require.Equal(t, want, orderIDs(details), "each order must be in the place it was first read")
 		slices.SortFunc(details, byOrderID)
 		ids := v.within(ms, ms+8000)
 		wantDetails := v.placedOrders(ex.Name, ids)
-		partlyFilled := &wantDetails[slices.Index(ids, "o"+strconv.Itoa(firstAndLater))]
-		partlyFilled.Status, partlyFilled.LastUpdated = order.PartiallyFilled, time.UnixMilli(ms+7500)
-		partlyFilled.ExecutedAmount, partlyFilled.RemainingAmount, partlyFilled.AverageExecutedPrice = 0.5, 0.5, 1
-		partlyFilled.QuoteAmount, partlyFilled.Cost = 0.5, 0.5
+		revise(&wantDetails[slices.Index(ids, "o"+strconv.Itoa(firstAndLater))], order.PartiallyFilled, 0.5, ms+7500)
 		requireDetails(t, wantDetails, details)
 	})
 
 	// The earlier window is a full page too, listing newest first an order at the middle which its own windows leave out
-	// and the later window then lists updated, so a full page's orders wait for every window rather than for its own
+	// and the later window then lists updated
 	t.Run("an order a later window lists keeps that read over an earlier full page's", func(t *testing.T) {
 		t.Parallel()
 		middle := start.UnixMilli() + (end.UnixMilli()-start.UnixMilli())/2
@@ -4788,15 +4879,12 @@ func TestSpotOrderHistory(t *testing.T) {
 		}, v.asked(), "each full page should be asked for, then its earlier window and its later one")
 		ids := v.within(start.UnixMilli(), end.UnixMilli())
 		want := v.placedOrders(ex.Name, ids)
-		filled := &want[slices.Index(ids, "o"+strconv.Itoa(updated))]
-		filled.Status, filled.LastUpdated = order.Filled, time.UnixMilli(middle+700)
-		filled.ExecutedAmount, filled.RemainingAmount, filled.AverageExecutedPrice = 1, 0, 1
-		filled.QuoteAmount, filled.Cost = 1, 1
+		revise(&want[slices.Index(ids, "o"+strconv.Itoa(updated))], order.Filled, 1, middle+700)
 		requireDetails(t, want, details)
 	})
 
 	testWindowBefore1970Refused(t, asset.Spot.String(), func(ctx context.Context, ex *Exchange, start, end time.Time) error {
-		return ex.spotOrderHistory(ctx, spotTradablePair, start, end, make(common.Seen[string]), new([]order.Detail))
+		return ex.spotOrderHistory(ctx, spotTradablePair, start, end, new([]order.Detail))
 	})
 }
 
@@ -4877,6 +4965,25 @@ func TestSetLeverage(t *testing.T) {
 		data:   `[` + strings.Replace(futuresOpenPositionReply, `"positionId":1109973831`, `"positionId":0`, 1) + `]`,
 	}), liveUnavailable)
 	assert.ErrorIs(t, ex.SetLeverage(t.Context(), asset.Futures, futuresTradablePair, margin.Isolated, 5, order.Buy), errInvalidFuturesID, "a position without an ID should not be guessed")
+
+	t.Run("positions refused", func(t *testing.T) {
+		t.Parallel()
+		assertFuturesRefusalReturned(t, func(ex *Exchange) error {
+			return ex.SetLeverage(t.Context(), asset.Futures, futuresTradablePair, margin.Isolated, 5, order.Buy)
+		})
+	})
+	t.Run("change refused", func(t *testing.T) {
+		t.Parallel()
+		ex := testExchangeFor(t, futuresHandler(t,
+			futuresRoute{method: http.MethodGet, path: "private/position/open_positions", query: "symbol=BTC_USDT", data: "[]"},
+			futuresRoute{
+				method: http.MethodPost, path: "private/position/change_leverage", body: `{"leverage":5,"openType":1,"symbol":"BTC_USDT","positionType":1}`,
+				envelope: `"success":false,"code":510,"message":"Requests are too frequent, please try again later"`,
+			},
+		), liveUnavailable)
+		err := ex.SetLeverage(t.Context(), asset.Futures, futuresTradablePair, margin.Isolated, 5, order.UnknownSide)
+		assert.ErrorIs(t, err, errFuturesRequestFailed, "the refusal of the long side's change should be returned, and the short side's not sent")
+	})
 }
 
 func TestGetLeverage(t *testing.T) {
@@ -4925,6 +5032,27 @@ func TestGetLeverage(t *testing.T) {
 	}
 	_, err = ex.GetLeverage(t.Context(), asset.Futures, futuresTradablePair, margin.Isolated, order.UnknownSide)
 	assert.ErrorIs(t, err, errInvalidLeverage, "sides of different leverage should need a side named")
+
+	t.Run("any side", func(t *testing.T) {
+		t.Parallel()
+		_, err := newUnsentTestExchange(t).GetLeverage(t.Context(), asset.Futures, futuresTradablePair, margin.Isolated, order.AnySide)
+		assert.ErrorIs(t, err, order.ErrSideIsInvalid, "a side naming no direction should be refused")
+	})
+	t.Run("refused", func(t *testing.T) {
+		t.Parallel()
+		assertFuturesRefusalReturned(t, func(ex *Exchange) error {
+			_, err := ex.GetLeverage(t.Context(), asset.Futures, futuresTradablePair, margin.Isolated, order.Buy)
+			return err
+		})
+	})
+	t.Run("no leverage listed for the side", func(t *testing.T) {
+		t.Parallel()
+		ex := testExchangeFor(t, futuresHandler(t, futuresRoute{
+			method: http.MethodGet, path: "private/position/leverage", query: "symbol=BTC_USDT", data: `[{"positionType":1,"openType":1,"leverage":20}]`,
+		}), liveUnavailable)
+		_, err := ex.GetLeverage(t.Context(), asset.Futures, futuresTradablePair, margin.Isolated, order.Sell)
+		assert.ErrorIs(t, err, errInvalidLeverage, "a side the venue lists no leverage for should be refused")
+	})
 }
 
 func TestGetFuturesPositionSummary(t *testing.T) {
@@ -5071,14 +5199,15 @@ func TestGetFuturesPositionSummary(t *testing.T) {
 	for _, tc := range []struct {
 		name, symbol, position, fairPrice string
 		pair                              currency.Pair
-		value                             float64
+		value, openPrice                  float64
 		err                               error
 	}{
 		{name: "BTC_USDT value too large", symbol: "BTC_USDT", pair: futuresTradablePair, position: strings.Replace(held, `"holdVol":5,`, `"holdVol":20000,`, 1), fairPrice: "1e308", err: errPositionValueOverflow},
 		{name: "BTC_USD value too large", symbol: "BTC_USD", pair: futuresInversePair, position: inverseHeld, fairPrice: "1e-308", err: errPositionValueOverflow},
 		{name: "BTC_USD value too far below zero", symbol: "BTC_USD", pair: futuresInversePair, position: strings.Replace(inverseHeld, `"holdVol":5,`, `"holdVol":-5,`, 1), fairPrice: "1e-308", err: errPositionValueOverflow},
-		{name: "BTC_USD price and value of many digits", symbol: "BTC_USD", pair: futuresInversePair, position: inverseHeld, fairPrice: "44761.4375", value: 0.011170329371124419},
-		{name: "BTC_USDT value of all contracts held", symbol: "BTC_USDT", pair: futuresTradablePair, position: strings.Replace(held, `"holdVol":5,`, `"holdVol":5,"frozenVol":2,"closeVol":2,`, 1), fairPrice: "110000", value: 55},
+		{name: "BTC_USD price and value of many digits", symbol: "BTC_USD", pair: futuresInversePair, position: inverseHeld, fairPrice: "44761.4375", value: 0.011170329371124419, openPrice: 50000},
+		{name: "BTC_USDT value of all contracts held", symbol: "BTC_USDT", pair: futuresTradablePair, position: strings.Replace(held, `"holdVol":5,`, `"holdVol":5,"frozenVol":2,"closeVol":2,`, 1), fairPrice: "110000", value: 55, openPrice: 109777.5},
+		{name: "BTC_USDT opening price in full precision", symbol: "BTC_USDT", pair: futuresTradablePair, position: strings.Replace(held, `"holdAvgPrice":109777.5,`, `"holdAvgPrice":109780,"openAvgPriceFullyScale":"109777.463",`, 1), fairPrice: "110000", value: 55, openPrice: 109777.463},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -5099,6 +5228,7 @@ func TestGetFuturesPositionSummary(t *testing.T) {
 				return
 			}
 			assert.Equal(t, decimal.MustFromFloat(tc.value), summary.NotionalSize, "the position's value should not be rounded")
+			assert.Equal(t, decimal.MustFromFloat(tc.openPrice), summary.AverageOpenPrice, "the opening price should be the one in full precision, unless that is left out or zero")
 		})
 	}
 
@@ -5318,6 +5448,8 @@ func TestChangePositionMargin(t *testing.T) {
 		"both open, no side":   {newMargin: 30, position: bothSides, err: order.ErrSideIsInvalid},
 		"both open, any side":  {newMargin: 30, marginSide: "any", position: bothSides, err: order.ErrSideIsInvalid},
 		"position without id":  {newMargin: 30, position: strings.Replace(futuresOpenPositionReply, `"positionId":1109973831`, `"positionId":0`, 1), err: errInvalidFuturesID},
+		"cross position":       {newMargin: 30, position: strings.Replace(futuresOpenPositionReply, `"openType":1`, `"openType":2`, 1), err: futures.ErrNoPositionsFound},
+		"null position":        {newMargin: 30, position: "null," + futuresOpenPositionReply, body: add, allocated: 30},
 		"positions refused":    {newMargin: 30, refusals: map[string]string{"private/position/open_positions": notLoggedIn}, err: errFuturesRequestFailed},
 		"change refused": {
 			newMargin: 30, position: futuresOpenPositionReply, body: add,
@@ -7827,6 +7959,14 @@ func TestUpdateAccountBalances(t *testing.T) {
 		assert.Equal(t, exp, result, "the futures balances should be mapped")
 	})
 
+	t.Run("futures refused", func(t *testing.T) {
+		t.Parallel()
+		assertFuturesRefusalReturned(t, func(ex *Exchange) error {
+			_, err := ex.UpdateAccountBalances(t.Context(), asset.Futures)
+			return err
+		})
+	})
+
 	t.Run("futures debt reported as borrowed", func(t *testing.T) {
 		t.Parallel()
 		owing := futuresHandler(t, futuresRoute{
@@ -8747,6 +8887,65 @@ func TestGetActiveOrders(t *testing.T) {
 					require.NoErrorf(t, err, "GetActiveOrders call %d must not error", call)
 					requireDetails(t, tc.exp, orders)
 				}
+			})
+		}
+	})
+	// Each page starts twenty orders before the end of the one before it, so the first two list order 5099 and the last
+	// two 5159. Each version of an order has a price of its own
+	t.Run("a futures order on two pages", func(t *testing.T) {
+		t.Parallel()
+		type state struct {
+			version, volume, filled int
+			updated                 int64
+		}
+		for name, tc := range map[string]struct {
+			first, second state
+			expSecond     bool
+		}{
+			"fills in part between them":        {first: state{version: 1, updated: 1, volume: 5}, second: state{version: 2, updated: 2, volume: 5, filled: 2}, expSecond: true},
+			"is amended between them":           {first: state{version: 2, updated: 1, volume: 5, filled: 1}, second: state{version: 3, updated: 2, volume: 4, filled: 1}, expSecond: true},
+			"is repriced twice, timed earlier":  {first: state{version: 1, updated: 2, volume: 5}, second: state{version: 3, updated: 1, volume: 5}, expSecond: true},
+			"changes within a millisecond":      {first: state{version: 2, updated: 1, volume: 5, filled: 1}, second: state{version: 3, updated: 1, volume: 5, filled: 2}, expSecond: true},
+			"changes without a new version":     {first: state{version: 1, updated: 1, volume: 5, filled: 1}, second: state{version: 1, updated: 2, volume: 5, filled: 2}, expSecond: true},
+			"changes at version zero":           {first: state{updated: 1, volume: 5, filled: 1}, second: state{updated: 2, volume: 5, filled: 2}, expSecond: true},
+			"is older by version on the second": {first: state{version: 3, updated: 2, volume: 5, filled: 2}, second: state{version: 2, updated: 3, volume: 5, filled: 1}},
+			"is older by time on the second":    {first: state{version: 3, updated: 2, volume: 5, filled: 2}, second: state{version: 3, updated: 1, volume: 5, filled: 1}},
+		} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				listed := func(id int, s state) string {
+					return fmt.Sprintf(`[{"orderId":"%d","symbol":"BTC_USDT","price":%d,"side":1,"category":1,"orderType":1,"openType":2,"state":2,"feeCurrency":"USDT","createTime":1758000000000,`+
+						`"version":%d,"updateTime":%d,"vol":%d,"dealVol":%d,"dealAvgPrice":%d,"makerFee":%d}]`, id, 80000+s.version, s.version, 1758000000000+s.updated, s.volume, s.filled, min(s.filled, 1)*80000, s.filled)
+				}
+				page := func(number, size int, orders ...string) futuresRoute {
+					return futuresRoute{
+						method: http.MethodGet, path: "private/order/list/open_orders", query: fmt.Sprintf("page_num=%d&page_size=%d", number, size),
+						data: strings.ReplaceAll(strings.Join(orders, ""), "][", ","),
+					}
+				}
+				ex := testExchangeFor(t, futuresHandler(t, futuresContractsRoute,
+					page(1, 100, futuresOrderPage(5000, 99, 80000), listed(5099, tc.first)),
+					page(2, 80, futuresOrderPage(5080, 19, 80000), listed(5099, tc.second), futuresOrderPage(5100, 59, 80000), listed(5159, tc.first)),
+					page(3, 70, futuresOrderPage(5140, 19, 80000), listed(5159, tc.second), futuresOrderPage(5160, 1, 80000)),
+				), liveUnavailable)
+				kept := tc.first
+				if tc.expSecond {
+					kept = tc.second
+				}
+				volume, filled := float64(kept.volume), float64(kept.filled)
+				exp := futuresOrderPageDetails(5000, 161, 80000)
+				for _, i := range []int{99, 159} {
+					d := &exp[i]
+					d.Price, d.Amount, d.ContractAmount, d.RemainingAmount = 80000+float64(kept.version), volume, volume, volume-filled
+					d.Fee, d.FeeAsset, d.LastUpdated = filled, currency.USDT, time.UnixMilli(1758000000000+kept.updated)
+					if filled > 0 {
+						// A contract is 0.0001 BTC
+						d.Status, d.ExecutedAmount, d.AverageExecutedPrice, d.Cost, d.CostAsset = order.PartiallyFilled, filled, 80000, filled*8, currency.USDT
+					}
+				}
+				orders, err := ex.GetActiveOrders(t.Context(), &order.MultiOrderRequest{AssetType: asset.Futures, Side: order.AnySide, Type: order.AnyType})
+				require.NoError(t, err, "GetActiveOrders must not error")
+				requireDetails(t, exp, orders)
 			})
 		}
 	})
@@ -10792,6 +10991,27 @@ func TestCancelFuturesOrder(t *testing.T) {
 	}
 }
 
+// testCancelAllRefused checks CancelAllOrders refuses the cancellations given, and ones naming an order, a side, an order
+// type, a margin type or a time in force, before anything is sent
+func testCancelAllRefused(t *testing.T, a asset.Item, pair currency.Pair, cancellations map[string]order.Cancel) {
+	t.Helper()
+	maps.Copy(cancellations, eachNamingAnOrder(pair))
+	maps.Copy(cancellations, eachSideAndTypeAlone(pair))
+	maps.Copy(cancellations, eachNarrowingMarginTypeOrTimeInForce(a, pair))
+	for name := range cancellations {
+		t.Run(name+" refused", func(t *testing.T) {
+			t.Parallel()
+			ex, requests := newRefusingTestExchange(t)
+			c := cancellations[name]
+			c.AssetType = a
+			_, err := ex.CancelAllOrders(t.Context(), &c)
+			require.ErrorIs(t, err, common.ErrFunctionNotSupported, "CancelAllOrders must refuse to cancel only some orders")
+			assert.Equal(t, c.OrderID != "" || c.ClientOrderID != "", errors.Is(err, order.ErrCancelAllByOrderID), "an ID, and nothing else, should be refused as one")
+			assert.Zero(t, requests.Load(), "nothing should be sent to the venue")
+		})
+	}
+}
+
 func TestCancelAllOrders(t *testing.T) {
 	t.Parallel()
 	// MEXC's documented reply to a cancellation of a symbol's open orders, with its order IDs quoted as the venue sends
@@ -10903,36 +11123,13 @@ func TestCancelAllOrders(t *testing.T) {
 				assert.EqualValues(t, 1, requests.Load(), "the cancel-all should be sent once")
 			})
 		}
-		refusals := map[string]order.Cancel{
+		testCancelAllRefused(t, asset.Futures, futuresTradablePair, map[string]order.Cancel{
 			"buy limit orders":         {Side: order.Buy, Type: order.Limit, Pair: futuresTradablePair},
 			"limit orders of any side": {Side: order.AnySide, Type: order.Limit, Pair: futuresTradablePair},
 			"buys of any type":         {Side: order.Buy, Type: order.AnyType, Pair: futuresTradablePair},
 			"every contract's sells":   {Side: order.Sell},
 			"every contract's limits":  {Type: order.Limit},
-			"order ID":                 {OrderID: "77", Side: order.AnySide, Pair: futuresTradablePair},
-			"order ID, no pair":        {OrderID: "77", Type: order.AnyType},
-			"client order ID":          {ClientOrderID: "mine", Side: order.AnySide, Pair: futuresTradablePair},
-			"client order ID, no pair": {ClientOrderID: "mine", Type: order.AnyType},
-			"both IDs":                 {OrderID: "77", ClientOrderID: "mine", Pair: futuresTradablePair},
-			"both IDs, no pair":        {OrderID: "77", ClientOrderID: "mine"},
-			// So that an ID check another field turns off fails a case
-			"order ID, other fields set":                 {Exchange: "MEXC", OrderID: "77", AccountID: "1", ClientID: "1", Side: order.AnySide, Type: order.AnyType, Pair: futuresTradablePair},
-			"order ID, other fields set, no pair":        {Exchange: "MEXC", OrderID: "77", AccountID: "1", ClientID: "1", Side: order.AnySide, Type: order.AnyType},
-			"client order ID, other fields set":          {Exchange: "MEXC", ClientOrderID: "mine", AccountID: "1", ClientID: "1", Side: order.AnySide, Type: order.AnyType, Pair: futuresTradablePair},
-			"client order ID, other fields set, no pair": {Exchange: "MEXC", ClientOrderID: "mine", AccountID: "1", ClientID: "1", Side: order.AnySide, Type: order.AnyType},
-		}
-		maps.Copy(refusals, eachSideAndTypeAlone(futuresTradablePair))
-		maps.Copy(refusals, eachNarrowingMarginTypeOrTimeInForce(asset.Futures, futuresTradablePair))
-		for name, c := range refusals {
-			t.Run(name+" refused", func(t *testing.T) {
-				t.Parallel()
-				ex, requests := newRefusingTestExchange(t)
-				c.AssetType = asset.Futures
-				_, err := ex.CancelAllOrders(t.Context(), &c)
-				require.ErrorIs(t, err, common.ErrFunctionNotSupported, "CancelAllOrders must refuse to cancel only some futures orders")
-				assert.Zero(t, requests.Load(), "nothing should be sent to the venue")
-			})
-		}
+		})
 	})
 	t.Run("spot", func(t *testing.T) {
 		t.Parallel()
@@ -10961,7 +11158,7 @@ func TestCancelAllOrders(t *testing.T) {
 				assert.EqualValues(t, 1, requests.Load(), "the venue's cancel-all should be sent once")
 			})
 		}
-		refusals := map[string]order.Cancel{
+		testCancelAllRefused(t, asset.Spot, spotTradablePair, map[string]order.Cancel{
 			"sell market orders":        {Side: order.Sell, Type: order.Market, Pair: spotTradablePair},
 			"limit orders of any side":  {Side: order.AnySide, Type: order.Limit, Pair: spotTradablePair},
 			"buys of any type":          {Side: order.Buy, Type: order.AnyType, Pair: spotTradablePair},
@@ -10970,31 +11167,22 @@ func TestCancelAllOrders(t *testing.T) {
 			"every symbol's ask orders": {Side: order.Ask, Type: order.AnyType},
 			"cash buy orders":           {MarginType: margin.NoMargin, Side: order.Buy, Pair: spotTradablePair},
 			"cash limits, every symbol": {MarginType: margin.NoMargin, Type: order.Limit},
-		}
-		maps.Copy(refusals, eachSideAndTypeAlone(spotTradablePair))
-		maps.Copy(refusals, eachNarrowingMarginTypeOrTimeInForce(asset.Spot, spotTradablePair))
-		for name, c := range refusals {
-			t.Run(name+" refused", func(t *testing.T) {
-				t.Parallel()
-				ex, requests := newRefusingTestExchange(t)
-				c.AssetType = asset.Spot
-				_, err := ex.CancelAllOrders(t.Context(), &c)
-				require.ErrorIs(t, err, common.ErrFunctionNotSupported, "CancelAllOrders must refuse to cancel only some spot orders")
-				assert.Zero(t, requests.Load(), "nothing should be sent to the venue")
-			})
-		}
+		})
 	})
 	_, err := e.CancelAllOrders(t.Context(), nil)
 	require.ErrorIs(t, err, order.ErrCancelOrderIsNil, "CancelAllOrders must refuse a nil cancellation")
 
-	// A cancel-all needs no order ID, so a request without an asset fails on the asset, with or without one
+	// The IDs are checked before the asset, so an order ID is refused whatever the asset
 	_, err = e.CancelAllOrders(t.Context(), &order.Cancel{})
 	require.ErrorIs(t, err, asset.ErrNotSupported, "CancelAllOrders must refuse a cancellation without an asset")
 
 	_, err = e.CancelAllOrders(t.Context(), &order.Cancel{OrderID: "12345"})
-	require.ErrorIs(t, err, asset.ErrNotSupported, "CancelAllOrders must refuse a cancellation without an asset, whatever its order ID")
+	require.ErrorIs(t, err, order.ErrCancelAllByOrderID, "CancelAllOrders must refuse an order ID without an asset")
 
 	_, err = e.CancelAllOrders(t.Context(), &order.Cancel{OrderID: "12345", AssetType: asset.Options, Pair: spotTradablePair})
+	require.ErrorIs(t, err, order.ErrCancelAllByOrderID, "CancelAllOrders must refuse an order ID of an unsupported asset")
+
+	_, err = e.CancelAllOrders(t.Context(), &order.Cancel{AssetType: asset.Options, Pair: spotTradablePair})
 	require.ErrorIs(t, err, asset.ErrNotSupported, "CancelAllOrders must refuse an unsupported asset")
 
 	// A spot request without a pair cancels account-wide; the "no pair cancels account-wide" case above

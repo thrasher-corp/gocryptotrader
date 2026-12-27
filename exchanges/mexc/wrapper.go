@@ -1,6 +1,7 @@
 package mexc
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"math"
@@ -1400,15 +1401,11 @@ func recordFuturesCancelOutcomes(resp *order.CancelBatchResponse, requested []or
 }
 
 // CancelAllOrders cancels all orders associated with a currency pair, or every open order of the
-// asset when no pair is given. A cancellation naming one side, order type, margin type or time in force is refused:
-// neither the spot nor the futures cancel-all can narrow to one, so it would cancel orders not asked for. A futures one
-// with an OrderID or a ClientOrderID is refused too, while spot ignores both. A spot one naming cash orders goes ahead,
-// as every spot order is a cash order
+// asset when no pair is given. A cancellation naming an order, by its OrderID or ClientOrderID, or one side, order
+// type, margin type or time in force is refused: neither the spot nor the futures cancel-all can narrow to one, so it
+// would cancel orders not asked for. A spot one naming cash orders goes ahead, as every spot order is a cash order
 func (e *Exchange) CancelAllOrders(ctx context.Context, orderCancellation *order.Cancel) (order.CancelAllResponse, error) {
-	// This is a symbol-wide cancel: it cancels every open order for the pair and takes no order id,
-	// so StandardCancel() (which requires an OrderID) must not gate it - it rejected a valid
-	// symbol-wide request with order.ErrOrderIDNotSet.
-	if err := orderCancellation.Validate(); err != nil {
+	if err := orderCancellation.Validate(orderCancellation.NoOrderID()); err != nil {
 		return order.CancelAllResponse{}, err
 	}
 	if (orderCancellation.Side != order.UnknownSide && orderCancellation.Side != order.AnySide) ||
@@ -1442,9 +1439,6 @@ func (e *Exchange) CancelAllOrders(ctx context.Context, orderCancellation *order
 		}
 		return resp, nil
 	case asset.Futures:
-		if orderCancellation.OrderID != "" || orderCancellation.ClientOrderID != "" {
-			return order.CancelAllResponse{}, fmt.Errorf("%w: cancelling one futures order with CancelAllOrders (order ID %q, client order ID %q)", common.ErrFunctionNotSupported, orderCancellation.OrderID, orderCancellation.ClientOrderID)
-		}
 		pair := orderCancellation.Pair
 		if !pair.IsEmpty() {
 			if pair, err = e.FormatExchangeCurrency(pair, orderCancellation.AssetType); err != nil {
@@ -1927,8 +1921,8 @@ func (e *Exchange) GetActiveOrders(ctx context.Context, getOrdersRequest *order.
 		return e.filterOrders(getOrdersRequest, details), nil
 	case asset.Futures:
 		// The venue lists open orders across every contract, so the pairs asked for are picked out by the filter
-		var details []order.Detail
-		seen := make(common.Seen[FuturesID])
+		var listed []*FuturesOrderResponse
+		seen := make(map[FuturesID]*FuturesOrderResponse)
 		// The venue pages them by their place in the list, so when one closes, every order after it moves up, maybe onto a
 		// page already read. Each page therefore starts on the last orders of the page before it, as an order already read
 		// shows that none was passed over. After a page without one the list is read again, three times in all at most
@@ -1940,26 +1934,39 @@ func (e *Exchange) GetActiveOrders(ctx context.Context, getOrdersRequest *order.
 			if err != nil {
 				return nil, err
 			}
-			if row > 0 && !slices.ContainsFunc(result, func(o *FuturesOrderResponse) bool { return o != nil && seen[o.OrderID] }) {
+			if row > 0 && !slices.ContainsFunc(result, func(o *FuturesOrderResponse) bool { return o != nil && seen[o.OrderID] != nil }) {
 				failed++
 				if failed == 3 {
 					return nil, errIncompleteOpenOrders
 				}
 				clear(seen)
-				details, row, read = nil, 0, 0
+				listed, row, read = nil, 0, 0
 				continue
 			}
-			if err := e.appendFuturesOrders(ctx, &details, seen, result); err != nil {
-				return nil, err
+			for _, o := range result {
+				if o == nil {
+					continue
+				}
+				held := seen[o.OrderID]
+				if held == nil {
+					seen[o.OrderID] = o
+					listed = append(listed, o)
+				} else if o.Version > held.Version || (o.Version == held.Version && o.UpdateTime.Time().After(held.UpdateTime.Time())) {
+					*held = *o // The order changed between the two reads
+				}
 			}
 			if uint64(len(result)) < page.PageSize {
 				break
 			}
 			read += len(result)
-			if futuresPagesKeepRepeating(read, len(details)) {
+			if futuresPagesKeepRepeating(read, len(listed)) {
 				return nil, fmt.Errorf("%w: the pages keep repeating orders already read", errIncompleteOpenOrders)
 			}
 			row = page.PageNumber*page.PageSize - futuresOpenOrdersOverlap
+		}
+		var details []order.Detail
+		if err := e.appendFuturesOrders(ctx, &details, make(common.Seen[FuturesID]), listed); err != nil {
+			return nil, err
 		}
 		return e.filterOrders(getOrdersRequest, details), nil
 	default:
@@ -2016,7 +2023,7 @@ func (e *Exchange) GetOrderHistory(ctx context.Context, getOrdersRequest *order.
 		var details []order.Detail
 		// Each pair keeps its own order IDs, which MEXC does not document as unique across symbols
 		for _, pair := range pairs {
-			if err := e.spotOrderHistory(ctx, pair, getOrdersRequest.StartTime, getOrdersRequest.EndTime, make(common.Seen[string]), &details); err != nil {
+			if err := e.spotOrderHistory(ctx, pair, getOrdersRequest.StartTime, getOrdersRequest.EndTime, &details); err != nil {
 				return nil, err
 			}
 		}
@@ -2077,37 +2084,34 @@ const spotOrderHistoryPageLimit = 1000
 
 // spotOrderHistory appends a pair's orders in a window to details. allOrders returns one page of orders and documents
 // neither their order nor whether its bounds are inclusive, so a full page is read again as two windows overlapping by
-// a millisecond, which misses no order between them whichever bounds the venue includes. Each order is kept once, as
-// the first page of fewer than 1,000 orders listing it read it. MEXC lists an order only for 7 days, so a full page can
-// list one that no shorter page does: such an order is kept, after every shorter page's orders, as the first full page
-// listing it to finish read it, which a nested page does before the page it splits
-func (e *Exchange) spotOrderHistory(ctx context.Context, pair currency.Pair, start, end time.Time, seen common.Seen[string], details *[]order.Detail) error {
-	keep := func(orders []*OrderDetail) error {
-		for _, o := range orders {
-			if seen.CheckAndRecord(o.OrderID) {
-				continue
-			}
-			detail, err := e.orderDetailFromRESTOrder(o, pair)
-			if err != nil {
-				return err
-			}
-			*details = append(*details, detail)
-		}
-		return nil
-	}
-	var unlisted []*OrderDetail
+// a millisecond, which misses no order between them whichever bounds the venue includes. MEXC serves only the last 7
+// days' orders, so a full page can list one that its windows no longer do. Every order listed is therefore kept, once,
+// in the place it was first read. Of its copies the one with the most filled is kept, then the one updated last, then
+// the one read last
+func (e *Exchange) spotOrderHistory(ctx context.Context, pair currency.Pair, start, end time.Time, details *[]order.Detail) error {
+	var listed []*OrderDetail
+	seen := make(map[string]*OrderDetail)
 	var read func(start, end time.Time) error
 	read = func(start, end time.Time) error {
 		orders, err := e.GetAllOrders(ctx, pair, start, end, spotOrderHistoryPageLimit)
 		if err != nil {
 			return err
 		}
-		// Orders are kept once by their IDs, so one listed without an ID could not be told from another
-		if slices.ContainsFunc(orders, func(o *OrderDetail) bool { return o == nil || o.OrderID == "" }) {
-			return fmt.Errorf("%w: %s's history lists an order without one", errOrderIDMissing, pair)
+		for _, o := range orders {
+			// Orders are kept once by their IDs, so one listed without an ID could not be told from another
+			if o == nil || o.OrderID == "" {
+				return fmt.Errorf("%w: %s's history lists an order without one", errOrderIDMissing, pair)
+			}
+			held := seen[o.OrderID]
+			if held == nil {
+				seen[o.OrderID] = o
+				listed = append(listed, o)
+			} else if cmp.Or(cmp.Compare(o.ExecutedQuantity, held.ExecutedQuantity), o.UpdateTime.Time().Compare(held.UpdateTime.Time())) >= 0 {
+				*held = *o // An open order can come without an update time, so what is filled is compared first
+			}
 		}
 		if len(orders) < spotOrderHistoryPageLimit {
-			return keep(orders)
+			return nil
 		}
 		if start.IsZero() || end.IsZero() {
 			return fmt.Errorf("%w: %s has %d orders or more, and splitting them needs a start and an end time", errIncompleteOrderHistory, pair, spotOrderHistoryPageLimit)
@@ -2123,20 +2127,19 @@ func (e *Exchange) spotOrderHistory(ctx context.Context, pair currency.Pair, sta
 		if err := read(start, time.UnixMilli(middle+1)); err != nil {
 			return err
 		}
-		if err := read(time.UnixMilli(middle), end); err != nil {
-			return err
-		}
-		for _, o := range orders {
-			if !seen[o.OrderID] {
-				unlisted = append(unlisted, o)
-			}
-		}
-		return nil
+		return read(time.UnixMilli(middle), end)
 	}
 	if err := read(start, end); err != nil {
 		return err
 	}
-	return keep(unlisted)
+	for _, o := range listed {
+		detail, err := e.orderDetailFromRESTOrder(o, pair)
+		if err != nil {
+			return err
+		}
+		*details = append(*details, detail)
+	}
+	return nil
 }
 
 // futuresHistoryWindows splits a window into the 90 day windows the futures history endpoints serve. A start alone is
@@ -2845,7 +2848,7 @@ func (e *Exchange) GetFuturesPositionSummary(ctx context.Context, r *futures.Pos
 		ContractSize:              decimal.MustFromFloat(contract.ContractSize),
 		ContractMultiplier:        decimal.MustFromFloat(contract.ContractSize),
 		ContractSettlementType:    settlementType,
-		AverageOpenPrice:          decimal.MustFromFloat(pos.OpenAveragePrice),
+		AverageOpenPrice:          decimal.MustFromFloat(pos.openingPrice()),
 		UnrealisedPNL:             decimal.MustFromFloat(pos.UnrealisedPNL),
 		RealisedPNL:               decimal.MustFromFloat(pos.RealisedPNL),
 		MaintenanceMarginFraction: decimal.MustFromFloat(pos.MarginRatio),

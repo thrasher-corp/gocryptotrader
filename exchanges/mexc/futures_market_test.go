@@ -308,6 +308,21 @@ func TestGetFuturesContracts(t *testing.T) {
 		assert.Equal(t, exp, result, "GetFuturesContracts should keep every band of the leverage fee schedule beside its mode")
 	})
 
+	t.Run("a caller's change stays its own", func(t *testing.T) {
+		t.Parallel()
+		ex := testExchangeFor(t, futuresHandler(t, futuresContractsRoute), liveUnavailable)
+		for read := 1; read <= 2; read++ {
+			contracts, err := ex.GetFuturesContracts(t.Context(), currency.EMPTYPAIR)
+			require.NoErrorf(t, err, "GetFuturesContracts must not error on read %d", read)
+			require.NotEmptyf(t, contracts, "GetFuturesContracts must return the contracts on read %d", read)
+			for _, c := range contracts {
+				exp := *c
+				*c = FuturesContractResponse{}
+				assert.Equalf(t, &exp, ex.heldFuturesContract(exp.Symbol), "the details held of %s should not change after read %d", exp.Symbol, read)
+			}
+		}
+	})
+
 	t.Run("a null entry is dropped", func(t *testing.T) {
 		t.Parallel()
 		contract := recordedData(t, "/api/v1/contract/detail/country", "symbol=BTC_USDT")

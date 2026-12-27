@@ -1313,6 +1313,27 @@ func TestClassificationError_Error(t *testing.T) {
 	assert.Equal(t, "Exchange test: classification error: test error", class.Error())
 }
 
+func TestNoOrderID(t *testing.T) {
+	t.Parallel()
+	assert.ErrorIs(t, ErrCancelAllByOrderID, common.ErrFunctionNotSupported, "ErrCancelAllByOrderID should be an unsupported function")
+	for _, tc := range []struct {
+		name   string
+		cancel *Cancel
+		err    error
+	}{
+		{name: "nil request", err: ErrCancelOrderIsNil},
+		{name: "no order ID", cancel: &Cancel{AccountID: "1", ClientID: "1"}},
+		{name: "order ID", cancel: &Cancel{OrderID: "1"}, err: ErrCancelAllByOrderID},
+		{name: "client order ID", cancel: &Cancel{ClientOrderID: "1"}, err: ErrCancelAllByOrderID},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			err := tc.cancel.Validate(tc.cancel.NoOrderID())
+			assert.ErrorIs(t, err, tc.err, "Validate should return the expected error")
+		})
+	}
+}
+
 func TestValidationOnOrderTypes(t *testing.T) {
 	var cancelMe *Cancel
 	require.ErrorIs(t, cancelMe.Validate(), ErrCancelOrderIsNil)

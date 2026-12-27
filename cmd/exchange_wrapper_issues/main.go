@@ -678,6 +678,7 @@ func testWrappers(e exchange.IBotExchange, base *exchange.Base, cfg *Config) []E
 			Response:   jsonifyInterface([]any{cancelBatchOrdersResponse}),
 		})
 
+		cancelRequest.OrderID = ""
 		var cancellAllOrdersResponse order.CancelAllResponse
 		cancellAllOrdersResponse, err = e.CancelAllOrders(context.TODO(), &cancelRequest)
 		msg = ""

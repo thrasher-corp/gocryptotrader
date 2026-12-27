@@ -27,6 +27,7 @@ import (
 
 func TestCreateBrokerSubAccount(t *testing.T) {
 	t.Parallel()
+	testRequestNames(t, &BrokerSubAccountCreationRequest{SubAccount: "1", Note: "2", Password: "3"}, `{"subAccount":"1","note":"2","password":"3"}`)
 	// Sends subAccount and note in the JSON body, as the broker docs require for virtualSubAccount.
 	t.Run("request body", func(t *testing.T) {
 		t.Parallel()
