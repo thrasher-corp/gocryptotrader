@@ -17,7 +17,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"path/filepath"
 	"runtime"
 	"slices"
 	"strconv"
@@ -31,15 +30,12 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common"
-	"github.com/thrasher-corp/gocryptotrader/config"
 	"github.com/thrasher-corp/gocryptotrader/currency"
-	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
-	testutils "github.com/thrasher-corp/gocryptotrader/internal/testing/utils"
 )
 
 const (
@@ -75,24 +71,6 @@ var (
 	spotTestPair    = currency.NewBTCUSDT().Format(currency.PairFormat{Delimiter: currency.UnderscoreDelimiter})
 	futuresTestPair = currency.NewBTCUSDT().Format(currency.PairFormat{Uppercase: true, Delimiter: currency.DashDelimiter})
 )
-
-// testExchangeConfig is LBank's configuration from testdata/configtest.json, loaded once, for tests that set an
-// exchange up from it themselves
-var testExchangeConfig = sync.OnceValues(func() ([]byte, error) {
-	root, err := testutils.RootPathFromCWD()
-	if err != nil {
-		return nil, err
-	}
-	cfg := &config.Config{}
-	if err := cfg.LoadConfig(filepath.Join(root, "testdata", "configtest.json"), true); err != nil {
-		return nil, err
-	}
-	exchCfg, err := cfg.GetExchangeConfig("Lbank")
-	if err != nil {
-		return nil, err
-	}
-	return json.Marshal(exchCfg)
-})
 
 // setupTestExchange sets an exchange up with testexch.Setup, with the test pairs and their assets enabled
 func setupTestExchange(ex *Exchange) error {

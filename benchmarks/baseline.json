@@ -116,8 +116,8 @@
     "bytes": 184753
   },
   "config.BenchmarkUpdateConfig": {
-    "allocs": 1986,
-    "bytes": 4476863,
+    "allocs": 1670,
+    "bytes": 2746807,
     "allocs_tolerance": 0.02,
     "reason": "the median moves by tens of allocations between runs: 14 BENCH_FLAGS runs on 21 December 2026, with LBank's contracts, Bitstamp's perpetual contracts and Crypto.com in testdata/configtest.json, gave medians from 1981 to 2014 and single samples from 1950 to 2045. 2% is about 40 allocations above the budget, which covers the highest median"
   },
@@ -148,6 +148,14 @@
   "currency.BenchmarkGetCrypto": {
     "allocs": 1,
     "bytes": 48
+  },
+  "currency.BenchmarkIsPairEnabled/2000_enabled": {
+    "allocs": 0,
+    "bytes": 0
+  },
+  "currency.BenchmarkIsPairEnabled/20_enabled": {
+    "allocs": 0,
+    "bytes": 0
   },
   "currency.BenchmarkMatch/delimited": {
     "allocs": 0,
@@ -186,6 +194,10 @@
     "bytes": 4
   },
   "currency.BenchmarkNewPairFromString/underscore": {
+    "allocs": 0,
+    "bytes": 0
+  },
+  "currency.BenchmarkPairUnmarshalJSON": {
     "allocs": 0,
     "bytes": 0
   },
@@ -234,8 +246,12 @@
     "bytes": 1008
   },
   "exchange/websocket.BenchmarkParseBinaryResponse/gzip": {
-    "allocs": 5,
-    "bytes": 3008
+    "allocs": 1,
+    "bytes": 1284
+  },
+  "exchange/websocket.BenchmarkReadAll": {
+    "allocs": 1,
+    "bytes": 4098
   },
   "exchange/websocket/orderbookmanager.BenchmarkApplyPendingUpdates/1": {
     "allocs": 0,
@@ -325,6 +341,38 @@
     "allocs": 0,
     "bytes": 0
   },
+  "exchanges/gate.BenchmarkWebsocketHandleData/futures.order_book_all": {
+    "allocs": 4,
+    "bytes": 8560
+  },
+  "exchanges/gate.BenchmarkWebsocketHandleData/futures.tickers_update": {
+    "allocs": 5,
+    "bytes": 816
+  },
+  "exchanges/gate.BenchmarkWebsocketHandleData/futures.trades_update": {
+    "allocs": 5,
+    "bytes": 320
+  },
+  "exchanges/gate.BenchmarkWebsocketHandleData/spot.book_ticker_update": {
+    "allocs": 4,
+    "bytes": 512
+  },
+  "exchanges/gate.BenchmarkWebsocketHandleData/spot.obu_snapshot": {
+    "allocs": 4,
+    "bytes": 8544
+  },
+  "exchanges/gate.BenchmarkWebsocketHandleData/spot.obu_update": {
+    "allocs": 3,
+    "bytes": 352
+  },
+  "exchanges/gate.BenchmarkWebsocketHandleData/spot.tickers_update": {
+    "allocs": 5,
+    "bytes": 2008
+  },
+  "exchanges/gate.BenchmarkWebsocketHandleData/spot.trades_update": {
+    "allocs": 11,
+    "bytes": 672
+  },
   "exchanges/htx.BenchmarkWebsocketSubscriptionKeyLookup/subscriptions=16/indexed=false": {
     "allocs": 0,
     "bytes": 0
@@ -398,12 +446,16 @@
     "bytes": 272
   },
   "exchanges/orderbook.BenchmarkDeleteByID": {
-    "allocs": 1,
-    "bytes": 480
+    "allocs": 0,
+    "bytes": 0
   },
   "exchanges/orderbook.BenchmarkLevelsCalculateExecution": {
     "allocs": 32,
     "bytes": 960
+  },
+  "exchanges/orderbook.BenchmarkLevelsFormatDecode": {
+    "allocs": 1,
+    "bytes": 1792
   },
   "exchanges/orderbook.BenchmarkLoad": {
     "allocs": 0,
@@ -418,6 +470,10 @@
     "bytes": 0
   },
   "exchanges/orderbook.BenchmarkProcessUpdate/validated_1000_levels": {
+    "allocs": 0,
+    "bytes": 0
+  },
+  "exchanges/orderbook.BenchmarkProcessUpdate/validated_1000_levels_without_IDs": {
     "allocs": 0,
     "bytes": 0
   },
@@ -514,6 +570,10 @@
     "bytes": 0
   },
   "exchanges/orderbook.BenchmarkUpdateInsertByPrice/insert_and_delete": {
+    "allocs": 0,
+    "bytes": 0
+  },
+  "exchanges/orderbook.BenchmarkUpdateInsertByPrice/insert_and_delete_at_20000_levels": {
     "allocs": 0,
     "bytes": 0
   },
@@ -665,17 +725,21 @@
     "allocs": 15,
     "bytes": 13552
   },
+  "exchanges/stats.BenchmarkAdd": {
+    "allocs": 0,
+    "bytes": 0
+  },
   "exchanges/ticker.BenchmarkProcessBatch": {
-    "allocs": 53,
-    "bytes": 17632
+    "allocs": 3,
+    "bytes": 16032
   },
   "exchanges/ticker.BenchmarkProcessTicker": {
     "allocs": 0,
     "bytes": 0
   },
   "internal/testing/exchange.BenchmarkSetup": {
-    "allocs": 309,
-    "bytes": 459861,
+    "allocs": 295,
+    "bytes": 335820,
     "allocs_tolerance": 0.01,
     "reason": "the median moves by an allocation between runs: 30 BENCH_FLAGS runs on 2 December 2026 gave medians of 309 allocs/op in 23 and 310 in 7, with single samples from 308 to 311. 1% is three allocations above the budget, which covers that range"
   },
@@ -728,8 +792,8 @@
     "bytes": 32
   },
   "types.BenchmarkNumberUnmarshalJSON": {
-    "allocs": 1,
-    "bytes": 16
+    "allocs": 0,
+    "bytes": 0
   },
   "types.BenchmarkPreciseNumberDecimal": {
     "allocs": 2,

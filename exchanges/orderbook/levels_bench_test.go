@@ -83,6 +83,7 @@ func BenchmarkUpdateInsertByPrice(b *testing.B) {
 			{Price: 2100.5, Amount: 0}, // deep delete
 			{Price: 2337, Amount: 5},   // tail
 		}},
+		{name: "insert and delete at 20000 levels", book: newAsks(0, 20000), updates: Levels{{Price: 1337.5, Amount: 2}, {Price: 1337.5, Amount: 0}}},
 	} {
 		b.Run(tc.name, func(b *testing.B) {
 			a := askLevels{}

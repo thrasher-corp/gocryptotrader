@@ -1093,6 +1093,8 @@ func TestFlushChannels(t *testing.T) {
 		return currySimpleUnsubConn(w)(ctx, c, s)
 	}
 	require.NoError(t, w.FlushChannels(t.Context()), "FlushChannels must not error")
+	// The parallel cases use their own managers. Stop this one's monitors before they run.
+	cleanupW()
 
 	errLaterGeneration := errors.New("later generation failed")
 	for _, tc := range []struct {

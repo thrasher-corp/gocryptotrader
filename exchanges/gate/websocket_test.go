@@ -30,6 +30,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/orderbook"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/trade"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
@@ -158,6 +159,7 @@ func TestProcessSpotBalances(t *testing.T) { //nolint:tparallel // Sequential te
 	t.Parallel()
 	e := new(Exchange)
 	e.SetDefaults()
+	e.Websocket = sharedtestvalues.NewTestWebsocket()
 	e.Name = "ProcessSpotBalancesTest"
 	e.Accounts = accounts.MustNewAccounts(e)
 
@@ -242,6 +244,7 @@ func TestProcessBalancePushData(t *testing.T) {
 
 	e := new(Exchange)
 	e.SetDefaults()
+	e.Websocket = sharedtestvalues.NewTestWebsocket()
 	e.Name = "ProcessFuturesBalancesTest"
 	e.Accounts = accounts.MustNewAccounts(e)
 
@@ -310,7 +313,7 @@ func TestProcessBalancePushData(t *testing.T) {
 
 func TestProcessFuturesBalanceCapturedPayloads(t *testing.T) {
 	ex := new(Exchange)
-	ex.SetDefaults()
+	require.NoError(t, testexch.Setup(ex), "Setup must not error")
 	ex.Name = "ProcessFuturesBalanceCapturedPayloads"
 	ex.Accounts = accounts.MustNewAccounts(ex)
 	ctx := accounts.DeployCredentialsToContext(t.Context(), &accounts.Credentials{Key: "test", Secret: "test"})
@@ -696,7 +699,7 @@ func TestProcessSpotOrders(t *testing.T) {
 				ex := new(Exchange)
 				require.NoError(t, testexch.Setup(ex), "Setup must not error")
 				push := `{"time":1694655226,"channel":"spot.orders","event":"update","result":[` + tc.order + `]}`
-				require.NoError(t, ex.processSpotOrders(t.Context(), []byte(push)), "processSpotOrders must not error")
+				require.NoError(t, ex.processSpotOrders(t.Context(), pushResult(t, []byte(push))), "processSpotOrders must not error")
 				require.Len(t, ex.Websocket.DataHandler.C, 1, "processSpotOrders must relay the push")
 				tc.exp.Exchange, tc.exp.Pair, tc.exp.Date, tc.exp.LastUpdated = ex.Name, pair, created, updated
 				assert.Equal(t, []order.Detail{tc.exp}, (<-ex.Websocket.DataHandler.C).Data, "processSpotOrders should relay every field of the order")
@@ -712,7 +715,7 @@ func TestProcessSpotOrders(t *testing.T) {
 			`{"id":"31","event":"put","finish_as":"open","currency_pair":"BTC_USDT","type":"limit","account":"spot","side":"buy","amount":"1","price":"60000","left":"1"},` +
 			`{"id":"32","event":"finish","finish_as":"filled","currency_pair":"BTC_USDT","type":"limit","account":"spot","side":"buy","amount":"1","price":"60000","left":"0","filled_total":"60000","avg_deal_price":"60000","fee":"0.001","fee_currency":"BTC"},` +
 			`{"id":"33","event":"update","finish_as":"open","currency_pair":"BTC_USDT","type":"limit","account":"spot","side":"sell","amount":"1","price":"60000","left":"0.5"}]}`
-		require.NoError(t, ex.processSpotOrders(t.Context(), []byte(push)), "processSpotOrders must not error")
+		require.NoError(t, ex.processSpotOrders(t.Context(), pushResult(t, []byte(push))), "processSpotOrders must not error")
 		require.Len(t, ex.Websocket.DataHandler.C, 1, "processSpotOrders must relay the push")
 		details, ok := (<-ex.Websocket.DataHandler.C).Data.([]order.Detail)
 		require.True(t, ok, "processSpotOrders must relay order details")
@@ -742,7 +745,7 @@ func TestProcessSpotOrders(t *testing.T) {
 		"cross_margin": asset.CrossMargin,
 	} {
 		t.Run(cmp.Or(account, "no account"), func(t *testing.T) {
-			require.NoErrorf(t, ex.processSpotOrders(ctx, push(account)), "processSpotOrders must not error for account %q", account)
+			require.NoErrorf(t, ex.processSpotOrders(ctx, pushResult(t, push(account))), "processSpotOrders must not error for account %q", account)
 			require.Lenf(t, ex.Websocket.DataHandler.C, 1, "processSpotOrders must relay the order for account %q", account)
 			exp := []order.Detail{{
 				Amount:         1,
@@ -761,11 +764,11 @@ func TestProcessSpotOrders(t *testing.T) {
 			assert.Equalf(t, exp, (<-ex.Websocket.DataHandler.C).Data, "processSpotOrders should relay the order as %s for account %q", a, account)
 		})
 	}
-	assert.ErrorIs(t, ex.processSpotOrders(t.Context(), push("bogus")), asset.ErrNotSupported, "processSpotOrders should reject an unknown account")
+	assert.ErrorIs(t, ex.processSpotOrders(t.Context(), pushResult(t, push("bogus"))), asset.ErrNotSupported, "processSpotOrders should reject an unknown account")
 	assert.Error(t, ex.processSpotOrders(t.Context(), []byte(`{`)), "processSpotOrders should reject malformed JSON")
-	assert.ErrorIs(t, ex.processSpotOrders(t.Context(), []byte(`{"time":1605175506,"channel":"spot.orders","event":"update","result":[{"id":"1","side":"bogus","type":"limit","account":"spot"}]}`)), order.ErrSideIsInvalid, "processSpotOrders should reject an unknown side")
-	assert.ErrorIs(t, ex.processSpotOrders(t.Context(), []byte(`{"time":1605175506,"channel":"spot.orders","event":"update","result":[{"id":"1","side":"sell","type":"iceberg","account":"spot"}]}`)), order.ErrUnrecognisedOrderType, "processSpotOrders should reject an unknown order type")
-	assert.ErrorContains(t, ex.processSpotOrders(t.Context(), []byte(`{"time":1605175506,"channel":"spot.orders","event":"finish","result":[{"id":"1","event":"finish","side":"sell","type":"limit","account":"spot","finish_as":"bogus"}]}`)), "unrecognised order status", "processSpotOrders should reject an unknown finish reason")
+	assert.ErrorIs(t, ex.processSpotOrders(t.Context(), pushResult(t, []byte(`{"time":1605175506,"channel":"spot.orders","event":"update","result":[{"id":"1","side":"bogus","type":"limit","account":"spot"}]}`))), order.ErrSideIsInvalid, "processSpotOrders should reject an unknown side")
+	assert.ErrorIs(t, ex.processSpotOrders(t.Context(), pushResult(t, []byte(`{"time":1605175506,"channel":"spot.orders","event":"update","result":[{"id":"1","side":"sell","type":"iceberg","account":"spot"}]}`))), order.ErrUnrecognisedOrderType, "processSpotOrders should reject an unknown order type")
+	assert.ErrorContains(t, ex.processSpotOrders(t.Context(), pushResult(t, []byte(`{"time":1605175506,"channel":"spot.orders","event":"finish","result":[{"id":"1","event":"finish","side":"sell","type":"limit","account":"spot","finish_as":"bogus"}]}`))), "unrecognised order status", "processSpotOrders should reject an unknown finish reason")
 	require.Empty(t, ex.Websocket.DataHandler.C, "processSpotOrders must not relay a rejected push")
 }
 
@@ -775,7 +778,7 @@ func TestProcessSpotOrdersMerge(t *testing.T) {
 	const times = `"create_time_ms":"1694655225315","update_time_ms":"1694655226315"`
 	relay := func(ctx context.Context, t *testing.T, ex *Exchange, o string) *order.Detail {
 		t.Helper()
-		require.NoError(t, ex.processSpotOrders(ctx, []byte(`{"time":1694655226,"channel":"spot.orders","event":"update","result":[`+o+`]}`)), "processSpotOrders must not error")
+		require.NoError(t, ex.processSpotOrders(ctx, pushResult(t, []byte(`{"time":1694655226,"channel":"spot.orders","event":"update","result":[`+o+`]}`))), "processSpotOrders must not error")
 		require.Len(t, ex.Websocket.DataHandler.C, 1, "processSpotOrders must relay the push")
 		details, ok := (<-ex.Websocket.DataHandler.C).Data.([]order.Detail)
 		require.True(t, ok, "processSpotOrders must relay order details")
@@ -842,7 +845,7 @@ func TestProcessSpotOrdersMerge(t *testing.T) {
 func TestProcessSpotBalancesUpdatesRESTSnapshot(t *testing.T) {
 	t.Parallel()
 	ex := new(Exchange)
-	ex.SetDefaults()
+	require.NoError(t, testexch.Setup(ex), "Setup must not error")
 	ex.Name = t.Name()
 	ex.Accounts = accounts.MustNewAccounts(ex)
 	ctx := accounts.DeployCredentialsToContext(t.Context(), &accounts.Credentials{Key: "test", Secret: "test"})
@@ -868,6 +871,7 @@ func newBalancesTestExchange(t *testing.T) *Exchange {
 	t.Helper()
 	ex := new(Exchange)
 	ex.SetDefaults()
+	ex.Websocket = sharedtestvalues.NewTestWebsocket()
 	ex.Name = t.Name()
 	ex.Accounts = accounts.MustNewAccounts(ex)
 	return ex
@@ -887,7 +891,7 @@ func TestProcessMarginBalances(t *testing.T) {
 	t.Run("without credentials", func(t *testing.T) {
 		t.Parallel()
 		ex := newBalancesTestExchange(t)
-		assert.ErrorIs(t, ex.processMarginBalances(t.Context(), []byte(push)), exchange.ErrCredentialsAreEmpty, "processMarginBalances should return a failure to save the balances")
+		assert.ErrorIs(t, ex.processMarginBalances(t.Context(), pushResult(t, []byte(push))), exchange.ErrCredentialsAreEmpty, "processMarginBalances should return a failure to save the balances")
 		assert.Empty(t, ex.Websocket.DataHandler.C, "processMarginBalances should not relay balances it could not save")
 	})
 
@@ -895,7 +899,7 @@ func TestProcessMarginBalances(t *testing.T) {
 		t.Parallel()
 		ex := newBalancesTestExchange(t)
 		ctx := accounts.DeployCredentialsToContext(t.Context(), &accounts.Credentials{Key: "test", Secret: "test"})
-		require.NoError(t, ex.processMarginBalances(ctx, []byte(push)), "processMarginBalances must not error")
+		require.NoError(t, ex.processMarginBalances(ctx, pushResult(t, []byte(push))), "processMarginBalances must not error")
 		require.Len(t, ex.Websocket.DataHandler.C, 1, "processMarginBalances must relay the balances")
 		exp := accounts.SubAccounts{{
 			ID:        "1000001",
@@ -927,7 +931,7 @@ func TestProcessCrossMarginBalance(t *testing.T) {
 	t.Run("without credentials", func(t *testing.T) {
 		t.Parallel()
 		ex := newBalancesTestExchange(t)
-		assert.ErrorIs(t, ex.processCrossMarginBalance(t.Context(), []byte(push)), exchange.ErrCredentialsAreEmpty, "processCrossMarginBalance should return a failure to save the balances")
+		assert.ErrorIs(t, ex.processCrossMarginBalance(t.Context(), pushResult(t, []byte(push))), exchange.ErrCredentialsAreEmpty, "processCrossMarginBalance should return a failure to save the balances")
 		assert.Empty(t, ex.Websocket.DataHandler.C, "processCrossMarginBalance should not relay balances it could not save")
 	})
 
@@ -935,7 +939,7 @@ func TestProcessCrossMarginBalance(t *testing.T) {
 		t.Parallel()
 		ex := newBalancesTestExchange(t)
 		ctx := accounts.DeployCredentialsToContext(t.Context(), &accounts.Credentials{Key: "test", Secret: "test"})
-		require.NoError(t, ex.processCrossMarginBalance(ctx, []byte(push)), "processCrossMarginBalance must not error")
+		require.NoError(t, ex.processCrossMarginBalance(ctx, pushResult(t, []byte(push))), "processCrossMarginBalance must not error")
 		require.Len(t, ex.Websocket.DataHandler.C, 1, "processCrossMarginBalance must relay the balances")
 		exp := accounts.SubAccounts{{
 			ID:        "1000001",
@@ -953,54 +957,6 @@ func TestProcessCrossMarginBalance(t *testing.T) {
 	})
 }
 
-func TestProcessCrossMarginLoans(t *testing.T) {
-	t.Parallel()
-
-	t.Run("malformed push", func(t *testing.T) {
-		t.Parallel()
-		ex := new(Exchange)
-		require.NoError(t, testexch.Setup(ex), "Setup must not error")
-		assert.Error(t, ex.processCrossMarginLoans(t.Context(), []byte(`{`)), "processCrossMarginLoans should reject malformed JSON")
-		assert.Empty(t, ex.Websocket.DataHandler.C, "processCrossMarginLoans should not relay a malformed push")
-	})
-
-	t.Run("relays the loan", func(t *testing.T) {
-		t.Parallel()
-		ex := new(Exchange)
-		require.NoError(t, testexch.Setup(ex), "Setup must not error")
-		require.NoError(t, ex.processCrossMarginLoans(t.Context(), []byte(`{"time":1658289372,"channel":"spot.cross_loan","event":"update","result":{"timestamp":1658289372338,"user":"1000001","currency":"BTC","change":"0.01","total":"4.992341029566","available":"0.078054772536","borrowed":"0.01","interest":"0.00001375"}}`)), "processCrossMarginLoans must not error")
-		require.Len(t, ex.Websocket.DataHandler.C, 1, "processCrossMarginLoans must relay the loan")
-		exp := WebsocketPush[WebsocketCrossMarginLoan]{
-			Time:    types.Time(time.Unix(1658289372, 0)),
-			Channel: crossMarginLoanChannel,
-			Event:   "update",
-			Result: WebsocketCrossMarginLoan{
-				Timestamp: types.Time(time.UnixMilli(1658289372338)),
-				User:      "1000001",
-				Currency:  currency.BTC,
-				Change:    0.01,
-				Total:     4.992341029566,
-				Available: 0.078054772536,
-				Borrowed:  0.01,
-				Interest:  0.00001375,
-			},
-		}
-		assert.Equal(t, exp, (<-ex.Websocket.DataHandler.C).Data, "processCrossMarginLoans should relay the decoded push")
-	})
-}
-
-func TestProcessFundingBalances(t *testing.T) {
-	t.Parallel()
-
-	t.Run("malformed push", func(t *testing.T) {
-		t.Parallel()
-		ex := new(Exchange)
-		require.NoError(t, testexch.Setup(ex), "Setup must not error")
-		malformed := []byte(`{`)
-		assert.Equal(t, json.Unmarshal(malformed, new(WebsocketPush[[]*WebsocketFundingBalance])), ex.processFundingBalances(t.Context(), malformed), "processFundingBalances should return the decode error of malformed JSON")
-	})
-}
-
 func TestProcessUserPersonalTrades(t *testing.T) {
 	t.Parallel()
 
@@ -1012,8 +968,8 @@ func TestProcessUserPersonalTrades(t *testing.T) {
 		ex.SetFillsFeedStatus(false)
 		require.NoError(t, ex.processUserPersonalTrades(malformed), "processUserPersonalTrades must ignore pushes while the fills feed is off")
 		ex.SetFillsFeedStatus(true)
-		assert.Equal(t, json.Unmarshal(malformed, new(WebsocketPush[[]*WebsocketUserPersonalTrade])), ex.processUserPersonalTrades(malformed), "processUserPersonalTrades should return the decode error of malformed JSON")
-		assert.ErrorIs(t, ex.processUserPersonalTrades([]byte(`{"channel":"spot.usertrades","event":"update","result":[{"id":1,"currency_pair":"BTC_USDT","side":"bogus"}]}`)), order.ErrSideIsInvalid, "processUserPersonalTrades should reject a fill with an unknown side")
+		assert.Equal(t, json.Unmarshal(malformed, new([]*WebsocketUserPersonalTrade)), ex.processUserPersonalTrades(malformed), "processUserPersonalTrades should return the decode error of malformed JSON")
+		assert.ErrorIs(t, ex.processUserPersonalTrades(pushResult(t, []byte(`{"channel":"spot.usertrades","event":"update","result":[{"id":1,"currency_pair":"BTC_USDT","side":"bogus"}]}`))), order.ErrSideIsInvalid, "processUserPersonalTrades should reject a fill with an unknown side")
 	})
 }
 
@@ -1121,6 +1077,33 @@ func TestProcessCandlestick(t *testing.T) {
 	}
 }
 
+func TestParseCandlestickName(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		interval kline.Interval
+		pair     currency.Pair
+		err      error
+	}{
+		{name: "5m_BTC_USDT", interval: kline.FiveMin, pair: currency.NewPairWithDelimiter("BTC", "USDT", currency.UnderscoreDelimiter)},
+		{name: "1h_BTC_USDT_20261225", interval: kline.OneHour, pair: currency.NewPairWithDelimiter("BTC", "USDT_20261225", currency.UnderscoreDelimiter)},
+		{name: "", err: common.ErrMalformedData},
+		{name: "BTC_USDT", err: common.ErrMalformedData},
+		{name: "9x_BTC_USDT", err: kline.ErrInvalidInterval},
+		{name: "1m__", err: currency.ErrCreatingPair},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			interval, pair, err := e.parseCandlestickName(tc.name)
+			require.ErrorIs(t, err, tc.err, "parseCandlestickName must return the expected error")
+			if tc.err == nil {
+				assert.Equal(t, tc.interval, interval, "parseCandlestickName should return the interval")
+				assert.Equal(t, tc.pair, pair, "parseCandlestickName should return the pair")
+			}
+		})
+	}
+}
+
 func TestProcessOrderbookTicker(t *testing.T) {
 	t.Parallel()
 	ex := new(Exchange)
@@ -1177,6 +1160,35 @@ var mapSpotPublicPushData = map[string]string{
 func TestWebsocketHandleSpotData(t *testing.T) {
 	t.Parallel()
 
+	for _, tc := range []struct {
+		channel, result string
+		exp             any
+	}{
+		{
+			channel: crossMarginLoanChannel,
+			result:  `{"timestamp":1658289372338,"user":"1000001","currency":"BTC","change":"0.01","total":"4.992341029566","available":"0.078054772536","borrowed":"0.01","interest":"0.00001375"}`,
+			exp: &WebsocketCrossMarginLoan{
+				Timestamp: types.Time(time.UnixMilli(1658289372338)), User: "1000001", Currency: currency.BTC, Change: 0.01, Total: 4.992341029566,
+				Available: 0.078054772536, Borrowed: 0.01, Interest: 0.00001375,
+			},
+		},
+		{
+			channel: spotFundingBalanceChannel,
+			result:  `[{"timestamp":"1605248616","timestamp_ms":"1605248616123","user":"1000001","currency":"USDT","change":"100","freeze":"50","lent":"0"}]`,
+			exp:     &[]*WebsocketFundingBalance{{Timestamp: types.Time(time.UnixMilli(1605248616123)), User: "1000001", Currency: currency.USDT, Change: 100, Freeze: 50}},
+		},
+	} {
+		t.Run(tc.channel+" relays the decoded result", func(t *testing.T) {
+			t.Parallel()
+			ex := new(Exchange)
+			require.NoError(t, testexch.Setup(ex), "Setup must not error")
+			push := `{"time":1658289372,"channel":"` + tc.channel + `","event":"update","result":` + tc.result + `}`
+			require.NoError(t, ex.WebsocketHandleSpotData(t.Context(), nil, []byte(push)), "WebsocketHandleSpotData must not error")
+			require.Len(t, ex.Websocket.DataHandler.C, 1, "WebsocketHandleSpotData must relay the push")
+			assert.Equal(t, tc.exp, (<-ex.Websocket.DataHandler.C).Data, "WebsocketHandleSpotData should relay the decoded result")
+		})
+	}
+
 	t.Run("null result", func(t *testing.T) {
 		t.Parallel()
 		// Gate sends a null result alongside an error; these channels decode one object, which must not dereference nil
@@ -1228,8 +1240,70 @@ func TestWebsocketHandleSpotData(t *testing.T) {
 	}
 }
 
+// BenchmarkWebsocketHandleData handles the public channels that push most often, written as Gate writes them
+func BenchmarkWebsocketHandleData(b *testing.B) {
+	ex := new(Exchange)
+	require.NoError(b, testexch.Setup(ex), "Setup must not error")
+	ex.Name, ex.ValidateOrderbook = b.Name(), true
+	levels := func(format string, first, step float64) string {
+		text := make([]string, 50)
+		for i := range text {
+			text[i] = fmt.Sprintf(format, first+step*float64(i))
+		}
+		return "[" + strings.Join(text, ",") + "]"
+	}
+	for _, tc := range []struct {
+		channel, event, result string
+		asset                  asset.Item
+	}{
+		{spotOrderbookV2, "snapshot", `{"t":1757377580046,"full":true,"s":"ob.BTC_USDT.50","u":1000,"b":` + levels(`["%.1f","0.5"]`, 95000, -0.5) + `,"a":` + levels(`["%.1f","0.5"]`, 95000.5, 0.5) + `}`, asset.Spot},
+		{spotOrderbookV2, "update", `{"t":1757377580073,"s":"ob.BTC_USDT.50","u":1000,"U":1001,"b":[["95000.0","0.6"],["94999.5","0.3"]],"a":[["95000.5","0.4"]]}`, asset.Spot}, // Leaves the update ID as it was, so that the next applies too
+		{spotTickerChannel, "update", `{"currency_pair":"BTC_USDT","last":"95000.1","lowest_ask":"95000.5","highest_bid":"95000.0","change_percentage":"1.25","base_volume":"1234.5","quote_volume":"117277500.0","high_24h":"96000.0","low_24h":"93500.0"}`, asset.Spot},
+		{spotTradesChannel, "update", `{"id":987654321,"create_time":1757377580,"create_time_ms":"1757377580120.0","side":"buy","currency_pair":"BTC_USDT","amount":"0.05","price":"95000.5"}`, asset.Spot},
+		{spotOrderbookTickerChannel, "update", `{"t":1757377580160,"u":48733182,"s":"BTC_USDT","b":"95000.0","B":"0.5","a":"95000.5","A":"0.4"}`, asset.Spot},
+		{futuresTickersChannel, "update", `[{"contract":"BTC_USDT","last":"95000.5","change_percentage":"1.2","funding_rate":"0.0001","mark_price":"95001.0","index_price":"95000.2","total_size":"500000","volume_24h_quote":"95000000","volume_24h_settle":"95000000","volume_24h_base":"1000","low_24h":"93500.0","high_24h":"96000.0"}]`, asset.USDTMarginedFutures},
+		{futuresTradesChannel, "update", `[{"size":15,"id":987654322,"create_time_ms":1757377580210,"price":"95000.5","contract":"BTC_USDT"}]`, asset.USDTMarginedFutures},
+		{futuresOrderbookChannel, "all", `{"t":1757377580046,"contract":"BTC_USDT","id":1000,"bids":` + levels(`{"p":"%.1f","s":10}`, 95000, -0.5) + `,"asks":` + levels(`{"p":"%.1f","s":10}`, 95000.5, 0.5) + `}`, asset.USDTMarginedFutures},
+	} {
+		b.Run(tc.channel+" "+tc.event, func(b *testing.B) {
+			payload := []byte(`{"time":1757377580,"time_ms":1757377580046,"channel":"` + tc.channel + `","event":"` + tc.event + `","result":` + tc.result + `}`)
+			handle := func() {
+				var err error
+				if tc.asset == asset.Spot {
+					err = ex.WebsocketHandleSpotData(b.Context(), nil, payload)
+				} else {
+					err = ex.WebsocketHandleFuturesData(b.Context(), nil, payload, tc.asset)
+				}
+				if err != nil {
+					b.Fatal(err)
+				}
+				if len(ex.Websocket.DataHandler.C) == 0 {
+					b.Fatal("the handler must relay the message")
+				}
+				for len(ex.Websocket.DataHandler.C) != 0 {
+					<-ex.Websocket.DataHandler.C
+				}
+			}
+			handle() // Creates the book or ticker before updates to it are timed
+			b.ReportAllocs()
+			for b.Loop() {
+				handle()
+			}
+		})
+	}
+}
+
+// pushResult returns a push's result, as the websocket gives it to the channel's handler
+func pushResult(tb testing.TB, push []byte) []byte {
+	tb.Helper()
+	m, err := parseWSHeader(push)
+	require.NoError(tb, err, "parseWSHeader must not error")
+	return m.Result
+}
+
 var mapSpotPrivatePushData = map[string]string{
 	"spot.balances":         `{"time": 1605248616,	"channel": "spot.balances",	"event": "update",	"result": [	  {		"timestamp": "1605248616",		"timestamp_ms": "1605248616123",		"user": "1000001",		"currency": "USDT",		"change": "100",		"total": "1032951.325075926","available": "1022943.325075926"}	]}`,
+	"spot.margin_balances":  `{"time": 1605248616,"channel": "spot.margin_balances","event": "update","result": [{"timestamp": "1605248616","timestamp_ms": "1605248616123","user": "1000001","currency_pair": "BTC_USDT","currency": "BTC","change": "-0.002","available": "999.999","freeze": "1","borrowed": "0","interest": "0"}]}`,
 	"spot.funding_balances": `{"time": 1605248616,	"channel": "spot.funding_balances",	"event": "update",	"result": [	  {"timestamp": "1605248616","timestamp_ms": "1605248616123","user": "1000001","currency": "USDT","change": "100","freeze": "100","lent": "0"}	]}`,
 	"spot.cross_balances":   `{"time": 1605248616,"channel": "spot.cross_balances","event": "update",	"result": [{"timestamp": "1605248616","timestamp_ms": "1605248616123","user": "1000001","currency": "USDT",	"change": "100","total": "1032951.325075926","available": "1022943.325075926"}]}`,
 }
@@ -1482,29 +1556,43 @@ func TestParseWebsocketHeader(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		input string
+		time  time.Time
 	}{
-		{name: "time and time_ms", input: `{"time":1726121320,"time_ms":1726121320745,"id":1,"channel":"spot.tickers","event":"subscribe","result":{"status":"success"},"request_id":"a4"}`},
-		{name: "time_ms only", input: `{"time_ms":1726121320746,"id":2,"channel":"spot.tickers","event":"subscribe","result":{"status":"success"},"request_id":"a4"}`},
-		{name: "time only", input: `{"time":1726121321,"id":3,"channel":"spot.tickers","event":"subscribe","result":{"status":"success"},"request_id":"a4"}`},
+		{name: "time and time_ms", input: `"time":1726121320,"time_ms":1726121320745`, time: time.UnixMilli(1726121320745)},
+		{name: "time_ms before time", input: `"time_ms":1726121320745,"time":1726121320`, time: time.UnixMilli(1726121320745)},
+		{name: "time_ms only", input: `"time_ms":1726121320746`, time: time.UnixMilli(1726121320746)},
+		{name: "time only", input: `"time":1726121321`, time: time.Unix(1726121321, 0)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			h, err := parseWSHeader([]byte(tc.input))
+			h, err := parseWSHeader([]byte(`{` + tc.input + `,"id":1,"channel":"spot.tickers","event":"subscribe","result":{"status":"success"},"request_id":"a4"}`))
 			require.NoError(t, err)
-			require.NotEmpty(t, h.ID)
-			assert.Equal(t, "a4", h.RequestID)
-			assert.Equal(t, "spot.tickers", h.Channel)
-			assert.Equal(t, "subscribe", h.Event)
-			assert.NotEmpty(t, h.Result)
-			switch h.ID {
-			case 1:
-				assert.Equal(t, int64(1726121320745), h.Time.UnixMilli())
-			case 2:
-				assert.Equal(t, int64(1726121320746), h.Time.UnixMilli())
-			case 3:
-				assert.Equal(t, int64(1726121321), h.Time.Unix())
+			exp := WebsocketMessage{
+				ID:        1,
+				Time:      tc.time,
+				Channel:   []byte("spot.tickers"),
+				Event:     []byte("subscribe"),
+				Result:    json.RawMessage(`{"status":"success"}`),
+				RequestID: []byte("a4"),
 			}
+			assert.Equal(t, exp, h, "parseWSHeader should read every field")
 		})
+	}
+
+	for _, field := range []string{"time_ms", "time", "id"} {
+		t.Run("malformed "+field, func(t *testing.T) {
+			t.Parallel()
+			h, err := parseWSHeader([]byte(`{"` + field + `":"x","channel":"spot.tickers"}`))
+			assert.ErrorIs(t, err, strconv.ErrSyntax, "parseWSHeader should return the error parsing the field")
+			assert.ErrorContains(t, err, "parsing `"+field+"`", "parseWSHeader should name the field it cannot parse")
+			assert.Equal(t, WebsocketMessage{Channel: []byte("spot.tickers")}, h, "parseWSHeader should read the other fields")
+		})
+	}
+
+	for _, input := range []string{``, `[]`, `{}`, `{"channel":`} {
+		h, err := parseWSHeader([]byte(input))
+		assert.NoErrorf(t, err, "parseWSHeader should not error for %q", input)
+		assert.Emptyf(t, h, "parseWSHeader should read nothing from %q", input)
 	}
 }
 

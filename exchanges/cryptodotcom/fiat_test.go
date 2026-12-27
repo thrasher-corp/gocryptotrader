@@ -1024,15 +1024,14 @@ func TestFiatQuotaAllowsMinimumWithdrawal(t *testing.T) {
 	// Each case starts on a network in EUR, unless it names another, with a minimum withdrawal of 25 in the network's
 	// currency and 30 in USD
 	run := func(tc testCase) {
+		// Serial, as there are thousands of quick subtests and the test runner keeps every parallel one waiting in memory
 		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
 			network := tc.network
 			if network.IsEmpty() {
 				network = currency.EUR
 			}
 			for _, form := range forms {
 				t.Run(form.name, func(t *testing.T) {
-					t.Parallel()
 					q := &FiatTransactionQuotaResponse{
 						Currency:                     network,
 						MinimumWithdrawalAmount:      FiatCurrencyAmount{Amount: number(25)},

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 
+	"github.com/thrasher-corp/gocryptotrader/common/key"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 )
@@ -21,20 +22,11 @@ func Add(exchange string, p currency.Pair, a asset.Item, price, volume float64) 
 	}
 
 	if p.Base.Equal(currency.XBT) {
-		newPair, err := currency.NewPairFromStrings(currency.BTC.String(),
-			p.Quote.String())
-		if err != nil {
-			return err
-		}
-		Append(exchange, newPair, a, price, volume)
+		Append(exchange, currency.NewPair(currency.BTC, p.Quote), a, price, volume)
 	}
 
 	if p.Quote.Equal(currency.USDT) {
-		newPair, err := currency.NewPairFromStrings(p.Base.String(), currency.USD.String())
-		if err != nil {
-			return err
-		}
-		Append(exchange, newPair, a, price, volume)
+		Append(exchange, currency.NewPair(p.Base, currency.USD), a, price, volume)
 	}
 
 	Append(exchange, p, a, price, volume)
@@ -49,29 +41,27 @@ func Append(exchange string, p currency.Pair, a asset.Item, price, volume float6
 	if alreadyExistsRequiresLock(exchange, p, a, price, volume) {
 		return
 	}
-	i := Item{
+	itemIndex[key.NewExchangeAssetPair(exchange, a, p)] = len(items)
+	items = append(items, Item{
 		Exchange:  exchange,
 		Pair:      p,
 		AssetType: a,
 		Price:     price,
 		Volume:    volume,
-	}
-
-	items = append(items, i)
+	})
 }
 
 // alreadyExistsRequiresLock checks to see if Item info already exists
 // requires a locking beforehand because of globals
 func alreadyExistsRequiresLock(exchange string, p currency.Pair, assetType asset.Item, price, volume float64) bool {
-	for i := range items {
-		if items[i].Exchange == exchange &&
-			items[i].Pair.EqualIncludeReciprocal(p) &&
-			items[i].AssetType == assetType {
-			items[i].Price, items[i].Volume = price, volume
-			return true
-		}
+	i, ok := itemIndex[key.NewExchangeAssetPair(exchange, assetType, p)]
+	if !ok {
+		i, ok = itemIndex[key.NewExchangeAssetPair(exchange, assetType, p.Swap())]
 	}
-	return false
+	if ok {
+		items[i].Price, items[i].Volume = price, volume
+	}
+	return ok
 }
 
 // AlreadyExists checks to see if Item info already exists

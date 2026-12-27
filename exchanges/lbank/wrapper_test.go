@@ -37,19 +37,10 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/ticker"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/trade"
+	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 	"github.com/thrasher-corp/gocryptotrader/portfolio/withdraw"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
-
-// newTestExchangeConfig returns a copy of LBank's test configuration
-func newTestExchangeConfig(t *testing.T) *config.Exchange {
-	t.Helper()
-	raw, err := testExchangeConfig()
-	require.NoError(t, err, "testExchangeConfig must not error")
-	exchCfg := new(config.Exchange)
-	require.NoError(t, json.Unmarshal(raw, exchCfg), "Unmarshal must decode the test configuration")
-	return exchCfg
-}
 
 func TestSetDefaults(t *testing.T) {
 	t.Parallel()
@@ -81,16 +72,13 @@ func TestSetup(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			exch := newTestExchangeConfig(t)
-			exch.API.AuthenticatedSupport = true
-			exch.API.AuthenticatedWebsocketSupport = true
-			exch.API.Credentials.Key = testAPIKey
-			exch.API.Credentials.Secret = tc.secret
 			ex := new(Exchange)
-			ex.SetDefaults()
-			ex.Websocket = sharedtestvalues.NewTestWebsocket()
-			ex.Accounts = accounts.MustNewAccounts(ex.GetBase())
-			require.NoError(t, ex.Setup(exch), "Setup must not error")
+			require.NoError(t, testexch.SetupWithConfig(ex, func(c *config.Exchange) {
+				c.API.AuthenticatedSupport = true
+				c.API.AuthenticatedWebsocketSupport = true
+				c.API.Credentials.Key = testAPIKey
+				c.API.Credentials.Secret = tc.secret
+			}), "SetupWithConfig must not error")
 			assert.Equal(t, tc.exp, ex.API.AuthenticatedSupport, "Setup should keep authentication only for a secret it can sign with")
 			assert.Equal(t, tc.exp, ex.API.AuthenticatedWebsocketSupport, "Setup should keep websocket authentication only for a secret it can sign with")
 		})
@@ -98,11 +86,8 @@ func TestSetup(t *testing.T) {
 
 	t.Run("disabled exchange", func(t *testing.T) {
 		t.Parallel()
-		exch := newTestExchangeConfig(t)
-		exch.Enabled = false
 		ex := new(Exchange)
-		ex.SetDefaults()
-		require.NoError(t, ex.Setup(exch), "Setup must not error for a disabled exchange")
+		require.NoError(t, testexch.SetupWithConfig(ex, func(c *config.Exchange) { c.Enabled = false }), "SetupWithConfig must not error for a disabled exchange")
 		assert.False(t, ex.IsEnabled(), "Setup should disable the exchange")
 	})
 
@@ -129,16 +114,12 @@ func TestSetup(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			exch := newTestExchangeConfig(t)
-			exch.CurrencyPairs = new(currency.PairsManager)
-			require.NoError(t, json.Unmarshal([]byte(tc.pairs), exch.CurrencyPairs), "Unmarshal must decode the configured pairs")
+			pairs := new(currency.PairsManager)
+			require.NoError(t, json.Unmarshal([]byte(tc.pairs), pairs), "Unmarshal must decode the configured pairs")
 			ex := new(Exchange)
-			ex.SetDefaults()
-			ex.Websocket = sharedtestvalues.NewTestWebsocket()
-			ex.Accounts = accounts.MustNewAccounts(ex.GetBase())
-			require.NoError(t, ex.Setup(exch), "Setup must not error")
+			require.NoError(t, testexch.SetupWithConfig(ex, func(c *config.Exchange) { c.CurrencyPairs = pairs }), "SetupWithConfig must not error")
 			assert.ErrorIs(t, ex.CurrencyPairs.IsAssetEnabled(asset.USDTMarginedFutures), tc.exp, "Setup should enable the contracts only when the configuration does")
-			assert.ErrorIs(t, exch.CurrencyPairs.IsAssetEnabled(asset.USDTMarginedFutures), tc.exp, "Setup should store the contracts in the configuration as set up")
+			assert.ErrorIs(t, ex.Config.CurrencyPairs.IsAssetEnabled(asset.USDTMarginedFutures), tc.exp, "Setup should store the contracts in the configuration as set up")
 		})
 	}
 }
@@ -1907,7 +1888,7 @@ func TestListOrders(t *testing.T) {
 		page func(n uint64) *OrdersPageResponse
 		// pages is the number of pages each pair should be asked for, and exp the IDs of the orders each should return,
 		// before the venue prefixes them with the pair
-		pages int
+		pages uint64
 		exp   []string
 		err   error
 	}{
@@ -1974,7 +1955,7 @@ func TestListOrders(t *testing.T) {
 			list := func(_ context.Context, req *OrdersPageRequest) (*OrdersPageResponse, error) {
 				assert.Equal(t, uint64(maxOrdersPageLength), req.PageLength, "listOrders should ask for full pages")
 				asked[req.Pair.String()] = append(asked[req.Pair.String()], req.CurrentPage)
-				if len(asked[req.Pair.String()]) > maxOrderPages {
+				if uint64(len(asked[req.Pair.String()])) > maxOrderPages {
 					// Refused, so a pager no longer stopped by its page limit fails rather than pages forever
 					return nil, errRequestFailed
 				}
@@ -1992,7 +1973,7 @@ func TestListOrders(t *testing.T) {
 			result, err := e.listOrders(t.Context(), pairs, list)
 			if tc.err != nil {
 				require.ErrorIs(t, err, tc.err, "listOrders must stop paging at the page limit")
-				assert.Len(t, asked[spotTestPair.String()], tc.pages, "listOrders should ask for pages up to the limit")
+				assert.Equal(t, tc.pages, uint64(len(asked[spotTestPair.String()])), "listOrders should ask for pages up to the limit")
 				return
 			}
 			require.NoError(t, err, "listOrders must not error")
@@ -2035,8 +2016,8 @@ func TestListOrders(t *testing.T) {
 		assert.Len(t, result, 5*maxOrdersPageLength, "listOrders should return every page of each pair's orders")
 	})
 
-	// Not parallel, so it runs before the endless listing rather than holding its 200,000 orders at the same time
 	t.Run("last page at the page limit", func(t *testing.T) {
+		t.Parallel()
 		var asked uint64
 		list := func(_ context.Context, req *OrdersPageRequest) (*OrdersPageResponse, error) {
 			asked++
@@ -2047,9 +2028,9 @@ func TestListOrders(t *testing.T) {
 		}
 		result, err := e.listOrders(t.Context(), currency.Pairs{spotTestPair}, list)
 		require.NoError(t, err, "listOrders must return a listing whose last page is the page limit")
-		assert.Equal(t, uint64(maxOrderPages), asked, "listOrders should ask for every page up to the limit")
-		require.Len(t, result, maxOrderPages*maxOrdersPageLength, "listOrders must return every order of a listing ending at the page limit")
-		exp := strconv.Itoa(maxOrderPages) + "-" + strconv.Itoa(maxOrdersPageLength-1)
+		assert.Equal(t, maxOrderPages, asked, "listOrders should ask for every page up to the limit")
+		require.Equal(t, maxOrderPages*maxOrdersPageLength, uint64(len(result)), "listOrders must return every order of a listing ending at the page limit")
+		exp := strconv.FormatUint(maxOrderPages, 10) + "-" + strconv.Itoa(maxOrdersPageLength-1)
 		assert.Equal(t, exp, result[len(result)-1].OrderID, "listOrders should return the last page's orders last")
 	})
 

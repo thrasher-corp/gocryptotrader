@@ -530,8 +530,14 @@ type TickerResponse struct {
 // OrderbookLevels represents a slice of orderbook levels.
 type OrderbookLevels orderbook.Levels
 
+var orderbookLevelsFormat = orderbook.LevelsFormat{Open: `[{"p":`, Value: `,"s":`, Level: `},{"p":`, End: `}]`}
+
 // UnmarshalJSON implements the json.Unmarshaler interface for OrderbookLevels.
 func (o *OrderbookLevels) UnmarshalJSON(data []byte) error {
+	if levels, ok := orderbookLevelsFormat.Decode(data, 2); ok {
+		*o = OrderbookLevels(levels)
+		return nil
+	}
 	var levels []OrderbookItem
 	if err := json.Unmarshal(data, &levels); err != nil {
 		return err
@@ -1069,22 +1075,15 @@ type WebsocketEventError struct {
 	Message string `json:"message"`
 }
 
-// WebsocketPush holds a websocket push, whose result carries the channel's updates
-type WebsocketPush[T any] struct {
-	Time    types.Time `json:"time"`
-	Channel string     `json:"channel"`
-	Event   string     `json:"event"`
-	Result  T          `json:"result"`
-}
-
-// WebsocketMessage represents generalised websocket push data from the server.
+// WebsocketMessage represents generalised websocket push data from the server. Its fields point into the message it was
+// read from
 type WebsocketMessage struct {
-	ID        int64           `json:"id"` // int64 like the request's ID
-	Time      time.Time       `json:"time"`
-	Channel   string          `json:"channel"`
-	Event     string          `json:"event"`
-	Result    json.RawMessage `json:"result"`
-	RequestID string          `json:"request_id"`
+	ID        int64 // int64 like the request's ID
+	Time      time.Time
+	Channel   []byte
+	Event     []byte
+	Result    json.RawMessage
+	RequestID []byte
 }
 
 // WebsocketTicker websocket ticker information.
@@ -1315,27 +1314,21 @@ type WebsocketFuturesOrderbookTicker struct {
 
 // WebsocketFuturesAndOptionsOrderbookUpdate represents futures and options account orderbook update push data
 type WebsocketFuturesAndOptionsOrderbookUpdate struct {
-	Timestamp      types.Time    `json:"t"`
-	ContractName   currency.Pair `json:"s"`
-	FirstUpdatedID int64         `json:"U"` // int64 to match the order book API it feeds
-	LastUpdatedID  int64         `json:"u"` // int64 to match the order book API it feeds
-	Bids           []Level       `json:"b"`
-	Asks           []Level       `json:"a"`
+	Timestamp      types.Time      `json:"t"`
+	ContractName   currency.Pair   `json:"s"`
+	FirstUpdatedID int64           `json:"U"` // int64 to match the order book API it feeds
+	LastUpdatedID  int64           `json:"u"` // int64 to match the order book API it feeds
+	Bids           OrderbookLevels `json:"b"`
+	Asks           OrderbookLevels `json:"a"`
 }
 
-// Level represents a level of orderbook data
-type Level struct {
-	Price types.Number `json:"p"`
-	Size  types.Number `json:"s"`
-}
-
-// WebsocketFuturesOrderbookSnapshot represents a futures orderbook snapshot push data
-type WebsocketFuturesOrderbookSnapshot struct {
-	Timestamp   types.Time    `json:"t"`
-	Contract    currency.Pair `json:"contract"`
-	OrderbookID uint64        `json:"id"`
-	Asks        []Level       `json:"asks"`
-	Bids        []Level       `json:"bids"`
+// WebsocketFuturesAndOptionsOrderbookSnapshot represents a futures or options orderbook snapshot push data
+type WebsocketFuturesAndOptionsOrderbookSnapshot struct {
+	Timestamp   types.Time      `json:"t"`
+	Contract    currency.Pair   `json:"contract"`
+	OrderbookID uint64          `json:"id"`
+	Asks        OrderbookLevels `json:"asks"`
+	Bids        OrderbookLevels `json:"bids"`
 }
 
 // WebsocketFuturesOrderbookUpdateEvent represents futures orderbook push data with the event 'update'
@@ -1493,17 +1486,6 @@ type WebsocketOptionUnderlyingTicker struct {
 	Name       string       `json:"name"`
 }
 
-// WebsocketOptionsTrades represents options trades for websocket push data.
-type WebsocketOptionsTrades struct {
-	ID         uint64        `json:"id"`
-	CreateTime types.Time    `json:"create_time_ms"`
-	Contract   currency.Pair `json:"contract"`
-	Size       types.Number  `json:"size"`
-	Price      types.Number  `json:"price"`
-	Underlying string        `json:"underlying"`
-	IsCall     bool          `json:"is_call"` // added in underlying trades
-}
-
 // WebsocketOptionsUnderlyingPrice represents the underlying price.
 type WebsocketOptionsUnderlyingPrice struct {
 	Underlying string       `json:"underlying"`
@@ -1582,21 +1564,6 @@ type WebsocketOptionsOrderbookTicker struct {
 	BidSize         types.Number `json:"B"`
 	AskPrice        types.Number `json:"a"`
 	AskSize         types.Number `json:"A"`
-}
-
-// WebsocketOptionsOrderbookSnapshot represents the options orderbook snapshot push data.
-type WebsocketOptionsOrderbookSnapshot struct {
-	ID        uint64         `json:"id"`
-	Timestamp types.Time     `json:"t"`
-	Contract  currency.Pair  `json:"contract"`
-	Asks      []PriceAndSize `json:"asks"`
-	Bids      []PriceAndSize `json:"bids"`
-}
-
-// PriceAndSize represents a price and size detail
-type PriceAndSize struct {
-	Price types.Number `json:"p"`
-	Size  types.Number `json:"s"`
 }
 
 // WebsocketOptionsOrder represents options order push data.
@@ -1780,12 +1747,4 @@ func (d Date) Time() time.Time {
 // OrderIDResponse represents an order ID response
 type OrderIDResponse struct {
 	OrderID uint64 `json:"order_id"`
-}
-
-// websocketResponse is a generic wrapper for all futures websocket responses.
-type websocketResponse[T any] struct {
-	Time    types.Time `json:"time"`
-	Channel string     `json:"channel"`
-	Event   string     `json:"event"`
-	Result  T          `json:"result"`
 }

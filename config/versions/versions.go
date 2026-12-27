@@ -173,43 +173,60 @@ func (m *manager) Deploy(ctx context.Context, j []byte, version uint16) ([]byte,
 }
 
 func exchangeDeploy(ctx context.Context, patch ExchangeVersion, method func(ExchangeVersion, context.Context, []byte) ([]byte, error), j []byte) ([]byte, error) {
-	var errs error
-	wanted := patch.Exchanges()
-	var i int
-	eFunc := func(exchOrig []byte, _ jsonparser.ValueType, _ int, _ error) {
-		defer func() { i++ }()
-		name, err := jsonparser.GetString(exchOrig, "name")
-		if err != nil {
-			errs = common.AppendError(errs, fmt.Errorf("%w [%d]: %w `name`: %w", errModifyingExchange, i, common.ErrGettingField, err))
-			return
-		}
-		for _, want := range wanted {
-			if want != "*" && !strings.EqualFold(want, name) {
-				continue
-			}
-			exchNew, err := method(patch, ctx, exchOrig)
-			if err != nil {
-				errs = common.AppendError(errs, fmt.Errorf("%w for %q: %w", errModifyingExchange, name, err))
-				continue
-			}
-			if !bytes.Equal(exchNew, exchOrig) {
-				if j, err = jsonparser.Set(j, exchNew, "exchanges", "["+strconv.Itoa(i)+"]"); err != nil {
-					errs = common.AppendError(errs, fmt.Errorf("%w %q/exchanges[%d]: %w: %w", errModifyingExchange, name, i, common.ErrSettingField, err))
-				}
-			}
-		}
-	}
-	v, dataType, _, err := jsonparser.Get(j, "exchanges")
+	exchanges, dataType, arrayEnd, err := jsonparser.Get(j, "exchanges")
 	switch {
 	case errors.Is(err, jsonparser.KeyPathNotFoundError), dataType != jsonparser.Array:
 		return j, nil
 	case err != nil:
 		return j, fmt.Errorf("%w: %w `exchanges`: %w", errModifyingExchange, common.ErrGettingField, err)
 	}
-	if _, err := jsonparser.ArrayEach(bytes.Clone(v), eFunc); err != nil {
+
+	// Get returns the offset just after the array, and ArrayEach counts each object's from its opening bracket
+	arrayStart := arrayEnd - len(exchanges)
+	var parts [][]byte
+	var i, copied int
+	var errs error
+	wanted := patch.Exchanges()
+	eFunc := func(exchOrig []byte, kind jsonparser.ValueType, offset int, _ error) {
+		defer func() { i++ }()
+		name, err := jsonparser.GetString(exchOrig, "name")
+		if err != nil {
+			errs = common.AppendError(errs, fmt.Errorf("%w [%d]: %w `name`: %w", errModifyingExchange, i, common.ErrGettingField, err))
+			return
+		}
+		start := arrayStart + offset
+		if kind != jsonparser.Object || start < copied || start > arrayEnd-len(exchOrig) {
+			errs = common.AppendError(errs, fmt.Errorf("%w [%d]: %w", errModifyingExchange, i, jsonparser.MalformedArrayError))
+			return
+		}
+		var replacement []byte
+		for _, want := range wanted {
+			if want != "*" && !strings.EqualFold(want, name) {
+				continue
+			}
+			// A migration may edit its input or reuse its output on the next call.
+			exchNew, err := method(patch, ctx, bytes.Clone(exchOrig))
+			if err != nil {
+				errs = common.AppendError(errs, fmt.Errorf("%w for %q: %w", errModifyingExchange, name, err))
+				continue
+			}
+			if !bytes.Equal(exchNew, exchOrig) {
+				replacement = bytes.Clone(exchNew)
+			}
+		}
+		if replacement != nil {
+			parts = append(parts, j[copied:start], replacement)
+			copied = start + len(exchOrig)
+		}
+	}
+	if _, err := jsonparser.ArrayEach(exchanges, eFunc); err != nil {
 		return j, err
 	}
-	return j, errs
+	if len(parts) == 0 {
+		return j, errs
+	}
+	// Rebuild the config once, preserving the bytes between changed exchanges.
+	return bytes.Join(append(parts, j[copied:]), nil), errs
 }
 
 // registerVersion takes instances of config versions and adds them to the registry

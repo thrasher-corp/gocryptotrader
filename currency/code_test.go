@@ -549,7 +549,7 @@ func TestLookup(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			c, ok := b.lookup(tc.code)
+			c, ok := lookup(&b, tc.code)
 			if tc.exp == nil {
 				assert.False(t, ok, "lookup should not find the code")
 				assert.Equal(t, EMPTYCODE, c, "lookup should return an empty code when it does not find one")
@@ -569,6 +569,20 @@ func TestNewCodeFormatting(t *testing.T) {
 	require.False(t, NewCode("btc420").upperCase)
 	require.False(t, NewCode("420").Lower().upperCase)
 	require.True(t, NewCode("4BTC").upperCase)
+}
+
+func TestNewCodeFromText(t *testing.T) {
+	t.Parallel()
+	for _, text := range []string{"BTC", "btc", "NEWCODEFROMTEXT", "newcodefromtext", "币安人生", ""} {
+		t.Run(text, func(t *testing.T) {
+			t.Parallel()
+			data := []byte(text)
+			code := newCodeFromText(data)
+			clear(data)
+			assert.Equal(t, NewCode(text), code, "newCodeFromText should return the code NewCode does, whatever becomes of its bytes")
+			assert.Equal(t, code, newCodeFromText(text), "newCodeFromText should return the same code for a string")
+		})
+	}
 }
 
 func TestCodeString(t *testing.T) {
@@ -625,6 +639,29 @@ func TestCodeUnmarshalJSON(t *testing.T) {
 	err = json.Unmarshal(encoded, &unmarshalHere)
 	if err == nil {
 		t.Fatal("expected error")
+	}
+
+	data := []byte(`"UNMARSHALLED"`)
+	var registered Code
+	require.NoError(t, registered.UnmarshalJSON(data), "UnmarshalJSON must register a new code")
+	copy(data[1:], "OVERWRITTEN!")
+	assert.Equal(t, "UNMARSHALLED", registered.String(), "a code should not change with the JSON it was read from")
+}
+
+func TestUnquote(t *testing.T) {
+	t.Parallel()
+	for _, data := range []string{
+		`"BTC-USD"`, `""`, `" BTC "`, `"\u0042TC"`, `"B\\TC"`, `"币安人生"`, "\"\xff\"", `null`,
+		`"`, `"BTC`, `BTC"`, `BTC`, "\"B\nTC\"", `"B"TC"`, `"BTC\"`, `1`, `{}`, ``,
+	} {
+		t.Run(data, func(t *testing.T) {
+			t.Parallel()
+			var exp string
+			expErr := json.Unmarshal([]byte(data), &exp)
+			got, err := unquote([]byte(data))
+			assert.Equal(t, expErr, err, "unquote should return the error json.Unmarshal does")
+			assert.Equal(t, exp, string(got), "unquote should return the text json.Unmarshal does")
+		})
 	}
 }
 

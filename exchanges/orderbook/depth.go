@@ -137,6 +137,7 @@ func (d *Depth) loadUnlessStreamed(incoming *Book) (bool, error) {
 	d.bidLevels.load(incoming.Bids)
 	d.askLevels.load(incoming.Asks)
 	d.validationError = nil
+	d.validated = false
 	d.Alert()
 	return true, nil
 }

@@ -60,6 +60,21 @@ func TestPairUnmarshalJSON(t *testing.T) {
 	assert.Equal(t, EMPTYPAIR, p, "UnmarshalJSON empty value should give EMPTYPAIR")
 	assert.NoError(t, p.UnmarshalJSON([]byte(`null`)), "UnmarshalJSON should not error on empty value")
 	assert.Equal(t, EMPTYPAIR, p, "UnmarshalJSON null value should give EMPTYPAIR")
+
+	assert.NoError(t, p.UnmarshalJSON([]byte(`"\u0042TC\u002dUSD_PERP"`)), "UnmarshalJSON should not error on escaped characters")
+	assert.Equal(t, NewPairWithDelimiter("BTC", "USD_PERP", "-"), p, "UnmarshalJSON should split decoded text at its first delimiter")
+	assert.Error(t, p.UnmarshalJSON([]byte(`"BTC-USD`)), "UnmarshalJSON should error on malformed JSON")
+}
+
+func BenchmarkPairUnmarshalJSON(b *testing.B) {
+	data := []byte(`"BTC_USDT"`)
+	b.ReportAllocs()
+	for b.Loop() {
+		var p Pair
+		if err := p.UnmarshalJSON(data); err != nil {
+			b.Fatal(err)
+		}
+	}
 }
 
 func TestPairMarshalJSON(t *testing.T) {
@@ -422,6 +437,7 @@ func TestNewPairFromString(t *testing.T) {
 		"BTC/USD":                   {Base: NewCode("BTC"), Delimiter: ForwardSlashDelimiter, Quote: NewCode("USD")},
 		"BTC:USD":                   {Base: NewCode("BTC"), Delimiter: ColonDelimiter, Quote: NewCode("USD")},
 		"BTC.USD":                   {Base: NewCode("BTC"), Delimiter: ".", Quote: NewCode("USD")},
+		"修仙_USDT":                   {Base: NewCode("修仙"), Delimiter: UnderscoreDelimiter, Quote: NewCode("USDT")}, // one of its bytes is the code of ¿, which is punctuation
 	}
 	for key, expectedPair := range pairMap {
 		t.Run(key, func(t *testing.T) {
@@ -438,6 +454,39 @@ func TestNewPairFromString(t *testing.T) {
 		_, err := NewPairFromString("BT")
 		assert.ErrorIs(t, err, ErrCreatingPair, "NewPairFromString should error for a string too short to be a pair")
 	})
+}
+
+func TestNewPairFromText(t *testing.T) {
+	t.Parallel()
+	for _, text := range []string{"BTC-USD", "BTCUSDT", "BTC", "BT", ""} {
+		t.Run(text, func(t *testing.T) {
+			t.Parallel()
+			exp, expErr := NewPairFromString(text)
+			pair, err := newPairFromText([]byte(text))
+			assert.Equal(t, expErr, err, "newPairFromText should return the error NewPairFromString does")
+			assert.Equal(t, exp, pair, "newPairFromText should return the pair NewPairFromString does")
+		})
+	}
+}
+
+func TestSplitPair(t *testing.T) {
+	t.Parallel()
+	for text, exp := range map[string]Pair{
+		"BTC-USD_PERP": NewPairWithDelimiter("BTC", "USD_PERP", DashDelimiter),
+		"btc.usd":      NewPairWithDelimiter("btc", "usd", "."),
+		"/USD":         NewPairWithDelimiter("", "USD", ForwardSlashDelimiter),
+		"BTC:":         NewPairWithDelimiter("BTC", "", ColonDelimiter),
+		"BTCUSD":       EMPTYPAIR,
+		"修仙":           EMPTYPAIR, // one of its bytes is the code of ¿, which is punctuation
+		"":             EMPTYPAIR,
+	} {
+		t.Run(text, func(t *testing.T) {
+			t.Parallel()
+			pair, ok := splitPair([]byte(text))
+			assert.Equal(t, exp.Delimiter != "", ok, "splitPair should report whether the text has a delimiter")
+			assert.Equal(t, exp, pair, "splitPair should split the text at its first delimiter")
+		})
+	}
 }
 
 // BenchmarkNewPairFromString parses a pair of registered codes with each delimiter NewPairFromString has a constant for,

@@ -254,6 +254,9 @@ func (s *Service) store(p *Price, ids []uuid.UUID) ([]uuid.UUID, error) {
 	}
 
 	t.Price = *p
+	if s.mux != nil && !s.mux.HasSubscribers() { // Publish reports a nil mux
+		return nil, nil
+	}
 	ids = slices.Grow(ids, len(t.Assoc)+1)
 	return append(append(ids, t.Assoc...), t.Main), nil
 }

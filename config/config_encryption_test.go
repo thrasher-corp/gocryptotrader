@@ -371,8 +371,8 @@ func TestReadConfigWithPrompt(t *testing.T) {
 	assert.True(t, IsEncrypted(data), "data should be encrypted after prompts")
 }
 
-// TestReadEncryptedConfigFromReader is not parallel, as it restores the production scryptCost that its fixture was encrypted with
-func TestReadEncryptedConfigFromReader(t *testing.T) {
+// TestReadEncryptedConfig is not parallel, as it restores the production scryptCost that its fixture was encrypted with
+func TestReadEncryptedConfig(t *testing.T) {
 	testCost := scryptCost
 	scryptCost = defaultScryptCost
 	t.Cleanup(func() { scryptCost = testCost })
@@ -381,13 +381,13 @@ func TestReadEncryptedConfigFromReader(t *testing.T) {
 	}
 	// Encrypted conf for: `{"name":"test"}` with key `pass`
 	confBytes := []byte{84, 72, 79, 82, 83, 45, 72, 65, 77, 77, 69, 82, 126, 71, 67, 84, 126, 83, 79, 126, 83, 65, 76, 84, 89, 126, 246, 110, 128, 3, 30, 168, 172, 160, 198, 176, 136, 62, 152, 155, 253, 176, 16, 48, 52, 246, 44, 29, 151, 47, 217, 226, 178, 12, 218, 113, 248, 172, 195, 232, 136, 104, 9, 199, 20, 4, 71, 4, 253, 249}
-	err := c.readConfig(bytes.NewReader(confBytes))
+	err := c.readConfig(confBytes)
 	require.NoError(t, err)
 	assert.Equal(t, "test", c.Name)
 
 	// Change the salt
 	confBytes[20] = 0
-	err = c.readConfig(bytes.NewReader(confBytes))
+	err = c.readConfig(confBytes)
 	require.ErrorIs(t, err, errDecryptFailed)
 }
 

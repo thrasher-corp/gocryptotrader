@@ -84,7 +84,7 @@ func newReportingManager(t *testing.T) (m *Manager, idle, first, second *websock
 		}
 		return ws
 	}
-	m = NewManager()
+	m = NewManager(WithDataHandlerCapacity(5))
 	m.useMultiConnectionManagement = true
 	idle, first, second = newSetup("idle", 0), newSetup("first", 2), newSetup("second", 1)
 	m.connectionManager = []*websocket{idle, first, second}
@@ -125,7 +125,7 @@ func TestReportConnectionsLost(t *testing.T) {
 
 	t.Run("single connection reports the default URL once until restored", func(t *testing.T) {
 		t.Parallel()
-		m := NewManager()
+		m := NewManager(WithDataHandlerCapacity(5))
 		m.defaultURL = "wss://default"
 		m.runningURL = "wss://running"
 		require.NoError(t, m.subscriptions.Add(&subscription.Subscription{Channel: "trades"}), "Add must not error")
@@ -185,7 +185,7 @@ func TestReportConnectionRestored(t *testing.T) {
 	t.Run("reports the default URL once, timed from the first loss, though it holds no subscriptions", func(t *testing.T) {
 		t.Parallel()
 		synctest.Test(t, func(t *testing.T) {
-			m := NewManager()
+			m := NewManager(WithDataHandlerCapacity(5))
 			m.defaultURL = "wss://default"
 			m.runningURL = "wss://running"
 			m.reportConnectionRestored(t.Context())
@@ -337,8 +337,7 @@ func TestNewManager(t *testing.T) {
 	t.Run("defaults", func(t *testing.T) {
 		t.Parallel()
 		m := NewManager()
-		require.NotNil(t, m.DataHandler, "NewManager must give the manager a DataHandler")
-		assert.Equal(t, jobBuffer, cap(m.DataHandler.C), "NewManager should give the DataHandler the default capacity")
+		assert.Nil(t, m.DataHandler, "NewManager should leave the DataHandler to Setup")
 		assert.NotNil(t, m.ShutdownC, "NewManager should make the shutdown channel")
 		assert.Equal(t, 1, cap(m.TrafficAlert), "NewManager should buffer one traffic alert")
 		assert.Equal(t, 1, cap(m.ReadMessageErrors), "NewManager should buffer one read message error")
@@ -357,9 +356,7 @@ func TestNewManager(t *testing.T) {
 
 	t.Run("zero data handler capacity keeps the default", func(t *testing.T) {
 		t.Parallel()
-		m := NewManager(WithDataHandlerCapacity(0))
-		require.NotNil(t, m.DataHandler, "NewManager must give the manager a DataHandler")
-		assert.Equal(t, jobBuffer, cap(m.DataHandler.C), "NewManager should keep the default capacity for a zero capacity")
+		assert.Nil(t, NewManager(WithDataHandlerCapacity(0)).DataHandler, "NewManager should leave the DataHandler to Setup for a zero capacity")
 	})
 }
 
@@ -385,6 +382,21 @@ func TestWithDataHandlerCapacity(t *testing.T) {
 
 func TestSetup(t *testing.T) {
 	t.Parallel()
+	for name, tc := range map[string]struct {
+		opts []ManagerOption
+		exp  int
+	}{
+		"default data handler capacity":        {exp: jobBuffer},
+		"data handler capacity from an option": {opts: []ManagerOption{WithDataHandlerCapacity(7)}, exp: 7},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			m := NewManager(tc.opts...)
+			require.NoError(t, m.Setup(newDefaultSetup()), "Setup must not error")
+			assert.Equal(t, tc.exp, cap(m.DataHandler.C), "Setup should only make a DataHandler when there is none")
+		})
+	}
+
 	var w *Manager
 	err := w.Setup(nil)
 	assert.ErrorContains(t, err, "nil pointer: *websocket.Manager")
@@ -478,6 +490,7 @@ func TestConnectionMessageErrors(t *testing.T) { //nolint:tparallel // top-level
 		err := ws.Setup(newDefaultSetup())
 		require.NoError(t, err, "Setup must not error")
 		ws.trafficTimeout = time.Minute
+		ws.connectionMonitorDelay = 10 * time.Millisecond
 		return ws
 	}
 
@@ -490,7 +503,7 @@ func TestConnectionMessageErrors(t *testing.T) { //nolint:tparallel // top-level
 		err := ws.Setup(setup)
 		require.NoError(t, err, "Setup must not error")
 		// Failed connects start the connection monitor, and cleanup waits up to one delay for it to exit
-		ws.connectionMonitorDelay = 100 * time.Millisecond
+		ws.connectionMonitorDelay = 10 * time.Millisecond
 		ws.SetCanUseAuthenticatedEndpoints(true)
 		if connSetup != nil {
 			ws.connectionManager = []*websocket{{setup: connSetup}}
@@ -3311,7 +3324,7 @@ func TestMonitorConnection(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			m := NewManager()
+			m := NewManager(WithDataHandlerCapacity(5))
 			m.defaultURL = "wss://default"
 			require.NoError(t, m.subscriptions.Add(&subscription.Subscription{Channel: "trades"}), "Add must not error")
 			m.setState(connectedState)
@@ -3778,7 +3791,7 @@ func TestMonitorTraffic(t *testing.T) { //nolint:tparallel // top-level parallel
 		{name: "timeout reports nothing after a shutdown made while it waits", holder: func(m *Manager) error { return m.shutdown() }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			m := NewManager()
+			m := NewManager(WithDataHandlerCapacity(5))
 			m.defaultURL = "wss://default"
 			require.NoError(t, m.subscriptions.Add(&subscription.Subscription{Channel: "trades"}), "Add must not error")
 			m.setState(connectedState)
@@ -3849,7 +3862,7 @@ func TestTeardown(t *testing.T) {
 	for _, invalidate := range []bool{false, true} {
 		t.Run("invalidate orderbooks "+strconv.FormatBool(invalidate), func(t *testing.T) {
 			t.Parallel()
-			m := NewManager()
+			m := NewManager(WithDataHandlerCapacity(5))
 			require.NoError(t, m.Orderbook.Setup(t.Name(), m.DataHandler, false), "Orderbook.Setup must not error")
 			m.invalidateOrderbooksOnShutdown = invalidate
 			p := currency.NewBTCUSDT()
@@ -3868,7 +3881,7 @@ func TestTeardown(t *testing.T) {
 	}
 	t.Run("a snapshot a reader loads while teardown waits for it", func(t *testing.T) {
 		t.Parallel()
-		m := NewManager()
+		m := NewManager(WithDataHandlerCapacity(5))
 		require.NoError(t, m.Orderbook.Setup(t.Name(), m.DataHandler, false), "Orderbook.Setup must not error")
 		m.invalidateOrderbooksOnShutdown = true
 		m.setState(connectedState)
@@ -3959,7 +3972,7 @@ func TestShutdownLost(t *testing.T) {
 
 	newConnected := func(t *testing.T) *Manager {
 		t.Helper()
-		m := NewManager()
+		m := NewManager(WithDataHandlerCapacity(5))
 		m.defaultURL = "wss://default"
 		require.NoError(t, m.subscriptions.Add(&subscription.Subscription{Channel: "trades"}), "Add must not error")
 		m.setState(connectedState)
@@ -3977,7 +3990,7 @@ func TestShutdownLost(t *testing.T) {
 
 	t.Run("reports nothing when not connected", func(t *testing.T) {
 		t.Parallel()
-		m := NewManager()
+		m := NewManager(WithDataHandlerCapacity(5))
 		require.ErrorIs(t, m.shutdownLost(t.Context(), errDastardlyReason), ErrNotConnected, "shutdownLost must error when not connected")
 		assert.Empty(t, drainReports(m), "shutdownLost should report nothing when not connected")
 	})

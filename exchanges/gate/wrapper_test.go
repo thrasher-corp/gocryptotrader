@@ -48,7 +48,6 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/trade"
 	"github.com/thrasher-corp/gocryptotrader/internal/testing/configversion"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
-	testutils "github.com/thrasher-corp/gocryptotrader/internal/testing/utils"
 	"github.com/thrasher-corp/gocryptotrader/portfolio/withdraw"
 	"github.com/thrasher-corp/gocryptotrader/types"
 	"github.com/thrasher-corp/gocryptotrader/types/decimal"
@@ -632,7 +631,7 @@ func TestSetupUpgradesLegacyRESTEndpoints(t *testing.T) {
 	})
 }
 
-// setupFromVersion21Endpoints loads a version 21 config whose GateIO exchange has the given endpoints through the config
+// setupFromVersion21Endpoints loads a version 21 config of only GateIO, with the given endpoints, through the config
 // loader, and sets up an exchange from the upgraded config
 func setupFromVersion21Endpoints(t *testing.T, endpoints map[string]any) *Exchange {
 	t.Helper()
@@ -640,7 +639,6 @@ func setupFromVersion21Endpoints(t *testing.T, endpoints map[string]any) *Exchan
 	require.NoError(t, json.Unmarshal(configversion.SavedConfig(t, 21), &cfgMap), "Unmarshal must not error")
 	exchanges, ok := cfgMap["exchanges"].([]any)
 	require.True(t, ok, "config must hold an exchange list")
-	var found bool
 	for _, x := range exchanges {
 		exch, ok := x.(map[string]any)
 		require.True(t, ok, "exchange config must be an object")
@@ -650,9 +648,9 @@ func setupFromVersion21Endpoints(t *testing.T, endpoints map[string]any) *Exchan
 		api, ok := exch["api"].(map[string]any)
 		require.True(t, ok, "GateIO api config must be an object")
 		api["urlEndpoints"] = endpoints
-		found = true
+		cfgMap["exchanges"] = []any{exch}
 	}
-	require.True(t, found, "config must hold a GateIO exchange")
+	require.Len(t, cfgMap["exchanges"], 1, "config must hold a GateIO exchange")
 	legacy, err := json.Marshal(cfgMap)
 	require.NoError(t, err, "Marshal must not error")
 	path := filepath.Join(t.TempDir(), "config.json")
@@ -663,9 +661,7 @@ func setupFromVersion21Endpoints(t *testing.T, endpoints map[string]any) *Exchan
 	exchCfg, err := cfg.GetExchangeConfig("Gate")
 	require.NoError(t, err, "GetExchangeConfig must not error")
 	ex := new(Exchange)
-	ex.SetDefaults()
-	ex.Websocket = sharedtestvalues.NewTestWebsocket()
-	require.NoError(t, ex.Setup(exchCfg), "Setup must not error")
+	require.NoError(t, testexch.SetupWithConfig(ex, func(c *config.Exchange) { *c = *exchCfg }), "SetupWithConfig must not error")
 	return ex
 }
 
@@ -902,28 +898,21 @@ func TestSetupConfiguredWebsocketConnections(t *testing.T) {
 			t.Cleanup(server.Close)
 			wsURL := "ws" + strings.TrimPrefix(server.URL, "http")
 
-			cfg := &config.Config{}
-			root, err := testutils.RootPathFromCWD()
-			require.NoError(t, err, "RootPathFromCWD must not error")
-			require.NoError(t, cfg.LoadConfig(filepath.Join(root, "testdata", "configtest.json"), true), "LoadConfig must not error")
-			exchCfg, err := cfg.GetExchangeConfig("Gate")
-			require.NoError(t, err, "GetExchangeConfig must not error")
-			exchCfg.Features.Enabled.Websocket = true
-			exchCfg.API.AuthenticatedWebsocketSupport = false
-			exchCfg.API.Endpoints = map[string]string{
-				"WebsocketSpotURL":         wsURL + "/custom/spot",
-				"WebsocketUSDTMarginedURL": wsURL + "/custom/usdt",
-				"WebsocketCoinMarginedURL": wsURL + "/custom/btc",
-				"WebsocketFuturesURL":      wsURL + "/custom/delivery",
-				"WebsocketOptionsURL":      wsURL + "/custom/options",
-			}
-			for a, ps := range exchCfg.CurrencyPairs.Pairs {
-				ps.AssetEnabled = a == tc.a
-			}
 			ex := new(Exchange)
-			ex.SetDefaults()
-			ex.Websocket = sharedtestvalues.NewTestWebsocket()
-			require.NoError(t, ex.Setup(exchCfg), "Setup must not error")
+			require.NoError(t, testexch.SetupWithConfig(ex, func(c *config.Exchange) {
+				c.Features.Enabled.Websocket = true
+				c.API.AuthenticatedWebsocketSupport = false
+				c.API.Endpoints = map[string]string{
+					"WebsocketSpotURL":         wsURL + "/custom/spot",
+					"WebsocketUSDTMarginedURL": wsURL + "/custom/usdt",
+					"WebsocketCoinMarginedURL": wsURL + "/custom/btc",
+					"WebsocketFuturesURL":      wsURL + "/custom/delivery",
+					"WebsocketOptionsURL":      wsURL + "/custom/options",
+				}
+				for a, ps := range c.CurrencyPairs.Pairs {
+					ps.AssetEnabled = a == tc.a
+				}
+			}), "SetupWithConfig must not error")
 
 			require.Error(t, ex.Websocket.Connect(t.Context()), "Connect must fail against a server refusing the upgrade")
 			mu.Lock()
@@ -1018,16 +1007,8 @@ func TestSetup(t *testing.T) {
 	ex.SetDefaults()
 	assert.Error(t, ex.Setup(nil), "Setup should reject a nil config")
 
-	cfg := &config.Config{}
-	root, err := testutils.RootPathFromCWD()
-	require.NoError(t, err, "RootPathFromCWD must not error")
-	require.NoError(t, cfg.LoadConfig(filepath.Join(root, "testdata", "configtest.json"), true), "LoadConfig must not error")
-	exchCfg, err := cfg.GetExchangeConfig("Gate")
-	require.NoError(t, err, "GetExchangeConfig must not error")
-	exchCfg.Enabled = false
 	ex = new(Exchange)
-	ex.SetDefaults()
-	require.NoError(t, ex.Setup(exchCfg), "Setup must not error for a disabled exchange")
+	require.NoError(t, testexch.SetupWithConfig(ex, func(c *config.Exchange) { c.Enabled = false }), "SetupWithConfig must not error for a disabled exchange")
 	assert.False(t, ex.IsEnabled(), "Setup should leave a disabled exchange disabled")
 }
 
@@ -1849,10 +1830,8 @@ func TestSetLeverage(t *testing.T) {
 	t.Run("leverage each margin type sends", func(t *testing.T) {
 		t.Parallel()
 		ex := new(Exchange)
-		require.NoError(t, testexch.Setup(ex), "Setup must not error")
+		require.NoError(t, testexch.Setup(ex, testexch.WithCredentials(&accounts.Credentials{Key: "test-api-key", Secret: "test-api-secret"})), "Setup must not error")
 		require.NoError(t, storeTestPairs(ex), "storeTestPairs must not error")
-		ex.API.AuthenticatedSupport = true
-		ex.SetCredentials(&accounts.Credentials{Key: "test-api-key", Secret: "test-api-secret"})
 		var mu sync.Mutex
 		var gotPath string
 		var gotQuery url.Values
@@ -3101,9 +3080,7 @@ func TestGetActiveOrders(t *testing.T) {
 	t.Run("unified and unlabelled orders count as spot", func(t *testing.T) {
 		t.Parallel()
 		ex := new(Exchange)
-		require.NoError(t, testexch.Setup(ex), "Setup must not error")
-		ex.API.AuthenticatedSupport = true
-		ex.SetCredentials(&accounts.Credentials{Key: "mock-api-key", Secret: "mock-api-secret"})
+		require.NoError(t, testexch.Setup(ex, testexch.WithCredentials(&accounts.Credentials{Key: "mock-api-key", Secret: "mock-api-secret"})), "Setup must not error")
 		ex.SkipAuthCheck = true
 		require.NoError(t, ex.DisableRateLimiter(), "DisableRateLimiter must not error")
 		server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

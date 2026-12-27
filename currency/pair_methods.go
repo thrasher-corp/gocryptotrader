@@ -3,7 +3,6 @@ package currency
 import (
 	"errors"
 	"fmt"
-	"unicode"
 
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/internal/bsonwire"
@@ -37,32 +36,23 @@ func (p Pair) Upper() Pair {
 
 // UnmarshalJSON implements json.Unmarshaler
 func (p *Pair) UnmarshalJSON(d []byte) error {
-	var pair string
-	err := json.Unmarshal(d, &pair)
+	text, err := unquote(d)
 	if err != nil {
 		return err
 	}
 
-	if pair == "" {
-		*p = EMPTYPAIR
-		return nil
-	}
-
 	// Check if pair is in the format of BTC-USD
-	for x := range pair {
-		if unicode.IsPunct(rune(pair[x])) {
-			p.Base = NewCode(pair[:x])
-			p.Delimiter = string(pair[x])
-			p.Quote = NewCode(pair[x+1:])
-			return nil
-		}
+	pair, ok := splitPair(text)
+	if ok || len(text) == 0 {
+		*p = pair
+		return nil
 	}
 
 	// NOTE: Pair string could be in format DUSKUSDT (Kucoin) which will be
 	// incorrectly converted to DUS-KUSDT, ELKRW (Bithumb) which will convert
 	// converted to ELK-RW and HTUSDT (Lbank) which will be incorrectly
 	// converted to HTU-SDT.
-	return fmt.Errorf("%w from %s cannot ensure pair is in correct format, please use exchange method MatchSymbolWithAvailablePairs", ErrCreatingPair, pair)
+	return fmt.Errorf("%w from %s cannot ensure pair is in correct format, please use exchange method MatchSymbolWithAvailablePairs", ErrCreatingPair, text)
 }
 
 // MarshalJSON conforms type to the marshaler interface

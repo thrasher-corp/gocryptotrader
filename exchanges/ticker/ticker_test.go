@@ -637,6 +637,8 @@ func TestServiceUpdate(t *testing.T) {
 	t.Run("no mux", func(t *testing.T) {
 		noMux := &Service{Tickers: make(map[key.ExchangeAssetPair]*Ticker), Exchange: make(map[string]uuid.UUID)}
 		assert.ErrorIs(t, noMux.update(p), common.ErrNilPointer, "update should report a ticker it cannot store")
+		noMux.Tickers[key.NewExchangeAssetPair(exchange, asset.Spot, p.Pair)] = new(Ticker)
+		assert.ErrorIs(t, noMux.update(p), common.ErrNilPointer, "update should report a ticker it cannot publish")
 	})
 
 	t.Run("exchange's ID", func(t *testing.T) { published(t, exchangeRoute) })
@@ -657,7 +659,12 @@ func TestServiceStore(t *testing.T) {
 
 	t.Run("publishes updates to the ticker's exchange and pair IDs", func(t *testing.T) {
 		t.Parallel()
-		s := newService(dispatch.GetNewMux(nil))
+		subscribed, err := cpyMux.GetID()
+		require.NoError(t, err, "GetID must not error")
+		pipe, err := cpyMux.Subscribe(subscribed)
+		require.NoError(t, err, "Subscribe must not error")
+		t.Cleanup(func() { assert.NoError(t, pipe.Release(), "Release should not error") })
+		s := newService(cpyMux)
 		p := &Price{ExchangeName: t.Name(), Pair: currency.NewBTCUSD(), AssetType: asset.Spot, Last: 100}
 		ids, err := store(s, p, nil)
 		require.NoError(t, err, "store must create a ticker")
@@ -682,6 +689,19 @@ func TestServiceStore(t *testing.T) {
 		ids, err = store(s, p, buf[:0])
 		require.NoError(t, err, "store must update an existing ticker")
 		assert.Equal(t, []uuid.UUID{s.Exchange[strings.ToLower(t.Name())], associated, tick.Main}, ids, "store should publish to the ticker's current associations")
+	})
+
+	t.Run("publishes nothing with nothing subscribed", func(t *testing.T) {
+		t.Parallel()
+		s := newService(dispatch.GetNewMux(dispatch.NewDispatcher()))
+		p := &Price{ExchangeName: t.Name(), Pair: currency.NewBTCUSD(), AssetType: asset.Spot}
+		for last := range 2 {
+			p.Last = float64(last)
+			ids, err := store(s, p, nil)
+			require.NoError(t, err, "store must not error")
+			assert.Empty(t, ids, "store should return no IDs to publish to")
+		}
+		assert.Equal(t, 1.0, s.Tickers[key.NewExchangeAssetPair(strings.ToLower(t.Name()), asset.Spot, p.Pair)].Last, "store should retain the updated price")
 	})
 
 	t.Run("exchange names in any case share a ticker", func(t *testing.T) {

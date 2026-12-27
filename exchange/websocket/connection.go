@@ -290,7 +290,11 @@ func (c *connection) IsConnected() bool {
 
 // ReadMessage reads messages, can handle text, gzip and binary
 func (c *connection) ReadMessage() Response {
-	mType, resp, err := c.Connection.ReadMessage()
+	mType, r, err := c.Connection.NextReader()
+	var resp []byte
+	if err == nil {
+		resp, err = readAll(r)
+	}
 	if err != nil {
 		// If any error occurs, a Response{Raw: nil, Type: 0} is returned, causing the
 		// reader routine to exit. This leaves the connection without an active reader,
@@ -337,6 +341,27 @@ func (c *connection) ReadMessage() Response {
 	return Response{Raw: standardMessage, Type: mType}
 }
 
+// maxReadBuffer is the largest buffer readBuffers keeps, so that one huge message does not hold its memory for good
+const maxReadBuffer = 1 << 20
+
+// readBuffers holds the buffers messages are read into, since growing a new one for each allocates several times over
+var readBuffers = sync.Pool{New: func() any { return new(bytes.Buffer) }}
+
+// readAll is io.ReadAll with one allocation, of the size read
+func readAll(r io.Reader) ([]byte, error) {
+	buf := readBuffers.Get().(*bytes.Buffer) //nolint:forcetypeassert // Not necessary from a pool
+	defer func() {
+		if buf.Cap() <= maxReadBuffer {
+			readBuffers.Put(buf)
+		}
+	}()
+	buf.Reset()
+	if _, err := buf.ReadFrom(r); err != nil {
+		return nil, err
+	}
+	return bytes.Clone(buf.Bytes()), nil
+}
+
 // gzipReader decompresses GZIP frames; it is pooled because a new gzip.Reader allocates its decompression state,
 // over 40 KiB, for every frame
 type gzipReader struct {
@@ -360,11 +385,7 @@ func parseBinaryResponse(resp []byte) ([]byte, error) {
 	if err := r.zr.Reset(&r.src); err != nil {
 		return nil, err
 	}
-	msg, err := io.ReadAll(&r.zr)
-	if err != nil {
-		return nil, err
-	}
-	return msg, nil
+	return readAll(&r.zr)
 }
 
 // Shutdown shuts down and closes specific connection.

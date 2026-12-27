@@ -485,11 +485,9 @@ func TestCreatePriceTriggeredDeliveryOrder(t *testing.T) { //nolint:tparallel //
 		assert.NoError(t, err, "writing the price order response should not error")
 	}))
 	ex := new(Exchange)
-	require.NoError(t, testexch.Setup(ex), "Setup must not error")
+	require.NoError(t, testexch.Setup(ex, testexch.WithCredentials(&accounts.Credentials{Key: "key", Secret: "secret"})), "Setup must not error")
 	require.NoError(t, ex.SetHTTPClient(server.Client()), "SetHTTPClient must not error")
 	require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestSpot.String(), server.URL), "SetRunningURL must not error")
-	ex.API.AuthenticatedSupport = true
-	ex.SetCredentials(&accounts.Credentials{Key: "key", Secret: "secret"})
 	result, err := ex.CreatePriceTriggeredDeliveryOrder(t.Context(), currency.USDT, newRequest())
 	require.NoError(t, err, "CreatePriceTriggeredDeliveryOrder must not error")
 	assert.Equal(t, &TriggerOrderIDResponse{ID: 1432329}, result, "CreatePriceTriggeredDeliveryOrder should decode the order ID")

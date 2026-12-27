@@ -99,9 +99,16 @@ func TestLoad(t *testing.T) {
 	// purge entire list
 	list.load(nil)
 	Check(t, list, 0, 0, 0)
+
+	held := &list.Levels[:1][0]
+	snapshot := Levels{{Price: 1, Amount: 1}, {Price: 3, Amount: 1}}
+	list.load(snapshot)
+	assert.Same(t, held, &list.Levels[0], "load should reuse the memory of an emptied list")
+	snapshot[0].Price = 2
+	Check(t, list, 2, 4, 2)
 }
 
-func TestUpdateInsertByPrice(t *testing.T) {
+func TestAskLevelsUpdateInsertByPrice(t *testing.T) {
 	t.Parallel()
 	a := askLevels{}
 	asksSnapshot := Levels{
@@ -171,7 +178,10 @@ func TestUpdateInsertByPrice(t *testing.T) {
 	}, 0)
 
 	Check(t, a, 6, 36, 6)
+}
 
+func TestBidLevelsUpdateInsertByPrice(t *testing.T) {
+	t.Parallel()
 	b := bidLevels{}
 	bidsSnapshot := Levels{
 		{Price: 11, Amount: 1},
@@ -236,7 +246,10 @@ func TestUpdateInsertByPrice(t *testing.T) {
 	}, 0)
 
 	Check(t, b, 6, 36, 6)
+}
 
+func TestSideUpdateInsertByPrice(t *testing.T) {
+	t.Parallel()
 	t.Run("deep book", func(t *testing.T) {
 		t.Parallel()
 		for _, tc := range []struct {
@@ -268,8 +281,8 @@ func TestUpdateInsertByPrice(t *testing.T) {
 				exp = slices.Insert(exp, insertAt, Level{Price: 30.5, Amount: 2})
 				exp = slices.DeleteFunc(exp, func(l Level) bool { return l.Price == 51 })
 
-				levels := slices.Clone(book)
-				levels.updateInsertByPrice(Levels{
+				s := side{Levels: slices.Clone(book)}
+				s.updateInsertByPrice(Levels{
 					{Price: 41, Amount: 5, StrAmount: "5"}, // amends a level below the top of the book
 					{Price: book[0].Price, Amount: 9},      // amends the best level
 					{Price: 30.5, Amount: 2},               // inserts below the top of the book
@@ -277,21 +290,82 @@ func TestUpdateInsertByPrice(t *testing.T) {
 					{Price: 70, Amount: 0},                 // deletes a price beyond the book
 					{Price: 0.5, Amount: 0},                // deletes a price before the book
 				}, 0, tc.ascending)
-				assert.Equal(t, exp, levels, "updateInsertByPrice should apply updates across the book")
+				assert.Equal(t, exp, s.Levels, "updateInsertByPrice should apply updates across the book")
 
-				levels.updateInsertByPrice(Levels{{Price: stdmath.NaN(), Amount: 1}}, 0, tc.ascending)
-				require.Len(t, levels, len(exp)+1, "updateInsertByPrice must insert a NaN priced level")
-				require.True(t, stdmath.IsNaN(levels[len(levels)-1].Price), "updateInsertByPrice must append a NaN priced level")
-				worst := levels[len(levels)-2].Price
-				levels.updateInsertByPrice(Levels{{Price: worst, Amount: 7}}, 0, tc.ascending)
-				require.Len(t, levels, len(exp)+1, "updateInsertByPrice must amend the level before a NaN priced one rather than insert it again")
-				assert.Equal(t, 7.0, levels[len(levels)-2].Amount, "updateInsertByPrice should amend the level before a NaN priced one")
+				s.updateInsertByPrice(Levels{{Price: stdmath.NaN(), Amount: 1}}, 0, tc.ascending)
+				require.Len(t, s.Levels, len(exp)+1, "updateInsertByPrice must insert a NaN priced level")
+				require.True(t, stdmath.IsNaN(s.Levels[len(s.Levels)-1].Price), "updateInsertByPrice must append a NaN priced level")
+				worst := s.Levels[len(s.Levels)-2].Price
+				s.updateInsertByPrice(Levels{{Price: worst, Amount: 7}}, 0, tc.ascending)
+				require.Len(t, s.Levels, len(exp)+1, "updateInsertByPrice must amend the level before a NaN priced one rather than insert it again")
+				assert.Equal(t, 7.0, s.Levels[len(s.Levels)-2].Amount, "updateInsertByPrice should amend the level before a NaN priced one")
 
 				// The NaN priced level sits where the search first halves the book
-				levels = slices.Insert(slices.Clone(book), 36, Level{Price: stdmath.NaN(), Amount: 1})
-				levels.updateInsertByPrice(Levels{{Price: book[50].Price, Amount: 8}}, 0, tc.ascending)
-				require.Len(t, levels, len(book)+1, "updateInsertByPrice must amend a level beyond a NaN priced one rather than insert it again")
-				assert.Equal(t, 8.0, levels[51].Amount, "updateInsertByPrice should amend the level beyond a NaN priced one")
+				s = side{Levels: slices.Insert(slices.Clone(book), 36, Level{Price: stdmath.NaN(), Amount: 1})}
+				s.updateInsertByPrice(Levels{{Price: book[50].Price, Amount: 8}}, 0, tc.ascending)
+				require.Len(t, s.Levels, len(book)+1, "updateInsertByPrice must amend a level beyond a NaN priced one rather than insert it again")
+				assert.Equal(t, 8.0, s.Levels[51].Amount, "updateInsertByPrice should amend the level beyond a NaN priced one")
+			})
+		}
+	})
+
+	t.Run("changes near the best price of a deeper book", func(t *testing.T) {
+		t.Parallel()
+		for _, ascending := range []bool{true, false} {
+			t.Run("ascending "+strconv.FormatBool(ascending), func(t *testing.T) {
+				t.Parallel()
+				level := func(place int) Level { // Places below zero better the first best price
+					if ascending {
+						place = -place
+					}
+					return Level{Price: float64(10000 - place), Amount: 1}
+				}
+				var exp Levels
+				for i := range 4 * frontGain {
+					exp = append(exp, level(i))
+				}
+				s := side{}
+				s.load(exp)
+				insert := func(at int, l Level) {
+					t.Helper()
+					s.updateInsertByPrice(Levels{l}, 0, ascending)
+					exp = slices.Insert(exp, at, l)
+					require.Equalf(t, exp, s.Levels, "inserting %v at %d must leave the other levels as they were", l.Price, at)
+					require.Equal(t, cap(s.Levels), cap(s.front)-len(s.front), "the room must end where the levels start")
+				}
+				remove := func(at int) {
+					t.Helper()
+					s.updateInsertByPrice(Levels{{Price: exp[at].Price}}, 0, ascending)
+					exp = slices.Delete(exp, at, at+1)
+					require.Equalf(t, exp, s.Levels, "deleting level %d must leave the other levels as they were", at)
+					require.Equal(t, cap(s.Levels), cap(s.front)-len(s.front), "the room must end where the levels start")
+				}
+
+				for i := range frontGain { // More than the room first made for them
+					insert(0, level(-1-i))
+				}
+				for range 2 * frontGain { // More than were inserted, which leaves more room than was made
+					remove(0)
+				}
+				l := exp[5]
+				remove(5)
+				insert(5, l)
+
+				// Changes by ID can move the levels to another array, away from the room
+				for i := range cap(s.Levels) - len(s.Levels) + 1 {
+					exp = append(exp, Level{ID: int64(i + 1), Price: level(5*frontGain + i).Price, Amount: 1})
+				}
+				compare := askCompare
+				if !ascending {
+					compare = bidCompare
+				}
+				require.NoError(t, s.updateInsertByID(exp[len(s.Levels):], compare), "updateInsertByID must not error")
+				remove(3)
+				insert(0, level(frontGain-1))
+				remove(len(exp) - 2)
+
+				s.updateInsertByPrice(Levels{{Price: exp[1].Price, Amount: stdmath.NaN()}}, 0, ascending)
+				assert.Len(t, s.Levels, len(exp), "an amount that is not a number should not delete its level")
 			})
 		}
 	})
@@ -309,14 +383,14 @@ func TestUpdateInsertByPrice(t *testing.T) {
 		} {
 			t.Run(tc.side, func(t *testing.T) {
 				t.Parallel()
-				l := slices.Clone(tc.levels)
+				s := side{Levels: slices.Clone(tc.levels)}
 				// The counts update one book in turn, so each also checks that an update replaces the count before it
 				for _, count := range []int64{5, 0, 4} {
 					t.Run(strconv.FormatInt(count, 10), func(t *testing.T) {
-						l.updateInsertByPrice(Levels{{Price: 3, Amount: 2, OrderCount: count}}, 0, tc.ascending)
+						s.updateInsertByPrice(Levels{{Price: 3, Amount: 2, OrderCount: count}}, 0, tc.ascending)
 						exp := slices.Clone(tc.levels)
 						exp[tc.updated] = Level{Price: 3, Amount: 2, OrderCount: count}
-						assert.Equalf(t, exp, l, "an updated %s level should take the update's order count of %d", tc.side, count)
+						assert.Equalf(t, exp, s.Levels, "an updated %s level should take the update's order count of %d", tc.side, count)
 					})
 				}
 			})

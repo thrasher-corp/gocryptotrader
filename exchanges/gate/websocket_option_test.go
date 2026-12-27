@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
@@ -20,7 +21,6 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/ticker"
-	"github.com/thrasher-corp/gocryptotrader/exchanges/trade"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
@@ -74,28 +74,23 @@ func TestProcessResponse(t *testing.T) {
 	ex := new(Exchange)
 	require.NoError(t, testexch.Setup(ex), "Setup must not error")
 
-	var malformed websocketResponse[[]*WebsocketPositionClose]
+	var malformed []*WebsocketPositionClose
 	require.Error(t, ex.processResponse(t.Context(), []byte(`{`), &malformed), "processResponse must error on malformed JSON")
 
-	var data websocketResponse[[]*WebsocketPositionClose]
-	require.NoError(t, ex.processResponse(t.Context(), []byte(`{"time":1541505434,"channel":"options.position_closes","event":"update","result":[{"contract":"BTC_USDT-20211130-65000-C","pnl":-0.0001,"side":"long","text":"web","time_ms":1547198562123,"user":"9xxx","settle_size":"1","underlying":"BTC_USDT"}]}`), &data), "processResponse must not error")
+	var data []*WebsocketPositionClose
+	require.NoError(t, ex.processResponse(t.Context(), []byte(`[{"contract":"BTC_USDT-20211130-65000-C","pnl":-0.0001,"side":"long","text":"web","time_ms":1547198562123,"user":"9xxx","settle_size":"1","underlying":"BTC_USDT"}]`), &data), "processResponse must not error")
 	select {
 	case msg := <-ex.Websocket.DataHandler.C:
-		exp := &websocketResponse[[]*WebsocketPositionClose]{
-			Time:    types.Time(time.Unix(1541505434, 0)),
-			Channel: "options.position_closes",
-			Event:   "update",
-			Result: []*WebsocketPositionClose{{
-				Contract:      currency.NewPairWithDelimiter("BTC", "USDT-20211130-65000-C", currency.UnderscoreDelimiter),
-				ProfitAndLoss: -0.0001,
-				Side:          "long",
-				Text:          "web",
-				Time:          types.Time(time.UnixMilli(1547198562123)),
-				User:          "9xxx",
-				SettleSize:    1,
-				Underlying:    "BTC_USDT",
-			}},
-		}
+		exp := &[]*WebsocketPositionClose{{
+			Contract:      currency.NewPairWithDelimiter("BTC", "USDT-20211130-65000-C", currency.UnderscoreDelimiter),
+			ProfitAndLoss: -0.0001,
+			Side:          "long",
+			Text:          "web",
+			Time:          types.Time(time.UnixMilli(1547198562123)),
+			User:          "9xxx",
+			SettleSize:    1,
+			Underlying:    "BTC_USDT",
+		}}
 		assert.Equal(t, exp, msg.Data, "processResponse should relay the decoded payload")
 	default:
 		require.Fail(t, "processResponse must relay the decoded payload")
@@ -114,12 +109,12 @@ func TestProcessOptionsCandlestickPushData(t *testing.T) {
 	})
 
 	for _, tc := range []struct {
-		name        string
-		subscribed  string
-		err         error
-		errContains string
+		name       string
+		subscribed string
+		err        error
 	}{
-		{name: "name without a contract", subscribed: "10s", errContains: "malformed options candlestick websocket push data"},
+		{name: "name without a contract", subscribed: "10s", err: common.ErrMalformedData},
+		{name: "name without a quote currency", subscribed: "10s_BTC", err: common.ErrMalformedData},
 		{name: "unknown interval", subscribed: "9x_BTC_USDT-20211231-59800-C", err: kline.ErrInvalidInterval},
 		{name: "invalid contract", subscribed: "10s__", err: currency.ErrCreatingPair},
 	} {
@@ -127,12 +122,8 @@ func TestProcessOptionsCandlestickPushData(t *testing.T) {
 			t.Parallel()
 			ex := new(Exchange)
 			require.NoError(t, testexch.Setup(ex), "Setup must not error")
-			err := ex.processOptionsCandlestickPushData(t.Context(), []byte(`{"time":1630650451,"channel":"options.contract_candlesticks","event":"update","result":[{"t":1639039260,"v":100,"c":"1042.5","h":"1043","l":"1040","o":"1041.4","a":"2.5","n":"`+tc.subscribed+`"}]}`))
-			if tc.errContains != "" {
-				assert.ErrorContains(t, err, tc.errContains, "processOptionsCandlestickPushData should reject a name it cannot split")
-			} else {
-				assert.ErrorIs(t, err, tc.err, "processOptionsCandlestickPushData should return the expected error")
-			}
+			err := ex.WebsocketHandleOptionsData(t.Context(), nil, []byte(`{"time":1630650451,"channel":"options.contract_candlesticks","event":"update","result":[{"t":1639039260,"v":100,"c":"1042.5","h":"1043","l":"1040","o":"1041.4","a":"2.5","n":"`+tc.subscribed+`"}]}`))
+			assert.ErrorIs(t, err, tc.err, "processOptionsCandlestickPushData should return the expected error")
 			assert.Empty(t, ex.Websocket.DataHandler.C, "processOptionsCandlestickPushData should not relay a rejected candle")
 		})
 	}
@@ -151,7 +142,7 @@ func TestProcessOptionsCandlestickPushData(t *testing.T) {
 			ex := new(Exchange)
 			require.NoError(t, testexch.Setup(ex), "Setup must not error")
 			push := `{"time":1630650451,"channel":"` + tc.channel + `","event":"update","result":[{"t":1639039260,"v":100,"c":"1042.5","h":"1043","l":"1040","o":"1041.4","a":"2.5","n":"10s_` + tc.subject + `"}]}`
-			require.NoError(t, ex.processOptionsCandlestickPushData(t.Context(), []byte(push)), "processOptionsCandlestickPushData must not error")
+			require.NoError(t, ex.WebsocketHandleOptionsData(t.Context(), nil, []byte(push)), "processOptionsCandlestickPushData must not error")
 			require.Len(t, ex.Websocket.DataHandler.C, 1, "processOptionsCandlestickPushData must relay the candle")
 			exp := []kline.Item{{
 				Pair:     tc.pair,
@@ -288,27 +279,6 @@ func TestGenerateOptionsDefaultSubscriptions(t *testing.T) {
 	assert.ErrorIs(t, err, context.Canceled, "GenerateOptionsDefaultSubscriptions should request the options account under the context it is given")
 }
 
-func TestProcessOptionsTradesPushData(t *testing.T) {
-	t.Parallel()
-	ex := new(Exchange)
-	require.NoError(t, testexch.Setup(ex), "Setup must not error")
-	ex.SetTradeFeedStatus(false)
-	ex.SetSaveTradeDataStatus(false)
-	require.NoError(t, ex.processOptionsTradesPushData([]byte(`{`)), "processOptionsTradesPushData must ignore pushes while the trade feed and saving are off")
-	ex.SetTradeFeedStatus(true)
-	assert.Error(t, ex.processOptionsTradesPushData([]byte(`{`)), "processOptionsTradesPushData should reject malformed JSON")
-	ex.Websocket.Trade.Setup(true, ex.Websocket.DataHandler)
-	// Gate signs the size by the taker's side, so a negative size is a taker sell
-	require.NoError(t, ex.processOptionsTradesPushData([]byte(`{"time":1630576356,"channel":"options.trades","event":"update","result":[{"id":1,"create_time":1639144526,"create_time_ms":1639144526597,"contract":"BTC_USDT-20211231-59800-C","size":-1,"price":"0.1","underlying":"BTC_USDT","is_call":true},{"id":2,"create_time_ms":1639144527597,"contract":"BTC_USDT-20211231-59800-C","size":3,"price":"0.2","underlying":"BTC_USDT","is_call":true}]}`)), "processOptionsTradesPushData must not error")
-	require.Len(t, ex.Websocket.DataHandler.C, 1, "processOptionsTradesPushData must relay the trades")
-	contract := currency.NewPairWithDelimiter("BTC", "USDT-20211231-59800-C", currency.UnderscoreDelimiter)
-	exp := []trade.Data{
-		{TID: "1", Exchange: ex.Name, CurrencyPair: contract, AssetType: asset.Options, Side: order.Sell, Price: 0.1, Amount: 1, Timestamp: time.UnixMilli(1639144526597)},
-		{TID: "2", Exchange: ex.Name, CurrencyPair: contract, AssetType: asset.Options, Side: order.Buy, Price: 0.2, Amount: 3, Timestamp: time.UnixMilli(1639144527597)},
-	}
-	assert.Equal(t, exp, (<-ex.Websocket.DataHandler.C).Data, "processOptionsTradesPushData should relay the taker side and an unsigned amount")
-}
-
 func TestProcessOptionsOrderPushData(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -335,7 +305,7 @@ func TestProcessOptionsOrderPushData(t *testing.T) {
 				{status: "finished", finishAs: "filled", executed: 10},
 			} {
 				data := fmt.Sprintf(`{"time":1630654851,"channel":"options.orders","event":"update","result":[{"contract":"BTC_USDT-20211130-65000-C","create_time":1637897000,"id":106,"price":100,"size":%v,"left":%v,"status":%q,"finish_as":%q,"user":"9xxx","time_ms":1637897000123}]}`, tc.size, push.left, push.status, push.finishAs)
-				require.NoErrorf(t, ex.processOptionsOrderPushData(t.Context(), []byte(data)), "processOptionsOrderPushData must not error for push %d", i)
+				require.NoErrorf(t, ex.processOptionsOrderPushData(t.Context(), pushResult(t, []byte(data))), "processOptionsOrderPushData must not error for push %d", i)
 				require.Lenf(t, ex.Websocket.DataHandler.C, 1, "processOptionsOrderPushData must relay push %d", i)
 				details, ok := (<-ex.Websocket.DataHandler.C).Data.([]order.Detail)
 				require.Truef(t, ok, "processOptionsOrderPushData must relay order details for push %d", i)
@@ -367,7 +337,7 @@ func TestProcessOptionsOrderPushData(t *testing.T) {
 			`{"contract":"BTC_USDT-20211130-65000-C","create_time":1637897000,"id":106,"size":10,"left":4,"status":"finished","finish_as":"","user":"9xxx","time_ms":1637897000123,"price":100,"fill_price":90,"is_reduce_only":true,"text":"t-probe"},` +
 			`{"contract":"BTC_USDT-20211130-75000-P","create_time":1637897001,"id":107,"size":-5,"left":-2,"status":"open","user":"9yyy","time_ms":1637897001123,"price":0,"fill_price":110,"tif":"ioc","is_reduce_only":false,"text":"t-other"},` +
 			`{"contract":"BTC_USDT-20211130-70000-C","create_time":1637897002,"id":108,"size":3,"left":0,"status":"finished","finish_as":"filled","user":"9zzz","time_ms":1637897002123,"price":50,"fill_price":45,"tif":"poc","is_reduce_only":true,"text":"web"}]}`)
-		require.NoError(t, ex.processOptionsOrderPushData(t.Context(), orders), "processOptionsOrderPushData must not error")
+		require.NoError(t, ex.processOptionsOrderPushData(t.Context(), pushResult(t, orders)), "processOptionsOrderPushData must not error")
 		require.Len(t, ex.Websocket.DataHandler.C, 1, "processOptionsOrderPushData must relay the orders")
 		exp := []order.Detail{{
 			Amount:               10,
@@ -423,7 +393,7 @@ func TestProcessOptionsOrderPushData(t *testing.T) {
 		}}
 		assert.Equal(t, exp, (<-ex.Websocket.DataHandler.C).Data, "processOptionsOrderPushData should relay each order's fill price, type, time in force, reduce-only flag and client order ID")
 
-		require.NoError(t, ex.processOptionsOrderPushData(t.Context(), push(`"price":100,"text":"web"`)), "processOptionsOrderPushData must not error without a time in force")
+		require.NoError(t, ex.processOptionsOrderPushData(t.Context(), pushResult(t, push(`"price":100,"text":"web"`))), "processOptionsOrderPushData must not error without a time in force")
 		require.Len(t, ex.Websocket.DataHandler.C, 1, "processOptionsOrderPushData must relay the order without a time in force")
 		details, ok := (<-ex.Websocket.DataHandler.C).Data.([]order.Detail)
 		require.True(t, ok, "processOptionsOrderPushData must relay order details")
@@ -432,13 +402,13 @@ func TestProcessOptionsOrderPushData(t *testing.T) {
 		assert.Equal(t, order.Limit, details[0].Type, "processOptionsOrderPushData should relay a priced order as a limit order")
 		assert.Empty(t, details[0].ClientOrderID, "processOptionsOrderPushData should relay no client order ID for text Gate set")
 
-		assert.ErrorIs(t, ex.processOptionsOrderPushData(t.Context(), push(`"price":100,"tif":"bogus"`)), order.ErrUnsupportedTimeInForce, "processOptionsOrderPushData should reject an unknown time in force")
+		assert.ErrorIs(t, ex.processOptionsOrderPushData(t.Context(), pushResult(t, push(`"price":100,"tif":"bogus"`))), order.ErrUnsupportedTimeInForce, "processOptionsOrderPushData should reject an unknown time in force")
 		assert.Empty(t, ex.Websocket.DataHandler.C, "processOptionsOrderPushData should not relay a rejected push")
 	})
 	ex := new(Exchange)
 	require.NoError(t, testexch.Setup(ex), "Setup must not error")
 	assert.Error(t, ex.processOptionsOrderPushData(t.Context(), []byte(`{`)), "processOptionsOrderPushData should reject malformed JSON")
-	assert.ErrorContains(t, ex.processOptionsOrderPushData(t.Context(), []byte(`{"time":1630654851,"channel":"options.orders","event":"update","result":[{"id":106,"status":"bogus"}]}`)), "unrecognised order status", "processOptionsOrderPushData should reject an unknown status")
+	assert.ErrorContains(t, ex.processOptionsOrderPushData(t.Context(), pushResult(t, []byte(`{"time":1630654851,"channel":"options.orders","event":"update","result":[{"id":106,"status":"bogus"}]}`))), "unrecognised order status", "processOptionsOrderPushData should reject an unknown status")
 	require.Empty(t, ex.Websocket.DataHandler.C, "processOptionsOrderPushData must not relay a rejected push")
 	contract := currency.NewPairWithDelimiter("BTC", "USDT-20211130-65000-C", currency.UnderscoreDelimiter)
 	ctx := t.Context()
@@ -458,7 +428,7 @@ func TestProcessOptionsOrderPushData(t *testing.T) {
 	} {
 		push := `{"time":1630654851,"channel":"options.orders","event":"update","result":[{"contract":"BTC_USDT-20211130-65000-C","create_time":1637897000,"fill_price":0,"id":106,"is_close":false,"is_liq":false,"is_reduce_only":false,"price":100,"text":"-","tif":"gtc","underlying":"BTC_USDT","user":"9xxx","time_ms":1637897000123,` + tc.order + `}]}`
 		t.Run(tc.name, func(t *testing.T) {
-			require.NoErrorf(t, ex.processOptionsOrderPushData(ctx, []byte(push)), "processOptionsOrderPushData must not error for %s", tc.name)
+			require.NoErrorf(t, ex.processOptionsOrderPushData(ctx, pushResult(t, []byte(push))), "processOptionsOrderPushData must not error for %s", tc.name)
 			require.Lenf(t, ex.Websocket.DataHandler.C, 1, "processOptionsOrderPushData must relay the %s order", tc.name)
 			amount := 10.0
 			if tc.name == "market maker protection" || tc.name == "finished without finish_as" {
@@ -495,7 +465,7 @@ func TestProcessOptionsUserTradesPushData(t *testing.T) {
 	assert.Error(t, ex.processOptionsUserTradesPushData([]byte(`{`)), "processOptionsUserTradesPushData should reject malformed JSON")
 	ex.Websocket.Fills.Setup(true, ex.Websocket.DataHandler)
 	// The size is signed by the user's side of the trade
-	require.NoError(t, ex.processOptionsUserTradesPushData([]byte(`{"time":1639144214,"channel":"options.usertrades","event":"update","result":[{"id":"1","underlying":"BTC_USDT","order":"557940","contract":"BTC_USDT-20211216-44800-C","create_time":1639144214,"create_time_ms":1639144214583,"price":"4999","role":"taker","size":-2,"fee":"0.001","text":"t-xer01sax4yu"},{"id":"2","underlying":"BTC_USDT","order":"557941","contract":"BTC_USDT-20211216-44800-C","create_time_ms":1639144215583,"price":"5000","role":"maker","size":3}]}`)), "processOptionsUserTradesPushData must not error")
+	require.NoError(t, ex.processOptionsUserTradesPushData(pushResult(t, []byte(`{"time":1639144214,"channel":"options.usertrades","event":"update","result":[{"id":"1","underlying":"BTC_USDT","order":"557940","contract":"BTC_USDT-20211216-44800-C","create_time":1639144214,"create_time_ms":1639144214583,"price":"4999","role":"taker","size":-2,"fee":"0.001","text":"t-xer01sax4yu"},{"id":"2","underlying":"BTC_USDT","order":"557941","contract":"BTC_USDT-20211216-44800-C","create_time_ms":1639144215583,"price":"5000","role":"maker","size":3}]}`))), "processOptionsUserTradesPushData must not error")
 	require.Len(t, ex.Websocket.DataHandler.C, 1, "processOptionsUserTradesPushData must relay the fills")
 	contract := currency.NewPairWithDelimiter("BTC", "USDT-20211216-44800-C", currency.UnderscoreDelimiter)
 	exp := []fill.Data{
@@ -515,47 +485,6 @@ type matchRecorderConnection struct {
 func (c *matchRecorderConnection) RequireMatchWithData(signature any, data []byte) error {
 	c.signature, c.data = signature, data
 	return nil
-}
-
-func TestProcessOptionsOrderbookSnapshotPushData(t *testing.T) {
-	t.Parallel()
-	ex := new(Exchange)
-	require.NoError(t, testexch.Setup(ex), "Setup must not error")
-	ex.Name = t.Name()
-	call := currency.NewPairWithDelimiter("BTC", "USDT-20211130-65000-C", currency.UnderscoreDelimiter)
-	put := currency.NewPairWithDelimiter("BTC", "USDT-20211130-65000-P", currency.UnderscoreDelimiter)
-
-	assert.Error(t, ex.processOptionsOrderbookSnapshotPushData(t.Context(), "all", []byte(`{`), time.Now()), "processOptionsOrderbookSnapshotPushData should reject a malformed snapshot")
-	require.NoError(t, ex.processOptionsOrderbookSnapshotPushData(t.Context(), "all", []byte(`{"t":1639144526597,"contract":"BTC_USDT-20211130-65000-C","id":2,"asks":[{"p":"6","s":1}],"bids":[{"p":"5","s":2}]}`), time.Now()), "processOptionsOrderbookSnapshotPushData must load a full snapshot")
-	ob, err := ex.Websocket.Orderbook.GetOrderbook(call, asset.Options)
-	require.NoError(t, err, "GetOrderbook must find the snapshot")
-	assert.Equal(t, orderbook.Levels{{Price: 5, Amount: 2}}, ob.Bids, "processOptionsOrderbookSnapshotPushData should load the snapshot's bids")
-	assert.Equal(t, orderbook.Levels{{Price: 6, Amount: 1}}, ob.Asks, "processOptionsOrderbookSnapshotPushData should load the snapshot's asks")
-
-	assert.Error(t, ex.processOptionsOrderbookSnapshotPushData(t.Context(), "update", []byte(`{`), time.Now()), "processOptionsOrderbookSnapshotPushData should reject a malformed update")
-	assert.ErrorContains(t, ex.processOptionsOrderbookSnapshotPushData(t.Context(), "update", []byte(`[]`), time.Now()), "missing orderbook ask and bid data", "processOptionsOrderbookSnapshotPushData should reject an empty update")
-	assert.ErrorIs(t, ex.processOptionsOrderbookSnapshotPushData(t.Context(), "update", []byte(`[{"p":"1","s":1,"c":"_"}]`), time.Now()), currency.ErrCreatingPair, "processOptionsOrderbookSnapshotPushData should reject an invalid contract")
-	// A positive size is a bid and a negative one an ask; each contract gets its own book
-	require.NoError(t, ex.processOptionsOrderbookSnapshotPushData(t.Context(), "update", []byte(`[{"p":"7","s":3,"c":"BTC_USDT-20211130-65000-P"},{"p":"8","s":-4,"c":"BTC_USDT-20211130-65000-P"},{"p":"9","s":-1,"c":"BTC_USDT-20211130-65000-C"},{"p":"6","s":5,"c":"BTC_USDT-20211130-65000-P"},{"p":"8.5","s":-2,"c":"BTC_USDT-20211130-65000-P"}]`), time.Now()), "processOptionsOrderbookSnapshotPushData must load an update event")
-	ob, err = ex.Websocket.Orderbook.GetOrderbook(put, asset.Options)
-	require.NoError(t, err, "GetOrderbook must find the put's book")
-	assert.Equal(t, orderbook.Levels{{Price: 7, Amount: 3}, {Price: 6, Amount: 5}}, ob.Bids, "processOptionsOrderbookSnapshotPushData should load every positive size as a bid")
-	assert.Equal(t, orderbook.Levels{{Price: 8, Amount: 4}, {Price: 8.5, Amount: 2}}, ob.Asks, "processOptionsOrderbookSnapshotPushData should load every negative size as an unsigned ask")
-	ob, err = ex.Websocket.Orderbook.GetOrderbook(call, asset.Options)
-	require.NoError(t, err, "GetOrderbook must find the call's book")
-	assert.Equal(t, orderbook.Levels{{Price: 9, Amount: 1}}, ob.Asks, "processOptionsOrderbookSnapshotPushData should replace the call's asks")
-
-	ex.ValidateOrderbook = true
-	assert.ErrorIs(t, ex.processOptionsOrderbookSnapshotPushData(t.Context(), "update", []byte(`[{"p":"0","s":1,"c":"BTC_USDT-20211130-65000-C"}]`), time.Now()), orderbook.ErrPriceZero, "processOptionsOrderbookSnapshotPushData should return a failure to load the book")
-}
-
-func TestProcessOptionsOrderbookUpdate(t *testing.T) {
-	t.Parallel()
-	ex := new(Exchange)
-	require.NoError(t, testexch.Setup(ex), "Setup must not error")
-	ex.Name = t.Name()
-	assert.Error(t, ex.processOptionsOrderbookUpdate(t.Context(), []byte(`{`), asset.Options, time.Now()), "processOptionsOrderbookUpdate should reject malformed JSON")
-	assert.ErrorIs(t, ex.processOptionsOrderbookUpdate(t.Context(), []byte(`{"t":1615366381417,"s":"","U":2517661101,"u":2517661113}`), asset.Options, time.Now()), currency.ErrCurrencyPairEmpty, "processOptionsOrderbookUpdate should reject an update without a contract")
 }
 
 var wsOptionsPushDataHandler = map[string]string{

@@ -29,6 +29,8 @@ func TestMain(m *testing.M) {
 		log.Fatalf("Bitstamp MockHTTPInstance error: %s", err)
 	}
 
+	// Several tests page past the maximum offset, reading 200,000 records each at the API's own
+	maxPagedOffset = 5 * maxResultLimit
 	os.Exit(m.Run())
 }
 

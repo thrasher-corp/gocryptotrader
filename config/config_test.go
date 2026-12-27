@@ -1681,6 +1681,9 @@ func TestConfigFixturesUseLatestVersion(t *testing.T) {
 // that changes settings it should leave alone fails here
 func TestConfigFixturesRoundTrip(t *testing.T) {
 	t.Parallel()
+	// Each round trip holds several full configs. Bound their overlap on machines with many CPUs.
+	slots := make(chan struct{}, 8)
+	release := func() { <-slots }
 	latest, err := versions.Manager.Latest()
 	require.NoError(t, err, "Latest must not error")
 	for _, path := range []string{TestFile, filepath.Join("..", "config_example.json")} {
@@ -1689,6 +1692,8 @@ func TestConfigFixturesRoundTrip(t *testing.T) {
 		for version := range latest {
 			t.Run(filepath.Base(path)+"/"+strconv.Itoa(int(version)), func(t *testing.T) {
 				t.Parallel()
+				slots <- struct{}{}
+				defer release()
 				saved, err := versions.Manager.Deploy(t.Context(), bytes.Clone(fixture), version)
 				require.NoErrorf(t, err, "Deploy must downgrade the config to version %d", version)
 				requireSavedVersion(t, saved, version)
@@ -1742,6 +1747,8 @@ func TestConfigFixturesRoundTrip(t *testing.T) {
 				}
 				t.Run(filepath.Base(path)+"/custom endpoints on "+custom.hosts+" hosts loaded from version "+strconv.Itoa(int(floor)), func(t *testing.T) {
 					t.Parallel()
+					slots <- struct{}{}
+					defer release()
 					saved, err := versions.Manager.Deploy(t.Context(), bytes.Clone(customised), floor)
 					require.NoErrorf(t, err, "Deploy must save the config at version %d", floor)
 					requireSavedVersion(t, saved, floor)
@@ -1939,22 +1946,22 @@ func TestReadVersion15ConfigRetainsSafeGCTScriptSubLogger(t *testing.T) {
 	require.NoError(t, log.SetupSubLoggers(migrated.Logging.SubLoggers), "SetupSubLoggers must safely ignore the obsolete GCTScript sublogger")
 }
 
-func TestReadConfigFromReader(t *testing.T) {
+func TestReadConfig(t *testing.T) {
 	t.Parallel()
 	c := &Config{}
 	confString := `{"name":"test"}`
-	err := c.readConfig(strings.NewReader(confString))
+	err := c.readConfig([]byte(confString))
 	require.NoError(t, err)
 	assert.Equal(t, "test", c.Name)
 
-	err = c.readConfig(strings.NewReader("{}"))
+	err = c.readConfig([]byte("{}"))
 	require.NoError(t, err, "Reading a config shorter than encryptionPrefix must not error EOF")
 	for _, name := range []string{"Huobi", "huobi", "HTX"} {
 		t.Run("HTX derivative migration "+name, func(t *testing.T) {
 			t.Parallel()
 			input := `{"version":18,"exchanges":[{"name":"` + name + `","currencyPairs":{"pairs":{}},"features":{"subscriptions":[{"enabled":true,"channel":"myAccount","authenticated":true},{"enabled":true,"channel":"myOrders","asset":"Futures"},{"enabled":true,"channel":"fundingRate","asset":"USDTMarginedFutures"}]}}]}`
 			cfg := new(Config)
-			require.NoError(t, cfg.readConfig(strings.NewReader(input)), "real config loader must migrate derivative subscriptions")
+			require.NoError(t, cfg.readConfig([]byte(input)), "real config loader must migrate derivative subscriptions")
 			assert.Equal(t, latestConfigVersion(t), cfg.Version, "HTX configuration should advance from upstream version 18 to the latest version")
 			require.Len(t, cfg.Exchanges, 1, "loader must retain the exchange")
 			loaded := &cfg.Exchanges[0]
@@ -1987,7 +1994,7 @@ func TestReadConfigFromReader(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
 				var cfg Config
-				require.NoError(t, cfg.readConfig(strings.NewReader(`{"version":17,"exchanges":[{"name":"`+name+`","api":{"urlEndpoints":{"WebsocketSpotURL":"wss://ws.okx.com:8443/ws/v5/public","WebsocketPrivateURL":"wss://ws.okx.com:8443/ws/v5/private","WebsocketSpotSupplementaryURL":"wss://ws.okx.com:8443/ws/v5/business"}}}]}`)), "saved configuration must load and migrate")
+				require.NoError(t, cfg.readConfig([]byte(`{"version":17,"exchanges":[{"name":"`+name+`","api":{"urlEndpoints":{"WebsocketSpotURL":"wss://ws.okx.com:8443/ws/v5/public","WebsocketPrivateURL":"wss://ws.okx.com:8443/ws/v5/private","WebsocketSpotSupplementaryURL":"wss://ws.okx.com:8443/ws/v5/business"}}}]}`)), "saved configuration must load and migrate")
 				assert.Equal(t, latestConfigVersion(t), cfg.Version, "saved configuration should advance to the latest version")
 				require.Len(t, cfg.Exchanges, 1, "OKX entry must survive loading")
 				assert.Equal(t, "wss://ws.okx.com/ws/v5/public", cfg.Exchanges[0].API.Endpoints["WebsocketSpotURL"], "public endpoint should migrate")

@@ -8,7 +8,6 @@ import (
 	"maps"
 	"math"
 	"net/url"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,7 +17,6 @@ import (
 	"testing/synctest"
 	"time"
 	"uuid"
-	"weak"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -46,6 +44,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/ticker"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/trade"
+	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 	"github.com/thrasher-corp/gocryptotrader/log"
 	"github.com/thrasher-corp/gocryptotrader/portfolio/withdraw"
 	"github.com/thrasher-corp/gocryptotrader/types"
@@ -4597,12 +4596,11 @@ func TestNewOrderAmendment(t *testing.T) {
 							routes[assetType] = map[string]testRoute{"private/get-order-detail": notFound, "private/advanced/get-order-detail": detail}
 						}
 					}
+					// Serial, as each subtest sets an exchange up and parallel ones would hold theirs at once
 					for _, a := range amended {
 						t.Run("amended as "+a.orderType.String(), func(t *testing.T) {
-							t.Parallel()
 							for i := range named {
 								t.Run(named[i].AssetType.String(), func(t *testing.T) {
-									t.Parallel()
 									ex, received := newRoutesServerExchange(t, routes[named[i].AssetType])
 									for _, sh := range shapes {
 										if (sh.triggerOnly && (a.kind == "" || a.kind == OrderTypeLimit || a.kind == OrderTypeMarket)) || (sh.limitOnly && a.marketForm) {
@@ -8609,21 +8607,10 @@ func TestSetDefaults(t *testing.T) {
 
 func TestSetup(t *testing.T) {
 	t.Parallel()
-	raw, err := testExchangeConfig()
-	require.NoError(t, err, "testExchangeConfig must load Crypto.com's test configuration")
-	// Each case decodes its own copy of the configuration, as Setup changes the configuration it is given
-	setUp := func(t *testing.T) (*Exchange, *config.Exchange) {
-		t.Helper()
-		ex := new(Exchange)
-		ex.SetDefaults()
-		ex.Name = t.Name()
-		cfg := new(config.Exchange)
-		require.NoError(t, json.Unmarshal(raw, cfg), "the test configuration must decode")
-		return ex, cfg
-	}
 	t.Run("a nil configuration", func(t *testing.T) {
 		t.Parallel()
-		ex, _ := setUp(t)
+		ex := new(Exchange)
+		ex.SetDefaults()
 		refusal := (*config.Exchange)(nil).Validate()
 		require.Error(t, refusal, "Validate must refuse a nil configuration")
 		assert.ErrorIs(t, ex.Setup(nil), refusal, "Setup should return the configuration's refusal")
@@ -8631,17 +8618,17 @@ func TestSetup(t *testing.T) {
 	})
 	t.Run("a disabled exchange", func(t *testing.T) {
 		t.Parallel()
-		ex, cfg := setUp(t)
-		cfg.Enabled = false
-		require.NoError(t, ex.Setup(cfg), "Setup must not error for a disabled exchange")
+		ex := new(Exchange)
+		require.NoError(t, testexch.SetupWithConfig(ex, func(c *config.Exchange) { c.Enabled = false }), "SetupWithConfig must not error for a disabled exchange")
 		assert.False(t, ex.IsEnabled(), "Setup should disable an exchange its configuration disables")
 		assert.False(t, ex.LoadedByConfig, "Setup should not load a disabled exchange's configuration")
 		assert.False(t, ex.Websocket.IsInitialised(), "Setup should not set a disabled exchange's websocket up")
 	})
 	t.Run("an enabled exchange", func(t *testing.T) {
 		t.Parallel()
-		ex, cfg := setUp(t)
-		require.NoError(t, ex.Setup(cfg), "Setup must not error")
+		ex := new(Exchange)
+		var cfg *config.Exchange
+		require.NoError(t, testexch.SetupWithConfig(ex, func(c *config.Exchange) { cfg = c }), "SetupWithConfig must not error")
 		assert.True(t, ex.IsEnabled(), "Setup should enable an exchange its configuration enables")
 		assert.True(t, ex.LoadedByConfig, "Setup should load the exchange's configuration")
 		assert.Same(t, cfg, ex.Config, "Setup should keep the configuration it loaded")
@@ -8653,14 +8640,15 @@ func TestSetup(t *testing.T) {
 	})
 	t.Run("the configuration's endpoints", func(t *testing.T) {
 		t.Parallel()
-		ex, cfg := setUp(t)
-		cfg.API.Endpoints = map[string]string{
-			exchange.RestSpot.String():         uatAPIURL,
-			exchange.WebsocketSpot.String():    uatWebsocketMarketDataURL,
-			exchange.WebsocketPrivate.String(): uatWebsocketUserURL,
-			exchange.WebsocketTrade.String():   uatWebsocketUserURL,
-		}
-		require.NoError(t, ex.Setup(cfg), "Setup must not error for Crypto.com's UAT sandbox")
+		ex := new(Exchange)
+		require.NoError(t, testexch.SetupWithConfig(ex, func(c *config.Exchange) {
+			c.API.Endpoints = map[string]string{
+				exchange.RestSpot.String():         uatAPIURL,
+				exchange.WebsocketSpot.String():    uatWebsocketMarketDataURL,
+				exchange.WebsocketPrivate.String(): uatWebsocketUserURL,
+				exchange.WebsocketTrade.String():   uatWebsocketUserURL,
+			}
+		}), "SetupWithConfig must not error for Crypto.com's UAT sandbox")
 		restURL, err := ex.API.Endpoints.GetURL(exchange.RestSpot)
 		require.NoError(t, err, "GetURL must not error")
 		assert.Equal(t, uatAPIURL, restURL, "Setup should send REST requests to the configured URL")
@@ -8670,32 +8658,16 @@ func TestSetup(t *testing.T) {
 	})
 	t.Run("a configuration it cannot apply", func(t *testing.T) {
 		t.Parallel()
-		ex, cfg := setUp(t)
-		cfg.ProxyAddress = "://no-scheme"
-		assert.ErrorIs(t, ex.Setup(cfg), exchange.ErrSettingProxyAddress, "Setup should return the error applying its configuration")
+		ex := new(Exchange)
+		err := testexch.SetupWithConfig(ex, func(c *config.Exchange) { c.ProxyAddress = "://no-scheme" })
+		assert.ErrorIs(t, err, exchange.ErrSettingProxyAddress, "Setup should return the error applying its configuration")
 		assert.False(t, ex.Websocket.IsInitialised(), "Setup should not set the websocket up once applying its configuration fails")
 	})
 	t.Run("a websocket it cannot set up", func(t *testing.T) {
 		t.Parallel()
-		ex, cfg := setUp(t)
-		ex.Websocket = nil
-		assert.ErrorIs(t, ex.Setup(cfg), common.ErrNilPointer, "Setup should return the error setting the websocket up")
-	})
-}
-
-func TestSetupTestExchange(t *testing.T) {
-	t.Parallel()
-	t.Run("does not retain the exchange", func(t *testing.T) {
-		t.Parallel()
-		ref := func() weak.Pointer[Exchange] {
-			ex := new(Exchange)
-			require.NoError(t, setupTestExchange(ex), "setupTestExchange must not error")
-			return weak.Make(ex)
-		}()
-		assert.Eventually(t, func() bool {
-			runtime.GC()
-			return ref.Value() == nil
-		}, 10*time.Second, 10*time.Millisecond, "setupTestExchange should not keep the exchange reachable once the caller drops it")
+		ex := new(Exchange)
+		err := testexch.SetupWithConfig(ex, func(*config.Exchange) { ex.Websocket = nil })
+		assert.ErrorIs(t, err, common.ErrNilPointer, "Setup should return the error setting the websocket up")
 	})
 }
 

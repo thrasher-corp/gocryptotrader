@@ -22,6 +22,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/ticker"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
@@ -57,7 +58,7 @@ func TestWsHandleData(t *testing.T) {
 				},
 			},
 		},
-		Websocket: websocket.NewManager(),
+		Websocket: sharedtestvalues.NewTestWebsocket(),
 	}
 
 	dummy.setupOrderbookManager(t.Context())

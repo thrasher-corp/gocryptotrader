@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // Public errors
@@ -73,34 +74,41 @@ func NewPairWithDelimiter(base, quote, delimiter string) Pair {
 // NewPairFromString converts currency string into a new CurrencyPair
 // with or without delimiter
 func NewPairFromString(currencyPair string) (Pair, error) {
+	return newPairFromText(currencyPair)
+}
+
+func newPairFromText[T string | []byte](currencyPair T) (Pair, error) {
 	if len(currencyPair) < 3 {
-		return EMPTYPAIR, fmt.Errorf("%w from %s string too short to be a currency pair", ErrCreatingPair, currencyPair)
+		return EMPTYPAIR, fmt.Errorf("%w from %s string too short to be a currency pair", ErrCreatingPair, string(currencyPair))
 	}
+	if p, ok := splitPair(currencyPair); ok {
+		return p, nil
+	}
+	return NewPairFromStrings(string(currencyPair[:3]), string(currencyPair[3:]))
+}
 
-	for x := range currencyPair {
-		if unicode.IsPunct(rune(currencyPair[x])) {
-			var delim string
-			switch currencyPair[x] {
-			case '-':
-				delim = DashDelimiter
-			case '_':
-				delim = UnderscoreDelimiter
-			case '/':
-				delim = ForwardSlashDelimiter
-			case ':':
-				delim = ColonDelimiter
-			default:
-				delim = string(currencyPair[x])
-			}
-			return Pair{
-				Base:      NewCode(currencyPair[:x]),
-				Delimiter: delim,
-				Quote:     NewCode(currencyPair[x+1:]),
-			}, nil
+// splitPair splits text at its first punctuation character, the pair's delimiter, and reports whether it has one
+func splitPair[T string | []byte](text T) (Pair, bool) {
+	for x := range len(text) {
+		if text[x] >= utf8.RuneSelf || !unicode.IsPunct(rune(text[x])) {
+			continue
 		}
+		var delim string
+		switch text[x] {
+		case '-':
+			delim = DashDelimiter
+		case '_':
+			delim = UnderscoreDelimiter
+		case '/':
+			delim = ForwardSlashDelimiter
+		case ':':
+			delim = ColonDelimiter
+		default:
+			delim = string(rune(text[x]))
+		}
+		return Pair{Base: newCodeFromText(text[:x]), Delimiter: delim, Quote: newCodeFromText(text[x+1:])}, true
 	}
-
-	return NewPairFromStrings(currencyPair[0:3], currencyPair[3:])
+	return EMPTYPAIR, false
 }
 
 // NewPairFromFormattedPairs matches a supplied currency pair to a list of pairs

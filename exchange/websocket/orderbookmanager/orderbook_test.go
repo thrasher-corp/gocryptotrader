@@ -421,6 +421,19 @@ func TestRunSnapshotWithNoData(t *testing.T) {
 	require.NoError(t, obl.LoadSnapshot(t.Context(), &snapShot1))
 }
 
+func TestOrderbookDepth(t *testing.T) {
+	t.Parallel()
+	p, held := currency.NewBTCUSDT(), new(orderbook.Depth)
+	o := &Orderbook{ob: map[key.PairAsset]*orderbook.Depth{{Base: p.Base.Item, Quote: p.Quote.Item, Asset: asset.Spot}: held}}
+	depth, ok := o.depth(p, asset.Spot)
+	require.True(t, ok, "depth must find the pair and asset held")
+	assert.Same(t, held, depth, "depth should return the depth held")
+	_, ok = o.depth(p.Swap(), asset.Spot)
+	assert.False(t, ok, "depth should not take a pair for its reverse")
+	_, ok = o.depth(p, asset.Margin)
+	assert.False(t, ok, "depth should not find another asset")
+}
+
 // TestLoadSnapshot logic test
 func TestLoadSnapshot(t *testing.T) {
 	t.Parallel()

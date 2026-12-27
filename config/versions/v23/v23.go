@@ -62,16 +62,23 @@ func renameExchange(config []byte, from, to string) ([]byte, error) {
 	if held && len(renames) != 0 {
 		return config, fmt.Errorf("%w: remove either %s or %s", errExchangeNameConflict, from, to)
 	}
-	for _, i := range renames {
-		if config, err = setString(config, to, "exchanges", index(i), "name"); err != nil {
-			return config, err
-		}
-	}
 	renameBankAccount := func(account []byte) ([]byte, error) {
 		return renameListed(account, "supportedExchanges", from, to)
 	}
 	for i := range exchanges {
-		if config, err = editArray(config, renameBankAccount, "exchanges", index(i), "bankAccounts"); err != nil {
+		exchange, err := editArray(exchanges[i], renameBankAccount, "bankAccounts")
+		if err != nil {
+			return config, err
+		}
+		if string(exchange) == string(exchanges[i]) {
+			continue
+		}
+		if config, err = set(config, exchange, "exchanges", index(i)); err != nil {
+			return config, err
+		}
+	}
+	for _, i := range renames {
+		if config, err = setString(config, to, "exchanges", index(i), "name"); err != nil {
 			return config, err
 		}
 	}

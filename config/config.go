@@ -1422,13 +1422,12 @@ func (c *Config) ReadConfigFromFile(path string, dryrun bool) error {
 	if err != nil {
 		return err
 	}
-	f, err := os.Open(path)
+	j, err := os.ReadFile(path)
 	if err != nil {
 		return err
 	}
-	defer f.Close()
 
-	if err := c.readConfig(f); err != nil {
+	if err := c.readConfig(j); err != nil {
 		return err
 	}
 
@@ -1439,15 +1438,11 @@ func (c *Config) ReadConfigFromFile(path string, dryrun bool) error {
 	return c.saveWithEncryptPrompt(path)
 }
 
-// readConfig loads config from a io.Reader into the config object
+// readConfig loads config into the config object
 // versions manager will upgrade/downgrade if appropriate
 // If encrypted, prompts for encryption key
-func (c *Config) readConfig(d io.Reader) error {
-	j, err := io.ReadAll(d)
-	if err != nil {
-		return err
-	}
-
+func (c *Config) readConfig(j []byte) error {
+	var err error
 	if IsEncrypted(j) {
 		if j, err = c.decryptConfig(j); err != nil {
 			return err

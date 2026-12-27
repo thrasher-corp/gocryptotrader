@@ -422,6 +422,24 @@ func TestMuxSubscribe(t *testing.T) {
 	}
 }
 
+func TestMuxHasSubscribers(t *testing.T) {
+	t.Parallel()
+	var mux *Mux
+	assert.False(t, mux.HasSubscribers(), "HasSubscribers should report none without a mux")
+	d := NewDispatcher()
+	require.NoError(t, d.start(0, 0), "start must not error")
+	t.Cleanup(func() { assert.NoError(t, d.stop(), "stop should not error") })
+	mux = GetNewMux(d)
+	id, err := mux.GetID()
+	require.NoError(t, err, "GetID must not error")
+	assert.False(t, mux.HasSubscribers(), "HasSubscribers should report none before anything subscribes")
+	pipe, err := mux.Subscribe(id)
+	require.NoError(t, err, "Subscribe must not error")
+	assert.True(t, mux.HasSubscribers(), "HasSubscribers should report a subscriber")
+	require.NoError(t, pipe.Release(), "Release must not error")
+	assert.False(t, mux.HasSubscribers(), "HasSubscribers should report none once the last leaves")
+}
+
 func TestMuxPublish(t *testing.T) {
 	t.Parallel()
 	d := NewDispatcher()

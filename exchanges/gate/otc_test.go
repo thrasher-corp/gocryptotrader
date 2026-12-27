@@ -10,9 +10,11 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
+	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/orderbook"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 	"github.com/thrasher-corp/gocryptotrader/types"
@@ -201,10 +203,8 @@ func TestGetUserBankCardList(t *testing.T) {
 	t.Run("response without data returns an error", func(t *testing.T) {
 		t.Parallel()
 		ex := new(Exchange)
-		require.NoError(t, testexch.Setup(ex), "Setup must not error")
+		require.NoError(t, testexch.Setup(ex, testexch.WithCredentials(&accounts.Credentials{Key: "mock-api-key", Secret: "mock-api-secret"})), "Setup must not error")
 		ex.Name = t.Name()
-		ex.API.AuthenticatedSupport = true
-		ex.SetCredentials(&accounts.Credentials{Key: "mock-api-key", Secret: "mock-api-secret"})
 		server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			assert.Equal(t, "/api/v4/otc/bank/list", r.URL.Path, "request path should be the bank card list")
 			_, err := w.Write([]byte(`{"code":0,"message":"success","data":null,"timestamp":1752051076}`))
@@ -645,11 +645,32 @@ func TestGetFiatOrderDetail(t *testing.T) {
 	assert.NotNil(t, result, "GetFiatOrderDetail should return an order")
 }
 
-func TestUnmarshalJSONOrderbookLevels(t *testing.T) {
+func TestOrderbookLevelsUnmarshalJSON(t *testing.T) {
 	t.Parallel()
+	for _, tc := range []struct{ name, data string }{
+		{"quoted values", `[{"p":"123.45","s":"0.001"}]`},
+		{"levels with whole sizes", `[{"p":"123.45","s":1},{"p":"123.46","s":20}]`},
+		{"spaces", ` [ {"p": "123.45", "s": 1}, {"p": "123.46", "s": 20} ] `},
+		{"size before price", `[{"s":1,"p":"123.45"},{"s":20,"p":"123.46"}]`},
+		{"another field", `[{"p":"123.45","s":1,"c":"BTC_USDT"},{"p":"123.46","s":20,"c":"BTC_USDT"}]`},
+		{"no size", `[{"p":"123.45"},{"p":"123.46","s":20}]`},
+		{"no levels", `[]`},
+		{"null", `null`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var items []OrderbookItem
+			require.NoError(t, json.Unmarshal([]byte(tc.data), &items), "Unmarshal must decode the items")
+			exp := make(OrderbookLevels, len(items))
+			for i := range items {
+				exp[i] = orderbook.Level{Price: items[i].Price.Float64(), Amount: items[i].Amount.Float64()}
+			}
+			var ob OrderbookLevels
+			require.NoError(t, json.Unmarshal([]byte(tc.data), &ob), "Unmarshal must decode the levels")
+			assert.Equal(t, exp, ob, "UnmarshalJSON should decode every level")
+		})
+	}
 	var ob OrderbookLevels
-	require.NoError(t, ob.UnmarshalJSON([]byte(`[{"p":"123.45","s":"0.001"}]`)))
-	assert.Equal(t, 123.45, ob[0].Price, "Price should be correct")
-	assert.Equal(t, 0.001, ob[0].Amount, "Amount should be correct")
 	require.Error(t, ob.UnmarshalJSON([]byte(`["p":"123.45","s":"0.001"]`)))
+	require.Error(t, ob.UnmarshalJSON([]byte(`[{"p":"x","s":1}]`)), "a price that is not a number must be refused")
 }

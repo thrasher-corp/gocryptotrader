@@ -41,9 +41,11 @@ const (
 	offlineTradeFeeRate = 0.001
 	// errorCodePairNotSupported is the error LBank reports for a pair an endpoint doesn't serve
 	errorCodePairNotSupported = 10008
-	// maxOrderPages bounds an order listing's pages, so a venue that kept returning full pages couldn't page forever
-	maxOrderPages = 1000
 )
+
+// maxOrderPages bounds an order listing's pages, so a venue that kept returning full pages couldn't page forever. It is
+// a variable so that tests can reach it with fewer orders
+var maxOrderPages uint64 = 1000
 
 // SetDefaults sets the basic defaults for LBank
 func (e *Exchange) SetDefaults() {

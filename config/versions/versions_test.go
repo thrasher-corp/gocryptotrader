@@ -121,6 +121,58 @@ func TestExchangeDeploy(t *testing.T) {
 	in = []byte(`{"version":0,"exchanges":[{"name":"Juan"},{"name":"Megashaft"}]}`)
 	_, err = exchangeDeploy(t.Context(), v, ExchangeVersion.UpgradeExchange, in)
 	require.NoError(t, err)
+
+	t.Run("migration reuses its output buffer", func(t *testing.T) {
+		t.Parallel()
+		const input = `{"version":0, "exchanges": [ {"name":"Juan","id":1}, {"name":"Other"}, {"name":"JUAN","id":2,"obsolete":true} ], "enabled":true}`
+		const want = `{"version":0, "exchanges": [ {"name":"Juan","number":1}, {"name":"Other"}, {"name":"Juan","number":2} ], "enabled":true}`
+		var buf [64]byte
+		migrate := func(_ ExchangeVersion, _ context.Context, exchange []byte) ([]byte, error) {
+			id, err := jsonparser.GetInt(exchange, "id")
+			if err != nil {
+				return nil, err
+			}
+			return fmt.Appendf(buf[:0], `{"name":"Juan","number":%d}`, id), nil
+		}
+		got, err := exchangeDeploy(t.Context(), v, migrate, []byte(input))
+		require.NoError(t, err, "exchangeDeploy must allow replacements of different sizes")
+		//nolint:testifylint // JSONEq would miss changes to the whitespace between exchanges.
+		assert.Equal(t, want, string(got), "exchangeDeploy should keep both results and preserve the surrounding bytes")
+	})
+
+	t.Run("migration edits an exchange in place", func(t *testing.T) {
+		t.Parallel()
+		const input = `{"exchanges":[{"name":"Juan"}]}`
+		data := []byte(input)
+		migrate := func(_ ExchangeVersion, _ context.Context, exchange []byte) ([]byte, error) {
+			copy(exchange, `{"name":"Jane"}`)
+			return exchange, nil
+		}
+		got, err := exchangeDeploy(t.Context(), v, migrate, data)
+		require.NoError(t, err, "exchangeDeploy must allow an in-place update")
+		assert.JSONEq(t, `{"exchanges":[{"name":"Jane"}]}`, string(got), "exchangeDeploy should apply the update")
+		assert.JSONEq(t, input, string(data), "exchangeDeploy should leave the input intact")
+	})
+
+	t.Run("entry that isn't an object", func(t *testing.T) {
+		t.Parallel()
+		// Invalid JSON that jsonparser still walks: the first entry is read as a number holding a name
+		in := []byte(`{"exchanges":[-{"name":"Juan",{"name":"Juan"}]}`)
+		out, err := exchangeDeploy(t.Context(), v, ExchangeVersion.UpgradeExchange, in)
+		require.ErrorIs(t, err, errModifyingExchange, "exchangeDeploy must refuse an entry that isn't an object")
+		assert.ErrorIs(t, err, jsonparser.MalformedArrayError, "exchangeDeploy should report a malformed array")
+		assert.Equal(t, string(in), string(out), "exchangeDeploy should leave the entry unchanged")
+	})
+
+	t.Run("missing name between changed exchanges", func(t *testing.T) {
+		t.Parallel()
+		data := []byte(`{"exchanges":[{"name":"GDAX"},{},{"name":"GDAX"}]}`)
+		got, err := exchangeDeploy(t.Context(), &v2.Version{}, ExchangeVersion.UpgradeExchange, data)
+		require.ErrorIs(t, err, common.ErrGettingField, "exchangeDeploy must report the missing name")
+		assert.ErrorContains(t, err, "[1]", "exchangeDeploy should identify the invalid exchange")
+		assert.JSONEq(t, `{"exchanges":[{"name":"CoinbasePro"},{},{"name":"CoinbasePro"}]}`, string(got), "exchangeDeploy should still migrate both valid entries")
+	})
+
 	for _, name := range []string{"Juan", "JUAN", "juan", "jUaN", "Other"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

@@ -5,6 +5,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/thrasher-corp/gocryptotrader/common"
 )
 
 func TestNewRelay(t *testing.T) {
@@ -21,6 +22,8 @@ func TestSend(t *testing.T) {
 	require.NotNil(t, r)
 	assert.NoError(t, r.Send(t.Context(), "test"))
 	assert.ErrorIs(t, r.Send(t.Context(), "overflow"), errChannelBufferFull)
+	r = nil
+	assert.ErrorIs(t, r.Send(t.Context(), "test"), common.ErrNilPointer, "Send should return an error for a relay that was never made")
 }
 
 func TestRead(t *testing.T) {

@@ -58,10 +58,7 @@ func TestWebsocketLogin(t *testing.T) {
 	t.Run("failed login replies", func(t *testing.T) {
 		t.Parallel()
 		ex := new(Exchange)
-		require.NoError(t, testexch.Setup(ex), "Setup must not error")
-		ex.API.AuthenticatedSupport = true
-		ex.API.AuthenticatedWebsocketSupport = true
-		ex.SetCredentials(&accounts.Credentials{Key: "mock-api-key", Secret: "mock-api-secret"})
+		require.NoError(t, testexch.Setup(ex, testexch.WithCredentials(&accounts.Credentials{Key: "mock-api-key", Secret: "mock-api-secret"})), "Setup must not error")
 
 		// Gate's documented reply to a login with an invalid key
 		reply := `{"request_id":"xxxx","header":{"response_time":"1677816784084","status":"401","channel":"spot.login","event":"api","client_id":"::1-0x14002ba2300"},"data":{"errs":{"label":"INVALID_KEY","message":"Invalid key provided"}}}`

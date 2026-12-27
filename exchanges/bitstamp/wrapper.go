@@ -537,8 +537,8 @@ func (e *Exchange) GetAccountFundingHistory(ctx context.Context) ([]exchange.Fun
 func (e *Exchange) allCryptoTransactions(ctx context.Context) (*CryptoTransactionsResponse, error) {
 	all := new(CryptoTransactionsResponse)
 	for offset := uint64(0); ; offset += maxResultLimit {
-		if offset > maxResultOffset {
-			return nil, fmt.Errorf("%w: more than %d transactions", errInvalidOffset, maxResultOffset)
+		if offset > maxPagedOffset {
+			return nil, fmt.Errorf("%w: more than %d transactions", errInvalidOffset, maxPagedOffset)
 		}
 		page, err := e.GetCryptoTransactions(ctx, &CryptoTransactionsRequest{Limit: maxResultLimit, Offset: offset})
 		if err != nil {
@@ -558,8 +558,8 @@ func (e *Exchange) GetWithdrawalsHistory(ctx context.Context, c currency.Code, _
 	var withdrawals []WithdrawalRequestResponse
 	seen := make(map[uint64]bool)
 	for offset := uint64(0); ; offset += maxResultLimit {
-		if offset > maxResultOffset {
-			return nil, fmt.Errorf("%w: more than %d withdrawal requests", errInvalidOffset, maxResultOffset)
+		if offset > maxPagedOffset {
+			return nil, fmt.Errorf("%w: more than %d withdrawal requests", errInvalidOffset, maxPagedOffset)
 		}
 		page, err := e.GetWithdrawalRequests(ctx, &WithdrawalRequestsRequest{
 			TimeDelta: maxWithdrawalRequestsTimeDelta,
@@ -1536,11 +1536,11 @@ func (e *Exchange) allUserTransactions(ctx context.Context, params *UserTransact
 			// A page of only known transactions means the offset or ID was not applied, so further pages would repeat
 			// it. Past the maximum offset that leaves later transactions out, so the history is refused, not cut short
 			if bySinceID {
-				return nil, fmt.Errorf("%w: more than %d transactions, and none after ID %d were returned", errInvalidOffset, maxResultOffset, params.SinceID)
+				return nil, fmt.Errorf("%w: more than %d transactions, and none after ID %d were returned", errInvalidOffset, maxPagedOffset, params.SinceID)
 			}
 			return txs, nil
 		}
-		if !bySinceID && params.Offset+maxResultLimit <= maxResultOffset {
+		if !bySinceID && params.Offset+maxResultLimit <= maxPagedOffset {
 			params.Offset += maxResultLimit
 			continue
 		}

@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"testing/synctest"
 	"time"
 
@@ -135,4 +136,34 @@ func BenchmarkParseBinaryResponse(b *testing.B) {
 			}
 		}
 	})
+}
+
+func TestReadAll(t *testing.T) {
+	t.Parallel()
+	first, err := readAll(strings.NewReader("first"))
+	require.NoError(t, err, "readAll must not error")
+	for _, size := range []int{0, 1, 511, 512, 513, 5000, maxReadBuffer + 1} {
+		exp := bytes.Repeat([]byte("x"), size)
+		got, err := readAll(bytes.NewReader(exp))
+		require.NoErrorf(t, err, "readAll must not error for %d bytes", size)
+		require.NotNilf(t, got, "readAll must not return nil for %d bytes, which the reader takes as a closed connection", size)
+		assert.Truef(t, bytes.Equal(exp, got), "readAll should return all %d bytes", size)
+	}
+	assert.Equal(t, "first", string(first), "an earlier message should not change when later ones are read")
+
+	got, err := readAll(iotest.TimeoutReader(strings.NewReader("part")))
+	assert.ErrorIs(t, err, iotest.ErrTimeout, "readAll should return the reader's error")
+	assert.Nil(t, got, "readAll should not return part of a message")
+}
+
+func BenchmarkReadAll(b *testing.B) {
+	message := bytes.Repeat([]byte("x"), 4096)
+	r := bytes.NewReader(nil)
+	b.ReportAllocs()
+	for b.Loop() {
+		r.Reset(message)
+		if got, err := readAll(r); err != nil || len(got) != len(message) {
+			b.Fatal("readAll must return the whole message", err)
+		}
+	}
 }

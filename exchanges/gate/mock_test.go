@@ -26,12 +26,9 @@ func TestMain(m *testing.M) {
 // setupMockExchange serves an exchange from the recorded responses in testdata/http.json, signing with placeholder
 // credentials so authenticated endpoints run against their recorded responses too
 func setupMockExchange(ex *Exchange) error {
-	if err := testexch.Setup(ex); err != nil {
+	if err := testexch.Setup(ex, testexch.WithCredentials(&accounts.Credentials{Key: "mock-api-key", Secret: "mock-api-secret"})); err != nil {
 		return err
 	}
-	ex.API.AuthenticatedSupport = true
-	ex.API.AuthenticatedWebsocketSupport = true
-	ex.SetCredentials(&accounts.Credentials{Key: "mock-api-key", Secret: "mock-api-secret"})
 	if err := testexch.MockHTTPInstance(ex, ""); err != nil {
 		return err
 	}
