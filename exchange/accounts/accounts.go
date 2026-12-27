@@ -345,7 +345,7 @@ func (l SubAccounts) Merge(s *SubAccount) SubAccounts {
 		return append(l, s)
 	}
 	for curr, newBal := range s.Balances {
-		l[i].Balances[curr] = newBal.Add(l[i].Balances[curr])
+		l[i].Balances.Set(curr, newBal.Add(l[i].Balances[curr]))
 	}
 	return l
 }

@@ -64,12 +64,10 @@ func (c *CurrencyBalances) Add(curr currency.Code, b Balance) error { //nolint:g
 	if b.Currency != currency.EMPTYCODE && !b.Currency.Equal(curr) {
 		return fmt.Errorf("%w: %q != %q", errBalanceCurrencyMismatch, b.Currency, curr)
 	}
-	if e, ok := (*c)[curr]; !ok {
-		b.Currency = curr
-		(*c)[curr] = b
-	} else {
-		(*c)[curr] = e.Add(b)
+	if existing, ok := (*c)[curr]; ok {
+		b = existing.Add(b)
 	}
+	c.Set(curr, b)
 	return nil
 }
 
