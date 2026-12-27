@@ -115,8 +115,10 @@ func TestPositionResponseUnmarshalJSON(t *testing.T) {
 
 func TestFundingOfferResponseUnmarshalJSON(t *testing.T) {
 	t.Parallel()
-	testTupleDecode(t, "every position", `[1000,"s1",1700000000002,1700000000003,4.5,5.5,"s6",null,null,1009,"s10",null,null,null,14.5,1015,1,1,null,1]`,
-		FundingOfferResponse{ID: 1000, Symbol: "s1", CreatedAt: types.Time(time.UnixMilli(1700000000002)), UpdatedAt: types.Time(time.UnixMilli(1700000000003)), Amount: 4.5, OriginalAmount: 5.5, Type: "s6", Flags: 1009, Status: "s10", Rate: 14.5, Period: 1015, Notify: true, Hidden: true, Renew: true})
+	offer := FundingOfferResponse{ID: 1000, Symbol: "s1", CreatedAt: types.Time(time.UnixMilli(1700000000002)), UpdatedAt: types.Time(time.UnixMilli(1700000000003)), Amount: 4.5, OriginalAmount: 5.5, Type: "s6", Flags: 1009, Status: "s10", Rate: 14.5, Period: 1015, Notify: true, Hidden: true, Renew: true, RealRate: 20.5}
+	testTupleDecode(t, "every position", `[1000,"s1",1700000000002,1700000000003,4.5,5.5,"s6",null,null,1009,"s10",null,null,null,14.5,1015,1,1,null,1,20.5]`, offer)
+	offer.RealRate = 0
+	testTupleDecode(t, "every position but the calculated rate", `[1000,"s1",1700000000002,1700000000003,4.5,5.5,"s6",null,null,1009,"s10",null,null,null,14.5,1015,1,1,null,1]`, offer)
 
 	// POST auth/r/funding/offers, and the websocket funding offer new event
 	testTupleDecode(t, "the active offers' example", `[652606505,"fETH",1574000611000,1574000611000,0.29797676,0.29797676,"LIMIT",null,null,0,"ACTIVE",null,null,null,0.0002,2,0,null,null,0,null]`,

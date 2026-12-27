@@ -3997,6 +3997,9 @@ func TestCanUseWebsocket(t *testing.T) { //nolint:tparallel // Other tests shari
 			assert.Falsef(t, ex.canUseWebsocket(asAnotherAccount(t, ex, configured)), "canUseWebsocket should be false for another account, configured %t", configured)
 		}
 		assert.True(t, ex.canUseWebsocket(login), "canUseWebsocket should be true for the account logged in while another is configured")
+		ex.Websocket.SetCanUseAuthenticatedEndpoints(false)
+		assert.False(t, ex.canUseWebsocket(login), "canUseWebsocket should be false while authenticated websocket use is off")
+		ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
 		ex.SkipAuthCheck = false
 		ex.SetCredentials(nil)
 		assert.False(t, ex.canUseWebsocket(t.Context()), "canUseWebsocket should be false without credentials")

@@ -132,7 +132,7 @@ func (i *IncreasePositionInfoFundingCurrency) UnmarshalJSON(data []byte) error {
 type PositionsHistoryRequest struct {
 	Start time.Time
 	End   time.Time
-	// Limit caps the positions returned, at most 50
+	// Limit caps the positions returned, at most 100
 	Limit uint64
 	// PositionID returns only that position
 	PositionID uint64
@@ -154,7 +154,7 @@ type PositionsAuditRequest struct {
 	PositionIDs []uint64
 	Start       time.Time
 	End         time.Time
-	// Limit caps the entries returned, at most 250
+	// Limit caps the entries returned, at most 500
 	Limit uint64
 }
 

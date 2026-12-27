@@ -301,7 +301,7 @@ type AccountTradesRequest struct {
 	// Start and End bound the trades' execution times; either may be unset
 	Start time.Time
 	End   time.Time
-	// Limit is at most 2500
+	// Limit is at most 10000
 	Limit uint64
 	// Sort, by execution time, is 1 for oldest first or -1 for newest first
 	Sort int64
@@ -314,7 +314,7 @@ type AccountTradesBySymbolRequest struct {
 	// Start and End bound the trades' execution times; either may be unset
 	Start time.Time
 	End   time.Time
-	// Limit is at most 2500
+	// Limit is at most 10000
 	Limit uint64
 	// Sort, by execution time, is 1 for oldest first or -1 for newest first
 	Sort int64

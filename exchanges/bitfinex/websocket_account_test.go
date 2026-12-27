@@ -338,6 +338,22 @@ func TestWebsocketHandleAccountEvent(t *testing.T) { //nolint:tparallel // Other
 			})
 		}
 	})
+	t.Run("a funding offer at the flash return rate", func(t *testing.T) {
+		t.Parallel()
+		// From the tests of Bitfinex's Node REST client, as every offer in Bitfinex's docs leaves the calculated rate empty
+		const offer = `[41215275,"fUSD",1524784806000,1524784806000,1000,1000,"FRRDELTAVAR",null,null,0,"ACTIVE",null,null,null,0,30,0,0,null,0,0.00207328]`
+		exp := FundingOfferResponse{
+			ID: 41215275, Symbol: "fUSD", CreatedAt: types.Time(time.UnixMilli(1524784806000)), UpdatedAt: types.Time(time.UnixMilli(1524784806000)), Amount: 1000,
+			OriginalAmount: 1000, Type: FundingOfferTypeFlashReturnRateDeltaVariable, Status: "ACTIVE", Period: 30, RealRate: 0.00207328,
+		}
+		ex, conn := newAccountTestExchange(t)
+		require.NoError(t, ex.wsHandleAccountEvent(t.Context(), conn, []byte(`[0,"fos",[`+offer+`]]`)), "wsHandleAccountEvent must not error for a snapshot")
+		assert.Equal(t, []any{[]FundingOfferResponse{exp}}, relayedPayloads(ex), "wsHandleAccountEvent should relay a snapshot's offer with the rate Bitfinex calculated for it")
+		for _, event := range []string{"fon", "fou", "foc"} {
+			require.NoErrorf(t, ex.wsHandleAccountEvent(t.Context(), conn, []byte(`[0,"`+event+`",`+offer+`]`)), "wsHandleAccountEvent must not error for a %s event", event)
+			assert.Equalf(t, []any{&exp}, relayedPayloads(ex), "wsHandleAccountEvent should relay a %s event's offer with the rate Bitfinex calculated for it", event)
+		}
+	})
 
 	const (
 		walletSnapshot = `[0,"ws",[["exchange","BTC",5,0,5,null,null]]]`

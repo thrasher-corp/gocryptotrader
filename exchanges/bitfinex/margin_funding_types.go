@@ -80,7 +80,7 @@ type FundingOffersHistoryRequest struct {
 	Symbol string
 	Start  time.Time
 	End    time.Time
-	// Limit caps the offers returned, 25 by default and at most 500
+	// Limit caps the offers returned, 50 by default and at most 500
 	Limit uint64
 }
 
@@ -90,7 +90,7 @@ type FundingLoansHistoryRequest struct {
 	Symbol string
 	Start  time.Time
 	End    time.Time
-	// Limit caps the loans returned, 25 by default and at most 500
+	// Limit caps the loans returned, 50 by default and at most 500
 	Limit uint64
 }
 
@@ -100,7 +100,7 @@ type FundingCreditsHistoryRequest struct {
 	Symbol string
 	Start  time.Time
 	End    time.Time
-	// Limit caps the credits returned, 25 by default and at most 500
+	// Limit caps the credits returned, 50 by default and at most 500
 	Limit uint64
 }
 

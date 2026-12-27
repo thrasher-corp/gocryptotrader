@@ -97,7 +97,7 @@ func (e *Exchange) GetIncreasePositionInfo(ctx context.Context, req *IncreasePos
 	return resp, e.SendAuthenticatedHTTPRequest(ctx, increasePositionInfoEPL, "auth/r/position/increase/info", body, &resp)
 }
 
-// GetPositionsHistory returns the account's past positions, up to 50 a request
+// GetPositionsHistory returns the account's past positions, up to 100 a request
 func (e *Exchange) GetPositionsHistory(ctx context.Context, req *PositionsHistoryRequest) ([]PositionResponse, error) {
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
@@ -124,7 +124,7 @@ func (e *Exchange) GetPositionsSnapshot(ctx context.Context, req *PositionsSnaps
 }
 
 // GetPositionsAudit returns the states the account's latest positions, or the positions requested, went through, up
-// to 250 a request, each with the reason for the change, such as the trade that made it, in its Meta
+// to 500 a request. Each one's Meta can give the reason for the change, such as the trade that made it
 func (e *Exchange) GetPositionsAudit(ctx context.Context, req *PositionsAuditRequest) ([]PositionResponse, error) {
 	if err := common.NilGuard(req); err != nil {
 		return nil, err

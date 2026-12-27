@@ -203,8 +203,8 @@ func (f *FundingFlags) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// FundingOfferResponse is an offer to provide or take funding. Its tags skip the positions Bitfinex's docs mark as
-// placeholders
+// FundingOfferResponse is an offer to provide or take funding. Its tags skip the positions every page of Bitfinex's
+// docs marks as placeholders
 type FundingOfferResponse struct {
 	ID        uint64     `tuple:"0"`
 	Symbol    string     `tuple:"1"`
@@ -225,13 +225,16 @@ type FundingOfferResponse struct {
 	Notify types.Boolean `tuple:"16"`
 	Hidden types.Boolean `tuple:"17"`
 	Renew  types.Boolean `tuple:"19"`
+	// RealRate is the rate Bitfinex calculated for an offer at, or relative to, the flash return rate. Only the websocket
+	// docs name it
+	RealRate float64 `tuple:"20"`
 }
 
 // UnmarshalJSON decodes a funding offer array
 func (f *FundingOfferResponse) UnmarshalJSON(data []byte) error { return json.UnmarshalTuple(data, f) }
 
-// FundingCreditResponse is funding provided or taken that is open: a credit is used in a position, a loan is not and leaves
-// PositionPair empty. Its tags skip the positions Bitfinex's docs mark as placeholders
+// FundingCreditResponse is funding provided or taken, open or closed: a credit is used in a position, a loan is not and
+// leaves PositionPair empty. Its tags skip the positions every page of Bitfinex's docs marks as placeholders
 type FundingCreditResponse struct {
 	ID     uint64 `tuple:"0"`
 	Symbol string `tuple:"1"`

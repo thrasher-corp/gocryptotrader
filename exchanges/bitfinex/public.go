@@ -341,7 +341,7 @@ func (e *Exchange) GetLastCandle(ctx context.Context, req *CandlesRequest) (*Can
 	return resp, e.SendHTTPRequest(ctx, candlesEPL, http.MethodGet, "candles/"+key+"/last", nil, &resp)
 }
 
-// GetCandlesHistory returns a trading pair's or funding currency's candles, the latest 100 unless limited otherwise
+// GetCandlesHistory returns a trading pair's or funding currency's candles, the latest 120 by default
 func (e *Exchange) GetCandlesHistory(ctx context.Context, req *CandlesHistoryRequest) ([]CandleResponse, error) {
 	if err := common.NilGuard(req); err != nil {
 		return nil, err

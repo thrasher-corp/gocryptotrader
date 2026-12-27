@@ -365,7 +365,7 @@ type CandlesHistoryRequest struct {
 
 	Start time.Time
 	End   time.Time
-	// Limit defaults to 100 and is at most 10000
+	// Limit defaults to 120 and is at most 10000
 	Limit uint64
 	// Sort is 1 for oldest first, or -1 for newest first
 	Sort int64
@@ -525,7 +525,7 @@ type LeaderboardsRequest struct {
 	Symbol string
 	Start  time.Time
 	End    time.Time
-	// Limit defaults to 125 and is at most 10000
+	// Limit defaults to 120 and is at most 10000
 	Limit uint64
 	// Sort is 1 for oldest first, or -1, the default, for newest first
 	Sort int64
