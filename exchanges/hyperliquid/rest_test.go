@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -74,7 +75,8 @@ const (
 	testAgentAddress  = "0xed2ff3513c0f08c3ff181b1732745e256c97ce13"
 	testClientOrderID = "0x000000000000000000065d27f23d749f"
 	testOrderID       = 566563303535
-	// Fixed mock time range, which the recorded requests use; live tests use the hours before now
+	// Fixed mock time range, which the recorded requests use; live tests use the hours before now. Hyperliquid keeps an
+	// interval's latest 5000 candles, so a recording made from 2 May 2027 on needs a later range
 	mockStartTime = 1791252000000
 	mockEndTime   = 1791273600000
 	// mockUserSignedNonce is the nonce of the recorded user-signed actions, which sign their nonce inside the action
@@ -379,9 +381,9 @@ func TestSendUserInfoRequest(t *testing.T) {
 		{name: "empty address", ex: ex, limit: infoStandardEPL, err: errInvalidAddress},
 		{name: "blank address", ex: ex, limit: infoStandardEPL, user: " ", err: errInvalidAddress},
 		{name: "invalid address", ex: ex, limit: infoStandardEPL, user: "invalid", err: errInvalidAddress},
-		{name: "undefined rate limit", ex: ex, limit: request.Unset, user: testAccountAddress, err: common.ErrNilPointer},
+		{name: "undefined rate limit", ex: newUnavailableServerExchange(t), limit: request.Unset, user: testAccountAddress, err: common.ErrNilPointer},
 		{name: "unavailable server", ex: newUnavailableServerExchange(t), limit: infoStandardEPL, user: testAccountAddress, err: request.ErrBadStatus},
-		{name: "cancelled context", ex: ex, limit: infoStandardEPL, user: testAccountAddress, cancelled: true, err: context.Canceled},
+		{name: "cancelled context", ex: newUnavailableServerExchange(t), limit: infoStandardEPL, user: testAccountAddress, cancelled: true, err: context.Canceled},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -565,16 +567,19 @@ func TestSendSignedAction(t *testing.T) {
 	assert.Zero(t, missing.lastNonce.Load(), "SendSignedAction should not consume a nonce when authority fails")
 
 	var captured SignedActionRequest
+	var sent []byte
 	roles := map[string]string{
 		testAccountAddress:    `{"role":"user"}`,
 		testSubAccountAddress: `{"role":"subAccount","data":{"master":"` + testAccountAddress + `"}}`,
 	}
 	accepted, _ := newRoleServerExchange(t, roles, nil, func(w http.ResponseWriter, r *http.Request) {
 		captured = SignedActionRequest{}
-		if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&captured), "Decoding the signed action should not error") {
+		var err error
+		sent, err = io.ReadAll(r.Body)
+		if !assert.NoError(t, err, "Reading the signed action should not error") || !assert.NoError(t, json.Unmarshal(sent, &captured), "Decoding the signed action should not error") {
 			return
 		}
-		_, err := w.Write([]byte(`{"status":"ok","response":{"type":"cancel","data":{"statuses":["success"]}}}`))
+		_, err = w.Write([]byte(`{"status":"ok","response":{"type":"cancel","data":{"statuses":["success"]}}}`))
 		assert.NoError(t, err, "Writing the action response should not error")
 	})
 	sharedtestvalues.SetTestCredentials(accepted, &accounts.Credentials{Key: testAccountAddress, Secret: testPrivateKey, SubAccount: testSubAccountAddress})
@@ -589,6 +594,7 @@ func TestSendSignedAction(t *testing.T) {
 	exp, err := signL1Action(testPrivateKey, action, testSubAccountAddress, captured.Nonce, captured.ExpiresAfter, true)
 	require.NoError(t, err, "signL1Action must not error")
 	assert.Equal(t, exp, captured.Signature, "SendSignedAction should sign the vault and expiry it sends")
+	assert.JSONEq(t, `{"action":{"type":"cancel","cancels":[{"a":1,"o":2}]},"nonce":`+strconv.FormatUint(captured.Nonce, 10)+`,"signature":{"r":"`+exp.R+`","s":"`+exp.S+`","v":`+strconv.FormatUint(uint64(exp.V), 10)+`},"vaultAddress":"`+testSubAccountAddress+`","expiresAfter":`+strconv.FormatInt(expiresAfter.UnixMilli(), 10)+`}`, string(sent), "SendSignedAction should send each field under Hyperliquid's name")
 
 	var boundNonce uint64
 	_, err = accepted.SendSignedAction(t.Context(), action, &L1ActionOptionsRequest{BatchLength: 1, SetNonce: func(nonce uint64) { boundNonce = nonce }})
@@ -602,27 +608,14 @@ func TestSendSignedAction(t *testing.T) {
 
 	t.Run("a batch weighed by its length", func(t *testing.T) {
 		t.Parallel()
-		// Only the role lookup's limiter and the one a batch of 80 takes are defined, so an action that takes another fails
-		server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			response := `{"role":"user"}`
-			if r.URL.Path == "/exchange" {
-				response = defaultActionResponse
-			}
-			_, err := w.Write([]byte(response))
-			assert.NoError(t, err, "Writing the response should not error")
-		}))
-		ex := new(Exchange)
-		require.NoError(t, testexch.Setup(ex), "Setup must not error")
-		var err error
-		ex.Requester, err = request.New(ex.Name, server.Client(), request.WithLimiter(request.RateLimitDefinitions{
-			infoUserRoleEPL:                 request.NewRateLimitWithWeight(restRateLimitInterval, restRateLimitWeight, 1),
-			exchangeActionEndpointLimit(80): request.NewRateLimitWithWeight(restRateLimitInterval, restRateLimitWeight, 1),
-		}))
-		require.NoError(t, err, "request.New must not error")
-		require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestSpot.String(), server.URL), "SetRunningURL must not error")
-		sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: testAccountAddress, Secret: testPrivateKey})
-		batch := CancelAction{Type: "cancel", Cancels: slices.Repeat(action.Cancels, 80)}
-		_, err = ex.SendSignedAction(t.Context(), batch, &L1ActionOptionsRequest{BatchLength: 80})
+		ex := newTradingServerExchange(t, nil, func(map[string]any) string { return defaultActionResponse })
+		_, err := ex.SendSignedAction(t.Context(), action, &L1ActionOptionsRequest{BatchLength: 1})
+		require.NoError(t, err, "SendSignedAction must not error for the action that validates the account")
+		// With the account validated, only the action is sent. A batch of 80 weighs three, and taking any other limit fails
+		limits := maps.Clone(rateLimits)
+		maps.DeleteFunc(limits, func(_ any, limit *request.RateLimiterWithWeight) bool { return limit.Weight() != 3 })
+		request.WithLimiter(limits)(ex.Requester)
+		_, err = ex.SendSignedAction(t.Context(), CancelAction{Type: "cancel", Cancels: slices.Repeat(action.Cancels, 80)}, &L1ActionOptionsRequest{BatchLength: 80})
 		assert.NoError(t, err, "SendSignedAction should weigh an action by its batch length")
 	})
 
@@ -1092,25 +1085,19 @@ func TestGetCandleSnapshot(t *testing.T) {
 		})
 	}
 
-	// Only the weight of the candles from the start up to now is defined, so weighing the request any other way fails it
+	// Only the limit for 61 to 120 candles is defined. A range from 400 hours ago would need another if it were weighed up
+	// to now
 	var requestBody []byte
-	server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	limited := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var err error
 		requestBody, err = io.ReadAll(r.Body)
 		assert.NoError(t, err, "Reading the request body should not error")
 		_, err = w.Write([]byte(`[]`))
 		assert.NoError(t, err, "Writing the response should not error")
 	}))
-	limited := new(Exchange)
-	require.NoError(t, testexch.Setup(limited), "Setup must not error")
-	var err error
-	limited.Requester, err = request.New(limited.Name, server.Client(), request.WithLimiter(request.RateLimitDefinitions{
-		candleEndpointLimit(90): request.NewRateLimitWithWeight(restRateLimitInterval, restRateLimitWeight, 1),
-	}))
-	require.NoError(t, err, "request.New must not error")
-	require.NoError(t, limited.API.Endpoints.SetRunningURL(exchange.RestSpot.String(), server.URL), "SetRunningURL must not error")
+	request.WithLimiter(request.RateLimitDefinitions{candleEndpointLimit(90): rateLimits[candleEndpointLimit(90)]})(limited.Requester)
 	recentStart := time.Now().Add(-90 * time.Hour)
-	_, err = limited.GetCandleSnapshot(t.Context(), &CandleSnapshotRequest{Coin: "BTC", Interval: kline.OneHour, StartTime: recentStart})
+	_, err := limited.GetCandleSnapshot(t.Context(), &CandleSnapshotRequest{Coin: "BTC", Interval: kline.OneHour, StartTime: recentStart})
 	require.NoError(t, err, "GetCandleSnapshot must weigh a request without an end time by the candles up to now")
 	assert.JSONEq(t, `{"type":"candleSnapshot","req":{"coin":"BTC","interval":"1h","startTime":`+strconv.FormatInt(recentStart.UnixMilli(), 10)+`}}`, string(requestBody), "GetCandleSnapshot should omit a zero end time")
 	// Hyperliquid returns every candle overlapping the range of a market trading throughout it, as BTC does: the 61
@@ -1118,10 +1105,15 @@ func TestGetCandleSnapshot(t *testing.T) {
 	// hours later, which spans 59 whole hours
 	_, err = limited.GetCandleSnapshot(t.Context(), &CandleSnapshotRequest{Coin: "BTC", Interval: kline.OneHour, StartTime: time.Now().Truncate(time.Hour).Add(-60 * time.Hour)})
 	require.NoError(t, err, "GetCandleSnapshot must weigh the candle opening at the end of a range starting on an interval")
-	hour := time.Now().Truncate(time.Hour).Add(-100 * time.Hour)
-	_, err = limited.GetCandleSnapshot(t.Context(), &CandleSnapshotRequest{Coin: "BTC", Interval: kline.OneHour, StartTime: hour.Add(30 * time.Minute), EndTime: hour.Add(60 * time.Hour)})
-	require.NoError(t, err, "GetCandleSnapshot must weigh the candle holding the start of a range starting within an interval")
-	assert.JSONEq(t, `{"type":"candleSnapshot","req":{"coin":"BTC","interval":"1h","startTime":`+strconv.FormatInt(hour.Add(30*time.Minute).UnixMilli(), 10)+`,"endTime":`+strconv.FormatInt(hour.Add(60*time.Hour).UnixMilli(), 10)+`}}`, string(requestBody), "GetCandleSnapshot should send the end time it is given")
+	// The cases share the request body, so they run in order
+	for coin, hours := range map[string]int{"BTC": 100, "ETH": 400} {
+		t.Run("a "+coin+" range starting "+strconv.Itoa(hours)+" hours ago", func(t *testing.T) {
+			hour := time.Now().Truncate(time.Hour).Add(-time.Duration(hours) * time.Hour)
+			_, err := limited.GetCandleSnapshot(t.Context(), &CandleSnapshotRequest{Coin: coin, Interval: kline.OneHour, StartTime: hour.Add(30 * time.Minute), EndTime: hour.Add(60 * time.Hour)})
+			require.NoError(t, err, "GetCandleSnapshot must weigh the candle holding the start of a range starting within an interval")
+			assert.JSONEq(t, `{"type":"candleSnapshot","req":{"coin":"`+coin+`","interval":"1h","startTime":`+strconv.FormatInt(hour.Add(30*time.Minute).UnixMilli(), 10)+`,"endTime":`+strconv.FormatInt(hour.Add(60*time.Hour).UnixMilli(), 10)+`}}`, string(requestBody), "GetCandleSnapshot should send the end time it is given")
+		})
+	}
 
 	exp := []CandleResponse{
 		{OpenTime: milli(1791252000000), CloseTime: milli(1791255599999), Coin: "BTC", Interval: "1h", Open: 85641, Close: 85513, High: 85739, Low: 85433, Volume: 526.02537, NumberOfTrades: 7830},
@@ -1133,6 +1125,7 @@ func TestGetCandleSnapshot(t *testing.T) {
 		arg  *CandleSnapshotRequest
 	}{
 		{name: "a range", arg: &CandleSnapshotRequest{Coin: "BTC", Interval: kline.OneHour, StartTime: start, EndTime: end}},
+		{name: "a range without the candle at its end", arg: &CandleSnapshotRequest{Coin: "BTC", Interval: kline.OneHour, StartTime: start, EndTime: end.Add(-time.Millisecond)}},
 		// Without an end time Hyperliquid returns the candles up to now
 		{name: "no end time", arg: &CandleSnapshotRequest{Coin: "BTC", Interval: kline.OneHour, StartTime: start}},
 	} {
@@ -1757,6 +1750,11 @@ func TestGetAllBorrowLendReserveStates(t *testing.T) {
 	} else {
 		assert.NotEmpty(t, result, "GetAllBorrowLendReserveStates should return the reserves")
 	}
+	t.Run("refused request", func(t *testing.T) {
+		t.Parallel()
+		_, err := newUnavailableServerExchange(t).GetAllBorrowLendReserveStates(t.Context())
+		assert.ErrorIs(t, err, request.ErrBadStatus, "GetAllBorrowLendReserveStates should return a refused request's error")
+	})
 }
 
 func TestGetApprovedBuilders(t *testing.T) {

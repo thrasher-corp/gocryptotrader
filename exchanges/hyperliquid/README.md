@@ -69,6 +69,8 @@ custom endpoints are kept, so `useSandbox` must match the environment behind a c
 + Orders are sized in the base currency, so `QuoteAmount` is not supported.
 + A perpetual order takes the leverage and margin mode set for its market, which `SetLeverage` changes, and a spot order
   has neither, so `SubmitOrder` refuses a `Leverage` or `MarginType`.
++ Orders rest until they are filled or cancelled, so `SubmitOrder` refuses an `EndTime`, except on a market or IOC
+  order without a take profit or stop loss, which never rests.
 + Market orders are sent as IOC limit orders priced `SlippageTolerance` away from the mid price, so they accept only IOC
   or no time in force. `SlippageTolerance` must be above zero and below one, and defaults to 5%, as in Hyperliquid's
   Python SDK. The price is rounded towards the mid price, so the order never executes beyond its tolerance.
@@ -80,7 +82,7 @@ custom endpoints are kept, so `useSandbox` must match the environment behind a c
   falls, and the others as it rises, so `SubmitOrder` refuses `order.StopUp` for the former, while `order.StopDown`, the
   zero value, reads as no direction. `order.Stop` places a stop market order and `order.TakeProfit` a take profit limit
   order, so `GetOrderInfo`, `GetActiveOrders` and `GetOrderHistory` return them as `order.StopMarket` and
-  `order.TakeProfitLimit`.
+  `order.TakeProfitLimit`. A listing asked for `order.Stop` or `order.TakeProfit` returns its market and limit forms.
 + `ModifyOrder` replaces resting limit orders only, whatever type the modification asks for, so it refuses an order
   whose type it cannot read, such as one only `openOrders` lists, and cannot add a take profit or stop loss. It sends
   the order alone, without its take profit or stop loss children, and Hyperliquid does not document what a modification

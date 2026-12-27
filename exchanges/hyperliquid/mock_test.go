@@ -331,7 +331,6 @@ func TestReadTestsSendReplayRequestsWhileRecording(t *testing.T) {
 		"TestGetCandleSnapshot":              TestGetCandleSnapshot,
 		"TestGetFeeByType":                   TestGetFeeByType,
 		"TestGetFundingHistory":              TestGetFundingHistory,
-		"TestGetHistoricCandles":             TestGetHistoricCandles,
 		"TestGetHistoricalFundingRates":      TestGetHistoricalFundingRates,
 		"TestGetOrderInfo":                   TestGetOrderInfo,
 		"TestGetPairMapping":                 TestGetPairMapping,

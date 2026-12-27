@@ -2067,7 +2067,9 @@ func TestCreateConnectAndSubscribeClosesUntrackedConnection(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			var dialled Connection
 			ws, openConnections := newWebsocket(t, func(ctx context.Context, conn Connection, dialer *gws.Dialer) error {
+				dialled = conn
 				require.NoError(t, conn.Dial(ctx, dialer, nil, nil), "Dial must not error")
 				c, ok := conn.(*connection)
 				require.True(t, ok, "connection must be a *connection")
@@ -2081,7 +2083,7 @@ func TestCreateConnectAndSubscribeClosesUntrackedConnection(t *testing.T) {
 
 			err := NewManager().createConnectAndSubscribe(t.Context(), ws, nil)
 			if tc.hook {
-				assert.Len(t, disconnected, 1, "createConnectAndSubscribe should call the disconnect hook of a connection its connector dialled when no reader will start")
+				assert.True(t, slices.Equal([]Connection{dialled}, disconnected), "createConnectAndSubscribe should call the disconnect hook with the connection its connector dialled when no reader will start")
 			}
 			require.ErrorIs(t, err, common.ErrFatal, "createConnectAndSubscribe must return a fatal error")
 			assert.ErrorIs(t, err, ErrNotConnected, "createConnectAndSubscribe should return ErrNotConnected")
@@ -4918,6 +4920,18 @@ func TestConnectOptionalSetup(t *testing.T) {
 
 	m.retryOptionalSetups(t.Context())
 	assert.Equal(t, int32(3), accountDials.Load(), "retryOptionalSetups should leave a connected optional setup alone")
+
+	t.Run("a setup listed after an optional one whose retry is not due", func(t *testing.T) {
+		t.Parallel()
+		m := newOptionalReportManager(t, nil, "account", "orders")
+		account, orders := m.connectionManager[1], m.connectionManager[2]
+		require.True(t, m.isolateConnectionFault(t.Context(), optionalFault(m.snapshotManagedConnections(account)[0])), "isolateConnectionFault must handle the optional setup's fault")
+		require.NoError(t, m.Shutdown(), "Shutdown must not error")
+		require.NoError(t, m.Connect(t.Context()), "Connect must not error while an optional setup's retry is not due")
+		assert.Empty(t, m.snapshotManagedConnections(account), "Connect should not connect an optional setup before its retry is due")
+		assert.Len(t, m.snapshotManagedConnections(orders), 1, "Connect should connect a setup listed after one that it leaves out")
+		assert.Len(t, m.readersDone, 2, "Connect should track the reader of each connection")
+	})
 }
 
 func TestConnectSetup(t *testing.T) {
@@ -5592,28 +5606,30 @@ func TestIsolateConnectionFault(t *testing.T) {
 		}
 	})
 
-	t.Run("reports another optional setup lost when one of its connections is lost, as all of them are retired", func(t *testing.T) {
-		t.Parallel()
-		m := newOptionalReportManager(t, nil, "account", "orders")
-		account, orders := m.connectionManager[1], m.connectionManager[2]
-		account.setup.MaxSubscriptions = 1
-		require.NoError(t, m.SubscribeToSetup(t.Context(), "account", subscription.List{{Channel: "second"}}), "SubscribeToSetup must not error")
-		connections := m.snapshotManagedConnections(account)
-		require.Len(t, connections, 2, "SubscribeToSetup must give the account a second connection")
-		accountSubs, ordersSubs := account.subscriptions.List(), orders.subscriptions.List()
-		drop(t, connections[1])
-		fault := optionalFault(m.snapshotManagedConnections(orders)[0])
-		require.True(t, m.isolateConnectionFault(t.Context(), fault), "isolateConnectionFault must handle an optional setup's fault")
-		reports := drainReports(m)
-		require.Len(t, reports, 2, "isolateConnectionFault must report both optional setups lost")
-		lost, ok := reports[0].(ConnectionLost)
-		require.True(t, ok, "isolateConnectionFault must report the account lost first")
-		assert.Equal(t, "account", lost.MessageFilter, "isolateConnectionFault should report the account lost though one of its connections was still up")
-		assert.ErrorIs(t, lost.Err, ErrNotConnected, "the account's loss should carry ErrNotConnected")
-		assert.ElementsMatch(t, accountSubs, lost.Subscriptions, "the account's loss should carry the subscriptions of both its connections")
-		assert.Equal(t, ConnectionLost{URL: orders.setup.URL, MessageFilter: "orders", Subscriptions: ordersSubs, Err: fault}, reports[1], "isolateConnectionFault should report the orders lost with its fault")
-		assert.Empty(t, m.snapshotManagedConnections(account), "isolateConnectionFault should retire both the account's connections")
-	})
+	for name, channels := range map[string][]string{"the last of its two connections": {"second"}, "one of its three connections": {"second", "third"}} {
+		t.Run("reports another optional setup lost when "+name+" is lost, as all of them are retired", func(t *testing.T) {
+			t.Parallel()
+			m := newOptionalReportManager(t, nil, "account", "orders")
+			account, orders := m.connectionManager[1], m.connectionManager[2]
+			account.setup.MaxSubscriptions = 1
+			require.NoError(t, m.SubscribeToSetup(t.Context(), "account", channelSubscriptions(channels...)), "SubscribeToSetup must not error")
+			connections := m.snapshotManagedConnections(account)
+			require.Len(t, connections, 1+len(channels), "SubscribeToSetup must give the account a connection for each subscription")
+			accountSubs, ordersSubs := account.subscriptions.List(), orders.subscriptions.List()
+			drop(t, connections[1])
+			fault := optionalFault(m.snapshotManagedConnections(orders)[0])
+			require.True(t, m.isolateConnectionFault(t.Context(), fault), "isolateConnectionFault must handle an optional setup's fault")
+			reports := drainReports(m)
+			require.Len(t, reports, 2, "isolateConnectionFault must report both optional setups lost")
+			lost, ok := reports[0].(ConnectionLost)
+			require.True(t, ok, "isolateConnectionFault must report the account lost first")
+			assert.Equal(t, "account", lost.MessageFilter, "isolateConnectionFault should report the account lost though its other connections were still up")
+			assert.ErrorIs(t, lost.Err, ErrNotConnected, "the account's loss should carry ErrNotConnected")
+			assert.ElementsMatch(t, accountSubs, lost.Subscriptions, "the account's loss should carry the subscriptions of all its connections")
+			assert.Equal(t, ConnectionLost{URL: orders.setup.URL, MessageFilter: "orders", Subscriptions: ordersSubs, Err: fault}, reports[1], "isolateConnectionFault should report the orders lost with its fault")
+			assert.Empty(t, m.snapshotManagedConnections(account), "isolateConnectionFault should retire all the account's connections")
+		})
+	}
 
 	t.Run("reports nothing for a retired connection's fault", func(t *testing.T) {
 		t.Parallel()
@@ -5623,6 +5639,9 @@ func TestIsolateConnectionFault(t *testing.T) {
 		require.Len(t, drainReports(m), 1, "isolateConnectionFault must report the optional setup lost")
 		assert.True(t, m.isolateConnectionFault(t.Context(), fault), "isolateConnectionFault should handle a retired connection's fault")
 		assert.Empty(t, drainReports(m), "isolateConnectionFault should report nothing for a retired connection's fault")
+		// As when the channel, which holds one fault, holds this one and drops a required setup's own
+		drop(t, m.snapshotManagedConnections(m.connectionManager[0])[0])
+		assert.False(t, m.isolateConnectionFault(t.Context(), fault), "isolateConnectionFault should leave a retired connection's fault to the reconnection when a required setup is lost")
 	})
 
 	t.Run("reports another lost optional setup lost as not connected for a retired connection's fault", func(t *testing.T) {
@@ -5648,14 +5667,50 @@ func TestIsolateConnectionFault(t *testing.T) {
 		assert.Empty(t, drainReports(m), "isolateConnectionFault should leave a required setup's report to the reconnection")
 	})
 
-	t.Run("leaves an optional setup's fault to the reconnection while a required setup is lost, reporting nothing", func(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		optional []string
+		lost     int
+		channels []string
+	}{
+		{"a required setup", []string{"account"}, 0, nil},
+		{"one of a required setup's connections", []string{"account"}, 0, []string{"second", "third"}},
+		{"one of a later required setup's connections", []string{"account", "orders"}, 2, []string{"second", "third"}},
+	} {
+		t.Run("leaves an optional setup's fault to the reconnection while "+tc.name+" is lost, reporting nothing", func(t *testing.T) {
+			t.Parallel()
+			m := newOptionalReportManager(t, nil, tc.optional...)
+			lost, account := m.connectionManager[tc.lost], m.connectionManager[1]
+			lost.setup.Optional, lost.setup.MaxSubscriptions = false, min(1, len(tc.channels))
+			require.NoError(t, m.SubscribeToSetup(t.Context(), lost.setup.MessageFilter, channelSubscriptions(tc.channels...)), "SubscribeToSetup must not error")
+			connections := m.snapshotManagedConnections(lost)
+			require.Len(t, connections, 1+len(tc.channels), "SubscribeToSetup must give the setup a connection for each subscription")
+			drop(t, connections[len(connections)/2])
+			assert.False(t, m.isolateConnectionFault(t.Context(), optionalFault(m.snapshotManagedConnections(account)[0])), "isolateConnectionFault should leave the fault to the reconnection when a required setup is lost")
+			assert.Empty(t, drainReports(m), "isolateConnectionFault should leave the reports to the reconnection")
+			assert.Len(t, m.snapshotManagedConnections(account), 1, "isolateConnectionFault should leave the optional setup to the reconnection")
+		})
+	}
+
+	t.Run("leaves to the reconnection a required setup lost while an optional one is retired", func(t *testing.T) {
 		t.Parallel()
-		m := newOptionalReportManager(t, nil, "account")
-		public, account := m.connectionManager[0], m.connectionManager[1]
-		drop(t, m.snapshotManagedConnections(public)[0])
-		assert.False(t, m.isolateConnectionFault(t.Context(), optionalFault(m.snapshotManagedConnections(account)[0])), "isolateConnectionFault should leave the fault to the reconnection when a required setup is lost")
-		assert.Empty(t, drainReports(m), "isolateConnectionFault should leave the reports to the reconnection")
-		assert.Len(t, m.snapshotManagedConnections(account), 1, "isolateConnectionFault should leave the optional setup to the reconnection")
+		wsURL, dial := lifecycleTestServer(t)
+		var m *Manager
+		var public Connection
+		account := lifecycleTestSetup(&m, wsURL, "account", dial, channelGenerator("account"))
+		account.Optional = true
+		account.OnDisconnect = func(context.Context, Connection) { assert.NoError(t, public.Shutdown(), "Shutdown should not error") }
+		m = newLifecycleTestManager(t, account, lifecycleTestSetup(&m, wsURL, "public", dial, channelGenerator("public")))
+		require.NoError(t, m.Connect(t.Context()), "Connect must not error")
+		connections := m.snapshotManagedConnections(m.connectionManager[1])
+		public = connections[0]
+		m.isolateConnectionFault(t.Context(), optionalFault(m.snapshotManagedConnections(m.connectionManager[0])[0]))
+		assert.Equal(t, connections, m.snapshotManagedConnections(m.connectionManager[1]), "isolateConnectionFault should leave the required setup's connection for the reconnection to find lost")
+	})
+
+	t.Run("leaves the fault to the reconnection without multi-connection management", func(t *testing.T) {
+		t.Parallel()
+		assert.False(t, NewManager().isolateConnectionFault(t.Context(), optionalFault(&connection{})), "isolateConnectionFault should leave a single connection's fault to the reconnection")
 	})
 }
 
@@ -5754,6 +5809,38 @@ func TestRetryOptionalSetups(t *testing.T) {
 		assert.Equal(t, []any{"account"}, beforeOrders, "retryOptionalSetups should report the account restored before it retries the orders")
 		assert.Equal(t, []any{"orders"}, restoredFilters(t, m), "retryOptionalSetups should report the orders restored once its retry connects it")
 	})
+
+	for name, due := range map[string]bool{"fails again": true, "is not due": false} {
+		t.Run("connects an optional setup listed after one that "+name, func(t *testing.T) {
+			t.Parallel()
+			accountDown := new(atomic.Bool)
+			m := newOptionalReportManager(t, map[string]*atomic.Bool{"account": accountDown}, "account", "orders")
+			account, orders := m.connectionManager[1], m.connectionManager[2]
+			for _, ws := range []*websocket{account, orders} {
+				require.True(t, m.isolateConnectionFault(t.Context(), optionalFault(m.snapshotManagedConnections(ws)[0])), "isolateConnectionFault must handle each optional setup's fault")
+				if ws == orders || due {
+					retryDue(m, ws)
+				}
+			}
+			// A setup that is not due could connect, so it stays down only if it is not tried
+			accountDown.Store(due)
+			m.retryOptionalSetups(t.Context())
+			assert.Emptyf(t, m.snapshotManagedConnections(account), "retryOptionalSetups should not connect an optional setup that %s", name)
+			assert.Truef(t, account.retryAt.After(time.Now()), "retryOptionalSetups should leave a wait before the next retry of an optional setup that %s", name)
+			assert.Lenf(t, m.snapshotManagedConnections(orders), 1, "retryOptionalSetups should connect an optional setup listed after one that %s", name)
+		})
+	}
+
+	for name, stop := range map[string]func(*Manager) error{"disabled": (*Manager).Disable, "shut down": (*Manager).Shutdown} {
+		t.Run("retries nothing once the manager is "+name, func(t *testing.T) {
+			t.Parallel()
+			m, account := newLostAccountManager(t, new(atomic.Bool))
+			retryDue(m, account)
+			require.NoErrorf(t, stop(m), "the manager must be %s", name)
+			m.retryOptionalSetups(t.Context())
+			assert.Emptyf(t, m.snapshotManagedConnections(account), "retryOptionalSetups should connect nothing for a manager that is %s", name)
+		})
+	}
 
 	t.Run("reports nothing for an optional setup that has not connected before", func(t *testing.T) {
 		t.Parallel()

@@ -2,7 +2,9 @@ package hyperliquid
 
 import (
 	"cmp"
+	"context"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -13,9 +15,13 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/config"
+	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/margin"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 )
@@ -110,6 +116,240 @@ func authorityCached(t *testing.T, ex *Exchange) bool {
 	defer ex.authorityValidationMu.Unlock()
 	_, cached := ex.authorityValidations[key]
 	return cached
+}
+
+// lateCredentialsContext calls arrive as its credentials are asked for again
+type lateCredentialsContext struct {
+	context.Context //nolint:containedctx // lateCredentialsContext implements context.Context
+	asked           atomic.Bool
+	arrive          func()
+}
+
+// Value returns the context's own value, calling arrive first unless this is the first request for the credentials
+func (c *lateCredentialsContext) Value(key any) any {
+	if key == accounts.ContextCredentialsFlag && c.asked.Swap(true) {
+		c.arrive()
+	}
+	return c.Context.Value(key)
+}
+
+func TestContextWithCredentials(t *testing.T) {
+	t.Parallel()
+	t.Run("without credentials", func(t *testing.T) {
+		t.Parallel()
+		ex := new(Exchange)
+		ex.SetDefaults()
+		ctx := t.Context()
+		kept, err := ex.contextWithCredentials(ctx)
+		require.ErrorIs(t, err, exchange.ErrCredentialsAreEmpty, "contextWithCredentials must report that it finds no credentials")
+		assert.Same(t, ctx, kept, "contextWithCredentials should return the context it was given when it finds no credentials")
+	})
+	// An account can be read without a private key, and a context can name its subaccount
+	for name, exp := range map[string]*accounts.Credentials{
+		"a signing account": {Key: testAccountAddress, Secret: testPrivateKey},
+		"an address and the subaccount its context names": {Key: testAccountAddress, SubAccount: testSubAccountAddress},
+	} {
+		t.Run("keeps "+name+", and the caller's cancellation", func(t *testing.T) {
+			t.Parallel()
+			ex := newUnavailableServerExchange(t)
+			sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: exp.Key, Secret: exp.Secret})
+			ctx, cancel := context.WithCancel(t.Context())
+			if exp.SubAccount != "" {
+				ctx = accounts.DeploySubAccountOverrideToContext(ctx, exp.SubAccount)
+			}
+			kept, err := ex.contextWithCredentials(ctx)
+			require.NoError(t, err, "contextWithCredentials must not error")
+			ex.SetCredentials(&accounts.Credentials{Key: testWithdrawalAddress})
+			credentials, err := ex.GetCredentials(kept)
+			require.NoError(t, err, "GetCredentials must not error")
+			assert.Equal(t, exp, credentials, "contextWithCredentials should keep the credentials it finds")
+			cancel()
+			assert.ErrorIs(t, kept.Err(), context.Canceled, "cancelling the caller's context should cancel the one returned")
+		})
+	}
+
+	first := subAccountCredentials()
+	second := &accounts.Credentials{Key: testKeyAddress(t, testAgentPrivateKey), Secret: testAgentPrivateKey, SubAccount: testVaultAddress}
+	const (
+		openOrder       = `{"coin":"BTC","side":"B","limitPx":"85000","sz":"1","origSz":"1","oid":87,"timestamp":1791281008463,"cloid":"` + websocketOrderClientID + `","orderType":"Limit","tif":"Gtc"}`
+		metadata        = `{"universe":[{"name":"BTC","szDecimals":5,"maxLeverage":40}]}`
+		builderMetadata = `{"universe":[{"name":"xyz:XYZ100","szDecimals":4,"maxLeverage":30}]}`
+	)
+	answers := map[string]string{
+		"activeAssetData":        `{"leverage":{"type":"cross","value":20}}`,
+		"allMids":                `{"BTC":"85000"}`,
+		"allPerpMetas":           `[` + metadata + `,` + builderMetadata + `]`,
+		"clearinghouseState":     `{"marginSummary":{"accountValue":"100"},"withdrawable":"100"}`,
+		"frontendOpenOrders":     `[` + openOrder + `]`,
+		"frontendOpenOrders:xyz": `[]`,
+		"meta":                   metadata,
+		"meta:xyz":               builderMetadata,
+		"openOrders":             `[` + openOrder + `]`,
+		"openOrders:xyz":         `[]`,
+		"orderStatus":            `{"status":"order","order":{"order":` + openOrder + `,"status":"open","statusTimestamp":1791281008463}}`,
+		"perpDexs":               `[null,{"name":"xyz"}]`,
+		"spotClearinghouseState": `{"balances":[{"coin":"USDC","token":0,"hold":"0","total":"100"}]}`,
+		"spotMeta":               `{"universe":[],"tokens":[{"name":"USDC","index":0,"weiDecimals":8,"szDecimals":8,"tokenId":"0x6d1e7cde53ba9467b783cb7c530ce054"}]}`,
+		"userAbstraction":        `"disabled"`,
+		"userFees":               `{"userCrossRate":"0.00045","userAddRate":"0.00015"}`,
+
+		"agentSendAsset":         `{"status":"ok","response":{"type":"default"}}`,
+		"batchModify":            statusesResponse("order", `{"resting":{"oid":88}}`),
+		"cancel":                 statusesResponse("cancel", `"success"`),
+		"cancelByCloid":          statusesResponse("cancel", `"success"`),
+		"hip3LiquidatorTransfer": `{"status":"ok","response":{"type":"default"}}`,
+		"order":                  statusesResponse("order", `{"filled":{"totalSz":"1","avgPx":"85000","oid":87}}`),
+		"updateLeverage":         `{"status":"ok","response":{"type":"default"}}`,
+	}
+	// send returns the requests a call makes, whose nonces start ahead of the clock, so that two calls for one account sign
+	// alike. The call begins with the first account, which its first request changes for the second when way says where the
+	// account is kept. Else way has the account arrive once the call has looked for one, or gives it an invalid address
+	send := func(t *testing.T, way string, call func(context.Context, *Exchange) error) (requests []map[string]any, ex *Exchange, err error) {
+		t.Helper()
+		change := func() {}
+		ex = newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]any
+			if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&body), "Decoding the request should not error") {
+				return
+			}
+			if len(requests) == 0 {
+				change()
+			}
+			kind, ok := body["type"].(string)
+			if action, isAction := body["action"].(map[string]any); isAction {
+				kind, ok = action["type"].(string)
+			}
+			assert.True(t, ok, "The request should have a type")
+			requests = append(requests, body)
+			answer := answers[kind]
+			if dex, isBuilder := body["dex"].(string); isBuilder {
+				answer = cmp.Or(answers[kind+":"+dex], answer)
+			}
+			if kind == "userRole" {
+				answer = map[any]string{
+					first.Key: `{"role":"user"}`, first.SubAccount: `{"role":"subAccount","data":{"master":"` + first.Key + `"}}`,
+					second.Key: `{"role":"user"}`, second.SubAccount: `{"role":"subAccount","data":{"master":"` + second.Key + `"}}`,
+				}[body["user"]]
+			}
+			if answer == "" {
+				http.Error(w, "unexpected request "+kind, http.StatusBadRequest)
+				return
+			}
+			_, err := w.Write([]byte(answer))
+			assert.NoError(t, err, "Writing the response should not error")
+		}))
+		ex.Name = t.Name()
+		ex.lastNonce.Store(1 << 52)
+		sharedtestvalues.SetTestCredentials(ex, first)
+		ctx := t.Context()
+		switch way {
+		case "configured":
+			change = func() { ex.SetCredentials(second) }
+		case "loaded into the context's store":
+			store := new(accounts.ContextCredentialsStore)
+			store.Load(first)
+			ex.SetCredentials(second)
+			ctx = context.WithValue(ctx, accounts.ContextCredentialsFlag, store)
+			change = func() { store.Load(second) }
+		case "that arrives as it runs":
+			ex.SetCredentials(nil)
+			ctx = &lateCredentialsContext{Context: ctx, arrive: func() { ex.SetCredentials(first) }}
+		case "whose address is invalid":
+			ex.SetCredentials(&accounts.Credentials{Key: "invalid", Secret: first.Secret})
+		}
+		err = call(ctx, ex)
+		return requests, ex, err
+	}
+	for _, tc := range []struct {
+		name     string
+		call     func(context.Context, *Exchange) error
+		stored   bool
+		optional bool // The call does without an account
+	}{
+		{name: "SubmitOrder", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.SubmitOrder(ctx, &order.Submit{Exchange: ex.Name, Pair: perpetualPair, AssetType: asset.PerpetualContract, Side: order.Buy, Type: order.Market, Amount: 1})
+			return err
+		}},
+		{name: "ModifyOrder", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.ModifyOrder(ctx, &order.Modify{Pair: perpetualPair, AssetType: asset.PerpetualContract, OrderID: "87", Price: 84000})
+			return err
+		}},
+		{name: "CancelOrder", call: func(ctx context.Context, ex *Exchange) error {
+			return ex.CancelOrder(ctx, &order.Cancel{Pair: perpetualPair, AssetType: asset.PerpetualContract, OrderID: "87"})
+		}},
+		{name: "CancelBatchOrders", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.CancelBatchOrders(ctx, []order.Cancel{{Pair: perpetualPair, AssetType: asset.PerpetualContract, OrderID: "87"}, {Pair: perpetualPair, AssetType: asset.PerpetualContract, ClientOrderID: websocketOrderClientID}})
+			return err
+		}},
+		{name: "CancelAllOrders", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.CancelAllOrders(ctx, &order.Cancel{AssetType: asset.PerpetualContract})
+			return err
+		}},
+		{name: "GetOrderInfo", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.GetOrderInfo(ctx, "87", perpetualPair, asset.PerpetualContract)
+			return err
+		}},
+		{name: "spot UpdateAccountBalances", stored: true, call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.UpdateAccountBalances(ctx, asset.Spot)
+			return err
+		}},
+		{name: "perpetual UpdateAccountBalances", stored: true, call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.UpdateAccountBalances(ctx, asset.PerpetualContract)
+			return err
+		}},
+		{name: "GetFeeByType", optional: true, call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.GetFeeByType(ctx, &exchange.FeeBuilder{FeeType: exchange.CryptocurrencyTradeFee, Pair: perpetualPair, PurchasePrice: 1, Amount: 1})
+			return err
+		}},
+		{name: "SetLeverage", call: func(ctx context.Context, ex *Exchange) error {
+			return ex.SetLeverage(ctx, asset.PerpetualContract, perpetualPair, margin.Multi, 3, order.UnknownSide)
+		}},
+		{name: "GetLeverage", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.GetLeverage(ctx, asset.PerpetualContract, perpetualPair, margin.Multi, order.UnknownSide)
+			return err
+		}},
+		{name: "AgentSendAsset", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.AgentSendAsset(ctx, &AgentSendAssetRequest{Destination: testWithdrawalAddress, DestinationDEX: "spot", Token: currency.USDC, Amount: 2})
+			return err
+		}},
+		{name: "TransferHIP3BackstopLiquidator", call: func(ctx context.Context, ex *Exchange) error {
+			return ex.TransferHIP3BackstopLiquidator(ctx, &HIP3LiquidatorTransferRequest{DEX: "xyz", NotionalInMicroQuoteTokens: liquidatorTransferStep})
+		}},
+	} {
+		for _, way := range []string{"configured", "loaded into the context's store"} {
+			t.Run(tc.name+" with another account "+way, func(t *testing.T) {
+				t.Parallel()
+				exp, _, err := send(t, "", tc.call)
+				require.NoError(t, err, "the call must not error")
+				got, ex, err := send(t, way, tc.call)
+				require.NoError(t, err, "the call must not error once the account has changed")
+				assert.Equal(t, exp, got, "every request should be for, and signed by, the account the call began with")
+				_, err = ex.Accounts.SubAccounts(second, asset.All)
+				assert.ErrorIs(t, err, accounts.ErrNoSubAccounts, "no balances should be stored for the other account")
+				if tc.stored {
+					_, err = ex.Accounts.SubAccounts(first, asset.All)
+					assert.NoError(t, err, "the balances should be stored for the account they were read for")
+				}
+			})
+		}
+		t.Run(tc.name+" with an account that arrives as it runs", func(t *testing.T) {
+			t.Parallel()
+			got, _, err := send(t, "that arrives as it runs", tc.call)
+			if tc.optional {
+				require.NoError(t, err, "the call must not need an account")
+				assert.False(t, slices.ContainsFunc(got, func(r map[string]any) bool { return r["user"] != nil }), "the call should not read for an account it began without")
+				return
+			}
+			require.ErrorIs(t, err, exchange.ErrCredentialsAreEmpty, "the call must fail when it begins without an account")
+			assert.Empty(t, got, "the call should send nothing without an account")
+		})
+		t.Run(tc.name+" with an account whose address is invalid", func(t *testing.T) {
+			t.Parallel()
+			got, _, err := send(t, "whose address is invalid", tc.call)
+			require.ErrorIs(t, err, errInvalidAddress, "the call must refuse an account whose address is invalid")
+			assert.False(t, slices.ContainsFunc(got, func(r map[string]any) bool { return r["user"] != nil || r["action"] != nil }), "the call should neither read nor act for an account whose address is invalid")
+		})
+	}
 }
 
 //nolint:tparallel // The cases share ex in order

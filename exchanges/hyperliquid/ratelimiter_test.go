@@ -1,6 +1,7 @@
 package hyperliquid
 
 import (
+	"context"
 	"strconv"
 	"testing"
 	"time"
@@ -62,6 +63,15 @@ func TestRateLimits(t *testing.T) {
 		})
 	}
 
+	t.Run("one budget", func(t *testing.T) {
+		t.Parallel()
+		budget := limits[infoStandardEPL]
+		assert.Equal(t, rate.Every(time.Minute/1200), budget.Limit(), "rateLimits should admit the weight of 1200 a minute Hyperliquid allows an IP address")
+		for epl, limit := range limits {
+			assert.Truef(t, limit.SharesBudgetWith(budget), "rateLimits should draw endpoint limit %d on the shared budget", epl)
+		}
+	})
+
 	first, second := new(Exchange), new(Exchange)
 	first.SetDefaults()
 	second.SetDefaults()
@@ -72,6 +82,157 @@ func TestRateLimits(t *testing.T) {
 		assert.Equal(t, request.Weight(1), productionWebsocketRateLimit.Weight(), "websocketRateLimit should count each message once")
 		assert.Equal(t, rate.Every(time.Minute/2000), productionWebsocketRateLimit.Limit(), "websocketRateLimit should admit the 2000 messages a minute Hyperliquid allows an IP address")
 	})
+}
+
+func TestInfoRequestLimits(t *testing.T) {
+	t.Parallel()
+	const user, coin = testAccountAddress, "BTC"
+	start := time.Now().Add(-time.Hour)
+	for _, tc := range []struct {
+		name  string
+		limit request.EndpointLimit
+		send  func(ctx context.Context, ex *Exchange)
+		exp   []string
+	}{
+		{
+			name: "standard info", limit: infoStandardEPL,
+			send: func(ctx context.Context, ex *Exchange) {
+				_, _ = ex.GetOpenOrders(ctx, user, "")
+				_, _ = ex.GetFrontendOpenOrders(ctx, user, "")
+				_, _ = ex.GetUserRateLimit(ctx, user)
+				_, _ = ex.GetMaxBuilderFee(ctx, user, user)
+				_, _ = ex.GetSubAccounts(ctx, user)
+				_, _ = ex.GetVaultDetails(ctx, testVaultAddress, "")
+				_, _ = ex.GetUserVaultEquities(ctx, user)
+				_, _ = ex.GetPortfolio(ctx, user)
+				_, _ = ex.GetReferral(ctx, user)
+				_, _ = ex.GetUserFees(ctx, user)
+				_, _ = ex.GetDelegations(ctx, user)
+				_, _ = ex.GetDelegatorSummary(ctx, user)
+				_, _ = ex.GetUserAbstraction(ctx, user)
+				_, _ = ex.GetBorrowLendUserState(ctx, user)
+				_, _ = ex.GetBorrowLendReserveState(ctx, 0)
+				_, _ = ex.GetAllBorrowLendReserveStates(ctx)
+				_, _ = ex.GetApprovedBuilders(ctx, user)
+				_, _ = ex.GetGossipPriorityAuctionStatus(ctx)
+				_, _ = ex.GetPerpetualDEXs(ctx)
+				_, _ = ex.GetPerpetualMetadata(ctx, "")
+				_, _ = ex.GetPerpetualMetadataAndAssetContexts(ctx, "")
+				_, _ = ex.GetPredictedFundings(ctx)
+				_, _ = ex.GetPerpetualsAtOpenInterestCap(ctx, "")
+				_, _ = ex.GetPerpetualDeployAuctionStatus(ctx)
+				_, _ = ex.GetActiveAssetData(ctx, user, coin)
+				_, _ = ex.GetPerpetualDEXLimits(ctx, "xyz")
+				_, _ = ex.GetPerpetualDEXStatus(ctx, "xyz")
+				_, _ = ex.GetAllPerpetualMetadata(ctx)
+				_, _ = ex.GetPerpetualAnnotation(ctx, coin)
+				_, _ = ex.GetPerpetualCategories(ctx)
+				_, _ = ex.GetPerpetualConciseAnnotations(ctx)
+				_, _ = ex.GetUserStarState(ctx, user)
+				_, _ = ex.GetSpotMetadata(ctx)
+				_, _ = ex.GetSpotMetadataAndAssetContexts(ctx)
+				_, _ = ex.GetSpotDeployState(ctx, user)
+				_, _ = ex.GetSpotPairDeployAuctionStatus(ctx)
+				_, _ = ex.GetTokenDetails(ctx, "0x0d01dc56dcaaca66ad901c959b4011ec")
+				_, _ = ex.GetOutcomeMetadata(ctx)
+				_, _ = ex.GetSettledOutcome(ctx, 1)
+				_, _ = ex.GetOutcomeDeployerLimits(ctx, "venue")
+				_, _ = ex.GetOutcomeTemplates(ctx)
+			},
+			exp: []string{
+				"openOrders", "frontendOpenOrders", "userRateLimit", "maxBuilderFee", "subAccounts", "vaultDetails", "userVaultEquities", "portfolio", "referral",
+				"userFees", "delegations", "delegatorSummary", "userAbstraction", "borrowLendUserState", "borrowLendReserveState", "allBorrowLendReserveStates",
+				"approvedBuilders", "gossipPriorityAuctionStatus", "perpDexs", "meta", "metaAndAssetCtxs", "predictedFundings", "perpsAtOpenInterestCap",
+				"perpDeployAuctionStatus", "activeAssetData", "perpDexLimits", "perpDexStatus", "allPerpMetas", "perpAnnotation", "perpCategories",
+				"perpConciseAnnotations", "userStarState", "spotMeta", "spotMetaAndAssetCtxs", "spotDeployState", "spotPairDeployAuctionStatus", "tokenDetails",
+				"outcomeMeta", "settledOutcome", "outcomeDeployerLimits", "outcomeTemplates",
+			},
+		},
+		{
+			name: "light info", limit: infoLightEPL,
+			send: func(ctx context.Context, ex *Exchange) {
+				_, _ = ex.GetAllMids(ctx, "")
+				_, _ = ex.GetOrderStatus(ctx, &OrderStatusRequest{User: user, OrderID: 1})
+				_, _ = ex.GetL2Book(ctx, &L2BookRequest{Coin: coin})
+				_, _ = ex.GetExchangeStatus(ctx)
+				_, _ = ex.GetClearinghouseState(ctx, user, "")
+				_, _ = ex.GetSpotClearinghouseState(ctx, user)
+			},
+			exp: []string{"allMids", "orderStatus", "l2Book", "exchangeStatus", "clearinghouseState", "spotClearinghouseState"},
+		},
+		{
+			name: "recent trades", limit: infoRecentTradesEPL,
+			send: func(ctx context.Context, ex *Exchange) { _, _ = ex.GetRecentTradesForCoin(ctx, coin) },
+			exp:  []string{"recentTrades"},
+		},
+		{
+			name: "user role", limit: infoUserRoleEPL,
+			send: func(ctx context.Context, ex *Exchange) { _, _ = ex.GetUserRole(ctx, user) },
+			exp:  []string{"userRole"},
+		},
+		{
+			name: "historical orders", limit: infoHistoricalOrdersEPL,
+			send: func(ctx context.Context, ex *Exchange) { _, _ = ex.GetHistoricalOrders(ctx, user) },
+			exp:  []string{"historicalOrders"},
+		},
+		{
+			name: "funding history", limit: infoFundingHistoryEPL,
+			send: func(ctx context.Context, ex *Exchange) {
+				_, _ = ex.GetFundingHistory(ctx, &FundingHistoryRequest{Coin: coin, StartTime: start})
+			},
+			exp: []string{"fundingHistory"},
+		},
+		{
+			name: "user ledger", limit: infoUserLedgerEPL,
+			send: func(ctx context.Context, ex *Exchange) {
+				_, _ = ex.GetUserNonFundingLedgerUpdates(ctx, &UserNonFundingLedgerUpdatesRequest{User: user, StartTime: start})
+			},
+			exp: []string{"userNonFundingLedgerUpdates"},
+		},
+		{
+			name: "user fills", limit: infoUserFillsEPL,
+			send: func(ctx context.Context, ex *Exchange) {
+				_, _ = ex.GetUserFills(ctx, user, false)
+				_, _ = ex.GetUserFillsByTime(ctx, &UserFillsByTimeRequest{User: user, StartTime: start})
+				_, _ = ex.GetUserTWAPSliceFills(ctx, user)
+				_, _ = ex.GetUserTWAPSliceFillsByTime(ctx, &UserTWAPSliceFillsByTimeRequest{User: user, StartTime: start})
+			},
+			exp: []string{"userFills", "userFillsByTime", "userTwapSliceFills", "userTwapSliceFillsByTime"},
+		},
+		{
+			name: "user funding", limit: infoUserFundingEPL,
+			send: func(ctx context.Context, ex *Exchange) {
+				_, _ = ex.GetUserFunding(ctx, &UserFundingRequest{User: user, StartTime: start})
+			},
+			exp: []string{"userFunding"},
+		},
+		{
+			name: "staking history", limit: infoStakingHistoryEPL,
+			send: func(ctx context.Context, ex *Exchange) {
+				_, _ = ex.GetDelegatorHistory(ctx, user)
+				_, _ = ex.GetDelegatorRewards(ctx, user)
+			},
+			exp: []string{"delegatorHistory", "delegatorRewards"},
+		},
+		{
+			name: "TWAP history", limit: infoTWAPHistoryEPL,
+			send: func(ctx context.Context, ex *Exchange) { _, _ = ex.GetTWAPHistory(ctx, user) },
+			exp:  []string{"twapHistory"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var sent []string
+			ex := newInfoAnswerExchange(t, func(body *InfoRequest) string {
+				sent = append(sent, body.Type)
+				return "null"
+			})
+			// A request drawing on any other limit fails unsent
+			request.WithLimiter(request.RateLimitDefinitions{tc.limit: rateLimits[tc.limit]})(ex.Requester)
+			tc.send(t.Context(), ex)
+			assert.Equal(t, tc.exp, sent, "Each info request should draw on its own rate limit")
+		})
+	}
 }
 
 func TestCandleEndpointLimit(t *testing.T) {

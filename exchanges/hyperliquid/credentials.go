@@ -28,6 +28,17 @@ type authorityValidationKey struct {
 	mainnet        bool
 }
 
+// contextWithCredentials returns ctx carrying the credentials it resolves now, so that a call reads, signs and stores for
+// one account, whichever is configured or loaded into ctx's store meanwhile. Without any it returns ctx as it is and the
+// error, which a call that needs an account returns rather than look for one again
+func (e *Exchange) contextWithCredentials(ctx context.Context) (context.Context, error) {
+	credentials, err := e.GetCredentials(ctx)
+	if err != nil {
+		return ctx, err
+	}
+	return accounts.DeployCredentialsToContext(ctx, credentials), nil
+}
+
 // getWatchAddress returns the address whose account data is queried: the configured vault or subaccount, else the account
 func (e *Exchange) getWatchAddress(ctx context.Context) (string, error) {
 	credentials, err := e.GetCredentials(ctx)

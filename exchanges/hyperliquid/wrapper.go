@@ -73,6 +73,7 @@ var (
 	errAssetContextNotFound       = errors.New("asset context not found")
 	errCrossMarginUnavailable     = errors.New("cross margin is unavailable for an isolated-only market")
 	errEndpointEnvironment        = errors.New("endpoint does not match the configured sandbox environment")
+	errEndTimeUnsupported         = errors.New("end time unsupported")
 	errGroupedOrderChildFailure   = errors.New("one or more grouped TP/SL child orders were rejected")
 	errInvalidFilledSize          = errors.New("invalid filled order size")
 	errInvalidMarketPrice         = errors.New("invalid market price")
@@ -761,6 +762,10 @@ func (e *Exchange) UpdateAccountBalances(ctx context.Context, a asset.Item) (acc
 	if a != asset.Spot && a != asset.PerpetualContract {
 		return nil, fmt.Errorf("%w: %s", asset.ErrNotSupported, a)
 	}
+	ctx, err := e.contextWithCredentials(ctx)
+	if err != nil {
+		return nil, err
+	}
 	address, err := e.getWatchAddress(ctx)
 	if err != nil {
 		return nil, err
@@ -918,7 +923,6 @@ func (e *Exchange) GetAccountFundingHistory(ctx context.Context) ([]exchange.Fun
 		}
 		result = append(result, entries...)
 	}
-	slices.SortStableFunc(result, func(a, b exchange.FundingHistory) int { return a.Timestamp.Compare(b.Timestamp) })
 	return result, nil
 }
 
@@ -974,6 +978,10 @@ func (e *Exchange) SubmitOrder(ctx context.Context, submit *order.Submit) (*orde
 	if submit.QuoteAmount != 0 {
 		return nil, fmt.Errorf("%w: Hyperliquid orders are sized in the base currency", errQuoteAmountUnsupported)
 	}
+	ctx, err := e.contextWithCredentials(ctx)
+	if err != nil {
+		return nil, err
+	}
 	if _, _, err := e.getSigningCredentials(ctx); err != nil {
 		return nil, err
 	}
@@ -988,6 +996,13 @@ func (e *Exchange) SubmitOrder(ctx context.Context, submit *order.Submit) (*orde
 	// StopDown is the zero value, so only a rise can be told apart from a direction left unset
 	if submit.StopDirection == order.StopUp && triggersOnFall(submit.Type, submit.Side.IsLong()) {
 		return nil, fmt.Errorf("%w: a %s %s order triggers as the price falls", errStopDirectionUnsupported, submit.Side, submit.Type)
+	}
+	// An end time is how long an order that rests is valid, so it means nothing for one that never does: a market or
+	// immediate or cancel order without a take profit or stop loss
+	neverRests := (submit.Type == order.Market || submit.TimeInForce == order.ImmediateOrCancel) &&
+		!submit.RiskManagementModes.TakeProfit.Enabled && !submit.RiskManagementModes.StopLoss.Enabled
+	if !submit.EndTime.IsZero() && !neverRests {
+		return nil, fmt.Errorf("%w: Hyperliquid orders rest until they are filled or cancelled", errEndTimeUnsupported)
 	}
 	orders, mapping, grouping, err := e.buildOrderRequests(ctx, submit)
 	if err != nil {
@@ -1054,6 +1069,10 @@ func (e *Exchange) SubmitOrder(ctx context.Context, submit *order.Submit) (*orde
 // cancelled
 func (e *Exchange) ModifyOrder(ctx context.Context, modify *order.Modify) (*order.ModifyResponse, error) {
 	if err := modify.Validate(); err != nil {
+		return nil, err
+	}
+	ctx, err := e.contextWithCredentials(ctx)
+	if err != nil {
 		return nil, err
 	}
 	if _, _, err := e.getSigningCredentials(ctx); err != nil {
@@ -1215,6 +1234,10 @@ func (e *Exchange) CancelAllOrders(ctx context.Context, cancel *order.Cancel) (o
 	if cancel.MarginType != margin.Unset {
 		return order.CancelAllResponse{}, fmt.Errorf("%w: %s", margin.ErrMarginTypeUnsupported, cancel.MarginType)
 	}
+	ctx, err := e.contextWithCredentials(ctx)
+	if err != nil {
+		return order.CancelAllResponse{}, err
+	}
 	address, err := e.getWatchAddress(ctx)
 	if err != nil {
 		return order.CancelAllResponse{}, err
@@ -1292,6 +1315,10 @@ func (e *Exchange) getOrderInfo(ctx context.Context, orderID string, pair curren
 	}
 	if a != asset.Empty && !e.SupportsAsset(a) {
 		return nil, fmt.Errorf("%w: %s", asset.ErrNotSupported, a)
+	}
+	ctx, err := e.contextWithCredentials(ctx)
+	if err != nil {
+		return nil, err
 	}
 	address, err := e.getWatchAddress(ctx)
 	if err != nil {
@@ -1608,7 +1635,25 @@ func (e *Exchange) GetActiveOrders(ctx context.Context, filter *order.MultiOrder
 			}
 		}
 	}
-	return filter.Filter(e.Name, converted), errs
+	return e.filterOrders(filter, converted), errs
+}
+
+// filterOrders applies a request's filters to orders. Hyperliquid lists orders as buys and sells, so every name of the
+// long side, such as order.Bid, takes the buys and every name of the short side the sells. A bare Stop or TakeProfit type
+// takes its market and limit forms, as SubmitOrder places a bare type as one of them
+func (e *Exchange) filterOrders(req *order.MultiOrderRequest, orders []order.Detail) order.FilteredOrders {
+	filter := *req
+	switch {
+	case req.Side.IsLong():
+		filter.Side = order.Buy
+	case req.Side.IsShort():
+		filter.Side = order.Sell
+	}
+	if req.Type == order.Stop || req.Type == order.TakeProfit {
+		filter.Type = order.AnyType
+		orders = slices.DeleteFunc(orders, func(d order.Detail) bool { return d.Type != order.UnknownType && !d.Type.Is(req.Type) })
+	}
+	return filter.Filter(e.Name, orders)
 }
 
 // activeOrderDEXes returns the perpetual DEXs whose open orders GetActiveOrders reads for a request: the first DEX, which
@@ -1699,7 +1744,7 @@ func (e *Exchange) GetOrderHistory(ctx context.Context, filter *order.MultiOrder
 			converted = append(converted, detail)
 		}
 	}
-	return filter.Filter(e.Name, converted), errs
+	return e.filterOrders(filter, converted), errs
 }
 
 // latestOrderStatuses keeps each order's latest status change, in the order the orders are first listed; at the same
@@ -1785,11 +1830,12 @@ func (e *Exchange) GetFeeByType(ctx context.Context, feeBuilder *exchange.FeeBui
 	if perpetual {
 		a = asset.PerpetualContract
 	}
+	ctx, credentialsErr := e.contextWithCredentials(ctx)
 	mapping, err := e.getPairMapping(ctx, feeBuilder.Pair, a)
 	if err != nil {
 		return 0, err
 	}
-	if (!e.AreCredentialsValid(ctx) || e.SkipAuthCheck) && feeBuilder.FeeType == exchange.CryptocurrencyTradeFee {
+	if (credentialsErr != nil || e.SkipAuthCheck) && feeBuilder.FeeType == exchange.CryptocurrencyTradeFee {
 		feeBuilder.FeeType = exchange.OfflineTradeFee
 	}
 	var rate, referralDiscount float64
@@ -1879,6 +1925,10 @@ func (e *Exchange) SetLeverage(ctx context.Context, a asset.Item, p currency.Pai
 	if a != asset.PerpetualContract {
 		return fmt.Errorf("%w: %s", asset.ErrNotSupported, a)
 	}
+	ctx, err := e.contextWithCredentials(ctx)
+	if err != nil {
+		return err
+	}
 	mapping, err := e.getPairMapping(ctx, p, a)
 	if err != nil {
 		return err
@@ -1905,6 +1955,10 @@ func (e *Exchange) SetLeverage(ctx context.Context, a asset.Item, p currency.Pai
 func (e *Exchange) GetLeverage(ctx context.Context, a asset.Item, p currency.Pair, marginType margin.Type, _ order.Side) (float64, error) {
 	if a != asset.PerpetualContract {
 		return 0, fmt.Errorf("%w: %s", asset.ErrNotSupported, a)
+	}
+	ctx, err := e.contextWithCredentials(ctx)
+	if err != nil {
+		return 0, err
 	}
 	mapping, err := e.getPairMapping(ctx, p, a)
 	if err != nil {
@@ -2263,18 +2317,13 @@ func (e *Exchange) lookupPairMappingByCoin(coin string) (pairMapping, asset.Item
 }
 
 // fetchPairMappingByCoin refetches every market for a coin that is not cached, unless a coin lookup refetched them
-// within the last minute: every refetch maps every coin, so lookups of many unknown coins cost at most one refetch a
-// minute, and a coin still missing is cached as a miss until the next refetch is due
+// within the last minute: every refetch maps every coin, so unknown coins cost at most one successful refetch a minute
 func (e *Exchange) fetchPairMappingByCoin(ctx context.Context, coin string) (pairMapping, asset.Item, error) {
 	e.pairMappingsFetchMu.Lock()
 	defer e.pairMappingsFetchMu.Unlock()
 	mapping, a, err := e.lookupPairMappingByCoin(coin)
 	if err == nil || errors.Is(err, errAmbiguousCoinMapping) {
 		return mapping, a, err
-	}
-	cacheKey := "coin:" + strings.ToLower(coin)
-	if e.isCachedPairMappingMiss(cacheKey) {
-		return pairMapping{}, asset.Empty, fmt.Errorf("%w: %s", errPairMappingNotFound, coin)
 	}
 	if time.Since(e.pairMappingsRefreshed) >= pairMappingMissCacheDuration {
 		for _, item := range []asset.Item{asset.Spot, asset.PerpetualContract} {
@@ -2287,9 +2336,6 @@ func (e *Exchange) fetchPairMappingByCoin(ctx context.Context, coin string) (pai
 		}
 		e.pairMappingsRefreshed = time.Now()
 		mapping, a, err = e.lookupPairMappingByCoin(coin)
-	}
-	if errors.Is(err, errPairMappingNotFound) {
-		e.cachePairMappingMiss(cacheKey, e.pairMappingsRefreshed.Add(pairMappingMissCacheDuration))
 	}
 	return mapping, a, err
 }
@@ -2823,6 +2869,10 @@ func (e *Exchange) cancelOrderBatch(ctx context.Context, cancels []order.Cancel)
 		default:
 			return nil, order.ErrOrderIDNotSet
 		}
+	}
+	ctx, err := e.contextWithCredentials(ctx)
+	if err != nil {
+		return nil, err
 	}
 	var byOrderID []CancelRequest
 	var orderIDs []string

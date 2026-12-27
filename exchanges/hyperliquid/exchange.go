@@ -382,6 +382,10 @@ func (e *Exchange) AgentSendAsset(ctx context.Context, arg *AgentSendAssetReques
 	if _, err := expiresAfterMilli(arg.ExpiresAfter); err != nil {
 		return 0, err
 	}
+	ctx, err = e.contextWithCredentials(ctx)
+	if err != nil {
+		return 0, err
+	}
 	credentials, subAccount, err := e.getSigningCredentials(ctx)
 	if err != nil {
 		return 0, err
@@ -599,6 +603,10 @@ func (e *Exchange) TransferHIP3BackstopLiquidator(ctx context.Context, arg *HIP3
 	}
 	// Resolving the DEX sends an info request, so a passed expiry is rejected first
 	if _, err := expiresAfterMilli(arg.ExpiresAfter); err != nil {
+		return err
+	}
+	ctx, err := e.contextWithCredentials(ctx)
+	if err != nil {
 		return err
 	}
 	dex, err := e.resolveTransferDEX(ctx, arg.DEX)

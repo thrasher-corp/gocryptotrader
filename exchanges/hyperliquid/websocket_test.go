@@ -1007,7 +1007,6 @@ func TestWebsocketHandleData(t *testing.T) {
 	assertNoWebsocketData(t, ex)
 }
 
-//nolint:tparallel // The subtests share ex and its data handler in order
 func TestWebsocketHandleChannel(t *testing.T) {
 	t.Parallel()
 	ex := newWebsocketTestExchange(t)
@@ -1027,6 +1026,13 @@ func TestWebsocketHandleChannel(t *testing.T) {
 		})
 	}
 	assertNoWebsocketData(t, ex)
+
+	t.Run("a compressed message", func(t *testing.T) {
+		t.Parallel()
+		message := &WebsocketMessage{Channel: wsChannelFastAssetContexts, Data: json.RawMessage(`"` + deflateBase64(t, []byte(`{}`)) + `"`)}
+		require.NoError(t, ex.wsHandleChannel(t.Context(), publicConn(t, ex), message, nil), "wsHandleChannel must not error for a compressed message")
+		assert.Equal(t, map[string]WebsocketFastAssetContext{}, receiveWebsocketData(t, ex), "wsHandleChannel should pass a compressed message to its handler")
+	})
 
 	unhandled := `{"channel":"futureChannel","data":{}}`
 	require.NoError(t, ex.wsHandleChannel(t.Context(), publicConn(t, ex), &WebsocketMessage{Channel: "futureChannel", Data: json.RawMessage(`{}`)}, []byte(unhandled)), "wsHandleChannel must not error for an unhandled channel")
@@ -1463,6 +1469,9 @@ var websocketLaterFillJSON = strings.NewReplacer(`"time":1791280942711`, `"time"
 // websocketLaterSpotFillJSON is websocketSpotFillJSON a slice later, as a slice fill a reconnect misses
 var websocketLaterSpotFillJSON = strings.NewReplacer(`"time":1791279150013`, `"time":1791279180013`, `"tid":499584618036466`, `"tid":499584618036467`).Replace(websocketSpotFillJSON)
 
+// websocketTwoSliceFillsJSON lists websocketSpotFillJSON and websocketLaterSpotFillJSON as one TWAP's slice fills
+var websocketTwoSliceFillsJSON = `[{"fill":` + websocketSpotFillJSON + `,"twapId":2278664},{"fill":` + websocketLaterSpotFillJSON + `,"twapId":2278664}]`
+
 // testWebsocketFill is websocketFillJSON decoded
 func testWebsocketFill() FillResponse {
 	return FillResponse{
@@ -1520,6 +1529,13 @@ func testWebsocketSpotFillData(exchangeName string) fill.Data {
 	}
 }
 
+// testWebsocketLaterSpotFillData is websocketLaterSpotFillJSON converted to a fill
+func testWebsocketLaterSpotFillData(exchangeName string) fill.Data {
+	data := testWebsocketSpotFillData(exchangeName)
+	data.ID, data.TradeID, data.Timestamp = "499584618036467", "499584618036467", time.UnixMilli(1791279180013).UTC()
+	return data
+}
+
 // testWebsocketFillUpdate is websocketFillJSON relayed to the order stream as a trade of an order no row has shown, so
 // dated by its fill
 func testWebsocketFillUpdate(exchangeName string) order.Detail {
@@ -1548,11 +1564,14 @@ func receiveTicker(t *testing.T, ex *Exchange) *ticker.Price {
 	return price
 }
 
-//nolint:tparallel // The subtests share ex and its data handler in order
 func TestWebsocketHandleCandle(t *testing.T) {
 	t.Parallel()
 	ex := newWebsocketTestExchange(t)
 	assert.Error(t, ex.wsHandleCandle(t.Context(), []byte(`"invalid"`)), "wsHandleCandle should reject invalid data")
+	t.Run("invalid volume", func(t *testing.T) {
+		t.Parallel()
+		assert.Error(t, ex.wsHandleCandle(t.Context(), []byte(`{"s":"BTC","i":"1m","v":"invalid"}`)), "wsHandleCandle should reject a candle with an invalid volume")
+	})
 	// The cases share ex and its data handler in order, so each receives the candle it relayed
 	for _, tc := range []struct {
 		frame string
@@ -1595,6 +1614,10 @@ func TestWebsocketHandleOrderbook(t *testing.T) {
 	t.Parallel()
 	ex := newWebsocketTestExchange(t)
 	assert.Error(t, ex.wsHandleOrderbook(t.Context(), []byte(`"invalid"`)), "wsHandleOrderbook should reject invalid data")
+	t.Run("invalid field", func(t *testing.T) {
+		t.Parallel()
+		assert.Error(t, ex.wsHandleOrderbook(t.Context(), []byte(`{"coin":"BTC","time":1791278882097,"levels":[[{"px":"100","sz":"1","n":1}],[{"px":"101","sz":"1","n":1}]],"fast":"invalid"}`)), "wsHandleOrderbook should reject a book with an invalid field")
+	})
 	frame := `{"channel":"l2Book","data":{"coin":"BTC","time":1791278882097,"levels":[[{"px":"85821.0","sz":"0.96592","n":4},{"px":"85818.0","sz":"0.80629","n":1}],[{"px":"85822.0","sz":"26.98831","n":71},{"px":"85823.0","sz":"4.42262","n":4}]]}}`
 	require.NoError(t, ex.wsHandleData(t.Context(), publicConn(t, ex), []byte(frame)), "wsHandleData must not error")
 	_, ok := receiveWebsocketData(t, ex).(*orderbook.Depth)
@@ -1769,6 +1792,12 @@ func TestConsumeEmptyTradeReplay(t *testing.T) {
 	ex.expectTradeReplay("BTC")
 	ex.consumeEmptyTradeReplay()
 	assert.Equal(t, live, ex.websocketWatermarks.trades["BTC"], "consumeEmptyTradeReplay should keep the watermark of a coin whose trades were relayed")
+	t.Run("beside other coins' watermarks", func(t *testing.T) {
+		t.Parallel()
+		ex.expectTradeReplay("ETH")
+		ex.consumeEmptyTradeReplay()
+		assert.Equal(t, map[string]websocketPosition{"@189": {}, "BTC": live, "ETH": {}}, ex.websocketWatermarks.trades, "consumeEmptyTradeReplay should keep every other coin's watermark")
+	})
 }
 
 func TestClearTradeReplays(t *testing.T) {
@@ -2266,6 +2295,56 @@ func TestWebsocketOrderEvents(t *testing.T) {
 		assert.Len(t, merged.Trades, 1, "the engine should hold the early fill's trade")
 		assert.Equal(t, placed, merged.Date, "the engine should date the order by its placement")
 	})
+
+	t.Run("messages listing a later block first while orderUpdates is held", func(t *testing.T) {
+		t.Parallel()
+		ex := newWebsocketOrderEventsExchange(t)
+		require.NoError(t, subscribeWebsocketTest(t, ex, subscription.List{{Channel: wsChannelOrderUpdates, Authenticated: true}}), "Subscribe must not error")
+		handleWebsocketFrames(t, ex,
+			websocketUserFillsFrame(websocketOrderFillJSON(1021, 51, "85000.0", "0.005", websocketOrderPlaced+100, false)),
+			websocketUserFillsFrame(
+				websocketOrderFillJSON(1022, 52, "85000.0", "0.005", websocketOrderPlaced+200, false),
+				websocketOrderFillJSON(1023, 53, "85000.0", "0.005", websocketOrderPlaced+100, false),
+			),
+		)
+		assertNoWebsocketData(t, ex)
+		handleWebsocketFrames(t, ex, websocketOrderUpdatesFrame(
+			websocketOrderRowJSON(1024, "open", "0.02", "0.02", websocketOrderPlaced+200),
+			websocketOrderRowJSON(1025, "open", "0.02", "0.02", websocketOrderPlaced+100),
+		))
+		receiveOrderIDs := func() (orderIDs []string) {
+			updates := receiveOrderUpdates(t, ex)
+			for i := range updates {
+				orderIDs = append(orderIDs, updates[i].OrderID)
+			}
+			return orderIDs
+		}
+		assert.Equal(t, []string{"1021", "1023", "1024", "1025"}, receiveOrderIDs(), "the order stream should get the fills held from before the latest row's block, and only then")
+		assertNoWebsocketData(t, ex)
+		handleWebsocketFrames(t, ex, websocketOrderUpdatesFrame(websocketOrderRowJSON(1026, "open", "0.02", "0.02", websocketOrderPlaced+300)))
+		assert.Equal(t, []string{"1022", "1026"}, receiveOrderIDs(), "the order stream should get the fill left held once a later block's row comes")
+		assertNoWebsocketData(t, ex)
+	})
+
+	for feed, frame := range map[string]string{
+		wsSubscriptionUserEvents:    `{"channel":"user","data":{"twapSliceFills":[{"fill":%s,"twapId":5}]}}`,
+		wsChannelUserTWAPSliceFills: `{"channel":"userTwapSliceFills","data":{"user":"` + testAccountAddress + `","twapSliceFills":[{"fill":%s,"twapId":5}]}}`,
+	} {
+		t.Run("a "+feed+" slice fill once orderUpdates is unsubscribed", func(t *testing.T) {
+			t.Parallel()
+			ex := newWebsocketOrderEventsExchange(t)
+			orderUpdates := subscription.List{{Channel: wsChannelOrderUpdates, Authenticated: true}}
+			require.NoError(t, subscribeWebsocketTest(t, ex, orderUpdates), "Subscribe must not error")
+			handleWebsocketFrames(t, ex, websocketUserFillsFrame(websocketOrderFillJSON(1031, 61, "85000.0", "0.005", websocketOrderPlaced, false)))
+			assertNoWebsocketData(t, ex)
+			require.NoError(t, unsubscribeWebsocketTest(t, ex, orderUpdates), "Unsubscribe must not error")
+			handleWebsocketFrames(t, ex, fmt.Appendf(nil, frame, websocketOrderFillJSON(1032, 62, "85000.0", "0.005", websocketOrderPlaced, false)))
+			updates := receiveOrderUpdates(t, ex)
+			require.Len(t, updates, 1, "the slice fill must release the held fill alone")
+			assert.Equal(t, "1031", updates[0].OrderID, "the slice fill should release the held fill, whose order's row no longer comes")
+			assertNoWebsocketData(t, ex)
+		})
+	}
 
 	t.Run("maker fill in the placement block while orderUpdates is held", func(t *testing.T) {
 		t.Parallel()
@@ -2838,6 +2917,29 @@ func TestApplyWebsocketOrderRow(t *testing.T) {
 	uncoveredAhead.OrderID = "8"
 	assert.Equal(t, uncoveredAhead, apply(8, uncoveredAhead), "applyWebsocketOrderRow should report no cumulative execution for an order whose fills may miss executions")
 
+	t.Run("an open order whose fills miss executions", func(t *testing.T) {
+		t.Parallel()
+		missing := new(Exchange)
+		record := missing.websocketWatermarks.orders.touch(9, now)
+		record.rowSeen, record.executed, record.cost, record.sizeTolerance = true, 0.001, 85, 0.000005
+		partial := order.Detail{Price: 85000, Amount: 0.02, ExecutedAmount: 0.005, RemainingAmount: 0.015, OrderID: "9", Status: order.PartiallyFilled, Date: placed}
+		row := partial
+		missing.applyWebsocketOrderRow(9, &row, now)
+		assert.Equal(t, partial, row, "applyWebsocketOrderRow should relay the row as converted")
+		assert.Nil(t, record.final, "applyWebsocketOrderRow should not keep an open order's row as its last")
+	})
+
+	t.Run("a fill of one size step ahead of an open order's row", func(t *testing.T) {
+		t.Parallel()
+		smallest := new(Exchange)
+		record := smallest.websocketWatermarks.orders.touch(9, now)
+		record.executed, record.cost, record.sizeTolerance = 0.00001, 0.85, 0.000005
+		row := opened
+		row.OrderID = "9"
+		smallest.applyWebsocketOrderRow(9, &row, now)
+		assert.Equal(t, 0.00001, row.ExecutedAmount, "applyWebsocketOrderRow should count a fill of the smallest size as execution the row does not show")
+	})
+
 	// The first row relays the trades of the fills held for it, once
 	waiting := orders.touch(6, now)
 	waiting.executed, waiting.sizeTolerance = 0.005, 0.000005
@@ -2929,6 +3031,8 @@ func TestApplyWebsocketOrderFill(t *testing.T) {
 	assert.Equal(t, order.PartiallyFilled, update.Status, "applyWebsocketOrderFill should report the cumulative execution of fills paid in different tokens")
 	assert.Zero(t, update.Fee, "applyWebsocketOrderFill should report no fee total for fills paid in different tokens")
 	assert.True(t, update.FeeAsset.IsEmpty(), "applyWebsocketOrderFill should report no fee asset for fills paid in different tokens")
+	require.Len(t, update.Trades, 1, "applyWebsocketOrderFill must report the fill's trade")
+	assert.Equal(t, "HYPE", update.Trades[0].FeeAsset, "applyWebsocketOrderFill should report the token a fill's own fee was paid in")
 	update, ok = ex.applyWebsocketOrderFill(source(3, 33, 85000, 0.01, 300, true), &mapping, asset.PerpetualContract, order.Buy, now, false)
 	require.True(t, ok, "applyWebsocketOrderFill must relay a new fill")
 	assert.Equal(t, order.Filled, update.Status, "applyWebsocketOrderFill should report the cumulative execution of a later fill")
@@ -3108,6 +3212,26 @@ func TestWebsocketOrdersFinish(t *testing.T) {
 	assert.Contains(t, orders.finishedTrades, websocketFinishedTrade{orderID: 1, tradeID: 99999}, "finish should keep the newest trade")
 	assert.Equal(t, websocketFinishedTrade{orderID: 1, tradeID: 99999}, orders.finishedTradeOrder[0], "finish should keep the newest trade in the oldest's place")
 	assert.Equal(t, 1, orders.finishedTradeNext, "finish should move on to the next oldest trade ID")
+	exp := maps.Clone(orders.finishedTrades)
+	for _, trade := range orders.finishedTradeOrder[1:3] {
+		delete(exp, trade)
+	}
+	several := orders.touch(2, now)
+	several.tradeIDs = common.Seen[uint64]{99996: true, 99997: true}
+	newest := []websocketFinishedTrade{{orderID: 2, tradeID: 99996}, {orderID: 2, tradeID: 99997}}
+	exp[newest[0]], exp[newest[1]] = true, true
+	orders.finish(several)
+	assert.True(t, maps.Equal(exp, orders.finishedTrades), "finish should keep each of an order's trades in place of the oldest left")
+	assert.ElementsMatch(t, newest, orders.finishedTradeOrder[1:3], "finish should keep each of an order's trades in the oldest ones' places")
+	assert.Equal(t, 3, orders.finishedTradeNext, "finish should move on past each of an order's trades")
+	t.Run("a trade kept in the last place", func(t *testing.T) {
+		t.Parallel()
+		orders.finishedTradeNext = maximumFinishedTrades - 1
+		last := orders.touch(1, now)
+		last.tradeIDs = common.Seen[uint64]{99998: true}
+		orders.finish(last)
+		assert.Zero(t, orders.finishedTradeNext, "finish should go back to the first place after the last")
+	})
 }
 
 func TestWebsocketOrdersRemove(t *testing.T) {
@@ -3180,6 +3304,13 @@ func TestWebsocketHandleUserEvent(t *testing.T) {
 			assert.ErrorIs(t, newWebsocketTestExchange(t).wsHandleUserEvent(t.Context(), []byte(data)), errPairMappingNotFound, "wsHandleUserEvent should report a market that is not mapped")
 		})
 	}
+	t.Run("two TWAP slice fills in one event", func(t *testing.T) {
+		t.Parallel()
+		both := newWebsocketTestExchange(t)
+		require.NoError(t, both.wsHandleUserEvent(t.Context(), []byte(`{"twapSliceFills":`+websocketTwoSliceFillsJSON+`}`)), "wsHandleUserEvent must not error")
+		assert.Equal(t, []fill.Data{testWebsocketSpotFillData(both.Name), testWebsocketLaterSpotFillData(both.Name)}, receiveWebsocketData(t, both), "wsHandleUserEvent should relay each of an event's slice fills")
+		assertNoWebsocketData(t, both)
+	})
 	require.NoError(t, ex.wsHandleData(t.Context(), accountConn(t, ex), []byte(`{"channel":"user","data":{"fills":[`+websocketFillJSON+`]}}`)), "wsHandleData must not error for fills")
 	assert.Equal(t, []order.Detail{testWebsocketFillUpdate(ex.Name)}, receiveWebsocketData(t, ex), "wsHandleUserEvent should relay fills to the order stream")
 	assert.Equal(t, []fill.Data{testWebsocketFillData(ex.Name)}, receiveWebsocketData(t, ex), "wsHandleUserEvent should relay fills to the fills feed")
@@ -3317,6 +3448,13 @@ func TestAggregatesUserFills(t *testing.T) {
 	assert.ErrorIs(t, unheld.failWebsocketPending(account, websocket.ErrNotConnected), websocket.ErrNotConnected, "failWebsocketPending should return the cause")
 	assert.False(t, unheld.aggregatesUserFills(testAccountAddress), "aggregatesUserFills should forget an aggregated feed acknowledged late once its connection is lost")
 
+	t.Run("beside a held orderUpdates feed", func(t *testing.T) {
+		t.Parallel()
+		ex, _ := acknowledgeUserFillsLate(t, map[string]any{"aggregateByTime": true})
+		require.NoError(t, subscribeWebsocketTest(t, ex, subscription.List{{Channel: wsChannelOrderUpdates, Authenticated: true}}), "Subscribe must not error")
+		assert.True(t, ex.aggregatesUserFills(testAccountAddress), "aggregatesUserFills should take no other feed of the user for its userFills feed")
+	})
+
 	aggregatedFeed := `{"type":"userFills","user":"` + testAccountAddress + `","aggregateByTime":true}`
 	aggregatedFills := subscription.List{{Channel: wsChannelUserFills, Authenticated: true, Params: map[string]any{"aggregateByTime": true}}}
 	stopped, account := acknowledgeUserFillsLate(t, map[string]any{"aggregateByTime": true})
@@ -3447,6 +3585,12 @@ func TestRelayFills(t *testing.T) {
 	laterUpdate := testWebsocketFillUpdate(ex.Name)
 	laterUpdate.Trades[0].TID = "669583051366497"
 	assert.Equal(t, []order.Detail{laterUpdate}, receiveWebsocketData(t, ex), "relayFills should relay fills to the order stream while the fills feed is disabled")
+	t.Run("a fill listed before an outcome fill", func(t *testing.T) {
+		t.Parallel()
+		positions, err := ex.relayFills(t.Context(), "", []FillResponse{later, fills[1]}, nil, true)
+		require.NoError(t, err, "relayFills must not error for an outcome fill")
+		assert.Equal(t, []websocketPosition{fillPosition(&later), fillPosition(&fills[1])}, positions, "relayFills should return the positions of both fills")
+	})
 	relayed, err = ex.relayFills(t.Context(), "", []FillResponse{{Coin: "ETH", Side: "B"}}, nil, false)
 	assert.NoError(t, err, "relayFills should ignore fills it relays nowhere")
 	assert.Empty(t, relayed, "relayFills should relay nothing when neither the order stream nor the fills feed takes fills")
@@ -3705,6 +3849,11 @@ func TestWebsocketHandlePerpetualTicker(t *testing.T) {
 	t.Parallel()
 	ex := newWebsocketTestExchange(t)
 	assert.Error(t, ex.wsHandlePerpetualTicker(t.Context(), []byte(`"invalid"`)), "wsHandlePerpetualTicker should reject invalid data")
+	t.Run("invalid volume", func(t *testing.T) {
+		t.Parallel()
+		err := newWebsocketTestExchange(t).wsHandlePerpetualTicker(t.Context(), []byte(`{"coin":"BTC","ctx":{"markPx":"85814.0","dayNtlVlm":"invalid"}}`))
+		assert.Error(t, err, "wsHandlePerpetualTicker should reject a context with an invalid volume")
+	})
 	frame := `{"channel":"activeAssetCtx","data":{"coin":"BTC","ctx":{"funding":"0.0000125","openInterest":"39980.76392","prevDayPx":"85840.0","dayNtlVlm":"1821282705.4506571293","premium":"-0.0001864194","oraclePx":"85828.0","markPx":"85814.0","midPx":"85811.5","impactPxs":["85811.0","85812.0"],"dayBaseVlm":"21229.55909"}}}`
 	require.NoError(t, ex.wsHandleData(t.Context(), publicConn(t, ex), []byte(frame)), "wsHandleData must not error")
 	exp := &ticker.Price{
@@ -3738,6 +3887,11 @@ func TestWebsocketHandleSpotTicker(t *testing.T) {
 	t.Parallel()
 	ex := newWebsocketTestExchange(t)
 	assert.Error(t, ex.wsHandleSpotTicker(t.Context(), []byte(`"invalid"`)), "wsHandleSpotTicker should reject invalid data")
+	t.Run("invalid volume", func(t *testing.T) {
+		t.Parallel()
+		err := newWebsocketTestExchange(t).wsHandleSpotTicker(t.Context(), []byte(`{"coin":"@107","ctx":{"markPx":"92.949","dayNtlVlm":"invalid"}}`))
+		assert.Error(t, err, "wsHandleSpotTicker should reject a context with an invalid volume")
+	})
 	frame := `{"channel":"activeSpotAssetCtx","data":{"coin":"@107","ctx":{"prevDayPx":"93.124","dayNtlVlm":"64552049.6973299459","markPx":"92.949","midPx":"92.945","circulatingSupply":"298462370.4079165459","coin":"@107","totalSupply":"998882916.6303099394","dayBaseVlm":"690824.1400000008"}}}`
 	require.NoError(t, ex.wsHandleData(t.Context(), publicConn(t, ex), []byte(frame)), "wsHandleData must not error")
 	exp := &ticker.Price{
@@ -3774,17 +3928,22 @@ func TestWebsocketHandleUserTWAPSliceFills(t *testing.T) {
 		unmapped := strings.Replace(websocketFillJSON, `"coin":"BTC"`, `"coin":"ETH"`, 1)
 		assert.ErrorIs(t, newWebsocketTestExchange(t).wsHandleUserTWAPSliceFills(t.Context(), []byte(`{"user":"`+testAccountAddress+`","twapSliceFills":[{"fill":`+unmapped+`,"twapId":7}]}`)), errPairMappingNotFound, "wsHandleUserTWAPSliceFills should report a market that is not mapped")
 	})
+	t.Run("two slice fills in one message", func(t *testing.T) {
+		t.Parallel()
+		both := newWebsocketTestExchange(t)
+		require.NoError(t, both.wsHandleUserTWAPSliceFills(t.Context(), []byte(`{"user":"0x0000000000000000000000000000000000000007","twapSliceFills":`+websocketTwoSliceFillsJSON+`}`)), "wsHandleUserTWAPSliceFills must not error")
+		assert.Equal(t, []fill.Data{testWebsocketSpotFillData(both.Name), testWebsocketLaterSpotFillData(both.Name)}, receiveWebsocketData(t, both), "wsHandleUserTWAPSliceFills should relay each of a message's slice fills")
+		assertNoWebsocketData(t, both)
+	})
 	require.NoError(t, ex.wsHandleData(t.Context(), accountConn(t, ex), []byte(`{"channel":"userTwapSliceFills","data":{"isSnapshot":true,"user":"0x0000000000000000000000000000000000000007","twapSliceFills":[{"fill":`+websocketSpotFillJSON+`,"twapId":2278664}]}}`)), "wsHandleData must not error for the snapshot")
 	assertNoWebsocketData(t, ex)
 
 	require.NoError(t, ex.wsHandleData(t.Context(), accountConn(t, ex), []byte(`{"channel":"userTwapSliceFills","data":{"user":"0x0000000000000000000000000000000000000007","twapSliceFills":[{"fill":`+websocketSpotFillJSON+`,"twapId":2278664}]}}`)), "wsHandleData must not error")
 	assert.Equal(t, []fill.Data{testWebsocketSpotFillData(ex.Name)}, receiveWebsocketData(t, ex), "wsHandleUserTWAPSliceFills should relay new TWAP slice fills to the fills feed")
 
-	require.NoError(t, ex.wsHandleData(t.Context(), accountConn(t, ex), []byte(`{"channel":"userTwapSliceFills","data":{"isSnapshot":true,"user":"0x0000000000000000000000000000000000000007","twapSliceFills":[{"fill":`+websocketSpotFillJSON+`,"twapId":2278664},{"fill":`+websocketLaterSpotFillJSON+`,"twapId":2278664}]}}`)), "wsHandleData must not error for a reconnect's snapshot")
-	missed := testWebsocketSpotFillData(ex.Name)
-	missed.ID, missed.TradeID, missed.Timestamp = "499584618036467", "499584618036467", time.UnixMilli(1791279180013).UTC()
-	assert.Equal(t, []fill.Data{missed}, receiveWebsocketData(t, ex), "wsHandleUserTWAPSliceFills should relay only the snapshot's slice fills after the last relayed one to the fills feed")
-	require.NoError(t, ex.wsHandleData(t.Context(), accountConn(t, ex), []byte(`{"channel":"userTwapSliceFills","data":{"isSnapshot":true,"user":"0x0000000000000000000000000000000000000007","twapSliceFills":[{"fill":`+websocketSpotFillJSON+`,"twapId":2278664},{"fill":`+websocketLaterSpotFillJSON+`,"twapId":2278664}]}}`)), "wsHandleData must not error for a repeated snapshot")
+	require.NoError(t, ex.wsHandleData(t.Context(), accountConn(t, ex), []byte(`{"channel":"userTwapSliceFills","data":{"isSnapshot":true,"user":"0x0000000000000000000000000000000000000007","twapSliceFills":`+websocketTwoSliceFillsJSON+`}}`)), "wsHandleData must not error for a reconnect's snapshot")
+	assert.Equal(t, []fill.Data{testWebsocketLaterSpotFillData(ex.Name)}, receiveWebsocketData(t, ex), "wsHandleUserTWAPSliceFills should relay only the snapshot's slice fills after the last relayed one to the fills feed")
+	require.NoError(t, ex.wsHandleData(t.Context(), accountConn(t, ex), []byte(`{"channel":"userTwapSliceFills","data":{"isSnapshot":true,"user":"0x0000000000000000000000000000000000000007","twapSliceFills":`+websocketTwoSliceFillsJSON+`}}`)), "wsHandleData must not error for a repeated snapshot")
 	assertNoWebsocketData(t, ex)
 }
 
@@ -4510,6 +4669,7 @@ func TestWebsocketHandleSubscriptionResponse(t *testing.T) {
 		`"invalid"`,
 		`{"method":"post","subscription":{"type":"trades","coin":"BTC"}}`,
 		`{"method":"subscribe","subscription":{"type":" "}}`,
+		`{"method":"subscribe","subscription":{"type":"trades","coin":5}}`,
 		`null`,
 	} {
 		t.Run(subtestName(data), func(t *testing.T) {
@@ -4518,6 +4678,14 @@ func TestWebsocketHandleSubscriptionResponse(t *testing.T) {
 		})
 	}
 	assert.ErrorIs(t, ex.wsHandleSubscriptionResponse(publicConn(t, ex), []byte(`null`)), common.ErrNoResponse, "wsHandleSubscriptionResponse should reject an empty acknowledgement")
+	t.Run("an unsubscribe acknowledged while a subscribe is pending", func(t *testing.T) {
+		t.Parallel()
+		subscribing := newWebsocketTestExchange(t)
+		sub, key := testOrderbookSubscription()
+		addWebsocketPending(t, subscribing, wsMethodSubscribe, sub, &key)
+		err := subscribing.wsHandleSubscriptionResponse(publicConn(t, subscribing), []byte(`{"method":"unsubscribe","subscription":{"type":"l2Book","coin":"BTC"}}`))
+		assert.ErrorIs(t, err, errWebsocketSubscription, "wsHandleSubscriptionResponse should report an acknowledgement of another method than the pending one")
+	})
 	assert.NoError(t, ex.wsHandleData(t.Context(), publicConn(t, ex), []byte(`{"channel":"subscriptionResponse","data":{"method":"subscribe","subscription":{"type":"trades","coin":"ETH"}}}`)), "wsHandleSubscriptionResponse should ignore an acknowledgement without an operation")
 
 	sub, key := testOrderbookSubscription()
@@ -4660,6 +4828,9 @@ func TestCompleteWebsocketPending(t *testing.T) {
 		assert.NoError(t, err, "completeWebsocketPending should ignore the acknowledgement of a feed without an operation")
 		assert.False(t, settled, "completeWebsocketPending should not settle another feed's abandoned unsubscribe")
 		assert.Len(t, ex.abandonedWebsocketUnsubscribes(), 1, "completeWebsocketPending should keep another feed's abandoned unsubscribe")
+		settled, err = ex.completeWebsocketPending(publicConn(t, ex), wsMethodUnsubscribe, &key.subscription)
+		assert.NoError(t, err, "completeWebsocketPending should accept the late acknowledgement of an abandoned unsubscribe")
+		assert.True(t, settled, "completeWebsocketPending should settle an abandoned unsubscribe with its own feed's acknowledgement")
 	})
 }
 
@@ -4732,6 +4903,19 @@ func TestRollbackWebsocketPending(t *testing.T) {
 
 	operation.method = "post"
 	assert.ErrorIs(t, ex.rollbackWebsocketPending(operation), common.ErrNotYetImplemented, "rollbackWebsocketPending should reject another method")
+
+	t.Run("a subscribe on a managed connection", func(t *testing.T) {
+		t.Parallel()
+		// The manager keeps a managed connection's subscriptions with its setup, unlike those of the fixture connections above
+		managed, _ := newLocalWebsocketTestExchange(t, subscription.List{})
+		require.NoError(t, managed.Websocket.Enable(t.Context()), "Enable must not error")
+		public, err := managed.Websocket.GetConnection(websocketPublicConnection)
+		require.NoError(t, err, "GetConnection must return the public connection")
+		pending := &subscription.Subscription{Channel: wsChannelAllMids}
+		require.NoError(t, managed.Websocket.AddSubscriptions(public, pending), "AddSubscriptions must not error")
+		require.NoError(t, managed.rollbackWebsocketPending(&websocketPendingOperation{method: wsMethodSubscribe, connection: public, subscription: pending}), "rollbackWebsocketPending must not error for a subscribe on a managed connection")
+		assert.Empty(t, managed.Websocket.GetSubscriptions(), "rollbackWebsocketPending should remove the subscription from its connection's setup")
+	})
 }
 
 func TestFailWebsocketPending(t *testing.T) {
@@ -4790,6 +4974,7 @@ func TestAbandonWebsocketPending(t *testing.T) {
 		assert.ErrorIs(t, err, errWebsocketServer, "abandonWebsocketPending should return the outcome of an operation the server settled")
 		assert.NotErrorIs(t, err, errWebsocketFixture, "abandonWebsocketPending should discard the cause of an operation the server settled")
 		assert.Empty(t, ex.websocketAbandonedUnsubscribes, "abandonWebsocketPending should not record an unsubscribe the server settled")
+		assert.True(t, ex.websocketPendingMu.TryLock(), "abandonWebsocketPending should release the lock of an operation the server settled")
 	})
 	t.Run("subscribe", func(t *testing.T) {
 		t.Parallel()
@@ -4923,7 +5108,6 @@ func websocketErrorFrame(t *testing.T, message string) []byte {
 	return []byte(`{"channel":"error","data":` + string(encoded) + `}`)
 }
 
-//nolint:tparallel // The subtests share ex and its pending operations in order
 func TestWebsocketHandleError(t *testing.T) {
 	t.Parallel()
 	ex := newWebsocketTestExchange(t)
@@ -4950,6 +5134,20 @@ func TestWebsocketHandleError(t *testing.T) {
 			err := ex.wsHandleError(publicConn(t, ex), []byte(strconv.Quote(message)))
 			assert.ErrorIsf(t, err, errWebsocketServer, "wsHandleError should return %q without an operation", message)
 			assert.ErrorContainsf(t, err, message, "wsHandleError should return the server's message %q", message)
+		})
+	}
+
+	for answer, method := range map[string]string{wsErrorAlreadySubscribed: wsMethodUnsubscribe, wsErrorAlreadyUnsubscribed: wsMethodSubscribe} {
+		t.Run(subtestName(answer)+" while an operation of method "+method+" is pending", func(t *testing.T) {
+			t.Parallel()
+			waiting := newWebsocketTestExchange(t)
+			sub, key := testOrderbookSubscription()
+			if method == wsMethodUnsubscribe {
+				sub = newSubscribedWebsocketSubscription(t, waiting, sub)
+			}
+			addWebsocketPending(t, waiting, method, sub, &key)
+			err := waiting.wsHandleError(publicConn(t, waiting), []byte(strconv.Quote(answer+`{"type":"l2Book","coin":"BTC"}`)))
+			assert.ErrorIsf(t, err, errWebsocketSubscription, "wsHandleError should report that %q does not answer the pending %s", answer, method)
 		})
 	}
 
@@ -5679,6 +5877,12 @@ func TestSubscribeToWebsocketChannels(t *testing.T) {
 	}
 	exp = slices.Concat(exp, []string{`{"method":"subscribe","subscription":{"type":"allMids","dex":"flx"}}`, `{"method":"subscribe","subscription":{"type":"l2Book","coin":"BTC"}}`})
 	assert.Equal(t, exp, venue.received(), "SubscribeToWebsocketChannels should subscribe only the market feeds beside the account feeds it refuses")
+	// Serial, as the checks after it allow account feeds again
+	t.Run("a market feed alone", func(t *testing.T) {
+		before := venue.received()
+		require.NoError(t, ex.SubscribeToWebsocketChannels(subscription.List{{Channel: wsChannelOutcomeMetaUpdates}}), "SubscribeToWebsocketChannels must not error for a market feed alone without authenticated websocket support")
+		assert.Equal(t, append(before, `{"method":"subscribe","subscription":{"type":"outcomeMetaUpdates"}}`), venue.received(), "SubscribeToWebsocketChannels should subscribe a market feed alone")
+	})
 	ex.API.AuthenticatedWebsocketSupport = true
 	assert.False(t, ex.Websocket.CanUseAuthenticatedEndpoints(), "the account connection should not be up before an account feed is subscribed")
 	notification := &subscription.Subscription{Channel: wsChannelNotification, Authenticated: true}
@@ -5782,6 +5986,34 @@ func TestUnsubscribeToWebsocketChannels(t *testing.T) {
 		`{"method":"unsubscribe","subscription":{"type":"allMids"}}`,
 	}
 	assert.Equal(t, exp, venue.received(), "UnsubscribeToWebsocketChannels should send the unsubscribe of each held feed it removes")
+
+	// Serial, as it subscribes again the feeds the checks above removed
+	t.Run("held feeds listed after ones it cannot unsubscribe", func(t *testing.T) {
+		require.NoError(t, ex.SubscribeToWebsocketChannels(subscription.List{{Channel: wsChannelAllMids}, testBookSubscription(0, nil)}), "SubscribeToWebsocketChannels must not error for feeds that were unsubscribed")
+		err := ex.UnsubscribeToWebsocketChannels(subscription.List{{Channel: "unknown"}, unheld, {Channel: wsChannelAllMids}, equivalent})
+		assert.ErrorIs(t, err, subscription.ErrNotSupported, "UnsubscribeToWebsocketChannels should report an unknown channel")
+		assert.ErrorIs(t, err, subscription.ErrNotFound, "UnsubscribeToWebsocketChannels should report a variant that is not held")
+		assert.Empty(t, ex.Websocket.GetSubscriptions(), "UnsubscribeToWebsocketChannels should remove every held feed")
+		exp = append(exp,
+			`{"method":"subscribe","subscription":{"type":"allMids"}}`,
+			`{"method":"subscribe","subscription":{"type":"l2Book","coin":"BTC"}}`,
+			`{"method":"unsubscribe","subscription":{"type":"allMids"}}`,
+			`{"method":"unsubscribe","subscription":{"type":"l2Book","coin":"BTC"}}`,
+		)
+		assert.Equal(t, exp, venue.received(), "UnsubscribeToWebsocketChannels should unsubscribe every held feed")
+	})
+
+	t.Run("a held feed while the websocket is disabled", func(t *testing.T) {
+		disabled := newTestExchange(t)
+		held := &subscription.Subscription{Channel: wsChannelAllMids}
+		held.SetKey(newWebsocketSubscriptionKey(held))
+		require.NoError(t, disabled.Websocket.AddSubscriptions(nil, held), "AddSubscriptions must not error")
+		assert.ErrorIs(t, disabled.UnsubscribeToWebsocketChannels(subscription.List{held.Clone()}), websocket.ErrWebsocketNotEnabled, "UnsubscribeToWebsocketChannels should report a lone feed that it cannot unsubscribe")
+		err := disabled.UnsubscribeToWebsocketChannels(subscription.List{{Channel: "unknown"}, unheld.Clone(), held.Clone()})
+		assert.ErrorIs(t, err, websocket.ErrWebsocketNotEnabled, "UnsubscribeToWebsocketChannels should return the error of a feed that it cannot unsubscribe")
+		assert.ErrorIs(t, err, subscription.ErrNotSupported, "UnsubscribeToWebsocketChannels should report an unknown channel beside a feed that it cannot unsubscribe")
+		assert.ErrorIs(t, err, subscription.ErrNotFound, "UnsubscribeToWebsocketChannels should report a variant that is not held beside a feed that it cannot unsubscribe")
+	})
 }
 
 func TestManageWebsocketChannels(t *testing.T) {
@@ -6133,6 +6365,7 @@ func TestValidateSubscriptions(t *testing.T) {
 		{name: "one l2Book twice", subs: subscription.List{testBookSubscription(5, nil), testBookSubscription(5, nil)}},
 		{name: "one userFills variant twice", subs: subscription.List{userFills(nil), userFills(map[string]any{"aggregateByTime": false})}},
 		{name: "an invalid l2Book beside a valid one, which subscribing reports", subs: subscription.List{testBookSubscription(10, nil), testBookSubscription(5, nil)}},
+		{name: "an l2Book of each depth after an invalid one", subs: subscription.List{testBookSubscription(10, nil), testBookSubscription(5, nil), testBookSubscription(20, nil)}, err: subscription.ErrExclusiveSubscription},
 		{name: "an authenticated l2Book beside another depth, which subscribing reports", subs: subscription.List{func() *subscription.Subscription {
 			s := testBookSubscription(20, nil)
 			s.Authenticated = true
@@ -6459,6 +6692,8 @@ func TestManageWebsocketSubscription(t *testing.T) {
 		notification := &subscription.Subscription{Channel: wsChannelNotification, Authenticated: true, QualifiedChannel: wsChannelNotification}
 		assert.ErrorIs(t, ex.manageWebsocketSubscription(t.Context(), accountConn(t, ex), wsMethodSubscribe, notification), errWebsocketSubscriptionsLimit, "manageWebsocketSubscription should refuse an account feed past Hyperliquid's limit")
 		assert.Len(t, accountConn(t, ex).sentRequests(), 2, "manageWebsocketSubscription should send no account feed past Hyperliquid's limit")
+		require.NoError(t, ex.manageWebsocketSubscription(t.Context(), publicConn(t, ex), wsMethodUnsubscribe, last), "manageWebsocketSubscription must not error for an unsubscribe")
+		assert.NoError(t, ex.manageWebsocketSubscription(t.Context(), publicConn(t, ex), wsMethodSubscribe, last), "manageWebsocketSubscription should keep no more room for account feeds once they are held")
 	})
 	t.Run("subscription added after duplicate check", func(t *testing.T) {
 		t.Parallel()
@@ -6474,6 +6709,16 @@ func TestManageWebsocketSubscription(t *testing.T) {
 		assert.Equal(t, 2, key.lookups, "manageWebsocketSubscription should reach the second duplicate check")
 		assert.Empty(t, publicConn(t, ex).sentRequests(), "manageWebsocketSubscription should send no failed registration")
 		assert.Nil(t, pendingWebsocketOperation(ex, &websocketPendingKey{subscription: WebsocketSubscription{Type: wsChannelAllMids}}), "manageWebsocketSubscription should register no pending operation")
+	})
+
+	t.Run("fills feed subscribed again after a reconnection", func(t *testing.T) {
+		t.Parallel()
+		ex := newWebsocketTestExchange(t)
+		watermarks := map[websocketFillsFeed]websocketPosition{{channel: wsChannelUserFills, user: testAccountAddress}: {time: time.UnixMilli(1791278878126), tradeID: 1}}
+		ex.websocketWatermarks.fills = maps.Clone(watermarks)
+		sub := &subscription.Subscription{Channel: wsChannelUserFills, Authenticated: true, QualifiedChannel: wsChannelUserFills}
+		require.NoError(t, ex.manageWebsocketSubscription(t.Context(), accountConn(t, ex), wsMethodSubscribe, sub), "manageWebsocketSubscription must not error for userFills")
+		assert.Equal(t, watermarks, ex.websocketWatermarks.fills, "manageWebsocketSubscription should keep the watermark of a feed it subscribes, which its replay needs to relay the fills missed")
 	})
 
 	t.Run("typed-nil connection", func(t *testing.T) {
@@ -7139,6 +7384,11 @@ func TestWebsocketSubscriptionPayload(t *testing.T) {
 			sub:  &subscription.Subscription{Channel: wsChannelClearinghouseState, Authenticated: true, Params: map[string]any{"dex": "xyz"}},
 			exp:  WebsocketSubscription{Type: wsChannelClearinghouseState, User: testAccountAddress, DEX: "xyz"},
 		},
+		{name: "webData3", sub: &subscription.Subscription{Channel: wsChannelWebData3, Authenticated: true}, exp: WebsocketSubscription{Type: wsChannelWebData3, User: testAccountAddress}},
+		{name: "userFundings", sub: &subscription.Subscription{Channel: wsChannelUserFundings, Authenticated: true}, exp: WebsocketSubscription{Type: wsChannelUserFundings, User: testAccountAddress}},
+		{name: "userNonFundingLedgerUpdates", sub: &subscription.Subscription{Channel: wsChannelUserNonFundingLedgerUpdates, Authenticated: true}, exp: WebsocketSubscription{Type: wsChannelUserNonFundingLedgerUpdates, User: testAccountAddress}},
+		{name: "userTwapHistory", sub: &subscription.Subscription{Channel: wsChannelUserTWAPHistory, Authenticated: true}, exp: WebsocketSubscription{Type: wsChannelUserTWAPHistory, User: testAccountAddress}},
+		{name: "allDexsClearinghouseState", sub: &subscription.Subscription{Channel: wsChannelAllDEXsClearinghouseState, Authenticated: true}, exp: WebsocketSubscription{Type: wsChannelAllDEXsClearinghouseState, User: testAccountAddress}},
 		{
 			name: "userFills aggregated by time",
 			sub:  &subscription.Subscription{Channel: wsChannelUserFills, Authenticated: true, Params: map[string]any{"aggregateByTime": true}},

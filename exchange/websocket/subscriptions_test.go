@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -1293,6 +1294,17 @@ func TestFlushChannels(t *testing.T) {
 			generationError: ErrSubscriptionPartial,
 			connector:       func(context.Context, Connection) error { return errDastardlyReason },
 			wantErrs:        []error{ErrSubscriptionPartial, errDastardlyReason, common.ErrFatal},
+		},
+		{
+			name:            "failed generation stops later setups",
+			generationError: errDastardlyReason,
+			wantErrs:        []error{errDastardlyReason},
+		},
+		{
+			name:            "failed generation of a connected setup stops later setups",
+			holdsConnection: true,
+			generationError: errDastardlyReason,
+			wantErrs:        []error{errDastardlyReason},
 		},
 		{
 			name:                 "failed generation keeps earlier errors",
@@ -3707,8 +3719,9 @@ func TestUnsubscribeFromSetup(t *testing.T) {
 
 	for _, tc := range []struct {
 		name, lostDuring string
-		optional         bool
+		optional, empty  bool
 	}{
+		{name: "keeps an idle connection when given an empty list", empty: true},
 		{name: "leaves an idle connection lost while subscribing to the connection monitor", lostDuring: "subscribing"},
 		{name: "leaves an idle connection lost while unsubscribing to the connection monitor", lostDuring: "unsubscribing"},
 		{name: "leaves an optional setup's idle connection lost while subscribing to the connection monitor", lostDuring: "subscribing", optional: true},
@@ -3746,6 +3759,11 @@ func TestUnsubscribeFromSetup(t *testing.T) {
 			feeds := m.connectionManager[0]
 			connections := m.snapshotManagedConnections(feeds)
 			require.Len(t, connections, 2, "FlushChannels must keep the connection whose subscription is refused")
+			if tc.empty {
+				require.NoError(t, m.UnsubscribeFromSetup(t.Context(), "feeds", nil), "UnsubscribeFromSetup must accept an empty list")
+				assert.True(t, slices.Equal(connections, m.snapshotManagedConnections(feeds)), "UnsubscribeFromSetup should close no connection for an empty list")
+				return
+			}
 			require.NoError(t, m.UnsubscribeFromSetup(t.Context(), "feeds", subscription.List{{Channel: "first"}}), "UnsubscribeFromSetup must not error")
 			assert.Zero(t, feeds.subscriptions.Len(), "UnsubscribeFromSetup should remove the subscription")
 			if tc.lostDuring == "" {
@@ -4427,8 +4445,13 @@ func TestSubscribeToSetup(t *testing.T) {
 	assert.Same(t, request, requestConnections[0].Subscriptions().Get(request), "SubscribeToSetup should record the subscription for the existing connection")
 
 	assert.ErrorIs(t, m.UnsubscribeFromSetup(t.Context(), "feeds", subscription.List{request}), subscription.ErrNotFound, "UnsubscribeFromSetup should reject a subscription the setup does not hold")
-	assert.ErrorIs(t, m.UnsubscribeFromSetup(t.Context(), "feeds", subscription.List{sub, request}), subscription.ErrNotFound, "UnsubscribeFromSetup should reject a list holding a subscription the setup does not hold")
-	assert.Same(t, sub, feeds.subscriptions.Get(sub), "UnsubscribeFromSetup should keep the held subscriptions of a list it rejects")
+	// Serial, as the cases share the held subscription that the calls after them remove
+	for name, list := range map[string]subscription.List{"after": {sub, request}, "before": {request, sub}} {
+		t.Run("unsubscribe of one that is not held, listed "+name+" one that is", func(t *testing.T) {
+			assert.ErrorIs(t, m.UnsubscribeFromSetup(t.Context(), "feeds", list), subscription.ErrNotFound, "UnsubscribeFromSetup should reject a list holding a subscription the setup does not hold")
+			assert.Same(t, sub, feeds.subscriptions.Get(sub), "UnsubscribeFromSetup should keep the held subscriptions of a list it rejects")
+		})
+	}
 	assert.ErrorIs(t, m.UnsubscribeFromSetup(t.Context(), "feeds", subscription.List{sub, sub.Clone()}), subscription.ErrDuplicate, "UnsubscribeFromSetup should refuse a list holding a subscription twice")
 	assert.Same(t, sub, feeds.subscriptions.Get(sub), "UnsubscribeFromSetup should keep the subscriptions of a list it refuses")
 	require.NoError(t, m.UnsubscribeFromSetup(t.Context(), "feeds", subscription.List{sub}), "UnsubscribeFromSetup must not error")
@@ -4466,8 +4489,13 @@ func TestSubscribeToSetup(t *testing.T) {
 		m.retryOptionalSetups(t.Context())
 		assert.Equal(t, int32(1), accountGenerations.Load(), "retryOptionalSetups should leave alone an optional setup that has not failed")
 
-		assert.ErrorIs(t, m.SubscribeToSetup(t.Context(), "feeds", subscription.List{{Channel: "held"}}), subscription.ErrDuplicate, "SubscribeToSetup should refuse a held subscription")
-		assert.Len(t, m.snapshotManagedConnections(feeds), 1, "SubscribeToSetup should not dial for a refused subscription")
+		// Serial, as the cases share the full connection
+		for name, channels := range map[string][]string{"alone": {"held"}, "first": {"held", "unheld"}, "last": {"unheld", "held"}} {
+			t.Run("subscribe of a held one, listed "+name, func(t *testing.T) {
+				assert.ErrorIs(t, m.SubscribeToSetup(t.Context(), "feeds", channelSubscriptions(channels...)), subscription.ErrDuplicate, "SubscribeToSetup should refuse a held subscription")
+				assert.Len(t, m.snapshotManagedConnections(feeds), 1, "SubscribeToSetup should not dial for a refused subscription")
+			})
+		}
 
 		err := m.SubscribeToSetup(t.Context(), "account", subscription.List{{Channel: "account"}})
 		require.ErrorIs(t, err, errDastardlyReason, "SubscribeToSetup must return an optional setup's dial failure")
@@ -4484,13 +4512,26 @@ func TestSubscribeToSetup(t *testing.T) {
 		assert.ErrorIs(t, m.SubscribeToSetup(t.Context(), "feeds", subscription.List{{Channel: "late"}}), ErrWebsocketNotEnabled, "SubscribeToSetup should refuse a disabled manager")
 	})
 
+	t.Run("keeps a required setup's connection when its next one is refused", func(t *testing.T) {
+		t.Parallel()
+		wsURL, dial := lifecycleTestServer(t)
+		var dials atomic.Int32
+		var m *Manager
+		m = newLifecycleTestManager(t, lifecycleTestSetup(&m, wsURL, "feeds", refusingDial(dial, func() bool { return dials.Add(1) > 1 }), none))
+		m.MaxSubscriptionsPerConnection = 1
+		require.NoError(t, m.Connect(t.Context()), "Connect must not error")
+		require.ErrorIs(t, m.SubscribeToSetup(t.Context(), "feeds", channelSubscriptions("first", "second")), errDastardlyReason, "SubscribeToSetup must return the refused connection's error")
+		assert.Equal(t, []string{"first"}, channelNames(m.connectionManager[0].subscriptions.List()), "SubscribeToSetup should hold what it subscribed before the refusal")
+		assert.Len(t, m.snapshotManagedConnections(m.connectionManager[0]), 1, "SubscribeToSetup should keep the connection it dialled before the refusal")
+	})
+
 	// Each case subscribes at runtime to an optional setup whose connection failed, once its retry is due but before
 	// the connection monitor retries it
 	t.Run("reconnects a failed optional setup", func(t *testing.T) {
 		t.Parallel()
 		for _, tc := range []struct {
 			name                            string
-			runtime                         string
+			runtime                         string // The channels subscribed to at runtime, separated by spaces
 			empty, partial, refuse, offline bool
 			// overflow puts each subscription on its own connection and fails the runtime subscription's dial
 			overflow    bool
@@ -4502,6 +4543,8 @@ func TestSubscribeToSetup(t *testing.T) {
 		}{
 			{name: "runtime subscription", runtime: "runtime", held: []string{"configured", "runtime"}, connections: 1, dials: 2},
 			{name: "runtime subscription the setup generates", runtime: "configured", held: []string{"configured"}, connections: 1, dials: 2},
+			{name: "runtime subscriptions, the first of which the setup generates", runtime: "configured runtime", held: []string{"configured", "runtime"}, connections: 1, dials: 2},
+			{name: "runtime subscriptions, the last of which the setup generates", runtime: "runtime configured", held: []string{"configured", "runtime"}, connections: 1, dials: 2},
 			{name: "partly generated subscriptions", runtime: "runtime", partial: true, errs: []error{ErrSubscriptionPartial}, held: []string{"configured", "runtime"}, connections: 1, dials: 2},
 			{name: "partly generated subscriptions holding the runtime one", runtime: "configured", partial: true, errs: []error{ErrSubscriptionPartial}, held: []string{"configured"}, connections: 1, dials: 2},
 			{name: "refused runtime subscription", runtime: "runtime", refuse: true, errs: []error{errDastardlyReason}, held: []string{"configured"}, connections: 1, dials: 2},
@@ -4509,6 +4552,7 @@ func TestSubscribeToSetup(t *testing.T) {
 			{name: "failed reconnection", runtime: "runtime", offline: true, errs: []error{errDastardlyReason}, failures: 2, dials: 2},
 			{name: "partly generated subscriptions and a failed reconnection", runtime: "runtime", partial: true, offline: true, errs: []error{ErrSubscriptionPartial, errDastardlyReason}, failures: 2, dials: 2},
 			{name: "nothing generated and a failed dial for the runtime subscription", runtime: "runtime", empty: true, offline: true, errs: []error{errDastardlyReason}, failures: 2, dials: 2},
+			{name: "nothing generated for an error and a failed dial for the runtime subscription", runtime: "runtime", empty: true, partial: true, offline: true, errs: []error{ErrSubscriptionPartial, errDastardlyReason}, failures: 2, dials: 2},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
@@ -4517,19 +4561,21 @@ func TestSubscribeToSetup(t *testing.T) {
 				var accountUp, empty, partial atomic.Bool
 				var m *Manager
 				account := lifecycleTestSetup(&m, wsURL, "account", refusingDial(dial, func() bool { n := accountDials.Add(1); return !accountUp.Load() || tc.overflow && n > 2 }), func(context.Context) (subscription.List, error) {
-					switch {
-					case empty.Load():
-						return nil, nil
-					case partial.Load():
-						return subscription.List{{Channel: "configured"}}, fmt.Errorf("%w: one left out", ErrSubscriptionPartial)
+					var subs subscription.List
+					if !empty.Load() {
+						subs = channelSubscriptions("configured")
 					}
-					return subscription.List{{Channel: "configured"}}, nil
+					if partial.Load() {
+						return subs, fmt.Errorf("%w: one left out", ErrSubscriptionPartial)
+					}
+					return subs, nil
 				})
 				account.Optional = true
 				account.Subscriber = func(_ context.Context, conn Connection, subs subscription.List) error {
 					if !assert.False(t, m.m.TryLock(), "SubscribeToSetup should hold the manager's lock while it subscribes") {
 						m.m.Unlock()
 					}
+					assert.NotEmpty(t, subs, "SubscribeToSetup should call the subscriber only for subscriptions")
 					for _, s := range subs {
 						if tc.refuse && s.Channel == "runtime" {
 							return errDastardlyReason
@@ -4549,14 +4595,17 @@ func TestSubscribeToSetup(t *testing.T) {
 				empty.Store(tc.empty)
 				partial.Store(tc.partial)
 				retryDue(m, optional)
-				err := m.SubscribeToSetup(t.Context(), "account", subscription.List{{Channel: tc.runtime}})
+				runtime := channelSubscriptions(strings.Fields(tc.runtime)...)
+				given := slices.Clone(runtime)
+				err := m.SubscribeToSetup(t.Context(), "account", given)
+				assert.True(t, slices.Equal(runtime, given), "SubscribeToSetup should leave its caller's list as it was")
 				if len(tc.errs) == 0 {
 					assert.NoError(t, err, "SubscribeToSetup should not error")
 				}
 				for _, exp := range tc.errs {
 					assert.ErrorIs(t, err, exp, "SubscribeToSetup should return each failure")
 				}
-				// The connection monitor's next tick finds nothing left to retry
+				// No retry is due straight after, whether the setup connected or failed again
 				m.retryOptionalSetups(t.Context())
 				assert.Equal(t, tc.dials, accountDials.Load(), "SubscribeToSetup should dial the failed setup once more, which the connection monitor should not then dial again")
 				assert.ElementsMatch(t, tc.held, channelNames(optional.subscriptions.List()), "SubscribeToSetup should hold the setup's generated subscriptions beside the runtime ones it subscribed")
