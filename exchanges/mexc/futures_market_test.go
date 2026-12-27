@@ -56,6 +56,7 @@ func TestSetFuturesPage(t *testing.T) {
 	}{
 		{name: "no page asks for the first", sizeLimit: futuresDefaultPageSizeLimit, exp: "page_num=1"},
 		{name: "page 0 asks for the first", page: &FuturesPageRequest{}, sizeLimit: futuresDefaultPageSizeLimit, exp: "page_num=1"},
+		{name: "a page size of 1 is sent", page: &FuturesPageRequest{PageNumber: 3, PageSize: 1}, sizeLimit: futuresDefaultPageSizeLimit, exp: "page_num=3&page_size=1"},
 		{name: "a page size at the cap is sent", page: &FuturesPageRequest{PageNumber: 2, PageSize: futuresDefaultPageSizeLimit}, sizeLimit: futuresDefaultPageSizeLimit, exp: "page_num=2&page_size=100"},
 		{name: "a page size over the cap is refused", page: &FuturesPageRequest{PageSize: futuresDefaultPageSizeLimit + 1}, sizeLimit: futuresDefaultPageSizeLimit, err: errInvalidLimit},
 		{name: "a page size above 2^63 is refused", page: &FuturesPageRequest{PageSize: math.MaxUint64}, sizeLimit: futuresDealsPageSizeLimit, err: errInvalidLimit},
@@ -101,6 +102,10 @@ func TestGetFuturesServerTime(t *testing.T) {
 			_, err := ex.GetFuturesServerTime(t.Context())
 			return err
 		})
+	})
+	testFuturesRequest(t, "sent unsigned", &futuresRoute{method: http.MethodGet, path: "contract/ping", data: "1792843031176"}, func(ctx context.Context, ex *Exchange) error {
+		_, err := ex.GetFuturesServerTime(ctx)
+		return err
 	})
 
 	start := time.Now()
@@ -708,6 +713,30 @@ func TestHeldFuturesContract(t *testing.T) {
 	wg.Wait()
 }
 
+// testContractStoredMeanwhile checks that read returns a contract's details when its own request for them, the one with
+// query, is refused once another caller's has stored them
+func testContractStoredMeanwhile(t *testing.T, query string, read func(ex *Exchange, ctx context.Context, symbol string) (*FuturesContractResponse, error)) {
+	t.Helper()
+	t.Run("refused once another caller's read has stored the contract", func(t *testing.T) {
+		t.Parallel()
+		var exp *FuturesContractResponse
+		require.NoError(t, json.Unmarshal([]byte(futuresDelistedETHRoute.data), &exp), "the contract must decode")
+		venue, requests := countRequests(futuresHandler(t, futuresRoute{
+			method: http.MethodGet, path: "contract/detail/country", query: query,
+			envelope: `"success":false,"code":510,"message":"Requests are too frequent, please try again later"`,
+		}))
+		var ex *Exchange
+		ex = testExchangeFor(t, func(w http.ResponseWriter, r *http.Request) {
+			ex.storeFuturesContracts([]*FuturesContractResponse{exp})
+			venue(w, r)
+		}, liveUnavailable)
+		c, err := read(ex, t.Context(), exp.Symbol)
+		require.NoError(t, err, "the read must not error")
+		assert.Equal(t, exp, c, "the contract stored should be returned")
+		assert.EqualValues(t, 1, requests.Load(), "the contract should be asked for once")
+	})
+}
+
 func TestFuturesContract(t *testing.T) {
 	t.Parallel()
 	apiOff := wrapperLinearContract()
@@ -807,6 +836,8 @@ func TestFuturesContract(t *testing.T) {
 		}
 	})
 
+	testContractStoredMeanwhile(t, "", (*Exchange).futuresContract)
+
 	t.Run("a cancelled call", func(t *testing.T) {
 		t.Parallel()
 		ctx, cancel := context.WithCancel(t.Context())
@@ -902,6 +933,8 @@ func TestFuturesContractBySymbol(t *testing.T) {
 		})
 	}
 
+	testContractStoredMeanwhile(t, "symbol=ETH_USDT", (*Exchange).futuresContractBySymbol)
+
 	t.Run("a symbol which names no pair", func(t *testing.T) {
 		t.Parallel()
 		c, err := newUnsentTestExchange(t).futuresContractBySymbol(t.Context(), "UNLISTED")
@@ -932,6 +965,10 @@ func TestFuturesContractBySymbol(t *testing.T) {
 
 func TestGetFuturesTransferableCurrencies(t *testing.T) {
 	t.Parallel()
+	testFuturesRequest(t, "sent unsigned", &futuresRoute{method: http.MethodGet, path: "contract/support_currencies", data: `["USDT"]`}, func(ctx context.Context, ex *Exchange) error {
+		_, err := ex.GetFuturesTransferableCurrencies(ctx)
+		return err
+	})
 	result, err := e.GetFuturesTransferableCurrencies(t.Context())
 	require.NoError(t, err, "GetFuturesTransferableCurrencies must not error")
 	if !mockTests {
@@ -958,6 +995,10 @@ func TestGetFuturesOrderbook(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetFuturesOrderbook(t.Context(), currency.EMPTYPAIR, 5)
 	require.ErrorIs(t, err, currency.ErrSymbolStringEmpty, "GetFuturesOrderbook must refuse an empty pair")
+	testFuturesRequest(t, "one level", &futuresRoute{method: http.MethodGet, path: "contract/depth/BTC_USDT", query: "limit=1", data: `{"version":42904905215}`}, func(ctx context.Context, ex *Exchange) error {
+		_, err := ex.GetFuturesOrderbook(ctx, futuresTradablePair, 1)
+		return err
+	})
 
 	sent := time.Now()
 	result, err := e.GetFuturesOrderbook(t.Context(), futuresTradablePair, 5)
@@ -1124,6 +1165,10 @@ func TestGetFuturesIndexPrice(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetFuturesIndexPrice(t.Context(), currency.EMPTYPAIR)
 	require.ErrorIs(t, err, currency.ErrSymbolStringEmpty, "GetFuturesIndexPrice must refuse an empty pair")
+	testFuturesRequest(t, "sent unsigned", &futuresRoute{method: http.MethodGet, path: "contract/index_price/BTC_USDT", data: `{"symbol":"BTC_USDT"}`}, func(ctx context.Context, ex *Exchange) error {
+		_, err := ex.GetFuturesIndexPrice(ctx, futuresTradablePair)
+		return err
+	})
 
 	sent := time.Now()
 	result, err := e.GetFuturesIndexPrice(t.Context(), futuresTradablePair)
@@ -1142,6 +1187,10 @@ func TestGetFuturesFairPrice(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetFuturesFairPrice(t.Context(), currency.EMPTYPAIR)
 	require.ErrorIs(t, err, currency.ErrSymbolStringEmpty, "GetFuturesFairPrice must refuse an empty pair")
+	testFuturesRequest(t, "sent unsigned", &futuresRoute{method: http.MethodGet, path: "contract/fair_price/BTC_USDT", data: `{"symbol":"BTC_USDT"}`}, func(ctx context.Context, ex *Exchange) error {
+		_, err := ex.GetFuturesFairPrice(ctx, futuresTradablePair)
+		return err
+	})
 
 	sent := time.Now()
 	result, err := e.GetFuturesFairPrice(t.Context(), futuresTradablePair)
@@ -1560,6 +1609,11 @@ func TestGetFuturesRecentTrades(t *testing.T) {
 		assert.Equal(t, []*FuturesTradeResponse{{Time: types.Time(time.UnixMilli(1792843035866)), MatchingEngineTime: types.Time(time.UnixMilli(1792843035865))}}, result, "each time should be read from its own name")
 	})
 
+	testFuturesRequest(t, "one trade", &futuresRoute{method: http.MethodGet, path: "contract/deals/BTC_USDT", query: "limit=1", data: "[]"}, func(ctx context.Context, ex *Exchange) error {
+		_, err := ex.GetFuturesRecentTrades(ctx, futuresTradablePair, 1)
+		return err
+	})
+
 	_, err := e.GetFuturesRecentTrades(t.Context(), currency.EMPTYPAIR, 5)
 	require.ErrorIs(t, err, currency.ErrSymbolStringEmpty, "GetFuturesRecentTrades must refuse an empty pair")
 	_, err = e.GetFuturesRecentTrades(t.Context(), futuresTradablePair, futuresRecentTradesLimit+1)
@@ -1600,6 +1654,10 @@ func TestGetFuturesRecentTrades(t *testing.T) {
 
 func TestGetFuturesTickers(t *testing.T) {
 	t.Parallel()
+	testFuturesRequest(t, "sent unsigned", &futuresRoute{method: http.MethodGet, path: "contract/ticker", query: "symbol=BTC_USDT", data: `{"symbol":"BTC_USDT"}`}, func(ctx context.Context, ex *Exchange) error {
+		_, err := ex.GetFuturesTickers(ctx, futuresTradablePair)
+		return err
+	})
 	sent := time.Now()
 	result, err := e.GetFuturesTickers(t.Context(), futuresTradablePair)
 	require.NoError(t, err, "GetFuturesTickers must not error")
@@ -1705,6 +1763,10 @@ func assertLiveFuturesTicker(t *testing.T, r *FuturesTickerResponse) {
 
 func TestGetFuturesInsuranceFundBalances(t *testing.T) {
 	t.Parallel()
+	testFuturesRequest(t, "sent unsigned", &futuresRoute{method: http.MethodGet, path: "contract/risk_reverse/BTC_USDT", data: `{"symbol":"BTC_USDT"}`}, func(ctx context.Context, ex *Exchange) error {
+		_, err := ex.GetFuturesInsuranceFundBalances(ctx, futuresTradablePair)
+		return err
+	})
 	sent := time.Now()
 	result, err := e.GetFuturesInsuranceFundBalances(t.Context(), futuresTradablePair)
 	require.NoError(t, err, "GetFuturesInsuranceFundBalances must not error")

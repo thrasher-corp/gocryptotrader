@@ -1,6 +1,7 @@
 package mexc
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/rand"
@@ -84,7 +85,7 @@ func wsPushFrame(tb testing.TB, channel string, sendTime int64, body isPushBody)
 }
 
 // wsPushFrameForSymbol builds a push frame for an explicit symbol, for the cases where the symbol
-// itself is the subject of the test.
+// itself is the subject of the test. A nil body leaves the frame without one.
 func wsPushFrameForSymbol(tb testing.TB, symbol, channel string, sendTime int64, body isPushBody) []byte {
 	tb.Helper()
 	w := &mexc_proto_types.PushDataV3ApiWrapper{
@@ -117,6 +118,7 @@ func wsPushFrameForSymbol(tb testing.TB, symbol, channel string, sendTime int64,
 		w.Body = &mexc_proto_types.PushDataV3ApiWrapper_PrivateDeals{PrivateDeals: b}
 	case *mexc_proto_types.PrivateOrdersV3Api:
 		w.Body = &mexc_proto_types.PushDataV3ApiWrapper_PrivateOrders{PrivateOrders: b}
+	case nil:
 	default:
 		tb.Fatalf("unsupported body type %T", body)
 	}
@@ -1485,33 +1487,102 @@ func TestWebsocketHandleData(t *testing.T) {
 		})
 	}
 
-	// Each channel's handler reports a frame it cannot read through WebsocketHandleData
-	t.Run("a handler's error is returned", func(t *testing.T) {
-		t.Parallel()
-		for _, tc := range []struct {
-			channel string
-			body    isPushBody
-		}{
-			{"spot@" + channelBookTicker + "@BTCUSDT", &mexc_proto_types.PublicAggreBookTickerV3Api{BidPrice: "x"}},
-			{"spot@" + channelMiniTickerV3 + "@BTCUSDT@UTC+8", &mexc_proto_types.PublicMiniTickerV3Api{Symbol: wsTestSymbol, Price: "x"}},
-			{"spot@" + channelMiniTickersV3 + "@UTC+8", &mexc_proto_types.PublicMiniTickersV3Api{Items: []*mexc_proto_types.PublicMiniTickerV3Api{{Symbol: wsTestSymbol, Price: "x"}}}},
-			{"spot@" + channelAggregatedDealsV3 + "@100ms@BTCUSDT", &mexc_proto_types.PublicAggreDealsV3Api{Deals: []*mexc_proto_types.PublicAggreDealsV3ApiItem{{Price: "x", Quantity: "1"}}}},
-			{"spot@" + channelKlineV3 + "@BTCUSDT@Min15", &mexc_proto_types.PublicSpotKlineV3Api{Interval: "Min15", Volume: "x"}},
-			{"spot@" + channelLimitDepthV3 + "@BTCUSDT@5", &mexc_proto_types.PublicLimitDepthsV3Api{Asks: []*mexc_proto_types.PublicLimitDepthV3ApiItem{{Price: "x", Quantity: "1"}}}},
-			{"spot@" + channelBookTickerBatch + "@BTCUSDT", &mexc_proto_types.PublicBookTickerBatchV3Api{Items: []*mexc_proto_types.PublicBookTickerV3Api{{BidPrice: "x"}}}},
-			{"spot@" + channelAccountV3, &mexc_proto_types.PrivateAccountV3Api{VcoinName: "USDT", BalanceAmount: "x"}},
-			{"spot@" + channelPrivateDealsV3, &mexc_proto_types.PrivateDealsV3Api{Price: "x"}},
-			{"spot@" + channelPrivateOrdersAPI, &mexc_proto_types.PrivateOrdersV3Api{OrderType: 1, Status: 1, Price: "x"}},
-		} {
-			t.Run(wsChannelName(tc.channel), func(t *testing.T) {
-				t.Parallel()
-				ex := newSpotWebsocketTestExchange(t)
-				ex.SetTradeFeedStatus(true)
-				err := ex.WebsocketHandleData(t.Context(), nil, wsPushFrame(t, tc.channel, time.Now().UnixMilli(), tc.body))
-				assert.ErrorIs(t, err, strconv.ErrSyntax, "WebsocketHandleData should return the handler's error")
-			})
-		}
-	})
+	// WebsocketHandleData returns what each channel's handler reports of a frame it cannot read. MEXC sends numbers as text,
+	// so each malformed body holds text which isn't one. The numbers sent as text in the other bodies count up from 71, which
+	// their frames have nowhere else, so that each can be malformed in its place
+	triggerPrice := "78"
+	for _, tc := range []struct {
+		channel         string
+		malformed, body isPushBody
+		// pairless marks a push whose handler reads no pair, or skips one it doesn't know
+		pairless bool
+	}{
+		{
+			channel:   "spot@" + channelBookTicker + "@BTCUSDT",
+			malformed: &mexc_proto_types.PublicAggreBookTickerV3Api{BidPrice: "x"},
+			body:      &mexc_proto_types.PublicAggreBookTickerV3Api{BidPrice: "71", BidQuantity: "72", AskPrice: "73", AskQuantity: "74"},
+		},
+		{
+			channel:   "spot@" + channelMiniTickerV3 + "@BTCUSDT@UTC+8",
+			malformed: &mexc_proto_types.PublicMiniTickerV3Api{Symbol: wsTestSymbol, Price: "x"},
+			body:      &mexc_proto_types.PublicMiniTickerV3Api{Symbol: wsTestSymbol, Price: "71", High: "72", Low: "73", Volume: "74", Quantity: "75"},
+		},
+		{
+			channel: "spot@" + channelMiniTickersV3 + "@UTC+8", pairless: true,
+			malformed: &mexc_proto_types.PublicMiniTickersV3Api{Items: []*mexc_proto_types.PublicMiniTickerV3Api{{Symbol: wsTestSymbol, Price: "x"}}},
+			body:      &mexc_proto_types.PublicMiniTickersV3Api{Items: []*mexc_proto_types.PublicMiniTickerV3Api{{Symbol: wsTestSymbol, Price: "71", High: "72", Low: "73", Volume: "74", Quantity: "75"}}},
+		},
+		{
+			channel:   "spot@" + channelAggregatedDealsV3 + "@100ms@BTCUSDT",
+			malformed: &mexc_proto_types.PublicAggreDealsV3Api{Deals: []*mexc_proto_types.PublicAggreDealsV3ApiItem{{Price: "x", Quantity: "1"}}},
+			body:      &mexc_proto_types.PublicAggreDealsV3Api{Deals: []*mexc_proto_types.PublicAggreDealsV3ApiItem{{Price: "71", Quantity: "72"}}},
+		},
+		{
+			channel:   "spot@" + channelKlineV3 + "@BTCUSDT@Min15",
+			malformed: &mexc_proto_types.PublicSpotKlineV3Api{Interval: "Min15", Volume: "x"},
+			body:      &mexc_proto_types.PublicSpotKlineV3Api{Interval: "Min15", OpeningPrice: "71", ClosingPrice: "72", HighestPrice: "73", LowestPrice: "74", Volume: "75"},
+		},
+		{
+			channel:   "spot@" + channelLimitDepthV3 + "@BTCUSDT@5",
+			malformed: &mexc_proto_types.PublicLimitDepthsV3Api{Asks: []*mexc_proto_types.PublicLimitDepthV3ApiItem{{Price: "x", Quantity: "1"}}},
+			body: &mexc_proto_types.PublicLimitDepthsV3Api{
+				Bids:    []*mexc_proto_types.PublicLimitDepthV3ApiItem{{Price: "71", Quantity: "72"}},
+				Asks:    []*mexc_proto_types.PublicLimitDepthV3ApiItem{{Price: "73", Quantity: "74"}},
+				Version: "75",
+			},
+		},
+		{
+			channel:   "spot@" + channelBookTickerBatch + "@BTCUSDT",
+			malformed: &mexc_proto_types.PublicBookTickerBatchV3Api{Items: []*mexc_proto_types.PublicBookTickerV3Api{{BidPrice: "x"}}},
+			body:      &mexc_proto_types.PublicBookTickerBatchV3Api{Items: []*mexc_proto_types.PublicBookTickerV3Api{{BidPrice: "71", BidQuantity: "72", AskPrice: "73", AskQuantity: "74"}}},
+		},
+		{
+			channel: "spot@" + channelAccountV3, pairless: true,
+			malformed: &mexc_proto_types.PrivateAccountV3Api{VcoinName: "USDT", BalanceAmount: "x"},
+			body:      &mexc_proto_types.PrivateAccountV3Api{VcoinName: "USDT", BalanceAmount: "71", FrozenAmount: "72"},
+		},
+		{
+			channel:   "spot@" + channelPrivateDealsV3,
+			malformed: &mexc_proto_types.PrivateDealsV3Api{Price: "x"},
+			body:      &mexc_proto_types.PrivateDealsV3Api{Price: "71", Quantity: "72"},
+		},
+		{
+			channel:   "spot@" + channelPrivateOrdersAPI,
+			malformed: &mexc_proto_types.PrivateOrdersV3Api{OrderType: 1, Status: 1, Price: "x"},
+			body: &mexc_proto_types.PrivateOrdersV3Api{
+				OrderType: 1, Status: 1, Price: "71", AvgPrice: "72", Quantity: "73", RemainQuantity: "74", Amount: "75", CumulativeQuantity: "76", CumulativeAmount: "77", TriggerPrice: &triggerPrice,
+			},
+		},
+	} {
+		t.Run(wsChannelName(tc.channel)+" refuses what it cannot read", func(t *testing.T) {
+			t.Parallel()
+			ex := newSpotWebsocketTestExchange(t)
+			ex.SetTradeFeedStatus(true)
+			err := ex.WebsocketHandleData(t.Context(), nil, wsPushFrame(t, tc.channel, time.Now().UnixMilli(), tc.malformed))
+			assert.ErrorIs(t, err, strconv.ErrSyntax, "WebsocketHandleData should return the handler's error")
+
+			sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: testCredentialKey, Secret: testCredentialSecret})
+			frame := wsPushFrame(t, tc.channel, 1, tc.body)
+			require.NoError(t, ex.WebsocketHandleData(t.Context(), nil, frame), "WebsocketHandleData must not error on a frame it can read")
+			require.Len(t, drainData(t, ex), 1, "only the frame it can read must be relayed")
+
+			for n := 71; bytes.Contains(frame, []byte(strconv.Itoa(n))); n++ {
+				err := ex.WebsocketHandleData(t.Context(), nil, bytes.Replace(frame, []byte(strconv.Itoa(n)), []byte("7x"), 1))
+				assert.ErrorIsf(t, err, strconv.ErrSyntax, "WebsocketHandleData should refuse a frame whose %d is malformed", n)
+			}
+			assert.Empty(t, drainData(t, ex), "no malformed frame should be relayed")
+
+			empty := wsPushFrame(t, tc.channel, 1, nil)
+			require.NoError(t, ex.WebsocketHandleData(t.Context(), nil, empty), "WebsocketHandleData must not error on a frame without a body")
+			assert.Equal(t, []any{websocket.UnhandledMessageWarning{Message: string(empty) + websocket.UnhandledMessage}}, drainData(t, ex), "a frame without a body should be relayed as unhandled")
+
+			if !tc.pairless {
+				require.NoError(t, ex.setEnabledPairs(currency.NewPair(currency.ETH, currency.USDT)), "setEnabledPairs must not error")
+				assert.ErrorIs(t, ex.WebsocketHandleData(t.Context(), nil, frame), currency.ErrPairNotFound, "a push for a pair not held as available should be refused")
+				assert.Empty(t, drainData(t, ex), "a push for a pair not held as available should not be relayed")
+			}
+		})
+	}
 
 	t.Run("an undecodable frame is reported", func(t *testing.T) {
 		t.Parallel()

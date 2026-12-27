@@ -324,10 +324,10 @@ func (e *Exchange) heldFuturesContract(symbol string) *FuturesContractResponse {
 }
 
 // futuresContract returns the details last read for a contract, reading every contract's when it is not yet known, and then
-// its own if the list leaves it out
+// its own if the list leaves it out. A failed read is no error if another caller's has stored the contract meanwhile
 func (e *Exchange) futuresContract(ctx context.Context, symbol string) (*FuturesContractResponse, error) {
 	if e.heldFuturesContract(symbol) == nil {
-		if _, err := e.GetFuturesContracts(ctx, currency.EMPTYPAIR); err != nil {
+		if _, err := e.GetFuturesContracts(ctx, currency.EMPTYPAIR); err != nil && e.heldFuturesContract(symbol) == nil {
 			return nil, fmt.Errorf("error reading the details of contract %s: %w", symbol, err)
 		}
 	}
@@ -344,11 +344,12 @@ func (e *Exchange) futuresContractBySymbol(ctx context.Context, symbol string) (
 	if err != nil {
 		return nil, err
 	}
-	if _, err := e.GetFuturesContracts(ctx, pair); err != nil {
-		return nil, fmt.Errorf("error reading the details of contract %s: %w", symbol, err)
-	}
+	_, err = e.GetFuturesContracts(ctx, pair)
 	if c := e.heldFuturesContract(symbol); c != nil {
 		return c, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("error reading the details of contract %s: %w", symbol, err)
 	}
 	return nil, fmt.Errorf("%w: %s", errContractNotFound, symbol)
 }

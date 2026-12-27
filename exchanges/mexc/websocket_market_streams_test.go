@@ -90,8 +90,23 @@ func TestWebsocketHandleAggregatedDeals(t *testing.T) {
 			pushed := wsPushFrame(t, "spot@"+channelAggregatedDealsV3+"@100ms@BTCUSDT", 1736409765052, &mexc_proto_types.PublicAggreDealsV3Api{Deals: tc.deals})
 			assert.ErrorIs(t, ex.WebsocketHandleData(t.Context(), nil, pushed), strconv.ErrSyntax, "a malformed deal should be refused while only saving is on")
 			assert.Empty(t, drainData(t, ex), "nothing should be relayed while the trade feed is off")
+
+			ex.SetSaveTradeDataStatus(false)
+			assert.NoError(t, ex.WebsocketHandleData(t.Context(), nil, pushed), "a malformed deal should go unread while neither setting wants it")
 		})
 	}
+
+	t.Run("hands the deals over to be saved", func(t *testing.T) {
+		t.Parallel()
+		ex := newSpotWebsocketTestExchange(t)
+		ex.SetSaveTradeDataStatus(true)
+		ex.SetTradeFeedStatus(false)
+		// AddTradesToBuffer refuses a trade whose amount is 0, so its error shows the deal was handed over, and the buffer,
+		// which the package's tests share, stays as it was
+		pushed := wsPushFrame(t, "spot@"+channelAggregatedDealsV3+"@100ms@BTCUSDT", 1736409765052,
+			&mexc_proto_types.PublicAggreDealsV3Api{Deals: []*mexc_proto_types.PublicAggreDealsV3ApiItem{{Price: "93220.00", Quantity: "0", TradeType: 1, Time: 1736409765051}}})
+		assert.ErrorContains(t, ex.WebsocketHandleData(t.Context(), nil, pushed), "received invalid trade data", "the deal should be handed over to be saved")
+	})
 }
 
 func TestWebsocketHandleKline(t *testing.T) {

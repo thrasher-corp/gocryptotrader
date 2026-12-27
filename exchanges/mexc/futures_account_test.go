@@ -180,6 +180,19 @@ func TestGetFuturesAssetTransferRecords(t *testing.T) {
 		assert.Equal(t, exp, result, "GetFuturesAssetTransferRecords should decode the page past the last")
 	})
 
+	for name, tc := range map[string]struct {
+		req   *FuturesTransferRecordsRequest
+		query string
+	}{
+		"a state alone": {&FuturesTransferRecordsRequest{State: "SUCCESS"}, "page_num=1&state=SUCCESS"},
+		"a type alone":  {&FuturesTransferRecordsRequest{Type: "OUT"}, "page_num=1&type=OUT"},
+	} {
+		testFuturesRequest(t, name, &futuresRoute{method: http.MethodGet, path: "private/account/transfer_record", query: tc.query, data: `{"resultList":[]}`}, func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.GetFuturesAssetTransferRecords(ctx, tc.req)
+			return err
+		})
+	}
+
 	ex := testExchangeFor(t, futuresHandler(t, futuresRoute{
 		method: http.MethodGet,
 		path:   "private/account/transfer_record",
@@ -354,9 +367,10 @@ func TestFuturesDiscountTiersUnmarshalJSON(t *testing.T) {
 	} {
 		t.Run(input, func(t *testing.T) {
 			t.Parallel()
-			var tiers FuturesDiscountTiers
-			require.NoErrorf(t, json.Unmarshal([]byte(input), &tiers), "Unmarshal must not error for %s", input)
-			assert.Equalf(t, exp, tiers, "%s should decode exactly", input)
+			for _, tiers := range []FuturesDiscountTiers{nil, {{Level: 1, Discount: 0.8}}} {
+				require.NoErrorf(t, json.Unmarshal([]byte(input), &tiers), "Unmarshal must not error for %s", input)
+				assert.Equalf(t, exp, tiers, "%s should decode exactly, in place of any bands held", input)
+			}
 		})
 	}
 	var tiers FuturesDiscountTiers
@@ -442,6 +456,10 @@ func TestGetFuturesFeeDeductionDetails(t *testing.T) {
 	}
 	assert.Equal(t, exp, result, "GetFuturesFeeDeductionDetails should decode every deal")
 
+	testFuturesRequest(t, "one deal", &futuresRoute{method: http.MethodGet, path: "private/order/fee_details", query: "ids=54236193&page_num=1&symbol=BTC_USDT", data: "[]"}, func(ctx context.Context, ex *Exchange) error {
+		_, err := ex.GetFuturesFeeDeductionDetails(ctx, &FuturesFeeDeductionDetailsRequest{Symbol: futuresTradablePair, DealIDs: []string{"54236193"}})
+		return err
+	})
 	t.Run("20 deals sent, 21 refused", func(t *testing.T) {
 		t.Parallel()
 		deals := make([]string, 21)
@@ -554,6 +572,9 @@ func TestGetFuturesHistoricalPositions(t *testing.T) {
 		_, err := ex.GetFuturesHistoricalPositions(ctx, &FuturesPositionsRequest{StartTime: start, EndTime: end})
 		return err
 	})
+	testFuturesFilters(t, (*Exchange).GetFuturesHistoricalPositions,
+		&FuturesPositionsRequest{Symbol: futuresTradablePair, PositionType: FuturesPositionTypeShort, StartTime: requestFieldsStart, EndTime: requestFieldsEnd, PageNumber: 3, PageSize: 10},
+		"private/position/list/history_positions", "end_time=1793577600456&page_num=3&page_size=10&position_type=2&start_time=1793491200123&symbol=BTC_USDT")
 
 	ex := testExchangeFor(t, futuresHandler(t, futuresRoute{
 		method: http.MethodGet,
@@ -630,6 +651,10 @@ func TestGetFuturesOpenPositions(t *testing.T) {
 		NewOpenAveragePrice: 8, NewCloseAveragePrice: 9, LowSaveTotalFee: 10, DeductFeeList: []FuturesDeductFee{{Currency: currency.USDT, DeductFee: 11, ConvertSettleFee: 12}},
 		FeeRates: &FuturesFeeRange{Min: 13},
 	}})
+	testFuturesRequest(t, "a position of a contract", &futuresRoute{method: http.MethodGet, path: "private/position/open_positions", query: "positionId=1109973831&symbol=BTC_USDT", data: "[]"}, func(ctx context.Context, ex *Exchange) error {
+		_, err := ex.GetFuturesOpenPositions(ctx, futuresTradablePair, "1109973831")
+		return err
+	})
 	ex := testExchangeFor(t, futuresHandler(t, futuresRoute{
 		method: http.MethodGet,
 		path:   "private/position/open_positions",
@@ -946,17 +971,17 @@ func TestChangeFuturesPositionMargin(t *testing.T) {
 	require.ErrorIs(t, e.ChangeFuturesPositionMargin(t.Context(), nil), common.ErrNilPointer, "ChangeFuturesPositionMargin must refuse a nil request")
 	require.ErrorIs(t, e.ChangeFuturesPositionMargin(t.Context(), &FuturesChangeMarginRequest{Amount: 1, Type: FuturesMarginAdd}), errPositionIDRequired, "ChangeFuturesPositionMargin must refuse a request without a position ID")
 	require.ErrorIs(t, e.ChangeFuturesPositionMargin(t.Context(), &FuturesChangeMarginRequest{PositionID: 1, Type: FuturesMarginAdd}), limits.ErrAmountBelowMin, "ChangeFuturesPositionMargin must refuse a request without an amount")
+	t.Run("negative amount", func(t *testing.T) {
+		t.Parallel()
+		assert.ErrorIs(t, newUnsentTestExchange(t).ChangeFuturesPositionMargin(t.Context(), &FuturesChangeMarginRequest{PositionID: 1, Amount: -1, Type: FuturesMarginAdd}), limits.ErrAmountBelowMin, "ChangeFuturesPositionMargin should refuse a negative amount")
+	})
 	require.ErrorIs(t, e.ChangeFuturesPositionMargin(t.Context(), &FuturesChangeMarginRequest{PositionID: 1, Amount: 1, Type: "add"}), errInvalidMarginChangeType, "ChangeFuturesPositionMargin must refuse a change type other than ADD or SUB")
 
-	handler, requests := countRequests(futuresHandler(t, futuresRoute{
-		method: http.MethodPost,
-		path:   "private/position/change_margin",
-		body:   `{"positionId":1109973831,"amount":1.5,"type":"SUB"}`,
-	}))
-	ex := testExchangeFor(t, handler, liveUnavailable)
-	require.NoError(t, ex.ChangeFuturesPositionMargin(t.Context(), &FuturesChangeMarginRequest{PositionID: 1109973831, Amount: 1.5, Type: FuturesMarginSubtract}),
-		"ChangeFuturesPositionMargin must not error")
-	assert.EqualValues(t, 1, requests.Load(), "ChangeFuturesPositionMargin should send one request")
+	testFuturesRequest(t, "a reduction", &futuresRoute{
+		method: http.MethodPost, path: "private/position/change_margin", body: `{"positionId":1109973831,"amount":1.5,"type":"SUB"}`,
+	}, func(ctx context.Context, ex *Exchange) error {
+		return ex.ChangeFuturesPositionMargin(ctx, &FuturesChangeMarginRequest{PositionID: 1109973831, Amount: 1.5, Type: FuturesMarginSubtract})
+	})
 }
 
 func TestSetFuturesAutoAddMargin(t *testing.T) {
@@ -1271,29 +1296,20 @@ func TestChangeFuturesLeverage(t *testing.T) {
 		})
 	}
 
-	handler, requests := countRequests(futuresHandler(t, futuresRoute{
-		method: http.MethodPost,
-		path:   "private/position/change_leverage",
-		body:   `{"leverage":20,"openType":2,"symbol":"BTC_USDT","positionType":2}`,
-	}))
-	ex := testExchangeFor(t, handler, liveUnavailable)
-	require.NoError(t, ex.ChangeFuturesLeverage(t.Context(), &FuturesChangeLeverageRequest{
-		Leverage:     20,
-		OpenType:     FuturesOpenTypeCross,
-		Symbol:       "BTC_USDT",
-		PositionType: FuturesPositionTypeShort,
-	}), "ChangeFuturesLeverage must not error for a position side")
-	assert.EqualValues(t, 1, requests.Load(), "ChangeFuturesLeverage should send one request")
-
-	handler, requests = countRequests(futuresHandler(t, futuresRoute{
-		method: http.MethodPost,
-		path:   "private/position/change_leverage",
-		body:   `{"positionId":1109973831,"leverage":5}`,
-	}))
-	ex = testExchangeFor(t, handler, liveUnavailable)
-	require.NoError(t, ex.ChangeFuturesLeverage(t.Context(), &FuturesChangeLeverageRequest{PositionID: 1109973831, Leverage: 5}),
-		"ChangeFuturesLeverage must not error for an open position")
-	assert.EqualValues(t, 1, requests.Load(), "ChangeFuturesLeverage should send one request")
+	for name, tc := range map[string]struct {
+		req  *FuturesChangeLeverageRequest
+		body string
+	}{
+		"a position side": {
+			&FuturesChangeLeverageRequest{Leverage: 20, OpenType: FuturesOpenTypeCross, Symbol: "BTC_USDT", PositionType: FuturesPositionTypeShort},
+			`{"leverage":20,"openType":2,"symbol":"BTC_USDT","positionType":2}`,
+		},
+		"an open position": {&FuturesChangeLeverageRequest{PositionID: 1109973831, Leverage: 5}, `{"positionId":1109973831,"leverage":5}`},
+	} {
+		testFuturesRequest(t, name, &futuresRoute{method: http.MethodPost, path: "private/position/change_leverage", body: tc.body}, func(ctx context.Context, ex *Exchange) error {
+			return ex.ChangeFuturesLeverage(ctx, tc.req)
+		})
+	}
 }
 
 func TestGetFuturesPositionMode(t *testing.T) {
@@ -1424,14 +1440,6 @@ func TestChangeFuturesPositionMode(t *testing.T) {
 		})
 	})
 
-	t.Run("to one-way", func(t *testing.T) {
-		t.Parallel()
-		handler, requests := countRequests(futuresHandler(t, futuresRoute{method: http.MethodPost, path: "private/position/change_position_mode", body: `{"positionMode":2}`}))
-		ex := testExchangeFor(t, handler, liveUnavailable)
-		require.NoError(t, ex.ChangeFuturesPositionMode(t.Context(), FuturesPositionModeOneWay), "ChangeFuturesPositionMode must not error")
-		assert.EqualValues(t, 1, requests.Load(), "the change to the one-way mode should be sent once")
-	})
-
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
 		ex := liveExchange(t, liveManipulatesOrders)
@@ -1442,14 +1450,17 @@ func TestChangeFuturesPositionMode(t *testing.T) {
 	})
 	require.ErrorIs(t, e.ChangeFuturesPositionMode(t.Context(), 0), errInvalidPositionMode, "ChangeFuturesPositionMode must refuse an unknown position mode")
 
-	handler, requests := countRequests(futuresHandler(t, futuresRoute{
-		method: http.MethodPost,
-		path:   "private/position/change_position_mode",
-		body:   `{"positionMode":1}`,
-	}))
-	ex := testExchangeFor(t, handler, liveUnavailable)
-	require.NoError(t, ex.ChangeFuturesPositionMode(t.Context(), FuturesPositionModeHedge), "ChangeFuturesPositionMode must not error")
-	assert.EqualValues(t, 1, requests.Load(), "ChangeFuturesPositionMode should send one request")
+	for name, tc := range map[string]struct {
+		mode uint8
+		body string
+	}{
+		"to hedge":   {FuturesPositionModeHedge, `{"positionMode":1}`},
+		"to one-way": {FuturesPositionModeOneWay, `{"positionMode":2}`},
+	} {
+		testFuturesRequest(t, name, &futuresRoute{method: http.MethodPost, path: "private/position/change_position_mode", body: tc.body}, func(ctx context.Context, ex *Exchange) error {
+			return ex.ChangeFuturesPositionMode(ctx, tc.mode)
+		})
+	}
 }
 
 func TestChangeFuturesMultiAssetMode(t *testing.T) {
@@ -1703,15 +1714,11 @@ func TestUpdateFuturesSelfTradePreventionGroup(t *testing.T) {
 	})
 	require.ErrorIs(t, e.UpdateFuturesSelfTradePreventionGroup(t.Context(), &FuturesSelfTradePreventionGroupRequest{ConfigName: "stp"}), errUIDRequired, "UpdateFuturesSelfTradePreventionGroup must refuse a group without members")
 
-	handler, requests := countRequests(futuresHandler(t, futuresRoute{
-		method: http.MethodPost,
-		path:   "private/market_maker/self_trade/blacklist/update",
-		body:   `{"configName":"stpconfi001","blacklist":[45359845]}`,
-	}))
-	ex := testExchangeFor(t, handler, liveUnavailable)
-	require.NoError(t, ex.UpdateFuturesSelfTradePreventionGroup(t.Context(), &FuturesSelfTradePreventionGroupRequest{ConfigName: "stpconfi001", Blacklist: []uint64{45359845}}),
-		"UpdateFuturesSelfTradePreventionGroup must not error")
-	assert.EqualValues(t, 1, requests.Load(), "UpdateFuturesSelfTradePreventionGroup should send one request")
+	testFuturesRequest(t, "one member", &futuresRoute{
+		method: http.MethodPost, path: "private/market_maker/self_trade/blacklist/update", body: `{"configName":"stpconfi001","blacklist":[45359845]}`,
+	}, func(ctx context.Context, ex *Exchange) error {
+		return ex.UpdateFuturesSelfTradePreventionGroup(ctx, &FuturesSelfTradePreventionGroupRequest{ConfigName: "stpconfi001", Blacklist: []uint64{45359845}})
+	})
 }
 
 func TestDeleteFuturesSelfTradePreventionGroup(t *testing.T) {
@@ -1732,14 +1739,11 @@ func TestDeleteFuturesSelfTradePreventionGroup(t *testing.T) {
 	})
 	require.ErrorIs(t, e.DeleteFuturesSelfTradePreventionGroup(t.Context(), ""), errSelfTradePreventionGroupNameRequired, "DeleteFuturesSelfTradePreventionGroup must refuse an empty group name")
 
-	handler, requests := countRequests(futuresHandler(t, futuresRoute{
-		method: http.MethodPost,
-		path:   "private/market_maker/self_trade/blacklist/delete",
-		body:   `{"configName":"stpconfi001"}`,
-	}))
-	ex := testExchangeFor(t, handler, liveUnavailable)
-	require.NoError(t, ex.DeleteFuturesSelfTradePreventionGroup(t.Context(), "stpconfi001"), "DeleteFuturesSelfTradePreventionGroup must not error")
-	assert.EqualValues(t, 1, requests.Load(), "DeleteFuturesSelfTradePreventionGroup should send one request")
+	testFuturesRequest(t, "a named group", &futuresRoute{
+		method: http.MethodPost, path: "private/market_maker/self_trade/blacklist/delete", body: `{"configName":"stpconfi001"}`,
+	}, func(ctx context.Context, ex *Exchange) error {
+		return ex.DeleteFuturesSelfTradePreventionGroup(ctx, "stpconfi001")
+	})
 }
 
 func TestValidateSelfTradePreventionGroup(t *testing.T) {

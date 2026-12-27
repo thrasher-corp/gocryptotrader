@@ -344,6 +344,7 @@ func TestSendFuturesHTTPRequest(t *testing.T) {
 				if method == http.MethodPost {
 					signed = string(sent)
 					assert.JSONEq(t, `{"a":"x y","b":2}`, signed, "a POST should carry its parameters as a JSON body")
+					assert.Equal(t, "application/json", r.Header.Get("Content-Type"), "a POST should declare its body as JSON")
 				} else {
 					const sorted = "a=x%20y&z=1%2C2"
 					assert.Equal(t, sorted, signed, "the query should be sorted, with a space encoded as the venue signs it")
@@ -808,11 +809,12 @@ func TestSendHTTPRequest(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
-				var gotMethod, gotPath, gotAPIKey, gotQuery, gotBody string
+				var gotMethod, gotPath, gotAPIKey, gotContentType, gotQuery, gotBody string
 				e := newSignedTestExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					gotMethod = r.Method
 					gotPath = r.URL.Path
 					gotAPIKey = r.Header.Get("X-MEXC-APIKEY")
+					gotContentType = r.Header.Get("Content-Type")
 					gotQuery = r.URL.RawQuery
 					body, err := io.ReadAll(r.Body)
 					assert.NoError(t, err, "reading the request body should not error")
@@ -823,6 +825,7 @@ func TestSendHTTPRequest(t *testing.T) {
 				assert.Equal(t, tc.method, gotMethod, "request method should match the documented endpoint")
 				assert.Equal(t, "/api/v3"+tc.path, gotPath, "request path should be the documented endpoint under /api/v3")
 				assert.Equal(t, testCredentialKey, gotAPIKey, "X-MEXC-APIKEY header should carry the API key")
+				assert.Equal(t, "application/json", gotContentType, "Content-Type header should be the one MEXC documents")
 				signed, signature, found := strings.Cut(gotQuery, "&signature=")
 				require.True(t, found, "the signature must follow the other query parameters")
 				mac, err := crypto.GetHMAC(crypto.HashSHA256, []byte(signed+gotBody), []byte(testCredentialSecret))
@@ -1427,6 +1430,18 @@ func countRequests(handler http.HandlerFunc) (http.HandlerFunc, *atomic.Int32) {
 	}, requests
 }
 
+// countPosts is countRequests for the POSTs alone, for a test of a call which reads before it sends one
+func countPosts(handler http.HandlerFunc) (http.HandlerFunc, *atomic.Int32) {
+	posted, posts := countRequests(handler)
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			posted(w, r)
+			return
+		}
+		handler(w, r)
+	}, posts
+}
+
 // assertFuturesRefusalReturned checks call, sending one request to a futures venue that refuses it, returns the refusal
 // with its code and message
 func assertFuturesRefusalReturned(t *testing.T, call func(*Exchange) error) {
@@ -1964,6 +1979,8 @@ func futuresHandler(t *testing.T, routes ...futuresRoute) http.HandlerFunc {
 			assert.NoError(t, err, "GetHMAC should not error")
 			assert.Equalf(t, "test-key", r.Header.Get("ApiKey"), "%s should carry the API key", routes[i].path)
 			assert.Equalf(t, hex.EncodeToString(mac), r.Header.Get("Signature"), "%s should be signed over the key, the request time and its parameters", routes[i].path)
+		} else {
+			assert.Emptyf(t, r.Header.Get("ApiKey"), "%s is public, so it should be sent without the API key", routes[i].path)
 		}
 		envelope := `"success":true,"code":0`
 		if routes[i].envelope != "" {
@@ -2292,12 +2309,20 @@ func testReplyNames[T any](t *testing.T, reply string, exp T) {
 // testFuturesFilters checks call sends every filter of req, a list request, in the query given
 func testFuturesFilters[R, T any](t *testing.T, call func(*Exchange, context.Context, *R) ([]*T, error), req *R, path, query string) {
 	t.Helper()
-	t.Run("every filter", func(t *testing.T) {
+	testFuturesRequest(t, "every filter", &futuresRoute{method: http.MethodGet, path: path, query: query, data: "[]"}, func(ctx context.Context, ex *Exchange) error {
+		_, err := call(ex, ctx, req)
+		return err
+	})
+}
+
+// testFuturesRequest checks that call sends the futures venue the request of route once and is answered
+func testFuturesRequest(t *testing.T, name string, route *futuresRoute, call func(context.Context, *Exchange) error) {
+	t.Helper()
+	t.Run(name, func(t *testing.T) {
 		t.Parallel()
-		handler, requests := countRequests(futuresHandler(t, futuresRoute{method: http.MethodGet, path: path, query: query, data: "[]"}))
+		handler, requests := countRequests(futuresHandler(t, *route))
 		ex := testExchangeFor(t, handler, liveUnavailable)
-		_, err := call(ex, t.Context(), req)
-		require.NoError(t, err, "the request must be answered")
+		require.NoError(t, call(t.Context(), ex), "the request must be answered")
 		assert.EqualValues(t, 1, requests.Load(), "the request should be sent once")
 	})
 }

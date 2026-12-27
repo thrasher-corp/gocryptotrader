@@ -318,7 +318,12 @@ func (e *Exchange) FetchTradablePairs(ctx context.Context, a asset.Item) (curren
 // futures is disabled
 func (e *Exchange) UpdateTradablePairs(ctx context.Context) error {
 	for _, a := range e.GetAssetTypes(false) {
-		pairs, err := e.FetchTradablePairs(ctx, a)
+		fetchCtx := ctx
+		if e.CurrencyPairs.IsAssetEnabled(a) != nil {
+			// Not retried, so that an API which doesn't answer holds up the enabled assets for one request, not four
+			fetchCtx = request.WithRetryNotAllowed(ctx)
+		}
+		pairs, err := e.FetchTradablePairs(fetchCtx, a)
 		if err == nil {
 			err = e.UpdatePairs(pairs, a, false)
 		}
@@ -988,6 +993,13 @@ func (e *Exchange) SubmitOrder(ctx context.Context, s *order.Submit) (*order.Sub
 	if err != nil {
 		return nil, err
 	}
+	// Checked before the settings, so that an order which can't be placed here, such as OCO or good-till-time, is refused
+	// for that and not for a setting it needs. Both assets take the same types and times in force, but spot's own mapping
+	// would pass a stop-limit on to NewOrder
+	futuresOrderType, err := futuresOrderTypeFromOrderTypeAndTimeInForce(s.Type, s.TimeInForce)
+	if err != nil {
+		return nil, err
+	}
 	if s.RiskManagementModes != (order.RiskManagementModes{}) {
 		return nil, fmt.Errorf("%w on a %s order", errRiskManagementUnsupported, s.AssetType)
 	}
@@ -1093,28 +1105,24 @@ func (e *Exchange) SubmitOrder(ctx context.Context, s *order.Submit) (*order.Sub
 		}
 		return resp, nil
 	case asset.Futures:
-		return e.submitFuturesOrder(ctx, s)
+		return e.submitFuturesOrder(ctx, s, futuresOrderType)
 	default:
 		return nil, fmt.Errorf("%w: %v", asset.ErrNotSupported, s.AssetType)
 	}
 }
 
-// submitFuturesOrder places a futures order sized in contracts. An order without a margin type is isolated, and an
-// isolated order opening a position without leverage takes the account's leverage for that side, since the venue
-// needs one and order submissions through RPC carry none. A reducing order names the position it closes, when one is
-// open, and takes that position's margin mode, not the isolated default, when it names none. Every order carries the
-// account's position mode, read before it is sent, since the venue takes an order without one as hedge mode and
-// refuses one whose mode differs from the account's; on an account in one-way mode a reducing order is also sent
-// reduce-only, so that it can't open a position
-func (e *Exchange) submitFuturesOrder(ctx context.Context, s *order.Submit) (*order.SubmitResponse, error) {
+// submitFuturesOrder places a futures order of the venue's orderType, sized in contracts. An order without a margin
+// type is isolated, and an isolated order opening a position without leverage takes the account's leverage for that
+// side, since the venue needs one and order submissions through RPC carry none. A reducing order names the position
+// it closes, when one is open, and takes that position's margin mode, not the isolated default, when it names none.
+// Every order carries the account's position mode, read before it is sent, since the venue takes an order without
+// one as hedge mode and refuses one whose mode differs from the account's; on an account in one-way mode a reducing
+// order is also sent reduce-only, so that it can't open a position
+func (e *Exchange) submitFuturesOrder(ctx context.Context, s *order.Submit, orderType uint8) (*order.SubmitResponse, error) {
 	if s.QuoteAmount != 0 {
 		return nil, fmt.Errorf("%w: futures orders are sized in contracts by Amount", order.ErrAmountIsInvalid)
 	}
 	side, err := futuresOrderSide(s.Side, s.ReduceOnly)
-	if err != nil {
-		return nil, err
-	}
-	orderType, err := futuresOrderTypeFromOrderTypeAndTimeInForce(s.Type, s.TimeInForce)
 	if err != nil {
 		return nil, err
 	}
@@ -1313,12 +1321,12 @@ func (e *Exchange) cancelFuturesOrder(ctx context.Context, ord *order.Cancel) er
 		if err != nil {
 			return err
 		}
-		// One order is named, so the outcome returned is that order's
-		i := slices.IndexFunc(results, func(r *FuturesCancelOrderResponse) bool { return r != nil })
-		switch {
-		case i == -1:
+		results = slices.DeleteFunc(results, func(r *FuturesCancelOrderResponse) bool { return r == nil })
+		if len(results) == 0 {
 			return fmt.Errorf("%w: client order %s", errCancelOutcomeMissing, ord.ClientOrderID)
-		case results[i].ErrorCode != 0:
+		}
+		// One order is named, but MEXC's page gives such a reply several outcomes, so a refusal among them is returned
+		if i := slices.IndexFunc(results, func(r *FuturesCancelOrderResponse) bool { return r.ErrorCode != 0 }); i != -1 {
 			return fmt.Errorf("%w: client order %s: code %d: %s", errFuturesRequestFailed, ord.ClientOrderID, results[i].ErrorCode, results[i].ErrorMessage)
 		}
 		return nil
@@ -1724,7 +1732,9 @@ func (e *Exchange) GetOrderInfo(ctx context.Context, orderID string, pair curren
 				detail.Trades = futuresTradeHistory(e.Name, deals)
 			}
 		}
-		return &detail, nil
+		details := []order.Detail{detail}
+		e.completeFuturesOrderCosts(details)
+		return &details[0], nil
 	default:
 		return nil, fmt.Errorf("%w: asset type: %v", order.ErrAssetNotSet, assetType)
 	}
@@ -3447,11 +3457,14 @@ func futuresEntryFor[T any](entries []*T, symbol string, symbolOf func(*T) strin
 }
 
 // readFuturesContractsFor reads the details of every contract the venue lists, in one request, if a contract behind
-// tickers isn't held
+// tickers isn't held. A failed read is no error if another caller's has stored them all meanwhile
 func (e *Exchange) readFuturesContractsFor(ctx context.Context, tickers []*FuturesTickerResponse) error {
-	if !slices.ContainsFunc(tickers, func(t *FuturesTickerResponse) bool { return t != nil && e.heldFuturesContract(t.Symbol) == nil }) {
+	missing := func(t *FuturesTickerResponse) bool { return t != nil && e.heldFuturesContract(t.Symbol) == nil }
+	if !slices.ContainsFunc(tickers, missing) {
 		return nil
 	}
-	_, err := e.GetFuturesContracts(ctx, currency.EMPTYPAIR)
-	return err
+	if _, err := e.GetFuturesContracts(ctx, currency.EMPTYPAIR); err != nil && slices.ContainsFunc(tickers, missing) {
+		return err
+	}
+	return nil
 }

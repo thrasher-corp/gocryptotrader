@@ -523,6 +523,11 @@ func TestProcessFuturesOrderbook(t *testing.T) {
 			err:   strconv.ErrSyntax,
 			field: "DepthInfo.asks.vol",
 		},
+		{
+			name: "a contract not held as an available pair",
+			edit: func(w *futurespb.ContractWrapper) { w.Symbol = "ETH_USDT" },
+			err:  currency.ErrPairNotFound,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -644,6 +649,14 @@ func TestProcessFuturesAsset(t *testing.T) {
 	err := ex.WebsocketFuturesHandleData(t.Context(), nil, []byte(strings.Replace(futuresAssetFrame, `"currency":"USDT"`, `"currency":""`, 1)))
 	assert.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "a balance without a currency should be refused")
 
+	t.Run("no account to store it for", func(t *testing.T) {
+		t.Parallel()
+		ex := newFuturesWebsocketTestExchange(t)
+		subscribeFuturesPrivate(t, ex, subscription.MyAccountChannel)
+		assert.ErrorIs(t, ex.WebsocketFuturesHandleData(t.Context(), nil, []byte(futuresAssetFrame)), exchange.ErrAuthenticationSupportNotEnabled, "the balance should be refused")
+		requireNothingRelayed(t, ex)
+	})
+
 	first := &accounts.Credentials{Key: "first-key", Secret: "first-secret", SubAccount: "first-sub"}
 	second := &accounts.Credentials{Key: "second-key", Secret: "second-secret"}
 	storedFor := func(t *testing.T, ex *Exchange, creds *accounts.Credentials) float64 {
@@ -655,6 +668,21 @@ func TestProcessFuturesAsset(t *testing.T) {
 		require.NoError(t, err, "CurrencyBalances must not error")
 		return balances[currency.USDT].Total
 	}
+	t.Run("a push keeps the debt read over REST", func(t *testing.T) {
+		t.Parallel()
+		ex := newFuturesWebsocketTestExchange(t)
+		sharedtestvalues.SetTestCredentials(ex, second)
+		subscribeFuturesPrivate(t, ex, subscription.MyAccountChannel)
+		owed := accounts.NewSubAccount(asset.Futures, "")
+		owed.Balances.Set(currency.USDT, accounts.Balance{Total: 10, Free: 10, Borrowed: 2})
+		ctx := accounts.DeployCredentialsToContext(t.Context(), second)
+		require.NoError(t, ex.Accounts.Save(ctx, accounts.SubAccounts{owed}, true), "Save must not error")
+		require.NoError(t, ex.WebsocketFuturesHandleData(ctx, nil, []byte(futuresAssetFrame)), "WebsocketFuturesHandleData must not error")
+		balances, err := ex.Accounts.CurrencyBalances(second, asset.Futures)
+		require.NoError(t, err, "CurrencyBalances must not error")
+		assert.Equal(t, 15000.0, balances[currency.USDT].Total, "the pushed total should be stored")
+		assert.Equal(t, 2.0, balances[currency.USDT].Borrowed, "the debt, which a push leaves out, should be kept")
+	})
 	t.Run("pushed ahead of the login's reply", func(t *testing.T) {
 		t.Parallel()
 		synctest.Test(t, func(t *testing.T) {
@@ -716,6 +744,18 @@ func TestProcessFuturesTrades(t *testing.T) {
 		field   string
 	}{
 		{name: "trade feed and saving off", pushHex: futuresDealPush, feedOff: true},
+		{
+			name:    "a trade nothing wants, of a contract not held as an available pair",
+			pushHex: futuresDealPush,
+			edit:    func(w *futurespb.ContractWrapper) { w.Symbol = "ETH_USDT" },
+			feedOff: true,
+		},
+		{
+			name:    "a contract not held as an available pair",
+			pushHex: futuresDealPush,
+			edit:    func(w *futurespb.ContractWrapper) { w.Symbol = "ETH_USDT" },
+			err:     currency.ErrPairNotFound,
+		},
 		{name: "a trade pushed with merging off", pushHex: futuresDealPush, exp: []trade.Data{unmerged}},
 		{name: "a merged trade, which has no trade ID", pushHex: futuresMergedDealPush, exp: []trade.Data{merged}},
 		{
@@ -788,7 +828,9 @@ func TestProcessFuturesTrades(t *testing.T) {
 			err := ex.WebsocketFuturesHandleData(t.Context(), nil, push)
 			if tc.err != nil {
 				require.ErrorIs(t, err, tc.err, "WebsocketFuturesHandleData must refuse the push")
-				assert.ErrorContains(t, err, "futures push field "+tc.field+":", "the refusal should name the field")
+				if tc.field != "" {
+					assert.ErrorContains(t, err, "futures push field "+tc.field+":", "the refusal should name the field")
+				}
 				requireNothingRelayed(t, ex)
 				return
 			}
@@ -966,6 +1008,18 @@ func TestProcessFuturesFill(t *testing.T) {
 		Amount:        10,
 	}}
 	assert.Equal(t, exp, fills, "the fill should be relayed")
+
+	// futuresFillFrame gives the counterparty the fill's own number
+	t.Run("a counterparty numbered apart from the fill", func(t *testing.T) {
+		t.Parallel()
+		ex := newFuturesWebsocketTestExchange(t)
+		subscribeFuturesPrivate(t, ex, subscription.MyTradesChannel)
+		push := strings.Replace(futuresFillFrame, `"opponentUid":987654321`, `"opponentUid":123987654`, 1)
+		require.NoError(t, ex.WebsocketFuturesHandleData(t.Context(), nil, []byte(push)), "WebsocketFuturesHandleData must not error")
+		want := slices.Clone(exp)
+		want[0].Exchange = ex.Name
+		assert.Equal(t, want, relayed(t, ex), "the fill should be relayed under its own number")
+	})
 }
 
 func TestProcessFuturesPosition(t *testing.T) {

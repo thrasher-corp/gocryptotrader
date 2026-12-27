@@ -689,21 +689,41 @@ func TestCreateBatchOrder(t *testing.T) {
 
 	// A rejected entry carries code and msg in place of the order fields and must not pass for a placed order, while a
 	// placed entry echoes the caller's ID as newClientOrderId
-	t.Run("partial rejection", func(t *testing.T) {
-		t.Parallel()
-		e := newSignedTestExchange(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			_, _ = w.Write([]byte(`[{"symbol":"BTCUSDT","orderId":"ok1","newClientOrderId":"101","price":"20000","origQty":"1","type":"LIMIT","side":"BUY","status":"NEW"},{"newClientOrderId":"rej1","code":30002,"msg":"oversold"}]`))
-		}))
-		args := []BatchOrderCreationRequest{
-			{Symbol: currency.NewBTCUSDT(), Side: order.Buy.String(), OrderType: "LIMIT", Quantity: 1, Price: 20000, NewClientOrderID: "101"},
-			{Symbol: currency.NewBTCUSDT(), Side: order.Sell.String(), OrderType: "LIMIT", Quantity: 1, Price: 21000},
-		}
-		orders, err := e.CreateBatchOrder(t.Context(), args)
-		require.ErrorIs(t, err, errBatchOrderRejected, "a rejected batch entry must surface as an error")
-		assert.EqualError(t, err, errBatchOrderRejected.Error()+`: order "rej1" (code 30002): oversold`, "the rejection should carry its order, code and message")
-		exp := []*OrderDetail{{Symbol: "BTCUSDT", OrderID: "ok1", ClientOrderID: "101", Price: 20000, OriginalQuantity: 1, Type: "LIMIT", Side: "BUY", Status: "NEW"}}
-		assert.Equal(t, exp, orders, "only the accepted order should be returned, carrying the echoed client order ID")
-	})
+	for name, tc := range map[string]struct {
+		reply    string
+		exp      []*OrderDetail
+		rejected []string
+	}{
+		"partial rejection": {
+			reply: `[{"symbol":"BTCUSDT","orderId":"ok1","newClientOrderId":"101","price":"20000","origQty":"1","type":"LIMIT","side":"BUY","status":"NEW"},` +
+				`{"newClientOrderId":"rej1","code":30002,"msg":"oversold"}]`,
+			exp:      []*OrderDetail{{Symbol: "BTCUSDT", OrderID: "ok1", ClientOrderID: "101", Price: 20000, OriginalQuantity: 1, Type: "LIMIT", Side: "BUY", Status: "NEW"}},
+			rejected: []string{`order "rej1" (code 30002): oversold`},
+		},
+		"rejection naming its order by clientOrderId": {
+			reply: `[{"clientOrderId":"rej1","code":30002,"msg":"oversold"}]`, exp: []*OrderDetail{}, rejected: []string{`order "rej1" (code 30002): oversold`},
+		},
+		"two rejections": {
+			reply: `[{"newClientOrderId":"rej1","code":30002,"msg":"oversold"},{"clientOrderId":"rej2","code":-1121,"msg":"Invalid symbol."}]`, exp: []*OrderDetail{},
+			rejected: []string{`order "rej1" (code 30002): oversold`, `order "rej2" (code -1121): Invalid symbol.`},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newSignedTestExchange(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(tc.reply))
+			}))
+			args := []BatchOrderCreationRequest{
+				{Symbol: currency.NewBTCUSDT(), Side: order.Buy.String(), OrderType: "LIMIT", Quantity: 1, Price: 20000, NewClientOrderID: "101"},
+				{Symbol: currency.NewBTCUSDT(), Side: order.Sell.String(), OrderType: "LIMIT", Quantity: 1, Price: 21000},
+			}
+			orders, err := e.CreateBatchOrder(t.Context(), args[:len(tc.exp)+len(tc.rejected)])
+			require.ErrorIs(t, err, errBatchOrderRejected, "a rejected batch entry must surface as an error")
+			prefix := errBatchOrderRejected.Error() + ": "
+			assert.EqualError(t, err, prefix+strings.Join(tc.rejected, ", "+prefix), "each rejection should carry its order, code and message")
+			assert.Equal(t, tc.exp, orders, "only the accepted order should be returned, carrying the echoed client order ID")
+		})
+	}
 
 	// The limit-family types the venue lists as order types are sent through the batch endpoint under the same quantity
 	// and price checks a single order gets

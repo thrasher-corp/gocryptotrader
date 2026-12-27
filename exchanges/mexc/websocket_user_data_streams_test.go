@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
+	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/fill"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/mexc/mexc_proto_types"
@@ -418,6 +419,14 @@ func TestWebsocketHandlePrivateAccount(t *testing.T) {
 			assert.Equal(t, []any{accounts.SubAccounts{{AssetType: asset.Spot, Balances: exp}}}, drainData(t, ex), "the stored balance should be relayed")
 		})
 	}
+
+	t.Run("no account to store it for", func(t *testing.T) {
+		t.Parallel()
+		ex := newSpotWebsocketTestExchange(t)
+		push := wsPushFrame(t, "spot@"+channelAccountV3, 1736417034307, &mexc_proto_types.PrivateAccountV3Api{VcoinName: "USDT", BalanceAmount: "100.5", FrozenAmount: "0.5"})
+		assert.ErrorIs(t, ex.WebsocketHandleData(t.Context(), nil, push), exchange.ErrAuthenticationSupportNotEnabled, "the balance should be refused")
+		assert.Empty(t, drainData(t, ex), "no balance should be relayed")
+	})
 }
 
 func TestWebsocketHandlePrivateDeals(t *testing.T) {
