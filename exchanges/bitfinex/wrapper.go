@@ -1201,10 +1201,13 @@ func (e *Exchange) CancelOrder(ctx context.Context, c *order.Cancel) error {
 }
 
 // canUseWebsocket reports whether the websocket takes the call's orders, which needs authenticated use on and a login as
-// their account. It checks the login rather than getting the connection, which waits for a connect or flush under way
+// their account
 func (e *Exchange) canUseWebsocket(ctx context.Context) bool {
-	creds, err := e.GetCredentials(ctx)
-	return err == nil && e.Websocket.CanUseAuthenticatedWebsocketForWrapper() && e.wsLogin.active(creds)
+	if !e.Websocket.CanUseAuthenticatedWebsocketForWrapper() {
+		return false
+	}
+	_, err := e.wsAccountConn(ctx)
+	return err == nil
 }
 
 // parseOrderID returns an order ID as Bitfinex numbers it
@@ -1245,12 +1248,14 @@ func (e *Exchange) CancelBatchOrders(ctx context.Context, cancels []order.Cancel
 
 // CancelAllOrders submits the account's open orders of an asset, on a pair and of a side and order type when they are
 // given, for cancellation. A request naming none of them, such as the nil one the cancel all orders RPC sends, cancels
-// every open order through Bitfinex's own cancellation of them all, which also reaches an order placed after they are
-// listed. A time in force or a margin type to cancel by is refused, rather than left out to cancel the orders of every
-// other
+// every open order through Bitfinex's own cancellation of them all. An order ID, client order ID, time in force or
+// margin type to cancel by is refused, as leaving it out could cancel more orders than asked
 func (e *Exchange) CancelAllOrders(ctx context.Context, c *order.Cancel) (order.CancelAllResponse, error) {
 	if c == nil {
 		c = new(order.Cancel)
+	}
+	if err := c.Validate(c.NoOrderID()); err != nil {
+		return order.CancelAllResponse{}, err
 	}
 	everyAsset := c.AssetType == asset.Empty || c.AssetType == asset.All
 	if !everyAsset && !isOrderAsset(c.AssetType) {
@@ -1274,6 +1279,12 @@ func (e *Exchange) CancelAllOrders(ctx context.Context, c *order.Cancel) (order.
 	if err != nil {
 		return order.CancelAllResponse{}, err
 	}
+	if c.Pair.IsEmpty() && everyAsset && !oneSide && !oneType {
+		// Bitfinex's reply names the orders it cancels, so this needs no list of them, which Bitfinex can refuse or be slow
+		// to send
+		statuses, err := e.submitOrderCancellations(ctx, &CancelOrdersRequest{All: true}, nil)
+		return order.CancelAllResponse{Status: statuses}, err
+	}
 	open, err := e.openOrderDetails(ctx, c.Pair, c.AssetType)
 	if err != nil {
 		return order.CancelAllResponse{}, err
@@ -1289,13 +1300,10 @@ func (e *Exchange) CancelAllOrders(ctx context.Context, c *order.Cancel) (order.
 		}
 		ids = append(ids, id)
 	}
-	req := &CancelOrdersRequest{IDs: ids}
-	if c.Pair.IsEmpty() && everyAsset && !oneSide && !oneType {
-		req = &CancelOrdersRequest{All: true}
-	} else if len(ids) == 0 {
+	if len(ids) == 0 {
 		return order.CancelAllResponse{Status: map[string]string{}}, nil
 	}
-	statuses, err := e.submitOrderCancellations(ctx, req, ids)
+	statuses, err := e.submitOrderCancellations(ctx, &CancelOrdersRequest{IDs: ids}, ids)
 	return order.CancelAllResponse{Status: statuses}, err
 }
 

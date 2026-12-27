@@ -40,9 +40,9 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/orderbook"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
-	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/ticker"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
+	"github.com/thrasher-corp/gocryptotrader/internal/testing/logtest"
 	"github.com/thrasher-corp/gocryptotrader/portfolio/banking"
 	"github.com/thrasher-corp/gocryptotrader/portfolio/withdraw"
 	"github.com/thrasher-corp/gocryptotrader/types"
@@ -722,7 +722,7 @@ func TestContextWithCredentials(t *testing.T) {
 			_, err := ex.ModifyOrder(ctx, &order.Modify{OrderID: "1", AssetType: asset.Spot, Pair: currency.NewBTCUSD(), Side: order.Buy, Price: 101})
 			return err
 		}},
-		{name: "CancelAllOrders", replies: []string{orders, `[1678988263842,"oc_multi-req",null,null,` + orders + `,null,"SUCCESS","Submitting 1 order cancellations."]`}, call: func(ctx context.Context, ex *Exchange) error {
+		{name: "CancelAllOrders", replies: []string{`[1678988263842,"oc_multi-req",null,null,` + orders + `,null,"SUCCESS","Submitting 1 order cancellations."]`}, call: func(ctx context.Context, ex *Exchange) error {
 			_, err := ex.CancelAllOrders(ctx, nil)
 			return err
 		}},
@@ -2700,8 +2700,7 @@ func TestSubmitOrder(t *testing.T) { //nolint:tparallel // Other tests sharing t
 			t.Skip("the websocket would place the order on Bitfinex")
 		}
 		ex := newRefusingTestExchange(t)
-		venue := connectWebsocketTestExchange(t, ex, subscription.List{})
-		require.True(t, ex.Websocket.CanUseAuthenticatedWebsocketForWrapper(), "the wrapper must be able to use the authenticated websocket")
+		venue := connectLoggedInTestExchange(t, ex)
 		req := wsTestOrderRequest(t)
 		clientIDs := []string{"", "desk"}
 		// The cases share the websocket in order: each placement finds the order it sent by how many came before it, and the
@@ -2866,8 +2865,7 @@ func TestSubmitOrder(t *testing.T) { //nolint:tparallel // Other tests sharing t
 				t.Skip("the websocket would reach Bitfinex")
 			}
 			ex := newRefusingTestExchange(t)
-			venue := connectWebsocketTestExchange(t, ex, subscription.List{})
-			require.True(t, ex.Websocket.CanUseAuthenticatedWebsocketForWrapper(), "the wrapper must be able to use the authenticated websocket")
+			venue := connectLoggedInTestExchange(t, ex)
 			// The cases share the websocket in order, each reading the orders it received before and after its own
 			for _, a := range assets {
 				for _, tc := range cases {
@@ -2909,7 +2907,7 @@ func TestSubmitOrder(t *testing.T) { //nolint:tparallel // Other tests sharing t
 				t.Skip("the websocket would reach Bitfinex")
 			}
 			ex, bodies := newRequestBodyExchange(t, "/v2/auth/w/order/submit", `[1678987199,"on-req",null,null,[[1747566431,null,1678987199446,"tBTCUSD",1678987199446,1678987199448,1,1,"EXCHANGE LIMIT",null,null,null,0,"ACTIVE",null,null,100,0,0,0,null,null,null,0,0,null,null,null,"API>BFX",null,null,null]],null,"SUCCESS","Submitting limit buy order for 1 BTC."]`)
-			venue := connectWebsocketTestExchange(t, ex, subscription.List{})
+			venue := connectLoggedInTestExchange(t, ex)
 			resp, err := ex.SubmitOrder(asAnotherAccount(t, ex, configured), &order.Submit{Exchange: ex.Name, AssetType: asset.Spot, Pair: currency.NewBTCUSD(), Type: order.Limit, Side: order.Buy, Amount: 1, Price: 100})
 			require.NoError(t, err, "SubmitOrder must not error")
 			requestBody(t, bodies)
@@ -2922,11 +2920,25 @@ func TestSubmitOrder(t *testing.T) { //nolint:tparallel // Other tests sharing t
 		if !mockTests {
 			t.Skip("the websocket would reach Bitfinex")
 		}
-		ex, venue := newWebsocketTestExchange(t, subscription.List{})
+		ex := newTestExchange(t)
+		venue := connectLoggedInTestExchange(t, ex)
 		ctx := &changingContext{Context: t.Context(), change: func() { asAnotherAccount(t, ex, true) }}
 		_, err := ex.SubmitOrder(ctx, &order.Submit{Exchange: ex.Name, AssetType: asset.Spot, Pair: currency.NewBTCUSD(), Type: order.Limit, Side: order.Buy, Amount: 1, Price: 100})
 		require.NoError(t, err, "SubmitOrder must not error")
 		assert.Len(t, venue.inputs(wsOrderNew), 1, "SubmitOrder should place the order for the account it looks up first")
+	})
+	t.Run("an order the websocket places with a reply it cannot read", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("the websocket would reach Bitfinex")
+		}
+		pair, err := currency.NewPairFromString(strings.TrimPrefix(venueUnreadableSymbol, "t"))
+		require.NoError(t, err, "NewPairFromString must not error")
+		ex := newRefusingTestExchange(t)
+		venue := connectLoggedInTestExchange(t, ex)
+		_, err = ex.SubmitOrder(t.Context(), &order.Submit{Exchange: ex.Name, AssetType: asset.Spot, Pair: pair, Type: order.Limit, Side: order.Buy, Amount: 1, Price: 100})
+		assert.ErrorIs(t, err, json.ErrTupleElementType, "SubmitOrder should return the websocket's error rather than place the order again over REST")
+		assert.Len(t, venue.inputs(wsOrderNew), 1, "SubmitOrder should place the order through the websocket")
 	})
 	t.Run("a spot or margin order's leverage of 1, which is none", func(t *testing.T) {
 		t.Parallel()
@@ -3477,8 +3489,7 @@ func TestModifyOrder(t *testing.T) { //nolint:tparallel // Other tests sharing t
 						}
 						ex, updates := newOrderUpdateTestExchange(t, tc.o)
 						if connected {
-							connectWebsocketTestExchange(t, ex, subscription.List{})
-							require.True(t, ex.Websocket.CanUseAuthenticatedWebsocketForWrapper(), "the wrapper must be able to use the authenticated websocket")
+							connectLoggedInTestExchange(t, ex)
 						}
 						resp, err := ex.ModifyOrder(t.Context(), &order.Modify{OrderID: strconv.FormatUint(tc.o.id, 10), ClientOrderID: tc.clientOrderID, AssetType: tc.a, Pair: testOrderAssetPairs[tc.a], Type: order.Limit, Side: order.Buy, Amount: tc.amount, Price: 101})
 						require.NoError(t, err, "ModifyOrder must take a client order ID without a new one")
@@ -3546,8 +3557,7 @@ func TestModifyOrder(t *testing.T) { //nolint:tparallel // Other tests sharing t
 					refusing := newRefusingTestExchange(t)
 					var venue *websocketVenue
 					if connected {
-						venue = connectWebsocketTestExchange(t, refusing, subscription.List{})
-						require.True(t, refusing.Websocket.CanUseAuthenticatedWebsocketForWrapper(), "the wrapper must be able to use the authenticated websocket")
+						venue = connectLoggedInTestExchange(t, refusing)
 					}
 					// Connected, the cases share the websocket, and the check after them reads every input it received
 					for _, a := range []asset.Item{asset.Spot, asset.Margin, asset.USDTMarginedFutures, asset.CoinMarginedFutures} {
@@ -3677,8 +3687,7 @@ func TestModifyOrder(t *testing.T) { //nolint:tparallel // Other tests sharing t
 				testOrderRecord{id: 1747566428, symbol: "tBTCUSD", orderType: "EXCHANGE LIMIT", status: "ACTIVE", amount: 0.4, original: 0.4, price: 24000},
 				testOrderRecord{id: 1747566429, symbol: "tBTCUSD", orderType: "EXCHANGE LIMIT", status: "ACTIVE", amount: -0.4, original: -0.4, price: 26000},
 			)
-			venue := connectWebsocketTestExchange(t, wsEx, subscription.List{})
-			require.True(t, wsEx.Websocket.CanUseAuthenticatedWebsocketForWrapper(), "the wrapper must be able to use the authenticated websocket")
+			venue := connectLoggedInTestExchange(t, wsEx)
 			// The cases share wsEx, and resp and err above, so run in order
 			for _, tc := range []struct {
 				id   string
@@ -3708,7 +3717,8 @@ func TestModifyOrder(t *testing.T) { //nolint:tparallel // Other tests sharing t
 				if !mockTests {
 					t.Skip("the mock's order is not the account's, so Bitfinex would refuse to update it")
 				}
-				ex, _ := newWebsocketTestExchange(t, nil)
+				ex := newTestExchange(t)
+				connectLoggedInTestExchange(t, ex)
 				resp, err := ex.ModifyOrder(asAnotherAccount(t, ex, configured), &order.Modify{OrderID: testWrapperOrderID, AssetType: asset.Spot, Pair: currency.NewBTCUSD(), Side: order.Buy, Amount: 0.25, Price: 25000})
 				require.NoError(t, err, "ModifyOrder must not error")
 				assert.Equal(t, 0.25, resp.RemainingAmount, "ModifyOrder should report what remains of another account's order, whose events the websocket does not receive")
@@ -3889,7 +3899,7 @@ func TestCancelOrder(t *testing.T) { //nolint:tparallel // Other tests sharing t
 				t.Skip("the websocket would reach Bitfinex")
 			}
 			ex := newRequestCheckExchange(t, http.StatusInternalServerError, unknownOrderRefusal, `POST /v2/auth/w/order/cancel {"id":1747566428}`)
-			venue := connectWebsocketTestExchange(t, ex, subscription.List{})
+			venue := connectLoggedInTestExchange(t, ex)
 			err := ex.CancelOrder(asAnotherAccount(t, ex, configured), &order.Cancel{OrderID: testWrapperOrderID, AssetType: asset.Spot, Pair: currency.NewBTCUSD()})
 			requireRefusedAsUnknownOrder(t, err, "CancelOrder")
 			assert.Empty(t, venue.inputs(wsOrderCancel), "CancelOrder should send the cancellation over REST, as the websocket is logged in as another account")
@@ -3900,10 +3910,22 @@ func TestCancelOrder(t *testing.T) { //nolint:tparallel // Other tests sharing t
 		if !mockTests {
 			t.Skip("the websocket would reach Bitfinex")
 		}
-		ex, venue := newWebsocketTestExchange(t, subscription.List{})
+		ex := newTestExchange(t)
+		venue := connectLoggedInTestExchange(t, ex)
 		ctx := &changingContext{Context: t.Context(), change: func() { asAnotherAccount(t, ex, true) }}
 		require.NoError(t, ex.CancelOrder(ctx, &order.Cancel{OrderID: "1185815100", AssetType: asset.Spot, Pair: currency.NewBTCUSD()}), "CancelOrder must not error")
 		assert.Len(t, venue.inputs(wsOrderCancel), 1, "CancelOrder should cancel the order for the account it looks up first")
+	})
+	t.Run("a flush under way with the websocket connected", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("the websocket would reach Bitfinex")
+		}
+		ex, venue := newWebsocketTestExchange(t, enabledFixtureSubscriptions(t, "ticker:tBTCUSD"))
+		callDuringFlush(t, ex, func() {
+			assert.NoError(t, ex.CancelOrder(t.Context(), &order.Cancel{OrderID: "1185815100", AssetType: asset.Spot, Pair: currency.NewBTCUSD()}), "CancelOrder should not error during a flush")
+		})
+		assert.Len(t, venue.inputs(wsOrderCancel), 1, "CancelOrder should cancel the order through the websocket")
 	})
 	t.Run("an order Bitfinex does not know", func(t *testing.T) {
 		t.Parallel()
@@ -3917,6 +3939,15 @@ func TestCancelOrder(t *testing.T) { //nolint:tparallel // Other tests sharing t
 		err := ex.CancelOrder(t.Context(), &order.Cancel{OrderID: strconv.FormatUint(liveForeignID, 10), AssetType: asset.Spot, Pair: currency.NewBTCUSD()})
 		requireRefusedAsUnknownOrder(t, err, "CancelOrder")
 	})
+}
+
+// connectLoggedInTestExchange connects an exchange's websocket without channels and requires its account logged in, as
+// orders go over REST otherwise
+func connectLoggedInTestExchange(t *testing.T, ex *Exchange, opts ...websocketVenueOption) *websocketVenue {
+	t.Helper()
+	venue := connectWebsocketTestExchange(t, ex, nil, opts...)
+	require.True(t, ex.canUseWebsocket(t.Context()), "the wrapper must be able to use the authenticated websocket")
+	return venue
 }
 
 // asAnotherAccount returns the context of a call for another account than the one a connected exchange logged in as. It
@@ -3947,6 +3978,15 @@ func (c *changingContext) Value(k any) any {
 
 func TestCanUseWebsocket(t *testing.T) { //nolint:tparallel // Other tests sharing the CPU could push this one past its time limits, so only its cases run in parallel
 	assert.False(t, newTestExchange(t).canUseWebsocket(t.Context()), "canUseWebsocket should be false without a connection")
+	// Serial, as the logger is process-wide
+	t.Run("authenticated websocket use off, logged", func(t *testing.T) {
+		ex, _ := newWebsocketTestExchange(t, nil)
+		ex.Websocket.SetCanUseAuthenticatedEndpoints(false)
+		logged := logtest.Capture(t)
+		assert.False(t, ex.canUseWebsocket(t.Context()), "canUseWebsocket should be false while authenticated websocket use is off")
+		exp := logtest.Line{Header: "[INFO]", SubLogger: "WEBSOCKET", Message: "Bitfinex - Websocket not authenticated, using REST\n"}
+		assert.Equal(t, []logtest.Line{exp}, logged(), "canUseWebsocket should log that REST takes the call")
+	})
 	t.Run("a connected websocket", func(t *testing.T) {
 		t.Parallel()
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
@@ -3957,9 +3997,6 @@ func TestCanUseWebsocket(t *testing.T) { //nolint:tparallel // Other tests shari
 			assert.Falsef(t, ex.canUseWebsocket(asAnotherAccount(t, ex, configured)), "canUseWebsocket should be false for another account, configured %t", configured)
 		}
 		assert.True(t, ex.canUseWebsocket(login), "canUseWebsocket should be true for the account logged in while another is configured")
-		ex.Websocket.SetCanUseAuthenticatedEndpoints(false)
-		assert.False(t, ex.canUseWebsocket(login), "canUseWebsocket should be false while authenticated websocket use is off")
-		ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
 		ex.SkipAuthCheck = false
 		ex.SetCredentials(nil)
 		assert.False(t, ex.canUseWebsocket(t.Context()), "canUseWebsocket should be false without credentials")
@@ -4138,8 +4175,7 @@ func TestCancelBatchOrders(t *testing.T) { //nolint:tparallel // Other tests sha
 			t.Skip("the websocket would connect to Bitfinex")
 		}
 		ex := newRefusingTestExchange(t)
-		venue := connectWebsocketTestExchange(t, ex, subscription.List{})
-		require.True(t, ex.Websocket.CanUseAuthenticatedWebsocketForWrapper(), "the wrapper must be able to use the authenticated websocket")
+		venue := connectLoggedInTestExchange(t, ex)
 		_, err := ex.CancelBatchOrders(t.Context(), []order.Cancel{{OrderID: "1747566428", AssetType: asset.MarginFunding}})
 		assert.ErrorIs(t, err, asset.ErrNotSupported, "CancelBatchOrders should refuse an order of margin funding with the websocket connected")
 		_, err = ex.CancelBatchOrders(t.Context(), []order.Cancel{{OrderID: "1747566428", AssetType: asset.Spot, Type: order.OCO}})
@@ -4280,15 +4316,12 @@ func assertNoWebsocketInputs(t *testing.T, venue *websocketVenue, caller string)
 func TestSubmitOrderCancellations(t *testing.T) {
 	// Not parallel, as other tests sharing the CPU could push it past its time limits
 	spot := testOrderRecord{id: 1747566428, symbol: "tBTCUSD", orderType: "EXCHANGE LIMIT", status: "ACTIVE", amount: 0.1, original: 0.1, price: 10000}
-	late := testOrderRecord{id: 1747566431, symbol: "tETHUSD", orderType: "LIMIT", status: "ACTIVE", amount: 1, original: 1, price: 2000}
-	// Bitfinex replies with the orders it accepted for cancellation still active, one listed for it left out and one
-	// placed since the listing included
-	ex, cancellations := newCancelTestExchange(t, nil, []testOrderRecord{spot, late})
-	got, err := ex.submitOrderCancellations(t.Context(), &CancelOrdersRequest{All: true}, []uint64{1747566428, 1747566429})
+	margined := testOrderRecord{id: 1747566431, symbol: "tETHUSD", orderType: "LIMIT", status: "ACTIVE", amount: 1, original: 1, price: 2000}
+	// Bitfinex replies with the orders it accepted for cancellation still active
+	ex, cancellations := newCancelTestExchange(t, nil, []testOrderRecord{spot, margined})
+	got, err := ex.submitOrderCancellations(t.Context(), &CancelOrdersRequest{All: true}, nil)
 	require.NoError(t, err, "submitOrderCancellations must not error")
-	assert.Equal(t, map[string]string{
-		"1747566428": order.PendingCancel.String(), "1747566429": order.UnknownStatus.String(), "1747566431": order.PendingCancel.String(),
-	}, got, "submitOrderCancellations should report the orders Bitfinex accepted pending cancellation, and one it left out unknown")
+	assert.Equal(t, map[string]string{"1747566428": order.PendingCancel.String(), "1747566431": order.PendingCancel.String()}, got, "submitOrderCancellations should report the orders Bitfinex accepted pending cancellation")
 	assert.Equal(t, []map[string]any{{"all": 1.0}}, cancellations(), "submitOrderCancellations should send the request it is given")
 
 	_, err = newResponseServerExchange(t, `["error",10001,"cancel: invalid"]`).submitOrderCancellations(t.Context(), &CancelOrdersRequest{IDs: []uint64{1}}, []uint64{1})
@@ -4313,12 +4346,12 @@ func TestSubmitOrderCancellations(t *testing.T) {
 		return
 	}
 	wsEx, wsCancellations := newCancelTestExchange(t, nil, []testOrderRecord{spot})
-	venue := connectWebsocketTestExchange(t, wsEx, subscription.List{})
-	require.True(t, wsEx.Websocket.CanUseAuthenticatedWebsocketForWrapper(), "the wrapper must be able to use the authenticated websocket")
-	got, err = wsEx.submitOrderCancellations(t.Context(), &CancelOrdersRequest{All: true}, []uint64{1747566428, 1747566429})
+	venue := connectLoggedInTestExchange(t, wsEx)
+	ids := []uint64{1747566428, 1747566429}
+	got, err = wsEx.submitOrderCancellations(t.Context(), &CancelOrdersRequest{IDs: ids}, ids)
 	require.NoError(t, err, "submitOrderCancellations must not error with the websocket connected")
-	assert.Equal(t, map[string]string{"1747566428": order.PendingCancel.String(), "1747566429": order.UnknownStatus.String()}, got, "submitOrderCancellations should report by Bitfinex's reply with the websocket connected")
-	assert.Equal(t, []map[string]any{{"all": 1.0}}, wsCancellations(), "submitOrderCancellations should send the request over REST with the websocket connected")
+	assert.Equal(t, map[string]string{"1747566428": order.PendingCancel.String(), "1747566429": order.UnknownStatus.String()}, got, "submitOrderCancellations should report an order Bitfinex's reply leaves out unknown")
+	assert.Equal(t, []map[string]any{{"id": []any{1747566428.0, 1747566429.0}}}, wsCancellations(), "submitOrderCancellations should send the request over REST with the websocket connected")
 	assert.Empty(t, venue.inputs(wsOrderCancelMulti), "submitOrderCancellations should send nothing through the websocket, where a late notification would answer the next request")
 	_, err = wsEx.submitOrderCancellations(t.Context(), &CancelOrdersRequest{}, nil)
 	assert.ErrorIs(t, err, errOrdersToCancelRequired, "submitOrderCancellations should return the cancellation's error with the websocket connected")
@@ -4405,13 +4438,13 @@ func TestCancelAllOrders(t *testing.T) { //nolint:tparallel // Other tests shari
 			expSent       []map[string]any
 		}{
 			{
-				// The cancel all orders RPC sends no request; an order placed since the listing is cancelled too
+				// As the cancel all orders RPC calls it; every order the reply names is reported
 				name: "nil", open: []testOrderRecord{spot, derivative}, replied: []testOrderRecord{spot, derivative, late},
 				exp: map[string]string{"1747566428": pending, "1747566430": pending, "1747566431": pending}, expSent: []map[string]any{{"all": 1.0}},
 			},
 			{
 				name: "empty, an order left out of the reply", c: &order.Cancel{}, open: []testOrderRecord{spot, derivative}, replied: []testOrderRecord{spot},
-				exp: map[string]string{"1747566428": pending, "1747566430": unknown}, expSent: []map[string]any{{"all": 1.0}},
+				exp: map[string]string{"1747566428": pending}, expSent: []map[string]any{{"all": 1.0}},
 			},
 			{name: "empty, nothing open", c: &order.Cancel{}, exp: map[string]string{}, expSent: []map[string]any{{"all": 1.0}}},
 			{
@@ -4478,15 +4511,48 @@ func TestCancelAllOrders(t *testing.T) { //nolint:tparallel // Other tests shari
 				ex, cancellations := newCancelTestExchange(t, tc.open, tc.replied)
 				resp, err := ex.CancelAllOrders(t.Context(), tc.c)
 				require.NoError(t, err, "CancelAllOrders must not error")
-				assert.Equal(t, tc.exp, resp.Status, "CancelAllOrders should report the orders Bitfinex accepted pending cancellation, and any it left out unknown")
+				assert.Equal(t, tc.exp, resp.Status, "CancelAllOrders should report the orders Bitfinex accepted pending cancellation, and any cancelled by ID that it left out unknown")
 				assert.Equal(t, tc.expSent, cancellations(), "CancelAllOrders should cancel every open order through Bitfinex's own cancellation of them all, and an asset's or pair's by their IDs")
 			})
 		}
-		_, err := newResponseServerExchange(t, `["error",10001,"orders: invalid"]`).CancelAllOrders(t.Context(), nil)
+		for _, connected := range []bool{false, true} {
+			for name, c := range map[string]*order.Cancel{"nil": nil, "every asset": {AssetType: asset.All}, "any side and type": {Side: order.AnySide, Type: order.AnyType}} {
+				t.Run("the open orders can't be listed, websocket connected "+strconv.FormatBool(connected)+", "+name, func(t *testing.T) {
+					t.Parallel()
+					if connected && !mockTests {
+						t.Skip("the websocket would connect to Bitfinex")
+					}
+					ex := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						if r.URL.Path != "/v2/auth/w/order/cancel/multi" {
+							http.Error(w, `["error",10001,"orders: invalid"]`, http.StatusInternalServerError)
+							return
+						}
+						_, err := w.Write([]byte(`[1678987199,"oc_multi-req",null,null,` + testOrderRecords([]testOrderRecord{spot}) + `,null,"SUCCESS","Submitting 1 order cancellations."]`))
+						assert.NoError(t, err, "Writing the response should not error")
+					}))
+					if connected {
+						connectLoggedInTestExchange(t, ex)
+					}
+					resp, err := ex.CancelAllOrders(t.Context(), c)
+					require.NoError(t, err, "CancelAllOrders must cancel every order when Bitfinex refuses to list the open ones")
+					assert.Equal(t, map[string]string{"1747566428": pending}, resp.Status, "CancelAllOrders should report the order the reply names")
+				})
+			}
+		}
+		var requests atomic.Int64
+		refusing := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			requests.Add(1)
+			_, err := w.Write([]byte(`["error",10001,"orders: invalid"]`))
+			assert.NoError(t, err, "Writing the response should not error")
+		}))
+		_, err := refusing.CancelAllOrders(t.Context(), nil)
 		var apiErr *APIError
+		assert.ErrorAs(t, err, &apiErr, "CancelAllOrders should return the error Bitfinex refuses the cancellation of every order with")
+		assert.EqualValues(t, 1, requests.Load(), "CancelAllOrders should send the cancellation of every order once, as a repeat would reach an order placed since")
+		_, err = refusing.CancelAllOrders(t.Context(), &order.Cancel{AssetType: asset.Spot})
 		assert.ErrorAs(t, err, &apiErr, "CancelAllOrders should return the error Bitfinex reports listing the open orders")
 		unnumbered, _ := newCancelTestExchange(t, []testOrderRecord{{symbol: "tBTCUSD", orderType: "EXCHANGE LIMIT", status: "ACTIVE", amount: 0.1, original: 0.1, price: 10000}}, nil)
-		_, err = unnumbered.CancelAllOrders(t.Context(), nil)
+		_, err = unnumbered.CancelAllOrders(t.Context(), &order.Cancel{AssetType: asset.Spot})
 		assert.ErrorIs(t, err, errOrderIDRequired, "CancelAllOrders should refuse an open order without an ID")
 		refused, cancellations := newCancelTestExchange(t, []testOrderRecord{spot}, []testOrderRecord{spot})
 		_, err = refused.CancelAllOrders(t.Context(), &order.Cancel{AssetType: asset.All + 1})
@@ -4507,7 +4573,7 @@ func TestCancelAllOrders(t *testing.T) { //nolint:tparallel // Other tests shari
 					{name: "a coin margined contract", c: order.Cancel{AssetType: a, Pair: testCoinMarginedPair}},
 					{name: "a pair without a quote", c: order.Cancel{AssetType: a, Pair: currency.NewPair(currency.USD, currency.EMPTYCODE)}},
 					{name: "every field set", c: order.Cancel{
-						Exchange: ex.Name, OrderID: "1747566428", ClientOrderID: "1678987199446", AccountID: "1", ClientID: "2", Type: order.Limit, Side: order.Sell,
+						Exchange: ex.Name, AccountID: "1", ClientID: "2", Type: order.Limit, Side: order.Sell,
 						AssetType: a, MarginType: margin.Isolated, TimeInForce: order.GoodTillCancel,
 					}},
 				} {
@@ -4527,7 +4593,7 @@ func TestCancelAllOrders(t *testing.T) { //nolint:tparallel // Other tests shari
 				sides := []order.Side{order.UnknownSide, order.AnySide, order.Buy, order.Sell, order.Bid, order.Ask, order.Long, order.Short}
 				cancels := make([]cancelCase, 0, 2*len(assets)*len(sides)+1)
 				cancels = append(cancels, cancelCase{name: "every field set", c: order.Cancel{
-					Exchange: ex.Name, OrderID: "1747566428", ClientOrderID: "1678987199446", AccountID: "1", ClientID: "2", Type: orderType, Side: order.Sell,
+					Exchange: ex.Name, AccountID: "1", ClientID: "2", Type: orderType, Side: order.Sell,
 					AssetType: asset.All, Pair: currency.NewBTCUSD(), MarginType: margin.Isolated, TimeInForce: order.GoodTillCancel,
 				}})
 				for _, a := range assets {
@@ -4568,15 +4634,14 @@ func TestCancelAllOrders(t *testing.T) { //nolint:tparallel // Other tests shari
 				t.Skip("the websocket would connect to Bitfinex")
 			}
 			ex := newRefusingTestExchange(t)
-			venue := connectWebsocketTestExchange(t, ex, subscription.List{})
-			require.True(t, ex.Websocket.CanUseAuthenticatedWebsocketForWrapper(), "the wrapper must be able to use the authenticated websocket")
+			venue := connectLoggedInTestExchange(t, ex)
 			_, err := ex.CancelAllOrders(t.Context(), &order.Cancel{AssetType: asset.MarginFunding})
 			assert.ErrorIs(t, err, asset.ErrNotSupported, "CancelAllOrders should refuse orders of margin funding with the websocket connected")
 			_, err = ex.CancelAllOrders(t.Context(), &order.Cancel{AssetType: asset.Spot, Type: order.OCO})
 			assert.ErrorIs(t, err, errUnsupportedOrderType, "CancelAllOrders should refuse OCO orders with the websocket connected")
 			assertNoWebsocketInputs(t, venue, "CancelAllOrders")
 		})
-		t.Run("refuses a time in force or margin type", func(t *testing.T) {
+		t.Run("refuses an order ID, time in force or margin type", func(t *testing.T) {
 			t.Parallel()
 			tifs := []struct {
 				name string
@@ -4659,9 +4724,10 @@ func TestCancelAllOrders(t *testing.T) { //nolint:tparallel // Other tests shari
 							refusals(name+", side "+side.name+", type "+cmp.Or(orderType.String(), "none"), order.Cancel{AssetType: a, Pair: p, Side: side.side, Type: orderType})
 						}
 					}
-					refusals(name+", an order ID", order.Cancel{AssetType: a, Pair: p, OrderID: "41"})
-					refusals(name+", a client order ID", order.Cancel{AssetType: a, Pair: p, ClientOrderID: "941"})
-					refusals(name+", an order ID and client order ID", order.Cancel{AssetType: a, Pair: p, OrderID: "41", ClientOrderID: "941"})
+					cases = append(cases,
+						refusalCase{name: name + ", an order ID", c: order.Cancel{AssetType: a, Pair: p, OrderID: "41"}, err: order.ErrCancelAllByOrderID},
+						refusalCase{name: name + ", a client order ID", c: order.Cancel{AssetType: a, Pair: p, ClientOrderID: "941"}, err: order.ErrCancelAllByOrderID},
+						refusalCase{name: name + ", both IDs of a limit buy", c: order.Cancel{AssetType: a, Pair: p, Side: order.Buy, Type: order.Limit, OrderID: "41", ClientOrderID: "941"}, err: order.ErrCancelAllByOrderID})
 					// Every time in force and margin type, alone and together, with each order type
 					for _, orderType := range orderTypes {
 						typed := name + ", type " + cmp.Or(orderType.String(), "none")
@@ -4686,8 +4752,7 @@ func TestCancelAllOrders(t *testing.T) { //nolint:tparallel // Other tests shari
 					ex := newRefusingTestExchange(t)
 					var venue *websocketVenue
 					if connected {
-						venue = connectWebsocketTestExchange(t, ex, subscription.List{})
-						require.True(t, ex.Websocket.CanUseAuthenticatedWebsocketForWrapper(), "the wrapper must be able to use the authenticated websocket")
+						venue = connectLoggedInTestExchange(t, ex)
 					}
 					// Connected, the cases share the websocket, and the check after them reads every input it received
 					for _, tc := range cases {
@@ -7223,8 +7288,7 @@ func TestCancelBatchOrdersWithWebsocketConnected(t *testing.T) { //nolint:tparal
 		if !mockTests || e.HTTPRecording || ex.HTTPRecording {
 			t.Skip("The recorded orders are not the account's, so Bitfinex would refuse to cancel them")
 		}
-		venue := connectWebsocketTestExchange(t, ex, subscription.List{})
-		require.True(t, ex.Websocket.CanUseAuthenticatedWebsocketForWrapper(), "the wrapper must be able to use the authenticated websocket")
+		venue := connectLoggedInTestExchange(t, ex)
 		resp, err := ex.CancelBatchOrders(t.Context(), spotCancels(testWrapperOrderID, "1747566429"))
 		require.NoError(t, err, "CancelBatchOrders must not error with the websocket connected")
 		exp := map[string]string{testWrapperOrderID: order.PendingCancel.String(), "1747566429": order.UnknownStatus.String()}
@@ -7242,8 +7306,7 @@ func TestCancelBatchOrdersWithWebsocketConnected(t *testing.T) { //nolint:tparal
 		} else {
 			ex = newTestExchange(t)
 		}
-		venue := connectWebsocketTestExchange(t, ex, subscription.List{})
-		require.True(t, ex.Websocket.CanUseAuthenticatedWebsocketForWrapper(), "the wrapper must be able to use the authenticated websocket")
+		venue := connectLoggedInTestExchange(t, ex)
 		ids := []string{strconv.FormatUint(liveForeignID, 10), strconv.FormatUint(liveForeignID+1, 10)}
 		resp, err := ex.CancelBatchOrders(t.Context(), spotCancels(ids...))
 		require.NoError(t, err, "CancelBatchOrders must not error with the websocket connected for orders Bitfinex does not know")
@@ -7257,8 +7320,8 @@ func TestWrapperOrdersThroughWebsocket(t *testing.T) { //nolint:tparallel // Oth
 	t.Run("an order submitted", func(t *testing.T) {
 		t.Parallel()
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-		ex, venue := newWebsocketTestExchange(t, subscription.List{})
-		require.True(t, ex.Websocket.CanUseAuthenticatedWebsocketForWrapper(), "the wrapper must be able to use the authenticated websocket")
+		ex := newTestExchange(t)
+		venue := connectLoggedInTestExchange(t, ex)
 		req := wsTestOrderRequest(t)
 		resp, err := ex.SubmitOrder(t.Context(), &order.Submit{Exchange: ex.Name, AssetType: asset.Spot, Pair: currency.NewBTCUSD(), Type: order.Limit, Side: order.Buy, Amount: req.Amount, Price: req.Price})
 		require.NoError(t, err, "SubmitOrder must not error through the websocket")
@@ -7282,8 +7345,8 @@ func TestWrapperOrdersThroughWebsocket(t *testing.T) { //nolint:tparallel // Oth
 		if !mockTests {
 			t.Skip("The mock's order is not the account's, so Bitfinex would refuse to cancel it")
 		}
-		ex, venue := newWebsocketTestExchange(t, subscription.List{})
-		require.True(t, ex.Websocket.CanUseAuthenticatedWebsocketForWrapper(), "the wrapper must be able to use the authenticated websocket")
+		ex := newTestExchange(t)
+		venue := connectLoggedInTestExchange(t, ex)
 		require.NoError(t, ex.CancelOrder(t.Context(), &order.Cancel{OrderID: "1185815100", AssetType: asset.Spot, Pair: currency.NewBTCUSD()}), "CancelOrder must not error through the websocket")
 		require.Equal(t, []string{wsOrderCancel}, venue.inputTypes(), "CancelOrder must cancel the order through the websocket, sending no other input")
 		inputs := venue.inputs(wsOrderCancel)
@@ -7292,8 +7355,8 @@ func TestWrapperOrdersThroughWebsocket(t *testing.T) { //nolint:tparallel // Oth
 	t.Run("an order Bitfinex does not know", func(t *testing.T) {
 		t.Parallel()
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-		ex, venue := newWebsocketTestExchange(t, subscription.List{}, withUnknownIDs(liveForeignID))
-		require.True(t, ex.Websocket.CanUseAuthenticatedWebsocketForWrapper(), "the wrapper must be able to use the authenticated websocket")
+		ex := newTestExchange(t)
+		venue := connectLoggedInTestExchange(t, ex, withUnknownIDs(liveForeignID))
 		err := ex.CancelOrder(t.Context(), &order.Cancel{OrderID: strconv.FormatUint(liveForeignID, 10), AssetType: asset.Spot, Pair: currency.NewBTCUSD()})
 		requireRefusedAsUnknownOrder(t, err, "CancelOrder through the websocket")
 		if mockTests {
@@ -7310,7 +7373,7 @@ func TestAuthenticateWebsocket(t *testing.T) {
 	ex, venue := newWebsocketTestExchange(t, nil)
 	require.NoError(t, ex.AuthenticateWebsocket(t.Context()), "AuthenticateWebsocket must not error")
 	if mockTests {
-		assert.Len(t, venue.events("auth"), 2, "the account connection should authenticate on connecting and again when asked")
+		assert.Len(t, venue.events("auth"), 1, "AuthenticateWebsocket should send no login on a connection already logged in as its account")
 	}
 	ctx := accounts.DeployCredentialsToContext(t.Context(), ex.GetDefaultCredentials())
 	ex.SetCredentials(&accounts.Credentials{Key: "other", Secret: "other-secret"})
@@ -7318,7 +7381,7 @@ func TestAuthenticateWebsocket(t *testing.T) {
 	assert.ErrorIs(t, ex.AuthenticateWebsocket(t.Context()), errWebsocketAuthentication, "AuthenticateWebsocket should refuse another account's login on a connection logged in")
 	assert.True(t, ex.canUseWebsocket(ctx), "AuthenticateWebsocket should leave the connection logged in as its account")
 	if mockTests {
-		assert.Len(t, venue.events("auth"), 3, "AuthenticateWebsocket should send the login of the account the connection has, though another is configured, and not the other's")
+		assert.Len(t, venue.events("auth"), 1, "AuthenticateWebsocket should send neither the login of the account the connection has, though another is configured, nor the other's")
 	}
 
 	t.Run("logins that cannot be sent", func(t *testing.T) {
@@ -7785,8 +7848,7 @@ func TestGetFuturesPositionSummary(t *testing.T) { //nolint:tparallel // Other t
 				ex := newRefusingTestExchange(t)
 				var venue *websocketVenue
 				if connected {
-					venue = connectWebsocketTestExchange(t, ex, subscription.List{})
-					require.True(t, ex.Websocket.CanUseAuthenticatedWebsocketForWrapper(), "the wrapper must be able to use the authenticated websocket")
+					venue = connectLoggedInTestExchange(t, ex)
 				}
 				// Connected, the cases share the websocket, and the check after them reads every input it received
 				for _, tc := range cases {

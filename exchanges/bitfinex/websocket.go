@@ -55,6 +55,10 @@ const (
 	// wsAuthNonceAttempts is how many times authentication is tried while Bitfinex refuses its nonce
 	wsAuthNonceAttempts = 3
 
+	// wsAccountRetryDelay is how long a failed account connection waits to be tried again, twice the 15 seconds Bitfinex
+	// limits a client for that opens account connections too quickly
+	wsAccountRetryDelay = 30 * time.Second
+
 	// wsRenewRetryDelay is how long a channel's renewal waits before its first retry, doubling to wsRenewMaxRetryDelay
 	wsRenewRetryDelay    = time.Second
 	wsRenewMaxRetryDelay = time.Minute
@@ -149,7 +153,7 @@ func (e *Exchange) setupWebsocket(exch *config.Exchange) error {
 		URL:                   accountURL,
 		ResponseCheckTimeout:  exch.WebsocketResponseCheckTimeout,
 		ResponseMaxLimit:      exch.WebsocketResponseMaxLimit,
-		Connector:             e.wsConnect,
+		Connector:             e.wsConnectAccount,
 		Authenticate:          e.wsAuthenticate,
 		GenerateSubscriptions: e.generateAccountSubscriptions,
 		Subscriber:            e.wsSubscribeAccount,
@@ -157,6 +161,53 @@ func (e *Exchange) setupWebsocket(exch *config.Exchange) error {
 		Handler:               e.wsHandleData,
 		MessageFilter:         wsAccountConnection,
 	})
+}
+
+// wsConnectAccount dials the account connection. The websocket manager gives a connect up when one of its connections
+// cannot be dialled, so the connects that follow a failed dial go without this one until it is tried again
+func (e *Exchange) wsConnectAccount(ctx context.Context, conn websocket.Connection) error {
+	err := e.wsConnect(ctx, conn)
+	if err != nil {
+		e.wsRetryAccount(err)
+	}
+	return err
+}
+
+// wsRetryAccount logs why the account connection failed and has the websocket go without it until wsReopenAccount, which
+// runs after wsAccountRetryDelay, tries it again. Another failure before then, such as the flush's own once its login has
+// failed, is neither logged nor waited for
+func (e *Exchange) wsRetryAccount(err error) {
+	if e.wsAccountFailed.Swap(true) {
+		return
+	}
+	log.Errorf(log.ExchangeSys, "%s websocket account connection failed, trying again in %s: %v", e.Name, wsAccountRetryDelay, err)
+	time.AfterFunc(wsAccountRetryDelay, e.wsReopenAccount)
+}
+
+// wsReopenAccount tries the account connection again. The first flush closes a connection left without a login, if it is
+// still open, and the second dials another. When they end before they come to it, as they do at a public connection they
+// cannot dial, it is tried again later. A websocket that is off opens it as it connects
+func (e *Exchange) wsReopenAccount() {
+	// The context of the connect or flush that failed may have ended, and what it holds is its caller's
+	ctx := context.Background()
+	// The second flush reports a fault that lasts
+	_ = e.Websocket.FlushChannels(ctx)
+	if e.Websocket.IsEnabled() && !e.Websocket.IsConnected() {
+		// The public connections have to come up first, as a connect that cannot dial this one closes them
+		time.AfterFunc(wsAccountRetryDelay, e.wsReopenAccount)
+		return
+	}
+	e.wsAccountFailed.Store(false)
+	err := e.Websocket.FlushChannels(ctx)
+	if err == nil || !e.Websocket.IsEnabled() {
+		return
+	}
+	// Without either, authenticated websocket use is off, and wsAuthenticate has logged why if it turned it off here
+	if e.wsLogin.open() {
+		log.Errorf(log.ExchangeSys, "%s websocket error flushing channels to open the account connection: %v", e.Name, err)
+	} else if e.Websocket.CanUseAuthenticatedEndpoints() {
+		e.wsRetryAccount(err)
+	}
 }
 
 // wsConnect dials a connection and configures it to send event times and order book checksums. The connection's
@@ -171,22 +222,28 @@ func (e *Exchange) wsConnect(ctx context.Context, conn websocket.Connection) err
 }
 
 // wsAuthenticate authenticates the account connection as the configured account, whose events it then receives on channel
-// 0. A failure leaves the public connections up and turns authenticated websocket use off
+// 0. A failure leaves the public connections up and has the account connection tried again, unless no account is
+// configured, which turns authenticated websocket use off
 func (e *Exchange) wsAuthenticate(ctx context.Context, conn websocket.Connection) error {
 	e.wsWalletCalcs.reset()
 	// An RPC client can enable the websocket with credentials or a sub account of its own, which stay in the context the
 	// websocket manager reconnects with
 	ctx = context.WithValue(context.WithValue(ctx, accounts.ContextCredentialsFlag, nil), accounts.ContextSubAccountFlag, nil)
 	if err := e.wsSendAuth(ctx, conn); err != nil {
+		if e.AreCredentialsValid(ctx) {
+			e.wsRetryAccount(err)
+			return nil
+		}
 		log.Errorf(log.ExchangeSys, "%s websocket authentication failed, authenticated websocket use is off: %v", e.Name, err)
 		e.Websocket.SetCanUseAuthenticatedEndpoints(false)
 	}
 	return nil
 }
 
-// wsSendAuth sends the authentication request and checks its reply. Bitfinex keeps one nonce per key across its REST
-// and websocket connections, so authenticating takes its nonce from the counter REST requests are signed with; a REST
-// request signed after it can still reach Bitfinex first, so a nonce Bitfinex refuses is retried with a fresh one
+// wsSendAuth sends the authentication request and checks its reply, unless the connection is already logged in as the
+// account. Bitfinex keeps one nonce per key across its REST and websocket connections, so authenticating takes its nonce
+// from the counter REST requests are signed with; a REST request signed after it can still reach Bitfinex first, so a
+// nonce Bitfinex refuses is retried with a fresh one
 func (e *Exchange) wsSendAuth(ctx context.Context, conn websocket.Connection) error {
 	creds, err := e.GetCredentials(ctx)
 	if err != nil {
@@ -195,6 +252,11 @@ func (e *Exchange) wsSendAuth(ctx context.Context, conn websocket.Connection) er
 	// Sending would wait for this too, and a context that ended then would be taken for one that ended awaiting the reply
 	if err := request.WaitForRateLimitBarrier(ctx); err != nil {
 		return err
+	}
+	// A connection stays logged in until it closes, and Bitfinex has answered a second login with an error event that
+	// names no request
+	if loggedIn, err := e.wsLogin.connection(creds); err == nil && loggedIn == conn {
+		return nil
 	}
 	for attempt := 1; ; attempt++ {
 		n := e.Requester.GetNonce(nonce.UnixNano).String()
@@ -294,20 +356,21 @@ func (e *Exchange) ValidateSubscriptions(l subscription.List) error {
 
 // generateAccountSubscriptions returns the account channel, which authenticating subscribes the account connection
 // to, when authenticated websocket use is available, and nothing otherwise, so that no account connection is opened.
-// The channel needs no subscribe request, so it is qualified by its name
+// Nor is one opened while a failed one is yet to be tried again. One logged in since, by a late reply or a caller, keeps
+// its channel, as a flush closes a connection without one. The channel needs no subscribe request, so it is qualified by
+// its name
 func (e *Exchange) generateAccountSubscriptions(_ context.Context) (subscription.List, error) {
-	if !e.Websocket.CanUseAuthenticatedEndpoints() {
+	if !e.Websocket.CanUseAuthenticatedEndpoints() || (e.wsAccountFailed.Load() && !e.wsLogin.open()) {
 		return nil, nil
 	}
 	return subscription.List{{Channel: subscription.MyAccountChannel, Authenticated: true, Asset: asset.All, QualifiedChannel: subscription.MyAccountChannel}}, nil
 }
 
 // wsSubscribeAccount records the account channel, which Bitfinex subscribes a connection to once it is logged in. A
-// connection stays up when its login fails, so one without a login tries again here, once authenticated websocket use is
-// back on
+// connection stays up when its login fails, so one without a login tries again here, unless it has only just failed
 func (e *Exchange) wsSubscribeAccount(ctx context.Context, conn websocket.Connection, subs subscription.List) error {
 	use := e.Websocket.CanUseAuthenticatedEndpoints()
-	if use && e.wsLogin.credentials(conn) == nil {
+	if use && e.wsLogin.credentials(conn) == nil && !e.wsAccountFailed.Load() {
 		use = e.wsAuthenticate(ctx, conn) == nil
 	}
 	if !use || e.wsLogin.credentials(conn) == nil {

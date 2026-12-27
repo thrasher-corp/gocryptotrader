@@ -182,12 +182,12 @@ func withUnknownIDs(ids ...uint64) websocketVenueOption {
 // down when the test ends, so its connection monitor does not redial the closed mock
 func connectWebsocketTestExchange(t *testing.T, ex *Exchange, subs subscription.List, opts ...websocketVenueOption) *websocketVenue {
 	t.Helper()
-	venue := &websocketVenue{badChecksums: map[string]bool{}, refusedResubscriptions: map[string]int{}, subscribed: map[string]int{}, auths: map[*gws.Conn]int{}, unknownIDs: map[uint64]bool{}}
+	venue := &websocketVenue{badChecksums: map[string]bool{}, refusedResubscriptions: map[string]int{}, subscribed: map[string]int{}, auths: map[*gws.Conn]int{}, loggedIn: map[*gws.Conn]bool{}, unknownIDs: map[uint64]bool{}}
 	for _, opt := range opts {
 		opt(venue)
 	}
 	server := httptest.NewTestServer(t, venue.handler(t))
-	// The exchange dials with its own dialer, which reaches a listener but not the in-memory network
+	// The exchange dials with its own dialler, which reaches a listener but not the in-memory network
 	server.Start()
 	// Cleanups run in reverse: the mock stops reporting errors, the exchange shuts down, then the mock closes
 	t.Cleanup(venue.close)
@@ -224,6 +224,8 @@ type websocketVenue struct {
 	authHook func()
 	// auths counts each connection's authentications, which venueAuthLimit bounds
 	auths map[*gws.Conn]int
+	// loggedIn holds the connections with an accepted authentication, whose next ones are refused
+	loggedIn map[*gws.Conn]bool
 	// unknownIDs holds the IDs of the orders and offers whose single updates and cancellations are refused
 	unknownIDs map[uint64]bool
 	// conns are the connections the mock serves, and handlers its goroutines serving them, which outlive the test
@@ -386,7 +388,14 @@ func (v *websocketVenue) answer(msg []byte, conn *gws.Conn) error {
 		if refuse {
 			return writeVenueFrame(conn, map[string]any{"event": "auth", "status": "FAILED", "chanId": 0, "code": wsErrorAuthNonce, "msg": "nonce: small"})
 		}
-		return writeVenueFrame(conn, venueAuthReply(req))
+		reply := venueAuthReply(req)
+		v.mu.Lock()
+		if v.loggedIn[conn] {
+			reply = map[string]any{"event": "error", "msg": "auth: dup", "code": 10100}
+		}
+		v.loggedIn[conn] = v.loggedIn[conn] || reply["status"] == "OK"
+		v.mu.Unlock()
+		return writeVenueFrame(conn, reply)
 	case "subscribe":
 		return v.subscribe(req, conn)
 	case "unsubscribe":

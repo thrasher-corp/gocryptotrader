@@ -97,10 +97,10 @@ refused.
   Bitfinex's own cancellation of them all. `CancelBatchOrders` cancels its orders in one request. Both refuse, before
   sending anything, an asset Bitfinex does not trade with orders, such as margin funding, whose offers have
   cancellations of their own, and an order type other than the five `SubmitOrder` places. Neither needs an asset or an
-  order type, both take `order.AnyType`, and `CancelAllOrders` also takes `asset.All`. Both report the orders
-  Bitfinex's reply names pending cancellation, as Bitfinex confirms each when the order closes, and any other they
-  listed unknown. `CancelAllOrders` refuses a time in force or a margin type to cancel by, rather than leave it out
-  and cancel the orders of every other.
+  order type, both take `order.AnyType`, and `CancelAllOrders` also takes `asset.All` and `order.AnySide`. Both report
+  the orders Bitfinex's reply names pending cancellation, as Bitfinex confirms each when the order closes, and any other
+  they listed unknown. `CancelAllOrders` refuses an order ID, client order ID, time in force or margin type to cancel
+  by, as leaving it out could cancel more orders than asked.
 + `GetOrderInfo` finds an order by its ID alone, so its pair and asset are its own whichever are given. It returns the
   order with its trades and their fees, reading the order again when its trades show a fill the first read does not.
   `GetOrderHistory` returns the orders of the last two weeks, as Bitfinex keeps them. What an order has executed is read
@@ -205,11 +205,13 @@ one channel, which updates both.
   updated as of.
 + Account orders, fills and balances update GoCryptoTrader's stores; positions, funding offers, credits, loans, funding
   trades, margin and funding information and notifications are relayed as Bitfinex's records.
-+ The account connection tries to log in as the configured account each time the websocket connects with authenticated
-  use on, whatever account the call that enabled it names, such as by gctcli's `--apikey`. It keeps the account it logs
-  in as until it reconnects, and its events and balances are that account's. For any other, by credentials in the call's
-  context or configured since, `SubmitOrder` and `CancelOrder` go over REST, while `AuthenticateWebsocket` and the
-  `Websocket` methods that send inputs return an error.
++ With authenticated use on, the websocket opens an account connection beside the public ones and logs in as the
+  configured account, whatever account the call that enabled it names, such as by gctcli's `--apikey`. When that fails,
+  it goes without the account connection, through any reconnect, and tries again 30 seconds after each failure, as long
+  as it is connected. Without a key and secret configured, authenticated use turns off instead. The account connection
+  keeps the account it logs in as until it reconnects, and its events and balances are that account's. For any other, by
+  credentials in the call's context or configured since, `SubmitOrder` and `CancelOrder` go over REST, while
+  `AuthenticateWebsocket` and the `Websocket` methods that send inputs return an error.
 
 ### Rate limits
 

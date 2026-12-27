@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/buger/jsonparser"
@@ -35,6 +36,8 @@ type Exchange struct {
 	wsBookResync     *wsBookResync
 	wsWalletCalcs    *wsWalletCalcs
 	wsLogin          accountLogin
+	// wsAccountFailed is set once a try at the account connection fails, until the next try
+	wsAccountFailed atomic.Bool
 }
 
 const (

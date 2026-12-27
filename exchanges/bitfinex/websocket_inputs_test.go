@@ -2,10 +2,7 @@ package bitfinex
 
 import (
 	"context"
-	"runtime/pprof"
-	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -28,7 +25,7 @@ const (
 	// venueSilentSymbol is an order the mock websocket does not answer
 	venueSilentSymbol = "tSILENT"
 	// venueUnreadableSymbol is an order the mock websocket answers with a notification whose order cannot be read
-	venueUnreadableSymbol = "tUNREADABLE"
+	venueUnreadableSymbol = "tUNREAD"
 )
 
 // wsTestOrderRequest returns the order a websocket test places: the mock's, or live a buy far from the market
@@ -394,7 +391,6 @@ func TestWebsocketSendInput(t *testing.T) { //nolint:tparallel // Other tests sh
 		cancel()
 		_, err = wsSendInput[OrderResponse](ctx, ex, wsOrderNew, "unanswered", body)
 		assert.ErrorIs(t, err, context.Canceled, "wsSendInput should not wait for a reply once its context ends")
-		// The credentials are looked up after waiting for any connect or flush under way
 		ctx, cancel = context.WithCancel(t.Context())
 		_, err = wsSendInput[OrderResponse](&hookedContext{Context: ctx, hook: cancel}, ex, wsOrderNew, "unanswered", body)
 		assert.ErrorIs(t, err, context.Canceled, "wsSendInput should report a context that ends during its credential lookup, before sending")
@@ -413,9 +409,37 @@ func TestWebsocketSendInput(t *testing.T) { //nolint:tparallel // Other tests sh
 			errs <- err
 		}()
 		assert.Eventually(t, func() bool { return len(venue.inputs(wsOrderNew)) == 1 }, mockRequestTimeout, time.Millisecond, "wsSendInput should send a request whose context has not ended")
+		_, err = send(t.Context(), ex, known)
+		assert.NoError(t, err, "wsSendInput should send a request while another awaits its reply")
 		cancel()
 		assert.ErrorIs(t, <-errs, context.Canceled, "wsSendInput should stop waiting for a reply once its context ends")
 	})
+}
+
+// callDuringFlush runs a call while a flush of an exchange connected with other channels waits for it, holding the lock
+// GetConnection waits for, so a call that waits for the flush fails the test
+func callDuringFlush(t *testing.T, ex *Exchange, call func()) {
+	t.Helper()
+	called := false
+	returned := make(chan struct{})
+	// A flush reads its context once it holds the lock and has channels to subscribe to
+	flush := &hookedContext{Context: t.Context(), hook: sync.OnceFunc(func() {
+		called = true
+		go func() {
+			defer close(returned)
+			call()
+		}()
+		select {
+		case <-returned:
+		case <-time.After(mockRequestTimeout):
+			assert.Fail(t, "the call should return during a flush rather than wait for its end")
+		}
+	})}
+	ex.Features.Subscriptions = enabledFixtureSubscriptions(t, "ticker:tBTCUSD", "trades:tBTCUSD")
+	require.NoError(t, ex.Websocket.FlushChannels(flush), "FlushChannels must not error")
+	require.True(t, called, "the flush must subscribe to a channel, which makes the call")
+	// A call that waited for the flush must not outlive the test it reports to
+	<-returned
 }
 
 func TestWebsocketAccountConn(t *testing.T) { //nolint:tparallel // Other tests sharing the CPU could push this one past its time limits, so only its cases run in parallel
@@ -435,6 +459,11 @@ func TestWebsocketAccountConn(t *testing.T) { //nolint:tparallel // Other tests 
 		exp, err := ex.Websocket.GetConnection(wsAccountConnection)
 		require.NoError(t, err, "GetConnection must not error")
 		assert.Same(t, exp, conn, "wsAccountConn should return the account connection")
+
+		ex.Websocket.SetCanUseAuthenticatedEndpoints(false)
+		_, err = ex.wsAccountConn(t.Context())
+		assert.ErrorIs(t, err, errWebsocketNotAuthenticated, "wsAccountConn should refuse a call while authenticated websocket use is off, though the connection is logged in")
+		ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
 
 		login, other := ex.wsLogin.credentials(conn), &accounts.Credentials{Key: "other", Secret: "other-secret"}
 		_, err = ex.wsAccountConn(accounts.DeployCredentialsToContext(t.Context(), other))
@@ -461,39 +490,45 @@ func TestWebsocketAccountConn(t *testing.T) { //nolint:tparallel // Other tests 
 		assert.ErrorIs(t, err, exchange.ErrCredentialsAreEmpty, "wsAccountConn should report missing credentials")
 	})
 
-	t.Run("an authentication refused while connecting", func(t *testing.T) {
+	t.Run("no account connection", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		ex := newTestExchange(t)
+		// Only a flush or the next connect opens the account connection once authenticated websocket use is turned on
+		ex.API.AuthenticatedWebsocketSupport = false
+		connectWebsocketTestExchange(t, ex, enabledFixtureSubscriptions(t, "ticker:tBTCUSD"))
+		ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+		_, err := ex.wsAccountConn(t.Context())
+		assert.ErrorIs(t, err, websocket.ErrNotConnected, "wsAccountConn should report that the account connection is not open, though the websocket is connected")
+	})
+
+	t.Run("a flush under way", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		ex, _ := newWebsocketTestExchange(t, enabledFixtureSubscriptions(t, "ticker:tBTCUSD"))
+		exp, err := ex.Websocket.GetConnection(wsAccountConnection)
+		require.NoError(t, err, "GetConnection must not error")
+		callDuringFlush(t, ex, func() {
+			_, err := ex.wsAccountConn(accounts.DeployCredentialsToContext(t.Context(), &accounts.Credentials{Key: "other", Secret: "other-secret"}))
+			assert.ErrorIs(t, err, errWebsocketNotAuthenticated, "wsAccountConn should refuse another account's call during a flush")
+			conn, err := ex.wsAccountConn(t.Context())
+			assert.NoError(t, err, "wsAccountConn should not error during a flush")
+			assert.Same(t, exp, conn, "wsAccountConn should return the account connection during a flush")
+		})
+	})
+
+	t.Run("a connect under way", func(t *testing.T) {
 		t.Parallel()
 		if !mockTests {
-			t.Skip("Bitfinex cannot be made to refuse an authentication")
+			t.Skip("the tests cannot have a live login refused, nor run anything before Bitfinex answers it")
 		}
 		ex := newTestExchange(t)
-		errs := make(chan error, 1)
-		// Authenticated use is still allowed when wsAccountConn is called, and refused once it waits for the connect under way
-		lookUp := sync.OnceFunc(func() {
-			go func() {
-				conn, err := ex.wsAccountConn(t.Context())
-				assert.Nil(t, conn, "wsAccountConn should return no connection Bitfinex refused to authenticate")
-				errs <- err
-			}()
-			assert.Eventually(t, func() bool {
-				var stacks strings.Builder
-				if err := pprof.Lookup("goroutine").WriteTo(&stacks, 2); err != nil {
-					return false
-				}
-				return slices.ContainsFunc(strings.Split(stacks.String(), "\n\n"), func(stack string) bool {
-					return strings.Contains(stack, "TestWebsocketAccountConn") && strings.Contains(stack, ").wsAccountConn(") && strings.Contains(stack, "Mutex).Lock(")
-				})
-			}, 5*time.Second, time.Millisecond, "wsAccountConn should wait for the connect under way")
-		})
-		connectWebsocketTestExchange(t, ex, nil, withRefusedAuthNonces(wsAuthNonceAttempts), withAuthHook(lookUp))
-		select {
-		case err := <-errs:
-			assert.ErrorIs(t, err, errWebsocketNotAuthenticated, "wsAccountConn should report the authentication Bitfinex refused")
-		case <-time.After(10 * time.Second):
-			require.Fail(t, "wsAccountConn must return once the websocket connects")
-		}
+		connectWebsocketTestExchange(t, ex, nil, withRefusedAuthNonces(wsAuthNonceAttempts), withAuthHook(func() {
+			_, err := ex.wsAccountConn(t.Context())
+			assert.ErrorIs(t, err, websocket.ErrNotConnected, "wsAccountConn should report a websocket that is still connecting")
+			assert.True(t, ex.Websocket.IsConnecting(), "wsAccountConn should not wait for the end of a connect")
+		}))
 		_, err := ex.wsAccountConn(t.Context())
-		require.ErrorIs(t, err, errWebsocketNotAuthenticated, "wsAccountConn must refuse a call while authenticated websocket use is off")
-		assert.NotContains(t, err.Error(), "the call's account", "wsAccountConn should check authenticated websocket use before the call's account")
+		assert.ErrorIs(t, err, errWebsocketNotAuthenticated, "wsAccountConn should refuse a call on a connection whose login Bitfinex refused")
 	})
 }

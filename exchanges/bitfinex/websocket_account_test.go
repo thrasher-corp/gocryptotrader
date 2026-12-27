@@ -204,6 +204,23 @@ func TestAccountLoginFinish(t *testing.T) {
 	}
 }
 
+func TestAccountLoginOpen(t *testing.T) {
+	t.Parallel()
+	conn := &stateConnection{connected: true}
+	var l accountLogin
+	assert.False(t, l.open(), "open should be false without a connection")
+	require.NoError(t, l.start(conn, &accounts.Credentials{Key: "a"}), "start must not error")
+	assert.False(t, l.open(), "open should be false until Bitfinex accepts the login")
+	// A flush asks while the connection's reader records Bitfinex's reply
+	var wg sync.WaitGroup
+	wg.Go(func() { l.open() })
+	l.finish(conn, true)
+	wg.Wait()
+	assert.True(t, l.open(), "open should be true once Bitfinex accepts the login")
+	conn.connected = false
+	assert.False(t, l.open(), "open should be false once the connection closes")
+}
+
 func TestAccountLoginCredentials(t *testing.T) {
 	t.Parallel()
 	conn, creds := new(sentConnection), &accounts.Credentials{Key: "a"}
@@ -216,25 +233,43 @@ func TestAccountLoginCredentials(t *testing.T) {
 	assert.Nil(t, l.credentials(new(sentConnection)), "credentials should be nil for another connection")
 }
 
-func TestAccountLoginActive(t *testing.T) {
+func TestAccountLoginConnection(t *testing.T) {
 	t.Parallel()
-	conn, creds := &stateConnection{connected: true}, &accounts.Credentials{Key: "a"}
+	first, second := newRegistryConnections()
+	creds := &accounts.Credentials{Key: "a"}
 	var l accountLogin
-	assert.False(t, l.active(creds), "active should be false without a login")
-	require.NoError(t, l.start(conn, creds), "start must not error")
-	assert.False(t, l.active(creds), "active should be false until Bitfinex accepts the login")
-	l.finish(conn, true)
-	l.end(conn, true)
-	require.NoError(t, l.start(conn, creds), "start must not error")
+	_, err := l.connection(creds)
+	assert.ErrorIs(t, err, websocket.ErrNotConnected, "connection should report that there is none before a login")
+	require.NoError(t, l.start(first, creds), "start must not error")
+	_, err = l.connection(creds)
+	assert.ErrorIs(t, err, errWebsocketNotAuthenticated, "connection should refuse the connection until Bitfinex accepts its login")
+	l.finish(first, true)
+	l.end(first, true)
+	require.NoError(t, l.start(first, creds), "start must not error")
 	// The connection stays logged in while its account's next login is unanswered
 	for _, same := range []*accounts.Credentials{{Key: "a"}, {Key: "a", SubAccount: "main"}} {
-		assert.Truef(t, l.active(same), "active should be true for the account logged in, given as sub account %q", same.SubAccount)
+		conn, err := l.connection(same)
+		require.NoErrorf(t, err, "connection must not error for the account logged in, given as sub account %q", same.SubAccount)
+		assert.Samef(t, first, conn, "connection should return the connection logged in as the account, given as sub account %q", same.SubAccount)
 	}
 	for _, another := range []*accounts.Credentials{{Key: "b"}, {Key: "a", SubAccount: "desk"}, {Key: "a", ClientID: "other"}} {
-		assert.Falsef(t, l.active(another), "active should be false for key %s, sub account %q and client ID %q", another.Key, another.SubAccount, another.ClientID)
+		_, err = l.connection(another)
+		assert.ErrorIsf(t, err, errWebsocketNotAuthenticated, "connection should refuse key %s, sub account %q and client ID %q", another.Key, another.SubAccount, another.ClientID)
 	}
-	conn.connected = false
-	assert.False(t, l.active(creds), "active should be false once the connection closes")
+	first.connected = false
+	_, err = l.connection(creds)
+	assert.ErrorIs(t, err, websocket.ErrNotConnected, "connection should report that the connection has closed")
+	require.NoError(t, l.start(second, creds), "start must not error")
+	_, err = l.connection(creds)
+	assert.ErrorIs(t, err, errWebsocketNotAuthenticated, "connection should refuse the next connection until Bitfinex accepts its login")
+	// Orders ask while the connection's reader records Bitfinex's reply
+	var wg sync.WaitGroup
+	wg.Go(func() { _, _ = l.connection(creds) })
+	l.finish(second, true)
+	wg.Wait()
+	conn, err := l.connection(creds)
+	require.NoError(t, err, "connection must not error once the next connection is logged in")
+	assert.Same(t, second, conn, "connection should return the next connection once it is logged in")
 }
 
 // accountFixtureFrames returns testdata/wsAccount.jsonl's frames, Bitfinex's documented account events, one a line

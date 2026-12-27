@@ -183,7 +183,7 @@ func wsSendInput[T any](ctx context.Context, e *Exchange, inputType, signature s
 	if err != nil {
 		return nil, err
 	}
-	// wsAccountConn waits for a connect or flush under way, which can outlast the call
+	// The connection can send a request whose context has ended
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -202,22 +202,18 @@ func wsSendInput[T any](ctx context.Context, e *Exchange, inputType, signature s
 }
 
 // wsAccountConn returns the account connection, if it is logged in as the call's account, as Bitfinex takes each request
-// on it for the account it is logged in as
+// on it for the account it is logged in as. It takes the connection from its login, as the websocket manager's
+// GetConnection waits for a connect or flush under way, by when it could be too late to send an order
 func (e *Exchange) wsAccountConn(ctx context.Context) (websocket.Connection, error) {
-	conn, err := e.Websocket.GetConnection(wsAccountConnection)
-	// GetConnection waits for a connect under way, whose authentication Bitfinex may refuse, so this is checked after it
 	if !e.Websocket.CanUseAuthenticatedEndpoints() {
 		return nil, errWebsocketNotAuthenticated
 	}
-	if err != nil {
-		return nil, err
+	if !e.Websocket.IsConnected() {
+		return nil, websocket.ErrNotConnected
 	}
 	creds, err := e.GetCredentials(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if !creds.Equal(e.wsLogin.credentials(conn)) {
-		return nil, fmt.Errorf("%w as the call's account", errWebsocketNotAuthenticated)
-	}
-	return conn, nil
+	return e.wsLogin.connection(creds)
 }

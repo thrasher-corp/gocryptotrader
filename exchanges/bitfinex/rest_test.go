@@ -46,9 +46,9 @@ const (
 	// testAPIKey and testAPISecret are placeholder credentials, which the mock responses and the test servers accept
 	testAPIKey    = "mock-api-key"
 	testAPISecret = "mock-api-secret"
-	// testServerRequestLimit is the most requests a test server answers, several times as many as any test sends one,
-	// so a pager no longer advancing fails its test rather than hangs it
-	testServerRequestLimit = 100
+	// testServerRequestLimit is the most requests a test server answers, more than any test sends one, so a pager no
+	// longer advancing fails its test rather than hangs it
+	testServerRequestLimit = 200
 	// mockRequestTimeout bounds a paging call the recorded mock serves, for the same reason, as the tests share that
 	// mock and so cannot count one test's requests
 	mockRequestTimeout = 30 * time.Second

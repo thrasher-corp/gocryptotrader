@@ -135,6 +135,13 @@ func (l *accountLogin) finish(conn websocket.Connection, accepted bool) {
 	l.unanswered = l.unanswered[1:]
 }
 
+// open reports whether the account connection is open and logged in, as any account
+func (l *accountLogin) open() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.creds != nil && !isConnectionClosed(l.conn)
+}
+
 // credentials returns the account a connection is logged in as, or nil when it is not, or once a newer connection has
 // started a login
 func (l *accountLogin) credentials(conn websocket.Connection) *accounts.Credentials {
@@ -146,11 +153,17 @@ func (l *accountLogin) credentials(conn websocket.Connection) *accounts.Credenti
 	return l.creds
 }
 
-// active reports whether the account connection is open and logged in as the account of creds
-func (l *accountLogin) active(creds *accounts.Credentials) bool {
+// connection returns the account connection, if it is open and logged in as the account of creds
+func (l *accountLogin) connection(creds *accounts.Credentials) (websocket.Connection, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return creds.Equal(l.creds) && !isConnectionClosed(l.conn)
+	if l.conn == nil || isConnectionClosed(l.conn) {
+		return nil, fmt.Errorf("account %w", websocket.ErrNotConnected)
+	}
+	if !creds.Equal(l.creds) {
+		return nil, fmt.Errorf("%w as the call's account", errWebsocketNotAuthenticated)
+	}
+	return l.conn, nil
 }
 
 // wsHandleAccountEvent handles an event on the account channel, which an authenticated connection receives its
