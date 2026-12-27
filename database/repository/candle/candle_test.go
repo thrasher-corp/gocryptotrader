@@ -199,6 +199,21 @@ func TestSeries(t *testing.T) {
 
 			_, err = Series("", "", "", 0, "", start, end)
 			require.ErrorIs(t, err, errInvalidInput)
+			// None is parallel, as the database is closed after them
+			for _, tc := range []struct {
+				missing, exchange, base, asset string
+				interval                       int64
+			}{
+				{missing: "exchange", base: "BTC", asset: "spot", interval: 86400},
+				{missing: "base", exchange: testExchanges[0].Name, asset: "spot", interval: 86400},
+				{missing: "asset", exchange: testExchanges[0].Name, base: "BTC", interval: 86400},
+				{missing: "interval", exchange: testExchanges[0].Name, base: "BTC", asset: "spot"},
+			} {
+				t.Run("no "+tc.missing, func(t *testing.T) {
+					_, err := Series(tc.exchange, tc.base, "USDT", tc.interval, tc.asset, start, end)
+					assert.ErrorIsf(t, err, errInvalidInput, "Series should refuse a query without its %s", tc.missing)
+				})
+			}
 
 			_, err = Series(testExchanges[0].Name, "BTC", "MOON", 864000, "spot", start, end)
 			assert.ErrorIs(t, err, ErrNoCandleDataFound)

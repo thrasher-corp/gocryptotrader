@@ -965,6 +965,11 @@ func TestWebsocketHandleOrder(t *testing.T) { //nolint:tparallel // the test has
 	}
 	assert.ErrorIs(t, ex.wsHandleOrder(t.Context(), true, []byte(`[0,"oc",{}]`)), json.ErrTupleNotArray, "wsHandleOrder should refuse an order that is not an array")
 	assert.ErrorIs(t, ex.wsHandleOrder(t.Context(), true, []byte(`[0,"oc",[1,null,null,"tETHUSD",null,null,1,1,"NOVEL"]]`)), order.ErrUnrecognisedOrderType, "wsHandleOrder should refuse an order of an unknown type")
+	// Last, as it leaves ex's relay full
+	t.Run("a full relay", func(t *testing.T) {
+		errFull := fillRelay(t, ex)
+		assert.ErrorIs(t, ex.wsHandleOrder(t.Context(), false, []byte(`[0,"ou",`+partial+`]`)), errFull, "wsHandleOrder should report an order it cannot relay")
+	})
 }
 
 func TestWebsocketHandleOrders(t *testing.T) {

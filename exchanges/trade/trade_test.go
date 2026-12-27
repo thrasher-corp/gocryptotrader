@@ -1,6 +1,7 @@
 package trade
 
 import (
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -22,6 +23,12 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 )
+
+func TestMain(m *testing.M) {
+	// The processor empties the buffer the tests read on each tick
+	BufferProcessorIntervalTime = time.Hour
+	os.Exit(m.Run())
+}
 
 func TestSetFeedEnabled(t *testing.T) {
 	t.Parallel()
@@ -476,6 +483,23 @@ func TestGetTradesInRange(t *testing.T) {
 	t.Parallel()
 	_, err := GetTradesInRange("", "", "", "", time.Time{}, time.Time{})
 	assert.ErrorIs(t, err, errInvalidArguments, "GetTradesInRange should refuse a query without arguments")
+	now := time.Now()
+	for _, tc := range []struct {
+		missing, exchange, asset, base string
+		start, end                     time.Time
+	}{
+		{missing: "exchange", asset: "spot", base: "BTC", start: now.Add(-time.Hour), end: now},
+		{missing: "asset", exchange: "test!", base: "BTC", start: now.Add(-time.Hour), end: now},
+		{missing: "base", exchange: "test!", asset: "spot", start: now.Add(-time.Hour), end: now},
+		{missing: "start", exchange: "test!", asset: "spot", base: "BTC", end: now},
+		{missing: "end", exchange: "test!", asset: "spot", base: "BTC", start: now.Add(-time.Hour)},
+	} {
+		t.Run("no "+tc.missing, func(t *testing.T) {
+			t.Parallel()
+			_, err := GetTradesInRange(tc.exchange, tc.asset, tc.base, "USD", tc.start, tc.end)
+			assert.ErrorIsf(t, err, errInvalidArguments, "GetTradesInRange should refuse a query without its %s", tc.missing)
+		})
+	}
 	for a, exp := range map[string]bool{"marginfunding": true, "MarginFunding": true, "margin": false, "spot": false} {
 		t.Run(a+" without a quote", func(t *testing.T) {
 			t.Parallel()
@@ -495,6 +519,13 @@ func TestHasTradesInRanges(t *testing.T) {
 		t.Run(a.String()+" without a quote or a connected database", func(t *testing.T) {
 			err := HasTradesInRanges("test!", a.String(), "USD", "", new(kline.IntervalRangeHolder))
 			assert.ErrorIs(t, err, exp, "HasTradesInRanges should need a quote for all but margin funding, and a connected database")
+		})
+	}
+
+	for missing, args := range map[string][3]string{"exchange": {"", "spot", "BTC"}, "asset": {"test!", "", "BTC"}, "base": {"test!", "spot", ""}} {
+		t.Run("no "+missing, func(t *testing.T) {
+			err := HasTradesInRanges(args[0], args[1], args[2], "USD", new(kline.IntervalRangeHolder))
+			assert.ErrorIsf(t, err, errInvalidArguments, "HasTradesInRanges should refuse a query without its %s", missing)
 		})
 	}
 

@@ -578,6 +578,9 @@ func TestWebsocketHandleTradesSnapshot(t *testing.T) {
 		single := []byte(`[20,[1994606751,1792128966407,0.00022,82200],1792128966409]`)
 		assert.ErrorIs(t, ex.wsHandleTradesSnapshot(spot, wsFrameData(single), single), errWebsocketMalformedFrame, "wsHandleTradesSnapshot should read trades to save with the trade feed off")
 	})
+	testTradesUnsaved(t, `[20,[[1,1678987199446,0,82200]],1678987199446]`, `[73873,[[2,1678987199446,0,0.0002,30]],1678987199446]`, func(ex *Exchange, s *subscription.Subscription, frame []byte) error {
+		return ex.wsHandleTradesSnapshot(s, wsFrameData(frame), frame)
+	})
 }
 
 // testTradesUnrelayed checks that handling trades, a trading pair's and a funding currency's, reports a trade feed that
@@ -594,6 +597,35 @@ func testTradesUnrelayed(t *testing.T, ex *Exchange, handle func(funded bool) er
 		})
 	}
 	ex.Websocket.Trade.Setup(true, ex.Websocket.DataHandler)
+}
+
+// testTradesUnsaved checks that handling a frame of a trade with an amount of 0, a trading pair's and a funding
+// currency's, reports the save buffer's refusal while trades are saved, relayed or not, and nothing while they are only
+// relayed
+func testTradesUnsaved(t *testing.T, spot, funding string, handle func(ex *Exchange, s *subscription.Subscription, frame []byte) error) {
+	t.Helper()
+	for name, tc := range map[string]struct {
+		save, relay bool
+	}{
+		"saving":              {save: true},
+		"saving and relaying": {save: true, relay: true},
+		"relaying":            {relay: true},
+	} {
+		for channel, frame := range map[string]string{"trades:tBTCUSD": spot, "trades:fUSD": funding} {
+			t.Run(name+", a trade on "+channel+" that cannot be saved", func(t *testing.T) {
+				t.Parallel()
+				ex, _ := newChannelTestExchange(t)
+				ex.SetSaveTradeDataStatus(tc.save)
+				ex.SetTradeFeedStatus(tc.relay)
+				err := handle(ex, fixtureSubscription(t, channel), []byte(frame))
+				if !tc.save {
+					assert.NoError(t, err, "a trade should be left out of the save buffer while trades are not saved")
+					return
+				}
+				assert.ErrorContains(t, err, "received invalid trade data", "a trade the save buffer refuses should be reported")
+			})
+		}
+	}
 }
 
 func TestWebsocketHandleTradeExecuted(t *testing.T) {
@@ -644,6 +676,7 @@ func TestWebsocketHandleTradeExecuted(t *testing.T) {
 		ex.SetSaveTradeDataStatus(true)
 		assert.ErrorIs(t, ex.wsHandleTradeExecuted(spot, notArray), json.ErrTupleNotArray, "wsHandleTradeExecuted should read trades to save with the trade feed off")
 	})
+	testTradesUnsaved(t, string(bytes.Replace(executed, []byte(`0.00022`), []byte(`0`), 1)), `[73873,"fte",[2,1678987199446,0,0.0002,30],1678987199446]`, (*Exchange).wsHandleTradeExecuted)
 }
 
 func TestWebsocketSharedTrades(t *testing.T) {
@@ -892,6 +925,7 @@ func TestFundingBookLevelResponseLevel(t *testing.T) {
 	}{
 		{name: "bid", b: FundingBookLevelResponse{Rate: 0.0002, Period: 30, Count: 1, Amount: -10}, exp: orderbook.Level{Price: 0.0002, Period: 30, Amount: 10, OrderCount: 1}, bid: true},
 		{name: "ask", b: FundingBookLevelResponse{Rate: 0.0001, Period: 2, Count: 2, Amount: 5}, exp: orderbook.Level{Price: 0.0001, Period: 2, Amount: 5, OrderCount: 2}},
+		{name: "an ask below one", b: FundingBookLevelResponse{Rate: 0.0001, Period: 2, Count: 1, Amount: 0.5}, exp: orderbook.Level{Price: 0.0001, Period: 2, Amount: 0.5, OrderCount: 1}},
 		{name: "a bid's removal", b: FundingBookLevelResponse{Rate: 0.0004, Period: 2, Amount: -1}, exp: orderbook.Level{Price: 0.0004, Period: 2, Amount: 1}, bid: true, remove: true},
 		{name: "an ask's removal", b: FundingBookLevelResponse{Rate: 0.0003, Period: 2, Amount: 1}, exp: orderbook.Level{Price: 0.0003, Period: 2, Amount: 1}, remove: true},
 	} {
@@ -1556,8 +1590,8 @@ func TestBookChecksum(t *testing.T) {
 		deep.Bids = append(deep.Bids, orderbook.Level{ID: int64(100 - i), Price: 100, Amount: 1})
 		deep.Asks = append(deep.Asks, orderbook.Level{ID: int64(200 + i), Price: float64(101 + i), Amount: 1})
 	}
-	exp := make([]byte, 0, wsChecksumDepth*24)
-	for i := range wsChecksumDepth {
+	exp := make([]byte, 0, 25*24)
+	for i := range 25 {
 		exp = append(exp, []byte(strconv.Itoa(71+i)+":1:"+strconv.Itoa(200+i)+":-1:")...)
 	}
 	assert.Equal(t, crc32.ChecksumIEEE(exp[:len(exp)-1]), bookChecksum(deep, true), "bookChecksum should take the 25 lowest IDs of the orders sharing a price, from beyond the top 25 too")

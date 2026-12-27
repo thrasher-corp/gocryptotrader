@@ -264,7 +264,7 @@ func TestNotificationUnmarshalJSON(t *testing.T) {
 
 func TestNotificationErr(t *testing.T) {
 	t.Parallel()
-	for status, failed := range map[string]bool{NotificationStatusSuccess: false, "INFO": false, "": false, NotificationStatusError: true, NotificationStatusFailure: true} {
+	for status, failed := range map[string]bool{NotificationStatusSuccess: false, "INFO": false, "": false, "ERROR": true, "FAILURE": true} {
 		t.Run(subtestName(status), func(t *testing.T) {
 			t.Parallel()
 			n := &Notification[OrderResponse]{Type: "on-req", Status: status, Text: "Invalid order"}

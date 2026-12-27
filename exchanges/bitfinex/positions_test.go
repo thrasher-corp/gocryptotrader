@@ -18,33 +18,9 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
-// newBodyCheckExchange returns an exchange whose REST requests must carry bodies, in order, each answered with
-// response, for request shapes a recorded fixture cannot show, such as the exact text of a number
-func newBodyCheckExchange(t *testing.T, response string, bodies ...string) *Exchange {
-	t.Helper()
-	var mu sync.Mutex
-	var requests int
-	t.Cleanup(func() {
-		mu.Lock()
-		defer mu.Unlock()
-		assert.Equal(t, len(bodies), requests, "Every expected request should be sent")
-	})
-	return newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, err := io.ReadAll(r.Body)
-		assert.NoError(t, err, "Reading the request body should not error")
-		mu.Lock()
-		if assert.Less(t, requests, len(bodies), "Only the expected requests should be sent") {
-			assert.Equal(t, bodies[requests], string(body), "The request should carry the expected body")
-		}
-		requests++
-		mu.Unlock()
-		_, err = w.Write([]byte(response))
-		assert.NoError(t, err, "Writing the response should not error")
-	}))
-}
-
 // newRequestCheckExchange returns an exchange whose REST requests must be those given, in order, each its method, path
-// as sent, with any query, and body separated by spaces, and each answered with response and status
+// as sent, with any query, and body separated by spaces, and each answered with response and status, for request shapes
+// a recorded fixture cannot show, such as the exact text of a number
 func newRequestCheckExchange(t *testing.T, status int, response string, requests ...string) *Exchange {
 	t.Helper()
 	var mu sync.Mutex
@@ -269,13 +245,27 @@ func TestClaimPosition(t *testing.T) {
 		assert.Equal(t, exp, result, "ClaimPosition should decode every field")
 	}
 
+	for amount, body := range map[float64]string{
+		0:           `{"id":142031891}`,
+		1.12345678:  `{"id":142031891,"amount":"1.12345678"}`,
+		-1.12345678: `{"id":142031891,"amount":"-1.12345678"}`,
+	} {
+		t.Run("an amount of "+strconv.FormatFloat(amount, 'f', -1, 64), func(t *testing.T) {
+			t.Parallel()
+			_, err := newRequestCheckExchange(t, http.StatusOK, `["error",10001,"claim refused"]`, "POST /v2/auth/w/position/claim "+body).
+				ClaimPosition(t.Context(), &ClaimPositionRequest{PositionID: 142031891, Amount: amount})
+			var apiErr *APIError
+			assert.ErrorAsf(t, err, &apiErr, "ClaimPosition should return the error Bitfinex reports for an amount of %v", amount)
+		})
+	}
+
 	_, err = newResponseServerExchange(t, `null`).ClaimPosition(t.Context(), &ClaimPositionRequest{PositionID: 142031891})
 	assert.ErrorIs(t, err, common.ErrNoResponse, "ClaimPosition should error for a null response")
 	_, err = newUnavailableServerExchange(t).ClaimPosition(t.Context(), &ClaimPositionRequest{PositionID: 142031891})
 	assert.ErrorIs(t, err, request.ErrBadStatus, "ClaimPosition should return the request failure")
 }
 
-func TestIncreasePosition(t *testing.T) { //nolint:tparallel // The subtests share e in order
+func TestIncreasePosition(t *testing.T) {
 	t.Parallel()
 	_, err := e.IncreasePosition(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "IncreasePosition must reject a nil request")
@@ -312,6 +302,14 @@ func TestIncreasePosition(t *testing.T) { //nolint:tparallel // The subtests sha
 		}
 		assert.Equal(t, exp, result, "IncreasePosition should decode every field")
 	}
+
+	t.Run("a short position", func(t *testing.T) {
+		t.Parallel()
+		_, err := newRequestCheckExchange(t, http.StatusOK, `["error",10001,"increase refused"]`, `POST /v2/auth/w/position/increase {"symbol":"tBTCUSD","amount":"-1.5"}`).
+			IncreasePosition(t.Context(), &IncreasePositionRequest{Symbol: "tBTCUSD", Amount: -1.5})
+		var apiErr *APIError
+		assert.ErrorAs(t, err, &apiErr, "IncreasePosition should send a short position's amount, and return the error Bitfinex reports")
+	})
 
 	_, err = newResponseServerExchange(t, `null`).IncreasePosition(t.Context(), &IncreasePositionRequest{Symbol: "tBTCUSD", Amount: 1})
 	assert.ErrorIs(t, err, common.ErrNoResponse, "IncreasePosition should error for a null response")
@@ -361,6 +359,15 @@ func TestGetIncreasePositionInfo(t *testing.T) {
 			assert.False(t, result.FundingCurrency.RequiredCurrency.IsEmpty(), "GetIncreasePositionInfo should return the funding's currency")
 		}
 	})
+
+	for amount, body := range map[float64]string{0: `{"symbol":"tBTCUSD"}`, -1.5: `{"symbol":"tBTCUSD","amount":"-1.5"}`} {
+		t.Run("an amount of "+strconv.FormatFloat(amount, 'f', -1, 64), func(t *testing.T) {
+			t.Parallel()
+			_, err := newRequestCheckExchange(t, http.StatusOK, `[[10,0.1],[1.09,[516734.6,518415.6,11.5,11.7,null,null,null,null],6843080.04],null,null,[1.5,63345],["BTC","USD"]]`, "POST /v2/auth/r/position/increase/info "+body).
+				GetIncreasePositionInfo(t.Context(), &IncreasePositionInfoRequest{Symbol: "tBTCUSD", Amount: amount})
+			assert.NoErrorf(t, err, "GetIncreasePositionInfo should not error for an amount of %v", amount)
+		})
+	}
 
 	_, err = newResponseServerExchange(t, `null`).GetIncreasePositionInfo(t.Context(), req)
 	assert.ErrorIs(t, err, common.ErrNoResponse, "GetIncreasePositionInfo should error for a null response")
@@ -497,8 +504,8 @@ func TestUpdatePositionFundingType(t *testing.T) { //nolint:tparallel // The sub
 	require.ErrorIs(t, err, errInvalidPositionFundingType, "UpdatePositionFundingType must refuse an undocumented funding type")
 
 	// Daily funding is type 0, which must be sent rather than left out
-	_, err = newBodyCheckExchange(t, `[1753796568064,"puft-req",null,null,null,null,"SUCCESS",null]`,
-		`{"symbol":"tBTCUSD","type":0}`,
+	_, err = newRequestCheckExchange(t, http.StatusOK, `[1753796568064,"puft-req",null,null,null,null,"SUCCESS",null]`,
+		`POST /v2/auth/w/position/update/funding/type {"symbol":"tBTCUSD","type":0}`,
 	).UpdatePositionFundingType(t.Context(), &UpdatePositionFundingTypeRequest{Symbol: "tBTCUSD", FundingType: PositionFundingTypeDaily})
 	require.NoError(t, err, "UpdatePositionFundingType must not error for daily funding")
 
@@ -552,8 +559,8 @@ func TestSetDerivativePositionCollateral(t *testing.T) { //nolint:tparallel // T
 	}
 
 	// The docs take the collateral as a number, which encoding a float would send in exponent notation
-	_, err = newBodyCheckExchange(t, `[[1]]`,
-		`{"symbol":"tBTCF0:USTF0","collateral":0.0000001}`,
+	_, err = newRequestCheckExchange(t, http.StatusOK, `[[1]]`,
+		`POST /v2/auth/w/deriv/collateral/set {"symbol":"tBTCF0:USTF0","collateral":0.0000001}`,
 	).SetDerivativePositionCollateral(t.Context(), &DerivativePositionCollateralRequest{Symbol: "tBTCF0:USTF0", Collateral: 1e-7})
 	require.NoError(t, err, "SetDerivativePositionCollateral must not error for a small collateral")
 

@@ -1,6 +1,7 @@
 package bitfinex
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -82,7 +83,6 @@ var (
 	errTransferMethodUnknown       = errors.New("no transfer method for currency")
 	errTransferMethodNeeded        = errors.New("transfer chain required, as the currency has several")
 	errInvalidClientOrderID        = errors.New("client order ID must be a positive decimal uint64 without leading zeros")
-	errUnsupportedOrderType        = errors.New("order type not supported")
 	errHistoryPageFull             = errors.New("history has more records from one millisecond than a page holds")
 	errInvalidLeverage             = errors.New("invalid leverage")
 	errOrderLeverageUnknown        = errors.New("order leverage unknown")
@@ -820,9 +820,8 @@ func (e *Exchange) SubmitOrder(ctx context.Context, s *order.Submit) (*order.Sub
 	if err != nil {
 		return nil, err
 	}
-	if status := orderStatusFromExchange(placed.Status); status != order.UnknownStatus {
-		resp.Status = status
-	}
+	// The shared response takes a market order as filled, which its acceptance alone doesn't show
+	resp.Status = cmp.Or(orderStatusFromExchange(placed.Status), order.New)
 	// Neither stop has a price of its own, which the order manager would copy into their later modifications; a
 	// trailing stop's trigger is the stop price Bitfinex works out from its distance
 	switch s.Type {
@@ -842,6 +841,9 @@ func placeOrderRequest(s *order.Submit) (*PlaceOrderRequest, error) {
 	case asset.Spot, asset.Margin, asset.USDTMarginedFutures, asset.CoinMarginedFutures:
 	default:
 		return nil, fmt.Errorf("%w: %s", asset.ErrNotSupported, s.AssetType)
+	}
+	if !isTradedOrderType(s.Type) {
+		return nil, fmt.Errorf("%w: %s", order.ErrUnsupportedOrderType, s.Type)
 	}
 	// An order has no margin mode to choose: a derivative position holds its own collateral, a margin order draws on the
 	// whole margin wallet and a spot order on no margin at all
@@ -936,8 +938,6 @@ func placeOrderRequest(s *order.Submit) (*PlaceOrderRequest, error) {
 			return nil, fmt.Errorf("%w: a %s order trails from when it is placed", errTriggerPriceUnsupported, s.Type)
 		}
 		req.Type, req.Price, req.TrailingPrice = OrderTypeTrailingStop, 0, s.TrackingValue
-	default:
-		return nil, fmt.Errorf("%w: %s", errUnsupportedOrderType, s.Type)
 	}
 	if err := checkPricePrecision(req.Price, req.AuxiliaryLimitPrice); err != nil {
 		return nil, err
@@ -1220,6 +1220,9 @@ func (e *Exchange) canUseWebsocket(ctx context.Context) bool {
 
 // parseOrderID returns an order ID as Bitfinex numbers it
 func parseOrderID(orderID string) (uint64, error) {
+	if orderID == "" {
+		return 0, order.ErrOrderIDNotSet
+	}
 	id, err := strconv.ParseUint(orderID, 10, 64)
 	if err != nil || id == 0 {
 		return 0, fmt.Errorf("%w: %q", errOrderIDRequired, orderID)
@@ -1239,7 +1242,7 @@ func (e *Exchange) CancelBatchOrders(ctx context.Context, cancels []order.Cancel
 			return nil, fmt.Errorf("%w: %s", asset.ErrNotSupported, a)
 		}
 		if t := cancels[i].Type; t != order.UnknownType && t != order.AnyType && !isTradedOrderType(t) {
-			return nil, fmt.Errorf("%w: %s", errUnsupportedOrderType, t)
+			return nil, fmt.Errorf("%w: %s", order.ErrUnsupportedOrderType, t)
 		}
 		id, err := parseOrderID(cancels[i].OrderID)
 		if err != nil {
@@ -1275,7 +1278,7 @@ func (e *Exchange) CancelAllOrders(ctx context.Context, c *order.Cancel) (order.
 	}
 	oneType := c.Type != order.UnknownType && c.Type != order.AnyType
 	if oneType && !isTradedOrderType(c.Type) {
-		return order.CancelAllResponse{}, fmt.Errorf("%w: %s", errUnsupportedOrderType, c.Type)
+		return order.CancelAllResponse{}, fmt.Errorf("%w: %s", order.ErrUnsupportedOrderType, c.Type)
 	}
 	if c.TimeInForce != order.UnknownTIF {
 		return order.CancelAllResponse{}, fmt.Errorf("%w: %s, as orders are cancelled by asset, pair, side and order type", order.ErrUnsupportedTimeInForce, c.TimeInForce)

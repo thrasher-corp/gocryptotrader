@@ -339,12 +339,20 @@ func TestSetupWebsocket(t *testing.T) { //nolint:tparallel // Other tests sharin
 	t.Run("both connections", func(t *testing.T) {
 		t.Parallel()
 		ex, exch := newUnsetExchange(t)
+		exch.WebsocketResponseMaxLimit = 3 * time.Second
 		require.NoError(t, ex.setupWebsocket(exch), "setupWebsocket must not error")
 		assert.Equal(t, 25, ex.Websocket.MaxSubscriptionsPerConnection, "setupWebsocket should limit each connection to five channels fewer than the 30 Bitfinex allows")
 		for filter, u := range map[string]string{wsPublicConnection: publicWebsocketURL, wsAccountConnection: authenticatedWebsocketURL} {
 			conn, err := ex.Websocket.CreateTestConnection(filter)
 			require.NoErrorf(t, err, "CreateTestConnection must not error for the %s connection", filter)
 			assert.Equalf(t, u, conn.GetURL(), "setupWebsocket should set the %s connection up with its endpoint", filter)
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				replies, err := conn.MatchReturnResponses(t.Context(), "unanswered", 1)
+				require.NoError(t, err, "MatchReturnResponses must not error")
+				assert.ErrorIsf(t, (<-replies).Err, websocket.ErrSignatureTimeout, "the %s connection should give up waiting for a reply", filter)
+				assert.Equalf(t, exch.WebsocketResponseMaxLimit, time.Since(start), "setupWebsocket should have the %s connection wait for a reply as long as configured", filter)
+			})
 		}
 		assert.ErrorContains(t, ex.setupWebsocket(exch), "already initialised", "setupWebsocket should refuse a websocket already set up")
 	})

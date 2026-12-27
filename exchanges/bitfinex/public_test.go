@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -158,6 +159,12 @@ func TestGetTickers(t *testing.T) {
 		assert.Len(t, result.Funding, 2, "GetTickers should return both funding currencies' tickers")
 	}
 
+	t.Run("one symbol", func(t *testing.T) {
+		t.Parallel()
+		_, err := newRequestCheckExchange(t, http.StatusOK, `[]`, "GET /v2/tickers?symbols=tBTCUSD ").GetTickers(t.Context(), []string{"tBTCUSD"})
+		assert.NoError(t, err, "GetTickers should not error for one symbol")
+	})
+
 	_, err = newResponseServerExchange(t, `null`).GetTickers(t.Context(), nil)
 	assert.ErrorIs(t, err, common.ErrNoResponse, "GetTickers should error for a null response")
 	_, err = newUnavailableServerExchange(t).GetTickers(t.Context(), nil)
@@ -196,8 +203,13 @@ func TestGetTickersHistory(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetTickersHistory(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetTickersHistory must reject a nil request")
-	_, err = e.GetTickersHistory(t.Context(), &TickersHistoryRequest{Symbols: []string{"tBTCUSD", "fUSD"}})
-	require.ErrorIs(t, err, errTradingSymbolRequired, "GetTickersHistory must refuse a funding currency")
+	for _, symbols := range [][]string{{"tBTCUSD", "fUSD"}, {"fUSD", "tBTCUSD"}} {
+		t.Run(strings.Join(symbols, ","), func(t *testing.T) {
+			t.Parallel()
+			_, err := newUnavailableServerExchange(t).GetTickersHistory(t.Context(), &TickersHistoryRequest{Symbols: symbols})
+			assert.ErrorIsf(t, err, errTradingSymbolRequired, "GetTickersHistory should refuse a funding currency in %v", symbols)
+		})
+	}
 	_, err = e.GetTickersHistory(t.Context(), &TickersHistoryRequest{Start: time.UnixMilli(2), End: time.UnixMilli(1)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetTickersHistory must refuse a reversed window")
 
@@ -214,6 +226,12 @@ func TestGetTickersHistory(t *testing.T) {
 	} else {
 		assert.NotEmpty(t, result, "GetTickersHistory should return the pairs' history")
 	}
+
+	t.Run("one symbol", func(t *testing.T) {
+		t.Parallel()
+		_, err := newRequestCheckExchange(t, http.StatusOK, `[]`, "GET /v2/tickers/hist?symbols=tBTCUSD ").GetTickersHistory(t.Context(), &TickersHistoryRequest{Symbols: []string{"tBTCUSD"}})
+		assert.NoError(t, err, "GetTickersHistory should not error for one symbol")
+	})
 
 	ex := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "ALL", r.URL.Query().Get("symbols"), "GetTickersHistory should ask for every pair when given none")
@@ -630,9 +648,10 @@ func TestCandleKey(t *testing.T) {
 	}
 	// Serial, as candleKey is called again after these cases
 	for exp, req := range map[string]*CandlesRequest{
-		"trade:1D:fUSD:p30":        {Symbol: "fUSD", Interval: kline.OneDay, Period: 30},
-		"trade:1m:fUSD:a10:p2:p10": {Symbol: "fUSD", Interval: kline.OneMin, Aggregation: 10, PeriodStart: 2, PeriodEnd: 10},
-		"trade:1h:fUSD:a30:p2:p30": {Symbol: "fUSD", Interval: kline.OneHour, Aggregation: 30, PeriodStart: 2, PeriodEnd: 30},
+		"trade:1D:fUSD:p30":         {Symbol: "fUSD", Interval: kline.OneDay, Period: 30},
+		"trade:1m:fUSD:a10:p2:p10":  {Symbol: "fUSD", Interval: kline.OneMin, Aggregation: 10, PeriodStart: 2, PeriodEnd: 10},
+		"trade:1h:fUSD:a30:p2:p30":  {Symbol: "fUSD", Interval: kline.OneHour, Aggregation: 30, PeriodStart: 2, PeriodEnd: 30},
+		"trade:1h:fUSD:a30:p31:p60": {Symbol: "fUSD", Interval: kline.OneHour, Aggregation: 30, PeriodStart: 31, PeriodEnd: 60},
 	} {
 		t.Run(exp, func(t *testing.T) {
 			got, err := candleKey(req)
@@ -651,9 +670,14 @@ func TestCandleKey(t *testing.T) {
 		{name: "symbol without a prefix", req: &CandlesRequest{Symbol: "BTCUSD", Interval: kline.OneMin}, err: errSymbolRequired},
 		{name: "trading pair with a period", req: &CandlesRequest{Symbol: "tBTCUSD", Interval: kline.OneMin, Period: 30}, err: errCandlesPeriodUnsupported},
 		{name: "trading pair with an aggregation", req: &CandlesRequest{Symbol: "tBTCUSD", Interval: kline.OneMin, Aggregation: 30, PeriodStart: 2, PeriodEnd: 30}, err: errCandlesPeriodUnsupported},
+		{name: "trading pair with only an aggregation", req: &CandlesRequest{Symbol: "tBTCUSD", Interval: kline.OneMin, Aggregation: 1}, err: errCandlesPeriodUnsupported},
+		{name: "trading pair with a period start", req: &CandlesRequest{Symbol: "tBTCUSD", Interval: kline.OneMin, PeriodStart: 1}, err: errCandlesPeriodUnsupported},
 		{name: "trading pair with a period end", req: &CandlesRequest{Symbol: "tBTCUSD", Interval: kline.OneMin, PeriodEnd: 30}, err: errCandlesPeriodUnsupported},
 		{name: "funding currency without a period", req: &CandlesRequest{Symbol: "fUSD", Interval: kline.OneMin}, err: errCandlesPeriodRequired},
 		{name: "period start and end without an aggregation", req: &CandlesRequest{Symbol: "fUSD", Interval: kline.OneMin, PeriodStart: 2, PeriodEnd: 30}, err: errInvalidCandlesAggregation},
+		{name: "period and period start without an aggregation", req: &CandlesRequest{Symbol: "fUSD", Interval: kline.OneMin, Period: 30, PeriodStart: 1}, err: errInvalidCandlesAggregation},
+		{name: "period and period end without an aggregation", req: &CandlesRequest{Symbol: "fUSD", Interval: kline.OneMin, Period: 2, PeriodEnd: 1}, err: errInvalidCandlesAggregation},
+		{name: "unsupported aggregation to a period end of 10", req: &CandlesRequest{Symbol: "fUSD", Interval: kline.OneMin, Aggregation: 20, PeriodStart: 2, PeriodEnd: 10}, err: errInvalidCandlesAggregation},
 		{name: "unsupported aggregation", req: &CandlesRequest{Symbol: "fUSD", Interval: kline.OneMin, Aggregation: 20, PeriodStart: 2, PeriodEnd: 30}, err: errInvalidCandlesAggregation},
 		{name: "aggregation with a period", req: &CandlesRequest{Symbol: "fUSD", Interval: kline.OneMin, Aggregation: 30, Period: 30, PeriodStart: 2, PeriodEnd: 30}, err: errCandlesPeriodUnsupported},
 		{name: "aggregation without a period end", req: &CandlesRequest{Symbol: "fUSD", Interval: kline.OneMin, Aggregation: 30, PeriodStart: 2}, err: errCandlesPeriodRequired},
@@ -703,6 +727,12 @@ func TestGetDerivativesStatus(t *testing.T) {
 	} else {
 		assert.Contains(t, keys, "tBTCF0:USTF0", "GetDerivativesStatus should return every pair's status")
 	}
+
+	t.Run("one key", func(t *testing.T) {
+		t.Parallel()
+		_, err := newRequestCheckExchange(t, http.StatusOK, `[]`, "GET /v2/status/deriv?keys=tBTCF0%3AUSTF0 ").GetDerivativesStatus(t.Context(), []string{"tBTCF0:USTF0"})
+		assert.NoError(t, err, "GetDerivativesStatus should not error for one key")
+	})
 
 	_, err = newUnavailableServerExchange(t).GetDerivativesStatus(t.Context(), nil)
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetDerivativesStatus should return the request failure")
@@ -811,7 +841,7 @@ func TestLiquidationsResponseUnmarshalJSON(t *testing.T) {
 	assert.ErrorIs(t, resp.UnmarshalJSON([]byte(`{}`)), json.ErrTupleNotArray, "UnmarshalJSON should refuse an object")
 }
 
-func TestGetLeaderboards(t *testing.T) { //nolint:tparallel // GetLeaderboards is called again after each loop's cases
+func TestGetLeaderboards(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetLeaderboards(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetLeaderboards must reject a nil request")
@@ -857,6 +887,16 @@ func TestGetLeaderboards(t *testing.T) { //nolint:tparallel // GetLeaderboards i
 			}))
 			_, err = ex.GetLeaderboards(t.Context(), &LeaderboardsRequest{Key: LeaderboardKeyVolume, TimeFrame: timeFrame, Symbol: "tBTCUSD"})
 			assert.NoErrorf(t, err, "GetLeaderboards should not error for time frame %s", timeFrame)
+		})
+	}
+	for name, leaderboard := range map[string]string{
+		"plu_diff": LeaderboardKeyUnrealisedProfitPeriodDelta, "plu": LeaderboardKeyUnrealisedProfitInception, "vol": LeaderboardKeyVolume, "plr": LeaderboardKeyRealisedProfit,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, err := newRequestCheckExchange(t, http.StatusOK, `[]`, "GET /v2/rankings/"+name+":1w:tGLOBAL:USD/hist?limit=25&sort=1 ").
+				GetLeaderboards(t.Context(), &LeaderboardsRequest{Key: leaderboard, TimeFrame: kline.OneWeek, Symbol: LeaderboardSymbolGlobal, Limit: 25, Sort: 1})
+			assert.NoErrorf(t, err, "GetLeaderboards should not error for %s", name)
 		})
 	}
 	_, err = newUnavailableServerExchange(t).GetLeaderboards(t.Context(), &LeaderboardsRequest{Key: LeaderboardKeyVolume, TimeFrame: kline.OneWeek, Symbol: LeaderboardSymbolGlobal})

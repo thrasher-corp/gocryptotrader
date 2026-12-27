@@ -202,9 +202,9 @@ func TestSubmitFundingOffer(t *testing.T) { //nolint:tparallel // The subtests s
 
 	// A zero rate offers at the flash return rate, so it must be sent rather than left out, and FRRDELTAFIX takes a
 	// negative offset
-	ex := newBodyCheckExchange(t, `[1568713496510,"fon-req",null,null,[604366339,"fUSD"],null,"SUCCESS",null]`,
-		`{"type":"FRRDELTAVAR","symbol":"fUSD","amount":"150","rate":"0","period":30,"flags":64}`,
-		`{"type":"FRRDELTAFIX","symbol":"fUSD","amount":"-150","rate":"-0.0001","period":2}`,
+	ex := newRequestCheckExchange(t, http.StatusOK, `[1568713496510,"fon-req",null,null,[604366339,"fUSD"],null,"SUCCESS",null]`,
+		`POST /v2/auth/w/funding/offer/submit {"type":"FRRDELTAVAR","symbol":"fUSD","amount":"150","rate":"0","period":30,"flags":64}`,
+		`POST /v2/auth/w/funding/offer/submit {"type":"FRRDELTAFIX","symbol":"fUSD","amount":"-150","rate":"-0.0001","period":2}`,
 	)
 	_, err = ex.SubmitFundingOffer(t.Context(), &SubmitFundingOfferRequest{Type: FundingOfferTypeFlashReturnRateDeltaVariable, Symbol: "fUSD", Amount: 150, Period: 30, Flags: FundingOfferFlagHidden})
 	require.NoError(t, err, "SubmitFundingOffer must not error for a flash return rate offer")
@@ -402,12 +402,24 @@ func TestCancelFundingOffer(t *testing.T) {
 	assert.ErrorIs(t, err, request.ErrBadStatus, "CancelFundingOffer should return the request failure")
 }
 
-func TestCancelAllFundingOffers(t *testing.T) { //nolint:tparallel // The subtests share e in order
+func TestCancelAllFundingOffers(t *testing.T) {
 	t.Parallel()
 	_, err := newResponseServerExchange(t, `null`).CancelAllFundingOffers(t.Context(), currency.USD)
 	assert.ErrorIs(t, err, common.ErrNoResponse, "CancelAllFundingOffers should error for a null response")
 	_, err = newUnavailableServerExchange(t).CancelAllFundingOffers(t.Context(), currency.USD)
 	assert.ErrorIs(t, err, request.ErrBadStatus, "CancelAllFundingOffers should return the request failure")
+
+	t.Run("one currency's offers, then every currency's", func(t *testing.T) {
+		t.Parallel()
+		ex := newRequestCheckExchange(t, http.StatusOK, `[1573911972518,"foc_all-req",null,null,null,null,"SUCCESS","All (8) submitted for cancellation; waiting for confirmation."]`,
+			`POST /v2/auth/w/funding/offer/cancel/all {"currency":"USD"}`,
+			`POST /v2/auth/w/funding/offer/cancel/all {}`,
+		)
+		for _, c := range []currency.Code{currency.NewCode("usd"), currency.EMPTYCODE} {
+			_, err := ex.CancelAllFundingOffers(t.Context(), c)
+			assert.NoErrorf(t, err, "CancelAllFundingOffers should not error for currency %q", c)
+		}
+	})
 
 	t.Run("live", func(t *testing.T) {
 		if mockTests {
@@ -488,9 +500,9 @@ func TestFundingAutoRenew(t *testing.T) {
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "FundingAutoRenew must require a currency")
 
 	// Status 0 deactivates auto-renew, so it must be sent rather than left out
-	ex := newBodyCheckExchange(t, `[1574075756185,"fa-req",null,null,["USD",30,0.0002,100],null,"SUCCESS",null]`,
-		`{"status":0,"currency":"USD"}`,
-		`{"status":1,"currency":"USD","amount":"100","rate":"0.0002","period":30}`,
+	ex := newRequestCheckExchange(t, http.StatusOK, `[1574075756185,"fa-req",null,null,["USD",30,0.0002,100],null,"SUCCESS",null]`,
+		`POST /v2/auth/w/funding/auto {"status":0,"currency":"USD"}`,
+		`POST /v2/auth/w/funding/auto {"status":1,"currency":"USD","amount":"100","rate":"0.0002","period":30}`,
 	)
 	_, err = ex.FundingAutoRenew(t.Context(), &FundingAutoRenewRequest{Currency: currency.USD})
 	require.NoError(t, err, "FundingAutoRenew must not error when deactivating")
@@ -549,8 +561,8 @@ func TestKeepFunding(t *testing.T) { //nolint:tparallel // The subtests share e 
 	}
 
 	// Changes sends 1 to keep and 0 to stop keeping
-	_, err = newBodyCheckExchange(t, `[1573914639029,"fk-req",null,null,null,null,"SUCCESS","Loan updated"]`,
-		`{"type":"loan","id":[1,2],"changes":{"1":1,"2":0}}`,
+	_, err = newRequestCheckExchange(t, http.StatusOK, `[1573914639029,"fk-req",null,null,null,null,"SUCCESS","Loan updated"]`,
+		`POST /v2/auth/w/funding/keep {"type":"loan","id":[1,2],"changes":{"1":1,"2":0}}`,
 	).KeepFunding(t.Context(), &KeepFundingRequest{Type: KeepFundingTypeLoan, IDs: []uint64{1, 2}, Changes: map[uint64]bool{1: true, 2: false}})
 	require.NoError(t, err, "KeepFunding must not error for loans")
 

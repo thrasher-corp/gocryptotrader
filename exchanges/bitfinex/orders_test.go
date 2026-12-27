@@ -119,6 +119,13 @@ func TestGetOpenOrders(t *testing.T) {
 		}
 	})
 
+	t.Run("every filter", func(t *testing.T) {
+		t.Parallel()
+		_, err := newRequestCheckExchange(t, http.StatusOK, `[]`, `POST /v2/auth/r/orders {"id":[1,2],"gid":3,"cid":4,"cid_date":"2023-03-16"}`).
+			GetOpenOrders(t.Context(), &OpenOrdersRequest{IDs: []uint64{1, 2}, GroupID: 3, ClientOrderID: 4, ClientOrderIDDate: testClientOrderIDDate})
+		assert.NoError(t, err, "GetOpenOrders should not error with every filter")
+	})
+
 	_, err = newUnavailableServerExchange(t).GetOpenOrders(t.Context(), &OpenOrdersRequest{})
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetOpenOrders should return the request failure")
 }
@@ -154,6 +161,13 @@ func TestGetOpenOrdersBySymbol(t *testing.T) {
 				assert.Equal(t, symbol, result[i].Symbol, "GetOpenOrdersBySymbol should return only the pair's orders")
 			}
 		}
+	})
+
+	t.Run("every filter", func(t *testing.T) {
+		t.Parallel()
+		_, err := newRequestCheckExchange(t, http.StatusOK, `[]`, `POST /v2/auth/r/orders/tBTCUSD {"id":[1,2],"gid":3,"cid":4,"cid_date":"2023-03-16"}`).
+			GetOpenOrdersBySymbol(t.Context(), &OpenOrdersBySymbolRequest{Symbol: "tBTCUSD", IDs: []uint64{1, 2}, GroupID: 3, ClientOrderID: 4, ClientOrderIDDate: testClientOrderIDDate})
+		assert.NoError(t, err, "GetOpenOrdersBySymbol should not error with every filter")
 	})
 
 	_, err = newUnavailableServerExchange(t).GetOpenOrdersBySymbol(t.Context(), &OpenOrdersBySymbolRequest{Symbol: "tBTCUSD"})
@@ -622,6 +636,13 @@ func TestGetOrdersHistoryBySymbol(t *testing.T) {
 		}
 	})
 
+	t.Run("orders by ID", func(t *testing.T) {
+		t.Parallel()
+		_, err := newRequestCheckExchange(t, http.StatusOK, `[]`, `POST /v2/auth/r/orders/tBTCUSD/hist {"id":[1,2]}`).
+			GetOrdersHistoryBySymbol(t.Context(), &OrdersHistoryBySymbolRequest{Symbol: "tBTCUSD", IDs: []uint64{1, 2}})
+		assert.NoError(t, err, "GetOrdersHistoryBySymbol should not error for orders by ID")
+	})
+
 	_, err = newUnavailableServerExchange(t).GetOrdersHistoryBySymbol(t.Context(), &OrdersHistoryBySymbolRequest{Symbol: "tBTCUSD"})
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetOrdersHistoryBySymbol should return the request failure")
 }
@@ -744,6 +765,13 @@ func TestGetAccountTradesBySymbol(t *testing.T) {
 		}
 	})
 
+	t.Run("a window, limit and sort", func(t *testing.T) {
+		t.Parallel()
+		_, err := newRequestCheckExchange(t, http.StatusOK, `[]`, `POST /v2/auth/r/trades/tBTCUSD/hist {"start":1,"end":2,"limit":3,"sort":-1}`).
+			GetAccountTradesBySymbol(t.Context(), &AccountTradesBySymbolRequest{Symbol: "tBTCUSD", Start: time.UnixMilli(1), End: time.UnixMilli(2), Limit: 3, Sort: -1})
+		assert.NoError(t, err, "GetAccountTradesBySymbol should not error for a window, limit and sort")
+	})
+
 	_, err = newUnavailableServerExchange(t).GetAccountTradesBySymbol(t.Context(), &AccountTradesBySymbolRequest{Symbol: "tBTCUSD"})
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetAccountTradesBySymbol should return the request failure")
 }
@@ -824,6 +852,13 @@ func TestGetLedgers(t *testing.T) {
 		}
 	})
 
+	t.Run("a category of every currency", func(t *testing.T) {
+		t.Parallel()
+		_, err := newRequestCheckExchange(t, http.StatusOK, `[]`, `POST /v2/auth/r/ledgers/hist {"limit":100,"category":51}`).
+			GetLedgers(t.Context(), &LedgersRequest{Category: LedgerCategoryTransfer, Limit: 100})
+		assert.NoError(t, err, "GetLedgers should not error for a category of every currency")
+	})
+
 	_, err = newUnavailableServerExchange(t).GetLedgers(t.Context(), &LedgersRequest{})
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetLedgers should return the request failure")
 }
@@ -864,6 +899,16 @@ func TestPlaceOrderRequestBody(t *testing.T) {
 	body, err = (&PlaceOrderRequest{Type: ExchangeOrderTypePrefix + OrderTypeMarket, Symbol: "tBTCUSD", Amount: 1}).body()
 	require.NoError(t, err, "body must not error for a market order without a price")
 	assertBodyJSON(t, `{"type":"EXCHANGE MARKET","symbol":"tBTCUSD","amount":"1","price":"0"}`, body)
+	for exp, flag := range map[string]uint64{
+		"64": OrderFlagHidden, "512": OrderFlagClose, "1024": OrderFlagReduceOnly, "4096": OrderFlagPostOnly, "16384": OrderFlagOneCancelsOther, "524288": OrderFlagNoVariableRates,
+	} {
+		t.Run("flag "+exp, func(t *testing.T) {
+			t.Parallel()
+			body, err := (&PlaceOrderRequest{Type: OrderTypeLimit, Symbol: "tBTCUSD", Amount: 1, Price: 2, Flags: flag}).body()
+			require.NoErrorf(t, err, "body must not error for flag %s", exp)
+			assertBodyJSON(t, `{"type":"LIMIT","symbol":"tBTCUSD","amount":"1","price":"2","flags":`+exp+`}`, body)
+		})
+	}
 	for _, tc := range []struct {
 		name string
 		r    PlaceOrderRequest
@@ -977,6 +1022,18 @@ func TestCancelOrdersRequestBody(t *testing.T) {
 	body, err = (&CancelOrdersRequest{All: true}).body()
 	require.NoError(t, err, "body must not error cancelling every order")
 	assertBodyJSON(t, `{"all":1}`, body)
+	for exp, req := range map[string]*CancelOrdersRequest{
+		`{"id":[1]}`:                 {IDs: []uint64{1}},
+		`{"gid":[2]}`:                {GroupIDs: []uint64{2}},
+		`{"cid":[[3,"2023-03-16"]]}`: {ClientOrderIDs: []DatedClientOrderID{{ID: 3, Date: testClientOrderIDDate}}},
+	} {
+		t.Run(exp, func(t *testing.T) {
+			t.Parallel()
+			body, err := req.body()
+			require.NoErrorf(t, err, "body must not error for %s", exp)
+			assertBodyJSON(t, exp, body)
+		})
+	}
 }
 
 func TestPlaceOrderRequestOperation(t *testing.T) {
@@ -1134,19 +1191,20 @@ func TestIsOrderType(t *testing.T) {
 
 func TestIsLedgerCategory(t *testing.T) {
 	t.Parallel()
-	// Serial, as isLedgerCategory is called again after these cases
-	for _, category := range []uint64{
-		LedgerCategoryExchange, LedgerCategoryPositionChange, LedgerCategoryPositionClaim, LedgerCategoryPositionTransfer,
-		LedgerCategoryPositionSwap, LedgerCategoryPositionFundingCost, LedgerCategoryMarginPayment, LedgerCategoryDerivativesFunding,
-		LedgerCategorySettlement, LedgerCategoryTransfer, LedgerCategoryDeposit, LedgerCategoryWithdrawal,
-		LedgerCategoryCancelledWithdrawal, LedgerCategoryTradingFee, LedgerCategoryTradingRebate, LedgerCategoryHiddenOrderFee,
-		LedgerCategoryOverTheCounterTradeFee, LedgerCategorySwapFee, LedgerCategoryClaimingFee, LedgerCategoryUsedMarginFundingCharge,
-		LedgerCategoryUnusedMarginFundingFee, LedgerCategoryEarnedFee, LedgerCategoryEthfinexLoyaltyFee, LedgerCategoryDepositFee,
-		LedgerCategoryWithdrawalFee, LedgerCategoryWithdrawalExpressFee, LedgerCategoryMinerFee, LedgerCategoryStakingPayment,
-		LedgerCategoryAdjustment, LedgerCategoryExpense, LedgerCategoryCurrencyConversionFee, LedgerCategoryMonthlyProfitPayment,
-		LedgerCategoryLosses,
+	for number, category := range map[uint64]uint64{
+		5: LedgerCategoryExchange, 22: LedgerCategoryPositionChange, 23: LedgerCategoryPositionClaim, 25: LedgerCategoryPositionTransfer,
+		26: LedgerCategoryPositionSwap, 27: LedgerCategoryPositionFundingCost, 28: LedgerCategoryMarginPayment, 29: LedgerCategoryDerivativesFunding,
+		31: LedgerCategorySettlement, 51: LedgerCategoryTransfer, 101: LedgerCategoryDeposit, 104: LedgerCategoryWithdrawal,
+		105: LedgerCategoryCancelledWithdrawal, 201: LedgerCategoryTradingFee, 202: LedgerCategoryTradingRebate, 204: LedgerCategoryHiddenOrderFee,
+		207: LedgerCategoryOverTheCounterTradeFee, 222: LedgerCategorySwapFee, 224: LedgerCategoryClaimingFee, 226: LedgerCategoryUsedMarginFundingCharge,
+		228: LedgerCategoryUnusedMarginFundingFee, 241: LedgerCategoryEarnedFee, 243: LedgerCategoryEthfinexLoyaltyFee, 251: LedgerCategoryDepositFee,
+		254: LedgerCategoryWithdrawalFee, 255: LedgerCategoryWithdrawalExpressFee, 258: LedgerCategoryMinerFee, 262: LedgerCategoryStakingPayment,
+		401: LedgerCategoryAdjustment, 501: LedgerCategoryExpense, 905: LedgerCategoryCurrencyConversionFee, 907: LedgerCategoryMonthlyProfitPayment,
+		911: LedgerCategoryLosses,
 	} {
-		t.Run("accepts "+strconv.FormatUint(category, 10), func(t *testing.T) {
+		t.Run("accepts "+strconv.FormatUint(number, 10), func(t *testing.T) {
+			t.Parallel()
+			assert.Equalf(t, number, category, "ledger category %d should have the number the docs give it", number)
 			assert.Truef(t, isLedgerCategory(category), "isLedgerCategory should accept %d", category)
 		})
 	}

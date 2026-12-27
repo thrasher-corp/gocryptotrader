@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -266,8 +267,12 @@ func TestGenerateToken(t *testing.T) {
 			require.ErrorIsf(t, err, errInvalidTokenTimeToLive, "GenerateToken must refuse time to live %s", ttl)
 		})
 	}
-	_, err = e.GenerateToken(t.Context(), &GenerateTokenRequest{Capabilities: []string{TokenCapabilityAccount, "x"}})
-	require.ErrorIs(t, err, errInvalidTokenCapability, "GenerateToken must refuse an unknown capability")
+	for _, capabilities := range [][]string{{TokenCapabilityAccount, "x"}, {"x", TokenCapabilityAccount}} {
+		t.Run(strings.Join(capabilities, " "), func(t *testing.T) {
+			_, err := newUnavailableServerExchange(t).GenerateToken(t.Context(), &GenerateTokenRequest{Capabilities: capabilities})
+			assert.ErrorIsf(t, err, errInvalidTokenCapability, "GenerateToken should refuse an unknown capability in %v", capabilities)
+		})
+	}
 	_, err = e.GenerateToken(t.Context(), &GenerateTokenRequest{Capabilities: []string{TokenCapabilityWithdraw}})
 	require.ErrorIs(t, err, errTokenWithdrawNeedsWrite, "GenerateToken must refuse the withdraw capability without write permission")
 
@@ -306,6 +311,14 @@ func TestGenerateToken(t *testing.T) {
 			assert.JSONEq(t, tc.exp, requestBody(t, bodies), "GenerateToken should send a time to live only when given one, in seconds")
 		})
 	}
+	t.Run("every capability with write permission", func(t *testing.T) {
+		_, err := ex.GenerateToken(t.Context(), &GenerateTokenRequest{
+			Capabilities:    []string{TokenCapabilityAccount, TokenCapabilityOrders, TokenCapabilityFunding, TokenCapabilitySettings, TokenCapabilityWallets, TokenCapabilityWithdraw, TokenCapabilityBitfinexPay},
+			WritePermission: true,
+		})
+		require.NoError(t, err, "GenerateToken must not error")
+		assert.JSONEq(t, `{"scope":"api","caps":["a","o","f","s","w","wd","bp"],"writePermission":true}`, requestBody(t, bodies), "GenerateToken should send each capability as Bitfinex names it")
+	})
 	for name, debugging := range map[string]bool{"verbose logs": false, "HTTP debugging logs": true} {
 		t.Run(name, func(t *testing.T) {
 			// The docs' example token
@@ -482,6 +495,14 @@ func TestRequestDepositAddress(t *testing.T) {
 		}
 	})
 
+	t.Run("a new address", func(t *testing.T) {
+		t.Parallel()
+		_, err := newRequestCheckExchange(t, http.StatusOK, `[1568738594687,"acc_dep",null,null,[null,"BITCOIN","BTC",null,"YOURADDRESS",null],null,"SUCCESS","success"]`,
+			`POST /v2/auth/w/deposit/address {"wallet":"exchange","method":"bitcoin","op_renew":1}`,
+		).RequestDepositAddress(t.Context(), &DepositAddressRequest{Wallet: WalletTypeExchange, Method: "bitcoin", Renew: true})
+		assert.NoError(t, err, "RequestDepositAddress should not error for a new address")
+	})
+
 	req := &DepositAddressRequest{Wallet: WalletTypeExchange, Method: "bitcoin"}
 	_, err = newResponseServerExchange(t, `null`).RequestDepositAddress(t.Context(), req)
 	assert.ErrorIs(t, err, common.ErrNoResponse, "RequestDepositAddress should error for a null response")
@@ -583,6 +604,13 @@ func TestGetLightningNetworkInvoices(t *testing.T) {
 		if mockTests {
 			assert.Equal(t, []LightningNetworkInvoiceResponse{testLightningNetworkInvoice}, result, "GetLightningNetworkInvoices should decode every invoice")
 		}
+	})
+
+	t.Run("an offset", func(t *testing.T) {
+		t.Parallel()
+		_, err := newRequestCheckExchange(t, http.StatusOK, `{"invoices":[]}`, `POST /v2/auth/r/ext/invoice/payments {"action":"getInvoicesByUser","query":{"offset":25}}`).
+			GetLightningNetworkInvoices(t.Context(), 25)
+		assert.NoError(t, err, "GetLightningNetworkInvoices should not error for an offset")
 	})
 
 	result, err := newResponseServerExchange(t, `{"payments":[{}]}`).GetLightningNetworkInvoices(t.Context(), 0)
@@ -909,7 +937,7 @@ func TestSetAlert(t *testing.T) { //nolint:tparallel // The subtests share e in 
 	assert.ErrorIs(t, err, request.ErrBadStatus, "SetAlert should return the request failure")
 }
 
-func TestDeleteAlert(t *testing.T) { //nolint:tparallel // The local cases reuse the input the account case selects
+func TestDeleteAlert(t *testing.T) {
 	t.Parallel()
 	_, err := e.DeleteAlert(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "DeleteAlert must reject a nil request")
@@ -917,6 +945,11 @@ func TestDeleteAlert(t *testing.T) { //nolint:tparallel // The local cases reuse
 	require.ErrorIs(t, err, errTradingSymbolRequired, "DeleteAlert must require a trading pair")
 	_, err = e.DeleteAlert(t.Context(), &DeleteAlertRequest{Symbol: "tBTCUSD"})
 	require.ErrorIs(t, err, errInvalidPrice, "DeleteAlert must require a price")
+	t.Run("a negative price", func(t *testing.T) {
+		t.Parallel()
+		_, err := newRefusingTestExchange(t).DeleteAlert(t.Context(), &DeleteAlertRequest{Symbol: "tBTCUSD", Price: -1})
+		assert.ErrorIs(t, err, errInvalidPrice, "DeleteAlert should refuse a negative price")
+	})
 
 	req := &DeleteAlertRequest{Symbol: "tBTCUSD", Price: 600}
 	// Serial, as the local cases after it reuse the request it selects
@@ -953,6 +986,7 @@ func TestGetBalanceAvailable(t *testing.T) {
 		{"an exchange order without a direction", &BalanceAvailableRequest{Symbol: "tBTCUSD", Type: BalanceAvailableTypeExchange, Rate: 1}, errInvalidBalanceAvailableDirection},
 		{"a margin order without a direction", &BalanceAvailableRequest{Symbol: "tBTCUSD", Type: BalanceAvailableTypeMargin, Rate: 1}, errInvalidBalanceAvailableDirection},
 		{"an invalid direction", &BalanceAvailableRequest{Symbol: "tBTCF0:USTF0", Type: BalanceAvailableTypeDerivative, Direction: 2}, errInvalidBalanceAvailableDirection},
+		{"an invalid direction to sell", &BalanceAvailableRequest{Symbol: "tBTCF0:USTF0", Type: BalanceAvailableTypeDerivative, Direction: -2}, errInvalidBalanceAvailableDirection},
 		{"an exchange order without a price", &BalanceAvailableRequest{Symbol: "tBTCUSD", Type: BalanceAvailableTypeExchange, Direction: -1}, errInvalidPrice},
 		{"a negative price", &BalanceAvailableRequest{Symbol: "tBTCF0:USTF0", Type: BalanceAvailableTypeDerivative, Rate: -1}, errInvalidPrice},
 	} {
@@ -975,6 +1009,21 @@ func TestGetBalanceAvailable(t *testing.T) {
 			assert.Equal(t, &BalanceAvailableResponse{Amount: 0.8056309}, result, "GetBalanceAvailable should decode the amount with leverage")
 		}
 	})
+
+	for _, tc := range []struct {
+		req  *BalanceAvailableRequest
+		body string
+	}{
+		{&BalanceAvailableRequest{Symbol: "tBTCUSD", Type: BalanceAvailableTypeMargin, Direction: -1, Rate: 0.5}, `{"symbol":"tBTCUSD","dir":-1,"rate":"0.5","type":"MARGIN"}`},
+		{&BalanceAvailableRequest{Symbol: "tBTCF0:USTF0", Type: BalanceAvailableTypeDerivative}, `{"symbol":"tBTCF0:USTF0","type":"DERIV"}`},
+		{&BalanceAvailableRequest{Symbol: "fUSD", Type: BalanceAvailableTypeFunding}, `{"symbol":"fUSD","type":"FUNDING"}`},
+	} {
+		t.Run(tc.req.Type, func(t *testing.T) {
+			t.Parallel()
+			_, err := newRequestCheckExchange(t, http.StatusOK, `[0.8056309]`, "POST /v2/auth/calc/order/avail "+tc.body).GetBalanceAvailable(t.Context(), tc.req)
+			assert.NoErrorf(t, err, "GetBalanceAvailable should not error for %+v", tc.req)
+		})
+	}
 
 	_, err = newResponseServerExchange(t, `null`).GetBalanceAvailable(t.Context(), req)
 	assert.ErrorIs(t, err, common.ErrNoResponse, "GetBalanceAvailable should error for a null response")
@@ -1095,10 +1144,10 @@ func TestCheckAccountWallet(t *testing.T) {
 
 func TestCheckUserSettingKeys(t *testing.T) {
 	t.Parallel()
-	valid := []string{"api:", "api:key1", "api:A-z_0-9", "api:---"}
+	valid := []string{"api:", "api:key1", "api:A-z_0-9", "api:aZ", "api:---"}
 	assert.NoError(t, checkUserSettingKeys(slices.Values(valid)), "checkUserSettingKeys should accept keys matching the pattern")
 	assert.NoError(t, checkUserSettingKeys(maps.Keys(map[string]int{"api:x": 1})), "checkUserSettingKeys should accept a map's keys")
-	for _, key := range []string{"", "key1", "api", "API:key1", "api:key 1", "api:key.1", "api:kéy", "api:key:1", " api:key1", "xapi:key1"} {
+	for _, key := range []string{"", "key1", "api", "API:key1", "api:key 1", "api:key.1", "api:/", "api:@", "api:[", "api:`", "api:{", "api:kéy", "api:key:1", " api:key1", "xapi:key1"} {
 		t.Run(subtestName(key), func(t *testing.T) {
 			t.Parallel()
 			assert.ErrorIsf(t, checkUserSettingKeys(slices.Values([]string{"api:ok", key})), errInvalidUserSettingKey, "checkUserSettingKeys should refuse key %q", key)

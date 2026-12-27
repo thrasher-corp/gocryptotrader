@@ -169,6 +169,14 @@ func TestRequestThalexWithdrawal(t *testing.T) {
 		}
 		assert.Equal(t, exp, result, "RequestThalexWithdrawal should decode every field")
 	}
+
+	t.Run("a fee", func(t *testing.T) {
+		t.Parallel()
+		result, err := newResponseServerExchange(t, `{"type":"withdraw","addressDest":"0x1d341cR1512C6s1984da95C15BfF2B9F3A29345e1","amount":"90","ccy":"USE",`+
+			`"createdAt":1732126385718,"updatedAt":1732126385718,"id":"f70a4286-6f7c-4af8-931f-3e89f74ebdf3","status":"PENDING","fee":"1.5"}`).RequestThalexWithdrawal(t.Context(), req)
+		require.NoError(t, err, "RequestThalexWithdrawal must not error")
+		assert.Equal(t, types.Number(1.5), result.Fee, "RequestThalexWithdrawal should decode the fee")
+	})
 }
 
 func TestGetThalexFreeTransferCount(t *testing.T) {
@@ -186,6 +194,13 @@ func TestGetThalexFreeTransferCount(t *testing.T) {
 			}
 			assert.Equal(t, exp, result, "GetThalexFreeTransferCount should decode every field")
 		}
+	})
+
+	t.Run("free withdrawals", func(t *testing.T) {
+		t.Parallel()
+		result, err := newResponseServerExchange(t, `{"deposits":{"available":0,"resetsAt":null},"withdrawals":{"available":2,"resetsAt":1732147200000}}`).GetThalexFreeTransferCount(t.Context())
+		require.NoError(t, err, "GetThalexFreeTransferCount must not error")
+		assert.Equal(t, &ThalexFreeTransferCountResponse{Withdrawals: ThalexFreeTransfers{Available: 2, ResetsAt: types.Time(time.UnixMilli(1732147200000))}}, result, "GetThalexFreeTransferCount should decode the free withdrawals")
 	})
 
 	_, err := newResponseServerExchange(t, `null`).GetThalexFreeTransferCount(t.Context())

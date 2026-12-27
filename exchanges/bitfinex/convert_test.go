@@ -39,7 +39,7 @@ var (
 // named or not, but any type and the four the wrapper places
 func testOtherOrderTypes() []order.Type {
 	others := []order.Type{
-		order.StopMarket, order.TakeProfitMarket, order.TrailingStopLimit, order.Bracket,
+		order.StopMarket, order.TakeProfitMarket, order.TakeProfitLimit, order.TrailingStopLimit, order.Bracket,
 		order.Limit | order.Market, order.Market | order.TrailingStop, order.Stop | order.TrailingStop,
 		order.Limit | order.Market | order.Stop | order.TrailingStop, order.AllOrderTypes,
 	}
@@ -420,6 +420,8 @@ func TestIsFillListCut(t *testing.T) {
 		"...LLED @ 2365.3(45.58642898)":                    true,
 		"(-41.37139577), PARTIALLY FILLED @ 12.58(-15.53)": true,
 		" 12.58(-15.53)":                                   true,
+		" PARTIALLY FILLED @ 12.58(-15.53)":                true,
+		"s PARTIALLY FILLED @ 12.58(-15.53)":               true,
 		"LLED @ 12.58(-15.53)":                             true,
 		"ARTIALLY FILLED @ 12.58(-15.53)":                  true,
 		"D EXECUTED @ 12.58(-15.53)":                       true,
