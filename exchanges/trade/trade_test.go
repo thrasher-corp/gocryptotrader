@@ -1,6 +1,9 @@
 package trade
 
 import (
+	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -11,14 +14,99 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/database"
+	"github.com/thrasher-corp/gocryptotrader/database/repository/exchange"
 	sqltrade "github.com/thrasher-corp/gocryptotrader/database/repository/trade"
+	"github.com/thrasher-corp/gocryptotrader/database/testhelpers"
+	"github.com/thrasher-corp/gocryptotrader/exchange/stream"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 )
 
-func TestAddTradesToBuffer(t *testing.T) {
+func TestSetFeedEnabled(t *testing.T) {
 	t.Parallel()
+	for name, enabled := range map[string]bool{"on after a setup with it off": true, "off after a setup with it on": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			relay := stream.NewRelay(1)
+			var tr Trade
+			tr.Setup(!enabled, relay)
+			tr.SetFeedEnabled(enabled)
+			require.NoError(t, tr.Update(false, Data{TID: "1"}), "Update must not error")
+			assert.Equal(t, enabled, len(relay.C) == 1, "Update should relay trades only while the feed is enabled")
+		})
+	}
+}
+
+// emptyBuffer returns the trades waiting to be saved, which the processor could otherwise save to a later test's database
+func emptyBuffer() (waiting []Data) {
+	processor.mutex.Lock()
+	defer processor.mutex.Unlock()
+	waiting, processor.buffer = processor.buffer, nil
+	return waiting
+}
+
+func TestUpdate(t *testing.T) {
+	// Not parallel, as it sets the database configuration and fills the trade buffer that every exchange shares
+	require.NoError(t, database.DB.SetConfig(&database.Config{Enabled: true}), "SetConfig must not error")
+	t.Cleanup(func() { assert.NoError(t, database.DB.SetConfig(&database.Config{}), "SetConfig should not error") })
+	valid := Data{TID: "1", Timestamp: time.Now(), Exchange: "test!", CurrencyPair: currency.NewBTCUSD(), AssetType: asset.Spot, Price: 1, Amount: -1}
+	const cannotSave, cannotRelay = "received invalid trade data", "channel buffer is full"
+	for _, tc := range []struct {
+		name                  string
+		feed, save, relayFull bool
+		trades                []Data
+		errs                  []string
+	}{
+		{name: "feed and saving on", feed: true, save: true, trades: []Data{valid}},
+		{name: "feed on, saving off", feed: true, trades: []Data{valid}},
+		{name: "feed off, saving on", save: true, trades: []Data{valid}},
+		{name: "feed and saving off", trades: []Data{valid}},
+		{name: "a trade that cannot be saved", feed: true, save: true, trades: []Data{valid, {}}, errs: []string{cannotSave}},
+		{name: "a full relay", feed: true, save: true, relayFull: true, trades: []Data{valid}, errs: []string{cannotRelay}},
+		{name: "a trade that cannot be saved and a full relay", feed: true, save: true, relayFull: true, trades: []Data{valid, {}}, errs: []string{cannotSave, cannotRelay}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			relay := stream.NewRelay(1)
+			if tc.relayFull {
+				require.NoError(t, relay.Send(t.Context(), nil), "Send must not error")
+			}
+			var tr Trade
+			tr.Setup(tc.feed, relay)
+			given := slices.Clone(tc.trades)
+			err := tr.Update(tc.save, given...)
+			if tc.errs == nil {
+				assert.NoError(t, err, "Update should not error")
+			}
+			for _, exp := range tc.errs {
+				assert.ErrorContains(t, err, exp, "Update should report what it cannot save and what it cannot relay")
+			}
+			assert.Equal(t, tc.trades, given, "Update should not write to the trades it is given")
+
+			relay.Close()
+			relayed := (<-relay.C).Data
+			if tc.feed && !tc.relayFull {
+				assert.Equal(t, tc.trades, relayed, "Update should relay the trades as they are given, not as they are saved")
+			} else {
+				assert.Nil(t, relayed, "Update should relay trades only while the feed is on and the relay has room")
+			}
+
+			saved := emptyBuffer()
+			if !tc.save {
+				assert.Empty(t, saved, "Update should save trades only when asked to")
+				return
+			}
+			require.Len(t, saved, 1, "Update must save the trade it can, whether or not it relays it")
+			exp := valid
+			exp.ID, exp.Amount, exp.Side = saved[0].ID, 1, order.Sell
+			assert.Equal(t, exp, saved[0], "Update should save the trade as AddTradesToBuffer does")
+		})
+	}
+}
+
+func TestAddTradesToBuffer(t *testing.T) {
+	// Not parallel, as it sets the database configuration and fills the trade buffer that every exchange shares
+	t.Cleanup(func() { emptyBuffer() })
 	processor.mutex.Lock()
 	processor.bufferProcessorInterval = BufferProcessorIntervalTime
 	processor.mutex.Unlock()
@@ -68,9 +156,7 @@ func TestAddTradesToBuffer(t *testing.T) {
 	if err == nil {
 		t.Error("expected error")
 	}
-	processor.mutex.Lock()
-	processor.buffer = nil
-	processor.mutex.Unlock()
+	emptyBuffer()
 
 	err = AddTradesToBuffer([]Data{
 		{
@@ -93,6 +179,21 @@ func TestAddTradesToBuffer(t *testing.T) {
 		t.Error("expected unknown side")
 	}
 	processor.mutex.Unlock()
+
+	emptyBuffer()
+
+	for a, cp := range map[asset.Item]currency.Pair{
+		asset.MarginFunding:       currency.NewPair(currency.GBP, currency.EMPTYCODE),
+		asset.Margin:              currency.NewBTCUSD(),
+		asset.Spot:                currency.NewBTCUSD(),
+		asset.USDTMarginedFutures: currency.NewBTCUSDT(),
+	} {
+		t.Run(a.String()+" at a price of 0", func(t *testing.T) {
+			err := AddTradesToBuffer(Data{Timestamp: time.Now(), Exchange: "test!", CurrencyPair: cp, AssetType: a, Amount: 1})
+			assert.Equal(t, a == asset.MarginFunding, err == nil, "AddTradesToBuffer should take a price of 0 from margin funding alone")
+			assert.Equal(t, a == asset.MarginFunding, len(emptyBuffer()) == 1, "AddTradesToBuffer should save the trade only if it takes it")
+		})
+	}
 }
 
 func TestSQLDataToTrade(t *testing.T) {
@@ -374,8 +475,74 @@ func TestSaveTradesToDatabase(t *testing.T) {
 func TestGetTradesInRange(t *testing.T) {
 	t.Parallel()
 	_, err := GetTradesInRange("", "", "", "", time.Time{}, time.Time{})
-	if err != nil && err.Error() != "invalid arguments received" {
-		t.Error(err)
+	assert.ErrorIs(t, err, errInvalidArguments, "GetTradesInRange should refuse a query without arguments")
+	for a, exp := range map[string]bool{"marginfunding": true, "MarginFunding": true, "margin": false, "spot": false} {
+		t.Run(a+" without a quote", func(t *testing.T) {
+			t.Parallel()
+			_, err := GetTradesInRange("test!", a, currency.GBP.String(), "", time.Now().Add(-time.Hour), time.Now())
+			if exp {
+				assert.ErrorIs(t, err, database.ErrDatabaseNotConnected, "GetTradesInRange should look for a funding currency's trades without a quote")
+			} else {
+				assert.ErrorIs(t, err, errInvalidArguments, "GetTradesInRange should refuse a pair without a quote")
+			}
+		})
+	}
+}
+
+func TestHasTradesInRanges(t *testing.T) {
+	// Not parallel, as it connects the database that every package shares, which TestGetTradesInRange needs disconnected
+	for a, exp := range map[asset.Item]error{asset.Spot: errInvalidArguments, asset.MarginFunding: database.ErrDatabaseNotConnected} {
+		t.Run(a.String()+" without a quote or a connected database", func(t *testing.T) {
+			err := HasTradesInRanges("test!", a.String(), "USD", "", new(kline.IntervalRangeHolder))
+			assert.ErrorIs(t, err, exp, "HasTradesInRanges should need a quote for all but margin funding, and a connected database")
+		})
+	}
+
+	testhelpers.MigrationDir = filepath.Join("..", "..", "database", "migrations")
+	testhelpers.TempDir = t.TempDir()
+	db, err := testhelpers.ConnectToDatabase(&database.Config{Driver: database.DBSQLite3, Database: "trades.db"})
+	require.NoError(t, err, "ConnectToDatabase must not error")
+	t.Cleanup(func() {
+		database.DB.SetConnected(false)
+		exchange.ResetExchangeCache()
+		assert.NoError(t, testhelpers.CloseDatabase(db), "CloseDatabase should not error")
+	})
+	require.NoError(t, exchange.InsertMany([]exchange.Details{{Name: "test!"}, {Name: "other!"}}), "InsertMany must not error")
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for _, exp := range []Data{
+		{Exchange: "test!", CurrencyPair: currency.NewPair(currency.USD, currency.EMPTYCODE), AssetType: asset.MarginFunding, Amount: 150, Side: order.Buy, Timestamp: start.Add(time.Minute)},
+		{Exchange: "test!", CurrencyPair: currency.NewBTCUSD(), AssetType: asset.Spot, Price: 70000, Amount: 0.01, Side: order.Sell, Timestamp: start.Add(121 * time.Minute)},
+	} {
+		t.Run(exp.AssetType.String(), func(t *testing.T) {
+			saved := []Data{exp, exp, exp, exp, exp}
+			// Each of the others differs from the trade looked up in one field and comes an hour later
+			others := saved[1:]
+			others[0].Exchange, others[1].AssetType, others[2].CurrencyPair.Base, others[3].CurrencyPair.Quote = "other!", asset.Margin, currency.ETH, currency.USDT
+			for i := range others {
+				others[i].Timestamp = exp.Timestamp.Add(time.Hour)
+			}
+			require.NoError(t, SaveTradesToDatabase(saved...), "SaveTradesToDatabase must not error")
+
+			end := start.Add(4 * time.Hour)
+			base, quote := exp.CurrencyPair.Base, exp.CurrencyPair.Quote
+			for _, in := range []struct{ assetType, base, quote string }{
+				{exp.AssetType.String(), base.String(), quote.String()},
+				{strings.ToUpper(exp.AssetType.String()), base.Lower().String(), quote.Lower().String()},
+			} {
+				ranges, err := kline.CalculateCandleDateRanges(start, end, kline.OneHour, 0)
+				require.NoError(t, err, "CalculateCandleDateRanges must not error")
+				require.NoErrorf(t, HasTradesInRanges(exp.Exchange, in.assetType, in.base, in.quote, ranges), "HasTradesInRanges must not error for %s", in)
+				for hour := start; hour.Before(end); hour = hour.Add(time.Hour) {
+					assert.Equalf(t, hour.Equal(exp.Timestamp.Truncate(time.Hour)), ranges.HasDataAtDate(hour), "the hour from %s should have data for %s only if the trade is in it", hour, in)
+				}
+
+				trades, err := GetTradesInRange(exp.Exchange, in.assetType, in.base, in.quote, start, end)
+				require.NoErrorf(t, err, "GetTradesInRange must not error for %s", in)
+				require.Lenf(t, trades, 1, "GetTradesInRange must return the trade alone for %s", in)
+				exp.ID = trades[0].ID
+				assert.Equalf(t, exp, trades[0], "GetTradesInRange should return the trade as saved for %s", in)
+			}
+		})
 	}
 }
 

@@ -14,6 +14,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
@@ -101,7 +102,7 @@ func (e *Exchange) GenerateToken(ctx context.Context, req *GenerateTokenRequest)
 		UserIP:          req.UserIP,
 	}
 	var resp *GenerateTokenResponse
-	return resp, e.SendAuthenticatedHTTPRequest(ctx, generateTokenEPL, "auth/w/token", body, &resp)
+	return resp, e.SendAuthenticatedHTTPRequest(request.WithConfidentialResponse(ctx), generateTokenEPL, "auth/w/token", body, &resp)
 }
 
 // GetChangelog returns the changes made to the account, such as API keys created, at most 500 a request

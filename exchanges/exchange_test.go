@@ -2087,6 +2087,17 @@ func TestSetTradeFeedStatus(t *testing.T) {
 	if b.IsTradeFeedEnabled() {
 		t.Error("expected false")
 	}
+
+	for name, enabled := range map[string]bool{"websocket trades on": true, "websocket trades off": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			b := Base{Config: &config.Exchange{Features: &config.FeaturesConfig{}}, Websocket: websocket.NewManager()}
+			b.Websocket.Trade.Setup(!enabled, b.Websocket.DataHandler)
+			b.SetTradeFeedStatus(enabled)
+			require.NoError(t, b.Websocket.Trade.Update(false, trade.Data{TID: "1"}), "Update must not error")
+			assert.Equal(t, enabled, len(b.Websocket.DataHandler.C) == 1, "websocket trades should follow the trade feed")
+		})
+	}
 }
 
 func TestSetFillsFeedStatus(t *testing.T) {

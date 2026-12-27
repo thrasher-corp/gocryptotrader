@@ -16,6 +16,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/thrasher-corp/gocryptotrader/internal/testing/logtest"
 	"github.com/thrasher-corp/gocryptotrader/internal/testing/standin"
 	gctlog "github.com/thrasher-corp/gocryptotrader/log"
 )
@@ -902,6 +903,46 @@ func TestEvaluateRetryRedactsURLOnAllReturns(t *testing.T) {
 			assert.False(t, retry, "evaluateRetry should not retry on this return path")
 			assert.NotContains(t, err.Error(), "returned-secret", "evaluateRetry should not return URL credentials")
 			assert.Contains(t, err.Error(), "signature=[REDACTED]", "evaluateRetry should retain redacted URL structure")
+		})
+	}
+}
+
+func TestExecuteRequest(t *testing.T) {
+	// Not parallel, as each case captures the process-wide logger
+	const path = "https://example.com/token"
+	r, err := New("test", &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		return &http.Response{Status: "200 OK", StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`["unnamed-credential"]`)), Request: req}, nil
+	})})
+	require.NoError(t, err, "New must not error")
+	t.Cleanup(func() { assert.NoError(t, r.Shutdown(), "Shutdown should not error") })
+	for _, tc := range []struct {
+		name string
+		item Item
+		line string
+	}{
+		{name: "verbose", item: Item{Verbose: true}, line: "test raw response: "},
+		{name: "HTTP debugging", item: Item{HTTPDebugging: true}, line: "DumpResponse Body (" + path + "):\n "},
+	} {
+		t.Run("a confidential response in "+tc.name+" logs", func(t *testing.T) {
+			logged := logtest.Capture(t)
+			marked := WithConfidentialResponse(t.Context())
+			for i, ctx := range []context.Context{marked, marked, t.Context()} {
+				var result []string
+				item := tc.item
+				item.Method, item.Path, item.Result = http.MethodPost, path, &result
+				req, err := http.NewRequestWithContext(ctx, item.Method, path, http.NoBody)
+				require.NoError(t, err, "http.NewRequestWithContext must not error")
+				_, err = r.executeRequest(ctx, &item, req, i+1, item.Verbose)
+				require.NoError(t, err, "executeRequest must not error")
+				assert.Equal(t, []string{"unnamed-credential"}, result, "the caller should receive the response either way")
+			}
+			var responses []string
+			for _, l := range logged() {
+				if body, ok := strings.CutPrefix(l.Message, tc.line); ok {
+					responses = append(responses, strings.TrimSpace(body))
+				}
+			}
+			assert.Equal(t, []string{"[REDACTED]", "[REDACTED]", `["unnamed-credential"]`}, responses, "only a marked context's response should stay out of the logs, whichever attempt it answers")
 		})
 	}
 }

@@ -202,6 +202,23 @@ func TestSeries(t *testing.T) {
 
 			_, err = Series(testExchanges[0].Name, "BTC", "MOON", 864000, "spot", start, end)
 			assert.ErrorIs(t, err, ErrNoCandleDataFound)
+
+			// Neither is parallel, as the database is closed after them
+			t.Run("a pair without a quote", func(t *testing.T) {
+				_, err := Series(testExchanges[0].Name, "BTC", "", 86400, "spot", start, end)
+				assert.ErrorIs(t, err, errInvalidInput, "Series should refuse a pair without a quote")
+			})
+			t.Run("a funding currency", func(t *testing.T) {
+				funding, err := genOHCLVData()
+				require.NoError(t, err, "genOHCLVData must not error")
+				// One candle, as the spot pair has 365
+				funding.Base, funding.Quote, funding.Asset, funding.Candles = "USD", "", "marginfunding", funding.Candles[:1]
+				_, err = Insert(&funding)
+				require.NoError(t, err, "Insert must not error for a funding currency")
+				ret, err := Series(testExchanges[0].Name, "USD", "", 86400, "marginfunding", start, end)
+				require.NoError(t, err, "Series must not error for a funding currency, which has no quote")
+				assert.Len(t, ret.Candles, 1, "Series should return the funding currency's candle alone")
+			})
 			assert.NoError(t, testhelpers.CloseDatabase(dbConn))
 		})
 	}

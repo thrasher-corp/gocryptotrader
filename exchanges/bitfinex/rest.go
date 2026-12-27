@@ -29,7 +29,9 @@ type Exchange struct {
 	wsChannels       *wsChannelRegistry
 	wsSharedChannels wsSharedChannels
 	wsClientOrderID  nonce.Nonce
-	wsInputMu        sync.Mutex
+	// wsCancelTurn and wsOfferTurn each let one input at a time await its notification, which is matched by type alone
+	wsCancelTurn chan struct{}
+	wsOfferTurn  chan struct{}
 	// wsRenewMu keeps a channel's renewal apart from the manager unsubscribing it
 	wsRenewMu        sync.RWMutex
 	wsFundingBookIDs *wsFundingBookIDs

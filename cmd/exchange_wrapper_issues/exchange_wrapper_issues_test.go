@@ -64,6 +64,6 @@ func TestTestWrappers(t *testing.T) {
 			orderIDs[r.Function] = sent[0].OrderID
 		}
 	}
-	exp := map[string]string{"CancelOrder": "1337", "CancelBatchOrders": "1337", "CancelAllOrders": ""}
-	assert.Equal(t, exp, orderIDs, "testWrappers should name an order in each cancellation but the one of every order")
+	exp := map[string]string{"CancelOrder": "1337", "CancelBatchOrders": "1337", "CancelAllOrders": "1337"}
+	assert.Equal(t, exp, orderIDs, "testWrappers should report the configured order for each cancellation")
 }

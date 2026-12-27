@@ -671,6 +671,8 @@ func TestContextWithCredentials(t *testing.T) {
 	const (
 		later    = `[[1,"tBTCUSD",1678987199450,1,0.5,100,"EXCHANGE LIMIT",100,1,-0.01,"USD",0]]`
 		movement = `[1,"BTC","BITCOIN",null,null,1678987199446,1678987199446,null,null,"COMPLETED",null,null,-1,-0.1,null,null,"address",null,null,null,"transaction",null]`
+
+		transferMethods = `[[["BITCOIN",["BTC"]]]]`
 	)
 	movements := `[` + strings.Repeat(movement+",", movementsPageLimit-1) + movement + `]`
 	historyPage := testOrderRecords(slices.Repeat([]testOrderRecord{o}, ordersHistoryPageLimit))
@@ -698,6 +700,7 @@ func TestContextWithCredentials(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name    string
+		public  int // public is how many requests the call makes first that carry no account
 		replies []string
 		call    func(ctx context.Context, ex *Exchange) error
 	}{
@@ -764,6 +767,14 @@ func TestContextWithCredentials(t *testing.T) {
 		{name: "CancelOrder over REST", replies: []string{`[1678988263842,"oc-req",null,null,` + o.String() + `,null,"SUCCESS","Submitted for cancellation; waiting for confirmation (ID: 1)."]`}, call: func(ctx context.Context, ex *Exchange) error {
 			return ex.CancelOrder(ctx, &order.Cancel{OrderID: "1", AssetType: asset.Spot, Pair: currency.NewBTCUSD()})
 		}},
+		{name: "GetDepositAddress", public: 1, replies: []string{transferMethods, `[1568738594687,"acc_dep",null,null,[null,"BITCOIN","BTC",null,"address",null],null,"SUCCESS","success"]`}, call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.GetDepositAddress(ctx, currency.BTC, "", "")
+			return err
+		}},
+		{name: "WithdrawCryptocurrencyFunds", public: 1, replies: []string{transferMethods, `[1568742390999,"acc_wd-req",null,null,[13080092,null,"bitcoin",null,"exchange",0.01,null,null,0.0004],null,"SUCCESS","Your withdrawal request has been successfully submitted."]`}, call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.WithdrawCryptocurrencyFunds(ctx, &withdraw.Request{Exchange: ex.Name, Currency: currency.BTC, Amount: 0.01, Type: withdraw.Crypto, Crypto: withdraw.CryptoRequest{Address: "address"}})
+			return err
+		}},
 	} {
 		t.Run(tc.name+", no account", func(t *testing.T) {
 			t.Parallel()
@@ -802,7 +813,7 @@ func TestContextWithCredentials(t *testing.T) {
 				require.NoError(t, tc.call(&changingContext{Context: ctx, change: change}, ex), "the call must not error")
 				mu.Lock()
 				defer mu.Unlock()
-				assert.Equal(t, slices.Repeat([]string{first.Key}, len(tc.replies)), keys, "every request should be made for the account the call began with")
+				assert.Equal(t, slices.Concat(make([]string, tc.public), slices.Repeat([]string{first.Key}, len(tc.replies)-tc.public)), keys, "every signed request should be made for the account the call began with")
 			})
 		}
 	}
@@ -1386,6 +1397,20 @@ func TestGetHistoricTrades(t *testing.T) { //nolint:tparallel // Other tests sha
 				assert.Equalf(t, [][2]int64{{start.UnixMilli(), end.UnixMilli()}, {start.UnixMilli() - 1, start.UnixMilli()}}, windows, "GetHistoricTrades should read the page ending at the start from a millisecond earlier for %s trades", tc.name)
 			})
 		}
+	})
+	t.Run("a window within a millisecond", func(t *testing.T) {
+		t.Parallel()
+		start := time.UnixMilli(1678987199446)
+		times := []int64{start.UnixMilli() + 1, start.UnixMilli()}
+		row := func(i int) string {
+			return `[` + strconv.Itoa(2-i) + `,` + strconv.FormatInt(times[i], 10) + `,0.01,70000]`
+		}
+		var windows [][2]int64
+		ex := newHistoryWindowExchange(t, "/v2/trades/tBTCUSD/hist", times, row, &windows)
+		trades, err := ex.GetHistoricTrades(t.Context(), currency.NewBTCUSD(), asset.Spot, start, start.Add(500*time.Microsecond))
+		require.NoError(t, err, "GetHistoricTrades must not error")
+		assert.Empty(t, trades, "GetHistoricTrades should leave out the trades at the start and after the end")
+		assert.Equal(t, [][2]int64{{start.UnixMilli(), start.UnixMilli() + 1}}, windows, "GetHistoricTrades should end the window in the next millisecond, as Bitfinex refuses equal times")
 	})
 	t.Run("trades at the end, which Bitfinex sends and trade.FilterTradesByTime leaves out", func(t *testing.T) {
 		t.Parallel()
@@ -2984,6 +3009,17 @@ func TestSubmitOrder(t *testing.T) { //nolint:tparallel // Other tests sharing t
 
 func TestSetDefaults(t *testing.T) {
 	t.Parallel()
+	t.Run("the turns websocket inputs wait for", func(t *testing.T) {
+		t.Parallel()
+		ex := new(Exchange)
+		ex.SetDefaults()
+		cancelTurn, offerTurn := ex.wsCancelTurn, ex.wsOfferTurn
+		require.NotNil(t, cancelTurn, "SetDefaults must make the turn a cancellation waits for")
+		require.NotNil(t, offerTurn, "SetDefaults must make the turn a funding offer waits for")
+		ex.SetDefaults()
+		assert.Equal(t, cancelTurn, ex.wsCancelTurn, "SetDefaults should keep the turn a cancellation can be waiting for")
+		assert.Equal(t, offerTurn, ex.wsOfferTurn, "SetDefaults should keep the turn a funding offer can be waiting for")
+	})
 	t.Run("transfer chains", func(t *testing.T) {
 		t.Parallel()
 		ex := new(Exchange)
@@ -6065,8 +6101,11 @@ func TestGetOrderHistory(t *testing.T) { //nolint:tparallel // Other tests shari
 
 func TestGetDepositAddress(t *testing.T) {
 	t.Parallel()
-	_, err := e.GetDepositAddress(t.Context(), currency.EMPTYCODE, "", "")
-	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "GetDepositAddress must need a currency")
+	ex := newRefusingTestExchange(t)
+	ex.SkipAuthCheck = false
+	ex.SetCredentials(nil)
+	_, err := ex.GetDepositAddress(t.Context(), currency.EMPTYCODE, "", "")
+	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "GetDepositAddress must need a currency, before an account")
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	got, err := e.GetDepositAddress(t.Context(), currency.BTC, WalletTypeExchange, "")
 	require.NoError(t, err, "GetDepositAddress must not error")
@@ -6490,6 +6529,22 @@ func TestRequestFiatWithdrawal(t *testing.T) { //nolint:tparallel // serial subt
 			assert.ErrorIsf(t, err, tc.err, "RequestFiatWithdrawal should refuse intermediary account number %v", tc.account)
 		})
 	}
+
+	t.Run("all wire details", func(t *testing.T) {
+		w := newWithdrawal()
+		w.Amount, w.Description = 1000.5, "test"
+		w.Fiat.IntermediaryBankAddress, w.Fiat.IntermediaryBankCity = "1 Bank Street", "London"
+		w.Fiat.IntermediaryBankCountry, w.Fiat.IntermediarySwiftCode = "United Kingdom", "INTRGB2L"
+		_, err := ex.RequestFiatWithdrawal(t.Context(), &FiatWithdrawalRequest{Wallet: WalletTypeExchange, Withdrawal: w})
+		require.NoError(t, err, "RequestFiatWithdrawal must not error")
+		assert.Equal(t, map[string]any{
+			"request": "/v1/withdraw", "nonce": payload["nonce"], "withdraw_type": "wire", "walletselected": "exchange", "amount": "1000.5", "currency": "USD",
+			"account_name": "Satoshi Nakamoto", "account_number": "12345", "swift": "FRNYUS33", "detail_payment": "test", "expressWire": 1.0,
+			"bank_name": "Federal Reserve Bank", "bank_address": "33 Liberty Street", "bank_city": "New York", "bank_country": "United States",
+			"intermediary_bank_name": "Intermediary Bank", "intermediary_bank_address": "1 Bank Street", "intermediary_bank_city": "London",
+			"intermediary_bank_country": "United Kingdom", "intermediary_bank_account": "123456789", "intermediary_bank_swift": "INTRGB2L",
+		}, payload, "a wire should send each detail in the field v1 takes it in")
+	})
 
 	// A withdrawal cannot be undone, so the live case asks for more than any account holds
 	t.Run("live", func(t *testing.T) {
@@ -6989,11 +7044,22 @@ func TestGetHistoricCandles(t *testing.T) {
 
 func TestHistoryEnd(t *testing.T) {
 	t.Parallel()
-	past := time.Now().Add(-time.Hour)
-	assert.Equal(t, past, historyEnd(past), "historyEnd should keep a window ending in the past")
+	past := time.Now().Add(-time.Hour).Truncate(time.Millisecond)
+	start := past.Add(-time.Microsecond)
+	assert.Equal(t, past, historyEnd(start, past), "historyEnd should keep a window ending in the past, though a microsecond long, as its times differ in milliseconds")
 	before := time.Now()
-	end := historyEnd(before.Add(25 * time.Hour))
+	end := historyEnd(start, before.Add(25*time.Hour))
 	assert.WithinRange(t, end, before, time.Now(), "historyEnd should end a window ending in the future now")
+	t.Run("a window starting in the present millisecond", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			time.Sleep(437 * time.Millisecond)
+			start := time.Now()
+			time.Sleep(500 * time.Microsecond)
+			end := historyEnd(start, start.Add(time.Hour))
+			assert.Equal(t, start.UnixMilli()+1, end.UnixMilli(), "historyEnd should end the window in the next millisecond, as Bitfinex refuses equal times")
+		})
+	})
 }
 
 func TestHistoryRequestsEndNoLaterThanNow(t *testing.T) {
@@ -7245,6 +7311,16 @@ func TestGetCandles(t *testing.T) {
 		require.NoError(t, err, "getCandles must send an end")
 		assert.GreaterOrEqual(t, sent, before.UnixMilli(), "getCandles should read candles up to now")
 		assert.LessOrEqual(t, sent, time.Now().UnixMilli(), "getCandles should end its window now, as Bitfinex refuses a later end")
+	})
+	t.Run("a window within a millisecond", func(t *testing.T) {
+		t.Parallel()
+		start := time.UnixMilli(1792022400000)
+		var windows [][2]int64
+		ex := newHistoryWindowExchange(t, "/v2/candles/trade:1h:tBTCUSD/hist", []int64{start.UnixMilli()}, func(int) string { return `[1792022400000,1,1,1,1,1]` }, &windows)
+		candles, err := ex.getCandles(t.Context(), currency.NewBTCUSD(), asset.Spot, kline.OneHour, start, start.Add(500*time.Microsecond), 1)
+		require.NoError(t, err, "getCandles must not error")
+		assert.Len(t, candles, 1, "getCandles should return the candle opening at the start")
+		assert.Equal(t, [][2]int64{{start.UnixMilli(), start.UnixMilli() + 1}}, windows, "getCandles should end the window in the next millisecond, as Bitfinex refuses equal times")
 	})
 }
 
@@ -7618,6 +7694,19 @@ func TestGetHistoricalFundingRates(t *testing.T) { //nolint:tparallel // Other t
 				assert.LessOrEqualf(t, ends[0], latest, "a window ending at %s should request the status history up to the window's end and a funding interval, but not past now", tc.end)
 			})
 		}
+	})
+
+	t.Run("a window starting in the present millisecond", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			time.Sleep(437 * time.Millisecond)
+			start := time.Now()
+			var windows [][2]int64
+			ex := newHistoryWindowExchange(t, "/v2/status/deriv/tBTCF0:USTF0/hist", nil, nil, &windows)
+			_, err := ex.GetHistoricalFundingRates(t.Context(), &fundingrate.HistoricalRatesRequest{Asset: asset.USDTMarginedFutures, Pair: testDerivativePair, StartDate: start, EndDate: start.Add(time.Hour)})
+			require.ErrorIs(t, err, fundingrate.ErrNoFundingRatesFound, "GetHistoricalFundingRates must find no rates in an empty history")
+			assert.Equal(t, [][2]int64{{start.UnixMilli(), start.UnixMilli() + 1}}, windows, "GetHistoricalFundingRates should end the window in the next millisecond, as Bitfinex refuses equal times")
+		})
 	})
 
 	// Beside the scenario above, as when it was a test of its own

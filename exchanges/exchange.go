@@ -1164,13 +1164,15 @@ func (b *Base) IsTradeFeedEnabled() bool {
 	return isEnabled
 }
 
-// SetTradeFeedStatus locks and sets the status of
-// the config and the exchange's setting for TradeFeed
+// SetTradeFeedStatus locks and sets the TradeFeed setting of the config, the exchange and its websocket
 func (b *Base) SetTradeFeedStatus(enabled bool) {
 	b.settingsMutex.Lock()
 	defer b.settingsMutex.Unlock()
 	b.Features.Enabled.TradeFeed = enabled
 	b.Config.Features.Enabled.TradeFeed = enabled
+	if b.Websocket != nil {
+		b.Websocket.Trade.SetFeedEnabled(enabled)
+	}
 	if b.Verbose {
 		log.Debugf(log.Trade, "Set %v 'TradeFeed' to %v", b.Name, enabled)
 	}

@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -42,8 +43,26 @@ func wsTestOrderRequest(t *testing.T) *PlaceOrderRequest {
 func newUnauthenticatedWebsocketExchange(t *testing.T) *Exchange {
 	t.Helper()
 	ex := newTestExchange(t)
+	// A live test without credentials reaches the websocket's own check too
+	ex.SkipAuthCheck = true
 	ex.Websocket.SetCanUseAuthenticatedEndpoints(false)
 	return ex
+}
+
+// contextInTurn returns a context for sending an input while the other kind's turn is taken, and checks that the input
+// held its own kind's turn when it last read a value from the context, and gave it back. It ends after
+// mockRequestTimeout, so an input waiting for the other turn fails
+func contextInTurn(t *testing.T, own, other chan struct{}) context.Context {
+	t.Helper()
+	other <- struct{}{}
+	held := false
+	ctx, cancel := context.WithTimeout(t.Context(), mockRequestTimeout)
+	t.Cleanup(func() {
+		cancel()
+		assert.True(t, held, "an input should hold its kind's turn while it is sent")
+		assert.Empty(t, own, "an input should give its turn back once it is answered")
+	})
+	return &hookedContext{Context: ctx, hook: func() { held = len(own) == cap(own) }}
 }
 
 func TestWebsocketInputMarshalJSON(t *testing.T) {
@@ -96,6 +115,9 @@ func TestWebsocketPlaceOrder(t *testing.T) {
 		return
 	}
 	assert.Zero(t, req.ClientOrderID, "WebsocketPlaceOrder should leave the request unchanged")
+	now := time.Now()
+	assert.Less(t, placed.ClientOrderID, uint64(now.AddDate(-10, 0, 0).UnixMilli()), "a generated client order ID should be far from the clock, which callers can take theirs from")
+	assert.Greater(t, placed.ClientOrderID, uint64(now.AddDate(-20, 0, 0).UnixMilli()), "a generated client order ID should still follow the clock, as a fixed start would repeat them after a restart")
 	inputs := venue.inputs(wsOrderNew)
 	require.Len(t, inputs, 1, "WebsocketPlaceOrder must send one order")
 	var body map[string]any
@@ -196,7 +218,8 @@ func TestWebsocketCancelOrders(t *testing.T) { //nolint:tparallel // Other tests
 			t.Skip("The mock's orders are not the account's, so Bitfinex would refuse to cancel them")
 		}
 		ex, venue := newWebsocketTestExchange(t, nil)
-		require.NoError(t, ex.WebsocketCancelOrders(t.Context(), &CancelOrdersRequest{IDs: []uint64{1185815100, 1185815101}}), "WebsocketCancelOrders must not error")
+		ctx := contextInTurn(t, ex.wsCancelTurn, ex.wsOfferTurn)
+		require.NoError(t, ex.WebsocketCancelOrders(ctx, &CancelOrdersRequest{IDs: []uint64{1185815100, 1185815101}}), "WebsocketCancelOrders must not error")
 		require.Equal(t, []string{wsOrderCancelMulti}, venue.inputTypes(), "WebsocketCancelOrders must send one cancellation and no other input")
 		inputs := venue.inputs(wsOrderCancelMulti)
 		assert.JSONEq(t, `{"id":[1185815100,1185815101]}`, string(inputs[0]), "WebsocketCancelOrders should cancel the orders by their IDs")
@@ -232,7 +255,7 @@ func TestWebsocketSubmitFundingOffer(t *testing.T) {
 		// Offering funding at 2% a day is far above the market, so the offer rests until cancelled
 		req.Amount = 150
 	}
-	offer, err := ex.WebsocketSubmitFundingOffer(t.Context(), req)
+	offer, err := ex.WebsocketSubmitFundingOffer(contextInTurn(t, ex.wsOfferTurn, ex.wsCancelTurn), req)
 	require.NoError(t, err, "WebsocketSubmitFundingOffer must not error")
 	require.NotZero(t, offer.ID, "WebsocketSubmitFundingOffer must return the offer's ID")
 	if !mockTests {
@@ -413,6 +436,57 @@ func TestWebsocketSendInput(t *testing.T) { //nolint:tparallel // Other tests sh
 		assert.NoError(t, err, "wsSendInput should send a request while another awaits its reply")
 		cancel()
 		assert.ErrorIs(t, <-errs, context.Canceled, "wsSendInput should stop waiting for a reply once its context ends")
+	})
+}
+
+func TestWebsocketSendInputInTurn(t *testing.T) {
+	t.Parallel()
+	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+	ex, _ := newWebsocketTestExchange(t, nil)
+	synctest.Test(t, func(t *testing.T) {
+		const wait = 300 * time.Millisecond
+		turn := make(chan struct{}, 1)
+		withDeadline := func() context.Context {
+			ctx, cancel := context.WithTimeout(t.Context(), 2*wait)
+			t.Cleanup(cancel)
+			return ctx
+		}
+		// No notification answers a calculation, so one that is sent waits until its context ends
+		send := func(ctx context.Context, meanwhile func()) (waited time.Duration, err error) {
+			start := time.Now()
+			time.AfterFunc(wait, meanwhile)
+			_, err = wsSendInputInTurn[json.RawMessage](ctx, ex, turn, wsCalc, "unanswered", [][1]string{{"balance"}})
+			return time.Since(start), err
+		}
+		waited, err := send(withDeadline(), func() {})
+		require.ErrorIs(t, err, context.DeadlineExceeded, "an input must stop waiting for its answer at its deadline")
+		assert.Equal(t, 2*wait, waited, "an input should wait for its answer until its deadline")
+		require.Empty(t, turn, "an input must give its turn back when it is not answered")
+		turn <- struct{}{}
+		waited, err = send(withDeadline(), func() {})
+		require.ErrorIs(t, err, context.DeadlineExceeded, "an input must stop waiting for its turn at its deadline")
+		assert.Equal(t, 2*wait, waited, "an input should wait for its turn until its deadline, and not be sent after it")
+		login := ex.GetDefaultCredentials()
+		ex.SetCredentials(&accounts.Credentials{Key: "other", Secret: "other-secret"})
+		ctx, cancel := context.WithCancel(t.Context())
+		waited, err = send(ctx, cancel)
+		require.ErrorIs(t, err, context.Canceled, "an input must stop waiting for its turn once its context is cancelled")
+		assert.Equal(t, wait, waited, "an input should wait for its turn until its context is cancelled")
+		// The account logged in is configured again before the turn comes, so an input that looked its account up then
+		// would pass the login check
+		waited, err = send(withDeadline(), func() {
+			ex.SetCredentials(login)
+			<-turn
+		})
+		require.ErrorIs(t, err, errWebsocketNotAuthenticated, "an input must keep the account it was made for while it waits")
+		assert.Equal(t, wait, waited, "an input should wait no longer than for its turn")
+		require.Empty(t, turn, "an input must give its turn back when it cannot be sent")
+		turn <- struct{}{}
+		ex.SkipAuthCheck = false
+		ex.SetCredentials(nil)
+		waited, err = send(withDeadline(), func() {})
+		require.ErrorIs(t, err, exchange.ErrCredentialsAreEmpty, "an input must have an account")
+		assert.Zero(t, waited, "an input without an account should not wait for its turn")
 	})
 }
 

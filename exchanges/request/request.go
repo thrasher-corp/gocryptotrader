@@ -254,7 +254,11 @@ func (r *Requester) executeRequest(ctx context.Context, p *Item, req *http.Reque
 
 	var contentsForLog []byte
 	if p.HTTPDebugging || verbose {
-		contentsForLog = bodyForLog(contents, resp.Header.Get("Content-Type"))
+		if hasConfidentialResponse(ctx) {
+			contentsForLog = []byte("[REDACTED]")
+		} else {
+			contentsForLog = bodyForLog(contents, resp.Header.Get("Content-Type"))
+		}
 	}
 	if p.HTTPDebugging {
 		respForLog := *resp

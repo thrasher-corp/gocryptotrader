@@ -57,7 +57,8 @@ func (e *Exchange) WebsocketPlaceOrder(ctx context.Context, req *PlaceOrderReque
 	}
 	placed := *req
 	if placed.ClientOrderID == 0 {
-		placed.ClientOrderID = uint64(e.wsClientOrderID.GetAndIncrement(func() int64 { return time.Now().UnixMilli() })) //nolint:gosec // A millisecond time is positive
+		// Bitfinex asks for IDs unique in the day, and callers can take theirs from the clock, so these start 17 years behind it
+		placed.ClientOrderID = uint64(e.wsClientOrderID.GetAndIncrement(func() int64 { return time.Now().UnixMilli() - 1<<39 })) //nolint:gosec // The clock is past 1987
 	}
 	body, err := placed.body()
 	if err != nil {
@@ -104,8 +105,8 @@ func (e *Exchange) WebsocketCancelExistingOrder(ctx context.Context, orderID uin
 
 // WebsocketCancelOrders submits orders for cancellation through the authenticated websocket, by their IDs, group IDs or
 // client order IDs, or every open order, trading and derivative alike; Bitfinex confirms each cancellation afterwards
-// with the order's close event. Its notification names none of the orders, so a request sent after another timed out
-// can be answered by the earlier one's
+// with the order's close event. Its notification is matched by type alone, so one such request at a time awaits it, and
+// a late one can answer the next
 func (e *Exchange) WebsocketCancelOrders(ctx context.Context, req *CancelOrdersRequest) error {
 	if err := common.NilGuard(req); err != nil {
 		return err
@@ -114,16 +115,13 @@ func (e *Exchange) WebsocketCancelOrders(ctx context.Context, req *CancelOrdersR
 	if err != nil {
 		return err
 	}
-	// Bitfinex's notification identifies none of the orders, so one request is sent at a time
-	e.wsInputMu.Lock()
-	defer e.wsInputMu.Unlock()
-	_, err = wsSendInput[json.RawMessage](ctx, e, wsOrderCancelMulti, wsOrderCancelMultiRequest, body)
+	_, err = wsSendInputInTurn[json.RawMessage](ctx, e, e.wsCancelTurn, wsOrderCancelMulti, wsOrderCancelMultiRequest, body)
 	return err
 }
 
 // WebsocketSubmitFundingOffer submits a funding offer through the authenticated websocket, returning the offer as
 // Bitfinex accepted it, which holds its ID, amount, rate and period. Its notification names only the offer Bitfinex
-// numbered, so a request sent after another timed out can be answered by the earlier one's
+// numbered, so one such request at a time awaits it, and a late one can answer the next
 func (e *Exchange) WebsocketSubmitFundingOffer(ctx context.Context, req *SubmitFundingOfferRequest) (*FundingOfferResponse, error) {
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
@@ -132,10 +130,7 @@ func (e *Exchange) WebsocketSubmitFundingOffer(ctx context.Context, req *SubmitF
 	if err != nil {
 		return nil, err
 	}
-	// Bitfinex numbers the offer itself, so its notification is matched by type, one request at a time
-	e.wsInputMu.Lock()
-	defer e.wsInputMu.Unlock()
-	n, err := wsSendInput[FundingOfferResponse](ctx, e, wsFundingOfferNew, wsFundingOfferNewRequest, body)
+	n, err := wsSendInputInTurn[FundingOfferResponse](ctx, e, e.wsOfferTurn, wsFundingOfferNew, wsFundingOfferNewRequest, body)
 	if err != nil {
 		return nil, err
 	}
@@ -199,6 +194,23 @@ func wsSendInput[T any](ctx context.Context, e *Exchange, inputType, signature s
 		return nil, err
 	}
 	return &f.Data, nil
+}
+
+// wsSendInputInTurn sends an input whose notification is matched by type alone once no other input holds turn, unless
+// the context ends first. The input is for the account in use when it is called, as the websocket can log in as another
+// while it waits
+func wsSendInputInTurn[T any](ctx context.Context, e *Exchange, turn chan struct{}, inputType, signature string, data any) (*Notification[T], error) {
+	ctx, err := e.contextWithCredentials(ctx)
+	if err != nil {
+		return nil, err
+	}
+	select {
+	case turn <- struct{}{}:
+		defer func() { <-turn }()
+		return wsSendInput[T](ctx, e, inputType, signature, data)
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 // wsAccountConn returns the account connection, if it is logged in as the call's account, as Bitfinex takes each request

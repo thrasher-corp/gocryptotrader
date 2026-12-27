@@ -235,6 +235,10 @@ func (e *Exchange) SetDefaults() {
 	e.wsFundingBookIDs = newWebsocketFundingBookIDs()
 	e.wsBookResync = newWebsocketBookResync()
 	e.wsWalletCalcs = newWebsocketWalletCalcs()
+	// Kept when the defaults are set again, as inputs can still be waiting for their turn
+	if e.wsCancelTurn == nil {
+		e.wsCancelTurn, e.wsOfferTurn = make(chan struct{}, 1), make(chan struct{}, 1)
+	}
 }
 
 // Setup takes in the supplied exchange configuration details and sets params
@@ -687,7 +691,7 @@ func (e *Exchange) GetHistoricTrades(ctx context.Context, p currency.Pair, a ass
 	if err := common.StartEndTimeCheck(start, end); err != nil {
 		return nil, err
 	}
-	resp, err := pageBack(start, historyEnd(end), tradesPageLimit, func(pageStart, pageEnd time.Time) ([]trade.Data, error) {
+	resp, err := pageBack(start, historyEnd(start, end), tradesPageLimit, func(pageStart, pageEnd time.Time) ([]trade.Data, error) {
 		return e.getTrades(ctx, p, a, &PublicTradesRequest{Start: pageStart, End: pageEnd, Limit: tradesPageLimit, Sort: -1})
 	}, func(t *trade.Data) string { return t.TID }, func(t *trade.Data) time.Time { return t.Timestamp })
 	if err != nil {
@@ -742,11 +746,15 @@ func pageBack[T any, K comparable](start, end time.Time, limit int, fetch func(s
 	}
 }
 
-// historyEnd returns the end of a history window as Bitfinex takes it, no later than now: Bitfinex refuses a window
-// ending after the current UTC day, as one ending at the next candle boundary can
-func historyEnd(end time.Time) time.Time {
+// historyEnd returns the end of a history window as Bitfinex takes it. That is now at the latest, as Bitfinex refuses a
+// window ending after the current UTC day, as one ending at the next candle boundary can. Only a window within a
+// millisecond can end later, in the next one, as Bitfinex refuses equal times too
+func historyEnd(start, end time.Time) time.Time {
 	if now := time.Now(); end.After(now) {
-		return now
+		end = now
+	}
+	if end.UnixMilli() == start.UnixMilli() {
+		return end.Add(time.Millisecond)
 	}
 	return end
 }
@@ -1571,8 +1579,15 @@ func (e *Exchange) GetOrderHistory(ctx context.Context, req *order.MultiOrderReq
 // GetDepositAddress returns an address depositing a currency, over a chain when it has several, into a wallet: the
 // account ID names exchange, margin or funding, and funding takes deposits when it names none
 func (e *Exchange) GetDepositAddress(ctx context.Context, c currency.Code, accountID, chain string) (*deposit.Address, error) {
+	if c.IsEmpty() {
+		return nil, currency.ErrCurrencyCodeEmpty
+	}
 	if accountID == "" {
 		accountID = WalletTypeFunding
+	}
+	ctx, err := e.contextWithCredentials(ctx)
+	if err != nil {
+		return nil, err
 	}
 	method, err := e.transferMethod(ctx, c, chain)
 	if err != nil {
@@ -1593,6 +1608,10 @@ func (e *Exchange) GetDepositAddress(ctx context.Context, c currency.Code, accou
 // or the wallet the request's wallet ID names
 func (e *Exchange) WithdrawCryptocurrencyFunds(ctx context.Context, w *withdraw.Request) (*withdraw.ExchangeResponse, error) {
 	if err := w.Validate(); err != nil {
+		return nil, err
+	}
+	ctx, err := e.contextWithCredentials(ctx)
+	if err != nil {
 		return nil, err
 	}
 	method, err := e.transferMethod(ctx, w.Currency, w.Crypto.Chain)
@@ -1947,7 +1966,7 @@ func (e *Exchange) getCandles(ctx context.Context, p currency.Pair, a asset.Item
 	if err != nil {
 		return nil, err
 	}
-	req := &CandlesHistoryRequest{Symbol: symbol, Interval: interval, Start: start, End: historyEnd(end), Limit: limit, Sort: 1}
+	req := &CandlesHistoryRequest{Symbol: symbol, Interval: interval, Start: start, End: historyEnd(start, end), Limit: limit, Sort: 1}
 	if a == asset.MarginFunding {
 		req.Period = fundingCandlePeriod
 	}
@@ -2123,7 +2142,7 @@ func (e *Exchange) GetHistoricalFundingRates(ctx context.Context, r *fundingrate
 		return nil, err
 	}
 	// The snapshots up to an interval after the window report the rates of the window's last events
-	snapshots, err := pageBack(r.StartDate, historyEnd(r.EndDate.Add(derivativeFundingInterval)), statusHistoryPageLimit, func(pageStart, pageEnd time.Time) ([]DerivativeStatusResponse, error) {
+	snapshots, err := pageBack(r.StartDate, historyEnd(r.StartDate, r.EndDate.Add(derivativeFundingInterval)), statusHistoryPageLimit, func(pageStart, pageEnd time.Time) ([]DerivativeStatusResponse, error) {
 		return e.GetDerivativesStatusHistory(ctx, &DerivativesStatusHistoryRequest{Key: symbol, Start: pageStart, End: pageEnd, Limit: statusHistoryPageLimit, Sort: -1})
 	}, func(s *DerivativeStatusResponse) int64 { return s.Time.Time().UnixMilli() }, func(s *DerivativeStatusResponse) time.Time { return s.Time.Time() })
 	if err != nil {

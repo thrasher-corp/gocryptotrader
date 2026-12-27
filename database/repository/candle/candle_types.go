@@ -6,7 +6,7 @@ import (
 )
 
 var (
-	errInvalidInput = errors.New("exchange, base, quote, asset, interval, start & end cannot be empty")
+	errInvalidInput = errors.New("exchange, base, quote (except for margin funding), asset & interval cannot be empty")
 	errNoCandleData = errors.New("no candle data provided")
 	// ErrNoCandleDataFound returns when no candle data is found
 	ErrNoCandleDataFound = errors.New("no candle data found")

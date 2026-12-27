@@ -30,7 +30,7 @@ var (
 // storage
 type Trade struct {
 	dataHandler      *stream.Relay
-	tradeFeedEnabled bool
+	tradeFeedEnabled atomic.Bool
 }
 
 // Data defines trade data

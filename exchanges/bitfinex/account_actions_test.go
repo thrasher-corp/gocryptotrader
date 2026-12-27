@@ -17,6 +17,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
+	"github.com/thrasher-corp/gocryptotrader/internal/testing/logtest"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
@@ -253,8 +254,9 @@ func TestGetKeyPermissions(t *testing.T) {
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetKeyPermissions should return the request failure")
 }
 
-func TestGenerateToken(t *testing.T) { //nolint:tparallel // The subtests share e in order, and the local cases reuse the input the account case selects
-	t.Parallel()
+func TestGenerateToken(t *testing.T) {
+	// Not parallel: the subtests share e in order, the local cases reuse the input the account case selects, and the log
+	// cases capture the process-wide logger
 	_, err := e.GenerateToken(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GenerateToken must reject a nil request")
 	// The cases share e in order, so each also checks that a call keeps nothing from the last
@@ -302,6 +304,23 @@ func TestGenerateToken(t *testing.T) { //nolint:tparallel // The subtests share 
 			_, err := ex.GenerateToken(t.Context(), &GenerateTokenRequest{TimeToLive: tc.ttl})
 			require.NoError(t, err, "GenerateToken must not error")
 			assert.JSONEq(t, tc.exp, requestBody(t, bodies), "GenerateToken should send a time to live only when given one, in seconds")
+		})
+	}
+	for name, debugging := range map[string]bool{"verbose logs": false, "HTTP debugging logs": true} {
+		t.Run(name, func(t *testing.T) {
+			// The docs' example token
+			const token = "pub:api:665b6328-cc1e-4627-8caf-9ea5ddb8dfb0-caps:a:o:f-write"
+			ex := newResponseServerExchange(t, `["`+token+`"]`)
+			ex.HTTPDebugging = debugging
+			logged := logtest.Capture(t)
+			result, err := ex.GenerateToken(request.WithVerbose(t.Context()), req)
+			require.NoError(t, err, "GenerateToken must not error")
+			assert.Equal(t, token, result.Token, "GenerateToken should return the token")
+			lines := logged()
+			require.NotEmpty(t, lines, "the request must be logged")
+			for _, l := range lines {
+				assert.NotContains(t, l.Message, "665b6328", "the logs should not hold the token")
+			}
 		})
 	}
 	_, err = newResponseServerExchange(t, `null`).GenerateToken(t.Context(), req)

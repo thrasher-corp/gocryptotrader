@@ -13,6 +13,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/database"
+	"github.com/thrasher-corp/gocryptotrader/database/repository"
 	tradesql "github.com/thrasher-corp/gocryptotrader/database/repository/trade"
 	"github.com/thrasher-corp/gocryptotrader/exchange/stream"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
@@ -21,8 +22,11 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/log"
 )
 
-// errInvalidTradeID is returned when a stored trade ID cannot be parsed as a UUID
-var errInvalidTradeID = errors.New("invalid trade ID")
+var (
+	// errInvalidTradeID is returned when a stored trade ID cannot be parsed as a UUID
+	errInvalidTradeID   = errors.New("invalid trade ID")
+	errInvalidArguments = errors.New("invalid arguments received")
+)
 
 // setup creates the trade processor if trading is supported
 func (p *Processor) setup(wg *sync.WaitGroup) {
@@ -36,31 +40,29 @@ func (p *Processor) setup(wg *sync.WaitGroup) {
 // processing.
 func (t *Trade) Setup(tradeFeedEnabled bool, c *stream.Relay) {
 	t.dataHandler = c
-	t.tradeFeedEnabled = tradeFeedEnabled
+	t.SetFeedEnabled(tradeFeedEnabled)
 }
 
-// Update processes trade data, either by saving it or routing it through
-// the data channel.
+// SetFeedEnabled sets whether Update relays trades to the data handler
+func (t *Trade) SetFeedEnabled(enabled bool) {
+	t.tradeFeedEnabled.Store(enabled)
+}
+
+// Update saves trades if asked to, and relays them to the data handler while the trade feed is enabled. Either is done
+// even if the other fails
 func (t *Trade) Update(save bool, data ...Data) error {
-	ctx := context.TODO()
 	if len(data) == 0 {
-		// nothing to do
 		return nil
 	}
-
-	if t.tradeFeedEnabled {
-		if err := t.dataHandler.Send(ctx, data); err != nil {
-			return err
-		}
-	}
-
+	var errs error
 	if save {
-		if err := AddTradesToBuffer(data...); err != nil {
-			return err
-		}
+		// AddTradesToBuffer writes to the trades it is given, and these are relayed as they came
+		errs = AddTradesToBuffer(slices.Clone(data)...)
 	}
-
-	return nil
+	if t.tradeFeedEnabled.Load() {
+		errs = common.AppendError(errs, t.dataHandler.Send(context.TODO(), data))
+	}
+	return errs
 }
 
 // AddTradesToBuffer will push trade data onto the buffer
@@ -81,7 +83,8 @@ func AddTradesToBuffer(data ...Data) error {
 	validDatas := make([]Data, 0, len(data))
 	var errs error
 	for i := range data {
-		if data[i].Price == 0 ||
+		// A margin funding trade's price is its rate, which can be 0
+		if (data[i].Price == 0 && !data[i].AssetType.IsFunding()) ||
 			data[i].Amount == 0 ||
 			data[i].CurrencyPair.IsEmpty() ||
 			data[i].Exchange == "" ||
@@ -152,8 +155,8 @@ func SaveTradesToDatabase(trades ...Data) error {
 // GetTradesInRange calls db function to return trades in range
 // to minimise tradesql package usage
 func GetTradesInRange(exchangeName, assetType, base, quote string, startDate, endDate time.Time) ([]Data, error) {
-	if exchangeName == "" || assetType == "" || base == "" || quote == "" || startDate.IsZero() || endDate.IsZero() {
-		return nil, errors.New("invalid arguments received")
+	if exchangeName == "" || assetType == "" || repository.IsPairIncomplete(assetType, base, quote) || startDate.IsZero() || endDate.IsZero() {
+		return nil, errInvalidArguments
 	}
 	if !database.DB.IsConnected() {
 		return nil, fmt.Errorf("cannot process trades in range %s-%s as %w", startDate, endDate, database.ErrDatabaseNotConnected)
@@ -167,8 +170,11 @@ func GetTradesInRange(exchangeName, assetType, base, quote string, startDate, en
 
 // HasTradesInRanges Creates an executes an SQL query to verify if a trade exists within a timeframe
 func HasTradesInRanges(exchangeName, assetType, base, quote string, rangeHolder *kline.IntervalRangeHolder) error {
-	if exchangeName == "" || assetType == "" || base == "" || quote == "" {
-		return errors.New("invalid arguments received")
+	if exchangeName == "" || assetType == "" || repository.IsPairIncomplete(assetType, base, quote) {
+		return errInvalidArguments
+	}
+	if !database.DB.IsConnected() {
+		return database.ErrDatabaseNotConnected
 	}
 	return tradesql.VerifyTradeInIntervals(exchangeName, assetType, base, quote, rangeHolder)
 }
