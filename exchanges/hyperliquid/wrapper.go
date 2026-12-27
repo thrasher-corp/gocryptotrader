@@ -1023,6 +1023,7 @@ func (e *Exchange) SubmitOrder(ctx context.Context, submit *order.Submit) (*orde
 	result, _ := submit.DeriveSubmitResponse(strconv.FormatUint(orderID, 10)) // An accepted order always has a non-zero order ID
 	result.Status = status
 	result.Price = orders[0].Price
+	result.ClientOrderID = orders[0].ClientOrderID // In lower case, as lookups return it
 	result.TimeInForce = order.UnknownTIF
 	if timeInForce != "" {
 		result.TimeInForce, _ = parseTimeInForce(timeInForce) // buildOrderRequest only sets time in force values it can parse
@@ -1076,14 +1077,11 @@ func (e *Exchange) ModifyOrder(ctx context.Context, modify *order.Modify) (*orde
 			return nil, err
 		}
 	}
-	modifyRequest := OrderModification{ClientOrderID: modify.ClientOrderID}
 	identifier := modify.OrderID
 	if modify.OrderID != "" {
-		id, err := strconv.ParseUint(modify.OrderID, 10, 64)
-		if err != nil || id == 0 {
+		if id, err := strconv.ParseUint(modify.OrderID, 10, 64); err != nil || id == 0 {
 			return nil, fmt.Errorf("%w: %q", order.ErrOrderIDNotSet, modify.OrderID)
 		}
-		modifyRequest = OrderModification{OrderID: id}
 	} else {
 		if err := validateClientOrderID(modify.ClientOrderID); err != nil {
 			return nil, err
@@ -1124,8 +1122,9 @@ func (e *Exchange) ModifyOrder(ctx context.Context, modify *order.Modify) (*orde
 		return nil, fmt.Errorf("%w: total %v does not exceed executed size %v", order.ErrAmountIsInvalid, total, existing.ExecutedAmount)
 	}
 	replacement.Size = amount
-	modifyRequest.Order = replacement
-	statuses, err := e.ModifyOrders(ctx, &ModifyOrdersRequest{Modifies: []OrderModification{modifyRequest}})
+	// The order read is replaced by its order ID, as by now its client order ID can have passed to another order
+	orderID, _ := strconv.ParseUint(existing.OrderID, 10, 64) // GetOrderInfo formats a parsed numeric order ID
+	statuses, err := e.ModifyOrders(ctx, &ModifyOrdersRequest{Modifies: []OrderModification{{OrderID: orderID, Order: replacement}}})
 	if err != nil {
 		return nil, err
 	}
@@ -1134,7 +1133,6 @@ func (e *Exchange) ModifyOrder(ctx context.Context, modify *order.Modify) (*orde
 	}
 	status := order.New
 	remainingAmount := amount
-	orderID, _ := strconv.ParseUint(existing.OrderID, 10, 64) // GetOrderInfo formats a parsed numeric order ID
 	switch {
 	case statuses[0].Resting != nil:
 		orderID = statuses[0].Resting.OrderID
@@ -1147,7 +1145,7 @@ func (e *Exchange) ModifyOrder(ctx context.Context, modify *order.Modify) (*orde
 	return &order.ModifyResponse{
 		Exchange:        e.Name,
 		OrderID:         strconv.FormatUint(orderID, 10),
-		ClientOrderID:   clientOrderID,
+		ClientOrderID:   replacement.ClientOrderID,
 		Pair:            modify.Pair,
 		Type:            orderType,
 		Side:            side,
@@ -1197,8 +1195,8 @@ func (e *Exchange) CancelBatchOrders(ctx context.Context, cancels []order.Cancel
 // orders, which the first perpetual DEX lists beside spot and perpetual orders, are left open, as no supported asset type
 // covers them
 func (e *Exchange) CancelAllOrders(ctx context.Context, cancel *order.Cancel) (order.CancelAllResponse, error) {
-	if cancel == nil {
-		return order.CancelAllResponse{}, order.ErrCancelOrderIsNil
+	if err := cancel.Validate(cancel.NoOrderID()); err != nil {
+		return order.CancelAllResponse{}, err
 	}
 	if !cancel.AssetType.IsValid() || !e.SupportsAsset(cancel.AssetType) {
 		return order.CancelAllResponse{}, fmt.Errorf("%w: %s", asset.ErrNotSupported, cancel.AssetType)
@@ -2600,7 +2598,7 @@ func (e *Exchange) buildOrderRequest(ctx context.Context, p currency.Pair, a ass
 			return OrderRequest{}, mapping, err
 		}
 		kind := TriggerStopLoss
-		if orderType == order.TakeProfit || orderType == order.TakeProfitMarket {
+		if orderType.Is(order.TakeProfit) {
 			kind = TriggerTakeProfit
 		}
 		orderRequest.Price = price
@@ -2635,7 +2633,7 @@ func validateOrderParameters(a asset.Item, orderType order.Type, timeInForce ord
 		if timeInForce != order.UnknownTIF && timeInForce != order.ImmediateOrCancel {
 			return fmt.Errorf("%w: %s orders are always IOC, got %s", order.ErrUnsupportedTimeInForce, orderType, timeInForce)
 		}
-	case order.Stop, order.StopLimit, order.StopMarket, order.TakeProfit, order.TakeProfitMarket:
+	case order.Stop, order.StopLimit, order.StopMarket, order.TakeProfit, order.TakeProfitLimit, order.TakeProfitMarket:
 		if a != asset.PerpetualContract {
 			return fmt.Errorf("%w: %s", errTriggerOrderPerpetualOnly, a)
 		}
@@ -2674,7 +2672,7 @@ func triggersOnFall(orderType order.Type, isBuy bool) bool {
 	switch orderType {
 	case order.Stop, order.StopLimit, order.StopMarket:
 		return !isBuy
-	case order.TakeProfit, order.TakeProfitMarket:
+	case order.TakeProfit, order.TakeProfitLimit, order.TakeProfitMarket:
 		return isBuy
 	default:
 		return false
@@ -2689,7 +2687,7 @@ func isMarketTriggerOrder(orderType order.Type) bool {
 // buildOrderRequests builds a submission's order and any TP/SL children, which Hyperliquid triggers on the mark price
 func (e *Exchange) buildOrderRequests(ctx context.Context, submit *order.Submit) ([]OrderRequest, pairMapping, string, error) {
 	switch submit.Type {
-	case order.Stop, order.StopLimit, order.StopMarket, order.TakeProfit, order.TakeProfitMarket:
+	case order.Stop, order.StopLimit, order.StopMarket, order.TakeProfit, order.TakeProfitLimit, order.TakeProfitMarket:
 		if submit.TriggerPriceType != order.MarkPrice {
 			return nil, pairMapping{}, "", fmt.Errorf("%w: Hyperliquid triggers use mark price", errRiskManagementUnsupported)
 		}
@@ -2784,7 +2782,7 @@ func riskManagementOrderType(orderType order.Type, takeProfit bool) (order.Type,
 	switch {
 	case takeProfit && (orderType == order.UnknownType || orderType == order.Market || orderType == order.TakeProfitMarket):
 		return order.TakeProfitMarket, nil
-	case takeProfit && (orderType == order.Limit || orderType == order.TakeProfit):
+	case takeProfit && (orderType == order.Limit || orderType == order.TakeProfit || orderType == order.TakeProfitLimit):
 		return order.TakeProfit, nil
 	case !takeProfit && (orderType == order.UnknownType || orderType == order.Market || orderType == order.Stop || orderType == order.StopMarket):
 		return order.StopMarket, nil
@@ -3119,7 +3117,7 @@ func parseOrderType(orderType string) (order.Type, error) {
 	case strings.Contains(lowerOrderType, "take") && strings.Contains(lowerOrderType, "market"):
 		return order.TakeProfitMarket, nil
 	case strings.Contains(lowerOrderType, "take"):
-		return order.TakeProfit, nil
+		return order.TakeProfitLimit, nil
 	case strings.Contains(lowerOrderType, "stop") && strings.Contains(lowerOrderType, "market"):
 		return order.StopMarket, nil
 	case strings.Contains(lowerOrderType, "stop") && strings.Contains(lowerOrderType, "limit"):

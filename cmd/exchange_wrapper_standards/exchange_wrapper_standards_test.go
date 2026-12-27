@@ -474,14 +474,17 @@ func generateMethodArg(ctx context.Context, t *testing.T, argGenerator *MethodAr
 			TimeInForce:   order.ImmediateOrCancel,
 		})
 	case argGenerator.MethodInputType.AssignableTo(orderCancelParam):
-		input = reflect.ValueOf(&order.Cancel{
+		c := &order.Cancel{
 			Exchange:  exchName,
 			Type:      order.Limit,
 			Side:      order.Buy,
 			Pair:      argGenerator.AssetParams.Pair,
 			AssetType: argGenerator.AssetParams.Asset,
-			OrderID:   "1337",
-		})
+		}
+		if !strings.HasSuffix(argGenerator.MethodName, "CancelAllOrders") {
+			c.OrderID = "1337"
+		}
+		input = reflect.ValueOf(c)
 	case argGenerator.MethodInputType.AssignableTo(orderCancelsParam):
 		input = reflect.ValueOf([]order.Cancel{
 			{

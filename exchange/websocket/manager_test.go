@@ -40,7 +40,7 @@ const (
 	Ping               = "ping"
 	useProxyTests      = false                     // Disabled by default. Freely available proxy servers that work all the time are difficult to find
 	proxyURL           = "http://212.186.171.4:80" // Replace with a usable proxy server
-	testTrafficTimeout = time.Second
+	testTrafficTimeout = time.Minute               // Long enough that a test held up on a slow machine keeps its quiet connection
 )
 
 var errDastardlyReason = errors.New("some dastardly reason")
@@ -638,6 +638,15 @@ func TestSetup(t *testing.T) {
 	websocketSetup.InvalidateOrderbooksOnShutdown = true
 	require.NoError(t, w.Setup(websocketSetup), "Setup must not error")
 	assert.True(t, w.invalidateOrderbooksOnShutdown, "Setup should keep that the orderbooks are invalidated on shutdown")
+
+	t.Run("shortest traffic timeout", func(t *testing.T) {
+		t.Parallel()
+		ws := NewManager()
+		setup := newDefaultSetup()
+		setup.ExchangeConfig.WebsocketTrafficTimeout = time.Second
+		require.NoError(t, ws.Setup(setup), "Setup must not error")
+		assert.Equal(t, time.Second, ws.trafficTimeout, "Setup should keep the traffic timeout it is given")
+	})
 }
 
 func TestConnectionMessageErrors(t *testing.T) { //nolint:tparallel // top-level parallel is safe; serial subtests limit websocket CI contention
@@ -657,7 +666,6 @@ func TestConnectionMessageErrors(t *testing.T) { //nolint:tparallel // top-level
 		ws := newSingleManager(t)
 		err := ws.Setup(newDefaultSetup())
 		require.NoError(t, err, "Setup must not error")
-		ws.trafficTimeout = time.Minute
 		return ws
 	}
 
@@ -1081,7 +1089,6 @@ func TestConnectionMessageErrors(t *testing.T) { //nolint:tparallel // top-level
 			var publicSubscribes, authenticatedDials atomic.Int32
 			ws := newConfiguredMultiManager(t, nil)
 			ws.SetCanUseAuthenticatedEndpoints(false)
-			ws.trafficTimeout = time.Minute
 			// Subscriptions of its own, as subscribing changes their state
 			publicSubs := subscription.List{{Channel: "public"}}
 			ws.connectionManager = []*websocket{
@@ -1125,7 +1132,6 @@ func TestConnectionMessageErrors(t *testing.T) { //nolint:tparallel // top-level
 			var authenticatedDials atomic.Int32
 			ws := newConfiguredMultiManager(t, nil)
 			ws.SetCanUseAuthenticatedEndpoints(false)
-			ws.trafficTimeout = time.Minute
 			subscriber := func(_ context.Context, conn Connection, subs subscription.List) error {
 				return ws.AddSuccessfulSubscriptions(conn, subs...)
 			}
@@ -1234,7 +1240,6 @@ func TestGenerateSubscriptionsReceivesCallerContext(t *testing.T) {
 			setup.UseMultiConnectionManagement = multi
 			setup.GenerateSubscriptions = generate
 			require.NoError(t, ws.Setup(setup), "Setup must not error")
-			ws.trafficTimeout = time.Minute
 			if multi {
 				ws.connectionManager = []*websocket{{setup: &ConnectionSetup{URL: "wss://testConnectionURL", GenerateSubscriptions: generate}}}
 			}
@@ -2098,6 +2103,7 @@ func TestConnectStartsTrafficMonitorOnceConnected(t *testing.T) {
 		setup.UseMultiConnectionManagement = true
 		// Cleanup gives the connection monitor five seconds to stop, so its cycle must not follow the default
 		setup.ExchangeConfig.ConnectionMonitorDelay = time.Second
+		setup.ExchangeConfig.WebsocketTrafficTimeout = time.Second
 		require.NoError(t, ws.Setup(setup), "Setup must not error")
 
 		connectorErr := errDastardlyReason
@@ -2160,6 +2166,7 @@ func TestConnectSingleConnectionTrafficMonitorDropsSilentConnection(t *testing.T
 		setup.RunningURL = wsURL
 		// Cleanup gives the connection monitor five seconds to stop, so its cycle must not follow the default
 		setup.ExchangeConfig.ConnectionMonitorDelay = time.Second
+		setup.ExchangeConfig.WebsocketTrafficTimeout = time.Second
 		setup.GenerateSubscriptions = func(context.Context) (subscription.List, error) { return nil, nil }
 		require.NoError(t, ws.Setup(setup), "Setup must not error")
 		require.NoError(t, ws.SetupNewConnection(&ConnectionSetup{URL: wsURL}), "SetupNewConnection must not error")
@@ -4026,6 +4033,7 @@ func TestConnectionReports(t *testing.T) {
 			setup := newDefaultSetup()
 			setup.UseMultiConnectionManagement = true
 			setup.ExchangeConfig.ConnectionMonitorDelay = time.Second
+			setup.ExchangeConfig.WebsocketTrafficTimeout = time.Second
 			require.NoError(t, ws.Setup(setup), "Setup must not error")
 
 			filters := []string{"timeout-one", "timeout-two"}

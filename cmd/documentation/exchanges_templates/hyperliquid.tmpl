@@ -64,7 +64,9 @@ custom endpoints are kept, so `useSandbox` must match the environment behind a c
   without a limit price is priced `SlippageTolerance` away from its trigger price, which defaults to 10%, as for
   Hyperliquid's own TP/SL market orders. Hyperliquid triggers a stop that sells and a take profit that buys as the price
   falls, and the others as it rises, so `SubmitOrder` refuses `order.StopUp` for the former, while `order.StopDown`, the
-  zero value, reads as no direction.
+  zero value, reads as no direction. `order.Stop` places a stop market order and `order.TakeProfit` a take profit limit
+  order, so `GetOrderInfo`, `GetActiveOrders` and `GetOrderHistory` return them as `order.StopMarket` and
+  `order.TakeProfitLimit`.
 + `ModifyOrder` replaces resting limit orders only, whatever type the modification asks for, so it refuses an order
   whose type it cannot read, such as one only `openOrders` lists, and cannot add a take profit or stop loss. It sends
   the order alone, without its take profit or stop loss children, and Hyperliquid does not document what a modification
@@ -94,7 +96,7 @@ custom endpoints are kept, so `useSandbox` must match the environment behind a c
   IDs in another. `CancelAllOrders` never sets the flag, as `openOrders` lists no order type.
 + `CancelAllOrders` cancels the orders `openOrders` lists for the requested asset, pair and side, and as it lists no
   order type, time in force or margin mode, refuses a request that sets a `Type` other than `order.AnyType`, a
-  `TimeInForce` or a `MarginType`.
+  `TimeInForce` or a `MarginType`. It also refuses an `OrderID` or `ClientOrderID`, which `CancelOrder` takes.
 + `GetOrderHistory` covers the account's 2000 most recent order status changes, and returns each order once, with its
   latest status and, for a triggered order, the trigger price and placement time of its earlier changes. An open order
   keeps the sizes of its latest status change, which can predate its partial fills; `GetActiveOrders` gives its

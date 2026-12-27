@@ -633,7 +633,7 @@ func newRefusingWebsocketTestExchange(t *testing.T, response string) (*Exchange,
 }
 
 func TestConnectWebsocket(t *testing.T) {
-	t.Parallel()
+	// Not parallel, as other tests sharing the CPU could push it past its time limits
 	ex := new(Exchange)
 	disabled := new(websocketConnectionFixture)
 	require.ErrorIs(t, ex.connectWebsocket(t.Context(), disabled), websocket.ErrWebsocketNotEnabled, "connectWebsocket must refuse a disabled exchange")
@@ -677,8 +677,8 @@ func TestConnectPublicWebsocket(t *testing.T) {
 	assert.Equal(t, websocket.Connection(connection), ex.websocketPostConnection, "connectPublicWebsocket should post on the connection it dialled")
 }
 
+//nolint:tparallel // Other tests sharing the CPU could push this one past its time limits, so only its cases run in parallel
 func TestConnectAccountWebsocket(t *testing.T) {
-	t.Parallel()
 	ex := new(Exchange)
 	ex.SetDefaults()
 	// Cached markets need no request, which the default endpoint would send to Hyperliquid
@@ -911,7 +911,7 @@ func newAccountRecoveryTestExchange(t *testing.T, refuse func(attempt int) bool,
 }
 
 func TestWebsocketAccountConnectionRecovery(t *testing.T) {
-	t.Parallel()
+	// Not parallel, as other tests sharing the CPU could push it past its time limits
 	// The public connection dials first and is accepted; the account connection's first dial and first retry are refused.
 	// Retries run while the test reads the state Connect leaves, so the accepted retry waits for that read
 	stateRead := make(chan struct{})
@@ -947,7 +947,7 @@ func TestWebsocketAccountConnectionRecovery(t *testing.T) {
 // TestWebsocketConnectionLoss has the venue drop each connection: losing the account connection fails its pending
 // subscription operations and replaces it alone, and losing the public connection fails its own and reconnects
 func TestWebsocketConnectionLoss(t *testing.T) {
-	t.Parallel()
+	// Not parallel, as other tests sharing the CPU could push it past its time limits
 	ex, attempts := newAccountRecoveryTestExchange(t, func(int) bool { return false }, 20*time.Millisecond)
 	require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
 	ex.websocketConnectionsMu.Lock()
@@ -4027,8 +4027,8 @@ func TestWebsocketAPI(t *testing.T) {
 	assert.Same(t, ex, ex.WebsocketAPI().e, "WebsocketAPI should post the requests and actions of its exchange")
 }
 
+//nolint:tparallel // Other tests sharing the CPU could push this one past its time limits, so only its cases run in parallel
 func TestWebsocketAPIPostInfo(t *testing.T) {
-	t.Parallel()
 	assert.ErrorIs(t, e.WebsocketAPI().PostInfo(t.Context(), nil, new(L2BookResponse)), common.ErrNilPointer, "WebsocketAPI.PostInfo should require a payload")
 	assert.ErrorIs(t, e.WebsocketAPI().PostInfo(t.Context(), &InfoRequest{Type: "l2Book", Coin: "ETH"}, nil), common.ErrNilPointer, "WebsocketAPI.PostInfo should require a result")
 
@@ -4116,7 +4116,7 @@ func TestWebsocketAPIPostInfo(t *testing.T) {
 }
 
 func TestWebsocketAPIPlaceOrders(t *testing.T) {
-	t.Parallel()
+	// Not parallel, as other tests sharing the CPU could push it past its time limits
 	_, err := e.WebsocketAPI().PlaceOrders(t.Context(), nil)
 	assert.ErrorIs(t, err, common.ErrNilPointer, "WebsocketAPI.PlaceOrders should reject a nil request")
 	_, err = e.WebsocketAPI().PlaceOrders(t.Context(), &PlaceOrdersRequest{})
@@ -4155,8 +4155,8 @@ func newRecordedOrderWebsocketTestExchange(t *testing.T) (*Exchange, *websocketV
 	return ex, venue
 }
 
+//nolint:tparallel // Other tests sharing the CPU could push this one past its time limits, so only its cases run in parallel
 func TestWebsocketAPICancelOrders(t *testing.T) {
-	t.Parallel()
 	_, err := e.WebsocketAPI().CancelOrders(t.Context(), nil)
 	assert.ErrorIs(t, err, common.ErrNilPointer, "WebsocketAPI.CancelOrders should reject a nil request")
 	_, err = e.WebsocketAPI().CancelOrders(t.Context(), &CancelOrdersRequest{})
@@ -4199,8 +4199,8 @@ func TestWebsocketAPICancelOrders(t *testing.T) {
 	})
 }
 
+//nolint:tparallel // Other tests sharing the CPU could push this one past its time limits, so only its cases run in parallel
 func TestWebsocketAPICancelOrdersByClientOrderID(t *testing.T) {
-	t.Parallel()
 	_, err := e.WebsocketAPI().CancelOrdersByClientOrderID(t.Context(), nil)
 	assert.ErrorIs(t, err, common.ErrNilPointer, "WebsocketAPI.CancelOrdersByClientOrderID should reject a nil request")
 	_, err = e.WebsocketAPI().CancelOrdersByClientOrderID(t.Context(), &CancelOrdersByClientOrderIDRequest{})
@@ -4243,8 +4243,8 @@ func TestWebsocketAPICancelOrdersByClientOrderID(t *testing.T) {
 	})
 }
 
+//nolint:tparallel // Other tests sharing the CPU could push this one past its time limits, so only its cases run in parallel
 func TestWebsocketAPIModifySingleOrder(t *testing.T) {
-	t.Parallel()
 	assert.ErrorIs(t, e.WebsocketAPI().ModifySingleOrder(t.Context(), nil), common.ErrNilPointer, "WebsocketAPI.ModifySingleOrder should reject a nil request")
 	assert.ErrorIs(t, e.WebsocketAPI().ModifySingleOrder(t.Context(), &ModifyOrderRequest{}), order.ErrOrderIDNotSet, "WebsocketAPI.ModifySingleOrder should require an order identifier")
 	assert.ErrorIs(t, e.WebsocketAPI().ModifySingleOrder(t.Context(), &ModifyOrderRequest{OrderID: 1, Order: OrderRequest{Price: 1, Size: 1}}), errOrderTypeRequired, "WebsocketAPI.ModifySingleOrder should reject an invalid replacement")
@@ -4270,8 +4270,8 @@ func TestWebsocketAPIModifySingleOrder(t *testing.T) {
 	})
 }
 
+//nolint:tparallel // Other tests sharing the CPU could push this one past its time limits, so only its cases run in parallel
 func TestWebsocketAPIModifyOrders(t *testing.T) {
-	t.Parallel()
 	_, err := e.WebsocketAPI().ModifyOrders(t.Context(), nil)
 	assert.ErrorIs(t, err, common.ErrNilPointer, "WebsocketAPI.ModifyOrders should reject a nil request")
 	_, err = e.WebsocketAPI().ModifyOrders(t.Context(), &ModifyOrdersRequest{})
@@ -4380,7 +4380,7 @@ func TestSendMessageReturnResponse(t *testing.T) {
 }
 
 func TestSendWebsocketPost(t *testing.T) {
-	t.Parallel()
+	// Not parallel, as other tests sharing the CPU could push it past its time limits
 	venue, _ := newVenueWebsocketTestExchange(t)
 	payload, err := venue.sendWebsocketPost(t.Context(), wsPostTypeInfo, &InfoRequest{Type: "l2Book", Coin: "BTC"})
 	require.NoError(t, err, "sendWebsocketPost must not error")
@@ -5632,8 +5632,8 @@ func TestKeyWebsocketSubscriptions(t *testing.T) {
 	})
 }
 
+//nolint:tparallel // Other tests sharing the CPU could push this one past its time limits, so only its cases run in parallel
 func TestSubscribeToWebsocketChannels(t *testing.T) {
-	t.Parallel()
 	ex, venue := newLocalWebsocketTestExchange(t, subscription.List{})
 	require.NoError(t, ex.Websocket.Enable(t.Context()), "Enable must connect to the local websocket")
 	assert.ErrorIs(t, ex.SubscribeToWebsocketChannels(subscription.List{nil}), common.ErrNilPointer, "SubscribeToWebsocketChannels should reject a nil subscription")
@@ -5757,7 +5757,7 @@ func TestSubscribeToWebsocketChannels(t *testing.T) {
 }
 
 func TestUnsubscribeToWebsocketChannels(t *testing.T) {
-	t.Parallel()
+	// Not parallel, as other tests sharing the CPU could push it past its time limits
 	ex, venue := newLocalWebsocketTestExchange(t, subscription.List{})
 	require.NoError(t, ex.Websocket.Enable(t.Context()), "Enable must connect to the local websocket")
 	plain := &subscription.Subscription{Channel: wsChannelAllMids}
@@ -5861,8 +5861,9 @@ func TestManageWebsocketChannels(t *testing.T) {
 
 // TestWebsocketFlushReplacesFeedVariants configures another variant of a held feed and flushes the subscriptions through
 // the manager, which generates them, unsubscribes the held variant and subscribes the configured one
+//
+//nolint:tparallel // Other tests sharing the CPU could push this one past its time limits, so only its cases run in parallel
 func TestWebsocketFlushReplacesFeedVariants(t *testing.T) {
-	t.Parallel()
 	userFills := func(params map[string]any) *subscription.Subscription {
 		return &subscription.Subscription{Enabled: true, Channel: wsChannelUserFills, Authenticated: true, Params: params}
 	}
@@ -6334,7 +6335,7 @@ func TestSubscribeHoldsFeedVariantsApart(t *testing.T) {
 }
 
 func TestSubscribe(t *testing.T) {
-	t.Parallel()
+	// Not parallel, as other tests sharing the CPU could push it past its time limits
 	assert.ErrorIs(t, e.SubscribeToWebsocketChannels(subscription.List{nil}), common.ErrNilPointer, "SubscribeToWebsocketChannels should reject a nil subscription")
 	assert.ErrorIs(t, e.SubscribeToWebsocketChannels(subscription.List{{Channel: "bogus"}}), subscription.ErrNotSupported, "SubscribeToWebsocketChannels should report a subscription it cannot expand")
 
@@ -6361,8 +6362,6 @@ func TestSubscribe(t *testing.T) {
 		}, venue.received(), "SubscribeToWebsocketChannels should send each subscription request")
 	}
 
-	// Not a parallel subtest: this connection would wait for the subtest's slot, where a traffic check that finds no pong
-	// yet shuts it down and forgets the subscriptions above
 	if mockTests || sharedtestvalues.AreAPICredentialsSet(e) {
 		accountSubs := subscription.List{{Channel: wsChannelUserFills, Authenticated: true, Params: map[string]any{"aggregateByTime": true}}}
 		require.NoError(t, ex.SubscribeToWebsocketChannels(accountSubs), "SubscribeToWebsocketChannels must not error for an account feed")
@@ -6380,7 +6379,7 @@ func TestSubscribe(t *testing.T) {
 }
 
 func TestUnsubscribe(t *testing.T) {
-	// Not parallel: live, TestSubscribe shares this exchange, and its BTC book is a variant exclusive of this test's
+	// Not parallel, as other tests sharing the CPU could push it past its time limits
 	_, validates := any(e).(subscription.ListValidator)
 	assert.True(t, validates, "the exchange should validate the subscriptions it expands")
 	_, validates = any(websocketTemplateExpander{e}).(subscription.ListValidator)

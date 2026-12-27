@@ -1830,7 +1830,9 @@ func TestTransferHIP3BackstopLiquidator(t *testing.T) {
 		{name: "no amount", arg: &HIP3LiquidatorTransferRequest{DEX: "xyz"}, err: errLiquidatorTransferInvalid},
 		{name: "a part of 1000 quote tokens", arg: &HIP3LiquidatorTransferRequest{DEX: "xyz", NotionalInMicroQuoteTokens: liquidatorTransferStep + 1}, err: errLiquidatorTransferInvalid},
 		{name: "the default DEX", arg: &HIP3LiquidatorTransferRequest{NotionalInMicroQuoteTokens: liquidatorTransferStep}, err: errTransferDEXInvalid},
+		{name: "a blank DEX", arg: &HIP3LiquidatorTransferRequest{DEX: " ", NotionalInMicroQuoteTokens: liquidatorTransferStep}, err: errTransferDEXInvalid},
 		{name: "spot", arg: &HIP3LiquidatorTransferRequest{DEX: "Spot", NotionalInMicroQuoteTokens: liquidatorTransferStep}, err: errTransferDEXInvalid},
+		{name: "spot with spaces around it", arg: &HIP3LiquidatorTransferRequest{DEX: " Spot ", NotionalInMicroQuoteTokens: liquidatorTransferStep}, err: errTransferDEXInvalid},
 		{name: "a passed expiry", arg: &HIP3LiquidatorTransferRequest{DEX: "xyz", NotionalInMicroQuoteTokens: liquidatorTransferStep, ExpiresAfter: time.Now().Add(-time.Second)}, err: errExpiresAfterPassed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1838,7 +1840,17 @@ func TestTransferHIP3BackstopLiquidator(t *testing.T) {
 		})
 	}
 
-	require.ErrorIs(t, newActionServerExchange(t, subAccountCredentials(), new(SignedActionRequest), defaultActionResponse).TransferHIP3BackstopLiquidator(t.Context(), &HIP3LiquidatorTransferRequest{DEX: "abc", NotionalInMicroQuoteTokens: liquidatorTransferStep}), errTransferDEXInvalid, "TransferHIP3BackstopLiquidator must reject an unregistered DEX")
+	var captured SignedActionRequest
+	ex := newActionServerExchange(t, subAccountCredentials(), &captured, defaultActionResponse)
+	require.ErrorIs(t, ex.TransferHIP3BackstopLiquidator(t.Context(), &HIP3LiquidatorTransferRequest{DEX: "abc", NotionalInMicroQuoteTokens: liquidatorTransferStep}), errTransferDEXInvalid, "TransferHIP3BackstopLiquidator must reject an unregistered DEX")
+	assert.Nil(t, captured.Action, "TransferHIP3BackstopLiquidator should send no transfer to an unregistered DEX")
+	t.Run("a DEX with spaces around its name", func(t *testing.T) {
+		t.Parallel()
+		var captured SignedActionRequest
+		ex := newActionServerExchange(t, subAccountCredentials(), &captured, defaultActionResponse)
+		require.NoError(t, ex.TransferHIP3BackstopLiquidator(t.Context(), &HIP3LiquidatorTransferRequest{DEX: " xyz ", NotionalInMicroQuoteTokens: liquidatorTransferStep}), "TransferHIP3BackstopLiquidator must not error")
+		assert.JSONEq(t, `{"type":"hip3LiquidatorTransfer","dex":"xyz","ntl":1000000000,"isDeposit":false}`, capturedAction(t, &captured), "TransferHIP3BackstopLiquidator should send the DEX's name without the spaces")
+	})
 	testActionSent(t, `{"type":"hip3LiquidatorTransfer","dex":"xyz","ntl":2000000000,"isDeposit":false}`, "", func(ctx context.Context, ex *Exchange, expiresAfter time.Time) error {
 		return ex.TransferHIP3BackstopLiquidator(ctx, &HIP3LiquidatorTransferRequest{DEX: "xyz", NotionalInMicroQuoteTokens: 2 * liquidatorTransferStep, ExpiresAfter: expiresAfter})
 	})

@@ -1062,8 +1062,8 @@ func TestFetchPairMapping(t *testing.T) {
 	assert.ErrorIs(t, err, request.ErrBadStatus, "fetchPairMapping should return a metadata failure")
 }
 
+//nolint:tparallel // Other tests sharing the CPU could push this one past its time limits, so only its cases run in parallel
 func TestLoadPairMappings(t *testing.T) {
-	t.Parallel()
 	assert.NoError(t, new(Exchange).loadPairMappings(t.Context()), "loadPairMappings should load nothing for an exchange without supported assets")
 	assert.ErrorIs(t, newUnavailableServerExchange(t).loadPairMappings(t.Context()), request.ErrBadStatus, "loadPairMappings should return a market fetch failure")
 	markets := map[string]string{
@@ -3317,6 +3317,9 @@ func TestSubmitOrder(t *testing.T) {
 		{name: "take profit that buys on a rise", mutate: func(s *order.Submit) {
 			s.Type, s.TriggerPrice, s.TriggerPriceType, s.StopDirection = order.TakeProfit, 90000, order.MarkPrice, order.StopUp
 		}, err: errStopDirectionUnsupported},
+		{name: "take profit limit that buys on a rise", mutate: func(s *order.Submit) {
+			s.Type, s.TriggerPrice, s.TriggerPriceType, s.StopDirection = order.TakeProfitLimit, 90000, order.MarkPrice, order.StopUp
+		}, err: errStopDirectionUnsupported},
 		{name: "take profit market that longs on a rise", mutate: func(s *order.Submit) {
 			s.Type, s.Side, s.TriggerPrice, s.TriggerPriceType, s.StopDirection = order.TakeProfitMarket, order.Long, 90000, order.MarkPrice, order.StopUp
 		}, err: errStopDirectionUnsupported},
@@ -3425,13 +3428,23 @@ func TestSubmitOrder(t *testing.T) {
 		require.NoError(t, err, "SubmitOrder must not error for a trigger order given a time in force")
 		assert.Equal(t, order.UnknownTIF, submitted.TimeInForce, "SubmitOrder should return no time in force for a trigger order, which has none")
 	})
+	t.Run("a client order ID with capital letters", func(t *testing.T) {
+		t.Parallel()
+		submission := *limit
+		submission.ClientOrderID = strings.ToUpper(testClientOrderID)
+		var sent string
+		submitted, err := newTradingServerExchange(t, nil, captureAction(t, &sent, statusesResponse("order", `{"resting":{"oid":9}}`))).SubmitOrder(t.Context(), &submission)
+		require.NoError(t, err, "SubmitOrder must not error for a client order ID with capital letters")
+		assert.Contains(t, sent, `"c":"`+testClientOrderID+`"`, "SubmitOrder should send the client order ID in lower case")
+		assert.Equal(t, testClientOrderID, submitted.ClientOrderID, "SubmitOrder should return the client order ID it sent")
+	})
 
 	t.Run("stop direction the trigger follows", func(t *testing.T) {
 		t.Parallel()
 		for _, trigger := range []struct {
 			orderType order.Type
 			isMarket  bool
-		}{{order.Stop, true}, {order.StopLimit, false}, {order.StopMarket, true}, {order.TakeProfit, false}, {order.TakeProfitMarket, true}} {
+		}{{order.Stop, true}, {order.StopLimit, false}, {order.StopMarket, true}, {order.TakeProfit, false}, {order.TakeProfitLimit, false}, {order.TakeProfitMarket, true}} {
 			orderType := trigger.orderType
 			for _, side := range []struct {
 				name  string
@@ -3442,7 +3455,7 @@ func TestSubmitOrder(t *testing.T) {
 					for _, reduceOnly := range []bool{true, false} {
 						// Hyperliquid triggers a stop that sells, and a take profit that buys, as the price falls; an order
 						// with both sides is sent as a sell
-						takeProfit := orderType == order.TakeProfit || orderType == order.TakeProfitMarket
+						takeProfit := orderType.Is(order.TakeProfit)
 						if direction == order.StopUp && takeProfit == side.isBuy {
 							continue
 						}
@@ -3528,6 +3541,7 @@ func TestSubmitOrder(t *testing.T) {
 		`{"a":0,"b":false,"p":"79000","s":"0.001","r":true,"t":{"trigger":{"isMarket":false,"triggerPx":"80000","tpsl":"sl"}}}],"grouping":"normalTpsl"}`,
 		action, "SubmitOrder should send the parent with its take-profit and stop-loss children")
 	assert.Equal(t, "10", result.OrderID, "SubmitOrder should return the parent's order ID")
+	assert.Equal(t, testClientOrderID, result.ClientOrderID, "SubmitOrder should return the parent's client order ID")
 	assert.NoError(t, result.SubmissionError, "SubmitOrder should accept children that wait for their parent's fill")
 	t.Run("both children rejected", func(t *testing.T) {
 		t.Parallel()
@@ -3675,6 +3689,7 @@ func TestModifyOrder(t *testing.T) {
 	}{
 		{name: "invalid order ID", modify: &order.Modify{OrderID: "bad", Pair: perpetualPair, AssetType: asset.PerpetualContract}, err: order.ErrOrderIDNotSet},
 		{name: "zero order ID", modify: &order.Modify{OrderID: "0", Pair: perpetualPair, AssetType: asset.PerpetualContract}, err: order.ErrOrderIDNotSet},
+		{name: "client order ID as the order ID", modify: &order.Modify{OrderID: "0x00000000000000000000000000000001", Pair: perpetualPair, AssetType: asset.PerpetualContract}, err: order.ErrOrderIDNotSet},
 		{name: "invalid client order ID", modify: &order.Modify{ClientOrderID: "invalid", Pair: perpetualPair, AssetType: asset.PerpetualContract}, err: errClientOrderIDInvalid},
 		{name: "client order ID that reads as an order ID", modify: &order.Modify{ClientOrderID: "7", Pair: perpetualPair, AssetType: asset.PerpetualContract}, err: errClientOrderIDInvalid},
 		{name: "market order", modify: &order.Modify{OrderID: "7", Pair: perpetualPair, AssetType: asset.PerpetualContract, Type: order.Market}, err: order.ErrUnsupportedOrderType},
@@ -3691,6 +3706,7 @@ func TestModifyOrder(t *testing.T) {
 		{name: "could not buy side", modify: &order.Modify{OrderID: "7", Pair: perpetualPair, AssetType: asset.PerpetualContract, Side: order.CouldNotBuy}, err: order.ErrSideIsInvalid},
 		{name: "missing data side", modify: &order.Modify{OrderID: "7", Pair: perpetualPair, AssetType: asset.PerpetualContract, Side: order.MissingData}, err: order.ErrSideIsInvalid},
 		{name: "invalid new client order ID", modify: &order.Modify{OrderID: "7", Pair: perpetualPair, AssetType: asset.PerpetualContract, NewClientOrderID: "invalid"}, err: errClientOrderIDInvalid},
+		{name: "invalid new client order ID beside a client order ID", modify: &order.Modify{ClientOrderID: testClientOrderID, Pair: perpetualPair, AssetType: asset.PerpetualContract, NewClientOrderID: "invalid"}, err: errClientOrderIDInvalid},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := unavailable.ModifyOrder(t.Context(), tc.modify)
@@ -3888,12 +3904,71 @@ func TestModifyOrder(t *testing.T) {
 		})
 	}
 
+	for _, tc := range []struct {
+		name, action, clientOrderID string
+		modify                      order.Modify
+	}{
+		{
+			name:          "spot order resized by client order ID",
+			modify:        order.Modify{ClientOrderID: "0xabcdef0123456789abcdef0123456789", Pair: spotPair, AssetType: asset.Spot, Amount: 3},
+			action:        `{"oid":590283728884,"order":{"a":10107,"b":true,"p":"100","s":"3","r":false,"t":{"limit":{"tif":"Gtc"}},"c":"0xabcdef0123456789abcdef0123456789"}}`,
+			clientOrderID: "0xabcdef0123456789abcdef0123456789",
+		},
+		{
+			name:          "spot order resized by client order ID under a new one",
+			modify:        order.Modify{ClientOrderID: "0xabcdef0123456789abcdef0123456789", NewClientOrderID: testClientOrderID, Pair: spotPair, AssetType: asset.Spot, Amount: 3},
+			action:        `{"oid":590283728884,"order":{"a":10107,"b":true,"p":"100","s":"3","r":false,"t":{"limit":{"tif":"Gtc"}},"c":"` + testClientOrderID + `"}}`,
+			clientOrderID: testClientOrderID,
+		},
+		{
+			name:          "new client order ID with capital letters and a 0X prefix",
+			modify:        order.Modify{OrderID: "7", NewClientOrderID: strings.ToUpper(testClientOrderID), Pair: perpetualPair, AssetType: asset.PerpetualContract},
+			action:        `{"oid":7,"order":{"a":0,"b":true,"p":"100","s":"1","r":true,"t":{"limit":{"tif":"Gtc"}},"c":"` + testClientOrderID + `"}}`,
+			clientOrderID: testClientOrderID,
+		},
+		{
+			name:          "new client order ID with capital letters",
+			modify:        order.Modify{OrderID: "7", NewClientOrderID: "0x" + strings.ToUpper(testClientOrderID[2:]), Pair: perpetualPair, AssetType: asset.PerpetualContract},
+			action:        `{"oid":7,"order":{"a":0,"b":true,"p":"100","s":"1","r":true,"t":{"limit":{"tif":"Gtc"}},"c":"` + testClientOrderID + `"}}`,
+			clientOrderID: testClientOrderID,
+		},
+		{
+			name:          "order ID beside another order's client order ID",
+			modify:        order.Modify{OrderID: "7", ClientOrderID: "0x00000000000000000000000000000099", Pair: perpetualPair, AssetType: asset.PerpetualContract, Price: 101},
+			action:        `{"oid":7,"order":{"a":0,"b":true,"p":"101","s":"1","r":true,"t":{"limit":{"tif":"Gtc"}},"c":"0x00000000000000000000000000000001"}}`,
+			clientOrderID: "0x00000000000000000000000000000001",
+		},
+		{
+			name:   "order ID of an order without a client order ID beside another order's",
+			modify: order.Modify{OrderID: "8", ClientOrderID: "0x00000000000000000000000000000099", Pair: perpetualPair, AssetType: asset.PerpetualContract, Price: 101},
+			action: `{"oid":8,"order":{"a":0,"b":true,"p":"101","s":"1","r":true,"t":{"limit":{"tif":"Gtc"}}}}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var sent string
+			ex := newTradingServerExchange(t, map[string]string{
+				"orderStatus": `{"status":"unknownOid"}`,
+				"frontendOpenOrders": `[{"coin":"@107","side":"B","limitPx":"100","sz":"2","origSz":"2","oid":590283728884,"timestamp":1791275926947,"orderType":"Limit","tif":"Gtc","cloid":"0xabcdef0123456789abcdef0123456789"},` +
+					`{"coin":"BTC","side":"A","limitPx":"104","sz":"3","origSz":"3","oid":19,"timestamp":1791275926947,"orderType":"Limit","tif":"Gtc","cloid":"0x00000000000000000000000000000099"},` +
+					`{"coin":"BTC","side":"B","limitPx":"100","sz":"1","origSz":"1","oid":8,"timestamp":1791275926947,"reduceOnly":true,"orderType":"Limit","tif":"Gtc"},` + strings.TrimPrefix(listedOpenOrder(openOrderStatus), "["),
+			}, captureAction(t, &sent, statusesResponse("order", `{"resting":{"oid":590283728885}}`)))
+			modified, err := ex.ModifyOrder(t.Context(), &tc.modify)
+			require.NoErrorf(t, err, "ModifyOrder must not error for %s", tc.name)
+			assert.JSONEqf(t, `{"type":"batchModify","modifies":[`+tc.action+`]}`, sent, "ModifyOrder should replace the order it read for %s", tc.name)
+			assert.Equalf(t, "590283728885", modified.OrderID, "ModifyOrder should return the replacement's order ID for %s", tc.name)
+			assert.Equalf(t, tc.clientOrderID, modified.ClientOrderID, "ModifyOrder should return the replacement's client order ID for %s", tc.name)
+		})
+	}
+
 	action = ""
 	inherited := newTradingServerExchange(t, map[string]string{"orderStatus": openOrderStatus, "frontendOpenOrders": listedOpenOrder(openOrderStatus)}, captureAction(t, &action, statusesResponse("order", `{"resting":{"oid":8}}`)))
 	result, err = inherited.ModifyOrder(t.Context(), &order.Modify{ClientOrderID: "0X00000000000000000000000000000001", Pair: perpetualPair, AssetType: asset.PerpetualContract})
 	require.NoError(t, err, "ModifyOrder must not error by client order ID")
-	assert.JSONEq(t, `{"type":"batchModify","modifies":[{"oid":"0x00000000000000000000000000000001","order":{"a":0,"b":true,"p":"100","s":"1","r":true,"t":{"limit":{"tif":"Gtc"}},"c":"0x00000000000000000000000000000001"}}]}`, action, "ModifyOrder should replace the order with its own remaining size and fields")
+	assert.JSONEq(t, `{"type":"batchModify","modifies":[{"oid":7,"order":{"a":0,"b":true,"p":"100","s":"1","r":true,"t":{"limit":{"tif":"Gtc"}},"c":"0x00000000000000000000000000000001"}}]}`, action, "ModifyOrder should replace the order with its own remaining size and fields")
 	assert.Equal(t, "8", result.OrderID, "ModifyOrder should return the order ID")
+	assert.Equal(t, "0x00000000000000000000000000000001", result.ClientOrderID, "ModifyOrder should return the client order ID the replacement keeps")
+	assert.Equal(t, 100.0, result.Price, "ModifyOrder should return the price of an order it does not reprice")
 
 	// Serial, so the cases run before the ModifyOrder calls that follow
 	for _, tc := range []struct {
@@ -3927,6 +4002,7 @@ func TestModifyOrder(t *testing.T) {
 		modified, err := ex.ModifyOrder(t.Context(), &order.Modify{OrderID: "7", Pair: perpetualPair, AssetType: asset.PerpetualContract})
 		require.NoError(t, err, "ModifyOrder must not error for a replacement filled at once")
 		assert.Equal(t, "8", modified.OrderID, "ModifyOrder should return the order ID of a replacement filled at once")
+		assert.Equal(t, "0x00000000000000000000000000000001", modified.ClientOrderID, "ModifyOrder should return the client order ID of a replacement filled at once")
 	})
 	// A rejected replacement can leave the order cancelled. The cases assign the test's err and run before the
 	// ModifyOrder calls that follow, so they run in order
@@ -3949,8 +4025,10 @@ func TestModifyOrder(t *testing.T) {
 		{name: "client order ID with a new client order ID", clientOrderID: "0X00000000000000000000000000000001", newClientOrderID: "0x00000000000000000000000000000002", exp: "0x00000000000000000000000000000001"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err = newTradingServerExchange(t, map[string]string{"orderStatus": openOrderStatus, "frontendOpenOrders": listedOpenOrder(openOrderStatus)}, respondWith(statusesResponse("order", `{"error":"Post only order would have immediately matched, bbo was 99.9@100."}`))).ModifyOrder(t.Context(), &order.Modify{OrderID: tc.orderID, ClientOrderID: tc.clientOrderID, NewClientOrderID: tc.newClientOrderID, Pair: perpetualPair, AssetType: asset.PerpetualContract, Price: 101})
+			action = ""
+			_, err = newTradingServerExchange(t, map[string]string{"orderStatus": openOrderStatus, "frontendOpenOrders": listedOpenOrder(openOrderStatus)}, captureAction(t, &action, statusesResponse("order", `{"error":"Post only order would have immediately matched, bbo was 99.9@100."}`))).ModifyOrder(t.Context(), &order.Modify{OrderID: tc.orderID, ClientOrderID: tc.clientOrderID, NewClientOrderID: tc.newClientOrderID, Pair: perpetualPair, AssetType: asset.PerpetualContract, Price: 101})
 			assert.ErrorContainsf(t, err, "order "+tc.exp+" may no longer be open", "ModifyOrder should name the amended order for order ID %q, client order ID %q and new client order ID %q", tc.orderID, tc.clientOrderID, tc.newClientOrderID)
+			assert.Containsf(t, action, `"modifies":[{"oid":7,`, "ModifyOrder should replace the order it read for order ID %q, client order ID %q and new client order ID %q", tc.orderID, tc.clientOrderID, tc.newClientOrderID)
 		})
 	}
 	_, err = newTradingServerExchange(t, map[string]string{"orderStatus": openOrderStatus, "frontendOpenOrders": listedOpenOrder(openOrderStatus)}, respondWith(statusesResponse("order"))).ModifyOrder(t.Context(), &order.Modify{OrderID: "7", Pair: perpetualPair, AssetType: asset.PerpetualContract})
@@ -4507,6 +4585,26 @@ func TestCancelAllOrders(t *testing.T) {
 	assert.Equal(t, order.CancelAllResponse{Status: map[string]string{"2": "success"}}, result, "CancelAllOrders should cancel only the requested side of the requested pair")
 	_, err = newUnavailableServerExchange(t).CancelAllOrders(t.Context(), &order.Cancel{AssetType: asset.PerpetualContract, Side: order.ClosePosition})
 	assert.ErrorIs(t, err, order.ErrSideIsInvalid, "CancelAllOrders should reject a side no order has before any request")
+	for _, tc := range []struct {
+		name   string
+		cancel order.Cancel
+	}{
+		{name: "an order ID", cancel: order.Cancel{AssetType: asset.PerpetualContract, OrderID: "11"}},
+		{name: "an order ID beside a pair and side", cancel: order.Cancel{AssetType: asset.PerpetualContract, Pair: perpetualPair, Side: order.Buy, OrderID: "11"}},
+		{name: "a client order ID", cancel: order.Cancel{AssetType: asset.Spot, ClientOrderID: testClientOrderID}},
+		{name: "both order IDs among other fields", cancel: order.Cancel{
+			Exchange: "Hyperliquid", OrderID: "11", ClientOrderID: testClientOrderID, AccountID: testAccountAddress, ClientID: "client",
+			AssetType: asset.PerpetualContract, Pair: perpetualPair, Side: order.AnySide, Type: order.AnyType,
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex, requests := newCountingServerExchange(t, nil)
+			_, err := ex.CancelAllOrders(t.Context(), &tc.cancel)
+			assert.ErrorIsf(t, err, order.ErrCancelAllByOrderID, "CancelAllOrders should refuse %s", tc.name)
+			assert.Empty(t, requests(), "CancelAllOrders should refuse an order ID before any request")
+		})
+	}
 
 	t.Run("filters openOrders cannot apply", func(t *testing.T) {
 		t.Parallel()
@@ -4584,7 +4682,7 @@ func TestCancelAllOrders(t *testing.T) {
 			{name: "any type of one side", cancel: order.Cancel{AssetType: asset.PerpetualContract, Side: order.Buy, Type: order.AnyType}, exp: map[string]string{"11": "success", "12": "success"}},
 			{name: "no type of one side", cancel: order.Cancel{AssetType: asset.PerpetualContract, Side: order.Sell}, exp: map[string]string{"13": "success"}},
 			{name: "every other field set", cancel: order.Cancel{
-				Exchange: "Hyperliquid", OrderID: "11", ClientOrderID: testClientOrderID, AccountID: testAccountAddress, ClientID: "client",
+				Exchange: "Hyperliquid", AccountID: testAccountAddress, ClientID: "client",
 				AssetType: asset.PerpetualContract, Pair: perpetualPair, Side: order.AnySide, Type: order.AnyType,
 			}, exp: map[string]string{"11": "success", "12": "success", "13": "success"}},
 		} {
@@ -5106,6 +5204,20 @@ func TestGetActiveOrders(t *testing.T) {
 	assert.ErrorIs(t, err, errPairMappingNotFound, "GetActiveOrders should report an order without a market")
 	require.Len(t, orders, 1, "GetActiveOrders must return the convertible orders")
 	assert.Equal(t, "8", orders[0].OrderID, "GetActiveOrders should return the convertible order")
+
+	t.Run("take profit limit orders", func(t *testing.T) {
+		t.Parallel()
+		ex := newTradingServerExchange(t, map[string]string{
+			"frontendOpenOrders": `[{"coin":"BTC","side":"A","limitPx":"109","sz":"1","origSz":"1","oid":9,"timestamp":1791275926947,"triggerCondition":"Price above 110","isTrigger":true,"triggerPx":"110","reduceOnly":true,"orderType":"Take Profit Limit","tif":null}]`,
+		}, nil)
+		takeProfits, err := ex.GetActiveOrders(t.Context(), &order.MultiOrderRequest{AssetType: asset.PerpetualContract, Side: order.AnySide, Type: order.TakeProfitLimit})
+		require.NoError(t, err, "GetActiveOrders must not error when asked for take profit limit orders")
+		require.Len(t, takeProfits, 1, "GetActiveOrders must return a take profit limit order by its type")
+		assert.Equal(t, order.TakeProfitLimit, takeProfits[0].Type, "GetActiveOrders should return the order's type")
+		takeProfits, err = ex.GetActiveOrders(t.Context(), &order.MultiOrderRequest{AssetType: asset.PerpetualContract, Side: order.AnySide, Type: order.TakeProfit})
+		require.NoError(t, err, "GetActiveOrders must not error when asked for take profit orders")
+		assert.Empty(t, takeProfits, "GetActiveOrders should not return a take profit limit order as a take profit order")
+	})
 
 	frontendOrders := make([]string, maximumFrontendOpenOrders)
 	basicOrders := make([]string, maximumFrontendOpenOrders+2)
@@ -6832,7 +6944,11 @@ func TestBuildOrderRequest(t *testing.T) {
 			exp: OrderRequest{IsBuy: true, Price: 120, Size: 0.1, Trigger: &TriggerOrderType{IsMarket: true, TriggerPrice: 110, TakeProfitStopLoss: TriggerStopLoss}, ClientOrderID: testClientOrderID},
 		},
 		{
-			name: "take profit limit", pair: perpetualPair, a: asset.PerpetualContract, orderType: order.TakeProfit, side: order.Buy, amount: 0.1, price: 111, triggerPrice: 110, reduceOnly: true,
+			name: "take profit", pair: perpetualPair, a: asset.PerpetualContract, orderType: order.TakeProfit, side: order.Buy, amount: 0.1, price: 111, triggerPrice: 110, reduceOnly: true,
+			exp: OrderRequest{IsBuy: true, Price: 111, Size: 0.1, ReduceOnly: true, Trigger: &TriggerOrderType{TriggerPrice: 110, TakeProfitStopLoss: TriggerTakeProfit}, ClientOrderID: testClientOrderID},
+		},
+		{
+			name: "take profit limit", pair: perpetualPair, a: asset.PerpetualContract, orderType: order.TakeProfitLimit, side: order.Buy, amount: 0.1, price: 111, triggerPrice: 110, reduceOnly: true,
 			exp: OrderRequest{IsBuy: true, Price: 111, Size: 0.1, ReduceOnly: true, Trigger: &TriggerOrderType{TriggerPrice: 110, TakeProfitStopLoss: TriggerTakeProfit}, ClientOrderID: testClientOrderID},
 		},
 	} {
@@ -6882,6 +6998,9 @@ func TestBuildOrderRequest(t *testing.T) {
 		{name: "trigger price beyond the market's precision", pair: perpetualPair, orderType: order.StopMarket, amount: 1, triggerPrice: 100.55, slippage: 0.1, err: errPricePrecision},
 		{name: "unbounded trigger market price", pair: perpetualPair, orderType: order.StopMarket, amount: 1, triggerPrice: math.MaxFloat64, slippage: 0.9, err: errInvalidMarketPrice},
 		{name: "trigger limit without price", pair: perpetualPair, orderType: order.StopLimit, amount: 1, triggerPrice: 100, err: errInvalidMarketPrice},
+		{name: "take profit limit without price", pair: perpetualPair, orderType: order.TakeProfitLimit, amount: 1, triggerPrice: 100, err: errInvalidMarketPrice},
+		{name: "take profit limit without trigger price", pair: perpetualPair, orderType: order.TakeProfitLimit, amount: 1, price: 100, err: errTriggerPriceRequired},
+		{name: "take profit limit price beyond the market's precision", pair: perpetualPair, orderType: order.TakeProfitLimit, amount: 1, price: 100.55, triggerPrice: 100, err: errPricePrecision},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, _, err := ex.buildOrderRequest(t.Context(), tc.pair, asset.PerpetualContract, tc.orderType, order.Buy, order.UnknownTIF, tc.amount, tc.price, tc.triggerPrice, tc.slippage, false, "")
@@ -6932,9 +7051,11 @@ func TestValidateOrderParameters(t *testing.T) {
 		{name: "trigger market with a limit price", a: asset.PerpetualContract, orderType: order.TakeProfitMarket, price: 2, triggerPrice: 1},
 		{name: "trigger limit", a: asset.PerpetualContract, orderType: order.StopLimit, price: 2, triggerPrice: 1},
 		{name: "GTC trigger limit", a: asset.PerpetualContract, orderType: order.TakeProfit, timeInForce: order.GoodTillCancel, price: 2, triggerPrice: 1},
+		{name: "GTC take profit limit at its trigger price", a: asset.PerpetualContract, orderType: order.TakeProfitLimit, timeInForce: order.GoodTillCancel, price: 1, triggerPrice: 1},
 		{name: "IOC trigger market", a: asset.PerpetualContract, orderType: order.StopMarket, timeInForce: order.ImmediateOrCancel, triggerPrice: 1, slippage: 0.5, err: order.ErrUnsupportedTimeInForce},
 		{name: "FOK trigger limit", a: asset.PerpetualContract, orderType: order.StopLimit, timeInForce: order.FillOrKill, price: 2, triggerPrice: 1, err: order.ErrUnsupportedTimeInForce},
 		{name: "post-only trigger limit", a: asset.PerpetualContract, orderType: order.TakeProfit, timeInForce: order.PostOnly, price: 2, triggerPrice: 1, err: order.ErrUnsupportedTimeInForce},
+		{name: "post-only take profit limit", a: asset.PerpetualContract, orderType: order.TakeProfitLimit, timeInForce: order.PostOnly, price: 2, triggerPrice: 1, err: order.ErrUnsupportedTimeInForce},
 		{name: "invalid client order ID", a: asset.Spot, orderType: order.Limit, price: 1, clientID: "invalid", err: errClientOrderIDInvalid},
 		{name: "negative price", a: asset.Spot, orderType: order.Limit, price: -1, err: errInvalidMarketPrice},
 		{name: "NaN price", a: asset.Spot, orderType: order.Limit, price: math.NaN(), err: errInvalidMarketPrice},
@@ -6946,10 +7067,12 @@ func TestValidateOrderParameters(t *testing.T) {
 		{name: "whole slippage", a: asset.Spot, orderType: order.Market, slippage: 1, err: errSlippageTolerance},
 		{name: "NaN slippage", a: asset.Spot, orderType: order.Market, slippage: math.NaN(), err: errSlippageTolerance},
 		{name: "spot trigger", a: asset.Spot, orderType: order.StopMarket, triggerPrice: 1, slippage: 0.5, err: errTriggerOrderPerpetualOnly},
+		{name: "spot take profit limit", a: asset.Spot, orderType: order.TakeProfitLimit, price: 2, triggerPrice: 1, err: errTriggerOrderPerpetualOnly},
 		{name: "NaN trigger price", a: asset.PerpetualContract, orderType: order.StopLimit, price: 1, triggerPrice: math.NaN(), err: errInvalidMarketPrice},
 		{name: "missing trigger price", a: asset.PerpetualContract, orderType: order.StopLimit, price: 1, err: errTriggerPriceRequired},
 		{name: "trigger market without slippage", a: asset.PerpetualContract, orderType: order.Stop, triggerPrice: 1, err: errSlippageTolerance},
 		{name: "unsupported type", a: asset.PerpetualContract, orderType: order.TrailingStop, price: 1, err: order.ErrTypeIsInvalid},
+		{name: "bracket", a: asset.PerpetualContract, orderType: order.Bracket, price: 2, triggerPrice: 1, err: order.ErrTypeIsInvalid},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -6982,6 +7105,7 @@ func TestIsMarketTriggerOrder(t *testing.T) {
 		order.TakeProfitMarket: true,
 		order.StopLimit:        false,
 		order.TakeProfit:       false,
+		order.TakeProfitLimit:  false,
 		order.Market:           false,
 	} {
 		t.Run(orderType.String(), func(t *testing.T) {
@@ -7031,6 +7155,16 @@ func TestBuildOrderRequests(t *testing.T) {
 		{IsBuy: true, Price: 121, Size: 0.1, ReduceOnly: true, Trigger: &TriggerOrderType{IsMarket: true, TriggerPrice: 110, TakeProfitStopLoss: TriggerStopLoss}},
 	}
 	assert.Equal(t, exp, orders, "buildOrderRequests should add buying children to a short parent")
+	t.Run("take profit limit child", func(t *testing.T) {
+		limited := short
+		limited.RiskManagementModes.TakeProfit.OrderType = order.TakeProfitLimit
+		requests, _, _, err := ex.buildOrderRequests(t.Context(), &limited)
+		require.NoError(t, err, "buildOrderRequests must not error for a take profit limit child")
+		assert.Equal(t, exp, requests, "buildOrderRequests should build a take profit limit child as a take profit one")
+		limited.RiskManagementModes.TakeProfit.LimitPrice = 0
+		_, _, _, err = ex.buildOrderRequests(t.Context(), &limited)
+		assert.ErrorIs(t, err, errInvalidMarketPrice, "buildOrderRequests should require a take profit limit child's limit price")
+	})
 
 	market := *submit
 	market.Type, market.TimeInForce, market.Price = order.Market, order.UnknownTIF, 0
@@ -7049,14 +7183,22 @@ func TestBuildOrderRequests(t *testing.T) {
 	// checked before the parent's market lookup. The cases share unavailable in order, and parallel ones would run
 	// after the buildOrderRequests calls that follow
 	unavailable := newUnavailableServerExchange(t)
+	for _, orderType := range []order.Type{order.Stop, order.StopLimit, order.StopMarket, order.TakeProfit, order.TakeProfitLimit, order.TakeProfitMarket} {
+		for _, priceType := range []order.PriceType{order.LastPrice, order.IndexPrice} {
+			t.Run(orderType.String()+" on the "+priceType.String(), func(t *testing.T) {
+				invalid := *submit
+				invalid.Type, invalid.TriggerPrice, invalid.TriggerPriceType, invalid.SlippageTolerance = orderType, 90, priceType, 0.1
+				orders, _, _, err := unavailable.buildOrderRequests(t.Context(), &invalid)
+				assert.ErrorIsf(t, err, errRiskManagementUnsupported, "buildOrderRequests should reject a %s on the %s before any request", orderType, priceType)
+				assert.Nilf(t, orders, "buildOrderRequests should not build a %s on the %s", orderType, priceType)
+			})
+		}
+	}
 	for _, tc := range []struct {
 		name   string
 		mutate func(*order.Submit)
 		err    error
 	}{
-		{name: "trigger on the last price", mutate: func(s *order.Submit) {
-			s.Type, s.TriggerPrice, s.TriggerPriceType, s.SlippageTolerance = order.StopMarket, 90, order.LastPrice, 0.1
-		}, err: errRiskManagementUnsupported},
 		{name: "spot children", mutate: func(s *order.Submit) {
 			s.Pair, s.AssetType = spotPair, asset.Spot
 			s.RiskManagementModes.TakeProfit = order.RiskManagement{Enabled: true, Price: 11}
@@ -7192,7 +7334,10 @@ func TestRiskManagementOrderType(t *testing.T) {
 		{name: "take profit of take profit market type", orderType: order.TakeProfitMarket, takeProfit: true, exp: order.TakeProfitMarket},
 		{name: "take profit of limit type", orderType: order.Limit, takeProfit: true, exp: order.TakeProfit},
 		{name: "take profit of take profit type", orderType: order.TakeProfit, takeProfit: true, exp: order.TakeProfit},
+		{name: "take profit of take profit limit type", orderType: order.TakeProfitLimit, takeProfit: true, exp: order.TakeProfit},
 		{name: "take profit of stop type", orderType: order.Stop, takeProfit: true, err: errRiskManagementUnsupported},
+		{name: "take profit of stop limit type", orderType: order.StopLimit, takeProfit: true, err: errRiskManagementUnsupported},
+		{name: "take profit of bracket type", orderType: order.Bracket, takeProfit: true, err: errRiskManagementUnsupported},
 		{name: "stop loss of unknown type", orderType: order.UnknownType, exp: order.StopMarket},
 		{name: "stop loss of market type", orderType: order.Market, exp: order.StopMarket},
 		{name: "stop loss of stop type", orderType: order.Stop, exp: order.StopMarket},
@@ -7200,6 +7345,7 @@ func TestRiskManagementOrderType(t *testing.T) {
 		{name: "stop loss of limit type", orderType: order.Limit, exp: order.StopLimit},
 		{name: "stop loss of stop limit type", orderType: order.StopLimit, exp: order.StopLimit},
 		{name: "stop loss of take profit type", orderType: order.TakeProfit, err: errRiskManagementUnsupported},
+		{name: "stop loss of take profit limit type", orderType: order.TakeProfitLimit, err: errRiskManagementUnsupported},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -7502,8 +7648,10 @@ func TestTriggersOnFall(t *testing.T) {
 		{orderType: order.StopLimit, isBuy: true},
 		{orderType: order.StopMarket, isBuy: true},
 		{orderType: order.TakeProfit, isBuy: true, exp: true},
+		{orderType: order.TakeProfitLimit, isBuy: true, exp: true},
 		{orderType: order.TakeProfitMarket, isBuy: true, exp: true},
 		{orderType: order.TakeProfit},
+		{orderType: order.TakeProfitLimit},
 		{orderType: order.TakeProfitMarket},
 		{orderType: order.Limit},
 		{orderType: order.Limit, isBuy: true},
@@ -7524,9 +7672,9 @@ func TestParseOrderType(t *testing.T) {
 		"Stop Limit":         order.StopLimit,
 		"Stop Market":        order.StopMarket,
 		"Stop":               order.Stop,
-		"Take Profit Limit":  order.TakeProfit,
+		"Take Profit Limit":  order.TakeProfitLimit,
 		"Take Profit Market": order.TakeProfitMarket,
-		"Take Limit":         order.TakeProfit,
+		"Take Limit":         order.TakeProfitLimit,
 		"Take Market":        order.TakeProfitMarket,
 		// The type of the orders PlaceTrailingStopOrder places
 		"Trailing Stop Market": order.TrailingStop,

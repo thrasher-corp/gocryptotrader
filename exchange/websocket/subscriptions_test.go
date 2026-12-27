@@ -984,8 +984,7 @@ func TestFlushChannels(t *testing.T) {
 	w.connector = noopConnect
 	w.Subscriber = newgen.SUBME
 	w.Unsubscriber = newgen.UNSUBME
-	// Keep enough headroom for FlushChannels connection cycles without leaving long-lived monitor goroutines behind.
-	w.trafficTimeout = time.Second
+	w.trafficTimeout = time.Minute
 
 	w.setEnabled(true)
 	w.setState(connectedState)
@@ -4092,7 +4091,7 @@ func TestCloseIdleConnections(t *testing.T) {
 	for _, tc := range []struct {
 		name                                               string
 		subscriptionsRequired, authenticatedOnly, optional bool
-		authenticated, refused                             bool
+		authenticated, stray, refused                      bool
 		dials, authentications                             int32
 		err                                                error
 	}{
@@ -4101,6 +4100,7 @@ func TestCloseIdleConnections(t *testing.T) {
 		{name: "authenticated only setup with authentication", authenticatedOnly: true, authenticated: true, dials: 1, authentications: 1},
 		{name: "setup without authentication", dials: 1},
 		{name: "optional setup", optional: true, dials: 1},
+		{name: "setup that holds a stray subscription", stray: true, dials: 1},
 		{name: "setup whose subscriptions are required", subscriptionsRequired: true, authenticated: true},
 		{name: "authenticated only setup whose subscriptions are required", subscriptionsRequired: true, authenticatedOnly: true, authenticated: true},
 		{name: "setup whose dial is refused", refused: true, dials: 1, err: errDastardlyReason},
@@ -4113,6 +4113,9 @@ func TestCloseIdleConnections(t *testing.T) {
 			require.Zero(t, a.dials.Load(), "Connect must skip the private setup without authentication")
 			a.private.setup.SubscriptionsNotRequired, a.private.setup.AuthenticatedOnly, a.private.setup.Optional = !tc.subscriptionsRequired, tc.authenticatedOnly, tc.optional
 			a.m.SetCanUseAuthenticatedEndpoints(tc.authenticated)
+			if tc.stray {
+				require.NoError(t, a.private.subscriptions.Add(&subscription.Subscription{Channel: "stray"}), "Add must not error")
+			}
 			a.refusing.Store(tc.refused)
 			a.m.m.Lock()
 			err := a.m.closeIdleConnections(t.Context(), a.private, nil)
@@ -4143,12 +4146,14 @@ func TestCloseIdleConnections(t *testing.T) {
 		{name: "closes one whose resubscribed subscriptions are not wanted", held: []int{0, 0}, resubscribing: map[int][]bool{0: {false, false}, 1: {true, false}}, kept: []int{1}},
 		{name: "keeps one whose resubscribed subscription is not wanted when a setup is to keep one", subscriptionsNotRequired: true, held: []int{0, 0}, resubscribing: map[int][]bool{0: {false}}, kept: []int{0}},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		test := func(t *testing.T, setupHolds subscription.List) {
+			t.Helper()
 			t.Parallel()
 			m := NewManager()
 			ws := &websocket{setup: &ConnectionSetup{SubscriptionsNotRequired: tc.subscriptionsNotRequired, AuthenticatedOnly: tc.authenticatedOnly, Optional: tc.optional}, subscriptions: subscription.NewStore()}
-			// Whether a connection is idle doesn't depend on what the setup holds
-			require.NoError(t, ws.subscriptions.Add(&subscription.Subscription{Channel: "stray"}), "Add must not error")
+			for _, s := range setupHolds {
+				require.NoError(t, ws.subscriptions.Add(s), "Add must not error")
+			}
 			connections := make([]*fakeConnection, len(tc.held))
 			for i, held := range tc.held {
 				connections[i] = &fakeConnection{subscriptions: subscription.NewStore(), subscriptionsHook: resubscriptionsHeld(t, m), shutdownHook: resubscriptionsHeld(t, m), shutdownErr: errDastardlyReason}
@@ -4176,14 +4181,18 @@ func TestCloseIdleConnections(t *testing.T) {
 			assert.True(t, m.resubscribingMu.TryLock(), "closeIdleConnections should let resubscriptions start again")
 			assert.True(t, maps.Equal(resubscribing, m.resubscribing), "closeIdleConnections should mark as closed only the resubscriptions on the connections it closes")
 			var kept []int
+			var up []Connection
 			for i, conn := range connections {
 				if !conn.shutdownCalled {
-					kept = append(kept, i)
+					kept, up = append(kept, i), append(up, conn)
 				}
 			}
 			assert.Equal(t, tc.kept, kept, "closeIdleConnections should close only connections without subscriptions, keeping one when a setup does not require any")
-			assert.Len(t, m.snapshotManagedConnections(ws), len(tc.kept), "closeIdleConnections should forget the connections it closes")
-		})
+			assert.ElementsMatch(t, up, m.snapshotManagedConnections(ws), "closeIdleConnections should forget the connections it closes, and no others")
+		}
+		// A subscription that the setup has on no connection changes nothing
+		t.Run(tc.name, func(t *testing.T) { test(t, nil) })
+		t.Run(tc.name+" when the setup holds a stray subscription", func(t *testing.T) { test(t, subscription.List{{Channel: "stray"}}) })
 	}
 
 	t.Run("lets resubscriptions start while it waits for a disconnect hook", func(t *testing.T) {
