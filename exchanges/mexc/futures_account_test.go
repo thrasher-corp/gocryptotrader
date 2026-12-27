@@ -70,6 +70,9 @@ func TestValidPositionType(t *testing.T) {
 
 func TestGetFuturesAccountAssets(t *testing.T) {
 	t.Parallel()
+	testReplyNames(t, `{"unrealized":1,"bonus":2,"bonusExpireTime":1761888808839,"availableCash":3,"availableOpen":4,"contributeMarginAmount":5}`, FuturesAccountAssetResponse{
+		Unrealised: 1, Bonus: 2, BonusExpireTime: types.Time(time.UnixMilli(1761888808839)), AvailableCash: 3, AvailableOpen: 4, ContributeMarginAmount: 5,
+	})
 	ex := testExchangeFor(t, futuresHandler(t, futuresRoute{
 		method: http.MethodGet,
 		path:   "private/account/assets",
@@ -224,6 +227,13 @@ func TestGetFuturesAssetTransferRecords(t *testing.T) {
 
 func TestGetFuturesProfitRate(t *testing.T) {
 	t.Parallel()
+	t.Run("a day", func(t *testing.T) {
+		t.Parallel()
+		ex := testExchangeFor(t, futuresHandler(t, futuresRoute{method: http.MethodGet, path: "private/account/profit_rate/1", data: `{"ranking":1}`}), liveUnavailable)
+		result, err := ex.GetFuturesProfitRate(t.Context(), FuturesProfitRateDay)
+		require.NoError(t, err, "GetFuturesProfitRate must not error")
+		assert.Equal(t, &FuturesProfitRateResponse{Ranking: 1}, result, "the account's ranking should be returned")
+	})
 	_, err := e.GetFuturesProfitRate(t.Context(), 3)
 	require.ErrorIs(t, err, errInvalidProfitRateType, "GetFuturesProfitRate must refuse an unknown period")
 
@@ -271,6 +281,9 @@ func TestGetFuturesFeeDeductionConfigs(t *testing.T) {
 
 func TestGetFuturesSpotDiscountConfigs(t *testing.T) {
 	t.Parallel()
+	testReplyNames(t, `{"ineffectiveDiscountConfig":[{"level":1}],"operator":"2"}`, FuturesDiscountConfigResponse{
+		IneffectiveDiscountConfig: FuturesDiscountTiers{{Level: 1}}, Operator: "2",
+	})
 	// MEXC's example omits the contracts a configuration excludes, which its field table lists
 	t.Run("contracts excluded from the discount", func(t *testing.T) {
 		t.Parallel()
@@ -352,6 +365,7 @@ func TestFuturesDiscountTiersUnmarshalJSON(t *testing.T) {
 
 func TestGetFuturesFeeDeductionDetails(t *testing.T) {
 	t.Parallel()
+	testReplyNames(t, `{"symbol":"1"}`, FuturesFeeDeductionDetailResponse{Symbol: "1"})
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
 		ex := liveExchange(t, liveReadOnly)
@@ -452,6 +466,7 @@ func TestGetFuturesFeeDeductionDetails(t *testing.T) {
 
 func TestGetFuturesDiscountType(t *testing.T) {
 	t.Parallel()
+	testReplyNames(t, `{"useFeeDeduct":true}`, FuturesDiscountTypeResponse{UseFeeDeduct: true})
 	ex := testExchangeFor(t, futuresHandler(t, futuresRoute{
 		method: http.MethodGet,
 		path:   "private/account/discountType",
@@ -609,6 +624,12 @@ func assertLiveFuturesPosition(t *testing.T, p *FuturesPositionResponse) {
 
 func TestGetFuturesOpenPositions(t *testing.T) {
 	t.Parallel()
+	testReplyNames(t, `[{"positionDrop":true},{"state":2,"frozenVol":3,"holdAvgPrice":4,"closeAvgPrice":5,"adlLevel":6,"holdFee":7,"autoAddIm":true,"newOpenAvgPrice":8,`+
+		`"newCloseAvgPrice":9,"lowSaveTotalFee":"10","deductFeeList":[{"currency":"USDT","deductFee":11,"convertSettleFee":12}],"feeRates":{"min":13}}]`, []FuturesPositionResponse{{PositionDrop: true}, {
+		State: FuturesPositionStateSystemHeld, FrozenVolume: 3, HoldAveragePrice: 4, CloseAveragePrice: 5, AutoDeleverageLevel: 6, HoldFee: 7, AutoAddInitialMargin: true,
+		NewOpenAveragePrice: 8, NewCloseAveragePrice: 9, LowSaveTotalFee: 10, DeductFeeList: []FuturesDeductFee{{Currency: currency.USDT, DeductFee: 11, ConvertSettleFee: 12}},
+		FeeRates: &FuturesFeeRange{Min: 13},
+	}})
 	ex := testExchangeFor(t, futuresHandler(t, futuresRoute{
 		method: http.MethodGet,
 		path:   "private/position/open_positions",
@@ -762,6 +783,7 @@ func TestGetFuturesFundingFees(t *testing.T) {
 
 func TestGetFuturesRiskLimits(t *testing.T) {
 	t.Parallel()
+	testReplyNames(t, `{"limitBySys":true}`, FuturesRiskLimitResponse{LimitBySystem: true})
 	ex := testExchangeFor(t, futuresHandler(t, futuresRoute{
 		method: http.MethodGet,
 		path:   "private/account/risk_limit",
@@ -816,6 +838,19 @@ func TestGetFuturesRiskLimits(t *testing.T) {
 
 func TestGetFuturesFeeDetails(t *testing.T) {
 	t.Parallel()
+	testReplyNames(t, `[{"joinDiscount":true,"inviterKyc":"1","feeType":2,"tieredEffectiveDay":3,"minLeverage":4},{"enjoyDiscount":true},{"joinDeduct":true},`+
+		`{"enjoyDeduct":true},{"agentFee":true},{"tieredAppointContract":true},{"tieredExcludeContractId":true},{"tieredExcludeZeroFee":true},`+
+		`{"isMaxLeverage":true}]`, []FuturesFeeDetailsResponse{
+		{JoinDiscount: true, InviterKYC: "1", FeeType: 2, TieredEffectiveDay: 3, MinLeverage: 4},
+		{EnjoyDiscount: true},
+		{JoinDeduct: true},
+		{EnjoyDeduct: true},
+		{AgentFee: true},
+		{TieredAppointContract: true},
+		{TieredExcludeContractID: true},
+		{TieredExcludeZeroFee: true},
+		{IsMaxLeverage: true},
+	})
 	t.Run("a leverage fee schedule", func(t *testing.T) {
 		t.Parallel()
 		ex := testExchangeFor(t, futuresHandler(t, futuresRoute{
@@ -1387,6 +1422,14 @@ func TestChangeFuturesPositionMode(t *testing.T) {
 		assertFuturesRefusalReturned(t, func(ex *Exchange) error {
 			return ex.ChangeFuturesPositionMode(t.Context(), FuturesPositionModeHedge)
 		})
+	})
+
+	t.Run("to one-way", func(t *testing.T) {
+		t.Parallel()
+		handler, requests := countRequests(futuresHandler(t, futuresRoute{method: http.MethodPost, path: "private/position/change_position_mode", body: `{"positionMode":2}`}))
+		ex := testExchangeFor(t, handler, liveUnavailable)
+		require.NoError(t, ex.ChangeFuturesPositionMode(t.Context(), FuturesPositionModeOneWay), "ChangeFuturesPositionMode must not error")
+		assert.EqualValues(t, 1, requests.Load(), "the change to the one-way mode should be sent once")
 	})
 
 	t.Run("live", func(t *testing.T) {

@@ -52,6 +52,7 @@ import (
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 	testutils "github.com/thrasher-corp/gocryptotrader/internal/testing/utils"
 	mockws "github.com/thrasher-corp/gocryptotrader/internal/testing/websocket"
+	"github.com/thrasher-corp/gocryptotrader/types"
 	"github.com/thrasher-corp/gocryptotrader/types/decimal"
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
@@ -601,10 +602,23 @@ func TestProcessFuturesOrder(t *testing.T) {
 	require.NoError(t, stored.UpdateOrderFromDetail(detail), "UpdateOrderFromDetail must not error")
 	assert.Equal(t, 5.0, stored.RemainingAmount, "the stored order should have five contracts left")
 	assert.InDelta(t, 0.2025, stored.Fee, 1e-12, "the stored order should carry the fees so far")
+
+	t.Run("reduce-only in a one-way account", func(t *testing.T) {
+		t.Parallel()
+		ex := newFuturesWebsocketTestExchange(t)
+		subscribeFuturesPrivate(t, ex, subscription.MyOrdersChannel)
+		// Mode 2 is a one-way account and category 2 a liquidation, so a swap of the two shows
+		frame := strings.Replace(futuresOrderFrame, `"positionMode":1,"reduceOnly":false`, `"positionMode":2,"reduceOnly":true`, 1)
+		require.NoError(t, ex.WebsocketFuturesHandleData(t.Context(), nil, []byte(frame)), "WebsocketFuturesHandleData must not error")
+		exp := futuresOrderFrameDetail(ex.Name)
+		exp.ReduceOnly = true
+		assert.Equal(t, exp, relayed(t, ex), "the order should be mapped")
+	})
 }
 
 func TestProcessFuturesAsset(t *testing.T) {
 	t.Parallel()
+	testReplyNames(t, `{"currency":"USDT","bonus":1}`, WebsocketFuturesAsset{Currency: currency.USDT, Bonus: 1})
 	ex := newFuturesWebsocketTestExchange(t)
 	// Balances are stored by the account's credentials
 	sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: "test-key", Secret: "test-secret"})
@@ -790,6 +804,25 @@ func TestProcessFuturesTrades(t *testing.T) {
 				exp[i].Exchange = ex.Name
 			}
 			assert.Equal(t, exp, trades, "every pushed trade should be relayed in order")
+		})
+	}
+
+	for name, tradeFeed := range map[string]bool{"only saving on": false, "the trade feed and saving on": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ex := newFuturesWebsocketTestExchange(t)
+			ex.SetSaveTradeDataStatus(true)
+			ex.SetTradeFeedStatus(tradeFeed)
+			// AddTradesToBuffer refuses a trade whose amount is 0. Its error gives the trade handed over to be saved, and the
+			// buffer, which the package's tests share, stays as it was
+			push := futuresPushWith(t, futuresDealPush, func(w *futurespb.ContractWrapper) { w.GetDeal().V = new("0") })
+			exp := unmerged
+			exp.Exchange, exp.Amount = ex.Name, 0
+			assert.ErrorContains(t, ex.WebsocketFuturesHandleData(t.Context(), nil, push), fmt.Sprintf("received invalid trade data: %+v", exp), "the trade should be handed over to be saved")
+			if tradeFeed {
+				assert.Equal(t, []trade.Data{exp}, relayed(t, ex), "the trade should be relayed")
+			}
+			requireNothingRelayed(t, ex)
 		})
 	}
 
@@ -1156,6 +1189,7 @@ func TestProcessFuturesPosition(t *testing.T) {
 
 func TestWebsocketFuturesHandleData(t *testing.T) {
 	t.Parallel()
+	testReplyNames(t, `{"symbol":"1","ts":1761888808839}`, WebsocketFuturesResponse{Symbol: "1", Timestamp: types.Time(time.UnixMilli(1761888808839))})
 	ex := newFuturesWebsocketTestExchange(t)
 	// The cases share ex in order, and the check after them finds that none of them relayed anything
 	for name, frame := range map[string]string{

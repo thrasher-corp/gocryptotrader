@@ -95,6 +95,14 @@ func TestFuturesPageFrom(t *testing.T) {
 
 func TestGetFuturesServerTime(t *testing.T) {
 	t.Parallel()
+	t.Run("a venue refusal is returned", func(t *testing.T) {
+		t.Parallel()
+		assertFuturesRefusalReturned(t, func(ex *Exchange) error {
+			_, err := ex.GetFuturesServerTime(t.Context())
+			return err
+		})
+	})
+
 	start := time.Now()
 	result, err := e.GetFuturesServerTime(t.Context())
 	require.NoError(t, err, "GetFuturesServerTime must not error")
@@ -118,6 +126,7 @@ func assertLiveFuturesContract(t *testing.T, c *FuturesContractResponse) {
 
 func TestGetFuturesContracts(t *testing.T) {
 	t.Parallel()
+	testReplyNames(t, `[{"futureType":1},{"futureType":2}]`, []FuturesContractResponse{{FutureType: FuturesTypePerpetual}, {FutureType: FuturesTypeDelivery}})
 	result, err := e.GetFuturesContracts(t.Context(), futuresTradablePair)
 	require.NoError(t, err, "GetFuturesContracts must not error")
 	if mockTests {
@@ -1542,6 +1551,15 @@ func assertLiveFuturesCandles(t *testing.T, c *FuturesCandlesResponse, start, en
 
 func TestGetFuturesRecentTrades(t *testing.T) {
 	t.Parallel()
+	t.Run("without a limit", func(t *testing.T) {
+		t.Parallel()
+		// MEXC returns no trades for a limit of 0, so no limit is sent. The recorded trades' two times are equal, hiding a swap
+		ex := testExchangeFor(t, futuresHandler(t, futuresRoute{method: http.MethodGet, path: "contract/deals/BTC_USDT", data: `[{"t":1792843035866,"cts":"1792843035865"}]`}), liveUnavailable)
+		result, err := ex.GetFuturesRecentTrades(t.Context(), futuresTradablePair, 0)
+		require.NoError(t, err, "GetFuturesRecentTrades must not error")
+		assert.Equal(t, []*FuturesTradeResponse{{Time: types.Time(time.UnixMilli(1792843035866)), MatchingEngineTime: types.Time(time.UnixMilli(1792843035865))}}, result, "each time should be read from its own name")
+	})
+
 	_, err := e.GetFuturesRecentTrades(t.Context(), currency.EMPTYPAIR, 5)
 	require.ErrorIs(t, err, currency.ErrSymbolStringEmpty, "GetFuturesRecentTrades must refuse an empty pair")
 	_, err = e.GetFuturesRecentTrades(t.Context(), futuresTradablePair, futuresRecentTradesLimit+1)

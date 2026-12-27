@@ -61,6 +61,27 @@ const futuresContractsReply = `[{"symbol":"BTC_USDT","baseCoin":"BTC","quoteCoin
 // futuresContractsRoute serves the contract details the wrapper reads contract sizes and settlement currencies from
 var futuresContractsRoute = futuresRoute{method: http.MethodGet, path: "contract/detail/country", data: futuresContractsReply}
 
+// newContractRefusingTestExchange returns an exchange whose venue refuses the first n reads of contracts' details, as MEXC
+// does when requests come too fast, and passes every other request to handler. The test fails unless one more read follows
+// them
+func newContractRefusingTestExchange(t *testing.T, n int32, handler http.HandlerFunc) *Exchange {
+	t.Helper()
+	var reads atomic.Int32
+	ex := testExchangeFor(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/"+futuresContractsRoute.path && reads.Add(1) <= n {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"success":false,"code":510,"message":"Requests are too frequent, please try again later"}`))
+			return
+		}
+		handler(w, r)
+	}, liveUnavailable)
+	// Set only after testExchangeFor, which skips the case in a live run, as a skipped case reads nothing
+	t.Cleanup(func() {
+		assert.Equal(t, n+1, reads.Load(), "contracts' details should be read once more after the last refusal")
+	})
+	return ex
+}
+
 // futuresUnknownContractRoute refuses a contract's details asked for by symbol, as the venue does those of one it does
 // not know
 func futuresUnknownContractRoute(symbol string) futuresRoute {
@@ -270,6 +291,14 @@ func TestSetup(t *testing.T) {
 
 func TestGetFuturesContractDetails(t *testing.T) {
 	t.Parallel()
+	t.Run("a venue refusal is returned", func(t *testing.T) {
+		t.Parallel()
+		assertFuturesRefusalReturned(t, func(ex *Exchange) error {
+			_, err := ex.GetFuturesContractDetails(t.Context(), asset.Futures)
+			return err
+		})
+	})
+
 	_, err := e.GetFuturesContractDetails(t.Context(), asset.Spot)
 	require.ErrorIs(t, err, futures.ErrNotFuturesAsset, "GetFuturesContractDetails must refuse a spot asset")
 	_, err = e.GetFuturesContractDetails(t.Context(), asset.USDTMarginedFutures)
@@ -305,11 +334,14 @@ func TestGetFuturesContractDetails(t *testing.T) {
 		Multiplier:         100,
 		MaxLeverage:        125,
 	}
-	// A local venue serves these in either build, as the live catalogue cannot be made to hold a null entry
+	paused := linear
+	paused.IsActive, paused.Status = false, "paused"
+	// A local venue serves these in either build, as the live catalogue cannot be made to hold them
 	for name, tc := range map[string]struct {
 		catalogue string
 		exp       []futures.Contract
 	}{
+		"a paused contract":                 {catalogue: strings.Replace(futuresContractsReply, `"state":0`, `"state":4`, 1), exp: []futures.Contract{paused, inverse}},
 		"a null contract first":             {catalogue: strings.Replace(futuresContractsReply, "[", "[null,", 1), exp: []futures.Contract{linear, inverse}},
 		"a null contract between real ones": {catalogue: strings.Replace(futuresContractsReply, "},{", "},null,{", 1), exp: []futures.Contract{linear, inverse}},
 		"a null contract last":              {catalogue: strings.TrimSuffix(futuresContractsReply, "]") + ",null]", exp: []futures.Contract{linear, inverse}},
@@ -319,7 +351,7 @@ func TestGetFuturesContractDetails(t *testing.T) {
 			t.Parallel()
 			ex := newPrivateTestExchange(t, futuresHandler(t, futuresRoute{method: http.MethodGet, path: "contract/detail/country", data: tc.catalogue}))
 			result, err := ex.GetFuturesContractDetails(t.Context(), asset.Futures)
-			require.NoError(t, err, "GetFuturesContractDetails must not error for a catalogue holding a null contract")
+			require.NoError(t, err, "GetFuturesContractDetails must not error")
 			assert.Equal(t, tc.exp, result, "only the real contracts should be mapped")
 		})
 	}
@@ -403,12 +435,12 @@ func TestGetFuturesContractDetails(t *testing.T) {
 func TestFuturesContractStatus(t *testing.T) {
 	t.Parallel()
 	for state, exp := range map[uint8]string{
-		FuturesContractStateEnabled:   "enabled",
-		FuturesContractStateDelivery:  "delivery",
-		FuturesContractStateDelivered: "delivered",
-		FuturesContractStateOffline:   "offline",
-		FuturesContractStatePaused:    "paused",
-		9:                             "unknown",
+		0: "enabled", // MEXC's numbers, so that a wrong constant fails
+		1: "delivery",
+		2: "delivered",
+		3: "offline",
+		4: "paused",
+		9: "unknown",
 	} {
 		t.Run("state "+strconv.Itoa(int(state)), func(t *testing.T) {
 			t.Parallel()
@@ -2039,6 +2071,44 @@ func TestFuturesOrderDetail(t *testing.T) {
 	})
 }
 
+func TestCompleteFuturesOrderCosts(t *testing.T) {
+	t.Parallel()
+	contracts := futuresRecordedContracts()
+	contracts[1].State = FuturesContractStateOffline
+	ex := new(Exchange)
+	ex.storeFuturesContracts(contracts)
+	partlyFilled := func(pair currency.Pair) order.Detail {
+		return order.Detail{Pair: pair, Type: order.Limit, Status: order.PartiallyFilled, Price: 100100, Amount: 9, ExecutedAmount: 5, RemainingAmount: 4, AverageExecutedPrice: 100000}
+	}
+	for _, tc := range []struct {
+		name  string
+		order order.Detail
+		cost  float64
+		asset currency.Code
+	}{
+		{name: "a linear contract that is offline", order: partlyFilled(currency.NewPairWithDelimiter("ETH", "USDT", currency.UnderscoreDelimiter)), cost: 5000, asset: currency.USDT},
+		{name: "an inverse contract", order: partlyFilled(futuresInversePair), cost: 500, asset: currency.USD},
+		{name: "a pair in another format", order: partlyFilled(currency.NewPairWithDelimiter("btc", "usdt", currency.DashDelimiter)), cost: 50, asset: currency.USDT},
+		{name: "a sell cancelled after a part filled", order: order.Detail{Pair: futuresTradablePair, Side: order.Sell, Status: order.PartiallyCancelled, Price: 100100, Amount: 9, ExecutedAmount: 5, RemainingAmount: 4, AverageExecutedPrice: 100000}, cost: 50, asset: currency.USDT},
+		{name: "one contract at a price below one", order: order.Detail{Pair: futuresTradablePair, Status: order.Filled, Amount: 1, ExecutedAmount: 1, AverageExecutedPrice: 0.5}, cost: 0.00005, asset: currency.USDT},
+		{name: "a contract whose details aren't held", order: partlyFilled(currency.NewPairWithDelimiter("ETH", "USDC", currency.UnderscoreDelimiter))},
+		{name: "nothing filled", order: order.Detail{Pair: futuresTradablePair, Price: 100100, Amount: 9, RemainingAmount: 9, AverageExecutedPrice: 100000}},
+		{name: "no average price", order: order.Detail{Pair: futuresTradablePair, Price: 100100, Amount: 9, ExecutedAmount: 5, RemainingAmount: 4}},
+		{name: "a known cost", order: order.Detail{Pair: futuresTradablePair, ExecutedAmount: 5, AverageExecutedPrice: 100000, Cost: 49, CostAsset: currency.USDT}, cost: 49, asset: currency.USDT},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			exp, next := tc.order, partlyFilled(futuresTradablePair)
+			exp.Cost, exp.CostAsset = tc.cost, tc.asset
+			expNext := next
+			expNext.Cost, expNext.CostAsset = 50, currency.USDT
+			orders := []order.Detail{tc.order, next}
+			ex.completeFuturesOrderCosts(orders)
+			assert.Equal(t, []order.Detail{exp, expNext}, orders, "only an order with fills and no cost, whose contract's details are held, should get one")
+		})
+	}
+}
+
 func TestFuturesSymbolPair(t *testing.T) {
 	t.Parallel()
 	ex := new(Exchange)
@@ -2718,9 +2788,9 @@ func TestOrderTypeFromFuturesOrder(t *testing.T) {
 		{FuturesOrderTypeFillOrKill, FuturesOrderCategoryLimit, order.Limit, order.FillOrKill},
 		{FuturesOrderTypeMarket, FuturesOrderCategoryLimit, order.Market, order.UnknownTIF},
 		{FuturesOrderTypeMarketToLimit, FuturesOrderCategoryLimit, order.Market, order.UnknownTIF},
-		{FuturesOrderTypeLimit, FuturesOrderCategoryLiquidationCustody, order.Liquidation, order.UnknownTIF},
-		{FuturesOrderTypeMarket, FuturesOrderCategoryCustodyClose, order.Liquidation, order.UnknownTIF},
-		{FuturesOrderTypeLimit, FuturesOrderCategoryLiquidationReduction, order.Liquidation, order.UnknownTIF},
+		{FuturesOrderTypeLimit, 2, order.Liquidation, order.UnknownTIF}, // MEXC's numbers here, so that a wrong constant fails
+		{FuturesOrderTypeMarket, 3, order.Liquidation, order.UnknownTIF},
+		{FuturesOrderTypeLimit, 6, order.Liquidation, order.UnknownTIF},
 		{FuturesOrderTypeLimit, FuturesOrderCategoryAutoDeleverage, order.Limit, order.GoodTillCancel},
 		{9, FuturesOrderCategoryLimit, order.UnknownType, order.UnknownTIF},
 	} {
@@ -2740,7 +2810,7 @@ func TestOrderStatusFromFuturesState(t *testing.T) {
 		filled float64
 		exp    order.Status
 	}{
-		{FuturesOrderStatePending, 0, order.New},
+		{1, 0, order.New}, // MEXC's number, so that a wrong constant fails
 		{FuturesOrderStateUnfilled, 0, order.New},
 		{FuturesOrderStateUnfilled, 1, order.PartiallyFilled},
 		{FuturesOrderStateFilled, 5, order.Filled},
@@ -4080,6 +4150,36 @@ func TestGetOrderHistory(t *testing.T) {
 		assert.Equal(t, exp, orders, "each order should be mapped once")
 	})
 
+	for name, tc := range map[string]struct {
+		pairs   currency.Pairs
+		refused int32
+	}{
+		"a pair's futures orders, its contract's details refused once":      {currency.Pairs{futuresInversePair}, 1},
+		"two pairs' futures orders, their contracts' details refused twice": {currency.Pairs{futuresTradablePair, futuresInversePair}, 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			// Only the last order's read succeeds, so each order before it gets its cost at the end
+			const query = "page_num=1&page_size=100&states=3%2C4%2C5&symbol="
+			inverse := func(id string) string {
+				return strings.NewReplacer("739106551624717312", id, "BTC_USDT", "BTC_USD").Replace(futuresFilledOrderReply)
+			}
+			ex := newContractRefusingTestExchange(t, tc.refused, futuresHandler(t, futuresContractsRoute,
+				futuresRoute{method: http.MethodGet, path: "private/order/list/history_orders", query: query + "BTC_USDT", data: "[" + futuresFilledOrderReply + "]"},
+				futuresRoute{method: http.MethodGet, path: "private/order/list/history_orders", query: query + "BTC_USD", data: "[" + inverse("1") + "," + inverse("2") + "]"},
+			))
+			exp := slices.Repeat([]order.Detail{*futuresFilledOrderDetail(ex.Name)}, 3)
+			for i, id := range []string{"1", "2"} {
+				d := &exp[i+1]
+				d.OrderID, d.Pair, d.Cost, d.CostAsset = id, futuresInversePair, 500, currency.USD
+			}
+			exp = slices.DeleteFunc(exp, func(d order.Detail) bool { return !tc.pairs.Contains(d.Pair, true) })
+			orders, err := ex.GetOrderHistory(t.Context(), &order.MultiOrderRequest{AssetType: asset.Futures, Pairs: tc.pairs, Side: order.AnySide, Type: order.AnyType})
+			require.NoError(t, err, "GetOrderHistory must not error for futures")
+			requireDetails(t, exp, orders)
+		})
+	}
+
 	t.Run("futures orders placed before the window or updated after it", func(t *testing.T) {
 		t.Parallel()
 		listed := func(id string, side, orderType, created, updated int64) string {
@@ -5207,6 +5307,7 @@ func TestGetFuturesPositionSummary(t *testing.T) {
 		{name: "BTC_USD value too far below zero", symbol: "BTC_USD", pair: futuresInversePair, position: strings.Replace(inverseHeld, `"holdVol":5,`, `"holdVol":-5,`, 1), fairPrice: "1e-308", err: errPositionValueOverflow},
 		{name: "BTC_USD price and value of many digits", symbol: "BTC_USD", pair: futuresInversePair, position: inverseHeld, fairPrice: "44761.4375", value: 0.011170329371124419, openPrice: 50000},
 		{name: "BTC_USDT value of all contracts held", symbol: "BTC_USDT", pair: futuresTradablePair, position: strings.Replace(held, `"holdVol":5,`, `"holdVol":5,"frozenVol":2,"closeVol":2,`, 1), fairPrice: "110000", value: 55, openPrice: 109777.5},
+		{name: "BTC_USDT opening price not in full precision", symbol: "BTC_USDT", pair: futuresTradablePair, position: strings.Replace(held, `"holdAvgPrice":109777.5,`, `"holdAvgPrice":109780,`, 1), fairPrice: "110000", value: 55, openPrice: 109777.5},
 		{name: "BTC_USDT opening price in full precision", symbol: "BTC_USDT", pair: futuresTradablePair, position: strings.Replace(held, `"holdAvgPrice":109777.5,`, `"holdAvgPrice":109780,"openAvgPriceFullyScale":"109777.463",`, 1), fairPrice: "110000", value: 55, openPrice: 109777.463},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -5382,6 +5483,30 @@ func TestGetFuturesPositionOrders(t *testing.T) {
 		assert.ErrorContains(t, err, "Contract does not exist", "GetFuturesPositionOrders should return why it can't read them")
 		assert.Nil(t, resp, "no orders should be returned with an error")
 	})
+	for name, tc := range map[string]struct {
+		pair  currency.Pair
+		cost  float64
+		asset currency.Code
+	}{
+		"a linear contract":   {futuresTradablePair, 54.88875, currency.USDT},
+		"an inverse contract": {futuresInversePair, 500, currency.USD},
+	} {
+		t.Run(name+" whose details the venue refuses once", func(t *testing.T) {
+			t.Parallel()
+			ex := newContractRefusingTestExchange(t, 1, futuresHandler(t, futuresContractsRoute, futuresRoute{
+				method: http.MethodGet,
+				path:   "private/order/list/history_orders",
+				query:  window + tc.pair.String(),
+				data:   "[" + strings.Replace(futuresFilledOrderReply, "BTC_USDT", tc.pair.String(), 1) + "]",
+			}))
+			exp := futuresFilledOrderDetail(ex.Name)
+			exp.Pair, exp.Cost, exp.CostAsset = tc.pair, tc.cost, tc.asset
+			resp, err := ex.GetFuturesPositionOrders(t.Context(), &futures.PositionsRequest{Asset: asset.Futures, Pairs: currency.Pairs{tc.pair}, StartDate: start, EndDate: start.Add(24 * time.Hour)})
+			require.NoError(t, err, "GetFuturesPositionOrders must not error")
+			require.Len(t, resp, 1, "the contract's orders must be returned")
+			assert.Equal(t, []order.Detail{*exp}, resp[0].Orders, "the details read for the contract should give its order a cost")
+		})
+	}
 
 	testWindowBefore1970Refused(t, asset.Futures.String(), func(ctx context.Context, ex *Exchange, start, end time.Time) error {
 		_, err := ex.GetFuturesPositionOrders(ctx, &futures.PositionsRequest{Asset: asset.Futures, Pairs: currency.Pairs{futuresTradablePair}, StartDate: start, EndDate: end})
@@ -6241,13 +6366,21 @@ func TestFetchTradablePairs(t *testing.T) {
 		})
 	}
 
-	t.Run("futures catalogue with a null entry", func(t *testing.T) {
-		t.Parallel()
-		ex := newPrivateTestExchange(t, futuresHandler(t, futuresRoute{method: http.MethodGet, path: "contract/detail/country", data: wrapperCatalogueWithNull(t)}))
-		result, err := ex.FetchTradablePairs(t.Context(), asset.Futures)
-		require.NoError(t, err, "FetchTradablePairs must not error for a catalogue with a null entry")
-		assert.Equal(t, currency.Pairs{futuresTradablePair, futuresInversePair}, result, "only the contracts beside the null entry should be tradable")
-	})
+	for name, tc := range map[string]struct {
+		catalogue string
+		exp       currency.Pairs
+	}{
+		"a null entry":      {wrapperCatalogueWithNull(t), currency.Pairs{futuresTradablePair, futuresInversePair}},
+		"a paused contract": {strings.Replace(futuresContractsReply, `"state":0`, `"state":4`, 1), currency.Pairs{futuresInversePair}},
+	} {
+		t.Run("futures catalogue with "+name, func(t *testing.T) {
+			t.Parallel()
+			ex := newPrivateTestExchange(t, futuresHandler(t, futuresRoute{method: http.MethodGet, path: "contract/detail/country", data: tc.catalogue}))
+			result, err := ex.FetchTradablePairs(t.Context(), asset.Futures)
+			require.NoErrorf(t, err, "FetchTradablePairs must not error for a catalogue with %s", name)
+			assert.Equal(t, tc.exp, result, "only the contracts open to trading should be tradable")
+		})
+	}
 }
 
 // wrapperCatalogueWithNull returns futuresContractsReply with a null entry, which describes no contract, between its two
@@ -8258,6 +8391,14 @@ func TestGetAccountFundingHistory(t *testing.T) {
 
 func TestGetRecentTrades(t *testing.T) {
 	t.Parallel()
+	t.Run("a futures venue refusal is returned", func(t *testing.T) {
+		t.Parallel()
+		assertFuturesRefusalReturned(t, func(ex *Exchange) error {
+			_, err := ex.GetRecentTrades(t.Context(), futuresTradablePair, asset.Futures)
+			return err
+		})
+	})
+
 	// Reports the taker's side. MEXC documents isBuyerMaker as "was the buyer the maker?", so true means the taker
 	// sold.
 	t.Run("side is the taker side", func(t *testing.T) {
@@ -8849,6 +8990,22 @@ func TestGetActiveOrders(t *testing.T) {
 			MarginType:      margin.Multi,
 		}}
 		assert.Equal(t, exp, orders, "the pair's order should be mapped")
+	})
+	t.Run("futures orders whose contract's details the venue refuses once", func(t *testing.T) {
+		t.Parallel()
+		ex := newContractRefusingTestExchange(t, 1, futuresHandler(t, futuresContractsRoute, futuresRoute{
+			method: http.MethodGet, path: "private/order/list/open_orders", query: "page_num=1&page_size=100",
+			data: strings.ReplaceAll(futuresOrderPage(5000, 2, 80000), `"vol":1`, `"vol":5,"dealVol":2,"dealAvgPrice":79000`),
+		}))
+		exp := futuresOrderPageDetails(5000, 2, 80000)
+		for i := range exp {
+			d := &exp[i]
+			d.Status, d.Amount, d.ContractAmount, d.RemainingAmount = order.PartiallyFilled, 5, 5, 3
+			d.ExecutedAmount, d.AverageExecutedPrice, d.Cost, d.CostAsset = 2, 79000, 15.8, currency.USDT
+		}
+		orders, err := ex.GetActiveOrders(t.Context(), &order.MultiOrderRequest{AssetType: asset.Futures, Side: order.AnySide, Type: order.AnyType})
+		require.NoError(t, err, "GetActiveOrders must not error for futures")
+		requireDetails(t, exp, orders)
 	})
 	t.Run("futures pages", func(t *testing.T) {
 		t.Parallel()
@@ -10425,6 +10582,14 @@ func TestSubmitOrder(t *testing.T) {
 		require.ErrorIs(t, err, errInvalidLeverage, "fractional leverage must be refused")
 		_, err = submit(e, order.Submit{Side: order.Buy, Type: order.Limit, Price: 1, Amount: 1, TimeInForce: order.GoodTillTime})
 		require.ErrorIs(t, err, order.ErrUnsupportedTimeInForce, "a good-till-time futures order must be refused")
+
+		t.Run("negative leverage refused", func(t *testing.T) {
+			t.Parallel()
+			ex, requests := newRefusingTestExchange(t)
+			_, err := submit(ex, order.Submit{Side: order.Buy, Type: order.Market, Amount: 1, Leverage: -5})
+			assert.ErrorIs(t, err, errInvalidLeverage, "SubmitOrder should refuse a negative leverage")
+			assert.Zero(t, requests.Load(), "nothing should be sent")
+		})
 
 		t.Run("isolated open takes the account's leverage", func(t *testing.T) {
 			t.Parallel()

@@ -388,6 +388,27 @@ func TestSendFuturesHTTPRequest(t *testing.T) {
 		})
 	}
 
+	for _, tc := range []struct {
+		name          string
+		authenticated bool
+		err           error
+		sent          int32
+	}{
+		{name: "a public request without API keys is sent", sent: 1},
+		{name: "a private request without API keys is refused", authenticated: true, err: exchange.ErrCredentialsAreEmpty},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			handler, requests := countRequests(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"success":true,"code":0}`)) })
+			ex := newPrivateTestExchange(t, handler)
+			ex.SkipAuthCheck, ex.API.AuthenticatedSupport = false, true
+			ex.SetCredentials(nil)
+			err := ex.SendFuturesHTTPRequest(t.Context(), futuresServerTimeEPL, http.MethodGet, "contract/ping", nil, nil, nil, tc.authenticated)
+			assert.ErrorIs(t, err, tc.err, "SendFuturesHTTPRequest should return the expected error")
+			assert.Equal(t, tc.sent, requests.Load(), "only a public request should be sent")
+		})
+	}
+
 	for reply, exp := range map[string]struct {
 		err     error
 		message string
@@ -2253,6 +2274,18 @@ func testRequestNames(t *testing.T, req any, exp string) {
 		got, err := json.Marshal(req)
 		require.NoError(t, err, "Marshal must not error")
 		assert.JSONEq(t, exp, string(got), "each field should be sent under its own name")
+	})
+}
+
+// testReplyNames checks reply decodes to exp. Its values are there to tell its fields apart, so they needn't be ones MEXC
+// would send
+func testReplyNames[T any](t *testing.T, reply string, exp T) {
+	t.Helper()
+	t.Run("reply field names", func(t *testing.T) {
+		t.Parallel()
+		var got T
+		require.NoError(t, json.Unmarshal([]byte(reply), &got), "Unmarshal must not error")
+		assert.Equal(t, exp, got, "each field should be read from its own name")
 	})
 }
 

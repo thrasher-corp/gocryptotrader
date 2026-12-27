@@ -1968,6 +1968,7 @@ func (e *Exchange) GetActiveOrders(ctx context.Context, getOrdersRequest *order.
 		if err := e.appendFuturesOrders(ctx, &details, make(common.Seen[FuturesID]), listed); err != nil {
 			return nil, err
 		}
+		e.completeFuturesOrderCosts(details)
 		return e.filterOrders(getOrdersRequest, details), nil
 	default:
 		return nil, fmt.Errorf("%w: %v", asset.ErrNotSupported, getOrdersRequest.AssetType)
@@ -2066,6 +2067,7 @@ func (e *Exchange) GetOrderHistory(ctx context.Context, getOrdersRequest *order.
 				}
 			}
 		}
+		e.completeFuturesOrderCosts(details)
 		// The filter is given no times: it goes by when an order was placed, while MEXC, which has applied the window, may
 		// go by its last update
 		return e.filterOrders(&order.MultiOrderRequest{Pairs: getOrdersRequest.Pairs, Side: getOrdersRequest.Side, Type: getOrdersRequest.Type}, details), nil
@@ -2925,6 +2927,7 @@ func (e *Exchange) GetFuturesPositionOrders(ctx context.Context, r *futures.Posi
 		if err != nil {
 			return nil, err
 		}
+		e.completeFuturesOrderCosts(orders)
 		if contract.IsInverse() {
 			settlementType = futures.Inverse
 		}
@@ -3370,6 +3373,20 @@ func (e *Exchange) futuresOrderDetail(ctx context.Context, o *FuturesOrderRespon
 		detail.Cost, detail.CostAsset = futuresQuoteCost(contract, o.DealVolume, o.DealAveragePrice), contract.QuoteCoin
 	}
 	return detail, nil
+}
+
+// completeFuturesOrderCosts sets the costs left out when a contract's details couldn't be read, where a later read has them
+func (e *Exchange) completeFuturesOrderCosts(orders []order.Detail) {
+	symbolFormat := currency.PairFormat{Uppercase: true, Delimiter: currency.UnderscoreDelimiter}
+	for i := range orders {
+		o := &orders[i]
+		if o.ExecutedAmount <= 0 || o.AverageExecutedPrice <= 0 || !o.CostAsset.IsEmpty() {
+			continue
+		}
+		if c := e.heldFuturesContract(symbolFormat.Format(o.Pair)); c != nil {
+			o.Cost, o.CostAsset = futuresQuoteCost(c, o.ExecutedAmount, o.AverageExecutedPrice), c.QuoteCoin
+		}
+	}
 }
 
 // futuresCost returns what contracts filled at a price are worth in the contract's settlement currency
