@@ -4245,9 +4245,7 @@ func TestMigratedSubscriptionsCoverFutures(t *testing.T) {
 	exchCfg, err := cfg.GetExchangeConfig("MEXC")
 	require.NoError(t, err, "GetExchangeConfig must find MEXC")
 	ex := new(Exchange)
-	ex.SetDefaults()
-	ex.Websocket = sharedtestvalues.NewTestWebsocket()
-	require.NoError(t, ex.Setup(exchCfg), "Setup must accept the upgraded config")
+	require.NoError(t, testexch.SetupWithConfig(ex, func(c *config.Exchange) { *c = *exchCfg }), "SetupWithConfig must accept the upgraded config")
 	assert.Len(t, ex.Config.Features.Subscriptions, len(defaultSubscriptions)+1, "the upgraded config should hold every default and the disabled subscription")
 
 	public, err := ex.generateFuturesPublicSubscriptions(t.Context())

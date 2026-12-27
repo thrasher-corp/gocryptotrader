@@ -245,17 +245,16 @@ func eachSideAndTypeAlone(pair currency.Pair) map[string]order.Cancel {
 			add(oType.String(), order.Cancel{Type: oType})
 		}
 	}
-	for _, oType := range []order.Type{order.StopLimit, order.StopMarket, order.TakeProfitMarket, order.TrailingStopLimit, order.Bracket} {
+	for _, oType := range []order.Type{order.StopLimit, order.StopMarket, order.TakeProfitMarket, order.TakeProfitLimit, order.TrailingStopLimit, order.Bracket} {
 		add(oType.String(), order.Cancel{Type: oType})
 	}
 	return cancellations
 }
 
 // eachNarrowingMarginTypeOrTimeInForce returns cancellations naming a margin type or a time in force, of the pair and
-// of every pair: each bit of either type alone, but a spot cancellation's cash margin type, which names every spot
-// order, and a few with any side or type, both fields, two flags, every supported margin type at once, cash with
-// another margin type or every other field set, so that a check of only some of them, or one another field turns off,
-// fails a case
+// of every pair: each bit of either alone, and a few mixed with one another or with other fields, so that a check of
+// only some of them, or one another field turns off, fails a case. Spot's cash margin type alone is left out, as it
+// names every spot order
 func eachNarrowingMarginTypeOrTimeInForce(a asset.Item, pair currency.Pair) map[string]order.Cancel {
 	cancellations := make(map[string]order.Cancel)
 	add := func(name string, c order.Cancel) {
@@ -279,13 +278,16 @@ func eachNarrowingMarginTypeOrTimeInForce(a asset.Item, pair currency.Pair) map[
 	add("isolated post-only", order.Cancel{MarginType: margin.Isolated, TimeInForce: order.PostOnly})
 	add("GTC and post-only", order.Cancel{TimeInForce: order.GoodTillCancel | order.PostOnly})
 	add("every supported margin type at once", order.Cancel{MarginType: margin.Isolated | margin.Multi | margin.NoMargin | margin.SpotIsolated})
-	everyOtherFieldSet := func(c order.Cancel) order.Cancel {
-		c.Exchange, c.OrderID, c.ClientOrderID, c.AccountID, c.ClientID = "MEXC", "42", "client-42", "1", "1"
+	otherFieldsSet := func(c order.Cancel) order.Cancel {
+		c.Exchange, c.AccountID, c.ClientID = "MEXC", "1", "1"
 		c.Side, c.Type = order.AnySide, order.AnyType
+		if a == asset.Spot { // On futures either ID has the cancellation refused by itself
+			c.OrderID, c.ClientOrderID = "42", "client-42"
+		}
 		return c
 	}
-	add("isolated, every other field set", everyOtherFieldSet(order.Cancel{MarginType: margin.Isolated}))
-	add("post-only, every other field set", everyOtherFieldSet(order.Cancel{TimeInForce: order.PostOnly}))
+	add("isolated, other fields set", otherFieldsSet(order.Cancel{MarginType: margin.Isolated}))
+	add("post-only, other fields set", otherFieldsSet(order.Cancel{TimeInForce: order.PostOnly}))
 	if a == asset.Spot {
 		add("cash post-only", order.Cancel{MarginType: margin.NoMargin, TimeInForce: order.PostOnly})
 		add("cash and isolated", order.Cancel{MarginType: margin.NoMargin | margin.Isolated})

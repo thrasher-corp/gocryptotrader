@@ -1400,9 +1400,10 @@ func recordFuturesCancelOutcomes(resp *order.CancelBatchResponse, requested []or
 }
 
 // CancelAllOrders cancels all orders associated with a currency pair, or every open order of the
-// account when no pair is given. A cancellation naming one side, order type, margin type or time in force is refused:
-// neither the spot nor the futures cancel-all can narrow to one, so it would cancel orders not asked for. A spot one
-// naming cash orders goes ahead, as every spot order is a cash order
+// asset when no pair is given. A cancellation naming one side, order type, margin type or time in force is refused:
+// neither the spot nor the futures cancel-all can narrow to one, so it would cancel orders not asked for. A futures one
+// with an OrderID or a ClientOrderID is refused too, while spot ignores both. A spot one naming cash orders goes ahead,
+// as every spot order is a cash order
 func (e *Exchange) CancelAllOrders(ctx context.Context, orderCancellation *order.Cancel) (order.CancelAllResponse, error) {
 	// This is a symbol-wide cancel: it cancels every open order for the pair and takes no order id,
 	// so StandardCancel() (which requires an OrderID) must not gate it - it rejected a valid
@@ -1441,6 +1442,9 @@ func (e *Exchange) CancelAllOrders(ctx context.Context, orderCancellation *order
 		}
 		return resp, nil
 	case asset.Futures:
+		if orderCancellation.OrderID != "" || orderCancellation.ClientOrderID != "" {
+			return order.CancelAllResponse{}, fmt.Errorf("%w: cancelling one futures order with CancelAllOrders (order ID %q, client order ID %q)", common.ErrFunctionNotSupported, orderCancellation.OrderID, orderCancellation.ClientOrderID)
+		}
 		pair := orderCancellation.Pair
 		if !pair.IsEmpty() {
 			if pair, err = e.FormatExchangeCurrency(pair, orderCancellation.AssetType); err != nil {

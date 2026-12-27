@@ -10909,24 +10909,27 @@ func TestCancelAllOrders(t *testing.T) {
 			"buys of any type":         {Side: order.Buy, Type: order.AnyType, Pair: futuresTradablePair},
 			"every contract's sells":   {Side: order.Sell},
 			"every contract's limits":  {Type: order.Limit},
+			"order ID":                 {OrderID: "77", Side: order.AnySide, Pair: futuresTradablePair},
+			"order ID, no pair":        {OrderID: "77", Type: order.AnyType},
+			"client order ID":          {ClientOrderID: "mine", Side: order.AnySide, Pair: futuresTradablePair},
+			"client order ID, no pair": {ClientOrderID: "mine", Type: order.AnyType},
+			"both IDs":                 {OrderID: "77", ClientOrderID: "mine", Pair: futuresTradablePair},
+			"both IDs, no pair":        {OrderID: "77", ClientOrderID: "mine"},
+			// So that an ID check another field turns off fails a case
+			"order ID, other fields set":                 {Exchange: "MEXC", OrderID: "77", AccountID: "1", ClientID: "1", Side: order.AnySide, Type: order.AnyType, Pair: futuresTradablePair},
+			"order ID, other fields set, no pair":        {Exchange: "MEXC", OrderID: "77", AccountID: "1", ClientID: "1", Side: order.AnySide, Type: order.AnyType},
+			"client order ID, other fields set":          {Exchange: "MEXC", ClientOrderID: "mine", AccountID: "1", ClientID: "1", Side: order.AnySide, Type: order.AnyType, Pair: futuresTradablePair},
+			"client order ID, other fields set, no pair": {Exchange: "MEXC", ClientOrderID: "mine", AccountID: "1", ClientID: "1", Side: order.AnySide, Type: order.AnyType},
 		}
 		maps.Copy(refusals, eachSideAndTypeAlone(futuresTradablePair))
+		maps.Copy(refusals, eachNarrowingMarginTypeOrTimeInForce(asset.Futures, futuresTradablePair))
 		for name, c := range refusals {
 			t.Run(name+" refused", func(t *testing.T) {
 				t.Parallel()
 				ex, requests := newRefusingTestExchange(t)
 				c.AssetType = asset.Futures
 				_, err := ex.CancelAllOrders(t.Context(), &c)
-				require.ErrorIs(t, err, common.ErrFunctionNotSupported, "CancelAllOrders must refuse to cancel futures orders of one side or type")
-				assert.Zero(t, requests.Load(), "nothing should be sent to the venue")
-			})
-		}
-		for name, c := range eachNarrowingMarginTypeOrTimeInForce(asset.Futures, futuresTradablePair) {
-			t.Run(name+" refused", func(t *testing.T) {
-				t.Parallel()
-				ex, requests := newRefusingTestExchange(t)
-				_, err := ex.CancelAllOrders(t.Context(), &c)
-				require.ErrorIs(t, err, common.ErrFunctionNotSupported, "CancelAllOrders must refuse to cancel futures orders of one margin type or time in force")
+				require.ErrorIs(t, err, common.ErrFunctionNotSupported, "CancelAllOrders must refuse to cancel only some futures orders")
 				assert.Zero(t, requests.Load(), "nothing should be sent to the venue")
 			})
 		}
@@ -10969,22 +10972,14 @@ func TestCancelAllOrders(t *testing.T) {
 			"cash limits, every symbol": {MarginType: margin.NoMargin, Type: order.Limit},
 		}
 		maps.Copy(refusals, eachSideAndTypeAlone(spotTradablePair))
+		maps.Copy(refusals, eachNarrowingMarginTypeOrTimeInForce(asset.Spot, spotTradablePair))
 		for name, c := range refusals {
 			t.Run(name+" refused", func(t *testing.T) {
 				t.Parallel()
 				ex, requests := newRefusingTestExchange(t)
 				c.AssetType = asset.Spot
 				_, err := ex.CancelAllOrders(t.Context(), &c)
-				require.ErrorIs(t, err, common.ErrFunctionNotSupported, "CancelAllOrders must refuse to cancel spot orders of one side or type")
-				assert.Zero(t, requests.Load(), "nothing should be sent to the venue")
-			})
-		}
-		for name, c := range eachNarrowingMarginTypeOrTimeInForce(asset.Spot, spotTradablePair) {
-			t.Run(name+" refused", func(t *testing.T) {
-				t.Parallel()
-				ex, requests := newRefusingTestExchange(t)
-				_, err := ex.CancelAllOrders(t.Context(), &c)
-				require.ErrorIs(t, err, common.ErrFunctionNotSupported, "CancelAllOrders must refuse to cancel spot orders of one margin type or time in force")
+				require.ErrorIs(t, err, common.ErrFunctionNotSupported, "CancelAllOrders must refuse to cancel only some spot orders")
 				assert.Zero(t, requests.Load(), "nothing should be sent to the venue")
 			})
 		}
