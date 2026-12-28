@@ -461,7 +461,7 @@ func (e *Exchange) ModifyOrder(ctx context.Context, action *order.Modify) (*orde
 	if err != nil {
 		return nil, err
 	}
-	mod.Type, err = order.StringToOrderType(resp.Type)
+	mod.Type, err = orderTypeFromString(resp.Type)
 	if err != nil {
 		return nil, err
 	}
@@ -574,7 +574,7 @@ func (e *Exchange) orderDetail(o *OrderData) *order.Detail {
 	if d.Side, err = order.StringToOrderSide(o.Side); err != nil {
 		log.Errorf(log.ExchangeSys, "%s order %s: %v", e.Name, o.OrderID, err)
 	}
-	if d.Type, err = order.StringToOrderType(o.Type); err != nil {
+	if d.Type, err = orderTypeFromString(o.Type); err != nil {
 		log.Errorf(log.ExchangeSys, "%s order %s: %v", e.Name, o.OrderID, err)
 	}
 	switch o.Status {
