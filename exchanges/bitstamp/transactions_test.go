@@ -2,6 +2,7 @@ package bitstamp
 
 import (
 	"math"
+	"net/url"
 	"testing"
 	"time"
 
@@ -48,6 +49,13 @@ func TestGetUserTransactions(t *testing.T) {
 			}
 			assert.Equal(t, exp, transactions[1], "GetUserTransactions should return the transaction")
 		}
+	})
+	t.Run("transaction ID above the maximum offset", func(t *testing.T) {
+		t.Parallel()
+		ex, requests := pagedTestExchange(t, "/api/v2/user_transactions/", func(url.Values) string { return `[]` })
+		_, err := ex.GetUserTransactions(t.Context(), &UserTransactionsRequest{SinceID: maxResultOffset + 1})
+		require.NoError(t, err, "GetUserTransactions must not limit a transaction ID as it does an offset")
+		assert.Equal(t, []url.Values{{"since_id": {"200001"}}}, requests(), "GetUserTransactions should ask for the transactions from the ID")
 	})
 }
 

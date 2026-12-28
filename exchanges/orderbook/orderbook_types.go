@@ -244,6 +244,8 @@ func (f *LevelsFormat) Decode(data []byte, columns int) (Levels, bool) {
 			}
 			if i < min(columns, len(v)) {
 				v[i] = number
+			} else if f.Value != levelArrays.Value { // In an object this can be its last key again, whose last value json.Unmarshal takes
+				return nil, false
 			}
 		}
 		levels = append(levels, Level{Price: v[0].Float64(), Amount: v[1].Float64(), OrderCount: v[2].Int64()})

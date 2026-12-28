@@ -428,10 +428,13 @@ func TestOrderbookDepth(t *testing.T) {
 	depth, ok := o.depth(p, asset.Spot)
 	require.True(t, ok, "depth must find the pair and asset held")
 	assert.Same(t, held, depth, "depth should return the depth held")
-	_, ok = o.depth(p.Swap(), asset.Spot)
-	assert.False(t, ok, "depth should not take a pair for its reverse")
-	_, ok = o.depth(p, asset.Margin)
-	assert.False(t, ok, "depth should not find another asset")
+	t.Run("the pair reversed or another asset", func(t *testing.T) {
+		t.Parallel()
+		_, ok := o.depth(p.Swap(), asset.Spot)
+		assert.False(t, ok, "depth should not take a pair for its reverse")
+		_, ok = o.depth(p, asset.Margin)
+		assert.False(t, ok, "depth should not find another asset")
+	})
 }
 
 // TestLoadSnapshot logic test

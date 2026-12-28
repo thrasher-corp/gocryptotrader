@@ -572,6 +572,18 @@ func TestWebsocketHandleOptionsData(t *testing.T) {
 		}
 	})
 
+	t.Run("stores an order book under its asset", func(t *testing.T) {
+		t.Parallel()
+		ex := new(Exchange)
+		require.NoError(t, testexch.Setup(ex), "Setup must not error")
+		ex.Name = t.Name()
+		push := `{"time":1630650445,"channel":"options.order_book","event":"update","result":[{"p":"8.5","s":-2,"c":"BTC_USDT-20211130-50000-P","id":1}]}`
+		require.NoError(t, ex.WebsocketHandleOptionsData(t.Context(), nil, []byte(push)), "WebsocketHandleOptionsData must not error")
+		ob, err := ex.Websocket.Orderbook.GetOrderbook(currency.NewPairWithDelimiter("BTC", "USDT-20211130-50000-P", currency.UnderscoreDelimiter), asset.Options)
+		require.NoError(t, err, "GetOrderbook must find the contract's book")
+		assert.Equal(t, orderbook.Levels{{Price: 8.5, Amount: 2}}, ob.Asks, "WebsocketHandleOptionsData should load the contract's asks")
+	})
+
 	t.Run("null result", func(t *testing.T) {
 		t.Parallel()
 		for _, tc := range []struct {

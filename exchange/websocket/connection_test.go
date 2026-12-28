@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -143,17 +144,23 @@ func TestReadAll(t *testing.T) {
 	first, err := readAll(strings.NewReader("first"))
 	require.NoError(t, err, "readAll must not error")
 	for _, size := range []int{0, 1, 511, 512, 513, 5000, maxReadBuffer + 1} {
-		exp := bytes.Repeat([]byte("x"), size)
-		got, err := readAll(bytes.NewReader(exp))
-		require.NoErrorf(t, err, "readAll must not error for %d bytes", size)
-		require.NotNilf(t, got, "readAll must not return nil for %d bytes, which the reader takes as a closed connection", size)
-		assert.Truef(t, bytes.Equal(exp, got), "readAll should return all %d bytes", size)
+		// Serial, as the first message is checked once they have all been read
+		t.Run("size "+strconv.Itoa(size), func(t *testing.T) {
+			exp := bytes.Repeat([]byte("x"), size)
+			got, err := readAll(bytes.NewReader(exp))
+			require.NoError(t, err, "readAll must not error")
+			require.NotNil(t, got, "readAll must not return nil, which the reader takes as a closed connection")
+			assert.True(t, bytes.Equal(exp, got), "readAll should return every byte")
+		})
 	}
 	assert.Equal(t, "first", string(first), "an earlier message should not change when later ones are read")
 
-	got, err := readAll(iotest.TimeoutReader(strings.NewReader("part")))
-	assert.ErrorIs(t, err, iotest.ErrTimeout, "readAll should return the reader's error")
-	assert.Nil(t, got, "readAll should not return part of a message")
+	t.Run("a reader that fails", func(t *testing.T) {
+		t.Parallel()
+		got, err := readAll(iotest.TimeoutReader(strings.NewReader("part")))
+		assert.ErrorIs(t, err, iotest.ErrTimeout, "readAll should return the reader's error")
+		assert.Nil(t, got, "readAll should not return part of a message")
+	})
 }
 
 func BenchmarkReadAll(b *testing.B) {

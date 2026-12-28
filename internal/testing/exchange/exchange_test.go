@@ -127,7 +127,7 @@ func testBook(t *testing.T) *orderbook.Book {
 	return &orderbook.Book{Exchange: t.Name(), Pair: currency.NewBTCUSDT(), Asset: asset.Spot, Bids: orderbook.Levels{{Price: 1, Amount: 1}}, Asks: orderbook.Levels{{Price: 2, Amount: 1}}, LastUpdated: time.Now()}
 }
 
-// TestSetup exercises Setup
+// TestSetup is not parallel, as two of its cases replace testConfig
 func TestSetup(t *testing.T) {
 	t.Run("success", func(t *testing.T) {
 		b := new(binance.Exchange)

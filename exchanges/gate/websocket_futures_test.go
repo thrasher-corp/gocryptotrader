@@ -449,13 +449,16 @@ func TestProcessFuturesOrderbookSnapshot(t *testing.T) {
 	}
 }
 
-func TestProcessFuturesOrderbookUpdate(t *testing.T) {
+func TestProcessFuturesOrderbookUpdate(t *testing.T) { //nolint:tparallel // top-level parallel is safe; the cases share ex and run in order
 	t.Parallel()
 	ex := new(Exchange)
 	require.NoError(t, testexch.Setup(ex), "Setup must not error")
+	ctx := t.Context()
 	for _, a := range []asset.Item{asset.USDTMarginedFutures, asset.Options} {
-		assert.Errorf(t, ex.processFuturesOrderbookUpdate(t.Context(), []byte(`{`), a, time.Now()), "processFuturesOrderbookUpdate should reject malformed JSON for asset %s", a)
-		assert.ErrorIsf(t, ex.processFuturesOrderbookUpdate(t.Context(), []byte(`{"t":1615366381417,"s":"","U":2517661101,"u":2517661113}`), a, time.Now()), currency.ErrCurrencyPairEmpty, "processFuturesOrderbookUpdate should reject an update without a contract for asset %s", a)
+		t.Run(a.String(), func(t *testing.T) {
+			assert.Error(t, ex.processFuturesOrderbookUpdate(ctx, []byte(`{`), a, time.Now()), "processFuturesOrderbookUpdate should reject malformed JSON")
+			assert.ErrorIs(t, ex.processFuturesOrderbookUpdate(ctx, []byte(`{"t":1615366381417,"s":"","U":2517661101,"u":2517661113}`), a, time.Now()), currency.ErrCurrencyPairEmpty, "processFuturesOrderbookUpdate should reject an update without a contract")
+		})
 	}
 }
 

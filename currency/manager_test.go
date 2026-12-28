@@ -1185,17 +1185,20 @@ func TestIsPairEnabled(t *testing.T) {
 			}, resplit[:held]},
 		} {
 			require.NoErrorf(t, change.run(), "%s must not error", change.name)
-			var wg sync.WaitGroup
-			for range 4 {
-				wg.Go(func() {
-					for _, pair := range slices.Concat(all, resplit) {
-						enabled, err := pm.IsPairEnabled(pair, asset.Spot)
-						assert.NoError(t, err, "IsPairEnabled should not error")
-						assert.Equalf(t, change.enabled.Contains(pair, true), enabled, "IsPairEnabled should report whether %s is enabled after %s", pair, change.name)
-					}
-				})
-			}
-			wg.Wait()
+			// Serial, as the next change waits for this check. Each is made outside its case, so that any case can run by itself
+			t.Run("after "+change.name, func(t *testing.T) {
+				var wg sync.WaitGroup
+				for range 4 {
+					wg.Go(func() {
+						for _, pair := range slices.Concat(all, resplit) {
+							enabled, err := pm.IsPairEnabled(pair, asset.Spot)
+							assert.NoError(t, err, "IsPairEnabled should not error")
+							assert.Equalf(t, change.enabled.Contains(pair, true), enabled, "IsPairEnabled should report whether %s is enabled", pair)
+						}
+					})
+				}
+				wg.Wait()
+			})
 		}
 	})
 }

@@ -84,6 +84,12 @@ func TestProcessUpdate(t *testing.T) {
 			})
 		}
 
+		t.Run("still has its checksum compared", func(t *testing.T) {
+			t.Parallel()
+			d := validated(t, new(Book))
+			assert.ErrorIs(t, d.ProcessUpdate(&Update{UpdateTime: time.Now(), Bids: Levels{{Price: 1, Amount: 2}}, ExpectedChecksum: 1, GenerateChecksum: func(*Book) uint32 { return 2 }}), errChecksumMismatch, "ProcessUpdate should compare the checksum of a book it need not check whole")
+		})
+
 		t.Run("is validated again once its options change", func(t *testing.T) {
 			t.Parallel()
 			d := validated(t, &Book{})
@@ -100,14 +106,30 @@ func TestProcessUpdate(t *testing.T) {
 		})
 	})
 
-	t.Run("deleting a level can leave two beside each other that share an ID", func(t *testing.T) {
-		t.Parallel()
-		d := NewDepth(id)
-		d.AssignOptions(&Book{ValidateOrderbook: true})
-		require.NoError(t, d.LoadSnapshot(&Book{Bids: Levels{{Price: 3, Amount: 1, ID: 5}, {Price: 2, Amount: 1, ID: 7}, {Price: 1, Amount: 1, ID: 5}}, Asks: Levels{{Price: 4, Amount: 1}}, LastUpdated: time.Now()}), "LoadSnapshot must not error")
-		require.NoError(t, d.ProcessUpdate(&Update{UpdateTime: time.Now(), Bids: Levels{{Price: 3, Amount: 2}}}), "ProcessUpdate must accept levels whose neighbours have other IDs")
-		assert.ErrorIs(t, d.ProcessUpdate(&Update{UpdateTime: time.Now(), Bids: Levels{{Price: 2}}}), errIDDuplication, "ProcessUpdate should compare the IDs of levels a deletion brings together")
-	})
+	for side, tc := range map[string]struct {
+		book            *Book
+		change, removal *Update
+	}{
+		"bids": {
+			book:    &Book{Bids: Levels{{Price: 3, Amount: 1, ID: 5}, {Price: 2, Amount: 1, ID: 7}, {Price: 1, Amount: 1, ID: 5}}, Asks: Levels{{Price: 4, Amount: 1}}, LastUpdated: time.Now()},
+			change:  &Update{UpdateTime: time.Now(), Bids: Levels{{Price: 3, Amount: 2}}},
+			removal: &Update{UpdateTime: time.Now(), Bids: Levels{{Price: 2}}},
+		},
+		"asks": {
+			book:    &Book{Bids: Levels{{Price: 1, Amount: 1}}, Asks: Levels{{Price: 2, Amount: 1, ID: 5}, {Price: 3, Amount: 1, ID: 7}, {Price: 4, Amount: 1, ID: 5}}, LastUpdated: time.Now()},
+			change:  &Update{UpdateTime: time.Now(), Asks: Levels{{Price: 2, Amount: 2}}},
+			removal: &Update{UpdateTime: time.Now(), Asks: Levels{{Price: 3}}},
+		},
+	} {
+		t.Run("deleting a level can leave two "+side+" beside each other that share an ID", func(t *testing.T) {
+			t.Parallel()
+			d := NewDepth(id)
+			d.AssignOptions(&Book{ValidateOrderbook: true})
+			require.NoError(t, d.LoadSnapshot(tc.book), "LoadSnapshot must not error")
+			require.NoError(t, d.ProcessUpdate(tc.change), "ProcessUpdate must accept levels whose neighbours have other IDs")
+			assert.ErrorIs(t, d.ProcessUpdate(tc.removal), errIDDuplication, "ProcessUpdate should compare the IDs of levels a deletion brings together")
+		})
+	}
 
 	d := NewDepth(id)
 	require.NoError(t, d.LoadSnapshot(newSnapshot(69)))
@@ -173,6 +195,7 @@ func TestValidAlone(t *testing.T) {
 		{"a deletion, whatever else it holds", options{}, Levels{{ID: 1}}, true},
 		{"an ID", options{}, Levels{valid, {Price: 1, Amount: 1, ID: 1}}, false},
 		{"a zero price", options{}, Levels{valid, {Amount: 1}}, false},
+		{"a zero price after a deletion", options{}, Levels{{Price: 1}, {Amount: 1}}, false},
 		{"a funding rate without a period", options{isFundingRate: true}, Levels{valid}, false},
 		{"a level without its checksum text", options{checksumStringRequired: true}, Levels{valid}, false},
 	} {

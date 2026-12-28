@@ -1,6 +1,7 @@
 package currency
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 
@@ -574,7 +575,7 @@ func TestNewCodeFormatting(t *testing.T) {
 func TestNewCodeFromText(t *testing.T) {
 	t.Parallel()
 	for _, text := range []string{"BTC", "btc", "NEWCODEFROMTEXT", "newcodefromtext", "币安人生", ""} {
-		t.Run(text, func(t *testing.T) {
+		t.Run(strconv.Quote(text), func(t *testing.T) {
 			t.Parallel()
 			data := []byte(text)
 			code := newCodeFromText(data)
@@ -608,6 +609,7 @@ func TestCodeUpper(t *testing.T) {
 	}
 }
 
+// TestCodeUnmarshalJSON is not parallel, as other tests could then register its codes before it does
 func TestCodeUnmarshalJSON(t *testing.T) {
 	var unmarshalHere Code
 	expected := "BRO"
@@ -641,11 +643,13 @@ func TestCodeUnmarshalJSON(t *testing.T) {
 		t.Fatal("expected error")
 	}
 
-	data := []byte(`"UNMARSHALLED"`)
-	var registered Code
-	require.NoError(t, registered.UnmarshalJSON(data), "UnmarshalJSON must register a new code")
-	copy(data[1:], "OVERWRITTEN!")
-	assert.Equal(t, "UNMARSHALLED", registered.String(), "a code should not change with the JSON it was read from")
+	t.Run("a code outlives the JSON it was read from", func(t *testing.T) {
+		data := []byte(`"UNMARSHALLED"`)
+		var registered Code
+		require.NoError(t, registered.UnmarshalJSON(data), "UnmarshalJSON must register a new code")
+		copy(data[1:], "OVERWRITTEN!")
+		assert.Equal(t, "UNMARSHALLED", registered.String(), "a code should not change with the JSON it was read from")
+	})
 }
 
 func TestUnquote(t *testing.T) {
@@ -654,7 +658,7 @@ func TestUnquote(t *testing.T) {
 		`"BTC-USD"`, `""`, `" BTC "`, `"\u0042TC"`, `"B\\TC"`, `"币安人生"`, "\"\xff\"", `null`,
 		`"`, `"BTC`, `BTC"`, `BTC`, "\"B\nTC\"", `"B"TC"`, `"BTC\"`, `1`, `{}`, ``,
 	} {
-		t.Run(data, func(t *testing.T) {
+		t.Run(strconv.Quote(data), func(t *testing.T) {
 			t.Parallel()
 			var exp string
 			expErr := json.Unmarshal([]byte(data), &exp)

@@ -1092,7 +1092,7 @@ func TestParseCandlestickName(t *testing.T) {
 		{name: "9x_BTC_USDT", err: kline.ErrInvalidInterval},
 		{name: "1m__", err: currency.ErrCreatingPair},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run(strconv.Quote(tc.name), func(t *testing.T) {
 			t.Parallel()
 			interval, pair, err := e.parseCandlestickName(tc.name)
 			require.ErrorIs(t, err, tc.err, "parseCandlestickName must return the expected error")
@@ -1242,9 +1242,6 @@ func TestWebsocketHandleSpotData(t *testing.T) {
 
 // BenchmarkWebsocketHandleData handles the public channels that push most often, written as Gate writes them
 func BenchmarkWebsocketHandleData(b *testing.B) {
-	ex := new(Exchange)
-	require.NoError(b, testexch.Setup(ex), "Setup must not error")
-	ex.Name, ex.ValidateOrderbook = b.Name(), true
 	levels := func(format string, first, step float64) string {
 		text := make([]string, 50)
 		for i := range text {
@@ -1252,11 +1249,12 @@ func BenchmarkWebsocketHandleData(b *testing.B) {
 		}
 		return "[" + strings.Join(text, ",") + "]"
 	}
+	book := `{"t":1757377580046,"full":true,"s":"ob.BTC_USDT.50","u":1000,"b":` + levels(`["%.1f","0.5"]`, 95000, -0.5) + `,"a":` + levels(`["%.1f","0.5"]`, 95000.5, 0.5) + `}`
 	for _, tc := range []struct {
 		channel, event, result string
 		asset                  asset.Item
 	}{
-		{spotOrderbookV2, "snapshot", `{"t":1757377580046,"full":true,"s":"ob.BTC_USDT.50","u":1000,"b":` + levels(`["%.1f","0.5"]`, 95000, -0.5) + `,"a":` + levels(`["%.1f","0.5"]`, 95000.5, 0.5) + `}`, asset.Spot},
+		{spotOrderbookV2, "snapshot", book, asset.Spot},
 		{spotOrderbookV2, "update", `{"t":1757377580073,"s":"ob.BTC_USDT.50","u":1000,"U":1001,"b":[["95000.0","0.6"],["94999.5","0.3"]],"a":[["95000.5","0.4"]]}`, asset.Spot}, // Leaves the update ID as it was, so that the next applies too
 		{spotTickerChannel, "update", `{"currency_pair":"BTC_USDT","last":"95000.1","lowest_ask":"95000.5","highest_bid":"95000.0","change_percentage":"1.25","base_volume":"1234.5","quote_volume":"117277500.0","high_24h":"96000.0","low_24h":"93500.0"}`, asset.Spot},
 		{spotTradesChannel, "update", `{"id":987654321,"create_time":1757377580,"create_time_ms":"1757377580120.0","side":"buy","currency_pair":"BTC_USDT","amount":"0.05","price":"95000.5"}`, asset.Spot},
@@ -1266,6 +1264,11 @@ func BenchmarkWebsocketHandleData(b *testing.B) {
 		{futuresOrderbookChannel, "all", `{"t":1757377580046,"contract":"BTC_USDT","id":1000,"bids":` + levels(`{"p":"%.1f","s":10}`, 95000, -0.5) + `,"asks":` + levels(`{"p":"%.1f","s":10}`, 95000.5, 0.5) + `}`, asset.USDTMarginedFutures},
 	} {
 		b.Run(tc.channel+" "+tc.event, func(b *testing.B) {
+			ex := new(Exchange)
+			require.NoError(b, testexch.Setup(ex), "Setup must not error")
+			ex.Name, ex.ValidateOrderbook = b.Name(), true
+			require.NoError(b, ex.WebsocketHandleSpotData(b.Context(), nil, []byte(`{"channel":"spot.obu","event":"snapshot","result":`+book+`}`)), "WebsocketHandleSpotData must load the book the updates change")
+			<-ex.Websocket.DataHandler.C
 			payload := []byte(`{"time":1757377580,"time_ms":1757377580046,"channel":"` + tc.channel + `","event":"` + tc.event + `","result":` + tc.result + `}`)
 			handle := func() {
 				var err error
@@ -1590,9 +1593,12 @@ func TestParseWebsocketHeader(t *testing.T) {
 	}
 
 	for _, input := range []string{``, `[]`, `{}`, `{"channel":`} {
-		h, err := parseWSHeader([]byte(input))
-		assert.NoErrorf(t, err, "parseWSHeader should not error for %q", input)
-		assert.Emptyf(t, h, "parseWSHeader should read nothing from %q", input)
+		// Serial, so that each is read straight after the one before
+		t.Run("nothing to read in "+strconv.Quote(input), func(t *testing.T) {
+			h, err := parseWSHeader([]byte(input))
+			assert.NoError(t, err, "parseWSHeader should not error")
+			assert.Empty(t, h, "parseWSHeader should read nothing")
+		})
 	}
 }
 

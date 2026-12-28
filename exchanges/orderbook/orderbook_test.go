@@ -886,7 +886,10 @@ func TestLevelsArrayPriceAmountUnmarshalJSON(t *testing.T) {
 		})
 	}
 	for _, data := range []string{`[[1,"x"]]`, `[[1,[2]]]`, `[[1,true]]`, `[{"p":1}]`} {
-		assert.Errorf(t, asks.UnmarshalJSON([]byte(data)), "UnmarshalJSON should refuse %s", data)
+		// Serial, so that each decodes into what the refusal before it leaves
+		t.Run("refuses "+data, func(t *testing.T) {
+			assert.Error(t, asks.UnmarshalJSON([]byte(data)), "UnmarshalJSON should refuse the level")
+		})
 	}
 }
 
@@ -918,6 +921,7 @@ func TestLevelsFormatDecode(t *testing.T) {
 		{"null", levelArrays, `null`, 2, nil},
 		{"objects with their keys the other way around", objects, `[{"s":2,"p":"1.5"}]`, 2, nil},
 		{"objects with another key", objects, `[{"p":"1.5","s":2,"n":1}]`, 2, nil},
+		{"objects with a key twice", objects, `[{"p":"1.5","s":2,"s":0}]`, 2, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

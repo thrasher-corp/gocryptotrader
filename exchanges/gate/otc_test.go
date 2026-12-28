@@ -654,6 +654,7 @@ func TestOrderbookLevelsUnmarshalJSON(t *testing.T) {
 		{"size before price", `[{"s":1,"p":"123.45"},{"s":20,"p":"123.46"}]`},
 		{"another field", `[{"p":"123.45","s":1,"c":"BTC_USDT"},{"p":"123.46","s":20,"c":"BTC_USDT"}]`},
 		{"no size", `[{"p":"123.45"},{"p":"123.46","s":20}]`},
+		{"size twice", `[{"p":"123.45","s":1,"s":2},{"p":"123.46","s":20}]`},
 		{"no levels", `[]`},
 		{"null", `null`},
 	} {
@@ -672,5 +673,8 @@ func TestOrderbookLevelsUnmarshalJSON(t *testing.T) {
 	}
 	var ob OrderbookLevels
 	require.Error(t, ob.UnmarshalJSON([]byte(`["p":"123.45","s":"0.001"]`)))
-	require.Error(t, ob.UnmarshalJSON([]byte(`[{"p":"x","s":1}]`)), "a price that is not a number must be refused")
+	// Serial, so that it is decoded straight after the refusal above
+	t.Run("a price that is not a number", func(t *testing.T) {
+		require.Error(t, ob.UnmarshalJSON([]byte(`[{"p":"x","s":1}]`)), "UnmarshalJSON must refuse the price")
+	})
 }

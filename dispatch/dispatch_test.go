@@ -422,10 +422,12 @@ func TestMuxSubscribe(t *testing.T) {
 	}
 }
 
-func TestMuxHasSubscribers(t *testing.T) {
+func TestMuxHasSubscribers(t *testing.T) { //nolint:tparallel // top-level parallel is safe; the case without a mux comes before one is made
 	t.Parallel()
 	var mux *Mux
-	assert.False(t, mux.HasSubscribers(), "HasSubscribers should report none without a mux")
+	t.Run("without a mux", func(t *testing.T) {
+		assert.False(t, mux.HasSubscribers(), "HasSubscribers should report none")
+	})
 	d := NewDispatcher()
 	require.NoError(t, d.start(0, 0), "start must not error")
 	t.Cleanup(func() { assert.NoError(t, d.stop(), "stop should not error") })

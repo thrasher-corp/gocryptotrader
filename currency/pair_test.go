@@ -47,6 +47,7 @@ func TestUpper(t *testing.T) {
 	}
 }
 
+// TestPairUnmarshalJSON is not parallel, as other tests could then register its codes before it does
 func TestPairUnmarshalJSON(t *testing.T) {
 	var p Pair
 	assert.NoError(t, p.UnmarshalJSON([]byte(`"btc_usd"`)), "UnmarshalJSON should not error")
@@ -61,9 +62,13 @@ func TestPairUnmarshalJSON(t *testing.T) {
 	assert.NoError(t, p.UnmarshalJSON([]byte(`null`)), "UnmarshalJSON should not error on empty value")
 	assert.Equal(t, EMPTYPAIR, p, "UnmarshalJSON null value should give EMPTYPAIR")
 
-	assert.NoError(t, p.UnmarshalJSON([]byte(`"\u0042TC\u002dUSD_PERP"`)), "UnmarshalJSON should not error on escaped characters")
-	assert.Equal(t, NewPairWithDelimiter("BTC", "USD_PERP", "-"), p, "UnmarshalJSON should split decoded text at its first delimiter")
-	assert.Error(t, p.UnmarshalJSON([]byte(`"BTC-USD`)), "UnmarshalJSON should error on malformed JSON")
+	t.Run("escaped characters", func(t *testing.T) {
+		assert.NoError(t, p.UnmarshalJSON([]byte(`"\u0042TC\u002dUSD_PERP"`)), "UnmarshalJSON should not error on escaped characters")
+		assert.Equal(t, NewPairWithDelimiter("BTC", "USD_PERP", "-"), p, "UnmarshalJSON should split decoded text at its first delimiter")
+	})
+	t.Run("malformed JSON", func(t *testing.T) {
+		assert.Error(t, p.UnmarshalJSON([]byte(`"BTC-USD`)), "UnmarshalJSON should error on malformed JSON")
+	})
 }
 
 func BenchmarkPairUnmarshalJSON(b *testing.B) {
@@ -459,7 +464,7 @@ func TestNewPairFromString(t *testing.T) {
 func TestNewPairFromText(t *testing.T) {
 	t.Parallel()
 	for _, text := range []string{"BTC-USD", "BTCUSDT", "BTC", "BT", ""} {
-		t.Run(text, func(t *testing.T) {
+		t.Run(strconv.Quote(text), func(t *testing.T) {
 			t.Parallel()
 			exp, expErr := NewPairFromString(text)
 			pair, err := newPairFromText([]byte(text))
@@ -480,7 +485,7 @@ func TestSplitPair(t *testing.T) {
 		"修仙":           EMPTYPAIR, // one of its bytes is the code of ¿, which is punctuation
 		"":             EMPTYPAIR,
 	} {
-		t.Run(text, func(t *testing.T) {
+		t.Run(strconv.Quote(text), func(t *testing.T) {
 			t.Parallel()
 			pair, ok := splitPair([]byte(text))
 			assert.Equal(t, exp.Delimiter != "", ok, "splitPair should report whether the text has a delimiter")

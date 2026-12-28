@@ -50,6 +50,9 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/types/decimal"
 )
 
+// shippedMaxPagedOffset is the offset paging stops at before TestMain lowers it for the mocked tests
+var shippedMaxPagedOffset = maxPagedOffset
+
 // newTestInstance returns an exchange instance named after the test, so tests which process tickers and orderbooks do
 // not share global state. Mocked, it has a mock server of its own; live, it sends its REST requests where the package
 // exchange does
@@ -4289,6 +4292,11 @@ func TestAllUserTransactions(t *testing.T) {
 	require.Equal(t, maxPagedOffset/maxResultLimit+2, uint64(len(received)), "allUserTransactions must stop at a page from a transaction ID without new transactions")
 	assert.Equal(t, url.Values{"limit": {"1000"}, "offset": {strconv.FormatUint(maxPagedOffset, 10)}, "sort": {"asc"}}, received[len(received)-2], "allUserTransactions should page by offset up to the maximum offset")
 	assert.Equal(t, url.Values{"limit": {"1000"}, "since_id": {strconv.FormatUint(maxPagedOffset+maxResultLimit, 10)}, "sort": {"asc"}}, received[len(received)-1], "allUserTransactions should continue from the last transaction's ID")
+
+	t.Run("shipped maximum offset", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, uint64(200000), shippedMaxPagedOffset, "allUserTransactions should ship with Bitstamp's maximum offset")
+	})
 
 	// How the API applies since_id is not documented, so both an inclusive and an exclusive ID are paged through
 	transactions := maxPagedOffset + 30500

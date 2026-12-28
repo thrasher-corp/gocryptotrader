@@ -514,6 +514,9 @@ func TestConnectionMessageErrors(t *testing.T) { //nolint:tparallel // top-level
 	t.Run("single connection preflight", func(t *testing.T) {
 		t.Run("pre-connect hook", func(t *testing.T) {
 			ws := newConfiguredSingleManager(t)
+			// Keeps the connection monitor from starting, as it would run the hook too if it found the websocket shut down
+			ws.connectionMonitorRunning.Store(true)
+			t.Cleanup(func() { ws.connectionMonitorRunning.Store(false) })
 			var calls int
 			lockFree := true
 			ws.preConnect = func(context.Context) {

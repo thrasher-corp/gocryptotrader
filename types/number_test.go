@@ -2,6 +2,7 @@ package types
 
 import (
 	"math"
+	"slices"
 	"strconv"
 	"testing"
 
@@ -9,6 +10,19 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/types/decimal"
+)
+
+// plainDecimals are the texts parseDecimal parses, and otherNumberTexts those it leaves to strconv.ParseFloat
+var (
+	plainDecimals = []string{
+		"0", "-0", "0.0", "-0.00", "007.50", "1", "-1.5", ".5", "-.5", "0.1", "0.3", "1.005", "-123456.789", "0.00000000000000001",
+		"9007199254740992", "900719925474.0992",
+	}
+	otherNumberTexts = []string{
+		".", "-", "-.", "5.", "-5.", "1.2.3", "--1", "1-", "+-1", "1,5", " 1", "1 ", "1e5", "1E-7", "-2.5e+3",
+		"0.000000000000000001", "0.0000000000000000001", "9007199254740993", "900719925474.0993", "0.9007199254740993", "-0.9007199254740993",
+		"1234567890.12345678", "1234567890.123456789", "9999999999999999999", "18446744073709551617", "123456789012345678901234567890",
+	}
 )
 
 // TestNumberUnmarshalJSON asserts the following behaviour:
@@ -41,25 +55,20 @@ func TestNumberUnmarshalJSON(t *testing.T) {
 		assert.ErrorIsf(t, err, errInvalidNumberValue, "UnmarshalJSON should error with invalid Value for %q", i)
 	}
 
-	t.Run("decimals parse as strconv.ParseFloat parses them", func(t *testing.T) {
-		t.Parallel()
-		for _, text := range []string{
-			"0", "-0", "0.0", "-0.00", "007.50", "1", "-1.5", ".5", "-.5", "5.", "-5.", "0.1", "0.3", "1.005", "-123456.789",
-			"0.000000000000000001", "0.0000000000000000001", "9007199254740992", "9007199254740993", "900719925474.0993", "-0.9007199254740993",
-			"1234567890.12345678", "1234567890.123456789", "9999999999999999999", "18446744073709551617", "123456789012345678901234567890",
-			"1e5", "1E-7", "-2.5e+3",
-		} {
-			exp, err := strconv.ParseFloat(text, 64)
-			require.NoErrorf(t, err, "ParseFloat must parse %s", text)
+	for _, text := range slices.Concat(plainDecimals, otherNumberTexts) {
+		t.Run(strconv.Quote(text)+" as strconv.ParseFloat parses it", func(t *testing.T) {
+			t.Parallel()
 			var n Number
-			require.NoErrorf(t, n.UnmarshalJSON([]byte(`"`+text+`"`)), "UnmarshalJSON must parse %s", text)
-			assert.Equalf(t, math.Float64bits(exp), math.Float64bits(n.Float64()), "UnmarshalJSON should parse %s to the same bits", text)
-		}
-		for _, text := range []string{".", "-", "-.", "1.2.3", "--1", "1-", "+-1", "1,5", " 1", "1 "} {
-			var n Number
-			assert.ErrorIsf(t, n.UnmarshalJSON([]byte(`"`+text+`"`)), errInvalidNumberValue, "UnmarshalJSON should refuse %q", text)
-		}
-	})
+			err := n.UnmarshalJSON([]byte(`"` + text + `"`))
+			exp, expErr := strconv.ParseFloat(text, 64)
+			if expErr != nil {
+				assert.ErrorIs(t, err, errInvalidNumberValue, "UnmarshalJSON should refuse the text")
+				return
+			}
+			require.NoError(t, err, "UnmarshalJSON must parse the text")
+			assert.Equal(t, math.Float64bits(exp), math.Float64bits(n.Float64()), "UnmarshalJSON should return the bits ParseFloat does")
+		})
+	}
 
 	t.Run("non-finite values", func(t *testing.T) {
 		t.Parallel()
@@ -145,9 +154,7 @@ func TestNumberUnmarshalJSON(t *testing.T) {
 
 func TestParseDecimal(t *testing.T) {
 	t.Parallel()
-	for _, text := range []string{
-		"0", "-0", "0.0", "-0.00", "007.50", "1", "-1.5", ".5", "-.5", "0.1", "1.005", "-123456.789", "0.00000000000000001", "9007199254740992", "900719925474.0992",
-	} {
+	for _, text := range plainDecimals {
 		t.Run(text, func(t *testing.T) {
 			t.Parallel()
 			exp, err := strconv.ParseFloat(text, 64)
@@ -157,7 +164,7 @@ func TestParseDecimal(t *testing.T) {
 			assert.Equal(t, math.Float64bits(exp), math.Float64bits(got), "parseDecimal should return the bits ParseFloat does")
 		})
 	}
-	for _, text := range []string{"", "-", ".", "-.", "5.", "1.2.3", "--1", "1-", " 1", "1e5", "9007199254740993", "0.9007199254740993", "9999999999999999999", "18446744073709551617"} {
+	for _, text := range append([]string{""}, otherNumberTexts...) {
 		t.Run("leaves "+strconv.Quote(text)+" to ParseFloat", func(t *testing.T) {
 			t.Parallel()
 			_, ok := parseDecimal([]byte(text))

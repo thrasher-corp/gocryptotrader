@@ -42,6 +42,9 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
+// shippedMaxOrderPages is the page limit before TestMain lowers it for the mocked tests
+var shippedMaxOrderPages = maxOrderPages
+
 func TestSetDefaults(t *testing.T) {
 	t.Parallel()
 	// Instances carrying limiters of their own would together exceed LBank's limits
@@ -1996,6 +1999,11 @@ func TestListOrders(t *testing.T) {
 			assert.Equal(t, expOrders, got, "listOrders should return each pair's orders once, in the order of their pages")
 		})
 	}
+
+	t.Run("shipped page limit", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, uint64(1000), shippedMaxOrderPages, "listOrders should ship with a limit of 1,000 pages")
+	})
 
 	t.Run("each pair's own page total", func(t *testing.T) {
 		t.Parallel()

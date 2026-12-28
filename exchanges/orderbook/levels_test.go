@@ -96,16 +96,31 @@ func TestLoad(t *testing.T) {
 
 	Check(t, list, 4, 16, 4)
 
-	// purge entire list
-	list.load(nil)
-	Check(t, list, 0, 0, 0)
+	held := &list.Levels[0]
+	for _, tc := range []struct {
+		name     string
+		snapshot Levels
+		value    float64
+	}{
+		{"two levels", Levels{{Price: 1, Amount: 1}, {Price: 3, Amount: 1}}, 4},
+		{"as many levels as it has held", Levels{{Price: 2, Amount: 1}, {Price: 4, Amount: 1}, {Price: 6, Amount: 1}, {Price: 8, Amount: 1}, {Price: 10, Amount: 1}, {Price: 12, Amount: 1}}, 42},
+		{"no levels", nil, 0},
+	} {
+		list.load(nil)
+		Check(t, list, 0, 0, 0)
+		assert.Same(t, held, &list.Levels[:1][0], "load should keep the memory of a list it empties")
 
-	held := &list.Levels[:1][0]
-	snapshot := Levels{{Price: 1, Amount: 1}, {Price: 3, Amount: 1}}
-	list.load(snapshot)
-	assert.Same(t, held, &list.Levels[0], "load should reuse the memory of an emptied list")
-	snapshot[0].Price = 2
-	Check(t, list, 2, 4, 2)
+		// Serial, as the cases share the list
+		t.Run("an emptied list given "+tc.name, func(t *testing.T) {
+			list.load(tc.snapshot)
+			assert.Same(t, held, &list.Levels[:1][0], "load should reuse the memory of an emptied list")
+			for i := range tc.snapshot {
+				tc.snapshot[i].Price++
+			}
+			levels := len(tc.snapshot)
+			Check(t, list, float64(levels), tc.value, levels)
+		})
+	}
 }
 
 func TestAskLevelsUpdateInsertByPrice(t *testing.T) {
@@ -320,10 +335,24 @@ func TestSideUpdateInsertByPrice(t *testing.T) {
 					}
 					return Level{Price: float64(10000 - place), Amount: 1}
 				}
-				var exp Levels
-				for i := range 4 * frontGain {
-					exp = append(exp, level(i))
+				book := func(depth int) Levels {
+					l := make(Levels, depth)
+					for i := range l {
+						l[i] = level(i)
+					}
+					return l
 				}
+
+				t.Run("one update moves the levels to another array before it changes the best price", func(t *testing.T) {
+					t.Parallel()
+					s := side{Levels: book(4 * frontGain)}
+					s.updateInsertByPrice(Levels{{Price: level(0).Price}}, 0, ascending) // Leaves room at the front
+					exp := book(4*frontGain + cap(s.Levels) - len(s.Levels) + 1)
+					s.updateInsertByPrice(slices.Concat(exp[4*frontGain:], Levels{level(0), {Price: level(-1).Price}}), 0, ascending)
+					assert.Equal(t, exp, s.Levels, "updateInsertByPrice should add every level and ignore the deletion of one not held")
+				})
+
+				exp := book(4 * frontGain)
 				s := side{}
 				s.load(exp)
 				insert := func(at int, l Level) {

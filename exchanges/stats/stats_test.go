@@ -15,6 +15,7 @@ const (
 	testExchange = "Okx"
 )
 
+// TestAdd is not parallel, as its cases share the package's items
 func TestAdd(t *testing.T) {
 	items = items[:0]
 	clear(itemIndex)
@@ -73,13 +74,13 @@ func TestAdd(t *testing.T) {
 	})
 
 	t.Run("another asset or exchange is another item", func(t *testing.T) {
-		held := len(items)
+		held, first := len(items), items[0]
 		for range 2 {
 			require.NoError(t, Add(testExchange, currency.NewBTCUSD(), asset.Margin, 1, 1), "Add must not error")
 			require.NoError(t, Add("another", currency.NewBTCUSD(), asset.Margin, 1, 1), "Add must not error")
 		}
 		require.Len(t, items, held+2, "Add must add one item for each")
-		assert.Equal(t, 1202.0, items[0].Price, "Add should leave the first item as it was")
+		assert.Equal(t, first, items[0], "Add should leave the first item as it was")
 	})
 }
 
