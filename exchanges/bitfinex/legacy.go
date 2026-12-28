@@ -70,8 +70,9 @@ type fiatWithdrawalBody struct {
 // FiatWithdrawalResponse is the outcome of a wire withdrawal
 type FiatWithdrawalResponse struct {
 	// Status is success or error
-	Status       string `json:"status"`
-	Message      string `json:"message"`
+	Status  string `json:"status"`
+	Message string `json:"message"`
+	// WithdrawalID is zero when the withdrawal failed
 	WithdrawalID uint64 `json:"withdrawal_id"`
 }
 
@@ -129,6 +130,9 @@ func (e *Exchange) RequestFiatWithdrawal(ctx context.Context, req *FiatWithdrawa
 	}
 	if resp[0].Status != "success" {
 		return nil, fmt.Errorf("%w: %s: %s", errFiatWithdrawalFailed, resp[0].Status, resp[0].Message)
+	}
+	if resp[0].WithdrawalID == 0 {
+		return nil, fmt.Errorf("%w: %s without a withdrawal ID: %s", errFiatWithdrawalFailed, resp[0].Status, resp[0].Message)
 	}
 	return &resp[0], nil
 }

@@ -160,7 +160,7 @@ var requestRefusalNames = []string{
 // again." and "Cannot evaluate your available balance, please try again"
 var requestRefusalWords = []string{
 	"apikey", "api key", "permission", "nonce", "ratelimit", "rate limit", "too many requests", "momentary balance check",
-	"cannot evaluate your available balance",
+	"cannot evaluate your available balance", "transfer in progress",
 }
 
 // requireRefusedOnMerits requires the error a live request built to be refused returns to be Bitfinex refusing what the

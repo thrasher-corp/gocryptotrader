@@ -298,7 +298,15 @@ func (e *Exchange) RequestWithdrawal(ctx context.Context, req *WithdrawalRequest
 		body.DestinationLastName = t.LastName
 		body.DestinationCorporateName = t.CorporateName
 	}
-	return sendNotificationRequest[WithdrawalResponse](ctx, e, withdrawalEPL, "auth/w/withdraw", body)
+	n, err := sendNotificationRequest[WithdrawalResponse](ctx, e, withdrawalEPL, "auth/w/withdraw", body)
+	if err != nil {
+		return nil, err
+	}
+	// Bitfinex can report SUCCESS for a withdrawal it refused, which then has no ID
+	if n.Data.ID == 0 {
+		return nil, fmt.Errorf("%w: %s %s without a withdrawal ID: %s", errNotificationFailed, n.Type, n.Status, n.Text)
+	}
+	return n, nil
 }
 
 // GetMovements returns the account's deposits and withdrawals in a currency, or recent ones in every currency when

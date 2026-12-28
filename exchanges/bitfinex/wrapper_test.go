@@ -7035,6 +7035,16 @@ func TestRequestFiatWithdrawal(t *testing.T) {
 		_, err := newRefusingTestExchange(t).RequestFiatWithdrawal(t.Context(), &FiatWithdrawalRequest{Wallet: WalletTypeExchange, Withdrawal: &withdraw.Request{Amount: -1}})
 		assert.ErrorIs(t, err, errInvalidAmount, "RequestFiatWithdrawal should refuse a negative amount")
 	})
+	for name, id := range map[string]string{"an ID of 0": `,"withdrawal_id":0`, "a null ID": `,"withdrawal_id":null`, "no ID": ""} {
+		t.Run("a refusal sent as success with "+name, func(t *testing.T) {
+			t.Parallel()
+			ex := newResponseServerExchange(t, `[{"status":"success","message":"Settlement / Transfer in progress, please try again in few seconds"`+id+`}]`)
+			resp, err := ex.RequestFiatWithdrawal(t.Context(), &FiatWithdrawalRequest{Wallet: WalletTypeExchange, Withdrawal: testWireWithdrawal()})
+			require.ErrorIs(t, err, errFiatWithdrawalFailed, "RequestFiatWithdrawal must error for a withdrawal without an ID")
+			assert.EqualError(t, err, errFiatWithdrawalFailed.Error()+": success without a withdrawal ID: Settlement / Transfer in progress, please try again in few seconds", "RequestFiatWithdrawal should return the reply's status and Bitfinex's reason")
+			assert.Nil(t, resp, "RequestFiatWithdrawal should return no withdrawal")
+		})
+	}
 
 	var payload map[string]any
 	ex := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

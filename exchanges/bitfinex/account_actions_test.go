@@ -2,6 +2,7 @@ package bitfinex
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"maps"
 	"net/http"
@@ -716,7 +717,7 @@ func TestGetLightningNetworkPayment(t *testing.T) { //nolint:tparallel // The lo
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetLightningNetworkPayment should return the request failure")
 }
 
-func TestRequestWithdrawal(t *testing.T) { //nolint:tparallel // The subtests share e in order
+func TestRequestWithdrawal(t *testing.T) {
 	t.Parallel()
 	_, err := e.RequestWithdrawal(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "RequestWithdrawal must reject a nil request")
@@ -754,6 +755,25 @@ func TestRequestWithdrawal(t *testing.T) { //nolint:tparallel // The subtests sh
 	assert.ErrorIs(t, err, common.ErrNoResponse, "RequestWithdrawal should error for a null response")
 	_, err = newUnavailableServerExchange(t).RequestWithdrawal(t.Context(), testWithdrawalRequest())
 	assert.ErrorIs(t, err, request.ErrBadStatus, "RequestWithdrawal should return the request failure")
+	// Two refusals Bitfinex sent, from https://github.com/bitfinexcom/bfx-api-node-rest/issues/41#issuecomment-549695156 and
+	// https://github.com/Lunar-Rails/40swap/pull/187, and ccxt's example of one, given the null ID the docs also allow
+	for _, tc := range []struct {
+		id, method, reason string
+		amount, fee        float64
+	}{
+		{"0", "litecoin", "Cannot withdraw 0.48104592 LTC from your exchange wallet. The available balance is only 0.48004592 LTC. If you have limit orders, open positions, unused or active margin funding, this will decrease your available balance. To increase it, you can cancel limit orders or reduce/close your positions.", 0.48004592, 0.001},
+		{"0", "lbt", "Settlement / Transfer in progress, please try again in few seconds", 0.0002, 0},
+		{"null", "bitcoin", "Invalid bitcoin address (abcdef)", 1, 0.0004},
+	} {
+		t.Run("a "+tc.method+" refusal sent as SUCCESS with an ID of "+tc.id, func(t *testing.T) {
+			t.Parallel()
+			ex := newResponseServerExchange(t, fmt.Sprintf(`[1757002644000,"acc_wd-req",null,null,[%s,null,%q,null,"exchange",%v,null,null,%v],null,"SUCCESS",%q]`, tc.id, tc.method, tc.amount, tc.fee, tc.reason))
+			resp, err := ex.RequestWithdrawal(t.Context(), &WithdrawalRequest{Wallet: WalletTypeExchange, Method: tc.method, Amount: tc.amount, Address: "abcdef"})
+			require.ErrorIs(t, err, errNotificationFailed, "RequestWithdrawal must error for a withdrawal without an ID")
+			assert.EqualError(t, err, errNotificationFailed.Error()+": acc_wd-req SUCCESS without a withdrawal ID: "+tc.reason, "RequestWithdrawal should return the reply's status and Bitfinex's reason")
+			assert.Nil(t, resp, "RequestWithdrawal should return no withdrawal")
+		})
+	}
 
 	// RequestWithdrawal moves funds irreversibly, so the live case asks for more than any account holds, to no address
 	t.Run("live", func(t *testing.T) {
