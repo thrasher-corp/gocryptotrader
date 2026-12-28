@@ -541,15 +541,14 @@ func (bt *BackTest) processFillEvent(ev fill.Event, funds funding.IFundReleaser)
 	}
 
 	fde := ev.GetFillDependentEvent()
-	if fde != nil && !fde.IsNil() {
+	if fde != nil && !fde.IsNil() && ev.GetOrder() != nil {
 		// some events can only be triggered on a successful fill event
 		fde.SetOffset(ev.GetOffset())
 		err = bt.Statistic.SetEventForOffset(fde)
 		if err != nil {
 			log.Errorf(common.Backtester, "SetEventForOffset %v %v %v %v", fde.GetExchange(), fde.GetAssetType(), fde.Pair(), err)
 		}
-		od := ev.GetOrder()
-		if fde.MatchOrderAmount() && od != nil {
+		if fde.MatchOrderAmount() {
 			fde.SetAmount(ev.GetAmount())
 		}
 		fde.AppendReasonf("raising event after %v %v %v fill", ev.GetExchange(), ev.GetAssetType(), ev.Pair())

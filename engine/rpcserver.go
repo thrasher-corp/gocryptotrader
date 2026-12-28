@@ -161,7 +161,7 @@ var rpcErrorCodes = []struct {
 	}},
 	{code: codes.InvalidArgument, errs: []error{
 		errInvalidArguments, errCurrencyPairUnset, errOtherPairUnset, errInvalidTimes, errAssetTypeUnset,
-		errCurrencyNotSpecified, errCurrencyPairInvalid, errNilRequestData, errInvalidStrategy, errDuplicateOrderID,
+		errCurrencyNotSpecified, errCurrencyPairInvalid, errNilRequestData, errInvalidStrategy, errDuplicateOrderID, errNotConfiguredAccount,
 		errRangeTooLarge, errInvalidDecimalPlaces, errIntervalNotWholeSeconds, errNicknameIDUnset, errOnlyNicknameOrID,
 		ErrOrderIDCannotBeEmpty, common.ErrExchangeNameNotSet, common.ErrNilPointer, common.ErrDateUnset, common.ErrStartAfterEnd,
 		common.ErrStartEqualsEnd, common.ErrStartAfterTimeNow, common.ErrAddressIsEmptyOrInvalid,

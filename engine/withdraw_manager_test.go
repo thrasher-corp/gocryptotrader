@@ -82,6 +82,7 @@ func TestSubmitWithdrawal(t *testing.T) {
 	req.Crypto.Address = "1337"
 	_, err = m.SubmitWithdrawal(t.Context(), req)
 	assert.ErrorIs(t, err, withdraw.ErrStrAddressNotWhiteListed, "SubmitWithdrawal should refuse an address that is not whitelisted")
+	assert.ErrorIs(t, err, ErrSubSystemNotStarted, "SubmitWithdrawal should say that the portfolio manager is not running")
 
 	var wg sync.WaitGroup
 	require.NoError(t, pm.Start(t.Context(), &wg), "portfolio manager Start must not error")
@@ -102,6 +103,16 @@ func TestSubmitWithdrawal(t *testing.T) {
 	m.isDryRun = true
 	_, err = m.SubmitWithdrawal(t.Context(), req)
 	assert.NoError(t, err, "SubmitWithdrawal should not error in dry run mode")
+
+	m.isDryRun = false
+	t.Run("a tag that no address has", func(t *testing.T) {
+		t.Parallel()
+		tagged := *req
+		tagged.Crypto.AddressTag = "7"
+		_, err := m.SubmitWithdrawal(t.Context(), &tagged)
+		require.ErrorIs(t, err, withdraw.ErrStrAddressNotWhiteListed, "SubmitWithdrawal must refuse a tag that no address has")
+		assert.EqualError(t, err, withdraw.ErrStrAddressNotWhiteListed.Error()+`: no whitelisted portfolio address has coin type BTC, address "1337" and address tag "7"`, "SubmitWithdrawal should say what the address needs")
+	})
 }
 
 func TestCheckWhitelist(t *testing.T) {
@@ -109,25 +120,23 @@ func TestCheckWhitelist(t *testing.T) {
 	const address = "rExampleDepositAddress"
 	addressError := withdraw.ErrStrAddressNotWhiteListed.Error() + ": no whitelisted portfolio address has "
 	entry := portfolio.Address{Address: address, AddressTag: "1337", CoinType: currency.XRP, WhiteListed: true, SupportedExchanges: "Binance, Kraken"}
-	with := func(change func(*portfolio.Address)) portfolio.Address {
-		changed := entry
-		change(&changed)
-		return changed
-	}
+	noExchange, gate, kraken := entry, entry, entry
+	noExchange.SupportedExchanges, gate.SupportedExchanges, kraken.SupportedExchanges = "", "Gate", "Kraken"
+	otherTag, notWhitelisted, coldStorage := entry, entry, entry
+	otherTag.AddressTag, notWhitelisted.WhiteListed, coldStorage.ColdStorage = "1338", false, true
 	for _, tc := range []struct {
 		name      string
 		addresses []portfolio.Address
 		exchange  string
 		coin      currency.Code
 		tag       string
+		stopped   bool
 		err       string
 	}{
 		{name: "one address matches everything", addresses: []portfolio.Address{entry}, exchange: "kraken", coin: currency.XRP, tag: "1337"},
-		{
-			name:      "the second address matches everything",
-			addresses: []portfolio.Address{with(func(a *portfolio.Address) { a.SupportedExchanges = "Gate" }), entry},
-			exchange:  "Binance", coin: currency.XRP, tag: "1337",
-		},
+		{name: "the second address matches everything", addresses: []portfolio.Address{gate, entry}, exchange: "Binance", coin: currency.XRP, tag: "1337"},
+		{name: "an address between others matches everything", addresses: []portfolio.Address{noExchange, entry, gate}, exchange: "Binance", coin: currency.XRP, tag: "1337"},
+		{name: "an address in cold storage", addresses: []portfolio.Address{coldStorage}, exchange: "Binance", coin: currency.XRP, tag: "1337"},
 		{name: "another tag", addresses: []portfolio.Address{entry}, exchange: "Binance", coin: currency.XRP, tag: "1338", err: addressError + `coin type XRP, address "rExampleDepositAddress" and address tag "1338"`},
 		{name: "no tag", addresses: []portfolio.Address{entry}, exchange: "Binance", coin: currency.XRP, err: addressError + `coin type XRP, address "rExampleDepositAddress" and address tag ""`},
 		{name: "another coin", addresses: []portfolio.Address{entry}, exchange: "Binance", coin: currency.XLM, tag: "1337", err: addressError + `coin type XLM, address "rExampleDepositAddress" and address tag "1337"`},
@@ -136,29 +145,23 @@ func TestCheckWhitelist(t *testing.T) {
 			err: withdraw.ErrStrExchangeNotSupportedByAddress.Error() + `: the whitelisted portfolio address must have "BinanceUS" in its supported exchanges`,
 		},
 		{
-			name: "an exchange listed only by an address that is not whitelisted",
-			addresses: []portfolio.Address{
-				with(func(a *portfolio.Address) { a.SupportedExchanges = "Kraken" }),
-				with(func(a *portfolio.Address) { a.WhiteListed = false }),
-			},
-			exchange: "Binance", coin: currency.XRP, tag: "1337",
+			name: "an exchange listed only by an address that is not whitelisted", addresses: []portfolio.Address{kraken, notWhitelisted}, exchange: "Binance", coin: currency.XRP, tag: "1337",
 			err: withdraw.ErrStrExchangeNotSupportedByAddress.Error() + `: the whitelisted portfolio address must have "Binance" in its supported exchanges`,
 		},
 		{
-			name: "an exchange listed only for another tag",
-			addresses: []portfolio.Address{
-				with(func(a *portfolio.Address) { a.SupportedExchanges = "Kraken" }),
-				with(func(a *portfolio.Address) { a.AddressTag = "1338" }),
-			},
-			exchange: "Binance", coin: currency.XRP, tag: "1337",
+			name: "an exchange listed only for another tag", addresses: []portfolio.Address{kraken, otherTag}, exchange: "Binance", coin: currency.XRP, tag: "1337",
 			err: withdraw.ErrStrExchangeNotSupportedByAddress.Error() + `: the whitelisted portfolio address must have "Binance" in its supported exchanges`,
+		},
+		{
+			name: "a portfolio manager that is not running", addresses: []portfolio.Address{entry}, exchange: "Binance", coin: currency.XRP, tag: "1337", stopped: true,
+			err: withdraw.ErrStrAddressNotWhiteListed.Error() + ": portfolio manager " + ErrSubSystemNotStarted.Error(),
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pm, err := setupPortfolioManager(NewExchangeManager(), 0, &portfolio.Base{Addresses: tc.addresses})
 			require.NoError(t, err, "setupPortfolioManager must not error")
-			pm.started.Store(true)
+			pm.started.Store(!tc.stopped)
 			m := &WithdrawManager{portfolioManager: pm}
 			err = m.checkWhitelist(&withdraw.Request{Exchange: tc.exchange, Currency: tc.coin, Type: withdraw.Crypto, Crypto: withdraw.CryptoRequest{Address: address, AddressTag: tc.tag}})
 			if tc.err == "" {
@@ -169,10 +172,25 @@ func TestCheckWhitelist(t *testing.T) {
 		})
 	}
 
-	t.Run("nil portfolio manager", func(t *testing.T) {
+	for name, pm := range map[string]iPortfolioManager{"nil portfolio manager": (*portfolioManager)(nil), "nil portfolio": (*portfolio.Base)(nil), "no portfolio manager": nil} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			m := &WithdrawManager{portfolioManager: pm}
+			err := m.checkWhitelist(&withdraw.Request{Currency: currency.XRP})
+			require.ErrorIs(t, err, withdraw.ErrStrAddressNotWhiteListed, "checkWhitelist must return the expected error")
+			assert.ErrorIs(t, err, ErrSubSystemNotStarted, "checkWhitelist should say that the portfolio manager is not running")
+		})
+	}
+
+	t.Run("a portfolio without its manager", func(t *testing.T) {
 		t.Parallel()
-		m := &WithdrawManager{portfolioManager: (*portfolioManager)(nil)}
-		require.ErrorIs(t, m.checkWhitelist(&withdraw.Request{Currency: currency.XRP}), withdraw.ErrStrAddressNotWhiteListed, "checkWhitelist must return the expected error")
+		m := &WithdrawManager{portfolioManager: &portfolio.Base{Addresses: []portfolio.Address{entry}}}
+		req := &withdraw.Request{Currency: currency.XRP}
+		assert.ErrorIs(t, m.checkWhitelist(req), withdraw.ErrStrAddressNotWhiteListed, "checkWhitelist should refuse a request without an address")
+		req.Exchange, req.Crypto.Address = "Binance", address
+		assert.ErrorIs(t, m.checkWhitelist(req), withdraw.ErrStrAddressNotWhiteListed, "checkWhitelist should refuse an address without its tag")
+		req.Crypto.AddressTag = "1337"
+		assert.NoError(t, m.checkWhitelist(req), "checkWhitelist should not error")
 	})
 }
 

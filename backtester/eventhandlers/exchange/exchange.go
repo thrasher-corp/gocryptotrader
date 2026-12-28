@@ -129,6 +129,7 @@ func (e *Exchange) ExecuteOrder(o order.Event, dh data.Handler, om *engine.Order
 	}
 	err = verifyOrderWithinLimits(f, amount, &cs)
 	if err != nil {
+		releaseReservedFunds(f, funds, o, cs.UseRealOrders)
 		return f, err
 	}
 
@@ -138,6 +139,7 @@ func (e *Exchange) ExecuteOrder(o order.Event, dh data.Handler, om *engine.Order
 	if err != nil {
 		f.AppendReasonf("could not place order: %v", err)
 		setCannotPurchaseDirection(f)
+		releaseReservedFunds(f, funds, o, cs.UseRealOrders)
 		return f, err
 	}
 	ords := om.GetOrdersSnapshot(gctorder.UnknownStatus)
@@ -157,7 +159,7 @@ func (e *Exchange) ExecuteOrder(o order.Event, dh data.Handler, om *engine.Order
 		f.Total = f.PurchasePrice.Mul(f.Amount).Add(f.ExchangeFee)
 	}
 	if !o.IsLiquidating() {
-		err = allocateFundsPostOrder(f, funds, err, o.GetAmount(), allocatedFunds, amount, price, fee)
+		err = allocateFundsPostOrder(f, funds, allocatedFunds, amount, price, fee)
 		if err != nil {
 			return f, err
 		}
@@ -169,7 +171,22 @@ func (e *Exchange) ExecuteOrder(o order.Event, dh data.Handler, om *engine.Order
 	return f, nil
 }
 
-func allocateFundsPostOrder(f *fill.Fill, funds funding.IFundReleaser, orderError error, orderAmount, allocatedFunds, limitReducedAmount, adjustedPrice, fee decimal.Decimal) error {
+// releaseReservedFunds makes the funds reserved for a simulated spot order that was not placed available again.
+// Those of a real order stay reserved, as the exchange can have taken an order that returned an error
+func releaseReservedFunds(f *fill.Fill, funds funding.IFundReleaser, o order.Event, useRealOrders bool) {
+	if useRealOrders || funds == nil || o.GetAssetType() != asset.Spot || o.IsLiquidating() {
+		return
+	}
+	pr, err := funds.PairReleaser()
+	if err == nil {
+		err = pr.Release(o.GetAllocatedFunds(), o.GetAllocatedFunds(), o.GetDirection())
+	}
+	if err != nil {
+		f.AppendReason(err.Error())
+	}
+}
+
+func allocateFundsPostOrder(f *fill.Fill, funds funding.IFundReleaser, allocatedFunds, limitReducedAmount, adjustedPrice, fee decimal.Decimal) error {
 	if f == nil {
 		return fmt.Errorf("%w: fill event", common.ErrNilEvent)
 	}
@@ -183,59 +200,28 @@ func allocateFundsPostOrder(f *fill.Fill, funds funding.IFundReleaser, orderErro
 		if err != nil {
 			return err
 		}
-		if orderError != nil {
-			err = pr.Release(allocatedFunds, allocatedFunds, f.GetDirection())
-			if err != nil {
-				f.AppendReason(err.Error())
-			}
-			switch f.GetDirection() {
-			case gctorder.Buy, gctorder.Bid:
-				f.SetDirection(gctorder.CouldNotBuy)
-			case gctorder.Sell, gctorder.Ask, gctorder.ClosePosition:
-				f.SetDirection(gctorder.CouldNotSell)
-			}
-			return orderError
-		}
-
+		value := limitReducedAmount.Mul(adjustedPrice)
+		var spent, received decimal.Decimal
 		switch f.GetDirection() {
 		case gctorder.Buy, gctorder.Bid:
-			err = pr.Release(allocatedFunds, allocatedFunds.Sub(limitReducedAmount.Mul(adjustedPrice).Add(fee)), f.GetDirection())
-			if err != nil {
-				return err
-			}
-			err = pr.IncreaseAvailable(limitReducedAmount, f.GetDirection())
-			if err != nil {
-				return err
-			}
+			spent, received = value.Add(fee), limitReducedAmount
 		case gctorder.Sell, gctorder.Ask:
-			err = pr.Release(allocatedFunds, allocatedFunds.Sub(limitReducedAmount), f.GetDirection())
-			if err != nil {
-				return err
-			}
-			err = pr.IncreaseAvailable(limitReducedAmount.Mul(adjustedPrice).Sub(fee), f.GetDirection())
-			if err != nil {
-				return err
-			}
+			spent, received = limitReducedAmount, value.Sub(fee)
 		default:
 			return fmt.Errorf("%w asset type %v", common.ErrInvalidDataType, f.GetDirection())
 		}
-	case asset.Futures:
-		cr, err := funds.CollateralReleaser()
+		err = pr.Release(allocatedFunds, allocatedFunds.Sub(spent), f.GetDirection())
 		if err != nil {
 			return err
 		}
-		if orderError != nil {
-			err = cr.ReleaseContracts(orderAmount)
-			if err != nil {
-				return err
-			}
-			setCannotPurchaseDirection(f)
-			return orderError
-		}
+		return pr.IncreaseAvailable(received, f.GetDirection())
+	case asset.Futures:
+		// the collateral is calculated again when the fill is processed
+		_, err := funds.CollateralReleaser()
+		return err
 	default:
 		return fmt.Errorf("%w asset type %v", common.ErrInvalidDataType, f.AssetType)
 	}
-	return nil
 }
 
 func summarisePosition(direction gctorder.Side, orderAmount, orderTotal, orderFee decimal.Decimal, pair, underlying currency.Pair) string {
@@ -450,6 +436,7 @@ func ensureOrderFitsWithinHLV(price, amount, high, low, volume decimal.Decimal) 
 	return adjustedPrice, adjustedAmount
 }
 
+// calculateExchangeFee multiplies in the order that sizing does, so that both round a fee to the same value
 func calculateExchangeFee(price, amount, fee decimal.Decimal) decimal.Decimal {
-	return fee.Mul(price).Mul(amount)
+	return amount.Mul(price).Mul(fee)
 }

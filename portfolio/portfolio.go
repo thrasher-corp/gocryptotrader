@@ -381,26 +381,20 @@ func (b *Base) GetPersonalPortfolio() map[currency.Code]float64 {
 	return result
 }
 
-// getPercentage returns the percentage of the target coin amount against the
-// total coin amount.
-func getPercentage(input map[currency.Code]float64, target currency.Code, totals map[currency.Code]float64) float64 {
-	subtotal := input[target]
-	total := totals[target]
-	percentage := (subtotal / total) * 100 / 1
-	return percentage
-}
-
 // getPercentageSpecific returns the percentage a specific value of a target coin amount
-// against the total coin amount.
+// against the total coin amount. It returns zero when that total is zero, as JSON has no NaN
 func getPercentageSpecific(input float64, target currency.Code, totals map[currency.Code]float64) float64 {
 	total := totals[target]
-	percentage := (input / total) * 100 / 1
-	return percentage
+	if total == 0 {
+		return 0
+	}
+	return input / total * 100
 }
 
 // GetPortfolioSummary returns the complete portfolio summary, showing
 // coin totals, offline and online summaries with their relative percentages.
 func (b *Base) GetPortfolioSummary() Summary {
+	b = &Base{Addresses: b.GetAddresses()} // one copy, so that every part describes the same addresses
 	personalHoldings := b.GetPersonalPortfolio()
 	exchangeHoldings := b.GetExchangePortfolio()
 	totalCoins := maps.Clone(personalHoldings)
@@ -424,7 +418,7 @@ func (b *Base) GetPortfolioSummary() Summary {
 		coins := Coin{
 			Coin:       x,
 			Balance:    y,
-			Percentage: getPercentage(personalHoldings, x, totalCoins),
+			Percentage: getPercentageSpecific(y, x, totalCoins),
 		}
 		portfolioOutput.Offline = append(portfolioOutput.Offline, coins)
 	}
@@ -433,7 +427,7 @@ func (b *Base) GetPortfolioSummary() Summary {
 		coins := Coin{
 			Coin:       x,
 			Balance:    y,
-			Percentage: getPercentage(exchangeHoldings, x, totalCoins),
+			Percentage: getPercentageSpecific(y, x, totalCoins),
 		}
 		portfolioOutput.Online = append(portfolioOutput.Online, coins)
 	}
@@ -504,7 +498,8 @@ func (b *Base) GetPortfolioAddressesGroupedByCoin() map[currency.Code][]string {
 
 // StartPortfolioWatcher observes the portfolio object
 func (b *Base) StartPortfolioWatcher(ctx context.Context, interval time.Duration) error {
-	if len(b.Addresses) == 0 {
+	addresses := b.GetAddresses()
+	if len(addresses) == 0 {
 		return errNoPortfolioItemsToWatch
 	}
 
@@ -512,7 +507,7 @@ func (b *Base) StartPortfolioWatcher(ctx context.Context, interval time.Duration
 		interval = defaultInterval
 	}
 
-	log.Infof(log.PortfolioMgr, "PortfolioWatcher started: Have %d entries in portfolio.\n", len(b.Addresses))
+	log.Infof(log.PortfolioMgr, "PortfolioWatcher started: Have %d entries in portfolio.\n", len(addresses))
 
 	updatePortfolio := func() {
 		for key, value := range b.GetPortfolioAddressesGroupedByCoin() {

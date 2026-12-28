@@ -148,8 +148,8 @@ See below for a set of tables and fields, expected values and what they can do
 | sell-side                    | This struct defines the selling side rules this specific currency setting must abide by such as maximum selling amount                                                                                                                                                 |--                               |
 | min-slippage-percent         | Is the lower bounds in a random number generated that make purchases more expensive, or sell events less valuable. If this value is 90, then the most a price can be affected is 10%                                                                                   | `90`                            |
 | max-slippage-percent         | Is the upper bounds in a random number generated that make purchases more expensive, or sell events less valuable. If this value is 99, then the least a price can be affected is 1%. Set both upper and lower to 100 to have no randomness applied to purchase events | `100`                           |
-| maker-fee-override           | The fee to use when sizing and purchasing currency. If `nil`, will lookup an exchange's fee details                                                                                                                                                                    | `0.001`                         |
-| taker-fee-override           | Unused fee for when an order is placed in the orderbook, rather than taken from the orderbook. If `nil`, will lookup an exchange's fee details                                                                                                                         | `0.002`                         |
+| maker-fee-override           | Unused fee for when an order is placed in the orderbook, rather than taken from the orderbook. If `nil`, will lookup an exchange's fee details                                                                                                                         | `0.001`                         |
+| taker-fee-override           | The fee to use when sizing and filling orders. If `nil`, will lookup an exchange's fee details                                                                                                                                                                         | `0.002`                         |
 | maximum-holdings-ratio       | When multiple currency settings are used, you may set a maximum holdings ratio to prevent having too large a stake in a single currency                                                                                                                                | `0.5`                           |
 | skip-candle-volume-fitting   | When placing orders, by default the BackTester will shrink an order's size to fit the candle data's volume so as to not rewrite history. Set this to `true` to ignore this and to set order size at what the portfolio manager prescribes                              | `false`                         |
 | use-exchange-order-limits    | Will lookup exchange rules around purchase sizing eg minimum order increments of 0.0005. Note: Will retrieve up-to-date rules which may not have existed for the data you are using. Best to use this when considering to use this strategy live                       | `false`                         |
@@ -273,11 +273,11 @@ See below for a set of tables and fields, expected values and what they can do
 
 ##### Buy/Sell Settings
 
-| Key           | Description                                                                                                                               | Example |
-|---------------|-------------------------------------------------------------------------------------------------------------------------------------------|---------|
-| minimum-size  | If the order's quantity is below this, the order cannot be placed                                                                         | `0.1`   |
-| maximum-size  | If the order's quantity is over this amount, it cannot be placed and will be reduced to the maximum amount                                | `10`    |
-| maximum-total | If the order's price * amount, plus the fee for a buy, exceeds this number, the order cannot be placed and will be reduced to this figure | `1337`  |
+| Key           | Description                                                                                                                                                           | Example |
+|---------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------|---------|
+| minimum-size  | If the order's quantity is below this, the order cannot be placed                                                                                                     | `0.1`   |
+| maximum-size  | If a buy's or sell's quantity is over this amount, it cannot be placed and will be reduced to fit, usually with the fee rate taken off                                | `10`    |
+| maximum-total | If a buy's or sell's price * amount, plus the fee for a buy, exceeds this number, it cannot be placed and will be reduced to fit, usually with the fee rate taken off | `1337`  |
 
 #### StatisticsSettings
 

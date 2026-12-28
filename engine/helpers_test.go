@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net/http"
@@ -702,7 +703,7 @@ func (f fakeDepositExchange) GetAvailableTransferChains(_ context.Context, c cur
 	return []string{"BITCOIN"}, nil
 }
 
-func (f fakeDepositExchange) GetDepositAddress(ctx context.Context, _ currency.Code, accountID, _ string) (*deposit.Address, error) {
+func (f fakeDepositExchange) GetDepositAddress(ctx context.Context, c currency.Code, accountID, chain string) (*deposit.Address, error) {
 	if f.ThrowDepositAddressError {
 		return nil, errors.New("unable to get deposit address")
 	}
@@ -710,10 +711,17 @@ func (f fakeDepositExchange) GetDepositAddress(ctx context.Context, _ currency.C
 	if err != nil {
 		return nil, err
 	}
+	address := "fakeaddr"
 	if accountID != "" || *creds != *f.base.GetDefaultCredentials() {
-		return &deposit.Address{Address: "fakeaddr of " + creds.Key + "/" + creds.SubAccount + "/" + accountID}, nil
+		address += " of " + creds.Key + "/" + creds.SubAccount + "/" + accountID
 	}
-	return &deposit.Address{Address: "fakeaddr"}, nil
+	if !c.Equal(currency.BTC) {
+		address += " for " + c.String()
+	}
+	if chain != "" {
+		address += " on " + chain
+	}
+	return &deposit.Address{Address: address, Tag: "faketag", Chain: chain}, nil
 }
 
 // accountContext returns the context of a call with its own credentials or sub-account, when given
@@ -817,25 +825,44 @@ func TestGetExchangeCryptocurrencyDepositAddress(t *testing.T) {
 		creds      *accounts.Credentials
 		subAccount string
 		accountID  string
+		coin       currency.Code // BTC when unset
+		chain      string
 		bypass     bool
 		exp        string
+		err        error
 	}{
 		{name: "the configured account", exp: "stored"},
 		{name: "the configured account's credentials", creds: &accounts.Credentials{Key: "configured"}, exp: "stored"},
+		{name: "the configured account's main sub-account", subAccount: "main", exp: "stored"},
 		{name: "the configured account past the store", bypass: true, exp: "fakeaddr"},
+		{name: "another coin past the store", coin: currency.USDT, bypass: true, exp: "fakeaddr for USDT"},
+		{name: "a chain past the store", chain: "Bitcoin", bypass: true, exp: "fakeaddr on Bitcoin"},
+		{name: "a coin that is not stored", coin: currency.USDT, err: ErrDepositAddressNotFound},
+		{name: "a chain that is not stored", chain: "bitcoin", err: errDepositAddressChainNotFound},
 		{name: "another account's credentials", creds: &accounts.Credentials{Key: "other"}, exp: "fakeaddr of other//"},
 		{name: "a sub-account", subAccount: "sub", exp: "fakeaddr of configured/sub/"},
 		{name: "an account ID", accountID: "id", exp: "fakeaddr of configured//id"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r, err := e.GetExchangeCryptocurrencyDepositAddress(accountContext(t.Context(), tc.creds, tc.subAccount), exchName, tc.accountID, "", currency.BTC, tc.bypass)
-			require.NoError(t, err, "GetExchangeCryptocurrencyDepositAddress must not error")
+			r, err := e.GetExchangeCryptocurrencyDepositAddress(accountContext(t.Context(), tc.creds, tc.subAccount), exchName, tc.accountID, tc.chain, cmp.Or(tc.coin, currency.BTC), tc.bypass)
+			require.ErrorIs(t, err, tc.err, "GetExchangeCryptocurrencyDepositAddress must return the expected error")
+			if tc.err != nil {
+				return
+			}
 			assert.Equal(t, tc.exp, r.Address, "GetExchangeCryptocurrencyDepositAddress should return the address of the account the call acts for")
+			assert.Equal(t, tc.chain, r.Chain, "GetExchangeCryptocurrencyDepositAddress should return an address on the chain asked for")
 		})
 	}
 	_, err = e.GetExchangeCryptocurrencyDepositAddress(context.WithValue(t.Context(), accounts.ContextCredentialsFlag, "configured"), exchName, "", "", currency.BTC, false)
 	assert.ErrorIs(t, err, common.ErrTypeAssertFailure, "GetExchangeCryptocurrencyDepositAddress should return the credentials' error")
+
+	t.Run("an exchange without an address", func(t *testing.T) {
+		t.Parallel()
+		e := createDepositEngine(&fakeDepositExchangeOpts{SupportsAuth: true, ThrowDepositAddressError: true})
+		_, err := e.GetExchangeCryptocurrencyDepositAddress(t.Context(), exchName, "", "", currency.BTC, false)
+		assert.ErrorContains(t, err, "unable to get deposit address", "GetExchangeCryptocurrencyDepositAddress should return the exchange's error")
+	})
 }
 
 func TestIsConfiguredAccount(t *testing.T) {
@@ -851,8 +878,11 @@ func TestIsConfiguredAccount(t *testing.T) {
 	}{
 		{name: "nothing of its own", exp: true},
 		{name: "the configured credentials", creds: &configured, exp: true},
+		{name: "the configured credentials with a one-time password", creds: &accounts.Credentials{Key: "configured", ClientID: "client", SubAccount: "sub", OneTimePassword: "123456"}, exp: true},
+		{name: "the configured key with its secret", creds: &accounts.Credentials{Key: "configured", Secret: "secret", ClientID: "client", SubAccount: "sub"}, exp: true},
 		{name: "the configured sub-account", subAccount: "sub", exp: true},
 		{name: "another key", creds: &accounts.Credentials{Key: "other", ClientID: "client", SubAccount: "sub"}},
+		{name: "the configured key in another case", creds: &accounts.Credentials{Key: "Configured", ClientID: "client", SubAccount: "sub"}},
 		{name: "another client ID", creds: &accounts.Credentials{Key: "configured", ClientID: "other", SubAccount: "sub"}},
 		{name: "the configured key without its sub-account", creds: &accounts.Credentials{Key: "configured", ClientID: "client"}},
 		{name: "another sub-account", subAccount: "other"},

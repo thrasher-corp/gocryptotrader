@@ -1447,6 +1447,35 @@ func TestProcessFillEvent(t *testing.T) {
 
 	err = bt.processFillEvent(ev, pair)
 	assert.NoError(t, err)
+
+	for _, tc := range []struct {
+		name     string
+		order    *gctorder.Detail
+		event    *signal.Signal
+		expected string
+	}{
+		{name: "an event for the amount of an order that was placed", order: &gctorder.Detail{}, event: &signal.Signal{MatchesOrderAmount: true}, expected: "2"},
+		{name: "an event with its own amount", order: &gctorder.Detail{}, event: &signal.Signal{}, expected: "5"},
+		{name: "an event that depends on an order that was not placed", event: &signal.Signal{MatchesOrderAmount: true}},
+		{name: "a nil event", order: &gctorder.Detail{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			bt := &BackTest{Statistic: &fakeStats{}, Funding: &fakeFunding{}, Portfolio: &fakeFolio{}, EventQueue: &eventholder.Holder{}}
+			spot := &event.Base{Exchange: testExchange, AssetType: asset.Spot, CurrencyPair: cp}
+			if tc.event != nil {
+				tc.event.Base, tc.event.Amount = spot, decimal.NewFromInt(5)
+			}
+			require.NoError(t, bt.processFillEvent(&fill.Fill{Base: spot, Amount: decimal.NewFromInt(2), Order: tc.order, FillDependentEvent: tc.event}, nil), "processFillEvent must not error")
+			raised := bt.EventQueue.NextEvent()
+			if tc.expected == "" {
+				assert.Nil(t, raised, "processFillEvent should not raise the event")
+				return
+			}
+			assert.Same(t, tc.event, raised, "processFillEvent should raise the event")
+			assert.Equal(t, tc.expected, tc.event.Amount.String(), "processFillEvent should give the event the order's amount only when it asks for it")
+		})
+	}
 }
 
 func TestProcessFuturesFillEvent(t *testing.T) {

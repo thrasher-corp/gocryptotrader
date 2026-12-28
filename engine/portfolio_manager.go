@@ -194,12 +194,7 @@ func (m *portfolioManager) updateExchangeAddressBalances(e exchange.IBotExchange
 
 			log.Debugf(log.PortfolioMgr, "Portfolio [REST]: Adding new exchange address: %s, %s, %f, %s", eName, c, b.Total, portfolio.ExchangeAddress)
 
-			m.base.Addresses = append(m.base.Addresses, portfolio.Address{
-				Address:     eName,
-				CoinType:    c,
-				Balance:     b.Total,
-				Description: portfolio.ExchangeAddress,
-			})
+			m.base.AddExchangeAddress(eName, c, b.Total)
 			continue
 		}
 

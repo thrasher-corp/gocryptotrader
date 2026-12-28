@@ -155,6 +155,31 @@ func TestUpdateExchangeAddressBalances(t *testing.T) {
 	require.NoError(t, a.Save(t.Context(), accounts.SubAccounts{subAcct}, true), "accounts.Save must not error")
 	require.NoError(t, m.updateExchangeAddressBalances(e))
 	assert.Empty(t, m.base.Addresses, "should have removed address with no balance")
+
+	t.Run("concurrent with a summary", func(t *testing.T) {
+		t.Parallel()
+		e := &mockExchange{}
+		e.accounts = accounts.MustNewAccounts(e)
+		subAcct := accounts.NewSubAccount(asset.Futures, "")
+		subAcct.Balances.Set(currency.BTC, accounts.Balance{Total: 1.5})
+		subAcct.Balances.Set(currency.XRP, accounts.Balance{Total: 0.5, Hold: 0.5})
+		subAcct.Balances.Set(currency.ETH, accounts.Balance{Total: 4, Hold: 1})
+		subAcct.Balances.Set(currency.LTC, accounts.Balance{Total: -1})
+		require.NoError(t, e.accounts.Save(t.Context(), accounts.SubAccounts{subAcct}, false), "accounts.Save must not error")
+		// one round can hide an append without the lock from the race detector, as the coins come in any order
+		for range 20 {
+			m := &portfolioManager{base: &portfolio.Base{Addresses: []portfolio.Address{{Address: "mocky", CoinType: currency.ETH, Balance: 1, Description: portfolio.ExchangeAddress}}}}
+			var wg sync.WaitGroup
+			wg.Go(func() { m.base.GetPortfolioSummary() })
+			assert.NoError(t, m.updateExchangeAddressBalances(e), "updateExchangeAddressBalances should not error")
+			wg.Wait()
+			assert.ElementsMatch(t, []portfolio.Address{
+				{Address: "mocky", CoinType: currency.BTC, Balance: 1.5, Description: portfolio.ExchangeAddress},
+				{Address: "mocky", CoinType: currency.XRP, Balance: 0.5, Description: portfolio.ExchangeAddress},
+				{Address: "mocky", CoinType: currency.ETH, Balance: 4, Description: portfolio.ExchangeAddress},
+			}, m.base.Addresses, "updateExchangeAddressBalances should have the exchange's whole balance of each coin it holds")
+		}
+	})
 }
 
 // mockExchange is a minimal mock for testing

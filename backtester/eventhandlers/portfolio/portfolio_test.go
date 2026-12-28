@@ -1,6 +1,7 @@
 package portfolio
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -541,6 +542,111 @@ func TestOnSignal(t *testing.T) {
 	s.Direction = gctorder.ClosePosition
 	_, err = p.OnSignal(s, cs, collateralFunds)
 	assert.ErrorIs(t, err, errNoPortfolioSettings)
+
+	riskKey := key.NewExchangeAssetPair(testExchange, asset.Spot, cp.Format(currency.EMPTYFORMAT))
+	errReserve := errors.New("funds cannot be reserved")
+	allows := &risk.Risk{CurrencySettings: map[key.ExchangeAssetPair]*risk.CurrencySettings{riskKey: {}}}
+	for _, tc := range []struct {
+		name       string
+		side       gctorder.Side
+		amount     int64
+		risk       risk.Handler
+		reserveErr error
+		expected   gctorder.Side
+		base       string
+		quote      string
+	}{
+		{name: "buy the risk manager allows", side: gctorder.Buy, amount: 1, risk: allows, expected: gctorder.Buy, base: "100", quote: "89"},
+		{name: "sell the risk manager allows", side: gctorder.Sell, amount: 1, risk: allows, expected: gctorder.Sell, base: "99", quote: "100"},
+		{name: "buy without a set amount", side: gctorder.Buy, risk: allows, expected: gctorder.Buy, base: "100", quote: "1"},
+		{name: "buy of more than the funds, sized down with its fee", side: gctorder.Buy, amount: 12, risk: allows, expected: gctorder.Buy, base: "100", quote: "1"},
+		{name: "sell of the whole holding", side: gctorder.Sell, amount: 100, risk: allows, expected: gctorder.Sell, base: "0", quote: "100"},
+		{name: "sell of more than the holding, sized down with its fee", side: gctorder.Sell, amount: 101, risk: allows, expected: gctorder.Sell, base: "10", quote: "100"},
+		{name: "close the risk manager allows", side: gctorder.ClosePosition, amount: 1, risk: allows, expected: gctorder.Sell, base: "99", quote: "100"},
+		{name: "buy the risk manager halves", side: gctorder.Buy, amount: 2, risk: halvingRisk{}, expected: gctorder.Buy, base: "100", quote: "89"},
+		{name: "buy the risk manager refuses", side: gctorder.Buy, amount: 1, risk: &risk.Risk{}, expected: gctorder.CouldNotBuy, base: "100", quote: "100"},
+		{name: "buy whose funds cannot be reserved", side: gctorder.Buy, amount: 1, risk: allows, reserveErr: errReserve, expected: gctorder.DoNothing, base: "100", quote: "100"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			base, err := funding.CreateItem(testExchange, asset.Spot, cp.Base, decimal.NewFromInt(100), decimal.Zero)
+			require.NoError(t, err, "CreateItem must not error")
+			quote, err := funding.CreateItem(testExchange, asset.Spot, cp.Quote, decimal.NewFromInt(100), decimal.Zero)
+			require.NoError(t, err, "CreateItem must not error")
+			pair, err := funding.CreatePair(base, quote)
+			require.NoError(t, err, "CreatePair must not error")
+			p := Portfolio{sizeManager: &size.Size{}, riskManager: tc.risk}
+			require.NoError(t, p.SetCurrencySettingsMap(&exchange.Settings{Exchange: ff, Asset: asset.Spot, Pair: cp}), "SetCurrencySettingsMap must not error")
+
+			resp, err := p.OnSignal(&signal.Signal{
+				Base:       &event.Base{Exchange: testExchange, CurrencyPair: cp, AssetType: asset.Spot},
+				Direction:  tc.side,
+				ClosePrice: decimal.NewFromInt(10),
+				Amount:     decimal.NewFromInt(tc.amount),
+			}, &exchange.Settings{TakerFee: decimal.MustFromFloat(0.1)}, &reserveErrFunds{SpotPair: pair, err: tc.reserveErr})
+			require.ErrorIs(t, err, tc.reserveErr, "OnSignal must return the expected error")
+			assert.Equal(t, tc.expected, resp.GetDirection(), "OnSignal should return the expected direction")
+			assert.Equal(t, tc.side == gctorder.ClosePosition, resp.ClosingPosition, "OnSignal should mark an order that closes a position")
+			assert.Equal(t, tc.base, pair.BaseAvailable().String(), "only a sell or close that goes ahead should reserve the base currency")
+			assert.Equal(t, tc.quote, pair.QuoteAvailable().String(), "only a buy that goes ahead should reserve the quote currency, its fee included")
+		})
+	}
+}
+
+// halvingRisk allows half of every order
+type halvingRisk struct{}
+
+func (halvingRisk) EvaluateOrder(o order.Event, _ []holdings.Holding, _ compliance.Snapshot) (*order.Order, error) {
+	two := decimal.NewFromInt(2)
+	return &order.Order{Base: o.GetBase(), Direction: o.GetDirection(), Amount: o.GetAmount().Div(two), AllocatedFunds: o.GetAllocatedFunds().Div(two)}, nil
+}
+
+// reserveErrFunds is a pair whose funds cannot be reserved when err is set
+type reserveErrFunds struct {
+	*funding.SpotPair
+	err error
+}
+
+func (r *reserveErrFunds) Reserve(amount decimal.Decimal, side gctorder.Side) error {
+	if r.err != nil {
+		return r.err
+	}
+	return r.SpotPair.Reserve(amount, side)
+}
+
+func TestPortfolioSizeOrder(t *testing.T) {
+	t.Parallel()
+	minimum := exchange.MinMax{MinimumSize: decimal.NewFromInt(2)}
+	p := Portfolio{sizeManager: &size.Size{BuySide: minimum, SellSide: minimum}}
+	for _, tc := range []struct {
+		name      string
+		side      gctorder.Side
+		amount    int64
+		expected  gctorder.Side
+		allocated string
+	}{
+		{name: "buy", side: gctorder.Buy, amount: 2, expected: gctorder.Buy, allocated: "20.2"},
+		{name: "sell", side: gctorder.Sell, amount: 2, expected: gctorder.Sell, allocated: "2"},
+		{name: "long", side: gctorder.Long, amount: 2, expected: gctorder.Long, allocated: "20.2"},
+		{name: "short", side: gctorder.Short, amount: 2, expected: gctorder.Short, allocated: "20.2"},
+		{name: "close", side: gctorder.ClosePosition, amount: 1, expected: gctorder.ClosePosition, allocated: "1"},
+		{name: "refused buy", side: gctorder.Buy, amount: 1, expected: gctorder.CouldNotBuy, allocated: "0"},
+		{name: "refused sell", side: gctorder.Sell, amount: 1, expected: gctorder.CouldNotSell, allocated: "0"},
+		{name: "refused long", side: gctorder.Long, amount: 1, expected: gctorder.CouldNotLong, allocated: "0"},
+		{name: "refused short", side: gctorder.Short, amount: 1, expected: gctorder.CouldNotShort, allocated: "0"},
+		{name: "direction without a size", side: gctorder.UnknownSide, amount: 2, expected: gctorder.DoNothing, allocated: "0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := &signal.Signal{Direction: tc.side}
+			o := &order.Order{Base: &event.Base{}, Direction: tc.side, Amount: decimal.NewFromInt(tc.amount), ClosePrice: decimal.NewFromInt(10)}
+			resp, err := p.sizeOrder(s, &exchange.Settings{TakerFee: decimal.MustFromFloat(0.01)}, o, decimal.NewFromInt(100))
+			require.NoError(t, err, "sizeOrder must not error")
+			assert.Equal(t, tc.expected, resp.Direction, "sizeOrder should return the expected direction")
+			assert.Equal(t, tc.expected, s.Direction, "sizeOrder should give the signal the order's direction")
+			assert.Equal(t, tc.allocated, resp.AllocatedFunds.String(), "sizeOrder should allocate what the order spends")
+		})
+	}
 }
 
 func TestGetLatestHoldings(t *testing.T) {
