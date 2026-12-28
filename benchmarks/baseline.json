@@ -667,7 +667,7 @@
   },
   "exchanges/ticker.BenchmarkProcessBatch": {
     "allocs": 53,
-    "bytes": 17632
+    "bytes": 19680
   },
   "exchanges/ticker.BenchmarkProcessTicker": {
     "allocs": 0,

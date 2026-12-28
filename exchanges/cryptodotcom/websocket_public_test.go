@@ -1024,27 +1024,6 @@ func TestRetryBookSubscription(t *testing.T) {
 		})
 	}
 
-	t.Run("a connection that cannot say whether it is connected", func(t *testing.T) {
-		t.Parallel()
-		ex := newTestExchange(t)
-		ex.Features.Subscriptions = recordedBookChannelSubscription()
-		ex.bookResubscribeDelay = delay
-		synctest.Test(t, func(t *testing.T) {
-			ex.Websocket = websocket.NewManager()
-			conn := newScriptedConnection()
-			start := time.Now()
-			var subscribed []time.Duration
-			ex.Websocket.Subscriber = func(subscription.List) error {
-				subscribed = append(subscribed, time.Since(start))
-				return nil
-			}
-			s := &subscription.Subscription{QualifiedChannel: recordedBookChannel}
-			ex.retryBookSubscription(t.Context(), conn, s)
-			assert.Equal(t, []time.Duration{delay}, subscribed, "retryBookSubscription should subscribe the book channel over a connection that cannot say whether it is connected")
-			assert.Same(t, s, conn.subscriptions.Get(s), "retryBookSubscription should store the book channel it subscribed against its connection")
-		})
-	})
-
 	t.Run("connection to the mock lost", func(t *testing.T) {
 		t.Parallel()
 		if !mockTests {
@@ -1061,9 +1040,7 @@ func TestRetryBookSubscription(t *testing.T) {
 			require.ErrorIs(t, err, websocket.ErrNotConnected, "Shutdown must only fail when the traffic monitor has shut the connection down first")
 		}
 		// retryBookSubscription asks its connection whether it is connected, as bookRetryConnection answers above
-		c, ok := conn.(interface{ IsConnected() bool })
-		require.True(t, ok, "the market data connection must report whether it is connected")
-		assert.False(t, c.IsConnected(), "the market data connection should report it is not connected once shut")
+		assert.False(t, conn.IsConnected(), "the market data connection should report it is not connected once shut")
 	})
 }
 
@@ -1720,9 +1697,9 @@ func TestWebsocketHandleBook(t *testing.T) { //nolint:tparallel // the cases run
 	assert.ErrorIs(t, err, orderbook.ErrDepthNotFound, "wsHandleBook should load no book of an instrument not enabled")
 
 	t.Run("snapshots that cannot be relayed", func(t *testing.T) {
-		full := fillDataHandler(t, ex)
+		require.Error(t, fillDataHandler(t, ex), "the data handler must be full")
 		err := ex.wsHandleBook(t.Context(), marketDataPush(channelBook, "ETH_USD", `[{"asks":[["2405.00","1","1"]],"bids":[["2394.00","1","1"]],"t":1792893045000,"u":390670048300005}]`))
-		assert.ErrorIs(t, err, full, "wsHandleBook should report the books it cannot relay")
+		assert.NoError(t, err, "wsHandleBook should load the books it cannot relay")
 		requireBooksAt(t, ex, spotETHUSD, 390670048300005)
 	})
 }
@@ -1928,12 +1905,12 @@ func TestWebsocketHandleBookUpdate(t *testing.T) {
 		})
 	}
 
-	t.Run("deltas that cannot be relayed reported, every book updated", func(t *testing.T) {
+	t.Run("deltas that cannot be relayed, every book updated", func(t *testing.T) {
 		t.Parallel()
 		ex := withRecordedSnapshot(t)
 		conn := newScriptedConnection()
-		full := fillDataHandler(t, ex)
-		assert.ErrorIs(t, ex.wsHandleBookUpdate(t.Context(), conn, deltas("BTC_USD", firstDelta)), full, "wsHandleBookUpdate should report the books it cannot relay")
+		require.Error(t, fillDataHandler(t, ex), "the data handler must be full")
+		assert.NoError(t, ex.wsHandleBookUpdate(t.Context(), conn, deltas("BTC_USD", firstDelta)), "wsHandleBookUpdate should update the books it cannot relay")
 		requireBooksAt(t, ex, spotBTCUSD, firstDeltaUpdateID)
 		assert.Zero(t, conn.recorded().lookups, "wsHandleBookUpdate should not resubscribe a book channel whose books it cannot relay")
 	})
