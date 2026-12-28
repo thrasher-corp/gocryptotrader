@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -3815,7 +3816,7 @@ func TestGetTechnicalAnalysis(t *testing.T) {
 		Pair:          &gctrpc.CurrencyPair{Base: "btc", Quote: "usd"},
 		Interval:      int64(kline.OneDay),
 		AlgorithmType: "macd",
-		Period:        9,
+		Period:        8,
 		FastPeriod:    12,
 		SlowPeriod:    26,
 	})
@@ -4007,6 +4008,36 @@ func TestGetTechnicalAnalysis(t *testing.T) {
 			wantErr: kline.ErrInvalidMovingAverageType,
 		},
 		{
+			name:    "BBANDS moving average type beyond 32 bits is an invalid argument",
+			req:     &gctrpc.GetTechnicalAnalysisRequest{AlgorithmType: "bbands", Period: 9, StandardDeviationUp: 0.5, StandardDeviationDown: 0.5, MovingAverageType: 1 << 32},
+			wantErr: kline.ErrInvalidMovingAverageType,
+		},
+		{
+			name:    "BBANDS upper deviation multiplier of NaN is an invalid argument",
+			req:     &gctrpc.GetTechnicalAnalysisRequest{AlgorithmType: "bbands", Period: 9, StandardDeviationUp: math.NaN(), StandardDeviationDown: 0.5},
+			wantErr: kline.ErrInvalidDeviationMultiplier,
+		},
+		{
+			name:    "BBANDS lower deviation multiplier above 3e37 is an invalid argument",
+			req:     &gctrpc.GetTechnicalAnalysisRequest{AlgorithmType: "bbands", Period: 9, StandardDeviationUp: 0.5, StandardDeviationDown: 3.1e37},
+			wantErr: kline.ErrInvalidDeviationMultiplier,
+		},
+		{
+			name:    "BBANDS period of one is an invalid argument",
+			req:     &gctrpc.GetTechnicalAnalysisRequest{AlgorithmType: "bbands", Period: 1, StandardDeviationUp: 0.5, StandardDeviationDown: 0.5},
+			wantErr: kline.ErrInvalidPeriod,
+		},
+		{
+			name:    "MFI period of one is an invalid argument",
+			req:     &gctrpc.GetTechnicalAnalysisRequest{AlgorithmType: "mfi", Period: 1},
+			wantErr: kline.ErrInvalidPeriod,
+		},
+		{
+			name:    "MACD fast period of one is an invalid argument",
+			req:     &gctrpc.GetTechnicalAnalysisRequest{AlgorithmType: "macd", FastPeriod: 1, SlowPeriod: 26, Period: 9},
+			wantErr: kline.ErrInvalidPeriod,
+		},
+		{
 			name:    "ATR period equal to the candle count is an invalid argument",
 			req:     &gctrpc.GetTechnicalAnalysisRequest{AlgorithmType: "atr", Period: 33},
 			wantErr: kline.ErrInvalidPeriod,
@@ -4018,7 +4049,7 @@ func TestGetTechnicalAnalysis(t *testing.T) {
 		},
 		{
 			name:    "MACD slow period above the candle count is an invalid argument",
-			req:     &gctrpc.GetTechnicalAnalysisRequest{AlgorithmType: "macd", FastPeriod: 1, SlowPeriod: 34, Period: 1},
+			req:     &gctrpc.GetTechnicalAnalysisRequest{AlgorithmType: "macd", FastPeriod: 2, SlowPeriod: 34, Period: 1},
 			wantErr: kline.ErrNotEnoughData,
 		},
 	} {
