@@ -82,7 +82,7 @@ func (b *Base) SetClientProxyAddress(addr string) error {
 	}
 	proxy, err := url.Parse(addr)
 	if err != nil || common.URLOrigin(addr) == common.InvalidURL {
-		return fmt.Errorf("%w: it must be a URL with special characters in its user and password escaped", ErrSettingProxyAddress)
+		return fmt.Errorf("%w: %w", ErrSettingProxyAddress, common.ErrInvalidURL)
 	}
 
 	err = b.Requester.SetProxy(proxy)

@@ -167,7 +167,7 @@ func TestSetDefaultEndpoints(t *testing.T) {
 
 func TestSetClientProxyAddress(t *testing.T) {
 	t.Parallel()
-	const invalid = "error setting proxy address: it must be a URL with special characters in its user and password escaped"
+	const invalid = "error setting proxy address: it must be a URL with a scheme and host; special characters such as /, ? and # in its user and password must be escaped, and so must any @ after its host"
 	for name, ws := range map[string]*websocket.Manager{"REST alone": nil, "REST and websocket": websocket.NewManager()} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -192,6 +192,7 @@ func TestSetClientProxyAddress(t *testing.T) {
 				{address: "localhost:1337", refused: true},
 				{address: "//localhost:1337", refused: true},
 				{address: "http://localhost:1337 ", refused: true},
+				{address: "http://user:pass%word@localhost:1337", refused: true},
 				{address: "http://user:pass/word@localhost:1337", refused: true},
 				{address: "http://user:1234/word@localhost:1337", refused: true},
 				{address: "http://user:1234?word@localhost:1337", refused: true},
@@ -204,6 +205,7 @@ func TestSetClientProxyAddress(t *testing.T) {
 					err := newBase.SetClientProxyAddress(tc.address)
 					if tc.refused {
 						require.ErrorIs(t, err, ErrSettingProxyAddress, "SetClientProxyAddress must refuse an invalid URL")
+						assert.ErrorIs(t, err, common.ErrInvalidURL, "the error should wrap ErrInvalidURL")
 						assert.EqualError(t, err, invalid, "the error should say what an address needs")
 					} else {
 						require.NoError(t, err, "SetClientProxyAddress must accept the address")

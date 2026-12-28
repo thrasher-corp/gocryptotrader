@@ -255,10 +255,14 @@ func TestAccountsUpdateBalance(t *testing.T) {
 	_, err = a.UpdateBalance(ctx, "1b", asset.Spot, currency.BTC, nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "UpdateBalance must reject a nil update callback")
 
-	a.mux = nil
-	_, err = a.UpdateBalance(ctx, "1b", asset.Spot, currency.BTC, func(balance *Balance) { balance.Total = 4 })
-	require.ErrorIs(t, err, errPublish, "UpdateBalance must report a change it cannot publish")
-	assert.EqualError(t, err, "error publishing account changes for mocky nil pointer: *dispatch.Mux", "the error should name the exchange")
+	t.Run("failed publish", func(t *testing.T) {
+		t.Parallel()
+		a := &Accounts{Exchange: &mockEx{}, subAccounts: make(credSubAccounts)}
+		_, err := a.UpdateBalance(ctx, "1b", asset.Spot, currency.BTC, func(balance *Balance) { balance.Total = 4 })
+		require.ErrorIs(t, err, errPublish, "UpdateBalance must report a change it cannot publish")
+		assert.ErrorIs(t, err, common.ErrNilPointer, "the error should wrap the cause")
+		assert.EqualError(t, err, "error publishing account changes for mocky nil pointer: *dispatch.Mux", "the error should name the exchange")
+	})
 }
 
 func TestAccountsSave(t *testing.T) { //nolint:tparallel // Save's internal tests are sequential
@@ -408,6 +412,7 @@ func TestAccountsSave(t *testing.T) { //nolint:tparallel // Save's internal test
 			if tc.err != nil {
 				require.ErrorIs(t, err, tc.err)
 				if errors.Is(tc.err, errPublish) {
+					assert.ErrorIs(t, err, common.ErrNilPointer, "the error should wrap the cause")
 					assert.EqualError(t, err, "error publishing account changes for mocky nil pointer: *dispatch.Mux", "the error should name the exchange")
 				}
 				return

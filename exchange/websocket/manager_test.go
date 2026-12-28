@@ -2112,6 +2112,7 @@ func TestDial(t *testing.T) {
 		wc := connection{ExchangeName: "test", ProxyURL: "http://user:pass/word@localhost:1337"}
 		err := wc.Dial(t.Context(), new(gws.Dialer), http.Header{}, nil)
 		require.ErrorIs(t, err, errInvalidProxyAddress, "Dial must refuse an invalid proxy address")
+		assert.ErrorIs(t, err, common.ErrInvalidURL, "the error should wrap ErrInvalidURL")
 		assert.EqualError(t, err, "test websocket connection: "+errInvalidProxyAddress.Error(), "the error should say what an address needs")
 	})
 
@@ -2172,7 +2173,7 @@ func TestSetProxyAddress(t *testing.T) {
 	const (
 		set     = "proxied websocket: setting websocket proxy: http://localhost:1337"
 		same    = "proxied websocket: cannot set proxy address to the same address 'http://localhost:1337'"
-		invalid = "proxied websocket: cannot set proxy address: it must be a URL with special characters in its user and password escaped"
+		invalid = "proxied websocket: cannot set proxy address: it must be a URL with a scheme and host; special characters such as /, ? and # in its user and password must be escaped, and so must any @ after its host"
 	)
 	var inUse string
 	for _, tc := range []struct {
@@ -2191,6 +2192,7 @@ func TestSetProxyAddress(t *testing.T) {
 		{address: "localhost:1337"},
 		{address: "//localhost:1337"},
 		{address: "http://localhost:1337 "},
+		{address: "http://user:pass%word@localhost:1337"},
 		{address: "http://user:pass/word@localhost:1337"},
 		{address: "http://user:1234/word@localhost:1337"},
 		{address: "http://user:1234?word@localhost:1337"},
@@ -2203,6 +2205,7 @@ func TestSetProxyAddress(t *testing.T) {
 			err := ws.SetProxyAddress(t.Context(), tc.address)
 			if tc.logged == "" {
 				require.ErrorIs(t, err, errInvalidProxyAddress, "SetProxyAddress must refuse an invalid URL")
+				assert.ErrorIs(t, err, common.ErrInvalidURL, "the error should wrap ErrInvalidURL")
 				assert.EqualError(t, err, invalid, "the error should say what an address needs")
 			} else {
 				require.NoError(t, err, "SetProxyAddress must accept the address")

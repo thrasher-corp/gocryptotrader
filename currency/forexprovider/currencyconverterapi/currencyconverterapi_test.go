@@ -2,6 +2,7 @@ package currencyconverter
 
 import (
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -123,9 +124,15 @@ func TestGetRates(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			endpoint := "https://free.currencyconverterapi.com/api/v5/convert?compact=ultra&q="
+			if tc.key == "mock-key" {
+				endpoint = "https://currencyconverterapi.com/api/v5/convert?apiKey=mock-key&compact=ultra&q="
+			}
 			var requests []string
 			provider := newTestProvider(t, tc.key, func(r *http.Request) (standin.Reply, error) {
 				pairs := r.URL.Query().Get("q")
+				address := endpoint + strings.ReplaceAll(pairs, ",", "%2C")
+				assert.Equal(t, address, r.URL.String(), "each request should reach its endpoint")
 				requests = append(requests, pairs)
 				if tc.err != nil && len(requests) == len(tc.requests) {
 					if errors.Is(tc.err, request.ErrBadStatus) {
@@ -169,11 +176,29 @@ func TestGetRates(t *testing.T) {
 
 func TestConvertMany(t *testing.T) {
 	t.Parallel()
-	t.Run("limit without a key", func(t *testing.T) {
-		t.Parallel()
-		_, err := new(CurrencyConverter).ConvertMany([]string{"USD_AUD", "USD_EUR", "USD_GBP"})
-		assert.ErrorContains(t, err, "limited to two currencies per request", "ConvertMany should refuse a third currency without a key")
-	})
+	for _, key := range []string{"", "Key"} {
+		t.Run(fmt.Sprintf("limit with key %q", key), func(t *testing.T) {
+			t.Parallel()
+			provider := newTestProvider(t, key, func(*http.Request) (standin.Reply, error) {
+				assert.Fail(t, "ConvertMany should refuse a third currency before any request")
+				return standin.Reply{}, standin.ErrNoReply
+			})
+			_, err := provider.ConvertMany([]string{"USD_AUD", "USD_EUR", "USD_GBP"})
+			assert.ErrorContains(t, err, "limited to two currencies per request", "ConvertMany should refuse a third currency on the free plan")
+		})
+	}
+
+	for _, currencies := range [][]string{{}, {"USD_AUD"}, {"USD_AUD", "USD_EUR"}} {
+		t.Run(fmt.Sprintf("mocked for %q", currencies), func(t *testing.T) {
+			t.Parallel()
+			provider := newTestProvider(t, "", func(*http.Request) (standin.Reply, error) {
+				return standin.Reply{Status: http.StatusOK, Body: `{"USD_AUD":1.5,"USD_EUR":0.9}`}, nil
+			})
+			rates, err := provider.ConvertMany(currencies)
+			require.NoError(t, err, "ConvertMany must take up to two currencies without a key")
+			assert.Equal(t, map[string]float64{"USD_AUD": 1.5, "USD_EUR": 0.9}, rates, "ConvertMany should name each rate as the service does")
+		})
+	}
 
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()

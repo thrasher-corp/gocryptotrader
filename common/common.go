@@ -326,6 +326,9 @@ func urlErrorWithOrigin(err error) error {
 // InvalidURL is what URLOrigin returns for an address whose origin it cannot tell
 const InvalidURL = "invalid URL"
 
+// ErrInvalidURL says what an address needs for URLOrigin to tell its origin
+var ErrInvalidURL = errors.New("it must be a URL with a scheme and host; special characters such as /, ? and # in its user and password must be escaped, and so must any @ after its host")
+
 // URLOrigin returns the scheme and host of a URL, for logs, errors and replies that must not carry the credentials its
 // other parts can hold, and nothing for an empty address. It returns InvalidURL for one without a scheme and host, or
 // with an unescaped @ after its host, as an unescaped /, ? or # in a user or password ends the host early.
