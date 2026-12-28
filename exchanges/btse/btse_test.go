@@ -2,20 +2,25 @@ package btse
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
+	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common"
+	"github.com/thrasher-corp/gocryptotrader/common/crypto"
 	"github.com/thrasher-corp/gocryptotrader/common/key"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
@@ -25,6 +30,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/fundingrate"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/nonce"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
@@ -447,29 +453,116 @@ func TestCreateWalletAddressErrorHandling(t *testing.T) {
 	}
 }
 
-func newCreateWalletAddressTestExchange(t *testing.T, status int, response string) *Exchange {
+func newTestExchange(t *testing.T, handler http.HandlerFunc) *Exchange {
 	t.Helper()
-	server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, http.MethodPost, r.Method, "CreateWalletAddress should use POST")
-		assert.Equal(t, "/spot/api/v3.2/user/wallet/address", r.URL.Path, "CreateWalletAddress should use the wallet address endpoint")
-		w.WriteHeader(status)
-		_, err := fmt.Fprint(w, response)
-		assert.NoError(t, err, "writing the wallet address response should not error")
-	}))
-
+	server := httptest.NewTestServer(t, handler)
 	ex := new(Exchange)
 	require.NoError(t, testexch.Setup(ex), "Setup must not error")
+	t.Cleanup(func() { assert.NoError(t, ex.Shutdown(), "Shutdown should not error") })
 	ex.SkipAuthCheck = true
+	ex.SetCredentials(&accounts.Credentials{Key: "key", Secret: "secret"})
+	require.NoError(t, ex.DisableRateLimiter(), "DisableRateLimiter must not error")
 	require.NoError(t, ex.SetHTTPClient(server.Client()), "SetHTTPClient must not error")
 	require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestSpot.String(), server.URL), "SetRunningURL must not error")
 	return ex
 }
 
-func TestSendAuthenticatedHTTPRequestWithoutResult(t *testing.T) {
+func newCreateWalletAddressTestExchange(t *testing.T, status int, response string) *Exchange {
+	t.Helper()
+	return newTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, http.MethodPost, r.Method, "CreateWalletAddress should use POST")
+		assert.Equal(t, "/spot/api/v3.2/user/wallet/address", r.URL.Path, "CreateWalletAddress should use the wallet address endpoint")
+		w.WriteHeader(status)
+		_, err := fmt.Fprint(w, response)
+		assert.NoError(t, err, "writing the wallet address response should not error")
+	})
+}
+
+func TestSendAuthenticatedHTTPRequest(t *testing.T) {
 	t.Parallel()
-	ex := newCreateWalletAddressTestExchange(t, http.StatusOK, "")
-	err := ex.SendAuthenticatedHTTPRequest(t.Context(), exchange.RestSpot, http.MethodPost, btseWalletAddress, true, nil, map[string]any{"currency": "BTC"}, nil, queryFunc)
-	assert.NoError(t, err, "SendAuthenticatedHTTPRequest should accept a 200 without a body when no result is wanted")
+	for _, tc := range []struct {
+		method  string
+		values  url.Values
+		body    map[string]any
+		payload string
+	}{
+		{method: http.MethodGet, values: url.Values{"symbol": {"BTC-USD"}}},
+		{method: http.MethodPost, body: map[string]any{"currency": "BTC"}, payload: `{"currency":"BTC"}`},
+		{method: http.MethodDelete, values: url.Values{"orderID": {"1"}}},
+	} {
+		t.Run(tc.method+" signs its path, nonce and body", func(t *testing.T) {
+			t.Parallel()
+			ex := newTestExchange(t, func(_ http.ResponseWriter, r *http.Request) {
+				payload, err := io.ReadAll(r.Body)
+				assert.NoError(t, err, "ReadAll should not error")
+				assert.Equal(t, tc.payload, string(payload), "the body should be sent as JSON")
+				assert.Equal(t, tc.values.Encode(), r.URL.RawQuery, "the values should be sent as the query")
+				assert.Equal(t, "key", r.Header.Get("btse-api"), "the API key should be sent")
+				sign, err := crypto.GetHMAC(crypto.HashSHA512_384, []byte("/api/v3.2/user/wallet"+r.Header.Get("btse-nonce")+tc.payload), []byte("secret"))
+				assert.NoError(t, err, "GetHMAC should not error")
+				assert.Equal(t, hex.EncodeToString(sign), r.Header.Get("btse-sign"), "the signature should leave out the query")
+			})
+			err := ex.SendAuthenticatedHTTPRequest(t.Context(), exchange.RestSpot, tc.method, btseWallet, true, tc.values, tc.body, nil, queryFunc)
+			assert.NoError(t, err, "SendAuthenticatedHTTPRequest should not error")
+		})
+		t.Run(tc.method+" takes its nonce once the lock before it ends", func(t *testing.T) {
+			t.Parallel()
+			var lockEnds time.Time
+			ex := newTestExchange(t, func(_ http.ResponseWriter, r *http.Request) {
+				sent, err := strconv.ParseInt(r.Header.Get("btse-nonce"), 10, 64)
+				assert.NoError(t, err, "ParseInt should not error")
+				assert.GreaterOrEqual(t, sent, lockEnds.UnixMilli(), "the nonce should be taken after the lock")
+				assert.LessOrEqual(t, sent, time.Now().UnixMilli(), "the nonce should be the current time")
+			})
+			lockEnds = time.Now().Add(request.DefaultMutexLockTimeout)
+			ex.Requester.GetNonce(nonce.UnixNano)
+			err := ex.SendAuthenticatedHTTPRequest(t.Context(), exchange.RestSpot, tc.method, btseWallet, true, tc.values, tc.body, nil, queryFunc)
+			assert.NoError(t, err, "SendAuthenticatedHTTPRequest should not error")
+		})
+		t.Run(tc.method+" ends its lock once it is answered", func(t *testing.T) {
+			t.Parallel()
+			ex := newTestExchange(t, func(http.ResponseWriter, *http.Request) {})
+			var took time.Duration
+			for range 100 { // A stalled attempt may have met the lock's timer, so another follows
+				start := time.Now()
+				for range 2 {
+					err := ex.SendAuthenticatedHTTPRequest(t.Context(), exchange.RestSpot, tc.method, btseWallet, true, tc.values, tc.body, nil, queryFunc)
+					require.NoError(t, err, "SendAuthenticatedHTTPRequest must not error")
+				}
+				if took = time.Since(start); took < request.DefaultMutexLockTimeout {
+					break
+				}
+			}
+			assert.Less(t, took, request.DefaultMutexLockTimeout, "the first answer, not the lock's timer, should let the second request go")
+		})
+	}
+	t.Run("each attempt takes the lock", func(t *testing.T) {
+		t.Parallel()
+		var attempts atomic.Int32
+		ex := newTestExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+			if attempts.Add(1) == 1 {
+				w.WriteHeader(http.StatusTooManyRequests)
+			}
+		})
+		ex.Requester.GetNonce(func() int64 { return 1 })
+		err := ex.SendAuthenticatedHTTPRequest(t.Context(), exchange.RestSpot, http.MethodGet, btseWallet, true, nil, nil, nil, queryFunc)
+		assert.NoError(t, err, "SendAuthenticatedHTTPRequest should not error")
+		assert.EqualValues(t, 2, attempts.Load(), "SendAuthenticatedHTTPRequest should retry a 429")
+		assert.EqualValues(t, 4, ex.Requester.GetNonce(nonce.UnixNano), "both attempts should call GetNonce")
+	})
+	t.Run("without a result", func(t *testing.T) {
+		t.Parallel()
+		ex := newCreateWalletAddressTestExchange(t, http.StatusOK, "")
+		err := ex.SendAuthenticatedHTTPRequest(t.Context(), exchange.RestSpot, http.MethodPost, btseWalletAddress, true, nil, map[string]any{"currency": "BTC"}, nil, queryFunc)
+		assert.NoError(t, err, "SendAuthenticatedHTTPRequest should accept a 200 without a body when no result is wanted")
+	})
+	t.Run("live", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
+		var result []CurrencyBalance
+		err := e.SendAuthenticatedHTTPRequest(t.Context(), exchange.RestSpot, http.MethodGet, btseWallet, true, nil, nil, &result, queryFunc)
+		assert.NoError(t, err, "SendAuthenticatedHTTPRequest should not error")
+	})
 }
 
 func TestWalletAddressUnmarshalJSON(t *testing.T) {

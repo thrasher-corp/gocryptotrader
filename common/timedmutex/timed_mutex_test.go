@@ -1,6 +1,7 @@
 package timedmutex
 
 import (
+	"slices"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -82,10 +83,16 @@ func TestUnlockAtSameTimeAsTimeout(t *testing.T) {
 
 func TestJustWaitItOut(t *testing.T) {
 	t.Parallel()
-	synctest.Test(t, func(*testing.T) {
-		tm := NewTimedMutex(1 * time.Millisecond)
-		tm.LockForDuration()
-		synctest.Sleep(2 * time.Millisecond)
+	synctest.Test(t, func(t *testing.T) {
+		tm := NewTimedMutex(time.Millisecond)
+		for range 2 {
+			tm.LockForDuration()
+			synctest.Sleep(time.Millisecond - time.Nanosecond)
+			require.False(t, tm.primary.TryLock(), "the mutex must stay locked for its duration")
+			synctest.Sleep(time.Nanosecond)
+			require.True(t, tm.primary.TryLock(), "the mutex must unlock once its duration ends")
+			tm.primary.Unlock()
+		}
 	})
 }
 
@@ -96,6 +103,8 @@ func TestLockForDuration(t *testing.T) {
 		tm.LockForDuration()
 		assert.False(t, tm.primary.TryLock(), "LockForDuration should leave the mutex locked")
 		require.True(t, tm.UnlockHold(tm.Hold()), "UnlockHold must unlock the mutex")
+		require.True(t, tm.primary.TryLock(), "UnlockHold must leave the mutex unlocked")
+		tm.primary.Unlock()
 	}
 	tm.duration = time.Nanosecond
 	tm.LockForDuration()
@@ -118,10 +127,10 @@ func TestUnlockHold(t *testing.T) {
 		tm := NewTimedMutex(time.Nanosecond)
 		assert.False(t, tm.UnlockHold(tm.Hold()), "UnlockHold should do nothing before the first lock")
 		tm.LockForDuration()
-		first := tm.Hold()
+		tm.LockForDuration()
 		tm.duration = time.Minute
 		tm.LockForDuration()
-		assert.False(t, tm.UnlockHold(first), "UnlockHold should leave the mutex to a later lock")
+		assert.False(t, slices.ContainsFunc([]uint64{0, 1, 2, 4}, tm.UnlockHold), "UnlockHold should leave the mutex to the third lock")
 		assert.True(t, tm.UnlockHold(tm.Hold()), "UnlockHold should unlock the mutex for the lock that holds it")
 		assert.False(t, tm.UnlockHold(tm.Hold()), "UnlockHold should unlock the mutex once")
 		assert.True(t, tm.primary.TryLock(), "UnlockHold should leave the mutex unlocked")
@@ -131,7 +140,7 @@ func TestUnlockHold(t *testing.T) {
 		for range 2000 {
 			tm := NewTimedMutex(time.Minute)
 			go tm.LockForDuration()
-			assert.Eventually(t, func() bool { return tm.UnlockHold(tm.Hold()) }, 10*time.Second, time.Nanosecond, "UnlockHold should unlock the mutex once it is locked")
+			require.Eventually(t, func() bool { return tm.UnlockHold(tm.Hold()) }, 10*time.Second, time.Nanosecond, "UnlockHold must unlock the mutex once it is locked")
 		}
 	})
 }
