@@ -111,10 +111,6 @@ var exchangePairManagerCommand = &cli.Command{
 }
 
 func enableDisableExchangePair(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	asset := strings.ToLower(c.String(assetFlagName))
 	if !validAsset(asset) {
 		return errInvalidAsset
@@ -160,15 +156,10 @@ func enableDisableExchangePair(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 func getExchangePairs(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	asset := strings.ToLower(c.String(assetFlagName))
 	if !validAsset(asset) {
 		return errInvalidAsset
@@ -190,15 +181,10 @@ func getExchangePairs(c *cli.Context) error {
 	if err != nil {
 		return err
 	}
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 func enableDisableExchangeAsset(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	asset := strings.ToLower(c.String(assetFlagName))
 	if !validAsset(asset) {
 		return errInvalidAsset
@@ -221,15 +207,10 @@ func enableDisableExchangeAsset(c *cli.Context) error {
 	if err != nil {
 		return err
 	}
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 func enableDisableAllExchangePairs(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	conn, cancel, err := setupClient(c)
 	if err != nil {
 		return err
@@ -246,15 +227,10 @@ func enableDisableAllExchangePairs(c *cli.Context) error {
 	if err != nil {
 		return err
 	}
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 func updateExchangeSupportedPairs(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	conn, cancel, err := setupClient(c)
 	if err != nil {
 		return err
@@ -270,15 +246,10 @@ func updateExchangeSupportedPairs(c *cli.Context) error {
 	if err != nil {
 		return err
 	}
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 func getExchangeAssets(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	conn, cancel, err := setupClient(c)
 	if err != nil {
 		return err
@@ -294,6 +265,5 @@ func getExchangeAssets(c *cli.Context) error {
 	if err != nil {
 		return err
 	}
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }

@@ -3,16 +3,17 @@ package top2bottom2
 import (
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"time"
 
-	"github.com/thrasher-corp/gct-ta/indicators"
 	"github.com/thrasher-corp/gocryptotrader/backtester/common"
 	"github.com/thrasher-corp/gocryptotrader/backtester/data"
 	"github.com/thrasher-corp/gocryptotrader/backtester/eventhandlers/portfolio"
 	"github.com/thrasher-corp/gocryptotrader/backtester/eventhandlers/strategies/base"
 	"github.com/thrasher-corp/gocryptotrader/backtester/eventtypes/signal"
 	"github.com/thrasher-corp/gocryptotrader/backtester/funding"
+	gctkline "github.com/thrasher-corp/gocryptotrader/exchanges/kline"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/types/decimal"
 )
@@ -131,7 +132,11 @@ func (s *Strategy) OnSimultaneousSignals(d []data.Handler, f funding.IFundingTra
 		if err != nil {
 			return nil, err
 		}
-		mfi := indicators.MFI(backfilledHighData, backfilledLowData, backfilledCloseData, backfilledVolumeData, int(s.mfiPeriod.IntPart()))
+		ohlc := &gctkline.OHLC{High: backfilledHighData, Low: backfilledLowData, Close: backfilledCloseData, Volume: backfilledVolumeData}
+		mfi, err := ohlc.GetMoneyFlowIndex(s.mfiPeriod.IntPart())
+		if err != nil {
+			return nil, err
+		}
 		latestMFI := decimal.MustFromFloat(mfi[len(mfi)-1])
 		hasDataAtTime, err := d[i].HasDataAtTime(latest.GetTime())
 		if err != nil {
@@ -211,8 +216,8 @@ func (s *Strategy) SetCustomSettings(customSettings map[string]any) error {
 			s.mfiLow = decimal.MustFromFloat(mfiLow)
 		case mfiPeriodKey:
 			mfiPeriod, ok := v.(float64)
-			if !ok || mfiPeriod <= 0 {
-				return fmt.Errorf("%w provided mfi-period value could not be parsed: %v", base.ErrInvalidCustomSettings, v)
+			if !ok || math.IsNaN(mfiPeriod) || mfiPeriod < 2 || mfiPeriod > 100_000 {
+				return fmt.Errorf("%w provided mfi-period value must be a number from 2 to 100,000: %v", base.ErrInvalidCustomSettings, v)
 			}
 			s.mfiPeriod = decimal.MustFromFloat(mfiPeriod)
 		default:
