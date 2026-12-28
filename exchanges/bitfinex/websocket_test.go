@@ -401,6 +401,41 @@ func TestSetupWebsocket(t *testing.T) { //nolint:tparallel // Other tests sharin
 			assert.ErrorIsf(t, ex.setupWebsocket(exch), exchange.ErrEndpointPathNotFound, "setupWebsocket should report %s", tc.name)
 		})
 	}
+	t.Run("a public connection that cannot be dialled", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestExchange(t)
+		server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, "refused", http.StatusServiceUnavailable)
+		}))
+		// The exchange dials with its own dialler, which reaches a listener but not the in-memory network
+		server.Start()
+		ex.Features.Subscriptions = enabledFixtureSubscriptions(t, "ticker:tBTCUSD")
+		require.NoError(t, ex.Websocket.SetAllConnectionURLs("ws"+strings.TrimPrefix(server.URL, "http")), "SetAllConnectionURLs must not error")
+		ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+		t.Cleanup(func() { assert.NoError(t, ex.Websocket.Disable(), "Disable should not error") })
+		require.ErrorIs(t, ex.Websocket.Connect(t.Context()), gws.ErrBadHandshake, "Connect must fail when the public connection cannot be dialled")
+		assert.False(t, ex.wsAccountFailed.Load(), "a public connection that cannot be dialled should not hold the account connection back")
+	})
+	t.Run("a flush once authenticated websocket use is off", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		ex, _ := newWebsocketTestExchange(t, enabledFixtureSubscriptions(t, "ticker:tBTCUSD"))
+		conn, err := ex.Websocket.GetConnection(wsAccountConnection)
+		require.NoError(t, err, "GetConnection must not error")
+		// A caller can resubscribe the account channel without its qualified name, which leaves it stored without one
+		account := &subscription.Subscription{Channel: subscription.MyAccountChannel, Authenticated: true, Asset: asset.All}
+		require.NoError(t, ex.Websocket.ResubscribeFromConnection(t.Context(), conn, subscription.List{account}), "ResubscribeFromConnection must take the account channel without its qualified name")
+		stored := ex.Websocket.GetSubscription(account)
+		require.NotNil(t, stored, "ResubscribeFromConnection must store the account channel")
+		require.Empty(t, stored.QualifiedChannel, "ResubscribeFromConnection must store the account channel without its qualified name")
+		require.True(t, ex.wsLogin.open(), "ResubscribeFromConnection must leave the account connection logged in")
+		ex.Websocket.SetCanUseAuthenticatedEndpoints(false)
+		require.NoError(t, ex.Websocket.FlushChannels(t.Context()), "FlushChannels must not error once authenticated websocket use is off")
+		assert.False(t, ex.wsLogin.open(), "FlushChannels should leave no account connection logged in once authenticated websocket use is off")
+		subs := ex.Websocket.GetSubscriptions()
+		require.Len(t, subs, 1, "FlushChannels must forget the account channel alone")
+		assert.Equal(t, subscription.TickerChannel, subs[0].Channel, "FlushChannels should leave the public channel subscribed")
+	})
 	t.Run("books invalidated when the websocket shuts down", func(t *testing.T) {
 		t.Parallel()
 		ex, venue := newWebsocketTestExchange(t, enabledFixtureSubscriptions(t, "book:tBTCUSD:R0"))

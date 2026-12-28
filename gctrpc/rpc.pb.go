@@ -3228,6 +3228,7 @@ type OrderDetails struct {
 	Trades         []*TradeHistory        `protobuf:"bytes,17,rep,name=trades,proto3" json:"trades,omitempty"`
 	ContractAmount float64                `protobuf:"fixed64,18,opt,name=contract_amount,json=contractAmount,proto3" json:"contract_amount,omitempty"`
 	FeeCurrency    string                 `protobuf:"bytes,19,opt,name=fee_currency,json=feeCurrency,proto3" json:"fee_currency,omitempty"`
+	TriggerPrice   float64                `protobuf:"fixed64,23,opt,name=trigger_price,json=triggerPrice,proto3" json:"trigger_price,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
 }
@@ -3393,6 +3394,13 @@ func (x *OrderDetails) GetFeeCurrency() string {
 		return x.FeeCurrency
 	}
 	return ""
+}
+
+func (x *OrderDetails) GetTriggerPrice() float64 {
+	if x != nil {
+		return x.TriggerPrice
+	}
+	return 0
 }
 
 type TradeHistory struct {
@@ -14956,7 +14964,7 @@ const file_rpc_proto_rawDesc = "" +
 	"\finverse_rate\x18\x04 \x01(\x01R\vinverseRate\"V\n" +
 	"\x15GetForexRatesResponse\x12=\n" +
 	"\vforex_rates\x18\x01 \x03(\v2\x1c.gctrpc.ForexRatesConversionR\n" +
-	"forexRates\"\xd8\x04\n" +
+	"forexRates\"\xfd\x04\n" +
 	"\fOrderDetails\x12\x1a\n" +
 	"\bexchange\x18\x01 \x01(\tR\bexchange\x12\x0e\n" +
 	"\x02id\x18\x02 \x01(\tR\x02id\x12&\n" +
@@ -14982,7 +14990,8 @@ const file_rpc_proto_rawDesc = "" +
 	"\x04cost\x18\x10 \x01(\x01R\x04cost\x12,\n" +
 	"\x06trades\x18\x11 \x03(\v2\x14.gctrpc.TradeHistoryR\x06trades\x12'\n" +
 	"\x0fcontract_amount\x18\x12 \x01(\x01R\x0econtractAmount\x12!\n" +
-	"\ffee_currency\x18\x13 \x01(\tR\vfeeCurrency\"\x95\x02\n" +
+	"\ffee_currency\x18\x13 \x01(\tR\vfeeCurrency\x12#\n" +
+	"\rtrigger_price\x18\x17 \x01(\x01R\ftriggerPrice\"\x95\x02\n" +
 	"\fTradeHistory\x12?\n" +
 	"\rcreation_time\x18\n" +
 	" \x01(\v2\x1a.google.protobuf.TimestampR\fcreationTime\x12\x0e\n" +

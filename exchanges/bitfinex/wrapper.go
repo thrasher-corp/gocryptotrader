@@ -879,6 +879,9 @@ func placeOrderRequest(s *order.Submit) (*PlaceOrderRequest, error) {
 		// leverage of 1 is none
 		return nil, fmt.Errorf("%w: %v for a %s order, as Bitfinex takes leverage only with a derivative order", order.ErrSubmitLeverageNotSupported, s.Leverage, s.AssetType)
 	}
+	if !s.Side.IsLong() && !s.Side.IsShort() {
+		return nil, fmt.Errorf("%w: an order cannot both buy and sell", order.ErrSideIsInvalid)
+	}
 	if s.Side.IsShort() {
 		req.Amount = -s.Amount
 	}
@@ -1011,11 +1014,13 @@ func derivativeLeverage(leverage float64) (uint64, error) {
 // order's leverage, which Bitfinex needs to update it, so the order is looked up for each. A stop moves by its trigger
 // price, and a stop limit by its trigger price and its limit price, each when given; a stop has no price of its own, so
 // its price is neither sent nor reported, and a price given without a trigger price is refused. A trailing stop's stop
-// trails the market, so a price for it is refused. Bitfinex does not change an order's type, so another is refused. Nor
-// does it document that an update changes an order's client order ID, so any new one is refused, before the order is
-// looked up. An order's time in force is left as it is and reported as the order has it, as a modification carries no
-// expiry time and the order manager sets each one's time in force to what it holds for the order; UpdateOrder and
-// WebsocketUpdateOrder change an order's expiry and flags, such as post only
+// trails the market, so a price for it is refused. An amount given with the side opposite the order's is refused, even
+// unchanged, as Bitfinex signs an amount by its side; a side given with prices alone is ignored. Bitfinex does not
+// change an order's type, so another is refused. Nor does it document that an update changes an order's client order
+// ID, so any new one is refused, before the order is looked up. The response gives the order's own pair, asset, side,
+// type and time in force. The last is left as it is, as a modification carries no expiry time and the order manager sets
+// each one's time in force to what it holds for the order; UpdateOrder and WebsocketUpdateOrder change an order's expiry
+// and flags, such as post only
 func (e *Exchange) ModifyOrder(ctx context.Context, m *order.Modify) (*order.ModifyResponse, error) {
 	if err := m.Validate(); err != nil {
 		return nil, err
@@ -1047,6 +1052,9 @@ func (e *Exchange) ModifyOrder(ctx context.Context, m *order.Modify) (*order.Mod
 	}
 	if m.Type != order.UnknownType && m.Type != order.AnyType && m.Type != d.Type {
 		return nil, fmt.Errorf("%w: order %d is a %s order, not %s", errOrderTypeUnchangeable, id, d.Type, m.Type)
+	}
+	if m.Amount != 0 && m.Side.IsShort() != d.Side.IsShort() {
+		return nil, fmt.Errorf("%w: order %d is a %s order, not %s", order.ErrSideIsInvalid, id, d.Side, m.Side)
 	}
 	req := &UpdateOrderRequest{ID: id}
 	var remaining float64
@@ -1098,7 +1106,7 @@ func (e *Exchange) ModifyOrder(ctx context.Context, m *order.Modify) (*order.Mod
 	}
 	resp, err := m.DeriveModifyResponse()
 	if err == nil {
-		resp.Type, resp.TimeInForce = d.Type, d.TimeInForce
+		resp.Pair, resp.AssetType, resp.Side, resp.Type, resp.TimeInForce = d.Pair, d.AssetType, d.Side, d.Type, d.TimeInForce
 		// The websocket's order events carry what remains, and can reach the order store ahead of this reply
 		if req.Amount != 0 && !e.canUseWebsocket(ctx) {
 			resp.RemainingAmount = remaining
@@ -2279,9 +2287,9 @@ func (e *Exchange) SetLeverage(context.Context, asset.Item, currency.Pair, margi
 }
 
 // GetLeverage returns the leverage of the active position on a perpetual contract; Bitfinex takes leverage with each
-// order, so a contract has none without a position
+// order, so a contract has none without a position. A contract's only margin type is isolated, so it need not be given
 func (e *Exchange) GetLeverage(ctx context.Context, a asset.Item, p currency.Pair, marginType margin.Type, _ order.Side) (float64, error) {
-	if marginType != margin.Isolated {
+	if marginType != margin.Unset && marginType != margin.Isolated {
 		return 0, fmt.Errorf("%w: %s, as each derivative position holds its own collateral", margin.ErrMarginTypeUnsupported, marginType)
 	}
 	pos, err := e.derivativePosition(ctx, a, p)
@@ -2405,7 +2413,7 @@ func (e *Exchange) GetFuturesPositionOrders(ctx context.Context, r *futures.Posi
 }
 
 // ChangePositionMargin sets the collateral of the active position on a perpetual contract, which holds its own, as an
-// isolated margin position does
+// isolated margin position does. A contract has no other margin type, so it need not be given
 func (e *Exchange) ChangePositionMargin(ctx context.Context, r *margin.PositionChangeRequest) (*margin.PositionChangeResponse, error) {
 	if err := common.NilGuard(r); err != nil {
 		return nil, err
@@ -2413,7 +2421,7 @@ func (e *Exchange) ChangePositionMargin(ctx context.Context, r *margin.PositionC
 	if !isDerivativeAsset(r.Asset) {
 		return nil, fmt.Errorf("%w: %s", futures.ErrNotPerpetualFuture, r.Asset)
 	}
-	if r.MarginType != margin.Isolated {
+	if r.MarginType != margin.Unset && r.MarginType != margin.Isolated {
 		return nil, fmt.Errorf("%w: %s, as each derivative position holds its own collateral", margin.ErrMarginTypeUnsupported, r.MarginType)
 	}
 	if r.NewAllocatedMargin <= 0 {
@@ -2434,7 +2442,7 @@ func (e *Exchange) ChangePositionMargin(ctx context.Context, r *margin.PositionC
 		Exchange:        e.Name,
 		Pair:            r.Pair,
 		Asset:           r.Asset,
-		MarginType:      r.MarginType,
+		MarginType:      margin.Isolated,
 		AllocatedMargin: r.NewAllocatedMargin,
 	}, nil
 }

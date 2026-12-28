@@ -334,6 +334,7 @@ message OrderDetails {
   repeated TradeHistory trades = 17;
   double contract_amount = 18;
   string fee_currency = 19;
+  double trigger_price = 23;
 }
 
 message TradeHistory {
