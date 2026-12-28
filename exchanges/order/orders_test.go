@@ -332,19 +332,26 @@ func TestSubmitResponse_DeriveDetail(t *testing.T) {
 
 	id := uuid.NewV4()
 
-	s = &SubmitResponse{MarginType: margin.Isolated}
+	s = &SubmitResponse{}
 	deets, err := s.DeriveDetail(id)
 	require.NoError(t, err)
 	assert.Equal(t, id, deets.InternalOrderID)
-	assert.Equal(t, margin.Isolated, deets.MarginType, "DeriveDetail should set MarginType correctly")
 
-	for _, marginType := range []margin.Type{margin.Isolated, margin.Multi} {
-		t.Run(marginType.String()+" margin order", func(t *testing.T) {
+	for _, tc := range []struct {
+		assetType  asset.Item
+		marginType margin.Type
+	}{
+		{asset.Empty, margin.Isolated},
+		{asset.Margin, margin.Isolated},
+		{asset.Margin, margin.Multi},
+		{asset.USDTMarginedFutures, margin.Isolated},
+	} {
+		t.Run(fmt.Sprintf("%s order of asset %q", tc.marginType, tc.assetType), func(t *testing.T) {
 			t.Parallel()
-			deets, err := (&SubmitResponse{AssetType: asset.Margin, MarginType: marginType}).DeriveDetail(uuid.NewV4())
+			deets, err := (&SubmitResponse{AssetType: tc.assetType, MarginType: tc.marginType}).DeriveDetail(uuid.NewV4())
 			require.NoError(t, err, "DeriveDetail must not error")
-			assert.Equal(t, marginType, deets.MarginType, "DeriveDetail should set MarginType correctly")
-			assert.Equal(t, asset.Margin, deets.AssetType, "DeriveDetail should set AssetType correctly")
+			assert.Equal(t, tc.marginType, deets.MarginType, "DeriveDetail should set MarginType correctly")
+			assert.Equal(t, tc.assetType, deets.AssetType, "DeriveDetail should set AssetType correctly")
 		})
 	}
 }
@@ -1275,13 +1282,25 @@ func TestUpdateOrderFromDetail(t *testing.T) {
 		{"nothing said of the remainder of an order cancelled once partly filled", Detail{Amount: 5, ExecutedAmount: 2, Status: PartiallyFilledCancelled}, 3},
 		{"nothing said of an expired order's remainder", Detail{Amount: 5, ExecutedAmount: 2, Status: Expired}, 3},
 		{"nothing said of a closed order's remainder", Detail{Amount: 5, ExecutedAmount: 2, Status: Closed}, 3},
+		{"a closed order's whole amount executed", Detail{Amount: 5, ExecutedAmount: 5, Status: Closed}, 0},
+		{"a closed order's whole amount executed, with its contracts and trades", Detail{Amount: 5, ContractAmount: 500, ExecutedAmount: 5, Status: Closed, Trades: []TradeHistory{{TID: "1", Amount: 5}}}, 0},
+		{"a closed order's executed amount above its amount", Detail{Amount: 5, ExecutedAmount: 5.1, Status: Closed}, 0},
+		{"a closed order's executed amount just below its amount", Detail{Amount: 5, ExecutedAmount: 4.99999999, Status: Closed}, 3},
+		{"a closed order's amount raised above what it executed", Detail{Amount: 6, ExecutedAmount: 5, Status: Closed}, 3},
+		{"a closed order's amount lowered to what it executed", Detail{Amount: 0.5, ExecutedAmount: 0.5, Status: Closed}, 0},
+		{"a closed order with an amount remaining", Detail{Amount: 5, ExecutedAmount: 4, RemainingAmount: 1, Status: Closed}, 1},
+		{"nothing said of a closed order's amount, all of it executed", Detail{ExecutedAmount: 5, Status: Closed}, 0},
+		{"a closed status alone", Detail{Status: Closed}, 3},
+		{"a fill listed as an order of its own", Detail{Amount: 2, ExecutedAmount: 2}, 3},
 		{"no status nor remainder", Detail{ExecutedAmount: 5}, 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			stored := &Detail{OrderID: "1", Amount: 5, ExecutedAmount: 2, RemainingAmount: 3, Status: PartiallyFilled}
-			require.NoError(t, stored.UpdateOrderFromDetail(&tc.incoming), "UpdateOrderFromDetail must not error")
-			assert.Equal(t, tc.exp, stored.RemainingAmount, "UpdateOrderFromDetail should clear the remainder only of a filled order")
+			for _, status := range []Status{PartiallyFilled, Filled, Closed} {
+				stored := &Detail{OrderID: "1", Amount: 5, ExecutedAmount: 2, RemainingAmount: 3, Status: status}
+				require.NoErrorf(t, stored.UpdateOrderFromDetail(&tc.incoming), "UpdateOrderFromDetail must not error for an order stored as %s", status)
+				assert.Equalf(t, tc.exp, stored.RemainingAmount, "UpdateOrderFromDetail should clear the remainder only of an order with nothing left to execute, here one stored as %s", status)
+			}
 		})
 	}
 
@@ -1291,6 +1310,7 @@ func TestUpdateOrderFromDetail(t *testing.T) {
 		remaining float64
 	}{
 		{"a filled order's remainder alone", Filled, 0},
+		{"a closed status alone of an order already executed in full", Closed, 0},
 		{"a partly filled order's remainder alone", PartiallyFilled, 0.5},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1303,6 +1323,13 @@ func TestUpdateOrderFromDetail(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("a closed status of an order without an amount", func(t *testing.T) {
+		t.Parallel()
+		stored := &Detail{OrderID: "1", ExecutedAmount: 2, RemainingAmount: 3}
+		require.NoError(t, stored.UpdateOrderFromDetail(&Detail{Status: Closed}), "UpdateOrderFromDetail must not error")
+		assert.Equal(t, 3.0, stored.RemainingAmount, "UpdateOrderFromDetail should keep the remainder of an order whose amount isn't known")
+	})
 
 	for _, tc := range []struct {
 		name                  string
@@ -1411,6 +1438,28 @@ func TestClassificationError_Error(t *testing.T) {
 	require.Equal(t, "Exchange test: OrderID: 1337 classification error: test error", class.Error())
 	class.OrderID = ""
 	assert.Equal(t, "Exchange test: classification error: test error", class.Error())
+}
+
+func TestNoOrderID(t *testing.T) {
+	t.Parallel()
+	assert.ErrorIs(t, ErrCancelAllByOrderID, common.ErrFunctionNotSupported, "ErrCancelAllByOrderID should be an unsupported function")
+	for _, tc := range []struct {
+		name   string
+		cancel *Cancel
+		err    error
+	}{
+		{name: "nil request", err: ErrCancelOrderIsNil},
+		{name: "no order ID", cancel: &Cancel{AccountID: "1", ClientID: "1"}},
+		{name: "order ID", cancel: &Cancel{OrderID: "1"}, err: ErrCancelAllByOrderID},
+		{name: "client order ID", cancel: &Cancel{ClientOrderID: "1"}, err: ErrCancelAllByOrderID},
+		{name: "both order IDs", cancel: &Cancel{OrderID: "1", ClientOrderID: "1"}, err: ErrCancelAllByOrderID},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			err := tc.cancel.Validate(tc.cancel.NoOrderID())
+			assert.ErrorIs(t, err, tc.err, "Validate should return the expected error")
+		})
+	}
 }
 
 func TestValidationOnOrderTypes(t *testing.T) {

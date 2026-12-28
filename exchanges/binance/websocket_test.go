@@ -2733,10 +2733,7 @@ func TestManageSubs(t *testing.T) {
 
 func TestServesRESTVenue(t *testing.T) {
 	t.Parallel()
-	const (
-		testnetAPIURL = "wss://ws-api.testnet.binance.vision/ws-api/v3"
-		testnetHost   = "wss://fstream.binancefuture.com"
-	)
+	const testnetHost = "wss://fstream.binancefuture.com"
 	for _, tc := range []struct {
 		name, websocketURL, restURL string
 		exp                         bool
@@ -2755,7 +2752,7 @@ func TestServesRESTVenue(t *testing.T) {
 		{"third alternative host", binanceWebsocketAPIURL, "https://api3.binance.com", true},
 		{"fourth alternative host", binanceWebsocketAPIURL, "https://api4.binance.com", true},
 		{"spot testnet", binanceWebsocketAPIURL, "https://testnet.binance.vision", false},
-		{"spot testnet with its WebSocket API", testnetAPIURL, "https://testnet.binance.vision", true},
+		{"spot testnet with its WebSocket API", testnetWebsocketAPIURL, "https://testnet.binance.vision", true},
 		{"spot Demo Mode", binanceWebsocketAPIURL, "https://demo-api.binance.com", false},
 		{"USDⓈ-M testnet", fstreamHost, "https://demo-fapi.binance.com", false},
 		{"COIN-M testnet", dstreamHost, "https://demo-dapi.binance.com", false},
@@ -2775,7 +2772,28 @@ func TestServesRESTVenue(t *testing.T) {
 }
 
 func TestSetup(t *testing.T) {
+	t.Run("warns of each live endpoint it leaves unused", func(t *testing.T) {
+		// Not parallel: the logger captured is process-wide
+		logged := logtest.CaptureText(t, " doesn't connect to ")
+		require.NoError(t, testexch.SetupWithConfig(new(Exchange), func(c *config.Exchange) {
+			c.API.AuthenticatedWebsocketSupport = true
+			for _, rest := range []exchange.URL{exchange.RestSpotSupplementary, exchange.RestUSDTMargined, exchange.RestCoinMargined, exchange.RestOptions} {
+				c.API.Endpoints[rest.String()] = "https://testnet.binancefuture.com"
+			}
+		}), "SetupWithConfig must not error")
+		warning := func(a asset.Item, websocketSetting, restSetting string) []logtest.Line {
+			return exchangeWarning(fmt.Sprintf("Binance %s doesn't connect to %s, as that is the live venue's endpoint while %s isn't: set it to the same venue's", a, websocketSetting, restSetting))
+		}
+		assert.Equal(t, slices.Concat(
+			warning(asset.Margin, "WebsocketUSDTMarginedURL", "RestSpotSupplementaryURL"),
+			warning(asset.Spot, "WebsocketTradeURL", "RestSpotSupplementaryURL"),
+			warning(asset.USDTMarginedFutures, "WebsocketUSDTMarginedURL", "RestUSDTMarginedFuturesURL"),
+			warning(asset.CoinMarginedFutures, "WebsocketCoinMarginedURL", "RestCoinMarginedFuturesURL"),
+			warning(asset.Options, "WebsocketOptionsURL", "RestOptionsURL"),
+		), logged(), "Setup should warn of each live default it leaves unused")
+	})
 	t.Parallel()
+
 	t.Run("sets up the stream connections", func(t *testing.T) {
 		t.Parallel()
 		setup := func(t *testing.T, configure func(*testing.T, *config.Exchange)) *Exchange {
@@ -2977,17 +2995,14 @@ func TestSetup(t *testing.T) {
 		// The WebSocket API carries spot orders, so it goes to a configured WebsocketTradeURL, such as a testnet's, and a
 		// configuration saved before the endpoint existed keeps the production one, unless its spot orders go to another
 		// venue over REST. The stream connections apart from margin's are set up either way
-		const (
-			testnetAPIURL      = "wss://ws-api.testnet.binance.vision/ws-api/v3"
-			testnetSpotRESTURL = "https://testnet.binance.vision"
-		)
+		const testnetSpotRESTURL = "https://testnet.binance.vision"
 		for _, tc := range []struct {
 			name, configured, rest, exp string
 		}{
 			{"WebSocket API endpoint not configured", "", apiURL, binanceWebsocketAPIURL},
-			{"WebSocket API endpoint configured", testnetAPIURL, apiURL, testnetAPIURL},
+			{"WebSocket API endpoint configured", testnetWebsocketAPIURL, apiURL, testnetWebsocketAPIURL},
 			{"WebSocket API endpoint not configured for a testnet", "", testnetSpotRESTURL, ""},
-			{"WebSocket API endpoint configured for a testnet", testnetAPIURL, testnetSpotRESTURL, testnetAPIURL},
+			{"WebSocket API endpoint configured for a testnet", testnetWebsocketAPIURL, testnetSpotRESTURL, testnetWebsocketAPIURL},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
@@ -3648,29 +3663,6 @@ func TestSetup(t *testing.T) {
 		require.Len(t, got, 2, "the flush must unsubscribe the margin stream")
 		assert.Equal(t, DerivativesStreamRequest{Method: "UNSUBSCRIBE", Params: []any{testMarginListenKey}, ID: got[1].ID}, got[1], "the flush should unsubscribe the margin listen key")
 	})
-}
-
-// TestSetupWarnsOfLiveEndpoints tests that Setup names, for each live default it leaves unused, the setting to add and the
-// REST one it goes by
-func TestSetupWarnsOfLiveEndpoints(t *testing.T) {
-	// Not parallel: the logger captured is process-wide
-	logged := logtest.CaptureText(t, " doesn't connect to ")
-	require.NoError(t, testexch.SetupWithConfig(new(Exchange), func(c *config.Exchange) {
-		c.API.AuthenticatedWebsocketSupport = true
-		for _, rest := range []exchange.URL{exchange.RestSpotSupplementary, exchange.RestUSDTMargined, exchange.RestCoinMargined, exchange.RestOptions} {
-			c.API.Endpoints[rest.String()] = "https://testnet.binancefuture.com"
-		}
-	}), "SetupWithConfig must not error")
-	warning := func(a asset.Item, websocketSetting, restSetting string) []logtest.Line {
-		return exchangeWarning(fmt.Sprintf("Binance %s doesn't connect to %s, as that is the live venue's endpoint while %s isn't: set it to the same venue's", a, websocketSetting, restSetting))
-	}
-	assert.Equal(t, slices.Concat(
-		warning(asset.Margin, "WebsocketUSDTMarginedURL", "RestSpotSupplementaryURL"),
-		warning(asset.Spot, "WebsocketTradeURL", "RestSpotSupplementaryURL"),
-		warning(asset.USDTMarginedFutures, "WebsocketUSDTMarginedURL", "RestUSDTMarginedFuturesURL"),
-		warning(asset.CoinMarginedFutures, "WebsocketCoinMarginedURL", "RestCoinMarginedFuturesURL"),
-		warning(asset.Options, "WebsocketOptionsURL", "RestOptionsURL"),
-	), logged(), "Setup should warn of each live default it leaves unused")
 }
 
 // mockStreamHost is a stream host that refuses connections while it is down. It sends tickers to those subscribed to them

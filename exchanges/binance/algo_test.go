@@ -205,6 +205,11 @@ func TestFuturesTWAPOrder(t *testing.T) {
 	testRequestFields(t, exactRequest{"signed POST sapi.test/sapi/v1/algo/futures/newOrderTwap?duration=1000&quantity=0.12&reduceOnly=true&side=SELL&symbol=BTCUSDT", "{}"}, func(ctx context.Context, ex *Exchange) (any, error) {
 		return ex.FuturesTWAPOrder(ctx, &FuturesTWAPOrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideSell, Quantity: 0.12, Duration: 1000 * time.Second, ReduceOnly: true})
 	})
+	for seconds, d := range map[string]time.Duration{"300": 5 * time.Minute, "86400": 24 * time.Hour} {
+		testRequestFields(t, exactRequest{"signed POST sapi.test/sapi/v1/algo/futures/newOrderTwap?duration=" + seconds + "&quantity=0.12&side=SELL&symbol=BTCUSDT", "{}"}, func(ctx context.Context, ex *Exchange) (any, error) {
+			return ex.FuturesTWAPOrder(ctx, &FuturesTWAPOrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideSell, Quantity: 0.12, Duration: d})
+		})
+	}
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	arg.Duration = 1000 * time.Second
 	result, err := e.FuturesTWAPOrder(t.Context(), arg)
@@ -635,7 +640,7 @@ func TestGetAlgoSubOrders(t *testing.T) {
 	}
 }
 
-func TestSpotTWAPNewOrder(t *testing.T) { //nolint:tparallel // The duration cases share arg with the order placed after them
+func TestSpotTWAPNewOrder(t *testing.T) {
 	t.Parallel()
 	_, err := e.SpotTWAPNewOrder(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "SpotTWAPNewOrder must reject a nil request")
@@ -660,6 +665,11 @@ func TestSpotTWAPNewOrder(t *testing.T) { //nolint:tparallel // The duration cas
 		})
 	}
 
+	for seconds, d := range map[string]time.Duration{"300": 5 * time.Minute, "86400": 24 * time.Hour} {
+		testRequestFields(t, exactRequest{"signed POST sapi.test/sapi/v1/algo/spot/newOrderTwap?duration=" + seconds + "&quantity=0.12&side=SELL&symbol=BTCUSDT", "{}"}, func(ctx context.Context, ex *Exchange) (any, error) {
+			return ex.SpotTWAPNewOrder(ctx, &SpotTWAPOrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideSell, Quantity: 0.12, Duration: d})
+		})
+	}
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	arg.Duration = 24 * time.Hour
 	result, err := e.SpotTWAPNewOrder(t.Context(), arg)

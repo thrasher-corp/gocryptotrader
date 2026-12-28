@@ -368,6 +368,11 @@ func orderbookSnapshotLimit(a asset.Item) uint64 {
 
 // fetchOrderbookSnapshot returns the REST order book snapshot an asset's diff depth streams are synchronised with
 func (e *Exchange) fetchOrderbookSnapshot(ctx context.Context, p currency.Pair, a asset.Item) (*orderbook.Book, error) {
+	ctx, release, err := e.takeOrderbookTurn(ctx, a)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	if a != asset.Spot {
 		return e.fetchDerivativesOrderbookDepth(ctx, p, a, orderbookSnapshotLimit(a))
 	}

@@ -927,6 +927,9 @@ func (e *Exchange) newAlgoOrderParams(arg *USDTMarginedFuturesNewAlgoOrderReques
 	if arg.PriceMatch != "" && arg.Price != 0 {
 		return nil, errPriceMatchWithPrice
 	}
+	if arg.TimeInForce == TimeInForceGoodTillDate && arg.GoodTillDate.IsZero() {
+		return nil, errGoodTillDateRequired
+	}
 	if arg.ClosePosition && (arg.Quantity != 0 || arg.ReduceOnly) {
 		return nil, errClosePositionWithQuantity
 	}
@@ -1284,6 +1287,9 @@ func (e *Exchange) usdtMarginedFuturesNewOrderParams(arg *USDTMarginedFuturesNew
 	}
 	if arg.PriceMatch != "" && arg.Price != 0 {
 		return nil, errPriceMatchWithPrice
+	}
+	if arg.TimeInForce == TimeInForceGoodTillDate && arg.GoodTillDate.IsZero() {
+		return nil, errGoodTillDateRequired
 	}
 	symbol, err := e.FormatSymbol(arg.Symbol, asset.USDTMarginedFutures)
 	if err != nil {

@@ -2570,7 +2570,7 @@ func TestSubscribeUserData(t *testing.T) {
 	t.Parallel()
 	recorder := &streamRequestRecorder{}
 	ex := newDerivativesWsTestExchange(t, recorder)
-	// The cases share ex and the recorder, whose requests are checked in order after them, so they run in order
+	// The cases share ex and the recorder, of whose requests each checks its own, so they run in order
 	for _, tc := range []struct {
 		filter string
 		a      asset.Item
@@ -2580,6 +2580,7 @@ func TestSubscribeUserData(t *testing.T) {
 		{optionsPrivateFilter, asset.Options},
 	} {
 		t.Run(tc.a.String(), func(t *testing.T) {
+			before := len(recorder.recorded())
 			conn, err := ex.Websocket.GetConnection(tc.filter)
 			require.NoErrorf(t, err, "GetConnection must not error for %s", tc.filter)
 			subs := subscription.List{{Channel: userDataStreamChannel, Asset: tc.a, Authenticated: true}}
@@ -2587,16 +2588,12 @@ func TestSubscribeUserData(t *testing.T) {
 			assert.Equalf(t, subscription.SubscribedState, subs[0].State(), "%s user data should be subscribed", tc.a)
 			require.NoErrorf(t, ex.UnsubscribeUserData(t.Context(), conn, subs), "UnsubscribeUserData must not error for %s", tc.a)
 			assert.Equalf(t, subscription.UnsubscribedState, subs[0].State(), "%s user data should be unsubscribed", tc.a)
+			requests := recorder.recorded()[before:]
+			require.Len(t, requests, 2, "each subscribe and unsubscribe must send one request")
+			for i, method := range []string{"SUBSCRIBE", "UNSUBSCRIBE"} {
+				assert.Equal(t, DerivativesStreamRequest{Method: method, Params: []any{testListenKey}, ID: requests[i].ID}, requests[i], "user data requests should name the listen key as the stream")
+			}
 		})
-	}
-	requests := recorder.recorded()
-	require.Len(t, requests, 6, "each subscribe and unsubscribe must send one request")
-	for i := range requests {
-		exp := DerivativesStreamRequest{Method: "SUBSCRIBE", Params: []any{testListenKey}, ID: requests[i].ID}
-		if i%2 == 1 {
-			exp.Method = "UNSUBSCRIBE"
-		}
-		assert.Equal(t, exp, requests[i], "user data requests should name the listen key as the stream")
 	}
 
 	conn, err := ex.Websocket.GetConnection(usdtmPrivateFilter)
@@ -2664,6 +2661,23 @@ func TestSubscribeUserData(t *testing.T) {
 		assert.Eventually(t, func() bool { return !userDataRetrying(ex, p.a) }, 30*time.Second, time.Millisecond, "the retry should end once the stream is subscribed")
 		assert.Same(t, failed, ex.Websocket.GetSubscription(duplicate), "the failed subscription should stay registered")
 		assert.Equal(t, []string{"SUBSCRIBE"}, v.methods(), "the stream should be subscribed once")
+	})
+
+	t.Run("kept alive after its caller's context ends", func(t *testing.T) {
+		t.Parallel()
+		v := &userDataRetryVenue{}
+		ex, conn := newUserDataVenueConnection(t, v)
+		ex.userDataRetry.keepalive = 20 * time.Millisecond
+		// Without a configured account, the keepalives need the one in the context
+		ex.SetCredentials(&accounts.Credentials{})
+		s := &subscription.Subscription{Channel: userDataStreamChannel, Asset: asset.USDTMarginedFutures, Authenticated: true}
+		ctx, cancel := context.WithCancel(accounts.DeployCredentialsToContext(t.Context(), &accounts.Credentials{Key: "context-key", Secret: "context-secret"}))
+		require.NoError(t, ex.SubscribeUserData(ctx, conn, subscription.List{s}), "SubscribeUserData must not error")
+		cancel()
+		// A keepalive already on its way as the context ends can still arrive
+		sent := v.keepalives.Load()
+		assert.Eventually(t, func() bool { return v.keepalives.Load() > sent+1 }, 30*time.Second, time.Millisecond, "the listen key should be kept alive after the caller's context ends")
+		assert.Equal(t, []string{"context-key"}, v.sentAPIKeys(), "every listen key request should use the context's account")
 	})
 
 	t.Run("tried again after its caller's context ends", func(t *testing.T) {
@@ -5314,6 +5328,24 @@ func TestRenewUserDataStream(t *testing.T) {
 					assert.ErrorIs(t, err, errListenKeyExpired, "a failed attempt should relay its failure as the expiry's renewal's")
 				}
 			}
+		})
+	}
+
+	for _, p := range userDataRetryProducts {
+		t.Run("renewed on a retry on "+p.a.String(), func(t *testing.T) {
+			t.Parallel()
+			// Listen key request 1 subscribes the connection, 2 is the renewal, which is refused, and 3 the renewal's retry
+			v := &userDataRetryVenue{
+				refuseKey: func(n int32) bool { return n == 2 },
+				listenKey: func(n int32) string { return fmt.Sprintf("key%d", n) },
+			}
+			ex := newUserDataRetryExchange(t, p, v, time.Millisecond)
+			require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
+			conn, err := ex.Websocket.GetConnection(p.filter)
+			require.NoError(t, err, "GetConnection must not error")
+			ex.renewUserDataStream(t.Context(), conn, p.a, errTestRetryAttempt)
+			require.Eventually(t, func() bool { return len(v.recorder.recorded()) == 2 }, 30*time.Second, time.Millisecond, "the retry must subscribe the renewed stream")
+			assert.Equal(t, []any{"key3"}, v.recorder.recorded()[1].Params, "the retry should subscribe the listen key it was given")
 		})
 	}
 

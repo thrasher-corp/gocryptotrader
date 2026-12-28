@@ -1572,6 +1572,7 @@ func TestCheckSymbolOrPair(t *testing.T) {
 		err     error
 	}{
 		{"neither", currency.EMPTYPAIR, currency.EMPTYCODE, 0, errSymbolOrPairRequired},
+		{"order ID with neither", currency.EMPTYPAIR, currency.EMPTYCODE, 1, errSymbolOrPairRequired},
 		{"order ID with pair", currency.EMPTYPAIR, currency.NewCode("BTCUSD"), 1, errOrderIDRequiresSymbol},
 		{"order ID with symbol", symbol, currency.EMPTYCODE, 1, nil},
 		{"pair", currency.EMPTYPAIR, currency.NewCode("BTCUSD"), 0, nil},
@@ -1588,7 +1589,7 @@ func TestCoinMarginedFuturesTradeHistory(t *testing.T) {
 	_, err := e.CoinMarginedFuturesTradeHistory(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "CoinMarginedFuturesTradeHistory must reject a nil request")
 	_, err = e.CoinMarginedFuturesTradeHistory(t.Context(), &CoinMarginedFuturesAccountTradeListRequest{})
-	require.ErrorIs(t, err, errSymbolOrPairRequired, "CoinMarginedFuturesTradeHistory must require a symbol or a pair")
+	require.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "CoinMarginedFuturesTradeHistory must require a symbol or a pair")
 	ensureTradablePairs(t)
 	_, err = e.CoinMarginedFuturesTradeHistory(t.Context(), &CoinMarginedFuturesAccountTradeListRequest{Symbol: coinmTradablePair, Pair: currency.NewCode("BTCUSD")})
 	require.ErrorIs(t, err, errSymbolAndPairMutuallyExclusive, "CoinMarginedFuturesTradeHistory must reject a symbol and a pair together")
@@ -1686,6 +1687,8 @@ func TestGetAllCoinMarginedFuturesOrders(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetAllCoinMarginedFuturesOrders(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetAllCoinMarginedFuturesOrders must reject a nil request")
+	_, err = e.GetAllCoinMarginedFuturesOrders(t.Context(), &CoinMarginedFuturesAllOrdersRequest{})
+	require.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "GetAllCoinMarginedFuturesOrders must require a symbol or a pair")
 	_, err = e.GetAllCoinMarginedFuturesOrders(t.Context(), &CoinMarginedFuturesAllOrdersRequest{Pair: currency.NewCode("BTCUSD"), OrderID: 1})
 	require.ErrorIs(t, err, errOrderIDRequiresSymbol, "GetAllCoinMarginedFuturesOrders must reject an order ID with a pair")
 	ensureTradablePairs(t)
@@ -1820,17 +1823,21 @@ func TestFuturesOrderParams(t *testing.T) {
 	_, err = e.futuresOrderParams(&CoinMarginedFuturesNewOrderRequest{Symbol: symbol, Side: "BUY"})
 	require.ErrorIs(t, err, order.ErrTypeIsInvalid, "futuresOrderParams must reject an empty order type")
 
-	for flag, req := range map[string]*CoinMarginedFuturesNewOrderRequest{
-		"closePosition": {ClosePosition: true},
-		"priceProtect":  {PriceProtect: true},
-		"reduceOnly":    {ReduceOnly: true},
+	for param, req := range map[string]*CoinMarginedFuturesNewOrderRequest{
+		"activationPrice=0.5": {ActivationPrice: 0.5},
+		"callbackRate=0.5":    {CallbackRate: 0.5},
+		"closePosition=true":  {ClosePosition: true},
+		"priceProtect=true":   {PriceProtect: true},
+		"reduceOnly=true":     {ReduceOnly: true},
+		"stopPrice=0.5":       {StopPrice: 0.5},
 	} {
-		t.Run(flag+" alone", func(t *testing.T) {
+		t.Run(param+" alone", func(t *testing.T) {
 			t.Parallel()
 			req.Symbol, req.Side, req.OrderType = symbol, SideSell, "STOP_MARKET"
 			params, err := e.futuresOrderParams(req)
 			require.NoError(t, err, "futuresOrderParams must not error")
-			assert.Equal(t, url.Values{"symbol": {"BTCUSD_PERP"}, "side": {"SELL"}, "type": {"STOP_MARKET"}, flag: {"true"}}, params, "futuresOrderParams should send the flag in its own field")
+			name, value, _ := strings.Cut(param, "=")
+			assert.Equal(t, url.Values{"symbol": {"BTCUSD_PERP"}, "side": {"SELL"}, "type": {"STOP_MARKET"}, name: {value}}, params, "futuresOrderParams should send the parameter in its own field")
 		})
 	}
 	params, err := e.futuresOrderParams(&CoinMarginedFuturesNewOrderRequest{
@@ -2464,6 +2471,9 @@ func TestCoinMarginedFuturesChangeInitialLeverage(t *testing.T) {
 
 func TestCoinMarginedFuturesChangeMarginType(t *testing.T) {
 	t.Parallel()
+	testRequestFields(t, exactRequest{"signed POST dapi.test/dapi/v1/marginType?marginType=ISOLATED&symbol=BTCUSD_PERP", "{}"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.CoinMarginedFuturesChangeMarginType(ctx, testCoinMarginedFuturesPair, "ISOLATED")
+	})
 	_, err := e.CoinMarginedFuturesChangeMarginType(t.Context(), currency.EMPTYPAIR, "ISOLATED")
 	require.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "CoinMarginedFuturesChangeMarginType must reject an empty symbol")
 

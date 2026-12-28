@@ -70,11 +70,15 @@ func limitParallelTests() error {
 	return flag.Set("test.parallel", strconv.Itoa(limit))
 }
 
-// setTestnetURLs points the exchange's futures and spot supplementary REST URLs at Binance's testnets
+// testnetWebsocketAPIURL is the WebSocket API of Binance's spot testnet
+const testnetWebsocketAPIURL = "wss://ws-api.testnet.binance.vision/ws-api/v3"
+
+// setTestnetURLs points the exchange's futures, options and spot supplementary REST URLs at Binance's testnets
 func setTestnetURLs(ex *Exchange) error {
 	for k, v := range map[exchange.URL]string{
 		exchange.RestUSDTMargined:      "https://testnet.binancefuture.com",
 		exchange.RestCoinMargined:      "https://testnet.binancefuture.com",
+		exchange.RestOptions:           "https://testnet.binancefuture.com",
 		exchange.RestSpotSupplementary: "https://testnet.binance.vision",
 	} {
 		if err := ex.API.Endpoints.SetRunningURL(k.String(), v); err != nil {
@@ -1506,7 +1510,7 @@ func TestCancelAllOpenOrderOnSymbol(t *testing.T) {
 						Price:                      84000,
 						OriginalQuantity:           0.002,
 						Status:                     "CANCELED",
-						TimeInForce:                order.GoodTillCancel,
+						TimeInForce:                TimeInForceGoodTillCancel,
 						Type:                       "STOP_LOSS_LIMIT",
 						Side:                       "SELL",
 						SelfTradePreventionMode:    "EXPIRE_MAKER",
@@ -1529,7 +1533,7 @@ func TestCancelAllOpenOrderOnSymbol(t *testing.T) {
 						ExecutedQuantity:        0.0005,
 						CumulativeQuoteQuantity: 44,
 						Status:                  "CANCELED",
-						TimeInForce:             order.GoodTillCancel,
+						TimeInForce:             TimeInForceGoodTillCancel,
 						Type:                    "LIMIT_MAKER",
 						Side:                    "SELL",
 						SelfTradePreventionMode: "DECREMENT",
@@ -2040,6 +2044,9 @@ func TestCancelOneCancelsTheOtherOrder(t *testing.T) {
 	_, err = e.CancelOneCancelsTheOtherOrder(t.Context(), &CancelOrderListRequest{Symbol: currency.NewBTCUSDT()})
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "CancelOneCancelsTheOtherOrder must reject a request without an order list ID")
 
+	testRequestFields(t, exactRequest{"signed DELETE sapi.test/api/v3/orderList?listClientOrderId=list-1&symbol=BTCUSDT", "{}"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.CancelOneCancelsTheOtherOrder(ctx, &CancelOrderListRequest{Symbol: currency.NewBTCUSDT(), ListClientOrderID: "list-1"})
+	})
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CancelOneCancelsTheOtherOrder(t.Context(), &CancelOrderListRequest{
 		Symbol:            currency.NewPair(currency.LTC, currency.BTC),
@@ -2080,7 +2087,7 @@ func TestCancelOneCancelsTheOtherOrder(t *testing.T) {
 					Price:                      0.0009,
 					OriginalQuantity:           5,
 					Status:                     "CANCELED",
-					TimeInForce:                order.GoodTillCancel,
+					TimeInForce:                TimeInForceGoodTillCancel,
 					Type:                       "STOP_LOSS_LIMIT",
 					Side:                       "SELL",
 					SelfTradePreventionMode:    "EXPIRE_MAKER",
@@ -2103,7 +2110,7 @@ func TestCancelOneCancelsTheOtherOrder(t *testing.T) {
 					ExecutedQuantity:        1,
 					CumulativeQuoteQuantity: 0.0012,
 					Status:                  "CANCELED",
-					TimeInForce:             order.GoodTillCancel,
+					TimeInForce:             TimeInForceGoodTillCancel,
 					Type:                    "LIMIT_MAKER",
 					Side:                    "SELL",
 					SelfTradePreventionMode: "DECREMENT",
@@ -2485,6 +2492,12 @@ func TestCancelReplaceOutcome(t *testing.T) {
 	assert.ErrorIs(t, err, errAPIResponse, "cancelReplaceOutcome should return the error with its data")
 	assert.Equal(t, &CancelAndReplaceResponse{CancelResult: "FAILURE", NewOrderResult: "NOT_ATTEMPTED"}, got, "cancelReplaceOutcome should decode the outcome from the data")
 
+	refused, err := cancelReplaceOutcome[WebsocketCancelReplaceOrderResponse](nil, &APIError{Code: -2022, Message: "Order cancel-replace failed.", Data: json.RawMessage(`{"cancelResult":"FAILURE","newOrderResult":"NOT_ATTEMPTED","cancelResponse":{"code":-2011,"msg":"Unknown order sent."},"newOrderResponse":null}`)})
+	assert.ErrorIs(t, err, errAPIResponse, "cancelReplaceOutcome should return the WebSocket API's error with its data")
+	assert.Equal(t, &WebsocketCancelReplaceOrderResponse{
+		CancelResult: "FAILURE", NewOrderResult: "NOT_ATTEMPTED", CancelResponse: WebsocketCancelReplaceCancelResponse{Code: -2011, Message: "Unknown order sent."},
+	}, refused, "cancelReplaceOutcome should decode why the WebSocket API refused the cancellation")
+
 	got, err = cancelReplaceOutcome[CancelAndReplaceResponse](nil, &APIError{Code: -2022, Data: json.RawMessage(`[1]`)})
 	assert.ErrorIs(t, err, errAPIResponse, "cancelReplaceOutcome should return the API's error when the data does not decode")
 	assert.ErrorContains(t, err, "error decoding cancel-replace outcome", "cancelReplaceOutcome should report the data that does not decode")
@@ -2556,8 +2569,11 @@ func TestNewOneCancelsTheOtherOrderList(t *testing.T) {
 	require.ErrorIs(t, err, limits.ErrAmountBelowMin, "NewOneCancelsTheOtherOrderList must reject a zero quantity")
 	req.Quantity = 1
 	_, err = e.NewOneCancelsTheOtherOrderList(t.Context(), req)
+	require.ErrorIs(t, err, order.ErrTypeIsInvalid, "NewOneCancelsTheOtherOrderList must reject empty types")
+	req.Below.Type = "STOP_LOSS"
+	_, err = e.NewOneCancelsTheOtherOrderList(t.Context(), req)
 	require.ErrorIs(t, err, order.ErrTypeIsInvalid, "NewOneCancelsTheOtherOrderList must reject an empty above type")
-	req.Above.Type = "LIMIT_MAKER"
+	req.Above.Type, req.Below.Type = "LIMIT_MAKER", ""
 	_, err = e.NewOneCancelsTheOtherOrderList(t.Context(), req)
 	require.ErrorIs(t, err, order.ErrTypeIsInvalid, "NewOneCancelsTheOtherOrderList must reject an empty below type")
 
@@ -2566,6 +2582,13 @@ func TestNewOneCancelsTheOtherOrderList(t *testing.T) {
 			Symbol: currency.NewBTCUSDT(), Side: SideBuy, Quantity: 0.01,
 			Above: OneCancelsTheOtherOrderListLeg{Type: "STOP_LOSS", StopPrice: 80000, TrailingDeltaInBasisPoints: 100},
 			Below: OneCancelsTheOtherOrderListLeg{Type: "LIMIT_MAKER", PegPriceType: "PRIMARY_PEG", PegOffsetType: "PRICE_LEVEL", PegOffsetValue: 5},
+		})
+	})
+	testRequestFields(t, exactRequest{"signed POST sapi.test/api/v3/orderList/oco?abovePrice=90000&aboveStrategyId=1&aboveType=LIMIT_MAKER&belowStopPrice=80000&belowStrategyType=1000000&belowType=STOP_LOSS&quantity=0.01&side=SELL&symbol=BTCUSDT", "{}"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.NewOneCancelsTheOtherOrderList(ctx, &OneCancelsTheOtherOrderListRequest{
+			Symbol: currency.NewBTCUSDT(), Side: SideSell, Quantity: 0.01,
+			Above: OneCancelsTheOtherOrderListLeg{Type: "LIMIT_MAKER", Price: 90000, StrategyID: 1},
+			Below: OneCancelsTheOtherOrderListLeg{Type: "STOP_LOSS", StopPrice: 80000, StrategyType: 1000000},
 		})
 	})
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
@@ -2630,7 +2653,7 @@ func TestNewOneCancelsTheOtherOrderList(t *testing.T) {
 					Price:                      0.0009,
 					OriginalQuantity:           5,
 					Status:                     "NEW",
-					TimeInForce:                order.GoodTillCancel,
+					TimeInForce:                TimeInForceGoodTillCancel,
 					Type:                       "STOP_LOSS_LIMIT",
 					Side:                       "SELL",
 					WorkingTime:                -1,
@@ -2652,7 +2675,7 @@ func TestNewOneCancelsTheOtherOrderList(t *testing.T) {
 					Price:                   0.0012,
 					OriginalQuantity:        5,
 					Status:                  "NEW",
-					TimeInForce:             order.GoodTillCancel,
+					TimeInForce:             TimeInForceGoodTillCancel,
 					Type:                    "LIMIT_MAKER",
 					Side:                    "SELL",
 					WorkingTime:             1791284811009,
@@ -3265,7 +3288,7 @@ func TestAllOrders(t *testing.T) {
 				ExecutedQuantity:        0.01,
 				CumulativeQuoteQuantity: 860,
 				Status:                  "FILLED",
-				TimeInForce:             order.GoodTillCancel,
+				TimeInForce:             TimeInForceGoodTillCancel,
 				Type:                    "LIMIT",
 				Side:                    "BUY",
 				Time:                    types.Time(time.Unix(1744105000, 0)),
@@ -3289,7 +3312,7 @@ func TestAllOrders(t *testing.T) {
 				Price:                      84000,
 				OriginalQuantity:           0.01,
 				Status:                     "NEW",
-				TimeInForce:                order.GoodTillCancel,
+				TimeInForce:                TimeInForceGoodTillCancel,
 				Type:                       "STOP_LOSS_LIMIT",
 				Side:                       "SELL",
 				Time:                       types.Time(time.Unix(1744106000, 0)),
@@ -3310,7 +3333,7 @@ func TestAllOrders(t *testing.T) {
 				ExecutedQuantity:        0.004,
 				CumulativeQuoteQuantity: 344,
 				Status:                  "EXPIRED",
-				TimeInForce:             order.ImmediateOrCancel,
+				TimeInForce:             TimeInForceImmediateOrCancel,
 				Type:                    "LIMIT",
 				Side:                    "BUY",
 				Time:                    types.Time(time.Unix(1744107000, 0)),
@@ -3334,7 +3357,7 @@ func TestAllOrders(t *testing.T) {
 				OriginalQuoteOrderQuantity: 100,
 				CumulativeQuoteQuantity:    49.9775154,
 				Status:                     "EXPIRED",
-				TimeInForce:                order.GoodTillCancel,
+				TimeInForce:                TimeInForceGoodTillCancel,
 				Type:                       "MARKET",
 				Side:                       "BUY",
 				Time:                       types.Time(time.Unix(1744108000, 0)),
@@ -3457,7 +3480,7 @@ func TestOpenOrders(t *testing.T) {
 					Price:                      84000,
 					OriginalQuantity:           0.01,
 					Status:                     "NEW",
-					TimeInForce:                order.GoodTillCancel,
+					TimeInForce:                TimeInForceGoodTillCancel,
 					Type:                       "STOP_LOSS_LIMIT",
 					Side:                       "SELL",
 					Time:                       types.Time(time.Unix(1744106000, 0)),
@@ -3485,7 +3508,7 @@ func TestOpenOrders(t *testing.T) {
 					ExecutedQuantity:        0.001,
 					CumulativeQuoteQuantity: 2.7,
 					Status:                  "PARTIALLY_FILLED",
-					TimeInForce:             order.GoodTillCancel,
+					TimeInForce:             TimeInForceGoodTillCancel,
 					Type:                    "LIMIT",
 					Side:                    "BUY",
 					Time:                    types.Time(time.Unix(1744108000, 0)),
@@ -3516,7 +3539,7 @@ func TestOpenOrders(t *testing.T) {
 					Price:                      84000,
 					OriginalQuantity:           0.01,
 					Status:                     "NEW",
-					TimeInForce:                order.GoodTillCancel,
+					TimeInForce:                TimeInForceGoodTillCancel,
 					Type:                       "STOP_LOSS_LIMIT",
 					Side:                       "SELL",
 					Time:                       types.Time(time.Unix(1744106000, 0)),
@@ -3544,7 +3567,7 @@ func TestOpenOrders(t *testing.T) {
 					ExecutedQuantity:        0.001,
 					CumulativeQuoteQuantity: 86,
 					Status:                  "PARTIALLY_FILLED",
-					TimeInForce:             order.GoodTillCancel,
+					TimeInForce:             TimeInForceGoodTillCancel,
 					Type:                    "LIMIT",
 					Side:                    "BUY",
 					Time:                    types.Time(time.Unix(1744109000, 0)),
@@ -3644,7 +3667,7 @@ func TestOpenOrdersAtRate(t *testing.T) {
 
 	stopLoss := TradeOrderResponse{
 		Symbol: "BTCUSDT", OrderID: 2, OrderListID: -1, ClientOrderID: "myOrder2", Price: 84000, OriginalQuantity: 0.01,
-		Status: "NEW", TimeInForce: order.GoodTillCancel, Type: "STOP_LOSS_LIMIT", Side: SideSell,
+		Status: "NEW", TimeInForce: TimeInForceGoodTillCancel, Type: "STOP_LOSS_LIMIT", Side: SideSell,
 		Time: types.Time(time.Unix(1744106000, 0)), UpdateTime: types.Time(time.Unix(1744106000, 0)), WorkingTime: -1,
 		SelfTradePreventionMode: "EXPIRE_MAKER", IcebergQuantity: 0.002, StopPrice: 85000, StrategyID: 37463720,
 		StrategyType: 1000000, TrailingDeltaInBasisPoints: 200, TrailingTime: -1, PegPriceType: "MARKET_PEG",
@@ -3654,7 +3677,7 @@ func TestOpenOrdersAtRate(t *testing.T) {
 		return TradeOrderResponse{
 			Symbol: symbol, OrderID: orderID, OrderListID: -1, ClientOrderID: clientOrderID, Price: price, OriginalQuantity: 0.01,
 			ExecutedQuantity: 0.001, CumulativeQuoteQuantity: filledQuote, Status: "PARTIALLY_FILLED",
-			TimeInForce: order.GoodTillCancel, Type: OrderTypeLimit, Side: SideBuy, Time: types.Time(time.UnixMilli(at)),
+			TimeInForce: TimeInForceGoodTillCancel, Type: OrderTypeLimit, Side: SideBuy, Time: types.Time(time.UnixMilli(at)),
 			UpdateTime: types.Time(time.UnixMilli(at)), IsWorking: true, WorkingTime: at, SelfTradePreventionMode: "DECREMENT",
 			PreventedMatchID: 1, PreventedQuantity: 0.00058, UsedSOR: true, WorkingFloor: "SOR",
 		}
@@ -3715,7 +3738,7 @@ func TestQueryOrder(t *testing.T) { //nolint:tparallel // the cases share e, so 
 				OriginalQuoteOrderQuantity: 100,
 				CumulativeQuoteQuantity:    49.9775154,
 				Status:                     "EXPIRED",
-				TimeInForce:                order.GoodTillCancel,
+				TimeInForce:                TimeInForceGoodTillCancel,
 				Type:                       "MARKET",
 				Side:                       "BUY",
 				Time:                       types.Time(time.UnixMilli(1791284810512)),
@@ -3740,7 +3763,7 @@ func TestQueryOrder(t *testing.T) { //nolint:tparallel // the cases share e, so 
 				Price:                      84000,
 				OriginalQuantity:           0.01,
 				Status:                     "NEW",
-				TimeInForce:                order.GoodTillCancel,
+				TimeInForce:                TimeInForceGoodTillCancel,
 				Type:                       "STOP_LOSS_LIMIT",
 				Side:                       "SELL",
 				Time:                       types.Time(time.Unix(1744106000, 0)),
@@ -3769,7 +3792,7 @@ func TestQueryOrder(t *testing.T) { //nolint:tparallel // the cases share e, so 
 				ExecutedQuantity:        0.01,
 				CumulativeQuoteQuantity: 860,
 				Status:                  "FILLED",
-				TimeInForce:             order.ImmediateOrCancel,
+				TimeInForce:             TimeInForceImmediateOrCancel,
 				Type:                    "LIMIT",
 				Side:                    "BUY",
 				Time:                    types.Time(time.Unix(1744107000, 0)),
@@ -3896,7 +3919,7 @@ func TestQueryOrderAtRate(t *testing.T) {
 			require.NoError(t, err, "queryOrderAtRate must not error")
 			exp := &TradeOrderResponse{
 				Symbol: "BTCUSDT", OrderID: 41, OrderListID: -1, ClientOrderID: "gct-spot-limit", Price: 80000, OriginalQuantity: 0.001,
-				ExecutedQuantity: 0.0005, CumulativeQuoteQuantity: 39.995, Status: "PARTIALLY_FILLED", TimeInForce: order.GoodTillCancel,
+				ExecutedQuantity: 0.0005, CumulativeQuoteQuantity: 39.995, Status: "PARTIALLY_FILLED", TimeInForce: TimeInForceGoodTillCancel,
 				Type: OrderTypeLimit, Side: SideBuy, Time: types.Time(time.UnixMilli(1791284812000)), UpdateTime: types.Time(time.UnixMilli(1791284812500)),
 				IsWorking: true, WorkingTime: 1791284812000, SelfTradePreventionMode: "NONE",
 			}

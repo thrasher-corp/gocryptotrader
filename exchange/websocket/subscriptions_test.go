@@ -1480,11 +1480,7 @@ func TestFlushChannels(t *testing.T) {
 	t.Run("a full reconnection leaves out why an optional connection was refused", func(t *testing.T) {
 		t.Parallel()
 		synctest.Test(t, func(t *testing.T) {
-			var dials atomic.Int32
-			m, _, _ := newOptionalTestManager(t, &ConnectionSetup{MessageFilter: "optional", Optional: true, Connector: func(context.Context, Connection) error {
-				dials.Add(1)
-				return errDastardlyReason
-			}})
+			m, dials := newRefusedOptionalTestManager(t)
 			m.features.Unsubscribe = false
 			require.ErrorIs(t, m.Connect(t.Context()), errDastardlyReason, "Connect must return why the optional connection was not established")
 			require.NoError(t, m.FlushChannels(t.Context()), "FlushChannels must not error")

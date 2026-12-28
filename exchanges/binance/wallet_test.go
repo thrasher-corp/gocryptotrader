@@ -1144,6 +1144,9 @@ func TestWithdrawCrypto(t *testing.T) {
 	_, err = e.WithdrawCrypto(t.Context(), &WithdrawRequest{Coin: currency.USDT, WithdrawOrderID: "123435", Address: "address-here", AddressTag: "123213"})
 	require.ErrorIs(t, err, limits.ErrAmountBelowMin, "WithdrawCrypto must reject a zero amount")
 
+	testRequestFields(t, exactRequest{"signed POST sapi.test/sapi/v1/capital/withdraw/apply?address=address-here&amount=0.5&coin=USDT&network=BSC", "{}"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.WithdrawCrypto(ctx, &WithdrawRequest{Coin: currency.USDT, Network: "BSC", Address: "address-here", Amount: 0.5})
+	})
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	if mockTests && !e.HTTPRecording {
 		// A rejected withdrawal must return the API error rather than dereference the missing response
@@ -1180,6 +1183,9 @@ func TestWithdrawHistory(t *testing.T) {
 	_, err = e.WithdrawHistory(t.Context(), &WithdrawHistoryRequest{StartTime: endTime, EndTime: startTime})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "WithdrawHistory must reject a start after the end")
 
+	testRequestFields(t, exactRequest{"signed GET sapi.test/sapi/v1/capital/withdraw/history?idList=withdrawal-1", "[]"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.WithdrawHistory(ctx, &WithdrawHistoryRequest{IDList: []string{"withdrawal-1"}})
+	})
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	for _, tc := range []struct {
 		name string

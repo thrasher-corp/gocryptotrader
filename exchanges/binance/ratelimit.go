@@ -3,24 +3,30 @@ package binance
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net/http/httptrace"
+	"sync"
 	"time"
 
+	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"golang.org/x/time/rate"
 )
 
-// rateLimitPool is a Binance request budget. The endpoint limits drawing on a pool share its limiter, so their weights
-// count against one budget the way Binance counts them, unless Binance budgets the pool's endpoints separately
+// rateLimitPool is a Binance request budget, a local share of one, or a pacing limit for order books. The endpoint
+// limits drawing on a pool share its limiter, so their weights count against one budget the way Binance counts them,
+// unless Binance budgets the pool's endpoints separately
 type rateLimitPool uint8
 
 // Rate limit pools: the shared budgets of each host, then dedicated budgets for endpoints Binance limits apart from
 // their weight on a shared pool. A limiter queues requests in turn, so a request drawing on a host's IP pool waits
-// behind every market data request reserved before it, such as an order book synchronisation's snapshots. A host's
-// cancel pool is the share of its IP budget kept for order management that must not wait on market data:
+// behind every market data request reserved before it, of which the wrapper's order books reserve one at a time.
+// A host's cancel pool is the share of its IP budget kept for order management that must not wait on market data:
 // cancellations, the lookups of the order, algo order or order list an untyped cancellation or modification names, the
 // listing a cancellation of every symbol's orders starts with, and the position mode lookup of a Long or Short futures
 // order. A heartbeat pool is the share kept for the countdown cancel-all heartbeats and settings, as a heartbeat
-// arriving after its countdown has run out has Binance cancel every order it covers
+// arriving after its countdown has run out has Binance cancel every order it covers. An order book pool is no budget of
+// Binance's but the pace at which a host's order books reach its IP pool
 const (
 	spotIPPool rateLimitPool = iota
 	spotCancelPool
@@ -39,6 +45,9 @@ const (
 	optionsOrderPool
 	portfolioMarginIPPool
 	portfolioMarginOrderPool
+	spotOrderbookPool
+	derivativesOrderbookPool
+	optionsOrderbookPool
 
 	marginMaxLeveragePool
 	withdrawalHistoryPool
@@ -99,6 +108,10 @@ var poolBudgets = map[rateLimitPool]rateLimitBudget{
 	optionsOrderPool:               {time.Minute, 100}, // 30 per 10 seconds also applies, a looser sustained rate
 	portfolioMarginIPPool:          {time.Minute, 6000},
 	portfolioMarginOrderPool:       {time.Minute, 1200},
+	// As many as the host's IP pool takes, by the weight of their snapshots
+	spotOrderbookPool:        {time.Minute, 5400 / 50},
+	derivativesOrderbookPool: {time.Minute, 1800 / 20},
+	optionsOrderbookPool:     {time.Minute, 240 / 2},
 
 	marginMaxLeveragePool: {time.Minute, 1}, // POST /sapi/v1/margin/max-leverage
 	// GET /sapi/v1/capital/withdraw/history: its weight of 18000 counts against a UID budget of 180000 a second of its
@@ -571,6 +584,11 @@ const (
 	portfolioMarginGetUSDTMarginedPositionAutoDeleveragingQuantileEstimationRate
 	portfolioMarginAPIReferralRate
 
+	// Order books waiting for their turn on a host's IP pool
+	spotOrderbookQueueRate
+	derivativesOrderbookQueueRate
+	optionsOrderbookQueueRate
+
 	// Stream subscriptions and pings, which Binance limits per connection
 	wsConnectionMessageRate
 )
@@ -581,9 +599,10 @@ type endpointCost struct {
 	weight request.Weight
 }
 
-// endpointCosts holds the documented weight of every endpoint limit except wsConnectionMessageRate. An endpoint
-// documented with a weight of 0 costs 1, the least the limiter takes. Order placements on a host with an order budget
-// cost their order count on its order pool, which binds before their request weight does
+// endpointCosts holds the cost, in its pool's units, of every endpoint limit except wsConnectionMessageRate, including
+// 1 for an order book's turn. An endpoint documented with a weight of 0 costs 1, the least the limiter takes. Order
+// placements on a host with an order budget cost their order count on its order pool, which binds before their request
+// weight does
 var endpointCosts = map[request.EndpointLimit]endpointCost{
 	// Spot /api, REST and WebSocket API
 	spotDefaultRate:                    {spotIPPool, 1},
@@ -1004,6 +1023,11 @@ var endpointCosts = map[request.EndpointLimit]endpointCost{
 	portfolioMarginGetUSDTMarginedAccountTradeListRate:                           {portfolioMarginIPPool, 5},
 	portfolioMarginGetUSDTMarginedPositionAutoDeleveragingQuantileEstimationRate: {portfolioMarginIPPool, 5},
 	portfolioMarginAPIReferralRate:                                               {portfolioMarginIPPool, 100},
+
+	// Turns on a host's IP pool
+	spotOrderbookQueueRate:        {spotOrderbookPool, 1},
+	derivativesOrderbookQueueRate: {derivativesOrderbookPool, 1},
+	optionsOrderbookQueueRate:     {optionsOrderbookPool, 1},
 }
 
 // GetRateLimits returns Binance's endpoint limits, each with its limiter and weight
@@ -1049,6 +1073,35 @@ func (e *Exchange) sendOnShare(ctx context.Context, share, overflow request.Endp
 		return send(ctx, share)
 	}
 	return send(ctx, overflow)
+}
+
+// orderbookQueue lets the order book requests that draw on one IP pool reach it one at a time
+type orderbookQueue struct {
+	// limit paces the requests before their turn, and refuses one whose slot comes after its context's deadline
+	limit request.EndpointLimit
+	turn  chan struct{}
+}
+
+// takeOrderbookTurn waits for the order book requests before it to go out, so that one at a time queues on the asset's
+// IP pool and an order or account request waits behind that one, not behind every book a start or a reconnection asks
+// for. The turn passes on once a request sent with the returned context first asks for a connection, or when release is
+// called, so a retry queues without one
+func (e *Exchange) takeOrderbookTurn(ctx context.Context, a asset.Item) (turnCtx context.Context, release func(), err error) {
+	queue, ok := e.orderbookQueues[a]
+	if !ok || request.HasDelayNotAllowed(ctx) || e.Requester.GetRateLimiterDefinitions()[queue.limit] == nil {
+		// Books don't queue without the limit that paces them, and one that may not be delayed is left to its rate limit
+		return ctx, func() {}, nil
+	}
+	if err := e.Requester.InitiateRateLimit(ctx, queue.limit); err != nil {
+		return nil, nil, fmt.Errorf("error pacing %s order book requests: %w", a, err)
+	}
+	select {
+	case queue.turn <- struct{}{}:
+	case <-ctx.Done():
+		return nil, nil, fmt.Errorf("error waiting for other %s order book requests: %w", a, context.Cause(ctx))
+	}
+	release = sync.OnceFunc(func() { <-queue.turn })
+	return httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GetConn: func(string) { release() }}), release, nil
 }
 
 // spotOrderbookLimit returns the limit of an order book request for its depth; 0 requests the default of 100

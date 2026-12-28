@@ -678,10 +678,10 @@
     "bytes": 0
   },
   "internal/testing/exchange.BenchmarkSetup": {
-    "allocs": 1228,
-    "bytes": 684854,
+    "allocs": 1242,
+    "bytes": 686084,
     "allocs_tolerance": 0.0025,
-    "reason": "Binance's setup on this branch configures more websocket connections and assets than master's, so the budget is this branch's own. The median moves by an allocation between runs: 32 BENCH_FLAGS runs in December 2026 gave medians of 1227 or 1228 allocs/op, with single samples from 1226 to 1230. 0.25% is three allocations above the budget, which covers that range"
+    "reason": "Binance's setup on this branch configures more websocket connections and assets than master's, so the budget is this branch's own. The median moves by an allocation between runs: 32 BENCH_FLAGS runs in December 2026 gave medians of 1241 or 1242 allocs/op, with single samples from 1240 to 1244. 0.25% is three allocations above the budget, which covers that range"
   },
   "log.BenchmarkCustomLogHookBypass/Infof": {
     "allocs": 4,

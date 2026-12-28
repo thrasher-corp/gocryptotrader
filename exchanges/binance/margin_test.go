@@ -41,6 +41,9 @@ func TestAdjustCrossMarginMaxLeverage(t *testing.T) {
 
 func TestGetIsolatedMarginAccountInfo(t *testing.T) {
 	t.Parallel()
+	testRequestFields(t, exactRequest{"signed GET sapi.test/sapi/v1/margin/isolated/account?symbols=BTCUSDT", "{}"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.GetIsolatedMarginAccountInfo(ctx, currency.Pairs{currency.NewBTCUSDT()})
+	})
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetIsolatedMarginAccountInfo(t.Context(), currency.Pairs{currency.NewBTCUSDT()})
 	require.NoError(t, err, "GetIsolatedMarginAccountInfo must not error")
@@ -1373,6 +1376,9 @@ func TestCancelMarginAccountOrder(t *testing.T) {
 	testRequestFields(t, exactRequest{"signed DELETE sapi.test/sapi/v1/margin/order?newClientOrderId=cancel-1&orderId=678&origClientOrderId=order-1&symbol=BTCUSDT", "{}"}, func(ctx context.Context, ex *Exchange) (any, error) {
 		return ex.CancelMarginAccountOrder(ctx, &MarginOrderCancelRequest{Symbol: currency.NewBTCUSDT(), OrderID: 678, OriginalClientOrderID: "order-1", NewClientOrderID: "cancel-1"})
 	})
+	testRequestFields(t, exactRequest{"signed DELETE sapi.test/sapi/v1/margin/order?origClientOrderId=order-1&symbol=BTCUSDT", "{}"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.CancelMarginAccountOrder(ctx, &MarginOrderCancelRequest{Symbol: currency.NewBTCUSDT(), OriginalClientOrderID: "order-1"})
+	})
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.CancelMarginAccountOrder(t.Context(), &MarginOrderCancelRequest{Symbol: currency.NewBTCUSDT(), IsIsolated: true, OrderID: 12314234})
 	require.NoError(t, err, "CancelMarginAccountOrder must not error")
@@ -1411,10 +1417,10 @@ func TestNewMarginAccountOneCancelsTheOtherOrder(t *testing.T) {
 	req.Side = SideSell
 	_, err = e.NewMarginAccountOneCancelsTheOtherOrder(t.Context(), req)
 	require.ErrorIs(t, err, limits.ErrAmountBelowMin, "NewMarginAccountOneCancelsTheOtherOrder must reject a zero quantity")
-	req.Quantity = 0.001
+	req.Quantity, req.StopPrice = 0.001, 60000
 	_, err = e.NewMarginAccountOneCancelsTheOtherOrder(t.Context(), req)
 	require.ErrorIs(t, err, limits.ErrPriceBelowMin, "NewMarginAccountOneCancelsTheOtherOrder must reject a zero price")
-	req.Price = 70000
+	req.Price, req.StopPrice = 70000, 0
 	_, err = e.NewMarginAccountOneCancelsTheOtherOrder(t.Context(), req)
 	require.ErrorIs(t, err, limits.ErrPriceBelowMin, "NewMarginAccountOneCancelsTheOtherOrder must reject a zero stop price")
 	req.StopPrice = 60000
@@ -1427,6 +1433,11 @@ func TestNewMarginAccountOneCancelsTheOtherOrder(t *testing.T) {
 			Symbol: currency.NewBTCUSDT(), Side: SideSell, Quantity: 0.01, ListClientOrderID: "list-1", SideEffectType: SideEffectTypeMarginBuy, SelfTradePreventionMode: "EXPIRE_MAKER", AutoRepayAtCancel: new(bool),
 			LimitClientOrderID: "limit-1", Price: 70000, LimitIcebergQuantity: 0.001,
 			StopClientOrderID: "stop-1", StopPrice: 60000, StopLimitPrice: 59900, StopIcebergQuantity: 0.002, StopLimitTimeInForce: TimeInForceGoodTillCancel,
+		})
+	})
+	testRequestFields(t, exactRequest{"signed POST sapi.test/sapi/v1/margin/order/oco?limitClientOrderId=limit-1&limitIcebergQty=10&price=0.6&quantity=100&side=SELL&stopPrice=0.5&symbol=BTCUSDT", "{}"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.NewMarginAccountOneCancelsTheOtherOrder(ctx, &MarginOneCancelsTheOtherOrderRequest{
+			Symbol: currency.NewBTCUSDT(), Side: SideSell, Quantity: 100, LimitClientOrderID: "limit-1", Price: 0.6, LimitIcebergQuantity: 10, StopPrice: 0.5,
 		})
 	})
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)

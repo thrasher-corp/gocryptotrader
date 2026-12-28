@@ -767,7 +767,7 @@ func (p *PositionTracker) TrackNewOrder(d *order.Detail, isInitialOrder bool) er
 	}
 	if len(p.shortPositions) == 0 && len(p.longPositions) == 0 {
 		p.openingPrice = decimal.MustFromFloat(d.Price)
-		p.openingSize = decimal.MustFromFloat(d.Amount)
+		p.openingSize = decimal.MustFromFloat(positionAmount(d))
 		p.openingDate = d.Date
 	}
 
@@ -810,10 +810,10 @@ func (p *PositionTracker) TrackNewOrder(d *order.Detail, isInitialOrder bool) er
 	}
 	var shortSideAmount, longSideAmount decimal.Decimal
 	for i := range p.shortPositions {
-		shortSideAmount = shortSideAmount.Add(decimal.MustFromFloat(p.shortPositions[i].Amount))
+		shortSideAmount = shortSideAmount.Add(decimal.MustFromFloat(positionAmount(&p.shortPositions[i])))
 	}
 	for i := range p.longPositions {
-		longSideAmount = longSideAmount.Add(decimal.MustFromFloat(p.longPositions[i].Amount))
+		longSideAmount = longSideAmount.Add(decimal.MustFromFloat(positionAmount(&p.longPositions[i])))
 	}
 
 	if isInitialOrder {
@@ -824,7 +824,7 @@ func (p *PositionTracker) TrackNewOrder(d *order.Detail, isInitialOrder bool) er
 	var result *PNLResult
 	var price, amount, leverage decimal.Decimal
 	price = decimal.MustFromFloat(d.Price)
-	amount = decimal.MustFromFloat(d.Amount)
+	amount = decimal.MustFromFloat(positionAmount(d))
 	leverage = decimal.MustFromFloat(d.Leverage)
 	cal := &PNLCalculatorRequest{
 		Underlying:       p.underlying,
@@ -1104,4 +1104,18 @@ func checkOrderTrackable(d *order.Detail) error {
 		return fmt.Errorf("%w for %v %v %v order ID: %v unset", errTimeUnset, d.Exchange, d.AssetType, d.Pair, d.OrderID)
 	}
 	return nil
+}
+
+// positionAmount returns what an order adds to its position: its amount or, if it was cancelled, expired, rejected or
+// ended by self-trade prevention, what it executed. Its detail says how much that is with an executed amount, or with
+// its whole amount remaining where it executed nothing. One that says neither, as a submission's reply may not, adds
+// its amount
+func positionAmount(d *order.Detail) float64 {
+	switch d.Status {
+	case order.Cancelled, order.PartiallyCancelled, order.PartiallyFilledCancelled, order.Expired, order.Rejected, order.InsufficientBalance, order.MarketUnavailable, order.STP:
+		if d.ExecutedAmount != 0 || d.RemainingAmount == d.Amount {
+			return d.ExecutedAmount
+		}
+	}
+	return d.Amount
 }

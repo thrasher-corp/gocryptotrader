@@ -1244,10 +1244,10 @@ func TestUniversalTransferForMasterAccount(t *testing.T) {
 	t.Parallel()
 	_, err := e.UniversalTransferForMasterAccount(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "UniversalTransferForMasterAccount must reject a nil request")
-	req := &SubAccountUniversalTransferRequest{ClientTransactionID: "transaction-id"}
+	req := &SubAccountUniversalTransferRequest{ToAccountType: "SPOT", ClientTransactionID: "transaction-id"}
 	_, err = e.UniversalTransferForMasterAccount(t.Context(), req)
 	require.ErrorIs(t, err, errInvalidAccountType, "UniversalTransferForMasterAccount must reject an empty from account type")
-	req.FromAccountType = "ISOLATED_MARGIN"
+	req.FromAccountType, req.ToAccountType = "ISOLATED_MARGIN", ""
 	_, err = e.UniversalTransferForMasterAccount(t.Context(), req)
 	require.ErrorIs(t, err, errInvalidAccountType, "UniversalTransferForMasterAccount must reject an empty to account type")
 	req.ToAccountType = "SPOT"

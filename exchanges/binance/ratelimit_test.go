@@ -7,14 +7,22 @@ import (
 	"go/parser"
 	"go/token"
 	"net/http"
+	"net/http/httptrace"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common"
+	"github.com/thrasher-corp/gocryptotrader/currency"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"golang.org/x/time/rate"
 )
@@ -44,6 +52,9 @@ func TestPoolBudgets(t *testing.T) {
 		{"options order", optionsOrderPool, time.Minute, 100},
 		{"portfolio margin IP", portfolioMarginIPPool, time.Minute, 6000},
 		{"portfolio margin order", portfolioMarginOrderPool, time.Minute, 1200},
+		{"spot order books", spotOrderbookPool, time.Minute, 108},
+		{"derivatives order books", derivativesOrderbookPool, time.Minute, 90},
+		{"options order books", optionsOrderbookPool, time.Minute, 120},
 		{"margin max leverage", marginMaxLeveragePool, time.Minute, 1},
 		{"withdrawal history", withdrawalHistoryPool, time.Second, 10},
 		{"sub-account futures transfer", subAccountFuturesTransferPool, time.Minute, 2000},
@@ -91,6 +102,22 @@ func TestPoolBudgets(t *testing.T) {
 				shared += poolBudgets[pool].limit
 			}
 			assert.Equalf(t, tc.limit, shared, "pools %v should share their host's IP limit", tc.pools)
+		})
+	}
+	// Order books queue at the pace that the host's IP pool lets them out
+	for _, tc := range []struct {
+		name            string
+		queue, snapshot request.EndpointLimit
+	}{
+		{"spot order book pace", spotOrderbookQueueRate, spotOrderbookLimit(orderbookSnapshotLimit(asset.Spot))},
+		{"USDⓈ-M order book pace", derivativesOrderbookQueueRate, usdtMarginedFuturesOrderbookLimit(orderbookSnapshotLimit(asset.USDTMarginedFutures))},
+		{"COIN-M order book pace", derivativesOrderbookQueueRate, coinMarginedFuturesOrderbookLimit(orderbookSnapshotLimit(asset.CoinMarginedFutures))},
+		{"options order book pace", optionsOrderbookQueueRate, optionsOrderbookLimit(orderbookSnapshotLimit(asset.Options))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			queue, snapshot := endpointCosts[tc.queue], endpointCosts[tc.snapshot]
+			assert.Equal(t, poolBudgets[snapshot.pool].limit, poolBudgets[queue.pool].limit*int(snapshot.weight), "a minute of queued order books should use up the IP pool")
 		})
 	}
 	exp := map[rateLimitPool]int{
@@ -522,6 +549,9 @@ func TestEndpointCosts(t *testing.T) { //nolint:tparallel // Each case marks see
 		{portfolioMarginGetUSDTMarginedAccountTradeListRate, portfolioMarginIPPool, 5, "GET /papi/v1/um/userTrades"},
 		{portfolioMarginGetUSDTMarginedPositionAutoDeleveragingQuantileEstimationRate, portfolioMarginIPPool, 5, "GET /papi/v1/um/adlQuantile"},
 		{portfolioMarginAPIReferralRate, portfolioMarginIPPool, 100, "the OMS Toolkit /papi/v1/apiReferral endpoints"},
+		{spotOrderbookQueueRate, spotOrderbookPool, 1, "a turn for GET /api/v3/depth limit 1000"},
+		{derivativesOrderbookQueueRate, derivativesOrderbookPool, 1, "a turn for GET /fapi/v1/depth and /dapi/v1/depth limit 1000"},
+		{optionsOrderbookQueueRate, optionsOrderbookPool, 1, "a turn for GET /eapi/v1/depth limit 50"},
 	}
 	seen := make(common.Seen[request.EndpointLimit], len(rows))
 	// Each case marks its endpoint limit in seen for the rows after it, so they run in order
@@ -613,6 +643,9 @@ func TestRateLimitPoolPerEndpoint(t *testing.T) {
 		{"options order", optionsOrderPool, false},
 		{"portfolio margin IP", portfolioMarginIPPool, false},
 		{"portfolio margin order", portfolioMarginOrderPool, false},
+		{"spot order books", spotOrderbookPool, false},
+		{"derivatives order books", derivativesOrderbookPool, false},
+		{"options order books", optionsOrderbookPool, false},
 		{"margin max leverage", marginMaxLeveragePool, false},
 		{"withdrawal history", withdrawalHistoryPool, false},
 		{"sub-account futures transfer", subAccountFuturesTransferPool, false},
@@ -672,6 +705,9 @@ func TestNewPoolLimiter(t *testing.T) {
 		{"options order", optionsOrderPool, 100.0 / 60, 1},
 		{"portfolio margin IP", portfolioMarginIPPool, 6000.0 / 60, 1},
 		{"portfolio margin order", portfolioMarginOrderPool, 1200.0 / 60, 1},
+		{"spot order books", spotOrderbookPool, 108.0 / 60, 1},
+		{"derivatives order books", derivativesOrderbookPool, 90.0 / 60, 1},
+		{"options order books", optionsOrderbookPool, 120.0 / 60, 1},
 		{"margin max leverage", marginMaxLeveragePool, 1.0 / 60, 1},
 		{"withdrawal history", withdrawalHistoryPool, 10.0 / 1, 1},
 		{"sub-account futures transfer", subAccountFuturesTransferPool, 2000.0 / 60, 1},
@@ -935,6 +971,148 @@ func TestSendOnShare(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestTakeOrderbookTurn(t *testing.T) {
+	t.Parallel()
+	for a, tc := range map[asset.Item]struct {
+		booked []asset.Item
+		pace   time.Duration
+	}{
+		asset.Spot:                {booked: []asset.Item{asset.Spot, asset.Margin}, pace: time.Minute / 108},
+		asset.USDTMarginedFutures: {booked: []asset.Item{asset.USDTMarginedFutures, asset.CoinMarginedFutures}, pace: time.Minute / 90},
+		asset.CoinMarginedFutures: {booked: []asset.Item{asset.CoinMarginedFutures, asset.USDTMarginedFutures}, pace: time.Minute / 90},
+		asset.Options:             {booked: []asset.Item{asset.Options}, pace: time.Minute / 120},
+	} {
+		t.Run(a.String()+" orders listed while books are fetched", func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				var replyDelay atomic.Int64
+				ex := newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+					reply := "[]"
+					if strings.HasSuffix(r.URL.Path, "/depth") {
+						time.Sleep(time.Duration(replyDelay.Load()))
+						reply = `{"lastUpdateId":1,"T":1589436922959,"bids":[["1","1"]],"asks":[["2","1"]]}`
+					}
+					_, err := w.Write([]byte(reply))
+					assert.NoError(t, err, "Write should not error")
+				})
+				require.NoError(t, ex.EnableRateLimiter(), "EnableRateLimiter must not error")
+				var fetches []func(context.Context) error
+				for _, item := range tc.booked {
+					pairs, err := ex.GetEnabledPairs(item)
+					require.NoError(t, err, "GetEnabledPairs must not error")
+					fetches = append(fetches, func(ctx context.Context) error {
+						_, err := ex.UpdateOrderbook(ctx, pairs[0], item)
+						return err
+					})
+					if item != asset.Margin {
+						fetches = append(fetches, func(ctx context.Context) error {
+							_, err := ex.fetchOrderbookSnapshot(ctx, pairs[0], item)
+							return err
+						})
+					}
+				}
+				for _, fetch := range fetches {
+					ctx, cancel := context.WithTimeout(t.Context(), time.Millisecond)
+					assert.ErrorIs(t, fetch(ctx), context.DeadlineExceeded, "a book the limit can't let out in time should error")
+					cancel()
+					time.Sleep(time.Second) // so that the next one takes its turn at once
+				}
+				var books sync.WaitGroup
+				loadBooks := func(rounds int, fetches ...func(context.Context) error) {
+					for range rounds {
+						for _, fetch := range fetches {
+							books.Go(func() { assert.NoError(t, fetch(t.Context()), "the book should load") })
+							synctest.Wait() // so that the books queue in this order
+						}
+					}
+				}
+				queued := time.Duration(10*len(fetches)) * tc.pace
+
+				replyDelay.Store(int64(10 * time.Second))
+				start := time.Now()
+				loadBooks(10, fetches...)
+				ctx, cancel := context.WithTimeout(t.Context(), queued-tc.pace)
+				defer cancel()
+				for _, fetch := range fetches {
+					err := fetch(ctx)
+					assert.ErrorIs(t, err, context.DeadlineExceeded, "a book whose turn comes after its deadline should error")
+					assert.ErrorContains(t, err, "order book requests", "the error should say what the book waited for")
+				}
+				assert.Zero(t, time.Since(start), "a book whose turn comes after its deadline should be refused at once")
+				books.Wait()
+				assert.LessOrEqual(t, time.Since(start), queued+10*time.Second, "books should load at the pool's pace, whatever their replies take")
+
+				replyDelay.Store(0)
+				pairs, err := ex.GetEnabledPairs(a)
+				require.NoError(t, err, "GetEnabledPairs must not error")
+				listOrders := func(pairs ...currency.Pair) time.Duration {
+					start := time.Now()
+					_, err := ex.GetActiveOrders(t.Context(), &order.MultiOrderRequest{AssetType: a, Pairs: pairs, Side: order.AnySide, Type: order.Limit})
+					assert.NoError(t, err, "GetActiveOrders should not error")
+					return time.Since(start)
+				}
+				// Each fetch on its own as well, as one that keeps its turn would hide another that doesn't
+				for _, queue := range append(slices.Collect(slices.Chunk(fetches, 1)), fetches) {
+					loadBooks(4, queue...)
+					assert.Less(t, listOrders(pairs[0]), time.Second, "GetActiveOrders should wait behind one book")
+					listOrders() // which puts the pool behind the books' pace, so that more than one is due by its end
+					assert.Less(t, listOrders(pairs[0]), time.Second, "GetActiveOrders should wait behind one book when more are due")
+					books.Wait()
+				}
+			})
+		})
+	}
+	t.Run("without Setup", func(t *testing.T) {
+		t.Parallel()
+		ex := new(Exchange)
+		_, release, err := ex.takeOrderbookTurn(t.Context(), asset.Spot)
+		require.NoError(t, err, "takeOrderbookTurn must not error before SetDefaults")
+		release()
+		ex.SetDefaults()
+		for _, a := range []asset.Item{asset.Spot, asset.Margin, asset.USDTMarginedFutures, asset.CoinMarginedFutures, asset.Options} {
+			assert.NotNilf(t, ex.orderbookQueues[a].turn, "SetDefaults should give %s books a queue", a)
+		}
+	})
+	for name, limits := range map[string]request.RateLimitDefinitions{"no limits": nil, "other limits": {spotOrderbookDepth100Rate: request.NewWeightedRateLimitByDuration(time.Second)}} {
+		t.Run("a requester with "+name, func(t *testing.T) {
+			t.Parallel()
+			ex := newTradingTestExchange(t, http.NotFound)
+			var err error
+			ex.Requester, err = request.New(t.Name(), new(http.Client), request.WithLimiter(limits))
+			require.NoError(t, err, "request.New must not error")
+			_, _, err = ex.takeOrderbookTurn(t.Context(), asset.Spot)
+			require.NoError(t, err, "takeOrderbookTurn must not error without the limit that paces books")
+			assert.Empty(t, ex.orderbookQueues[asset.Spot].turn, "takeOrderbookTurn should hold no turn without the limit that paces books")
+		})
+	}
+	t.Run("while every pool's turn is held", func(t *testing.T) {
+		t.Parallel()
+		// A wait that ignores its context deadlocks the bubble instead of hanging the test
+		synctest.Test(t, func(t *testing.T) {
+			ex := newTradingTestExchange(t, http.NotFound)
+			var release func()
+			for _, a := range []asset.Item{asset.USDTMarginedFutures, asset.Options, asset.Spot} {
+				var err error
+				_, release, err = ex.takeOrderbookTurn(t.Context(), a)
+				require.NoErrorf(t, err, "takeOrderbookTurn must not error for %s while only other pools' turns are held", a)
+			}
+			_, _, err := ex.takeOrderbookTurn(request.WithDelayNotAllowed(t.Context()), asset.Spot)
+			require.NoError(t, err, "takeOrderbookTurn must not hold up a book that may not be delayed")
+			ctx, cancel := context.WithCancelCause(t.Context())
+			cancel(errAPIResponse)
+			_, _, err = ex.takeOrderbookTurn(ctx, asset.Spot)
+			require.ErrorIs(t, err, errAPIResponse, "takeOrderbookTurn must return the cause when its context ends first")
+			assert.ErrorContains(t, err, "error waiting for other spot order book requests", "the error should say what the book waited for")
+			release()
+			assert.Empty(t, ex.orderbookQueues[asset.Spot].turn, "release should pass the turn on")
+			ctx, _, err = ex.takeOrderbookTurn(t.Context(), asset.Spot)
+			require.NoError(t, err, "takeOrderbookTurn must not error once the turn has passed on")
+			httptrace.ContextClientTrace(ctx).GetConn("")
+			assert.Empty(t, ex.orderbookQueues[asset.Spot].turn, "a request should pass the turn on before it has a connection")
+		})
+	})
 }
 
 // requestDelay reserves an endpoint's weight at now, one unit at a time as the request package does, and returns how

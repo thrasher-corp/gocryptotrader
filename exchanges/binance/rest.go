@@ -32,6 +32,8 @@ type Exchange struct {
 	positionModes positionModeCache
 	// orderbookSync synchronises every asset's websocket diff depth with REST snapshots
 	orderbookSync *orderbookmanager.UpdateManager
+	// orderbookQueues lets one order book request at a time wait for its rate limit on an asset's IP pool
+	orderbookQueues map[asset.Item]orderbookQueue
 	// balanceOrder orders the REST replies and stream events that set the stored balances
 	balanceOrder balanceOrder
 	// wsAPI is the WebSocket API connection requests are sent on

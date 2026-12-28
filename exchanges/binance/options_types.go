@@ -333,7 +333,7 @@ type OptionsAccountTradeItemResponse struct {
 	Time           types.Time    `json:"time"`
 	PriceScale     uint64        `json:"priceScale"`
 	QuantityScale  uint64        `json:"quantityScale"`
-	OptionSide     string        `json:"optionSide"`
+	OptionSide     OptionType    `json:"optionSide"`
 	QuoteAsset     currency.Code `json:"quoteAsset"`
 }
 
@@ -371,7 +371,7 @@ type OptionsOrder struct {
 	PriceScale       uint64       `json:"priceScale"`
 	QuantityScale    uint64       `json:"quantityScale"`
 	// OptionSide is CALL or PUT
-	OptionSide            string        `json:"optionSide"`
+	OptionSide            OptionType    `json:"optionSide"`
 	QuoteAsset            currency.Code `json:"quoteAsset"`
 	MarketMakerProtection bool          `json:"mmp"`
 }
@@ -429,7 +429,7 @@ type OptionPositionResponse struct {
 	ExpiryDate    types.Time    `json:"expiryDate"`
 	PriceScale    uint64        `json:"priceScale"`
 	QuantityScale uint64        `json:"quantityScale"`
-	OptionSide    string        `json:"optionSide"`
+	OptionSide    OptionType    `json:"optionSide"`
 	QuoteAsset    currency.Code `json:"quoteAsset"`
 	Time          types.Time    `json:"time"`
 	// BidQuantity and AskQuantity are the open buy and sell order quantities
@@ -490,7 +490,7 @@ type UserOptionsExerciseRecordResponse struct {
 	CreateDate    types.Time    `json:"createDate"`
 	PriceScale    uint64        `json:"priceScale"`
 	QuantityScale uint64        `json:"quantityScale"`
-	OptionSide    string        `json:"optionSide"`
+	OptionSide    OptionType    `json:"optionSide"`
 	PositionSide  PositionSide  `json:"positionSide"`
 	QuoteAsset    currency.Code `json:"quoteAsset"`
 }

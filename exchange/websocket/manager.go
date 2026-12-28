@@ -1010,7 +1010,8 @@ func (m *Manager) connectOptional(ctx context.Context, optional *common.ErrorCol
 			continue
 		}
 		m.releaseLostOptional(ctx, ws)
-		if m.lacksAuthentication(ws) || ws.readers.Load() != 0 {
+		// One whose reader returned after releaseLostOptional looked is still tracked, for the next pass to release
+		if m.lacksAuthentication(ws) || ws.readers.Load() != 0 || len(m.snapshotManagedConnections(ws)) != 0 {
 			continue
 		}
 		if time.Now().Before(ws.optionalRetryAt) && (!connecting || len(attempts) != 0) {

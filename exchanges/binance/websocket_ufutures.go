@@ -327,18 +327,18 @@ func (e *Exchange) generateUserDataSubscriptions(ctx context.Context, a asset.It
 	return subscription.List{{Channel: userDataStreamChannel, QualifiedChannel: userDataStreamChannel, Asset: a, Authenticated: true}}, nil
 }
 
-// SubscribeUserData subscribes a private connection to the user data stream of each subscription's asset and keeps
-// its listen key alive. Binance treats a listen key as a stream name on combined connections. A subscription that fails
-// stays registered while it is tried again in the background, so that the websocket manager, subscribing through it,
-// records it against its connection, which a flush then keeps up, and a flush wanting the stream leaves it to the retry.
-// The retry, and the keepalives of a subscription it makes, outlast ctx, as the subscription stays registered until the
-// retry subscribes it or the connection or websocket goes down. The streams are those of configuredAccountContext's
-// account
+// SubscribeUserData subscribes a private connection to the user data stream of each subscription's asset and keeps its
+// listen key alive. Binance treats a listen key as a stream name on combined connections. A subscription that fails
+// stays registered while it is tried again in the background: the websocket manager then records it against its
+// connection, which a flush keeps up, and a flush that wants the stream leaves it to the retry. The keepalives and the
+// retry outlast ctx, as a subscription stays registered until it is unsubscribed or its connection or websocket goes
+// down. The streams are those of configuredAccountContext's account
 func (e *Exchange) SubscribeUserData(ctx context.Context, conn websocket.Connection, subs subscription.List) error {
 	ctx = e.configuredAccountContext(ctx)
+	keepAliveCtx := context.WithoutCancel(ctx)
 	var errs error
 	for _, s := range subs {
-		err := e.subscribeUserDataKeptAlive(ctx, ctx, conn, s)
+		err := e.subscribeUserDataKeptAlive(ctx, keepAliveCtx, conn, s)
 		if err == nil {
 			continue
 		}
@@ -357,9 +357,8 @@ func (e *Exchange) SubscribeUserData(ctx context.Context, conn websocket.Connect
 			// SetState refuses only the state the subscription is in already
 			_ = s.SetState(subscription.SubscribingState)
 		}
-		retryCtx := context.WithoutCancel(ctx)
-		e.retryUserDataSubscription(retryCtx, conn, s, s.Asset, false, func(attemptCtx context.Context) (bool, error) {
-			return e.resubscribeUserData(attemptCtx, retryCtx, conn, s)
+		e.retryUserDataSubscription(keepAliveCtx, conn, s, s.Asset, false, func(attemptCtx context.Context) (bool, error) {
+			return e.resubscribeUserData(attemptCtx, keepAliveCtx, conn, s)
 		})
 	}
 	return errs

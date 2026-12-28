@@ -149,8 +149,8 @@ func wsAPITimeRange() (start, end time.Time) {
 }
 
 // newWsAPITestExchange returns an exchange connected only to the WebSocket API, which the fixtures serve in mock tests
-// and Binance in live tests. Live tests of SIGNED methods skip before connecting without credentials, or without
-// permission to manipulate orders when canManipulateOrders is passed
+// and Binance in live tests, or its testnet when useTestNet is set. Live tests of SIGNED methods skip before connecting
+// without credentials, or without permission to manipulate orders when canManipulateOrders is passed
 func newWsAPITestExchange(tb testing.TB, signed bool, canManipulateOrders ...bool) *Exchange {
 	tb.Helper()
 	ex := newTestExchange(tb)
@@ -161,6 +161,9 @@ func newWsAPITestExchange(tb testing.TB, signed bool, canManipulateOrders ...boo
 	if mockTests {
 		useMockWebsocket(tb, ex, setup, wsAPIMock)
 	} else {
+		if useTestNet {
+			setup.URL = testnetWebsocketAPIURL
+		}
 		useWebsocket(tb, ex, setup)
 	}
 	require.NoError(tb, ex.Websocket.Connect(tb.Context()), "Connect must not error")
@@ -2280,10 +2283,10 @@ func TestWebsocketPlaceOneCancelsTheOtherOrderList(t *testing.T) {
 	arg.Side = "SELL"
 	_, err = e.WebsocketPlaceOneCancelsTheOtherOrderList(t.Context(), arg)
 	require.ErrorIs(t, err, limits.ErrAmountBelowMin, "WebsocketPlaceOneCancelsTheOtherOrderList must reject a request without a quantity")
-	arg.Quantity = 0.0065
+	arg.Quantity, arg.Below.Type = 0.0065, "STOP_LOSS"
 	_, err = e.WebsocketPlaceOneCancelsTheOtherOrderList(t.Context(), arg)
 	require.ErrorIs(t, err, order.ErrTypeIsInvalid, "WebsocketPlaceOneCancelsTheOtherOrderList must reject a request without an above order type")
-	arg.Above.Type = "TAKE_PROFIT_LIMIT"
+	arg.Above.Type, arg.Below.Type = "TAKE_PROFIT_LIMIT", ""
 	_, err = e.WebsocketPlaceOneCancelsTheOtherOrderList(t.Context(), arg)
 	require.ErrorIs(t, err, order.ErrTypeIsInvalid, "WebsocketPlaceOneCancelsTheOtherOrderList must reject a request without a below order type")
 	arg.Below.Type = "STOP_LOSS"

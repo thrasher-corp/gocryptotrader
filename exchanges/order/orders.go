@@ -40,6 +40,7 @@ var (
 	ErrUnknownPriceType            = errors.New("unknown price type")
 	ErrAmountMustBeSet             = errors.New("amount must be set")
 	ErrClientOrderIDMustBeSet      = errors.New("client order ID must be set")
+	ErrCancelAllByOrderID          = fmt.Errorf("%w: cancelling all orders by order ID or client order ID", common.ErrFunctionNotSupported)
 	ErrUnknownSubmissionAmountType = errors.New("unknown submission amount type")
 	ErrUnrecognisedOrderType       = errors.New("unrecognised order type")
 	ErrPositionSideUnsupported     = errors.New("position side unsupported")
@@ -332,9 +333,11 @@ func (d *Detail) UpdateOrderFromDetail(m *Detail) error {
 	}
 	// Do not derive RemainingAmount from Trades: trade lists may be cumulative
 	// or from a different snapshot. A supplied positive value is taken, and a
-	// zero one only from a filled order, since a detail which does not know its
-	// remainder leaves it zero.
-	if (m.RemainingAmount > 0 || m.RemainingAmount == 0 && m.Status == Filled) && m.RemainingAmount != d.RemainingAmount {
+	// zero one only from a filled order or a closed one that has executed its
+	// whole amount, since a detail which does not know its remainder leaves it
+	// zero.
+	nothingRemains := m.RemainingAmount == 0 && (m.Status == Filled || m.Status == Closed && d.Amount > 0 && d.ExecutedAmount >= d.Amount)
+	if (m.RemainingAmount > 0 || nothingRemains) && m.RemainingAmount != d.RemainingAmount {
 		d.RemainingAmount = m.RemainingAmount
 		updated = true
 	}
@@ -1303,6 +1306,17 @@ func (c *Cancel) PairAssetRequired() validate.Checker {
 
 		if c.AssetType == asset.Empty {
 			return ErrAssetNotSet
+		}
+		return nil
+	})
+}
+
+// NoOrderID is a validation check for a request to cancel every order, which
+// an order ID or client order ID would not narrow to one
+func (c *Cancel) NoOrderID() validate.Checker {
+	return validate.Check(func() error {
+		if c.OrderID != "" || c.ClientOrderID != "" {
+			return ErrCancelAllByOrderID
 		}
 		return nil
 	})

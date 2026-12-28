@@ -3,6 +3,7 @@ package binance
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"slices"
@@ -24,7 +25,7 @@ import (
 
 var (
 	errBatchClosePosition             = errors.New("place multiple orders takes no close position orders")
-	errSymbolOrPairRequired           = errors.New("symbol or pair is required")
+	errSymbolOrPairRequired           = fmt.Errorf("%w: symbol or pair is required", currency.ErrCurrencyPairEmpty)
 	errSymbolAndPairMutuallyExclusive = errors.New("symbol and pair cannot be sent together")
 	errOrderIDRequiresSymbol          = errors.New("order ID can only be sent with symbol")
 	errFromIDMutuallyExclusive        = errors.New("from ID cannot be sent with pair, start time or end time")
@@ -579,8 +580,8 @@ func (e *Exchange) CoinMarginedFuturesTradeHistory(ctx context.Context, req *Coi
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestCoinMargined, http.MethodGet, "/dapi/v1/userTrades", params, coinMarginedFuturesAccountTradeListRate, &resp)
 }
 
-// checkSymbolOrPair checks the documented rules of the coin margined futures order and trade history endpoints:
-// exactly one of symbol and pair, and an order ID only with a symbol
+// checkSymbolOrPair checks that a coin margined futures order or trade history request has a symbol or a pair, and an
+// order ID only with a symbol. symbolOrPairParams refuses one with both
 func checkSymbolOrPair(symbol currency.Pair, pair currency.Code, orderID uint64) error {
 	switch {
 	case symbol.IsEmpty() && pair.IsEmpty():

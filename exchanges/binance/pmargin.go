@@ -25,7 +25,7 @@ var (
 	errSymbolWithPair               = errors.New("symbol and pair cannot be sent together")
 	errFromIDWithPair               = errors.New("fromId and pair cannot be sent together")
 	errFromIDWithTimeRange          = errors.New("fromId cannot be sent with startTime or endTime")
-	errGoodTillDateRequired         = errors.New("goodTillDate is required for GTD orders")
+	errGoodTillDateRequired         = fmt.Errorf("%w: goodTillDate is required for GTD orders", common.ErrDateUnset)
 	errStopLimitTimeInForceRequired = errors.New("stopLimitTimeInForce is required with stopLimitPrice")
 	errClosePositionConflict        = errors.New("closePosition cannot be sent with quantity or reduceOnly")
 )
@@ -819,7 +819,7 @@ func (e *Exchange) GetPortfolioMarginCoinMarginedAccountTradeList(ctx context.Co
 		return nil, err
 	}
 	if arg.Symbol.IsEmpty() && arg.Pair.IsEmpty() {
-		return nil, fmt.Errorf("%w: symbol or pair is required", currency.ErrCurrencyPairEmpty)
+		return nil, errSymbolOrPairRequired
 	}
 	if !arg.Symbol.IsEmpty() && !arg.Pair.IsEmpty() {
 		return nil, errSymbolWithPair
@@ -989,7 +989,7 @@ func (e *Exchange) GetAllPortfolioMarginCoinMarginedOrders(ctx context.Context, 
 		return nil, err
 	}
 	if arg.Symbol.IsEmpty() && arg.Pair.IsEmpty() {
-		return nil, fmt.Errorf("%w: symbol or pair is required", currency.ErrCurrencyPairEmpty)
+		return nil, errSymbolOrPairRequired
 	}
 	params := url.Values{}
 	f := portfolioMarginAllCoinMarginedOrderWithPairRate

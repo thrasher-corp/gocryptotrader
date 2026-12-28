@@ -2731,6 +2731,9 @@ func TestUSDTMarginedFuturesTopPositionsLongShortRatio(t *testing.T) {
 
 func TestUSDTMarginedFuturesSetAssetsMode(t *testing.T) {
 	t.Parallel()
+	testRequestFields(t, exactRequest{"signed POST fapi.test/fapi/v1/multiAssetsMargin?multiAssetsMargin=true", "{}"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return nil, ex.USDTMarginedFuturesSetAssetsMode(ctx, true)
+	})
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	assert.NoError(t, e.USDTMarginedFuturesSetAssetsMode(t.Context(), true), "USDTMarginedFuturesSetAssetsMode should not error")
 }
@@ -3112,6 +3115,10 @@ func TestNewAlgoOrderParams(t *testing.T) {
 	}
 	withPriceMatch := conditional(OrderTypeStop)
 	withPriceMatch.Price, withPriceMatch.TriggerPrice, withPriceMatch.PriceMatch = 80000, 80500, PriceMatchQueue
+	goodTillDate := conditional(OrderTypeStop)
+	goodTillDate.Price, goodTillDate.TriggerPrice, goodTillDate.TimeInForce = 80000, 80500, TimeInForceGoodTillDate
+	matchedGoodTillDate := conditional(OrderTypeTakeProfit)
+	matchedGoodTillDate.TriggerPrice, matchedGoodTillDate.PriceMatch, matchedGoodTillDate.TimeInForce = 80500, PriceMatchQueue, TimeInForceGoodTillDate
 	closeWithQuantity := conditional(OrderTypeStopMarket)
 	closeWithQuantity.TriggerPrice, closeWithQuantity.ClosePosition, closeWithQuantity.Quantity = 80000, true, 0.01
 	closeReduceOnly := conditional(OrderTypeStopMarket)
@@ -3119,6 +3126,7 @@ func TestNewAlgoOrderParams(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		ex   *Exchange
+		a    asset.Item // asset.USDTMarginedFutures when unset
 		arg  *USDTMarginedFuturesNewAlgoOrderRequest
 		err  error
 	}{
@@ -3128,13 +3136,15 @@ func TestNewAlgoOrderParams(t *testing.T) {
 		{name: "empty side", arg: &USDTMarginedFuturesNewAlgoOrderRequest{AlgoType: AlgoTypeConditional, Symbol: currency.NewBTCUSDT(), OrderType: OrderTypeStopMarket}, err: order.ErrSideIsInvalid},
 		{name: "empty order type", arg: conditional(""), err: order.ErrTypeIsInvalid},
 		{name: "price match with a price", arg: withPriceMatch, err: errPriceMatchWithPrice},
+		{name: "good till date without a date", arg: goodTillDate, err: common.ErrDateUnset},
+		{name: "COIN-margined good till date at a price match without a date", a: asset.CoinMarginedFutures, arg: matchedGoodTillDate, err: common.ErrDateUnset},
 		{name: "close position with a quantity", arg: closeWithQuantity, err: errClosePositionWithQuantity},
 		{name: "close position with reduce only", arg: closeReduceOnly, err: errClosePositionWithQuantity},
 		{name: "symbol without a pair format", ex: new(Exchange), arg: conditional(OrderTypeStopMarket), err: currency.ErrPairManagerNotInitialised},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			params, err := cmp.Or(tc.ex, e).newAlgoOrderParams(tc.arg, asset.USDTMarginedFutures)
+			params, err := cmp.Or(tc.ex, e).newAlgoOrderParams(tc.arg, cmp.Or(tc.a, asset.USDTMarginedFutures))
 			require.ErrorIs(t, err, tc.err, "newAlgoOrderParams must return the expected error")
 			assert.Nil(t, params, "newAlgoOrderParams should return no parameters")
 		})
@@ -4146,6 +4156,20 @@ func TestUSDTMarginedFuturesNewOrderParams(t *testing.T) {
 			},
 			err: errPriceMatchWithPrice,
 		},
+		{
+			name: "good till date without a date",
+			arg: &USDTMarginedFuturesNewOrderRequest{
+				Symbol: currency.NewBTCUSDT(), Side: SideBuy, OrderType: OrderTypeLimit, TimeInForce: TimeInForceGoodTillDate, Quantity: 0.002, Price: 80000,
+			},
+			err: common.ErrDateUnset,
+		},
+		{
+			name: "good till date at a price match without a date",
+			arg: &USDTMarginedFuturesNewOrderRequest{
+				Symbol: currency.NewBTCUSDT(), Side: SideBuy, OrderType: OrderTypeLimit, TimeInForce: TimeInForceGoodTillDate, Quantity: 0.002, PriceMatch: PriceMatchQueue,
+			},
+			err: common.ErrDateUnset,
+		},
 		{name: "symbol without a pair format", ex: new(Exchange), arg: &USDTMarginedFuturesNewOrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideBuy, OrderType: OrderTypeMarket, Quantity: 0.002}, err: currency.ErrPairManagerNotInitialised},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -4377,6 +4401,9 @@ func TestUSDTMarginedFuturesChangeInitialLeverageRequest(t *testing.T) {
 
 func TestUSDTMarginedFuturesChangeInitialMarginType(t *testing.T) {
 	t.Parallel()
+	testRequestFields(t, exactRequest{"signed POST fapi.test/fapi/v1/marginType?marginType=ISOLATED&symbol=BTCUSDT", "{}"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return nil, ex.USDTMarginedFuturesChangeInitialMarginType(ctx, currency.NewBTCUSDT(), "ISOLATED")
+	})
 	err := e.USDTMarginedFuturesChangeInitialMarginType(t.Context(), currency.EMPTYPAIR, "ISOLATED")
 	require.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "USDTMarginedFuturesChangeInitialMarginType must reject an empty symbol")
 	err = e.USDTMarginedFuturesChangeInitialMarginType(t.Context(), currency.NewBTCUSDT(), "")
@@ -4821,6 +4848,9 @@ func TestUSDTMarginedFuturesModifyIsolatedPositionMarginRequest(t *testing.T) {
 	_, err = new(Exchange).USDTMarginedFuturesModifyIsolatedPositionMarginRequest(t.Context(), currency.NewBTCUSDT(), "LONG", 1, 5)
 	require.ErrorIs(t, err, currency.ErrPairManagerNotInitialised, "USDTMarginedFuturesModifyIsolatedPositionMarginRequest must return the error formatting the symbol")
 
+	testRequestFields(t, exactRequest{"signed POST fapi.test/fapi/v1/positionMargin?amount=0.5&symbol=BTCUSDT&type=2", "{}"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.USDTMarginedFuturesModifyIsolatedPositionMarginRequest(ctx, currency.NewBTCUSDT(), "", 2, 0.5)
+	})
 	t.Run("modifies the position margin", func(t *testing.T) {
 		t.Parallel()
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)

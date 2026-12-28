@@ -202,6 +202,22 @@ func TestWebsocketHandleCoinMarginedFuturesUserData(t *testing.T) {
 				UnmatchedAveragePrice: 86720, UnmatchedQuantity: -1, UnmatchedFee: -0.00000716, MatchedPNL: 0.00000001, UpdateTime: fixtureTime(1669262908197),
 			},
 		},
+		&FuturesAlgoUpdate{
+			EventType: "ALGO_UPDATE", TransactionTime: fixtureTime(1796000000297), EventTime: fixtureTime(1796000000303),
+			Order: FuturesAlgoUpdateOrder{
+				ClientAlgoID: "TEST-ALGO", AlgoID: 2148721, AlgoType: "CONDITIONAL", OrderType: "STOP", Symbol: "BTCUSD_PERP",
+				Side: "SELL", PositionSide: "BOTH", TimeInForce: "GTC", Quantity: 3, AlgoStatus: "FINISHED", OrderID: "8886777",
+				AverageFillPrice: 84990.5, ExecutedQuantity: 3, ActualOrderType: "LIMIT", TriggerPrice: 85000, OrderPrice: 84990,
+				SelfTradePreventionMode: "EXPIRE_MAKER", WorkingType: "MARK_PRICE", PriceMatchMode: "NONE",
+				IsPriceProtected: true, TriggerTime: fixtureTime(1796000000290), IsActivated: true,
+			},
+		},
+		&order.Detail{
+			TimeInForce: order.GoodTillCancel, Price: 84990, Amount: 3, TriggerPrice: 85000, AverageExecutedPrice: 84990.5,
+			ExecutedAmount: 3, Exchange: ex.Name, OrderID: "algo-2148721", ClientOrderID: "TEST-ALGO", TriggeredOrderID: "8886777", Type: order.StopLimit,
+			Side: order.Sell, Status: order.Closed, AssetType: asset.CoinMarginedFutures, Date: time.UnixMilli(1796000000297),
+			LastUpdated: time.UnixMilli(1796000000297), CloseTime: time.UnixMilli(1796000000297), Pair: testCoinMarginedFuturesPair,
+		},
 	}
 	assert.Equal(t, exp, relayedPayloads(ex), "wsHandleCoinMarginedFuturesUserData should relay every user data event")
 	_, err := ex.Accounts.SubAccounts(ex.GetDefaultCredentials(), asset.CoinMarginedFutures)

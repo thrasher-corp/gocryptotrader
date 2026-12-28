@@ -23,9 +23,13 @@ func TestIsVerbose(t *testing.T) {
 
 func TestWithDelayNotAllowed(t *testing.T) {
 	t.Parallel()
-	assert.True(t, hasDelayNotAllowed(WithDelayNotAllowed(t.Context())))
-	assert.False(t, hasDelayNotAllowed(t.Context()))
-	assert.False(t, hasDelayNotAllowed(WithRetryNotAllowed(WithVerbose(t.Context()))))
+	assert.True(t, HasDelayNotAllowed(WithDelayNotAllowed(t.Context())), "WithDelayNotAllowed should mark the context")
+}
+
+func TestHasDelayNotAllowed(t *testing.T) {
+	t.Parallel()
+	assert.False(t, HasDelayNotAllowed(t.Context()), "HasDelayNotAllowed should be false for a plain context")
+	assert.False(t, HasDelayNotAllowed(WithRetryNotAllowed(WithVerbose(t.Context()))), "HasDelayNotAllowed should be false for a context marked otherwise")
 }
 
 func TestNewRateLimitBarrierContexts(t *testing.T) {

@@ -198,6 +198,15 @@ func (e *Exchange) SetDefaults() {
 	if err != nil {
 		log.Errorln(log.ExchangeSys, err)
 	}
+	spotQueue := orderbookQueue{limit: spotOrderbookQueueRate, turn: make(chan struct{}, 1)}
+	derivativesQueue := orderbookQueue{limit: derivativesOrderbookQueueRate, turn: make(chan struct{}, 1)}
+	e.orderbookQueues = map[asset.Item]orderbookQueue{
+		asset.Spot:                spotQueue,
+		asset.Margin:              spotQueue,
+		asset.USDTMarginedFutures: derivativesQueue,
+		asset.CoinMarginedFutures: derivativesQueue,
+		asset.Options:             {limit: optionsOrderbookQueueRate, turn: make(chan struct{}, 1)},
+	}
 	e.API.Endpoints = e.NewEndpoints()
 	// Spot and SAPI requests go through RestSpotSupplementary, as they always have, so saved configurations keep
 	// working; RestSpot and EdgeCase1 keep their historical defaults for the same reason and are not used
@@ -388,11 +397,11 @@ func (e *Exchange) Setup(exch *config.Exchange) error {
 	e.wsAPI.set(nil, 0)
 	// The WebSocket API serves order requests, the spot User Data Stream and market data requests. It is an optional
 	// connection, so an outage of it leaves the market data streams up, with orders going over REST, while the
-	// connection monitor tries it again. Spot orders go over it while it is connected and authenticated websocket use is
-	// on, and over REST otherwise. It is registered only when spot or margin is enabled here, and with authenticated
-	// websocket use it subscribes, each time it connects, the spot account's User Data Stream when spot is then enabled,
-	// so spot enabled later gets its stream when the connection next connects, or after a restart when neither was
-	// enabled here, with polls standing in for its stream until then
+	// connection monitor tries it again. Spot orders go over it while canUseWebsocketAPIForOrders allows it, and over
+	// REST otherwise. It is registered only when spot or margin is enabled here, and with authenticated websocket use
+	// it subscribes, each time it connects, the spot account's User Data Stream when spot is then enabled, so spot
+	// enabled later gets its stream when the connection next connects, or after a restart when neither was enabled
+	// here, with polls standing in for its stream until then
 	if urlConf[exchange.WebsocketTrade] != "" && (e.CurrencyPairs.IsAssetEnabled(asset.Spot) == nil || e.CurrencyPairs.IsAssetEnabled(asset.Margin) == nil) {
 		apiSetup := e.spotWebsocketAPIConnectionSetup(exch)
 		// Spot orders go to a configured WebsocketTrade endpoint, such as a testnet's, as REST requests go to the
@@ -776,6 +785,11 @@ func (e *Exchange) UpdateOrderbook(ctx context.Context, p currency.Pair, a asset
 	if p.IsEmpty() {
 		return nil, currency.ErrCurrencyPairEmpty
 	}
+	ctx, release, err := e.takeOrderbookTurn(ctx, a)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	var book *orderbook.Book
 	switch a {
 	case asset.Spot, asset.Margin:
@@ -794,7 +808,6 @@ func (e *Exchange) UpdateOrderbook(ctx context.Context, p currency.Pair, a asset
 			ValidateOrderbook: e.ValidateOrderbook,
 		}
 	case asset.USDTMarginedFutures, asset.CoinMarginedFutures, asset.Options:
-		var err error
 		if book, err = e.fetchDerivativesOrderbook(ctx, p, a); err != nil {
 			return nil, err
 		}
@@ -1244,9 +1257,17 @@ var (
 // batchCancelLimit is the most orders the derivatives Cancel Multiple Orders endpoints cancel in one request
 const batchCancelLimit = 10
 
-// canUseWebsocketAPIForOrders reports whether authenticated spot order requests can go through the WebSocket API
+// canUseWebsocketAPIForOrders reports whether authenticated spot order requests can go through the WebSocket API. They
+// can't go through the default one, the live venue's, once a caller has moved REST to another venue after Setup, such
+// as a testnet
 func (e *Exchange) canUseWebsocketAPIForOrders() bool {
-	return e.IsAPIStreamConnected() && e.Websocket.CanUseAuthenticatedWebsocketForWrapper()
+	conn, release, err := e.acquireWebsocketAPIConnection()
+	if err != nil {
+		return false
+	}
+	defer release()
+	restURL, err := e.API.Endpoints.GetURL(exchange.RestSpotSupplementary)
+	return err == nil && servesRESTVenue(conn.GetURL(), restURL) && e.Websocket.CanUseAuthenticatedWebsocketForWrapper()
 }
 
 // logOrderIssue logs a value of an order that could not be converted, which leaves that value unset: a listing still
@@ -1739,6 +1760,9 @@ func (e *Exchange) SubmitOrder(ctx context.Context, s *order.Submit) (*order.Sub
 	if s.Leverage != 0 && s.Leverage != 1 {
 		return nil, fmt.Errorf("%w received '%v'", order.ErrSubmitLeverageNotSupported, s.Leverage)
 	}
+	if err := checkSubmitType(s); err != nil {
+		return nil, err
+	}
 	if err := checkSubmitSettings(s); err != nil {
 		return nil, err
 	}
@@ -1758,6 +1782,29 @@ func (e *Exchange) SubmitOrder(ctx context.Context, s *order.Submit) (*order.Sub
 		resp.TimeInForce = order.PostOnly
 	}
 	return resp, nil
+}
+
+// checkSubmitType returns an error for an asset without orders here or a type its orders do not take. SubmitOrder asks
+// it before checkSubmitSettings, which would refuse such an order for a setting it needs, such as the trigger price of
+// a Trigger order, and so hide that it can't be placed at all
+func checkSubmitType(s *order.Submit) error {
+	t := submittedOrderType(s)
+	var err error
+	switch s.AssetType {
+	case asset.Spot, asset.Margin:
+		if t != order.OCO {
+			_, err = spotOrderTypeString(t, s.TimeInForce)
+		}
+	case asset.USDTMarginedFutures, asset.CoinMarginedFutures:
+		_, err = futuresOrderTypeString(t)
+	case asset.Options:
+		if s.Type != order.Limit {
+			err = fmt.Errorf("%w: %s on %s", order.ErrUnsupportedOrderType, s.Type, s.AssetType)
+		}
+	default:
+		err = fmt.Errorf("%w: %s", asset.ErrNotSupported, s.AssetType)
+	}
+	return err
 }
 
 // checkSubmitSettings returns an error for a setting the order would be placed without: a margin type its asset's
@@ -1802,9 +1849,9 @@ func checkSubmitSettings(s *order.Submit) error {
 	return fmt.Errorf("%w: %s on %s orders", common.ErrFunctionNotSupported, setting, s.AssetType)
 }
 
-// takesMarginType reports whether an asset's orders can be placed or cancelled by a margin type: margin orders by cross
-// or isolated margin, and spot orders by cash, as they always trade. The orders of a USDⓈ-M or COIN-M contract follow
-// the margin type SetMarginType sets for it
+// takesMarginType reports whether an asset's orders can be placed or cancelled by a margin type, and margin orders
+// listed by one: margin orders by cross or isolated margin, and spot orders by cash, as they always trade. The orders
+// of a USDⓈ-M or COIN-M contract follow the margin type SetMarginType sets for it
 func takesMarginType(a asset.Item, t margin.Type) bool {
 	switch t {
 	case margin.Unset:
@@ -2224,7 +2271,10 @@ func (e *Exchange) submitFuturesAlgoOrder(ctx context.Context, s *order.Submit, 
 		GoodTillDate:         v.goodTillDate,
 	}
 	if s.Type == order.TrailingStop {
-		if s.TrackingMode != order.Percentage || s.TrackingValue <= 0 {
+		if s.TrackingMode != order.Percentage {
+			return nil, fmt.Errorf("%w: %w", order.ErrUnknownTrackingMode, errTrailingStopPercentageRequired)
+		}
+		if s.TrackingValue <= 0 {
 			return nil, errTrailingStopPercentageRequired
 		}
 		req.CallbackRate = s.TrackingValue
@@ -2318,8 +2368,8 @@ func reportExecutedPlacementNew(resp *order.SubmitResponse, executed types.Numbe
 // submitOptionsOrder places an options order, which Binance only takes as a limit order. A post only order is sent
 // with the postOnly flag, and its time in force otherwise defaults to GTC
 func (e *Exchange) submitOptionsOrder(ctx context.Context, s *order.Submit) (*order.SubmitResponse, error) {
-	if s.Type != order.Limit {
-		return nil, fmt.Errorf("%w: %s on %s", order.ErrUnsupportedOrderType, s.Type, s.AssetType)
+	if err := checkSubmitType(s); err != nil {
+		return nil, err
 	}
 	side, err := orderSideString(s.Side)
 	if err != nil {
@@ -3115,10 +3165,15 @@ func recordBatchStatuses(resp *order.CancelBatchResponse, succeeded map[string]b
 // and options endpoints only confirm that a symbol's orders were cancelled; errors of individual symbols are returned
 // together after every symbol has been tried. A margin request without a margin type covers the cross margin account and
 // every isolated one. As Binance cancels a symbol's orders whatever their side, type and time in force, a request naming
-// one of these is refused, and so is one naming a margin type the asset's orders do not take
+// one of these is refused, and so is one naming an order ID, a client order ID or a margin type the asset's orders do
+// not take
 func (e *Exchange) CancelAllOrders(ctx context.Context, req *order.Cancel) (order.CancelAllResponse, error) {
-	if err := req.Validate(); err != nil {
+	if err := req.Validate(req.NoOrderID()); err != nil {
 		return order.CancelAllResponse{}, err
+	}
+	if !e.SupportsAsset(req.AssetType) {
+		// Before the refusals below, which would hide it
+		return order.CancelAllResponse{}, fmt.Errorf("%w: %s", asset.ErrNotSupported, req.AssetType)
 	}
 	if (req.Side != order.UnknownSide && req.Side != order.AnySide) || !isUntypedRequest(req.Type) || req.TimeInForce != order.UnknownTIF {
 		return order.CancelAllResponse{}, fmt.Errorf("%w: cancelling only the open orders of a side, type or time in force", common.ErrFunctionNotSupported)
@@ -3135,7 +3190,7 @@ func (e *Exchange) CancelAllOrders(ctx context.Context, req *order.Cancel) (orde
 	case asset.Margin:
 		err = e.cancelAllMarginOrders(ctx, req.Pair, req.MarginType == margin.Isolated, &resp)
 		if req.MarginType == margin.Unset {
-			err = common.AppendError(err, e.cancelAllIsolatedAccountOrders(ctx, req.Pair, &resp))
+			err = e.cancelAllIsolatedAccountOrders(ctx, req.Pair, err, &resp)
 		}
 	case asset.USDTMarginedFutures:
 		err = e.cancelAllUSDTMarginedOrders(ctx, req.Pair)
@@ -3243,7 +3298,7 @@ func (e *Exchange) cancelAllMarginOrders(ctx context.Context, pair currency.Pair
 		}
 		open, err := e.GetMarginAccountsOpenOrders(ctx, currency.EMPTYPAIR, false)
 		if err != nil {
-			return err
+			return fmt.Errorf("error listing the cross margin account's open orders: %w", err)
 		}
 		var symbols []string
 		for i := range open {
@@ -3316,18 +3371,29 @@ func (e *Exchange) isolatedAccountPairs(ctx context.Context, requested currency.
 }
 
 // cancelAllIsolatedAccountOrders cancels the open orders and order lists of pair's isolated margin account, or of every
-// enabled isolated account when the pair is empty
-func (e *Exchange) cancelAllIsolatedAccountOrders(ctx context.Context, pair currency.Pair, resp *order.CancelAllResponse) error {
+// enabled isolated account when the pair is empty. It returns errs, the error of cancelling the cross margin account's
+// orders, with its own. A missing cross margin account is an error only without an enabled isolated one
+func (e *Exchange) cancelAllIsolatedAccountOrders(ctx context.Context, pair currency.Pair, errs error, resp *order.CancelAllResponse) error {
 	pairs, err := e.isolatedAccountPairs(ctx, currency.Pairs{pair})
 	if err != nil {
-		return err
+		return common.AppendError(errs, err)
 	}
-	var errs error
+	// An empty pair's orders are cancelled only once Binance has listed them, so their account is not missing
+	listed := pair.IsEmpty() && errors.As(errs, new(cancelPairError))
+	if len(pairs) != 0 && !listed && isMissingMarginAccount(errs) {
+		errs = nil
+	}
 	for _, p := range pairs {
 		errs = common.AppendError(errs, e.cancelAllMarginOrders(ctx, p, true, resp))
 	}
 	return errs
 }
+
+// cancelPairError marks an error of cancelling a pair's orders. It wraps that error alone, as common.AppendError can
+// lose Binance's own from one that wraps two
+type cancelPairError struct{ error }
+
+func (e cancelPairError) Unwrap() error { return e.error }
 
 // cancelAllPairError returns the error of cancelling every open spot or margin order of a pair, or nil when Binance
 // rejected the request because the pair had no open order left to cancel
@@ -3335,7 +3401,7 @@ func cancelAllPairError(p currency.Pair, err error) error {
 	if isUnknownOrder(err) {
 		return nil
 	}
-	return fmt.Errorf("error cancelling %s orders: %w", p, err)
+	return cancelPairError{fmt.Errorf("error cancelling %s orders: %w", p, err)}
 }
 
 // cancelAllUSDTMarginedOrders cancels the open orders and open algo orders of pair, or of every symbol with orders of
@@ -3925,9 +3991,9 @@ func spotTimeInForce(t order.Type, tif order.TimeInForce) order.TimeInForce {
 // spotOrderDetail converts a spot order as the order queries return it. Values that cannot be converted are left
 // unset and returned as the error
 func (e *Exchange) spotOrderDetail(o *TradeOrderResponse, pair currency.Pair) (order.Detail, error) {
-	vars, err := compatibleOrderVars(asset.Spot, o.Side, o.Status, o.Type, "")
+	vars, err := compatibleOrderVars(asset.Spot, o.Side, o.Status, o.Type, o.TimeInForce)
 	d := order.Detail{
-		TimeInForce:    spotTimeInForce(vars.OrderType, o.TimeInForce),
+		TimeInForce:    spotTimeInForce(vars.OrderType, vars.TimeInForce),
 		Price:          o.Price.Float64(),
 		Amount:         o.OriginalQuantity.Float64(),
 		TriggerPrice:   o.StopPrice.Float64(),
@@ -4398,11 +4464,15 @@ func (e *Exchange) appendMarginOrderLists(orders []order.Detail, requested curre
 	return orders
 }
 
-// marginAccountsOrders lists orders with list for the margin account req's MarginType names. A request naming none, as the
-// RPC server's and the order manager's do, is listed for the cross margin account and for each enabled isolated one of
+// marginAccountsOrders lists orders, using list, of the margin account that req's MarginType selects. A request without
+// one, as the RPC server's and the order manager's are, covers the cross margin account and each enabled isolated one of
 // the requested pairs, or of every symbol when none are requested, so that the orders of either are found. A missing
-// cross margin account is an error only without an isolated one to list
+// cross margin account is an error only without an isolated one to list. A margin type that is neither account's is
+// refused
 func (e *Exchange) marginAccountsOrders(ctx context.Context, req *order.MultiOrderRequest, list func(context.Context, *order.MultiOrderRequest) ([]order.Detail, error)) ([]order.Detail, error) {
+	if !takesMarginType(asset.Margin, req.MarginType) {
+		return nil, fmt.Errorf("%w: %s on %s orders", margin.ErrMarginTypeUnsupported, req.MarginType, asset.Margin)
+	}
 	orders, crossErr := list(ctx, req)
 	if req.MarginType != margin.Unset || crossErr != nil && !isMissingMarginAccount(crossErr) {
 		return orders, crossErr
@@ -5972,7 +6042,7 @@ func (e *Exchange) ChangePositionMargin(ctx context.Context, req *margin.Positio
 	if req.OriginalAllocatedMargin == 0 {
 		return nil, fmt.Errorf("%w %v %v", margin.ErrOriginalPositionMarginRequired, req.Asset, req.Pair)
 	}
-	if req.MarginType == margin.Multi {
+	if req.MarginType != margin.Unset && req.MarginType != margin.Isolated {
 		return nil, fmt.Errorf("%w %v %v", margin.ErrMarginTypeUnsupported, req.Asset, req.Pair)
 	}
 	for _, m := range []float64{req.NewAllocatedMargin, req.OriginalAllocatedMargin} {
@@ -6036,7 +6106,9 @@ func positionSideFor(direction order.Side) PositionSide {
 // summaryPositionSide returns the side of the symbol's position a summary is of, from the amount of each position the
 // account reports for the symbol by side. A direction selects Hedge Mode's long or short position, or the one-way
 // position when the account reports that one and not the side selected. Hedge Mode has no open one-way position, so
-// without a direction its one open side is taken, and a direction is required while both sides are open
+// without a direction its one open side is taken, and a direction is required while both sides are open. With neither
+// open the one-way position is taken where the account reports it, and otherwise the long side, as both sides have the
+// symbol's leverage and margin type
 func summaryPositionSide(direction order.Side, symbol string, sides map[PositionSide]types.Number) (PositionSide, error) {
 	positionSide := positionSideFor(direction)
 	if positionSide != "BOTH" {
@@ -6047,13 +6119,15 @@ func summaryPositionSide(direction order.Side, symbol string, sides map[Position
 		return positionSide, nil
 	}
 	long, short := sides["LONG"] != 0, sides["SHORT"] != 0
+	_, oneWay := sides["BOTH"]
+	_, hedged := sides["LONG"]
 	switch {
 	case long && short:
 		return "", fmt.Errorf("%w: %s has both a long and a short position open", errPositionDirectionRequired, symbol)
-	case long:
-		return "LONG", nil
 	case short:
 		return "SHORT", nil
+	case long, hedged && !oneWay:
+		return "LONG", nil
 	default:
 		return positionSide, nil
 	}
@@ -6061,9 +6135,10 @@ func summaryPositionSide(direction order.Side, symbol string, sides map[Position
 
 // GetFuturesPositionSummary returns a USDⓈ-M or COIN-M position's summary. In Hedge Mode the request's Direction
 // selects the long or the short position. Without one, as the RPC server sends, the summary is of the one-way
-// position, or in Hedge Mode of its one open side; with both sides open a Direction is required. A COIN-M position's
-// collateral is its margin asset: the underlying pair's base when the request has one, and the symbol's margin asset
-// from exchange information otherwise
+// position, or in Hedge Mode of its one open side; with both sides open a Direction is required. A symbol without an
+// open position has a summary too, of its leverage, margin type and collateral. A COIN-M position's collateral is its
+// margin asset: the underlying pair's base when the request has one, and the symbol's margin asset from exchange
+// information otherwise
 func (e *Exchange) GetFuturesPositionSummary(ctx context.Context, req *futures.PositionSummaryRequest) (*futures.PositionSummary, error) {
 	ctx = e.signingContext(ctx)
 	if err := common.NilGuard(req); err != nil {
@@ -6129,7 +6204,21 @@ func (e *Exchange) usdtMarginedFuturesPositionSummary(ctx context.Context, req *
 		}
 	}
 	if position == nil {
-		return nil, fmt.Errorf("%w: %s %s %s position information", futures.ErrNoPositionsFound, req.Asset, req.Pair, positionSide)
+		// Position Information V3 leaves out a symbol without a position or open orders
+		info, err := e.USDTMarginedFuturesExchangeInfo(ctx)
+		if err != nil {
+			return nil, err
+		}
+		position = new(USDTMarginedFuturesPositionInformationV3Response)
+		for i := range info.Symbols {
+			if info.Symbols[i].Symbol == symbol {
+				position.MarginAsset = info.Symbols[i].MarginAsset
+				break
+			}
+		}
+		if position.MarginAsset.IsEmpty() {
+			return nil, fmt.Errorf("%w: %s margin asset", currency.ErrCurrencyNotFound, symbol)
+		}
 	}
 	summary := &futures.PositionSummary{
 		Pair:                         req.Pair,

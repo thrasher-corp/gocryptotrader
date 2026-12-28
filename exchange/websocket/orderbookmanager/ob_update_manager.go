@@ -257,7 +257,7 @@ func (m *UpdateManager) syncOrderbook(ctx context.Context, cache *updateCache, p
 	// updates before we fetch the orderbook snapshot.
 	select {
 	case <-ctx.Done():
-		cache.clearPendingUpdatesWithLock()
+		cache.clearWithLock()
 		return ctx.Err()
 	case <-time.After(m.delay):
 	}
@@ -427,12 +427,6 @@ func (c *updateCache) clearWithLock() {
 	c.m.Lock()
 	defer c.m.Unlock()
 	c.resetStateNoLock()
-	c.clearNoLock()
-}
-
-func (c *updateCache) clearPendingUpdatesWithLock() {
-	c.m.Lock()
-	defer c.m.Unlock()
 	c.clearNoLock()
 }
 

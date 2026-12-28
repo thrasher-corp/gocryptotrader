@@ -1963,7 +1963,11 @@ func TestOptionalConnection(t *testing.T) {
 		m.connectionManagerMu.RUnlock()
 		dialOptional.Store(true)
 		retryNow(m, optional)
-		require.Eventually(t, func() bool { return connections(m, optional) == 1 }, 5*time.Second, 10*time.Millisecond, "the connection monitor must establish the optional connection")
+		require.Eventually(t, func() bool {
+			m.m.Lock()
+			defer m.m.Unlock()
+			return optional.optionalAttempt == nil && connections(m, optional) == 1
+		}, 5*time.Second, 10*time.Millisecond, "the connection monitor must establish the optional connection")
 		assert.Same(t, required, firstConnection(m, m.connectionManager[0]), "the required connection should not be reconnected")
 
 		lost := firstConnection(m, optional)
@@ -2462,6 +2466,7 @@ func TestManagerConnectOptional(t *testing.T) {
 		{name: "websocket disconnected with a lost connection", disconnected: true, conn: lost(fault)},
 		{name: "websocket connecting", connecting: true},
 		{name: "connection still read", conn: stillRead, readers: 1},
+		{name: "connection whose reader returned after the loss was looked for", conn: stillRead},
 		{name: "no connection while the last one is still read", readers: 1},
 		{name: "attempt under way", attempting: true},
 		{name: "authentication off for an authenticated only setup", authenticatedOnly: true},
@@ -3248,6 +3253,18 @@ func newOptionalTestManager(t *testing.T, optional ...*ConnectionSetup) (m *Mana
 		require.NoErrorf(t, m.SetupNewConnection(s), "SetupNewConnection must not error for %v", s.MessageFilter)
 	}
 	return m, dial, open
+}
+
+// newRefusedOptionalTestManager returns a manager whose one optional connection is always refused with
+// errDastardlyReason, along with the number of times it is dialled. It must be called in a synctest bubble
+func newRefusedOptionalTestManager(t *testing.T) (m *Manager, dials *atomic.Int32) {
+	t.Helper()
+	dials = new(atomic.Int32)
+	m, _, _ = newOptionalTestManager(t, &ConnectionSetup{MessageFilter: "optional", Optional: true, Connector: func(context.Context, Connection) error {
+		dials.Add(1)
+		return errDastardlyReason
+	}})
+	return m, dials
 }
 
 // awaitAnswer stands in for a server that answers once answer is closed. It gives up when ctx ends or after an hour, so
@@ -4239,11 +4256,21 @@ func TestAwaitFirstOptional(t *testing.T) {
 
 func TestLacksAuthentication(t *testing.T) {
 	t.Parallel()
-	m := NewManager()
-	for _, usable := range []bool{false, true} {
-		m.SetCanUseAuthenticatedEndpoints(usable)
-		assert.Equal(t, !usable, m.lacksAuthentication(&websocket{setup: &ConnectionSetup{AuthenticatedOnly: true}}), "only authenticated endpoints that cannot be used should leave a setup needing them without connections")
-		assert.False(t, m.lacksAuthentication(&websocket{setup: new(ConnectionSetup)}), "a setup that does not need authenticated endpoints should have its connections either way")
+	for _, tc := range []struct {
+		name                    string
+		usable, needsLogin, exp bool
+	}{
+		{name: "login needed but unavailable", needsLogin: true, exp: true},
+		{name: "login needed and available", usable: true, needsLogin: true},
+		{name: "login neither needed nor available"},
+		{name: "login available but not needed", usable: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			m := NewManager()
+			m.SetCanUseAuthenticatedEndpoints(tc.usable)
+			assert.Equal(t, tc.exp, m.lacksAuthentication(&websocket{setup: &ConnectionSetup{AuthenticatedOnly: tc.needsLogin}}), "only a setup that needs a login should go without connections, and only while there is none")
+		})
 	}
 }
 
@@ -4603,11 +4630,7 @@ func TestManagerStart(t *testing.T) {
 	t.Run("required connection refused", func(t *testing.T) {
 		t.Parallel()
 		synctest.Test(t, func(t *testing.T) {
-			var dials atomic.Int32
-			m, _, _ := newOptionalTestManager(t, &ConnectionSetup{MessageFilter: "optional", Optional: true, Connector: func(context.Context, Connection) error {
-				dials.Add(1)
-				return errDastardlyReason
-			}})
+			m, dials := newRefusedOptionalTestManager(t)
 			errRefused := errors.New("connection refused")
 			m.connectionManager[0].setup.Connector = func(context.Context, Connection) error { return errRefused }
 			var optional common.ErrorCollector
@@ -6443,11 +6466,7 @@ func TestConnect(t *testing.T) {
 	t.Run("a websocket already connected leaves its optional connection alone", func(t *testing.T) {
 		t.Parallel()
 		synctest.Test(t, func(t *testing.T) {
-			var dials atomic.Int32
-			m, _, _ := newOptionalTestManager(t, &ConnectionSetup{MessageFilter: "optional", Optional: true, Connector: func(context.Context, Connection) error {
-				dials.Add(1)
-				return errDastardlyReason
-			}})
+			m, dials := newRefusedOptionalTestManager(t)
 			require.ErrorIs(t, m.Connect(t.Context()), errDastardlyReason, "Connect must return why the optional connection was not established")
 			time.Sleep(optionalConnectionRetryDelay)
 			err := m.Connect(t.Context())
@@ -6460,11 +6479,7 @@ func TestConnect(t *testing.T) {
 	t.Run("a websocket disabled but not yet shut down leaves its optional connection alone", func(t *testing.T) {
 		t.Parallel()
 		synctest.Test(t, func(t *testing.T) {
-			var dials atomic.Int32
-			m, _, _ := newOptionalTestManager(t, &ConnectionSetup{MessageFilter: "optional", Optional: true, Connector: func(context.Context, Connection) error {
-				dials.Add(1)
-				return errDastardlyReason
-			}})
+			m, dials := newRefusedOptionalTestManager(t)
 			require.ErrorIs(t, m.Connect(t.Context()), errDastardlyReason, "Connect must return why the optional connection was not established")
 			require.NoError(t, m.Disable(), "Disable must not error")
 			time.Sleep(optionalConnectionRetryDelay)
@@ -7426,6 +7441,7 @@ func TestManager(t *testing.T) {
 	t.Parallel()
 
 	ws := NewManager()
+	t.Cleanup(func() { cleanupManagerMonitors(t, ws) })
 
 	err := ws.SetProxyAddress(t.Context(), "garbagio")
 	assert.ErrorContains(t, err, "invalid URI for request", "SetProxyAddress should error correctly")
@@ -7433,7 +7449,7 @@ func TestManager(t *testing.T) {
 	ws.setEnabled(true)
 	defaultSetup := newDefaultSetup()
 	err = ws.Setup(defaultSetup) // Sets to enabled again
-	require.NoError(t, err, "Setup may not error")
+	require.NoError(t, err, "Setup must not error")
 
 	err = ws.Setup(defaultSetup)
 	assert.ErrorIs(t, err, errWebsocketAlreadyInitialised, "Setup should error correctly if called twice")
@@ -10138,11 +10154,7 @@ func TestShutdown(t *testing.T) {
 	t.Run("a refused optional connection is tried at once when the websocket next connects", func(t *testing.T) {
 		t.Parallel()
 		synctest.Test(t, func(t *testing.T) {
-			var dials atomic.Int32
-			m, _, _ := newOptionalTestManager(t, &ConnectionSetup{MessageFilter: "optional", Optional: true, Connector: func(context.Context, Connection) error {
-				dials.Add(1)
-				return errDastardlyReason
-			}})
+			m, dials := newRefusedOptionalTestManager(t)
 			for i := range int32(2) {
 				require.ErrorIs(t, m.Connect(t.Context()), errDastardlyReason, "Connect must return why the optional connection was refused")
 				require.Equal(t, i+1, dials.Load(), "Connect must try the optional connection")

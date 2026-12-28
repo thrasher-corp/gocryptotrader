@@ -11,7 +11,6 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
-	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/orderbook"
 	"github.com/thrasher-corp/gocryptotrader/types"
 	"github.com/thrasher-corp/gocryptotrader/types/decimal"
@@ -450,7 +449,7 @@ const (
 )
 
 // OptionType is the optionType parameter of the dual investment product list, and the option type dual investment
-// products and positions, options exchange information and the options new symbol stream report
+// products and positions, the options endpoints and the options new symbol stream report
 type OptionType string
 
 // Option types
@@ -1281,21 +1280,21 @@ type OrderListOrder struct {
 // OrderResponse holds an order report of an order list placement, in the placement's ACK, RESULT or FULL format, or of
 // an order list cancellation, which alone sends OriginalClientOrderID
 type OrderResponse struct {
-	Symbol                     string            `json:"symbol"`
-	OriginalClientOrderID      string            `json:"origClientOrderId"`
-	OrderID                    uint64            `json:"orderId"`
-	OrderListID                int64             `json:"orderListId"` // -1 unless the order is part of an order list
-	ClientOrderID              string            `json:"clientOrderId"`
-	TransactTime               types.Time        `json:"transactTime"`
-	Price                      types.Number      `json:"price"`
-	OriginalQuantity           types.Number      `json:"origQty"`
-	ExecutedQuantity           types.Number      `json:"executedQty"`
-	OriginalQuoteOrderQuantity types.Number      `json:"origQuoteOrderQty"`
-	CumulativeQuoteQuantity    types.Number      `json:"cummulativeQuoteQty"`
-	Status                     string            `json:"status"`
-	TimeInForce                order.TimeInForce `json:"timeInForce"`
-	Type                       OrderType         `json:"type"`
-	Side                       Side              `json:"side"`
+	Symbol                     string       `json:"symbol"`
+	OriginalClientOrderID      string       `json:"origClientOrderId"`
+	OrderID                    uint64       `json:"orderId"`
+	OrderListID                int64        `json:"orderListId"` // -1 unless the order is part of an order list
+	ClientOrderID              string       `json:"clientOrderId"`
+	TransactTime               types.Time   `json:"transactTime"`
+	Price                      types.Number `json:"price"`
+	OriginalQuantity           types.Number `json:"origQty"`
+	ExecutedQuantity           types.Number `json:"executedQty"`
+	OriginalQuoteOrderQuantity types.Number `json:"origQuoteOrderQty"`
+	CumulativeQuoteQuantity    types.Number `json:"cummulativeQuoteQty"`
+	Status                     string       `json:"status"`
+	TimeInForce                TimeInForce  `json:"timeInForce"`
+	Type                       OrderType    `json:"type"`
+	Side                       Side         `json:"side"`
 	// WorkingTime is the Unix time in milliseconds the order started working on the order book, -1 until then
 	WorkingTime             int64                   `json:"workingTime"`
 	SelfTradePreventionMode SelfTradePreventionMode `json:"selfTradePreventionMode"`
@@ -1502,22 +1501,22 @@ type AllOrdersRequest struct {
 
 // TradeOrderResponse holds an order as queried
 type TradeOrderResponse struct {
-	Symbol                     string            `json:"symbol"`
-	OrderID                    uint64            `json:"orderId"`
-	OrderListID                int64             `json:"orderListId"` // -1 unless the order is part of an order list
-	ClientOrderID              string            `json:"clientOrderId"`
-	Price                      types.Number      `json:"price"`
-	OriginalQuantity           types.Number      `json:"origQty"`
-	ExecutedQuantity           types.Number      `json:"executedQty"`
-	OriginalQuoteOrderQuantity types.Number      `json:"origQuoteOrderQty"`
-	CumulativeQuoteQuantity    types.Number      `json:"cummulativeQuoteQty"` // Negative when unavailable for some historical orders
-	Status                     string            `json:"status"`
-	TimeInForce                order.TimeInForce `json:"timeInForce"`
-	Type                       OrderType         `json:"type"`
-	Side                       Side              `json:"side"`
-	Time                       types.Time        `json:"time"`
-	UpdateTime                 types.Time        `json:"updateTime"`
-	IsWorking                  bool              `json:"isWorking"`
+	Symbol                     string       `json:"symbol"`
+	OrderID                    uint64       `json:"orderId"`
+	OrderListID                int64        `json:"orderListId"` // -1 unless the order is part of an order list
+	ClientOrderID              string       `json:"clientOrderId"`
+	Price                      types.Number `json:"price"`
+	OriginalQuantity           types.Number `json:"origQty"`
+	ExecutedQuantity           types.Number `json:"executedQty"`
+	OriginalQuoteOrderQuantity types.Number `json:"origQuoteOrderQty"`
+	CumulativeQuoteQuantity    types.Number `json:"cummulativeQuoteQty"` // Negative when unavailable for some historical orders
+	Status                     string       `json:"status"`
+	TimeInForce                TimeInForce  `json:"timeInForce"`
+	Type                       OrderType    `json:"type"`
+	Side                       Side         `json:"side"`
+	Time                       types.Time   `json:"time"`
+	UpdateTime                 types.Time   `json:"updateTime"`
+	IsWorking                  bool         `json:"isWorking"`
 	// WorkingTime is the Unix time in milliseconds the order started working on the order book, -1 until then
 	WorkingTime             int64                   `json:"workingTime"`
 	SelfTradePreventionMode SelfTradePreventionMode `json:"selfTradePreventionMode"`

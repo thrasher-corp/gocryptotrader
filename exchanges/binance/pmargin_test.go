@@ -2331,7 +2331,7 @@ func TestNewPortfolioMarginUSDTMarginedOrder(t *testing.T) {
 	arg.PriceMatch = ""
 	arg.TimeInForce = "GTD"
 	_, err = e.NewPortfolioMarginUSDTMarginedOrder(t.Context(), arg)
-	require.ErrorIs(t, err, errGoodTillDateRequired, "NewPortfolioMarginUSDTMarginedOrder must reject a GTD order without a good till date")
+	require.ErrorIs(t, err, common.ErrDateUnset, "NewPortfolioMarginUSDTMarginedOrder must reject a GTD order without a good till date")
 
 	t.Run("negative quantity", func(t *testing.T) {
 		t.Parallel()
@@ -2606,10 +2606,10 @@ func TestPortfolioMarginMarginAccountNewOneCancelsTheOtherOrder(t *testing.T) {
 	arg.Side = order.Sell
 	_, err = e.PortfolioMarginMarginAccountNewOneCancelsTheOtherOrder(t.Context(), arg)
 	require.ErrorIs(t, err, limits.ErrAmountBelowMin, "PortfolioMarginMarginAccountNewOneCancelsTheOtherOrder must reject a zero quantity")
-	arg.Quantity = 0.1
+	arg.Quantity, arg.StopPrice = 0.1, 60000
 	_, err = e.PortfolioMarginMarginAccountNewOneCancelsTheOtherOrder(t.Context(), arg)
 	require.ErrorIs(t, err, limits.ErrPriceBelowMin, "PortfolioMarginMarginAccountNewOneCancelsTheOtherOrder must reject a zero price")
-	arg.Price = 70000
+	arg.Price, arg.StopPrice = 70000, 0
 	_, err = e.PortfolioMarginMarginAccountNewOneCancelsTheOtherOrder(t.Context(), arg)
 	require.ErrorIs(t, err, limits.ErrPriceBelowMin, "PortfolioMarginMarginAccountNewOneCancelsTheOtherOrder must reject a zero stop price")
 	arg.StopPrice = 60000
@@ -3581,7 +3581,7 @@ func TestNewPortfolioMarginUSDTMarginedAlgoOrder(t *testing.T) {
 	arg.AlgoType = "CONDITIONAL"
 	arg.TimeInForce = "GTD"
 	_, err = e.NewPortfolioMarginUSDTMarginedAlgoOrder(t.Context(), arg)
-	require.ErrorIs(t, err, errGoodTillDateRequired, "NewPortfolioMarginUSDTMarginedAlgoOrder must reject a GTD order without a good till date")
+	require.ErrorIs(t, err, common.ErrDateUnset, "NewPortfolioMarginUSDTMarginedAlgoOrder must reject a GTD order without a good till date")
 	arg.TimeInForce = ""
 	arg.ClosePosition = true
 	arg.Quantity = 0.01

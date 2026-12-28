@@ -514,7 +514,8 @@ func (e *Exchange) processSpotOrders(ctx context.Context, data []byte) error {
 		}
 		// The order store keeps the last status, fee and cost it is given, so only a finish event's are relayed: a delayed
 		// earlier push would otherwise reopen a finished order or put back an older fee. The remaining amount is left out,
-		// as the store clears a filled order's and keeps the last one of any other
+		// as the store clears that of a filled order, or of a closed one that executed its whole amount, and keeps the last
+		// one of any other
 		if o.Event != finishEvent {
 			continue
 		}

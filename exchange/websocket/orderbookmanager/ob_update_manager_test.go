@@ -337,8 +337,8 @@ func TestApplyUpdateInvalidateOnUpdateError(t *testing.T) {
 	require.Eventually(t, func() bool {
 		cache.m.Lock()
 		defer cache.m.Unlock()
-		return cache.state == cacheStateQueuing && len(cache.updates) == 0
-	}, time.Second, time.Millisecond*50, "cache must preserve queuing state and clear pending updates after cancellation")
+		return cache.state == cacheStateInitialised && len(cache.updates) == 0
+	}, time.Second, time.Millisecond*50, "cache must return to its initial state without pending updates after cancellation")
 }
 
 func TestInitialiseOrderbookCache(t *testing.T) {
@@ -366,9 +366,9 @@ func TestInitialiseOrderbookCache(t *testing.T) {
 	eventuallyCondition := func() bool {
 		cache.m.Lock()
 		defer cache.m.Unlock()
-		return cache.state == cacheStateQueuing && len(cache.updates) == 0
+		return cache.state == cacheStateInitialised && len(cache.updates) == 0
 	}
-	require.Eventually(t, eventuallyCondition, time.Second, time.Millisecond*50, "state must be queuing and updates cleared after syncOrderbook completes when it fails on context cancellation")
+	require.Eventually(t, eventuallyCondition, time.Second, time.Millisecond*50, "state must be initialised and updates cleared after syncOrderbook completes when it fails on context cancellation")
 }
 
 func TestInvalidateCache(t *testing.T) {
@@ -406,9 +406,9 @@ func TestInvalidateCache(t *testing.T) {
 	eventuallyCondition := func() bool {
 		cache.m.Lock()
 		defer cache.m.Unlock()
-		return cache.state == cacheStateQueuing && len(cache.updates) == 0
+		return cache.state == cacheStateInitialised && len(cache.updates) == 0
 	}
-	require.Eventually(t, eventuallyCondition, time.Second, time.Millisecond*50, "state must be queuing and updates cleared after syncOrderbook completes when it fails on context cancellation")
+	require.Eventually(t, eventuallyCondition, time.Second, time.Millisecond*50, "state must be initialised and updates cleared after syncOrderbook completes when it fails on context cancellation")
 }
 
 func TestSyncOrderbook(t *testing.T) {
@@ -470,6 +470,51 @@ func TestSyncOrderbook(t *testing.T) {
 		require.NoError(t, err, "LastUpdateID must not error for the loaded snapshot")
 		assert.Equal(t, int64(1336), lastUpdateID, "syncOrderbook should load the snapshot")
 	})
+
+	for _, tc := range []struct {
+		name   string
+		base   string // the order book store is shared by every test, so each case has a pair of its own
+		atOnce bool
+	}{
+		{"connections lost before their snapshots are fetched", "SYNCLOST", false},
+		{"connections lost before their snapshots, which load at once, are fetched", "SYNCLOSTATONCE", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				tp := newTestParams()
+				tp.LoadSnapshotsAtOnce = tc.atOnce
+				tp.FetchDelay = time.Minute
+				tp.FetchOrderbook = fetchOrderbookMock
+				m := NewUpdateManager(&tp)
+				pair, err := currency.NewPairFromStrings(tc.base, "BTC")
+				require.NoError(t, err, "NewPairFromStrings must not error")
+				cache, err := m.loadCache(pair, asset.Spot)
+				require.NoError(t, err, "loadCache must not error")
+				cache.withdrawnUpdateID = 1290
+				process := func(ctx context.Context, updateID int64) {
+					update := &orderbook.Update{Pair: pair, Asset: asset.Spot, UpdateID: updateID, AllowEmpty: true, UpdateTime: time.Now()}
+					require.NoError(t, m.ProcessOrderbookUpdate(ctx, updateID, update), "ProcessOrderbookUpdate must not error")
+				}
+				cancelled, cancel := context.WithCancel(t.Context())
+				process(cancelled, 1300)
+				cancel()
+				synctest.Wait()
+				expiring, stop := context.WithTimeout(t.Context(), tp.FetchDelay/2)
+				defer stop()
+				process(expiring, 1310)
+				time.Sleep(tp.FetchDelay / 2)
+				synctest.Wait()
+				assert.Equal(t, int64(1290), cache.withdrawnUpdateID, "syncOrderbook should keep the update ID of the book withdrawn before")
+				process(t.Context(), 1337)
+				time.Sleep(tp.FetchDelay)
+				synctest.Wait()
+				lastUpdateID, err := m.ob.LastUpdateID(pair, asset.Spot)
+				require.NoError(t, err, "LastUpdateID must not error, as the next connection's update must load the book")
+				assert.Equal(t, int64(1337), lastUpdateID, "syncOrderbook should apply the next connection's update alone")
+			})
+		})
+	}
 }
 
 func TestSyncOrderbookApplyPendingUpdatesFailure(t *testing.T) {
@@ -1392,17 +1437,6 @@ func TestClearWithLock(t *testing.T) {
 	cache := &updateCache{updates: []pendingUpdate{{update: &orderbook.Update{}}}}
 	cache.clearWithLock()
 	require.Empty(t, cache.updates)
-}
-
-func TestClearPendingUpdatesWithLock(t *testing.T) {
-	t.Parallel()
-	cache := &updateCache{
-		updates: []pendingUpdate{{update: &orderbook.Update{}}},
-		state:   cacheStateQueuing,
-	}
-	cache.clearPendingUpdatesWithLock()
-	require.Empty(t, cache.updates)
-	assert.Equal(t, cacheStateQueuing, cache.state)
 }
 
 func TestClearNoLock(t *testing.T) {

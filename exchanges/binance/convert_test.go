@@ -157,11 +157,11 @@ func TestPlaceLimitOrder(t *testing.T) {
 	_, err := e.PlaceLimitOrder(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "PlaceLimitOrder must reject a nil request")
 
-	arg := &ConvertLimitOrderRequest{ExpiredType: "7_D"}
+	arg := &ConvertLimitOrderRequest{QuoteAsset: currency.ETH, ExpiredType: "7_D"}
 	_, err = e.PlaceLimitOrder(t.Context(), arg)
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "PlaceLimitOrder must reject an empty base asset")
 
-	arg.BaseAsset = currency.BTC
+	arg.BaseAsset, arg.QuoteAsset = currency.BTC, currency.EMPTYCODE
 	_, err = e.PlaceLimitOrder(t.Context(), arg)
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "PlaceLimitOrder must reject an empty quote asset")
 

@@ -177,7 +177,7 @@ func (r *RateLimiterWithWeight) RateLimit(ctx context.Context) error {
 	// reservations afterwards cannot restore it exactly because rate.Reservation.CancelAt
 	// rewinds through truncated timestamps.
 	requiredDelay := r.pendingDelayLocked(tn)
-	if requiredDelay != 0 && hasDelayNotAllowed(ctx) {
+	if requiredDelay != 0 && HasDelayNotAllowed(ctx) {
 		r.m.Unlock()
 		rateLimitReservationMu.Unlock()
 		return ErrDelayNotAllowed

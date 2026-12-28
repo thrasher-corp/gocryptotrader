@@ -473,7 +473,7 @@ type WithdrawRequest struct {
 	Address            string
 	AddressTag         string // Must be empty for networks without memo or tag support
 	Amount             float64
-	TransactionFeeFlag bool // For internal transfers, charges the fee to the destination account
+	TransactionFeeFlag bool // For internal transfers, returns the fee to the destination account rather than the sending one
 	Name               string
 	WalletType         *uint64 // 0 spot, 1 funding; the selected wallet when nil
 }
