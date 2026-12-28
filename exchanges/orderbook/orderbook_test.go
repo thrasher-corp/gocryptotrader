@@ -1,6 +1,7 @@
 package orderbook
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"log"
@@ -117,10 +118,39 @@ func TestValidate(t *testing.T) {
 	err = b.Validate()
 	require.ErrorIs(t, err, ErrPriceZero)
 
+	for _, a := range asset.Supported() {
+		for side, levels := range map[string]Levels{
+			"bid": {{Price: 2, Amount: 1}, {Amount: 1}, {Price: -2, Amount: 1}},
+			"ask": {{Price: -2, Amount: 1}, {Amount: 1}, {Price: 2, Amount: 1}},
+		} {
+			t.Run(a.String()+" "+side+" at a zero price", func(t *testing.T) {
+				t.Parallel()
+				check := func(levels Levels) error {
+					b := Book{Exchange: "TestExchange", Asset: a, Pair: currency.NewBTCUSD(), ValidateOrderbook: true, Bids: levels}
+					if side == "ask" {
+						b.Bids, b.Asks = nil, levels
+					}
+					return b.Validate()
+				}
+				switch a {
+				case asset.FutureCombo, asset.OptionCombo, asset.Spread:
+					assert.NoErrorf(t, check(levels), "Validate should accept a zero price for %s, whose legs can cancel out", a)
+					slices.Reverse(levels)
+					assert.ErrorIsf(t, check(levels), errPriceOutOfOrder, "Validate should still check the order of prices around zero for %s", a)
+					assert.ErrorIsf(t, check(Levels{{}}), errAmountInvalid, "Validate should still check the amount at a zero price for %s", a)
+					assert.ErrorIsf(t, check(Levels{{Amount: 1}, {Amount: 2}}), errDuplication, "Validate should still refuse two levels at a zero price for %s", a)
+				default:
+					assert.ErrorIsf(t, check(levels), ErrPriceZero, "Validate should refuse a zero price for %s", a)
+				}
+			})
+		}
+	}
+
 	t.Run("validate", func(t *testing.T) {
 		t.Parallel()
 		for _, tc := range []struct {
 			name       string
+			asset      asset.Item
 			bids, asks Levels
 			err        error
 			errText    string
@@ -131,10 +161,13 @@ func TestValidate(t *testing.T) {
 			{name: "asks out of order", bids: Levels{{Price: 2, Amount: 1}}, asks: Levels{{Price: 4, Amount: 1}, {Price: 3, Amount: 1}}, err: errPriceOutOfOrder, errText: "for Asks"},
 			{name: "NaN bid price", bids: Levels{{Price: 2, Amount: 1}, {Price: math.NaN(), Amount: 1}}, asks: Levels{{Price: 3, Amount: 1}}, err: errPriceNaN, errText: "for Bids"},
 			{name: "NaN ask price", bids: Levels{{Price: 2, Amount: 1}}, asks: Levels{{Price: 3, Amount: 1}, {Price: math.NaN(), Amount: 1}}, err: errPriceNaN, errText: "for Asks"},
+			{name: "combo at a zero price on both sides", asset: asset.FutureCombo, bids: Levels{{Amount: 1}}, asks: Levels{{Amount: 1}}},
+			{name: "future with a zero bid", asset: asset.Futures, bids: Levels{{Amount: 1}}, asks: Levels{{Price: 1, Amount: 1}}, err: ErrPriceZero, errText: "for Bids"},
+			{name: "future with a zero ask", asset: asset.Futures, bids: Levels{{Price: 1, Amount: 1}}, asks: Levels{{Amount: 1}}, err: ErrPriceZero, errText: "for Asks"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
-				err := validate(&Book{Exchange: "test", Pair: currency.NewBTCUSD(), Asset: asset.Spot, Bids: tc.bids, Asks: tc.asks})
+				err := validate(&Book{Exchange: "test", Pair: currency.NewBTCUSD(), Asset: cmp.Or(tc.asset, asset.Spot), Bids: tc.bids, Asks: tc.asks})
 				if tc.err == nil {
 					assert.NoError(t, err, "validate should accept a valid book")
 					return
@@ -751,13 +784,14 @@ func TestCheckAlignment(t *testing.T) {
 		name                                                     string
 		depth                                                    Levels
 		fundingRate, priceDuplication, idAligned, checksumString bool
-		ascending                                                bool
+		multiLeg, ascending                                      bool
 		exch                                                     string
 		err                                                      error
 	}{
 		{name: "zero funding rate on Bitfinex", depth: Levels{{Amount: 1337, Period: 1337}}, fundingRate: true, priceDuplication: true, exch: "Bitfinex"},
 		{name: "zero price on Bitfinex", depth: Levels{{Amount: 1337, Period: 1337}}, priceDuplication: true, exch: "Bitfinex", err: ErrPriceZero},
 		{name: "zero funding rate elsewhere", depth: Levels{{Amount: 1337, Period: 1337}}, fundingRate: true, priceDuplication: true, exch: "Binance", err: ErrPriceZero},
+		{name: "zero price of an asset with several legs", depth: Levels{{Amount: 1337}}, multiLeg: true, exch: "Binance"},
 		{name: "checksum strings missing", depth: Levels{{Price: 1337, Amount: 1337, Period: 1337}}, fundingRate: true, priceDuplication: true, checksumString: true, exch: "Binance", err: errChecksumStringNotSet},
 		{name: "checksum strings set", depth: Levels{withStrings(Level{Price: 1337, Amount: 1337, Period: 1337})}, fundingRate: true, priceDuplication: true, checksumString: true, exch: "Binance"},
 		{name: "checksum price string missing", depth: Levels{{Price: 1337, Amount: 1337, StrAmount: "1337"}}, checksumString: true, err: errChecksumStringNotSet},
@@ -789,7 +823,7 @@ func TestCheckAlignment(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			err := checkAlignment(tc.depth, tc.fundingRate, tc.priceDuplication, tc.idAligned, tc.checksumString, tc.ascending, tc.exch)
+			err := checkAlignment(tc.depth, tc.fundingRate, tc.priceDuplication, tc.idAligned, tc.checksumString, tc.multiLeg, tc.ascending, tc.exch)
 			assert.ErrorIs(t, err, tc.err, "checkAlignment should return the expected error")
 		})
 	}
@@ -823,8 +857,8 @@ func TestCheckAlignment(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
 				for _, exch := range []string{"Bitfinex", "Binance"} {
-					for opts := range 1 << 6 {
-						fundingRate, priceDuplication, idAligned, checksumString, ascending, withIDs := opts&1 != 0, opts&2 != 0, opts&4 != 0, opts&8 != 0, opts&16 != 0, opts&32 != 0
+					for opts := range 1 << 7 {
+						fundingRate, priceDuplication, idAligned, checksumString, ascending, withIDs, multiLeg := opts&1 != 0, opts&2 != 0, opts&4 != 0, opts&8 != 0, opts&16 != 0, opts&32 != 0, opts&64 != 0
 						for _, levels := range []int{1, 2, 30} {
 							for _, nanCount := range []int{1, 2} {
 								for first := range levels - nanCount + 1 {
@@ -832,8 +866,8 @@ func TestCheckAlignment(t *testing.T) {
 									for i := first; i < first+nanCount; i++ {
 										side[i].Price = math.Float64frombits(tc.bits)
 									}
-									err := checkAlignment(side, fundingRate, priceDuplication, idAligned, checksumString, ascending, exch)
-									assert.ErrorIsf(t, err, errPriceNaN, "checkAlignment should refuse %d NaN prices from index %d of %d on %s with options %06b", nanCount, first, levels, exch, opts)
+									err := checkAlignment(side, fundingRate, priceDuplication, idAligned, checksumString, multiLeg, ascending, exch)
+									assert.ErrorIsf(t, err, errPriceNaN, "checkAlignment should refuse %d NaN prices from index %d of %d on %s with options %07b", nanCount, first, levels, exch, opts)
 								}
 							}
 						}

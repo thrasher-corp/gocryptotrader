@@ -142,6 +142,31 @@ func TestDeriveURLValsFromJSONMap(t *testing.T) {
 	_, err = DeriveURLValsFromJSONMap([]byte(`{"a":"b",}`))
 	assert.Error(t, err)
 
+	t.Run("structured values", func(t *testing.T) {
+		t.Parallel()
+		values, err := DeriveURLValsFromJSONMap([]byte(`{"object":{"a":1},"array":[1,"b"],"null":null,"text":"{\"a\":1}"}`))
+		require.NoError(t, err, "DeriveURLValsFromJSONMap must not error for structured values")
+		exp := url.Values{
+			"object": {structuredValuePrefix + `{"a":1}`},
+			"array":  {structuredValuePrefix + `[1,"b"]`},
+			"null":   {structuredValuePrefix + "null"},
+			"text":   {`{"a":1}`},
+		}
+		assert.Equal(t, exp, values, "DeriveURLValsFromJSONMap should mark objects, arrays and null apart from strings")
+	})
+
+	t.Run("strings resembling marked values", func(t *testing.T) {
+		t.Parallel()
+		marked, err := DeriveURLValsFromJSONMap([]byte(`{"null":null,"text":"json:null","marker":"\u0000json:null","escaped":"\u0000string:\u0000json:null"}`))
+		require.NoError(t, err, "DeriveURLValsFromJSONMap must not error for strings resembling marked values")
+		assert.Equal(t, "json:null", marked.Get("text"), "DeriveURLValsFromJSONMap should keep an ordinary string as sent")
+		assert.Equal(t, escapedStringPrefix+structuredValuePrefix+"null", marked.Get("marker"), "DeriveURLValsFromJSONMap should escape a string starting with the marker byte")
+		assert.Equal(t, escapedStringPrefix+escapedStringPrefix+structuredValuePrefix+"null", marked.Get("escaped"), "DeriveURLValsFromJSONMap should escape a string starting with the escape marker")
+		assert.NotEqual(t, marked.Get("marker"), marked.Get("escaped"), "DeriveURLValsFromJSONMap should never derive two strings as the same value")
+		assert.NotEqual(t, marked.Get("null"), marked.Get("marker"), "DeriveURLValsFromJSONMap should never derive a string as a marked null")
+		assert.NotEqual(t, marked.Get("null"), marked.Get("text"), "DeriveURLValsFromJSONMap should never derive a string as a marked null")
+	})
+
 	t.Run("credential values are redacted at any depth", func(t *testing.T) {
 		t.Parallel()
 		values, err := DeriveURLValsFromJSONMap([]byte(`{"amount":1.5,"api_key":"placeholder-api-key","clientId":"order-1","params":{"order_id":"1234","sig":"placeholder-signature"},"settings":"{\"perm\":\"read_only\",\"passphrase\":\"placeholder-passphrase\"}"}`))
@@ -150,7 +175,7 @@ func TestDeriveURLValsFromJSONMap(t *testing.T) {
 			"amount":   {"1.5"},
 			"api_key":  {"redacted"},
 			"clientId": {"order-1"},
-			"params":   {`{"order_id":"1234","sig":"redacted"}`},
+			"params":   {structuredValuePrefix + `{"order_id":"1234","sig":"redacted"}`},
 			"settings": {`{"passphrase":"redacted","perm":"read_only"}`},
 		}, values, "DeriveURLValsFromJSONMap should redact credential values at any depth")
 	})
@@ -168,7 +193,7 @@ func TestDeriveURLValsFromJSONMap(t *testing.T) {
 		{
 			name: "JSON in a string held in a list is filtered",
 			body: `{"echo":["{\"symbol\":\"BTC_USDT\",\"api_key\":\"placeholder-api-key\"}","plain"]}`,
-			want: url.Values{"echo": {`["{\"api_key\":\"redacted\",\"symbol\":\"BTC_USDT\"}","plain"]`}},
+			want: url.Values{"echo": {structuredValuePrefix + `["{\"api_key\":\"redacted\",\"symbol\":\"BTC_USDT\"}","plain"]`}},
 		},
 		{
 			name: "numbers in a JSON string keep their digits",
@@ -198,12 +223,12 @@ func TestDeriveURLValsFromJSONMap(t *testing.T) {
 		{
 			name: "objects under credential names read null",
 			body: `{"params":{"order_id":"1234","sig":{"value":"placeholder-signature"}},"signature":{"value":"placeholder-signature"}}`,
-			want: url.Values{"params": {`{"order_id":"1234","sig":null}`}, "signature": {"null"}},
+			want: url.Values{"params": {structuredValuePrefix + `{"order_id":"1234","sig":null}`}, "signature": {structuredValuePrefix + "null"}},
 		},
 		{
 			name: "repeated member compares as its last occurrence",
 			body: `{"side":"buy","sign":"placeholder-sign","side":"sell","sign":null}`,
-			want: url.Values{"side": {"sell"}, "sign": {"null"}},
+			want: url.Values{"side": {"sell"}, "sign": {structuredValuePrefix + "null"}},
 		},
 		{
 			name: "JSON in a string repeating a member name in a nested object compares as its last occurrence",
@@ -246,6 +271,26 @@ func TestDeriveURLValsFromJSONMap(t *testing.T) {
 				return
 			}
 			assert.Error(t, err, "DeriveURLValsFromJSONMap should error")
+		})
+	}
+}
+
+func TestStringValue(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, input, exp string
+	}{
+		{name: "ordinary", input: "hello", exp: "hello"},
+		{name: "empty", input: "", exp: ""},
+		{name: "JSON text", input: `{"a":1}`, exp: `{"a":1}`},
+		{name: "marker byte inside", input: "a\x00json:null", exp: "a\x00json:null"},
+		{name: "marker byte alone", input: "\x00", exp: escapedStringPrefix + "\x00"},
+		{name: "structured value marker", input: structuredValuePrefix + "null", exp: escapedStringPrefix + structuredValuePrefix + "null"},
+		{name: "escape marker", input: escapedStringPrefix + "x", exp: escapedStringPrefix + escapedStringPrefix + "x"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.exp, stringValue(tc.input), "stringValue should escape only a string starting with the marker byte")
 		})
 	}
 }
@@ -328,7 +373,7 @@ func TestDeriveURLValsFromJSONArray(t *testing.T) {
 		require.NoError(t, err, "DeriveURLValsFromJSONArray must not error")
 		assert.Equal(t, []url.Values{
 			{"apiKey": {"redacted"}, "symbol": {"BTC_USDT"}},
-			{"0": {"ETH_USDT"}, "1": {`{"sig":"redacted"}`}},
+			{"0": {"ETH_USDT"}, "1": {structuredValuePrefix + `{"sig":"redacted"}`}},
 		}, values, "DeriveURLValsFromJSONArray should redact credential values")
 	})
 
@@ -372,7 +417,7 @@ func TestDeriveURLValsFromJSONArray(t *testing.T) {
 		{
 			name: "number beyond the float64 range after an array is compared as sent",
 			body: `[["ETH_USDT",{"sig":"placeholder-signature"}],1e400]`,
-			want: []url.Values{{"0": {"ETH_USDT"}, "1": {`{"sig":"redacted"}`}}, {"": {"1e400"}}},
+			want: []url.Values{{"0": {"ETH_USDT"}, "1": {structuredValuePrefix + `{"sig":"redacted"}`}}, {"": {"1e400"}}},
 		},
 		{name: "repeated member hiding a number beyond the float64 range", body: `[{"id":1e400,"id":7,"sign":"placeholder-sign"}]`, wantErr: errInvalidJSONDocument},
 		{name: "object", body: `{"apiKey":"placeholder-api-key"}`, wantAnyErr: true},
@@ -448,11 +493,36 @@ func TestDeriveURLValsFromJSONArrayAsMap(t *testing.T) {
 	assert.Equal(t, "1.5", value.Get("1"), "float64 should be formatted as string")
 	assert.Equal(t, "hello", value.Get("2"), "string value should be stored correctly")
 
+	t.Run("structured values", func(t *testing.T) {
+		t.Parallel()
+		value, err := DeriveURLValsFromJSONArrayAsMap([]byte(`[{"a":1}, [2], null, "{\"a\":1}"]`))
+		require.NoError(t, err, "structured types array must not error")
+		exp := url.Values{
+			"0": {structuredValuePrefix + `{"a":1}`},
+			"1": {structuredValuePrefix + "[2]"},
+			"2": {structuredValuePrefix + "null"},
+			"3": {`{"a":1}`},
+		}
+		assert.Equal(t, exp, value, "DeriveURLValsFromJSONArrayAsMap should mark objects, arrays and null apart from strings")
+	})
+
+	t.Run("strings resembling marked values", func(t *testing.T) {
+		t.Parallel()
+		value, err := DeriveURLValsFromJSONArrayAsMap([]byte(`[null, "\u0000json:null", "\u0000string:\u0000json:null"]`))
+		require.NoError(t, err, "DeriveURLValsFromJSONArrayAsMap must not error for a string resembling a marked value")
+		exp := url.Values{
+			"0": {structuredValuePrefix + "null"},
+			"1": {escapedStringPrefix + structuredValuePrefix + "null"},
+			"2": {escapedStringPrefix + escapedStringPrefix + structuredValuePrefix + "null"},
+		}
+		assert.Equal(t, exp, value, "DeriveURLValsFromJSONArrayAsMap should escape a string starting with the marker byte, the escape marker included")
+	})
+
 	t.Run("credential values are redacted", func(t *testing.T) {
 		t.Parallel()
 		value, err := DeriveURLValsFromJSONArrayAsMap([]byte(`[{"sign":"placeholder-sign","symbol":"BTC_USDT"},"ETH_USDT"]`))
 		require.NoError(t, err, "DeriveURLValsFromJSONArrayAsMap must not error")
-		assert.Equal(t, url.Values{"0": {`{"sign":"redacted","symbol":"BTC_USDT"}`}, "1": {"ETH_USDT"}}, value, "DeriveURLValsFromJSONArrayAsMap should redact credential values")
+		assert.Equal(t, url.Values{"0": {structuredValuePrefix + `{"sign":"redacted","symbol":"BTC_USDT"}`}, "1": {"ETH_USDT"}}, value, "DeriveURLValsFromJSONArrayAsMap should redact credential values")
 	})
 
 	for _, tc := range []struct {

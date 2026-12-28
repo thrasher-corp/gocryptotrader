@@ -163,6 +163,26 @@ func TestWhaleBomb(t *testing.T) {
 
 	_, err = b.WhaleBomb(7500, false)
 	require.ErrorIs(t, err, errCannotShiftPrice)
+
+	for _, tc := range []struct {
+		name       string
+		bids, asks Levels
+		target     float64
+		buy        bool
+		err        error
+	}{
+		{name: "buying to a best ask of zero", bids: Levels{{Price: -1, Amount: 2}}, asks: Levels{{Price: 0, Amount: 2}, {Price: 1, Amount: 2}}, buy: true, err: errInvalidReferencePrice},
+		{name: "buying past a best ask of zero", bids: Levels{{Price: -1, Amount: 2}}, asks: Levels{{Price: 0, Amount: 2}, {Price: 1, Amount: 2}}, target: 1, buy: true, err: errInvalidReferencePrice},
+		{name: "buying past a best ask below zero", bids: Levels{{Price: -3, Amount: 2}}, asks: Levels{{Price: -2, Amount: 2}, {Price: 1, Amount: 2}}, target: 1, buy: true},
+		{name: "selling to a best bid of zero", bids: Levels{{Price: 0, Amount: 2}, {Price: -1, Amount: 2}}, asks: Levels{{Price: 1, Amount: 2}}, err: errInvalidReferencePrice},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			combo := Book{Bids: tc.bids, Asks: tc.asks}
+			_, err := combo.WhaleBomb(tc.target, tc.buy)
+			assert.ErrorIs(t, err, tc.err, "WhaleBomb should only refuse a best price of zero, which it can give no percentage of")
+		})
+	}
 }
 
 func TestSimulateOrder(t *testing.T) {
@@ -440,6 +460,25 @@ func TestSimulateOrder(t *testing.T) {
 
 	if result.Orders[1].Amount != 1 {
 		t.Fatalf("received: '%v' but expected: '%v'", result.Orders[1].Amount, 1)
+	}
+
+	for _, tc := range []struct {
+		name       string
+		bids, asks Levels
+		buy        bool
+		err        error
+	}{
+		{name: "buying at a best ask of zero", bids: Levels{{Price: -1, Amount: 2}}, asks: Levels{{Price: 0, Amount: 2}, {Price: 1, Amount: 2}}, buy: true, err: errInvalidReferencePrice},
+		{name: "buying at a best ask below zero", bids: Levels{{Price: -3, Amount: 2}}, asks: Levels{{Price: -2, Amount: 2}, {Price: 1, Amount: 20}}, buy: true},
+		{name: "selling at a best bid of zero", bids: Levels{{Price: 0, Amount: 2}, {Price: -1, Amount: 2}}, asks: Levels{{Price: 1, Amount: 2}}, err: errInvalidReferencePrice},
+		{name: "selling at a best bid below zero", bids: Levels{{Price: -1, Amount: 2}, {Price: -2, Amount: 2}}, asks: Levels{{Price: 1, Amount: 2}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			combo := Book{Bids: tc.bids, Asks: tc.asks}
+			_, err := combo.SimulateOrder(1, tc.buy)
+			assert.ErrorIs(t, err, tc.err, "SimulateOrder should only refuse a best price of zero, which it can give no percentage of")
+		})
 	}
 }
 

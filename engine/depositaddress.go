@@ -17,6 +17,7 @@ var (
 	ErrDepositAddressNotFound      = errors.New("deposit address does not exist")
 	errDepositAddressChainNotFound = errors.New("deposit address for specified chain not found")
 	errNoDepositAddressesRetrieved = errors.New("no deposit addresses retrieved")
+	errDepositAddressChainRequired = errors.New("deposit address chain must be specified")
 )
 
 // DepositAddressManager manages the exchange deposit address store
@@ -46,7 +47,8 @@ func SetupDepositAddressManager() *DepositAddressManager {
 }
 
 // GetDepositAddressByExchangeAndCurrency returns a deposit address for the specified exchange and cryptocurrency
-// if it exists
+// if it exists. Without a chain, it returns the address on the chain named after the cryptocurrency or the only
+// address held, and refuses to choose between addresses on other chains
 func (m *DepositAddressManager) GetDepositAddressByExchangeAndCurrency(exchName, chain string, currencyItem currency.Code) (deposit.Address, error) {
 	m.m.RLock()
 	defer m.m.RUnlock()
@@ -82,6 +84,9 @@ func (m *DepositAddressManager) GetDepositAddressByExchangeAndCurrency(exchName,
 		if strings.EqualFold(addr[x].Chain, currencyItem.String()) {
 			return addr[x], nil
 		}
+	}
+	if len(addr) > 1 {
+		return deposit.Address{}, fmt.Errorf("%w: %d %s addresses are held without a default", errDepositAddressChainRequired, len(addr), currencyItem)
 	}
 	return addr[0], nil
 }

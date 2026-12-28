@@ -651,6 +651,9 @@ func (d *Depth) GetSpreadPercentage() (float64, error) {
 	if err != nil {
 		return 0, err
 	}
+	if askHead == 0 {
+		return 0, errInvalidReferencePrice
+	}
 	return (askHead - bidHead) / askHead * 100, nil
 }
 

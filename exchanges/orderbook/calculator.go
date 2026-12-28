@@ -61,6 +61,9 @@ func (b *Book) WhaleBomb(priceTarget float64, buy bool) (*WhaleBombResult, error
 	if err != nil {
 		return nil, err
 	}
+	if action.ReferencePrice == 0 {
+		return nil, errInvalidReferencePrice
+	}
 
 	var warning string
 	if action.FullLiquidityUsed {
@@ -128,6 +131,10 @@ func (b *Book) SimulateOrder(amount float64, buy bool) (*WhaleBombResult, error)
 		maximumPrice = action.ReferencePrice
 		sold = b.Pair.Base
 		bought = b.Pair.Quote
+	}
+
+	if action.ReferencePrice == 0 {
+		return nil, errInvalidReferencePrice
 	}
 
 	var warning string

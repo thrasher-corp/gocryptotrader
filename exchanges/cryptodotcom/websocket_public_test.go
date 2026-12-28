@@ -511,13 +511,13 @@ func TestWebsocketBookResubscription(t *testing.T) {
 			}, invalidated: []asset.Item{asset.Spot}},
 			{name: "unsubscribed", stop: func(t *testing.T, ex *Exchange, conn websocket.Connection, _ *websocketVenue) {
 				t.Helper()
-				s := conn.Subscriptions().Get(qualifiedChannelKey{&subscription.Subscription{QualifiedChannel: recordedBookChannel}})
+				s := conn.Subscriptions().Get(subscription.QualifiedKey{Subscription: &subscription.Subscription{QualifiedChannel: recordedBookChannel}})
 				require.NotNil(t, s, "the book channel must be stored against its connection")
 				require.NoError(t, ex.Websocket.UnsubscribeChannels(t.Context(), conn, subscription.List{s}), "UnsubscribeChannels must not error")
 			}, invalidated: []asset.Item{asset.Spot, asset.Margin}},
 			{name: "unsubscription unanswered", stop: func(t *testing.T, ex *Exchange, conn websocket.Connection, venue *websocketVenue) {
 				t.Helper()
-				s := conn.Subscriptions().Get(qualifiedChannelKey{&subscription.Subscription{QualifiedChannel: recordedBookChannel}})
+				s := conn.Subscriptions().Get(subscription.QualifiedKey{Subscription: &subscription.Subscription{QualifiedChannel: recordedBookChannel}})
 				require.NotNil(t, s, "the book channel must be stored against its connection")
 				venue.loseAnswers(websocketMethodUnsubscribe, 1)
 				require.ErrorIs(t, ex.Websocket.UnsubscribeChannels(t.Context(), conn, subscription.List{s}), websocket.ErrSignatureTimeout, "UnsubscribeChannels must return the unanswered request's timeout")
@@ -582,7 +582,7 @@ func TestWebsocketBookResubscription(t *testing.T) {
 			assert.JSONEq(t, `{"channels":["book.BTC_USD.10"],"book_subscription_type":"SNAPSHOT_AND_UPDATE","book_update_frequency":100}`, string(subscribes[1].Params), "the book channel should be subscribed again for deltas")
 			// The books take the snapshot the acknowledgement carries before the resubscription stores the channel again
 			assert.Eventually(t, func() bool {
-				s := conn.Subscriptions().Get(qualifiedChannelKey{&subscription.Subscription{QualifiedChannel: recordedBookChannel}})
+				s := conn.Subscriptions().Get(subscription.QualifiedKey{Subscription: &subscription.Subscription{QualifiedChannel: recordedBookChannel}})
 				return s != nil && s.State() == subscription.SubscribedState
 			}, 10*time.Second, 10*time.Millisecond, "the book channel should be stored against its connection again, subscribed")
 		})
@@ -695,7 +695,7 @@ func TestWebsocketBookResubscription(t *testing.T) {
 		conn, err := ex.Websocket.GetConnection(websocketMarketDataConnection)
 		require.NoError(t, err, "GetConnection must not error")
 		requireBooksAt(t, ex, spotBTCUSD, recordedBookUpdateID)
-		s := conn.Subscriptions().Get(qualifiedChannelKey{&subscription.Subscription{QualifiedChannel: recordedBookChannel}})
+		s := conn.Subscriptions().Get(subscription.QualifiedKey{Subscription: &subscription.Subscription{QualifiedChannel: recordedBookChannel}})
 		require.NotNil(t, s, "the book channel must be stored against its connection")
 
 		// A delta arriving while the channel resubscribes or unsubscribes starts no resubscription of its own
@@ -820,7 +820,7 @@ func TestWebsocketBookSubscriptionRetry(t *testing.T) {
 		conn, err := ex.Websocket.GetConnection(websocketMarketDataConnection)
 		require.NoError(t, err, "GetConnection must not error")
 		requireBooksAt(t, ex, spotBTCUSD, recordedBookUpdateID)
-		key := qualifiedChannelKey{&subscription.Subscription{QualifiedChannel: recordedBookChannel}}
+		key := subscription.QualifiedKey{Subscription: &subscription.Subscription{QualifiedChannel: recordedBookChannel}}
 		s := conn.Subscriptions().Get(key)
 		require.NotNil(t, s, "the book channel must be stored against its connection")
 
@@ -854,7 +854,7 @@ func TestWebsocketBookSubscriptionRetry(t *testing.T) {
 		conn, err := ex.Websocket.GetConnection(websocketMarketDataConnection)
 		require.NoError(t, err, "GetConnection must not error")
 		requireBooksAt(t, ex, spotBTCUSD, recordedBookUpdateID)
-		key := qualifiedChannelKey{&subscription.Subscription{QualifiedChannel: recordedBookChannel}}
+		key := subscription.QualifiedKey{Subscription: &subscription.Subscription{QualifiedChannel: recordedBookChannel}}
 		s := conn.Subscriptions().Get(key)
 		require.NotNil(t, s, "the book channel must be stored against its connection")
 		venue.rejectSubscriptions(recordedBookChannel, &APIError{Code: 42901, Message: "TOO_MANY_REQUESTS"})
@@ -890,7 +890,7 @@ func TestWebsocketBookSubscriptionRetry(t *testing.T) {
 		// The retries wait 1, 2, 4, 8 and 16 times the first delay
 		assert.GreaterOrEqual(t, time.Since(start), 31*ex.bookResubscribeDelay, "each retry should wait twice as long as the last")
 		assert.Never(t, func() bool { return len(venue.received(websocketMethodSubscribe)) > subscribes }, 500*time.Millisecond, 10*time.Millisecond, "the book channel should not be retried once its attempts run out")
-		assert.Nil(t, ex.Websocket.GetSubscription(qualifiedChannelKey{&subscription.Subscription{QualifiedChannel: recordedBookChannel}}), "a book channel whose attempts run out should be left unsubscribed")
+		assert.Nil(t, ex.Websocket.GetSubscription(subscription.QualifiedKey{Subscription: &subscription.Subscription{QualifiedChannel: recordedBookChannel}}), "a book channel whose attempts run out should be left unsubscribed")
 	})
 }
 
@@ -928,7 +928,7 @@ func TestRetryBookSubscription(t *testing.T) {
 		conn, err := ex.Websocket.GetConnection(websocketMarketDataConnection)
 		require.NoError(t, err, "GetConnection must not error")
 		inserted := requireBooksLoaded(t, ex)
-		key := qualifiedChannelKey{&subscription.Subscription{QualifiedChannel: recordedBookChannel}}
+		key := subscription.QualifiedKey{Subscription: &subscription.Subscription{QualifiedChannel: recordedBookChannel}}
 		s := conn.Subscriptions().Get(key)
 		require.NotNil(t, s, "the book channel must be stored against its connection")
 		// A resubscription refused once its unsubscription is answered leaves the channel so: unsubscribed, and off its
@@ -1024,27 +1024,6 @@ func TestRetryBookSubscription(t *testing.T) {
 		})
 	}
 
-	t.Run("a connection that cannot say whether it is connected", func(t *testing.T) {
-		t.Parallel()
-		ex := newTestExchange(t)
-		ex.Features.Subscriptions = recordedBookChannelSubscription()
-		ex.bookResubscribeDelay = delay
-		synctest.Test(t, func(t *testing.T) {
-			ex.Websocket = websocket.NewManager()
-			conn := newScriptedConnection()
-			start := time.Now()
-			var subscribed []time.Duration
-			ex.Websocket.Subscriber = func(subscription.List) error {
-				subscribed = append(subscribed, time.Since(start))
-				return nil
-			}
-			s := &subscription.Subscription{QualifiedChannel: recordedBookChannel}
-			ex.retryBookSubscription(t.Context(), conn, s)
-			assert.Equal(t, []time.Duration{delay}, subscribed, "retryBookSubscription should subscribe the book channel over a connection that cannot say whether it is connected")
-			assert.Same(t, s, conn.subscriptions.Get(s), "retryBookSubscription should store the book channel it subscribed against its connection")
-		})
-	})
-
 	t.Run("connection to the mock lost", func(t *testing.T) {
 		t.Parallel()
 		if !mockTests {
@@ -1060,55 +1039,8 @@ func TestRetryBookSubscription(t *testing.T) {
 		if err := ex.Websocket.Shutdown(); err != nil {
 			require.ErrorIs(t, err, websocket.ErrNotConnected, "Shutdown must only fail when the traffic monitor has shut the connection down first")
 		}
-		// retryBookSubscription asks its connection whether it is connected, as bookRetryConnection answers above
-		c, ok := conn.(interface{ IsConnected() bool })
-		require.True(t, ok, "the market data connection must report whether it is connected")
-		assert.False(t, c.IsConnected(), "the market data connection should report it is not connected once shut")
+		assert.False(t, conn.IsConnected(), "the market data connection should report it is not connected once shut")
 	})
-}
-
-func TestQualifiedChannelKeyMatch(t *testing.T) {
-	t.Parallel()
-	k := qualifiedChannelKey{&subscription.Subscription{QualifiedChannel: "ticker.BTC_USD"}}
-	for _, tc := range []struct {
-		name string
-		key  subscription.MatchableKey
-		exp  bool
-	}{
-		{"a subscription with the key's qualified channel", &subscription.ExactKey{Subscription: &subscription.Subscription{Channel: subscription.TickerChannel, QualifiedChannel: "ticker.BTC_USD"}}, true},
-		{"a subscription with the key's qualified channel, whatever else it names", &subscription.ExactKey{Subscription: &subscription.Subscription{Channel: subscription.TickerChannel, Asset: asset.Margin, Pairs: currency.Pairs{spotBTCUSD}, QualifiedChannel: "ticker.BTC_USD"}}, true},
-		{"another key of the same qualified channel", qualifiedChannelKey{&subscription.Subscription{QualifiedChannel: "ticker.BTC_USD"}}, true},
-		{"a subscription with another qualified channel", &subscription.ExactKey{Subscription: &subscription.Subscription{QualifiedChannel: "ticker.BTC_USDT"}}, false},
-		{"a qualified channel differing only in case", &subscription.ExactKey{Subscription: &subscription.Subscription{QualifiedChannel: "ticker.btc_usd"}}, false},
-		{"a key without a subscription", &subscription.ExactKey{}, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			assert.Equal(t, tc.exp, k.Match(tc.key), "Match should report whether a key's subscription has the key's qualified channel")
-		})
-	}
-
-	t.Run("a subscription found in a store", func(t *testing.T) {
-		t.Parallel()
-		store := subscription.NewStore()
-		s := &subscription.Subscription{Channel: subscription.TickerChannel, Asset: asset.Spot, Pairs: currency.Pairs{spotBTCUSD}, QualifiedChannel: "ticker.BTC_USD"}
-		require.NoError(t, store.Add(s), "Add must not error")
-		assert.Same(t, s, store.Get(k), "a store should find the subscription with the key's qualified channel")
-		assert.Nil(t, store.Get(qualifiedChannelKey{&subscription.Subscription{QualifiedChannel: "ticker.ETH_USD"}}), "a store should find no subscription without the key's qualified channel")
-	})
-}
-
-func TestQualifiedChannelKeyGetSubscription(t *testing.T) {
-	t.Parallel()
-	s := &subscription.Subscription{QualifiedChannel: "ticker.BTC_USD"}
-	assert.Same(t, s, qualifiedChannelKey{s}.GetSubscription(), "GetSubscription should return the subscription holding the qualified channel")
-	assert.Nil(t, qualifiedChannelKey{}.GetSubscription(), "GetSubscription should return no subscription for a key without one")
-}
-
-func TestQualifiedChannelKeyString(t *testing.T) {
-	t.Parallel()
-	assert.Equal(t, "ticker.BTC_USD", qualifiedChannelKey{&subscription.Subscription{QualifiedChannel: "ticker.BTC_USD"}}.String(), "String should give the qualified channel")
-	assert.Empty(t, qualifiedChannelKey{&subscription.Subscription{}}.String(), "String should give no channel for a subscription without a qualified channel")
 }
 
 func TestWebsocketTicker(t *testing.T) { //nolint:tparallel // the cases share one exchange and its data handler in order
@@ -1998,7 +1930,7 @@ func TestResynchroniseBooks(t *testing.T) {
 
 func TestResubscribeBook(t *testing.T) {
 	t.Parallel()
-	key := qualifiedChannelKey{&subscription.Subscription{QualifiedChannel: recordedBookChannel}}
+	key := subscription.QualifiedKey{Subscription: &subscription.Subscription{QualifiedChannel: recordedBookChannel}}
 	t.Run("a subscribed book channel resubscribed for a new snapshot over a connection", func(t *testing.T) {
 		t.Parallel()
 		venue := newMarketDataVenue(t)
