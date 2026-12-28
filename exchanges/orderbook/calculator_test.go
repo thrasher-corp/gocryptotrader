@@ -203,6 +203,7 @@ func TestSimulateOrder(t *testing.T) {
 	// Exceed full liquidity used
 	result, err = b.SimulateOrder(21003, true)
 	require.NoError(t, err)
+	assert.Contains(t, result.Status, "Buying using 21002.000000 USD", "status should exclude the unspent quote when liquidity runs out")
 
 	if result.Amount != 3 {
 		t.Fatalf("received: '%v' but expected: '%v'", result.Amount, 3)
@@ -251,6 +252,7 @@ func TestSimulateOrder(t *testing.T) {
 	// Half of first tranch
 	result, err = b.SimulateOrder(3500, true)
 	require.NoError(t, err)
+	assert.Contains(t, result.Status, "Buying using 3500.000000 USD", "status should report the cost of the partial first ask")
 
 	if result.Amount != .5 {
 		t.Fatalf("received: '%v' but expected: '%v'", result.Amount, .5)
@@ -279,6 +281,7 @@ func TestSimulateOrder(t *testing.T) {
 	// Half of second level
 	result, err = b.SimulateOrder(14001, true)
 	require.NoError(t, err)
+	assert.Contains(t, result.Status, "Buying using 14001.000000 USD", "status should include the full first ask and only the filled part of the second")
 
 	if result.Amount != 2 {
 		t.Fatalf("received: '%v' but expected: '%v'", result.Amount, 2)
