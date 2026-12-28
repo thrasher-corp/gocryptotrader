@@ -4354,14 +4354,14 @@ func TestNewOrderAmendment(t *testing.T) {
 				"private/get-order-detail":          notFound,
 				"private/advanced/get-order-detail": testResult(`{"order_id":"1","order_type":"STOP_LOSS","side":"SELL","quantity":"10","limit_price":"0","ref_price":"0.028","status":"ACTIVE","instrument_name":"CRO_USD"}`),
 			},
-			exp:      &orderAmendment{trigger: &AmendAdvancedOrderRequest{OrderID: "1", NewQuantity: 10, NewPrice: new(types.Number(0))}, amount: 10, orderType: order.Stop},
+			exp:      &orderAmendment{trigger: &AmendAdvancedOrderRequest{OrderID: "1", NewQuantity: 10, NewPrice: new(types.Number(0))}, amount: 10, orderType: order.StopMarket},
 			requests: advancedLookup,
 		},
 		{
 			name:     "a take profit order modified as any type, which the trading methods report",
 			m:        order.Modify{OrderID: "1", Type: order.AnyType, AssetType: asset.Spot, Pair: cro, Price: 0.0279, Amount: 10},
 			routes:   map[string]testRoute{"private/get-order-detail": testResult(`{"order_id":"1","order_type":"TAKE_PROFIT","side":"SELL","quantity":"10","limit_price":"0","ref_price":"0.03","status":"ACTIVE","instrument_name":"CRO_USD"}`)},
-			exp:      &orderAmendment{trigger: &AmendAdvancedOrderRequest{OrderID: "1", NewQuantity: 10, NewPrice: new(types.Number(0))}, amount: 10, orderType: order.TakeProfit},
+			exp:      &orderAmendment{trigger: &AmendAdvancedOrderRequest{OrderID: "1", NewQuantity: 10, NewPrice: new(types.Number(0))}, amount: 10, orderType: order.TakeProfitMarket},
 			requests: orderLookup,
 		},
 		{
@@ -4382,14 +4382,14 @@ func TestNewOrderAmendment(t *testing.T) {
 			name:     "a stop loss order given a new trigger price and a price without its type, which keeps it a stop loss order",
 			m:        order.Modify{OrderID: "1", AssetType: asset.Spot, Pair: cro, Price: 0.0279, TriggerPrice: 0.0281},
 			routes:   map[string]testRoute{"private/get-order-detail": testResult(stopLossOrder)},
-			exp:      &orderAmendment{trigger: &AmendAdvancedOrderRequest{OrderID: "1", NewQuantity: 10, NewPrice: new(types.Number(0)), NewReferencePrice: 0.0281}, amount: 10, orderType: order.Stop},
+			exp:      &orderAmendment{trigger: &AmendAdvancedOrderRequest{OrderID: "1", NewQuantity: 10, NewPrice: new(types.Number(0)), NewReferencePrice: 0.0281}, amount: 10, orderType: order.StopMarket},
 			requests: orderLookup,
 		},
 		{
 			name:     "a take profit order given a new trigger price and a price without its type, which keeps it a take profit order",
 			m:        order.Modify{OrderID: "1", AssetType: asset.Spot, Pair: cro, Price: 0.0279, TriggerPrice: 0.0281},
 			routes:   map[string]testRoute{"private/get-order-detail": testResult(`{"order_id":"1","order_type":"TAKE_PROFIT","side":"SELL","quantity":"10","limit_price":"0","ref_price":"0.028","ref_price_type":"MARK_PRICE","status":"ACTIVE","instrument_name":"CRO_USD"}`)},
-			exp:      &orderAmendment{trigger: &AmendAdvancedOrderRequest{OrderID: "1", NewQuantity: 10, NewPrice: new(types.Number(0)), NewReferencePrice: 0.0281}, amount: 10, orderType: order.TakeProfit},
+			exp:      &orderAmendment{trigger: &AmendAdvancedOrderRequest{OrderID: "1", NewQuantity: 10, NewPrice: new(types.Number(0)), NewReferencePrice: 0.0281}, amount: 10, orderType: order.TakeProfitMarket},
 			requests: orderLookup,
 		},
 		{
@@ -4517,7 +4517,7 @@ func TestNewOrderAmendment(t *testing.T) {
 			{OrderTypeTakeProfit, OrderTypeTakeProfit, 0, true},
 			{OrderTypeTakeProfitLimit, OrderTypeTakeProfit, 0.0278, true},
 		}
-		storedTypes := map[string]order.Type{OrderTypeLimit: order.Limit, OrderTypeMarket: order.Market, OrderTypeStopLoss: order.Stop, OrderTypeStopLimit: order.StopLimit, OrderTypeTakeProfit: order.TakeProfit, OrderTypeTakeProfitLimit: order.TakeProfitLimit}
+		storedTypes := map[string]order.Type{OrderTypeLimit: order.Limit, OrderTypeMarket: order.Market, OrderTypeStopLoss: order.StopMarket, OrderTypeStopLimit: order.StopLimit, OrderTypeTakeProfit: order.TakeProfitMarket, OrderTypeTakeProfitLimit: order.TakeProfitLimit}
 		// Each type an amendment can give, the kind of order it names, none for the order's own, and whether it is a
 		// trigger order's market form, amended without a price, or a limit form, which needs one
 		amended := []struct {
@@ -4958,7 +4958,7 @@ func TestModifyOrder(t *testing.T) {
 	// reported, and a trigger market order is sent no limit price, which would make it a trigger limit order; the cases
 	// and their modification types run in order, as they set ex, received, got, err and requests, and ModifyOrder is
 	// called again below
-	for orderType, exp := range map[string]order.Type{"STOP_LOSS": order.Stop, "TAKE_PROFIT": order.TakeProfit} {
+	for orderType, exp := range map[string]order.Type{"STOP_LOSS": order.StopMarket, "TAKE_PROFIT": order.TakeProfitMarket} {
 		t.Run(orderType, func(t *testing.T) {
 			for _, typ := range []order.Type{order.UnknownType, order.AnyType} {
 				t.Run(typ.String(), func(t *testing.T) {
@@ -5171,7 +5171,7 @@ func TestWebsocketModifyOrder(t *testing.T) {
 		m.Type, m.OrderID, m.TriggerPrice = order.Stop, "5755600460443882762", 0.0279
 		got, err = ex.WebsocketModifyOrder(t.Context(), m)
 		require.NoError(t, err, "WebsocketModifyOrder must not error for a trigger order")
-		exp = &order.ModifyResponse{Exchange: ex.Name, OrderID: "5755600460443882762", ClientOrderID: tradingTestOrderClientOrderID, Pair: testPerpetualPair, Type: order.Stop, Side: order.Buy, AssetType: asset.PerpetualSwap, Amount: 0.0002, TriggerPrice: 0.0279}
+		exp = &order.ModifyResponse{Exchange: ex.Name, OrderID: "5755600460443882762", ClientOrderID: tradingTestOrderClientOrderID, Pair: testPerpetualPair, Type: order.StopMarket, Side: order.Buy, AssetType: asset.PerpetualSwap, Amount: 0.0002, TriggerPrice: 0.0279}
 		assert.Equal(t, exp, got, "WebsocketModifyOrder should amend a stop market order's quantity and trigger price, keeping it without a limit price")
 		requests = venue.received("private/advanced/amend-order")
 		require.Len(t, requests, 1, "WebsocketModifyOrder must amend a trigger order with the advanced order methods")
@@ -6424,7 +6424,7 @@ func TestGetOrderInfo(t *testing.T) {
 	})
 	got, err := ex.GetOrderInfo(t.Context(), "5755600460443890102", currency.EMPTYPAIR, asset.Margin)
 	require.NoError(t, err, "GetOrderInfo must not error for a trigger order")
-	exp := &order.Detail{Amount: 0.01, TriggerPrice: 74000, RemainingAmount: 0.01, CostAsset: currency.USD, Exchange: ex.Name, OrderID: "5755600460443890102", Type: order.Stop, Side: order.Sell, Status: order.Active, AssetType: asset.Margin, Pair: testSpotPair, MarginType: margin.Multi}
+	exp := &order.Detail{Amount: 0.01, TriggerPrice: 74000, RemainingAmount: 0.01, CostAsset: currency.USD, Exchange: ex.Name, OrderID: "5755600460443890102", Type: order.StopMarket, Side: order.Sell, Status: order.Active, AssetType: asset.Margin, Pair: testSpotPair, MarginType: margin.Multi}
 	assert.Equal(t, exp, got, "GetOrderInfo should look an order the trading methods do not know up among the advanced orders")
 
 	_, err = newUnavailableServerExchange(t).GetOrderInfo(t.Context(), "1", currency.EMPTYPAIR, asset.Spot)
@@ -6467,15 +6467,19 @@ func TestGetActiveOrders(t *testing.T) { //nolint:tparallel // the assets share 
 	require.NoError(t, err, "GetActiveOrders must not error for spot")
 	exp := order.FilteredOrders{
 		{Price: 78000, Amount: 0.01, RemainingAmount: 0.01, CostAsset: currency.USD, Exchange: ex.Name, OrderID: "5755600460443890101", Type: order.Limit, Side: order.Buy, Status: order.Active, AssetType: asset.Spot, Date: time.UnixMilli(1792836351902), LastUpdated: time.UnixMilli(1792836351902), Pair: testSpotPair},
-		{TriggerPrice: 74000, Amount: 0.01, RemainingAmount: 0.01, CostAsset: currency.USD, Exchange: ex.Name, OrderID: "5755600460443890102", Type: order.Stop, Side: order.Sell, Status: order.Active, AssetType: asset.Spot, Date: time.UnixMilli(1792836351902), LastUpdated: time.UnixMilli(1792836351902), Pair: testSpotPair},
+		{TriggerPrice: 74000, Amount: 0.01, RemainingAmount: 0.01, CostAsset: currency.USD, Exchange: ex.Name, OrderID: "5755600460443890102", Type: order.StopMarket, Side: order.Sell, Status: order.Active, AssetType: asset.Spot, Date: time.UnixMilli(1792836351902), LastUpdated: time.UnixMilli(1792836351902), Pair: testSpotPair},
 	}
 	assert.Equal(t, exp, got, "GetActiveOrders should return the spot orders, those the advanced order methods hold included")
 	got, err = ex.GetActiveOrders(t.Context(), &order.MultiOrderRequest{AssetType: asset.Spot, Side: order.Sell, Type: order.AnyType})
 	require.NoError(t, err, "GetActiveOrders must not error for a side")
 	assert.Equal(t, exp[1:], got, "GetActiveOrders should return only the orders of the side requested")
-	got, err = ex.GetActiveOrders(t.Context(), &order.MultiOrderRequest{AssetType: asset.Spot, Side: order.AnySide, Type: order.Stop})
-	require.NoError(t, err, "GetActiveOrders must not error for a type")
-	assert.Equal(t, exp[1:], got, "GetActiveOrders should return only the orders of the type requested")
+	for _, orderType := range []order.Type{order.Stop, order.StopMarket} {
+		t.Run("by type "+orderType.String(), func(t *testing.T) {
+			orders, err := ex.GetActiveOrders(t.Context(), &order.MultiOrderRequest{AssetType: asset.Spot, Side: order.AnySide, Type: orderType})
+			require.NoError(t, err, "GetActiveOrders must not error for a type")
+			assert.Equal(t, exp[1:], orders, "GetActiveOrders should return only the orders of the type requested")
+		})
+	}
 	got, err = ex.GetActiveOrders(t.Context(), &order.MultiOrderRequest{AssetType: asset.Spot, Pairs: currency.Pairs{spotETHUSD, currency.NewPairWithDelimiter("CRO", "USD", currency.UnderscoreDelimiter)}, Side: order.AnySide, Type: order.AnyType})
 	require.NoError(t, err, "GetActiveOrders must not error for pairs")
 	assert.Empty(t, got, "GetActiveOrders should return only the orders of the pairs requested")
@@ -6584,10 +6588,15 @@ func TestGetOrderHistory(t *testing.T) {
 	require.NoError(t, err, "GetOrderHistory must not error for a side")
 	require.Len(t, got, 1, "GetOrderHistory must return only the orders of the side requested")
 	assert.Equal(t, "2", got[0].OrderID, "GetOrderHistory should return the sell of the side requested")
-	got, err = ex.GetOrderHistory(t.Context(), &order.MultiOrderRequest{AssetType: asset.Spot, Side: order.AnySide, Type: order.Stop, EndTime: end})
-	require.NoError(t, err, "GetOrderHistory must not error for a type")
-	require.Len(t, got, 1, "GetOrderHistory must return only the orders of the type requested")
-	assert.Equal(t, "2", got[0].OrderID, "GetOrderHistory should return the stop loss of the type requested")
+	for _, orderType := range []order.Type{order.Stop, order.StopMarket} {
+		t.Run("by type "+orderType.String(), func(t *testing.T) {
+			t.Parallel()
+			orders, err := ex.GetOrderHistory(t.Context(), &order.MultiOrderRequest{AssetType: asset.Spot, Side: order.AnySide, Type: orderType, EndTime: end})
+			require.NoError(t, err, "GetOrderHistory must not error for a type")
+			require.Len(t, orders, 1, "GetOrderHistory must return only the orders of the type requested")
+			assert.Equal(t, "2", orders[0].OrderID, "GetOrderHistory should return the stop loss of the type requested")
+		})
+	}
 	got, err = ex.GetOrderHistory(t.Context(), &order.MultiOrderRequest{AssetType: asset.Spot, Pairs: currency.Pairs{spotETHUSD, currency.NewPairWithDelimiter("CRO", "USD", currency.UnderscoreDelimiter)}, Side: order.AnySide, Type: order.AnyType, EndTime: end})
 	require.NoError(t, err, "GetOrderHistory must not error for pairs")
 	assert.Empty(t, got, "GetOrderHistory should return only the orders of the pairs requested")
@@ -6682,9 +6691,9 @@ func TestOrderTypeFromString(t *testing.T) { //nolint:tparallel // the cases run
 	for s, exp := range map[string]order.Type{
 		OrderTypeLimit:           order.Limit,
 		OrderTypeMarket:          order.Market,
-		OrderTypeStopLoss:        order.Stop,
+		OrderTypeStopLoss:        order.StopMarket,
 		OrderTypeStopLimit:       order.StopLimit,
-		OrderTypeTakeProfit:      order.TakeProfit,
+		OrderTypeTakeProfit:      order.TakeProfitMarket,
 		OrderTypeTakeProfitLimit: order.TakeProfitLimit,
 	} {
 		t.Run(s, func(t *testing.T) {
@@ -6896,13 +6905,18 @@ func TestOrderDetail(t *testing.T) { //nolint:tparallel // the cases run in orde
 	assert.Equal(t, exp, got, "orderDetail should give a market buy by notional its notional as the quote amount, its quantity unset")
 	// A stop loss or take profit buy is a market buy once triggered, which can spend a notional too; the cases run in
 	// order on e, as orderDetail is called on it again below
-	for orderType, typ := range map[string]order.Type{OrderTypeStopLoss: order.Stop, OrderTypeTakeProfit: order.TakeProfit} {
+	for orderType, typ := range map[string]order.Type{OrderTypeStopLoss: order.StopMarket, OrderTypeTakeProfit: order.TakeProfitMarket} {
 		t.Run(orderType, func(t *testing.T) {
 			trigger := &OrderResponse{OrderID: "2", OrderType: orderType, Side: SideBuy, Status: OrderStatusPending, Quantity: preciseNumber("0"), OrderValue: preciseNumber("7600"), ReferencePrice: preciseNumber("76000")}
 			got, err := e.orderDetail(trigger, asset.Spot, testSpotPair)
 			require.NoErrorf(t, err, "orderDetail must not error for a %s buy by notional", orderType)
 			expTrigger := &order.Detail{Exchange: e.Name, OrderID: "2", Pair: testSpotPair, AssetType: asset.Spot, Side: order.Buy, Type: typ, Status: order.Pending, TriggerPrice: 76000, QuoteAmount: 7600, CostAsset: currency.USD}
 			assert.Equalf(t, expTrigger, got, "orderDetail should give a %s buy by notional its notional as the quote amount", orderType)
+		})
+		t.Run(orderType+" sell", func(t *testing.T) {
+			got, err := e.orderDetail(&OrderResponse{OrderID: "2", OrderType: orderType, Side: SideSell, Status: OrderStatusPending, OrderValue: preciseNumber("7600"), ReferencePrice: preciseNumber("76000")}, asset.Spot, testSpotPair)
+			require.NoErrorf(t, err, "orderDetail must not error for a %s sell", orderType)
+			assert.Zerof(t, got.QuoteAmount, "orderDetail should give a %s sell no quote amount", orderType)
 		})
 	}
 	// A trigger buy placed by its quantity keeps its quantity, and its order value is no quote amount
@@ -9631,9 +9645,16 @@ func TestModifyResponse(t *testing.T) {
 		{
 			name: "a modification naming no type, given the order's, whose amended price is no limit price",
 			m:    order.Modify{Exchange: e.Name, OrderID: "1", Side: order.Sell, AssetType: asset.Spot, Pair: cro, Price: 0.0279, Amount: 10, TriggerPrice: 0.028},
-			a:    orderAmendment{amount: 10, orderType: order.Stop},
+			a:    orderAmendment{amount: 10, orderType: order.StopMarket},
 			resp: OrderIDResponse{OrderID: "1"},
-			exp:  &order.ModifyResponse{Exchange: e.Name, OrderID: "1", Pair: cro, Type: order.Stop, Side: order.Sell, AssetType: asset.Spot, Amount: 10, TriggerPrice: 0.028},
+			exp:  &order.ModifyResponse{Exchange: e.Name, OrderID: "1", Pair: cro, Type: order.StopMarket, Side: order.Sell, AssetType: asset.Spot, Amount: 10, TriggerPrice: 0.028},
+		},
+		{
+			name: "a take profit named by its limit type",
+			m:    order.Modify{Exchange: e.Name, OrderID: "1", Type: order.TakeProfitLimit, AssetType: asset.Spot, Pair: cro, Price: 0.0279, Amount: 10},
+			a:    orderAmendment{price: 0.0279, amount: 10},
+			resp: OrderIDResponse{OrderID: "1"},
+			exp:  &order.ModifyResponse{Exchange: e.Name, OrderID: "1", Pair: cro, Type: order.TakeProfitLimit, AssetType: asset.Spot, Price: 0.0279, Amount: 10},
 		},
 		{
 			name: "an order given a new client order ID",
@@ -9662,6 +9683,18 @@ func TestModifyResponse(t *testing.T) {
 			require.NoErrorf(t, err, "modifyResponse must not error for %s", tc.name)
 			assert.Equalf(t, tc.exp, got, "modifyResponse should return the modify response of %s", tc.name)
 		})
+	}
+	for bare, market := range map[order.Type]order.Type{order.Stop: order.StopMarket, order.TakeProfit: order.TakeProfitMarket} {
+		for _, price := range []float64{0, 0.0279} {
+			t.Run(fmt.Sprintf("a bare %s with a price of %v", bare, price), func(t *testing.T) {
+				t.Parallel()
+				m := &order.Modify{Exchange: e.Name, OrderID: "1", Type: bare, AssetType: asset.Spot, Pair: cro, Price: price, Amount: 10}
+				got, err := modifyResponse(m, &orderAmendment{amount: 10}, &OrderIDResponse{OrderID: "1"})
+				require.NoError(t, err, "modifyResponse must not error for a bare type")
+				exp := &order.ModifyResponse{Exchange: e.Name, OrderID: "1", Pair: cro, Type: market, AssetType: asset.Spot, Amount: 10}
+				assert.Equal(t, exp, got, "modifyResponse should give the market type, and no price as none was sent")
+			})
+		}
 	}
 	t.Run("no modification", func(t *testing.T) {
 		t.Parallel()

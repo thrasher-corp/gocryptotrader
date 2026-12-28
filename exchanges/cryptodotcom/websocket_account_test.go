@@ -115,10 +115,10 @@ func documentedAdvancedOrderLegs(exchangeName string) []order.Detail {
 	entry, _ := documentedOrderDetails(exchangeName)
 	stopLoss := entry
 	stopLoss.OrderID, stopLoss.ClientOrderID = "19848526", "1613571154901"
-	stopLoss.Side, stopLoss.Type, stopLoss.Price, stopLoss.TriggerPrice = order.Sell, order.Stop, 0, 45000
+	stopLoss.Side, stopLoss.Type, stopLoss.Price, stopLoss.TriggerPrice = order.Sell, order.StopMarket, 0, 45000
 	takeProfit := stopLoss
 	takeProfit.OrderID, takeProfit.ClientOrderID = "19848527", "1613571154902"
-	takeProfit.Type, takeProfit.TriggerPrice = order.TakeProfit, 55000
+	takeProfit.Type, takeProfit.TriggerPrice = order.TakeProfitMarket, 55000
 	return []order.Detail{entry, stopLoss, takeProfit}
 }
 
@@ -1303,7 +1303,7 @@ func TestUserOrderDetail(t *testing.T) {
 	triggerLeg.ListID, triggerLeg.ContingencyType, triggerLeg.LegID = "6498090546073120189", ContingencyTypeOneCancelsTheOther, "2"
 	triggerLeg.OrderType, triggerLeg.TimeInForce, triggerLeg.ReferencePrice = OrderTypeStopLoss, TimeInForceGoodTillCancel, preciseNumber("51250.00")
 	triggerLegDetail := marginDetail
-	triggerLegDetail.OrderID, triggerLegDetail.Type, triggerLegDetail.TimeInForce, triggerLegDetail.TriggerPrice = triggerLeg.OrderID, order.Stop, order.GoodTillCancel, 51250
+	triggerLegDetail.OrderID, triggerLegDetail.Type, triggerLegDetail.TimeInForce, triggerLegDetail.TriggerPrice = triggerLeg.OrderID, order.StopMarket, order.GoodTillCancel, 51250
 	untypedLeg := marginLeg
 	untypedLeg.OrderID, untypedLeg.ExchangeOrderID, untypedLeg.OrderType = "5755600460443890103", "5755600460443890179", "NOPE"
 	// trackedOrder is an order's IDs, and whether it is tracked as a margin order

@@ -1695,7 +1695,7 @@ func (e *Exchange) newOrderAmendment(ctx context.Context, m *order.Modify) (*ord
 		useAdvancedEndpoint = fromAdvanced || isTriggerOrder(orderType)
 		if m.Type == order.UnknownType || m.Type == order.AnyType {
 			// The order's own type decides, as a price sent for a trigger market order would make it a trigger limit order
-			marketTrigger = orderType == order.Stop || orderType == order.TakeProfit
+			marketTrigger = orderType == order.StopMarket || orderType == order.TakeProfitMarket
 			amendment.orderType = orderType
 		}
 		if amendment.timeInForce, err = timeInForceFromResponse(o.TimeInForce, o.ExecutionInstructions); err != nil {
@@ -1769,7 +1769,7 @@ func orderKind(orderType string) string {
 
 // modifyResponse returns an amended order's modify response, with the quantity and price it was amended to, and the
 // order's time in force where it is known, which the amendment does not change, as is its type where the modification
-// names none
+// names none. A bare Stop or TakeProfit is given as the market type its order is read back as
 func modifyResponse(m *order.Modify, a *orderAmendment, resp *OrderIDResponse) (*order.ModifyResponse, error) {
 	mr, err := m.DeriveModifyResponse()
 	if err != nil {
@@ -1778,8 +1778,13 @@ func modifyResponse(m *order.Modify, a *orderAmendment, resp *OrderIDResponse) (
 	mr.Price = a.price
 	mr.Amount = a.amount
 	mr.TimeInForce = a.timeInForce
-	if a.orderType != order.UnknownType {
+	switch {
+	case a.orderType != order.UnknownType:
 		mr.Type = a.orderType
+	case m.Type == order.Stop:
+		mr.Type = order.StopMarket
+	case m.Type == order.TakeProfit:
+		mr.Type = order.TakeProfitMarket
 	}
 	if resp.OrderID != "" {
 		mr.OrderID = resp.OrderID
@@ -2338,11 +2343,11 @@ func orderTypeFromString(s string) (order.Type, error) {
 	case OrderTypeMarket:
 		return order.Market, nil
 	case OrderTypeStopLoss:
-		return order.Stop, nil
+		return order.StopMarket, nil
 	case OrderTypeStopLimit:
 		return order.StopLimit, nil
 	case OrderTypeTakeProfit:
-		return order.TakeProfit, nil
+		return order.TakeProfitMarket, nil
 	case OrderTypeTakeProfitLimit:
 		return order.TakeProfitLimit, nil
 	default:
@@ -2497,7 +2502,7 @@ func (e *Exchange) orderDetail(o *OrderResponse, a asset.Item, p currency.Pair) 
 	}
 	if d.Amount > 0 {
 		d.RemainingAmount = max(d.Amount-d.ExecutedAmount, 0)
-	} else if d.Side == order.Buy && (d.Type == order.Market || d.Type == order.Stop || d.Type == order.TakeProfit) {
+	} else if d.Side == order.Buy && (d.Type == order.Market || d.Type == order.StopMarket || d.Type == order.TakeProfitMarket) {
 		// A stop loss or take profit buy is a market buy once triggered, so it can spend a notional as a market buy does
 		d.QuoteAmount = o.OrderValue.Float64()
 	}

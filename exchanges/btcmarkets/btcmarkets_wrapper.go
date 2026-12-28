@@ -549,58 +549,51 @@ func (e *Exchange) CancelAllOrders(ctx context.Context, _ *order.Cancel) (order.
 
 // GetOrderInfo returns order information based on order ID
 func (e *Exchange) GetOrderInfo(ctx context.Context, orderID string, _ currency.Pair, _ asset.Item) (*order.Detail, error) {
-	var resp order.Detail
 	o, err := e.FetchOrder(ctx, orderID)
 	if err != nil {
 		return nil, err
 	}
+	return e.orderDetail(o), nil
+}
 
-	resp.Exchange = e.Name
-	resp.OrderID = orderID
-	// FetchOrder queries the spot API by ID; a caller-supplied asset cannot change its market.
-	resp.AssetType = asset.Spot
-	resp.Pair = o.MarketID
-	resp.Price = o.Price
-	resp.Date = o.CreationTime
-	resp.ExecutedAmount = o.Amount - o.OpenAmount
-	resp.Side = order.Bid
-	if o.Side == askSide {
-		resp.Side = order.Ask
+// orderDetail returns the details of an order BTC Markets sends, all of which are spot orders whatever asset the caller
+// asked for. A side, type or status that is not recognised is logged and left unknown, so that the order is still returned
+func (e *Exchange) orderDetail(o *OrderData) *order.Detail {
+	d := &order.Detail{
+		Exchange:        e.Name,
+		OrderID:         o.OrderID,
+		AssetType:       asset.Spot,
+		Pair:            o.MarketID,
+		Price:           o.Price,
+		Amount:          o.Amount,
+		ExecutedAmount:  o.Amount - o.OpenAmount,
+		RemainingAmount: o.OpenAmount,
+		Date:            o.CreationTime,
 	}
-	switch o.Type {
-	case limit:
-		resp.Type = order.Limit
-	case market:
-		resp.Type = order.Market
-	case stopLimit:
-		resp.Type = order.Stop
-	case stop:
-		resp.Type = order.Stop
-	case takeProfit:
-		resp.Type = order.TakeProfit
-	default:
-		resp.Type = order.UnknownType
+	var err error
+	if d.Side, err = order.StringToOrderSide(o.Side); err != nil {
+		log.Errorf(log.ExchangeSys, "%s order %s: %v", e.Name, o.OrderID, err)
 	}
-	resp.RemainingAmount = o.OpenAmount
+	if d.Type, err = order.StringToOrderType(o.Type); err != nil {
+		log.Errorf(log.ExchangeSys, "%s order %s: %v", e.Name, o.OrderID, err)
+	}
 	switch o.Status {
-	case orderAccepted:
-		resp.Status = order.Active
-	case orderPlaced:
-		resp.Status = order.Active
+	case orderAccepted, orderPlaced:
+		d.Status = order.Active
 	case orderPartiallyMatched:
-		resp.Status = order.PartiallyFilled
+		d.Status = order.PartiallyFilled
 	case orderFullyMatched:
-		resp.Status = order.Filled
+		d.Status = order.Filled
 	case orderCancelled:
-		resp.Status = order.Cancelled
+		d.Status = order.Cancelled
 	case orderPartiallyCancelled:
-		resp.Status = order.PartiallyCancelled
+		d.Status = order.PartiallyCancelled
 	case orderFailed:
-		resp.Status = order.Rejected
+		d.Status = order.Rejected
 	default:
-		resp.Status = order.UnknownStatus
+		log.Errorf(log.ExchangeSys, "%s order %s: unexpected status %q", e.Name, o.OrderID, o.Status)
 	}
-	return &resp, nil
+	return d
 }
 
 // GetDepositAddress returns a deposit address for a specified currency
@@ -706,48 +699,7 @@ func (e *Exchange) GetActiveOrders(ctx context.Context, req *order.MultiOrderReq
 			return resp, err
 		}
 		for y := range tempData {
-			var tempResp order.Detail
-			tempResp.Exchange = e.Name
-			tempResp.Pair = req.Pairs[x]
-			tempResp.OrderID = tempData[y].OrderID
-			tempResp.Side = order.Bid
-			if tempData[y].Side == askSide {
-				tempResp.Side = order.Ask
-			}
-			tempResp.Date = tempData[y].CreationTime
-
-			switch tempData[y].Type {
-			case limit:
-				tempResp.Type = order.Limit
-			case market:
-				tempResp.Type = order.Market
-			default:
-				log.Errorf(log.ExchangeSys,
-					"%s unknown order type %s getting order",
-					e.Name,
-					tempData[y].Type)
-				tempResp.Type = order.UnknownType
-			}
-			switch tempData[y].Status {
-			case orderAccepted:
-				tempResp.Status = order.Active
-			case orderPlaced:
-				tempResp.Status = order.Active
-			case orderPartiallyMatched:
-				tempResp.Status = order.PartiallyFilled
-			default:
-				log.Errorf(log.ExchangeSys,
-					"%s unexpected status %s on order %v",
-					e.Name,
-					tempData[y].Status,
-					tempData[y].OrderID)
-				tempResp.Status = order.UnknownStatus
-			}
-			tempResp.Price = tempData[y].Price
-			tempResp.Amount = tempData[y].Amount
-			tempResp.ExecutedAmount = tempData[y].Amount - tempData[y].OpenAmount
-			tempResp.RemainingAmount = tempData[y].OpenAmount
-			resp = append(resp, tempResp)
+			resp = append(resp, *e.orderDetail(&tempData[y]))
 		}
 	}
 	return req.Filter(e.Name, resp), nil
@@ -761,7 +713,6 @@ func (e *Exchange) GetOrderHistory(ctx context.Context, req *order.MultiOrderReq
 		return nil, err
 	}
 	var resp []order.Detail
-	var tempResp order.Detail
 	var tempArray []string
 	if len(req.Pairs) == 0 {
 		orders, err := e.GetOrders(ctx, "", -1, -1, -1, false)
@@ -792,37 +743,12 @@ func (e *Exchange) GetOrderHistory(ctx context.Context, req *order.MultiOrderReq
 			return resp, err
 		}
 		for c := range tempData.Orders {
-			switch tempData.Orders[c].Status {
-			case orderFailed:
-				tempResp.Status = order.Rejected
-			case orderPartiallyCancelled:
-				tempResp.Status = order.PartiallyCancelled
-			case orderCancelled:
-				tempResp.Status = order.Cancelled
-			case orderFullyMatched:
-				tempResp.Status = order.Filled
-			case orderPartiallyMatched:
-				continue
-			case orderPlaced:
-				continue
-			case orderAccepted:
+			d := e.orderDetail(&tempData.Orders[c].OrderData)
+			if d.Status == order.Active || d.Status == order.PartiallyFilled {
 				continue
 			}
-
-			tempResp.Exchange = e.Name
-			tempResp.Pair = tempData.Orders[c].MarketID
-			tempResp.Side = order.Bid
-			if tempData.Orders[c].Side == askSide {
-				tempResp.Side = order.Ask
-			}
-			tempResp.OrderID = tempData.Orders[c].OrderID
-			tempResp.Date = tempData.Orders[c].CreationTime
-			tempResp.Price = tempData.Orders[c].Price
-			tempResp.Amount = tempData.Orders[c].Amount
-			tempResp.ExecutedAmount = tempData.Orders[c].Amount - tempData.Orders[c].OpenAmount
-			tempResp.RemainingAmount = tempData.Orders[c].OpenAmount
-			tempResp.InferCostsAndTimes()
-			resp = append(resp, tempResp)
+			d.InferCostsAndTimes()
+			resp = append(resp, *d)
 		}
 	}
 	return req.Filter(e.Name, resp), nil
