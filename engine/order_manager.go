@@ -430,20 +430,22 @@ func (m *OrderManager) Modify(ctx context.Context, mod *order.Modify) (*order.Mo
 		mod.AssetType = det.AssetType
 	}
 
+	exch, err := m.orderStore.exchangeManager.GetExchangeByName(mod.Exchange)
+	if err != nil {
+		return nil, err
+	}
+
 	// Following is just a precaution to not modify orders by mistake if exchange
 	// implementations do not check fields of the Modify struct for zero values.
-	if mod.Amount == 0 {
+	// An amount left out stays out for an exchange that needs none, as the one
+	// held can be from before the order's last fills.
+	if mod.Amount == 0 && !exch.GetSupportedFeatures().ModifyOrderAmountOptional {
 		mod.Amount = det.Amount
 	}
 	if mod.Price == 0 {
 		mod.Price = det.Price
 	}
 
-	// Get exchange instance and submit order modification request.
-	exch, err := m.orderStore.exchangeManager.GetExchangeByName(mod.Exchange)
-	if err != nil {
-		return nil, err
-	}
 	res, err := exch.ModifyOrder(ctx, mod)
 	if err != nil {
 		message := fmt.Sprintf(

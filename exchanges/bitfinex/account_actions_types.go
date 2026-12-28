@@ -2,6 +2,8 @@ package bitfinex
 
 import (
 	"bytes"
+	"errors"
+	"fmt"
 	"time"
 
 	"github.com/thrasher-corp/gocryptotrader/currency"
@@ -283,8 +285,18 @@ type GenerateTokenResponse struct {
 	Token string `tuple:"0"`
 }
 
-// UnmarshalJSON decodes a token array
-func (g *GenerateTokenResponse) UnmarshalJSON(data []byte) error { return json.UnmarshalTuple(data, g) }
+// UnmarshalJSON decodes a token array. Its error leaves out the data, which can hold the token
+func (g *GenerateTokenResponse) UnmarshalJSON(data []byte) error {
+	err := json.UnmarshalTuple(data, g)
+	if err == nil {
+		return nil
+	}
+	kind := json.ErrTupleNotArray
+	if errors.Is(err, json.ErrTupleElementType) {
+		kind = json.ErrTupleElementType
+	}
+	return fmt.Errorf("%w: want an array holding a token", kind)
+}
 
 // ChangelogRequest holds the window of the changes GetChangelog returns
 type ChangelogRequest struct {

@@ -76,16 +76,19 @@ refused.
 + `ModifyOrder` looks the order up, as Bitfinex reads an update by the order's type and takes its amount as what remains
   of the order. It moves a stop by its `TriggerPrice`, refusing a `Price` without one, such as the modify order RPC
   sends; a stop limit by its `TriggerPrice` and its `Price`, its limit; a trailing stop, which trails the market, by
-  neither; and any other order by its `Price`. An amount is the order's whole amount, as GCT holds it, and is sent less
-  what the order has executed, or not at all when unchanged, as Bitfinex would put back a fill made since the order was
-  looked up; changing it needs the order's side, as Bitfinex signs an amount by its side. What remains is reported only
-  with an amount sent and no authenticated websocket for the call's account, leaving the rest to order events, as the
-  order store would take a report over a fill it holds by then. Bitfinex does not change an order's type, so another is
-  refused, and so is any `NewClientOrderID`, as Bitfinex does not document that an update changes an order's client
-  order ID. `ModifyOrder` leaves an order's time in force as it is and reports it as the order has it, as a modification
-  carries no expiry time and the order manager sets each one's time in force to what it holds for the order.
-  `UpdateOrder` and `WebsocketUpdateOrder` change an order's expiry, which an update cannot remove, and its flags, such
-  as post only.
+  neither; and any other order by its `Price`. A price change needs no amount, and the order manager adds none to it. An
+  amount is the order's whole amount, as GCT holds it, and is sent less what the order has executed, or not at all when
+  unchanged, as Bitfinex would put back a fill made since the order was looked up; changing it needs the order's side,
+  as Bitfinex signs an amount by its side. When Bitfinex cut the order's status short, what it has executed is counted
+  from its trades, which reach back 10 days. For an order about that old, or one whose trades come back empty or short
+  of the fills its status lists, a new amount also needs the account's trades on its pair, and so a key that reads the
+  account's history, and is refused where those fall short too. What remains is reported only with an amount sent and no
+  authenticated websocket for the call's account, leaving the rest to order events, as the order store would take a
+  report over a fill it holds by then. Bitfinex does not change an order's type, so another is refused, and so is any
+  `NewClientOrderID`, as Bitfinex does not document that an update changes an order's client order ID. `ModifyOrder`
+  leaves an order's time in force as it is and reports it as the order has it, as a modification carries no expiry time
+  and the order manager sets each one's time in force to what it holds for the order. `UpdateOrder` and
+  `WebsocketUpdateOrder` change an order's expiry, which an update cannot remove, and its flags, such as post only.
 + With the authenticated websocket logged in as the call's account, orders are placed and cancelled on it, or else over
   REST. `ModifyOrder`, `CancelBatchOrders` and `CancelAllOrders` go over REST either way, where a reply answers its own
   request, as a websocket notification names only the order of an update and none of a batch's orders, so one arriving

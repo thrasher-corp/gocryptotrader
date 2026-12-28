@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"strings"
@@ -807,32 +808,44 @@ func TestOrderManager_Modify(t *testing.T) {
 
 		t.Run("fills from the stored order", func(t *testing.T) {
 			for _, tc := range []struct {
-				name          string
-				stored, given asset.Item
-				exp           asset.Item
+				name                string
+				stored, given       asset.Item
+				exp                 asset.Item
+				amountOptional      bool
+				amount, expAmount   float64
+				price, triggerPrice float64
 			}{
-				{name: "another asset given", stored: asset.Margin, given: asset.Spot, exp: asset.Margin},
-				{name: "the stored order's asset given", stored: asset.Margin, given: asset.Margin, exp: asset.Margin},
-				{name: "no asset given", stored: asset.Margin, exp: asset.Margin},
-				{name: "a stored order without an asset", given: asset.Spot, exp: asset.Spot},
+				{name: "another asset given", stored: asset.Margin, given: asset.Spot, exp: asset.Margin, expAmount: 128},
+				{name: "the stored order's asset given", stored: asset.Margin, given: asset.Margin, exp: asset.Margin, expAmount: 128},
+				{name: "no asset given", stored: asset.Margin, exp: asset.Margin, expAmount: 128},
+				{name: "a stored order without an asset", given: asset.Spot, exp: asset.Spot, expAmount: 128},
+				{name: "an amount given", stored: asset.Margin, exp: asset.Margin, amount: 0.5, expAmount: 0.5},
+				{name: "a price alone", stored: asset.Margin, exp: asset.Margin, price: 9, expAmount: 128},
+				{name: "a price alone for an exchange that needs no amount", stored: asset.Margin, exp: asset.Margin, amountOptional: true, price: 9},
+				{name: "no amount given for an exchange that needs none", stored: asset.Margin, exp: asset.Margin, amountOptional: true},
+				{name: "a trigger price alone for an exchange that needs no amount", stored: asset.Margin, exp: asset.Margin, amountOptional: true, triggerPrice: 9},
+				{name: "an amount given for an exchange that needs none", stored: asset.Margin, exp: asset.Margin, amountOptional: true, amount: 256, expAmount: 256},
+				{name: "an amount and a price given for an exchange that needs no amount", stored: asset.Margin, exp: asset.Margin, amountOptional: true, amount: 256, expAmount: 256, price: 9},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					t.Parallel()
 					exch, err := NewExchangeManager().NewExchangeByName(testExchange)
 					require.NoError(t, err, "NewExchangeByName must not error")
 					exch.SetDefaults()
+					exch.GetBase().Features.Supports.ModifyOrderAmountOptional = tc.amountOptional
 					var received order.Modify
 					m := newModifyTestManager(t, &order.Detail{
 						Exchange: testExchange, AssetType: tc.stored, Pair: btcusdPair, Side: order.Sell, TimeInForce: order.PostOnly, OrderID: "fake_order_id", Price: 8, Amount: 128,
 					}, modifyRecordingExchange{IBotExchange: exch, received: &received})
-					_, err = m.Modify(t.Context(), &order.Modify{Exchange: testExchange, AssetType: tc.given, Pair: currency.NewBTCUSDT(), Side: order.Buy, TimeInForce: order.GoodTillCancel, OrderID: "fake_order_id"})
+					_, err = m.Modify(t.Context(), &order.Modify{Exchange: testExchange, AssetType: tc.given, Pair: currency.NewBTCUSDT(), Side: order.Buy, TimeInForce: order.GoodTillCancel, OrderID: "fake_order_id", Amount: tc.amount, Price: tc.price, TriggerPrice: tc.triggerPrice})
 					require.NoError(t, err, "Modify must not error")
 					assert.Equal(t, order.Modify{
-						Exchange: testExchange, AssetType: tc.exp, Pair: btcusdPair, Side: order.Sell, TimeInForce: order.PostOnly, OrderID: "fake_order_id", Price: 8, Amount: 128,
-					}, received, "Modify should send the exchange what it holds of the stored order, and its asset when it has one")
+						Exchange: testExchange, AssetType: tc.exp, Pair: btcusdPair, Side: order.Sell, TimeInForce: order.PostOnly, OrderID: "fake_order_id", Price: cmp.Or(tc.price, 8), Amount: tc.expAmount, TriggerPrice: tc.triggerPrice,
+					}, received, "Modify should send what it holds of the stored order, the amount and prices given in place of its own, and none of its own amount to an exchange that needs none")
 					stored, err := m.orderStore.getByExchangeAndID(testExchange, "modified_order_id")
 					require.NoError(t, err, "getByExchangeAndID must not error")
 					assert.Equal(t, tc.exp, stored.AssetType, "Modify should leave the stored order the asset the exchange was sent")
+					assert.Equal(t, cmp.Or(tc.expAmount, 128), stored.Amount, "Modify should store the amount given, or leave the stored order its own")
 				})
 			}
 		})

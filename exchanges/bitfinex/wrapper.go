@@ -86,6 +86,7 @@ var (
 	errHistoryPageFull             = errors.New("history has more records from one millisecond than a page holds")
 	errInvalidLeverage             = errors.New("invalid leverage")
 	errOrderLeverageUnknown        = errors.New("order leverage unknown")
+	errOrderExecutedUnknown        = errors.New("order's executed amount unknown, as its trades fall short of its fills")
 	errPositionCollateralNotSet    = errors.New("position collateral not set")
 	errTriggerPriceRequired        = errors.New("trigger price required")
 	errTriggerPriceUnsupported     = errors.New("trigger price not supported")
@@ -182,6 +183,7 @@ func (e *Exchange) SetDefaults() {
 				DateRanges: true,
 				Intervals:  true,
 			},
+			ModifyOrderAmountOptional: true,
 			FuturesCapabilities: exchange.FuturesCapabilities{
 				FundingRates:                    true,
 				SupportedFundingRateFrequencies: map[kline.Interval]bool{kline.EightHour: true},
@@ -1049,24 +1051,37 @@ func (e *Exchange) ModifyOrder(ctx context.Context, m *order.Modify) (*order.Mod
 	req := &UpdateOrderRequest{ID: id}
 	var remaining float64
 	// What remains as looked up is neither sent, as Bitfinex would set what remains to it, undoing a fill made since, nor
-	// reported, as the order store would take it, undoing a fill it holds by then; the order manager sends the order's own
+	// reported, as the order store would take it, undoing a fill it holds by then; callers can give the order's own
 	// amount with a price change
 	if m.Amount != 0 && !sameAmount(m.Amount, d.Amount) {
 		executed := orderExecutedAmount(o)
+		// A float carries fewer than 8 decimal places of a large amount, so the whole amounts and what remains are both
+		// compared, as either can differ where the other is the same
+		unchanged := func() bool {
+			return sameAmount(m.Amount, executed.Add(decimal.MustFromFloat(d.RemainingAmount)).InexactFloat64())
+		}
 		if isOrderStatusCut(o.Status) {
 			trades, err := e.GetOrderTrades(ctx, &OrderTradesRequest{Symbol: o.Symbol, OrderID: id})
 			if err != nil {
 				return nil, err
 			}
-			executed = cutOrderExecutedAmount(o, trades)
+			// GetOrderInfo reports the order with this much executed, an estimate at times, so the whole amount it reports is
+			// no change. Any other is worked out from a count of the order's fills
+			if executed = cutOrderExecutedAmount(o, trades); !unchanged() {
+				if executed, err = e.countOrderExecutedAmount(ctx, o, trades); err != nil {
+					return nil, err
+				}
+			}
 		}
-		if remaining, err = remainingOrderAmount(m.Amount, id, executed); err != nil {
-			return nil, err
-		}
-		if !sameAmount(remaining, d.RemainingAmount) {
-			req.Amount = remaining
-			if m.Side.IsShort() {
-				req.Amount = -remaining
+		if !unchanged() {
+			if remaining, err = remainingOrderAmount(m.Amount, id, executed); err != nil {
+				return nil, err
+			}
+			if !sameAmount(remaining, d.RemainingAmount) {
+				req.Amount = remaining
+				if m.Side.IsShort() {
+					req.Amount = -remaining
+				}
 			}
 		}
 	}
@@ -1464,26 +1479,53 @@ func isOrderReadBehindTrades(o *OrderResponse, trades []AccountTradeResponse) bo
 }
 
 // cutOrderExecutedAmount returns what an order whose status was cut short had executed when read: what its trades up to
-// the read executed, when they count every fill, as they do for an order created within their reach that count at least
-// the fills its status lists, and otherwise the estimate from its amounts, or its trades when they count more. Without
-// the read's update time, its trades cannot be told from fills made since
+// the read executed, when they count every fill, as they do for an order created within their reach when not empty and
+// counting at least the fills its status lists, and otherwise the estimate from its amounts, or its trades when they
+// count more. Without the read's update time none of its trades count, as they cannot be told from fills made since
 func cutOrderExecutedAmount(o *OrderResponse, trades []AccountTradeResponse) decimal.Decimal {
-	estimate := orderExecutedAmount(o)
-	updated := o.UpdatedAt.Time()
-	if updated.IsZero() {
-		return estimate
-	}
-	traded := decimal.Zero
-	for i := range trades {
-		if !trades[i].ExecutedAt.Time().After(updated) {
-			traded = traded.Add(decimal.MustFromFloat(math.Abs(trades[i].ExecutedAmount)))
-		}
-	}
-	complete := time.Since(o.CreatedAt.Time()) < orderTradesReach && traded.GreaterThanOrEqual(orderStatusExecutedAmount(o.Status))
+	estimate, traded := orderExecutedAmount(o), orderTradedAmount(o, trades)
+	complete := traded.IsPositive() && traded.GreaterThanOrEqual(orderStatusExecutedAmount(o.Status)) && time.Since(o.CreatedAt.Time()) < orderTradesReach
 	if complete || traded.GreaterThan(estimate) {
 		return traded
 	}
 	return estimate
+}
+
+// orderTradedAmount returns what an order had executed by its update time, counted from its trades among trades
+func orderTradedAmount(o *OrderResponse, trades []AccountTradeResponse) decimal.Decimal {
+	traded := decimal.Zero
+	for i := range trades {
+		if trades[i].OrderID == o.ID && !trades[i].ExecutedAt.Time().After(o.UpdatedAt.Time()) {
+			traded = traded.Add(decimal.MustFromFloat(math.Abs(trades[i].ExecutedAmount)))
+		}
+	}
+	return traded
+}
+
+// countOrderExecutedAmount returns what an order whose status was cut short had executed when read, counted from its
+// trades, as an estimate would have an update ask for the wrong size. The order's own trades reach back 10 days and, as
+// Bitfinex's FIX gateway notes, can come back empty. For an order past orderTradesReach, or where they are empty or short
+// of the fills the status lists, the account's trades on the order's pair are read, which needs a key that reads the
+// account's history
+func (e *Exchange) countOrderExecutedAmount(ctx context.Context, o *OrderResponse, own []AccountTradeResponse) (decimal.Decimal, error) {
+	least, traded := orderStatusExecutedAmount(o.Status), orderTradedAmount(o, own)
+	if traded.IsPositive() && traded.GreaterThanOrEqual(least) {
+		if time.Since(o.CreatedAt.Time()) < orderTradesReach {
+			return traded, nil
+		}
+		least = traded
+	}
+	// From a minute early, as a trade's time and its order's could be told by different clocks
+	trades, err := pageBack(o.CreatedAt.Time().Add(-time.Minute), time.Time{}, tradesPageLimit, func(start, end time.Time) ([]AccountTradeResponse, error) {
+		return e.GetAccountTradesBySymbol(ctx, &AccountTradesBySymbolRequest{Symbol: o.Symbol, Start: start, End: end, Limit: tradesPageLimit, Sort: -1})
+	}, func(t *AccountTradeResponse) [2]uint64 { return [2]uint64{t.ID, t.OrderID} }, func(t *AccountTradeResponse) time.Time { return t.ExecutedAt.Time() })
+	if err != nil {
+		return decimal.Zero, fmt.Errorf("error reading the account's trades on %s: %w", o.Symbol, err)
+	}
+	if traded = orderTradedAmount(o, trades); !traded.IsPositive() || traded.LessThan(least) {
+		return decimal.Zero, fmt.Errorf("%w: order %d", errOrderExecutedUnknown, o.ID)
+	}
+	return traded, nil
 }
 
 // orderByID returns an order, open or from the last two weeks' history, and whether it was from the history

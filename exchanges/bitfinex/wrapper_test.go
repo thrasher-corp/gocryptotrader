@@ -133,13 +133,23 @@ func (o *testOrderRecord) String() string {
 		`,null,null,null,0,0,null,null,null,"API>BFX",null,null,` + meta + `]`
 }
 
+// trade returns one of the order's trades as Bitfinex sends it among the account's. An order's own leave out its price
+func (o *testOrderRecord) trade(id, at, amount string) string {
+	return `[` + id + `,"` + o.symbol + `",` + at + `,` + strconv.FormatUint(o.id, 10) + `,` + amount + `,100,"` + o.orderType + `",100,1,-0.01,"USD",0]`
+}
+
+// testRecords returns records as a list Bitfinex sends
+func testRecords(records ...string) string {
+	return `[` + strings.Join(records, ",") + `]`
+}
+
 // testOrderRecords returns orders as a list Bitfinex sends
 func testOrderRecords(orders []testOrderRecord) string {
 	records := make([]string, len(orders))
 	for i := range orders {
 		records[i] = orders[i].String()
 	}
-	return `[` + strings.Join(records, ",") + `]`
+	return testRecords(records...)
 }
 
 // newOrderUpdateTestExchange returns an exchange whose open orders are those given, which it looks up by ID, and the
@@ -810,10 +820,10 @@ func TestContextWithCredentials(t *testing.T) {
 
 	// A status cut short has ModifyOrder read the order's trades when the amount changes, and a trade newer than the
 	// order's last update has GetOrderInfo read the order again
-	o := testOrderRecord{id: 1, symbol: "tBTCUSD", orderType: "EXCHANGE LIMIT", status: "... 100.0(0.2)", amount: 0.5, original: 1, price: 100}
+	o := testOrderRecord{id: 1, symbol: "tBTCUSD", orderType: "EXCHANGE LIMIT", status: "... 100.0(0.5)", amount: 0.5, original: 1, price: 100}
 	orders := testOrderRecords([]testOrderRecord{o})
+	filled, later := testRecords(o.trade("1", "1678987199448", "0.5")), testRecords(o.trade("1", "1678987199450", "0.5"))
 	const (
-		later    = `[[1,"tBTCUSD",1678987199450,1,0.5,100,"EXCHANGE LIMIT",100,1,-0.01,"USD",0]]`
 		movement = `[1,"BTC","BITCOIN",null,null,1678987199446,1678987199446,null,null,"COMPLETED",null,null,-1,-0.1,null,null,"address",null,null,null,"transaction",null]`
 
 		transferMethods = `[[["BITCOIN",["BTC"]]]]`
@@ -861,7 +871,7 @@ func TestContextWithCredentials(t *testing.T) {
 			_, err := ex.GetWithdrawalsHistory(ctx, currency.BTC, asset.Spot)
 			return err
 		}},
-		{name: "ModifyOrder", replies: []string{orders, `[]`, `[1678988263842,"ou-req",null,null,[1],null,"SUCCESS","Submitting update"]`}, call: func(ctx context.Context, ex *Exchange) error {
+		{name: "ModifyOrder", replies: []string{orders, `[]`, filled, `[1678988263842,"ou-req",null,null,[1],null,"SUCCESS","Submitting update"]`}, call: func(ctx context.Context, ex *Exchange) error {
 			_, err := ex.ModifyOrder(ctx, &order.Modify{OrderID: "1", AssetType: asset.Spot, Pair: currency.NewBTCUSD(), Side: order.Buy, Amount: 2})
 			return err
 		}},
@@ -3299,6 +3309,7 @@ func TestSetDefaults(t *testing.T) {
 		assert.True(t, ex.GetEnabledFeatures().AutoPairUpdates, "the pairs should be updated until told otherwise")
 		assert.True(t, ex.SupportsRESTTickerBatchUpdates(), "tickers should be updated in batches")
 		assert.True(t, ex.Features.Supports.RESTCapabilities.GetOrder, "orders that have left the book should be looked up one by one")
+		assert.True(t, ex.Features.Supports.ModifyOrderAmountOptional, "a modification should need no amount")
 		assert.Equal(t, rateLimits, ex.GetRateLimiterDefinitions(), "the requester should hold Bitfinex's rate limits")
 		assert.Equal(t, exchange.AutoWithdrawCryptoWithAPIPermission|exchange.AutoWithdrawFiatWithAPIPermission, ex.GetWithdrawPermissions(), "cryptocurrency and fiat should be withdrawable")
 		require.Len(t, ex.Features.Subscriptions, len(defaultSubscriptions), "an exchange must have as many channels as the defaults")
@@ -3562,7 +3573,7 @@ func TestModifyOrder(t *testing.T) { //nolint:tparallel // Other tests sharing t
 				testOrderRecord{id: 20, symbol: "tBTCUSD", orderType: "LIMIT", status: "ACTIVE", amount: 10000000.12345678, original: 10000000.12345678, price: 100},
 				testOrderRecord{id: 22, symbol: "tBTCUSD", orderType: "LIMIT", status: "PARTIALLY FILLED @ 100.0(0.2), PARTIALLY FILLED @ 100.0(0.3)", amount: 0.3, original: 1, price: 100},
 			)
-			// The order manager fills a modification's amount from the stored order, its whole amount
+			// A caller can give the order's whole amount with a price change
 			resp, err := ex.ModifyOrder(t.Context(), &order.Modify{OrderID: "7", AssetType: asset.Margin, Pair: currency.NewBTCUSD(), Side: order.Buy, Amount: 1, Price: 101})
 			require.NoError(t, err, "ModifyOrder must not error for a price change")
 			require.Len(t, updates(), 1, "ModifyOrder must send the price change")
@@ -3615,98 +3626,181 @@ func TestModifyOrder(t *testing.T) { //nolint:tparallel // Other tests sharing t
 			assert.Equal(t, 0.2, resp.RemainingAmount, "ModifyOrder should report what remains of a new amount equal to what remains")
 			assert.Equal(t, "7", resp.OrderID, "ModifyOrder should return the order given a new amount equal to what remains")
 
-			// Bitfinex keeps an order's original amount from before any update, so its original amount less what remains, 0.7, is more than it executed
-			resp, err = ex.ModifyOrder(t.Context(), &order.Modify{OrderID: "22", AssetType: asset.Margin, Pair: currency.NewBTCUSD(), Side: order.Buy, Amount: 1.2})
-			require.NoError(t, err, "ModifyOrder must not error for an amount change of an order updated before")
-			require.Len(t, updates(), 8, "ModifyOrder must send an amount change of an order updated before")
-			assert.Equal(t, map[string]any{"id": 22.0, "amount": "0.7"}, updates()[7], "ModifyOrder should send the new amount less the fills the order's status lists")
-			assert.Equal(t, 0.7, resp.RemainingAmount, "ModifyOrder should report the new amount less the fills the order's status lists")
-			assert.Equal(t, "22", resp.OrderID, "ModifyOrder should return the order updated before whose amount it changed")
+			// Bitfinex keeps an order's original amount from before any update, so its original amount less what remains, 0.7, is more than it executed.
+			// The cases share ex in order, each checking the update it sent
+			for _, tc := range []struct {
+				name              string
+				amount, remaining float64
+				sent              string
+			}{
+				{name: "a new amount for an order updated before", amount: 1.2, remaining: 0.7, sent: "0.7"},
+				{name: "its original amount for an order updated before", amount: 1, remaining: 0.5, sent: "0.5"},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					before := len(updates())
+					resp, err := ex.ModifyOrder(t.Context(), &order.Modify{OrderID: "22", AssetType: asset.Margin, Pair: currency.NewBTCUSD(), Side: order.Buy, Amount: tc.amount})
+					require.NoError(t, err, "ModifyOrder must not error")
+					require.Len(t, updates(), before+1, "ModifyOrder must send the change")
+					assert.Equal(t, map[string]any{"id": 22.0, "amount": tc.sent}, updates()[before], "ModifyOrder should send the new amount less the fills the order's status lists")
+					assert.Equal(t, tc.remaining, resp.RemainingAmount, "ModifyOrder should report the new amount less the fills the order's status lists")
+					assert.Equal(t, "22", resp.OrderID, "ModifyOrder should return the order modified")
+				})
+			}
 		})
 
 		t.Run("an order whose status was cut short", func(t *testing.T) {
 			t.Parallel()
-			// The order, placed for 1 and lowered to 0.8, executed 0.5, of which its cut status lists 0.4, so its original
-			// amount less what remains, 0.7, is more than it executed
-			ms := func(at time.Time) string { return strconv.FormatInt(at.UnixMilli(), 10) }
 			read := time.Now().Add(-time.Hour)
+			// trades returns an order's trades of these amounts, newest first, the oldest made as the order was placed
+			trades := func(o *testOrderRecord, amounts ...string) []string {
+				records := make([]string, len(amounts))
+				for i, amount := range amounts {
+					at := timeParam(read.Add(-time.Minute))
+					if i == len(amounts)-1 {
+						at = o.createdAt
+					}
+					records[i] = o.trade(strconv.Itoa(len(amounts)-i), at, amount)
+				}
+				return records
+			}
+			// The order, placed for 1 and lowered to 0.8, executed 0.5, of which its cut status lists 0.4, so its original
+			// amount less what remains, 0.7, is more than it executed. A list of orders reports it as 1
 			o := testOrderRecord{
 				id: 18, symbol: "tBTCUSD", orderType: "LIMIT", status: "... 100.0(0.1), PARTIALLY FILLED @ 100.0(0.2), PARTIALLY FILLED @ 100.0(0.2)",
-				amount: 0.3, original: 1, price: 100, createdAt: ms(read.Add(-time.Hour)), updatedAt: ms(read),
+				amount: 0.3, original: 1, price: 100, createdAt: timeParam(read.Add(-time.Hour)), updatedAt: timeParam(read),
 			}
-			trade := func(id, amount string) string {
-				return `[` + id + `,"tBTCUSD",` + ms(read.Add(-time.Minute)) + `,18,` + amount + `,100,"LIMIT",100,1,-0.01,"USD",0]`
-			}
-			var mu sync.Mutex
-			var sent []map[string]any
-			var tradeReads int
-			newExchange := func(o testOrderRecord, trades string) *Exchange {
-				return newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					mu.Lock()
-					defer mu.Unlock()
-					body := `[` + o.String() + `]`
-					switch r.URL.Path {
-					case "/v2/auth/r/orders":
-					case "/v2/auth/r/order/" + o.symbol + ":" + strconv.FormatUint(o.id, 10) + "/trades":
-						tradeReads++
-						body = trades
-					case "/v2/auth/w/order/update":
-						var req map[string]any
-						assert.NoError(t, json.NewDecoder(r.Body).Decode(&req), "Decoding the update should not error")
-						sent = append(sent, req)
-						body = `[1678988263842,"ou-req",null,null,[18],null,"SUCCESS","Submitting update"]`
-					default:
-						http.Error(w, "unexpected path", http.StatusNotFound)
-						assert.Failf(t, "the test server should receive only the requests expected", "%s %s", r.Method, r.URL.Path)
-						return
-					}
-					_, err := w.Write([]byte(body))
-					assert.NoError(t, err, "Writing the response should not error")
-				}))
-			}
-			ex := newExchange(o, `[`+trade("1", "0.1")+`,`+trade("2", "0.2")+`,`+trade("3", "0.2")+`]`)
-			// The cases share ex in order, each checking the update it sent and the running count of trade reads
+			filled := trades(&o, "0.2", "0.2", "0.1")
+			own := testRecords(filled...)
+			// The account's trades hold another order's too
+			other := testOrderRecord{id: 99, symbol: "tBTCUSD", orderType: "LIMIT"}
+			account := testRecords(append([]string{other.trade("4", o.updatedAt, "5")}, filled...)...)
+			// The old order, placed for 1 and raised to 1.2, executed 0.5, of which its status lists 0.2. Its own trades no longer
+			// reach the first 0.1. A list of orders reports it as 1, and GetOrderInfo as 1.1
+			old := o
+			old.status, old.amount, old.createdAt = "... 100.0(0.2), PARTIALLY FILLED @ 100.0(0.2)", 0.7, timeParam(read.Add(-12*24*time.Hour))
+			oldFilled := trades(&old, "0.2", "0.2", "0.1")
+			oldSell := old
+			oldSell.status, oldSell.amount, oldSell.original = "... 100.0(-0.2), PARTIALLY FILLED @ 100.0(-0.2)", -0.7, -1
+			oldSold := trades(&oldSell, "-0.2", "-0.2", "-0.1")
+			// The raised order, placed for 1, has as much left to fill, and its status lists none of the 0.5 it executed in full
+			raised := o
+			raised.status, raised.amount = "... 100.0(0.2)", 1
+			// The large order's whole amount, and what it executed, have more digits than a float holds
+			large := o
+			large.status, large.amount, large.original = "... 100.0(100000000), PARTIALLY FILLED @ 100.0(0.20000001)", 0.12345678, 100000001
+			largeOwn := testRecords(trades(&large, "0.20000001", "100000000")...)
+			// The large sell has so much left to fill that a whole amount can differ from its own and leave it the same
+			largeSell := o
+			largeSell.status, largeSell.amount, largeSell.original = "... 100.0(-0.00000001), PARTIALLY FILLED @ 100.0(-0.00000005)", -33554432.00000005, -33554434
+			// The precise order, placed for 1 and raised, has amounts that fill a float
+			precise := o
+			precise.id, precise.status, precise.amount = 19, "... 100.0(0.2692516051954019), PARTIALLY FILLED @ 100.0(0.7)", 0.949681784542512
+			const refused = `["error",10020,"symbol: invalid"]`
 			for _, tc := range []struct {
-				name       string
-				amount     float64
-				exp        map[string]any
-				tradeReads int
-				remaining  float64
+				name string
+				o    testOrderRecord
+				// own are the order's trades and account the account's on its pair
+				own, account string
+				side         order.Side
+				amount       float64
+				amountOnly   bool
+				// sent is the amount an update asks for, if any
+				sent float64
+				// reads counts those of the order's trades and of the account's
+				reads [2]int
+				// refusal is what the error says when no update is sent, and status the one Bitfinex refuses the trades with, if it does
+				refusal string
+				status  int
 			}{
-				{name: "the whole amount the order is reported with, as the order manager sends", amount: 1, exp: map[string]any{"id": 18.0, "price": "101"}},
-				{name: "the whole amount the order is reported with, carried as a float", amount: math.Nextafter(1, 2), exp: map[string]any{"id": 18.0, "price": "101"}},
-				{name: "the whole amount the order has, by its trades", amount: 0.8, exp: map[string]any{"id": 18.0, "price": "101"}, tradeReads: 1},
-				{name: "a new whole amount, less what its trades executed", amount: 1.2, exp: map[string]any{"id": 18.0, "amount": "0.7", "price": "101"}, tradeReads: 2, remaining: 0.7},
+				{name: "no amount, as the order manager sends a price change", o: o, own: own},
+				{name: "the whole amount the order is reported with", o: o, own: own, amount: 1},
+				{name: "the whole amount the order is reported with, carried as a float", o: o, own: own, amount: math.Nextafter(1, 2)},
+				{name: "the whole amount the order has, by its trades", o: o, own: own, amount: 0.8, reads: [2]int{1, 0}},
+				{name: "a new whole amount, less what its trades executed", o: o, own: own, amount: 1.2, sent: 0.7, reads: [2]int{1, 0}},
+				{name: "a new whole amount alone", o: o, own: own, amount: 1.2, amountOnly: true, sent: 0.7, reads: [2]int{1, 0}},
+				{name: "the whole amount the order has, its own trades empty", o: o, own: `[]`, account: account, amount: 0.8, reads: [2]int{1, 1}},
+				{name: "a new whole amount, its own trades empty", o: o, own: `[]`, account: account, amount: 1.2, sent: 0.7, reads: [2]int{1, 1}},
+				{name: "the whole amount an old order has", o: old, own: testRecords(oldFilled[:2]...), account: testRecords(oldFilled...), amount: 1.2, reads: [2]int{1, 1}},
+				{name: "the whole amount GetOrderInfo reports an old order with, carried as a float", o: old, own: testRecords(oldFilled[:2]...), amount: math.Nextafter(1.1, 2), reads: [2]int{1, 0}},
+				{name: "a new whole amount for an old order", o: old, own: testRecords(oldFilled[:2]...), account: testRecords(oldFilled...), amount: 1.5, sent: 1, reads: [2]int{1, 1}},
+				{name: "the whole amount GetOrderInfo reports an old sell with", o: oldSell, own: testRecords(oldSold[:2]...), side: order.Sell, amount: 1.1, reads: [2]int{1, 0}},
+				{name: "a new whole amount for an old sell", o: oldSell, own: testRecords(oldSold[:2]...), account: testRecords(oldSold...), side: order.Sell, amount: 1.5, sent: -1, reads: [2]int{1, 1}},
+				{name: "a new whole amount for a raised order, its own trades empty", o: raised, own: `[]`, account: account, amount: 2, sent: 1.5, reads: [2]int{1, 1}},
+				{name: "the whole amount GetOrderInfo reports a large order with", o: large, own: largeOwn, amount: 100000000.32345679, reads: [2]int{1, 0}},
+				{name: "the whole amount a large order has, its own trades empty", o: large, own: `[]`, account: largeOwn, amount: 100000000.32345679, reads: [2]int{1, 1}},
+				{name: "a new whole amount for a large order", o: large, own: largeOwn, amount: 100000200, sent: 199.79999999, reads: [2]int{1, 0}},
+				{name: "a new whole amount that leaves a large sell the same to fill", o: largeSell, own: testRecords(trades(&largeSell, "-0.00000005", "-0.00000001", "-1")...), side: order.Sell, amount: 33554433.000000104, reads: [2]int{1, 0}},
+				{name: "the whole amount GetOrderInfo reports a precise order with, rounded to a float", o: precise, own: testRecords(trades(&precise, "0.7", "0.2692516051954019")...), amount: 1.918933389737914, reads: [2]int{1, 0}},
+				{name: "a new whole amount, its own trades refused", o: o, own: refused, account: account, amount: 1.2, amountOnly: true, reads: [2]int{1, 0}, refusal: "10020 symbol: invalid", status: http.StatusOK},
+				{name: "a new whole amount, its own trades refused with a failing status", o: o, own: refused, account: account, amount: 1.2, reads: [2]int{1, 0}, refusal: "10020 symbol: invalid", status: http.StatusInternalServerError},
+				{name: "a new whole amount, its own trades empty and the account's refused", o: o, own: `[]`, account: refused, amount: 1.2, reads: [2]int{1, 1}, refusal: "10020 symbol: invalid", status: http.StatusOK},
+				{name: "a new whole amount, its own trades empty and the account's refused with a failing status", o: o, own: `[]`, account: refused, amount: 1.2, amountOnly: true, reads: [2]int{1, 1}, refusal: "10020 symbol: invalid", status: http.StatusInternalServerError},
+				{name: "a new whole amount, its own trades and the account's empty", o: o, own: `[]`, account: `[]`, amount: 1.2, amountOnly: true, reads: [2]int{1, 1}, refusal: "order 18"},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
-					mu.Lock()
-					before := len(sent)
-					mu.Unlock()
-					resp, err := ex.ModifyOrder(t.Context(), &order.Modify{OrderID: "18", AssetType: asset.Margin, Pair: currency.NewBTCUSD(), Side: order.Buy, Amount: tc.amount, Price: 101})
-					require.NoErrorf(t, err, "ModifyOrder must not error for %s", tc.name)
-					assert.Equalf(t, tc.remaining, resp.RemainingAmount, "ModifyOrder should report what remains only of an amount it sends, for %s", tc.name)
-					assert.Equalf(t, "18", resp.OrderID, "ModifyOrder should return the order modified for %s", tc.name)
+					t.Parallel()
+					id := strconv.FormatUint(tc.o.id, 10)
+					var mu sync.Mutex
+					var updates []map[string]any
+					var reads [2]int
+					ex := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						mu.Lock()
+						defer mu.Unlock()
+						body := testRecords(tc.o.String())
+						switch r.URL.Path {
+						case "/v2/auth/r/orders":
+						case "/v2/auth/r/order/tBTCUSD:" + id + "/trades":
+							reads[0]++
+							body = tc.own
+						case "/v2/auth/r/trades/tBTCUSD/hist":
+							reads[1]++
+							body = tc.account
+						case "/v2/auth/w/order/update":
+							var req map[string]any
+							assert.NoError(t, json.NewDecoder(r.Body).Decode(&req), "Decoding the update should not error")
+							updates = append(updates, req)
+							body = `[` + timeParam(time.Now()) + `,"ou-req",null,null,` + tc.o.String() + `,null,"SUCCESS","Submitting update"]`
+						default:
+							http.Error(w, "unexpected path", http.StatusNotFound)
+							assert.Failf(t, "the test server should receive only the requests expected", "%s %s", r.Method, r.URL.Path)
+							return
+						}
+						if body == refused {
+							w.WriteHeader(tc.status)
+						}
+						_, err := w.Write([]byte(body))
+						assert.NoError(t, err, "Writing the response should not error")
+					}))
+					m := &order.Modify{OrderID: id, AssetType: asset.Margin, Pair: currency.NewBTCUSD(), Side: cmp.Or(tc.side, order.Buy), Amount: tc.amount}
+					exp := map[string]any{"id": float64(tc.o.id)}
+					if !tc.amountOnly {
+						m.Price, exp["price"] = 101, "101"
+					}
+					if tc.sent != 0 {
+						exp["amount"] = strconv.FormatFloat(tc.sent, 'f', -1, 64)
+					}
+					resp, err := ex.ModifyOrder(t.Context(), m)
 					mu.Lock()
 					defer mu.Unlock()
-					require.Lenf(t, sent, before+1, "ModifyOrder must send one update for %s", tc.name)
-					assert.Equalf(t, tc.exp, sent[before], "ModifyOrder should send what remains of %s, unsent when unchanged", tc.name)
-					assert.Equalf(t, tc.tradeReads, tradeReads, "ModifyOrder should read the order's trades only for an amount it changes, for %s", tc.name)
+					assert.Equal(t, tc.reads, reads, "ModifyOrder should read the order's trades, and the account's, only for an amount that needs them")
+					if tc.refusal != "" {
+						if tc.status == 0 {
+							assert.ErrorIs(t, err, errOrderExecutedUnknown, "ModifyOrder should refuse a new amount it cannot work out what remains of")
+						} else {
+							var apiErr *APIError
+							assert.ErrorAs(t, err, &apiErr, "ModifyOrder should return the error Bitfinex reports reading the trades")
+							assert.Equal(t, tc.status != http.StatusOK, errors.Is(err, request.ErrAuthRequestFailed), "ModifyOrder should return a failed request as one, and no other")
+						}
+						assert.ErrorContains(t, err, tc.refusal, "ModifyOrder should say what Bitfinex refused, or name the order")
+						assert.Empty(t, updates, "ModifyOrder should send no update it cannot work out the amount of")
+						return
+					}
+					require.NoError(t, err, "ModifyOrder must not error")
+					assert.Equal(t, []map[string]any{exp}, updates, "ModifyOrder should send one update, giving what remains only for a new amount")
+					assert.Equal(t, math.Abs(tc.sent), resp.RemainingAmount, "ModifyOrder should report what remains only of an amount it sends")
+					assert.Equal(t, id, resp.OrderID, "ModifyOrder should return the order modified")
 				})
 			}
-			_, err := newExchange(o, `["error",10020,"symbol: invalid"]`).ModifyOrder(t.Context(), &order.Modify{OrderID: "18", AssetType: asset.Margin, Pair: currency.NewBTCUSD(), Side: order.Buy, Amount: 1.2})
-			var apiErr *APIError
-			assert.ErrorAs(t, err, &apiErr, "ModifyOrder should return the error Bitfinex reports reading the order's trades")
-
-			// The order store holds the whole amount GetOrderInfo reported from the order's trades, rounded to a float
-			precise := o
-			precise.id, precise.amount = 19, 0.949681784542512
-			ex = newExchange(precise, `[[1,"tBTCUSD",`+ms(read.Add(-time.Minute))+`,19,0.9692516051954019,100,"LIMIT",100,1,-0.01,"USD",0]]`)
-			resp, err := ex.ModifyOrder(t.Context(), &order.Modify{OrderID: "19", AssetType: asset.Margin, Pair: currency.NewBTCUSD(), Side: order.Buy, Amount: 1.918933389737914, Price: 101})
-			require.NoError(t, err, "ModifyOrder must not error for a price change of an order whose amounts fill a float")
-			assert.Equal(t, "19", resp.OrderID, "ModifyOrder should return the order whose amounts fill a float")
-			mu.Lock()
-			assert.Equal(t, map[string]any{"id": 19.0, "price": "101"}, sent[len(sent)-1], "ModifyOrder should send no amount where what remains differs from the order's only past a float's precision")
-			mu.Unlock()
 		})
 
 		t.Run("prices past Bitfinex's precision", func(t *testing.T) {
@@ -4104,6 +4198,7 @@ func TestSameAmount(t *testing.T) {
 		{name: "equal", a: 1, b: 1, exp: true},
 		{name: "differing past 8 decimal places", a: 0.949681784542512, b: 0.9496817845425121, exp: true},
 		{name: "above one, differing past 8 decimal places", a: 1.918933389737914, b: 1.9189333897379142, exp: true},
+		{name: "differing in the 9th decimal place", a: 1, b: 1.000000001, exp: true},
 		{name: "differing in the 8th decimal place", a: 0.6, b: 0.60000001},
 		{name: "ten thousand, differing in the 8th decimal place", a: 10000.12345678, b: 10000.12345679},
 		{name: "ten million, differing in the 8th decimal place", a: 10000000.12345678, b: 10000000.12345679},
@@ -5552,7 +5647,7 @@ func TestGetOrderInfo(t *testing.T) {
 		}).String() + `]`
 	}
 	trade := func(id, at, amount string) string {
-		return `[` + id + `,"tETHUSD",` + at + `,33963608936,` + amount + `,100,"EXCHANGE LIMIT",100,1,-0.01,"ETH",0]`
+		return (&testOrderRecord{id: 33963608936, symbol: "tETHUSD", orderType: "EXCHANGE LIMIT"}).trade(id, at, amount)
 	}
 	// Serial, as GetOrderInfo is called again after these cases
 	for _, tc := range []struct {
@@ -5634,6 +5729,12 @@ func TestGetOrderInfo(t *testing.T) {
 			status: order.PartiallyFilled, amount: 0.8, executed: 0.5, remaining: 0.3, lastUpdated: updated, tids: []string{"1", "2", "3", "4"}, openReads: 2,
 		},
 		{
+			name:   "an order whose status was cut, its whole amount added up as decimals",
+			open:   []string{read("... 100.0(0.4), PARTIALLY FILLED @ 100.0(0.2)", 0.3, 0.8, "")},
+			trades: `[` + trade("1", "1678987199446", "0.4") + `,` + trade("2", "1678987199447", "0.2") + `]`,
+			status: order.PartiallyFilled, amount: 0.9, executed: 0.6, remaining: 0.3, lastUpdated: updated, tids: []string{"1", "2"}, openReads: 1,
+		},
+		{
 			name: "a fill its second read predates too, left to its next read", open: []string{read("ACTIVE", 1, 1, "")}, trades: `[` + trade("1", "1678987200000", "0.25") + `]`,
 			status: order.Active, amount: 1, remaining: 1, lastUpdated: updated, tids: []string{"1"}, openReads: 2,
 		},
@@ -5684,7 +5785,7 @@ func TestGetOrderInfo(t *testing.T) {
 	// A cut status lists only the latest fills: 0.1 was cut short, so the status lists 0.4 in full. The order, placed for
 	// 1, was lowered to 0.8, which Bitfinex's original amount from before the update does not show
 	cut := "... 100.0(0.1), PARTIALLY FILLED @ 100.0(0.2), PARTIALLY FILLED @ 100.0(0.2)"
-	ago := func(d time.Duration) string { return strconv.FormatInt(time.Now().Add(-d).UnixMilli(), 10) }
+	ago := func(d time.Duration) string { return timeParam(time.Now().Add(-d)) }
 	// Serial, as GetOrderInfo is called again after these cases
 	for _, tc := range []struct {
 		name                        string
@@ -5896,6 +5997,10 @@ func TestCutOrderExecutedAmount(t *testing.T) { //nolint:tparallel // serial sub
 		{name: "an order within its trades' reach", o: &OrderResponse{CreatedAt: types.Time(read.Add(-time.Hour)), UpdatedAt: types.Time(read), Amount: 0.3, OriginalAmount: 1, Status: cut}, trades: trades, exp: "0.5"},
 		{name: "an order created nine and a half days before its read, within its trades' reach", o: &OrderResponse{CreatedAt: types.Time(read.Add(-228 * time.Hour)), UpdatedAt: types.Time(read), Amount: 0.3, OriginalAmount: 1, Status: cut}, trades: trades, exp: "0.5"},
 		{
+			name: "an order within its trades' reach whose cut status still lists every fill", trades: trades, exp: "0.5",
+			o: &OrderResponse{CreatedAt: types.Time(read.Add(-time.Hour)), UpdatedAt: types.Time(read), Amount: 0.3, OriginalAmount: 1, Status: "...LLED @ 100.0(0.1), PARTIALLY FILLED @ 100.0(0.2), PARTIALLY FILLED @ 100.0(0.2)"},
+		},
+		{
 			name: "a sell within its trades' reach", o: &OrderResponse{CreatedAt: types.Time(read.Add(-time.Hour)), UpdatedAt: types.Time(read), Amount: -0.3, OriginalAmount: -1, Status: "... 100.0(-0.1), PARTIALLY FILLED @ 100.0(-0.2), PARTIALLY FILLED @ 100.0(-0.2)"},
 			trades: []AccountTradeResponse{
 				{ExecutedAt: types.Time(read.Add(-time.Minute)), ExecutedAmount: -0.1},
@@ -5914,15 +6019,148 @@ func TestCutOrderExecutedAmount(t *testing.T) { //nolint:tparallel // serial sub
 			trades: trades[:2], exp: "0.3",
 		},
 		{name: "an order beyond its trades' reach", o: &OrderResponse{CreatedAt: types.Time(read.Add(-11 * 24 * time.Hour)), UpdatedAt: types.Time(read), Amount: 0.3, OriginalAmount: 1, Status: cut}, trades: trades, exp: "0.7"},
+		{name: "an order beyond its trades' reach raised by more than it executed, and no trades within it", o: &OrderResponse{CreatedAt: types.Time(read.Add(-11 * 24 * time.Hour)), UpdatedAt: types.Time(read), Amount: 1.2, OriginalAmount: 1, Status: cut}, exp: "0.4"},
+		{name: "an order beyond its trades' reach, last updated within it", o: &OrderResponse{CreatedAt: types.Time(read.Add(30*time.Minute - orderTradesReach)), UpdatedAt: types.Time(read), Amount: 0.3, OriginalAmount: 1, Status: cut}, trades: trades, exp: "0.7"},
 		{name: "an order beyond its trades' reach whose trades count more than its estimate", o: &OrderResponse{UpdatedAt: types.Time(read), Amount: 0.9, OriginalAmount: 1, Status: cut}, trades: trades, exp: "0.5"},
 		{name: "an order within its trades' reach whose trades count less than its status lists", o: &OrderResponse{CreatedAt: types.Time(read.Add(-time.Hour)), UpdatedAt: types.Time(read), Amount: 0.3, OriginalAmount: 1, Status: cut}, trades: trades[:1], exp: "0.7"},
+		{name: "an order within its trades' reach whose trades come back empty, and no fill listed in full", o: &OrderResponse{CreatedAt: types.Time(read.Add(-time.Hour)), UpdatedAt: types.Time(read), Amount: 0.3, OriginalAmount: 1, Status: "... 100.0(0.2)"}, exp: "0.7"},
+		{name: "an order within its trades' reach whose only trade is since the read, and no fill listed in full", o: &OrderResponse{CreatedAt: types.Time(read.Add(-time.Hour)), UpdatedAt: types.Time(read), Amount: 0.3, OriginalAmount: 1, Status: "... 100.0(0.2)"}, trades: trades[3:], exp: "0.7"},
 		{name: "an order without its update time", o: &OrderResponse{CreatedAt: types.Time(read.Add(-time.Hour)), Amount: 0.3, OriginalAmount: 1, Status: cut}, trades: trades, exp: "0.7"},
+		{name: "an order without its update time whose status lists no fill in full", o: &OrderResponse{CreatedAt: types.Time(read.Add(-time.Hour)), Amount: 0.3, OriginalAmount: 1, Status: "... 100.0(0.2)"}, trades: trades, exp: "0.7"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := cutOrderExecutedAmount(tc.o, tc.trades)
 			assert.Truef(t, decimal.MustFromString(tc.exp).Equal(got), "cutOrderExecutedAmount should report %s executed for %s, got %s", tc.exp, tc.name, got)
 		})
 	}
+}
+
+func TestOrderTradedAmount(t *testing.T) {
+	t.Parallel()
+	read := time.UnixMilli(1_800_000_000_000)
+	// The first fill is timed before the order, as by another clock
+	o := &OrderResponse{ID: 18, CreatedAt: types.Time(read.Add(time.Millisecond - time.Second)), UpdatedAt: types.Time(read)}
+	assert.True(t, orderTradedAmount(o, nil).IsZero(), "orderTradedAmount should count nothing without trades")
+	for side, sign := range map[order.Side]float64{order.Buy: 1, order.Sell: -1} {
+		t.Run(side.String(), func(t *testing.T) {
+			t.Parallel()
+			// A fill made since the order was read and another order's trade count for nothing
+			executed := orderTradedAmount(o, []AccountTradeResponse{
+				{OrderID: 18, ExecutedAt: types.Time(read.Add(-time.Second)), ExecutedAmount: 0.1 * sign},
+				{OrderID: 18, ExecutedAt: types.Time(read), ExecutedAmount: 0.2 * sign},
+				{OrderID: 18, ExecutedAt: types.Time(read.Add(time.Millisecond)), ExecutedAmount: 0.4 * sign},
+				{OrderID: 99, ExecutedAt: types.Time(read), ExecutedAmount: 5 * sign},
+			})
+			assert.Truef(t, decimal.MustFromString("0.3").Equal(executed), "orderTradedAmount should count 0.3 executed, got %s", executed)
+		})
+	}
+}
+
+func TestCountOrderExecutedAmount(t *testing.T) {
+	t.Parallel()
+	const (
+		cut     = "... 100.0(0.1), PARTIALLY FILLED @ 100.0(0.2)"
+		refused = `["error",10020,"symbol: invalid"]`
+	)
+	now := time.UnixMilli(time.Now().UnixMilli())
+	read := now.Add(-time.Hour)
+	// One order is half an hour inside orderTradesReach and the other half an hour past it
+	recent, old := now.Add(30*time.Minute-orderTradesReach), now.Add(-30*time.Minute-orderTradesReach)
+	record := func(id, orderID uint64, at time.Time, amount string) string {
+		return (&testOrderRecord{id: orderID, symbol: "tBTCF0:USTF0", orderType: "LIMIT"}).trade(strconv.FormatUint(id, 10), timeParam(at), amount)
+	}
+	first, second := record(1, 18, recent, "0.1"), record(2, 18, read, "0.2")
+	// A fill made since the order was read and another order's trade count for nothing
+	later := record(4, 18, read.Add(time.Millisecond), "0.4")
+	all := testRecords(later, record(3, 99, read, "5"), second, first)
+
+	// The account's trades fill a page with another order's, the oldest of them the other side of the order's newest fill
+	// under the same ID. The next page starts with that ID and holds a fill from the order's first millisecond
+	page := make([]string, 0, tradesPageLimit)
+	for i := range uint64(tradesPageLimit) {
+		page = append(page, record(tradesPageLimit+1-i, 99, read.Add(-time.Duration(i)*time.Second), "-0.2"))
+	}
+	last := read.Add(-(tradesPageLimit - 1) * time.Second)
+	window := func(from time.Time, end string) string {
+		return `{"start":` + timeParam(from.Add(-time.Minute)) + end + `,"limit":10000,"sort":-1}`
+	}
+	for _, tc := range []struct {
+		name    string
+		created time.Time
+		status  string
+		own     string
+		// account are the pages of the account's trades on the order's pair, and sent the requests for them
+		account, sent []string
+		exp           string
+		err           error
+	}{
+		{name: "its own trades", created: recent, status: cut, own: testRecords(later, second, first), exp: "0.3"},
+		{name: "a sell", created: recent, status: "... 100.0(-0.1), PARTIALLY FILLED @ 100.0(-0.2)", own: testRecords(record(2, 18, read, "-0.2"), record(1, 18, recent, "-0.1")), exp: "0.3"},
+		{name: "a status cut inside a fill's words, which still lists every fill", created: recent, status: "...LLED @ 100.0(0.1), PARTIALLY FILLED @ 100.0(0.2)", own: testRecords(second, first), exp: "0.3"},
+		{name: "its own trades, and no fill listed in full", created: recent, status: "... 100.0(0.2)", own: testRecords(second, first), exp: "0.3"},
+		{name: "its own trades empty", created: recent, status: cut, own: `[]`, account: []string{all}, sent: []string{window(recent, "")}, exp: "0.3"},
+		{name: "its own trades empty, and every fill listed", created: recent, status: "...LLED @ 100.0(0.1), PARTIALLY FILLED @ 100.0(0.2)", own: `[]`, account: []string{all}, sent: []string{window(recent, "")}, exp: "0.3"},
+		{name: "its own trades empty, and no fill listed in full", created: recent, status: "... 100.0(0.1)", own: `[]`, account: []string{testRecords(first)}, sent: []string{window(recent, "")}, exp: "0.1"},
+		{name: "its own trades short of the fills listed", created: recent, status: cut, own: testRecords(first), account: []string{all}, sent: []string{window(recent, "")}, exp: "0.3"},
+		{
+			name: "past orderTradesReach", created: old, status: cut, own: testRecords(record(2, 18, last, "0.2")), exp: "0.3",
+			account: []string{testRecords(page...), testRecords(record(2, 99, last, "-0.2"), record(2, 18, last, "0.2"), record(1, 18, old, "0.1"))},
+			sent:    []string{window(old, ""), window(old, `,"end":`+timeParam(last))},
+		},
+		{
+			name: "its own trades empty, and the fill listed in full on both of two pages", created: recent, status: cut, own: `[]`, exp: "0.3",
+			account: []string{testRecords(append(page[:tradesPageLimit-1:tradesPageLimit-1], record(2, 18, last, "0.2"))...), testRecords(record(2, 18, last, "0.2"), first)},
+			sent:    []string{window(recent, ""), window(recent, `,"end":`+timeParam(last))},
+		},
+		{name: "every trade empty", created: recent, status: cut, own: `[]`, account: []string{`[]`}, sent: []string{window(recent, "")}, err: errOrderExecutedUnknown},
+		{name: "every trade empty, and no fill listed in full", created: old, status: "... 100.0(0.1)", own: `[]`, account: []string{`[]`}, sent: []string{window(old, "")}, err: errOrderExecutedUnknown},
+		{name: "every trade short of the fills listed", created: recent, status: cut, own: testRecords(first), account: []string{testRecords(first)}, sent: []string{window(recent, "")}, err: errOrderExecutedUnknown},
+		{name: "the account's trades short of its own", created: old, status: cut, own: testRecords(second, first), account: []string{testRecords(second)}, sent: []string{window(old, "")}, err: errOrderExecutedUnknown},
+		{name: "the account's trades refused", created: recent, status: cut, own: `[]`, account: []string{refused}, sent: []string{window(recent, "")}, err: request.ErrAuthRequestFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var mu sync.Mutex
+			var sent []string
+			ex := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, err := io.ReadAll(r.Body)
+				assert.NoError(t, err, "Reading the request should not error")
+				mu.Lock()
+				defer mu.Unlock()
+				sent = append(sent, string(body))
+				if !assert.Equal(t, "/v2/auth/r/trades/tBTCF0:USTF0/hist", r.URL.Path, "countOrderExecutedAmount should ask for the account's trades on the order's pair") ||
+					!assert.LessOrEqual(t, len(sent), len(tc.account), "countOrderExecutedAmount should ask for no more pages than the account has") {
+					http.Error(w, "unexpected request", http.StatusNotFound)
+					return
+				}
+				reply := tc.account[len(sent)-1]
+				if reply == refused {
+					w.WriteHeader(http.StatusInternalServerError)
+				}
+				_, err = w.Write([]byte(reply))
+				assert.NoError(t, err, "Writing the response should not error")
+			}))
+			var own []AccountTradeResponse
+			require.NoError(t, json.Unmarshal([]byte(tc.own), &own), "Decoding the order's own trades must not error")
+			executed, err := ex.countOrderExecutedAmount(t.Context(), &OrderResponse{ID: 18, Symbol: "tBTCF0:USTF0", Status: tc.status, CreatedAt: types.Time(tc.created), UpdatedAt: types.Time(read)}, own)
+			assert.ErrorIs(t, err, tc.err, "countOrderExecutedAmount should return the error expected")
+			exp := decimal.MustFromString(cmp.Or(tc.exp, "0"))
+			assert.Truef(t, exp.Equal(executed), "countOrderExecutedAmount should count %s executed, got %s", exp, executed)
+			mu.Lock()
+			defer mu.Unlock()
+			assert.Equal(t, tc.sent, sent, "countOrderExecutedAmount should send the requests expected for the account's trades")
+		})
+	}
+
+	t.Run("live", func(t *testing.T) {
+		t.Parallel()
+		if mockTests {
+			t.Skip("The mock serves only the times it recorded, and this case asks from the order's")
+		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		_, err := e.countOrderExecutedAmount(t.Context(), &OrderResponse{ID: 1, Symbol: "tBTCUSD", Status: cut, CreatedAt: types.Time(recent), UpdatedAt: types.Time(read)}, nil)
+		assert.ErrorIs(t, err, errOrderExecutedUnknown, "countOrderExecutedAmount should count no trades for an order the account never placed")
+	})
 }
 
 func TestOrderByID(t *testing.T) {

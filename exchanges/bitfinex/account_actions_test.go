@@ -336,6 +336,15 @@ func TestGenerateToken(t *testing.T) {
 			}
 		})
 	}
+	for body, exp := range map[string]error{
+		`{"token":"pub:api:0"}`: json.ErrTupleNotArray, `"pub:api:0"`: json.ErrTupleNotArray, `[{"token":"pub:api:0"}]`: json.ErrTupleElementType, `[["pub:api:0"]]`: json.ErrTupleElementType,
+	} {
+		t.Run("a reply of "+body, func(t *testing.T) {
+			_, err := newResponseServerExchange(t, body).GenerateToken(t.Context(), req)
+			require.ErrorIs(t, err, exp, "GenerateToken must refuse a reply that isn't an array holding a token, saying which it isn't")
+			assert.NotContains(t, err.Error(), "pub:api", "the error should not hold the reply")
+		})
+	}
 	_, err = newResponseServerExchange(t, `null`).GenerateToken(t.Context(), req)
 	assert.ErrorIs(t, err, common.ErrNoResponse, "GenerateToken should error for a null response")
 	_, err = newUnavailableServerExchange(t).GenerateToken(t.Context(), req)
@@ -1291,7 +1300,17 @@ func TestGenerateTokenResponseUnmarshalJSON(t *testing.T) {
 	t.Parallel()
 	testTupleDecode(t, "every position", `["s0"]`,
 		GenerateTokenResponse{Token: "s0"})
+	testTupleDecode(t, "a position after the token", `["s0",1]`,
+		GenerateTokenResponse{Token: "s0"})
 	testTupleRefusesObject[GenerateTokenResponse](t)
+	for data, exp := range map[string]error{`{"token":"s0"}`: json.ErrTupleNotArray, `["s0"`: json.ErrTupleNotArray, `[["s0"]]`: json.ErrTupleElementType} {
+		t.Run("an error for "+data, func(t *testing.T) {
+			t.Parallel()
+			err := new(GenerateTokenResponse).UnmarshalJSON([]byte(data))
+			require.ErrorIs(t, err, exp, "UnmarshalJSON must refuse data that isn't an array holding a token")
+			assert.EqualError(t, err, exp.Error()+": want an array holding a token", "UnmarshalJSON should say which it isn't, and leave out the data")
+		})
+	}
 }
 
 func TestChangelogEntryResponseUnmarshalJSON(t *testing.T) {

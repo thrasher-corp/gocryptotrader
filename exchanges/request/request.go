@@ -49,6 +49,7 @@ var (
 	errTransportNotSet        = errors.New("transport not set, cannot set timeout")
 	errRequestTypeUnpopulated = errors.New("request type bool is not populated")
 	errExceedsMaxRetries      = errors.New("exceeds maximum retry attempts")
+	errConfidentialResponse   = errors.New("confidential response could not be decoded")
 )
 
 // New returns a new Requester
@@ -236,8 +237,12 @@ func (r *Requester) executeRequest(ctx context.Context, p *Item, req *http.Reque
 	if p.Result != nil && resp.StatusCode != http.StatusNoContent {
 		unmarshallError = json.Unmarshal(contents, p.Result)
 	}
+	confidential := hasConfidentialResponse(ctx)
+	if confidential && unmarshallError != nil {
+		unmarshallError = errConfidentialResponse // the decoder's own can quote the response
+	}
 
-	if p.HTTPRecording {
+	if p.HTTPRecording && !confidential {
 		// This dumps http responses for future mocking implementations
 		if err := mock.HTTPRecord(resp, r.name, contents, p.HTTPMockDataSliceLimit); err != nil {
 			return false, fmt.Errorf("mock recording failure %w, request %s %s: resp: %s", err, req.Method, pathForLog(p.Path), resp.Status)
@@ -248,17 +253,17 @@ func (r *Requester) executeRequest(ctx context.Context, p *Item, req *http.Reque
 		maps.Copy(*p.HeaderResponse, resp.Header)
 	}
 
-	if resp.StatusCode < http.StatusOK || resp.StatusCode > http.StatusNoContent {
-		return false, fmt.Errorf("%s %w: %d raw response: %s", r.name, ErrBadStatus, resp.StatusCode, bodyForLog(contents, resp.Header.Get("Content-Type")))
-	}
-
+	badStatus := resp.StatusCode < http.StatusOK || resp.StatusCode > http.StatusNoContent
 	var contentsForLog []byte
-	if p.HTTPDebugging || verbose {
-		if hasConfidentialResponse(ctx) {
+	if badStatus || p.HTTPDebugging || verbose {
+		if confidential {
 			contentsForLog = []byte("[REDACTED]")
 		} else {
 			contentsForLog = bodyForLog(contents, resp.Header.Get("Content-Type"))
 		}
+	}
+	if badStatus {
+		return false, fmt.Errorf("%s %w: %d raw response: %s", r.name, ErrBadStatus, resp.StatusCode, contentsForLog)
 	}
 	if p.HTTPDebugging {
 		respForLog := *resp
