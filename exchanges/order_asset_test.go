@@ -116,28 +116,28 @@ func TestGetOrderInfoReportedAsset(t *testing.T) {
 		{
 			name: "coinbase_spot", newExchange: func() exchange.IBotExchange { return new(coinbase.Exchange) }, wantAsset: asset.Spot,
 			responses: map[string]string{
-				"/orders/historical/1":     `{"order":{"order_id":"1","product_id":"BTC-USD","product_type":"SPOT"}}`,
+				"/orders/historical/1":     `{"order":{"order_id":"1","product_id":"BTC-USD","product_type":"SPOT","side":"BUY","status":"OPEN"}}`,
 				"/orders/historical/fills": `{"fills":[],"cursor":"0"}`,
 			},
 		},
 		{
 			name: "coinbase_futures", newExchange: func() exchange.IBotExchange { return new(coinbase.Exchange) }, wantAsset: asset.Futures,
 			responses: map[string]string{
-				"/orders/historical/1":     `{"order":{"order_id":"1","product_id":"BTC-USD","product_type":"FUTURE"}}`,
+				"/orders/historical/1":     `{"order":{"order_id":"1","product_id":"BTC-USD","product_type":"FUTURE","side":"BUY","status":"OPEN"}}`,
 				"/orders/historical/fills": `{"fills":[],"cursor":"0"}`,
 			},
 		},
 		{
 			name: "coinbase_futures_product", newExchange: func() exchange.IBotExchange { return new(coinbase.Exchange) }, wantAsset: asset.Futures, wantPair: "SLP-20DEC30-CDE",
 			responses: map[string]string{
-				"/orders/historical/1":     `{"order":{"order_id":"1","product_id":"SLP-20DEC30-CDE","product_type":"FUTURE"}}`,
+				"/orders/historical/1":     `{"order":{"order_id":"1","product_id":"SLP-20DEC30-CDE","product_type":"FUTURE","side":"BUY","status":"OPEN"}}`,
 				"/orders/historical/fills": `{"fills":[],"cursor":"0"}`,
 			},
 		},
 		{
 			name: "coinbase_spot_product", newExchange: func() exchange.IBotExchange { return new(coinbase.Exchange) }, wantAsset: asset.Spot, wantPair: "ETH-USD",
 			responses: map[string]string{
-				"/orders/historical/1":     `{"order":{"order_id":"1","product_id":"ETH-USD","product_type":"SPOT"}}`,
+				"/orders/historical/1":     `{"order":{"order_id":"1","product_id":"ETH-USD","product_type":"SPOT","side":"BUY","status":"OPEN"}}`,
 				"/orders/historical/fills": `{"fills":[],"cursor":"0"}`,
 			},
 		},
