@@ -446,23 +446,18 @@ func (m *Manager) updateChannelSubscriptions(ctx context.Context, store *subscri
 }
 
 // applyTrackedSubscriptions records tracked subscriptions in both manager-level and connection-level stores for the provided connection.
+// On error, subscriptions added to the manager's store are still added to the connection's store, because flushing uses it to decide whether the connection is still in use
 func (m *Manager) applyTrackedSubscriptions(conn Connection, tracked subscription.List) error {
 	if len(tracked) == 0 {
 		return nil
 	}
-	if err := m.AddSuccessfulSubscriptions(conn, tracked...); err != nil {
+	managerStore := m.initSubscriptionStore(conn)
+	pending, err := unheldSubscriptions(managerStore, tracked)
+	if err != nil {
 		return err
 	}
-	store := conn.Subscriptions()
-	if err := common.NilGuard(store); err != nil {
-		return fmt.Errorf("websocket connection %w", err)
-	}
-	for _, sub := range tracked {
-		if err := store.Add(sub); err != nil {
-			return err
-		}
-	}
-	return nil
+	err = m.AddSuccessfulSubscriptions(conn, tracked...)
+	return common.AppendError(err, recordConnectionSubscriptions(conn.Subscriptions(), managerStore, pending))
 }
 
 // absorbTrackedSubscriptions asks each managed connection whether a subset of subs can be logically tracked on that existing connection.
@@ -513,6 +508,7 @@ func (m *Manager) absorbTrackableSubscriptionsAndValidate(ctx context.Context, w
 }
 
 // scaleConnectionsToSubscriptions scales connections to subscriptions based off current subscription list and subscription limit
+// As when connecting, subscriptions one connection fails to subscribe or record do not keep the rest from the others; any other failure, or the context ending, does
 func (m *Manager) scaleConnectionsToSubscriptions(ctx context.Context, ws *websocket, incoming subscription.List) error {
 	if err := common.NilGuard(ws); err != nil {
 		return err
@@ -553,11 +549,22 @@ func (m *Manager) scaleConnectionsToSubscriptions(ctx context.Context, ws *webso
 			return err
 		}
 
+		var subscriptionError error
 		// Subscribe to existing connections to use up existing capacity
 		for _, conn := range m.snapshotManagedConnections(ws) {
 			leftOver, err := m.subscribeToConnection(ctx, conn, currentSubs)
 			if err != nil {
-				return err
+				subscriptionError = common.AppendError(subscriptionError, err)
+				if ctx.Err() != nil {
+					return subscriptionError
+				}
+			}
+			if len(leftOver) != len(currentSubs) {
+				// What this connection has just subscribed may serve some of the rest,
+				// which another connection would subscribe a second time
+				if leftOver, err = m.absorbTrackableSubscriptionsAndValidate(ctx, ws, leftOver); err != nil {
+					return common.AppendError(subscriptionError, err)
+				}
 			}
 			currentSubs = leftOver
 			if len(currentSubs) == 0 {
@@ -569,14 +576,20 @@ func (m *Manager) scaleConnectionsToSubscriptions(ctx context.Context, ws *webso
 		for _, batch := range common.Batch(currentSubs, m.maxSubscriptions(ws)) {
 			toConnect, err := m.absorbTrackableSubscriptionsAndValidate(ctx, ws, batch)
 			if err != nil {
-				return err
+				return common.AppendError(subscriptionError, err)
 			}
 			if len(toConnect) == 0 {
 				continue
 			}
 			if err := m.createConnectAndSubscribe(ctx, ws, toConnect); err != nil {
-				return err
+				subscriptionError = common.AppendError(subscriptionError, err)
+				if errors.Is(err, common.ErrFatal) || ctx.Err() != nil {
+					return subscriptionError
+				}
 			}
+		}
+		if subscriptionError != nil {
+			return subscriptionError
 		}
 
 		if missing := ws.subscriptions.Missing(subs); len(missing) > 0 {
@@ -688,6 +701,7 @@ func (m *Manager) unsubscribeAndRelease(ctx context.Context, conn Connection, st
 }
 
 // subscribeToConnection subscribes for a connection and adds subscriptions to the connection's store
+// On error, those the connection had no capacity for are still returned
 func (m *Manager) subscribeToConnection(ctx context.Context, conn Connection, subs subscription.List) (subscription.List, error) {
 	store := conn.Subscriptions()
 	if err := common.NilGuard(store); err != nil {
@@ -710,10 +724,7 @@ func (m *Manager) subscribeToConnection(ctx context.Context, conn Connection, su
 		availableCap = len(subs)
 	}
 
-	if err := m.subscribeAndRecord(ctx, conn, store, subs[:availableCap]); err != nil {
-		return nil, err
-	}
-	return subs[availableCap:], nil
+	return subs[availableCap:], m.subscribeAndRecord(ctx, conn, store, subs[:availableCap])
 }
 
 // subscribeAndRecord subscribes for a connection and adds the subscriptions to the connection's store
@@ -790,6 +801,7 @@ func recordConnectionSubscriptions(connStore, managerStore *subscription.Store, 
 }
 
 // releaseConnectionSubscriptions removes the subscriptions in subs that the manager's store no longer holds from the connection's store
+// One the connection no longer holds either, as when the exchange ended its channel meanwhile, does not keep the others there
 func releaseConnectionSubscriptions(connStore, managerStore *subscription.Store, subs subscription.List) error {
 	if err := common.NilGuard(connStore); err != nil {
 		return fmt.Errorf("websocket connection %w", err)
@@ -800,13 +812,14 @@ func releaseConnectionSubscriptions(connStore, managerStore *subscription.Store,
 	if slices.Contains(subs, nil) {
 		return fmt.Errorf("%w: List parameter contains a nil element", common.ErrNilPointer)
 	}
+	var errs error
 	for _, s := range subs {
 		if managerStore.Get(s) != nil {
 			continue
 		}
 		if err := connStore.Remove(s); err != nil {
-			return fmt.Errorf("removing subscriptions from the specific connection subscription store: %w", err)
+			errs = common.AppendError(errs, fmt.Errorf("removing subscriptions from the specific connection subscription store: %w", err))
 		}
 	}
-	return nil
+	return errs
 }

@@ -491,6 +491,41 @@ func TestMatchAndGetResponse(t *testing.T) {
 			wantResult:  `{"match":"nested"}`,
 		},
 		{
+			name:        "json object body with reordered and spaced nested object",
+			mockData:    []HTTPResponse{{BodyParams: `{ "req": { "endTime": 2, "startTime": 1, "interval": "1m", "coin": "BTC" }, "type": "candleSnapshot" }`, Data: json.RawMessage(`{"match":"reordered"}`)}},
+			requestVals: url.Values{"type": {"candleSnapshot"}, "req": {`{"coin":"BTC","endTime":2,"interval":"1m","startTime":1}`}},
+			isQueryData: false,
+			wantResult:  `{"match":"reordered"}`,
+		},
+		{
+			name:        "json object body with nested array of objects",
+			mockData:    []HTTPResponse{{BodyParams: `{"type":"cancel","cancels":[{"a":0,"o":1}]}`, Data: json.RawMessage(`{"match":"nested array"}`)}},
+			requestVals: url.Values{"type": {"cancel"}, "cancels": {`[{"a":0,"o":1}]`}},
+			isQueryData: false,
+			wantResult:  `{"match":"nested array"}`,
+		},
+		{
+			name:        "json object body with an overflowing number",
+			mockData:    []HTTPResponse{{BodyParams: `{"amount":1e1000}`, Data: json.RawMessage(`{"match":"overflow"}`)}},
+			requestVals: url.Values{"amount": {"1e1000"}},
+			isQueryData: false,
+			wantErr:     errInvalidJSONDocument,
+		},
+		{
+			name:        "invalid query escape",
+			mockData:    []HTTPResponse{{QueryString: "currency=%ZZ", Data: json.RawMessage(`{"match":"invalid"}`)}},
+			requestVals: url.Values{"currency": {"%ZZ"}},
+			isQueryData: true,
+			wantErr:     url.EscapeError("%ZZ"),
+		},
+		{
+			name:        "invalid body escape",
+			mockData:    []HTTPResponse{{BodyParams: "currency=%ZZ", Data: json.RawMessage(`{"match":"invalid"}`)}},
+			requestVals: url.Values{"currency": {"%ZZ"}},
+			isQueryData: false,
+			wantErr:     url.EscapeError("%ZZ"),
+		},
+		{
 			name: "json array body params entry skipped falling through to next",
 			mockData: []HTTPResponse{
 				{BodyParams: `[1,2,3]`, Data: json.RawMessage(`{"match":"should-not-reach"}`)},
@@ -547,6 +582,7 @@ func TestMatchAndGetResponse(t *testing.T) {
 			got, err := MatchAndGetResponse(tc.mockData, tc.requestVals, tc.isQueryData)
 			if tc.wantErr != nil {
 				require.ErrorIs(t, err, tc.wantErr, "MatchAndGetResponse must return expected error")
+				assert.Nil(t, got, "MatchAndGetResponse should return no data after a matching error")
 				return
 			}
 			require.NoError(t, err, "MatchAndGetResponse must not error")

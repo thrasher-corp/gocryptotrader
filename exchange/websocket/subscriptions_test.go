@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -1391,6 +1393,58 @@ func TestApplyTrackedSubscriptions(t *testing.T) {
 		assert.Equal(t, subscription.SubscribedState, sub.State())
 	})
 
+	t.Run("RecordsAcceptedSubscriptionBesideDuplicate", func(t *testing.T) {
+		t.Parallel()
+		m := NewManager()
+		accepted, duplicate := &subscription.Subscription{Channel: "tracked"}, &subscription.Subscription{Channel: "tracked"}
+		conn := &fakeConnection{subscriptions: subscription.NewStore()}
+		ws := &websocket{setup: &ConnectionSetup{}, subscriptions: subscription.NewStore()}
+		m.trackConnection(conn, ws)
+
+		err := m.applyTrackedSubscriptions(conn, subscription.List{accepted, duplicate})
+		require.ErrorIs(t, err, subscription.ErrDuplicate, "applyTrackedSubscriptions must report the duplicate")
+		for name, store := range map[string]*subscription.Store{"websocket": ws.subscriptions, "connection": conn.subscriptions} {
+			held := store.List()
+			require.Lenf(t, held, 1, "the %s store must hold one subscription", name)
+			assert.Samef(t, accepted, held[0], "the %s store should hold the subscription accepted", name)
+		}
+	})
+
+	t.Run("RecordsNewSubscriptionBesideOneAnotherConnectionHolds", func(t *testing.T) {
+		t.Parallel()
+		m := NewManager()
+		held, added := &subscription.Subscription{Channel: "held"}, &subscription.Subscription{Channel: "added"}
+		owner, conn := &fakeConnection{subscriptions: subscription.NewStore()}, &fakeConnection{subscriptions: subscription.NewStore()}
+		ws := &websocket{setup: &ConnectionSetup{}, subscriptions: subscription.NewStore()}
+		m.trackConnection(owner, ws)
+		m.trackConnection(conn, ws)
+		require.NoError(t, m.applyTrackedSubscriptions(owner, subscription.List{held}), "applyTrackedSubscriptions must not error")
+
+		err := m.applyTrackedSubscriptions(conn, subscription.List{held, added})
+		require.ErrorIs(t, err, subscription.ErrDuplicate, "applyTrackedSubscriptions must report the subscription held")
+		assert.ElementsMatch(t, subscription.List{held, added}, ws.subscriptions.List(), "the websocket store should hold both subscriptions")
+		assert.Equal(t, subscription.List{held}, owner.subscriptions.List(), "the first connection should keep its subscription")
+		assert.Equal(t, subscription.List{added}, conn.subscriptions.List(), "the second connection should hold the new subscription alone")
+	})
+
+	t.Run("ErrorsOnNilSubscription", func(t *testing.T) {
+		t.Parallel()
+		conn := &fakeConnection{subscriptions: subscription.NewStore()}
+		assert.ErrorIs(t, NewManager().applyTrackedSubscriptions(conn, subscription.List{nil}), common.ErrNilPointer, "applyTrackedSubscriptions should refuse a nil subscription")
+	})
+
+	t.Run("ReportsDuplicateWhenConnectionStoreIsNil", func(t *testing.T) {
+		t.Parallel()
+		m := NewManager()
+		conn := &fakeConnection{}
+		ws := &websocket{setup: &ConnectionSetup{}, subscriptions: subscription.NewStore()}
+		m.trackConnection(conn, ws)
+
+		err := m.applyTrackedSubscriptions(conn, subscription.List{{Channel: "tracked"}, {Channel: "tracked"}})
+		require.ErrorIs(t, err, common.ErrNilPointer, "applyTrackedSubscriptions must report the missing connection store")
+		assert.ErrorIs(t, err, subscription.ErrDuplicate, "applyTrackedSubscriptions should report the duplicate too")
+	})
+
 	t.Run("ErrorsWhenConnectionStoreIsNil", func(t *testing.T) {
 		t.Parallel()
 		m := NewManager()
@@ -1723,6 +1777,186 @@ func TestScaleConnectionsToSubscriptions(t *testing.T) {
 		require.ErrorContains(t, err, "sub fail")
 	})
 
+	t.Run("subscriptions one connection fails to subscribe leave the rest to the others", func(t *testing.T) {
+		t.Parallel()
+		errRefused, errRejected := errors.New("refused by the exchange"), fmt.Errorf("%w: rejected by the exchange", ErrSubscriptionFailure)
+		errConnect, errTrack := errors.New("connect failed"), errors.New("track failed")
+		failures := map[string]error{
+			"refused":    errRefused,
+			"rejected":   errRejected,
+			"unanswered": fmt.Errorf("%w: %w", ErrSignatureTimeout, context.DeadlineExceeded),
+		}
+		for _, tc := range []struct {
+			name string
+			// held has the subscription each connection holds beforehand, which leaves it one free slot
+			held       []string
+			incoming   []string
+			connectErr error
+			// cancelledIn and timedOutIn are which request the context ends during, if any
+			cancelledIn, timedOutIn int
+			// failsTracking is which call to track subscriptions on an existing connection fails, if any
+			failsTracking int
+			// requests has the subscriptions offered to each connection in turn
+			requests [][]string
+			connects int
+			errs     []error
+		}{
+			{
+				name:     "when it takes the only free slot",
+				held:     []string{"A"},
+				incoming: []string{"refused", "B", "C", "D"},
+				requests: [][]string{{"refused"}, {"B", "C"}, {"D"}},
+				connects: 2,
+				errs:     []error{errRefused},
+			},
+			{
+				name:     "when each connection fails one",
+				held:     []string{"A", "B"},
+				incoming: []string{"rejected", "unanswered", "C"},
+				requests: [][]string{{"rejected"}, {"unanswered"}, {"C"}},
+				connects: 1,
+				errs:     []error{errRejected, ErrSignatureTimeout},
+			},
+			{
+				name:     "when new connections fail some",
+				incoming: []string{"refused", "A", "B", "unanswered", "C"},
+				requests: [][]string{{"refused", "A"}, {"B", "unanswered"}, {"C"}},
+				connects: 3,
+				errs:     []error{errRefused, ErrSignatureTimeout},
+			},
+			{
+				name:       "until connecting fails",
+				held:       []string{"A"},
+				incoming:   []string{"refused", "B", "C", "D"},
+				connectErr: errConnect,
+				requests:   [][]string{{"refused"}},
+				connects:   1,
+				errs:       []error{errRefused, errConnect},
+			},
+			{
+				name:          "until tracking those an existing connection leaves fails",
+				held:          []string{"A"},
+				incoming:      []string{"refused", "B"},
+				failsTracking: 2,
+				requests:      [][]string{{"refused"}},
+				errs:          []error{errRefused, errTrack},
+			},
+			{
+				name:          "until tracking those a new connection leaves fails",
+				incoming:      []string{"refused", "A", "B"},
+				failsTracking: 1,
+				requests:      [][]string{{"refused", "A"}},
+				connects:      1,
+				errs:          []error{errRefused, errTrack},
+			},
+			{
+				name:        "until the context is cancelled on a new connection",
+				incoming:    []string{"refused", "A", "rejected", "B", "C"},
+				cancelledIn: 2,
+				requests:    [][]string{{"refused", "A"}, {"rejected", "B"}},
+				connects:    2,
+				errs:        []error{errRefused, errRejected},
+			},
+			{
+				name:       "until the context times out on a new connection",
+				incoming:   []string{"refused", "A", "rejected", "B", "C"},
+				timedOutIn: 2,
+				requests:   [][]string{{"refused", "A"}, {"rejected", "B"}},
+				connects:   2,
+				errs:       []error{errRefused, errRejected},
+			},
+			{
+				name:        "until the context is cancelled on an existing connection",
+				held:        []string{"A", "B", "C"},
+				incoming:    []string{"refused", "rejected", "D", "E"},
+				cancelledIn: 2,
+				requests:    [][]string{{"refused"}, {"rejected"}},
+				errs:        []error{errRefused, errRejected},
+			},
+			{
+				name:       "until the context times out on an existing connection",
+				held:       []string{"A", "B", "C"},
+				incoming:   []string{"refused", "rejected", "D", "E"},
+				timedOutIn: 2,
+				requests:   [][]string{{"refused"}, {"rejected"}},
+				errs:       []error{errRefused, errRejected},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				synctest.Test(t, func(t *testing.T) {
+					ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+					defer cancel()
+					m, ws := setup(t, true)
+					var requests [][]string
+					ws.setup.Subscriber = func(_ context.Context, c Connection, subs subscription.List) error {
+						var channels []string
+						var errs error
+						for _, s := range subs {
+							channels = append(channels, s.Channel)
+							if err := failures[s.Channel]; err != nil {
+								errs = common.AppendError(errs, err)
+								continue
+							}
+							errs = common.AppendError(errs, m.AddSuccessfulSubscriptions(c, s))
+						}
+						requests = append(requests, channels)
+						switch len(requests) {
+						case tc.cancelledIn:
+							cancel()
+						case tc.timedOutIn:
+							<-ctx.Done()
+						}
+						return errs
+					}
+					connects := 0
+					connect := ws.setup.Connector
+					ws.setup.Connector = func(ctx context.Context, c Connection) error {
+						connects++
+						if tc.connectErr != nil {
+							return tc.connectErr
+						}
+						return connect(ctx, c)
+					}
+					tracks := 0
+					ws.setup.TrackOnExistingConnection = func(_ context.Context, _ Connection, subs subscription.List) (remaining, tracked subscription.List, err error) {
+						tracks++
+						if tracks == tc.failsTracking {
+							return nil, nil, errTrack
+						}
+						return subs, nil, nil
+					}
+					incoming := make(subscription.List, 0, len(tc.held)+len(tc.incoming))
+					var exp subscription.List
+					for _, channel := range tc.held {
+						s := &subscription.Subscription{Channel: channel}
+						conn := &fakeConnection{subscriptions: subscription.NewStore()}
+						require.NoError(t, conn.subscriptions.Add(s), "Add must not error")
+						require.NoError(t, ws.subscriptions.Add(s), "Add must not error")
+						m.trackConnection(conn, ws)
+						incoming, exp = append(incoming, s), append(exp, s)
+					}
+					for _, channel := range tc.incoming {
+						s := &subscription.Subscription{Channel: channel}
+						incoming = append(incoming, s)
+						if failures[channel] == nil && slices.ContainsFunc(tc.requests, func(r []string) bool { return slices.Contains(r, channel) }) {
+							exp = append(exp, s)
+						}
+					}
+
+					err := m.scaleConnectionsToSubscriptions(ctx, ws, incoming)
+					for _, e := range tc.errs {
+						require.ErrorIs(t, err, e, "scaleConnectionsToSubscriptions must return each failure")
+					}
+					assert.Equal(t, tc.connectErr != nil, errors.Is(err, common.ErrFatal), "only a connection which fails to connect should be fatal")
+					assert.Equal(t, tc.requests, requests, "each subscription should be offered to one connection")
+					assert.Equal(t, tc.connects, connects, "a connection should be made for each batch the others leave")
+					assert.ElementsMatch(t, exp, ws.subscriptions.List(), "the subscriptions the exchange accepted should be held")
+				})
+			})
+		}
+	})
+
 	t.Run("Subscribe Error (New Connection)", func(t *testing.T) {
 		m, ws := setup(t, false)
 
@@ -1930,6 +2164,121 @@ func TestScaleConnectionsToSubscriptions(t *testing.T) {
 		assert.Same(t, conn1, trackedOnConn, "logical sub should be tracked on the connection owning the inverse, not conn0 which has spare capacity")
 		assert.Equal(t, 1, conn0.subscriptions.Len(), "conn0 should not gain the logical sub")
 		assert.Equal(t, 2, conn1.subscriptions.Len(), "conn1 should own both subB and logical")
+	})
+
+	t.Run("a connection tracks the leftovers its new subscriptions serve", func(t *testing.T) {
+		t.Parallel()
+		errTrack := errors.New("track failed")
+		for _, tc := range []struct {
+			name string
+			// alone leaves over only the subscription the first connection serves
+			alone bool
+			// beside has the first connection take another subscription beside the one serving the leftover
+			beside   bool
+			trackErr error
+		}{
+			{name: "tracked"},
+			{name: "tracked once the connection takes several", beside: true},
+			{name: "the only one tracked", alone: true},
+			{name: "tracking fails", trackErr: errTrack},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				m := NewManager()
+				m.MaxSubscriptionsPerConnection = 2
+				subA, subB := &subscription.Subscription{Channel: "A"}, &subscription.Subscription{Channel: "B"}
+				first, equivalent, other := &subscription.Subscription{Channel: "C"}, &subscription.Subscription{Channel: "C's equivalent"}, &subscription.Subscription{Channel: "D"}
+				taken := subscription.List{first}
+				if tc.beside {
+					m.MaxSubscriptionsPerConnection = 3
+					taken = append(taken, &subscription.Subscription{Channel: "E"})
+				}
+				conn0 := &fakeConnection{subscriptions: subscription.NewStore()}
+				require.NoError(t, conn0.subscriptions.Add(subA), "Add must not error")
+				conn1 := &fakeConnection{subscriptions: subscription.NewStore()}
+				require.NoError(t, conn1.subscriptions.Add(subB), "Add must not error")
+				type request struct {
+					conn Connection
+					subs subscription.List
+				}
+				var requests []request
+				ws := &websocket{
+					setup: &ConnectionSetup{
+						Subscriber: func(_ context.Context, c Connection, s subscription.List) error {
+							requests = append(requests, request{c, s})
+							return m.AddSuccessfulSubscriptions(c, s...)
+						},
+						Connector: func(context.Context, Connection) error { return errors.New("should not create a new connection") },
+						TrackOnExistingConnection: func(_ context.Context, conn Connection, subs subscription.List) (remaining, tracked subscription.List, err error) {
+							for _, s := range subs {
+								if s == equivalent && conn.Subscriptions().Get(first) != nil {
+									tracked = append(tracked, s)
+									continue
+								}
+								remaining = append(remaining, s)
+							}
+							if len(tracked) != 0 && tc.trackErr != nil {
+								return nil, nil, tc.trackErr
+							}
+							return remaining, tracked, nil
+						},
+					},
+					subscriptions: subscription.NewStore(),
+					connections:   []Connection{conn0, conn1},
+				}
+				require.NoError(t, ws.subscriptions.Add(subA), "Add must not error")
+				require.NoError(t, ws.subscriptions.Add(subB), "Add must not error")
+				m.connections[conn0] = ws
+				m.connections[conn1] = ws
+
+				incoming := slices.Concat(subscription.List{subA, subB}, taken, subscription.List{equivalent})
+				if !tc.alone {
+					incoming = append(incoming, other)
+				}
+				err := m.scaleConnectionsToSubscriptions(t.Context(), ws, incoming)
+				require.ErrorIs(t, err, tc.trackErr, "scaleConnectionsToSubscriptions must return the hook's error")
+				if tc.trackErr != nil {
+					assert.Equal(t, []request{{conn0, taken}}, requests, "no leftover should be subscribed once the hook fails")
+					return
+				}
+				exp := []request{{conn0, taken}}
+				if !tc.alone {
+					exp = append(exp, request{conn1, subscription.List{other}})
+				}
+				assert.Equal(t, exp, requests, "a leftover the first connection's new subscription serves should not be subscribed on the next")
+				assert.Same(t, equivalent, conn0.subscriptions.Get(equivalent), "the first connection should track the leftover its new subscription serves")
+				assert.Same(t, equivalent, ws.subscriptions.Get(equivalent), "the websocket should track the leftover")
+				assert.Nil(t, conn1.subscriptions.Get(equivalent), "the next connection should not track it")
+			})
+		}
+	})
+
+	t.Run("a connection which takes no new subscription is not asked about the leftovers again", func(t *testing.T) {
+		t.Parallel()
+		m := NewManager()
+		m.MaxSubscriptionsPerConnection = 1
+		subA, subB := &subscription.Subscription{Channel: "A"}, &subscription.Subscription{Channel: "B"}
+		full, next := &fakeConnection{subscriptions: subscription.NewStore()}, &fakeConnection{subscriptions: subscription.NewStore()}
+		var asked []Connection
+		ws := &websocket{
+			setup: &ConnectionSetup{
+				Subscriber: func(_ context.Context, c Connection, s subscription.List) error {
+					return m.AddSuccessfulSubscriptions(c, s...)
+				},
+				TrackOnExistingConnection: func(_ context.Context, conn Connection, subs subscription.List) (remaining, tracked subscription.List, err error) {
+					asked = append(asked, conn)
+					return subs, nil, nil
+				},
+			},
+			subscriptions: subscription.NewStore(),
+			connections:   []Connection{full, next},
+		}
+		m.connections[full], m.connections[next] = ws, ws
+		require.NoError(t, m.applyTrackedSubscriptions(full, subscription.List{subA}), "applyTrackedSubscriptions must not error")
+
+		require.NoError(t, m.scaleConnectionsToSubscriptions(t.Context(), ws, subscription.List{subA, subB}), "scaleConnectionsToSubscriptions must not error")
+		assert.Same(t, subB, next.subscriptions.Get(subB), "the next connection should take the new subscription")
+		assert.Equal(t, []Connection{full, next}, asked, "each connection should be asked about the new subscription once")
 	})
 
 	t.Run("Cleanup Removes Empty Connections", func(t *testing.T) {
@@ -2455,6 +2804,22 @@ func TestSubscribeToConnection(t *testing.T) {
 	_, err = m.subscribeToConnection(t.Context(), &connection{subscriptions: store}, subs)
 	require.NoError(t, err, "must not error when all subscriptions can be added, this exercises the path where available > len(subs)")
 
+	t.Run("a failure returns those the connection had no capacity for", func(t *testing.T) {
+		t.Parallel()
+		m := NewManager()
+		m.MaxSubscriptionsPerConnection = 2
+		m.subscriptions = subscription.NewStore()
+		m.Subscriber = func(offered subscription.List) error {
+			return common.AppendError(errSubscriptionRejected, m.AddSuccessfulSubscriptions(nil, offered[0]))
+		}
+		subs := subscription.List{{Channel: "accepted"}, {Channel: "rejected"}, {Channel: "left"}}
+		store := subscription.NewStore()
+		remaining, err := m.subscribeToConnection(t.Context(), &connection{subscriptions: store}, subs)
+		require.ErrorIs(t, err, errSubscriptionRejected, "subscribeToConnection must return the subscriber error")
+		assert.Equal(t, subs[2:], remaining, "the subscriptions not offered to the connection should remain")
+		assert.Equal(t, subs[:1], store.List(), "the accepted subscription should be recorded against the connection")
+	})
+
 	t.Run("effective connection subscription limit", func(t *testing.T) {
 		t.Parallel()
 		// Each row's limits leave the connection with a limit of 3
@@ -2609,7 +2974,7 @@ func TestSubscribeToConnectionRecordsPartialSubscriptions(t *testing.T) {
 		rejected := &subscription.Subscription{Channel: "rejected"}
 		remaining, err := m.subscribeToConnection(t.Context(), conn, subscription.List{accepted, rejected})
 		require.ErrorIs(t, err, errSubscriptionRejected, "subscribeToConnection must return the subscriber error")
-		assert.Nil(t, remaining, "remaining should be nil on error")
+		assert.Empty(t, remaining, "nothing should remain, as the connection had capacity for both")
 		require.NotNil(t, ws.subscriptions.Get(accepted), "accepted subscription must be in the websocket store")
 		assert.NotNil(t, conn.subscriptions.Get(accepted), "accepted subscription should be recorded against the connection")
 		assert.Nil(t, conn.subscriptions.Get(rejected), "rejected subscription should not be recorded against the connection")
@@ -2692,6 +3057,29 @@ func TestUnsubscribeFromConnectionReleasesPartialUnsubscriptions(t *testing.T) {
 	assert.Nil(t, conn.subscriptions.Get(removed), "removed subscription should be released from the connection")
 	assert.NotNil(t, conn.subscriptions.Get(kept), "subscription still held should remain on the connection")
 	assert.NotNil(t, ws.subscriptions.Get(kept), "subscription still held should remain in the websocket store")
+
+	t.Run("beside one whose channel the exchange ended meanwhile", func(t *testing.T) {
+		t.Parallel()
+		m := NewManager()
+		m.subscriptions = subscription.NewStore()
+		store := subscription.NewStore()
+		ended := &subscription.Subscription{Channel: "ended"}
+		removed := &subscription.Subscription{Channel: "removed"}
+		for _, s := range []*subscription.Subscription{ended, removed} {
+			require.NoError(t, m.subscriptions.Add(s), "subscription must be added to the manager store")
+			require.NoError(t, store.Add(s), "subscription must be added to the connection store")
+		}
+		m.Unsubscriber = func(subscription.List) error {
+			if err := common.AppendError(m.RemoveSubscriptions(nil, ended, removed), store.Remove(ended)); err != nil {
+				return err
+			}
+			return errSubscriptionRejected
+		}
+
+		_, err := m.unsubscribeFromConnection(t.Context(), &connection{subscriptions: store}, subscription.List{ended, removed})
+		require.ErrorIs(t, err, errSubscriptionRejected, "unsubscribeFromConnection must return the unsubscriber error")
+		assert.Nil(t, store.Get(removed), "removed subscription should be released from the connection")
+	})
 }
 
 func TestUnsubscribeFromConnectionKeepsSubscriptionsOnFailure(t *testing.T) {
@@ -2823,6 +3211,17 @@ func TestReleaseConnectionSubscriptions(t *testing.T) {
 
 	err = releaseConnectionSubscriptions(subscription.NewStore(), subscription.NewStore(), subscription.List{sub})
 	assert.ErrorIs(t, err, subscription.ErrNotFound, "releaseConnectionSubscriptions should return the connection store error")
+
+	t.Run("releases the rest beside ones the connection does not hold", func(t *testing.T) {
+		t.Parallel()
+		connStore := subscription.NewStore()
+		released := &subscription.Subscription{Channel: "released"}
+		require.NoError(t, connStore.Add(released), "subscription must be added to the connection store")
+		err := releaseConnectionSubscriptions(connStore, subscription.NewStore(), subscription.List{sub, released, {Channel: "other"}})
+		require.ErrorIs(t, err, subscription.ErrNotFound, "releaseConnectionSubscriptions must return the connection store error")
+		assert.Equal(t, 2, strings.Count(err.Error(), subscription.ErrNotFound.Error()), "releaseConnectionSubscriptions should return an error for each subscription the connection does not hold")
+		assert.Nil(t, connStore.Get(released), "releaseConnectionSubscriptions should release the one the connection holds")
+	})
 }
 
 func TestScaleConnectionsToSubscriptionsDuplicateAcrossBatches(t *testing.T) {

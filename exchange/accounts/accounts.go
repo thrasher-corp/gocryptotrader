@@ -270,7 +270,7 @@ func (a *Accounts) UpdateBalance(ctx context.Context, subAccount string, aType a
 // Save updates the account balances.
 // If isSnapshot is true any missing currencies will be removed.
 // Credentials will be retrieved from ctx, Use DeployCredentialsToContext.
-// Changes to balances are published individually.
+// Changes to balances are published individually, each SubAccount with the stored balances of its currencies.
 func (a *Accounts) Save(ctx context.Context, subAccts SubAccounts, isSnapshot bool) error {
 	if err := common.NilGuard(a); err != nil {
 		return fmt.Errorf("cannot save holdings: %w", err)
@@ -324,7 +324,12 @@ func (a *Accounts) Save(ctx context.Context, subAccts SubAccounts, isSnapshot bo
 			}
 		}
 		if updated {
-			if err := a.mux.Publish(s, a.routingID); err != nil {
+			// A refused balance keeps the stored one, which subscribers receive in its place
+			stored := NewSubAccount(s.AssetType, s.ID)
+			for curr := range s.Balances {
+				stored.Balances[curr] = accBalances.balance(curr.Item).Balance()
+			}
+			if err := a.mux.Publish(stored, a.routingID); err != nil {
 				errs = common.AppendError(errs, fmt.Errorf("%w for %s %w", errPublish, a.Exchange, err))
 			}
 		}

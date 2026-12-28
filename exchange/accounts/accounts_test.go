@@ -424,6 +424,42 @@ func TestAccountsSave(t *testing.T) { //nolint:tparallel // Save's internal test
 			}
 		})
 	}
+
+	t.Run("PartialSavePublishesStoredBalances", func(t *testing.T) {
+		b := accountsFixture(t)
+		require.NoError(t, dispatch.EnsureRunning(dispatch.DefaultMaxWorkers, dispatch.DefaultJobsLimit), "dispatch.EnsureRunning must not error")
+		ctx := DeployCredentialsToContext(t.Context(), creds1)
+		p, err := b.Subscribe()
+		require.NoError(t, err, "Subscribe must not error")
+		t.Cleanup(func() { assert.NoError(t, p.Release(), "Release should not error") })
+		newer := SubAccounts{{AssetType: asset.Spot, ID: "5a", Balances: CurrencyBalances{currency.BTC: {Total: 2, UpdatedAt: skynetDate.Add(time.Hour)}}}}
+		require.NoError(t, b.Save(ctx, newer, false), "Save must store the newer balance")
+		push := SubAccounts{{AssetType: asset.Spot, ID: "5a", Balances: CurrencyBalances{
+			currency.BTC: {Total: 1, UpdatedAt: skynetDate},
+			currency.ETH: {Total: 14, UpdatedAt: skynetDate},
+		}}}
+		require.ErrorIs(t, b.Save(ctx, push, false), errOutOfSequence, "Save must refuse the older balance")
+		exp := CurrencyBalances{
+			currency.BTC: {Currency: currency.BTC, Total: 2, UpdatedAt: skynetDate.Add(time.Hour)},
+			currency.ETH: {Currency: currency.ETH, Total: 14, UpdatedAt: skynetDate},
+		}
+		deadline := time.After(5 * time.Second)
+		for {
+			select {
+			case v := <-p.Channel():
+				pub, ok := v.(*SubAccount)
+				require.True(t, ok, "Save must publish a SubAccount")
+				// Dispatch delivers the two saves' publishes in either order, and only the second holds ETH
+				if _, ok := pub.Balances[currency.ETH]; !ok {
+					continue
+				}
+				assert.Equal(t, exp, pub.Balances, "Save should publish the stored balances, the refused one's newer balance included")
+				return
+			case <-deadline:
+				require.Fail(t, "Save must publish the partially saved sub-account")
+			}
+		}
+	})
 }
 
 var skynetDate = time.Unix(872896440, 0)

@@ -2,12 +2,14 @@ package engine
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"uuid"
@@ -388,6 +390,7 @@ func newMockOKX(t *testing.T) *okx.Exchange {
 	cfg, err := ex.GetStandardConfig()
 	require.NoError(t, err, "GetStandardConfig must not error")
 	require.NoError(t, ex.Setup(cfg), "Setup must not error")
+	require.NoError(t, ex.DisableRateLimiter(), "DisableRateLimiter must not error")
 	require.NoError(t, ex.SetHTTPClient(server.Client()), "SetHTTPClient must not error")
 	require.NoError(t, ex.API.Endpoints.SetRunningURL(gctexchange.RestSpot.String(), server.URL+"/api/v5/"), "SetRunningURL must not error")
 	return ex
@@ -478,6 +481,61 @@ func TestLoadDataAPI(t *testing.T) {
 		_, err := bt.loadData(ctx, cfg, exch, cp, asset.Spot, false)
 		assert.ErrorIs(t, err, context.Canceled, "loadData should propagate cancelled context from API data loading")
 	})
+
+	for _, tc := range []struct {
+		dataType string
+		interval gctkline.Interval
+		refused  bool
+	}{
+		{dataType: common.TradeStr, interval: gctkline.OneHour},
+		{dataType: common.TradeStr, interval: gctkline.ThreeDay},
+		{dataType: common.TradeStr, interval: gctkline.FiveDay},
+		{dataType: common.TradeStr, interval: gctkline.FifteenDay, refused: true},
+		{dataType: common.TradeStr, interval: gctkline.SixMonth, refused: true},
+		{dataType: common.CandleStr, interval: gctkline.ThreeDay, refused: true},
+		{dataType: common.CandleStr, interval: gctkline.FiveDay, refused: true},
+	} {
+		t.Run(tc.dataType+" data, "+tc.interval.Word(), func(t *testing.T) {
+			t.Parallel()
+			cp := currency.NewPairWithDelimiter("BTC", "USDT", currency.DashDelimiter)
+			length := tc.interval.Duration()
+			start := time.Now().UTC().Truncate(length).Add(-2 * length)
+			var crawled atomic.Bool
+			server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if crawled.Swap(true) {
+					assert.Fail(t, "the crawl should end at the page which reaches back past its start")
+					http.Error(w, "unexpected page", http.StatusBadRequest)
+					return
+				}
+				assert.Equal(t, "/api/v5/market/history-trades", r.URL.Path, "the request path should be trade history")
+				trades := make([]string, 0, 4)
+				for i, at := range []time.Duration{length + length/8, length / 4, length / 8, -length / 8} { // The last ends the crawl
+					trades = append(trades, fmt.Sprintf(`{"instId":"BTC-USDT","side":"buy","sz":"%d","px":"%d","tradeId":"%d","ts":"%d"}`, i+1, 100+i, 10-i, start.Add(at).UnixMilli()))
+				}
+				_, err := w.Write([]byte(`{"code":"0","msg":"","data":[` + strings.Join(trades, ",") + `]}`))
+				assert.NoError(t, err, "writing the trades response should not error")
+			}))
+			exch := newMockOKX(t)
+			require.NoError(t, exch.SetHTTPClient(server.Client()), "SetHTTPClient must not error")
+			require.NoError(t, exch.API.Endpoints.SetRunningURL(gctexchange.RestSpot.String(), server.URL+"/api/v5/"), "SetRunningURL must not error")
+			bt := BackTest{Reports: &report.Data{}}
+			resp, err := bt.loadData(t.Context(), &config.Config{DataSettings: config.DataSettings{
+				Interval: tc.interval,
+				DataType: tc.dataType,
+				APIData:  &config.APIData{StartDate: start, EndDate: start.Add(2 * length)},
+			}}, exch, cp, asset.Spot, false)
+			if tc.refused {
+				assert.ErrorContains(t, err, "interval not supported", "loadData should refuse an interval the exchange does not list")
+				return
+			}
+			require.NoError(t, err, "loadData must not error")
+			require.NotNil(t, resp, "loadData must return the candles")
+			assert.Equal(t, []gctkline.Candle{
+				{Time: start.Local(), Open: 102, High: 102, Low: 101, Close: 101, Volume: 5},
+				{Time: start.Add(length).Local(), Open: 100, High: 100, Low: 100, Close: 100, Volume: 1},
+			}, resp.Item.Candles, "loadData should build candles of the interval from the trades")
+		})
+	}
 }
 
 func TestLoadDataCSV(t *testing.T) {
@@ -780,6 +838,53 @@ func TestLoadDataLive(t *testing.T) {
 
 	err = bt.Stop()
 	assert.NoError(t, err)
+
+	for _, tc := range []struct {
+		dataType string
+		interval gctkline.Interval
+		err      error
+	}{
+		{dataType: common.TradeStr, interval: gctkline.OneHour},
+		{dataType: common.TradeStr, interval: gctkline.ThreeDay},
+		{dataType: common.TradeStr, interval: gctkline.FiveDay},
+		{dataType: common.TradeStr, interval: gctkline.FifteenDay, err: gctkline.ErrCannotConstructInterval},
+		{dataType: common.TradeStr, interval: gctkline.SixMonth, err: gctkline.ErrCannotConstructInterval},
+		{dataType: common.CandleStr, interval: gctkline.ThreeDay, err: gctkline.ErrCannotConstructInterval},
+		{dataType: common.CandleStr, interval: gctkline.FiveDay, err: gctkline.ErrCannotConstructInterval},
+	} {
+		t.Run(tc.dataType+" data, "+tc.interval.Word(), func(t *testing.T) {
+			t.Parallel()
+			bt := BackTest{Reports: &fakeReport{}, Funding: &funding.FundManager{}, DataHolder: &data.HandlerHolder{}, exchangeManager: newExchangeManager()}
+			require.NoError(t, bt.SetupLiveDataHandler(0, 0, false, false), "SetupLiveDataHandler must not error")
+			cfg := &config.Config{DataSettings: config.DataSettings{Interval: tc.interval, DataType: tc.dataType, LiveData: &config.LiveData{}}}
+			exch := newMockOKX(t)
+			_, err := bt.loadData(t.Context(), cfg, exch, cp, asset.Spot, false)
+			require.ErrorIs(t, err, tc.err, "loadData must return the expected error")
+			if tc.err != nil {
+				return
+			}
+			checker, ok := bt.LiveDataHandler.(*dataChecker)
+			require.True(t, ok, "SetupLiveDataHandler must set up a data checker")
+			require.Len(t, checker.sourcesToCheck, 1, "loadData must add the data source")
+			assert.Equal(t, common.DataTrade, checker.sourcesToCheck[0].dataType, "the data source should fetch trades")
+			assert.Equal(t, tc.interval, checker.sourcesToCheck[0].pairCandles.Item.Interval, "the data source should build candles of the interval")
+		})
+	}
+
+	t.Run("trade data of another exchange's futures, five days", func(t *testing.T) {
+		t.Parallel()
+		bt := BackTest{Reports: &fakeReport{}, Funding: &funding.FundManager{}, DataHolder: &data.HandlerHolder{}, exchangeManager: newExchangeManager()}
+		require.NoError(t, bt.SetupLiveDataHandler(0, 0, false, false), "SetupLiveDataHandler must not error")
+		cfg := &config.Config{DataSettings: config.DataSettings{Interval: gctkline.FiveDay, DataType: common.TradeStr, LiveData: &config.LiveData{}}}
+		exch, err := bt.exchangeManager.NewExchangeByName("bitstamp")
+		require.NoError(t, err, "NewExchangeByName must not error")
+		exch.SetDefaults()
+		_, err = bt.loadData(t.Context(), cfg, exch, currency.NewPair(currency.BTC, currency.NewCode("USD-PERP")), asset.PerpetualContract, false)
+		require.NoError(t, err, "loadData must let trades through whatever their exchange and asset")
+		checker, ok := bt.LiveDataHandler.(*dataChecker)
+		require.True(t, ok, "SetupLiveDataHandler must set up a data checker")
+		assert.Len(t, checker.sourcesToCheck, 1, "loadData should add the data source")
+	})
 }
 
 func TestReset(t *testing.T) {
