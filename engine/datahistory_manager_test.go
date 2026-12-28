@@ -483,7 +483,7 @@ func TestValidateJob(t *testing.T) {
 
 	dhj.DataType = dataHistoryTradeDataType
 	err = m.validateJob(dhj)
-	assert.NoError(t, err)
+	assert.ErrorIs(t, err, kline.ErrInvalidInterval, "validateJob should refuse a trade job with an interval of a day")
 
 	dhj.DataType = dataHistoryCandleValidationSecondarySourceType
 	err = m.validateJob(dhj)
@@ -722,6 +722,30 @@ func TestValidateJob(t *testing.T) {
 				assert.NoError(t, err, "validateJob should accept a request size it can run")
 			})
 		}
+	}
+
+	for _, tc := range []struct {
+		name     string
+		interval kline.Interval
+		wantErr  error
+	}{
+		{name: "trade interval unset", wantErr: kline.ErrInvalidInterval},
+		{name: "trade interval below zero", interval: -kline.OneHour, wantErr: kline.ErrInvalidInterval},
+		{name: "trade interval of 59 seconds", interval: kline.OneMin - kline.Interval(time.Second), wantErr: kline.ErrInvalidInterval},
+		{name: "trade interval a nanosecond below 1 minute", interval: kline.OneMin - 1, wantErr: kline.ErrInvalidInterval},
+		{name: "trade interval of 1 minute", interval: kline.OneMin},
+		{name: "trade interval of 61 seconds", interval: kline.OneMin + kline.Interval(time.Second)},
+		{name: "trade interval of 4 hours", interval: kline.FourHour},
+		{name: "trade interval a nanosecond above 4 hours", interval: kline.FourHour + 1, wantErr: kline.ErrInvalidInterval},
+		{name: "trade interval a second above 4 hours", interval: kline.FourHour + kline.Interval(time.Second), wantErr: kline.ErrInvalidInterval},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			job := newJob(dataHistoryTradeDataType)
+			job.Interval = tc.interval
+			assert.ErrorIs(t, m.validateJob(job), tc.wantErr, "validateJob should accept a trade interval from 1 minute to 4 hours only")
+			assert.Equal(t, tc.interval, job.Interval, "validateJob should not replace a trade job's interval")
+		})
 	}
 
 	t.Run("trade conversion interval of whole seconds", func(t *testing.T) {

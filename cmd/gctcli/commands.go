@@ -36,8 +36,7 @@ func getInfo(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var getSubsystemsCommand = &cli.Command{
@@ -61,8 +60,7 @@ func getSubsystems(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var enableSubsystemCommand = &cli.Command{
@@ -75,10 +73,6 @@ var enableSubsystemCommand = &cli.Command{
 }
 
 func enableSubsystem(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	subsystemName := c.String(subsystemFlagName)
 
 	if subsystemName == "" {
@@ -101,8 +95,7 @@ func enableSubsystem(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var disableSubsystemCommand = &cli.Command{
@@ -115,10 +108,6 @@ var disableSubsystemCommand = &cli.Command{
 }
 
 func disableSubsystem(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	subsystemName := c.String(subsystemFlagName)
 
 	if subsystemName == "" {
@@ -141,8 +130,7 @@ func disableSubsystem(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var getRPCEndpointsCommand = &cli.Command{
@@ -166,8 +154,7 @@ func getRPCEndpoints(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var getCommunicationRelayersCommand = &cli.Command{
@@ -191,8 +178,7 @@ func getCommunicationRelayers(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var getExchangesCommand = &cli.Command{
@@ -224,8 +210,7 @@ func getExchanges(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var enableExchangeCommand = &cli.Command{
@@ -238,10 +223,6 @@ var enableExchangeCommand = &cli.Command{
 }
 
 func enableExchange(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	conn, cancel, err := setupClient(c)
 	if err != nil {
 		return err
@@ -258,8 +239,7 @@ func enableExchange(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var disableExchangeCommand = &cli.Command{
@@ -272,10 +252,6 @@ var disableExchangeCommand = &cli.Command{
 }
 
 func disableExchange(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	conn, cancel, err := setupClient(c)
 	if err != nil {
 		return err
@@ -292,8 +268,7 @@ func disableExchange(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var getExchangeOTPCommand = &cli.Command{
@@ -306,10 +281,6 @@ var getExchangeOTPCommand = &cli.Command{
 }
 
 func getExchangeOTPCode(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	conn, cancel, err := setupClient(c)
 	if err != nil {
 		return err
@@ -326,8 +297,7 @@ func getExchangeOTPCode(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var getExchangeOTPsCommand = &cli.Command{
@@ -350,8 +320,7 @@ func getExchangeOTPCodes(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var getExchangeInfoCommand = &cli.Command{
@@ -364,10 +333,6 @@ var getExchangeInfoCommand = &cli.Command{
 }
 
 func getExchangeInfo(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	conn, cancel, err := setupClient(c)
 	if err != nil {
 		return err
@@ -384,8 +349,7 @@ func getExchangeInfo(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var getTickerCommand = &cli.Command{
@@ -400,10 +364,6 @@ var getTickerCommand = &cli.Command{
 }
 
 func getTicker(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	currencyPair := c.String(pairFlagName)
 
 	if !validPair(currencyPair) {
@@ -442,8 +402,7 @@ func getTicker(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var getTickersCommand = &cli.Command{
@@ -465,8 +424,7 @@ func getTickers(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var getAccountBalancesCommand = &cli.Command{
@@ -480,10 +438,6 @@ var getAccountBalancesCommand = &cli.Command{
 }
 
 func getAccountBalances(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	assetType := c.String(assetFlagName)
 
 	if !validAsset(assetType) {
@@ -507,8 +461,7 @@ func getAccountBalances(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var getAccountBalancesStreamCommand = &cli.Command{
@@ -522,10 +475,6 @@ var getAccountBalancesStreamCommand = &cli.Command{
 }
 
 func getAccountBalancesStream(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	exchangeName := c.String(exchangeFlagName)
 	assetType := c.String(assetFlagName)
 
@@ -573,10 +522,6 @@ var updateAccountBalancesCommand = &cli.Command{
 }
 
 func updateAccountBalances(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	assetType := c.String(assetFlagName)
 
 	if !validAsset(assetType) {
@@ -600,8 +545,7 @@ func updateAccountBalances(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var getConfigCommand = &cli.Command{
@@ -623,8 +567,7 @@ func getConfig(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var getPortfolioCommand = &cli.Command{
@@ -646,8 +589,7 @@ func getPortfolio(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var getPortfolioSummaryCommand = &cli.Command{
@@ -669,8 +611,7 @@ func getPortfolioSummary(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var addPortfolioAddressCommand = &cli.Command{
@@ -700,10 +641,6 @@ var addPortfolioAddressCommand = &cli.Command{
 }
 
 func addPortfolioAddress(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	conn, cancel, err := setupClient(c)
 	if err != nil {
 		return err
@@ -725,8 +662,7 @@ func addPortfolioAddress(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var removePortfolioAddressCommand = &cli.Command{
@@ -744,10 +680,6 @@ var removePortfolioAddressCommand = &cli.Command{
 }
 
 func removePortfolioAddress(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	conn, cancel, err := setupClient(c)
 	if err != nil {
 		return err
@@ -766,8 +698,7 @@ func removePortfolioAddress(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var getForexProvidersCommand = &cli.Command{
@@ -789,8 +720,7 @@ func getForexProviders(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var getForexRatesCommand = &cli.Command{
@@ -812,8 +742,7 @@ func getForexRates(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var getOrdersCommand = &cli.Command{
@@ -824,24 +753,12 @@ var getOrdersCommand = &cli.Command{
 		requiredExchangeFlag,
 		requiredAssetFlag,
 		requiredPairFlag,
-		&cli.StringFlag{
-			Name:  startFlagName,
-			Usage: startUsage,
-			Value: time.Now().AddDate(0, -1, 0).Format(time.DateTime),
-		},
-		&cli.StringFlag{
-			Name:  endFlagName,
-			Usage: endUsage,
-			Value: time.Now().Format(time.DateTime),
-		},
+		dateFlag(startFlagName, startUsage, time.Now().AddDate(0, -1, 0)),
+		dateFlag(endFlagName, endUsage, time.Now()),
 	},
 }
 
 func getOrders(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	assetType := strings.ToLower(c.String(assetFlagName))
 	if !validAsset(assetType) {
 		return errInvalidAsset
@@ -858,15 +775,7 @@ func getOrders(c *cli.Context) error {
 		return err
 	}
 
-	var s, e time.Time
-	s, err = time.ParseInLocation(time.DateTime, c.String(startFlagName), time.Local)
-	if err != nil {
-		return fmt.Errorf("invalid time format for start: %w", err)
-	}
-	e, err = time.ParseInLocation(time.DateTime, c.String(endFlagName), time.Local)
-	if err != nil {
-		return fmt.Errorf("invalid time format for end: %w", err)
-	}
+	s, e := *c.Timestamp(startFlagName), *c.Timestamp(endFlagName)
 
 	if e.Before(s) {
 		return common.ErrStartAfterEnd
@@ -887,15 +796,14 @@ func getOrders(c *cli.Context) error {
 			Base:      p.Base.String(),
 			Quote:     p.Quote.String(),
 		},
-		StartDate: s.Format(common.SimpleTimeFormatWithTimezone),
-		EndDate:   e.Format(common.SimpleTimeFormatWithTimezone),
+		StartDate: formatTimeUTC(s),
+		EndDate:   formatTimeUTC(e),
 	})
 	if err != nil {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var getManagedOrdersCommand = &cli.Command{
@@ -910,10 +818,6 @@ var getManagedOrdersCommand = &cli.Command{
 }
 
 func getManagedOrders(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	assetType := strings.ToLower(c.String(assetFlagName))
 	if !validAsset(assetType) {
 		return errInvalidAsset
@@ -950,8 +854,7 @@ func getManagedOrders(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var getOrderCommand = &cli.Command{
@@ -967,10 +870,6 @@ var getOrderCommand = &cli.Command{
 }
 
 func getOrder(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	assetType := strings.ToLower(c.String(assetFlagName))
 	if !validAsset(assetType) {
 		return errInvalidAsset
@@ -1007,8 +906,7 @@ func getOrder(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var submitOrderCommand = &cli.Command{
@@ -1046,9 +944,6 @@ var submitOrderCommand = &cli.Command{
 }
 
 func submitOrder(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
 	req, err := submitOrderRequest(c)
 	if err != nil {
 		return err
@@ -1062,8 +957,7 @@ func submitOrder(c *cli.Context) error {
 	if err != nil {
 		return err
 	}
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var simulateOrderCommand = &cli.Command{
@@ -1079,10 +973,6 @@ var simulateOrderCommand = &cli.Command{
 }
 
 func simulateOrder(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	currencyPair := c.String(pairFlagName)
 
 	if !validPair(currencyPair) {
@@ -1127,8 +1017,7 @@ func simulateOrder(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var cancelOrderCommand = &cli.Command{
@@ -1147,18 +1036,11 @@ var cancelOrderCommand = &cli.Command{
 			Usage: pairUsage,
 		},
 		requiredAssetFlag,
-		&cli.StringFlag{
-			Name:  sideFlagName,
-			Usage: sideUsage,
-		},
+		requiredSideFlag,
 	},
 }
 
 func cancelOrder(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	orderID := c.String(orderIDFlagName)
 
 	if orderID == "" {
@@ -1208,8 +1090,7 @@ func cancelOrder(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var cancelBatchOrdersCommand = &cli.Command{
@@ -1232,18 +1113,11 @@ var cancelBatchOrdersCommand = &cli.Command{
 			Usage: pairUsage,
 		},
 		requiredAssetFlag,
-		&cli.StringFlag{
-			Name:  sideFlagName,
-			Usage: sideUsage,
-		},
+		requiredSideFlag,
 	},
 }
 
 func cancelBatchOrders(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	orderID := c.String("order_ids")
 
 	if orderID == "" {
@@ -1293,8 +1167,7 @@ func cancelBatchOrders(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var cancelAllOrdersCommand = &cli.Command{
@@ -1341,15 +1214,10 @@ func cancelAllOrders(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 func modifyOrder(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	assetType := strings.ToLower(c.String(assetFlagName))
 	if !validAsset(assetType) {
 		return errInvalidAsset
@@ -1397,8 +1265,7 @@ func modifyOrder(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var getEventsCommand = &cli.Command{
@@ -1420,8 +1287,7 @@ func getEvents(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var addEventCommand = &cli.Command{
@@ -1467,10 +1333,6 @@ var addEventCommand = &cli.Command{
 }
 
 func addEvent(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	currencyPair := c.String(pairFlagName)
 
 	if !validPair(currencyPair) {
@@ -1516,8 +1378,7 @@ func addEvent(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var removeEventCommand = &cli.Command{
@@ -1525,7 +1386,7 @@ var removeEventCommand = &cli.Command{
 	Usage:  "removes an event",
 	Action: removeEvent,
 	Flags: []cli.Flag{
-		&cli.StringFlag{
+		&cli.Int64Flag{
 			Name:     "event_id",
 			Required: true,
 			Usage:    "the event id to remove",
@@ -1534,16 +1395,6 @@ var removeEventCommand = &cli.Command{
 }
 
 func removeEvent(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
-	eventID := c.Int64("event_id")
-
-	if eventID == 0 {
-		return errors.New("event id must be specified")
-	}
-
 	conn, cancel, err := setupClient(c)
 	if err != nil {
 		return err
@@ -1552,13 +1403,12 @@ func removeEvent(c *cli.Context) error {
 
 	client := gctrpc.NewGoCryptoTraderServiceClient(conn)
 	result, err := client.RemoveEvent(c.Context,
-		&gctrpc.RemoveEventRequest{Id: eventID})
+		&gctrpc.RemoveEventRequest{Id: c.Int64("event_id")})
 	if err != nil {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var getCryptocurrencyDepositAddressesCommand = &cli.Command{
@@ -1571,10 +1421,6 @@ var getCryptocurrencyDepositAddressesCommand = &cli.Command{
 }
 
 func getCryptocurrencyDepositAddresses(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	conn, cancel, err := setupClient(c)
 	if err != nil {
 		return err
@@ -1588,8 +1434,7 @@ func getCryptocurrencyDepositAddresses(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var getCryptocurrencyDepositAddressCommand = &cli.Command{
@@ -1611,10 +1456,6 @@ var getCryptocurrencyDepositAddressCommand = &cli.Command{
 }
 
 func getCryptocurrencyDepositAddress(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	cryptocurrency := c.String(cryptocurrencyFlagName)
 
 	if cryptocurrency == "" {
@@ -1640,8 +1481,7 @@ func getCryptocurrencyDepositAddress(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var getAvailableTransferChainsCommand = &cli.Command{
@@ -1655,10 +1495,6 @@ var getAvailableTransferChainsCommand = &cli.Command{
 }
 
 func getAvailableTransferChains(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	cryptocurrency := c.String(cryptocurrencyFlagName)
 
 	if cryptocurrency == "" {
@@ -1682,8 +1518,7 @@ func getAvailableTransferChains(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var withdrawCryptocurrencyFundsCommand = &cli.Command{
@@ -1719,10 +1554,6 @@ var withdrawCryptocurrencyFundsCommand = &cli.Command{
 }
 
 func withdrawCryptocurrencyFunds(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	conn, cancel, err := setupClient(c)
 	if err != nil {
 		return err
@@ -1746,8 +1577,7 @@ func withdrawCryptocurrencyFunds(c *cli.Context) error {
 	if err != nil {
 		return err
 	}
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var withdrawFiatFundsCommand = &cli.Command{
@@ -1770,10 +1600,6 @@ var withdrawFiatFundsCommand = &cli.Command{
 }
 
 func withdrawFiatFunds(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	conn, cancel, err := setupClient(c)
 	if err != nil {
 		return err
@@ -1793,8 +1619,7 @@ func withdrawFiatFunds(c *cli.Context) error {
 	if err != nil {
 		return err
 	}
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var withdrawalRequestCommand = &cli.Command{
@@ -1841,16 +1666,8 @@ var withdrawalRequestCommand = &cli.Command{
 			Usage: "exchange start end limit",
 			Flags: []cli.Flag{
 				requiredExchangeFlag,
-				&cli.StringFlag{
-					Name:  startFlagName,
-					Usage: startUsage,
-					Value: time.Now().AddDate(0, -1, 0).Format(time.DateTime),
-				},
-				&cli.StringFlag{
-					Name:  endFlagName,
-					Usage: endUsage,
-					Value: time.Now().Format(time.DateTime),
-				},
+				dateFlag(startFlagName, startUsage, time.Now().AddDate(0, -1, 0)),
+				dateFlag(endFlagName, endUsage, time.Now()),
 				&cli.Int64Flag{
 					Name:  limitFlagName,
 					Usage: limitUsage,
@@ -1862,10 +1679,6 @@ var withdrawalRequestCommand = &cli.Command{
 }
 
 func withdrawalRequestByID(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	ID := c.String(idFlagName)
 
 	if ID == "" {
@@ -1888,15 +1701,10 @@ func withdrawalRequestByID(c *cli.Context) error {
 	if err != nil {
 		return err
 	}
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 func withdrawalRequestByExchangeID(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	var exchange, ccy, assetType string
 	exchange = c.String(exchangeFlagName)
 
@@ -1942,28 +1750,16 @@ func withdrawalRequestByExchangeID(c *cli.Context) error {
 	if err != nil {
 		return err
 	}
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 func withdrawalRequestByDate(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	limit := c.Int64(limitFlagName)
 	if limit < math.MinInt32 || limit > math.MaxInt32 {
 		return errWithdrawalLimitOutOfRange
 	}
 
-	s, err := time.ParseInLocation(time.DateTime, c.String(startFlagName), time.Local)
-	if err != nil {
-		return fmt.Errorf("invalid time format for start: %w", err)
-	}
-	e, err := time.ParseInLocation(time.DateTime, c.String(endFlagName), time.Local)
-	if err != nil {
-		return fmt.Errorf("invalid time format for end: %w", err)
-	}
+	s, e := *c.Timestamp(startFlagName), *c.Timestamp(endFlagName)
 
 	if e.Before(s) {
 		return common.ErrStartAfterEnd
@@ -1979,16 +1775,15 @@ func withdrawalRequestByDate(c *cli.Context) error {
 	result, err := client.WithdrawalEventsByDate(c.Context,
 		&gctrpc.WithdrawalEventsByDateRequest{
 			Exchange: c.String(exchangeFlagName),
-			Start:    s.Format(common.SimpleTimeFormatWithTimezone),
-			End:      e.Format(common.SimpleTimeFormatWithTimezone),
+			Start:    formatTimeUTC(s),
+			End:      formatTimeUTC(e),
 			Limit:    int32(limit),
 		},
 	)
 	if err != nil {
 		return err
 	}
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var getLoggerDetailsCommand = &cli.Command{
@@ -2001,10 +1796,6 @@ var getLoggerDetailsCommand = &cli.Command{
 }
 
 func getLoggerDetails(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	logger := c.String(loggerFlagName)
 
 	if logger == "" {
@@ -2027,8 +1818,7 @@ func getLoggerDetails(c *cli.Context) error {
 	if err != nil {
 		return err
 	}
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var setLoggerDetailsCommand = &cli.Command{
@@ -2047,10 +1837,6 @@ var setLoggerDetailsCommand = &cli.Command{
 }
 
 func setLoggerDetails(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	logger := c.String(loggerFlagName)
 
 	if logger == "" {
@@ -2080,8 +1866,7 @@ func setLoggerDetails(c *cli.Context) error {
 	if err != nil {
 		return err
 	}
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var getTickerStreamCommand = &cli.Command{
@@ -2096,10 +1881,6 @@ var getTickerStreamCommand = &cli.Command{
 }
 
 func getTickerStream(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	pair := c.String(pairFlagName)
 
 	if !validPair(pair) {
@@ -2149,7 +1930,9 @@ func getTickerStream(c *cli.Context) error {
 			return err
 		}
 
-		jsonOutput(resp)
+		if err := jsonOutput(resp); err != nil {
+			return err
+		}
 		fmt.Println()
 	}
 }
@@ -2164,10 +1947,6 @@ var getExchangeTickerStreamCommand = &cli.Command{
 }
 
 func getExchangeTickerStream(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	conn, cancel, err := setupClient(c)
 	if err != nil {
 		return err
@@ -2189,7 +1968,9 @@ func getExchangeTickerStream(c *cli.Context) error {
 			return err
 		}
 
-		jsonOutput(resp)
+		if err := jsonOutput(resp); err != nil {
+			return err
+		}
 		fmt.Println()
 	}
 }
@@ -2199,22 +1980,12 @@ var getAuditEventCommand = &cli.Command{
 	Usage:  "gets audit events matching query parameters",
 	Action: getAuditEvent,
 	Flags: []cli.Flag{
-		&cli.StringFlag{
-			Name:    startFlagName,
-			Aliases: []string{"s"},
-			Usage:   startUsage,
-			Value:   time.Now().Add(-time.Hour).Format(time.DateTime),
-		},
-		&cli.StringFlag{
-			Name:    endFlagName,
-			Aliases: []string{"e"},
-			Usage:   endUsage,
-			Value:   time.Now().Format(time.DateTime),
-		},
+		dateFlag(startFlagName, startUsage, time.Now().Add(-time.Hour), "s"),
+		dateFlag(endFlagName, endUsage, time.Now(), "e"),
 		&cli.StringFlag{
 			Name:    "order",
 			Aliases: []string{"o"},
-			Usage:   "order results by ascending/descending",
+			Usage:   "the order of the results: 'asc' for oldest first or 'desc' for newest first",
 			Value:   "asc",
 		},
 		&cli.IntFlag{
@@ -2227,15 +1998,7 @@ var getAuditEventCommand = &cli.Command{
 }
 
 func getAuditEvent(c *cli.Context) error {
-	s, err := time.ParseInLocation(time.DateTime, c.String(startFlagName), time.Local)
-	if err != nil {
-		return fmt.Errorf("invalid time format for start: %w", err)
-	}
-
-	e, err := time.ParseInLocation(time.DateTime, c.String(endFlagName), time.Local)
-	if err != nil {
-		return fmt.Errorf("invalid time format for end: %w", err)
-	}
+	s, e := *c.Timestamp(startFlagName), *c.Timestamp(endFlagName)
 
 	if e.Before(s) {
 		return common.ErrStartAfterEnd
@@ -2252,8 +2015,8 @@ func getAuditEvent(c *cli.Context) error {
 
 	result, err := client.GetAuditEvent(c.Context,
 		&gctrpc.GetAuditEventRequest{
-			StartDate: s.Format(common.SimpleTimeFormatWithTimezone),
-			EndDate:   e.Format(common.SimpleTimeFormatWithTimezone),
+			StartDate: formatTimeUTC(s),
+			EndDate:   formatTimeUTC(e),
 			Limit:     int32(c.Int(limitFlagName)), //nolint:gosec // TODO: SQL boiler's QueryMode limit only accepts the int type
 			OrderBy:   c.String("order"),
 		})
@@ -2261,8 +2024,7 @@ func getAuditEvent(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 const klineMessage = `interval in seconds. supported values are: 15, 60(1min), 180(3min), 300(5min), 600(10min),
@@ -2298,10 +2060,6 @@ var getHistoricCandlesCommand = &cli.Command{
 }
 
 func getHistoricCandles(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	currencyPair := c.String(pairFlagName)
 	if !validPair(currencyPair) {
 		return errInvalidPair
@@ -2338,8 +2096,8 @@ func getHistoricCandles(c *cli.Context) error {
 				Quote:     p.Quote.String(),
 			},
 			AssetType:             assetType,
-			Start:                 s.Format(common.SimpleTimeFormatWithTimezone),
-			End:                   e.Format(common.SimpleTimeFormatWithTimezone),
+			Start:                 formatTimeUTC(s),
+			End:                   formatTimeUTC(e),
 			TimeInterval:          int64(candleInterval),
 			FillMissingWithTrades: c.Bool(fillMissingDataWithTradesFlagName),
 		})
@@ -2347,8 +2105,7 @@ func getHistoricCandles(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var getHistoricCandlesExtendedCommand = &cli.Command{
@@ -2365,16 +2122,8 @@ var getHistoricCandlesExtendedCommand = &cli.Command{
 			Usage:   klineMessage,
 			Value:   86400,
 		},
-		&cli.StringFlag{
-			Name:  startFlagName,
-			Usage: startUsage,
-			Value: time.Now().AddDate(0, -1, 0).Format(time.DateTime),
-		},
-		&cli.StringFlag{
-			Name:  endFlagName,
-			Usage: endUsage,
-			Value: time.Now().Format(time.DateTime),
-		},
+		dateFlag(startFlagName, startUsage, time.Now().AddDate(0, -1, 0)),
+		dateFlag(endFlagName, endUsage, time.Now()),
 		&cli.BoolFlag{
 			Name:  syncFlagName,
 			Usage: "<true/false>",
@@ -2396,10 +2145,6 @@ var getHistoricCandlesExtendedCommand = &cli.Command{
 }
 
 func getHistoricCandlesExtended(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	currencyPair := c.String(pairFlagName)
 	if !validPair(currencyPair) {
 		return errInvalidPair
@@ -2424,15 +2169,7 @@ func getHistoricCandlesExtended(c *cli.Context) error {
 	}
 
 	candleInterval := time.Duration(c.Int64(intervalFlagName)) * time.Second
-	var s, e time.Time
-	s, err = time.ParseInLocation(time.DateTime, c.String(startFlagName), time.Local)
-	if err != nil {
-		return fmt.Errorf("invalid time format for start: %w", err)
-	}
-	e, err = time.ParseInLocation(time.DateTime, c.String(endFlagName), time.Local)
-	if err != nil {
-		return fmt.Errorf("invalid time format for end: %w", err)
-	}
+	s, e := *c.Timestamp(startFlagName), *c.Timestamp(endFlagName)
 
 	if e.Before(s) {
 		return common.ErrStartAfterEnd
@@ -2454,8 +2191,8 @@ func getHistoricCandlesExtended(c *cli.Context) error {
 				Quote:     p.Quote.String(),
 			},
 			AssetType:             assetType,
-			Start:                 s.Format(common.SimpleTimeFormatWithTimezone),
-			End:                   e.Format(common.SimpleTimeFormatWithTimezone),
+			Start:                 formatTimeUTC(s),
+			End:                   formatTimeUTC(e),
 			TimeInterval:          int64(candleInterval),
 			ExRequest:             true,
 			Sync:                  sync,
@@ -2467,8 +2204,7 @@ func getHistoricCandlesExtended(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var findMissingSavedCandleIntervalsCommand = &cli.Command{
@@ -2482,27 +2218,15 @@ var findMissingSavedCandleIntervalsCommand = &cli.Command{
 		&cli.Int64Flag{
 			Name:    intervalFlagName,
 			Aliases: []string{"i"},
-			Usage:   klineMessage,
+			Usage:   "the interval in seconds of the candles to look for: 1, 60(1min), 3600(1h) or 86400(1d)",
 			Value:   86400,
 		},
-		&cli.StringFlag{
-			Name:  startFlagName,
-			Usage: startRoundedUsage,
-			Value: time.Now().AddDate(0, -1, 0).Truncate(time.Hour).Format(time.DateTime),
-		},
-		&cli.StringFlag{
-			Name:  endFlagName,
-			Usage: endRoundedUsage,
-			Value: time.Now().Truncate(time.Hour).Format(time.DateTime),
-		},
+		dateFlag(startFlagName, startUsage, time.Now().AddDate(0, -1, 0).Truncate(time.Hour)),
+		dateFlag(endFlagName, endUsage, time.Now().Truncate(time.Hour)),
 	},
 }
 
 func findMissingSavedCandleIntervals(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	currencyPair := c.String(pairFlagName)
 	if !validPair(currencyPair) {
 		return errInvalidPair
@@ -2520,15 +2244,7 @@ func findMissingSavedCandleIntervals(c *cli.Context) error {
 	}
 
 	candleInterval := time.Duration(c.Int64(intervalFlagName)) * time.Second
-	var s, e time.Time
-	s, err = time.ParseInLocation(time.DateTime, c.String(startFlagName), time.Local)
-	if err != nil {
-		return fmt.Errorf("invalid time format for start: %w", err)
-	}
-	e, err = time.ParseInLocation(time.DateTime, c.String(endFlagName), time.Local)
-	if err != nil {
-		return fmt.Errorf("invalid time format for end: %w", err)
-	}
+	s, e := *c.Timestamp(startFlagName), *c.Timestamp(endFlagName)
 
 	if e.Before(s) {
 		return common.ErrStartAfterEnd
@@ -2550,16 +2266,15 @@ func findMissingSavedCandleIntervals(c *cli.Context) error {
 				Quote:     p.Quote.String(),
 			},
 			AssetType: assetType,
-			Start:     s.Format(common.SimpleTimeFormatWithTimezone),
-			End:       e.Format(common.SimpleTimeFormatWithTimezone),
+			Start:     formatTimeUTC(s),
+			End:       formatTimeUTC(e),
 			Interval:  int64(candleInterval),
 		})
 	if err != nil {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var shutdownCommand = &cli.Command{
@@ -2581,8 +2296,7 @@ func shutdown(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var getMarginRatesHistoryCommand = &cli.Command{
@@ -2598,18 +2312,8 @@ var getMarginRatesHistoryCommand = &cli.Command{
 			Required: true,
 			Usage:    "must be an enabled currency",
 		},
-		&cli.StringFlag{
-			Name:    startFlagName,
-			Aliases: []string{"sd"},
-			Usage:   startUsage,
-			Value:   time.Now().AddDate(0, -1, 0).Truncate(time.Hour).Format(time.DateTime),
-		},
-		&cli.StringFlag{
-			Name:    endFlagName,
-			Aliases: []string{"ed"},
-			Usage:   endUsage,
-			Value:   time.Now().Format(time.DateTime),
-		},
+		dateFlag(startFlagName, startUsage, time.Now().AddDate(0, -1, 0).Truncate(time.Hour), "sd"),
+		dateFlag(endFlagName, endUsage, time.Now(), "ed"),
 		&cli.BoolFlag{
 			Name:    "getpredictedrate",
 			Aliases: []string{"p"},
@@ -2639,27 +2343,13 @@ var getMarginRatesHistoryCommand = &cli.Command{
 }
 
 func getMarginRatesHistory(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	assetType := c.String(assetFlagName)
 
 	if !validAsset(assetType) {
 		return errInvalidAsset
 	}
 
-	var err error
-
-	var s, e time.Time
-	s, err = time.ParseInLocation(time.DateTime, c.String(startFlagName), time.Local)
-	if err != nil {
-		return fmt.Errorf("invalid time format for start: %w", err)
-	}
-	e, err = time.ParseInLocation(time.DateTime, c.String(endFlagName), time.Local)
-	if err != nil {
-		return fmt.Errorf("invalid time format for end: %w", err)
-	}
+	s, e := *c.Timestamp(startFlagName), *c.Timestamp(endFlagName)
 
 	if err := common.StartEndTimeCheck(s, e); err != nil {
 		return err
@@ -2677,8 +2367,8 @@ func getMarginRatesHistory(c *cli.Context) error {
 			Exchange:           c.String(exchangeFlagName),
 			Asset:              assetType,
 			Currency:           c.String(currencyFlagName),
-			StartDate:          s.Format(common.SimpleTimeFormatWithTimezone),
-			EndDate:            e.Format(common.SimpleTimeFormatWithTimezone),
+			StartDate:          formatTimeUTC(s),
+			EndDate:            formatTimeUTC(e),
 			GetPredictedRate:   c.Bool("getpredictedrate"),
 			GetLendingPayments: c.Bool("getlendingpayments"),
 			GetBorrowRates:     c.Bool("getborrowrates"),
@@ -2689,8 +2379,7 @@ func getMarginRatesHistory(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var getCurrencyTradeURLCommand = &cli.Command{
@@ -2705,10 +2394,6 @@ var getCurrencyTradeURLCommand = &cli.Command{
 }
 
 func getCurrencyTradeURL(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	assetType := c.String(assetFlagName)
 
 	if !validAsset(assetType) {
@@ -2746,6 +2431,5 @@ func getCurrencyTradeURL(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
