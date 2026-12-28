@@ -3891,8 +3891,8 @@ func TestGetHistoricCandles(t *testing.T) {
 				assert.NotEmptyf(t, result.Candles, "GetHistoricCandles should return candles for %s", pair)
 				return
 			}
-			// The fixtures only match a request spanning whole days, and the candle opening at its end, which Gate also
-			// returns, is left out
+			// The fixtures only match a request spanning whole days, and the candle opening at its end, which the futures
+			// endpoints also return, is left out
 			exp := &kline.Item{Exchange: e.Name, Pair: getPair(t, tc.a), Asset: tc.a, Interval: kline.OneDay, Candles: tc.exp}
 			assert.Equal(t, exp, result, "GetHistoricCandles should return every candle of the window")
 		})
@@ -4012,6 +4012,77 @@ func TestGetHistoricCandlesExtended(t *testing.T) {
 		exp := &kline.Item{Exchange: ex.Name, Pair: getPair(t, asset.Spot), Asset: asset.Spot, Interval: kline.FourHour, Candles: spotCandles()}
 		assert.Equal(t, exp, result, "GetHistoricCandlesExtended should merge the candles of every request")
 	})
+
+	t.Run("window beyond the largest request", func(t *testing.T) {
+		t.Parallel()
+		ex := newCandleLimitExchange(t)
+		start := time.Unix(1744099200, 0)
+		end := start.Add(2500 * time.Hour)
+		ctx := t.Context()
+		// Cases share the exchange and run in order
+		for _, a := range []asset.Item{asset.Spot, asset.USDTMarginedFutures, asset.CoinMarginedFutures, asset.DeliveryFutures} {
+			t.Run(a.String(), func(t *testing.T) {
+				result, err := ex.GetHistoricCandlesExtended(ctx, mockTestPairs()[a], a, kline.OneHour, start, end)
+				require.NoErrorf(t, err, "GetHistoricCandlesExtended must not error for %s", a)
+				require.Lenf(t, result.Candles, 2500, "GetHistoricCandlesExtended must return every %s candle", a)
+				for i := range result.Candles {
+					exp := kline.Candle{Time: start.Add(time.Duration(i) * time.Hour), Open: 100, High: 120, Low: 90, Close: 110, Volume: 5}
+					if a != asset.Spot && i == 2000 { // no contract was traded in the first hour of the third request
+						exp.Open, exp.High, exp.Low, exp.Volume = 110, 110, 110, 0
+					}
+					require.Equalf(t, exp, result.Candles[i], "GetHistoricCandlesExtended must return the %s candle %d", a, i)
+				}
+				result, err = ex.GetHistoricCandles(ctx, mockTestPairs()[a], a, kline.OneHour, start, start.Add(1000*time.Hour))
+				require.NoErrorf(t, err, "GetHistoricCandles must not error for the largest %s request", a)
+				require.Lenf(t, result.Candles, 1000, "GetHistoricCandles must return every candle of the largest %s request", a)
+				assert.Equalf(t, 5.0, result.Candles[999].Volume, "GetHistoricCandles should return the trades of the last %s candle", a)
+			})
+		}
+	})
+}
+
+// newCandleLimitExchange returns an exchange whose hourly candle requests reach a server treating the end of a request
+// the way Gate does: spot requests count the candle opening at it towards their limit of 1000 candles and are rejected
+// above it, and futures requests return it without the trades that followed. Futures requests leave out an hour without
+// trades if they begin with it
+func newCandleLimitExchange(t *testing.T) *Exchange {
+	t.Helper()
+	const quietHour = 1744099200 + 2000*3600
+	ex := new(Exchange)
+	require.NoError(t, testexch.Setup(ex), "Setup must not error")
+	require.NoError(t, storeTestPairs(ex), "storeTestPairs must not error")
+	server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		from, err := strconv.ParseInt(r.URL.Query().Get("from"), 10, 64)
+		assert.NoError(t, err, "from should be a Unix timestamp")
+		to, err := strconv.ParseInt(r.URL.Query().Get("to"), 10, 64)
+		assert.NoError(t, err, "to should be a Unix timestamp")
+		isSpot := r.URL.Path == "/api/v4/spot/candlesticks"
+		if isSpot && (to-from)/3600 >= 1000 {
+			w.WriteHeader(http.StatusBadRequest)
+			_, err = fmt.Fprint(w, `{"label":"INVALID_PARAM_VALUE","message":"Candlestick range too broad. Maximum 1000 data points are allowed per request"}`)
+			assert.NoError(t, err, "writing the rejection should not error")
+			return
+		}
+		if !isSpot && from == quietHour {
+			from += 3600
+		}
+		var candles []string
+		for ts := from; ts <= to; ts += 3600 {
+			switch {
+			case isSpot:
+				candles = append(candles, fmt.Sprintf(`["%d","1","110","120","90","100","5","true"]`, ts))
+			case ts == quietHour || ts == to:
+				candles = append(candles, fmt.Sprintf(`{"t":%d,"o":"110","h":"110","l":"110","c":"110","v":0}`, ts))
+			default:
+				candles = append(candles, fmt.Sprintf(`{"t":%d,"o":"100","h":"120","l":"90","c":"110","v":5}`, ts))
+			}
+		}
+		_, err = fmt.Fprint(w, "["+strings.Join(candles, ",")+"]")
+		assert.NoError(t, err, "writing the candles should not error")
+	}))
+	require.NoError(t, ex.SetHTTPClient(server.Client()), "SetHTTPClient must not error")
+	require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestSpot.String(), server.URL), "SetRunningURL must not error")
+	return ex
 }
 
 // newHourlyCandleExchange returns an exchange whose candle requests reach a server returning hourly candles, which
@@ -4022,7 +4093,7 @@ func newHourlyCandleExchange(t *testing.T) *Exchange {
 		time                                time.Time
 		open, high, low, closePrice, volume float64
 	}
-	// Gate also returns the candle opening at 12:00, the end of the window
+	// Gate's futures endpoints also return the candle opening at 12:00, the end of the window
 	hourly := []hourlyCandle{
 		{time.Unix(1744092000, 0), 100, 110, 95, 105, 1},
 		{time.Unix(1744095600, 0), 105, 120, 100, 115, 2},
@@ -4040,7 +4111,11 @@ func newHourlyCandleExchange(t *testing.T) *Exchange {
 		// The window opening at 08:00 widens to the three hour period it falls in, which opens at 06:00
 		assert.Equal(t, "1h", query.Get("interval"), "request should ask for the interval the candles are built from")
 		assert.Equal(t, "1744092000", query.Get("from"), "request should start at the period the window starts in")
-		assert.Equal(t, "1744113600", query.Get("to"), "request should end at the end of the window")
+		if r.URL.Path == "/api/v4/spot/candlesticks" {
+			assert.Equal(t, "1744113599", query.Get("to"), "spot request should end before the candle opening at the end of the window")
+		} else {
+			assert.Equal(t, "1744113600", query.Get("to"), "futures request should end at the end of the window")
+		}
 		candles := make([]string, len(hourly))
 		for i, c := range hourly {
 			if r.URL.Path == "/api/v4/spot/candlesticks" {
