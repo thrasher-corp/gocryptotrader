@@ -1193,9 +1193,7 @@ func (c *Config) CheckLoggerConfig() error {
 	return log.SetLogPath(logPath)
 }
 
-// CheckDatabaseConfig checks the database config, makes the folder that a SQLite database needs and sets the global database config.
-// CheckConfig only logs its error, so a program that can't do without the database calls it too
-func (c *Config) CheckDatabaseConfig() error {
+func (c *Config) checkDatabaseConfig() error {
 	m.Lock()
 	defer m.Unlock()
 
@@ -1210,7 +1208,7 @@ func (c *Config) CheckDatabaseConfig() error {
 
 	if !slices.Contains(database.SupportedDrivers, c.Database.Driver) {
 		c.Database.Enabled = false
-		return fmt.Errorf("unsupported database driver %v, database disabled", c.Database.Driver)
+		return fmt.Errorf("unsupported database driver %q, database disabled", c.Database.Driver)
 	}
 
 	if c.Database.Driver == database.DBSQLite || c.Database.Driver == database.DBSQLite3 {
@@ -1608,7 +1606,7 @@ func (c *Config) CheckConfig() error {
 		log.Errorf(log.ConfigMgr, "Failed to configure logger, some logging features unavailable: %s\n", err)
 	}
 
-	if err := c.CheckDatabaseConfig(); err != nil {
+	if err := c.checkDatabaseConfig(); err != nil {
 		log.Errorf(log.DatabaseMgr, "Failed to configure database: %v", err)
 	}
 
@@ -1648,6 +1646,29 @@ func (c *Config) LoadConfig(configPath string, dryrun bool) error {
 		return fmt.Errorf("%w (%s): %w", ErrFailureOpeningConfig, configPath, err)
 	}
 	return c.CheckConfig()
+}
+
+// LoadConfigWithDatabase loads a config file, as a dry run, for a program that can't do without the database: it returns the
+// database errors that CheckConfig only logs. A dataDirectory that isn't empty replaces the file's own
+func (c *Config) LoadConfigWithDatabase(configPath, dataDirectory string) error {
+	if err := c.ReadConfigFromFile(configPath, true); err != nil {
+		return fmt.Errorf("%w (%s): %w", ErrFailureOpeningConfig, configPath, err)
+	}
+	if dataDirectory != "" {
+		c.DataDirectory = dataDirectory
+	}
+	enabled := c.Database.Enabled
+	if err := c.CheckConfig(); err != nil {
+		return err
+	}
+	if !enabled {
+		return database.ErrDatabaseSupportDisabled
+	}
+	c.Database.Enabled = true // CheckConfig turns it off for an unsupported driver, and the check below passes when it is off
+	if err := c.checkDatabaseConfig(); err != nil {
+		return fmt.Errorf("error configuring database: %w", err)
+	}
+	return nil
 }
 
 // UpdateConfig updates the config with a supplied config file

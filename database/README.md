@@ -105,7 +105,7 @@ dbmigrate -command status
 dbmigrate -command "create" -args "model"
 ```
 
-This will create a folder in the `./database/migration` folder that contains `postgres.sql` and `sqlite.sql` files.
+This will create a folder in the `./database/migrations` folder that contains `postgres.sql` and `sqlite3.sql` files.
 
 + Run dbmigrate command with -command up
 
@@ -128,12 +128,10 @@ A helper tool has been made located in gen_sqlboiler_config that will parse your
 gen_sqlboiler_config
 ```
 
-By default this will look in your gocryptotrader data folder and default config, these can be overwritten
-along with the location of the sqlboiler generated config
+By default this will use your default GoCryptoTrader config and save the SQLBoiler config in the current folder. Both can be overwritten
 
 ```shell script
 -config "configname.json"
--datadir "~/.gocryptotrader/"
 -outdir "~/.gocryptotrader/"
 ```
 

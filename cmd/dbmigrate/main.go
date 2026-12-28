@@ -61,22 +61,8 @@ func main() {
 
 func run() error {
 	var conf config.Config
-	if err := conf.ReadConfigFromFile(configFile, true); err != nil {
-		return fmt.Errorf("%w (%s): %w", config.ErrFailureOpeningConfig, configFile, err)
-	}
-	if dataDir != "" {
-		conf.DataDirectory = dataDir
-	}
-	if err := conf.CheckConfig(); err != nil {
+	if err := conf.LoadConfigWithDatabase(configFile, dataDir); err != nil {
 		return err
-	}
-
-	if !conf.Database.Enabled {
-		return database.ErrDatabaseSupportDisabled
-	}
-
-	if err := conf.CheckDatabaseConfig(); err != nil { // CheckConfig only logs this error
-		return fmt.Errorf("error configuring database: %w", err)
 	}
 
 	if err := openDBConnection(&conf.Database); err != nil {

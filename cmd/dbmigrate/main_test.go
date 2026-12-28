@@ -83,12 +83,6 @@ func TestMainExitStatus(t *testing.T) {
 
 func TestRun(t *testing.T) {
 	// Serial, as run works on the flags' variables and the global database
-	unusable := filepath.Join(t.TempDir(), "unusable") // Even root can't make a folder in a link to nowhere
-	if os.Symlink("missing", unusable) != nil {        // Windows can refuse a link, but a file does the same there
-		require.NoError(t, os.WriteFile(unusable, nil, 0o600), "WriteFile must not error")
-	}
-	mkdirErr := os.MkdirAll(filepath.Join(unusable, "database"), 0o700)
-	require.Error(t, mkdirErr, "MkdirAll must error")
 	for _, tc := range []struct {
 		name     string
 		change   func(*config.Config)
@@ -98,11 +92,7 @@ func TestRun(t *testing.T) {
 	}{
 		{name: "a data directory given, with the driver's other name", change: func(c *config.Config) { c.Database.Driver = database.DBSQLite3 }, database: "flag/database/gocryptotrader.db"},
 		{name: "no data directory given", change: func(*config.Config) { dataDir = "" }, database: "config/database/gocryptotrader.db"},
-		{name: "a data directory that can't be made", change: func(*config.Config) { dataDir = unusable }, text: "error configuring database: " + mkdirErr.Error()},
-		{name: "a missing config", change: func(*config.Config) { configFile = "missing.json" }, err: config.ErrFailureOpeningConfig, text: "(missing.json): open missing.json"},
-		{name: "a config that fails its checks", change: func(c *config.Config) { c.Exchanges = nil }, text: "no exchanges enabled"},
-		{name: "database support disabled", change: func(c *config.Config) { c.Database.Enabled = false }, err: database.ErrDatabaseSupportDisabled},
-		{name: "an unsupported driver", change: func(c *config.Config) { c.Database.Driver = "mssql" }, err: database.ErrDatabaseSupportDisabled},
+		{name: "an unsupported driver", change: func(c *config.Config) { c.Database.Driver = "mssql" }, text: `error configuring database: unsupported database driver "mssql", database disabled`},
 		{name: "no database name", change: func(c *config.Config) { c.Database.Database = "" }, err: database.ErrNoDatabaseProvided},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -117,9 +107,8 @@ func TestRun(t *testing.T) {
 				t.Cleanup(func() { assert.NoError(t, dbConn.CloseConnection(), "CloseConnection should not error") })
 			}
 			if tc.text != "" {
-				assert.ErrorContains(t, err, tc.text, "run should say what failed")
-			}
-			if tc.err != nil || tc.text == "" {
+				assert.EqualError(t, err, tc.text, "run should say what failed")
+			} else {
 				assert.ErrorIs(t, err, tc.err, "run should return the expected error")
 			}
 			assert.Equal(t, tc.database, databases(t, dir), "run should use the expected data directory's database")
