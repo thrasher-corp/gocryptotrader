@@ -4469,6 +4469,19 @@ func TestSubscribeToSetup(t *testing.T) {
 	assert.Nil(t, manualSetup.subscriptions.Get(manualSub), "UnsubscribeFromSetup should remove the subscription from the setup")
 	assert.Equal(t, manualConnections, m.snapshotManagedConnections(manualSetup), "UnsubscribeFromSetup should keep the connection of a setup kept without a subscription generator")
 
+	t.Run("a setup without an unsubscriber", func(t *testing.T) {
+		t.Parallel()
+		wsURL, dial := lifecycleTestServer(t)
+		var m *Manager
+		subscribeOnly := lifecycleTestSetup(&m, wsURL, "subscribe only", dial, nil)
+		subscribeOnly.SubscriptionsNotRequired, subscribeOnly.Unsubscriber = true, nil
+		m = newLifecycleTestManager(t, subscribeOnly)
+		require.NoError(t, m.Connect(t.Context()), "Connect must not error")
+		subs := channelSubscriptions("runtime")
+		require.NoError(t, m.SubscribeToSetup(t.Context(), "subscribe only", subs), "SubscribeToSetup must accept a setup that cannot unsubscribe")
+		assert.NotNil(t, m.GetSubscription(subs[0]), "SubscribeToSetup should hold the subscription")
+	})
+
 	t.Run("guards held subscriptions, optional setup retries and a disabled manager", func(t *testing.T) {
 		t.Parallel()
 		wsURL, dial := lifecycleTestServer(t)

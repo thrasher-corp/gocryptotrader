@@ -150,6 +150,23 @@ func TestGetSpotClearinghouseState(t *testing.T) {
 		assert.Zero(t, *outcome.Balances[0].Token, "GetSpotClearinghouseState should decode USDC's token index as 0")
 		assert.Nil(t, outcome.Balances[1].Token, "GetSpotClearinghouseState should leave an outcome balance's token index unset")
 	})
+	t.Run("portfolio margin account that borrows and lends", func(t *testing.T) {
+		t.Parallel()
+		// Cut down from a live reply
+		result, err := newResponseServerExchange(t, `{"portfolioMarginEnabled":true,"balances":[{"coin":"USDC","token":0,"total":"-400494.214598","hold":"-3327536.2993429806","entryNtl":"0.0","spotHold":"-400494.214598","ltv":"0.0","borrowed":"2019573.2136565901"},{"coin":"UBTC","token":197,"total":"314.48926517","hold":"82.1390981152","entryNtl":"5440415.1864632796","ltv":"0.5","supplied":"200.0"}],"portfolioMarginRatio":"0.1058536755","tokenToPortfolioBorrowRatio":[[0,"0.0403914643"]],"tokenToPortfolioSupplyRatio":[[197,"1.0"]],"tokenToAvailableAfterMaintenance":[[0,"6844994.8611479905"],[197,"298.2372820813"]]}`).GetSpotClearinghouseState(t.Context(), testTraderAddress)
+		require.NoError(t, err, "GetSpotClearinghouseState must not error for a portfolio margin account")
+		assert.Equal(t, &SpotClearinghouseStateResponse{
+			Balances: []SpotBalance{
+				{Coin: currency.USDC, Token: new(uint64(0)), Total: -400494.214598, Hold: -3327536.2993429806, SpotHold: -400494.214598, Borrowed: 2019573.2136565901},
+				{Coin: currency.NewCode("UBTC"), Token: new(uint64(197)), Total: 314.48926517, Hold: 82.1390981152, EntryNotional: 5440415.1864632796, Supplied: 200, LoanToValue: 0.5},
+			},
+			TokenToAvailableAfterMaintenance: []TokenAmount{{Amount: 6844994.8611479905}, {Token: 197, Amount: 298.2372820813}},
+			PortfolioMarginEnabled:           true,
+			PortfolioMarginRatio:             0.1058536755,
+			TokenToPortfolioBorrowRatio:      []TokenAmount{{Amount: 0.0403914643}},
+			TokenToPortfolioSupplyRatio:      []TokenAmount{{Token: 197, Amount: 1}},
+		}, result, "GetSpotClearinghouseState should decode every portfolio margin field")
+	})
 }
 
 func TestGetSpotDeployState(t *testing.T) {

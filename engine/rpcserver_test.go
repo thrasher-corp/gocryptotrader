@@ -6939,7 +6939,7 @@ func TestRPCStatusCode(t *testing.T) {
 			common.ErrStartEqualsEnd, common.ErrStartAfterTimeNow, common.ErrTimeBeforeUnixEpoch, common.ErrTimeTooLate,
 			common.ErrAddressIsEmptyOrInvalid,
 			asset.ErrNotSupported, currency.ErrCurrencyPairEmpty, currency.ErrCurrencyCodeEmpty,
-			order.ErrSideIsInvalid, order.ErrTypeIsInvalid, kline.ErrInvalidInterval, kline.ErrUnsupportedInterval,
+			order.ErrSideIsInvalid, order.ErrTypeIsInvalid, order.ErrUnsupportedOrderType, kline.ErrInvalidInterval, kline.ErrUnsupportedInterval,
 			kline.ErrInvalidPeriod, kline.ErrNotEnoughData, kline.ErrInvalidMovingAverageType,
 			futures.ErrNotFuturesAsset, futures.ErrGetFundingDataRequired, withdraw.ErrRequestCannotBeNil,
 		}},

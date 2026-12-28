@@ -58,6 +58,7 @@ func TestNormaliseAddress(t *testing.T) {
 		"1719884eb866cb12b2287399b15f7db5e7d775ea",
 		"001719884eb866cb12b2287399b15f7db5e7d775ea",
 		"0x17",
+		"0x1719884eb866cb12b2287399b15f7db5e7d775ea00",
 		"0xzz19884eb866cb12b2287399b15f7db5e7d775ea",
 		"0x5AAeb6053F3E94C9b9A09f33669435E7Ef1BeAed",
 		"0xaB12345678901234567890123456789012345678",
@@ -105,6 +106,7 @@ func TestParsePrivateKey(t *testing.T) {
 		"0x01": notHexadecimal,
 		"0xzz23456789012345678901234567890123456789012345678901234567890123": notHexadecimal,
 		"0xQ" + testPrivateKey[3:]: notHexadecimal,
+		testPrivateKey + "00":      notHexadecimal,
 		"0x0000000000000000000000000000000000000000000000000000000000000000": outOfRange,
 		"0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141": outOfRange,
 	} {
@@ -545,6 +547,7 @@ func TestFloatToWire(t *testing.T) {
 		{value: 100, exp: "100"},
 		{value: 0.0147, exp: "0.0147"},
 		{value: 1670.1, exp: "1670.1"},
+		{value: 1000.3000000000001, exp: "1000.3"},
 		{value: math.Copysign(0, -1), exp: "0"},
 		{value: 0.000012312312, err: errWireNumberRounding},
 		{value: 84.9371054562, err: errWireNumberRounding},

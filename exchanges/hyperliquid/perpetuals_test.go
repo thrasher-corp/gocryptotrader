@@ -655,6 +655,7 @@ func TestTimeRangeMilli(t *testing.T) {
 	start := time.UnixMilli(mockStartTime)
 	end := time.UnixMilli(mockEndTime)
 	tooLate := time.UnixMilli(math.MaxInt64).Add(time.Millisecond)
+	future := time.Now().Add(time.Hour)
 	for _, tc := range []struct {
 		name             string
 		start, end       time.Time
@@ -669,8 +670,11 @@ func TestTimeRangeMilli(t *testing.T) {
 		{name: "a start within a millisecond of the Unix epoch", start: time.Unix(0, 1), err: common.ErrDateUnset},
 		{name: "a start before the Unix epoch", start: time.Unix(-5, 0), end: end, err: common.ErrTimeBeforeUnixEpoch},
 		{name: "a start the request cannot hold", start: tooLate, err: common.ErrTimeTooLate},
-		{name: "a start in the future", start: time.Now().Add(time.Hour), err: common.ErrStartAfterTimeNow},
+		{name: "a start in the future", start: future, err: common.ErrStartAfterTimeNow},
+		{name: "a range in the future", start: future, end: future.Add(time.Second), expStart: uint64(future.UnixMilli()), expEnd: uint64(future.UnixMilli()) + 1000},
+		{name: "a single instant in the future", start: future, end: future, expStart: uint64(future.UnixMilli()), expEnd: uint64(future.UnixMilli())},
 		{name: "an end before the start", start: end, end: start, err: common.ErrStartAfterEnd},
+		{name: "an end before a start in the future", start: future, end: future.Add(-time.Millisecond), err: common.ErrStartAfterEnd},
 		{name: "an end before the start in the same millisecond", start: start.Add(time.Nanosecond), end: start, err: common.ErrStartAfterEnd},
 		{name: "an end the request cannot hold", start: start, end: tooLate, err: common.ErrTimeTooLate},
 	} {

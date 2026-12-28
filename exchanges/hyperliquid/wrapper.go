@@ -71,6 +71,7 @@ const (
 var (
 	errAmbiguousCoinMapping       = errors.New("ambiguous coin mapping")
 	errAssetContextNotFound       = errors.New("asset context not found")
+	errCoinMappingNotFound        = errors.New("coin not found among the mapped markets")
 	errCrossMarginUnavailable     = errors.New("cross margin is unavailable for an isolated-only market")
 	errEndpointEnvironment        = errors.New("endpoint does not match the configured sandbox environment")
 	errEndTimeUnsupported         = errors.New("end time unsupported")
@@ -83,7 +84,7 @@ var (
 	errMarketMidPriceNotFound     = errors.New("market mid price not found")
 	errModifyOrderTypeUnsupported = errors.New("only resting limit orders can be modified")
 	errOrderNotModifiable         = errors.New("order is not open for modification")
-	errPairMappingNotFound        = errors.New("pair mapping not found")
+	errPairMappingNotFound        = fmt.Errorf("%w among the mapped markets", currency.ErrPairNotFound)
 	errPositionSizesUnread        = errors.New("position TP/SL sizes could not be read")
 	errPricePrecision             = errors.New("price exceeds market precision")
 	errQuoteAmountUnsupported     = errors.New("quote amounts are unsupported")
@@ -896,8 +897,8 @@ func convertPerpetualBalance(state *ClearinghouseStateResponse) accounts.Balance
 }
 
 // convertSpotBalance converts a spot token balance; portfolio margin accounts report a spot hold beside a hold that can
-// be negative, so the larger of the two, from zero up to the total, is held and the rest of the total is free, and
-// report what they borrowed of a token, which its total is net of
+// be negative, so the larger of the two, from zero up to the total, is held and the rest of the total is free, while a
+// negative total is all held. They also report what they borrowed of a token, which its total is net of
 func convertSpotBalance(balance *SpotBalance) accounts.Balance {
 	total := balance.Total.Float64()
 	hold := min(max(balance.Hold.Float64(), balance.SpotHold.Float64(), 0), total)
@@ -973,6 +974,10 @@ func (e *Exchange) GetServerTime(ctx context.Context, _ asset.Item) (time.Time, 
 // SubmitOrder submits a limit, slippage-bounded market or trigger order, with any grouped TP/SL children
 func (e *Exchange) SubmitOrder(ctx context.Context, submit *order.Submit) (*order.SubmitResponse, error) {
 	if err := submit.Validate(protocol.TradingRequirements{}); err != nil {
+		return nil, err
+	}
+	// Checked before the options and credentials, so that their errors don't hide an unsupported type or time in force
+	if err := validateOrderType(submit.AssetType, submit.Type, submit.TimeInForce); err != nil {
 		return nil, err
 	}
 	if submit.QuoteAmount != 0 {
@@ -1556,12 +1561,13 @@ func (e *Exchange) WithdrawFiatFundsToInternationalBank(context.Context, *withdr
 
 // GetActiveOrders returns the configured account's open orders of an asset type, filtered by the request
 // frontendOpenOrders returns every open order of most accounts, but only 100 of a DEX's orders, not necessarily the
-// newest, for an account with very many, such as one of HLP's child vaults, so a DEX at that count has the rest added
-// from openOrders, which omits their order type, time in force and trigger price. Position TP/SL orders, which
-// Hyperliquid lists without a size, take the size of the position they close, and HIP-4 outcome orders are skipped, as
-// no supported asset type covers them. A reduce-only order's executed size, its original size less its remaining size,
-// includes any size Hyperliquid cut from the order to fit its position. A DEX whose orders cannot all be read is
-// reported in the error, beside the orders that could be read
+// newest, for an account with very many, such as one of HLP's child vaults. When it returns 100 or more, the orders and
+// their sizes come from openOrders, which is read after it and lists every open order, but without the order type, time
+// in force and trigger price: those stay unset on an order that frontendOpenOrders did not return. Position TP/SL
+// orders that Hyperliquid lists without a size take the size of the position they close, and HIP-4 outcome orders are
+// skipped, as no supported asset type covers them. A reduce-only order's executed size, its original size less its
+// remaining size, includes any size Hyperliquid cut from the order to fit its position. The error names each DEX whose
+// orders cannot all be read and each order that cannot be converted, and the other orders are returned beside it
 func (e *Exchange) GetActiveOrders(ctx context.Context, filter *order.MultiOrderRequest) (order.FilteredOrders, error) {
 	if err := filter.Validate(); err != nil {
 		return nil, err
@@ -1585,49 +1591,47 @@ func (e *Exchange) GetActiveOrders(ctx context.Context, filter *order.MultiOrder
 			errs = common.AppendError(errs, fmt.Errorf("DEX %q open orders: %w", dex, err))
 			continue
 		}
-		positionCoins := make(map[int]string)
-		listed := make(map[uint64]struct{}, len(frontendOrders))
+		openOrders := make([]BasicOrderResponse, len(frontendOrders))
+		frontend := make(map[uint64]*FrontendOpenOrderResponse, len(frontendOrders))
 		for i := range frontendOrders {
-			listed[frontendOrders[i].OrderID] = struct{}{}
-			if isOutcomeCoin(frontendOrders[i].Coin) {
+			openOrders[i] = frontendOrders[i].BasicOrderResponse
+			frontend[frontendOrders[i].OrderID] = &frontendOrders[i]
+		}
+		if len(frontendOrders) >= maximumFrontendOpenOrders {
+			latest, err := e.GetOpenOrders(ctx, address, dex)
+			if err != nil {
+				errs = common.AppendError(errs, fmt.Errorf("DEX %q open orders beyond the frontend limit: %w", dex, err))
+			} else {
+				// openOrders lists every open order and is read second, so it decides which are still open and what is left
+				// of them
+				openOrders = latest
+			}
+		}
+		positionCoins := make(map[int]string)
+		for i := range openOrders {
+			if isOutcomeCoin(openOrders[i].Coin) {
 				continue
 			}
-			detail, err := e.convertOrder(ctx, &frontendOrders[i], "open", time.Time{})
+			listed := frontend[openOrders[i].OrderID]
+			var detail order.Detail
+			if listed != nil {
+				listed.BasicOrderResponse = openOrders[i]
+				detail, err = e.convertOrder(ctx, listed, "open", time.Time{})
+			} else {
+				detail, err = e.convertOpenOrder(ctx, &openOrders[i])
+			}
 			if err != nil {
-				errs = common.AppendError(errs, fmt.Errorf("order %d: %w", frontendOrders[i].OrderID, err))
+				errs = common.AppendError(errs, fmt.Errorf("order %d: %w", openOrders[i].OrderID, err))
 				continue
 			}
 			if detail.AssetType != filter.AssetType {
 				continue
 			}
-			if frontendOrders[i].IsPositionTPSL && detail.Amount == 0 {
-				positionCoins[len(converted)] = frontendOrders[i].Coin
+			// openOrders omits isPositionTpsl, but only a position TP/SL order rests without a size
+			if detail.Amount == 0 && (listed == nil || listed.IsPositionTPSL) {
+				positionCoins[len(converted)] = openOrders[i].Coin
 			}
 			converted = append(converted, detail)
-		}
-		if len(frontendOrders) >= maximumFrontendOpenOrders {
-			basicOrders, err := e.GetOpenOrders(ctx, address, dex)
-			if err != nil {
-				errs = common.AppendError(errs, fmt.Errorf("DEX %q open orders beyond the frontend limit: %w", dex, err))
-			}
-			for i := range basicOrders {
-				if _, ok := listed[basicOrders[i].OrderID]; ok || isOutcomeCoin(basicOrders[i].Coin) {
-					continue
-				}
-				detail, err := e.convertOpenOrder(ctx, &basicOrders[i])
-				if err != nil {
-					errs = common.AppendError(errs, fmt.Errorf("order %d: %w", basicOrders[i].OrderID, err))
-					continue
-				}
-				if detail.AssetType != filter.AssetType {
-					continue
-				}
-				// openOrders omits isPositionTpsl, but only a position TP/SL order rests without a size
-				if detail.Amount == 0 {
-					positionCoins[len(converted)] = basicOrders[i].Coin
-				}
-				converted = append(converted, detail)
-			}
 		}
 		if len(positionCoins) != 0 {
 			if err := e.sizePositionOrders(ctx, address, dex, converted, positionCoins); err != nil {
@@ -2308,7 +2312,7 @@ func (e *Exchange) lookupPairMappingByCoin(coin string) (pairMapping, asset.Item
 	}
 	switch count {
 	case 0:
-		return pairMapping{}, asset.Empty, fmt.Errorf("%w: %s", errPairMappingNotFound, coin)
+		return pairMapping{}, asset.Empty, fmt.Errorf("%w: %s", errCoinMappingNotFound, coin)
 	case 1:
 		return found, foundAsset, nil
 	default:
@@ -2653,11 +2657,40 @@ func (e *Exchange) buildOrderRequest(ctx context.Context, p currency.Pair, a ass
 	return orderRequest, mapping, nil
 }
 
+// validateOrderType checks that an order's type and time in force are supported; spot trigger orders are refused, as
+// their support is unverified
+func validateOrderType(a asset.Item, orderType order.Type, timeInForce order.TimeInForce) error {
+	switch orderType {
+	case order.Limit:
+		_, err := formatOrderTimeInForce(timeInForce)
+		return err
+	case order.Market:
+		// Market orders are sent as IOC limit orders, which keep a partial fill, so FOK or a resting order is not honoured
+		if timeInForce != order.UnknownTIF && timeInForce != order.ImmediateOrCancel {
+			return fmt.Errorf("%w: %s orders are always IOC, got %s", order.ErrUnsupportedTimeInForce, orderType, timeInForce)
+		}
+	case order.Stop, order.StopLimit, order.StopMarket, order.TakeProfit, order.TakeProfitLimit, order.TakeProfitMarket:
+		if a != asset.PerpetualContract {
+			return fmt.Errorf("%w: %w: %s", order.ErrUnsupportedOrderType, errTriggerOrderPerpetualOnly, a)
+		}
+		// Trigger orders carry no time in force, and Hyperliquid places a triggered order as GTC
+		if timeInForce != order.UnknownTIF && timeInForce != order.GoodTillCancel {
+			return fmt.Errorf("%w: %s orders are always GTC, got %s", order.ErrUnsupportedTimeInForce, orderType, timeInForce)
+		}
+	default:
+		return fmt.Errorf("%w: %s", order.ErrUnsupportedOrderType, orderType)
+	}
+	return nil
+}
+
 // validateOrderParameters checks the order parameters that need no market data, so an invalid order fails before any
 // request
 // Hyperliquid documents stop and take orders with reduce-only as an option, and trailing stops that open positions, so
-// trigger orders need not be reduce-only; spot trigger orders are refused, as their support is unverified
+// trigger orders need not be reduce-only
 func validateOrderParameters(a asset.Item, orderType order.Type, timeInForce order.TimeInForce, price, triggerPrice, slippage float64, clientOrderID string) error {
+	if err := validateOrderType(a, orderType, timeInForce); err != nil {
+		return err
+	}
 	if clientOrderID != "" {
 		if err := validateClientOrderID(clientOrderID); err != nil {
 			return err
@@ -2672,21 +2705,9 @@ func validateOrderParameters(a asset.Item, orderType order.Type, timeInForce ord
 			return fmt.Errorf("%w: trigger price requires a trigger order type", errRiskManagementUnsupported)
 		}
 		if orderType == order.Limit {
-			_, err := formatOrderTimeInForce(timeInForce)
-			return err
+			return nil
 		}
-		// Market orders are sent as IOC limit orders, which keep a partial fill, so FOK or a resting order is not honoured
-		if timeInForce != order.UnknownTIF && timeInForce != order.ImmediateOrCancel {
-			return fmt.Errorf("%w: %s orders are always IOC, got %s", order.ErrUnsupportedTimeInForce, orderType, timeInForce)
-		}
-	case order.Stop, order.StopLimit, order.StopMarket, order.TakeProfit, order.TakeProfitLimit, order.TakeProfitMarket:
-		if a != asset.PerpetualContract {
-			return fmt.Errorf("%w: %s", errTriggerOrderPerpetualOnly, a)
-		}
-		// Trigger orders carry no time in force, and Hyperliquid places a triggered order as GTC
-		if timeInForce != order.UnknownTIF && timeInForce != order.GoodTillCancel {
-			return fmt.Errorf("%w: %s orders are always GTC, got %s", order.ErrUnsupportedTimeInForce, orderType, timeInForce)
-		}
+	default: // validateOrderType only accepts limit, market and trigger order types
 		if math.IsNaN(triggerPrice) || math.IsInf(triggerPrice, 0) {
 			return fmt.Errorf("invalid trigger price: %w", errInvalidMarketPrice)
 		}
@@ -2696,8 +2717,6 @@ func validateOrderParameters(a asset.Item, orderType order.Type, timeInForce ord
 		if !isMarketTriggerOrder(orderType) || price != 0 {
 			return nil
 		}
-	default:
-		return fmt.Errorf("%w: %s", order.ErrTypeIsInvalid, orderType)
 	}
 	// Market orders, and market trigger orders without a limit price, are priced by the slippage tolerance
 	if slippage <= 0 || slippage >= 1 || math.IsNaN(slippage) {
@@ -2835,9 +2854,9 @@ func riskManagementOrderType(orderType order.Type, takeProfit bool) (order.Type,
 	case !takeProfit && (orderType == order.Limit || orderType == order.StopLimit):
 		return order.StopLimit, nil
 	case takeProfit:
-		return order.UnknownType, fmt.Errorf("%w: take-profit child type %s", errRiskManagementUnsupported, orderType)
+		return order.UnknownType, fmt.Errorf("%w: take-profit child type %s", order.ErrUnsupportedOrderType, orderType)
 	default:
-		return order.UnknownType, fmt.Errorf("%w: stop-loss child type %s", errRiskManagementUnsupported, orderType)
+		return order.UnknownType, fmt.Errorf("%w: stop-loss child type %s", order.ErrUnsupportedOrderType, orderType)
 	}
 }
 

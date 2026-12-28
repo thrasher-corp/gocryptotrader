@@ -247,6 +247,7 @@ func TestCandleEndpointLimit(t *testing.T) {
 		{count: 61, exp: 2},
 		{count: maximumCandleCount, exp: 84},
 		{count: maximumCandleCount + 1, exp: 84},
+		{count: 5041, exp: 84},
 	} {
 		t.Run(strconv.FormatUint(tc.count, 10), func(t *testing.T) {
 			t.Parallel()

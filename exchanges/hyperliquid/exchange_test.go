@@ -1958,6 +1958,7 @@ func TestPlaceTWAPOrder(t *testing.T) {
 		{name: "a minute past seven days", arg: &TWAPOrderRequest{Size: 1, Minutes: 10081}, err: errTWAPMinutesInvalid},
 		{name: "the most minutes a uint64 holds", arg: &TWAPOrderRequest{Size: 1, Minutes: math.MaxUint64}, err: errTWAPMinutesInvalid},
 		{name: "no size", arg: &TWAPOrderRequest{Minutes: 30}, err: order.ErrAmountIsInvalid},
+		{name: "a negative size", arg: &TWAPOrderRequest{Size: -1, Minutes: 30}, err: order.ErrAmountIsInvalid},
 		{name: "a size beyond 8 decimals", arg: &TWAPOrderRequest{Size: 0.000000001, Minutes: 30}, err: errWireNumberRounding},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2080,9 +2081,14 @@ func TestPlaceTrailingStopOrder(t *testing.T) {
 	}{
 		{name: "nil request", err: common.ErrNilPointer},
 		{name: "no size", arg: &TrailingStopRequest{RetracementPercent: 1}, err: order.ErrAmountIsInvalid},
+		{name: "a negative size", arg: &TrailingStopRequest{Size: -1, RetracementPercent: 1}, err: order.ErrAmountIsInvalid},
 		{name: "a size beyond 8 decimals", arg: &TrailingStopRequest{Size: 0.000000001, RetracementPercent: 1}, err: errWireNumberRounding},
 		{name: "no retracement", arg: &TrailingStopRequest{Size: 1}, err: errRetracementInvalid},
 		{name: "both retracements", arg: &TrailingStopRequest{Size: 1, RetracementPercent: 1, RetracementPrice: 1}, err: errRetracementInvalid},
+		{name: "a negative retracement percentage", arg: &TrailingStopRequest{Size: 1, RetracementPercent: -1}, err: errRetracementInvalid},
+		{name: "a negative retracement price", arg: &TrailingStopRequest{Size: 1, RetracementPrice: -1}, err: errRetracementInvalid},
+		{name: "a retracement percentage and a negative price", arg: &TrailingStopRequest{Size: 1, RetracementPercent: 1, RetracementPrice: -1}, err: errRetracementInvalid},
+		{name: "a retracement price and a negative percentage", arg: &TrailingStopRequest{Size: 1, RetracementPercent: -1, RetracementPrice: 1}, err: errRetracementInvalid},
 		{name: "a retracement percentage beyond 8 decimals", arg: &TrailingStopRequest{Size: 1, RetracementPercent: 0.000000001}, err: errRetracementInvalid},
 		{name: "a retracement price beyond 8 decimals", arg: &TrailingStopRequest{Size: 1, RetracementPrice: 0.000000001}, err: errRetracementInvalid},
 		{name: "a negative activation price", arg: &TrailingStopRequest{Size: 1, RetracementPrice: 1, ActivationPrice: -1}, err: errActivationPriceInvalid},
@@ -2521,6 +2527,7 @@ func TestOrderRequestToWire(t *testing.T) {
 		{name: "no size", arg: OrderRequest{Price: 1, Limit: &LimitOrderType{TimeInForce: TimeInForceGTC}}, err: order.ErrAmountIsInvalid},
 		{name: "a reduce-only trigger and no size", arg: OrderRequest{Price: 1, ReduceOnly: true, Trigger: &TriggerOrderType{TriggerPrice: 1, TakeProfitStopLoss: TriggerStopLoss}}, err: order.ErrAmountIsInvalid},
 		{name: "no price", arg: OrderRequest{Size: 1, Limit: &LimitOrderType{TimeInForce: TimeInForceGTC}}, err: errOrderPriceInvalid},
+		{name: "a negative price", arg: OrderRequest{Price: -1, Size: 1, Limit: &LimitOrderType{TimeInForce: TimeInForceGTC}}, err: errOrderPriceInvalid},
 		{name: "a size beyond 8 decimals", arg: OrderRequest{Price: 1, Size: 0.000000001, Limit: &LimitOrderType{TimeInForce: TimeInForceGTC}}, err: errWireNumberRounding},
 		{name: "a size that rounds to zero", arg: OrderRequest{Price: 1, Size: 1e-13, Limit: &LimitOrderType{TimeInForce: TimeInForceGTC}}, err: errWireNumberRounding},
 		{name: "a price beyond 8 decimals", arg: OrderRequest{Price: 0.000000001, Size: 1, Limit: &LimitOrderType{TimeInForce: TimeInForceGTC}}, err: errWireNumberRounding},
@@ -2529,6 +2536,7 @@ func TestOrderRequestToWire(t *testing.T) {
 		{name: "an unknown time in force", arg: OrderRequest{Price: 1, Size: 1, Limit: &LimitOrderType{TimeInForce: "Fok"}}, err: order.ErrUnsupportedTimeInForce},
 		{name: "an unknown trigger kind", arg: OrderRequest{Price: 1, Size: 1, Trigger: &TriggerOrderType{TriggerPrice: 1}}, err: errInvalidTriggerKind},
 		{name: "no trigger price", arg: OrderRequest{Price: 1, Size: 1, Trigger: &TriggerOrderType{TakeProfitStopLoss: TriggerStopLoss}}, err: errTriggerPriceRequired},
+		{name: "a negative trigger price", arg: OrderRequest{Price: 1, Size: 1, Trigger: &TriggerOrderType{TriggerPrice: -1, TakeProfitStopLoss: TriggerStopLoss}}, err: errTriggerPriceRequired},
 		{name: "a trigger price beyond 8 decimals", arg: OrderRequest{Price: 1, Size: 1, Trigger: &TriggerOrderType{TriggerPrice: 0.000000001, TakeProfitStopLoss: TriggerStopLoss}}, err: errWireNumberRounding},
 		{name: "a trigger price that rounds to zero", arg: OrderRequest{Price: 1, Size: 1, Trigger: &TriggerOrderType{TriggerPrice: 1e-13, TakeProfitStopLoss: TriggerStopLoss}}, err: errWireNumberRounding},
 		{name: "no order type", arg: OrderRequest{Price: 1, Size: 1}, err: errOrderTypeRequired},
@@ -2568,6 +2576,7 @@ func TestValidatePriorityGrouping(t *testing.T) {
 		{name: "a rate above the maximum", arg: &PlaceOrdersRequest{Orders: []OrderRequest{immediate}, PriorityRate: maximumPriorityRate + 1}, err: errPriorityRateInvalid},
 		{name: "a position TP/SL grouping", arg: &PlaceOrdersRequest{Orders: []OrderRequest{immediate}, Grouping: GroupingPositionTPSL, PriorityRate: 1}, err: errPriorityGroupingInvalid},
 		{name: "mixed IOC and ALO orders", arg: &PlaceOrdersRequest{Orders: []OrderRequest{addLiquidity, immediate}, PriorityRate: 1}, err: errPriorityGroupingInvalid},
+		{name: "an outcome order", arg: &PlaceOrdersRequest{Orders: []OrderRequest{{Asset: 100279490, Limit: immediate.Limit}}, PriorityRate: 1}, err: errPriorityGroupingInvalid},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -2593,6 +2602,7 @@ func TestBuilderFeeWire(t *testing.T) {
 		{name: "a perpetual order above the perpetual maximum", orders: []OrderRequest{spot, perpetual}, fee: maximumPerpetualBuilderFee + 1, err: errBuilderFeeInvalid},
 		{name: "a builder DEX order above the perpetual maximum", orders: []OrderRequest{builder}, fee: maximumPerpetualBuilderFee + 1, err: errBuilderFeeInvalid},
 		{name: "a perpetual order at the perpetual maximum", orders: []OrderRequest{perpetual}, fee: maximumPerpetualBuilderFee},
+		{name: "a perpetual order below the perpetual maximum", orders: []OrderRequest{perpetual}, fee: maximumPerpetualBuilderFee - 1},
 		{name: "the first spot market at the spot maximum", orders: []OrderRequest{{Asset: 10000}}, fee: 1000},
 		{name: "outcome orders at the spot maximum", orders: []OrderRequest{outcome}, fee: 1000},
 		{name: "outcome orders above the spot maximum", orders: []OrderRequest{outcome}, fee: 1001, err: errBuilderFeeInvalid},
@@ -2757,9 +2767,14 @@ func TestValidateClientOrderID(t *testing.T) {
 
 func TestFormatOutcomeAmount(t *testing.T) {
 	t.Parallel()
-	amount, err := formatOutcomeAmount(10)
-	require.NoError(t, err, "formatOutcomeAmount must not error")
-	assert.Equal(t, "10", amount, "formatOutcomeAmount should format the amount")
+	for exp, value := range map[string]float64{"10": 10, "1": 1} {
+		t.Run(exp, func(t *testing.T) {
+			t.Parallel()
+			amount, err := formatOutcomeAmount(value)
+			require.NoErrorf(t, err, "formatOutcomeAmount must not error for %v", value)
+			assert.Equalf(t, exp, amount, "formatOutcomeAmount should format %v", value)
+		})
+	}
 	for _, value := range []float64{0, -1, math.NaN(), 1e-13} {
 		t.Run(strconv.FormatFloat(value, 'g', -1, 64), func(t *testing.T) {
 			t.Parallel()

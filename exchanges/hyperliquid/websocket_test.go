@@ -998,7 +998,7 @@ func TestWebsocketHandleData(t *testing.T) {
 	assert.NoError(t, ex.wsHandleData(t.Context(), publicConn(t, ex), []byte(`{"channel":"pong"}`)), "wsHandleData should ignore a pong")
 	assert.ErrorContains(t, ex.wsHandleData(t.Context(), publicConn(t, ex), []byte(`invalid`)), ex.Name+" decoding websocket message", "wsHandleData should name the exchange of a message it cannot decode")
 	err := ex.wsHandleData(t.Context(), publicConn(t, ex), []byte(`{"channel":"l2Book","data":{"coin":"ETH","time":1791278882097,"levels":[[],[]]}}`))
-	assert.ErrorIs(t, err, errPairMappingNotFound, "wsHandleData should return the handler's error")
+	assert.ErrorIs(t, err, errCoinMappingNotFound, "wsHandleData should return the handler's error")
 	assert.ErrorContains(t, err, ex.Name+" l2Book message", "wsHandleData should name the exchange and channel of a message that fails")
 	err = ex.wsHandleData(t.Context(), publicConn(t, ex), websocketErrorFrame(t, "Subscription limit reached"))
 	assert.ErrorIs(t, err, errWebsocketServer, "wsHandleData should return the server error")
@@ -1604,7 +1604,7 @@ func TestWebsocketHandleCandle(t *testing.T) {
 		})
 	}
 	err := ex.wsHandleData(t.Context(), publicConn(t, ex), []byte(`{"channel":"candle","data":{"s":"ETH","i":"1m"}}`))
-	assert.ErrorIs(t, err, errPairMappingNotFound, "wsHandleCandle should reject an unknown coin")
+	assert.ErrorIs(t, err, errCoinMappingNotFound, "wsHandleCandle should reject an unknown coin")
 	err = ex.wsHandleData(t.Context(), publicConn(t, ex), []byte(`{"channel":"candle","data":{"s":"BTC","i":"7m"}}`))
 	assert.ErrorIs(t, err, kline.ErrUnsupportedInterval, "wsHandleCandle should reject an unsupported interval")
 	assertNoWebsocketData(t, ex)
@@ -1631,7 +1631,7 @@ func TestWebsocketHandleOrderbook(t *testing.T) {
 	err = ex.wsHandleData(t.Context(), publicConn(t, ex), []byte(`{"channel":"l2Book","data":{"coin":"BTC","time":1791278882097,"levels":[[]]}}`))
 	assert.ErrorIs(t, err, errInvalidBookLevelCount, "wsHandleOrderbook should reject a book without two sides")
 	err = ex.wsHandleData(t.Context(), publicConn(t, ex), []byte(`{"channel":"l2Book","data":{"coin":"ETH","time":1791278882097,"levels":[[],[]]}}`))
-	assert.ErrorIs(t, err, errPairMappingNotFound, "wsHandleOrderbook should reject an unknown coin")
+	assert.ErrorIs(t, err, errCoinMappingNotFound, "wsHandleOrderbook should reject an unknown coin")
 	err = ex.wsHandleData(t.Context(), publicConn(t, ex), []byte(`{"channel":"l2Book","data":{"coin":"@107","time":1791278882097,"levels":[[{"px":"0","sz":"1","n":1}],[{"px":"92.7","sz":"1","n":1}]]}}`))
 	assert.ErrorIs(t, err, orderbook.ErrPriceZero, "wsHandleOrderbook should reject an invalid book")
 	assertNoWebsocketData(t, ex)
@@ -1683,7 +1683,7 @@ func TestWebsocketHandleTrades(t *testing.T) {
 	assert.Equal(t, exp[:1], receiveWebsocketData(t, ex), "wsHandleTrades should relay the trades that convert")
 
 	err := ex.wsHandleData(t.Context(), publicConn(t, ex), []byte(`{"channel":"trades","data":[{"coin":"ETH","side":"B","px":"2710.8","sz":"1","time":1791278878126,"tid":1}]}`))
-	assert.ErrorIs(t, err, errPairMappingNotFound, "wsHandleTrades should reject an unknown coin")
+	assert.ErrorIs(t, err, errCoinMappingNotFound, "wsHandleTrades should reject an unknown coin")
 	assertNoWebsocketData(t, ex)
 
 	// A trade of a market not mapped yet fails to convert and leaves the watermark behind it, so the replay after a
@@ -1693,7 +1693,7 @@ func TestWebsocketHandleTrades(t *testing.T) {
 	ethLive := `{"coin":"ETH","side":"A","px":"2711.2","sz":"0.5","time":1791278880000,"tid":2}`
 	require.NoError(t, unmapped.wsHandleData(t.Context(), publicConn(t, unmapped), acknowledgement("ETH")), "wsHandleData must not error for the acknowledgement")
 	require.NoError(t, unmapped.wsHandleData(t.Context(), publicConn(t, unmapped), []byte(`{"channel":"trades","data":[`+ethReplayed+`]}`)), "wsHandleData must not error for the replayed trades")
-	assert.ErrorIs(t, unmapped.wsHandleData(t.Context(), publicConn(t, unmapped), []byte(`{"channel":"trades","data":[`+ethLive+`]}`)), errPairMappingNotFound, "wsHandleData should report a trade whose market is not mapped")
+	assert.ErrorIs(t, unmapped.wsHandleData(t.Context(), publicConn(t, unmapped), []byte(`{"channel":"trades","data":[`+ethLive+`]}`)), errCoinMappingNotFound, "wsHandleData should report a trade whose market is not mapped")
 	assertNoWebsocketData(t, unmapped)
 	ethPair := currency.NewPair(currency.ETH, currency.USDC)
 	setTestPairs(t, unmapped, asset.PerpetualContract, testPerpetualMapping, testBuilderMapping, pairMapping{pair: ethPair, coin: "ETH", assetID: 1, sizeDecimals: 4})
@@ -2007,7 +2007,7 @@ func TestWebsocketHandleOrderUpdates(t *testing.T) {
 
 	mixed := `{"channel":"orderUpdates","data":[{"order":{"coin":"ETH","side":"B","oid":1,"timestamp":1791281008463},"status":"open","statusTimestamp":1791281008463},{"order":{"coin":"BTC","side":"B","oid":2,"timestamp":1791281008463},"status":"unknownStatus","statusTimestamp":1791281008463},{"order":{"coin":"@107","side":"B","limitPx":"93.218","sz":"3.28","oid":566617964508,"timestamp":1791281008463,"origSz":"3.28","cloid":"0x000000000000000000065d291c305ae0"},"status":"open","statusTimestamp":1791281008463}]}`
 	err := ex.wsHandleData(t.Context(), accountConn(t, ex), []byte(mixed))
-	assert.ErrorIs(t, err, errPairMappingNotFound, "wsHandleOrderUpdates should report an order of an unknown coin")
+	assert.ErrorIs(t, err, errCoinMappingNotFound, "wsHandleOrderUpdates should report an order of an unknown coin")
 	assert.ErrorIs(t, err, errUnsupportedOrderStatus, "wsHandleOrderUpdates should report an order with an unknown status")
 	assert.Equal(t, exp[:1], receiveWebsocketData(t, ex), "wsHandleOrderUpdates should relay the orders that convert")
 
@@ -3067,6 +3067,23 @@ func TestApplyWebsocketOrderFill(t *testing.T) {
 	require.True(t, ok, "applyWebsocketOrderFill must relay the fill of an order a row has shown while orderUpdates is held")
 	assert.Equal(t, []order.TradeHistory{websocketOrderTrade(ex.Name, 42, 85010, 0.01, websocketOrderPlaced+200, true)}, update.Trades, "applyWebsocketOrderFill should relay the fill of an order a row has shown at once")
 	assert.Empty(t, held.held, "applyWebsocketOrderFill should hold no fill of an order a row has shown")
+
+	t.Run("a cancelled order's last fills after its final row", func(t *testing.T) {
+		t.Parallel()
+		cancelled := &Exchange{Name: ex.Name}
+		final := order.Detail{Price: 85000, Amount: 10000.3, ExecutedAmount: 10000.199999999999, RemainingAmount: 0.1, OrderID: "6", Status: order.PartiallyFilledCancelled, Date: placed, LastUpdated: placed.Add(time.Second)}
+		exp := final
+		cancelled.websocketWatermarks.orders.touch(6, now).final = &final
+		// As floats, 10000.1 + 0.1 isn't the executed size, 10000.3 - 0.1
+		size1, size2 := 10000.1, 0.1
+		_, ok := cancelled.applyWebsocketOrderFill(source(6, 61, 85000, size1, 100, true), &mapping, asset.PerpetualContract, order.Buy, now, false)
+		require.True(t, ok, "applyWebsocketOrderFill must relay a new fill")
+		update, ok := cancelled.applyWebsocketOrderFill(source(6, 62, 85000, size2, 200, true), &mapping, asset.PerpetualContract, order.Buy, now, false)
+		require.True(t, ok, "applyWebsocketOrderFill must relay a new fill")
+		exp.Cost, exp.AverageExecutedPrice, exp.Fee, exp.FeeAsset = 850017000, 850017000/(size1+size2), 0.2, currency.USDC
+		exp.Trades = []order.TradeHistory{websocketOrderTrade(ex.Name, 62, 85000, size2, websocketOrderPlaced+200, true)}
+		assert.Equal(t, exp, update, "applyWebsocketOrderFill should complete a cancelled order's final row once its fills reach its executed size")
+	})
 }
 
 func TestWebsocketOrderSetFillState(t *testing.T) {
@@ -3301,7 +3318,7 @@ func TestWebsocketHandleUserEvent(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			assert.ErrorIs(t, newWebsocketTestExchange(t).wsHandleUserEvent(t.Context(), []byte(data)), errPairMappingNotFound, "wsHandleUserEvent should report a market that is not mapped")
+			assert.ErrorIs(t, newWebsocketTestExchange(t).wsHandleUserEvent(t.Context(), []byte(data)), errCoinMappingNotFound, "wsHandleUserEvent should report a market that is not mapped")
 		})
 	}
 	t.Run("two TWAP slice fills in one event", func(t *testing.T) {
@@ -3363,7 +3380,7 @@ func TestWebsocketHandleUserFills(t *testing.T) {
 	unmapped := newWebsocketTestExchange(t)
 	ethFill := strings.Replace(websocketLaterFillJSON, `"coin":"BTC"`, `"coin":"ETH"`, 1)
 	require.NoError(t, unmapped.wsHandleData(t.Context(), accountConn(t, unmapped), []byte(`{"channel":"userFills","data":{"isSnapshot":true,"user":"`+testAccountAddress+`","fills":[`+websocketFillJSON+`]}}`)), "wsHandleData must not error for the snapshot")
-	assert.ErrorIs(t, unmapped.wsHandleData(t.Context(), accountConn(t, unmapped), []byte(`{"channel":"userFills","data":{"user":"`+testAccountAddress+`","fills":[`+ethFill+`]}}`)), errPairMappingNotFound, "wsHandleData should report a fill whose market is not mapped")
+	assert.ErrorIs(t, unmapped.wsHandleData(t.Context(), accountConn(t, unmapped), []byte(`{"channel":"userFills","data":{"user":"`+testAccountAddress+`","fills":[`+ethFill+`]}}`)), errCoinMappingNotFound, "wsHandleData should report a fill whose market is not mapped")
 	assertNoWebsocketData(t, unmapped)
 	ethPair := currency.NewPair(currency.ETH, currency.USDC)
 	setTestPairs(t, unmapped, asset.PerpetualContract, testPerpetualMapping, testBuilderMapping, pairMapping{pair: ethPair, coin: "ETH", assetID: 1, sizeDecimals: 4})
@@ -3556,7 +3573,7 @@ func TestRelayFills(t *testing.T) {
 	sliceFills := []TWAPSliceFillResponse{{Fill: FillResponse{Coin: "BTC", Side: "X"}, TWAPID: 7}, {Fill: spotFill, TWAPID: 2278664}}
 	relayed, err := ex.relayFills(t.Context(), "", fills, sliceFills, true)
 	assert.Equal(t, []websocketPosition{fillPosition(&fills[1]), fillPosition(&fills[2]), fillPosition(&sliceFills[1].Fill)}, relayed, "relayFills should return the positions of the fills it relayed or skipped, but not of those that failed")
-	assert.ErrorIs(t, err, errPairMappingNotFound, "relayFills should report a fill of an unknown coin")
+	assert.ErrorIs(t, err, errCoinMappingNotFound, "relayFills should report a fill of an unknown coin")
 	assert.ErrorIs(t, err, order.ErrSideIsInvalid, "relayFills should report a TWAP slice fill with an invalid side")
 	assert.ErrorContains(t, err, "fill 0", "relayFills should identify the fill that failed")
 	assert.ErrorContains(t, err, "TWAP 7 slice fill 0", "relayFills should identify the TWAP slice fill that failed")
@@ -3876,7 +3893,7 @@ func TestWebsocketHandlePerpetualTicker(t *testing.T) {
 	err = ex.wsHandleData(t.Context(), publicConn(t, ex), []byte(`{"channel":"activeAssetCtx","data":{"coin":"@107","ctx":{}}}`))
 	assert.ErrorIs(t, err, errWebsocketAssetMismatch, "wsHandlePerpetualTicker should reject a spot coin")
 	err = ex.wsHandleData(t.Context(), publicConn(t, ex), []byte(`{"channel":"activeAssetCtx","data":{"coin":"ETH","ctx":{}}}`))
-	assert.ErrorIs(t, err, errPairMappingNotFound, "wsHandlePerpetualTicker should reject an unknown coin")
+	assert.ErrorIs(t, err, errCoinMappingNotFound, "wsHandlePerpetualTicker should reject an unknown coin")
 	ex.setPairMappings(asset.PerpetualContract, []pairMapping{{coin: "UNPAIRED"}})
 	err = ex.wsHandleData(t.Context(), publicConn(t, ex), []byte(`{"channel":"activeAssetCtx","data":{"coin":"UNPAIRED","ctx":{"markPx":"1.0"}}}`))
 	assert.Error(t, err, "wsHandlePerpetualTicker should return the error of a ticker that cannot be stored")
@@ -3912,7 +3929,7 @@ func TestWebsocketHandleSpotTicker(t *testing.T) {
 	err = ex.wsHandleData(t.Context(), publicConn(t, ex), []byte(`{"channel":"activeSpotAssetCtx","data":{"coin":"BTC","ctx":{}}}`))
 	assert.ErrorIs(t, err, errWebsocketAssetMismatch, "wsHandleSpotTicker should reject a perpetual coin")
 	err = ex.wsHandleData(t.Context(), publicConn(t, ex), []byte(`{"channel":"activeSpotAssetCtx","data":{"coin":"@1","ctx":{}}}`))
-	assert.ErrorIs(t, err, errPairMappingNotFound, "wsHandleSpotTicker should reject an unknown coin")
+	assert.ErrorIs(t, err, errCoinMappingNotFound, "wsHandleSpotTicker should reject an unknown coin")
 	ex.setPairMappings(asset.Spot, []pairMapping{{coin: "@999"}})
 	err = ex.wsHandleData(t.Context(), publicConn(t, ex), []byte(`{"channel":"activeSpotAssetCtx","data":{"coin":"@999","ctx":{"markPx":"1.0"}}}`))
 	assert.Error(t, err, "wsHandleSpotTicker should return the error of a ticker that cannot be stored")
@@ -3926,7 +3943,7 @@ func TestWebsocketHandleUserTWAPSliceFills(t *testing.T) {
 	t.Run("a slice fill of an unmapped market", func(t *testing.T) {
 		t.Parallel()
 		unmapped := strings.Replace(websocketFillJSON, `"coin":"BTC"`, `"coin":"ETH"`, 1)
-		assert.ErrorIs(t, newWebsocketTestExchange(t).wsHandleUserTWAPSliceFills(t.Context(), []byte(`{"user":"`+testAccountAddress+`","twapSliceFills":[{"fill":`+unmapped+`,"twapId":7}]}`)), errPairMappingNotFound, "wsHandleUserTWAPSliceFills should report a market that is not mapped")
+		assert.ErrorIs(t, newWebsocketTestExchange(t).wsHandleUserTWAPSliceFills(t.Context(), []byte(`{"user":"`+testAccountAddress+`","twapSliceFills":[{"fill":`+unmapped+`,"twapId":7}]}`)), errCoinMappingNotFound, "wsHandleUserTWAPSliceFills should report a market that is not mapped")
 	})
 	t.Run("two slice fills in one message", func(t *testing.T) {
 		t.Parallel()

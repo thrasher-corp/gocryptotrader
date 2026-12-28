@@ -204,7 +204,7 @@ func TestContextWithCredentials(t *testing.T) {
 	// send returns the requests a call makes, whose nonces start ahead of the clock, so that two calls for one account sign
 	// alike. The call begins with the first account, which its first request changes for the second when way says where the
 	// account is kept. Else way has the account arrive once the call has looked for one, or gives it an invalid address
-	send := func(t *testing.T, way string, call func(context.Context, *Exchange) error) (requests []map[string]any, ex *Exchange, err error) {
+	send := func(t *testing.T, way string, replies map[string]string, call func(context.Context, *Exchange) error) (requests []map[string]any, ex *Exchange, err error) {
 		t.Helper()
 		change := func() {}
 		ex = newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -221,7 +221,7 @@ func TestContextWithCredentials(t *testing.T) {
 			}
 			assert.True(t, ok, "The request should have a type")
 			requests = append(requests, body)
-			answer := answers[kind]
+			answer := cmp.Or(replies[kind], answers[kind])
 			if dex, isBuilder := body["dex"].(string); isBuilder {
 				answer = cmp.Or(answers[kind+":"+dex], answer)
 			}
@@ -260,9 +260,17 @@ func TestContextWithCredentials(t *testing.T) {
 		err = call(ctx, ex)
 		return requests, ex, err
 	}
+	withSpotDisabled := func(ctx context.Context, ex *Exchange) error {
+		if err := ex.CurrencyPairs.SetAssetEnabled(asset.Spot, false); err != nil {
+			return err
+		}
+		_, err := ex.UpdateAccountBalances(ctx, asset.PerpetualContract)
+		return err
+	}
 	for _, tc := range []struct {
 		name     string
 		call     func(context.Context, *Exchange) error
+		replies  map[string]string
 		stored   bool
 		optional bool // The call does without an account
 	}{
@@ -289,6 +297,10 @@ func TestContextWithCredentials(t *testing.T) {
 			_, err := ex.GetOrderInfo(ctx, "87", perpetualPair, asset.PerpetualContract)
 			return err
 		}},
+		{name: "GetOrderInfo of an order orderStatus does not know", replies: map[string]string{"orderStatus": `{"status":"unknownOid"}`}, call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.GetOrderInfo(ctx, "87", perpetualPair, asset.PerpetualContract)
+			return err
+		}},
 		{name: "spot UpdateAccountBalances", stored: true, call: func(ctx context.Context, ex *Exchange) error {
 			_, err := ex.UpdateAccountBalances(ctx, asset.Spot)
 			return err
@@ -297,6 +309,8 @@ func TestContextWithCredentials(t *testing.T) {
 			_, err := ex.UpdateAccountBalances(ctx, asset.PerpetualContract)
 			return err
 		}},
+		{name: "perpetual UpdateAccountBalances with spot disabled", stored: true, call: withSpotDisabled},
+		{name: "perpetual UpdateAccountBalances of a shared balance with spot disabled", replies: map[string]string{"userAbstraction": `"unifiedAccount"`}, stored: true, call: withSpotDisabled},
 		{name: "GetFeeByType", optional: true, call: func(ctx context.Context, ex *Exchange) error {
 			_, err := ex.GetFeeByType(ctx, &exchange.FeeBuilder{FeeType: exchange.CryptocurrencyTradeFee, Pair: perpetualPair, PurchasePrice: 1, Amount: 1})
 			return err
@@ -319,9 +333,9 @@ func TestContextWithCredentials(t *testing.T) {
 		for _, way := range []string{"configured", "loaded into the context's store"} {
 			t.Run(tc.name+" with another account "+way, func(t *testing.T) {
 				t.Parallel()
-				exp, _, err := send(t, "", tc.call)
+				exp, _, err := send(t, "", tc.replies, tc.call)
 				require.NoError(t, err, "the call must not error")
-				got, ex, err := send(t, way, tc.call)
+				got, ex, err := send(t, way, tc.replies, tc.call)
 				require.NoError(t, err, "the call must not error once the account has changed")
 				assert.Equal(t, exp, got, "every request should be for, and signed by, the account the call began with")
 				_, err = ex.Accounts.SubAccounts(second, asset.All)
@@ -334,7 +348,7 @@ func TestContextWithCredentials(t *testing.T) {
 		}
 		t.Run(tc.name+" with an account that arrives as it runs", func(t *testing.T) {
 			t.Parallel()
-			got, _, err := send(t, "that arrives as it runs", tc.call)
+			got, _, err := send(t, "that arrives as it runs", tc.replies, tc.call)
 			if tc.optional {
 				require.NoError(t, err, "the call must not need an account")
 				assert.False(t, slices.ContainsFunc(got, func(r map[string]any) bool { return r["user"] != nil }), "the call should not read for an account it began without")
@@ -345,7 +359,7 @@ func TestContextWithCredentials(t *testing.T) {
 		})
 		t.Run(tc.name+" with an account whose address is invalid", func(t *testing.T) {
 			t.Parallel()
-			got, _, err := send(t, "whose address is invalid", tc.call)
+			got, _, err := send(t, "whose address is invalid", tc.replies, tc.call)
 			require.ErrorIs(t, err, errInvalidAddress, "the call must refuse an account whose address is invalid")
 			assert.False(t, slices.ContainsFunc(got, func(r map[string]any) bool { return r["user"] != nil || r["action"] != nil }), "the call should neither read nor act for an account whose address is invalid")
 		})

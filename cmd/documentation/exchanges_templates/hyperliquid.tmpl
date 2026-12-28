@@ -81,12 +81,13 @@ custom endpoints are kept, so `useSandbox` must match the environment behind a c
   market, pays a fifth of the rate. A builder-deployed perpetual market's deployer fee scale raises its fees, and growth
   mode cuts its fees and rebates to a tenth. The referral discount cuts fees but not rebates. Aligned quote asset
   discounts are not applied, as Hyperliquid documents none on mainnet.
-+ `GetActiveOrders` reads open orders only from the DEXs of the requested perpetual pairs, or from every DEX when the
-  request names no pairs or a pair whose market is not cached. Each DEX's orders come from `frontendOpenOrders`, which
-  returns every open order of most accounts but only 100, not necessarily the newest, for an account with very many,
-  such as one of HLP's child vaults, so a DEX at that count has the rest added from `openOrders`, without their order
-  type, time in force or trigger price. Position TP/SL orders, which Hyperliquid lists without a size, take the size of
-  the position they close.
++ `GetActiveOrders` reads open spot orders from the first DEX, and open perpetual orders from the DEXs of the requested
+  pairs, or from every DEX when the request names no pairs or a pair whose market is not cached. Each DEX's orders come
+  from `frontendOpenOrders`, which returns every open order of most accounts but only 100, not necessarily the newest,
+  for an account with very many, such as one of HLP's child vaults. When it returns 100 or more, the orders and their
+  sizes come from `openOrders`, which is read after it and lists every open order, but without the order type, time in
+  force and trigger price: those stay unset on an order that `frontendOpenOrders` did not return. Position TP/SL orders
+  that Hyperliquid lists without a size take the size of the position they close.
 + HIP-4 outcome orders, which the first perpetual DEX lists beside spot and perpetual orders, are skipped by
   `GetActiveOrders` and `GetOrderHistory` and left open by `CancelAllOrders`, as no supported asset type covers them.
 + Hyperliquid prioritises a cancel in its mempool only when it is sent with the fast flag, and only for an account in
@@ -128,7 +129,8 @@ spot asset is disabled, refreshing perpetual balances refreshes it too, and clea
 balances. Other accounts hold a balance per perpetual DEX, in that DEX's collateral token, stored under a subaccount ID
 of the account address and DEX name. Its hold is the margin in use, up to the account value, and its free amount is what
 can be withdrawn. Portfolio margin accounts report a spot hold beside a hold that can be negative, so a spot balance's
-hold is the larger of the two, from zero up to its total, and the rest of the total is free.
+hold is the larger of the two, from zero up to its total, and the rest of the total is free. A negative total is all
+held.
 
 ### Websocket
 

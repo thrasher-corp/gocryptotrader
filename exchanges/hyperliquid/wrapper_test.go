@@ -906,6 +906,16 @@ func TestUpdateTradablePairs(t *testing.T) {
 		}
 		assert.ErrorIs(t, disabled.UpdateTradablePairs(t.Context()), currency.ErrCurrencyPairsEmpty, "UpdateTradablePairs should report that no asset is enabled")
 	})
+	t.Run("a disabled asset's pairs", func(t *testing.T) {
+		t.Parallel()
+		disabled := newTradingServerExchange(t, nil, nil)
+		require.NoError(t, disabled.CurrencyPairs.SetAssetEnabled(asset.Spot, false), "SetAssetEnabled must not error")
+		require.NoError(t, disabled.CurrencyPairs.StorePairs(asset.Spot, nil, false), "StorePairs must not error")
+		require.NoError(t, disabled.UpdateTradablePairs(t.Context()), "UpdateTradablePairs must not error")
+		available, err := disabled.GetAvailablePairs(asset.Spot)
+		require.NoError(t, err, "GetAvailablePairs must not error")
+		assert.Equal(t, currency.Pairs{spotPair}.Format(dashFormat), available, "UpdateTradablePairs should refresh a disabled asset's pairs")
+	})
 }
 
 //nolint:tparallel // The subtests run before the getPerpetualDEXNames call that follows them
@@ -1005,6 +1015,7 @@ func TestGetPairMapping(t *testing.T) {
 		t.Run("unknown "+a.String()+" pair", func(t *testing.T) {
 			_, err = delisted.getPairMapping(t.Context(), p, a)
 			assert.ErrorIsf(t, err, errPairMappingNotFound, "getPairMapping should report an unknown %s pair", a)
+			assert.ErrorIsf(t, err, currency.ErrPairNotFound, "getPairMapping should report an unknown %s pair with the shared error", a)
 			assert.NotErrorIsf(t, err, errMarketDelisted, "getPairMapping should not report an unknown %s pair as delisted", a)
 		})
 	}
@@ -1264,7 +1275,7 @@ func TestLoadPairMappings(t *testing.T) {
 		ex, held, release := newHeldReplyServerExchange(t, "spotMeta", markets["spotMeta"], `{"universe":[],"tokens":[{"name":"USDC","index":0}]}`, map[string]string{"meta": markets["meta:"]})
 		require.NoError(t, loadWhileFetching(t, ex, asset.Spot, held, release), "loadPairMappings must not error")
 		_, _, err := ex.lookupPairMappingByCoin("@107")
-		assert.ErrorIs(t, err, errPairMappingNotFound, "loadPairMappings should not restore a spot market a later reply no longer lists")
+		assert.ErrorIs(t, err, errCoinMappingNotFound, "loadPairMappings should not restore a spot market a later reply no longer lists")
 	})
 	t.Run("perpetual markets a pair update delists entirely while their load fails", func(t *testing.T) {
 		t.Parallel()
@@ -1307,7 +1318,8 @@ func TestLookupPairMappingByCoin(t *testing.T) {
 	t.Parallel()
 	ex := new(Exchange)
 	_, _, err := ex.lookupPairMappingByCoin("BTC")
-	require.ErrorIs(t, err, errPairMappingNotFound, "lookupPairMappingByCoin must report an uncached coin")
+	require.ErrorIs(t, err, errCoinMappingNotFound, "lookupPairMappingByCoin must report an uncached coin")
+	assert.NotErrorIs(t, err, currency.ErrPairNotFound, "lookupPairMappingByCoin should not report Hyperliquid's coin as a pair its caller asked for")
 	ex.setPairMappings(asset.PerpetualContract, []pairMapping{testPerpetualMapping})
 	mapping, a, err := ex.lookupPairMappingByCoin("BTC")
 	require.NoError(t, err, "lookupPairMappingByCoin must not error")
@@ -1339,7 +1351,7 @@ func TestFetchPairMappingByCoin(t *testing.T) {
 	assert.Equal(t, asset.PerpetualContract, a, "fetchPairMappingByCoin should return the cached coin's asset")
 
 	_, _, err = new(Exchange).fetchPairMappingByCoin(t.Context(), "BTC")
-	require.ErrorIs(t, err, errPairMappingNotFound, "fetchPairMappingByCoin must report a coin when no asset is supported")
+	require.ErrorIs(t, err, errCoinMappingNotFound, "fetchPairMappingByCoin must report a coin when no asset is supported")
 
 	t.Run("coins missing until a refetch is due", func(t *testing.T) {
 		t.Parallel()
@@ -1369,7 +1381,7 @@ func TestFetchPairMappingByCoin(t *testing.T) {
 		for _, coin := range coins {
 			t.Run(subtestName(coin), func(t *testing.T) {
 				_, _, err := ex.fetchPairMappingByCoin(t.Context(), coin)
-				require.ErrorIsf(t, err, errPairMappingNotFound, "fetchPairMappingByCoin must report missing coin %s", coin)
+				require.ErrorIsf(t, err, errCoinMappingNotFound, "fetchPairMappingByCoin must report missing coin %s", coin)
 			})
 		}
 		assert.Equal(t, fetched, fetches.Load(), "fetchPairMappingByCoin should not refetch for coins missing within a minute of a refetch")
@@ -1378,7 +1390,7 @@ func TestFetchPairMappingByCoin(t *testing.T) {
 		for _, coin := range coins {
 			t.Run(subtestName(coin)+" once a refetch is due", func(t *testing.T) {
 				_, _, err := ex.fetchPairMappingByCoin(t.Context(), coin)
-				require.ErrorIsf(t, err, errPairMappingNotFound, "fetchPairMappingByCoin must report missing coin %s once a refetch is due", coin)
+				require.ErrorIsf(t, err, errCoinMappingNotFound, "fetchPairMappingByCoin must report missing coin %s once a refetch is due", coin)
 			})
 		}
 		assert.Equal(t, fetched+3, fetches.Load(), "fetchPairMappingByCoin should refetch the registry, perpetual and spot metadata once for every missing coin")
@@ -1927,22 +1939,34 @@ func TestConvertL2Book(t *testing.T) {
 	_, err := e.convertL2Book(&L2BookResponse{Levels: [][]L2Level{{}}}, perpetualPair, asset.PerpetualContract)
 	require.ErrorIs(t, err, errInvalidBookLevelCount, "convertL2Book must reject a book without both sides")
 
-	book, err := e.convertL2Book(&L2BookResponse{
-		Coin:   "BTC",
-		Time:   milli(1791275808695),
-		Levels: [][]L2Level{{{Price: 100, Size: 2, NumberOfOrders: 3}}, {{Price: 101, Size: 4, NumberOfOrders: 5}}},
-	}, perpetualPair, asset.PerpetualContract)
-	require.NoError(t, err, "convertL2Book must not error")
-	exp := &orderbook.Book{
-		Exchange:          e.Name,
-		Pair:              perpetualPair,
-		Asset:             asset.PerpetualContract,
-		LastUpdated:       time.UnixMilli(1791275808695).UTC(),
-		ValidateOrderbook: e.ValidateOrderbook,
-		Bids:              orderbook.Levels{{Price: 100, Amount: 2, OrderCount: 3}},
-		Asks:              orderbook.Levels{{Price: 101, Amount: 4, OrderCount: 5}},
+	bids := []L2Level{{Price: 100, Size: 2, NumberOfOrders: 3}, {Price: 99, Size: 6, NumberOfOrders: 7}}
+	asks := []L2Level{{Price: 101, Size: 4, NumberOfOrders: 5}, {Price: 102, Size: 8, NumberOfOrders: 9}}
+	expBids := orderbook.Levels{{Price: 100, Amount: 2, OrderCount: 3}, {Price: 99, Amount: 6, OrderCount: 7}}
+	expAsks := orderbook.Levels{{Price: 101, Amount: 4, OrderCount: 5}, {Price: 102, Amount: 8, OrderCount: 9}}
+	for _, tc := range []struct {
+		name       string
+		bids, asks int
+	}{
+		{name: "as many bids as asks", bids: 1, asks: 1},
+		{name: "more bids than asks", bids: 2, asks: 1},
+		{name: "more asks than bids", bids: 1, asks: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			book, err := e.convertL2Book(&L2BookResponse{Coin: "BTC", Time: milli(1791275808695), Levels: [][]L2Level{bids[:tc.bids], asks[:tc.asks]}}, perpetualPair, asset.PerpetualContract)
+			require.NoError(t, err, "convertL2Book must not error")
+			exp := &orderbook.Book{
+				Exchange:          e.Name,
+				Pair:              perpetualPair,
+				Asset:             asset.PerpetualContract,
+				LastUpdated:       time.UnixMilli(1791275808695).UTC(),
+				ValidateOrderbook: e.ValidateOrderbook,
+				Bids:              expBids[:tc.bids],
+				Asks:              expAsks[:tc.asks],
+			}
+			assert.Equal(t, exp, book, "convertL2Book should convert both sides of the book")
+		})
 	}
-	assert.Equal(t, exp, book, "convertL2Book should convert both sides of the book")
 }
 
 func TestConvertL2Level(t *testing.T) {
@@ -3426,6 +3450,17 @@ func TestSubmitOrder(t *testing.T) {
 	sharedtestvalues.SetTestCredentials(watchOnly, &accounts.Credentials{Key: testAccountAddress})
 	_, err = watchOnly.SubmitOrder(t.Context(), limit)
 	require.ErrorIs(t, err, request.ErrAuthRequestFailed, "SubmitOrder must require a private key")
+	unconfigured := new(Exchange)
+	unconfigured.SetDefaults()
+	for name, ex := range map[string]*Exchange{"credentials": unconfigured, "a private key": watchOnly} {
+		trailingStop := *limit
+		trailingStop.Type = order.TrailingStop
+		t.Run("unsupported order type without "+name, func(t *testing.T) {
+			t.Parallel()
+			_, err := ex.SubmitOrder(t.Context(), &trailingStop)
+			assert.ErrorIsf(t, err, order.ErrUnsupportedOrderType, "SubmitOrder should refuse the order type before it requires %s", name)
+		})
+	}
 
 	endTime := time.Now().Add(time.Hour)
 	// An unavailable server fails every request, so these errors prove the parameters are checked before any request
@@ -3461,6 +3496,28 @@ func TestSubmitOrder(t *testing.T) {
 			s.Type, s.Pair, s.AssetType, s.TriggerPrice, s.TriggerPriceType = order.StopLimit, spotPair, asset.Spot, 90, order.MarkPrice
 		}, err: errTriggerOrderPerpetualOnly},
 		{name: "stop entry child", mutate: func(s *order.Submit) { s.RiskManagementModes.StopEntry.Enabled = true }, err: errRiskManagementUnsupported},
+		{name: "OCO order with a quote amount", mutate: func(s *order.Submit) { s.Type, s.QuoteAmount = order.OCO, 85 }, err: order.ErrUnsupportedOrderType},
+		{name: "trailing stop with leverage", mutate: func(s *order.Submit) { s.Type, s.Leverage = order.TrailingStop, 2 }, err: order.ErrUnsupportedOrderType},
+		{name: "spot trigger order with a margin type", mutate: func(s *order.Submit) {
+			s.Type, s.Pair, s.AssetType, s.MarginType = order.StopLimit, spotPair, asset.Spot, margin.Isolated
+		}, err: order.ErrUnsupportedOrderType},
+		{name: "spot stop without a time in force or a trigger price type", mutate: func(s *order.Submit) {
+			s.Type, s.Pair, s.AssetType, s.TimeInForce = order.Stop, spotPair, asset.Spot, order.UnknownTIF
+		}, err: order.ErrUnsupportedOrderType},
+		{name: "spot stop that sells on a rise", mutate: func(s *order.Submit) {
+			s.Type, s.Pair, s.AssetType, s.Side, s.StopDirection = order.Stop, spotPair, asset.Spot, order.Sell, order.StopUp
+		}, err: order.ErrUnsupportedOrderType},
+		{name: "good till time order with an end time", mutate: func(s *order.Submit) { s.TimeInForce, s.EndTime = order.GoodTillTime, endTime }, err: order.ErrUnsupportedTimeInForce},
+		{name: "good till day order with a stop entry child", mutate: func(s *order.Submit) {
+			s.TimeInForce, s.RiskManagementModes.StopEntry.Enabled = order.GoodTillDay, true
+		}, err: order.ErrUnsupportedTimeInForce},
+		{name: "fill or kill order with an invalid client order ID", mutate: func(s *order.Submit) { s.TimeInForce, s.ClientOrderID = order.FillOrKill, "invalid" }, err: order.ErrUnsupportedTimeInForce},
+		{name: "fill or kill market order with leverage", mutate: func(s *order.Submit) {
+			s.Type, s.TimeInForce, s.SlippageTolerance, s.Leverage = order.Market, order.FillOrKill, 0.01, 2
+		}, err: order.ErrUnsupportedTimeInForce},
+		{name: "immediate or cancel trigger order with leverage", mutate: func(s *order.Submit) {
+			s.Type, s.TimeInForce, s.TriggerPrice, s.TriggerPriceType, s.Leverage = order.StopLimit, order.ImmediateOrCancel, 90000, order.MarkPrice, 2
+		}, err: order.ErrUnsupportedTimeInForce},
 		{name: "fill or kill market order", mutate: func(s *order.Submit) {
 			s.Type, s.TimeInForce, s.SlippageTolerance = order.Market, order.FillOrKill, 0.01
 		}, err: order.ErrUnsupportedTimeInForce},
@@ -3937,7 +3994,7 @@ func TestModifyOrder(t *testing.T) {
 	}
 	t.Run("order only openOrders lists asked to become a limit order", func(t *testing.T) {
 		t.Parallel()
-		// frontendOpenOrders lists at most 100 orders
+		// frontendOpenOrders returns only 100 orders for an account with very many
 		listed := make([]string, 100)
 		for i := range listed {
 			listed[i] = `{"coin":"BTC","side":"B","limitPx":"90","sz":"1","origSz":"1","oid":` + strconv.Itoa(1000+i) + `,"timestamp":1791275926947,"orderType":"Limit","tif":"Gtc"}`
@@ -3952,6 +4009,27 @@ func TestModifyOrder(t *testing.T) {
 		})
 		_, err := ex.ModifyOrder(t.Context(), &order.Modify{OrderID: "12", Pair: perpetualPair, AssetType: asset.PerpetualContract, Type: order.Limit, Price: 85})
 		assert.ErrorIs(t, err, errModifyOrderTypeUnsupported, "ModifyOrder should reject an order only openOrders lists, whose type it cannot read")
+	})
+	t.Run("order partly filled between the two listings", func(t *testing.T) {
+		t.Parallel()
+		// openOrders is read after a frontendOpenOrders reply of 100 orders or more
+		const row = `{"coin":"BTC","side":"B","limitPx":"100","sz":"1","origSz":"2","oid":7,"timestamp":1791275926947,"reduceOnly":true,"cloid":"0x00000000000000000000000000000001"`
+		earlier, later := make([]string, maximumFrontendOpenOrders), make([]string, maximumFrontendOpenOrders)
+		for i := range earlier {
+			later[i] = strings.Replace(row, `"oid":7`, `"oid":`+strconv.Itoa(7+i), 1)
+			earlier[i] = later[i] + `,"orderType":"Limit","tif":"Gtc"}`
+			later[i] += "}"
+		}
+		later[0] = strings.Replace(later[0], `"sz":"1"`, `"sz":"0.4"`, 1)
+		var action string
+		ex := newTradingServerExchange(t, map[string]string{
+			"orderStatus":        openOrderStatus,
+			"frontendOpenOrders": `[` + strings.Join(earlier, ",") + `]`,
+			"openOrders":         `[` + strings.Join(later, ",") + `]`,
+		}, captureAction(t, &action, statusesResponse("order", `{"resting":{"oid":1200}}`)))
+		_, err := ex.ModifyOrder(t.Context(), &order.Modify{OrderID: "7", Pair: perpetualPair, AssetType: asset.PerpetualContract, Amount: 2})
+		require.NoError(t, err, "ModifyOrder must not error for an order partly filled between the two listings")
+		assert.JSONEq(t, `{"type":"batchModify","modifies":[{"oid":7,"order":{"a":0,"b":true,"p":"100","s":"0.4","r":true,"t":{"limit":{"tif":"Gtc"}},"c":"0x00000000000000000000000000000001"}}]}`, action, "ModifyOrder should send the size left in the second listing")
 	})
 	_, err = newTradingServerExchange(t, map[string]string{"orderStatus": `{"status":"unknownOid"}`, "frontendOpenOrders": `[]`}, nil).ModifyOrder(t.Context(), &order.Modify{OrderID: "7", Pair: perpetualPair, AssetType: asset.PerpetualContract})
 	assert.ErrorIs(t, err, order.ErrOrderNotFound, "ModifyOrder should report an unknown order")
@@ -4030,6 +4108,7 @@ func TestModifyOrder(t *testing.T) {
 		{name: "scaled total below a whole unit", original: "2", remaining: "1", total: 1.00002, replacement: 0.00002},
 		{name: "floating subtraction residue", original: "0.3", remaining: "0.2", total: 0.3, replacement: 0.2},
 		{name: "inherited floating subtraction residue", original: "0.3", remaining: "0.2", replacement: 0.2},
+		{name: "a large order's floating subtraction residue", original: "10000.3", remaining: "0.1", total: 10000.3, replacement: 0.1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -4739,10 +4818,10 @@ func TestCancelAllOrders(t *testing.T) {
 	openOrders := `[{"coin":"BTC","oid":7},{"coin":"@107","oid":8},{"coin":"MISSING","oid":9}]`
 	ex := newTradingServerExchange(t, map[string]string{"openOrders": openOrders}, successes)
 	result, err := ex.CancelAllOrders(t.Context(), &order.Cancel{AssetType: asset.PerpetualContract})
-	assert.ErrorIs(t, err, errPairMappingNotFound, "CancelAllOrders should report an order without a market")
+	assert.ErrorIs(t, err, errCoinMappingNotFound, "CancelAllOrders should report an order without a market")
 	assert.Equal(t, order.CancelAllResponse{Status: map[string]string{"7": "success"}}, result, "CancelAllOrders should cancel the asset's orders")
 	result, err = ex.CancelAllOrders(t.Context(), &order.Cancel{AssetType: asset.PerpetualContract, Pair: currency.NewPair(currency.ETH, currency.USDC)})
-	assert.ErrorIs(t, err, errPairMappingNotFound, "CancelAllOrders should report an order without a market")
+	assert.ErrorIs(t, err, errCoinMappingNotFound, "CancelAllOrders should report an order without a market")
 	assert.Empty(t, result.Status, "CancelAllOrders should cancel only the requested pair's orders")
 	t.Run("an order on each DEX", func(t *testing.T) {
 		t.Parallel()
@@ -4896,7 +4975,7 @@ func TestCancelAllOrders(t *testing.T) {
 		var action string
 		listed := `[{"coin":"#90700","oid":1},{"coin":"MISSING","oid":2},{"coin":"@107","oid":3},{"coin":"BTC","oid":4}]`
 		cancelled, err := newTradingServerExchange(t, map[string]string{"openOrders": listed}, captureAction(t, &action, statusesResponse("cancel", `"success"`))).CancelAllOrders(t.Context(), &order.Cancel{AssetType: asset.PerpetualContract})
-		assert.ErrorIs(t, err, errPairMappingNotFound, "CancelAllOrders should report an order without a market")
+		assert.ErrorIs(t, err, errCoinMappingNotFound, "CancelAllOrders should report an order without a market")
 		assert.Equal(t, order.CancelAllResponse{Status: map[string]string{"4": "success"}}, cancelled, "CancelAllOrders should cancel an order listed after ones it leaves")
 		assert.JSONEq(t, `{"type":"cancel","cancels":[{"a":0,"o":4}]}`, action, "CancelAllOrders should send only the orders it cancels")
 	})
@@ -4913,7 +4992,7 @@ func TestCancelAllOrders(t *testing.T) {
 		t.Parallel()
 		ex := newTradingServerExchange(t, map[string]string{"openOrders": `[{"coin":"MISSING","side":"B","oid":1},{"coin":"BTC","side":"X","oid":2},{"coin":"BTC","side":"B","oid":3}]`}, successes)
 		cancelled, err := ex.CancelAllOrders(t.Context(), &order.Cancel{AssetType: asset.PerpetualContract, Side: order.Buy})
-		assert.ErrorIs(t, err, errPairMappingNotFound, "CancelAllOrders should report the order without a market")
+		assert.ErrorIs(t, err, errCoinMappingNotFound, "CancelAllOrders should report the order without a market")
 		assert.ErrorIs(t, err, order.ErrSideIsInvalid, "CancelAllOrders should report the order whose side it cannot read")
 		assert.Equal(t, order.CancelAllResponse{Status: map[string]string{"3": "success"}}, cancelled, "CancelAllOrders should cancel an order listed after both")
 	})
@@ -5124,7 +5203,7 @@ func TestGetOrderInfo(t *testing.T) {
 	require.Error(t, err, "GetOrderInfo must return an open orders reply that is not a list")
 	assert.NotErrorIs(t, err, order.ErrOrderNotFound, "GetOrderInfo should not report an open order as not found when its open orders do not decode")
 	_, err = newTradingServerExchange(t, map[string]string{"orderStatus": openOrderStatus, "frontendOpenOrders": `[{"coin":"MISSING","side":"B","limitPx":"1","sz":"1","origSz":"1","oid":8,"timestamp":1791275926947,"orderType":"Limit","tif":"Gtc"}]`}, nil).GetOrderInfo(t.Context(), "7", perpetualPair, asset.PerpetualContract)
-	assert.ErrorIs(t, err, errPairMappingNotFound, "GetOrderInfo should return the open orders' conversion failure for an open order it does not find")
+	assert.ErrorIs(t, err, errCoinMappingNotFound, "GetOrderInfo should return the open orders' conversion failure for an open order it does not find")
 	rejected, err := newTradingServerExchange(t, map[string]string{"orderStatus": strings.Replace(openOrderStatus, `"status":"open"`, `"status":"rejected"`, 1)}, nil).GetOrderInfo(t.Context(), "7", perpetualPair, asset.PerpetualContract)
 	require.NoError(t, err, "GetOrderInfo must not read the open orders for a rejected order")
 	assert.Equal(t, order.Rejected, rejected.Status, "GetOrderInfo should return a rejected order's record")
@@ -5210,12 +5289,12 @@ func TestGetOrderInfo(t *testing.T) {
 	require.NoError(t, err, "GetOrderInfo must find an open spot order though a perpetual order fails to convert")
 	assert.Equal(t, "573783590637", found.OrderID, "GetOrderInfo should return the requested open spot order")
 	_, err = unknownMarket.GetOrderInfo(t.Context(), "9", currency.EMPTYPAIR, asset.Empty)
-	assert.ErrorIs(t, err, errPairMappingNotFound, "GetOrderInfo should report an open order it cannot convert rather than an unknown order as not found")
+	assert.ErrorIs(t, err, errCoinMappingNotFound, "GetOrderInfo should report an open order it cannot convert rather than an unknown order as not found")
 	_, err = newTradingServerExchange(t, map[string]string{"orderStatus": `{"status":"unknownOid"}`, "frontendOpenOrders": `{`}, nil).GetOrderInfo(t.Context(), "573783590636", perpetualPair, asset.PerpetualContract)
 	require.Error(t, err, "GetOrderInfo must return an open order listing failure")
 	assert.NotErrorIs(t, err, order.ErrOrderNotFound, "GetOrderInfo should not report an order as not found when its open orders cannot be read")
 	_, err = newTradingServerExchange(t, map[string]string{"orderStatus": strings.Replace(openOrderStatus, `"BTC"`, `"MISSING"`, 1)}, nil).GetOrderInfo(t.Context(), "7", currency.EMPTYPAIR, asset.Empty)
-	assert.ErrorIs(t, err, errPairMappingNotFound, "GetOrderInfo should report an order without a market")
+	assert.ErrorIs(t, err, errCoinMappingNotFound, "GetOrderInfo should report an order without a market")
 	_, err = newUnavailableServerExchange(t).GetOrderInfo(t.Context(), "7", currency.EMPTYPAIR, asset.Empty)
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetOrderInfo should return an order status failure")
 
@@ -5258,7 +5337,7 @@ func TestGetOrderInfo(t *testing.T) {
 		{failure: "another DEX's listing", responses: map[string]string{"frontendOpenOrders:": listedPositionOrder, "frontendOpenOrders:xyz": `{`}},
 		{failure: "an order that cannot convert", responses: map[string]string{"frontendOpenOrders:": "[" + positionRow + "," + unconvertibleRow + "]"}},
 		{failure: "the open orders past frontendOpenOrders' limit", responses: map[string]string{"frontendOpenOrders:": cappedBesidePosition}},
-		{failure: "an order past frontendOpenOrders' limit that cannot convert", responses: map[string]string{"frontendOpenOrders:": cappedBesidePosition, "openOrders:": "[" + unconvertibleRow + "]"}},
+		{failure: "an order past frontendOpenOrders' limit that cannot convert", responses: map[string]string{"frontendOpenOrders:": cappedBesidePosition, "openOrders:": `[{"coin":"BTC","side":"B","limitPx":"99000.0","sz":"0.0","origSz":"0.0","oid":14,"timestamp":1791275926947,"reduceOnly":true},` + unconvertibleRow + "]"}},
 	} {
 		t.Run(tc.failure, func(t *testing.T) {
 			tc.responses["orderStatus"] = `{"status":"unknownOid"}`
@@ -5411,7 +5490,7 @@ func TestGetActiveOrders(t *testing.T) {
 		"frontendOpenOrders": `[{"coin":"MISSING","side":"B","limitPx":"1","sz":"1","origSz":"1","oid":7,"timestamp":1791275926947,"orderType":"Limit","tif":"Gtc"},{"coin":"BTC","side":"B","limitPx":"100","sz":"1","origSz":"2","oid":8,"timestamp":1791275926947,"orderType":"Limit","tif":"Gtc"}]`,
 	}, nil)
 	orders, err := mixed.GetActiveOrders(t.Context(), perpetualRequest)
-	assert.ErrorIs(t, err, errPairMappingNotFound, "GetActiveOrders should report an order without a market")
+	assert.ErrorIs(t, err, errCoinMappingNotFound, "GetActiveOrders should report an order without a market")
 	require.Len(t, orders, 1, "GetActiveOrders must return the convertible orders")
 	assert.Equal(t, "8", orders[0].OrderID, "GetActiveOrders should return the convertible order")
 
@@ -5451,16 +5530,70 @@ func TestGetActiveOrders(t *testing.T) {
 		"openOrders":         `[` + strings.Join(basicOrders, ",") + `]`,
 	}, nil)
 	orders, err = capped.GetActiveOrders(t.Context(), perpetualRequest)
-	assert.ErrorIs(t, err, errPairMappingNotFound, "GetActiveOrders should report an older order without a market")
+	assert.ErrorIs(t, err, errCoinMappingNotFound, "GetActiveOrders should report an older order without a market")
 	require.Len(t, orders, maximumFrontendOpenOrders+1, "GetActiveOrders must add the orders beyond the frontendOpenOrders limit")
 	placed := time.UnixMilli(1791275926947).UTC()
 	exp := order.Detail{Price: 100, Amount: 1, RemainingAmount: 1, Exchange: capped.Name, OrderID: "1", Type: order.Limit, TimeInForce: order.PostOnly, Side: order.Buy, Status: order.Open, AssetType: asset.PerpetualContract, Date: placed, LastUpdated: placed, Pair: perpetualPair}
 	assert.Equal(t, exp, orders[0], "GetActiveOrders should keep the frontend fields of the orders within the limit")
 	exp = order.Detail{Price: 100, Amount: 1, RemainingAmount: 1, Exchange: capped.Name, OrderID: "101", Side: order.Buy, Status: order.Open, AssetType: asset.PerpetualContract, Date: placed, LastUpdated: placed, Pair: perpetualPair}
 	assert.Equal(t, exp, orders[maximumFrontendOpenOrders], "GetActiveOrders should add an order beyond the limit without its order type or time in force")
+	// The first listing holds all 101 orders here. Before the second one, order 101 fills in part, order 9 closes and others
+	// can be placed and fill in part, which openOrders lists first, as the newest
+	clientOrderID := func(id string) string { return testClientOrderID[:len(testClientOrderID)-len(id)] + id }
+	partlyFilledRow := func(id string) string {
+		return strings.NewReplacer(`"oid":1,`, `"oid":`+id+`,"cloid":"`+clientOrderID(id)+`",`, `"sz":"1"`, `"sz":"0.4"`).Replace(basicOrders[0])
+	}
+	earlier := strings.Join(frontendOrders, ",") + "," + strings.NewReplacer(`"sz":"0.4"`, `"sz":"1"`, "}", `,"orderType":"Limit","tif":"Alo"}`).Replace(partlyFilledRow("101"))
+	later := append(slices.Delete(slices.Clone(basicOrders[:maximumFrontendOpenOrders]), 8, 9), partlyFilledRow("101"))
+	for _, tc := range []struct {
+		name   string
+		asset  asset.Item
+		market pairMapping
+		placed []string
+	}{
+		{name: "orders that change before a shorter second listing", asset: asset.Spot, market: testSpotMapping},
+		{name: "orders that change before a second listing as long", asset: asset.PerpetualContract, market: testPerpetualMapping, placed: []string{"102"}},
+		{name: "orders that change before a longer second listing", asset: asset.PerpetualContract, market: testPerpetualMapping, placed: []string{"103", "102"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			open := order.Detail{Price: 100, Amount: 1, RemainingAmount: 1, Exchange: t.Name(), Side: order.Buy, Status: order.Open, AssetType: tc.asset, Date: placed, LastUpdated: placed, Pair: tc.market.pair}
+			partlyFilled := open
+			partlyFilled.ExecutedAmount, partlyFilled.RemainingAmount, partlyFilled.Status = 0.6, 0.4, order.PartiallyFilled
+			var opened []string
+			var expected order.FilteredOrders
+			for _, id := range tc.placed {
+				opened = append(opened, partlyFilledRow(id))
+				partlyFilled.OrderID, partlyFilled.ClientOrderID = id, clientOrderID(id)
+				expected = append(expected, partlyFilled)
+			}
+			open.Type, open.TimeInForce = order.Limit, order.PostOnly
+			for i := range maximumFrontendOpenOrders {
+				open.OrderID = strconv.Itoa(i + 1)
+				expected = append(expected, open)
+			}
+			expected = slices.Delete(expected, len(opened)+8, len(opened)+9)
+			partlyFilled.OrderID, partlyFilled.ClientOrderID, partlyFilled.Type, partlyFilled.TimeInForce = "101", clientOrderID("101"), order.Limit, order.PostOnly
+			expected = append(expected, partlyFilled)
+			ofMarket := strings.NewReplacer("BTC", tc.market.coin)
+			listed, err := newTradingServerExchange(t, map[string]string{
+				"frontendOpenOrders:": ofMarket.Replace(`[` + earlier + `]`),
+				"openOrders:":         ofMarket.Replace(`[` + strings.Join(append(opened, later...), ",") + `]`),
+			}, nil).GetActiveOrders(t.Context(), &order.MultiOrderRequest{AssetType: tc.asset, Side: order.AnySide, Type: order.AnyType})
+			require.NoError(t, err, "GetActiveOrders must not error for orders that change between the two listings")
+			assert.Equal(t, expected, listed, "GetActiveOrders should return only the orders still open, with their sizes from the second listing")
+		})
+	}
+	t.Run("orders that all close between the two listings", func(t *testing.T) {
+		t.Parallel()
+		ex := newTradingServerExchange(t, map[string]string{"frontendOpenOrders": `[` + strings.Join(frontendOrders, ",") + `]`, "openOrders": `[]`}, nil)
+		listed, err := ex.GetActiveOrders(t.Context(), perpetualRequest)
+		require.NoError(t, err, "GetActiveOrders must not error when every order closes between the two listings")
+		assert.Empty(t, listed, "GetActiveOrders should leave out the orders that the second listing lacks")
+	})
 	reduceOnly := newTradingServerExchange(t, map[string]string{
 		"frontendOpenOrders": `[` + strings.Join(frontendOrders, ",") + `]`,
-		"openOrders":         `[{"coin":"BTC","side":"A","limitPx":"100","sz":"1","origSz":"1","oid":104,"timestamp":1791275926947,"reduceOnly":true}]`,
+		"openOrders":         `[` + strings.Join(basicOrders[:maximumFrontendOpenOrders], ",") + `,{"coin":"BTC","side":"A","limitPx":"100","sz":"1","origSz":"1","oid":104,"timestamp":1791275926947,"reduceOnly":true}]`,
 	}, nil)
 	orders, err = reduceOnly.GetActiveOrders(t.Context(), perpetualRequest)
 	require.NoError(t, err, "GetActiveOrders must not error for a reduce-only order beyond the limit")
@@ -5472,7 +5605,7 @@ func TestGetActiveOrders(t *testing.T) {
 			t.Parallel()
 			filtered, requests := newCountingServerExchange(t, map[string]string{
 				"frontendOpenOrders": `[` + strings.Join(frontendOrders, ",") + `]`,
-				"openOrders":         `[` + basicOrders[maximumFrontendOpenOrders] + `,{"coin":"@107","side":"A","limitPx":"95.5","sz":"1.5","origSz":"1.5","oid":103,"timestamp":1791275926947}]`,
+				"openOrders":         `[` + strings.Join(basicOrders[:maximumFrontendOpenOrders+1], ",") + `,{"coin":"@107","side":"A","limitPx":"95.5","sz":"1.5","origSz":"1.5","oid":103,"timestamp":1791275926947}]`,
 			})
 			filtered.setPairMappings(asset.PerpetualContract, []pairMapping{testPerpetualMapping})
 			filtered.setPairMappings(asset.Spot, []pairMapping{testSpotMapping})
@@ -5498,7 +5631,9 @@ func TestGetActiveOrders(t *testing.T) {
 	unavailable := newTradingServerExchange(t, map[string]string{"frontendOpenOrders": `[` + strings.Join(frontendOrders, ",") + `]`, "openOrders": `{`}, nil)
 	orders, err = unavailable.GetActiveOrders(t.Context(), perpetualRequest)
 	assert.Error(t, err, "GetActiveOrders should return an openOrders failure")
-	assert.Len(t, orders, maximumFrontendOpenOrders, "GetActiveOrders should still return the frontendOpenOrders listing beside an openOrders failure")
+	require.Len(t, orders, maximumFrontendOpenOrders, "GetActiveOrders must still return the frontendOpenOrders listing beside an openOrders failure")
+	assert.Equal(t, order.Limit, orders[0].Type, "GetActiveOrders should keep an order's type beside an openOrders failure")
+	assert.Equal(t, order.PostOnly, orders[0].TimeInForce, "GetActiveOrders should keep an order's time in force beside an openOrders failure")
 	failedDEX := newTradingServerExchange(t, map[string]string{"frontendOpenOrders": `[` + frontendOrders[0] + `]`, "frontendOpenOrders:xyz": `{`}, nil)
 	orders, err = failedDEX.GetActiveOrders(t.Context(), perpetualRequest)
 	assert.Error(t, err, "GetActiveOrders should report a DEX whose open orders cannot be read")
@@ -5528,6 +5663,7 @@ func TestGetActiveOrders(t *testing.T) {
 	// HIP-4 outcome orders, in the shape of live outcome orders, are skipped before any market lookup
 	const outcomeOrders = `{"coin":"#90700","side":"A","limitPx":"0.26401","sz":"130.0","origSz":"130.0","oid":211,"timestamp":1791275926947,"orderType":"Limit","tif":"Alo"},` +
 		`{"coin":"#90411","side":"B","limitPx":"0.65336","sz":"459.0","origSz":"459.0","oid":212,"timestamp":1791275926947,"orderType":"Limit","tif":"Alo"}`
+	basicOutcomeOrders := strings.ReplaceAll(outcomeOrders, `,"orderType":"Limit","tif":"Alo"`, "")
 	outcomes, requests := newCountingServerExchange(t, map[string]string{
 		"frontendOpenOrders": `[` + outcomeOrders + `,{"coin":"BTC","side":"B","limitPx":"100","sz":"1","origSz":"1","oid":213,"timestamp":1791275926947,"orderType":"Limit","tif":"Gtc"}]`,
 	})
@@ -5539,11 +5675,22 @@ func TestGetActiveOrders(t *testing.T) {
 	assert.Equal(t, map[string]int{"perpDexs:": 1, "frontendOpenOrders:": 1}, requests(), "GetActiveOrders should not look up the markets of HIP-4 outcome orders")
 	cappedOutcomes := newTradingServerExchange(t, map[string]string{
 		"frontendOpenOrders": `[` + strings.Join(frontendOrders, ",") + `]`,
-		"openOrders":         `[` + strings.Join(basicOrders[:maximumFrontendOpenOrders], ",") + `,` + outcomeOrders + `]`,
+		"openOrders":         `[` + strings.Join(basicOrders[:maximumFrontendOpenOrders], ",") + `,` + basicOutcomeOrders + `]`,
 	}, nil)
 	orders, err = cappedOutcomes.GetActiveOrders(t.Context(), perpetualRequest)
 	require.NoError(t, err, "GetActiveOrders must skip HIP-4 outcome orders beyond the frontendOpenOrders limit")
 	assert.Len(t, orders, maximumFrontendOpenOrders, "GetActiveOrders should add no HIP-4 outcome order beyond the frontendOpenOrders limit")
+	t.Run("outcome orders among the first 100", func(t *testing.T) {
+		t.Parallel()
+		ex := newTradingServerExchange(t, map[string]string{
+			"frontendOpenOrders": `[` + outcomeOrders + `,` + strings.Join(frontendOrders[2:], ",") + `]`,
+			"openOrders":         `[` + basicOutcomeOrders + `,` + strings.Join(basicOrders[2:maximumFrontendOpenOrders+1], ",") + `]`,
+		}, nil)
+		listed, err := ex.GetActiveOrders(t.Context(), perpetualRequest)
+		require.NoError(t, err, "GetActiveOrders must not error for outcome orders among the first 100")
+		require.Len(t, listed, maximumFrontendOpenOrders-1, "GetActiveOrders must count outcome orders towards the limit past which it reads openOrders")
+		assert.Equal(t, "101", listed[len(listed)-1].OrderID, "GetActiveOrders should return the order that only openOrders has")
+	})
 
 	// Position TP/SL orders are listed without a size, as live, so they take the size of the position they close, read
 	// once per DEX and only when such an order is listed
@@ -5582,9 +5729,10 @@ func TestGetActiveOrders(t *testing.T) {
 		assert.Equal(t, 0.2, active[0].Amount, "GetActiveOrders should keep the size of a position order that has its own")
 		assert.Equal(t, 0.1, active[0].RemainingAmount, "GetActiveOrders should keep the remaining size of a position order that has its own")
 	})
+	const unsizedOrder = `{"coin":"BTC","side":"B","limitPx":"99000.0","sz":"0.0","origSz":"0.0","oid":117,"timestamp":1791275926947,"reduceOnly":true}`
 	cappedPosition := newTradingServerExchange(t, map[string]string{
 		"frontendOpenOrders": `[` + strings.Join(frontendOrders, ",") + `]`,
-		"openOrders":         `[` + strings.Join(basicOrders[:maximumFrontendOpenOrders], ",") + `,{"coin":"BTC","side":"B","limitPx":"99000.0","sz":"0.0","origSz":"0.0","oid":117,"timestamp":1791275926947,"reduceOnly":true}]`,
+		"openOrders":         `[` + strings.Join(basicOrders[:maximumFrontendOpenOrders], ",") + `,` + unsizedOrder + `]`,
 		"clearinghouseState": btcShortPositions,
 	}, nil)
 	orders, err = cappedPosition.GetActiveOrders(t.Context(), perpetualRequest)
@@ -5592,6 +5740,25 @@ func TestGetActiveOrders(t *testing.T) {
 	require.Len(t, orders, maximumFrontendOpenOrders+1, "GetActiveOrders must add the position TP/SL order beyond the frontendOpenOrders limit")
 	exp = order.Detail{ReduceOnly: true, Price: 99000, Amount: 0.25, RemainingAmount: 0.25, Exchange: cappedPosition.Name, OrderID: "117", Side: order.Buy, Status: order.Open, AssetType: asset.PerpetualContract, Date: placed, LastUpdated: placed, Pair: perpetualPair}
 	assert.Equal(t, exp, orders[maximumFrontendOpenOrders], "GetActiveOrders should size an openOrders order without a size from its position")
+	t.Run("position orders in both listings beside one only openOrders has", func(t *testing.T) {
+		t.Parallel()
+		// Order 118 triggers and fills in part between the two listings, and only the first says that it is reduce-only
+		ex := newTradingServerExchange(t, map[string]string{
+			"frontendOpenOrders": `[` + strings.NewReplacer("99000", "90000", `"oid":14`, `"oid":118`, "above", "below", "Stop Market", "Take Profit Limit").Replace(positionOrder) + `,` + strings.Replace(positionOrder, `"oid":14`, `"oid":116`, 1) + `,` + strings.Join(frontendOrders[2:], ",") + `]`,
+			"openOrders": `[{"coin":"BTC","side":"B","limitPx":"90000.0","sz":"0.1","origSz":"0.2","oid":118,"timestamp":1791275926948},` + unsizedOrder + `,` +
+				strings.Replace(unsizedOrder, `"oid":117`, `"oid":116`, 1) + `,` + strings.Join(basicOrders[:maximumFrontendOpenOrders], ",") + `]`,
+			"clearinghouseState": btcShortPositions,
+		}, nil)
+		listed, err := ex.GetActiveOrders(t.Context(), perpetualRequest)
+		require.NoError(t, err, "GetActiveOrders must not error for position TP/SL orders in both listings")
+		require.Len(t, listed, maximumFrontendOpenOrders+3, "GetActiveOrders must return every position TP/SL order")
+		inBoth, onlyBasic := positionTPSL, exp
+		inBoth.OrderID, inBoth.Exchange, onlyBasic.Exchange = "116", ex.Name, ex.Name
+		triggered := inBoth
+		triggered.OrderID, triggered.Type, triggered.Status, triggered.Date, triggered.LastUpdated = "118", order.TakeProfitLimit, order.PartiallyFilled, placed.Add(time.Millisecond), placed.Add(time.Millisecond)
+		triggered.Price, triggered.Amount, triggered.ExecutedAmount, triggered.RemainingAmount = 90000, 0.2, 0.1, 0.1
+		assert.Equal(t, order.FilteredOrders{triggered, onlyBasic, inBoth}, listed[:3], "GetActiveOrders should size the triggered order from openOrders and the others from their position, and give those in both listings the type, trigger price and reduce-only flag that frontendOpenOrders has")
+	})
 	orders, err = newTradingServerExchange(t, map[string]string{"frontendOpenOrders": `[` + positionOrder + `]`}, nil).GetActiveOrders(t.Context(), perpetualRequest)
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetActiveOrders should return a positions failure")
 	assert.ErrorIs(t, err, errPositionSizesUnread, "GetActiveOrders should report a positions failure as such")
@@ -5606,9 +5773,9 @@ func TestGetActiveOrders(t *testing.T) {
 			t.Parallel()
 			responses := maps.Clone(first)
 			responses["frontendOpenOrders:xyz"] = `[` + strings.ReplaceAll(strings.Join(frontendOrders, ","), "BTC", testBuilderMapping.coin) + `]`
-			responses["openOrders:xyz"] = `[` + outcomeOrders + `,` + basicOrders[maximumFrontendOpenOrders+1] + `,` + strings.Replace(basicOrders[maximumFrontendOpenOrders], "BTC", testBuilderMapping.coin, 1) + `]`
+			responses["openOrders:xyz"] = `[` + basicOutcomeOrders + `,` + basicOrders[maximumFrontendOpenOrders+1] + `,` + strings.Replace(basicOrders[maximumFrontendOpenOrders], "BTC", testBuilderMapping.coin, 1) + `]`
 			active, err := newTradingServerExchange(t, responses, nil).GetActiveOrders(t.Context(), perpetualRequest)
-			assert.ErrorIs(t, err, errPairMappingNotFound, "GetActiveOrders should report an order past the limit without a market")
+			assert.ErrorIs(t, err, errCoinMappingNotFound, "GetActiveOrders should report an order past the limit without a market")
 			require.NotEmpty(t, active, "GetActiveOrders must return the later DEX's orders")
 			assert.Equal(t, "101", active[len(active)-1].OrderID, "GetActiveOrders should return the later DEX's last order past the limit")
 		})
@@ -5957,6 +6124,20 @@ func TestGetOrderInfoExecution(t *testing.T) {
 		})
 	}
 
+	t.Run("a local clock behind Hyperliquid's", func(t *testing.T) {
+		t.Parallel()
+		placed := time.Now().Add(time.Hour).Truncate(time.Second)
+		start := uint64(placed.UnixMilli())
+		ahead := strings.NewReplacer("1791275926", strconv.FormatInt(placed.Unix(), 10))
+		server, sent := newExecutionServer(t, ahead.Replace(status("filled", "0.0")), map[uint64]string{start: ahead.Replace(`[` + first + `,` + second + `]`)})
+		got, err := server.GetOrderInfo(t.Context(), "21", perpetualPair, asset.PerpetualContract)
+		require.NoError(t, err, "GetOrderInfo must not error for an order placed after the local time")
+		assert.Equal(t, 82000.0, got.AverageExecutedPrice, "GetOrderInfo should report the average price of an order placed after the local time")
+		assert.Equal(t, 41000.0, got.Cost, "GetOrderInfo should report the cost of an order placed after the local time")
+		assert.Equal(t, 16.5, got.Fee, "GetOrderInfo should report the fees of an order placed after the local time")
+		assert.Equal(t, []InfoRequest{read(start, start+finishedAt-placedAt)}, sent(), "GetOrderInfo should read the fills from the order's placement to its final status")
+	})
+
 	// An open order is still trading, so its fills are not read
 	ex, fillRequests = newExecutionServer(t, status("open", "0.25"), nil)
 	result, err = ex.GetOrderInfo(t.Context(), "21", perpetualPair, asset.PerpetualContract)
@@ -5996,6 +6177,7 @@ func TestAddOrderExecution(t *testing.T) {
 		err                                       error
 	}{
 		{name: "the order's fills, once each", detail: filled, sourceStatus: "filled", fills: `[` + other + `,` + first + `,` + first + `,` + second + `]`, amount: 0.5, executed: 0.5, cost: 41000, averagePrice: 82000, fee: 16.5, feeAsset: currency.USDC, status: order.Filled},
+		{name: "a fill of an order with a lower ID beside the order's own", detail: filled, sourceStatus: "filled", fills: `[` + fill(7, 3, "1", "1", "USDC") + `,` + first + `,` + second + `]`, amount: 0.5, executed: 0.5, cost: 41000, averagePrice: 82000, fee: 16.5, feeAsset: currency.USDC, status: order.Filled},
 		{name: "fees in HYPE", detail: filled, sourceStatus: "filled", fills: `[` + fill(21, 1, "80000", "0.25", "HYPE") + `,` + fill(21, 2, "84000", "0.5", "HYPE") + `]`, amount: 0.5, executed: 0.5, cost: 41000, averagePrice: 82000, fee: 0.75, feeAsset: currency.HYPE, status: order.Filled},
 		{name: "fees in different tokens", detail: filled, sourceStatus: "filled", fills: `[` + first + `,` + fill(21, 2, "84000", "8.5", "HYPE") + `]`, amount: 0.5, executed: 0.5, cost: 41000, averagePrice: 82000, status: order.Filled},
 		{name: "a fee in HYPE between fees in USDC", detail: four, sourceStatus: "filled", fills: `[` + first + `,` + fill(21, 2, "84000", "0.5", "HYPE") + `,` + fill(21, 3, "80000", "8", "USDC") + `,` + fill(21, 4, "84000", "8.5", "USDC") + `]`, amount: 1, executed: 1, cost: 82000, averagePrice: 82000, status: order.Filled},
@@ -6142,7 +6324,7 @@ func TestGetOrderHistory(t *testing.T) {
 		"historicalOrders": `[{"order":{"coin":"MISSING","side":"B","limitPx":"1","sz":"1","origSz":"1","oid":7,"timestamp":1791275926947,"orderType":"Limit","tif":"Gtc"},"status":"open","statusTimestamp":1791275930650},{"order":{"coin":"BTC","side":"B","limitPx":"100","sz":"0","origSz":"2","oid":8,"timestamp":1791275926947,"orderType":"Limit","tif":"Gtc"},"status":"filled","statusTimestamp":1791275930650}]`,
 	}, nil)
 	orders, err := mixed.GetOrderHistory(t.Context(), perpetualRequest)
-	assert.ErrorIs(t, err, errPairMappingNotFound, "GetOrderHistory should report an order without a market")
+	assert.ErrorIs(t, err, errCoinMappingNotFound, "GetOrderHistory should report an order without a market")
 	require.Len(t, orders, 1, "GetOrderHistory must return the convertible orders")
 	assert.Equal(t, order.Filled, orders[0].Status, "GetOrderHistory should convert the order's status")
 
@@ -6433,7 +6615,7 @@ func TestConvertOpenOrder(t *testing.T) {
 	t.Parallel()
 	ex := newTradingServerExchange(t, nil, nil)
 	_, err := ex.convertOpenOrder(t.Context(), &BasicOrderResponse{Coin: "MISSING", Side: "B"})
-	assert.ErrorIs(t, err, errPairMappingNotFound, "convertOpenOrder should reject an order without a market")
+	assert.ErrorIs(t, err, errCoinMappingNotFound, "convertOpenOrder should reject an order without a market")
 	detail, err := ex.convertOpenOrder(t.Context(), &BasicOrderResponse{Coin: "BTC", Side: "X", ReduceOnly: true})
 	assert.ErrorIs(t, err, order.ErrSideIsInvalid, "convertOpenOrder should reject an order with an unknown side")
 	assert.Zero(t, detail, "convertOpenOrder should return no order when it cannot convert one")
@@ -7328,7 +7510,7 @@ func TestBuildOrderRequest(t *testing.T) {
 	}{
 		{name: "invalid client order ID", a: asset.PerpetualContract, orderType: order.Limit, clientID: "invalid", err: errClientOrderIDInvalid},
 		{name: "spot trigger", a: asset.Spot, orderType: order.StopLimit, err: errTriggerOrderPerpetualOnly},
-		{name: "unsupported type", a: asset.PerpetualContract, orderType: order.TrailingStop, err: order.ErrTypeIsInvalid},
+		{name: "unsupported type", a: asset.PerpetualContract, orderType: order.TrailingStop, err: order.ErrUnsupportedOrderType},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, _, err := unavailable.buildOrderRequest(t.Context(), perpetualPair, tc.a, tc.orderType, order.Buy, order.UnknownTIF, 1, 1, 1, 0, false, tc.clientID)
@@ -7371,6 +7553,12 @@ func TestBuildOrderRequest(t *testing.T) {
 			assert.ErrorIsf(t, err, errMarketMidPriceNotFound, "buildOrderRequest should reject mid prices %s", mids)
 		})
 	}
+	t.Run("a mid price below 1", func(t *testing.T) {
+		low := newTradingServerExchange(t, map[string]string{"allMids": `{"@107":"0.005"}`}, nil)
+		result, _, err := low.buildOrderRequest(t.Context(), spotPair, asset.Spot, order.Market, order.Buy, order.UnknownTIF, 1, 0, 0, 0.01, false, "")
+		require.NoError(t, err, "buildOrderRequest must not error for a mid price below 1")
+		assert.Equal(t, 0.00505, result.Price, "buildOrderRequest should bound the order by the slippage from a mid price below 1")
+	})
 	failed := newUnavailableServerExchange(t)
 	failed.setPairMappings(asset.PerpetualContract, []pairMapping{testPerpetualMapping})
 	_, _, err := failed.buildOrderRequest(t.Context(), perpetualPair, asset.PerpetualContract, order.Market, order.Buy, order.UnknownTIF, 1, 0, 0, 0.01, false, "")
@@ -7382,6 +7570,45 @@ func TestBuildOrderRequest(t *testing.T) {
 	unpriceable.setPairMappings(asset.PerpetualContract, []pairMapping{{pair: perpetualPair, coin: "BTC", sizeDecimals: 7}})
 	_, _, err = unpriceable.buildOrderRequest(t.Context(), perpetualPair, asset.PerpetualContract, order.Market, order.Buy, order.UnknownTIF, 1, 0, 0, 0.01, false, "")
 	assert.ErrorIs(t, err, errSizePrecision, "buildOrderRequest should reject a market whose size decimals leave no price decimals")
+}
+
+func TestValidateOrderType(t *testing.T) {
+	t.Parallel()
+	triggers := []order.Type{order.Stop, order.StopLimit, order.StopMarket, order.TakeProfit, order.TakeProfitLimit, order.TakeProfitMarket}
+	accepted := map[order.Type][]order.TimeInForce{
+		order.Limit:  {order.UnknownTIF, order.GoodTillCancel, order.ImmediateOrCancel, order.PostOnly, order.GoodTillCancel | order.PostOnly},
+		order.Market: {order.UnknownTIF, order.ImmediateOrCancel},
+	}
+	for _, orderType := range triggers {
+		accepted[orderType] = []order.TimeInForce{order.UnknownTIF, order.GoodTillCancel}
+	}
+	unsupported := []order.Type{order.TrailingStop, order.TrailingStopLimit, order.OCO, order.Bracket, order.ConditionalStop, order.Trigger, order.TWAP, order.Chase, order.OptimalLimit, order.MarketMakerProtection, order.LimitMaker, order.IOS, order.Liquidation, order.AnyType}
+	timesInForce := []order.TimeInForce{
+		order.UnknownTIF, order.GoodTillCancel, order.GoodTillDay, order.GoodTillTime, order.GoodTillCrossing, order.FillOrKill, order.ImmediateOrCancel, order.PostOnly, order.StopOrReduce,
+		order.GoodTillCancel | order.PostOnly, order.GoodTillTime | order.PostOnly,
+	}
+	for _, orderType := range slices.Concat([]order.Type{order.Limit, order.Market}, triggers, unsupported) {
+		for _, a := range []asset.Item{asset.Spot, asset.PerpetualContract} {
+			for _, timeInForce := range timesInForce {
+				t.Run(fmt.Sprintf("%s %s %q", a, orderType, timeInForce), func(t *testing.T) {
+					t.Parallel()
+					var exp error
+					spotTrigger := a == asset.Spot && slices.Contains(triggers, orderType)
+					switch {
+					case accepted[orderType] == nil, spotTrigger:
+						exp = order.ErrUnsupportedOrderType
+					case !slices.Contains(accepted[orderType], timeInForce):
+						exp = order.ErrUnsupportedTimeInForce
+					}
+					err := validateOrderType(a, orderType, timeInForce)
+					assert.ErrorIs(t, err, exp, "validateOrderType should return the expected error")
+					if spotTrigger {
+						assert.ErrorIs(t, err, errTriggerOrderPerpetualOnly, "validateOrderType should say that trigger orders are for perpetuals only")
+					}
+				})
+			}
+		}
+	}
 }
 
 func TestValidateOrderParameters(t *testing.T) {
@@ -7420,15 +7647,17 @@ func TestValidateOrderParameters(t *testing.T) {
 		{name: "unsupported time in force", a: asset.Spot, orderType: order.Limit, timeInForce: order.FillOrKill, price: 1, err: order.ErrUnsupportedTimeInForce},
 		{name: "market trigger price", a: asset.Spot, orderType: order.Market, triggerPrice: 2, slippage: 0.5, err: errRiskManagementUnsupported},
 		{name: "zero slippage", a: asset.Spot, orderType: order.Market, err: errSlippageTolerance},
+		{name: "negative slippage", a: asset.Spot, orderType: order.Market, slippage: -0.5, err: errSlippageTolerance},
 		{name: "whole slippage", a: asset.Spot, orderType: order.Market, slippage: 1, err: errSlippageTolerance},
+		{name: "slippage above 1", a: asset.Spot, orderType: order.Market, slippage: 1.5, err: errSlippageTolerance},
 		{name: "NaN slippage", a: asset.Spot, orderType: order.Market, slippage: math.NaN(), err: errSlippageTolerance},
 		{name: "spot trigger", a: asset.Spot, orderType: order.StopMarket, triggerPrice: 1, slippage: 0.5, err: errTriggerOrderPerpetualOnly},
 		{name: "spot take profit limit", a: asset.Spot, orderType: order.TakeProfitLimit, price: 2, triggerPrice: 1, err: errTriggerOrderPerpetualOnly},
 		{name: "NaN trigger price", a: asset.PerpetualContract, orderType: order.StopLimit, price: 1, triggerPrice: math.NaN(), err: errInvalidMarketPrice},
 		{name: "missing trigger price", a: asset.PerpetualContract, orderType: order.StopLimit, price: 1, err: errTriggerPriceRequired},
 		{name: "trigger market without slippage", a: asset.PerpetualContract, orderType: order.Stop, triggerPrice: 1, err: errSlippageTolerance},
-		{name: "unsupported type", a: asset.PerpetualContract, orderType: order.TrailingStop, price: 1, err: order.ErrTypeIsInvalid},
-		{name: "bracket", a: asset.PerpetualContract, orderType: order.Bracket, price: 2, triggerPrice: 1, err: order.ErrTypeIsInvalid},
+		{name: "unsupported type", a: asset.PerpetualContract, orderType: order.TrailingStop, price: 1, err: order.ErrUnsupportedOrderType},
+		{name: "bracket", a: asset.PerpetualContract, orderType: order.Bracket, price: 2, triggerPrice: 1, err: order.ErrUnsupportedOrderType},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -7631,12 +7860,17 @@ func TestRiskManagementChildren(t *testing.T) {
 	require.NoError(t, err, "riskManagementChildren must not error with a slippage tolerance")
 	exp = []riskManagementChild{{settings: takeProfit, takeProfit: true, orderType: order.TakeProfitMarket, slippage: 0.05}}
 	assert.Equal(t, exp, children, "riskManagementChildren should bound a market child by the submission's slippage tolerance")
-	t.Run("a stop loss alone", func(t *testing.T) {
-		t.Parallel()
-		children, err := riskManagementChildren(&order.Submit{Type: order.Limit, Side: order.Buy, Pair: perpetualPair, AssetType: asset.PerpetualContract, Amount: 0.1, Price: 100, RiskManagementModes: order.RiskManagementModes{StopLoss: stopLoss}})
-		require.NoError(t, err, "riskManagementChildren must not error for a stop loss without a take profit")
-		assert.Equal(t, []riskManagementChild{{settings: stopLoss, orderType: order.StopLimit}}, children, "riskManagementChildren should return a stop loss without a take profit")
-	})
+	for name, alone := range map[string]order.RiskManagement{
+		"a stop loss alone":                       stopLoss,
+		"a stop loss alone that triggers below 1": {Enabled: true, TriggerPriceType: order.MarkPrice, Price: 0.005, LimitPrice: 0.0049, OrderType: order.Limit},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			children, err := riskManagementChildren(&order.Submit{Type: order.Limit, Side: order.Buy, Pair: perpetualPair, AssetType: asset.PerpetualContract, Amount: 0.1, Price: 100, RiskManagementModes: order.RiskManagementModes{StopLoss: alone}})
+			require.NoError(t, err, "riskManagementChildren must not error for a stop loss without a take profit")
+			assert.Equal(t, []riskManagementChild{{settings: alone, orderType: order.StopLimit}}, children, "riskManagementChildren should return a stop loss without a take profit")
+		})
+	}
 
 	for _, tc := range []struct {
 		name   string
@@ -7648,7 +7882,7 @@ func TestRiskManagementChildren(t *testing.T) {
 		{name: "position grouping", mutate: func(s *order.Submit) { s.RiskManagementModes.Mode = GroupingPositionTPSL }, err: errRiskManagementUnsupported},
 		{name: "child without a trigger price", mutate: func(s *order.Submit) { s.RiskManagementModes.TakeProfit.Price = 0 }, err: errTriggerPriceRequired},
 		{name: "child on the last price", mutate: func(s *order.Submit) { s.RiskManagementModes.TakeProfit.TriggerPriceType = order.LastPrice }, err: errRiskManagementUnsupported},
-		{name: "stop take profit", mutate: func(s *order.Submit) { s.RiskManagementModes.TakeProfit.OrderType = order.Stop }, err: errRiskManagementUnsupported},
+		{name: "stop take profit", mutate: func(s *order.Submit) { s.RiskManagementModes.TakeProfit.OrderType = order.Stop }, err: order.ErrUnsupportedOrderType},
 		{name: "NaN child limit price", mutate: func(s *order.Submit) { s.RiskManagementModes.TakeProfit.LimitPrice = math.NaN() }, err: errInvalidMarketPrice},
 		{name: "whole child slippage", mutate: func(s *order.Submit) { s.SlippageTolerance = 1 }, err: errSlippageTolerance},
 	} {
@@ -7702,17 +7936,17 @@ func TestRiskManagementOrderType(t *testing.T) {
 		{name: "take profit of limit type", orderType: order.Limit, takeProfit: true, exp: order.TakeProfit},
 		{name: "take profit of take profit type", orderType: order.TakeProfit, takeProfit: true, exp: order.TakeProfit},
 		{name: "take profit of take profit limit type", orderType: order.TakeProfitLimit, takeProfit: true, exp: order.TakeProfit},
-		{name: "take profit of stop type", orderType: order.Stop, takeProfit: true, err: errRiskManagementUnsupported},
-		{name: "take profit of stop limit type", orderType: order.StopLimit, takeProfit: true, err: errRiskManagementUnsupported},
-		{name: "take profit of bracket type", orderType: order.Bracket, takeProfit: true, err: errRiskManagementUnsupported},
+		{name: "take profit of stop type", orderType: order.Stop, takeProfit: true, err: order.ErrUnsupportedOrderType},
+		{name: "take profit of stop limit type", orderType: order.StopLimit, takeProfit: true, err: order.ErrUnsupportedOrderType},
+		{name: "take profit of bracket type", orderType: order.Bracket, takeProfit: true, err: order.ErrUnsupportedOrderType},
 		{name: "stop loss of unknown type", orderType: order.UnknownType, exp: order.StopMarket},
 		{name: "stop loss of market type", orderType: order.Market, exp: order.StopMarket},
 		{name: "stop loss of stop type", orderType: order.Stop, exp: order.StopMarket},
 		{name: "stop loss of stop market type", orderType: order.StopMarket, exp: order.StopMarket},
 		{name: "stop loss of limit type", orderType: order.Limit, exp: order.StopLimit},
 		{name: "stop loss of stop limit type", orderType: order.StopLimit, exp: order.StopLimit},
-		{name: "stop loss of take profit type", orderType: order.TakeProfit, err: errRiskManagementUnsupported},
-		{name: "stop loss of take profit limit type", orderType: order.TakeProfitLimit, err: errRiskManagementUnsupported},
+		{name: "stop loss of take profit type", orderType: order.TakeProfit, err: order.ErrUnsupportedOrderType},
+		{name: "stop loss of take profit limit type", orderType: order.TakeProfitLimit, err: order.ErrUnsupportedOrderType},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -7754,7 +7988,7 @@ func TestConvertOrder(t *testing.T) {
 	assert.Equal(t, exp, result, "convertOrder should convert the order")
 	source.Coin = "MISSING"
 	_, err = ex.convertOrder(t.Context(), &source, "open", time.Time{})
-	assert.ErrorIs(t, err, errPairMappingNotFound, "convertOrder should report an order without a market")
+	assert.ErrorIs(t, err, errCoinMappingNotFound, "convertOrder should report an order without a market")
 }
 
 func TestConvertOrderFromMapping(t *testing.T) {
@@ -7831,7 +8065,7 @@ func TestConvertWebsocketOrder(t *testing.T) {
 	ex.Name = t.Name()
 	update := &WebsocketOrder{Order: testOpenOrder().BasicOrderResponse, Status: "canceled", StatusTimestamp: milli(1791275930650)}
 	_, err := ex.convertWsOrder(update)
-	require.ErrorIs(t, err, errPairMappingNotFound, "convertWsOrder must report an order without a cached market")
+	require.ErrorIs(t, err, errCoinMappingNotFound, "convertWsOrder must report an order without a cached market")
 	ex.setPairMappings(asset.PerpetualContract, []pairMapping{testPerpetualMapping})
 	result, err := ex.convertWsOrder(update)
 	require.NoError(t, err, "convertWsOrder must not error")
@@ -7916,6 +8150,10 @@ func TestSpotTickerPrice(t *testing.T) {
 	assert.Equal(t, exp, result, "spotTickerPrice should use the mid price as the last price")
 	market.MidPrice = 0
 	assert.Equal(t, 10.0, e.spotTickerPrice(spotPair, market).Last, "spotTickerPrice should use the mark price without a mid price")
+	t.Run("a volume unlike the mark price", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, 10.0, e.spotTickerPrice(spotPair, &SpotAssetContext{MarkPrice: 10, DayBaseVolume: 11}).Last, "spotTickerPrice should use the mark price without a mid price")
+	})
 }
 
 func TestParseSide(t *testing.T) {
@@ -8109,6 +8347,7 @@ func TestValidateOrderSize(t *testing.T) {
 		{name: "whole size without decimals", size: 2},
 		{name: "size at its decimals", size: 1.23, decimals: 2},
 		{name: "size at eight decimals", size: 0.00000001, decimals: 8},
+		{name: "the float sum of 1000.1 and 0.2", size: 1000.3000000000001, decimals: 1},
 		{name: "zero size", size: 0, decimals: 2, err: errSizePrecision},
 		{name: "negative size", size: -1, decimals: 2, err: errSizePrecision},
 		{name: "NaN size", size: math.NaN(), decimals: 2, err: errSizePrecision},

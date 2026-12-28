@@ -70,14 +70,22 @@ func (s *SpotMetadataAndAssetContextsResponse) UnmarshalJSON(data []byte) error 
 }
 
 // SpotClearinghouseStateResponse contains an account's spot token balances
-// Unified and portfolio margin accounts also hold their perpetual trading balance here, list zero balances of every
-// collateral token, and report how much of each collateral token is available after maintenance margin
+// Unified and portfolio margin accounts also hold their perpetual trading balance here, and report how much of a
+// collateral token is available after maintenance margin, sometimes for a token that Balances leaves out
+// The portfolio margin fields are undocumented and sent only for portfolio margin accounts
 type SpotClearinghouseStateResponse struct {
 	Balances                         []SpotBalance `json:"balances"`
 	TokenToAvailableAfterMaintenance []TokenAmount `json:"tokenToAvailableAfterMaintenance"`
+	PortfolioMarginEnabled           bool          `json:"portfolioMarginEnabled"`
+	// PortfolioMarginRatio above 0.95 lets Hyperliquid liquidate the account
+	PortfolioMarginRatio types.Number `json:"portfolioMarginRatio"`
+	// TokenToPortfolioBorrowRatio and TokenToPortfolioSupplyRatio hold the share of its borrow and supply caps that the
+	// account uses, by token
+	TokenToPortfolioBorrowRatio []TokenAmount `json:"tokenToPortfolioBorrowRatio"`
+	TokenToPortfolioSupplyRatio []TokenAmount `json:"tokenToPortfolioSupplyRatio"`
 }
 
-// TokenAmount contains an amount of one spot token, by token index
+// TokenAmount contains an amount of one spot token, or a ratio for it, by token index
 type TokenAmount struct {
 	Token  uint64
 	Amount types.Number
@@ -100,6 +108,10 @@ type SpotBalance struct {
 	SpotHold types.Number `json:"spotHold"`
 	// Borrowed is undocumented and sent only for a token a portfolio margin account has borrowed, which Total is net of
 	Borrowed types.Number `json:"borrowed"`
+	// Supplied is undocumented and sent only for a token a portfolio margin account lends, as part of its Total
+	Supplied types.Number `json:"supplied"`
+	// LoanToValue is the share of the token's value that a portfolio margin account can borrow against
+	LoanToValue types.Number `json:"ltv"`
 }
 
 // SpotDeployStateResponse contains a deployer's in-progress spot token deployments and the spot deploy gas auction

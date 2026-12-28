@@ -200,7 +200,8 @@ func (e *Exchange) GetUserStarState(ctx context.Context, user string) (*UserStar
 }
 
 // timeRangeMilli converts an inclusive time range to Unix milliseconds; a zero end time is omitted, which Hyperliquid
-// treats as now
+// treats as now. Only then is the start checked against the local clock, which can be behind the times in Hyperliquid's
+// replies
 func timeRangeMilli(start, end time.Time) (startTime, endTime uint64, err error) {
 	if startTime, err = common.UnixMilliParam(start); err != nil {
 		return 0, 0, err
@@ -209,7 +210,7 @@ func timeRangeMilli(start, end time.Time) (startTime, endTime uint64, err error)
 	if startTime == 0 {
 		return 0, 0, common.ErrDateUnset
 	}
-	if start.After(time.Now()) {
+	if end.IsZero() && start.After(time.Now()) {
 		return 0, 0, common.ErrStartAfterTimeNow
 	}
 	if !end.IsZero() && start.After(end) {
