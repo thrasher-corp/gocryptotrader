@@ -1193,7 +1193,9 @@ func (c *Config) CheckLoggerConfig() error {
 	return log.SetLogPath(logPath)
 }
 
-func (c *Config) checkDatabaseConfig() error {
+// CheckDatabaseConfig checks the database config, makes the folder that a SQLite database needs and sets the global database config.
+// CheckConfig only logs its error, so a program that can't do without the database calls it too
+func (c *Config) CheckDatabaseConfig() error {
 	m.Lock()
 	defer m.Unlock()
 
@@ -1606,7 +1608,7 @@ func (c *Config) CheckConfig() error {
 		log.Errorf(log.ConfigMgr, "Failed to configure logger, some logging features unavailable: %s\n", err)
 	}
 
-	if err := c.checkDatabaseConfig(); err != nil {
+	if err := c.CheckDatabaseConfig(); err != nil {
 		log.Errorf(log.DatabaseMgr, "Failed to configure database: %v", err)
 	}
 

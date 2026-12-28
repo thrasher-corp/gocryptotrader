@@ -375,11 +375,17 @@ func TestTradeUniqueByPairMigration(t *testing.T) { //nolint:paralleltest // goo
 	exec(`INSERT INTO trade (id, exchange_name_id, tid, base, quote, asset, price, amount, side, timestamp) VALUES
 		('a', 'y', '1', 'ETH', 'USD', 'margin', 1.5, 2.25, 'BUY', '2026-01-01T00:00:00Z'),
 		('b', 'x', null, 'BTC', 'USD', 'spot', 1.5, 2.25, 'BUY', '2026-01-02T00:00:00Z'),
-		('c', 'x', '1', 'BTC', 'USD', 'margin', 1.5, 2.25, 'BUY', '2026-01-02T00:00:00Z')`)
+		('c', 'x', '1', 'BTC', 'USD', 'margin', 1.5, 2.25, 'BUY', '2026-01-02T00:00:00Z'),
+		('g', 'x', null, 'ETH', 'USD', 'spot', 1.5, 2.25, 'BUY', '2026-01-02T00:00:00Z'),
+		('h', 'x', null, 'BTC', 'USDT', 'spot', 1.5, 2.25, 'BUY', '2026-01-02T00:00:00Z'),
+		('i', 'x', null, 'BTC', 'USD', 'margin', 1.5, 2.25, 'BUY', '2026-01-02T00:00:00Z'),
+		('j', 'x', null, 'BTC', 'USD', 'spot', 1.75, 2.25, 'BUY', '2026-01-02T00:00:00Z'),
+		('k', 'x', null, 'BTC', 'USD', 'spot', 1.5, 1.25, 'BUY', '2026-01-02T00:00:00Z')`)
 	after := queryStrings(t, db, storedTrades)
-	require.Len(t, after, 6, "up must keep the trades of each exchange and pair apart")
+	require.Len(t, after, 11, "up must keep the trades of each exchange and pair apart")
 
-	kept := append(slices.Clone(before), after[5])
+	// Down keeps d over a and e over b. Rows g to k each differ from e in one value of the earlier key
+	kept := append(slices.Clone(before), after[5:]...)
 	migrate("down-to", previousVersion)
 	assert.Equal(t, kept, queryStrings(t, db, storedTrades), "down should keep the first of the trades that the earlier rules take for one")
 	assert.Equal(t, previousSchema, schema(), "down should restore the earlier table")

@@ -113,9 +113,11 @@ This will create a folder in the `./database/migration` folder that contains `po
 dbmigrate -command "up"
 ```
 
-dbmigrate provides a -migrationdir flag override to tell it what path to look in for migrations
+dbmigrate provides a -migrationdir flag override to tell it what path to look in for migrations, and a -datadir flag override for the data directory, whose `database` folder holds a SQLite database
 
 #### Note: its highly recommended to backup any data before running migrations against a production database especially if you are running SQLite due to alter table limitations
+
+Stop GoCryptoTrader before migrating a SQLite database: a migration can lock it for as long as it runs, and live trades that GoCryptoTrader can't save in the meantime are lost.
 
 ### Adding a new model
 

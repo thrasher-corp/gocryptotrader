@@ -2466,7 +2466,7 @@ func TestCheckDatabaseConfig(t *testing.T) {
 	t.Parallel()
 
 	var c Config
-	if err := c.checkDatabaseConfig(); err != nil {
+	if err := c.CheckDatabaseConfig(); err != nil {
 		t.Error(err)
 	}
 
@@ -2478,13 +2478,13 @@ func TestCheckDatabaseConfig(t *testing.T) {
 
 	c.Database.Enabled = true
 	c.Database.Driver = "mssqlisthebest"
-	if err := c.checkDatabaseConfig(); err == nil {
+	if err := c.CheckDatabaseConfig(); err == nil {
 		t.Error("unexpected result")
 	}
 
 	c.Database.Driver = database.DBSQLite3
 	c.Database.Enabled = true
-	if err := c.checkDatabaseConfig(); err != nil {
+	if err := c.CheckDatabaseConfig(); err != nil {
 		t.Error(err)
 	}
 }
