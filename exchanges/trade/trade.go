@@ -240,7 +240,7 @@ func ConvertTradesToCandles(interval kline.Interval, trades ...Data) (*kline.Ite
 		Interval: interval,
 	}
 	for k, v := range groupedData {
-		candles.Candles = append(candles.Candles, classifyOHLCV(time.Unix(k, 0), v...))
+		candles.Candles = append(candles.Candles, classifyOHLCV(time.Unix(0, k), v...))
 	}
 	candles.SortCandlesByTimestamp(false)
 
@@ -259,8 +259,10 @@ func groupTradesToInterval(interval kline.Interval, times ...Data) map[int64][]D
 	return groupedData
 }
 
+// getNearestInterval returns the interval's opening in Unix nanoseconds, as whole seconds would merge every
+// sub-second interval of a second into one
 func getNearestInterval(t time.Time, interval kline.Interval) int64 {
-	return t.Truncate(interval.Duration()).Unix()
+	return t.Truncate(interval.Duration()).UnixNano()
 }
 
 func classifyOHLCV(t time.Time, datas ...Data) (c kline.Candle) {
