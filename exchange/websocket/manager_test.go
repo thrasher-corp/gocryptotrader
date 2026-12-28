@@ -32,8 +32,8 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/protocol"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
+	"github.com/thrasher-corp/gocryptotrader/internal/testing/logtest"
 	mockws "github.com/thrasher-corp/gocryptotrader/internal/testing/websocket"
-	"github.com/thrasher-corp/gocryptotrader/log"
 )
 
 const (
@@ -2165,36 +2165,62 @@ func TestDial(t *testing.T) {
 
 func TestSetProxyAddress(t *testing.T) {
 	// Not parallel: the log hook and log config are process-wide; cleanup removes the hook and disables logging.
-	var mu sync.Mutex
-	var lines []string
-	t.Cleanup(func() {
-		log.SetCustomLogHook(nil)
-		assert.NoError(t, log.SetGlobalLogConfig(&log.Config{}), "SetGlobalLogConfig should not error")
-	})
-	require.NoError(t, log.SetGlobalLogConfig(log.GenDefaultSettings()), "SetGlobalLogConfig must not error")
-	log.SetCustomLogHook(func(_, _ string, a ...any) bool {
-		mu.Lock()
-		lines = append(lines, fmt.Sprint(a...))
-		mu.Unlock()
-		return true
-	})
-
+	conns := []*connection{{}, {}, {}}
 	ws := NewManager()
-	ws.exchangeName = "proxied"
-	err := ws.SetProxyAddress(t.Context(), "http://user:pass/word@localhost:1337")
-	require.ErrorIs(t, err, errInvalidProxyAddress, "SetProxyAddress must refuse an invalid URL")
-	assert.EqualError(t, err, "proxied websocket: "+errInvalidProxyAddress.Error(), "the error should say what an address needs")
-
-	const address = "http://user:password@localhost:1337"
-	require.NoError(t, ws.SetProxyAddress(t.Context(), address), "SetProxyAddress must not error")
-	assert.Equal(t, address, ws.GetProxyAddress(), "the whole address should be used")
-	mu.Lock()
-	assert.Contains(t, lines, "proxied websocket: setting websocket proxy: http://localhost:1337", "the log should name the proxy's origin")
-	mu.Unlock()
-
-	err = ws.SetProxyAddress(t.Context(), address)
-	require.ErrorIs(t, err, errSameProxyAddress, "SetProxyAddress must refuse the address in use")
-	assert.EqualError(t, err, "proxied websocket: "+errSameProxyAddress.Error()+" 'http://localhost:1337'", "the error should name the proxy's origin")
+	ws.exchangeName, ws.Conn, ws.AuthConn = "proxied", conns[0], conns[1]
+	ws.connectionManager = []*websocket{{connections: []Connection{conns[2]}}}
+	const (
+		set     = "proxied websocket: setting websocket proxy: http://localhost:1337"
+		same    = "proxied websocket: cannot set proxy address to the same address 'http://localhost:1337'"
+		invalid = "proxied websocket: cannot set proxy address: it must be a URL with special characters in its user and password escaped"
+	)
+	var inUse string
+	for _, tc := range []struct {
+		address string
+		logged  string // empty for an address that must be refused
+	}{
+		{address: "", logged: "proxied websocket: removing websocket proxy"},
+		{address: "http://user:pass/word@localhost:1337"},
+		{address: "http://user:password@localhost:1337", logged: set},
+		{address: "http://user:pass@word@localhost:1337", logged: set},
+		{address: "http://localhost:1337/", logged: set},
+		{address: "http://localhost:1337#fragment", logged: set},
+		{address: "http://user:pass%2Fword@localhost:1337/a%40b?c=%40#d%40e", logged: set},
+		{address: ":invalid"},
+		{address: "localhost"},
+		{address: "localhost:1337"},
+		{address: "//localhost:1337"},
+		{address: "http://localhost:1337 "},
+		{address: "http://user:pass/word@localhost:1337"},
+		{address: "http://user:1234/word@localhost:1337"},
+		{address: "http://user:1234?word@localhost:1337"},
+		{address: "http://user:1234#word@localhost:1337"},
+		{address: "http://user:password@localhost:1337/a@b"},
+	} {
+		t.Run(fmt.Sprintf("address %q", tc.address), func(t *testing.T) {
+			logged := logtest.Capture(t)
+			var lines []logtest.Line
+			err := ws.SetProxyAddress(t.Context(), tc.address)
+			if tc.logged == "" {
+				require.ErrorIs(t, err, errInvalidProxyAddress, "SetProxyAddress must refuse an invalid URL")
+				assert.EqualError(t, err, invalid, "the error should say what an address needs")
+			} else {
+				require.NoError(t, err, "SetProxyAddress must accept the address")
+				lines = []logtest.Line{{Header: "[DEBUG]", SubLogger: "EXCHANGE", Message: tc.logged}}
+				inUse = tc.address
+			}
+			if inUse != "" {
+				err = ws.SetProxyAddress(t.Context(), inUse)
+				require.ErrorIs(t, err, errSameProxyAddress, "SetProxyAddress must refuse the address in use")
+				assert.EqualError(t, err, same, "the error should name the proxy's origin")
+			}
+			assert.Equal(t, lines, logged(), "only an accepted address should be logged, by its origin")
+			assert.Equal(t, inUse, ws.GetProxyAddress(), "the manager should keep the whole address in use")
+			for _, conn := range conns {
+				assert.Equal(t, inUse, conn.ProxyURL, "each connection should use the whole address")
+			}
+		})
+	}
 }
 
 // TestSendMessage logic test

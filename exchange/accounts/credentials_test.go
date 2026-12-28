@@ -125,13 +125,20 @@ func TestGetInternal(t *testing.T) {
 
 func TestString(t *testing.T) {
 	t.Parallel()
-	creds := Credentials{}
-	assert.Equal(t, "Key:[...] SubAccount:[] ClientID:[]", creds.String(), "String should describe unset credentials")
-
-	creds.Key = "12345678910111234"
-	creds.SubAccount = "sub"
-	creds.ClientID = "client"
-	assert.Equal(t, "Key:[1234567891011123...] SubAccount:[sub] ClientID:[REDACTED]", creds.String(), "String should only show that a client ID is set")
+	for _, tc := range []struct {
+		name  string
+		creds Credentials
+		exp   string
+	}{
+		{name: "unset", exp: "Key:[...] SubAccount:[] ClientID:[]"},
+		{name: "no client ID", creds: Credentials{Key: "12345678910111234", SubAccount: "sub"}, exp: "Key:[1234567891011123...] SubAccount:[sub] ClientID:[]"},
+		{name: "client ID", creds: Credentials{Key: "12345678910111234", SubAccount: "sub", ClientID: "client"}, exp: "Key:[1234567891011123...] SubAccount:[sub] ClientID:[REDACTED]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.exp, tc.creds.String(), "String should only show whether a client ID is set")
+		})
+	}
 }
 
 func TestCredentialsEqual(t *testing.T) {

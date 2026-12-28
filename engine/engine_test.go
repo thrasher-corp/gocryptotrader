@@ -25,7 +25,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 	"github.com/thrasher-corp/gocryptotrader/internal/testing/livetest"
-	"github.com/thrasher-corp/gocryptotrader/log"
+	"github.com/thrasher-corp/gocryptotrader/internal/testing/logtest"
 	"github.com/thrasher-corp/gocryptotrader/portfolio/withdraw"
 )
 
@@ -727,26 +727,23 @@ func TestSettingsPrint(t *testing.T) {
 	s = &Settings{}
 	s.PrintLoadedSettings()
 
-	var mu sync.Mutex
-	var lines []string
-	t.Cleanup(func() {
-		log.SetCustomLogHook(nil)
-		assert.NoError(t, log.SetGlobalLogConfig(&log.Config{}), "SetGlobalLogConfig should not error")
-	})
-	require.NoError(t, log.SetGlobalLogConfig(log.GenDefaultSettings()), "SetGlobalLogConfig must not error")
-	log.SetCustomLogHook(func(_, _ string, a ...any) bool {
-		if line := fmt.Sprintln(a...); strings.Contains(line, "HTTP Proxy:") {
-			mu.Lock()
-			lines = append(lines, line)
-			mu.Unlock()
-		}
-		return true
-	})
-	s.HTTPProxy = "http://user:password@localhost:1337"
-	s.PrintLoadedSettings()
-	mu.Lock()
-	defer mu.Unlock()
-	assert.Equal(t, []string{"\t HTTP Proxy: http://localhost:1337\n", "\t Global HTTP Proxy: Undefined\n"}, lines, "a proxy setting should be printed as its origin")
+	for _, tc := range []struct{ name, proxy, globalProxy, exp, globalExp string }{
+		{name: "exchange proxy", proxy: "http://user:password@localhost:1337", exp: "http://localhost:1337", globalExp: "Undefined"},
+		{name: "global proxy", globalProxy: "http://user:password@localhost:1337", exp: "Undefined", globalExp: "http://localhost:1337"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logged := logtest.Capture(t)
+			s.HTTPProxy, s.GlobalHTTPProxy = tc.proxy, tc.globalProxy
+			s.PrintLoadedSettings()
+			var lines []string
+			for _, line := range logged() {
+				if strings.Contains(line.Message, "HTTP Proxy:") {
+					lines = append(lines, line.Message)
+				}
+			}
+			assert.Equal(t, []string{"\tHTTP Proxy:" + tc.exp, "\tGlobal HTTP Proxy:" + tc.globalExp}, lines, "a proxy setting should be printed as its origin")
+		})
+	}
 }
 
 var unsupportedDefaultConfigExchanges = []string{

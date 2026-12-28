@@ -1137,15 +1137,16 @@ func (m *Manager) SetProxyAddress(ctx context.Context, proxyAddr string) error {
 	m.m.Lock()
 	defer m.m.Unlock()
 	if proxyAddr != "" {
-		if _, err := url.ParseRequestURI(proxyAddr); err != nil {
+		origin := common.URLOrigin(proxyAddr)
+		if origin == common.InvalidURL {
 			return fmt.Errorf("%v websocket: %w", m.exchangeName, errInvalidProxyAddress)
 		}
 
 		if m.proxyAddr == proxyAddr {
-			return fmt.Errorf("%v websocket: %w '%v'", m.exchangeName, errSameProxyAddress, common.URLOrigin(m.proxyAddr))
+			return fmt.Errorf("%v websocket: %w '%v'", m.exchangeName, errSameProxyAddress, origin)
 		}
 
-		log.Debugf(log.ExchangeSys, "%s websocket: setting websocket proxy: %s", m.exchangeName, common.URLOrigin(proxyAddr))
+		log.Debugf(log.ExchangeSys, "%s websocket: setting websocket proxy: %s", m.exchangeName, origin)
 	} else {
 		log.Debugf(log.ExchangeSys, "%s websocket: removing websocket proxy", m.exchangeName)
 	}

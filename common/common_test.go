@@ -21,7 +21,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common/file"
-	"github.com/thrasher-corp/gocryptotrader/log"
+	"github.com/thrasher-corp/gocryptotrader/internal/testing/logtest"
+	"github.com/thrasher-corp/gocryptotrader/internal/testing/standin"
 )
 
 func TestSendHTTPRequest(t *testing.T) {
@@ -99,15 +100,15 @@ func TestSendHTTPRequest(t *testing.T) {
 	})
 
 	t.Run("errors hold a URL's origin", func(t *testing.T) {
-		require.NoError(t, SetHTTPClient(&http.Client{Transport: failingTransport{}}), "SetHTTPClient must not error")
+		require.NoError(t, SetHTTPClient(standin.Client(standin.HostReplies(nil))), "SetHTTPClient must not error")
 		for _, tc := range []struct {
 			name    string
 			address string
 			exp     string
 		}{
-			{name: "path", address: "https://api.example.com/bot123456:mock-token/getMe", exp: `Get "https://api.example.com": mock transport error`},
-			{name: "query", address: "https://example.com/api/rtm.start?token=mock-token", exp: `Get "https://example.com": mock transport error`},
-			{name: "user information", address: "https://user:mock-token@example.com:8443/api", exp: `Get "https://example.com:8443": mock transport error`},
+			{name: "path", address: "https://api.example.com/bot123456:mock-token/getMe", exp: `Get "https://api.example.com": no stand-in reply for host "api.example.com"`},
+			{name: "query", address: "https://example.com/api/rtm.start?token=mock-token", exp: `Get "https://example.com": no stand-in reply for host "example.com"`},
+			{name: "user information", address: "https://user:mock-token@example.com:8443/api", exp: `Get "https://example.com:8443": no stand-in reply for host "example.com:8443"`},
 			{name: "invalid address", address: "https://example.com/bot123456:mock-token\x7f/getMe", exp: `parse "invalid URL": net/url: invalid control character in URL`},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -123,27 +124,18 @@ func TestSendHTTPRequest(t *testing.T) {
 			assert.NoError(t, err, "Write should not error")
 		}))
 		require.NoError(t, SetHTTPClient(srv.Client()), "SetHTTPClient must not error")
-		var lines []string
-		t.Cleanup(func() {
-			log.SetCustomLogHook(nil)
-			assert.NoError(t, log.SetGlobalLogConfig(&log.Config{}), "SetGlobalLogConfig should not error")
-		})
-		require.NoError(t, log.SetGlobalLogConfig(log.GenDefaultSettings()), "SetGlobalLogConfig must not error")
-		log.SetCustomLogHook(func(_, _ string, a ...any) bool {
-			lines = append(lines, fmt.Sprint(a...))
-			return true
-		})
+		logged := logtest.Capture(t)
 		_, err := SendHTTPRequest(t.Context(), http.MethodPost, srv.URL+"/bot123456:mock-token?token=mock-token",
 			map[string]string{"Authorization": "Bearer mock-token", "Content-Type": "application/x-www-form-urlencoded"},
 			strings.NewReader("user=mock-user&password=mock-password"), true)
 		require.NoError(t, err, "SendHTTPRequest must not error")
-		assert.Equal(t, []string{
-			"Request type: POST",
-			"Request host: " + srv.URL,
-			"Request headers: [Authorization Content-Type]",
-			"HTTP status: 200 OK, Code: 200",
-			"Raw response: mock reply",
-		}, lines, "each logged line should be correct")
+		assert.Equal(t, []logtest.Line{
+			{Header: "[DEBUG]", SubLogger: "LOG", Message: "Request type: POST"},
+			{Header: "[DEBUG]", SubLogger: "LOG", Message: "Request host: " + srv.URL},
+			{Header: "[DEBUG]", SubLogger: "LOG", Message: "Request headers: [Authorization Content-Type]"},
+			{Header: "[DEBUG]", SubLogger: "LOG", Message: "HTTP status: 200 OK, Code: 200"},
+			{Header: "[DEBUG]", SubLogger: "LOG", Message: "Raw response: mock reply"},
+		}, logged(), "each logged line should be correct")
 	})
 
 	mu.Lock()
@@ -153,13 +145,6 @@ func TestSendHTTPRequest(t *testing.T) {
 	assert.Equal(t, http.MethodGet, requests[1].method, "the second request should be a GET")
 	assert.Equal(t, http.MethodDelete, requests[2].method, "the third request should be a DELETE")
 	assert.Equal(t, "GCTbot/1337.69 (+http://www.lol.com/)", requests[2].userAgent, "the request after SetHTTPUserAgent should carry its user agent")
-}
-
-// failingTransport fails every request
-type failingTransport struct{}
-
-func (failingTransport) RoundTrip(*http.Request) (*http.Response, error) {
-	return nil, errors.New("mock transport error")
 }
 
 func TestURLErrorWithOrigin(t *testing.T) {
@@ -180,13 +165,24 @@ func TestURLOrigin(t *testing.T) {
 		{address: "", exp: ""},
 		{address: "http://localhost:1337", exp: "http://localhost:1337"},
 		{address: "http://user:password@localhost:1337", exp: "http://localhost:1337"},
+		{address: "http://user:pass@word@localhost:1337", exp: "http://localhost:1337"},
 		{address: "socks5://user@[::1]:1080", exp: "socks5://[::1]:1080"},
 		{address: "wss://example.com/ws/key?listenKey=key#fragment", exp: "wss://example.com"},
 		{address: "http://user:pass/word@localhost:1337", exp: "invalid URL"},
+		{address: "http://localhost:1337/a%40b?c=%40#d%40e", exp: "http://localhost:1337"},
+		{address: "http://user:1234/word@localhost:1337", exp: "invalid URL"},
+		{address: "http://user:1234?word@localhost:1337", exp: "invalid URL"},
+		{address: "http://user:1234?@localhost:1337", exp: "invalid URL"},
+		{address: "http://user:1234#word@localhost:1337", exp: "invalid URL"},
+		{address: "http://user:1234/part?word@localhost:1337", exp: "invalid URL"},
+		{address: "http://user:1234?part#word@localhost:1337", exp: "invalid URL"},
+		{address: "http://user:password@localhost:1337/a@b", exp: "invalid URL"},
 		{address: "user:password@localhost:1337", exp: "invalid URL"},
 		{address: "localhost", exp: "invalid URL"},
+		{address: "localhost:1337", exp: "invalid URL"},
+		{address: "//localhost:1337", exp: "invalid URL"},
 	} {
-		t.Run(tc.address, func(t *testing.T) {
+		t.Run(fmt.Sprintf("address %q", tc.address), func(t *testing.T) {
 			t.Parallel()
 			assert.Equal(t, tc.exp, URLOrigin(tc.address), "URLOrigin should return the scheme and host alone")
 		})

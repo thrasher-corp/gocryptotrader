@@ -323,15 +323,19 @@ func urlErrorWithOrigin(err error) error {
 	return &url.Error{Op: urlErr.Op, URL: URLOrigin(urlErr.URL), Err: urlErr.Err}
 }
 
+// InvalidURL is what URLOrigin returns for an address whose origin it cannot tell
+const InvalidURL = "invalid URL"
+
 // URLOrigin returns the scheme and host of a URL, for logs, errors and replies that must not carry the credentials its
-// other parts can hold. It returns "invalid URL" for an address without a scheme and host, and nothing for an empty one.
+// other parts can hold, and nothing for an empty address. It returns InvalidURL for one without a scheme and host, or
+// with an unescaped @ after its host, as an unescaped /, ? or # in a user or password ends the host early.
 func URLOrigin(address string) string {
 	if address == "" {
 		return ""
 	}
 	u, err := url.Parse(address)
-	if err != nil || u.Scheme == "" || u.Host == "" {
-		return "invalid URL"
+	if err != nil || u.Scheme == "" || u.Host == "" || strings.Contains(u.EscapedPath()+u.RawQuery+u.EscapedFragment(), "@") {
+		return InvalidURL
 	}
 	return u.Scheme + "://" + u.Host
 }

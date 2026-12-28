@@ -6895,9 +6895,13 @@ func TestWebsocketSetProxy(t *testing.T) {
 	t.Run("proxy with a user", func(t *testing.T) {
 		t.Parallel()
 		s, name := newWebsocketTestServer(t, true)
-		resp, err := s.WebsocketSetProxy(t.Context(), &gctrpc.WebsocketSetProxyRequest{Exchange: name, Proxy: "http://user:password@localhost:1337"})
+		const address = "http://user:password@localhost:1337"
+		resp, err := s.WebsocketSetProxy(t.Context(), &gctrpc.WebsocketSetProxyRequest{Exchange: name, Proxy: address})
 		require.NoError(t, err, "WebsocketSetProxy must not error")
 		assert.Equal(t, "new proxy has been set [http://localhost:1337] for "+name+" websocket connection", resp.Data, "response should name the proxy's origin")
+		exch, err := s.GetExchangeByName(name)
+		require.NoError(t, err, "GetExchangeByName must not error")
+		assert.Equal(t, address, exch.GetBase().Websocket.GetProxyAddress(), "the whole address should be used")
 	})
 
 	t.Run("websocket unsupported", func(t *testing.T) {
@@ -6929,9 +6933,13 @@ func TestWebsocketSetURL(t *testing.T) {
 	t.Run("URL with a query", func(t *testing.T) {
 		t.Parallel()
 		s, name := newWebsocketTestServer(t, true)
-		resp, err := s.WebsocketSetURL(t.Context(), &gctrpc.WebsocketSetURLRequest{Exchange: name, Url: "wss://localhost:1337/ws?listenKey=key"})
+		const address = "wss://localhost:1337/ws?listenKey=key"
+		resp, err := s.WebsocketSetURL(t.Context(), &gctrpc.WebsocketSetURLRequest{Exchange: name, Url: address})
 		require.NoError(t, err, "WebsocketSetURL must not error")
 		assert.Equal(t, "new URL has been set [wss://localhost:1337/ws] for "+name+" websocket connection", resp.Data, "response should describe the URL without its query")
+		exch, err := s.GetExchangeByName(name)
+		require.NoError(t, err, "GetExchangeByName must not error")
+		assert.Equal(t, address, exch.GetBase().Websocket.GetWebsocketURL(), "the whole URL should be used")
 	})
 
 	t.Run("websocket supported", func(t *testing.T) {
