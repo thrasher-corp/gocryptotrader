@@ -318,12 +318,17 @@ func (e *Exchange) FetchTradablePairs(ctx context.Context, a asset.Item) (curren
 // futures is disabled
 func (e *Exchange) UpdateTradablePairs(ctx context.Context) error {
 	for _, a := range e.GetAssetTypes(false) {
-		fetchCtx := ctx
+		fetchCtx, cancel := ctx, context.CancelFunc(func() {})
 		if e.CurrencyPairs.IsAssetEnabled(a) != nil {
-			// Not retried, so that an API which doesn't answer holds up the enabled assets for one request, not four
+			// Not retried, so that an API which doesn't answer holds up the enabled assets for one request, not four, and
+			// for no more than half of what is left of the caller's own limit
 			fetchCtx = request.WithRetryNotAllowed(ctx)
+			if deadline, ok := ctx.Deadline(); ok {
+				fetchCtx, cancel = context.WithTimeout(fetchCtx, time.Until(deadline)/2)
+			}
 		}
 		pairs, err := e.FetchTradablePairs(fetchCtx, a)
+		cancel()
 		if err == nil {
 			err = e.UpdatePairs(pairs, a, false)
 		}

@@ -285,6 +285,7 @@ var marketDataLimitRequestCases = []struct {
 	want  url.Values
 }{
 	{name: "a limit", limit: 10, want: url.Values{"symbol": {"BTCUSDT"}, "limit": {"10"}}},
+	{name: "a limit of 1", limit: 1, want: url.Values{"symbol": {"BTCUSDT"}, "limit": {"1"}}},
 	{name: "no limit", want: url.Values{"symbol": {"BTCUSDT"}}},
 	{name: "a limit at or above 2^63", limit: math.MaxUint64, want: url.Values{"symbol": {"BTCUSDT"}, "limit": {"18446744073709551615"}}},
 }
@@ -443,6 +444,7 @@ func TestGetAggregatedTrades(t *testing.T) {
 				want: url.Values{"symbol": {"BTCUSDT"}, "startTime": {"1793491200123"}, "endTime": {"1793577600456"}, "limit": {"1000"}},
 			},
 			{name: "the symbol alone", want: url.Values{"symbol": {"BTCUSDT"}}},
+			{name: "a limit of 1", limit: 1, want: url.Values{"symbol": {"BTCUSDT"}, "limit": {"1"}}},
 			{name: "a limit at or above 2^63", limit: math.MaxUint64, want: url.Values{"symbol": {"BTCUSDT"}, "limit": {"18446744073709551615"}}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -636,6 +638,11 @@ func TestGetCandlestick(t *testing.T) {
 				name: "an end without a start",
 				req:  &CandlestickRequest{Symbol: currency.NewBTCUSDT(), Interval: "5m", EndTime: requestFieldsEnd},
 				want: url.Values{"symbol": {"BTCUSDT"}, "interval": {"5m"}, "endTime": {"1793577600456"}},
+			},
+			{
+				name: "a limit of 1",
+				req:  &CandlestickRequest{Symbol: currency.NewBTCUSDT(), Interval: "5m", Limit: 1},
+				want: url.Values{"symbol": {"BTCUSDT"}, "interval": {"5m"}, "limit": {"1"}},
 			},
 			{
 				name: "a limit at or above 2^63",
@@ -873,6 +880,14 @@ func TestGetSymbolsPriceTicker(t *testing.T) {
 			assert.Equal(t, exp, result, "GetSymbolsPriceTicker should decode the recorded tickers")
 		})
 	}
+	// The recorded replies are the same with and without the filter, so only the request shows that it is sent
+	t.Run("a symbol is sent", func(t *testing.T) {
+		t.Parallel()
+		marketDataTestSentRequest(t, `[]`, func(ex *Exchange) error {
+			_, err := ex.GetSymbolsPriceTicker(t.Context(), []string{"BTCUSDT"})
+			return err
+		}, "/api/v3/ticker/price", url.Values{"symbols": {"BTCUSDT"}})
+	})
 }
 
 func TestGetSymbolOrderbookTicker(t *testing.T) {

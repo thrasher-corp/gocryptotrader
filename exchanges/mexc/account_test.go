@@ -131,6 +131,13 @@ func TestAPIKeyInfoUnmarshalJSON(t *testing.T) {
 			assert.ErrorIs(t, err, strconv.ErrSyntax, "an unreadable creation time should be refused")
 			assert.ErrorContains(t, err, "createTime", "the refusal should name the creation time")
 		})
+		t.Run("incomplete timestamp", func(t *testing.T) {
+			t.Parallel()
+			err := json.Unmarshal([]byte(`{"createTime":"2026-09-14T18:53"}`), new(APIKeyInfo))
+			var parseErr *time.ParseError
+			assert.ErrorAs(t, err, &parseErr, "an incomplete timestamp should be refused")
+			assert.ErrorContains(t, err, "createTime", "the refusal should name the creation time")
+		})
 	})
 
 	// Decodes the remaining validity of a key that never expires, which the venue documents as -999, whether it is

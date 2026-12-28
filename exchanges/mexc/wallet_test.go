@@ -134,6 +134,11 @@ func TestWithdrawCapital(t *testing.T) {
 				want: url.Values{"amount": {"0.12345678"}, "coin": {"USDT"}, "address": {"a1"}},
 			},
 			{
+				name: "a remark without an order ID",
+				req:  &WithdrawCapitalRequest{Amount: 0.12345678, Coin: currency.USDT, Address: "a1", Remark: "r1"},
+				want: url.Values{"amount": {"0.12345678"}, "coin": {"USDT"}, "address": {"a1"}, "remark": {"r1"}},
+			},
+			{
 				name: "a memo without a network",
 				req:  &WithdrawCapitalRequest{Amount: 0.12345678, Coin: currency.USDT, Address: "a1", Memo: "m1"},
 				want: url.Values{"amount": {"0.12345678"}, "coin": {"USDT"}, "address": {"a1"}, "memo": {"m1"}},
@@ -251,6 +256,7 @@ func TestGetFundDepositHistory(t *testing.T) {
 				req:  &FundDepositHistoryRequest{EndTime: requestFieldsEnd},
 				want: url.Values{"endTime": {"1793577600456"}},
 			},
+			{name: "a limit alone", req: &FundDepositHistoryRequest{Limit: 1}, want: url.Values{"limit": {"1"}}},
 			{
 				name: "a limit at or above 2^63",
 				req:  &FundDepositHistoryRequest{Limit: math.MaxUint64},
@@ -345,6 +351,7 @@ func TestGetWithdrawalHistory(t *testing.T) {
 				req:  &WithdrawalHistoryRequest{EndTime: requestFieldsEnd},
 				want: url.Values{"endTime": {"1793577600456"}},
 			},
+			{name: "a limit alone", req: &WithdrawalHistoryRequest{Limit: 1}, want: url.Values{"limit": {"1"}}},
 			{
 				name: "a limit at or above 2^63",
 				req:  &WithdrawalHistoryRequest{Limit: math.MaxUint64},
@@ -527,6 +534,8 @@ func TestGetWithdrawalAddress(t *testing.T) {
 			want        url.Values
 		}{
 			{name: "every field", coin: currency.USDT, page: 2, limit: 20, want: url.Values{"coin": {"USDT"}, "page": {"2"}, "limit": {"20"}}},
+			{name: "a page alone", page: 1, want: url.Values{"page": {"1"}}},
+			{name: "a limit alone", limit: 1, want: url.Values{"limit": {"1"}}},
 			{name: "no field", want: url.Values{}},
 			{name: "a page and a limit at or above 2^63", page: math.MaxUint64, limit: math.MaxUint64, want: url.Values{"page": {"18446744073709551615"}, "limit": {"18446744073709551615"}}},
 		} {
@@ -728,6 +737,11 @@ func TestGetUniversalTransferHistory(t *testing.T) {
 				name: "futures to OTC",
 				req:  &UniversalTransferHistoryRequest{FromAccountType: TransferAccountFutures, ToAccountType: TransferAccountOTC},
 				want: url.Values{"fromAccountType": {"FUTURES"}, "toAccountType": {"OTC"}},
+			},
+			{
+				name: "a size alone",
+				req:  &UniversalTransferHistoryRequest{FromAccountType: TransferAccountSpot, ToAccountType: TransferAccountFutures, Size: 1},
+				want: url.Values{"fromAccountType": {"SPOT"}, "toAccountType": {"FUTURES"}, "size": {"1"}},
 			},
 			{
 				name: "a page and a size at or above 2^63",
@@ -939,8 +953,8 @@ func TestDustConvert(t *testing.T) {
 			mu.Unlock()
 			_, _ = w.Write([]byte(`{"successList":[],"failedList":[],"totalConvert":"0","convertFee":"0"}`))
 		}))
-		fifteen := make([]currency.Code, dustConvertMaxAssets)
-		codes := make([]string, dustConvertMaxAssets)
+		fifteen := make([]currency.Code, 15)
+		codes := make([]string, 15)
 		for i := range fifteen {
 			codes[i] = "C" + strconv.Itoa(i)
 			fifteen[i] = currency.NewCode(codes[i])
@@ -968,7 +982,7 @@ func TestDustConvert(t *testing.T) {
 	}{
 		{"no asset", []currency.Code{}, currency.ErrCurrencyCodeEmpty},
 		{"an empty asset", []currency.Code{currency.EMPTYCODE, currency.ETH}, currency.ErrCurrencyCodeEmpty},
-		{"a 16th asset", make([]currency.Code, dustConvertMaxAssets+1), errTooManyDustAssets},
+		{"a 16th asset", make([]currency.Code, 16), errTooManyDustAssets},
 	} {
 		t.Run(tc.name+" is refused", func(t *testing.T) {
 			t.Parallel()
@@ -1023,6 +1037,7 @@ func TestDustLog(t *testing.T) {
 				want: url.Values{"startTime": {"1793491200123"}, "endTime": {"1793577600456"}, "page": {"2"}, "limit": {"20"}},
 			},
 			{name: "the limit alone", limit: 20, want: url.Values{"limit": {"20"}}},
+			{name: "the first page of one record", page: 1, limit: 1, want: url.Values{"page": {"1"}, "limit": {"1"}}},
 			{name: "a start without an end", start: requestFieldsStart, limit: 20, want: url.Values{"startTime": {"1793491200123"}, "limit": {"20"}}},
 			{name: "an end without a start", end: requestFieldsEnd, limit: 20, want: url.Values{"endTime": {"1793577600456"}, "limit": {"20"}}},
 			{
@@ -1256,6 +1271,8 @@ func TestGetInternalTransferHistory(t *testing.T) {
 				req:  &InternalTransferHistoryRequest{EndTime: requestFieldsEnd},
 				want: url.Values{"endTime": {"1793577600456"}},
 			},
+			{name: "a page alone", req: &InternalTransferHistoryRequest{Page: 1}, want: url.Values{"page": {"1"}}},
+			{name: "a limit alone", req: &InternalTransferHistoryRequest{Limit: 1}, want: url.Values{"limit": {"1"}}},
 			{
 				name: "a page and a limit at or above 2^63",
 				req:  &InternalTransferHistoryRequest{Page: math.MaxUint64, Limit: math.MaxUint64},

@@ -92,6 +92,7 @@ func TestGetBrokerAccountSubAccountList(t *testing.T) {
 		}{
 			{name: "every field", subAccount: "my-subaccount-name", page: 10, limit: 100, want: url.Values{"subAccount": {"my-subaccount-name"}, "page": {"10"}, "limit": {"100"}}},
 			{name: "no field", want: url.Values{}},
+			{name: "a limit alone", limit: 1, want: url.Values{"limit": {"1"}}},
 			{
 				name: "a page and limit beyond the largest int64",
 				page: math.MaxUint64, limit: 1 << 63,
@@ -486,6 +487,7 @@ var subAccountDepositRequestCases = []struct {
 		req:  SubAccountDepositHistoryRequest{EndTime: requestFieldsEnd},
 		want: url.Values{"endTime": {"1793577600456"}},
 	},
+	{name: "a limit alone", req: SubAccountDepositHistoryRequest{Limit: 1}, want: url.Values{"limit": {"1"}}},
 	{
 		name: "a limit and page beyond the largest int64",
 		req:  SubAccountDepositHistoryRequest{Limit: 1 << 63, Page: math.MaxUint64},
@@ -733,6 +735,11 @@ func TestGetBrokerUniversalTransferHistory(t *testing.T) {
 				name: "an end without a start",
 				req:  &BrokerUniversalTransferHistoryRequest{FromAccountType: asset.Spot, ToAccountType: asset.Futures, EndTime: requestFieldsEnd},
 				want: url.Values{"fromAccountType": {"SPOT"}, "toAccountType": {"FUTURES"}, "endTime": {"1793577600456"}},
+			},
+			{
+				name: "a destination account and a limit",
+				req:  &BrokerUniversalTransferHistoryRequest{FromAccountType: asset.Spot, ToAccountType: asset.Futures, ToAccount: "sub2", Limit: 1},
+				want: url.Values{"fromAccountType": {"SPOT"}, "toAccountType": {"FUTURES"}, "toAccount": {"sub2"}, "limit": {"1"}},
 			},
 			{
 				name: "a page and limit beyond the largest int64",

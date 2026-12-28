@@ -161,10 +161,10 @@ func TestGetFuturesAssetTransferRecords(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetFuturesAssetTransferRecords(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetFuturesAssetTransferRecords must refuse a nil request")
-	_, err = e.GetFuturesAssetTransferRecords(t.Context(), &FuturesTransferRecordsRequest{PageSize: futuresDefaultPageSizeLimit + 1})
-	require.ErrorIs(t, err, errInvalidLimit, "GetFuturesAssetTransferRecords must refuse a page size over 100")
-	_, err = e.GetFuturesAssetTransferRecords(t.Context(), &FuturesTransferRecordsRequest{PageSize: math.MaxUint64})
-	require.ErrorIs(t, err, errInvalidLimit, "GetFuturesAssetTransferRecords must refuse a page size above 2^63")
+	testPageSizeRefused(t, 100, func(ctx context.Context, ex *Exchange, size uint64) error {
+		_, err := ex.GetFuturesAssetTransferRecords(ctx, &FuturesTransferRecordsRequest{PageSize: size})
+		return err
+	})
 
 	t.Run("a page number above 2^63 sent exactly", func(t *testing.T) {
 		t.Parallel()
@@ -186,6 +186,8 @@ func TestGetFuturesAssetTransferRecords(t *testing.T) {
 	}{
 		"a state alone": {&FuturesTransferRecordsRequest{State: "SUCCESS"}, "page_num=1&state=SUCCESS"},
 		"a type alone":  {&FuturesTransferRecordsRequest{Type: "OUT"}, "page_num=1&type=OUT"},
+		"a full page":   {&FuturesTransferRecordsRequest{PageSize: futuresDefaultPageSizeLimit}, "page_num=1&page_size=100"},
+		"lower case":    {&FuturesTransferRecordsRequest{Currency: currency.BTC.Lower()}, "currency=BTC&page_num=1"},
 	} {
 		testFuturesRequest(t, name, &futuresRoute{method: http.MethodGet, path: "private/account/transfer_record", query: tc.query, data: `{"resultList":[]}`}, func(ctx context.Context, ex *Exchange) error {
 			_, err := ex.GetFuturesAssetTransferRecords(ctx, tc.req)
@@ -405,8 +407,10 @@ func TestGetFuturesFeeDeductionDetails(t *testing.T) {
 	require.ErrorIs(t, err, errTooManyOrders, "GetFuturesFeeDeductionDetails must refuse more than 20 deals")
 	_, err = e.GetFuturesFeeDeductionDetails(t.Context(), &FuturesFeeDeductionDetailsRequest{Symbol: futuresTradablePair, StartTime: start, EndTime: start.Add(futuresHistoryWindow + time.Hour)})
 	require.ErrorIs(t, err, errHistoryWindowTooWide, "GetFuturesFeeDeductionDetails must refuse a window wider than 90 days")
-	_, err = e.GetFuturesFeeDeductionDetails(t.Context(), &FuturesFeeDeductionDetailsRequest{Symbol: futuresTradablePair, PageSize: math.MaxUint64})
-	require.ErrorIs(t, err, errInvalidLimit, "GetFuturesFeeDeductionDetails must refuse a page size above 2^63")
+	testPageSizeRefused(t, 100, func(ctx context.Context, ex *Exchange, size uint64) error {
+		_, err := ex.GetFuturesFeeDeductionDetails(ctx, &FuturesFeeDeductionDetailsRequest{Symbol: futuresTradablePair, PageSize: size})
+		return err
+	})
 	testTimeOutOfRangeRefused(t, func(ctx context.Context, ex *Exchange, start, end time.Time) error {
 		_, err := ex.GetFuturesFeeDeductionDetails(ctx, &FuturesFeeDeductionDetailsRequest{Symbol: futuresTradablePair, StartTime: start, EndTime: end})
 		return err
@@ -456,6 +460,10 @@ func TestGetFuturesFeeDeductionDetails(t *testing.T) {
 	}
 	assert.Equal(t, exp, result, "GetFuturesFeeDeductionDetails should decode every deal")
 
+	testFuturesRequest(t, "a full page", &futuresRoute{method: http.MethodGet, path: "private/order/fee_details", query: "page_num=1&page_size=100&symbol=BTC_USDT", data: "[]"}, func(ctx context.Context, ex *Exchange) error {
+		_, err := ex.GetFuturesFeeDeductionDetails(ctx, &FuturesFeeDeductionDetailsRequest{Symbol: futuresTradablePair, PageSize: futuresDefaultPageSizeLimit})
+		return err
+	})
 	testFuturesRequest(t, "one deal", &futuresRoute{method: http.MethodGet, path: "private/order/fee_details", query: "ids=54236193&page_num=1&symbol=BTC_USDT", data: "[]"}, func(ctx context.Context, ex *Exchange) error {
 		_, err := ex.GetFuturesFeeDeductionDetails(ctx, &FuturesFeeDeductionDetailsRequest{Symbol: futuresTradablePair, DealIDs: []string{"54236193"}})
 		return err
@@ -543,6 +551,13 @@ func TestFuturesPositionsParams(t *testing.T) {
 			assert.ErrorIsf(t, err, tc.err, "futuresPositionsParams should refuse %s", name)
 		})
 	}
+
+	t.Run("a full page", func(t *testing.T) {
+		t.Parallel()
+		params, err := futuresPositionsParams(&FuturesPositionsRequest{PageSize: futuresDefaultPageSizeLimit})
+		require.NoError(t, err, "futuresPositionsParams must not error")
+		assert.Equal(t, "page_num=1&page_size=100", params.Encode(), "the page size should be sent")
+	})
 
 	t.Run("a page number above 2^63 sent exactly", func(t *testing.T) {
 		t.Parallel()
@@ -715,8 +730,19 @@ func TestFuturesPositionResponseOpeningPrice(t *testing.T) {
 
 func TestFuturesPositionResponseUnrealisedPNL(t *testing.T) {
 	t.Parallel()
-	assert.Equal(t, 1.5, (&FuturesPositionResponse{UnrealisedPNL: 1.5, PushedUnrealisedPNL: 2}).unrealisedPNL(), "a REST reply's unrealised PNL should be preferred")
-	assert.Equal(t, 2.0, (&FuturesPositionResponse{PushedUnrealisedPNL: 2}).unrealisedPNL(), "a push's unrealised PNL should be read without a REST one")
+	for name, tc := range map[string]struct {
+		position *FuturesPositionResponse
+		exp      float64
+	}{
+		"a REST reply's profit":     {&FuturesPositionResponse{UnrealisedPNL: 1.5, PushedUnrealisedPNL: 2}, 1.5},
+		"a REST reply's loss":       {&FuturesPositionResponse{UnrealisedPNL: -1.5, PushedUnrealisedPNL: 2}, -1.5},
+		"a push without a REST one": {&FuturesPositionResponse{PushedUnrealisedPNL: 2}, 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.exp, tc.position.unrealisedPNL(), "a REST reply's unrealised PNL should be preferred to a push's")
+		})
+	}
 }
 
 func TestGetFuturesFundingFees(t *testing.T) {
@@ -809,6 +835,10 @@ func TestGetFuturesFundingFees(t *testing.T) {
 func TestGetFuturesRiskLimits(t *testing.T) {
 	t.Parallel()
 	testReplyNames(t, `{"limitBySys":true}`, FuturesRiskLimitResponse{LimitBySystem: true})
+	testFuturesRequest(t, "every contract", &futuresRoute{method: http.MethodGet, path: "private/account/risk_limit", data: `{}`}, func(ctx context.Context, ex *Exchange) error {
+		_, err := ex.GetFuturesRiskLimits(ctx, currency.EMPTYPAIR)
+		return err
+	})
 	ex := testExchangeFor(t, futuresHandler(t, futuresRoute{
 		method: http.MethodGet,
 		path:   "private/account/risk_limit",
@@ -875,6 +905,10 @@ func TestGetFuturesFeeDetails(t *testing.T) {
 		{TieredExcludeContractID: true},
 		{TieredExcludeZeroFee: true},
 		{IsMaxLeverage: true},
+	})
+	testFuturesRequest(t, "every contract", &futuresRoute{method: http.MethodGet, path: "private/account/tiered_fee_rate/v2", data: `{}`}, func(ctx context.Context, ex *Exchange) error {
+		_, err := ex.GetFuturesFeeDetails(ctx, currency.EMPTYPAIR)
+		return err
 	})
 	t.Run("a leverage fee schedule", func(t *testing.T) {
 		t.Parallel()
@@ -1000,6 +1034,9 @@ func TestSetFuturesAutoAddMargin(t *testing.T) {
 		// The account holds no position of the example's ID, checked above, so there is no setting to change
 		require.NoError(t, answeredOnMerits(ex.SetFuturesAutoAddMargin(t.Context(), futuresExamplePositionID, true)), "SetFuturesAutoAddMargin must be answered on its merits")
 	})
+	testFuturesRequest(t, "a position ID of 1", &futuresRoute{
+		method: http.MethodPost, path: "private/position/change_auto_add_im", body: `{"positionId":1,"isEnabled":true}`,
+	}, func(ctx context.Context, ex *Exchange) error { return ex.SetFuturesAutoAddMargin(ctx, 1, true) })
 	for _, enabled := range []bool{true, false} {
 		t.Run(strconv.FormatBool(enabled), func(t *testing.T) {
 			t.Parallel()
@@ -1118,15 +1155,13 @@ func TestGetFuturesSubAccountLeverage(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			ex, requests := newRefusingTestExchange(t)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			if tc.cancelled {
 				cancel()
 			}
-			_, err := ex.GetFuturesSubAccountLeverage(ctx, tc.subAccount, tc.symbol)
+			_, err := newUnsentTestExchange(t).GetFuturesSubAccountLeverage(ctx, tc.subAccount, tc.symbol)
 			assert.ErrorIs(t, err, tc.err, "GetFuturesSubAccountLeverage should return why the call was not sent")
-			assert.Zero(t, requests.Load(), "nothing should be sent")
 		})
 	}
 
@@ -1149,11 +1184,14 @@ func TestGetFuturesSubAccountLeverage(t *testing.T) {
 	}{
 		{name: "a reply naming another sub-account is refused", data: `[{"subAccount":"Mexc_Sub_02","symbol":"ETH_USDT","positionType":1,"leverage":2}]`, err: errSubAccountReplyMismatch},
 		{name: "a reply naming another contract is refused", data: `[{"subAccount":"Mexc_Sub_01","symbol":"BTC_USDT","positionType":1,"leverage":2}]`, err: errSubAccountReplyMismatch},
+		{name: "a first side naming another sub-account is refused", data: `[{"subAccount":"Mexc_Sub_02","symbol":"ETH_USDT","positionType":1,"leverage":2},{"subAccount":"Mexc_Sub_01","symbol":"ETH_USDT","positionType":2,"leverage":3}]`, err: errSubAccountReplyMismatch},
+		{name: "a first side naming another contract is refused", data: `[{"subAccount":"Mexc_Sub_01","symbol":"BTC_USDT","positionType":1,"leverage":2},{"subAccount":"Mexc_Sub_01","symbol":"ETH_USDT","positionType":2,"leverage":3}]`, err: errSubAccountReplyMismatch},
 		{name: "a second side naming another sub-account is refused", data: `[{"subAccount":"Mexc_Sub_01","symbol":"ETH_USDT","positionType":1,"leverage":2},{"subAccount":"Mexc_Sub_02","symbol":"ETH_USDT","positionType":2,"leverage":3}]`, err: errSubAccountReplyMismatch},
 		{name: "a second side naming another contract is refused", data: `[{"subAccount":"Mexc_Sub_01","symbol":"ETH_USDT","positionType":1,"leverage":2},{"subAccount":"Mexc_Sub_01","symbol":"BTC_USDT","positionType":2,"leverage":3}]`, err: errSubAccountReplyMismatch},
 		{name: "a reply naming another contract without a sub-account is refused", data: `[{"symbol":"BTC_USDT","positionType":1,"leverage":2}]`, err: errSubAccountReplyMismatch},
 		{name: "a reply naming another sub-account without a contract is refused", data: `[{"subAccount":"Mexc_Sub_02","positionType":1,"leverage":2}]`, err: errSubAccountReplyMismatch},
 		{name: "a null side is passed over and a later side naming another sub-account refused", data: `[null,{"subAccount":"Mexc_Sub_02","symbol":"ETH_USDT","positionType":1,"leverage":2}]`, err: errSubAccountReplyMismatch},
+		{name: "a side naming another sub-account and contract is refused before a null one", data: `[{"subAccount":"Mexc_Sub_02","symbol":"BTC_USDT","positionType":1,"leverage":2},null]`, err: errSubAccountReplyMismatch},
 		{name: "a third side naming another contract is refused", data: `[{"subAccount":"Mexc_Sub_01","symbol":"ETH_USDT","positionType":1,"leverage":2},null,{"subAccount":"Mexc_Sub_01","symbol":"BTC_USDT","positionType":2,"leverage":3}]`, err: errSubAccountReplyMismatch},
 		{
 			name: "a null side before a matching one is accepted",
@@ -1286,13 +1324,13 @@ func TestChangeFuturesLeverage(t *testing.T) {
 		"a position change without a leverage":           {&FuturesChangeLeverageRequest{PositionID: 1}, errInvalidLeverage},
 		"a position side change without a symbol":        {&FuturesChangeLeverageRequest{Leverage: 2, OpenType: FuturesOpenTypeIsolated, PositionType: FuturesPositionTypeLong}, currency.ErrSymbolStringEmpty},
 		"a position side change without an open type":    {&FuturesChangeLeverageRequest{Leverage: 2, Symbol: "BTC_USDT", PositionType: FuturesPositionTypeLong}, errInvalidOpenType},
+		"a position side change of open type 3":          {&FuturesChangeLeverageRequest{Leverage: 2, Symbol: "BTC_USDT", OpenType: 3, PositionType: FuturesPositionTypeLong}, errInvalidOpenType},
 		"a position side change without a position type": {&FuturesChangeLeverageRequest{Leverage: 2, Symbol: "BTC_USDT", OpenType: FuturesOpenTypeCross}, errInvalidPositionType},
+		"a position side change of position type 3":      {&FuturesChangeLeverageRequest{Leverage: 2, Symbol: "BTC_USDT", OpenType: FuturesOpenTypeCross, PositionType: 3}, errInvalidPositionType},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			ex, requests := newRefusingTestExchange(t)
-			assert.ErrorIsf(t, ex.ChangeFuturesLeverage(t.Context(), tc.req), tc.err, "ChangeFuturesLeverage should refuse %s", name)
-			assert.Zero(t, requests.Load(), "nothing should be sent")
+			assert.ErrorIsf(t, newUnsentTestExchange(t).ChangeFuturesLeverage(t.Context(), tc.req), tc.err, "ChangeFuturesLeverage should refuse %s", name)
 		})
 	}
 
@@ -1352,15 +1390,13 @@ func TestGetFuturesSubAccountPositionMode(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			ex, requests := newRefusingTestExchange(t)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			if tc.cancelled {
 				cancel()
 			}
-			_, err := ex.GetFuturesSubAccountPositionMode(ctx, tc.subAccount)
+			_, err := newUnsentTestExchange(t).GetFuturesSubAccountPositionMode(ctx, tc.subAccount)
 			assert.ErrorIs(t, err, tc.err, "GetFuturesSubAccountPositionMode should return why the call was not sent")
-			assert.Zero(t, requests.Load(), "nothing should be sent")
 		})
 	}
 
@@ -1507,6 +1543,10 @@ func TestGetFuturesSelfTradePreventionGroups(t *testing.T) {
 			assert.NotEmptyf(t, group.BlackList, "group %s should hold its members", group.GroupName)
 			assert.Falsef(t, group.CreateTime.Time().After(time.Now()), "group %s should not be made in the future", group.GroupName)
 		}
+	})
+	testFuturesRequest(t, "every group", &futuresRoute{method: http.MethodGet, path: "private/market_maker/self_trade/blacklist", data: `[]`}, func(ctx context.Context, ex *Exchange) error {
+		_, err := ex.GetFuturesSelfTradePreventionGroups(ctx, "")
+		return err
 	})
 	ex := testExchangeFor(t, futuresHandler(t, futuresRoute{
 		method: http.MethodGet,

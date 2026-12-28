@@ -268,6 +268,14 @@ func TestWebsocketIntervalString(t *testing.T) {
 
 func TestGetSubscriptionTemplate(t *testing.T) {
 	t.Parallel()
+	t.Run("no subscription takes the spot template", func(t *testing.T) {
+		t.Parallel()
+		spot, err := new(Exchange).GetSubscriptionTemplate(&subscription.Subscription{Asset: asset.Spot})
+		require.NoError(t, err, "GetSubscriptionTemplate must not error for spot")
+		tmpl, err := new(Exchange).GetSubscriptionTemplate(nil)
+		require.NoError(t, err, "GetSubscriptionTemplate must not error without a subscription")
+		assert.Equal(t, spot.Root.String(), tmpl.Root.String(), "the spot template should be returned")
+	})
 	t.Run("all-symbols mini tickers take no symbol", func(t *testing.T) {
 		t.Parallel()
 		subs, err := subscription.List{{Enabled: true, Asset: asset.Spot, Channel: channelMiniTickersV3}}.ExpandTemplates(newSpotWebsocketTestExchange(t))
@@ -963,6 +971,28 @@ func TestUnsubscribe(t *testing.T) {
 	assert.Equal(t, []string{"UNSUBSCRIPTION", "UNSUBSCRIPTION"}, conn.methods, "each channel should be unsubscribed")
 	assert.Equal(t, []string{subs[0].QualifiedChannel, subs[1].QualifiedChannel}, conn.sent, "each channel should be named in its own request")
 	assert.Empty(t, ex.Websocket.GetSubscriptions(), "the unsubscribed channels should be removed")
+
+	for _, tc := range []struct {
+		name, channel, qualified string
+		filter                   any
+	}{
+		{"public", channelKlineV3, "spot@public.kline.v3.api.pb@BTCUSDT@Min5", asset.Spot},
+		{"private", subscription.MyAccountChannel, "spot@private.account.v3.api.pb", privateConnection},
+	} {
+		t.Run("by the manager on the "+tc.name+" connection", func(t *testing.T) {
+			t.Parallel()
+			ex := newSpotWebsocketTestExchange(t)
+			managed, err := ex.Websocket.CreateTestConnection(tc.filter)
+			require.NoError(t, err, "CreateTestConnection must not error")
+			conn := &subscriptionTestConn{Connection: managed, replies: map[string]string{tc.qualified: `{"id":0,"code":0,"msg":"` + tc.qualified + `"}`}}
+			require.NoError(t, ex.Websocket.TrackTestConnection(tc.filter, conn), "TrackTestConnection must not error")
+			sub := &subscription.Subscription{Asset: asset.Spot, Channel: tc.channel, QualifiedChannel: tc.qualified}
+			require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, sub), "AddSuccessfulSubscriptions must not error")
+			require.NoError(t, ex.Websocket.UnsubscribeChannels(t.Context(), conn, subscription.List{sub}), "the manager must use spot's unsubscriber")
+			assert.Equal(t, []string{"UNSUBSCRIPTION"}, conn.methods, "the channel should be unsubscribed once")
+			assert.Equal(t, []string{tc.qualified}, conn.sent, "the channel should be named in the request")
+		})
+	}
 }
 
 // spotPrivateRows returns n subscriptions to the private spot channels in turn, each naming a pair of its own
@@ -1067,6 +1097,10 @@ func TestGeneratePrivateSubscriptions(t *testing.T) { //nolint:tparallel // Othe
 			subs:     subscription.List{{Enabled: true, Asset: asset.Spot, Channel: subscription.MyOrdersChannel, Pairs: coinPairs(1)}},
 			channels: []string{channelPrivateOrdersAPI},
 			want:     subscription.List{{Enabled: true, Asset: asset.Spot, Channel: subscription.MyOrdersChannel, Pairs: coinPairs(1)}},
+		},
+		{
+			name: "an unflagged private channel while unauthenticated",
+			subs: subscription.List{{Enabled: true, Asset: asset.Spot, Channel: subscription.MyOrdersChannel}},
 		},
 		{
 			name: "venue channel names kept as first configured", authenticated: true,
@@ -1764,6 +1798,19 @@ func TestGenerateSubscriptions(t *testing.T) {
 		subs, err := ex.generateSubscriptions(nil)
 		require.NoError(t, err, "generateSubscriptions must not error")
 		assert.Empty(t, subs, "an empty configured list should expand to no subscriptions, not the hardcoded defaults")
+	})
+
+	t.Run("every failure is reported without a filter", func(t *testing.T) {
+		t.Parallel()
+		ex := newSpotWebsocketTestExchange(t)
+		ex.Features.Subscriptions = subscription.List{
+			{Enabled: true, Asset: asset.Spot, Channel: subscription.CandlesChannel, Interval: kline.TenMin},
+			{Enabled: true, Asset: asset.Spot, Channel: channelMiniTickersV3},
+		}
+		subs, err := ex.generateSubscriptions(nil)
+		require.ErrorIs(t, err, websocket.ErrSubscriptionPartial, "generateSubscriptions must report a subscription left out")
+		assert.ErrorIs(t, err, kline.ErrUnsupportedInterval, "generateSubscriptions should report why it was left out")
+		assert.Len(t, subs, 1, "the other subscription should be returned")
 	})
 
 	// Puts the private channels on the connection that takes the listen key and the public ones on the connections

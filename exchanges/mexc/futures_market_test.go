@@ -1810,10 +1810,14 @@ func TestGetFuturesInsuranceFundBalanceHistory(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetFuturesInsuranceFundBalanceHistory(t.Context(), currency.EMPTYPAIR, nil)
 	require.ErrorIs(t, err, currency.ErrSymbolStringEmpty, "GetFuturesInsuranceFundBalanceHistory must refuse an empty pair")
-	_, err = e.GetFuturesInsuranceFundBalanceHistory(t.Context(), futuresTradablePair, &FuturesPageRequest{PageSize: futuresDefaultPageSizeLimit + 1})
-	require.ErrorIs(t, err, errInvalidLimit, "GetFuturesInsuranceFundBalanceHistory must refuse a page size over 100")
-	_, err = e.GetFuturesInsuranceFundBalanceHistory(t.Context(), futuresTradablePair, &FuturesPageRequest{PageSize: math.MaxUint64})
-	require.ErrorIs(t, err, errInvalidLimit, "GetFuturesInsuranceFundBalanceHistory must refuse a page size above 2^63")
+	testPageSizeRefused(t, 100, func(ctx context.Context, ex *Exchange, size uint64) error {
+		_, err := ex.GetFuturesInsuranceFundBalanceHistory(ctx, futuresTradablePair, &FuturesPageRequest{PageSize: size})
+		return err
+	})
+	testFuturesRequest(t, "a full page", &futuresRoute{method: http.MethodGet, path: "contract/risk_reverse/history", query: "page_num=1&page_size=100&symbol=BTC_USDT", data: `{"resultList":[]}`}, func(ctx context.Context, ex *Exchange) error {
+		_, err := ex.GetFuturesInsuranceFundBalanceHistory(ctx, futuresTradablePair, &FuturesPageRequest{PageSize: futuresDefaultPageSizeLimit})
+		return err
+	})
 
 	result, err := e.GetFuturesInsuranceFundBalanceHistory(t.Context(), futuresTradablePair, &FuturesPageRequest{PageNumber: 1, PageSize: 2})
 	require.NoError(t, err, "GetFuturesInsuranceFundBalanceHistory must not error")
@@ -1862,10 +1866,10 @@ func TestGetFuturesFundingRateHistory(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetFuturesFundingRateHistory(t.Context(), currency.EMPTYPAIR, nil)
 	require.ErrorIs(t, err, currency.ErrSymbolStringEmpty, "GetFuturesFundingRateHistory must refuse an empty pair")
-	_, err = e.GetFuturesFundingRateHistory(t.Context(), futuresTradablePair, &FuturesPageRequest{PageSize: futuresFundingRateHistoryPageSizeLimit + 1})
-	require.ErrorIs(t, err, errInvalidLimit, "GetFuturesFundingRateHistory must refuse a page size over 1000")
-	_, err = e.GetFuturesFundingRateHistory(t.Context(), futuresTradablePair, &FuturesPageRequest{PageSize: math.MaxUint64})
-	require.ErrorIs(t, err, errInvalidLimit, "GetFuturesFundingRateHistory must refuse a page size above 2^63")
+	testPageSizeRefused(t, 1000, func(ctx context.Context, ex *Exchange, size uint64) error {
+		_, err := ex.GetFuturesFundingRateHistory(ctx, futuresTradablePair, &FuturesPageRequest{PageSize: size})
+		return err
+	})
 
 	result, err := e.GetFuturesFundingRateHistory(t.Context(), futuresTradablePair, &FuturesPageRequest{PageNumber: 1, PageSize: 2})
 	require.NoError(t, err, "GetFuturesFundingRateHistory must not error")

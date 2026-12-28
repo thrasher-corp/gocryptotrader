@@ -107,6 +107,7 @@ func TestGetAnnouncements(t *testing.T) {
 		}{
 			{name: "0 sends no limit", want: url.Values{}},
 			{name: "5, the smallest, is sent", limit: 5, want: url.Values{"limit": {"5"}}},
+			{name: "6, one above a multiple of 5, is refused", limit: 6, err: errInvalidPaginationLimit},
 			{name: "7, not a multiple of 5, is refused", limit: 7, err: errInvalidPaginationLimit},
 			{name: "100, the largest, is sent", limit: 100, want: url.Values{"limit": {"100"}}},
 			{name: "105, above 100, is refused", limit: 105, err: errInvalidPaginationLimit},

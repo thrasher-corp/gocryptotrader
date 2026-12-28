@@ -44,9 +44,11 @@ func TestValidateFuturesOrder(t *testing.T) {
 		"no type":              {func(o *FuturesOrderRequest) { o.Type = 0 }, order.ErrUnsupportedOrderType},
 		"unknown type":         {func(o *FuturesOrderRequest) { o.Type = 7 }, order.ErrUnsupportedOrderType},
 		"no open type":         {func(o *FuturesOrderRequest) { o.OpenType = 0 }, errInvalidOpenType},
+		"unknown open type":    {func(o *FuturesOrderRequest) { o.OpenType = 3 }, errInvalidOpenType},
 		"no volume":            {func(o *FuturesOrderRequest) { o.Volume = 0 }, limits.ErrAmountBelowMin},
 		"negative volume":      {func(o *FuturesOrderRequest) { o.Volume = -1 }, limits.ErrAmountBelowMin},
 		"unpriced limit":       {func(o *FuturesOrderRequest) { o.Price = 0 }, limits.ErrPriceBelowMin},
+		"unpriced FOK limit":   {func(o *FuturesOrderRequest) { o.Type, o.Price = FuturesOrderTypeFillOrKill, 0 }, limits.ErrPriceBelowMin},
 		"negative limit price": {func(o *FuturesOrderRequest) { o.Price = -1 }, limits.ErrPriceBelowMin},
 		"short no leverage":    {func(o *FuturesOrderRequest) { o.Side, o.Leverage = FuturesSideOpenShort, 0 }, errInvalidLeverage},
 		"isolated no leverage": {func(o *FuturesOrderRequest) { o.Leverage = 0 }, errInvalidLeverage},
@@ -283,20 +285,21 @@ func TestPlaceFuturesBatchOrders(t *testing.T) {
 
 	_, err := e.PlaceFuturesBatchOrders(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrEmptyParams, "PlaceFuturesBatchOrders must refuse an empty batch")
+	market := FuturesOrderRequest{Symbol: "BTC_USDT", Volume: 1, Side: FuturesSideOpenShort, Type: FuturesOrderTypeMarket, OpenType: FuturesOpenTypeCross}
 	for name, tc := range map[string]struct {
 		orders []FuturesOrderRequest
 		err    error
 	}{
 		"more than 50 orders":              {make([]FuturesOrderRequest, futuresBatchLimit+1), errTooManyOrders},
 		"an order without a side":          {[]FuturesOrderRequest{{Symbol: "BTC_USDT"}}, errInvalidOrderSide},
+		"a second order without a side":    {[]FuturesOrderRequest{market, {Symbol: "BTC_USDT"}, market}, errInvalidOrderSide},
+		"a 50th order without a side":      {append(slices.Repeat([]FuturesOrderRequest{market}, futuresBatchLimit-1), FuturesOrderRequest{Symbol: "BTC_USDT"}), errInvalidOrderSide},
 		"an order of an unknown side type": {[]FuturesOrderRequest{{Symbol: "BTC_USDT", Volume: 1, Side: FuturesSideOpenShort, SideType: "short", Type: FuturesOrderTypeMarket, OpenType: FuturesOpenTypeCross}}, errInvalidSideType},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			ex, requests := newRefusingTestExchange(t)
-			_, err := ex.PlaceFuturesBatchOrders(t.Context(), tc.orders)
+			_, err := newUnsentTestExchange(t).PlaceFuturesBatchOrders(t.Context(), tc.orders)
 			assert.ErrorIsf(t, err, tc.err, "a batch of %s should be refused", name)
-			assert.Zero(t, requests.Load(), "nothing should be sent")
 		})
 	}
 
@@ -367,6 +370,10 @@ func TestChaseFuturesOrder(t *testing.T) {
 
 	_, err := e.ChaseFuturesOrder(t.Context(), 0)
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "ChaseFuturesOrder must refuse a request without an order ID")
+	testFuturesRequest(t, "an order ID of 1", &futuresRoute{method: http.MethodPost, path: "private/order/chase_limit_order", body: `{"orderId":1}`}, func(ctx context.Context, ex *Exchange) error {
+		_, err := ex.ChaseFuturesOrder(ctx, 1)
+		return err
+	})
 
 	for _, tc := range []struct {
 		name, data string
@@ -465,8 +472,13 @@ func TestCancelFuturesOrders(t *testing.T) {
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "CancelFuturesOrders must refuse a request without order IDs")
 	_, err = e.CancelFuturesOrders(t.Context(), make([]uint64, futuresBatchLimit+1))
 	require.ErrorIs(t, err, errTooManyOrders, "CancelFuturesOrders must refuse more than 50 orders")
-	_, err = e.CancelFuturesOrders(t.Context(), []uint64{1, 0})
-	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "CancelFuturesOrders must refuse an order ID of 0")
+	for name, ids := range map[string][]uint64{"first": {0, 1}, "last": {1, 0}} {
+		t.Run("an order ID of 0 "+name, func(t *testing.T) {
+			t.Parallel()
+			_, err := newUnsentTestExchange(t).CancelFuturesOrders(t.Context(), ids)
+			assert.ErrorIs(t, err, order.ErrOrderIDNotSet, "CancelFuturesOrders should refuse an order ID of 0")
+		})
+	}
 
 	ex := testExchangeFor(t, futuresHandler(t, futuresRoute{
 		method: http.MethodPost,
@@ -490,7 +502,20 @@ func TestValidateExternalOrders(t *testing.T) {
 	require.ErrorIs(t, validateExternalOrders(make([]FuturesExternalOrderRequest, futuresBatchLimit+1)), errTooManyOrders, "validateExternalOrders must refuse more than 50 orders")
 	require.ErrorIs(t, validateExternalOrders([]FuturesExternalOrderRequest{{ExternalOrderID: "gct-1"}}), currency.ErrSymbolStringEmpty, "validateExternalOrders must refuse an order without a symbol")
 	require.ErrorIs(t, validateExternalOrders([]FuturesExternalOrderRequest{{Symbol: "BTC_USDT"}}), errExternalOrderIDRequired, "validateExternalOrders must refuse an order without an external ID")
-	require.NoError(t, validateExternalOrders([]FuturesExternalOrderRequest{{Symbol: "BTC_USDT", ExternalOrderID: "gct-1"}}), "a named order must be valid")
+	named := FuturesExternalOrderRequest{Symbol: "BTC_USDT", ExternalOrderID: "gct-1"}
+	require.NoError(t, validateExternalOrders([]FuturesExternalOrderRequest{named}), "a named order must be valid")
+	for name, tc := range map[string]struct {
+		orders []FuturesExternalOrderRequest
+		err    error
+	}{
+		"a second order without a symbol":     {[]FuturesExternalOrderRequest{named, {ExternalOrderID: "gct-2"}, named}, currency.ErrSymbolStringEmpty},
+		"a 50th order without an external ID": {append(slices.Repeat([]FuturesExternalOrderRequest{named}, futuresBatchLimit-1), FuturesExternalOrderRequest{Symbol: "BTC_USDT"}), errExternalOrderIDRequired},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			assert.ErrorIs(t, validateExternalOrders(tc.orders), tc.err, "validateExternalOrders should refuse the orders")
+		})
+	}
 }
 
 func TestCancelFuturesOrdersByExternalID(t *testing.T) {
@@ -769,6 +794,11 @@ func TestGetFuturesOrderByExternalID(t *testing.T) {
 	_, err = e.GetFuturesOrderByExternalID(t.Context(), futuresTradablePair, "")
 	require.ErrorIs(t, err, errExternalOrderIDRequired, "GetFuturesOrderByExternalID must refuse an empty external ID")
 
+	testFuturesRequest(t, "an external ID to escape", &futuresRoute{method: http.MethodGet, path: "private/order/external/BTC_USDT/gct?1# x", data: futuresFilledOrderReply}, func(ctx context.Context, ex *Exchange) error {
+		_, err := ex.GetFuturesOrderByExternalID(ctx, futuresTradablePair, "gct?1# x")
+		return err
+	})
+
 	ex := testExchangeFor(t, futuresHandler(t, futuresRoute{
 		method: http.MethodGet,
 		path:   "private/order/external/BTC_USDT/gct-1",
@@ -891,6 +921,15 @@ func TestGetFuturesOrdersByID(t *testing.T) {
 	require.ErrorIs(t, err, errTooManyOrders, "GetFuturesOrdersByID must refuse more than 50 order IDs")
 	_, err = e.GetFuturesOrdersByID(t.Context(), []string{"1", "x"})
 	require.ErrorIs(t, err, errInvalidFuturesID, "GetFuturesOrdersByID must refuse an order ID that is not a number")
+	t.Run("a first order ID that is not a number", func(t *testing.T) {
+		t.Parallel()
+		_, err := newUnsentTestExchange(t).GetFuturesOrdersByID(t.Context(), []string{"x", "1"})
+		assert.ErrorIs(t, err, errInvalidFuturesID, "GetFuturesOrdersByID should refuse the order IDs")
+	})
+	testFuturesRequest(t, "one order", &futuresRoute{method: http.MethodGet, path: "private/order/batch_query", query: "order_ids=739106551624717312", data: "[]"}, func(ctx context.Context, ex *Exchange) error {
+		_, err := ex.GetFuturesOrdersByID(ctx, []string{"739106551624717312"})
+		return err
+	})
 
 	ex := testExchangeFor(t, futuresHandler(t, futuresRoute{
 		method: http.MethodGet,
@@ -994,10 +1033,10 @@ func TestGetFuturesOrdersByExternalID(t *testing.T) {
 
 func TestGetFuturesOpenOrders(t *testing.T) {
 	t.Parallel()
-	_, err := e.GetFuturesOpenOrders(t.Context(), &FuturesPageRequest{PageSize: futuresDefaultPageSizeLimit + 1})
-	require.ErrorIs(t, err, errInvalidLimit, "GetFuturesOpenOrders must refuse a page size over 100")
-	_, err = e.GetFuturesOpenOrders(t.Context(), &FuturesPageRequest{PageSize: math.MaxUint64})
-	require.ErrorIs(t, err, errInvalidLimit, "GetFuturesOpenOrders must refuse a page size above 2^63")
+	testPageSizeRefused(t, 100, func(ctx context.Context, ex *Exchange, size uint64) error {
+		_, err := ex.GetFuturesOpenOrders(ctx, &FuturesPageRequest{PageSize: size})
+		return err
+	})
 
 	t.Run("a page number above 2^63 sent exactly", func(t *testing.T) {
 		t.Parallel()
@@ -1059,8 +1098,10 @@ func TestGetFuturesOrderHistory(t *testing.T) {
 	require.ErrorIs(t, err, errOrderStatesRequired, "GetFuturesOrderHistory must refuse a request without order states")
 	_, err = e.GetFuturesOrderHistory(t.Context(), &FuturesOrderHistoryRequest{Symbol: futuresTradablePair, States: []uint8{FuturesOrderStateFilled}, StartTime: start, EndTime: start.Add(futuresHistoryWindow + time.Second)})
 	require.ErrorIs(t, err, errHistoryWindowTooWide, "GetFuturesOrderHistory must refuse a window wider than 90 days")
-	_, err = e.GetFuturesOrderHistory(t.Context(), &FuturesOrderHistoryRequest{Symbol: futuresTradablePair, States: []uint8{FuturesOrderStateFilled}, PageSize: math.MaxUint64})
-	require.ErrorIs(t, err, errInvalidLimit, "GetFuturesOrderHistory must refuse a page size above 2^63")
+	testPageSizeRefused(t, 100, func(ctx context.Context, ex *Exchange, size uint64) error {
+		_, err := ex.GetFuturesOrderHistory(ctx, &FuturesOrderHistoryRequest{Symbol: futuresTradablePair, States: []uint8{FuturesOrderStateFilled}, PageSize: size})
+		return err
+	})
 	testTimeOutOfRangeRefused(t, func(ctx context.Context, ex *Exchange, start, end time.Time) error {
 		_, err := ex.GetFuturesOrderHistory(ctx, &FuturesOrderHistoryRequest{Symbol: futuresTradablePair, States: []uint8{FuturesOrderStateFilled}, StartTime: start, EndTime: end})
 		return err
@@ -1366,8 +1407,14 @@ func TestGetFuturesPlanOrders(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrDateUnset, "GetFuturesPlanOrders must refuse a window without both bounds, which the venue requires")
 	_, err = e.GetFuturesPlanOrders(t.Context(), &FuturesPlanOrdersRequest{StartTime: start, EndTime: start.Add(time.Hour), Side: 9})
 	require.ErrorIs(t, err, errInvalidOrderSide, "GetFuturesPlanOrders must refuse an unknown side")
-	_, err = e.GetFuturesPlanOrders(t.Context(), &FuturesPlanOrdersRequest{StartTime: start, EndTime: start.Add(time.Hour), PageSize: math.MaxUint64})
-	require.ErrorIs(t, err, errInvalidLimit, "GetFuturesPlanOrders must refuse a page size above 2^63")
+	testPageSizeRefused(t, 100, func(ctx context.Context, ex *Exchange, size uint64) error {
+		_, err := ex.GetFuturesPlanOrders(ctx, &FuturesPlanOrdersRequest{StartTime: start, EndTime: start.Add(time.Hour), PageSize: size})
+		return err
+	})
+	testFuturesRequest(t, "a full page of closes of longs", &futuresRoute{method: http.MethodGet, path: "private/planorder/list/orders", query: "end_time=1761803600000&page_num=1&page_size=100&side=4&start_time=1761800000000", data: "[]"}, func(ctx context.Context, ex *Exchange) error {
+		_, err := ex.GetFuturesPlanOrders(ctx, &FuturesPlanOrdersRequest{Side: FuturesSideCloseLong, StartTime: start, EndTime: start.Add(time.Hour), PageSize: futuresDefaultPageSizeLimit})
+		return err
+	})
 	for name, tc := range map[string]struct {
 		start, end time.Time
 		err        error
@@ -1523,6 +1570,7 @@ func TestPlaceFuturesPlanOrder(t *testing.T) {
 		"no symbol":               {func(o *FuturesPlanOrderRequest) { o.Symbol = "" }, currency.ErrSymbolStringEmpty},
 		"no side":                 {func(o *FuturesPlanOrderRequest) { o.Side = 0 }, errInvalidOrderSide},
 		"no open type":            {func(o *FuturesPlanOrderRequest) { o.OpenType = 0 }, errInvalidOpenType},
+		"unknown open type":       {func(o *FuturesPlanOrderRequest) { o.OpenType = 3 }, errInvalidOpenType},
 		"no volume":               {func(o *FuturesPlanOrderRequest) { o.Volume = 0 }, limits.ErrAmountBelowMin},
 		"negative volume":         {func(o *FuturesPlanOrderRequest) { o.Volume = -1 }, limits.ErrAmountBelowMin},
 		"no leverage":             {func(o *FuturesPlanOrderRequest) { o.Leverage = 0 }, errInvalidLeverage},
@@ -1534,6 +1582,7 @@ func TestPlaceFuturesPlanOrder(t *testing.T) {
 		"no order type":           {func(o *FuturesPlanOrderRequest) { o.OrderType = 0 }, order.ErrUnsupportedOrderType},
 		"market to limit":         {func(o *FuturesPlanOrderRequest) { o.OrderType = FuturesOrderTypeMarketToLimit }, order.ErrUnsupportedOrderType},
 		"unpriced limit":          {func(o *FuturesPlanOrderRequest) { o.OrderType = FuturesOrderTypeLimit }, limits.ErrPriceBelowMin},
+		"unpriced FOK limit":      {func(o *FuturesPlanOrderRequest) { o.OrderType = FuturesOrderTypeFillOrKill }, limits.ErrPriceBelowMin},
 		"negative limit price":    {func(o *FuturesPlanOrderRequest) { o.OrderType, o.Price = FuturesOrderTypeLimit, -1 }, limits.ErrPriceBelowMin},
 		"no trend":                {func(o *FuturesPlanOrderRequest) { o.Trend = 0 }, errInvalidPriceType},
 		"unknown loss trend":      {func(o *FuturesPlanOrderRequest) { o.LossTrend = 4 }, errInvalidPriceType},
@@ -1541,21 +1590,37 @@ func TestPlaceFuturesPlanOrder(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			ex, requests := newRefusingTestExchange(t)
 			o := valid()
 			tc.change(o)
-			_, err := ex.PlaceFuturesPlanOrder(t.Context(), o)
+			_, err := newUnsentTestExchange(t).PlaceFuturesPlanOrder(t.Context(), o)
 			assert.ErrorIsf(t, err, tc.err, "a plan order with %s should be refused", name)
-			assert.Zero(t, requests.Load(), "nothing should be sent")
 		})
 	}
 
+	testFuturesRequest(t, "a close of a long", &futuresRoute{
+		method: http.MethodPost, path: "private/planorder/place/v2", data: `"739206374277809664"`,
+		body: `{"symbol":"BTC_USDT","vol":1,"leverage":20,"side":4,"openType":1,"triggerPrice":100000,"triggerType":1,"executeCycle":1,"orderType":5,"trend":1}`,
+	}, func(ctx context.Context, ex *Exchange) error {
+		o := valid()
+		o.Side = FuturesSideCloseLong
+		_, err := ex.PlaceFuturesPlanOrder(ctx, o)
+		return err
+	})
 	testFuturesRequest(t, "a limit order priced below one", &futuresRoute{
 		method: http.MethodPost, path: "private/planorder/place/v2", data: `"739206374277809664"`,
 		body: `{"symbol":"DOGE_USDT","price":0.18,"vol":1,"leverage":20,"side":1,"openType":1,"triggerPrice":0.19,"triggerType":1,"executeCycle":1,"orderType":1,"trend":1}`,
 	}, func(ctx context.Context, ex *Exchange) error {
 		o := valid()
 		o.Symbol, o.OrderType, o.Price, o.TriggerPrice = "DOGE_USDT", FuturesOrderTypeLimit, 0.18, 0.19
+		_, err := ex.PlaceFuturesPlanOrder(ctx, o)
+		return err
+	})
+	testFuturesRequest(t, "at 1x leverage", &futuresRoute{
+		method: http.MethodPost, path: "private/planorder/place/v2", data: `"739206374277809664"`,
+		body: `{"symbol":"BTC_USDT","vol":1,"leverage":1,"side":1,"openType":1,"triggerPrice":100000,"triggerType":1,"executeCycle":1,"orderType":5,"trend":1}`,
+	}, func(ctx context.Context, ex *Exchange) error {
+		o := valid()
+		o.Leverage = 1
 		_, err := ex.PlaceFuturesPlanOrder(ctx, o)
 		return err
 	})
@@ -1628,6 +1693,10 @@ func TestModifyFuturesPlanOrder(t *testing.T) {
 			func(o *FuturesModifyPlanOrderRequest) { o.Price = -1 },
 			limits.ErrPriceBelowMin,
 		},
+		"unpriced FOK limit": {
+			func(o *FuturesModifyPlanOrderRequest) { o.OrderType, o.Price = FuturesOrderTypeFillOrKill, 0 },
+			limits.ErrPriceBelowMin,
+		},
 		"a market-to-limit order type": {
 			func(o *FuturesModifyPlanOrderRequest) { o.OrderType = FuturesOrderTypeMarketToLimit },
 			order.ErrUnsupportedOrderType,
@@ -1675,11 +1744,9 @@ func TestModifyFuturesPlanOrder(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			ex, requests := newRefusingTestExchange(t)
 			o := valid()
 			tc.change(o)
-			assert.ErrorIsf(t, ex.ModifyFuturesPlanOrder(t.Context(), o), tc.err, "a plan order change with %s should be refused", name)
-			assert.Zero(t, requests.Load(), "nothing should be sent")
+			assert.ErrorIsf(t, newUnsentTestExchange(t).ModifyFuturesPlanOrder(t.Context(), o), tc.err, "a plan order change with %s should be refused", name)
 		})
 	}
 
@@ -1690,6 +1757,10 @@ func TestModifyFuturesPlanOrder(t *testing.T) {
 		"change without volume or from": {
 			change: func(*FuturesModifyPlanOrderRequest) {},
 			body:   `{"symbol":"BTC_USDT","orderId":739206374277809664,"triggerPrice":101000,"price":101500,"orderType":1,"triggerType":1,"trend":2}`,
+		},
+		"change of order ID 1": {
+			change: func(o *FuturesModifyPlanOrderRequest) { o.OrderID = 1 },
+			body:   `{"symbol":"BTC_USDT","orderId":1,"triggerPrice":101000,"price":101500,"orderType":1,"triggerType":1,"trend":2}`,
 		},
 		"order list change with volume": {
 			change: func(o *FuturesModifyPlanOrderRequest) { o.From, o.Volume = FuturesModifyPlanOrderFromOrderList, 3 },
@@ -1748,6 +1819,19 @@ func TestCancelFuturesPlanOrders(t *testing.T) {
 	require.ErrorIs(t, e.CancelFuturesPlanOrders(t.Context(), make([]FuturesCancelPlanOrderRequest, futuresBatchLimit+1)), errTooManyOrders, "CancelFuturesPlanOrders must refuse more than 50 plan orders")
 	require.ErrorIs(t, e.CancelFuturesPlanOrders(t.Context(), []FuturesCancelPlanOrderRequest{{OrderID: "1"}}), currency.ErrSymbolStringEmpty, "CancelFuturesPlanOrders must refuse a plan order without a symbol")
 	require.ErrorIs(t, e.CancelFuturesPlanOrders(t.Context(), []FuturesCancelPlanOrderRequest{{Symbol: "BTC_USDT"}}), order.ErrOrderIDNotSet, "CancelFuturesPlanOrders must refuse a plan order without an order ID")
+	named := FuturesCancelPlanOrderRequest{Symbol: "BTC_USDT", OrderID: "1"}
+	for name, tc := range map[string]struct {
+		orders []FuturesCancelPlanOrderRequest
+		err    error
+	}{
+		"a second plan order without a symbol":  {[]FuturesCancelPlanOrderRequest{named, {OrderID: "2"}, named}, currency.ErrSymbolStringEmpty},
+		"a 50th plan order without an order ID": {append(slices.Repeat([]FuturesCancelPlanOrderRequest{named}, futuresBatchLimit-1), FuturesCancelPlanOrderRequest{Symbol: "BTC_USDT"}), order.ErrOrderIDNotSet},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			assert.ErrorIs(t, newUnsentTestExchange(t).CancelFuturesPlanOrders(t.Context(), tc.orders), tc.err, "CancelFuturesPlanOrders should refuse the plan orders")
+		})
+	}
 
 	testFuturesRequest(t, "two plan orders", &futuresRoute{
 		method: http.MethodPost, path: "private/planorder/cancel", body: `[{"symbol":"BTC_USDT","orderId":"1"},{"symbol":"ETH_USDT","orderId":"2"}]`,
@@ -1856,12 +1940,10 @@ func TestPlaceFuturesTakeProfitStopLossOrder(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			ex, requests := newRefusingTestExchange(t)
 			req := &FuturesTakeProfitStopLossRequest{PositionID: 1, Volume: 1, LossTrend: 1, ProfitTrend: 1, StopLossPrice: 1, TakeProfitPrice: 3}
 			tc.edit(req)
-			_, err := ex.PlaceFuturesTakeProfitStopLossOrder(t.Context(), req)
+			_, err := newUnsentTestExchange(t).PlaceFuturesTakeProfitStopLossOrder(t.Context(), req)
 			assert.ErrorIs(t, err, tc.err, "PlaceFuturesTakeProfitStopLossOrder should refuse the request")
-			assert.Zero(t, requests.Load(), "nothing should be sent")
 		})
 	}
 
@@ -2018,9 +2100,7 @@ func TestCancelFuturesTakeProfitStopLossOrders(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			ex, requests := newRefusingTestExchange(t)
-			assert.ErrorIsf(t, ex.CancelFuturesTakeProfitStopLossOrders(t.Context(), tc.orders), tc.err, "%s should be refused", name)
-			assert.Zero(t, requests.Load(), "nothing should be sent")
+			assert.ErrorIsf(t, newUnsentTestExchange(t).CancelFuturesTakeProfitStopLossOrders(t.Context(), tc.orders), tc.err, "%s should be refused", name)
 		})
 	}
 
@@ -2120,10 +2200,8 @@ func TestModifyFuturesLimitOrderTakeProfitStopLoss(t *testing.T) {
 	require.ErrorIs(t, e.ModifyFuturesLimitOrderTakeProfitStopLoss(t.Context(), &FuturesModifyTakeProfitStopLossRequest{OrderID: 1, LossTrend: 4}), errInvalidPriceType, "ModifyFuturesLimitOrderTakeProfitStopLoss must refuse an unknown stop-loss price type")
 	t.Run("an unknown take-profit price type", func(t *testing.T) {
 		t.Parallel()
-		ex, requests := newRefusingTestExchange(t)
-		err := ex.ModifyFuturesLimitOrderTakeProfitStopLoss(t.Context(), &FuturesModifyTakeProfitStopLossRequest{OrderID: 1, ProfitTrend: 4})
+		err := newUnsentTestExchange(t).ModifyFuturesLimitOrderTakeProfitStopLoss(t.Context(), &FuturesModifyTakeProfitStopLossRequest{OrderID: 1, ProfitTrend: 4})
 		assert.ErrorIs(t, err, errInvalidPriceType, "ModifyFuturesLimitOrderTakeProfitStopLoss should refuse an unknown take-profit price type")
-		assert.Zero(t, requests.Load(), "nothing should be sent")
 	})
 
 	// The limit order is named by its order ID alone, so a take-profit and stop-loss order ID is not sent
@@ -2179,10 +2257,8 @@ func TestModifyFuturesTakeProfitStopLossOrder(t *testing.T) {
 	require.ErrorIs(t, e.ModifyFuturesTakeProfitStopLossOrder(t.Context(), &FuturesModifyTakeProfitStopLossRequest{StopPlanOrderID: 1, StopLossPrice: 1, ProfitTrend: 4}), errInvalidPriceType, "ModifyFuturesTakeProfitStopLossOrder must refuse an unknown take-profit price type")
 	t.Run("an unknown stop-loss price type", func(t *testing.T) {
 		t.Parallel()
-		ex, requests := newRefusingTestExchange(t)
-		err := ex.ModifyFuturesTakeProfitStopLossOrder(t.Context(), &FuturesModifyTakeProfitStopLossRequest{StopPlanOrderID: 1, StopLossPrice: 1, LossTrend: 4})
+		err := newUnsentTestExchange(t).ModifyFuturesTakeProfitStopLossOrder(t.Context(), &FuturesModifyTakeProfitStopLossRequest{StopPlanOrderID: 1, StopLossPrice: 1, LossTrend: 4})
 		assert.ErrorIs(t, err, errInvalidPriceType, "ModifyFuturesTakeProfitStopLossOrder should refuse an unknown stop-loss price type")
-		assert.Zero(t, requests.Load(), "nothing should be sent")
 	})
 
 	for name, tc := range map[string]struct {
@@ -2234,10 +2310,8 @@ func TestModifyFuturesPlanOrderTakeProfitStopLoss(t *testing.T) {
 	require.ErrorIs(t, e.ModifyFuturesPlanOrderTakeProfitStopLoss(t.Context(), &FuturesModifyPlanOrderTakeProfitStopLossRequest{Symbol: "BTC_USDT", OrderID: 1, LossTrend: 9}), errInvalidPriceType, "ModifyFuturesPlanOrderTakeProfitStopLoss must refuse an unknown stop-loss price type")
 	t.Run("an unknown take-profit price type", func(t *testing.T) {
 		t.Parallel()
-		ex, requests := newRefusingTestExchange(t)
-		err := ex.ModifyFuturesPlanOrderTakeProfitStopLoss(t.Context(), &FuturesModifyPlanOrderTakeProfitStopLossRequest{Symbol: "BTC_USDT", OrderID: 1, ProfitTrend: 9})
+		err := newUnsentTestExchange(t).ModifyFuturesPlanOrderTakeProfitStopLoss(t.Context(), &FuturesModifyPlanOrderTakeProfitStopLossRequest{Symbol: "BTC_USDT", OrderID: 1, ProfitTrend: 9})
 		assert.ErrorIs(t, err, errInvalidPriceType, "ModifyFuturesPlanOrderTakeProfitStopLoss should refuse an unknown take-profit price type")
-		assert.Zero(t, requests.Load(), "nothing should be sent")
 	})
 
 	for name, tc := range map[string]struct {
@@ -2276,8 +2350,10 @@ func TestGetFuturesTakeProfitStopLossOrders(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetFuturesTakeProfitStopLossOrders must refuse a nil request")
 	_, err = e.GetFuturesTakeProfitStopLossOrders(t.Context(), &FuturesTakeProfitStopLossOrdersRequest{PositionType: 3})
 	require.ErrorIs(t, err, errInvalidPositionType, "GetFuturesTakeProfitStopLossOrders must refuse an unknown position type")
-	_, err = e.GetFuturesTakeProfitStopLossOrders(t.Context(), &FuturesTakeProfitStopLossOrdersRequest{PageSize: math.MaxUint64})
-	require.ErrorIs(t, err, errInvalidLimit, "GetFuturesTakeProfitStopLossOrders must refuse a page size above 2^63")
+	testPageSizeRefused(t, 100, func(ctx context.Context, ex *Exchange, size uint64) error {
+		_, err := ex.GetFuturesTakeProfitStopLossOrders(ctx, &FuturesTakeProfitStopLossOrdersRequest{PageSize: size})
+		return err
+	})
 	testTimeOutOfRangeRefused(t, func(ctx context.Context, ex *Exchange, start, end time.Time) error {
 		_, err := ex.GetFuturesTakeProfitStopLossOrders(ctx, &FuturesTakeProfitStopLossOrdersRequest{StartTime: start, EndTime: end})
 		return err
@@ -2289,8 +2365,10 @@ func TestGetFuturesTakeProfitStopLossOrders(t *testing.T) {
 		req   *FuturesTakeProfitStopLossOrdersRequest
 		query string
 	}{
+		"a full page":           {&FuturesTakeProfitStopLossOrdersRequest{PageSize: futuresDefaultPageSizeLimit}, "page_num=1&page_size=100"},
 		"a state alone":         {&FuturesTakeProfitStopLossOrdersRequest{State: 4}, "page_num=1&state=4"},
 		"a position type alone": {&FuturesTakeProfitStopLossOrdersRequest{PositionType: FuturesPositionTypeShort}, "page_num=1&type=2"},
+		"longs alone":           {&FuturesTakeProfitStopLossOrdersRequest{PositionType: FuturesPositionTypeLong}, "page_num=1&type=1"},
 	} {
 		testFuturesRequest(t, name, &futuresRoute{method: http.MethodGet, path: "private/stoporder/list/orders", query: tc.query, data: "[]"}, func(ctx context.Context, ex *Exchange) error {
 			_, err := ex.GetFuturesTakeProfitStopLossOrders(ctx, tc.req)
@@ -2342,6 +2420,10 @@ func TestGetFuturesTakeProfitStopLossOrders(t *testing.T) {
 
 func TestGetFuturesOpenTakeProfitStopLossOrders(t *testing.T) {
 	t.Parallel()
+	testFuturesRequest(t, "every contract", &futuresRoute{method: http.MethodGet, path: "private/stoporder/open_orders", data: `[]`}, func(ctx context.Context, ex *Exchange) error {
+		_, err := ex.GetFuturesOpenTakeProfitStopLossOrders(ctx, currency.EMPTYPAIR)
+		return err
+	})
 	ex := testExchangeFor(t, futuresHandler(t, futuresRoute{
 		method: http.MethodGet,
 		path:   "private/stoporder/open_orders",
@@ -2480,6 +2562,7 @@ func TestPlaceFuturesTrailingOrder(t *testing.T) {
 		"no volume":       {func(o *FuturesTrailingOrderRequest) { o.Volume = 0 }, limits.ErrAmountBelowMin},
 		"negative volume": {func(o *FuturesTrailingOrderRequest) { o.Volume = -1 }, limits.ErrAmountBelowMin},
 		"no open type":    {func(o *FuturesTrailingOrderRequest) { o.OpenType = 0 }, errInvalidOpenType},
+		"open type 3":     {func(o *FuturesTrailingOrderRequest) { o.OpenType = 3 }, errInvalidOpenType},
 		"no mode":         {func(o *FuturesTrailingOrderRequest) { o.PositionMode = 0 }, errInvalidPositionMode},
 		"no callback":     {func(o *FuturesTrailingOrderRequest) { o.BackType = 0 }, errInvalidCallbackType},
 		"no price type":   {func(o *FuturesTrailingOrderRequest) { o.Trend = 0 }, errInvalidPriceType},
@@ -2487,15 +2570,22 @@ func TestPlaceFuturesTrailingOrder(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			ex, requests := newRefusingTestExchange(t)
 			o := valid()
 			tc.change(o)
-			_, err := ex.PlaceFuturesTrailingOrder(t.Context(), o)
+			_, err := newUnsentTestExchange(t).PlaceFuturesTrailingOrder(t.Context(), o)
 			assert.ErrorIsf(t, err, tc.err, "a trailing order with %s should be refused", name)
-			assert.Zero(t, requests.Load(), "nothing should be sent")
 		})
 	}
 
+	testFuturesRequest(t, "at 1x leverage", &futuresRoute{
+		method: http.MethodPost, path: "private/trackorder/place", data: `"739218627261666816"`,
+		body: `{"symbol":"DOGE_USDT","leverage":1,"side":1,"vol":100,"openType":1,"trend":1,"backType":1,"backValue":0.02,"positionMode":1}`,
+	}, func(ctx context.Context, ex *Exchange) error {
+		o := valid()
+		o.Leverage = 1
+		_, err := ex.PlaceFuturesTrailingOrder(ctx, o)
+		return err
+	})
 	for name, tc := range map[string]struct {
 		change func(*FuturesTrailingOrderRequest)
 		sent   string
@@ -2549,6 +2639,11 @@ func TestCancelFuturesTrailingOrder(t *testing.T) {
 	}, func(ctx context.Context, ex *Exchange) error {
 		return ex.CancelFuturesTrailingOrder(ctx, currency.NewPairWithDelimiter("DOGE", "USDT", currency.UnderscoreDelimiter), 739628779353703936)
 	})
+	testFuturesRequest(t, "a trailing order ID of 1", &futuresRoute{
+		method: http.MethodPost, path: "private/trackorder/cancel", body: `{"symbol":"BTC_USDT","trackOrderId":1}`,
+	}, func(ctx context.Context, ex *Exchange) error {
+		return ex.CancelFuturesTrailingOrder(ctx, futuresTradablePair, 1)
+	})
 }
 
 func TestModifyFuturesTrailingOrder(t *testing.T) {
@@ -2588,12 +2683,10 @@ func TestModifyFuturesTrailingOrder(t *testing.T) {
 	})
 	t.Run("missing callback value", func(t *testing.T) {
 		t.Parallel()
-		ex, requests := newRefusingTestExchange(t)
-		err := ex.ModifyFuturesTrailingOrder(t.Context(), &FuturesModifyTrailingOrderRequest{
+		err := newUnsentTestExchange(t).ModifyFuturesTrailingOrder(t.Context(), &FuturesModifyTrailingOrderRequest{
 			Symbol: "DOGE_USDT", TrackOrderID: 1, Trend: FuturesPriceTypeFair, ActivePrice: 0.19, BackType: FuturesCallbackAbsolute, Volume: 50,
 		})
 		assert.ErrorIs(t, err, limits.ErrPriceBelowMin, "ModifyFuturesTrailingOrder should refuse a request without a callback value")
-		assert.Zero(t, requests.Load(), "nothing should be sent")
 	})
 
 	for name, tc := range map[string]struct {
@@ -2654,6 +2747,8 @@ func TestGetFuturesTrailingOrders(t *testing.T) {
 		query string
 	}{
 		"without a page index or size": {FuturesTrailingOrdersRequest{}, "states=0"},
+		"closes of longs":              {FuturesTrailingOrdersRequest{Side: FuturesSideCloseLong}, "side=4&states=0"},
+		"opens of longs":               {FuturesTrailingOrdersRequest{Side: FuturesSideOpenLong}, "side=1&states=0"},
 		"with a page index alone":      {FuturesTrailingOrdersRequest{PageIndex: 2}, "pageIndex=2&states=0"},
 		"with a page size alone":       {FuturesTrailingOrdersRequest{PageSize: 10}, "pageSize=10&states=0"},
 		"with a page size of 1":        {FuturesTrailingOrdersRequest{PageSize: 1}, "pageSize=1&states=0"},

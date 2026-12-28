@@ -319,6 +319,11 @@ func TestNewOrder(t *testing.T) {
 				req:  &NewOrderRequest{Symbol: currency.NewBTCUSDT(), Side: "SELL", OrderType: "market", Quantity: 0.5, SelfTradePreventionMode: "CANCEL_TAKER"},
 				want: url.Values{"symbol": {"BTCUSDT"}, "side": {"SELL"}, "type": {"MARKET"}, "quantity": {"0.5"}, "stpMode": {"CANCEL_TAKER"}},
 			},
+			{
+				name: "a market order by a quote quantity below one",
+				req:  &NewOrderRequest{Symbol: currency.NewBTCUSDT(), Side: "BUY", OrderType: "market", QuoteOrderQuantity: 0.5},
+				want: url.Values{"symbol": {"BTCUSDT"}, "side": {"BUY"}, "type": {"MARKET"}, "quoteOrderQty": {"0.5"}},
+			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
@@ -501,6 +506,7 @@ func TestOrderTypeStringFromOrderTypeAndTimeInForce(t *testing.T) {
 			{"plain limit stays LIMIT", order.Limit, order.GoodTillCancel, typeLimit},
 			{"market IOC is a plain MARKET", order.Market, order.ImmediateOrCancel, typeMarket},
 			{"plain market stays MARKET", order.Market, order.UnknownTIF, typeMarket},
+			{"market GTC is a plain MARKET", order.Market, order.GoodTillCancel, typeMarket},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
@@ -700,6 +706,11 @@ func TestCreateBatchOrder(t *testing.T) {
 			exp:      []*OrderDetail{{Symbol: "BTCUSDT", OrderID: "ok1", ClientOrderID: "101", Price: 20000, OriginalQuantity: 1, Type: "LIMIT", Side: "BUY", Status: "NEW"}},
 			rejected: []string{`order "rej1" (code 30002): oversold`},
 		},
+		"partial rejection naming each order by clientOrderId": {
+			reply:    `[{"symbol":"BTCUSDT","orderId":"ok1","clientOrderId":"101"},{"clientOrderId":"rej1","code":30002,"msg":"oversold"}]`,
+			exp:      []*OrderDetail{{Symbol: "BTCUSDT", OrderID: "ok1", ClientOrderID: "101"}},
+			rejected: []string{`order "rej1" (code 30002): oversold`},
+		},
 		"rejection naming its order by clientOrderId": {
 			reply: `[{"clientOrderId":"rej1","code":30002,"msg":"oversold"}]`, exp: []*OrderDetail{}, rejected: []string{`order "rej1" (code 30002): oversold`},
 		},
@@ -754,11 +765,13 @@ func TestCreateBatchOrder(t *testing.T) {
 		var batch string
 		e := newSignedTestExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			batch = r.URL.Query().Get("batchOrders")
-			_, _ = w.Write([]byte(`[{"symbol":"BTCUSDT","orderId":"1","orderListId":-1},{"symbol":"BTCUSDT","orderId":"2","orderListId":-1},{"symbol":"BTCUSDT","orderId":"3","orderListId":-1}]`))
+			_, _ = w.Write([]byte(`[{"symbol":"BTCUSDT","orderId":"1","orderListId":-1},{"symbol":"BTCUSDT","orderId":"2","orderListId":-1},{"symbol":"BTCUSDT","orderId":"3","orderListId":-1},{"symbol":"BTCUSDT","orderId":"4","orderListId":-1},{"symbol":"BTCUSDT","orderId":"5","orderListId":-1}]`))
 		}))
 		result, err := e.CreateBatchOrder(t.Context(), []BatchOrderCreationRequest{
 			{OrderType: "MARKET", Symbol: currency.NewBTCUSDT(), Side: "BUY", Quantity: 1, QuoteOrderQuantity: 50, Price: 25000},
 			{OrderType: "MARKET", Symbol: currency.NewBTCUSDT(), Side: "SELL", Quantity: 1, Price: 25000},
+			{OrderType: "MARKET", Symbol: currency.NewBTCUSDT(), Side: "BUY", QuoteOrderQuantity: 0.5},
+			{OrderType: "LIMIT", Symbol: currency.NewBTCUSDT(), Side: "SELL", Quantity: 1, QuoteOrderQuantity: 50, Price: 25000},
 			{OrderType: "LIMIT", Symbol: currency.NewBTCUSDT(), Side: "BUY", Quantity: 1, Price: 25000},
 		})
 		require.NoError(t, err, "CreateBatchOrder must not error")
@@ -766,13 +779,17 @@ func TestCreateBatchOrder(t *testing.T) {
 			{Symbol: "BTCUSDT", OrderID: "1", OrderListID: -1},
 			{Symbol: "BTCUSDT", OrderID: "2", OrderListID: -1},
 			{Symbol: "BTCUSDT", OrderID: "3", OrderListID: -1},
+			{Symbol: "BTCUSDT", OrderID: "4", OrderListID: -1},
+			{Symbol: "BTCUSDT", OrderID: "5", OrderListID: -1},
 		}
 		assert.Equal(t, exp, result, "CreateBatchOrder should decode every placed order")
 		assert.JSONEq(t, `[`+
 			`{"type":"MARKET","quoteOrderQty":"50","symbol":"BTCUSDT","side":"BUY"},`+
 			`{"type":"MARKET","quantity":"1","symbol":"BTCUSDT","side":"SELL"},`+
+			`{"type":"MARKET","quoteOrderQty":"0.5","symbol":"BTCUSDT","side":"BUY"},`+
+			`{"type":"LIMIT","price":"25000","quantity":"1","quoteOrderQty":"50","symbol":"BTCUSDT","side":"SELL"},`+
 			`{"type":"LIMIT","price":"25000","quantity":"1","symbol":"BTCUSDT","side":"BUY"}]`,
-			batch, "market entries should carry no price and a quote amount alone")
+			batch, "market entries should carry no price, and only the quote amount where they have one, and limit entries what they are given")
 	})
 
 	t.Run("negative error code decodes", func(t *testing.T) {
@@ -1304,6 +1321,7 @@ func TestGetAllOrders(t *testing.T) {
 			{name: "the symbol alone", want: url.Values{"symbol": {"BTCUSDT"}}},
 			{name: "a start without an end", start: requestFieldsStart, want: url.Values{"symbol": {"BTCUSDT"}, "startTime": {"1793491200123"}}},
 			{name: "an end without a start", end: requestFieldsEnd, want: url.Values{"symbol": {"BTCUSDT"}, "endTime": {"1793577600456"}}},
+			{name: "a limit of 1", limit: 1, want: url.Values{"symbol": {"BTCUSDT"}, "limit": {"1"}}},
 			{name: "the largest limit", limit: math.MaxUint64, want: url.Values{"symbol": {"BTCUSDT"}, "limit": {"18446744073709551615"}}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -1403,6 +1421,11 @@ func TestGetAccountTradeList(t *testing.T) {
 				name: "an end without a start",
 				req:  &AccountTradeListRequest{Symbol: currency.NewBTCUSDT(), EndTime: requestFieldsEnd},
 				want: url.Values{"symbol": {"BTCUSDT"}, "endTime": {"1793577600456"}},
+			},
+			{
+				name: "a limit of 1",
+				req:  &AccountTradeListRequest{Symbol: currency.NewBTCUSDT(), Limit: 1},
+				want: url.Values{"symbol": {"BTCUSDT"}, "limit": {"1"}},
 			},
 			{
 				name: "the largest limit",

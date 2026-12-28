@@ -80,6 +80,8 @@ func TestGetSubAccountList(t *testing.T) {
 				want: url.Values{"subAccount": {"mexc666"}, "isFreeze": {"true"}, "page": {"2"}, "limit": {"200"}},
 			},
 			{name: "no field", want: url.Values{}},
+			{name: "a page alone", page: 1, want: url.Values{"page": {"1"}}},
+			{name: "a limit alone", limit: 1, want: url.Values{"limit": {"1"}}},
 			{
 				name: "a page and limit beyond the largest int64",
 				page: math.MaxUint64, limit: 1 << 63,
@@ -497,6 +499,16 @@ func TestGetSubAccountUniversalTransferHistory(t *testing.T) {
 				name: "an end without a start",
 				req:  &SubAccountUniversalTransferHistoryRequest{FromAccountType: asset.Spot, ToAccountType: asset.Futures, EndTime: requestFieldsEnd},
 				want: url.Values{"fromAccountType": {"SPOT"}, "toAccountType": {"FUTURES"}, "endTime": {"1793577600456"}},
+			},
+			{
+				name: "a source account and a page",
+				req:  &SubAccountUniversalTransferHistoryRequest{FromAccountType: asset.Spot, ToAccountType: asset.Futures, FromAccount: "sub1", Page: 1},
+				want: url.Values{"fromAccountType": {"SPOT"}, "toAccountType": {"FUTURES"}, "fromAccount": {"sub1"}, "page": {"1"}},
+			},
+			{
+				name: "a destination account and a limit",
+				req:  &SubAccountUniversalTransferHistoryRequest{FromAccountType: asset.Spot, ToAccountType: asset.Futures, ToAccount: "sub2", Limit: 1},
+				want: url.Values{"fromAccountType": {"SPOT"}, "toAccountType": {"FUTURES"}, "toAccount": {"sub2"}, "limit": {"1"}},
 			},
 			{
 				name: "a page and limit beyond the largest int64",

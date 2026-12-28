@@ -85,6 +85,9 @@ var (
 
 	futuresTradablePair = currency.NewPairWithDelimiter("BTC", "USDT", currency.UnderscoreDelimiter)
 	futuresInversePair  = currency.NewPairWithDelimiter("BTC", "USD", currency.UnderscoreDelimiter)
+
+	// unformattedPair is BTC/USDT in neither the form of a spot symbol nor that of a futures one
+	unformattedPair = currency.NewPairWithDelimiter("btc", "usdt", currency.DashDelimiter)
 )
 
 // recentWindow returns a query window that stays inside the history endpoints' limits. Several of
@@ -424,6 +427,7 @@ func TestSendFuturesHTTPRequest(t *testing.T) {
 		`{"code":500,"message":"system error"}`:          {errFuturesRequestFailed, "code 500: system error"},
 		`{"code":201,"message":"created"}`:               {errFuturesRequestFailed, "code 201: created"},
 		`{"success":true,"code":200,"msg":"success"}`:    {},
+		`{"success":true,"code":201}`:                    {},
 		`{"success":true,"code":0}`:                      {},
 		`{"code":0}`:                                     {},
 		`{"code":200,"msg":"success"}`:                   {},
@@ -607,14 +611,20 @@ func TestSendFuturesHTTPRequest(t *testing.T) {
 		})
 	}
 
+	unauthorised := func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"success":false,"code":401,"message":"Not logged in"}`))
+	}
 	t.Run("a refused key fails the authenticated request", func(t *testing.T) {
 		t.Parallel()
-		ex := newPrivateTestExchange(t, func(w http.ResponseWriter, _ *http.Request) {
-			w.WriteHeader(http.StatusUnauthorized)
-			_, _ = w.Write([]byte(`{"success":false,"code":401,"message":"Not logged in"}`))
-		})
-		err := ex.SendFuturesHTTPRequest(t.Context(), futuresAccountAssetsEPL, http.MethodGet, "private/account/assets", nil, nil, nil, true)
+		err := newPrivateTestExchange(t, unauthorised).SendFuturesHTTPRequest(t.Context(), futuresAccountAssetsEPL, http.MethodGet, "private/account/assets", nil, nil, nil, true)
 		assert.ErrorIs(t, err, request.ErrAuthRequestFailed, "a refused key should fail the authenticated request")
+	})
+	t.Run("a public request refused by its status isn't put down to the key", func(t *testing.T) {
+		t.Parallel()
+		err := newPrivateTestExchange(t, unauthorised).SendFuturesHTTPRequest(t.Context(), futuresServerTimeEPL, http.MethodGet, "contract/ping", nil, nil, nil, false)
+		assert.ErrorIs(t, err, request.ErrBadStatus, "a public request refused by its status should fail")
+		assert.NotErrorIs(t, err, request.ErrAuthRequestFailed, "a public request's failure should not be put down to the key")
 	})
 
 	// The venue refuses a request time outside its window
@@ -645,7 +655,8 @@ func TestSendFuturesHTTPRequest(t *testing.T) {
 				t.Parallel()
 				var mu sync.Mutex
 				var times, signatures []string
-				venue := futuresHandler(t, tc.route)
+				// Each attempt has a venue of its own, as one reports a POST it receives twice
+				first, second := futuresHandler(t, tc.route), futuresHandler(t, tc.route)
 				ex := newPrivateTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
 					mu.Lock()
 					times, signatures = append(times, r.Header.Get("Request-Time")), append(signatures, r.Header.Get("Signature"))
@@ -653,11 +664,11 @@ func TestSendFuturesHTTPRequest(t *testing.T) {
 					mu.Unlock()
 					if attempt == 1 {
 						// Checked as the venue checks every attempt, but answered as a rate limited request
-						venue(httptest.NewRecorder(), r)
+						first(httptest.NewRecorder(), r)
 						w.WriteHeader(http.StatusTooManyRequests)
 						return
 					}
-					venue(w, r)
+					second(w, r)
 				})
 				require.NoError(t, ex.SendFuturesHTTPRequest(t.Context(), tc.limit, tc.route.method, tc.route.path, tc.values, tc.body, nil, true), "a retried request must succeed")
 				require.Len(t, times, 2, "the request must be retried once")
@@ -1353,14 +1364,17 @@ func TestTimedOutRequestRetries(t *testing.T) {
 	}
 }
 
+// venueCredentials are the ones spotHandler and futuresHandler check that private requests are signed with
+var venueCredentials = &accounts.Credentials{Key: "test-key", Secret: "test-secret"}
+
 // newPrivateTestExchange builds an isolated Exchange whose spot and futures REST endpoints point at a local
 // httptest server returning recorded (fixture) MEXC responses, so the private response mapping is exercised without
-// live keys. The credentials are dummy; spotHandler and futuresHandler check the private requests are signed with them
+// live keys. It signs with venueCredentials, which are dummy
 func newPrivateTestExchange(t *testing.T, handler http.HandlerFunc) *Exchange {
 	t.Helper()
 	ex := new(Exchange)
 	require.NoError(t, testexch.Setup(ex), "Setup must not error")
-	ex.SetCredentials(&accounts.Credentials{Key: "test-key", Secret: "test-secret"})
+	ex.SetCredentials(venueCredentials)
 	checkLimits(ex, t.Errorf)
 	// Code asking again until a reply changes can run until go test's timeout, so past this bound the venue refuses
 	// the request and fails the test; code that returns on the refusal then fails promptly
@@ -1470,17 +1484,6 @@ func assertSpotRefusalReturned(t *testing.T, call func(*Exchange) error) {
 	assert.Truef(t, ok, "the venue's refusal should be returned, not %v", err)
 	assert.Equal(t, tradeVenueRefusal{Code: 700002, Message: "Signature for this request is not valid"}, refusal, "the refusal should carry the venue's code and message")
 	assert.EqualValues(t, 1, requests.Load(), "the refused request should be sent once")
-}
-
-// newRefusingTestExchange returns an isolated exchange whose venue refuses every request, and the count of the
-// requests sent to it, for a test of a request refused before anything is sent. It runs in mock mode only, since a
-// regression would send the request to the live venue
-func newRefusingTestExchange(t *testing.T) (*Exchange, *atomic.Int32) {
-	t.Helper()
-	handler, requests := countRequests(func(w http.ResponseWriter, _ *http.Request) {
-		http.Error(w, "nothing should be sent", http.StatusTeapot)
-	})
-	return testExchangeFor(t, handler, liveUnavailable), requests
 }
 
 // liveExchange returns the live instance for a test's live case, which runs only when built with -tags mock_test_off,
@@ -1948,51 +1951,73 @@ func stampedWhileOpen(opened time.Time, timestamp int64) bool {
 	return timestamp >= opened.UnixMilli() && timestamp <= time.Now().UnixMilli()
 }
 
-// futuresHandler serves recorded futures replies and reports a request no route serves. It checks each private
-// request's signature as the venue verifies it: a hex HMAC-SHA256 of the API key, the request time and the query, or
-// the body of a POST
-func futuresHandler(t *testing.T, routes ...futuresRoute) http.HandlerFunc {
+// routeHandler returns a handler which serves each request by the first route it matches. It reports a request no route
+// matches and a second write to a route, as one sent again can place an order or move funds a second time
+func routeHandler[R any](t *testing.T, routes []R, matches func(*R, *http.Request, []byte) bool, serve func(*R, http.ResponseWriter, *http.Request, []byte)) http.HandlerFunc {
 	t.Helper()
-	opened := time.Now()
+	var writes sync.Map
 	return func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
 		if !assert.NoError(t, err, "reading the request body should not error") {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		i := slices.IndexFunc(routes, func(f futuresRoute) bool { return f.matches(t, r, body) })
+		i := slices.IndexFunc(routes, func(route R) bool { return matches(&route, r, body) })
 		if i == -1 {
 			t.Errorf("unexpected request %s %s %s", r.Method, r.URL, body)
 			http.Error(w, "unexpected request", http.StatusNotFound)
 			return
 		}
-		if strings.HasPrefix(routes[i].path, "private/") {
-			requestTime, err := strconv.ParseInt(r.Header.Get("Request-Time"), 10, 64)
-			if assert.NoErrorf(t, err, "%s's request time should be a number", routes[i].path) && !stampedWhileOpen(opened, requestTime) {
-				assert.InDeltaf(t, time.Now().UnixMilli(), requestTime, 10000, "%s should be stamped with the current time in milliseconds, as MEXC by default refuses one more than 10 seconds off its clock", routes[i].path)
+		if r.Method != http.MethodGet {
+			if _, again := writes.LoadOrStore(i, true); again {
+				t.Errorf("repeated request %s %s %s", r.Method, r.URL, body)
 			}
-			signed := r.URL.RawQuery
-			if r.Method == http.MethodPost {
-				signed = string(body)
-			}
-			mac, err := crypto.GetHMAC(crypto.HashSHA256, []byte("test-key"+r.Header.Get("Request-Time")+signed), []byte("test-secret"))
-			assert.NoError(t, err, "GetHMAC should not error")
-			assert.Equalf(t, "test-key", r.Header.Get("ApiKey"), "%s should carry the API key", routes[i].path)
-			assert.Equalf(t, hex.EncodeToString(mac), r.Header.Get("Signature"), "%s should be signed over the key, the request time and its parameters", routes[i].path)
+		}
+		serve(&routes[i], w, r, body)
+	}
+}
+
+// futuresHandler serves recorded futures replies as routeHandler does, and checks each private request is signed
+func futuresHandler(t *testing.T, routes ...futuresRoute) http.HandlerFunc {
+	t.Helper()
+	opened := time.Now()
+	matches := func(f *futuresRoute, r *http.Request, body []byte) bool { return f.matches(t, r, body) }
+	return routeHandler(t, routes, matches, func(f *futuresRoute, w http.ResponseWriter, r *http.Request, body []byte) {
+		if strings.HasPrefix(f.path, "private/") {
+			assertFuturesSigned(t, r, body, venueCredentials, opened)
 		} else {
-			assert.Emptyf(t, r.Header.Get("ApiKey"), "%s is public, so it should be sent without the API key", routes[i].path)
+			assert.Emptyf(t, r.Header.Get("ApiKey"), "%s is public, so it should be sent without the API key", f.path)
 		}
 		envelope := `"success":true,"code":0`
-		if routes[i].envelope != "" {
-			envelope = routes[i].envelope
+		if f.envelope != "" {
+			envelope = f.envelope
 		}
 		reply := `{` + envelope + `}`
-		if routes[i].data != "" {
-			reply = `{` + envelope + `,"data":` + routes[i].data + `}`
+		if f.data != "" {
+			reply = `{` + envelope + `,"data":` + f.data + `}`
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(reply))
+	})
+}
+
+// assertFuturesSigned checks a private futures request carries creds' key, a time within 10 seconds of now or since its
+// venue opened, and the signature MEXC verifies: a hex HMAC-SHA256 of the key, the request time and the query, or the
+// body of a POST
+func assertFuturesSigned(t *testing.T, r *http.Request, body []byte, creds *accounts.Credentials, opened time.Time) {
+	t.Helper()
+	requestTime, err := strconv.ParseInt(r.Header.Get("Request-Time"), 10, 64)
+	if assert.NoErrorf(t, err, "%s's request time should be a number", r.URL.Path) && !stampedWhileOpen(opened, requestTime) {
+		assert.InDeltaf(t, time.Now().UnixMilli(), requestTime, 10000, "%s should be stamped with the current time in milliseconds, as MEXC by default refuses one more than 10 seconds off its clock", r.URL.Path)
 	}
+	signed := r.URL.RawQuery
+	if r.Method == http.MethodPost {
+		signed = string(body)
+	}
+	mac, err := crypto.GetHMAC(crypto.HashSHA256, []byte(creds.Key+r.Header.Get("Request-Time")+signed), []byte(creds.Secret))
+	assert.NoError(t, err, "GetHMAC should not error")
+	assert.Equalf(t, creds.Key, r.Header.Get("ApiKey"), "%s should carry the API key", r.URL.Path)
+	assert.Equalf(t, hex.EncodeToString(mac), r.Header.Get("Signature"), "%s should be signed over the key, the request time and its parameters", r.URL.Path)
 }
 
 // spotRoute is a documented spot reply to a request. A route serves the requests of its method and path which carry
@@ -2061,43 +2086,31 @@ func recordedData(t *testing.T, path, query string) string {
 	return ""
 }
 
-// spotHandler serves documented spot replies and reports a request no route serves. It checks each private request
-// carries the API key once, a receive window of 5000 ms, a millisecond timestamp MEXC's time check accepts or that
-// falls in the time since the handler was made, and a hex HMAC-SHA256 signature of the query string before it and the
-// body
+// spotHandler serves documented spot replies as routeHandler does. It checks each private request carries the API key
+// once, a receive window of 5000 ms, a millisecond timestamp MEXC's time check accepts or that falls in the time since
+// the handler was made, and a hex HMAC-SHA256 signature of the query string before it and the body
 func spotHandler(t *testing.T, routes ...spotRoute) http.HandlerFunc {
 	t.Helper()
 	opened := time.Now()
-	return func(w http.ResponseWriter, r *http.Request) {
-		body, err := io.ReadAll(r.Body)
-		if !assert.NoError(t, err, "reading the request body should not error") {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		i := slices.IndexFunc(routes, func(s spotRoute) bool { return s.matches(r, body) })
-		if i == -1 {
-			t.Errorf("unexpected request %s %s %s", r.Method, r.URL, body)
-			http.Error(w, "unexpected request", http.StatusNotFound)
-			return
-		}
-		if routes[i].public {
-			assert.Emptyf(t, r.Header.Values("X-MEXC-APIKEY"), "%s should carry no API key", routes[i].path)
+	return routeHandler(t, routes, (*spotRoute).matches, func(s *spotRoute, w http.ResponseWriter, r *http.Request, body []byte) {
+		if s.public {
+			assert.Emptyf(t, r.Header.Values("X-MEXC-APIKEY"), "%s should carry no API key", s.path)
 		} else {
-			assertSpotSigned(t, r, body, opened)
+			assertSpotSigned(t, r, body, venueCredentials, opened)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		if routes[i].status != 0 {
-			w.WriteHeader(routes[i].status)
+		if s.status != 0 {
+			w.WriteHeader(s.status)
 		}
-		_, _ = w.Write([]byte(routes[i].reply))
-	}
+		_, _ = w.Write([]byte(s.reply))
+	})
 }
 
-// assertSpotSigned checks a private spot request carries the test key once, a timestamp MEXC's time check accepts or that
+// assertSpotSigned checks a private spot request carries creds' key once, a timestamp MEXC's time check accepts or that
 // falls in the time since its venue opened, and the signature of its query string and body
-func assertSpotSigned(t *testing.T, r *http.Request, body []byte, opened time.Time) {
+func assertSpotSigned(t *testing.T, r *http.Request, body []byte, creds *accounts.Credentials, opened time.Time) {
 	t.Helper()
-	assert.Equal(t, []string{"test-key"}, r.Header.Values("X-MEXC-APIKEY"), "a private request should carry the API key once")
+	assert.Equal(t, []string{creds.Key}, r.Header.Values("X-MEXC-APIKEY"), "a private request should carry the API key once")
 	query, err := url.ParseQuery(r.URL.RawQuery)
 	if !assert.NoError(t, err, "the request's query should parse") {
 		return
@@ -2115,7 +2128,7 @@ func assertSpotSigned(t *testing.T, r *http.Request, body []byte, opened time.Ti
 	if !assert.True(t, found, "the signature should follow the request's other parameters") {
 		return
 	}
-	mac, err := crypto.GetHMAC(crypto.HashSHA256, append([]byte(signed), body...), []byte("test-secret"))
+	mac, err := crypto.GetHMAC(crypto.HashSHA256, append([]byte(signed), body...), []byte(creds.Secret))
 	if assert.NoError(t, err, "GetHMAC should not error") {
 		assert.Equal(t, hex.EncodeToString(mac), signature, "the signature should be the HMAC of the query string sent before it and the body")
 	}
@@ -2278,6 +2291,17 @@ func testTimeOutOfRangeRefused(t *testing.T, call func(ctx context.Context, ex *
 			t.Parallel()
 			err := call(t.Context(), newUnsentTestExchange(t), tc.start, tc.end)
 			assert.ErrorIsf(t, err, tc.err, "the request should be refused for %s before it is sent", name)
+		})
+	}
+}
+
+// testPageSizeRefused checks that call, given a page size over limit, is refused before it is sent
+func testPageSizeRefused(t *testing.T, limit uint64, call func(ctx context.Context, ex *Exchange, size uint64) error) {
+	t.Helper()
+	for _, size := range []uint64{limit + 1, math.MaxUint64} {
+		t.Run("a page size of "+strconv.FormatUint(size, 10)+" is refused", func(t *testing.T) {
+			t.Parallel()
+			assert.ErrorIsf(t, call(t.Context(), newUnsentTestExchange(t), size), errInvalidLimit, "a page size over %d should be refused before it is sent", limit)
 		})
 	}
 }

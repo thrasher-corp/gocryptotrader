@@ -2,6 +2,7 @@ package mexc
 
 import (
 	"errors"
+	"fmt"
 	"strconv"
 	"testing"
 	"time"
@@ -96,17 +97,37 @@ func TestWebsocketHandleAggregatedDeals(t *testing.T) {
 		})
 	}
 
-	t.Run("hands the deals over to be saved", func(t *testing.T) {
-		t.Parallel()
-		ex := newSpotWebsocketTestExchange(t)
-		ex.SetSaveTradeDataStatus(true)
-		ex.SetTradeFeedStatus(false)
-		// AddTradesToBuffer refuses a trade whose amount is 0, so its error shows the deal was handed over, and the buffer,
-		// which the package's tests share, stays as it was
-		pushed := wsPushFrame(t, "spot@"+channelAggregatedDealsV3+"@100ms@BTCUSDT", 1736409765052,
-			&mexc_proto_types.PublicAggreDealsV3Api{Deals: []*mexc_proto_types.PublicAggreDealsV3ApiItem{{Price: "93220.00", Quantity: "0", TradeType: 1, Time: 1736409765051}}})
-		assert.ErrorContains(t, ex.WebsocketHandleData(t.Context(), nil, pushed), "received invalid trade data", "the deal should be handed over to be saved")
-	})
+	for _, tc := range []struct {
+		name              string
+		saveOn, tradeFeed bool
+	}{
+		{name: "hands the deals over to be saved while only saving is on", saveOn: true},
+		{name: "relays the deals and hands them over while both settings are on", saveOn: true, tradeFeed: true},
+		{name: "relays the deals alone while only the trade feed is on", tradeFeed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newSpotWebsocketTestExchange(t)
+			ex.SetSaveTradeDataStatus(tc.saveOn)
+			ex.SetTradeFeedStatus(tc.tradeFeed)
+			// AddTradesToBuffer refuses a trade whose amount is 0. Its error gives the deal handed over to be saved, and the
+			// buffer, which the package's tests share, stays as it was
+			pushed := wsPushFrame(t, "spot@"+channelAggregatedDealsV3+"@100ms@BTCUSDT", 1736409765052,
+				&mexc_proto_types.PublicAggreDealsV3Api{Deals: []*mexc_proto_types.PublicAggreDealsV3ApiItem{{Price: "93220.00", Quantity: "0", TradeType: 1, Time: 1736409765051}}})
+			deal := trade.Data{Exchange: ex.Name, CurrencyPair: spotTradablePair, AssetType: asset.Spot, Side: order.Buy, Price: 93220, Timestamp: time.UnixMilli(1736409765051)}
+			err := ex.WebsocketHandleData(t.Context(), nil, pushed)
+			if tc.saveOn {
+				assert.ErrorContains(t, err, fmt.Sprintf("received invalid trade data: %+v", deal), "the deal should be handed over to be saved")
+			} else {
+				assert.NoError(t, err, "the deal should not be handed over to be saved")
+			}
+			var exp []any
+			if tc.tradeFeed {
+				exp = []any{[]trade.Data{deal}}
+			}
+			assert.Equal(t, exp, drainData(t, ex), "the deal should be relayed once, and only while the trade feed is on")
+		})
+	}
 }
 
 func TestWebsocketHandleKline(t *testing.T) {
@@ -173,27 +194,30 @@ func TestWebsocketHandleLimitDepth(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name         string
+		asks, bids   int
 		version      string
 		lastUpdateID int64
 	}{
-		{name: "loads the snapshot with its version", version: "36913293511", lastUpdateID: 36913293511},
-		{name: "loads a snapshot without a version"},
+		{name: "loads the snapshot with its version", asks: 1, bids: 1, version: "36913293511", lastUpdateID: 36913293511},
+		{name: "loads a snapshot without a version", asks: 1, bids: 1},
+		{name: "loads every level", asks: 2, bids: 2},
+		{name: "loads more bids than asks", asks: 1, bids: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			ex := newSpotWebsocketTestExchange(t)
 			raw := wsPushFrame(t, "spot@"+channelLimitDepthV3+"@BTCUSDT@5", sendTime,
 				&mexc_proto_types.PublicLimitDepthsV3Api{
-					Asks:    []*mexc_proto_types.PublicLimitDepthV3ApiItem{{Price: "93180.18", Quantity: "0.21976424"}},
-					Bids:    []*mexc_proto_types.PublicLimitDepthV3ApiItem{{Price: "93179.98", Quantity: "2.82651000"}},
+					Asks:    []*mexc_proto_types.PublicLimitDepthV3ApiItem{{Price: "93180.18", Quantity: "0.21976424"}, {Price: "93180.19", Quantity: "0.5"}}[:tc.asks],
+					Bids:    []*mexc_proto_types.PublicLimitDepthV3ApiItem{{Price: "93179.98", Quantity: "2.82651000"}, {Price: "93179.97", Quantity: "0.4"}}[:tc.bids],
 					Version: tc.version,
 				})
 			loadStart := time.Now()
 			require.NoError(t, ex.WebsocketHandleData(t.Context(), nil, raw), "WebsocketHandleData must not error")
 			book := loadedBook(t, ex, loadStart)
 			exp := &orderbook.Book{
-				Bids:              orderbook.Levels{{Price: 93179.98, Amount: 2.82651}},
-				Asks:              orderbook.Levels{{Price: 93180.18, Amount: 0.21976424}},
+				Bids:              orderbook.Levels{{Price: 93179.98, Amount: 2.82651}, {Price: 93179.97, Amount: 0.4}}[:tc.bids],
+				Asks:              orderbook.Levels{{Price: 93180.18, Amount: 0.21976424}, {Price: 93180.19, Amount: 0.5}}[:tc.asks],
 				Exchange:          ex.Name,
 				Pair:              spotTradablePair,
 				Asset:             asset.Spot,
@@ -270,53 +294,58 @@ func TestWebsocketHandleBookTickerBatch(t *testing.T) {
 	t.Parallel()
 	// Each item merges onto the cached ticker rather than replacing it, so the batch keeps the fields the mini ticker
 	// maintains
-	t.Run("merges onto the mini ticker's fields", func(t *testing.T) {
-		t.Parallel()
-		ex := newSpotWebsocketTestExchange(t)
-		miniRaw := wsPushFrame(t, "spot@"+channelMiniTickerV3+"@BTCUSDT@"+miniTickerTimezone, 1739503249000,
-			&mexc_proto_types.PublicMiniTickerV3Api{
-				Symbol: "BTCUSDT", Price: "96500.5", High: "97000", Low: "96000",
-				Volume: "965000", Quantity: "10",
-			})
-		require.NoError(t, ex.WebsocketHandleData(t.Context(), nil, miniRaw), "the mini ticker push must not error")
-		raw := wsPushFrame(t, "spot@"+channelBookTickerBatch+"@BTCUSDT", 1739503249114,
-			&mexc_proto_types.PublicBookTickerBatchV3Api{
-				Items: []*mexc_proto_types.PublicBookTickerV3Api{
-					{BidPrice: "96567.37", BidQuantity: "3.362925", AskPrice: "96567.38", AskQuantity: "1.545255"},
-				},
-			})
-		require.NoError(t, ex.WebsocketHandleData(t.Context(), nil, raw), "WebsocketHandleData must not error")
-		mini := &ticker.Price{
-			Last:         96500.5,
-			High:         97000,
-			Low:          96000,
-			BaseVolume:   10,
-			QuoteVolume:  965000,
-			Pair:         spotTradablePair,
-			ExchangeName: ex.Name,
-			AssetType:    asset.Spot,
-			LastUpdated:  time.UnixMilli(1739503249000),
-		}
-		batch := &ticker.Price{
-			Last:         96500.5,
-			High:         97000,
-			Low:          96000,
-			Bid:          96567.37,
-			BidSize:      3.362925,
-			Ask:          96567.38,
-			AskSize:      1.545255,
-			BaseVolume:   10,
-			QuoteVolume:  965000,
-			Pair:         spotTradablePair,
-			ExchangeName: ex.Name,
-			AssetType:    asset.Spot,
-			LastUpdated:  time.UnixMilli(1739503249114),
-		}
-		assert.Equal(t, []any{mini, batch}, drainData(t, ex), "the batch should merge its best bid and offer onto the mini ticker's fields")
-		stored, err := ex.GetCachedTicker(spotTradablePair, asset.Spot)
-		require.NoError(t, err, "GetCachedTicker must not error")
-		assert.Equal(t, batch, stored, "the merged ticker should be stored")
-	})
+	type quote struct{ bid, bidSize, ask, askSize float64 }
+	for name, tc := range map[string]struct {
+		items  []*mexc_proto_types.PublicBookTickerV3Api
+		quotes []quote
+	}{
+		"merges onto the mini ticker's fields": {
+			items:  []*mexc_proto_types.PublicBookTickerV3Api{{BidPrice: "96567.37", BidQuantity: "3.362925", AskPrice: "96567.38", AskQuantity: "1.545255"}},
+			quotes: []quote{{96567.37, 3.362925, 96567.38, 1.545255}},
+		},
+		"merges each of two items onto the mini ticker's fields": {
+			items: []*mexc_proto_types.PublicBookTickerV3Api{
+				{BidPrice: "96567.36", BidQuantity: "1.5", AskPrice: "96567.39", AskQuantity: "2.5"},
+				{BidPrice: "96567.35", BidQuantity: "1", AskPrice: "96567.4", AskQuantity: "2"},
+			},
+			quotes: []quote{{96567.36, 1.5, 96567.39, 2.5}, {96567.35, 1, 96567.4, 2}},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ex := newSpotWebsocketTestExchange(t)
+			miniRaw := wsPushFrame(t, "spot@"+channelMiniTickerV3+"@BTCUSDT@"+miniTickerTimezone, 1739503249000,
+				&mexc_proto_types.PublicMiniTickerV3Api{
+					Symbol: "BTCUSDT", Price: "96500.5", High: "97000", Low: "96000",
+					Volume: "965000", Quantity: "10",
+				})
+			require.NoError(t, ex.WebsocketHandleData(t.Context(), nil, miniRaw), "the mini ticker push must not error")
+			raw := wsPushFrame(t, "spot@"+channelBookTickerBatch+"@BTCUSDT", 1739503249114, &mexc_proto_types.PublicBookTickerBatchV3Api{Items: tc.items})
+			require.NoError(t, ex.WebsocketHandleData(t.Context(), nil, raw), "WebsocketHandleData must not error")
+			mini := &ticker.Price{
+				Last:         96500.5,
+				High:         97000,
+				Low:          96000,
+				BaseVolume:   10,
+				QuoteVolume:  965000,
+				Pair:         spotTradablePair,
+				ExchangeName: ex.Name,
+				AssetType:    asset.Spot,
+				LastUpdated:  time.UnixMilli(1739503249000),
+			}
+			exp := []any{mini}
+			for _, q := range tc.quotes {
+				merged := *mini
+				merged.Bid, merged.BidSize, merged.Ask, merged.AskSize = q.bid, q.bidSize, q.ask, q.askSize
+				merged.LastUpdated = time.UnixMilli(1739503249114)
+				exp = append(exp, &merged)
+			}
+			assert.Equal(t, exp, drainData(t, ex), "each item should be relayed in turn, its best bid and offer merged onto the mini ticker's fields")
+			stored, err := ex.GetCachedTicker(spotTradablePair, asset.Spot)
+			require.NoError(t, err, "GetCachedTicker must not error")
+			assert.Equal(t, exp[len(exp)-1], stored, "the ticker merged last should be stored")
+		})
+	}
 
 	for _, tc := range []struct {
 		name string
@@ -527,6 +556,29 @@ func TestWebsocketHandleMiniTicker(t *testing.T) {
 		assert.Equal(t, []any{book, mini}, drainData(t, ex), "the mini ticker should merge its last, range and volumes onto the best bid and offer")
 	})
 
+	t.Run("an omitted price, high and low keep the last known ones", func(t *testing.T) {
+		t.Parallel()
+		ex := newSpotWebsocketTestExchange(t)
+		body := &mexc_proto_types.PublicMiniTickerV3Api{Symbol: "BTCUSDT", Price: "93390.11", High: "94000.5", Low: "92000.25", Volume: "777", Quantity: "888"}
+		for sendTime := int64(1736412092500); sendTime < 1736412092502; sendTime++ {
+			raw := wsPushFrame(t, "spot@"+channelMiniTickerV3+"@BTCUSDT@"+miniTickerTimezone, sendTime, body)
+			require.NoError(t, ex.WebsocketHandleData(t.Context(), nil, raw), "WebsocketHandleData must not error")
+			exp := &ticker.Price{
+				Last:         93390.11,
+				High:         94000.5,
+				Low:          92000.25,
+				BaseVolume:   888,
+				QuoteVolume:  777,
+				Pair:         spotTradablePair,
+				ExchangeName: ex.Name,
+				AssetType:    asset.Spot,
+				LastUpdated:  time.UnixMilli(sendTime),
+			}
+			assert.Equal(t, []any{exp}, drainData(t, ex), "a push without a price, high or low should relay the last known ones")
+			body.Price, body.High, body.Low = "", "", ""
+		}
+	})
+
 	// An idle symbol reports a volume of "0", which is applied, where an omitted volume keeps the last known figure
 	t.Run("an explicit zero volume is applied and an omitted one kept", func(t *testing.T) {
 		t.Parallel()
@@ -539,6 +591,8 @@ func TestWebsocketHandleMiniTicker(t *testing.T) {
 			{"0", "0", 0, 0},
 			{"777", "888", 777, 888},
 			{"", "", 777, 888},
+			{"", "999", 777, 999},
+			{"555", "", 555, 999},
 		} {
 			sendTime := 1736412092500 + int64(i)
 			raw := wsPushFrame(t, "spot@"+channelMiniTickerV3+"@BTCUSDT@"+miniTickerTimezone, sendTime,
