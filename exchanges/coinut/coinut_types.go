@@ -145,6 +145,17 @@ type OrdersBase struct {
 	OrderResponse
 }
 
+// NewOrderResponse is the reply to a new order: one accepted, one rejected with its reasons, or a fill, which holds the
+// order
+type NewOrderResponse struct {
+	OrdersBase
+	Reasons      []string      `json:"reasons"`
+	Commission   Commission    `json:"commission"`
+	FillPrice    types.Number  `json:"fill_price"`
+	FillQuantity types.Number  `json:"fill_qty"`
+	Order        OrderResponse `json:"order"`
+}
+
 // GetOpenOrdersResponse holds all order data from GetOpenOrders request
 type GetOpenOrdersResponse struct {
 	Nonce         uint64          `json:"nonce"`
@@ -439,7 +450,7 @@ type WsSubmitOrdersRequestData struct {
 // WsSubmitOrderRequest ws request
 type WsSubmitOrderRequest struct {
 	InstrumentID int64   `json:"inst_id"`
-	Price        float64 `json:"price,string"`
+	Price        float64 `json:"price,string,omitempty"`
 	Quantity     float64 `json:"qty,string"`
 	OrderID      int64   `json:"client_ord_id"`
 	Side         string  `json:"side"`

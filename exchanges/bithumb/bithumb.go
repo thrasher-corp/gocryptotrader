@@ -33,6 +33,8 @@ const (
 	noError = "0000"
 	// noOpenOrders is the message of the error Bithumb sends in place of an empty order list
 	noOpenOrders = "거래 진행중인 내역이 존재하지 않습니다."
+	// maxListedOrders is the most orders Bithumb lists at once
+	maxListedOrders = 1000
 
 	publicTicker             = "/public/ticker/"
 	publicOrderBook          = "/public/orderbook/"
@@ -614,11 +616,11 @@ func (e *Exchange) SendAuthenticatedHTTPRequest(ctx context.Context, ep exchange
 	if err == nil {
 		if errCapture.Status != "" && errCapture.Status != noError {
 			if errCapture.Message == noOpenOrders {
-				return errNoOpenOrders
+				return fmt.Errorf("%w: %s", errNoOpenOrders, errCapture.Message)
 			}
 			return fmt.Errorf("sendAuthenticatedAPIRequest error code: %s message:%s",
 				errCapture.Status,
-				errCode[errCapture.Status])
+				errCapture.Message)
 		}
 	}
 
@@ -689,17 +691,6 @@ func getDepositFee(c currency.Code, amount float64) float64 {
 // getWithdrawalFee returns fee on a currency when withdrawing out of bithumb
 func getWithdrawalFee(c currency.Code) float64 {
 	return WithdrawalFees[c]
-}
-
-var errCode = map[string]string{
-	"5100": "Bad Request",
-	"5200": "Not Member",
-	"5300": "Invalid Apikey",
-	"5302": "Method Not Allowed",
-	"5400": "Database Fail",
-	"5500": "Invalid Parameter",
-	"5600": "CUSTOM NOTICE (상황별 에러 메시지 출력) usually means transaction not allowed",
-	"5900": "Unknown Error",
 }
 
 // GetCandleStick returns candle stick data for requested pair

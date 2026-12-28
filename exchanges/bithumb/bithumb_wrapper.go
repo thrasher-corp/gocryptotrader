@@ -21,6 +21,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/fundingrate"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/futures"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/margin"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/orderbook"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/protocol"
@@ -34,6 +35,7 @@ import (
 var (
 	errNotEnoughPairs = errors.New("at least one currency is required to fetch order history")
 	errNoOpenOrders   = errors.New("no open orders")
+	errMoreOpenOrders = errors.New("more orders may be open than Bithumb lists at once")
 )
 
 // SetDefaults sets the basic defaults for Bithumb
@@ -395,9 +397,9 @@ func (e *Exchange) GetHistoricTrades(_ context.Context, _ currency.Pair, _ asset
 	return nil, common.ErrFunctionNotSupported
 }
 
-// SubmitOrder submits a new order
+// SubmitOrder submits a new spot limit or market order, and refuses one with a setting those orders don't carry
 func (e *Exchange) SubmitOrder(ctx context.Context, s *order.Submit) (*order.SubmitResponse, error) {
-	if err := s.Validate(e.GetTradingRequirements()); err != nil {
+	if err := s.Validate(e.GetTradingRequirements(), s.StandardSpot()); err != nil {
 		return nil, err
 	}
 
@@ -409,17 +411,11 @@ func (e *Exchange) SubmitOrder(ctx context.Context, s *order.Submit) (*order.Sub
 	var orderID string
 	switch {
 	case s.Type == order.Limit:
-		// Bithumb's limit orders stay open until they are filled or cancelled
-		if s.TimeInForce != order.UnknownTIF && s.TimeInForce != order.GoodTillCancel {
-			return nil, fmt.Errorf("%w: %s", order.ErrUnsupportedTimeInForce, s.TimeInForce)
-		}
 		result, err := e.PlaceTrade(ctx, fPair, transactionType(s.Side), s.Amount, s.Price)
 		if err != nil {
 			return nil, err
 		}
 		orderID = result.OrderID
-	case s.Type != order.Market:
-		return nil, fmt.Errorf("%w: %s", order.ErrUnsupportedOrderType, s.Type)
 	case s.Side.IsLong():
 		result, err := e.MarketBuyOrder(ctx, fPair, s.Amount)
 		if err != nil {
@@ -471,7 +467,9 @@ func (e *Exchange) CancelBatchOrders(_ context.Context, _ []order.Cancel) (*orde
 	return nil, common.ErrFunctionNotSupported
 }
 
-// CancelAllOrders cancels all orders associated with a currency pair, or with every enabled pair when none is given
+// CancelAllOrders cancels all orders associated with a currency pair, or with every enabled pair when none is given, and
+// only those on the side given, if any. It refuses a request for one order type, as Bithumb's order list does not name
+// them, and for an asset, time in force or margin type its spot orders do not have
 func (e *Exchange) CancelAllOrders(ctx context.Context, orderCancellation *order.Cancel) (order.CancelAllResponse, error) {
 	if err := orderCancellation.Validate(); err != nil {
 		return order.CancelAllResponse{}, err
@@ -479,6 +477,20 @@ func (e *Exchange) CancelAllOrders(ctx context.Context, orderCancellation *order
 
 	cancelAllOrdersResponse := order.CancelAllResponse{
 		Status: make(map[string]string),
+	}
+
+	side := transactionType(orderCancellation.Side)
+	switch {
+	case orderCancellation.AssetType != asset.Empty && orderCancellation.AssetType != asset.Spot:
+		return cancelAllOrdersResponse, fmt.Errorf("%w: %q", asset.ErrNotSupported, orderCancellation.AssetType)
+	case orderCancellation.MarginType != margin.Unset && orderCancellation.MarginType != margin.NoMargin:
+		return cancelAllOrdersResponse, fmt.Errorf("%w: %s", margin.ErrMarginTypeUnsupported, orderCancellation.MarginType)
+	case orderCancellation.TimeInForce != order.UnknownTIF && orderCancellation.TimeInForce != order.GoodTillCancel:
+		return cancelAllOrdersResponse, fmt.Errorf("%w: %s", order.ErrUnsupportedTimeInForce, orderCancellation.TimeInForce)
+	case orderCancellation.Type != order.UnknownType && orderCancellation.Type != order.AnyType:
+		return cancelAllOrdersResponse, fmt.Errorf("%w: %s", order.ErrUnsupportedOrderType, orderCancellation.Type)
+	case side == "" && orderCancellation.Side != order.UnknownSide && orderCancellation.Side != order.AnySide:
+		return cancelAllOrdersResponse, fmt.Errorf("%w: %s", order.ErrSideIsInvalid, orderCancellation.Side)
 	}
 
 	pairs := currency.Pairs{orderCancellation.Pair}
@@ -490,12 +502,12 @@ func (e *Exchange) CancelAllOrders(ctx context.Context, orderCancellation *order
 		}
 	}
 
-	side := transactionType(orderCancellation.Side)
+	var errs error
 	for _, pair := range pairs {
 		// Bithumb takes a side only with an order ID, so orders are matched to the side here
-		orders, err := e.GetOrders(ctx, "", "", 1000, time.Time{}, pair.Base, pair.Quote)
+		orders, err := e.GetOrders(ctx, "", "", maxListedOrders, time.Time{}, pair.Base, pair.Quote)
 		if err != nil {
-			return cancelAllOrdersResponse, err
+			return cancelAllOrdersResponse, common.AppendError(errs, err)
 		}
 		for i := range orders.Data {
 			if !orders.Data[i].isOpen() || (side != "" && orders.Data[i].Type != side) {
@@ -505,9 +517,12 @@ func (e *Exchange) CancelAllOrders(ctx context.Context, orderCancellation *order
 				cancelAllOrdersResponse.Status[orders.Data[i].OrderID] = err.Error()
 			}
 		}
+		if len(orders.Data) >= maxListedOrders {
+			errs = common.AppendError(errs, fmt.Errorf("%w: %s", errMoreOpenOrders, pair))
+		}
 	}
 
-	return cancelAllOrdersResponse, nil
+	return cancelAllOrdersResponse, errs
 }
 
 // GetOrderInfo returns order information based on order ID
@@ -646,8 +661,7 @@ func (e *Exchange) GetActiveOrders(ctx context.Context, req *order.MultiOrderReq
 
 	var orders []order.Detail
 	for x := range req.Pairs {
-		var resp Orders
-		resp, err = e.GetOrders(ctx, "", "", 1000, time.Time{}, req.Pairs[x].Base, currency.EMPTYCODE)
+		resp, err := e.GetOrders(ctx, "", "", maxListedOrders, time.Time{}, req.Pairs[x].Base, req.Pairs[x].Quote)
 		if err != nil {
 			return nil, err
 		}
@@ -705,8 +719,7 @@ func (e *Exchange) GetOrderHistory(ctx context.Context, req *order.MultiOrderReq
 
 	var orders []order.Detail
 	for x := range req.Pairs {
-		var resp Orders
-		resp, err = e.GetOrders(ctx, "", "", 1000, time.Time{}, req.Pairs[x].Base, currency.EMPTYCODE)
+		resp, err := e.GetOrders(ctx, "", "", maxListedOrders, time.Time{}, req.Pairs[x].Base, req.Pairs[x].Quote)
 		if err != nil {
 			return nil, err
 		}

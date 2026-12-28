@@ -479,12 +479,9 @@ func (e *Exchange) CancelOrder(ctx context.Context, o *order.Cancel) error {
 		return err
 	}
 
-	_, err = e.CancelExistingOrder(ctx, o.OrderID, fPair.String(), o.ClientOrderID)
-	if err != nil {
-		return err
-	}
-
-	return nil
+	// BTSE cancels every order that shares a client order ID, so only the order's own ID is sent
+	_, err = e.CancelExistingOrder(ctx, o.OrderID, fPair.String(), "")
+	return err
 }
 
 // CancelBatchOrders cancels an orders by their corresponding ID numbers
@@ -540,77 +537,84 @@ func (e *Exchange) GetOrderInfo(ctx context.Context, orderID string, _ currency.
 		return nil, err
 	}
 
-	var od order.Detail
-	if len(o) == 0 {
-		return nil, errors.New("no orders found")
-	}
-
-	format, err := e.GetPairFormat(asset.Spot, false)
-	if err != nil {
-		return nil, err
-	}
-
 	for i := range o {
 		if o[i].OrderID != orderID {
 			continue
 		}
-
-		side, err := order.StringToOrderSide(o[i].Side)
+		od, err := e.openOrderDetail(&o[i])
 		if err != nil {
 			return nil, err
 		}
-
-		od.Pair, err = currency.NewPairDelimiter(o[i].Symbol,
-			format.Delimiter)
+		od.Trades, err = e.orderFills(ctx, orderID)
 		if err != nil {
-			log.Errorf(log.ExchangeSys,
-				"%s GetOrderInfo unable to parse currency pair: %s\n",
-				e.Name,
-				err)
+			return nil, err
 		}
-		od.Exchange = e.Name
-		// GetOrders and TradeHistory both query the spot API, even if the caller requested futures.
-		od.AssetType = asset.Spot
-		od.Amount = o[i].Size
-		od.OrderID = o[i].OrderID
-		od.Date = o[i].Timestamp.Time()
-		od.Side = side
+		return od, nil
+	}
+	return nil, fmt.Errorf("%w: %s", order.ErrOrderNotFound, orderID)
+}
 
-		od.Type = orderIntToType(o[i].OrderType)
+// openOrderDetail returns the details of an open order, without its fills
+func (e *Exchange) openOrderDetail(o *OpenOrder) (*order.Detail, error) {
+	side, err := order.StringToOrderSide(o.Side)
+	if err != nil {
+		return nil, err
+	}
+	format, err := e.GetPairFormat(asset.Spot, false)
+	if err != nil {
+		return nil, err
+	}
+	pair, err := currency.NewPairDelimiter(o.Symbol, format.Delimiter)
+	if err != nil {
+		log.Errorf(log.ExchangeSys, "%s unable to parse currency pair of orderID %s: %s", e.Name, o.OrderID, err)
+	}
+	status, err := order.StringToOrderStatus(o.OrderState)
+	if err != nil {
+		log.Errorf(log.ExchangeSys, "%s %v", e.Name, err)
+	}
+	return &order.Detail{
+		// Open orders come from the spot API, even if the caller requested futures.
+		AssetType:            asset.Spot,
+		Pair:                 pair,
+		Exchange:             e.Name,
+		Amount:               o.Size,
+		ExecutedAmount:       o.FilledSize,
+		RemainingAmount:      o.Size - o.FilledSize,
+		OrderID:              o.OrderID,
+		ClientOrderID:        o.ClientOrderID,
+		Date:                 o.Timestamp.Time(),
+		Side:                 side,
+		Price:                o.Price,
+		AverageExecutedPrice: o.AverageFillPrice,
+		Status:               status,
+		Type:                 orderIntToType(o.OrderType),
+	}, nil
+}
 
-		od.Price = o[i].Price
-		if od.Status, err = order.StringToOrderStatus(o[i].OrderState); err != nil {
-			log.Errorf(log.ExchangeSys, "%s %v", e.Name, err)
-		}
-
-		th, err := e.TradeHistory(ctx,
-			"",
-			time.Time{}, time.Time{},
-			0, 0, 0,
-			false,
-			"", orderID)
+// orderFills returns the fills of a spot order
+func (e *Exchange) orderFills(ctx context.Context, orderID string) ([]order.TradeHistory, error) {
+	trades, err := e.TradeHistory(ctx, "", time.Time{}, time.Time{}, 0, 0, 0, false, "", orderID)
+	if err != nil {
+		return nil, fmt.Errorf("unable to get order fills for orderID %s: %w", orderID, err)
+	}
+	fills := make([]order.TradeHistory, len(trades))
+	for i := range trades {
+		side, err := order.StringToOrderSide(trades[i].Side)
 		if err != nil {
-			return nil, fmt.Errorf("unable to get order fills for orderID %s", orderID)
+			return nil, fmt.Errorf("unable to get order fills for orderID %s: %w", orderID, err)
 		}
-
-		for i := range th {
-			var orderSide order.Side
-			orderSide, err = order.StringToOrderSide(th[i].Side)
-			if err != nil {
-				return nil, err
-			}
-			od.Trades = append(od.Trades, order.TradeHistory{
-				Timestamp: th[i].Timestamp.Time(),
-				TID:       th[i].TradeID,
-				Price:     th[i].Price,
-				Amount:    th[i].Size,
-				Exchange:  e.Name,
-				Side:      orderSide,
-				Fee:       th[i].FeeAmount,
-			})
+		fills[i] = order.TradeHistory{
+			Timestamp: trades[i].Timestamp.Time(),
+			TID:       trades[i].TradeID,
+			Price:     trades[i].Price,
+			Amount:    trades[i].Size,
+			Exchange:  e.Name,
+			Side:      side,
+			Fee:       trades[i].FeeAmount,
+			FeeAsset:  trades[i].FeeCurrency,
 		}
 	}
-	return &od, nil
+	return fills, nil
 }
 
 // GetDepositAddress returns a deposit address for a specified currency
@@ -704,77 +708,16 @@ func (e *Exchange) GetActiveOrders(ctx context.Context, req *order.MultiOrderReq
 			return nil, err
 		}
 
-		format, err := e.GetPairFormat(asset.Spot, false)
-		if err != nil {
-			return nil, err
-		}
-
 		for i := range resp {
-			side, err := order.StringToOrderSide(resp[i].Side)
+			openOrder, err := e.openOrderDetail(&resp[i])
 			if err != nil {
 				return nil, err
 			}
-
-			status, err := order.StringToOrderStatus(resp[i].OrderState)
+			openOrder.Trades, err = e.orderFills(ctx, resp[i].OrderID)
 			if err != nil {
-				log.Errorf(log.ExchangeSys, "%s %v", e.Name, err)
+				log.Errorf(log.ExchangeSys, "%s: %s", e.Name, err)
 			}
-
-			p, err := currency.NewPairDelimiter(resp[i].Symbol,
-				format.Delimiter)
-			if err != nil {
-				log.Errorf(log.ExchangeSys,
-					"%s GetActiveOrders unable to parse currency pair: %s\n",
-					e.Name,
-					err)
-			}
-
-			openOrder := order.Detail{
-				AssetType:       asset.Spot,
-				Pair:            p,
-				Exchange:        e.Name,
-				Amount:          resp[i].Size,
-				ExecutedAmount:  resp[i].FilledSize,
-				RemainingAmount: resp[i].Size - resp[i].FilledSize,
-				OrderID:         resp[i].OrderID,
-				Date:            resp[i].Timestamp.Time(),
-				Side:            side,
-				Price:           resp[i].Price,
-				Status:          status,
-				Type:            orderIntToType(resp[i].OrderType),
-			}
-
-			fills, err := e.TradeHistory(ctx,
-				"",
-				time.Time{}, time.Time{},
-				0, 0, 0,
-				false,
-				"", resp[i].OrderID)
-			if err != nil {
-				log.Errorf(log.ExchangeSys,
-					"%s: Unable to get order fills for orderID %s",
-					e.Name,
-					resp[i].OrderID)
-				continue
-			}
-
-			for i := range fills {
-				var orderSide order.Side
-				orderSide, err = order.StringToOrderSide(fills[i].Side)
-				if err != nil {
-					return nil, err
-				}
-				openOrder.Trades = append(openOrder.Trades, order.TradeHistory{
-					Timestamp: fills[i].Timestamp.Time(),
-					TID:       fills[i].TradeID,
-					Price:     fills[i].Price,
-					Amount:    fills[i].Size,
-					Exchange:  e.Name,
-					Side:      orderSide,
-					Fee:       fills[i].FeeAmount,
-				})
-			}
-			orders = append(orders, openOrder)
+			orders = append(orders, *openOrder)
 		}
 	}
 	return req.Filter(e.Name, orders), nil

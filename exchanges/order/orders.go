@@ -13,6 +13,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/margin"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/protocol"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/validate"
 	"github.com/thrasher-corp/gocryptotrader/internal/bsonwire"
@@ -126,6 +127,35 @@ func (s *Submit) Validate(requirements protocol.TradingRequirements, opt ...vali
 	}
 
 	return nil
+}
+
+// StandardSpot is a validation check for exchange wrappers that place only plain spot orders: limit and market orders
+// without margin, a trigger or a slippage tolerance. A time in force, where one is given, must be good till cancel for a
+// limit order and immediate or cancel for a market order
+func (s *Submit) StandardSpot() validate.Checker {
+	return validate.Check(func() error {
+		timeInForce := GoodTillCancel
+		if s.Type == Market {
+			timeInForce = ImmediateOrCancel
+		}
+		switch {
+		case s.Type != Limit && s.Type != Market:
+			return fmt.Errorf("%w: %s", ErrUnsupportedOrderType, s.Type)
+		case s.TriggerPrice != 0 || s.ReduceOnly || s.AutoBorrow || s.AutoRepay || s.SlippageTolerance != 0 || s.RiskManagementModes != (RiskManagementModes{}):
+			return fmt.Errorf("%w: trigger price, reduce only, auto borrow, auto repay, slippage tolerance, take profit, stop loss or stop entry", ErrUnsupportedOrderType)
+		case !s.Side.IsLong() && !s.Side.IsShort():
+			return fmt.Errorf("%w: %s", ErrSideIsInvalid, s.Side)
+		case s.TimeInForce != UnknownTIF && s.TimeInForce != timeInForce:
+			return fmt.Errorf("%w: %s", ErrUnsupportedTimeInForce, s.TimeInForce)
+		case s.AssetType != asset.Spot:
+			return fmt.Errorf("%w: %q", asset.ErrNotSupported, s.AssetType)
+		case s.MarginType != margin.Unset && s.MarginType != margin.NoMargin:
+			return fmt.Errorf("%w: %s", margin.ErrMarginTypeUnsupported, s.MarginType)
+		case s.Leverage != 0 && s.Leverage != 1:
+			return fmt.Errorf("%w: %v", ErrSubmitLeverageNotSupported, s.Leverage)
+		}
+		return nil
+	})
 }
 
 // GetTradeAmount returns the trade amount based on the exchange's trading
@@ -1166,15 +1196,15 @@ func StringToOrderStatus(status string) (Status, error) {
 	switch status {
 	case AnyStatus.String():
 		return AnyStatus, nil
-	case New.String(), "PLACED", "ACCEPTED", "SUBMITTED":
+	case New.String(), "PLACED", "ACCEPTED", "SUBMITTED", "ORDER_INSERTED":
 		return New, nil
 	case Active.String(), "STATUS_ACTIVE", "LIVE":
 		return Active, nil
-	case PartiallyFilled.String(), "PARTIAL-FILLED", "PARTIALLY MATCHED", "PARTIALLY FILLED":
+	case PartiallyFilled.String(), "PARTIAL-FILLED", "PARTIALLY MATCHED", "PARTIALLY FILLED", "ORDER_PARTIALLY_TRANSACTED":
 		return PartiallyFilled, nil
 	case Filled.String(), "FULLY MATCHED", "FULLY FILLED", "ORDER_FULLY_TRANSACTED", "EFFECTIVE":
 		return Filled, nil
-	case PartiallyCancelled.String(), "PARTIAL-CANCELED", "PARTIALLY_CANCELED", "PARTIALLY CANCELLED", "ORDER_PARTIALLY_TRANSACTED":
+	case PartiallyCancelled.String(), "PARTIAL-CANCELED", "PARTIALLY_CANCELED", "PARTIALLY CANCELLED":
 		return PartiallyCancelled, nil
 	case PartiallyFilledCancelled.String(), "PARTIALLYFILLEDCANCELED":
 		return PartiallyFilledCancelled, nil

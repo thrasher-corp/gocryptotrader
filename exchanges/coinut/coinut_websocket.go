@@ -175,30 +175,21 @@ func (e *Exchange) wsHandleData(ctx context.Context, respRaw []byte) error {
 		if err != nil {
 			return err
 		}
-		return e.Websocket.DataHandler.Send(ctx, &order.Detail{
-			Exchange:    e.Name,
-			OrderID:     strconv.FormatInt(cancel.OrderID, 10),
-			Status:      order.Cancelled,
-			LastUpdated: time.Now(),
-			AssetType:   asset.Spot,
-		})
+		return e.wsProcessCancellation(ctx, cancel.OrderID, cancel.Status)
 	case "cancel_orders":
 		var cancels WsCancelOrdersResponse
 		err := json.Unmarshal(respRaw, &cancels)
 		if err != nil {
 			return err
 		}
-		for i := range cancels.Results {
-			if err := e.Websocket.DataHandler.Send(ctx, &order.Detail{
-				Exchange:    e.Name,
-				OrderID:     strconv.FormatInt(cancels.Results[i].OrderID, 10),
-				Status:      order.Cancelled,
-				LastUpdated: time.Now(),
-				AssetType:   asset.Spot,
-			}); err != nil {
-				return err
-			}
+		if err := checkStatus(cancels.Status); err != nil {
+			return fmt.Errorf("%w: %s batch: %w", order.ErrCancelFailed, e.Name, err)
 		}
+		var errs error
+		for i := range cancels.Results {
+			errs = common.AppendError(errs, e.wsProcessCancellation(ctx, cancels.Results[i].OrderID, []string{cancels.Results[i].Status}))
+		}
+		return errs
 	case "trade_history":
 		var trades WsTradeHistoryResponse
 		err := json.Unmarshal(respRaw, &trades)
@@ -359,6 +350,20 @@ func (e *Exchange) wsHandleData(ctx context.Context, respRaw []byte) error {
 	return nil
 }
 
+// wsProcessCancellation relays an order as cancelled, or returns an error when COINUT did not cancel it
+func (e *Exchange) wsProcessCancellation(ctx context.Context, orderID int64, status []string) error {
+	if err := checkStatus(status); err != nil {
+		return fmt.Errorf("%w: %s order ID %d: %w", order.ErrCancelFailed, e.Name, orderID, err)
+	}
+	return e.Websocket.DataHandler.Send(ctx, &order.Detail{
+		Exchange:    e.Name,
+		OrderID:     strconv.FormatInt(orderID, 10),
+		Status:      order.Cancelled,
+		LastUpdated: time.Now(),
+		AssetType:   asset.Spot,
+	})
+}
+
 func stringToOrderStatus(status string, quantity float64) (order.Status, error) {
 	switch status {
 	case "order_accepted":
@@ -464,7 +469,9 @@ func (e *Exchange) WsGetInstruments(ctx context.Context) (Instruments, error) {
 		return list, err
 	}
 	for curr, data := range list.Instruments {
-		e.instrumentMap.Seed(curr, data[0].InstrumentID)
+		if len(data) != 0 {
+			e.instrumentMap.Seed(curr, data[0].InstrumentID)
+		}
 	}
 	if len(e.instrumentMap.GetInstrumentIDs()) == 0 {
 		return list, errors.New("instrument list failed to populate")
