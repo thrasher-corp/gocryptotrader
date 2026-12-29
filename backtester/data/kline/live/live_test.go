@@ -11,6 +11,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/engine"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	gctkline "github.com/thrasher-corp/gocryptotrader/exchanges/kline"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 )
 
@@ -21,7 +22,11 @@ func TestLoadData(t *testing.T) {
 	cp := currency.NewBTCUSDT()
 	exch, err := engine.NewExchangeManager().NewExchangeByName(testExchange)
 	require.NoError(t, err, "NewExchangeByName must not error")
-	require.NoError(t, testexch.Setup(exch), "Setup must not error")
+	// testexch.Setup would read testdata/configtest.json, which cmd/exchange_template's test rewrites while other packages' tests run
+	exch.SetDefaults()
+	// The pairs around the requested one share its base or its quote, so that a loader asking for the wrong one fails
+	sharedtestvalues.SetupCurrencyPairsForExchangeAsset(t, exch, asset.Spot,
+		currency.NewPair(currency.BTC, currency.USDC), currency.NewPair(currency.ETH, currency.USDT), cp, currency.NewPair(currency.LTC, currency.USDT))
 	exch = testexch.OfflineIfMocked(exch)
 
 	now := time.Now().UTC()
@@ -47,6 +52,7 @@ func TestLoadData(t *testing.T) {
 				return
 			}
 			require.Len(t, data.Candles, 1, "LoadData must return only the last finished candle")
+			assert.True(t, data.Pair.Equal(cp), "the candle should be the requested pair's")
 			assert.Equal(t, tc.want, data.Candles[0].Time.UTC(), "the candle should start as expected")
 		})
 	}

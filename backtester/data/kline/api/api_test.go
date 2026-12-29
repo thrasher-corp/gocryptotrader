@@ -14,6 +14,7 @@ import (
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	gctkline "github.com/thrasher-corp/gocryptotrader/exchanges/kline"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/trade"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 )
@@ -41,7 +42,11 @@ func TestLoadData(t *testing.T) {
 	cp := currency.NewBTCUSDT()
 	exch, err := engine.NewExchangeManager().NewExchangeByName(testExchange)
 	require.NoError(t, err, "NewExchangeByName must not error")
-	require.NoError(t, testexch.Setup(exch), "Setup must not error")
+	// testexch.Setup would read testdata/configtest.json, which cmd/exchange_template's test rewrites while other packages' tests run
+	exch.SetDefaults()
+	// The pairs around the requested one share its base or its quote, so that a loader asking for the wrong one fails
+	sharedtestvalues.SetupCurrencyPairsForExchangeAsset(t, exch, asset.Spot,
+		currency.NewPair(currency.BTC, currency.USDC), currency.NewPair(currency.ETH, currency.USDT), cp, currency.NewPair(currency.LTC, currency.USDT))
 	exch = testexch.OfflineIfMocked(exch)
 
 	end := time.Now().Round(time.Minute)
@@ -50,7 +55,8 @@ func TestLoadData(t *testing.T) {
 		t.Parallel()
 		data, err := LoadData(t.Context(), common.DataCandle, end.Add(-time.Minute), end, time.Minute, exch, cp, asset.Spot)
 		require.NoError(t, err, "LoadData must not error")
-		assert.NotEmpty(t, data.Candles, "Candles should not be empty")
+		assert.Len(t, data.Candles, 1, "LoadData should return only the candle between the dates")
+		assert.True(t, data.Pair.Equal(cp), "the candle should be the requested pair's")
 	})
 
 	t.Run("trades", func(t *testing.T) {
@@ -61,6 +67,7 @@ func TestLoadData(t *testing.T) {
 		}
 		require.NoError(t, err, "LoadData must not error")
 		assert.NotEmpty(t, data.Candles, "Candles should not be empty")
+		assert.True(t, data.Pair.Equal(cp), "the candles should be the requested pair's")
 	})
 
 	for _, interval := range []gctkline.Interval{gctkline.OneMin, gctkline.OneMonth} {

@@ -61,6 +61,7 @@ func TestDateRange(t *testing.T) {
 	date := func(month time.Month, day, hour, offset int) time.Time {
 		return time.Date(2022, month, day, hour, 0, 0, 0, time.FixedZone("", offset*60*60))
 	}
+	kathmandu := time.FixedZone("", (5*60+45)*60)
 	for _, tc := range []struct {
 		name               string
 		interval           gctkline.Interval
@@ -78,6 +79,7 @@ func TestDateRange(t *testing.T) {
 		{name: "quarters from the 20th to the 31st, end date included", interval: gctkline.ThreeMonth, start: date(5, 20, 0, 0), end: date(8, 31, 0, 0), inclusive: true, wantStart: date(4, 1, 0, 0), wantEnd: date(10, 1, 0, 0)},
 		{name: "months between mornings of their last days", interval: gctkline.OneMonth, start: date(6, 30, 11, 0), end: date(9, 30, 11, 0), wantStart: date(6, 1, 0, 0), wantEnd: date(9, 1, 0, 0)},
 		{name: "months between noons of their last days", interval: gctkline.OneMonth, start: date(6, 30, 12, 12), end: date(9, 30, 12, 0), wantStart: date(7, 1, 0, 0), wantEnd: date(10, 1, 0, 0)},
+		{name: "months between noon and 11:59 of their last days in Kathmandu", interval: gctkline.OneMonth, start: time.Date(2022, 6, 30, 12, 0, 0, 0, kathmandu), end: time.Date(2022, 9, 30, 11, 59, 0, 0, kathmandu), wantStart: date(7, 1, 0, 0), wantEnd: date(9, 1, 0, 0)},
 		{name: "months up to the last second of November", interval: gctkline.OneMonth, start: date(8, 1, 0, 0).UTC(), end: date(12, 1, 0, 0).Add(-time.Second).UTC(), wantStart: date(8, 1, 0, 0), wantEnd: date(12, 1, 0, 0)},
 		{name: "dates in one month, end date included", interval: gctkline.OneMonth, start: date(8, 3, 0, 0), end: date(8, 20, 0, 0), inclusive: true, wantStart: date(8, 1, 0, 0), wantEnd: date(9, 1, 0, 0)},
 		{name: "dates in one month", interval: gctkline.OneMonth, start: date(8, 1, 0, 0), end: date(8, 20, 0, 0), err: gctcommon.ErrStartEqualsEnd},
