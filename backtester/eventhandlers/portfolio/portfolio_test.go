@@ -1,6 +1,7 @@
 package portfolio
 
 import (
+	"cmp"
 	"errors"
 	"testing"
 	"time"
@@ -564,6 +565,7 @@ func TestOnSignal(t *testing.T) {
 		{name: "sell of more than the holding, sized down with its fee", side: gctorder.Sell, amount: 101, risk: allows, expected: gctorder.Sell, base: "10", quote: "100"},
 		{name: "close the risk manager allows", side: gctorder.ClosePosition, amount: 1, risk: allows, expected: gctorder.Sell, base: "99", quote: "100"},
 		{name: "buy the risk manager halves", side: gctorder.Buy, amount: 2, risk: halvingRisk{}, expected: gctorder.Buy, base: "100", quote: "89"},
+		{name: "buy the risk manager turns into DoNothing", side: gctorder.Buy, amount: 2, risk: halvingRisk{side: gctorder.DoNothing}, expected: gctorder.DoNothing, base: "100", quote: "100"},
 		{name: "buy the risk manager refuses", side: gctorder.Buy, amount: 1, risk: &risk.Risk{}, expected: gctorder.CouldNotBuy, base: "100", quote: "100"},
 		{name: "buy whose funds cannot be reserved", side: gctorder.Buy, amount: 1, risk: allows, reserveErr: errReserve, expected: gctorder.DoNothing, base: "100", quote: "100"},
 	} {
@@ -589,16 +591,25 @@ func TestOnSignal(t *testing.T) {
 			assert.Equal(t, tc.side == gctorder.ClosePosition, resp.ClosingPosition, "OnSignal should mark an order that closes a position")
 			assert.Equal(t, tc.base, pair.BaseAvailable().String(), "only a sell or close that goes ahead should reserve the base currency")
 			assert.Equal(t, tc.quote, pair.QuoteAvailable().String(), "only a buy that goes ahead should reserve the quote currency, its fee included")
+			if common.CanTransact(tc.expected) {
+				reserved := decimal.NewFromInt(200).Sub(pair.BaseAvailable()).Sub(pair.QuoteAvailable())
+				assert.Equal(t, reserved.String(), resp.GetAllocatedFunds().String(), "OnSignal should return an order with the funds that it reserved")
+				amount := reserved
+				if tc.expected == gctorder.Buy {
+					amount = reserved.Div(decimal.NewFromInt(11)) // each one costs 10 and a fee of 1
+				}
+				assert.Equal(t, amount.String(), resp.GetAmount().String(), "OnSignal should return an order for the amount that it reserved funds for")
+			}
 		})
 	}
 }
 
-// halvingRisk allows half of every order
-type halvingRisk struct{}
+// halvingRisk returns a new order for half the amount, so a test can tell which order OnSignal uses. side, when set, is the new order's direction
+type halvingRisk struct{ side gctorder.Side }
 
-func (halvingRisk) EvaluateOrder(o order.Event, _ []holdings.Holding, _ compliance.Snapshot) (*order.Order, error) {
+func (h halvingRisk) EvaluateOrder(o order.Event, _ []holdings.Holding, _ compliance.Snapshot) (*order.Order, error) {
 	two := decimal.NewFromInt(2)
-	return &order.Order{Base: o.GetBase(), Direction: o.GetDirection(), Amount: o.GetAmount().Div(two), AllocatedFunds: o.GetAllocatedFunds().Div(two)}, nil
+	return &order.Order{Base: o.GetBase(), Direction: cmp.Or(h.side, o.GetDirection()), Amount: o.GetAmount().Div(two), AllocatedFunds: o.GetAllocatedFunds().Div(two)}, nil
 }
 
 // reserveErrFunds is a pair whose funds cannot be reserved when err is set

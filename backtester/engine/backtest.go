@@ -72,6 +72,7 @@ func (bt *BackTest) Reset() error {
 	bt.exchangeManager = nil
 	bt.orderManager = nil
 	bt.databaseManager = nil
+	bt.unraisedEvents = nil
 	return nil
 }
 
@@ -193,6 +194,7 @@ func (bt *BackTest) Run() error {
 				return nil
 			}
 			doubleNil = true
+			bt.recordUnraisedEvents()
 			dataHandlers, err := bt.DataHolder.GetAllData()
 			if err != nil {
 				return err
@@ -297,6 +299,18 @@ func (bt *BackTest) handleEvent(ev common.Event) error {
 	return bt.Funding.CreateSnapshot(ev.GetTime())
 }
 
+// queueEvent files an event with the statistics, which need it to tell that its order failed, and adds it to the event queue
+func (bt *BackTest) queueEvent(ev common.Event) {
+	if err := gctcommon.NilGuard(ev); err != nil { // the queue returns nil once it is empty, so a nil event would read as its end
+		log.Errorf(common.Backtester, "queueEvent %v", err)
+		return
+	}
+	if err := bt.Statistic.SetEventForOffset(ev); err != nil {
+		log.Errorf(common.Backtester, "SetEventForOffset %v", err)
+	}
+	bt.EventQueue.AppendEvent(ev)
+}
+
 // processSingleDataEvent will pass the event to the strategy and determine how it should be handled
 func (bt *BackTest) processSingleDataEvent(ev data.Event, funds funding.IFundReleaser) error {
 	err := bt.updateStatsForDataEvent(ev, funds)
@@ -316,11 +330,7 @@ func (bt *BackTest) processSingleDataEvent(ev data.Event, funds funding.IFundRel
 		log.Errorf(common.Backtester, "OnSignal %v", err)
 		return nil
 	}
-	err = bt.Statistic.SetEventForOffset(s)
-	if err != nil {
-		log.Errorf(common.Backtester, "SetEventForOffset %v", err)
-	}
-	bt.EventQueue.AppendEvent(s)
+	bt.queueEvent(s)
 
 	return nil
 }
@@ -379,11 +389,7 @@ func (bt *BackTest) processSimultaneousDataEvents() error {
 		}
 	}
 	for i := range signals {
-		err = bt.Statistic.SetEventForOffset(signals[i])
-		if err != nil {
-			log.Errorf(common.Backtester, "SetEventForOffset %v %v %v %v", signals[i].GetExchange(), signals[i].GetAssetType(), signals[i].Pair(), err)
-		}
-		bt.EventQueue.AppendEvent(signals[i])
+		bt.queueEvent(signals[i])
 	}
 	return nil
 }
@@ -505,11 +511,7 @@ func (bt *BackTest) processOrderEvent(ev order.Event, funds funding.IFundRelease
 			log.Errorf(common.Backtester, "ExecuteOrder %v %v %v %v", f.GetExchange(), f.GetAssetType(), f.Pair(), err)
 		}
 	}
-	err = bt.Statistic.SetEventForOffset(f)
-	if err != nil {
-		log.Errorf(common.Backtester, "SetEventForOffset %v %v %v %v", ev.GetExchange(), ev.GetAssetType(), ev.Pair(), err)
-	}
-	bt.EventQueue.AppendEvent(f)
+	bt.queueEvent(f)
 	return nil
 }
 
@@ -544,21 +546,55 @@ func (bt *BackTest) processFillEvent(ev fill.Event, funds funding.IFundReleaser)
 	if fde != nil && !fde.IsNil() && ev.GetOrder() != nil {
 		// some events can only be triggered on a successful fill event
 		fde.SetOffset(ev.GetOffset())
-		err = bt.Statistic.SetEventForOffset(fde)
-		if err != nil {
-			log.Errorf(common.Backtester, "SetEventForOffset %v %v %v %v", fde.GetExchange(), fde.GetAssetType(), fde.Pair(), err)
-		}
 		if fde.MatchOrderAmount() {
 			fde.SetAmount(ev.GetAmount())
 		}
 		fde.AppendReasonf("raising event after %v %v %v fill", ev.GetExchange(), ev.GetAssetType(), ev.Pair())
-		bt.EventQueue.AppendEvent(fde)
+		bt.queueEvent(fde)
+	} else {
+		for i := 0; i < maxLinkedEvents && fde != nil && !fde.IsNil() && fde.GetBase() != nil; i++ {
+			bt.unraisedEvents = append(bt.unraisedEvents, fde)
+			fde = fde.GetFillDependentEvent()
+		}
 	}
 	if ev.GetAssetType().IsFutures() {
 		return bt.processFuturesFillEvent(ev, funds)
 	}
 
 	return nil
+}
+
+// recordUnraisedEvents gives the statistics the holdings and latest snapshot of the pair of each event that wasn't raised, as otherwise only a fill does.
+// Run calls it once the event queue is empty, as an event still in it can change them
+func (bt *BackTest) recordUnraisedEvents() {
+	for _, ev := range bt.unraisedEvents {
+		if err := bt.recordUnfilledCandle(ev); err != nil {
+			log.Errorf(common.Backtester, "recordUnfilledCandle %v %v %v %v", ev.GetExchange(), ev.GetAssetType(), ev.Pair(), err)
+		}
+	}
+	bt.unraisedEvents = nil
+}
+
+// recordUnfilledCandle gives the statistics the holdings and compliance snapshot that an event's pair has at its latest candle,
+// as a strategy can date the event otherwise
+func (bt *BackTest) recordUnfilledCandle(ev signal.Event) error {
+	d, err := bt.DataHolder.GetDataForCurrency(ev)
+	if err != nil {
+		return err
+	}
+	candle, err := d.Latest()
+	if err != nil || gctcommon.NilGuard(candle) != nil {
+		return err
+	}
+	holding, err := bt.Portfolio.ViewHoldingAtTimePeriod(candle)
+	if err != nil {
+		return err
+	}
+	snap, err := bt.Portfolio.GetLatestComplianceSnapshot(ev.GetExchange(), ev.GetAssetType(), ev.Pair())
+	if err != nil {
+		return err
+	}
+	return bt.Statistic.AddUnfilledCandle(holding, snap, candle)
 }
 
 func (bt *BackTest) processFuturesFillEvent(ev fill.Event, funds funding.IFundReleaser) error {
@@ -664,11 +700,7 @@ func (bt *BackTest) triggerLiquidationsForExchange(ev data.Event, pnl *portfolio
 		if err != nil && !errors.Is(err, statistics.ErrAlreadyProcessed) {
 			return err
 		}
-		bt.EventQueue.AppendEvent(orders[i])
-		err = bt.Statistic.SetEventForOffset(orders[i])
-		if err != nil {
-			log.Errorf(common.Backtester, "SetEventForOffset %v %v %v %v", ev.GetExchange(), ev.GetAssetType(), ev.Pair(), err)
-		}
+		bt.queueEvent(orders[i])
 		err = bt.Funding.Liquidate(orders[i])
 		if err != nil {
 			return err
@@ -723,7 +755,7 @@ func (bt *BackTest) CloseAllPositions() error {
 		if err != nil {
 			return err
 		}
-		bt.EventQueue.AppendEvent(events[i])
+		bt.queueEvent(events[i])
 	}
 	err = bt.Run()
 	if err != nil {

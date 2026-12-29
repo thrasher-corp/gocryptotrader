@@ -535,6 +535,28 @@ func TestExecuteOrderBuySellSizeLimit(t *testing.T) {
 		})
 	}
 
+	// these run one at a time, as they submit their orders to the same order manager
+	for _, tc := range []struct {
+		name  string
+		side  gctorder.Side
+		base  string
+		quote string
+	}{
+		{name: "buy reduced to fit the candle's volume", side: gctorder.Buy, base: "10.99999999", quote: "8.9900000101"},
+		{name: "sell reduced to fit the candle's volume", side: gctorder.Sell, base: "9.00000001", quote: "10.9899999901"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := Exchange{CurrencySettings: []Settings{{Exchange: f, Pair: p, Asset: a, TakerFee: decimal.MustFromFloat(0.01), MaximumSlippageRate: decimal.NewFromInt(1)}}}
+			funds := newReservedPair(t, tc.side, decimal.NewFromInt(4))
+			resp, err := e.ExecuteOrder(spotOrder(tc.side, 2), d, bot.OrderManager, funds)
+			require.NoError(t, err, "ExecuteOrder must not error")
+			assert.Equal(t, "0.99999999", resp.GetAmount().String(), "ExecuteOrder should return the amount placed")
+			assert.Equal(t, "0.0099999999", resp.GetExchangeFee().String(), "ExecuteOrder should return the fee of the amount placed")
+			assert.Equal(t, tc.base, funds.BaseAvailable().String(), "available base currency should be correct")
+			assert.Equal(t, tc.quote, funds.QuoteAvailable().String(), "available quote currency should be correct")
+		})
+	}
+
 	t.Run("an order that cannot be paid for", func(t *testing.T) {
 		t.Parallel()
 		e := Exchange{CurrencySettings: []Settings{{Exchange: f, Pair: p, Asset: a, SkipCandleVolumeFitting: true, MaximumSlippageRate: decimal.NewFromInt(1)}}}

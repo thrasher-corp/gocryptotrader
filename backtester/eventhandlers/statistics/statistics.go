@@ -98,6 +98,7 @@ func (s *Statistic) SetEventForOffset(ev common.Event) error {
 }
 
 func applyEventAtOffset(ev common.Event, data *DataAtOffset) error {
+	unfilled := data.FillEvent == nil
 	switch t := ev.(type) {
 	case kline.Event:
 		// using kline.Event as signal.Event also matches data.Event
@@ -122,6 +123,9 @@ func applyEventAtOffset(ev common.Event, data *DataAtOffset) error {
 		data.FillEvent = t
 	default:
 		return fmt.Errorf("unknown event type received: %v", ev)
+	}
+	if _, ok := ev.(kline.Event); unfilled && !ok {
+		data.ComplianceSnapshot = nil // AddUnfilledCandle can have saved one, which would hide that this event's order fails
 	}
 	data.Time = ev.GetTime()
 	data.ClosePrice = ev.GetClosePrice()
@@ -196,6 +200,35 @@ func (s *Statistic) AddComplianceSnapshotForTime(c *compliance.Snapshot, e commo
 	return fmt.Errorf("%v %v %v %w %v", e.GetExchange(), e.GetAssetType(), e.Pair(), errNoDataAtOffset, e.GetOffset())
 }
 
+// AddUnfilledCandle saves the holdings and compliance snapshot in a pair's last entry if that has the event's candle and no signal, order or fill.
+// An entry with any of them gets its own from its fill, so one without a snapshot shows a failure
+func (s *Statistic) AddUnfilledCandle(h *holdings.Holding, c *compliance.Snapshot, ev common.Event) error {
+	if err := gctcommon.NilGuard(h, c, ev); err != nil {
+		return err
+	}
+	lookup := s.ExchangeAssetPairStatistics[key.NewExchangeAssetPair(ev.GetExchange(), ev.GetAssetType(), ev.Pair())]
+	if lookup == nil {
+		return fmt.Errorf("%w for %v %v %v to set unfilled candle", errCurrencyStatisticsUnset, ev.GetExchange(), ev.GetAssetType(), ev.Pair())
+	}
+	if len(lookup.Events) == 0 {
+		return nil
+	}
+	last := &lookup.Events[len(lookup.Events)-1]
+	// a linked order that shares its candle's base changes the candle's number, so find the candle by its time
+	if last.DataEvent == nil || !last.DataEvent.GetTime().Equal(ev.GetTime()) || last.SignalEvent != nil || last.OrderEvent != nil || last.FillEvent != nil {
+		return nil
+	}
+	unfilled := *h
+	err := unfilled.UpdateValue(ev)                   // an order dated at an earlier candle can have left the holdings at that candle's price
+	unfilled.Offset = last.Offset                     // the candle's own number can have changed, as above
+	unfilled.ChangeInTotalValuePercent = decimal.Zero // the ratios count a candle without a fill as a return of 0
+	if last.PNL != nil {
+		unfilled.BaseSize = last.Holdings.BaseSize // AddPNLForTime has saved the position's exposure here
+	}
+	last.Holdings, last.ComplianceSnapshot = unfilled, c
+	return err
+}
+
 // CalculateAllResults calculates the statistics of all exchange asset pair holdings,
 // orders, ratios and drawdowns
 func (s *Statistic) CalculateAllResults() error {
@@ -216,7 +249,7 @@ func (s *Statistic) CalculateAllResults() error {
 		}
 		stats.FinalHoldings = last.Holdings
 		stats.InitialHoldings = stats.Events[0].Holdings
-		if last.ComplianceSnapshot == nil {
+		if last.ComplianceSnapshot == nil || stats.hasFailedOrder() {
 			return errMissingSnapshots
 		}
 		stats.FinalOrders = *last.ComplianceSnapshot

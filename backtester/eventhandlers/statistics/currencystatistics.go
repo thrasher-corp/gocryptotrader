@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/thrasher-corp/gocryptotrader/backtester/common"
 	"github.com/thrasher-corp/gocryptotrader/backtester/data"
 	gctcommon "github.com/thrasher-corp/gocryptotrader/common"
 	gctmath "github.com/thrasher-corp/gocryptotrader/common/math"
@@ -64,10 +65,12 @@ func (c *CurrencyPairStatistic) CalculateResults(riskFreeRate decimal.Decimal) e
 	returnsPerCandle := make([]decimal.Decimal, len(c.Events))
 	benchmarkRates := make([]decimal.Decimal, len(c.Events))
 
-	allDataEvents := make([]data.Event, len(c.Events))
+	allDataEvents := make([]data.Event, 0, len(c.Events))
 	for i := range c.Events {
 		returnsPerCandle[i] = c.Events[i].Holdings.ChangeInTotalValuePercent
-		allDataEvents[i] = c.Events[i].DataEvent
+		if c.Events[i].DataEvent != nil { // a live run can stop after a fill dependent event has filled but before its candle arrives
+			allDataEvents = append(allDataEvents, c.Events[i].DataEvent)
+		}
 		if i == 0 {
 			continue
 		}
@@ -129,6 +132,23 @@ func (c *CurrencyPairStatistic) CalculateResults(riskFreeRate decimal.Decimal) e
 		c.RealisedPNL = last.PNL.GetRealisedPNL().PNL
 	}
 	return errs
+}
+
+// hasFailedOrder returns whether a signal or order dated at or after the pair's last candle has no compliance snapshot, as when the order failed. It returns
+// false unless AddUnfilledCandle can have saved a snapshot at that candle, which would hide the failure. A linked order and a liquidation, which has no
+// signal, are filed under the number of the candle that led to them, so they can be in any entry
+func (c *CurrencyPairStatistic) hasFailedOrder() bool {
+	last := &c.Events[len(c.Events)-1]
+	if last.DataEvent == nil || last.SignalEvent != nil || last.OrderEvent != nil || last.FillEvent != nil {
+		return false // AddUnfilledCandle saves nothing in such an entry
+	}
+	isRecent := func(ev common.Event) bool { return ev != nil && !ev.GetTime().Before(last.DataEvent.GetTime()) }
+	for i := range c.Events {
+		if c.Events[i].ComplianceSnapshot == nil && (isRecent(c.Events[i].SignalEvent) || isRecent(c.Events[i].OrderEvent)) {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *CurrencyPairStatistic) calculateHighestCommittedFunds() error {

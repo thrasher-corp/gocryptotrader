@@ -154,10 +154,6 @@ func (d *Data) enhanceCandles() error {
 			continue
 		}
 
-		requiresIteration := false
-		if len(statsForCandles.Events) != len(d.OriginalCandles[intVal].Candles) {
-			requiresIteration = true
-		}
 		for j := range d.OriginalCandles[intVal].Candles {
 			_, offset := time.Now().Zone()
 			tt := d.OriginalCandles[intVal].Candles[j].Time.Add(time.Duration(offset) * time.Second)
@@ -174,20 +170,8 @@ func (d *Data) enhanceCandles() error {
 				if d.OriginalCandles[intVal].Candles[j].Close < d.OriginalCandles[intVal].Candles[j-1].Close {
 					enhancedCandle.VolumeColour = "rgba(232, 3, 3, 0.5)"
 				}
-			}
-			if !requiresIteration {
-				if statsForCandles.Events[intVal].Time.Equal(d.OriginalCandles[intVal].Candles[j].Time) &&
-					(statsForCandles.Events[intVal].SignalEvent == nil || statsForCandles.Events[intVal].SignalEvent.GetDirection() == order.MissingData) &&
-					len(enhancedKline.Candles) > 0 {
+				if !d.OriginalCandles[intVal].Candles[j].HasData() {
 					enhancedCandle.copyCloseFromPreviousEvent(&enhancedKline)
-				}
-			} else {
-				for k := range statsForCandles.Events {
-					if statsForCandles.Events[k].SignalEvent.GetTime().Equal(d.OriginalCandles[intVal].Candles[j].Time) &&
-						statsForCandles.Events[k].SignalEvent.GetDirection() == order.MissingData &&
-						len(enhancedKline.Candles) > 0 {
-						enhancedCandle.copyCloseFromPreviousEvent(&enhancedKline)
-					}
 				}
 			}
 			for k := range statsForCandles.FinalOrders.Orders {

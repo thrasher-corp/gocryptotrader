@@ -12,6 +12,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/backtester/eventhandlers/portfolio"
 	"github.com/thrasher-corp/gocryptotrader/backtester/eventhandlers/statistics"
 	"github.com/thrasher-corp/gocryptotrader/backtester/eventhandlers/strategies"
+	"github.com/thrasher-corp/gocryptotrader/backtester/eventtypes/signal"
 	"github.com/thrasher-corp/gocryptotrader/backtester/funding"
 	"github.com/thrasher-corp/gocryptotrader/backtester/report"
 	"github.com/thrasher-corp/gocryptotrader/engine"
@@ -27,6 +28,9 @@ var (
 	errLiveOnly            = errors.New("close all positions is only supported by live data type")
 	errNotSetup            = errors.New("backtesting task not setup")
 )
+
+// maxLinkedEvents limits how many events of a chain are noted when the first isn't raised, as a chain can be circular
+const maxLinkedEvents = 100
 
 // BackTest is the main holder of all backtesting functionality
 type BackTest struct {
@@ -50,6 +54,7 @@ type BackTest struct {
 	orderManager             *engine.OrderManager
 	databaseManager          *engine.DatabaseConnectionManager
 	hasProcessedDataAtOffset map[int64]bool
+	unraisedEvents           []signal.Event // events that weren't raised since the queue was last empty, as the orders they depend on weren't placed
 }
 
 // TaskSummary holds details of a BackTest

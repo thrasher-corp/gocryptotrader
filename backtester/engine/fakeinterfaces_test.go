@@ -8,12 +8,15 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/backtester/common"
 	"github.com/thrasher-corp/gocryptotrader/backtester/data"
 	"github.com/thrasher-corp/gocryptotrader/backtester/data/kline"
+	"github.com/thrasher-corp/gocryptotrader/backtester/eventhandlers/eventholder"
 	"github.com/thrasher-corp/gocryptotrader/backtester/eventhandlers/exchange"
 	"github.com/thrasher-corp/gocryptotrader/backtester/eventhandlers/portfolio"
 	"github.com/thrasher-corp/gocryptotrader/backtester/eventhandlers/portfolio/compliance"
 	"github.com/thrasher-corp/gocryptotrader/backtester/eventhandlers/portfolio/holdings"
+	"github.com/thrasher-corp/gocryptotrader/backtester/eventhandlers/strategies/base"
 	"github.com/thrasher-corp/gocryptotrader/backtester/eventtypes/event"
 	"github.com/thrasher-corp/gocryptotrader/backtester/eventtypes/fill"
+	evkline "github.com/thrasher-corp/gocryptotrader/backtester/eventtypes/kline"
 	"github.com/thrasher-corp/gocryptotrader/backtester/eventtypes/order"
 	"github.com/thrasher-corp/gocryptotrader/backtester/eventtypes/signal"
 	"github.com/thrasher-corp/gocryptotrader/backtester/funding"
@@ -31,10 +34,13 @@ import (
 // so there are fewer requirements to gather per test as the functions are
 // tested in their own package
 
-type fakeFolio struct{}
+type fakeFolio struct {
+	holdingsErr, snapshotErr error
+}
 
-func (f fakeFolio) GetLatestComplianceSnapshot(string, asset.Item, currency.Pair) (*compliance.Snapshot, error) {
-	return &compliance.Snapshot{}, nil
+// GetLatestComplianceSnapshot returns a snapshot with an order of the pair asked for
+func (f fakeFolio) GetLatestComplianceSnapshot(e string, a asset.Item, p currency.Pair) (*compliance.Snapshot, error) {
+	return &compliance.Snapshot{Orders: []compliance.SnapshotOrder{{Order: &gctorder.Detail{Exchange: e, AssetType: a, Pair: p}}}}, f.snapshotErr
 }
 
 func (f fakeFolio) GetPositions(common.Event) ([]futures.Position, error) {
@@ -65,8 +71,9 @@ func (f fakeFolio) GetLatestOrderSnapshots() ([]compliance.Snapshot, error) {
 	return nil, nil
 }
 
-func (f fakeFolio) ViewHoldingAtTimePeriod(common.Event) (*holdings.Holding, error) {
-	return nil, nil
+// ViewHoldingAtTimePeriod returns holdings with the event's pair and time
+func (f fakeFolio) ViewHoldingAtTimePeriod(ev common.Event) (*holdings.Holding, error) {
+	return &holdings.Holding{Exchange: ev.GetExchange(), Asset: ev.GetAssetType(), Pair: ev.Pair(), Timestamp: ev.GetTime()}, f.holdingsErr
 }
 
 func (f fakeFolio) UpdateHoldings(data.Event, funding.IFundReleaser) error {
@@ -131,7 +138,37 @@ func (f failingReport) GenerateReport() error {
 	return errGenerateReport
 }
 
-type fakeStats struct{}
+type fakeStats struct {
+	unfilled    []unfilledCandle
+	unfilledErr error
+}
+
+// unfilledCandle holds what AddUnfilledCandle was called with
+type unfilledCandle struct {
+	holding  *holdings.Holding
+	snapshot *compliance.Snapshot
+	ev       common.Event
+}
+
+// ownCandle is a data handler's own kind of candle
+type ownCandle struct{ *evkline.Kline }
+
+// latestCandle is a data handler whose latest candle is the one it holds
+type latestCandle struct {
+	data.Handler
+	candle data.Event
+}
+
+func (l latestCandle) Latest() (data.Event, error) {
+	return l.candle, nil
+}
+
+// newUnfilledCandle returns what AddUnfilledCandle should be called with for a candle when the portfolio is a fakeFolio
+func newUnfilledCandle(candle common.Event) unfilledCandle {
+	holding, _ := fakeFolio{}.ViewHoldingAtTimePeriod(candle)
+	snap, _ := fakeFolio{}.GetLatestComplianceSnapshot(candle.GetExchange(), candle.GetAssetType(), candle.Pair())
+	return unfilledCandle{holding, snap, candle}
+}
 
 func (f *fakeStats) SetStrategyName(string) {
 }
@@ -146,6 +183,11 @@ func (f *fakeStats) AddHoldingsForTime(*holdings.Holding) error {
 
 func (f *fakeStats) AddComplianceSnapshotForTime(*compliance.Snapshot, common.Event) error {
 	return nil
+}
+
+func (f *fakeStats) AddUnfilledCandle(h *holdings.Holding, c *compliance.Snapshot, ev common.Event) error {
+	f.unfilled = append(f.unfilled, unfilledCandle{h, c, ev})
+	return f.unfilledErr
 }
 
 func (f *fakeStats) CalculateAllResults() error {
@@ -288,6 +330,68 @@ func (f fakeFunding) HasExchangeBeenLiquidated(common.Event) bool {
 
 func (f fakeFunding) RealisePNL(string, asset.Item, currency.Code, decimal.Decimal) error {
 	return nil
+}
+
+// linkedStrat asks for buys of BTC and LTC, each after a nil signal, and for one of as much ETH that waits for the BTC to be bought
+type linkedStrat struct{ fakeStrat }
+
+func (linkedStrat) OnSimultaneousSignals(d []data.Handler, _ funding.IFundingTransferer, _ portfolio.Handler) ([]signal.Event, error) {
+	var btc, eth, ltc signal.Signal
+	for i := range d {
+		s, err := new(base.Strategy).GetBaseData(d[i])
+		if err != nil {
+			return nil, err
+		}
+		s.SetDirection(gctorder.Buy)
+		switch s.Pair().Base.Item {
+		case currency.BTC.Item:
+			btc = s
+		case currency.ETH.Item:
+			eth = s
+		default:
+			ltc = s
+		}
+	}
+	eth.MatchesOrderAmount = true
+	btc.FillDependentEvent = &eth
+	return []signal.Event{nil, &btc, nil, &ltc}, nil
+}
+
+// notedQueue notes each event that is added to it
+type notedQueue struct {
+	eventholder.Holder
+	added []common.Event
+}
+
+func (q *notedQueue) AppendEvent(ev common.Event) {
+	q.added = append(q.added, ev)
+	q.Holder.AppendEvent(ev)
+}
+
+// unraisedQueue notes how many linked events are still to be recorded each time it is found empty
+type unraisedQueue struct {
+	eventholder.Holder
+	bt       *BackTest
+	unraised []int
+}
+
+func (q *unraisedQueue) NextEvent() common.Event {
+	ev := q.Holder.NextEvent()
+	if ev == nil {
+		q.unraised = append(q.unraised, len(q.bt.unraisedEvents))
+	}
+	return ev
+}
+
+// circularEvent is a signal that depends on itself. Its values can't be compared, as it has a function
+type circularEvent struct {
+	*signal.Signal
+	read func()
+}
+
+func (e circularEvent) GetFillDependentEvent() signal.Event {
+	e.read()
+	return e
 }
 
 type fakeStrat struct{}

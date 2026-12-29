@@ -309,6 +309,30 @@ func TestUpdatePortfolio(t *testing.T) {
 
 func TestGetPortfolioByExchange(t *testing.T) {
 	t.Parallel()
+
+	held := Base{Addresses: []Address{
+		{Address: "Alpha Pro", Description: ExchangeAddress, CoinType: currency.BTC, Balance: 2},
+		{Address: "Alpha", Description: ExchangeAddress, CoinType: currency.BTC, Balance: 1},
+		{Address: "Alpha", Description: PersonalAddress, CoinType: currency.BTC, Balance: 4},
+		{Address: "Alpha", Description: "exchange", CoinType: currency.LTC, Balance: 5},
+		{Address: "Alpha", Description: "Exchange savings", CoinType: currency.XRP, Balance: 6},
+		{Address: "Alpha Pro", Description: ExchangeAddress, CoinType: currency.ETH, Balance: 3},
+	}}
+	for _, tc := range []struct {
+		name     string
+		exchange string
+		expected map[currency.Code]float64
+	}{
+		{name: "one coin", exchange: "Alpha", expected: map[currency.Code]float64{currency.BTC: 1}},
+		{name: "two coins", exchange: "Alpha Pro", expected: map[currency.Code]float64{currency.BTC: 2, currency.ETH: 3}},
+		{name: "a name in another case", exchange: "alpha", expected: map[currency.Code]float64{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.expected, held.GetPortfolioByExchange(tc.exchange), "GetPortfolioByExchange should return only the exchange's own balances")
+		})
+	}
+
 	b := Base{}
 	b.AddExchangeAddress("Okx", currency.LTC, 0.07)
 	b.AddExchangeAddress("Bitfinex", currency.LTC, 0.05)
@@ -385,6 +409,19 @@ func TestGetPortfolioSummary(t *testing.T) {
 			"Okx":  {currency.BTC: {Balance: 4, Percentage: 50}, currency.USDT: {}},
 			"Gate": {currency.BTC: {Balance: 1, Percentage: 12.5}, currency.ETH: {Balance: 4, Percentage: 100}},
 		}, summary.OnlineSummary, "GetPortfolioSummary should return each exchange's share")
+	})
+
+	t.Run("each exchange's own balances", func(t *testing.T) {
+		t.Parallel()
+		b := Base{Addresses: []Address{
+			{Address: "Alpha", Description: ExchangeAddress, CoinType: currency.BTC, Balance: 2},
+			{Address: "Alpha Pro", Description: ExchangeAddress, CoinType: currency.BTC, Balance: 3},
+			{Address: "Alpha", Description: PersonalAddress, CoinType: currency.BTC, Balance: 5},
+		}}
+		assert.Equal(t, map[string]map[currency.Code]OnlineCoinSummary{
+			"Alpha":     {currency.BTC: {Balance: 2, Percentage: 20}},
+			"Alpha Pro": {currency.BTC: {Balance: 3, Percentage: 30}},
+		}, b.GetPortfolioSummary().OnlineSummary, "GetPortfolioSummary should list each exchange's own balances")
 	})
 
 	t.Run("a balance that changes meanwhile", func(t *testing.T) {

@@ -208,7 +208,10 @@ func (c *CurrencyPairStatistic) PrintResults(e string, a asset.Item, p currency.
 	}
 	c.StartingClosePrice.Value = first.DataEvent.GetClosePrice()
 	c.StartingClosePrice.Time = first.Time
-	c.EndingClosePrice.Value = last.DataEvent.GetClosePrice()
+	c.EndingClosePrice.Value = last.ClosePrice
+	if last.DataEvent != nil { // use the candle's close when there is one, as a liquidation order can have set last.ClosePrice to another pair's price or to 0
+		c.EndingClosePrice.Value = last.DataEvent.GetClosePrice()
+	}
 	c.EndingClosePrice.Time = last.Time
 	c.TotalOrders = c.BuyOrders + c.SellOrders
 	last.Holdings.TotalValueLost = last.Holdings.TotalValueLostToSlippage.Add(last.Holdings.TotalValueLostToVolumeSizing)
