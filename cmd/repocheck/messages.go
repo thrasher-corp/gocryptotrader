@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"go/ast"
+	"go/types"
 	"reflect"
 	"regexp"
 	"strconv"
@@ -69,12 +70,15 @@ func message(fn string, args []ast.Expr) (text string, complete bool) {
 	for _, arg := range args[min(start, len(args)):min(end, len(args))] {
 		_, ok := arg.(*ast.BasicLit)
 		complete = complete && ok
-		for n := range ast.Preorder(arg) {
+		ast.Inspect(arg, func(n ast.Node) bool {
 			if lit, ok := n.(*ast.BasicLit); ok {
 				s, _ := strconv.Unquote(lit.Value) // Empty for a number
 				literals = append(literals, s)
 			}
-		}
+			// fmt's Sprint functions build the message from what they take; other functions may not
+			call, ok := n.(*ast.CallExpr)
+			return !ok || strings.HasPrefix(types.ExprString(call.Fun), "fmt.Sprint")
+		})
 	}
 	return strings.Join(literals, " "), complete
 }

@@ -15,7 +15,7 @@ import (
 
 var (
 	quotedString     = regexp.MustCompile("['`]%s['`]")
-	testFailure      = regexp.MustCompile(`^(t|tb|b|f)\.(Error|Fatal|Fail)(f|Now)?\(`)
+	testFailure      = regexp.MustCompile(`^((t|tb|b|f)\.(Error|Fatal|Fail)(f|Now)?|(assert|require)\.Fail(Now)?f?)\(`)
 	pairConstructors = map[string]string{
 		"currency.NewPair(currency.BTC, currency.USD)":  "currency.NewBTCUSD()",
 		"currency.NewPair(currency.BTC, currency.USDT)": "currency.NewBTCUSDT()",

@@ -15,7 +15,11 @@ func TestCharacterIssues(t *testing.T) {
 		"x.txt:2:5: remove or escape the invisible character U+200B",
 		"x.txt:4:1: remove or escape the invisible character U+200B",
 	}, characterIssues("x.txt", []byte(contents)), "characterIssues should report each line with an invisible character")
-	assert.Empty(t, characterIssues("x.png", []byte(strings.Repeat(hidden, 2)+"\x00")), "characterIssues should skip a binary file")
+
+	t.Run("binary file", func(t *testing.T) {
+		t.Parallel()
+		assert.Empty(t, characterIssues("x.png", []byte(strings.Repeat(hidden, 2)+"\x00")), "characterIssues should skip a binary file")
+	})
 }
 
 func TestIsInvisible(t *testing.T) {

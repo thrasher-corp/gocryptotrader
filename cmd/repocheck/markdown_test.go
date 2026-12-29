@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -22,6 +23,7 @@ func TestMarkdownIssues(t *testing.T) {
 
 	for _, test := range []struct {
 		name     string
+		path     string // docs/README.md if empty
 		contents string
 		issue    string
 	}{
@@ -33,11 +35,16 @@ func TestMarkdownIssues(t *testing.T) {
 		{name: "master-pinned Markdown image", contents: `![logo](https://raw.githubusercontent.com/thrasher-corp/gocryptotrader/master/common/gctlogo.png)`, issue: "must not be pinned to master"},
 		{name: "master-pinned raw HTML image", contents: `<img src="https://raw.githubusercontent.com/thrasher-corp/gocryptotrader/master/common/gctlogo.png" alt="logo">`, issue: "must not be pinned to master"},
 		{name: "missing raw HTML image", contents: `<img src="missing.png" alt="logo">`, issue: "does not exist"},
+		{name: "image on a raw HTML block's closing line", contents: "<pre>\n<img src=\"/docs/logo.png\"></pre>", issue: "must be relative"},
 		{name: "missing Markdown link", contents: `[missing](missing.md)`, issue: "does not exist"},
+		{name: "Markdown link that does not parse", contents: `[invalid](http://[::1)`, issue: "invalid destination"},
+		{name: "missing link in a template", path: "docs/readme.tmpl", contents: `[missing](missing.md)`},
+		{name: "root-relative link in a template", path: "docs/readme.tmpl", contents: `[absolute](/docs/README.md)`, issue: "must be relative"},
+		{name: "root-relative link in a text file", path: "docs/readme.txt", contents: `[absolute](/docs/README.md)`},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			issues := markdownIssues(root, "docs/README.md", []byte(test.contents))
+			issues := markdownIssues(root, cmp.Or(test.path, "docs/README.md"), []byte(test.contents))
 			if test.issue == "" {
 				assert.Empty(t, issues, "valid destination should pass")
 				return
@@ -45,11 +52,6 @@ func TestMarkdownIssues(t *testing.T) {
 			assert.Contains(t, strings.Join(issues, "\n"), test.issue, "invalid destination should report the expected issue")
 		})
 	}
-
-	const missing, absolute = "[missing](missing.md)", "[absolute](/docs/README.md)"
-	assert.Empty(t, markdownIssues(root, "docs/readme.tmpl", []byte(missing)), "a template's link should not have to exist")
-	assert.NotEmpty(t, markdownIssues(root, "docs/readme.tmpl", []byte(absolute)), "a template's link should have to be relative")
-	assert.Empty(t, markdownIssues(root, "docs/readme.txt", []byte(absolute)), "a text file should not be checked")
 }
 
 func TestRawHTMLDestinations(t *testing.T) {

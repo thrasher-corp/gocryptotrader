@@ -98,7 +98,12 @@ func TestChecksError(t *testing.T) {
 	}{
 		{"error checked after other code", `if _, err := g(); err != nil && !errors.Is(err, errX) { log(err); b.Fatal(err) }`, true},
 		{"error that should not match", `if errors.Is(err, errX) { tb.FailNow() }`, true},
+		{"error failed with assert.Fail", `if !errors.Is(err, errX) { assert.Fail(t, "X should fail") }`, true},
+		{"error failed with assert.FailNowf", `if !errors.Is(err, errX) { assert.FailNowf(t, "X should fail", "got %v", err) }`, true},
+		{"error failed with require.Failf", `if !errors.Is(err, errX) { require.Failf(t, "X must fail", "got %v", err) }`, true},
+		{"error failed with require.FailNow", `if !errors.Is(err, errX) { require.FailNow(t, "X must fail") }`, true},
 		{"error handled without failing the test", `if errors.Is(err, errX) { return }`, false},
+		{"error handled with another assertion", `if errors.Is(err, errX) { assert.Empty(t, book, "X should be empty") }`, false},
 		{"test failed without errors.Is", `if err != nil { t.Fatal(err) }`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

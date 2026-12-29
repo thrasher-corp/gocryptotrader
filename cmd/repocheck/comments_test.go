@@ -42,9 +42,17 @@ func TestCommentIssues(t *testing.T) {
 	assert.Equal(t, exp, commentIssues("x.go", []byte(src)),
 		"every comment line holding a measurement should be found, and nothing outside comments")
 
-	src = "{{define \"test\"}}\npackage {{.Name}}\n\n// Runs at 1 allocs/op\nfunc {{.Name}}() {}\n{{end}}\n"
-	assert.Equal(t, []string{"x.tmpl:4: remove the benchmark result: // Runs at 1 allocs/op"}, commentIssues("x.tmpl", []byte(src)),
-		"a result in a Go template's comment should be found")
+	t.Run("Go template", func(t *testing.T) {
+		t.Parallel()
+		src := "{{define \"test\"}}\npackage {{.Name}}\n\n// Runs at 1 allocs/op\nfunc {{.Name}}() {}\n{{end}}\n"
+		assert.Equal(t, []string{"x.tmpl:4: remove the benchmark result: // Runs at 1 allocs/op"}, commentIssues("x.tmpl", []byte(src)),
+			"a result in a Go template's comment should be found")
+	})
+
+	t.Run("Markdown template", func(t *testing.T) {
+		t.Parallel()
+		assert.Empty(t, commentIssues("x.tmpl", []byte("# {{.Name}}\n\n// Runs at 1 allocs/op\n")), "a template of another language should be skipped")
+	})
 }
 
 func TestGoTemplate(t *testing.T) {
