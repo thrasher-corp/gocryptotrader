@@ -11,7 +11,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/database"
-	"github.com/thrasher-corp/gocryptotrader/database/drivers"
 )
 
 func CreateDatabase(t *testing.T) {
@@ -104,11 +103,9 @@ func TestStartPostgresCancelledContext(t *testing.T) {
 	m, err := SetupDatabaseConnectionManager(&database.Config{
 		Enabled: true,
 		Driver:  database.DBPostgreSQL,
-		ConnectionDetails: drivers.ConnectionDetails{
-			Host:     "127.0.0.1",
-			Port:     uint32(addrPort.Port()),
-			Database: "gct",
-		},
+		Host:     "127.0.0.1",
+		Port:     uint32(addrPort.Port()),
+		Database: "gct",
 	})
 	require.NoError(t, err, "SetupDatabaseConnectionManager must not error")
 

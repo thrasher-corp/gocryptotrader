@@ -100,7 +100,7 @@ func (bt *BackTest) SetupFromConfig(ctx context.Context, cfg *config.Config, tem
 		return fmt.Errorf("%w %v min interval size of %v", gctkline.ErrInvalidInterval, cfg.DataSettings.Interval, gctkline.FifteenSecond)
 	}
 	if cfg.DataSettings.DatabaseData != nil {
-		if err = lockDatabaseLoad(ctx); err != nil {
+		if err := lockDatabaseLoad(ctx); err != nil {
 			return err
 		}
 		bt.databaseManager, err = engine.SetupDatabaseConnectionManager(&cfg.DataSettings.DatabaseData.Config)
@@ -822,7 +822,7 @@ func (bt *BackTest) loadData(ctx context.Context, cfg *config.Config, exch gctex
 		if cfg.DataSettings.DatabaseData.Path == "" {
 			cfg.DataSettings.DatabaseData.Path = filepath.Join(gctcommon.GetDefaultDataDir(runtime.GOOS), "database")
 		}
-		if err = lockDatabaseLoad(ctx); err != nil {
+		if err := lockDatabaseLoad(ctx); err != nil {
 			return nil, err
 		}
 		defer unlockDatabaseLoad()
