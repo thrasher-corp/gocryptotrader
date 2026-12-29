@@ -537,6 +537,17 @@ func TestUnsubscribe(t *testing.T) {
 		require.NoErrorf(t, err, "%s connection must be available", endpoint)
 		assert.Emptyf(t, conn.Subscriptions().List(), "%s subscriptions should be empty", endpoint)
 	}
+	t.Run("expired delivery", func(t *testing.T) {
+		t.Parallel()
+		h := testexch.MockWebsocketInstance[Exchange](t, mockws.CurryWsMockUpgrader(t, wsFixture))
+		conn, err := h.Websocket.GetConnection(exchange.WebsocketFutures)
+		require.NoError(t, err, "delivery websocket connection must be available")
+		sub := &subscription.Subscription{Asset: asset.Futures, Channel: subscription.TickerChannel, QualifiedChannel: "market.BTC200101.detail", Pairs: currency.Pairs{currency.NewPair(currency.BTC, currency.NewCode("200101"))}}
+		require.NoError(t, h.Websocket.AddSubscriptions(conn, sub), "expired registration must be seeded")
+		require.NoError(t, sub.SetState(subscription.SubscribedState), "seeded subscription must be active")
+		require.NoError(t, h.Unsubscribe(subscription.List{sub}), "Unsubscribe must not error")
+		assert.Equal(t, subscription.UnsubscribedState, sub.State(), "expired subscription should be unsubscribed")
+	})
 }
 
 func TestChannelName(t *testing.T) {
@@ -1030,6 +1041,19 @@ func TestUnsubscribeConnection(t *testing.T) {
 	require.NoError(t, h.subscribeConnection(t.Context(), conn, subscription.List{sub}), "subscribeConnection must not error")
 	require.NoError(t, h.unsubscribeConnection(t.Context(), conn, subscription.List{sub}), "unsubscribeConnection must not error")
 	assert.Nil(t, conn.Subscriptions().Get(sub), "subscription should be removed")
+	t.Run("expired delivery", func(t *testing.T) {
+		t.Parallel()
+		h := new(Exchange)
+		require.NoError(t, testexch.Setup(h), "HTX setup must succeed")
+		conn, err := h.Websocket.CreateTestConnection(exchange.WebsocketFutures)
+		require.NoError(t, err, "delivery test connection must be created")
+		require.NoError(t, h.Websocket.TrackTestConnection(exchange.WebsocketFutures, conn), "delivery connection must be tracked")
+		sub := &subscription.Subscription{Asset: asset.Futures, Channel: subscription.TickerChannel, QualifiedChannel: "market.BTC200101.detail", Pairs: currency.Pairs{currency.NewPair(currency.BTC, currency.NewCode("200101"))}}
+		require.NoError(t, h.Websocket.AddSubscriptions(conn, sub), "expired registration must be seeded")
+		require.NoError(t, sub.SetState(subscription.SubscribedState), "seeded subscription must be active")
+		require.NoError(t, h.unsubscribeConnection(t.Context(), conn, subscription.List{sub}), "unsubscribeConnection must not error")
+		assert.Equal(t, subscription.UnsubscribedState, sub.State(), "expired subscription should be unsubscribed")
+	})
 }
 
 func TestWebsocketSubscriptionKeyGetQualifiedChannel(t *testing.T) {
