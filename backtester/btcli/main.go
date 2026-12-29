@@ -36,7 +36,10 @@ var (
 
 const defaultTimeout = time.Second * 30
 
-var errPositionalArgument = errors.New("unexpected positional argument; use named flags")
+var (
+	errPositionalArgument = errors.New("unexpected positional argument; use named flags")
+	errPrintResponse      = errors.New("error printing response")
+)
 
 func rejectPositionalArguments(commands []*cli.Command) {
 	for _, command := range commands {
@@ -54,12 +57,11 @@ func rejectPositionalArguments(commands []*cli.Command) {
 	}
 }
 
-func jsonOutput(in any) {
-	j, err := json.MarshalIndent(in, "", " ")
-	if err != nil {
-		return
+func jsonOutput(in any) error {
+	if err := json.WriteIndent(os.Stdout, in); err != nil {
+		return fmt.Errorf("%w: %w", errPrintResponse, err)
 	}
-	fmt.Print(string(j))
+	return nil
 }
 
 func setupClient(c *cli.Context) (*grpc.ClientConn, context.CancelFunc, error) {
