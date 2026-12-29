@@ -228,6 +228,23 @@ func TestConvertTradesToCandles(t *testing.T) {
 			assert.Equalf(t, expected[i], c, "candle %d should open at its own interval and hold only its trades", i)
 		}
 	})
+
+	t.Run("undated and dated trades in two time zones", func(t *testing.T) {
+		t.Parallel()
+		aest := time.FixedZone("AEST", 10*60*60)
+		trades := []Data{
+			{Timestamp: startDate, Price: 100, Amount: 1},
+			{Price: 50, Amount: 4},
+			{Timestamp: startDate.In(aest), Price: 110, Amount: 2},
+			{Timestamp: time.Time{}.In(aest), Price: 60, Amount: 5},
+		}
+		candles, err := ConvertTradesToCandles(kline.OneMin, trades...)
+		require.NoError(t, err, "ConvertTradesToCandles must not error")
+		assert.Equal(t, []kline.Candle{
+			{Open: 50, High: 60, Low: 50, Close: 60, Volume: 9},
+			{Time: startDate, Open: 100, High: 110, Low: 100, Close: 110, Volume: 3},
+		}, candles.Candles, "each instant should have one candle, in UTC, and undated trades should stay undated")
+	})
 }
 
 func TestClassifyOHLCV(t *testing.T) {
