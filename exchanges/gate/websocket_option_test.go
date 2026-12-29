@@ -524,27 +524,27 @@ func TestWebsocketHandleOptionsData(t *testing.T) {
 			exp     any
 		}{
 			{
-				channel: optionsUnderlyingTickersChannel,
+				channel: "options.ul_tickers",
 				result:  `{"trade_put":800,"trade_call":41700,"index_price":"50695.43","name":"BTC_USDT"}`,
 				exp:     &WebsocketOptionUnderlyingTicker{TradePut: 800, TradeCall: 41700, IndexPrice: 50695.43, Name: "BTC_USDT"},
 			},
 			{
-				channel: optionsUnderlyingPriceChannel,
+				channel: "options.ul_price",
 				result:  `{"underlying":"BTC_USDT","price":49653.24,"time":1639143988,"time_ms":1639143988931}`,
 				exp:     &WebsocketOptionsUnderlyingPrice{Underlying: "BTC_USDT", Price: 49653.24, UpdateTime: types.Time(time.UnixMilli(1639143988931))},
 			},
 			{
-				channel: optionsMarkPriceChannel,
+				channel: "options.mark_prices",
 				result:  `{"contract":"BTC_USDT-20211130-50000-P","price":11021.27,"time":1639143401,"time_ms":1639143401676}`,
 				exp:     &WebsocketOptionsMarkPrice{Contract: contract, Price: 11021.27, UpdateTime: types.Time(time.UnixMilli(1639143401676))},
 			},
 			{
-				channel: optionsSettlementChannel,
+				channel: "options.settlements",
 				result:  `{"contract":"BTC_USDT-20211130-50000-P","orderbook_id":2,"position_size":1,"profit":0.5,"settle_price":70000,"strike_price":65000,"tag":"WEEK","trade_id":3,"trade_size":4,"underlying":"BTC_USDT","time":1639051907,"time_ms":1639051907000}`,
 				exp:     &WebsocketOptionsSettlement{Contract: contract, OrderbookID: 2, PositionSize: 1, Profit: 0.5, SettlePrice: 70000, StrikePrice: 65000, Tag: "WEEK", TradeID: 3, TradeSize: 4, Underlying: "BTC_USDT", UpdateTime: types.Time(time.UnixMilli(1639051907000))},
 			},
 			{
-				channel: optionsContractsChannel,
+				channel: "options.contracts",
 				result:  `{"contract":"BTC_USDT-20211130-50000-P","create_time":1637917026,"expiration_time":1638230400,"init_margin_high":0.15,"init_margin_low":0.1,"is_call":true,"maint_margin_base":0.075,"maker_fee_rate":0.0004,"mark_price_round":0.1,"min_balance_short":0.5,"min_order_margin":0.1,"multiplier":0.0001,"order_price_deviate":0.2,"order_price_round":0.1,"order_size_max":1,"order_size_min":10,"orders_limit":100000,"ref_discount_rate":0.1,"ref_rebate_rate":0.3,"strike_price":50000,"tag":"WEEK","taker_fee_rate":0.0004,"underlying":"BTC_USDT","time":1639051907,"time_ms":1639051907000}`,
 				exp: &WebsocketOptionsContract{
 					Contract: contract, CreateTime: types.Time(time.Unix(1637917026, 0)), ExpirationTime: types.Time(time.Unix(1638230400, 0)),
@@ -555,9 +555,29 @@ func TestWebsocketHandleOptionsData(t *testing.T) {
 				},
 			},
 			{
-				channel: optionsOrderbookTickerChannel,
+				channel: "options.book_ticker",
 				result:  `{"t":1615366379123,"u":2517661076,"s":"BTC_USDT-20211130-50000-C","b":"54696.6","B":37000,"a":"54696.7","A":47061}`,
 				exp:     &WebsocketOptionsOrderbookTicker{UpdateTimestamp: types.Time(time.UnixMilli(1615366379123)), UpdateID: 2517661076, ContractName: "BTC_USDT-20211130-50000-C", BidPrice: 54696.6, BidSize: 37000, AskPrice: 54696.7, AskSize: 47061},
+			},
+			{
+				channel: "options.liquidates",
+				result:  `[{"user":"1xxxx","init_margin":1190,"maint_margin":1042.5,"order_margin":5,"time":1639051907,"time_ms":1639051907000}]`,
+				exp:     &[]*WebsocketOptionsLiquidates{{User: "1xxxx", InitMargin: 1190, MaintMargin: 1042.5, OrderMargin: 5, Time: types.Time(time.UnixMilli(1639051907000))}},
+			},
+			{
+				channel: "options.user_settlements",
+				result:  `[{"contract":"BTC_USDT-20211130-50000-P","realised_pnl":-13.028,"settle_price":70000,"settle_profit":5,"size":10,"strike_price":50000,"underlying":"BTC_USDT","user":"9xxx","time":1639051907,"time_ms":1639051907000}]`,
+				exp:     &[]*WebsocketOptionsUserSettlement{{Contract: contract, RealisedPNL: -13.028, SettlePrice: 70000, SettleProfit: 5, Size: 10, StrikePrice: 50000, Underlying: "BTC_USDT", User: "9xxx", SettleTime: types.Time(time.UnixMilli(1639051907000))}},
+			},
+			{
+				channel: "options.position_closes",
+				result:  `[{"contract":"BTC_USDT-20211130-50000-P","pnl":-0.0056,"settle_size":2,"side":"long","text":"web","underlying":"BTC_USDT","user":"11xxxxx","time":1639051907,"time_ms":1639051907000}]`,
+				exp:     &[]*WebsocketPositionClose{{Contract: contract, ProfitAndLoss: -0.0056, SettleSize: 2, Side: "long", Text: "web", Underlying: "BTC_USDT", User: "11xxxxx", Time: types.Time(time.UnixMilli(1639051907000))}},
+			},
+			{
+				channel: "options.positions",
+				result:  `[{"entry_price":7,"realised_pnl":-13.028,"size":3,"contract":"BTC_USDT-20211130-50000-P","user":"9010","time":1639051907,"time_ms":1639051907000}]`,
+				exp:     &[]*WebsocketOptionsPosition{{EntryPrice: 7, RealisedPNL: -13.028, Size: 3, Contract: "BTC_USDT-20211130-50000-P", User: "9010", UpdateTime: types.Time(time.UnixMilli(1639051907000))}},
 			},
 		} {
 			t.Run(tc.channel, func(t *testing.T) {

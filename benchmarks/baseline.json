@@ -118,8 +118,8 @@
   "config.BenchmarkUpdateConfig": {
     "allocs": 1670,
     "bytes": 2746807,
-    "allocs_tolerance": 0.02,
-    "reason": "the median moves by tens of allocations between runs: 14 BENCH_FLAGS runs on 21 December 2026, with LBank's contracts, Bitstamp's perpetual contracts and Crypto.com in testdata/configtest.json, gave medians from 1981 to 2014 and single samples from 1950 to 2045. 2% is about 40 allocations above the budget, which covers the highest median"
+    "allocs_tolerance": 0.026,
+    "reason": "the median moves by tens of allocations between runs: 128 runs on 29 December 2026, with LBank's contracts, Bitstamp's perpetual contracts and Crypto.com in testdata/configtest.json, gave medians from 1650 to 1690 and one of 1713, and single samples from 1635 to 1751. 2.6% is about 43 allocations above the budget, which covers the highest median"
   },
   "currency.BenchmarkContainsAll/linear_search/exact=false": {
     "allocs": 0,
@@ -741,7 +741,7 @@
     "allocs": 295,
     "bytes": 335820,
     "allocs_tolerance": 0.01,
-    "reason": "the median moves by an allocation between runs: 30 BENCH_FLAGS runs on 2 December 2026 gave medians of 309 allocs/op in 23 and 310 in 7, with single samples from 308 to 311. 1% is three allocations above the budget, which covers that range"
+    "reason": "the median moves by an allocation between runs: 100 runs on 29 December 2026 gave medians of 295 allocs/op in 50 and 296 in 50, with single samples from 294 to 298. 1% is two allocations above the budget, which covers every median"
   },
   "log.BenchmarkCustomLogHookBypass/Infof": {
     "allocs": 4,

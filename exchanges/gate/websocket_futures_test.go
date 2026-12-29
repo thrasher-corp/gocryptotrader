@@ -491,12 +491,12 @@ func TestWebsocketHandleFuturesData(t *testing.T) {
 			exp     any
 		}{
 			{
-				channel: futuresOrderbookTickerChannel,
+				channel: "futures.book_ticker",
 				result:  `{"t":1615366379123,"u":2517661076,"s":"BTC_USDT","b":"54696.6","B":"37000.5","a":"54696.7","A":"47061.25"}`,
 				exp:     &WebsocketFuturesOrderbookTicker{Timestamp: types.Time(time.UnixMilli(1615366379123)), UpdateID: 2517661076, CurrencyPair: "BTC_USDT", BestBidPrice: 54696.6, BestBidAmount: 37000.5, BestAskPrice: 54696.7, BestAskAmount: 47061.25},
 			},
 			{
-				channel: futuresLiquidatesChannel,
+				channel: "futures.liquidates",
 				result:  `[{"entry_price":209,"fill_price":215.1,"left":"3.5","leverage":"10","liq_price":213,"margin":0.007816722941,"mark_price":213.5,"order_id":4093362,"order_price":215.2,"size":"-124.5","time":1541486601,"time_ms":1541486601123,"contract":"BTC_USDT","user":"1040"}]`,
 				exp: &[]*WebsocketFuturesLiquidationNotification{{
 					EntryPrice: 209, FillPrice: 215.1, RemainingAmount: 3.5, Leverage: 10, LiquidationPrice: 213, Margin: 0.007816722941,
@@ -506,7 +506,7 @@ func TestWebsocketHandleFuturesData(t *testing.T) {
 			},
 			{
 				// Gate documents the sizes as strings or integers
-				channel: futuresAutoDeleveragesChannel + " integers",
+				channel: "futures.auto_deleverages integers",
 				result:  `[{"entry_price":209,"fill_price":215.1,"position_size":10,"trade_size":-2,"time":1541486601,"time_ms":1541486601123,"contract":"BTC_USDT","user":"1040"}]`,
 				exp: &[]*WebsocketFuturesAutoDeleveragesNotification{{
 					EntryPrice: 209, FillPrice: 215.1, PositionSize: 10, TradeSize: -2, Time: types.Time(time.UnixMilli(1541486601123)),
@@ -515,11 +515,28 @@ func TestWebsocketHandleFuturesData(t *testing.T) {
 			},
 			{
 				// Size decimal connections receive both sizes as strings
-				channel: futuresAutoDeleveragesChannel,
+				channel: "futures.auto_deleverages",
 				result:  `[{"entry_price":209,"fill_price":215.1,"position_size":"10.5","trade_size":"-2.25","time":1541486601,"time_ms":1541486601123,"contract":"BTC_USDT","user":"1040"}]`,
 				exp: &[]*WebsocketFuturesAutoDeleveragesNotification{{
 					EntryPrice: 209, FillPrice: 215.1, PositionSize: 10.5, TradeSize: -2.25, Time: types.Time(time.UnixMilli(1541486601123)),
 					Contract: contract, User: "1040",
+				}},
+			},
+			{
+				channel: "futures.reduce_risk_limits",
+				result:  `[{"cancel_orders":2,"contract":"BTC_USDT","leverage_max":10,"liq_price":136.53,"maintenance_rate":0.09,"risk_limit":450,"time":1551858330,"time_ms":1551858330123,"user":"20011"}]`,
+				exp: &[]*WebsocketFuturesReduceRiskLimitNotification{{
+					CancelOrders: 2, Contract: "BTC_USDT", LeverageMax: 10, LiquidationPrice: 136.53, MaintenanceRate: 0.09, RiskLimit: 450,
+					Time: types.Time(time.UnixMilli(1551858330123)), User: "20011",
+				}},
+			},
+			{
+				channel: "futures.autoorders",
+				result:  `[{"user":123456,"trigger":{"strategy_type":0,"price_type":0,"price":"10000","rule":2,"expiration":86400},"initial":{"contract":"BTC_USDT","size":10,"price":"9990","tif":"gtc","text":"web","iceberg":0,"is_close":false,"is_reduce_only":false},"id":9256,"trade_id":0,"status":"open","reason":"","create_time":1596798126,"name":"price_autoorders","is_stop_order":false,"stop_trigger":{"rule":0,"trigger_price":"","order_price":""}}]`,
+				exp: &[]*WebsocketFuturesAutoOrder{{
+					User: 123456, Trigger: PriceTriggeredOrderTrigger{Price: 10000, Rule: 2, ExpireAfter: types.DurationSeconds(24 * time.Hour)},
+					Initial: WebsocketFuturesAutoOrderInitial{Contract: "BTC_USDT", Size: 10, Price: 9990, TimeInForce: "gtc", Text: "web"},
+					ID:      9256, Status: "open", CreateTime: types.Time(time.Unix(1596798126, 0)), Name: "price_autoorders",
 				}},
 			},
 		} {
@@ -1153,28 +1170,58 @@ func TestProcessFuturesOrdersPushData(t *testing.T) {
 		}
 	}
 
-	for _, tc := range []struct {
-		name   string
-		fields string
-		exp    time.Time
-	}{
-		{name: "an open order is dated by its update time", fields: `"status":"open","update_time":1628736850123`, exp: time.UnixMilli(1628736850123)},
-		{name: "a finished order is dated by its update time over its finish time", fields: `"status":"finished","finish_as":"filled","finish_time":1628736848,"update_time":1628736848321`, exp: time.UnixMilli(1628736848321)},
-		{name: "a finished order without an update time is dated by its finish time", fields: `"status":"finished","finish_as":"filled","finish_time":1628736848`, exp: time.Unix(1628736848, 0)},
-		{name: "an open order without an update time is dated by the push", fields: `"status":"open"`, exp: time.UnixMilli(1628736851234)},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			ex := new(Exchange)
-			require.NoError(t, testexch.Setup(ex), "Setup must not error")
-			push := `{"channel":"futures.orders","event":"update","time":1628736851,"time_ms":1628736851234,"result":[{"contract":"BTC_USDT","create_time":1628736847,"id":4872460,"price":40000.4,"size":10,"left":4,"tif":"gtc",` + tc.fields + `}]}`
-			require.NoError(t, ex.WebsocketHandleFuturesData(t.Context(), nil, []byte(push), asset.USDTMarginedFutures), "WebsocketHandleFuturesData must not error")
-			require.Len(t, ex.Websocket.DataHandler.C, 1, "WebsocketHandleFuturesData must relay the push")
-			details, ok := (<-ex.Websocket.DataHandler.C).Data.([]order.Detail)
-			require.True(t, ok, "WebsocketHandleFuturesData must relay order details")
-			require.Len(t, details, 1, "WebsocketHandleFuturesData must relay one order")
-			assert.Equal(t, tc.exp, details[0].LastUpdated, "WebsocketHandleFuturesData should date the order by when Gate last changed it")
-		})
+	const (
+		pushTime     = `"time":1628736851,"time_ms":1628736851234,`
+		openFields   = `"left":4,"price":40000.5,"status":"open","tif":"gtc"`
+		filledFields = `"finish_as":"filled","finish_time":1628736848,"left":0,"price":0,"status":"finished","tif":"ioc"`
+		// Pushed before and after the order of each case, so that no order can take another's fields unnoticed
+		firstOrder = `{"contract":"ETH_USDT","create_time":1628736841,"fill_price":2500.5,"id":4872459,"left":-1,"price":2500.25,"size":-3,"status":"open","text":"t-other","update_time":1628736842456,"user":"1002"}`
+		lastOrder  = `{"contract":"ETH_USDT","create_time":1628736841,"fill_price":2500.5,"finish_as":"cancelled","finish_time":1628736842,"id":4872461,"left":-1,"price":2500.25,"size":-3,"status":"finished","text":"t-other","update_time":1628736842456,"user":"1002"}`
+	)
+	open := order.Detail{
+		Exchange: e.Name, Pair: currency.NewPairWithDelimiter("BTC", "USDT", "_"), AccountID: "1001", OrderID: "4872460", ClientOrderID: "t-case",
+		Side: order.Long, Type: order.Limit, TimeInForce: order.GoodTillCancel, ReduceOnly: true, Status: order.Open, Price: 40000.5, AverageExecutedPrice: 40000.4,
+		Amount: 10, ContractAmount: 10, ExecutedAmount: 6, RemainingAmount: 4, Date: time.Unix(1628736847, 0),
+	}
+	filled := open
+	filled.Type, filled.TimeInForce, filled.Status, filled.Price = order.Market, order.ImmediateOrCancel, order.Filled, 0
+	filled.ExecutedAmount, filled.RemainingAmount, filled.CloseTime = 10, 0, time.Unix(1628736848, 0)
+	first := order.Detail{
+		Exchange: e.Name, Pair: currency.NewPairWithDelimiter("ETH", "USDT", "_"), AccountID: "1002", OrderID: "4872459", ClientOrderID: "t-other",
+		Side: order.Short, Type: order.Limit, TimeInForce: order.GoodTillCancel, Status: order.Open, Price: 2500.25, AverageExecutedPrice: 2500.5,
+		Amount: 3, ContractAmount: 3, ExecutedAmount: 2, RemainingAmount: 1, Date: time.Unix(1628736841, 0), LastUpdated: time.UnixMilli(1628736842456),
+	}
+	last := first
+	last.OrderID, last.Status, last.CloseTime = "4872461", order.Cancelled, time.Unix(1628736842, 0)
+	for a, quote := range map[asset.Item]string{asset.USDTMarginedFutures: "USDT", asset.DeliveryFutures: "USDT_20260626"} {
+		for _, tc := range []struct {
+			name     string
+			pushTime string
+			fields   string
+			exp      order.Detail
+			updated  time.Time
+		}{
+			{name: "an open order is dated by its update time", pushTime: pushTime, fields: openFields + `,"update_time":1628736850123`, exp: open, updated: time.UnixMilli(1628736850123)},
+			{name: "a finished order is dated by its update time over its finish time", pushTime: pushTime, fields: filledFields + `,"update_time":1628736848321`, exp: filled, updated: time.UnixMilli(1628736848321)},
+			{name: "a finished order without an update time is dated by the push over its finish time", pushTime: pushTime, fields: filledFields, exp: filled, updated: time.UnixMilli(1628736851234)},
+			{name: "a finished order without an update time is dated by its finish time in a push without a time", fields: filledFields, exp: filled, updated: time.Unix(1628736848, 0)},
+			{name: "an open order without an update time is dated by the push", pushTime: pushTime, fields: openFields, exp: open, updated: time.UnixMilli(1628736851234)},
+		} {
+			t.Run(a.String()+" "+tc.name, func(t *testing.T) {
+				t.Parallel()
+				ex := new(Exchange)
+				require.NoError(t, testexch.Setup(ex), "Setup must not error")
+				push := strings.ReplaceAll(`{"channel":"futures.orders","event":"update",`+tc.pushTime+`"result":[`+firstOrder+`,{"contract":"BTC_USDT","create_time":1628736847,"fill_price":40000.4,"id":4872460,"is_reduce_only":true,"size":10,"text":"t-case","user":"1001",`+tc.fields+`},`+lastOrder+`]}`, "USDT", quote)
+				require.NoError(t, ex.WebsocketHandleFuturesData(t.Context(), nil, []byte(push), a), "WebsocketHandleFuturesData must not error")
+				require.Len(t, ex.Websocket.DataHandler.C, 1, "WebsocketHandleFuturesData must relay the push")
+				exp := []order.Detail{first, tc.exp, last}
+				exp[1].LastUpdated = tc.updated
+				for i := range exp {
+					exp[i].AssetType, exp[i].Pair.Quote = a, currency.NewCode(quote)
+				}
+				assert.Equal(t, exp, (<-ex.Websocket.DataHandler.C).Data, "WebsocketHandleFuturesData should relay each order with its own fields, dated by when Gate last changed it")
+			})
+		}
 	}
 
 	// Folds call the shared exchange, so run before the statements below

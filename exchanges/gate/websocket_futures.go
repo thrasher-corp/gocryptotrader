@@ -665,8 +665,8 @@ func (e *Exchange) processFuturesOrdersPushData(data []byte, assetType asset.Ite
 			}
 		}
 
-		// A push without an update or finish time is dated by the push, as the order's creation time would move a
-		// stored order's last update back
+		// A push without an update time is dated by the push, as the order's creation time, or its finish time in whole
+		// seconds, would move a stored order's last update back
 		orderDetails[x] = order.Detail{
 			Amount:               amount,
 			ContractAmount:       amount,
@@ -675,7 +675,7 @@ func (e *Exchange) processFuturesOrdersPushData(data []byte, assetType asset.Ite
 			ClientOrderID:        getClientOrderIDFromText(resp[x].Text),
 			Status:               status,
 			Pair:                 resp[x].Contract,
-			LastUpdated:          orderLastUpdated(resp[x].UpdateTime, resp[x].FinishTime, types.Time(pushTime)),
+			LastUpdated:          orderLastUpdated(resp[x].UpdateTime, types.Time(pushTime), resp[x].FinishTime),
 			Date:                 resp[x].CreateTime.Time(),
 			ExecutedAmount:       amount - remaining,
 			RemainingAmount:      remaining,

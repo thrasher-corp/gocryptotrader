@@ -182,6 +182,13 @@ func TestGetWithdrawalRequests(t *testing.T) {
 		}
 		assert.Equal(t, exp, requests[0], "GetWithdrawalRequests should return the request")
 	})
+	t.Run("maximum offset", func(t *testing.T) {
+		t.Parallel()
+		ex, requests := pagedTestExchange(t, "/api/v2/withdrawal-requests/", func(url.Values) string { return `[]` })
+		_, err := ex.GetWithdrawalRequests(t.Context(), &WithdrawalRequestsRequest{Limit: 1000, Offset: 200000})
+		require.NoError(t, err, "GetWithdrawalRequests must accept the maximum offset")
+		assert.Equal(t, []url.Values{{"limit": {"1000"}, "offset": {"200000"}}}, requests(), "GetWithdrawalRequests should ask for the page at the maximum offset")
+	})
 }
 
 func TestOpenBankWithdrawal(t *testing.T) {

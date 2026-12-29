@@ -33,7 +33,8 @@ func TestMain(m *testing.M) {
 	if err := setupMockExchange(e); err != nil {
 		log.Fatalf("Lbank mock setup error: %s", err)
 	}
-	maxOrderPages = 5
+	// One page past the most orders a page holds, so that a page number held to that limit fails
+	maxOrderPages = maxOrdersPageLength + 1
 	os.Exit(m.Run())
 }
 

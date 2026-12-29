@@ -54,12 +54,17 @@ func TestProcessUpdate(t *testing.T) {
 			require.True(t, d.validated, "ProcessUpdate must record that the levels are valid")
 			return d
 		}
-		t.Run("is checked whole again without one side", func(t *testing.T) {
-			t.Parallel()
-			d := validated(t, new(Book))
-			require.NoError(t, d.ProcessUpdate(&Update{UpdateTime: time.Now(), AllowEmpty: true, Asks: Levels{{Price: 3}, {Price: 4}}}), "ProcessUpdate must not error")
-			assert.False(t, d.validated, "ProcessUpdate should not check levels alone, which only a book with both sides uses")
-		})
+		for side, update := range map[string]*Update{
+			"bids": {UpdateTime: time.Now(), AllowEmpty: true, Bids: Levels{{Price: 2}, {Price: 1}}},
+			"asks": {UpdateTime: time.Now(), AllowEmpty: true, Asks: Levels{{Price: 3}, {Price: 4}}},
+		} {
+			t.Run("is checked whole again without "+side, func(t *testing.T) {
+				t.Parallel()
+				d := validated(t, new(Book))
+				require.NoError(t, d.ProcessUpdate(update), "ProcessUpdate must not error")
+				assert.False(t, d.validated, "ProcessUpdate should not check levels alone, which only a book with both sides uses")
+			})
+		}
 		for _, tc := range []struct {
 			name    string
 			options Book
@@ -192,10 +197,12 @@ func TestValidAlone(t *testing.T) {
 	}{
 		{"no levels", options{}, nil, true},
 		{"valid levels", options{}, Levels{valid, valid}, true},
-		{"a deletion, whatever else it holds", options{}, Levels{{ID: 1}}, true},
+		{"deletions, whatever else they hold", options{}, Levels{{ID: 1}, {Amount: -1, ID: 1}}, true},
 		{"an ID", options{}, Levels{valid, {Price: 1, Amount: 1, ID: 1}}, false},
+		{"a negative ID", options{}, Levels{valid, {Price: 1, Amount: 1, ID: -1}}, false},
 		{"a zero price", options{}, Levels{valid, {Amount: 1}}, false},
 		{"a zero price after a deletion", options{}, Levels{{Price: 1}, {Amount: 1}}, false},
+		{"an ID before a deletion", options{}, Levels{{Price: 1, Amount: 1, ID: 1}, {Price: 1}}, false},
 		{"a funding rate without a period", options{isFundingRate: true}, Levels{valid}, false},
 		{"a level without its checksum text", options{checksumStringRequired: true}, Levels{valid}, false},
 	} {

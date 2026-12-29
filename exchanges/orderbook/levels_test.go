@@ -294,7 +294,7 @@ func TestSideUpdateInsertByPrice(t *testing.T) {
 					insertAt = at(31) + 1
 				}
 				exp = slices.Insert(exp, insertAt, Level{Price: 30.5, Amount: 2})
-				exp = slices.DeleteFunc(exp, func(l Level) bool { return l.Price == 51 })
+				exp = slices.DeleteFunc(exp, func(l Level) bool { return l.Price == 51 || l.Price == 52 })
 
 				s := side{Levels: slices.Clone(book)}
 				s.updateInsertByPrice(Levels{
@@ -302,6 +302,7 @@ func TestSideUpdateInsertByPrice(t *testing.T) {
 					{Price: book[0].Price, Amount: 9},      // amends the best level
 					{Price: 30.5, Amount: 2},               // inserts below the top of the book
 					{Price: 51, Amount: 0},                 // deletes below the top of the book
+					{Price: 52, Amount: -1},                // deletes below the top of the book with an amount below zero
 					{Price: 70, Amount: 0},                 // deletes a price beyond the book
 					{Price: 0.5, Amount: 0},                // deletes a price before the book
 				}, 0, tc.ascending)
@@ -329,11 +330,13 @@ func TestSideUpdateInsertByPrice(t *testing.T) {
 		for _, ascending := range []bool{true, false} {
 			t.Run("ascending "+strconv.FormatBool(ascending), func(t *testing.T) {
 				t.Parallel()
-				level := func(place int) Level { // Places below zero better the first best price
+				// Places below zero better the first best price. Place 2 is priced at zero, as a funding rate can be
+				level := func(place int) Level {
+					price := 2 - place
 					if ascending {
-						place = -place
+						price = -price
 					}
-					return Level{Price: float64(10000 - place), Amount: 1}
+					return Level{Price: float64(price), Amount: 1}
 				}
 				book := func(depth int) Levels {
 					l := make(Levels, depth)
@@ -341,6 +344,23 @@ func TestSideUpdateInsertByPrice(t *testing.T) {
 						l[i] = level(i)
 					}
 					return l
+				}
+
+				// A checksum takes the price and amount as the venue wrote them, trailing zeros included
+				best := Level{Price: level(-1).Price, Amount: 1, StrPrice: strconv.FormatFloat(level(-1).Price, 'f', 1, 64), StrAmount: "1.00", ID: 42, OrderCount: 3}
+				amended := Level{Price: level(2).Price, Amount: 5}
+				// An amount below zero deletes a level, as zero does
+				deleted, notHeld := Level{Price: level(1).Price, Amount: -1}, Level{Price: level(-2).Price, Amount: -1}
+				for name, update := range map[string]Levels{
+					"deletion first":  {deleted, amended, notHeld, best},
+					"insertion first": {best, notHeld, amended, deleted},
+				} {
+					t.Run("one update deletes, amends and inserts, "+name, func(t *testing.T) {
+						t.Parallel()
+						s := side{Levels: book(4 * frontGain)}
+						s.updateInsertByPrice(update, 0, ascending)
+						assert.Equal(t, slices.Concat(Levels{best, level(0), amended}, book(4 * frontGain)[3:]), s.Levels, "updateInsertByPrice should make each change by itself and keep every field of a new level")
+					})
 				}
 
 				t.Run("one update moves the levels to another array before it changes the best price", func(t *testing.T) {
@@ -392,6 +412,14 @@ func TestSideUpdateInsertByPrice(t *testing.T) {
 				remove(3)
 				insert(0, level(frontGain-1))
 				remove(len(exp) - 2)
+
+				// So can a snapshot, and the one after it can hold as many levels as the array they left had space for
+				remove(0) // Leaves room at the front
+				held := cap(s.Levels)
+				s.load(book(held + 1))
+				exp = book(held)
+				s.load(exp)
+				insert(0, level(-1))
 
 				s.updateInsertByPrice(Levels{{Price: exp[1].Price, Amount: stdmath.NaN()}}, 0, ascending)
 				assert.Len(t, s.Levels, len(exp), "an amount that is not a number should not delete its level")

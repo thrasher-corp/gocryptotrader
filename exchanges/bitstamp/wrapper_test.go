@@ -4288,6 +4288,7 @@ func TestAllUserTransactions(t *testing.T) {
 	})
 	_, err = ex.allUserTransactions(t.Context(), &UserTransactionsRequest{Limit: maxResultLimit, Sort: SortAscending})
 	assert.ErrorIs(t, err, errInvalidOffset, "allUserTransactions should error when the transactions after the maximum offset are not returned")
+	assert.ErrorContains(t, err, "after ID "+strconv.FormatUint(maxPagedOffset+maxResultLimit, 10)+" ", "allUserTransactions should name the last transaction's ID")
 	received := requests()
 	require.Equal(t, maxPagedOffset/maxResultLimit+2, uint64(len(received)), "allUserTransactions must stop at a page from a transaction ID without new transactions")
 	assert.Equal(t, url.Values{"limit": {"1000"}, "offset": {strconv.FormatUint(maxPagedOffset, 10)}, "sort": {"asc"}}, received[len(received)-2], "allUserTransactions should page by offset up to the maximum offset")
@@ -4299,34 +4300,45 @@ func TestAllUserTransactions(t *testing.T) {
 	})
 
 	// How the API applies since_id is not documented, so both an inclusive and an exclusive ID are paged through
-	transactions := maxPagedOffset + 30500
-	for _, inclusive := range []bool{true, false} {
-		t.Run("since ID inclusive "+strconv.FormatBool(inclusive), func(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		inclusive    bool
+		firstID      uint64
+		transactions uint64
+		requests     uint64
+	}{
+		{name: "since ID inclusive", inclusive: true, firstID: 1, transactions: maxPagedOffset + 30500, requests: maxPagedOffset/maxResultLimit + 31},
+		{name: "since ID exclusive", firstID: 1, transactions: maxPagedOffset + 30500, requests: maxPagedOffset/maxResultLimit + 31},
+		// The maximum offset does not limit an ID, and the last page by offset can end the history
+		{name: "since ID inclusive, above the maximum offset and without later transactions", inclusive: true, firstID: maxResultOffset + 1, transactions: maxPagedOffset + maxResultLimit, requests: maxPagedOffset/maxResultLimit + 2},
+		{name: "since ID exclusive, above the maximum offset and without later transactions", firstID: maxResultOffset + 1, transactions: maxPagedOffset + maxResultLimit, requests: maxPagedOffset/maxResultLimit + 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			ex, requests := pagedTestExchange(t, "/api/v2/user_transactions/", func(params url.Values) string {
 				offset := pageOffset(t, params)
 				assert.LessOrEqual(t, offset, maxPagedOffset, "offset should not exceed the maximum")
-				first := offset + 1
+				first := tc.firstID + offset
 				if sinceID := params.Get("since_id"); sinceID != "" {
 					assert.Zero(t, offset, "a page from a transaction ID should not skip transactions")
 					id, err := strconv.ParseUint(sinceID, 10, 64)
 					assert.NoError(t, err, "since_id should be a number")
 					first = id
-					if !inclusive {
+					if !tc.inclusive {
 						first++
 					}
 				}
-				return idList(`{"id":%d}`, first, min(first+maxResultLimit-1, transactions))
+				return idList(`{"id":%d}`, first, min(first+maxResultLimit, tc.firstID+tc.transactions)-1)
 			})
 			txs, err := ex.allUserTransactions(t.Context(), &UserTransactionsRequest{Limit: maxResultLimit, Sort: SortAscending})
 			require.NoError(t, err, "allUserTransactions must not error past the maximum offset")
-			require.Equal(t, transactions, uint64(len(txs)), "allUserTransactions must return every transaction once")
+			require.Equal(t, tc.transactions, uint64(len(txs)), "allUserTransactions must return every transaction once")
 			for i := range txs {
-				if !assert.Equalf(t, uint64(i+1), txs[i].ID, "transaction %d should be in ID order", i) {
+				if !assert.Equalf(t, tc.firstID+uint64(i), txs[i].ID, "transaction %d should be in ID order", i) {
 					break
 				}
 			}
-			assert.Equal(t, maxPagedOffset/maxResultLimit+31, uint64(len(requests())), "allUserTransactions should request each transaction's page once")
+			assert.Equal(t, tc.requests, uint64(len(requests())), "allUserTransactions should request each transaction's page once")
 		})
 	}
 }

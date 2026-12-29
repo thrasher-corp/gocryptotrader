@@ -2038,8 +2038,12 @@ func TestListOrders(t *testing.T) {
 		require.NoError(t, err, "listOrders must return a listing whose last page is the page limit")
 		assert.Equal(t, maxOrderPages, asked, "listOrders should ask for every page up to the limit")
 		require.Equal(t, maxOrderPages*maxOrdersPageLength, uint64(len(result)), "listOrders must return every order of a listing ending at the page limit")
-		exp := strconv.FormatUint(maxOrderPages, 10) + "-" + strconv.Itoa(maxOrdersPageLength-1)
-		assert.Equal(t, exp, result[len(result)-1].OrderID, "listOrders should return the last page's orders last")
+		for i := range result {
+			exp := strconv.Itoa(i/maxOrdersPageLength+1) + "-" + strconv.Itoa(i%maxOrdersPageLength)
+			if !assert.Equalf(t, exp, result[i].OrderID, "order %d should be in the listing's order", i) {
+				break
+			}
+		}
 	})
 
 	t.Run("listing refused", func(t *testing.T) {

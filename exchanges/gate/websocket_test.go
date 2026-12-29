@@ -1165,7 +1165,7 @@ func TestWebsocketHandleSpotData(t *testing.T) {
 		exp             any
 	}{
 		{
-			channel: crossMarginLoanChannel,
+			channel: "spot.cross_loan",
 			result:  `{"timestamp":1658289372338,"user":"1000001","currency":"BTC","change":"0.01","total":"4.992341029566","available":"0.078054772536","borrowed":"0.01","interest":"0.00001375"}`,
 			exp: &WebsocketCrossMarginLoan{
 				Timestamp: types.Time(time.UnixMilli(1658289372338)), User: "1000001", Currency: currency.BTC, Change: 0.01, Total: 4.992341029566,
@@ -1173,7 +1173,7 @@ func TestWebsocketHandleSpotData(t *testing.T) {
 			},
 		},
 		{
-			channel: spotFundingBalanceChannel,
+			channel: "spot.funding_balances",
 			result:  `[{"timestamp":"1605248616","timestamp_ms":"1605248616123","user":"1000001","currency":"USDT","change":"100","freeze":"50","lent":"0"}]`,
 			exp:     &[]*WebsocketFundingBalance{{Timestamp: types.Time(time.UnixMilli(1605248616123)), User: "1000001", Currency: currency.USDT, Change: 100, Freeze: 50}},
 		},
@@ -1186,6 +1186,21 @@ func TestWebsocketHandleSpotData(t *testing.T) {
 			require.NoError(t, ex.WebsocketHandleSpotData(t.Context(), nil, []byte(push)), "WebsocketHandleSpotData must not error")
 			require.Len(t, ex.Websocket.DataHandler.C, 1, "WebsocketHandleSpotData must relay the push")
 			assert.Equal(t, tc.exp, (<-ex.Websocket.DataHandler.C).Data, "WebsocketHandleSpotData should relay the decoded result")
+		})
+	}
+
+	for channel, a := range map[string]asset.Item{"spot.balances": asset.Spot, "spot.margin_balances": asset.Margin, "spot.cross_balances": asset.CrossMargin} {
+		t.Run(channel+" updates the balances of its asset", func(t *testing.T) {
+			t.Parallel()
+			ex := newBalancesTestExchange(t)
+			ctx := accounts.DeployCredentialsToContext(t.Context(), &accounts.Credentials{Key: "test", Secret: "test"})
+			require.NoError(t, ex.WebsocketHandleSpotData(ctx, nil, []byte(mapSpotPrivatePushData[channel])), "WebsocketHandleSpotData must not error")
+			require.Len(t, ex.Websocket.DataHandler.C, 1, "WebsocketHandleSpotData must relay the balances")
+			balances, ok := (<-ex.Websocket.DataHandler.C).Data.(accounts.SubAccounts)
+			require.True(t, ok, "WebsocketHandleSpotData must relay sub-accounts")
+			require.Len(t, balances, 1, "WebsocketHandleSpotData must relay one sub-account")
+			require.NotNil(t, balances[0], "the relayed sub-account must be present")
+			assert.Equal(t, a, balances[0].AssetType, "WebsocketHandleSpotData should update the balances of the channel's asset")
 		})
 	}
 

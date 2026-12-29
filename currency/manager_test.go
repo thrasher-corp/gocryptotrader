@@ -1209,7 +1209,7 @@ func TestEnabledContains(t *testing.T) {
 	for i := range pairs {
 		pairs[i] = NewPair(NewCode("CONTAINS"+strconv.Itoa(i)), USD)
 	}
-	for _, enabled := range []Pairs{nil, pairs[:enabledLinearMax], pairs} {
+	for _, enabled := range []Pairs{nil, pairs[:enabledLinearMax], pairs, slices.Concat(pairs, Pairs{NewPair(pairs[0].Base, USDT)})} {
 		t.Run(strconv.Itoa(len(enabled))+" pairs", func(t *testing.T) {
 			t.Parallel()
 			p := new(PairsManager)
@@ -1224,6 +1224,15 @@ func TestEnabledContains(t *testing.T) {
 			assert.Equal(t, len(enabled) > enabledLinearMax, indexed, "enabledContains should index only more pairs than it compares in turn")
 		})
 	}
+
+	t.Run("one list at two lengths", func(t *testing.T) {
+		t.Parallel()
+		p := new(PairsManager)
+		enabled := slices.Concat(pairs, Pairs{NewBTCUSD()})
+		for _, n := range []int{len(enabled), len(pairs), len(enabled)} {
+			assert.Equalf(t, n == len(enabled), p.enabledContains(asset.Spot, enabled[:n], NewBTCUSD()), "enabledContains should find a pair only while it is enabled, with %d pairs", n)
+		}
+	})
 }
 
 func BenchmarkIsPairEnabled(b *testing.B) {
