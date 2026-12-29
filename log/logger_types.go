@@ -3,6 +3,7 @@ package log
 import (
 	"io"
 	"sync"
+	"sync/atomic"
 )
 
 const (
@@ -31,8 +32,9 @@ var (
 
 	logFieldsPool = &sync.Pool{New: func() any { return &fields{logger: &logger} }}
 
-	// LogPath system path to store log files in
-	logPath string
+	// logPath is the system path to store log files in. The log worker must read
+	// it without mu, which others hold while they wait for the worker.
+	logPath atomic.Pointer[string]
 
 	// read/write mutex for logger
 	mu = &sync.RWMutex{}
