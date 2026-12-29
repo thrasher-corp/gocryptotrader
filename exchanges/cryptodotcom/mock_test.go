@@ -53,21 +53,11 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// mockServer serves the recorded REST responses to every exchange setupMockExchange sets up; it is started once, as
-// mock.NewVCRServer gives no way to stop the server it starts
-var mockServer = sync.OnceValues(func() (*vcrServer, error) {
-	serverURL, client, err := mock.NewVCRServer(mockHTTPFile)
-	if err != nil {
-		return nil, err
-	}
-	return &vcrServer{url: serverURL, client: client}, nil
+// mockServer serves the recorded REST responses to every exchange setupMockExchange sets up; it is started once, on
+// first use, and runs until the test binary exits
+var mockServer = sync.OnceValues(func() (*httptest.Server, error) {
+	return mock.NewVCRServer(mockHTTPFile)
 })
-
-// vcrServer is a server mock.NewVCRServer started, by its URL and the client that reaches it
-type vcrServer struct {
-	url    string
-	client *http.Client
-}
 
 // setupMockExchange serves an exchange from the recorded REST responses, signing with placeholder credentials so the
 // private methods run against their recorded responses too; each private request's signature is checked before the
@@ -81,13 +71,13 @@ func setupMockExchange(ex *Exchange) error {
 	if err != nil {
 		return fmt.Errorf("error starting NewVCRServer: %w", err)
 	}
-	serverURL, client := server.url, &http.Client{Transport: &signedRequestNormaliser{next: server.client.Transport}}
+	client := &http.Client{Transport: &signedRequestNormaliser{next: server.Client().Transport}}
 	ex.SkipAuthCheck = true
 	if err := ex.SetHTTPClient(client); err != nil {
 		return err
 	}
 	for k := range ex.API.Endpoints.GetURLMap() {
-		if err := ex.API.Endpoints.SetRunningURL(k, serverURL); err != nil {
+		if err := ex.API.Endpoints.SetRunningURL(k, server.URL); err != nil {
 			return err
 		}
 	}

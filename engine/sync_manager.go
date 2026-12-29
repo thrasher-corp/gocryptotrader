@@ -88,7 +88,7 @@ func SetupSyncManager(c *config.SyncManagerConfig, exchangeManager iExchangeMana
 		websocketRoutineManagerEnabled: websocketRoutineManagerEnabled,
 		fiatDisplayCurrency:            c.FiatDisplayCurrency,
 		format:                         *c.PairFormatDisplay,
-		tickerBatchLastRequested:       make(map[key.ExchangeAsset]time.Time),
+		tickerBatchRefreshGuards:       make(map[key.ExchangeAsset]*tickerBatchRefreshGuard),
 		restInFlight:                   make(map[string]*atomic.Int64),
 		currencyPairs:                  make(map[key.ExchangeAssetPair]*currencyPairSyncAgent),
 	}
@@ -255,6 +255,18 @@ func (m *SyncManager) get(k key.ExchangeAssetPair) *currencyPairSyncAgent {
 	return m.currencyPairs[k]
 }
 
+func (m *SyncManager) getTickerBatchRefreshGuard(k key.ExchangeAsset) *tickerBatchRefreshGuard {
+	m.mux.Lock()
+	defer m.mux.Unlock()
+
+	guard, ok := m.tickerBatchRefreshGuards[k]
+	if !ok {
+		guard = new(tickerBatchRefreshGuard)
+		m.tickerBatchRefreshGuards[k] = guard
+	}
+	return guard
+}
+
 func newCurrencyPairSyncAgent(k key.ExchangeAssetPair) *currencyPairSyncAgent {
 	return &currencyPairSyncAgent{
 		Key:      k,
@@ -371,8 +383,8 @@ func (m *SyncManager) WebsocketUpdate(exchangeName string, p currency.Pair, a as
 	}
 
 	k := key.NewExchangeAssetPair(exchangeName, a, p)
-	c, exists := m.currencyPairs[k]
-	if !exists {
+	c := m.get(k)
+	if c == nil {
 		return fmt.Errorf("%w for %q %q %q %q %q",
 			errCouldNotSyncNewData,
 			k.Exchange,
@@ -562,24 +574,20 @@ func (m *SyncManager) syncTicker(ctx context.Context, c *currencyPairSyncAgent, 
 		var err error
 
 		if e.SupportsRESTTickerBatchUpdates() {
-			m.mux.Lock()
-			batchLastDone, ok := m.tickerBatchLastRequested[key.ExchangeAsset{
+			guard := m.getTickerBatchRefreshGuard(key.ExchangeAsset{
 				Exchange: c.Key.Exchange,
 				Asset:    c.Key.Asset,
-			}]
-			if !ok {
-				m.tickerBatchLastRequested[key.ExchangeAsset{
-					Exchange: c.Key.Exchange,
-					Asset:    c.Key.Asset,
-				}] = time.Time{}
+			})
+			if admitted {
+				guard.mux.Lock()
+			} else if !guard.mux.TryLock() {
+				return
 			}
-			m.mux.Unlock()
-
-			if batchLastDone.IsZero() || time.Since(batchLastDone) > m.config.TimeoutREST {
+			if guard.lastRequested.IsZero() || time.Since(guard.lastRequested) > m.config.TimeoutREST {
 				if !admitted {
+					guard.mux.Unlock()
 					return
 				}
-				m.mux.Lock()
 				if m.config.Verbose {
 					log.Debugf(log.SyncMgr, "Initialising %s REST ticker batching", exchangeName)
 				}
@@ -587,12 +595,10 @@ func (m *SyncManager) syncTicker(ctx context.Context, c *currencyPairSyncAgent, 
 				if err == nil {
 					result, err = e.GetCachedTicker(c.Pair, c.Key.Asset)
 				}
-				m.tickerBatchLastRequested[key.ExchangeAsset{
-					Exchange: c.Key.Exchange,
-					Asset:    c.Key.Asset,
-				}] = time.Now()
-				m.mux.Unlock()
+				guard.lastRequested = time.Now()
+				guard.mux.Unlock()
 			} else {
+				guard.mux.Unlock()
 				if m.config.Verbose {
 					log.Debugf(log.SyncMgr, "%s Using recent batching cache", exchangeName)
 				}
@@ -844,6 +850,61 @@ const (
 	book = "%s %s %s %s ORDERBOOK: Bids len: %d Amount: %f %s. Total value: %s Asks len: %d Amount: %f %s. Total value: %s"
 )
 
+// handleWebsocketDepth records a websocket orderbook update and logs its summary when sync update events are logged,
+// reading the book once without copying its levels, and summing its totals only to log them
+func (m *SyncManager) handleWebsocketDepth(exchangeName string, d *orderbook.Depth) error {
+	logged := m.IsRunning() && m.config.SynchronizeOrderbook && m.config.LogSyncUpdateEvents
+	summary, err := d.Summary(logged)
+	if err != nil {
+		return err
+	}
+	if m.IsRunning() {
+		if err := m.WebsocketUpdate(exchangeName, summary.Pair, summary.Asset, SyncItemOrderbook, nil); err != nil {
+			return err
+		}
+	}
+	if logged {
+		m.logOrderbookSummary(&summary, "websocket")
+	}
+	return nil
+}
+
+// logOrderbookSummary logs a book's level counts and totals, valuing the totals in the display currency where it can
+func (m *SyncManager) logOrderbookSummary(summary *orderbook.DepthSummary, protocol string) {
+	var bidValueResult, askValueResult string
+	switch {
+	case currency.ForexEnabled() && summary.Pair.Quote.IsFiatCurrency() && !summary.Pair.Quote.Equal(m.fiatDisplayCurrency) && !m.fiatDisplayCurrency.IsEmpty():
+		origCurrency := summary.Pair.Quote.Upper()
+		if summary.BidsValue > 0 {
+			bidValueResult = printConvertCurrencyFormat(summary.BidsValue, origCurrency, m.fiatDisplayCurrency)
+		}
+		if summary.AsksValue > 0 {
+			askValueResult = printConvertCurrencyFormat(summary.AsksValue, origCurrency, m.fiatDisplayCurrency)
+		}
+	case summary.Pair.Quote.IsFiatCurrency() && summary.Pair.Quote.Equal(m.fiatDisplayCurrency) && !m.fiatDisplayCurrency.IsEmpty():
+		bidValueResult = printCurrencyFormat(summary.BidsValue, m.fiatDisplayCurrency)
+		askValueResult = printCurrencyFormat(summary.AsksValue, m.fiatDisplayCurrency)
+	default:
+		bidValueResult = strconv.FormatFloat(summary.BidsValue, 'f', -1, 64)
+		askValueResult = strconv.FormatFloat(summary.AsksValue, 'f', -1, 64)
+	}
+
+	log.Infof(log.SyncMgr, book,
+		summary.Exchange,
+		protocol,
+		m.FormatCurrency(summary.Pair),
+		strings.ToUpper(summary.Asset.String()),
+		summary.BidCount,
+		summary.BidsAmount,
+		summary.Pair.Base,
+		bidValueResult,
+		summary.AskCount,
+		summary.AsksAmount,
+		summary.Pair.Base,
+		askValueResult,
+	)
+}
+
 // PrintOrderbookSummary outputs orderbook results
 func (m *SyncManager) PrintOrderbookSummary(result *orderbook.Book, protocol string, err error) {
 	if m == nil || !m.started.Load() {
@@ -881,39 +942,17 @@ func (m *SyncManager) PrintOrderbookSummary(result *orderbook.Book, protocol str
 	}
 	bidsAmount, bidsValue := result.TotalBidsAmount()
 	asksAmount, asksValue := result.TotalAsksAmount()
-
-	var bidValueResult, askValueResult string
-	switch {
-	case currency.ForexEnabled() && result.Pair.Quote.IsFiatCurrency() && !result.Pair.Quote.Equal(m.fiatDisplayCurrency) && !m.fiatDisplayCurrency.IsEmpty():
-		origCurrency := result.Pair.Quote.Upper()
-		if bidsValue > 0 {
-			bidValueResult = printConvertCurrencyFormat(bidsValue, origCurrency, m.fiatDisplayCurrency)
-		}
-		if asksValue > 0 {
-			askValueResult = printConvertCurrencyFormat(asksValue, origCurrency, m.fiatDisplayCurrency)
-		}
-	case result.Pair.Quote.IsFiatCurrency() && result.Pair.Quote.Equal(m.fiatDisplayCurrency) && !m.fiatDisplayCurrency.IsEmpty():
-		bidValueResult = printCurrencyFormat(bidsValue, m.fiatDisplayCurrency)
-		askValueResult = printCurrencyFormat(asksValue, m.fiatDisplayCurrency)
-	default:
-		bidValueResult = strconv.FormatFloat(bidsValue, 'f', -1, 64)
-		askValueResult = strconv.FormatFloat(asksValue, 'f', -1, 64)
-	}
-
-	log.Infof(log.SyncMgr, book,
-		result.Exchange,
-		protocol,
-		m.FormatCurrency(result.Pair),
-		strings.ToUpper(result.Asset.String()),
-		len(result.Bids),
-		bidsAmount,
-		result.Pair.Base,
-		bidValueResult,
-		len(result.Asks),
-		asksAmount,
-		result.Pair.Base,
-		askValueResult,
-	)
+	m.logOrderbookSummary(&orderbook.DepthSummary{
+		Exchange:   result.Exchange,
+		Pair:       result.Pair,
+		Asset:      result.Asset,
+		BidCount:   len(result.Bids),
+		AskCount:   len(result.Asks),
+		BidsAmount: bidsAmount,
+		BidsValue:  bidsValue,
+		AsksAmount: asksAmount,
+		AsksValue:  asksValue,
+	}, protocol)
 }
 
 // WaitForInitialSync allows for a routine to wait for an initial sync to be

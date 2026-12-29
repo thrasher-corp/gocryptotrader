@@ -147,32 +147,91 @@ func (p Pairs) Contains(check Pair, exact bool) bool {
 	return false
 }
 
-// ContainsAll checks to see if all pairs supplied are contained within the original pairs list
+// containsAllLinearMax is the most pairs ContainsAll checks by searching the available pairs for each in turn. A search
+// stops at its match, while counting them in a map reads every available pair once, so with the checked pairs spread
+// through the available ones and exact matching, as GetPairs checks, the map catches up at about this many despite its
+// allocations, and pulls ahead as the list grows
+const containsAllLinearMax = 64
+
+// ContainsAll checks to see if all pairs supplied are contained within the original pairs list, and returns
+// ErrCurrencyPairsEmpty if no pairs are supplied. In the order supplied, each pair uses up one match in the list: the
+// first with none left returns ErrPairDuplication, or ErrPairNotContainedInAvailablePairs if the list has no match for
+// it at all
 func (p Pairs) ContainsAll(check Pairs, exact bool) error {
 	if len(check) == 0 {
 		return ErrCurrencyPairsEmpty
 	}
 
-	comparative := slices.Clone(p)
-list:
-	for x := range check {
-		for y := range comparative {
-			if (exact && check[x].Equal(comparative[y])) ||
-				(!exact && check[x].EqualIncludeReciprocal(comparative[y])) {
-				// Reduce list size to decrease array traversal speed on iteration.
-				comparative[y] = comparative[len(comparative)-1]
-				comparative = comparative[:len(comparative)-1]
-				continue list
+	if len(check) > containsAllLinearMax {
+		// Each count is reached through a pointer, so that a match updates it without writing to the map
+		counts := make([]int, len(check))
+		countOf := make(map[equalKey]*int, len(check))
+		for i := range check {
+			countOf[equalKey{Base: check[i].Base.Item, Quote: check[i].Quote.Item}] = &counts[i]
+		}
+		for i := range p {
+			k := equalKey{Base: p[i].Base.Item, Quote: p[i].Quote.Item}
+			c, ok := countOf[k]
+			if !ok && !exact {
+				c, ok = countOf[equalKey{Base: k.Quote, Quote: k.Base}]
+			}
+			if ok {
+				*c++
 			}
 		}
+		for i := range check {
+			k := equalKey{Base: check[i].Base.Item, Quote: check[i].Quote.Item}
+			c := countOf[k]
+			// Without exact matching, a pair can use matches the other way round once its own are used up
+			if *c == 0 && !exact {
+				if reversed, ok := countOf[equalKey{Base: k.Quote, Quote: k.Base}]; ok {
+					c = reversed
+				}
+			}
+			if *c == 0 {
+				if p.Contains(check[i], exact) {
+					return fmt.Errorf("%s %w", check[i], ErrPairDuplication)
+				}
+				return fmt.Errorf("%s %w", check[i], ErrPairNotContainedInAvailablePairs)
+			}
+			*c--
+		}
+		return nil
+	}
 
-		// Opted for in error original check for duplication.
-		if p.Contains(check[x], exact) {
+	for x := range check {
+		// Each earlier occurrence of the pair has used up one of its matches
+		need := 1
+		for j := range x {
+			if check[x].matches(&check[j], exact) {
+				need++
+			}
+		}
+		var have int
+		for y := range p {
+			if check[x].matches(&p[y], exact) {
+				have++
+				if have == need {
+					break
+				}
+			}
+		}
+		switch {
+		case have == 0:
+			return fmt.Errorf("%s %w", check[x], ErrPairNotContainedInAvailablePairs)
+		case have < need:
 			return fmt.Errorf("%s %w", check[x], ErrPairDuplication)
 		}
-		return fmt.Errorf("%s %w", check[x], ErrPairNotContainedInAvailablePairs)
 	}
 	return nil
+}
+
+// matches reports whether two pairs hold the same currencies, the same way round when exact
+func (p *Pair) matches(o *Pair, exact bool) bool {
+	if p.Base.Item == o.Base.Item && p.Quote.Item == o.Quote.Item {
+		return true
+	}
+	return !exact && p.Base.Item == o.Quote.Item && p.Quote.Item == o.Base.Item
 }
 
 // ContainsCurrency checks to see if a specified currency code exists inside a

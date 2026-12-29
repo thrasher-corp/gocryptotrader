@@ -147,11 +147,11 @@ func getMockHTTPServer(path string) (*mockHTTPServer, error) {
 	start, ok := mockHTTPServers[abs]
 	if !ok {
 		start = sync.OnceValues(func() (*mockHTTPServer, error) {
-			serverURL, client, err := mock.NewVCRServer(abs)
+			server, err := mock.NewVCRServer(abs)
 			if err != nil {
 				return nil, err
 			}
-			return &mockHTTPServer{url: serverURL, client: client}, nil
+			return &mockHTTPServer{url: server.URL, client: server.Client()}, nil
 		})
 		mockHTTPServers[abs] = start
 	}

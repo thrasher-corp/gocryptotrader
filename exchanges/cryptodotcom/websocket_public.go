@@ -315,8 +315,11 @@ func (e *Exchange) retryBookSubscription(ctx context.Context, conn websocket.Con
 		err := e.Websocket.SubscribeToChannels(ctx, conn, subscription.List{s})
 		switch {
 		case err == nil:
-			// The manager stores a subscription against its connection only when it subscribes it itself, and a later
-			// delta finds its book channel there
+			// A later delta finds its book channel stored against its connection. The manager stores it there when it
+			// manages the connection; on any other connection it is stored here
+			if conn.Subscriptions().Get(s) == s {
+				return
+			}
 			if err := conn.Subscriptions().Add(s); err != nil {
 				log.Errorf(log.WebsocketMgr, "%s websocket: storing %s against its connection: %v", e.Name, s.QualifiedChannel, err)
 			}
