@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/thrasher-corp/gocryptotrader/currency"
 )
@@ -25,6 +26,10 @@ const (
 	readyState
 )
 
+// dataReceiverWaitLimit caps how long an exchange's new data receiver waits for the one it replaces, whose data handler
+// may never return, or may itself be waiting for the new receiver's updates.
+const dataReceiverWaitLimit = 10 * time.Second
+
 // WebsocketRoutineManager is used to process websocket updates from a unified location
 type WebsocketRoutineManager struct {
 	state            atomic.Int32
@@ -36,6 +41,8 @@ type WebsocketRoutineManager struct {
 	connectionCancel context.CancelFunc
 	dataHandlers     []WebsocketDataHandler
 	dataReceivers    map[string]context.CancelFunc
+	// dataReceiverDone holds a channel per exchange that closes once its latest data receiver has ended. It outlives the
+	// dataReceivers entry, as a receiver goes on delivering what was queued after its exchange is unloaded.
 	dataReceiverDone map[string]chan struct{}
 	// receiversMu guards dataReceivers and dataReceiverDone registration and
 	// cancellation without waiting on mu, which each receiver holds while

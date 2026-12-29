@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
@@ -38,10 +39,10 @@ func setupWebsocketRoutineManager(exchangeManager iExchangeManager, orderManager
 		return nil, errNilCurrencyPairFormat
 	}
 	man := &WebsocketRoutineManager{
-		verbose:         verbose,
-		exchangeManager: exchangeManager,
-		orderManager:    orderManager,
-		syncer:          syncer,
+		verbose:          verbose,
+		exchangeManager:  exchangeManager,
+		orderManager:     orderManager,
+		syncer:           syncer,
 		currencyConfig:   cfg,
 		dataReceivers:    make(map[string]context.CancelFunc),
 		dataReceiverDone: make(map[string]chan struct{}),
@@ -111,7 +112,6 @@ func (m *WebsocketRoutineManager) Stop() error {
 	m.receiversMu.Lock()
 	receivers := m.dataReceivers
 	m.dataReceivers = make(map[string]context.CancelFunc)
-	m.dataReceiverDone = make(map[string]chan struct{})
 	m.receiversMu.Unlock()
 
 	for _, cancel := range receivers {
@@ -233,24 +233,15 @@ func (m *WebsocketRoutineManager) unregisterExchange(name string) error {
 
 	name = strings.ToLower(name)
 	m.receiversMu.Lock()
-	cancel, ok := m.dataReceivers[name]
-	var done chan struct{}
-	if ok {
+	if cancel, ok := m.dataReceivers[name]; ok {
 		delete(m.dataReceivers, name)
-		done = m.dataReceiverDone[name]
-		delete(m.dataReceiverDone, name)
 		if cancel == nil {
 			m.receiversMu.Unlock()
 			return fmt.Errorf("no cancel function found for exchange %s", name)
 		}
+		defer cancel()
 	}
 	m.receiversMu.Unlock()
-	if ok {
-		cancel()
-		if done != nil {
-			<-done
-		}
-	}
 	return nil
 }
 
@@ -282,33 +273,18 @@ func (m *WebsocketRoutineManager) websocketDataReceiver(ctx context.Context, ws 
 		cancel()
 	}
 
-	name := strings.ToLower(ws.GetName())
 	m.receiversMu.Lock()
-	for {
-		if m.state.Load() == stoppedState {
-			m.receiversMu.Unlock()
-			cancel()
-			return errRoutineManagerNotStarted
-		}
-		previousCancel := m.dataReceivers[name]
-		if previousCancel == nil {
-			break
-		}
-		previousDone := m.dataReceiverDone[name]
-		delete(m.dataReceivers, name)
-		delete(m.dataReceiverDone, name)
+	if m.state.Load() == stoppedState {
 		m.receiversMu.Unlock()
+		cancel()
+		return errRoutineManagerNotStarted
+	}
+	name := strings.ToLower(ws.GetName())
+	if previousCancel := m.dataReceivers[name]; previousCancel != nil {
 		previousCancel()
-		if previousDone != nil {
-			<-previousDone
-		}
-		m.receiversMu.Lock()
 	}
-	done := make(chan struct{})
 	m.dataReceivers[name] = stop
-	if m.dataReceiverDone == nil {
-		m.dataReceiverDone = make(map[string]chan struct{})
-	}
+	previousDone, done := m.dataReceiverDone[name], make(chan struct{})
 	m.dataReceiverDone[name] = done
 
 	deliver := func(data any) {
@@ -328,6 +304,15 @@ func (m *WebsocketRoutineManager) websocketDataReceiver(ctx context.Context, ws 
 	// cannot reach wg.Wait ahead of it.
 	m.wg.Go(func() {
 		defer close(done)
+		if previousDone != nil {
+			// The receiver waits rather than its caller, which can be one of the old receiver's data handlers. Its
+			// websocket connects meanwhile, so what the exchange sends is queued rather than missed. The wait goes on
+			// once the receiver is cancelled, as the one after it waits for this receiver alone.
+			select {
+			case <-previousDone:
+			case <-time.After(dataReceiverWaitLimit):
+			}
+		}
 		for receiverCtx.Err() == nil {
 			select {
 			case <-receiverCtx.Done():

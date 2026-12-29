@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 	"uuid"
 
@@ -568,7 +569,7 @@ func TestRegisterWebsocketDataHandlerWithFunctionality(t *testing.T) {
 	err := m.registerWebsocketDataHandler(nil, false)
 	require.ErrorIs(t, err, ErrNilSubsystem)
 
-	m = &WebsocketRoutineManager{dataReceivers: make(map[string]context.CancelFunc)}
+	m = &WebsocketRoutineManager{dataReceivers: make(map[string]context.CancelFunc), dataReceiverDone: make(map[string]chan struct{})}
 
 	err = m.registerWebsocketDataHandler(nil, false)
 	require.ErrorIs(t, err, errNilWebsocketDataHandlerFunction)
@@ -891,6 +892,66 @@ func TestWebsocketRoutineManagerRegisterExchange(t *testing.T) {
 	}
 }
 
+func TestWebsocketDataReceiver(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		handling time.Duration // of each update
+		handled  []string
+	}{
+		{name: "old receiver ends within the limit", handling: 2 * time.Second, handled: []string{"old 1 at 0s", "other at 0s", "old 2 at 2s", "old 3 at 4s", "new at 6s", "newest at 8s"}},
+		{name: "old receiver busy past the limit", handling: 8 * time.Second, handled: []string{"old 1 at 0s", "other at 0s", "old 2 at 8s", "new at 10s", "old 3 at 16s", "newest at 17s"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				m, err := setupWebsocketRoutineManager(NewExchangeManager(), &OrderManager{}, &SyncManager{}, &currency.Config{CurrencyPairFormat: &currency.PairFormat{}}, false)
+				require.NoError(t, err)
+				require.NoError(t, m.Start(t.Context()))
+				var mu sync.Mutex
+				var handled []string
+				start := time.Now()
+				require.NoError(t, m.setWebsocketDataHandler(func(_ string, data any) error {
+					update, _ := data.(string)
+					mu.Lock()
+					handled = append(handled, update+" at "+time.Since(start).String())
+					mu.Unlock()
+					time.Sleep(tc.handling)
+					return nil
+				}))
+				ctx, cancel := context.WithCancel(t.Context())
+				receive := func(ws *websocket.Manager, updates ...string) {
+					t.Helper()
+					require.NoError(t, m.websocketDataReceiver(ctx, ws), "websocketDataReceiver must not error")
+					for _, update := range updates {
+						require.NoError(t, ws.DataHandler.Send(t.Context(), update), "Send must not error")
+					}
+					synctest.Wait()
+				}
+				reload := func(updates ...string) {
+					t.Helper()
+					ws, err := testWebsocketManager(new(atomic.Int32))
+					require.NoError(t, err)
+					receive(ws, updates...)
+				}
+
+				reload("old 1", "old 2", "old 3")
+				require.NoError(t, m.unregisterExchange(websocketTestExchangeName), "unregisterExchange must not error")
+				receive(websocket.NewManager(), "other") // another exchange has nothing to wait for
+				reload()                                 // replaced while it waits, with nothing queued
+				reload("new")
+				assert.Zero(t, time.Since(start), "no call should wait for a busy data handler")
+				time.Sleep(7 * time.Second)
+				reload("newest")
+				cancel() // the engine cancels its runtime context before it stops the order manager, so receivers outlive it
+				time.Sleep(time.Minute)
+				require.NoError(t, m.Stop(), "Stop must not error")
+				assert.Equal(t, tc.handled, handled, "a receiver should start once the one before it has ended, or at the limit")
+			})
+		})
+	}
+}
+
 func TestWebsocketRoutineManagerUnregisterExchange(t *testing.T) {
 	t.Parallel()
 
@@ -1075,111 +1136,5 @@ func BenchmarkWebsocketDataHandler(b *testing.B) {
 				}
 			})
 		}
-	})
-}
-
-func TestWebsocketDataReceiverWaitsForDrain(t *testing.T) {
-	t.Parallel()
-
-	newManager := func(t *testing.T) (*WebsocketRoutineManager, chan struct{}, chan struct{}, *[]string, *sync.Mutex) {
-		t.Helper()
-		m, err := setupWebsocketRoutineManager(NewExchangeManager(), &OrderManager{}, &SyncManager{}, &currency.Config{CurrencyPairFormat: &currency.PairFormat{}}, false)
-		require.NoError(t, err)
-		require.NoError(t, m.Start(t.Context()))
-		t.Cleanup(func() { stopWebsocketRoutineManager(t, m) })
-		require.Eventually(t, m.IsRunning, time.Second, 10*time.Millisecond)
-
-		firstStarted := make(chan struct{})
-		releaseFirst := make(chan struct{})
-		var mu sync.Mutex
-		var order []string
-		require.NoError(t, m.setWebsocketDataHandler(func(_ string, data any) error {
-			msg, ok := data.(string)
-			if !ok {
-				return nil
-			}
-			if msg == "old-1" {
-				close(firstStarted)
-				<-releaseFirst
-			}
-			mu.Lock()
-			order = append(order, msg)
-			mu.Unlock()
-			return nil
-		}))
-		return m, firstStarted, releaseFirst, &order, &mu
-	}
-
-	t.Run("replace waits for previous receiver to finish draining", func(t *testing.T) {
-		t.Parallel()
-		m, firstStarted, releaseFirst, order, mu := newManager(t)
-
-		var connects atomic.Int32
-		oldWS, err := testWebsocketManager(&connects)
-		require.NoError(t, err)
-		require.NoError(t, m.websocketDataReceiver(t.Context(), oldWS))
-		require.NoError(t, oldWS.DataHandler.Send(t.Context(), "old-1"))
-		<-firstStarted
-		require.NoError(t, oldWS.DataHandler.Send(t.Context(), "old-2"))
-
-		newWS, err := testWebsocketManager(&connects)
-		require.NoError(t, err)
-		require.NoError(t, newWS.DataHandler.Send(t.Context(), "new-1"))
-
-		replaced := make(chan error, 1)
-		go func() {
-			replaced <- m.websocketDataReceiver(t.Context(), newWS)
-		}()
-
-		select {
-		case err := <-replaced:
-			close(releaseFirst)
-			t.Fatalf("websocketDataReceiver returned before previous receiver finished draining (err=%v)", err)
-		case <-time.After(50 * time.Millisecond):
-		}
-
-		close(releaseFirst)
-		require.NoError(t, <-replaced)
-		require.Eventually(t, func() bool {
-			mu.Lock()
-			defer mu.Unlock()
-			return len(*order) == 3
-		}, time.Second, 5*time.Millisecond)
-
-		mu.Lock()
-		assert.Equal(t, []string{"old-1", "old-2", "new-1"}, *order)
-		mu.Unlock()
-	})
-
-	t.Run("unregisterExchange waits for receiver to finish draining", func(t *testing.T) {
-		t.Parallel()
-		m, firstStarted, releaseFirst, order, mu := newManager(t)
-
-		var connects atomic.Int32
-		oldWS, err := testWebsocketManager(&connects)
-		require.NoError(t, err)
-		require.NoError(t, m.websocketDataReceiver(t.Context(), oldWS))
-		require.NoError(t, oldWS.DataHandler.Send(t.Context(), "old-1"))
-		<-firstStarted
-		require.NoError(t, oldWS.DataHandler.Send(t.Context(), "old-2"))
-
-		unregistered := make(chan error, 1)
-		go func() {
-			unregistered <- m.unregisterExchange(websocketTestExchangeName)
-		}()
-
-		select {
-		case err := <-unregistered:
-			close(releaseFirst)
-			t.Fatalf("unregisterExchange returned before receiver finished draining (err=%v)", err)
-		case <-time.After(50 * time.Millisecond):
-		}
-
-		close(releaseFirst)
-		require.NoError(t, <-unregistered)
-
-		mu.Lock()
-		assert.Equal(t, []string{"old-1", "old-2"}, *order)
-		mu.Unlock()
 	})
 }

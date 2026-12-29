@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -22,7 +23,9 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/bitfinex"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/bitstamp"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
+	"github.com/thrasher-corp/gocryptotrader/gctrpc"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 	"github.com/thrasher-corp/gocryptotrader/internal/testing/livetest"
 	"github.com/thrasher-corp/gocryptotrader/portfolio/withdraw"
@@ -531,6 +534,71 @@ func TestUnloadExchange(t *testing.T) {
 
 	err = e.UnloadExchange(testExchange)
 	assert.ErrorIs(t, err, ErrExchangeNotFound)
+}
+
+// TestReloadExchangeOrderUpdates checks that each order ends with its last update when its exchange is reloaded while a data
+// handler is busy.
+func TestReloadExchangeOrderUpdates(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		em := NewExchangeManager()
+		em.Builder = &websocketTestExchangeBuilder{}
+		om, err := SetupOrderManager(em, &CommunicationManager{}, new(sync.WaitGroup), &config.OrderManager{})
+		require.NoError(t, err)
+		require.NoError(t, om.Start(t.Context()))
+		m, err := setupWebsocketRoutineManager(em, om, &SyncManager{}, &currency.Config{CurrencyPairFormat: &currency.PairFormat{}}, false)
+		require.NoError(t, err)
+		require.NoError(t, m.Start(t.Context()))
+		synctest.Wait() // the start-up pass could register the exchange a second time
+		require.NoError(t, m.registerWebsocketDataHandler(func(string, any) error {
+			time.Sleep(time.Second)
+			return nil
+		}, false))
+		s := &RPCServer{Engine: &Engine{
+			ExchangeManager:         em,
+			Config:                  &config.Config{Exchanges: []config.Exchange{{Name: websocketTestExchangeName}}},
+			WebsocketRoutineManager: m,
+			runtimeCtx:              t.Context(),
+		}}
+		req := &gctrpc.GenericExchangeNameRequest{Exchange: websocketTestExchangeName}
+		send := func(id string, status order.Status) {
+			t.Helper()
+			exch, err := em.GetExchangeByName(websocketTestExchangeName)
+			require.NoError(t, err)
+			ws, err := exch.GetWebsocket()
+			require.NoError(t, err)
+			require.True(t, ws.IsConnected(), "websocket must be connected")
+			require.NoError(t, ws.DataHandler.Send(t.Context(), &order.Detail{Exchange: websocketTestExchangeName, OrderID: id, AssetType: asset.Spot, Pair: currency.NewBTCUSDT(), Side: order.Buy, Type: order.Limit, Status: status, Amount: 1, Price: 1}), "Send must not error")
+		}
+
+		_, err = s.EnableExchange(t.Context(), req)
+		require.NoError(t, err, "EnableExchange must not error")
+		send("filled after", order.New)
+		synctest.Wait() // the handler is busy with this update, and the next two are queued
+		send("filled after", order.PartiallyFilled)
+		send("filled before", order.Filled)
+		start := time.Now()
+		_, err = s.DisableExchange(t.Context(), req)
+		require.NoError(t, err, "DisableExchange must not error")
+		_, err = s.EnableExchange(t.Context(), req)
+		require.NoError(t, err, "EnableExchange must not error")
+		assert.Zero(t, time.Since(start), "a reload should not wait for a busy data handler")
+		send("filled after", order.Filled)
+
+		time.Sleep(time.Minute)
+		orders, err := om.GetOrdersFiltered(new(order.Filter))
+		require.NoError(t, err)
+		stored := make(map[string]string)
+		for i := range orders {
+			stored[orders[i].OrderID] = orders[i].Status.String()
+		}
+		_, err = s.DisableExchange(t.Context(), req)
+		require.NoError(t, err, "DisableExchange must not error")
+		require.NoError(t, m.Stop(), "routine manager Stop must not error")
+		require.NoError(t, om.Stop(), "order manager Stop must not error")
+		time.Sleep(time.Minute) // the websockets' monitors end on their next tick
+		assert.Equal(t, map[string]string{"filled before": "FILLED", "filled after": "FILLED"}, stored, "each order should be stored with its last update")
+	})
 }
 
 func TestDryRunParamInteraction(t *testing.T) {
