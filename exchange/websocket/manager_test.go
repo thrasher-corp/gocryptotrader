@@ -2198,6 +2198,7 @@ func TestSetProxyAddress(t *testing.T) {
 		{address: "http://user:1234?word@localhost:1337"},
 		{address: "http://user:1234#word@localhost:1337"},
 		{address: "http://user:password@localhost:1337/a@b"},
+		{address: "", logged: "proxied websocket: removing websocket proxy"},
 	} {
 		t.Run(fmt.Sprintf("address %q", tc.address), func(t *testing.T) {
 			logged := logtest.Capture(t)
@@ -2224,6 +2225,14 @@ func TestSetProxyAddress(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("removal from a connected manager", func(t *testing.T) {
+		ws := NewManager()
+		ws.proxyAddr = "http://localhost:1337"
+		ws.setEnabled(true)
+		ws.setState(connectedState)
+		assert.ErrorIs(t, ws.SetProxyAddress(t.Context(), ""), errNoConnectFunc, "SetProxyAddress should shut down and try to reconnect, which fails without a connector")
+	})
 }
 
 // TestSendMessage logic test

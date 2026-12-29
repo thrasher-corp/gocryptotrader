@@ -340,7 +340,7 @@ func URLOrigin(address string) string {
 	if err != nil || u.Scheme == "" || u.Host == "" || strings.Contains(u.EscapedPath()+u.RawQuery+u.EscapedFragment(), "@") {
 		return InvalidURL
 	}
-	return u.Scheme + "://" + u.Host
+	return (&url.URL{Scheme: u.Scheme, Host: u.Host}).String()
 }
 
 // EncodeURLValues concatenates url values onto a url string and returns a

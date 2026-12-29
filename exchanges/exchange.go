@@ -82,6 +82,7 @@ func (b *Base) SetClientProxyAddress(addr string) error {
 	}
 	proxy, err := url.Parse(addr)
 	if err != nil || common.URLOrigin(addr) == common.InvalidURL {
+		// The parse error and its cause can quote credentials in the address, so neither is returned
 		return fmt.Errorf("%w: %w", ErrSettingProxyAddress, common.ErrInvalidURL)
 	}
 

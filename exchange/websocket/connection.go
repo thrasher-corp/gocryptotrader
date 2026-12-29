@@ -161,6 +161,7 @@ func (c *connection) Dial(ctx context.Context, dialer *gws.Dialer, headers http.
 	if c.ProxyURL != "" {
 		proxy, err := url.Parse(c.ProxyURL)
 		if err != nil {
+			// The parse error and its cause can quote credentials in the address, so neither is returned
 			return fmt.Errorf("%s websocket connection: %w", c.ExchangeName, errInvalidProxyAddress)
 		}
 		d.Proxy = http.ProxyURL(proxy)

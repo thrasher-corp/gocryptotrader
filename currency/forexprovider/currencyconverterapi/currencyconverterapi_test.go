@@ -191,7 +191,9 @@ func TestConvertMany(t *testing.T) {
 	for _, currencies := range [][]string{{}, {"USD_AUD"}, {"USD_AUD", "USD_EUR"}} {
 		t.Run(fmt.Sprintf("mocked for %q", currencies), func(t *testing.T) {
 			t.Parallel()
-			provider := newTestProvider(t, "", func(*http.Request) (standin.Reply, error) {
+			exp := []string{strings.Join(currencies, ",")}
+			provider := newTestProvider(t, "", func(r *http.Request) (standin.Reply, error) {
+				assert.Equal(t, exp, r.URL.Query()["q"], "ConvertMany should ask for the currencies it is given")
 				return standin.Reply{Status: http.StatusOK, Body: `{"USD_AUD":1.5,"USD_EUR":0.9}`}, nil
 			})
 			rates, err := provider.ConvertMany(currencies)
