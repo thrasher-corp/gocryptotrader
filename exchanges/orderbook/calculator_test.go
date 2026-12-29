@@ -278,6 +278,23 @@ func TestSimulateOrder(t *testing.T) {
 		t.Fatalf("received: '%v' but expected: '%v'", result.Orders[0].Amount, 0.5)
 	}
 
+	for _, tc := range []struct {
+		name   string
+		budget float64
+		spent  string
+	}{
+		{"exactly the first ask", 7000, "7000.000000"},
+		{"one dollar short of both asks", 21001, "21001.000000"},
+		{"exactly both asks", 21002, "21002.000000"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := b.SimulateOrder(tc.budget, true)
+			require.NoError(t, err, "SimulateOrder must not error")
+			assert.Contains(t, got.Status, "Buying using "+tc.spent+" USD", "status should report the whole budget as spent")
+		})
+	}
+
 	// Half of second level
 	result, err = b.SimulateOrder(14001, true)
 	require.NoError(t, err)
