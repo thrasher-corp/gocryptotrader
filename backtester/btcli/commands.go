@@ -43,15 +43,19 @@ var executeStrategyFromFileCommand = &cli.Command{
 		},
 		doNotRunFlag,
 		doNotStoreFlag,
-		&cli.StringFlag{
-			Name:    "starttimeoverride",
-			Aliases: []string{"s"},
-			Usage:   fmt.Sprintf("override the strategy file's start time using your local time. eg '%v'", time.Now().Truncate(time.Hour).AddDate(0, -1, 0).Format(time.DateTime)),
+		&cli.TimestampFlag{
+			Name:     "starttimeoverride",
+			Aliases:  []string{"s"},
+			Usage:    fmt.Sprintf("override the strategy file's start time using your local time. eg '%v'", time.Now().Truncate(time.Hour).AddDate(0, -1, 0).Format(time.DateTime)),
+			Layout:   time.DateTime,
+			Timezone: time.Local,
 		},
-		&cli.StringFlag{
-			Name:    "endtimeoverride",
-			Aliases: []string{"e"},
-			Usage:   fmt.Sprintf("override the strategy file's end time using your local time. eg '%v'", time.Now().Truncate(time.Hour).Format(time.DateTime)),
+		&cli.TimestampFlag{
+			Name:     "endtimeoverride",
+			Aliases:  []string{"e"},
+			Usage:    fmt.Sprintf("override the strategy file's end time using your local time. eg '%v'", time.Now().Truncate(time.Hour).Format(time.DateTime)),
+			Layout:   time.DateTime,
+			Timezone: time.Local,
 		},
 		&cli.DurationFlag{
 			Name:    "intervaloverride",
@@ -82,8 +86,7 @@ func executeStrategyFromFile(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 func executeStrategyFromFileRequest(c *cli.Context) (*btrpc.ExecuteStrategyFromFileRequest, error) {
@@ -93,18 +96,11 @@ func executeStrategyFromFileRequest(c *cli.Context) (*btrpc.ExecuteStrategyFromF
 	}
 
 	var s, e time.Time
-	var err error
-	if startTimeOverride := c.String("starttimeoverride"); startTimeOverride != "" {
-		s, err = time.ParseInLocation(time.DateTime, startTimeOverride, time.Local)
-		if err != nil {
-			return nil, fmt.Errorf("invalid time format for start: %w", err)
-		}
+	if startTimeOverride := c.Timestamp("starttimeoverride"); startTimeOverride != nil {
+		s = *startTimeOverride
 	}
-	if endTimeOverride := c.String("endtimeoverride"); endTimeOverride != "" {
-		e, err = time.ParseInLocation(time.DateTime, endTimeOverride, time.Local)
-		if err != nil {
-			return nil, fmt.Errorf("invalid time format for end: %w", err)
-		}
+	if endTimeOverride := c.Timestamp("endtimeoverride"); endTimeOverride != nil {
+		e = *endTimeOverride
 	}
 	if !s.IsZero() && !e.IsZero() {
 		if err := common.StartEndTimeCheck(s, e); err != nil {
@@ -149,8 +145,7 @@ func listAllTasks(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var startTaskCommand = &cli.Command{
@@ -187,8 +182,7 @@ func startTask(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var startAllTasksCommand = &cli.Command{
@@ -213,8 +207,7 @@ func startAllTasks(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var stopTaskCommand = &cli.Command{
@@ -252,8 +245,7 @@ func stopTask(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var stopAllTasksCommand = &cli.Command{
@@ -278,8 +270,7 @@ func stopAllTasks(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var clearTaskCommand = &cli.Command{
@@ -317,8 +308,7 @@ func clearTask(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var clearAllTasksCommand = &cli.Command{
@@ -343,8 +333,7 @@ func clearAllTasks(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var executeStrategyFromConfigCommand = &cli.Command{
@@ -564,6 +553,5 @@ func executeStrategyFromConfig(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }

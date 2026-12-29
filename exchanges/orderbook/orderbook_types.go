@@ -35,6 +35,7 @@ var (
 	errPairNotSet           = errors.New("orderbook currency pair not set")
 	errAssetTypeNotSet      = errors.New("orderbook asset type not set")
 	errAmountInvalid        = errors.New("amount cannot be less or equal to zero")
+	errPriceNaN             = errors.New("price cannot be NaN")
 	errPriceOutOfOrder      = errors.New("pricing out of order")
 	errIDOutOfOrder         = errors.New("ID out of order")
 	errDuplication          = errors.New("price duplication")
@@ -60,6 +61,19 @@ type store struct {
 	exchangeRouters map[string]uuid.UUID
 	signalMux       *dispatch.Mux
 	m               sync.RWMutex
+}
+
+// DepthSummary describes an orderbook depth without its levels, with each side's totals when requested
+type DepthSummary struct {
+	Exchange   string
+	Pair       currency.Pair
+	Asset      asset.Item
+	BidCount   int
+	AskCount   int
+	BidsAmount float64
+	BidsValue  float64
+	AsksAmount float64
+	AsksValue  float64
 }
 
 // Level contains an orderbook price and the aggregated order amount at that price.

@@ -384,21 +384,7 @@ func (m *WebsocketRoutineManager) websocketDataHandler(exchName string, data any
 			}
 		}
 	case *orderbook.Depth:
-		base, err := d.Retrieve()
-		if err != nil {
-			return err
-		}
-		if m.syncer.IsRunning() {
-			err := m.syncer.WebsocketUpdate(exchName,
-				base.Pair,
-				base.Asset,
-				SyncItemOrderbook,
-				nil)
-			if err != nil {
-				return err
-			}
-		}
-		m.syncer.PrintOrderbookSummary(base, "websocket", nil)
+		return m.syncer.handleWebsocketDepth(exchName, d)
 	case *order.Detail:
 		if !m.orderManager.IsRunning() {
 			return nil
