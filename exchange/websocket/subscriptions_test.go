@@ -1280,12 +1280,12 @@ func TestFlushChannels(t *testing.T) {
 								if flushing.Load() {
 									switch filter {
 									case "other":
-										return subscription.List{{Channel: filter}}, tc.otherGenErr
+										return subscription.List{{Channel: filter, QualifiedChannel: filter}}, tc.otherGenErr
 									case "dropped":
-										return subscription.List{{Channel: filter}}, tc.droppedGenErr
+										return subscription.List{{Channel: filter, QualifiedChannel: filter}}, tc.droppedGenErr
 									}
 								}
-								return subscription.List{{Channel: filter}}, nil
+								return subscription.List{{Channel: filter, QualifiedChannel: filter}}, nil
 							},
 							Subscriber: func(_ context.Context, conn Connection, subs subscription.List) error {
 								if filter == "dropped" && flushing.Load() && tc.droppedSubErr != nil {

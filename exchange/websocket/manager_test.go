@@ -1296,7 +1296,7 @@ func TestConnect(t *testing.T) {
 						GenerateSubscriptions: func(context.Context) (subscription.List, error) {
 							subs := make(subscription.List, tc.subscriptions)
 							for i := range subs {
-								subs[i] = &subscription.Subscription{Channel: tc.filter + strconv.Itoa(i)}
+								subs[i] = &subscription.Subscription{Channel: tc.filter + strconv.Itoa(i), QualifiedChannel: tc.filter + strconv.Itoa(i)}
 							}
 							return subs, nil
 						},
@@ -1710,7 +1710,7 @@ func newRetryTestManager(t *testing.T, multiConnection bool, wsURL string, diale
 				return conn.Dial(ctx, dialer, nil, nil)
 			},
 			GenerateSubscriptions: func(context.Context) (subscription.List, error) {
-				return subscription.List{{Channel: "test"}}, nil
+				return subscription.List{{Channel: "test", QualifiedChannel: "test"}}, nil
 			},
 			Subscriber: func(_ context.Context, conn Connection, subs subscription.List) error {
 				return ws.AddSuccessfulSubscriptions(conn, subs...)
@@ -3372,7 +3372,7 @@ func TestConnectionReports(t *testing.T) {
 						return conn.Dial(ctx, dialer, nil, nil)
 					},
 					GenerateSubscriptions: func(context.Context) (subscription.List, error) {
-						return subscription.List{{Channel: filter}}, nil
+						return subscription.List{{Channel: filter, QualifiedChannel: filter}}, nil
 					},
 					Subscriber: func(_ context.Context, conn Connection, subs subscription.List) error {
 						return ws.AddSuccessfulSubscriptions(conn, subs...)
@@ -3449,7 +3449,7 @@ func TestConnectionReports(t *testing.T) {
 						return conn.Dial(ctx, dialer, nil, nil)
 					},
 					GenerateSubscriptions: func(context.Context) (subscription.List, error) {
-						return subscription.List{{Channel: filter}}, nil
+						return subscription.List{{Channel: filter, QualifiedChannel: filter}}, nil
 					},
 					Subscriber: func(_ context.Context, conn Connection, subs subscription.List) error {
 						return ws.AddSuccessfulSubscriptions(conn, subs...)
@@ -3501,7 +3501,7 @@ func TestConnectionReports(t *testing.T) {
 						return conn.Dial(ctx, dialer, nil, nil)
 					},
 					GenerateSubscriptions: func(context.Context) (subscription.List, error) {
-						return subscription.List{{Channel: filter}}, nil
+						return subscription.List{{Channel: filter, QualifiedChannel: filter}}, nil
 					},
 					Subscriber:   subscribe,
 					Unsubscriber: func(context.Context, Connection, subscription.List) error { return nil },
@@ -3564,7 +3564,7 @@ func TestConnectionReports(t *testing.T) {
 					return conn.Dial(ctx, dialer, nil, nil)
 				},
 				GenerateSubscriptions: func(context.Context) (subscription.List, error) {
-					return subscription.List{{Channel: "deliberate"}}, nil
+					return subscription.List{{Channel: "deliberate", QualifiedChannel: "deliberate"}}, nil
 				},
 				Subscriber: func(_ context.Context, conn Connection, subs subscription.List) error {
 					return ws.AddSuccessfulSubscriptions(conn, subs...)
