@@ -1,6 +1,7 @@
 package trade
 
 import (
+	"slices"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -207,6 +208,15 @@ func TestConvertTradesToCandles(t *testing.T) {
 			assert.Truef(t, candles.Candles[i].Time.Equal(trades[i].Timestamp), "candle %d should be for %s", i, trades[i].Timestamp)
 		}
 	})
+}
+
+func TestGroupTradesToInterval(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+	next := kline.OneMonth.End(start)
+	january, february := []Data{{Timestamp: start}, {Timestamp: start}, {Timestamp: next.Add(-1)}}, []Data{{Timestamp: next}}
+	want := map[int64][]Data{start.Unix(): january, next.Unix(): february}
+	assert.Equal(t, want, groupTradesToInterval(kline.OneMonth, slices.Concat(january, february)...), "a month's trades should be grouped together")
 }
 
 func TestClassifyOHLCV(t *testing.T) {

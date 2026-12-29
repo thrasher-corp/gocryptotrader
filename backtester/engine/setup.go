@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/thrasher-corp/gocryptotrader/backtester/common"
 	"github.com/thrasher-corp/gocryptotrader/backtester/config"
@@ -876,18 +877,16 @@ func loadDatabaseData(cfg *config.Config, name string, fPair currency.Pair, a as
 		return nil, errIntervalUnset
 	}
 
-	end := cfg.DataSettings.DatabaseData.EndDate
-	if cfg.DataSettings.DatabaseData.InclusiveEndDate {
-		end = cfg.DataSettings.Interval.End(end)
-	}
-	dates, err := gctkline.CalculateCandleDateRanges(cfg.DataSettings.DatabaseData.StartDate, end, cfg.DataSettings.Interval, 0)
+	db := cfg.DataSettings.DatabaseData
+	dates, err := dateRange(db.StartDate, db.EndDate, db.InclusiveEndDate, cfg.DataSettings.Interval, 0)
 	if err != nil {
 		return nil, err
 	}
 
 	resp, err := database.LoadData(
 		dates.Start.Time,
-		dates.End.Time,
+		// The query includes its end, so stop at the range's last microsecond, the finest time that PostgreSQL stores
+		dates.End.Time.Add(-time.Nanosecond).Truncate(time.Microsecond),
 		cfg.DataSettings.Interval.Duration(),
 		strings.ToLower(name),
 		dataType,
@@ -900,8 +899,6 @@ func loadDatabaseData(cfg *config.Config, name string, fPair currency.Pair, a as
 	}
 	resp.Item.RemoveDuplicates()
 	resp.Item.SortCandlesByTimestamp(false)
-	// the database also returns the candle starting as the range ends
-	resp.Item.RemoveOutsideRange(dates.Start.Time, dates.End.Time)
 	return setRange(resp, dates)
 }
 
@@ -910,11 +907,8 @@ func loadAPIData(ctx context.Context, cfg *config.Config, exch gctexchange.IBotE
 		return nil, errIntervalUnset
 	}
 
-	end := cfg.DataSettings.APIData.EndDate
-	if cfg.DataSettings.APIData.InclusiveEndDate {
-		end = cfg.DataSettings.Interval.End(end)
-	}
-	dates, err := gctkline.CalculateCandleDateRanges(cfg.DataSettings.APIData.StartDate, end, cfg.DataSettings.Interval, resultLimit)
+	apiData := cfg.DataSettings.APIData
+	dates, err := dateRange(apiData.StartDate, apiData.EndDate, apiData.InclusiveEndDate, cfg.DataSettings.Interval, resultLimit)
 	if err != nil {
 		return nil, err
 	}
@@ -932,6 +926,23 @@ func loadAPIData(ctx context.Context, cfg *config.Config, exch gctexchange.IBotE
 	}
 
 	return setRange(&kline.DataFromKline{Base: &data.Base{}, Item: candles}, dates)
+}
+
+// dateRange returns the intervals that a run's dates cover, with the end date's own when inclusive. Each date goes to the nearest
+// candle or, for calendar lengths, to the nearest day, as midnight in a time zone ahead of UTC is still the day before in UTC.
+func dateRange(start, end time.Time, inclusive bool, interval gctkline.Interval, limit uint64) (*gctkline.IntervalRangeHolder, error) {
+	if interval.IsCalendar() {
+		// Use the date's own time zone, as some are more than 12 hours ahead
+		nearestDay := func(t time.Time) time.Time {
+			_, offset := t.Zone()
+			return t.Add(time.Duration(offset) * time.Second).Round(gctkline.OneDay.Duration())
+		}
+		start, end = nearestDay(start), nearestDay(end)
+	}
+	if inclusive {
+		end = interval.End(end)
+	}
+	return gctkline.CalculateCandleDateRanges(start, end, interval, limit)
 }
 
 // setRange gives loaded data the candles its dates cover, marks those it holds and warns of any missing

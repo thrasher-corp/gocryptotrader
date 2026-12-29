@@ -30,6 +30,8 @@ func TestNewSwing(t *testing.T) {
 		{name: "low in the high's own month", interval: gctkline.OneMonth, high: 100, lowTime: start, wantLowTime: start.AddDate(0, 1, 0).Add(-time.Nanosecond), wantCandles: 1, wantPercent: -50},
 		{name: "low in the high's own leap year", interval: gctkline.OneYear, high: 100, lowTime: start, wantLowTime: start.AddDate(1, 0, 0).Add(-time.Nanosecond), wantCandles: 1, wantPercent: -50},
 		{name: "a high of zero has no percentage", interval: gctkline.OneDay, lowTime: start.AddDate(0, 0, 1), wantLowTime: start.AddDate(0, 0, 1), wantCandles: 1},
+		{name: "a high below zero has no percentage", interval: gctkline.OneDay, high: -100, lowTime: start.AddDate(0, 0, 1), wantLowTime: start.AddDate(0, 0, 1), wantCandles: 1},
+		{name: "low six years after the high", interval: gctkline.OneMonth, high: 100, lowTime: start.AddDate(6, 0, 0), wantLowTime: start.AddDate(6, 0, 0), wantCandles: 72, wantPercent: -50},
 		{name: "low less than a candle after the high", interval: gctkline.OneDay, high: 100, lowTime: start.Add(time.Hour), err: gctcommon.ErrStartEqualsEnd},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

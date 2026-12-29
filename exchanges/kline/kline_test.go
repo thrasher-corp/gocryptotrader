@@ -233,6 +233,28 @@ func TestIntervalIsCalendar(t *testing.T) {
 	}
 }
 
+func TestIntervalStart(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2024, 3, 1, 10, 30, 0, 0, time.FixedZone("AEDT", 11*60*60)) // 29 February in UTC
+	for _, tc := range []struct {
+		interval Interval
+		want     time.Time
+	}{
+		{interval: OneHour, want: time.Date(2024, 2, 29, 23, 0, 0, 0, time.UTC)},
+		{interval: OneWeek, want: time.Date(2024, 2, 26, 0, 0, 0, 0, time.UTC)},
+		{interval: OneMonth, want: time.Date(2024, 2, 1, 0, 0, 0, 0, time.UTC)},
+		{interval: ThreeMonth, want: time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)},
+		{interval: SixMonth, want: time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)},
+		{interval: NineMonth, want: time.Date(2023, 7, 1, 0, 0, 0, 0, time.UTC)},
+		{interval: OneYear, want: time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)},
+	} {
+		t.Run(tc.interval.String(), func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.want, tc.interval.Start(at), "Start should return when the candle starts")
+		})
+	}
+}
+
 func TestIntervalEnd(t *testing.T) {
 	t.Parallel()
 	date := func(year int, month time.Month, day int) time.Time {
@@ -846,6 +868,7 @@ func TestStoreInDatabase_OneMonthAlignment(t *testing.T) {
 }
 
 func TestRemoveBuiltLongCandlesMigration(t *testing.T) {
+	// No t.Parallel, as the database tests here share database.DB and the settings in testhelpers
 	setupTest(t)
 	dbConn, err := testhelpers.ConnectToDatabase(&database.Config{Driver: database.DBSQLite3, Database: "./testdb"})
 	require.NoError(t, err, "ConnectToDatabase must not error for SQLite")
@@ -854,8 +877,13 @@ func TestRemoveBuiltLongCandlesMigration(t *testing.T) {
 	})
 	require.NoError(t, seedDB(false), "seedDB must not error for SQLite")
 
+	// ConnectToDatabase has already migrated the empty database. Save the candles a version back, so that only up can remove them
+	require.NoError(t, goose.Run("down-to", dbConn.SQL, database.DBSQLite3, testhelpers.MigrationDir, "20261023000000"), "down-to must not error")
+
 	start := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
-	intervals := []Interval{OneMin, OneHour, OneDay, OneWeek, FifteenDay, ThreeWeek, OneMonth, ThreeMonth, SixMonth, NineMonth, OneYear}
+	// Months were 31 days until January 2023
+	removed := []Interval{OneMonth, ThreeMonth, SixMonth, NineMonth, OneYear, 31 * OneDay, 93 * OneDay, 186 * OneDay}
+	intervals := append([]Interval{OneMin, OneHour, OneDay, OneWeek, FifteenDay, ThreeWeek}, removed...)
 	for _, interval := range intervals {
 		_, err = StoreInDatabase(&Item{
 			Exchange: testExchanges[0].Name,
@@ -864,19 +892,19 @@ func TestRemoveBuiltLongCandlesMigration(t *testing.T) {
 			Interval: interval,
 			Candles:  []Candle{{Time: start, Open: 1, High: 1, Low: 1, Close: 1, Volume: 1}},
 		}, false)
-		require.NoErrorf(t, err, "StoreInDatabase must not error for %s candles", interval.Word())
+		require.NoErrorf(t, err, "StoreInDatabase must not error for %s candles", interval)
 	}
 
-	// ConnectToDatabase has already migrated the empty database
-	require.NoError(t, goose.Run("down-to", dbConn.SQL, database.DBSQLite3, testhelpers.MigrationDir, "20261023000000"), "down-to must not error")
 	require.NoError(t, goose.Run("up", dbConn.SQL, database.DBSQLite3, testhelpers.MigrationDir), "up must not error")
 	for _, interval := range intervals {
-		_, err = LoadFromDatabase(testExchanges[0].Name, currency.NewBTCUSDT(), asset.Spot, interval, start.AddDate(-1, 0, 0), start.AddDate(1, 0, 0))
-		if interval.IsCalendar() {
-			assert.ErrorIsf(t, err, candle.ErrNoCandleDataFound, "%s candles should be removed", interval.Word())
-		} else {
-			assert.NoErrorf(t, err, "%s candles should be kept", interval.Word())
-		}
+		t.Run(interval.String(), func(t *testing.T) {
+			_, err := LoadFromDatabase(testExchanges[0].Name, currency.NewBTCUSDT(), asset.Spot, interval, start.AddDate(-1, 0, 0), start.AddDate(1, 0, 0))
+			if slices.Contains(removed, interval) {
+				assert.ErrorIs(t, err, candle.ErrNoCandleDataFound, "the update should remove the candles")
+			} else {
+				assert.NoError(t, err, "the update should keep the candles")
+			}
+		})
 	}
 }
 
@@ -1196,29 +1224,26 @@ func TestHasDataAtDate(t *testing.T) {
 
 func TestIntervalsPerYear(t *testing.T) {
 	t.Parallel()
-	var i Interval
-	if i.IntervalsPerYear() != 0 {
-		t.Error("expected 0")
-	}
-	i = OneYear
-	if i.IntervalsPerYear() != 1.0 {
-		t.Error("expected 1")
-	}
-	i = OneDay
-	if i.IntervalsPerYear() != 365 {
-		t.Error("expected 365")
-	}
-	i = OneHour
-	if i.IntervalsPerYear() != 8760 {
-		t.Error("expected 8670")
-	}
-	i = TwoHour
-	if i.IntervalsPerYear() != 4380 {
-		t.Error("expected 4380")
-	}
-	i = TwoHour + FifteenSecond
-	if i.IntervalsPerYear() != 4370.893970893971 {
-		t.Error("expected 4370...")
+	for _, tc := range []struct {
+		interval Interval
+		want     float64
+	}{
+		{interval: 0, want: 0},
+		{interval: OneYear, want: 1},
+		{interval: OneDay, want: 365},
+		{interval: OneHour, want: 8760},
+		{interval: TwoHour, want: 4380},
+		{interval: TwoHour + FifteenSecond, want: 4370.893970893971},
+		{interval: HundredMilliseconds, want: 315360000},
+		{interval: OneMonth, want: 12},
+		{interval: ThreeMonth, want: 4},
+		{interval: SixMonth, want: 2},
+		{interval: NineMonth, want: 4.0 / 3},
+	} {
+		t.Run(tc.interval.String(), func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.want, tc.interval.IntervalsPerYear(), "IntervalsPerYear should return how many fit in a year")
+		})
 	}
 }
 

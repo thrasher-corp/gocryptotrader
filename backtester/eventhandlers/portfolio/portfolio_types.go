@@ -85,6 +85,7 @@ type Settings struct {
 	SellSideSizing    exchange.MinMax
 	Leverage          exchange.Leverage
 	HoldingsSnapshots map[int64]*holdings.Holding
+	latestHoldings    *holdings.Holding
 	ComplianceManager compliance.Manager
 	Exchange          gctexchange.IBotExchange
 	FuturesTracker    *futures.MultiPositionTracker

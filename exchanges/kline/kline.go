@@ -142,6 +142,11 @@ func (i Interval) IsCalendar() bool {
 	return calendarIntervalMonths(i) != 0
 }
 
+// Start returns when the candle holding t starts, which for a calendar interval is the start of the months holding t
+func (i Interval) Start(t time.Time) time.Time {
+	return alignIntervalStart(t, i)
+}
+
 // End returns when the candle starting at start ends, which for a calendar interval is the end of the months holding start
 func (i Interval) End(start time.Time) time.Time {
 	return nextIntervalStart(start, i)
@@ -557,6 +562,9 @@ func TotalCandlesPerInterval(start, end time.Time, interval Interval) uint64 {
 func (i Interval) IntervalsPerYear() float64 {
 	if i == 0 {
 		return 0
+	}
+	if months := calendarIntervalMonths(i); months != 0 {
+		return 12 / float64(months)
 	}
 	return oneYearDurationInNano / float64(i)
 }
