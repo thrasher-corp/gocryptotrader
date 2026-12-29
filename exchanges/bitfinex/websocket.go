@@ -451,7 +451,7 @@ const subTplText = `
 // wsSubscribe subscribes to the channels at once, as each request awaits its own confirmation, recording each
 // Bitfinex confirms
 func (e *Exchange) wsSubscribe(ctx context.Context, conn websocket.Connection, subs subscription.List) error {
-	subs, err := subs.ExpandTemplates(e)
+	subs, err := subs.ExpandTemplatesIfNeeded(e)
 	if err != nil {
 		return err
 	}
@@ -557,7 +557,7 @@ func (e *Exchange) wsSendSubscribe(ctx context.Context, conn websocket.Connectio
 
 // wsUnsubscribe unsubscribes from the channels at once
 func (e *Exchange) wsUnsubscribe(ctx context.Context, conn websocket.Connection, subs subscription.List) error {
-	subs, err := subs.ExpandTemplates(e)
+	subs, err := subs.ExpandTemplatesIfNeeded(e)
 	if err != nil {
 		return err
 	}

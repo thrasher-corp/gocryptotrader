@@ -2631,6 +2631,9 @@ func TestWebsocketUnsubscribeChannel(t *testing.T) { //nolint:tparallel // Other
 				}
 			}
 			ex, venue := newWebsocketTestExchange(t, subs)
+			for i := range subs {
+				subs[i] = ex.wsStoredSubscription(subs[i])
+			}
 			conn, err := ex.Websocket.GetConnection(wsPublicConnection)
 			require.NoError(t, err, "GetConnection must not error")
 			for i, s := range subs {
@@ -2661,6 +2664,7 @@ func TestWebsocketUnsubscribeChannel(t *testing.T) { //nolint:tparallel // Other
 		t.Parallel()
 		s, other := expandedBook(t, asset.Spot, currency.NewBTCUSD(), 25, "R0"), expandedBook(t, asset.Spot, testETHUSD, 25, "R0")
 		ex, venue := newWebsocketTestExchange(t, subscription.List{s, other})
+		s, other = ex.wsStoredSubscription(s), ex.wsStoredSubscription(other)
 		conn, err := ex.Websocket.GetConnection(wsPublicConnection)
 		require.NoError(t, err, "GetConnection must not error")
 		channelID, ok := ex.wsChannels.idOf(conn, s)
