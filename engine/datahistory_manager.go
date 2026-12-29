@@ -946,7 +946,8 @@ func (m *DataHistoryManager) convertTradesToCandles(job *DataHistoryJob, startRa
 		Status:            dataHistoryStatusComplete,
 		Date:              time.Now(),
 	}
-	trades, err := m.tradeLoader(job.Exchange, job.Asset.String(), job.Pair.Base.String(), job.Pair.Quote.String(), startRange, endRange)
+	// The query includes its end, where the next range starts, so stop a microsecond earlier, the finest time that PostgreSQL stores
+	trades, err := m.tradeLoader(job.Exchange, job.Asset.String(), job.Pair.Base.String(), job.Pair.Quote.String(), startRange, endRange.Add(-time.Microsecond))
 	if err != nil {
 		r.Result = "could not get trades in range: " + err.Error()
 		r.Status = dataHistoryStatusFailed

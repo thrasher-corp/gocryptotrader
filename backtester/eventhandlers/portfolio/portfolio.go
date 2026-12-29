@@ -3,6 +3,7 @@ package portfolio
 import (
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -636,11 +637,9 @@ func (p *Portfolio) UpdateHoldings(e data.Event, funds funding.IFundReleaser) er
 func (p *Portfolio) GetLatestHoldingsForAllCurrencies() []holdings.Holding {
 	resp := make([]holdings.Holding, 0, len(p.exchangeAssetPairPortfolioSettings))
 	for _, d := range p.exchangeAssetPairPortfolioSettings {
-		holds, err := d.GetLatestHoldings()
-		if err != nil {
-			continue
+		if d.latestHoldings != nil {
+			resp = append(resp, *d.latestHoldings)
 		}
-		resp = append(resp, *holds)
 	}
 
 	return resp
@@ -656,12 +655,20 @@ func (p *Portfolio) ViewHoldingAtTimePeriod(ev common.Event) (*holdings.Holding,
 	return settings.GetHoldingsForTime(ev.GetTime())
 }
 
-// GetLatestHoldings returns the holdings stored last
+// GetLatestHoldings returns the holdings stored last, or the newest by date where a caller filled in the snapshots
 func (s *Settings) GetLatestHoldings() (*holdings.Holding, error) {
-	if s.latestHoldings == nil {
+	if s.latestHoldings != nil {
+		return s.latestHoldings, nil
+	}
+	latest := int64(math.MinInt64)
+	for t := range s.HoldingsSnapshots {
+		latest = max(latest, t)
+	}
+	h := s.HoldingsSnapshots[latest]
+	if h == nil {
 		return nil, errNoHoldings
 	}
-	return s.latestHoldings, nil
+	return h, nil
 }
 
 // nextHoldings returns a new candle's holdings, which start from the latest ones and leave them alone
@@ -705,6 +712,10 @@ func (p *Portfolio) SetHoldingsForEvent(fm funding.IFundReader, e common.Event) 
 	h, err := settings.holdingsForEvent(e, fm)
 	if err != nil {
 		return err
+	}
+	if e.GetOffset() == 0 && !h.Timestamp.Equal(e.GetTime()) {
+		// Without an offset, use the event time to avoid overwriting a different snapshot
+		h = new(*h)
 	}
 	if e.GetAssetType().IsFutures() {
 		var c funding.ICollateralReader

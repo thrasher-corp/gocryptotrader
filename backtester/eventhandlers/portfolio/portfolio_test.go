@@ -200,6 +200,15 @@ func TestGetLatestHoldingsForAllCurrencies(t *testing.T) {
 	if len(h) != 1 {
 		t.Errorf("received %v, expected %v", len(h), 1)
 	}
+
+	t.Run("two pairs", func(t *testing.T) {
+		t.Parallel()
+		err := p.SetCurrencySettingsMap(&exchange.Settings{Exchange: ff, Asset: asset.Spot, Pair: currency.NewBTCUSD()})
+		require.NoError(t, err, "SetCurrencySettingsMap must not error")
+		err = p.SetHoldingsForTimestamp(&holdings.Holding{Offset: 1, Exchange: testExchange, Asset: asset.Spot, Pair: currency.NewBTCUSD(), Timestamp: tt})
+		require.NoError(t, err, "SetHoldingsForTimestamp must not error")
+		assert.Len(t, p.GetLatestHoldingsForAllCurrencies(), 2, "every pair's holdings should be returned")
+	})
 }
 
 func TestViewHoldingAtTimePeriod(t *testing.T) {
@@ -656,6 +665,27 @@ func TestGetLatestHoldings(t *testing.T) {
 
 	if !h.Timestamp.Equal(tt) {
 		t.Errorf("expected %v, received %v", tt, h.Timestamp)
+	}
+
+	for _, tc := range []struct {
+		name  string
+		first time.Time
+		days  int
+	}{
+		{name: "one snapshot", first: tt, days: 1},
+		{name: "two weeks of snapshots up to the start of 1970", first: time.Unix(0, 0).UTC().AddDate(0, 0, -13), days: 14},
+	} {
+		t.Run(tc.name+" filled in by a caller", func(t *testing.T) {
+			t.Parallel()
+			s := &Settings{HoldingsSnapshots: make(map[int64]*holdings.Holding)}
+			for day := range tc.days {
+				at := tc.first.AddDate(0, 0, day)
+				s.HoldingsSnapshots[at.UnixNano()] = &holdings.Holding{Timestamp: at}
+				h, err := s.GetLatestHoldings()
+				require.NoError(t, err, "GetLatestHoldings must not error")
+				assert.Equal(t, at, h.Timestamp, "the newest holdings should be returned")
+			}
+		})
 	}
 }
 
@@ -1581,47 +1611,67 @@ func TestSetHoldingsForEvent(t *testing.T) {
 		assert.ErrorIs(t, err, funding.ErrNotCollateral, "SetHoldingsForEvent should return the expected error")
 	})
 
-	t.Run("a fill's candle gets the funds left", func(t *testing.T) {
-		t.Parallel()
-		p, ev := newPortfolio(asset.Spot)
-		ev.Offset, ev.Time = 1, tt.Add(time.Minute)
-		candle := &holdings.Holding{Offset: 1, Exchange: testExchange, Asset: asset.Spot, Pair: ev.Pair(), Timestamp: tt}
-		require.NoError(t, p.SetHoldingsForTimestamp(candle), "SetHoldingsForTimestamp must not error")
-		require.NoError(t, p.SetHoldingsForEvent(spot, &signal.Signal{Base: ev}), "SetHoldingsForEvent must not error")
-		assert.Equal(t, "100", candle.QuoteSize.String(), "a fill dated after its candle should still update the candle's holdings")
-	})
+	for _, tc := range []struct {
+		name   string
+		offset int64
+		at     time.Time
+	}{
+		{name: "a fill dated after its candle", offset: 1, at: tt.Add(time.Minute)},
+		{name: "a fill without an offset but with its candle's date", at: tt},
+	} {
+		t.Run(tc.name+" updates the candle's holdings", func(t *testing.T) {
+			t.Parallel()
+			p, ev := newPortfolio(asset.Spot)
+			ev.Offset, ev.Time = tc.offset, tc.at
+			candle := &holdings.Holding{Offset: tc.offset, Exchange: testExchange, Asset: asset.Spot, Pair: ev.Pair(), Timestamp: tt}
+			require.NoError(t, p.SetHoldingsForTimestamp(candle), "SetHoldingsForTimestamp must not error")
+			require.NoError(t, p.SetHoldingsForEvent(spot, &signal.Signal{Base: ev}), "SetHoldingsForEvent must not error")
+			assert.Equal(t, "100", candle.QuoteSize.String(), "the candle's holdings should get the funds left")
+		})
+	}
 
-	first, last, closing := tt, tt.Add(time.Hour), tt.Add(2*time.Hour)
+	first := time.Date(2024, 1, 1, 0, 0, 0, 500, time.UTC)
+	last, closing := first.Add(time.Hour), first.Add(2*time.Hour)
 	for _, tc := range []struct {
 		name      string
 		asset     asset.Item
 		funds     funding.IFundReader
 		firstFill time.Time
+		at        time.Time
 	}{
-		{name: "a spot close without a fill", asset: asset.Spot, funds: spot, firstFill: first},
-		{name: "a spot close without a fill when an earlier fill has its date", asset: asset.Spot, funds: spot, firstFill: closing},
-		{name: "a futures close without a fill", asset: asset.USDTMarginedFutures, funds: collateral, firstFill: first},
+		{name: "a spot close without a fill", asset: asset.Spot, funds: spot, firstFill: first, at: closing},
+		{name: "a spot close without a fill when an earlier fill has its date", asset: asset.Spot, funds: spot, firstFill: closing, at: closing},
+		{name: "a spot close without a fill dated just before the last fill", asset: asset.Spot, funds: spot, firstFill: first, at: last.Add(-time.Nanosecond)},
+		{name: "a futures close without a fill", asset: asset.USDTMarginedFutures, funds: collateral, firstFill: first, at: closing},
 	} {
-		t.Run(tc.name+" keeps the totals", func(t *testing.T) {
-			t.Parallel()
-			p, ev := newPortfolio(tc.asset)
-			ev.Offset, ev.Time = 3, closing
-			earlier := holdings.Holding{Offset: 1, Exchange: testExchange, Asset: tc.asset, Pair: ev.Pair(), Timestamp: tc.firstFill, TotalFees: decimal.NewFromInt(2)}
-			latest := earlier
-			latest.Offset, latest.Timestamp, latest.TotalFees = 2, last, decimal.NewFromInt(4)
-			for _, h := range []*holdings.Holding{&earlier, &latest} {
-				require.NoError(t, p.SetHoldingsForTimestamp(h), "SetHoldingsForTimestamp must not error")
-			}
-			require.NoError(t, p.SetHoldingsForEvent(tc.funds, &signal.Signal{Base: ev, ClosePrice: leet}), "SetHoldingsForEvent must not error")
-			h := p.GetLatestHoldingsForAllCurrencies()
-			require.Len(t, h, 1, "one pair must have holdings")
-			assert.Equal(t, ev.GetOffset(), h[0].Offset, "the latest holdings should be the close's")
-			assert.Equal(t, ev.GetTime(), h[0].Timestamp, "the latest holdings should have the close's date")
-			assert.Equal(t, "4", h[0].TotalFees.String(), "every fee should still count")
-			assert.Equal(t, "3", h[0].BaseSize.String(), "the base size should come from the funds")
-			assert.Equal(t, "100", h[0].QuoteSize.String(), "the quote size should come from the funds")
-			assert.Equal(t, "4111", h[0].TotalValue.String(), "the holdings should be valued at the closing price")
-			assert.Equal(t, int64(2), latest.Offset, "the last candle should keep its own holdings")
-		})
+		// Code outside GCT can leave the offsets out
+		for _, offsets := range [][]int64{{0, 0, 0}, {1, 2, 3}} {
+			t.Run(fmt.Sprintf("%s keeps the totals at offsets %v", tc.name, offsets), func(t *testing.T) {
+				t.Parallel()
+				p, ev := newPortfolio(tc.asset)
+				ev.Offset, ev.Time = offsets[2], tc.at
+				earlier := holdings.Holding{Offset: offsets[0], Exchange: testExchange, Asset: tc.asset, Pair: ev.Pair(), Timestamp: tc.firstFill, TotalFees: decimal.NewFromInt(2)}
+				latest := earlier
+				latest.Offset, latest.Timestamp, latest.TotalFees = offsets[1], last, decimal.NewFromInt(4)
+				before := latest
+				for _, h := range []*holdings.Holding{&earlier, &latest} {
+					require.NoError(t, p.SetHoldingsForTimestamp(h), "SetHoldingsForTimestamp must not error")
+				}
+				require.NoError(t, p.SetHoldingsForEvent(tc.funds, &signal.Signal{Base: ev, ClosePrice: leet}), "SetHoldingsForEvent must not error")
+				h := p.GetLatestHoldingsForAllCurrencies()
+				require.Len(t, h, 1, "one pair must have holdings")
+				assert.Equal(t, ev.GetOffset(), h[0].Offset, "the latest holdings should be the close's")
+				assert.Equal(t, ev.GetTime(), h[0].Timestamp, "the latest holdings should have the close's date")
+				assert.Equal(t, "4", h[0].TotalFees.String(), "every fee should still count")
+				assert.Equal(t, "3", h[0].BaseSize.String(), "the base size should come from the funds")
+				assert.Equal(t, "100", h[0].QuoteSize.String(), "the quote size should come from the funds")
+				assert.Equal(t, "4111", h[0].TotalValue.String(), "the holdings should be valued at the closing price")
+				assert.Equal(t, before, latest, "the last candle should keep its own holdings")
+				ev.Time = last
+				kept, err := p.ViewHoldingAtTimePeriod(&signal.Signal{Base: ev})
+				require.NoError(t, err, "ViewHoldingAtTimePeriod must not error")
+				assert.Equal(t, before, *kept, "the last candle's holdings should still be found by its date")
+			})
+		}
 	}
 }

@@ -42,6 +42,7 @@ func TestLoadData(t *testing.T) {
 		{name: "trades", dataType: common.DataTrade, interval: gctkline.OneMin, at: now, want: now.Truncate(time.Minute).Add(-time.Minute)},
 		{name: "monthly candles", dataType: common.DataCandle, interval: gctkline.OneMonth, at: time.Date(2024, 3, 15, 12, 0, 0, 0, time.UTC), want: time.Date(2024, 2, 1, 0, 0, 0, 0, time.UTC)},
 		{name: "monthly candles as a month starts", dataType: common.DataCandle, interval: gctkline.OneMonth, at: time.Date(2024, 3, 1, 0, 0, 0, 0, time.UTC), want: time.Date(2024, 2, 1, 0, 0, 0, 0, time.UTC)},
+		{name: "monthly candles as a month ends", dataType: common.DataCandle, interval: gctkline.OneMonth, at: time.Date(2021, 3, 31, 23, 59, 59, 999999999, time.UTC), want: time.Date(2021, 2, 1, 0, 0, 0, 0, time.UTC)},
 		{name: "invalid data type", dataType: -1, interval: gctkline.OneHour, at: now, err: common.ErrInvalidDataType},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

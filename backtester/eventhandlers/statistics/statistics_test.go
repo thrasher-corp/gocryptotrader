@@ -738,6 +738,8 @@ var drawdownTests = []struct {
 	{name: "final close returns to an earlier swing low", closes: []int64{100, 50, 200, 50}, highest: 200, lowest: 50, percent: -75},
 	{name: "final close is a new high", closes: []int64{100, 50, 200}, highest: 100, lowest: 50, percent: -50},
 	{name: "no new high after the first close", closes: []int64{100, 90, 80}, highest: 100, lowest: 80, percent: -20},
+	{name: "biggest drawdown is between two smaller ones", closes: []int64{80, 100, 50, 200, 180}, highest: 100, lowest: 50, percent: -50},
+	{name: "final close recovers from the low without a new high", closes: []int64{100, 50, 80}, highest: 100, lowest: 50, percent: -50},
 }
 
 // runDrawdownTests checks calculate against drawdownTests, for candles of a fixed length and ones that follow the calendar
@@ -758,6 +760,8 @@ func runDrawdownTests(t *testing.T, calculate func([]ValueAtTime, gctkline.Inter
 				assert.Truef(t, resp.Highest.Value.Equal(decimal.NewFromInt(tc.highest)), "highest value should be %d, got %s", tc.highest, resp.Highest.Value)
 				assert.Truef(t, resp.Lowest.Value.Equal(decimal.NewFromInt(tc.lowest)), "lowest value should be %d, got %s", tc.lowest, resp.Lowest.Value)
 				assert.Truef(t, resp.DrawdownPercent.Equal(decimal.NewFromInt(tc.percent)), "drawdown percent should be %d, got %s", tc.percent, resp.DrawdownPercent)
+				assert.Contains(t, closes, resp.Highest, "the highest value should keep its own date")
+				assert.Contains(t, closes, resp.Lowest, "the lowest value should keep its own date")
 			})
 		}
 	}
