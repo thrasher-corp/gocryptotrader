@@ -1068,8 +1068,27 @@ func collapseSubscriptionList(subs subscription.List) map[*subscription.List]*su
 }
 
 // generateSubscriptions returns a list of subscriptions from the configured subscriptions feature
+// expandConfiguredSubscriptions expands the configured subscription list. A configuration may mix
+// entries which are already qualified with templates, which ExpandTemplates rejects; expand those
+// one at a time so the mixed configuration keeps working.
+func (e *Exchange) expandConfiguredSubscriptions() (subscription.List, error) {
+	configured := e.Features.Subscriptions
+	if isExpanded, err := configured.IsExpanded(); err == nil && isExpanded {
+		return configured.ExpandTemplates(e)
+	}
+	var out subscription.List
+	for _, s := range configured {
+		subs, err := subscription.List{s}.ExpandTemplates(e)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, subs...)
+	}
+	return out, nil
+}
+
 func (e *Exchange) generateSubscriptions(_ context.Context) (subscription.List, error) {
-	subs, err := e.Features.Subscriptions.ExpandTemplates(e)
+	subs, err := e.expandConfiguredSubscriptions()
 	if err != nil {
 		return subs, err
 	}

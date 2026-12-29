@@ -1368,12 +1368,8 @@ func (m *DataHistoryManager) validateJob(job *DataHistoryJob) error {
 		job.RequestSizeLimit = defaultDataHistoryRequestSizeLimit
 	}
 	if job.DataType == dataHistoryTradeDataType {
-		if job.Interval > kline.FourHour {
-			log.Warnf(log.DataHistory, "job %s interval %v above the limit of 4h, defaulting to %v interval size worth of trades to fetch", job.Nickname, job.Interval.Word(), defaultDataHistoryTradeInterval)
-			job.Interval = defaultDataHistoryTradeInterval
-		} else if job.Interval < kline.OneMin {
-			log.Warnf(log.DataHistory, "job %s interval %v below the limit of 1m, defaulting to %v interval size worth of trades to fetch", job.Nickname, job.Interval.Word(), defaultDataHistoryTradeInterval)
-			job.Interval = defaultDataHistoryTradeInterval
+		if job.Interval < kline.OneMin || job.Interval > kline.FourHour {
+			return fmt.Errorf("job %s %s %w: %s is not from %s to %s", job.Nickname, job.DataType, kline.ErrInvalidInterval, job.Interval, kline.OneMin, kline.FourHour)
 		}
 		if job.RequestSizeLimit > defaultDataHistoryTradeRequestSize {
 			log.Warnf(log.DataHistory, "job %s interval request size %v outside limit of %v, defaulting to %v intervals worth of trades per request", job.Nickname, job.RequestSizeLimit, defaultDataHistoryTradeRequestSize, defaultDataHistoryTradeRequestSize)

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"time"
 
@@ -13,6 +14,8 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/gctrpc"
 	"github.com/urfave/cli/v2"
 )
+
+var errOpenInterestAssetPairIncomplete = errors.New("set both an asset and a pair, or neither")
 
 // futuresCommands contains all commands related to futures
 // position data, funding rates, collateral, pnl etc
@@ -115,18 +118,8 @@ var futuresCommands = &cli.Command{
 				requiredExchangeAliasFlag,
 				requiredFuturesAssetFlag,
 				requiredPairAliasFlag,
-				&cli.StringFlag{
-					Name:    startFlagName,
-					Aliases: []string{"sd"},
-					Usage:   startRoundedUsage,
-					Value:   time.Now().AddDate(0, -1, 0).Truncate(time.Hour).Format(time.DateTime),
-				},
-				&cli.StringFlag{
-					Name:    endFlagName,
-					Aliases: []string{"ed"},
-					Usage:   endUsage,
-					Value:   time.Now().Format(time.DateTime),
-				},
+				dateFlag(startFlagName, startUsage, time.Now().AddDate(0, -1, 0).Truncate(time.Hour), "sd"),
+				dateFlag(endFlagName, endUsage, time.Now(), "ed"),
 				&cli.StringFlag{
 					Name:    "paymentcurrency",
 					Aliases: []string{"pc"},
@@ -187,7 +180,7 @@ var futuresCommands = &cli.Command{
 					Name:     "collateralmode",
 					Required: true,
 					Aliases:  []string{"collateral", "cm", "c"},
-					Usage:    "the collateral mode type, such as 'single', 'multi' or 'global'",
+					Usage:    "the collateral mode type, such as 'single' or 'multi'",
 				},
 			},
 		},
@@ -296,18 +289,8 @@ var futuresCommands = &cli.Command{
 				requiredExchangeAliasFlag,
 				requiredFuturesAssetFlag,
 				requiredPairAliasFlag,
-				&cli.StringFlag{
-					Name:    startFlagName,
-					Aliases: []string{"sd"},
-					Usage:   startRoundedUsage,
-					Value:   time.Now().AddDate(0, 0, -7).Truncate(time.Hour).Format(time.DateTime),
-				},
-				&cli.StringFlag{
-					Name:    endFlagName,
-					Aliases: []string{"ed"},
-					Usage:   endUsage,
-					Value:   time.Now().Format(time.DateTime),
-				},
+				dateFlag(startFlagName, startUsage, time.Now().AddDate(0, 0, -7).Truncate(time.Hour), "sd"),
+				dateFlag(endFlagName, endUsage, time.Now(), "ed"),
 				&cli.BoolFlag{
 					Name:    "respectorderhistorylimits",
 					Aliases: []string{"r"},
@@ -365,10 +348,6 @@ var futuresCommands = &cli.Command{
 }
 
 func getManagedPosition(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	assetType := c.String(assetFlagName)
 	if err := isFuturesAsset(assetType); err != nil {
 		return err
@@ -417,8 +396,7 @@ func getManagedPosition(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 func getAllManagedPositions(c *cli.Context) error {
@@ -449,14 +427,10 @@ func getAllManagedPositions(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 func getCollateral(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
 	assetType := c.String(assetFlagName)
 	if err := isFuturesAsset(assetType); err != nil {
 		return err
@@ -481,20 +455,10 @@ func getCollateral(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 func getFundingRates(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-	var (
-		p    currency.Pair
-		s, e time.Time
-		err  error
-	)
-
 	assetType := c.String(assetFlagName)
 
 	if err := isFuturesAsset(assetType); err != nil {
@@ -504,19 +468,12 @@ func getFundingRates(c *cli.Context) error {
 	if !validPair(currencyPair) {
 		return errInvalidPair
 	}
-	p, err = currency.NewPairDelimiter(currencyPair, pairDelimiter)
+	p, err := currency.NewPairDelimiter(currencyPair, pairDelimiter)
 	if err != nil {
 		return err
 	}
 
-	s, err = time.ParseInLocation(time.DateTime, c.String(startFlagName), time.Local)
-	if err != nil {
-		return fmt.Errorf("invalid time format for start: %w", err)
-	}
-	e, err = time.ParseInLocation(time.DateTime, c.String(endFlagName), time.Local)
-	if err != nil {
-		return fmt.Errorf("invalid time format for end: %w", err)
-	}
+	s, e := *c.Timestamp(startFlagName), *c.Timestamp(endFlagName)
 
 	if e.Before(s) {
 		return common.ErrStartAfterEnd
@@ -538,8 +495,8 @@ func getFundingRates(c *cli.Context) error {
 				Base:      p.Base.String(),
 				Quote:     p.Quote.String(),
 			},
-			StartDate:            s.Format(common.SimpleTimeFormatWithTimezone),
-			EndDate:              e.Format(common.SimpleTimeFormatWithTimezone),
+			StartDate:            formatTimeUTC(s),
+			EndDate:              formatTimeUTC(e),
 			IncludePredicted:     c.Bool(includePredictedFlagName),
 			IncludePayments:      c.Bool("includepayments"),
 			RespectHistoryLimits: c.Bool("respecthistorylimits"),
@@ -549,14 +506,10 @@ func getFundingRates(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 func getLatestFundingRate(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
 	var (
 		p   currency.Pair
 		err error
@@ -598,15 +551,10 @@ func getLatestFundingRate(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 func getCollateralMode(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	assetType := c.String(assetFlagName)
 
 	if err := isFuturesAsset(assetType); err != nil {
@@ -629,15 +577,10 @@ func getCollateralMode(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 func setCollateralMode(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	assetType := c.String(assetFlagName)
 
 	if err := isFuturesAsset(assetType); err != nil {
@@ -667,15 +610,10 @@ func setCollateralMode(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 func setLeverage(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	assetType := c.String(assetFlagName)
 
 	if err := isFuturesAsset(assetType); err != nil {
@@ -728,15 +666,10 @@ func setLeverage(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 func getLeverage(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	assetType := c.String(assetFlagName)
 
 	if err := isFuturesAsset(assetType); err != nil {
@@ -788,15 +721,10 @@ func getLeverage(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 func changePositionMargin(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	assetType := c.String(assetFlagName)
 
 	if err := isFuturesAsset(assetType); err != nil {
@@ -842,15 +770,10 @@ func changePositionMargin(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 func getFuturesPositionSummary(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	assetType := c.String(assetFlagName)
 
 	if err := isFuturesAsset(assetType); err != nil {
@@ -901,19 +824,10 @@ func getFuturesPositionSummary(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 func getFuturePositionOrders(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-	var (
-		s, e time.Time
-		err  error
-	)
-
 	assetType := c.String(assetFlagName)
 
 	if err := isFuturesAsset(assetType); err != nil {
@@ -928,15 +842,7 @@ func getFuturePositionOrders(c *cli.Context) error {
 		return err
 	}
 
-	s, err = time.ParseInLocation(time.DateTime, c.String(startFlagName), time.Local)
-	if err != nil {
-		return fmt.Errorf("invalid time format for start: %w", err)
-	}
-
-	e, err = time.ParseInLocation(time.DateTime, c.String(endFlagName), time.Local)
-	if err != nil {
-		return fmt.Errorf("invalid time format for end: %w", err)
-	}
+	s, e := *c.Timestamp(startFlagName), *c.Timestamp(endFlagName)
 	if err := common.StartEndTimeCheck(s, e); err != nil {
 		return err
 	}
@@ -966,8 +872,8 @@ func getFuturePositionOrders(c *cli.Context) error {
 				Base:      pair.Base.String(),
 				Quote:     pair.Quote.String(),
 			},
-			StartDate: s.Format(common.SimpleTimeFormatWithTimezone),
-			EndDate:   e.Format(common.SimpleTimeFormatWithTimezone),
+			StartDate: formatTimeUTC(s),
+			EndDate:   formatTimeUTC(e),
 			UnderlyingPair: &gctrpc.CurrencyPair{
 				Delimiter: underlying.Delimiter,
 				Base:      underlying.Base.Upper().String(),
@@ -980,15 +886,10 @@ func getFuturePositionOrders(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 func setMarginType(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	assetType := c.String(assetFlagName)
 
 	if err := isFuturesAsset(assetType); err != nil {
@@ -1031,38 +932,28 @@ func setMarginType(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 func getOpenInterest(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
+	assetType := c.String(assetFlagName)
+	currencyPair := c.String(pairFlagName)
+	if (assetType == "") != (currencyPair == "") {
+		return errOpenInterestAssetPairIncomplete
 	}
 
-	assetType := c.String(assetFlagName)
-
+	var data []*gctrpc.OpenInterestDataRequest
 	if assetType != "" {
 		if err := isFuturesAsset(assetType); err != nil {
 			return err
 		}
-	}
-
-	currencyPair := c.String(pairFlagName)
-	var pair currency.Pair
-	if currencyPair != "" {
 		if !validPair(currencyPair) {
 			return fmt.Errorf("%w currencypair:%v", errInvalidPair, currencyPair)
 		}
-		var err error
-		pair, err = currency.NewPairDelimiter(currencyPair, pairDelimiter)
+		pair, err := currency.NewPairDelimiter(currencyPair, pairDelimiter)
 		if err != nil {
 			return err
 		}
-	}
-
-	data := make([]*gctrpc.OpenInterestDataRequest, 0, 1)
-	if !pair.IsEmpty() {
 		data = append(data, &gctrpc.OpenInterestDataRequest{
 			Asset: assetType,
 			Pair: &gctrpc.CurrencyPair{
@@ -1089,6 +980,5 @@ func getOpenInterest(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
