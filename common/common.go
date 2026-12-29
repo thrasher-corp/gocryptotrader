@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"math/big"
 	"net"
 	"net/http"
@@ -46,10 +47,12 @@ var emailRX = regexp.MustCompile("^[a-zA-Z0-9.!#$%&'*+\\/=?^_`{|}~-]+@[a-zA-Z0-9
 
 // Vars for common.go operations
 var (
-	_HTTPClient    *http.Client
-	_HTTPUserAgent string
-	m              sync.RWMutex
-	zeroValueUnix  = time.Unix(0, 0)
+	_HTTPClient       *http.Client
+	_HTTPUserAgent    string
+	m                 sync.RWMutex
+	zeroValueUnix     = time.Unix(0, 0)
+	lastUnixMilliTime = time.UnixMilli(math.MaxInt64).Add(time.Millisecond - time.Nanosecond)
+	lastUnixNanoTime  = time.Unix(0, math.MaxInt64)
 )
 
 // Public common Errors
@@ -78,6 +81,8 @@ var (
 	ErrParsingWSField            = errors.New("error parsing websocket field")
 	ErrMalformedData             = errors.New("malformed data")
 	ErrFatal                     = errors.New("fatal error")
+	ErrTimeBeforeUnixEpoch       = errors.New("time before the Unix epoch")
+	ErrTimeTooLate               = errors.New("time later than a request param can hold")
 )
 
 var (
@@ -223,7 +228,7 @@ func IsValidCryptoAddress(address, crypto string) error {
 	case "ltc":
 		matched, err = regexp.MatchString("^[L3M][a-km-zA-HJ-NP-Z1-9]{25,34}$", address)
 	case "eth":
-		matched, err = regexp.MatchString("^0x[a-km-z0-9]{40}$", address)
+		matched, err = regexp.MatchString("^0x[0-9a-fA-F]{40}$", address)
 	default:
 		return fmt.Errorf("%w: %q", ErrUnsupportedCryptocurrency, crypto)
 	}
@@ -341,18 +346,6 @@ func ExtractPortOrDefault(host string) int {
 	}
 	portInt, _ := strconv.Atoi(port)
 	return portInt
-}
-
-// GetURIPath returns the path of a URL given a URI
-func GetURIPath(uri string) string {
-	urip, err := url.Parse(uri)
-	if err != nil {
-		return ""
-	}
-	if urip.RawQuery != "" {
-		return urip.Path + "?" + urip.RawQuery
-	}
-	return urip.Path
 }
 
 // GetExecutablePath returns the executables launch path
@@ -626,6 +619,38 @@ func StartEndTimeCheckSkipZero(start, end time.Time) error {
 	return StartEndTimeCheck(start, end)
 }
 
+// UnixMilliParam returns a time as the Unix milliseconds an unsigned request param takes: zero for the zero time,
+// which an omitempty param leaves unsent, and an error for a time before 1970 or after the last millisecond an int64
+// holds, which would wrap
+func UnixMilliParam(t time.Time) (uint64, error) {
+	if t.IsZero() {
+		return 0, nil
+	}
+	if t.Before(zeroValueUnix) {
+		return 0, fmt.Errorf("%w: %s", ErrTimeBeforeUnixEpoch, t)
+	}
+	if t.After(lastUnixMilliTime) {
+		return 0, fmt.Errorf("%w: %s", ErrTimeTooLate, t)
+	}
+	return uint64(t.UnixMilli()), nil
+}
+
+// UnixNanoParam returns a time as the Unix nanoseconds an unsigned request param takes: zero for the zero time, which
+// an omitempty param leaves unsent, and an error for a time before 1970 or after 2262-04-11T23:47:16.854775807Z, the
+// last nanosecond an int64 holds, which would wrap
+func UnixNanoParam(t time.Time) (uint64, error) {
+	if t.IsZero() {
+		return 0, nil
+	}
+	if t.Before(zeroValueUnix) {
+		return 0, fmt.Errorf("%w: %s", ErrTimeBeforeUnixEpoch, t)
+	}
+	if t.After(lastUnixNanoTime) {
+		return 0, fmt.Errorf("%w: %s", ErrTimeTooLate, t)
+	}
+	return uint64(t.UnixNano()), nil
+}
+
 // GenerateRandomString generates a random string provided a length and list of Character types { SmallLetters, CapitalLetters, NumberCharacters}.
 // if no characters are provided, the function uses a NumberCharacters(string of numeric characters).
 func GenerateRandomString(length uint, characters ...string) (string, error) {
@@ -709,17 +734,23 @@ func SetIfZero[T comparable](p *T, def T) bool {
 	return true
 }
 
+// contextKeys is replaced rather than appended to, so FreezeContext can read it without a lock on every message
 var (
-	contextKeys   []any
-	contextKeysMu sync.RWMutex
+	contextKeys   atomic.Pointer[[]any]
+	contextKeysMu sync.Mutex
 )
 
 // RegisterContextKey registers a key to be captured by FreezeContext
 func RegisterContextKey(key any) {
 	contextKeysMu.Lock()
 	defer contextKeysMu.Unlock()
-	if !slices.Contains(contextKeys, key) {
-		contextKeys = append(contextKeys, key)
+	var keys []any
+	if p := contextKeys.Load(); p != nil {
+		keys = *p
+	}
+	if !slices.Contains(keys, key) {
+		keys = append(slices.Clip(keys), key)
+		contextKeys.Store(&keys)
 	}
 }
 
@@ -727,13 +758,18 @@ func RegisterContextKey(key any) {
 type FrozenContext map[any]any
 
 // FreezeContext captures values from the context for registered keys
+// It returns nil when the context holds none of them
 func FreezeContext(ctx context.Context) FrozenContext {
-	contextKeysMu.RLock()
-	defer contextKeysMu.RUnlock()
-
-	values := make(FrozenContext, len(contextKeys))
-	for _, key := range contextKeys {
+	keys := contextKeys.Load()
+	if keys == nil {
+		return nil
+	}
+	var values FrozenContext
+	for _, key := range *keys {
 		if val := ctx.Value(key); val != nil {
+			if values == nil {
+				values = make(FrozenContext, len(*keys))
+			}
 			values[key] = val
 		}
 	}
@@ -747,6 +783,9 @@ func ThawContext(fc FrozenContext) context.Context {
 
 // MergeContext adds the frozen values to an existing context
 func MergeContext(ctx context.Context, fc FrozenContext) context.Context {
+	if fc == nil && ctx != nil {
+		return ctx
+	}
 	return &mergedContext{Context: ctx, frozen: fc}
 }
 

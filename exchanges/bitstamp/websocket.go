@@ -231,7 +231,7 @@ func handleWSError(respRaw []byte) error {
 	return fmt.Errorf("%w: %s", errWebsocketError, wsErr.Message)
 }
 
-func (e *Exchange) generateSubscriptions() (subscription.List, error) {
+func (e *Exchange) generateSubscriptions(_ context.Context) (subscription.List, error) {
 	return normaliseSubscriptions(e.Features.Subscriptions).ExpandTemplates(e)
 }
 
@@ -334,7 +334,7 @@ func isPrivateSubscription(s *subscription.Subscription) bool {
 }
 
 func (e *Exchange) manageSubs(ctx context.Context, conn websocket.Connection, subs subscription.List, op string, creds *WebsocketTokenResponse) error {
-	subs, errs := subs.ExpandTemplates(e)
+	subs, errs := subs.ExpandTemplatesIfNeeded(e)
 	for _, s := range subs {
 		if op == "sub" && isOrderbookSubscription(s) {
 			// A market whose REST orderbook cannot be loaded gets its book when it next changes, so it is still subscribed

@@ -879,7 +879,7 @@ func (e *Exchange) processOrderbook(ctx context.Context, respRaw []byte, channel
 }
 
 // generateSubscriptions returns a list of configured subscriptions
-func (e *Exchange) generateSubscriptions() (subscription.List, error) {
+func (e *Exchange) generateSubscriptions(_ context.Context) (subscription.List, error) {
 	return e.Features.Subscriptions.ExpandTemplates(e)
 }
 
@@ -910,7 +910,7 @@ func (e *Exchange) Unsubscribe(subs subscription.List) error {
 
 func (e *Exchange) handleSubscription(ctx context.Context, method string, subs subscription.List) error {
 	var err error
-	subs, err = subs.ExpandTemplates(e)
+	subs, err = subs.ExpandTemplatesIfNeeded(e)
 	if err != nil || len(subs) == 0 {
 		return err
 	}

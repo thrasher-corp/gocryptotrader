@@ -112,11 +112,7 @@ func (e *Exchange) wsHandleFuturesPing(ctx context.Context, conn websocket.Conne
 
 // getFuturesPrivateSubscription resolves concrete notification topics against wildcard subscriptions.
 func (e *Exchange) getFuturesPrivateSubscription(conn websocket.Connection, topic string) *subscription.Subscription {
-	if conn != nil {
-		if sub := e.Websocket.GetSubscription(wsSubscriptionKey{ExactKey: &subscription.ExactKey{Subscription: &subscription.Subscription{QualifiedChannel: topic}}, connection: conn}); sub != nil {
-			return sub
-		}
-	} else if sub := e.Websocket.GetSubscription(topic); sub != nil {
+	if sub := e.Websocket.GetSubscription(wsSubscriptionKey{ExactKey: &subscription.ExactKey{Subscription: &subscription.Subscription{QualifiedChannel: topic}}, connection: conn}); sub != nil {
 		return sub
 	}
 	index := strings.IndexByte(topic, '.')
@@ -124,10 +120,7 @@ func (e *Exchange) getFuturesPrivateSubscription(conn websocket.Connection, topi
 	if index != -1 {
 		wildcard = topic[:index+1] + "*"
 	}
-	if conn != nil {
-		return e.Websocket.GetSubscription(wsSubscriptionKey{ExactKey: &subscription.ExactKey{Subscription: &subscription.Subscription{QualifiedChannel: wildcard}}, connection: conn})
-	}
-	return e.Websocket.GetSubscription(wildcard)
+	return e.Websocket.GetSubscription(wsSubscriptionKey{ExactKey: &subscription.ExactKey{Subscription: &subscription.Subscription{QualifiedChannel: wildcard}}, connection: conn})
 }
 
 // wsHandleFuturesPrivateMessage dispatches private derivative notifications to their asset-specific schema.

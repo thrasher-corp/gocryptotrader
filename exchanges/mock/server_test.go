@@ -33,7 +33,7 @@ const (
 )
 
 func TestNewVCRServer(t *testing.T) {
-	_, _, err := NewVCRServer("")
+	_, err := NewVCRServer("")
 	assert.ErrorIs(t, err, errJSONMockFilePathRequired)
 
 	// Set up mock data
@@ -58,10 +58,11 @@ func TestNewVCRServer(t *testing.T) {
 	err = os.WriteFile(testFile, payload, os.ModePerm)
 	require.NoError(t, err, "WriteFile must not error")
 
-	deets, client, err := NewVCRServer(testFile)
-	assert.NoError(t, err, "NewVCRServer should not error")
+	server, err := NewVCRServer(testFile)
+	require.NoError(t, err, "NewVCRServer must not error")
+	t.Cleanup(server.Close)
 
-	err = common.SetHTTPClient(client) // Set common package global HTTP Client
+	err = common.SetHTTPClient(server.Client()) // Set common package global HTTP Client
 	require.NoError(t, err)
 
 	_, err = common.SendHTTPRequest(t.Context(),
@@ -75,7 +76,7 @@ func TestNewVCRServer(t *testing.T) {
 	// Expected good outcome
 	r, err := common.SendHTTPRequest(t.Context(),
 		http.MethodGet,
-		deets,
+		server.URL,
 		nil,
 		bytes.NewBufferString(""), true)
 	assert.NoError(t, err, "SendHTTPRequest should not error")
@@ -83,7 +84,7 @@ func TestNewVCRServer(t *testing.T) {
 
 	r, err = common.SendHTTPRequest(t.Context(),
 		http.MethodGet,
-		deets+"/test?"+queryString,
+		server.URL+"/test?"+queryString,
 		nil,
 		bytes.NewBufferString(""), true)
 	assert.NoError(t, err, "SendHTTPRequest should not error")
@@ -110,17 +111,18 @@ func TestNewVCRServer(t *testing.T) {
 			{name: "nested path", path: filepath.Join("testdata", "nested", "http.json")},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				serverURL, client, err := NewVCRServer(tc.path)
+				server, err := NewVCRServer(tc.path)
 				require.NoError(t, err, "NewVCRServer must not error for a missing recording")
+				t.Cleanup(server.Close)
 				recording, err := os.ReadFile(tc.path)
 				require.NoError(t, err, "ReadFile must find the recording NewVCRServer created")
 				var created VCRMock
 				require.NoError(t, json.Unmarshal(recording, &created), "Unmarshal must decode the created recording")
 				assert.Empty(t, created.Routes, "NewVCRServer should create an empty recording")
 
-				req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, serverURL, http.NoBody)
+				req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL, http.NoBody)
 				require.NoError(t, err, "NewRequestWithContext must not error")
-				resp, err := client.Do(req)
+				resp, err := server.Client().Do(req)
 				require.NoError(t, err, "Do must reach the server")
 				assert.NoError(t, resp.Body.Close(), "Close should not error")
 				assert.Equal(t, http.StatusNotFound, resp.StatusCode, "the server should answer from the empty recording with not found")
@@ -131,7 +133,7 @@ func TestNewVCRServer(t *testing.T) {
 	t.Run("recording path through a file", func(t *testing.T) {
 		notADirectory := filepath.Join(t.TempDir(), "file")
 		require.NoError(t, os.WriteFile(notADirectory, nil, 0o600), "WriteFile must not error")
-		_, _, err := NewVCRServer(filepath.Join(notADirectory, "http.json"))
+		_, err := NewVCRServer(filepath.Join(notADirectory, "http.json"))
 		assert.Error(t, err, "NewVCRServer should error for a recording path through a file")
 	})
 
@@ -143,7 +145,7 @@ func TestNewVCRServer(t *testing.T) {
 		if _, err := os.ReadFile(path); err == nil {
 			t.Skip("file permissions cannot stop this user reading the recording")
 		}
-		_, _, err := NewVCRServer(path)
+		_, err := NewVCRServer(path)
 		assert.ErrorIs(t, err, fs.ErrPermission, "NewVCRServer should return the error reading the recording")
 		require.NoError(t, os.Chmod(path, 0o600), "Chmod must not error")
 		recording, err := os.ReadFile(path)
@@ -159,22 +161,24 @@ func TestNewVCRServer(t *testing.T) {
 			assert.NoError(t, probe.Close(), "Close should not error")
 			t.Skip("file permissions cannot stop this user writing to the directory")
 		}
-		_, _, err := NewVCRServer(filepath.Join(dir, "http.json"))
+		path := filepath.Join(dir, "http.json")
+		_, err := NewVCRServer(path)
 		assert.ErrorIs(t, err, fs.ErrPermission, "NewVCRServer should return the error creating the recording")
+		assert.ErrorContains(t, err, fmt.Sprintf("error creating mock recording %q", path), "NewVCRServer should name the recording it cannot create")
 	})
 
 	t.Run("recording that is not JSON", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "http.json")
 		require.NoError(t, os.WriteFile(path, []byte("{"), 0o600), "WriteFile must not error")
-		_, _, err := NewVCRServer(path)
+		_, err := NewVCRServer(path)
 		assert.ErrorContains(t, err, "not valid JSON", "NewVCRServer should error for a recording that is not JSON")
 	})
 
 	t.Run("recording of the wrong shape", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "http.json")
 		require.NoError(t, os.WriteFile(path, []byte(`{"routes":5}`), 0o600), "WriteFile must not error")
-		_, _, err := NewVCRServer(path)
-		assert.Error(t, err, "NewVCRServer should error for a recording it cannot decode")
+		_, err := NewVCRServer(path)
+		assert.ErrorContains(t, err, fmt.Sprintf("error decoding mock recording %q", path), "NewVCRServer should name the recording it cannot decode")
 	})
 }
 
@@ -198,6 +202,13 @@ func TestRegisterHandlerAndMatching(t *testing.T) {
 			bodyParams:  `[{"coin":"btc","amount":1},{"coin":"eth","amount":2}]`,
 		},
 		{
+			name:        "post_application_json_array_of_strings",
+			method:      http.MethodPost,
+			contentType: applicationJSON,
+			requestBody: `["1","2"]`,
+			bodyParams:  `["1","2"]`,
+		},
+		{
 			name:          "post_text_plain_array_body",
 			method:        http.MethodPost,
 			contentType:   textPlain,
@@ -211,6 +222,20 @@ func TestRegisterHandlerAndMatching(t *testing.T) {
 			contentType: applicationJSON,
 			requestBody: `{"currency":"btc"}`,
 			bodyParams:  `{"currency":"btc"}`,
+		},
+		{
+			name:        "patch_application_json_object",
+			method:      http.MethodPatch,
+			contentType: applicationJSON,
+			requestBody: `{"currency":"btc"}`,
+			bodyParams:  `{"currency":"btc"}`,
+		},
+		{
+			name:        "post_application_json_object_with_nested_values",
+			method:      http.MethodPost,
+			contentType: applicationJSON,
+			requestBody: `{"currencies":["btc","eth"],"settings":{"enabled":true}}`,
+			bodyParams:  `{"currencies":["btc","eth"],"settings":{"enabled":true}}`,
 		},
 		{
 			name:        "delete_query_string",
@@ -228,6 +253,48 @@ func TestRegisterHandlerAndMatching(t *testing.T) {
 			name:        "post_empty_content-type_query_string",
 			method:      http.MethodPost,
 			queryString: "currency=btc",
+		},
+		{
+			name:        "post_application_json_object_with_credentials",
+			method:      http.MethodPost,
+			contentType: applicationJSON,
+			requestBody: `{"api_key":"replayed-api-key","params":{"order_id":"1234","sig":"replayed-signature"},"sig":"replayed-signature"}`,
+			bodyParams:  `{"api_key":"redacted","params":{"order_id":"1234","sig":"redacted"},"sig":"redacted"}`,
+		},
+		{
+			name:        "post_application_json_object_with_credentials_in_a_json_string",
+			method:      http.MethodPost,
+			contentType: applicationJSON,
+			requestBody: `{"settings":"{\"perm\":\"read_only\",\"passphrase\":\"replayed-passphrase\"}"}`,
+			bodyParams:  `{"settings":"{\"passphrase\":\"redacted\",\"perm\":\"read_only\"}"}`,
+		},
+		{
+			name:        "post_application_json_array_with_credentials",
+			method:      http.MethodPost,
+			contentType: applicationJSON,
+			requestBody: `[{"apiKey":"replayed-api-key","symbol":"BTC_USDT"}]`,
+			bodyParams:  `[{"apiKey":"redacted","symbol":"BTC_USDT"}]`,
+		},
+		{
+			name:        "post_application_x-www-form-urlencoded_with_credentials",
+			method:      http.MethodPost,
+			contentType: applicationURLEncoded,
+			requestBody: "api_key=replayed-api-key&currency=btc&sign=replayed-sign",
+			bodyParams:  "api_key=&currency=btc&sign=",
+		},
+		{
+			name:          "post_text_plain_object_with_credentials",
+			method:        http.MethodPost,
+			contentType:   textPlain,
+			geminiPayload: `{"apiKey":"replayed-api-key","nonce":"1700000000001","params":{"secret":"replayed-secret","symbol":"btcusd"},"request":"/v1/account/transfer"}`,
+			bodyParams:    `{"apiKey":"redacted","nonce":"1700000000000","params":{"secret":"redacted","symbol":"btcusd"},"request":"/v1/account/transfer"}`,
+		},
+		{
+			name:          "post_text_plain_object_with_an_object_under_a_credential_name",
+			method:        http.MethodPost,
+			contentType:   textPlain,
+			geminiPayload: `{"nonce":"1700000000001","params":{"signature":{"value":"replayed-signature"},"symbol":"btcusd"},"request":"/v1/account/transfer"}`,
+			bodyParams:    `{"nonce":"1700000000000","params":{"signature":null,"symbol":"btcusd"},"request":"/v1/account/transfer"}`,
 		},
 	}
 
@@ -321,6 +388,17 @@ func TestMatchAndGetResponseJSONSlice(t *testing.T) {
 			wantErr: true,
 		},
 		{
+			name:     "match_array_payload_recorded_with_credentials",
+			mockBody: `[{"apiKey":"recorded-api-key","coin":"btc"}]`,
+			request: []url.Values{
+				{
+					"apiKey": {"replayed-api-key"},
+					"coin":   {"btc"},
+				},
+			},
+			wantResult: `{"match":"array"}`,
+		},
+		{
 			name:     "no_match_array_payload",
 			mockBody: `[{"coin":"btc","amount":1},{"coin":"eth","amount":2}]`,
 			request: []url.Values{
@@ -406,6 +484,13 @@ func TestMatchAndGetResponse(t *testing.T) {
 			wantResult:  `{"match":"float"}`,
 		},
 		{
+			name:        "json object body with nested and null values",
+			mockData:    []HTTPResponse{{BodyParams: `{"currencies":["BTC","ETH"],"settings":{"enabled":true},"note":null}`, Data: json.RawMessage(`{"match":"nested"}`)}},
+			requestVals: url.Values{"currencies": {`["BTC","ETH"]`}, "settings": {`{"enabled":true}`}, "note": {"null"}},
+			isQueryData: false,
+			wantResult:  `{"match":"nested"}`,
+		},
+		{
 			name: "json array body params entry skipped falling through to next",
 			mockData: []HTTPResponse{
 				{BodyParams: `[1,2,3]`, Data: json.RawMessage(`{"match":"should-not-reach"}`)},
@@ -435,6 +520,25 @@ func TestMatchAndGetResponse(t *testing.T) {
 			isQueryData: false,
 			wantResult:  `{"match":"empty"}`,
 		},
+		{
+			name:        "query string with blanked credentials matches set ones",
+			mockData:    []HTTPResponse{{QueryString: "AccessKeyId=&Signature=&symbol=BTCUSDT", Data: json.RawMessage(`{"match":"query"}`)}},
+			requestVals: url.Values{"AccessKeyId": {"replayed-access-key-id"}, "Signature": {"replayed-signature"}, "symbol": {"BTCUSDT"}},
+			isQueryData: true,
+			wantResult:  `{"match":"query"}`,
+		},
+		{
+			name:        "json body recorded with credentials matches other credentials",
+			mockData:    []HTTPResponse{{BodyParams: `{"api_key":"recorded-api-key","params":{"order_id":"1234","sig":"recorded-signature"}}`, Data: json.RawMessage(`{"match":"recorded"}`)}},
+			requestVals: url.Values{"api_key": {"replayed-api-key"}, "params": {`{"order_id":"1234","sig":"redacted"}`}},
+			wantResult:  `{"match":"recorded"}`,
+		},
+		{
+			name:        "json body with redacted credentials and a different nested value",
+			mockData:    []HTTPResponse{{BodyParams: `{"api_key":"redacted","params":{"order_id":"1234","sig":"redacted"}}`, Data: json.RawMessage(`{"match":"redacted"}`)}},
+			requestVals: url.Values{"api_key": {"replayed-api-key"}, "params": {`{"order_id":"9999","sig":"redacted"}`}},
+			wantErr:     errNoDataMatched,
+		},
 	}
 
 	for _, tc := range tcs {
@@ -449,6 +553,22 @@ func TestMatchAndGetResponse(t *testing.T) {
 			assert.JSONEq(t, tc.wantResult, string(got), "MatchAndGetResponse should return correct data")
 		})
 	}
+}
+
+func TestMatchAndGetResponseNestedJSONBody(t *testing.T) {
+	t.Parallel()
+	// Recorded bodies must encode nested values exactly as DeriveURLValsFromJSONMap encodes the request body
+	body := `{"market":"BTC_USDT","trigger":{"rule":">=","price":"100","expiration":3600},"ids":["1","2"],"note":null}`
+	requestVals, err := DeriveURLValsFromJSONMap([]byte(body))
+	require.NoError(t, err, "DeriveURLValsFromJSONMap must not error")
+
+	got, err := MatchAndGetResponse([]HTTPResponse{{BodyParams: body, Data: json.RawMessage(`{"match":"nested"}`)}}, requestVals, false)
+	require.NoError(t, err, "MatchAndGetResponse must match nested body values")
+	assert.JSONEq(t, `{"match":"nested"}`, string(got), "MatchAndGetResponse should return the nested body payload")
+
+	requestVals.Set("trigger", `{"rule":"<=","price":"100","expiration":3600}`)
+	_, err = MatchAndGetResponse([]HTTPResponse{{BodyParams: body, Data: json.RawMessage(`{"match":"nested"}`)}}, requestVals, false)
+	assert.ErrorIs(t, err, errNoDataMatched, "MatchAndGetResponse should not match a different nested value")
 }
 
 func TestJSONBodyArrayRegression(t *testing.T) {

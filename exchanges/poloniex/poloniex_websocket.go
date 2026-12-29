@@ -448,11 +448,11 @@ func (e *Exchange) handleSubscription(operation string, s *subscription.Subscrip
 	return input, nil
 }
 
-func (e *Exchange) generateSubscriptions() (subscription.List, error) {
+func (e *Exchange) generateSubscriptions(_ context.Context) (subscription.List, error) {
 	return e.Features.Subscriptions.ExpandTemplates(e)
 }
 
-func (e *Exchange) generatePrivateSubscriptions() (subscription.List, error) {
+func (e *Exchange) generatePrivateSubscriptions(_ context.Context) (subscription.List, error) {
 	return defaultSpotPrivateSubscriptions.ExpandTemplates(e)
 }
 
@@ -480,7 +480,7 @@ func channelName(s *subscription.Subscription) string {
 
 // Subscribe sends a websocket message to receive data from the channel
 func (e *Exchange) Subscribe(ctx context.Context, conn websocket.Connection, subs subscription.List) error {
-	subs, err := subs.ExpandTemplates(e)
+	subs, err := subs.ExpandTemplatesIfNeeded(e)
 	if err != nil {
 		return err
 	}
@@ -489,7 +489,7 @@ func (e *Exchange) Subscribe(ctx context.Context, conn websocket.Connection, sub
 
 // Unsubscribe sends a websocket message to stop receiving data from the channel
 func (e *Exchange) Unsubscribe(ctx context.Context, conn websocket.Connection, subs subscription.List) error {
-	subs, err := subs.ExpandTemplates(e)
+	subs, err := subs.ExpandTemplatesIfNeeded(e)
 	if err != nil {
 		return err
 	}

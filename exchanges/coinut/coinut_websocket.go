@@ -32,8 +32,6 @@ const (
 	coinutWebsocketRateLimit = 30
 )
 
-var channels map[string]chan []byte
-
 // NOTE for speed considerations
 // wss://wsapi-as.coinut.com
 // wss://wsapi-na.coinut.com
@@ -67,10 +65,6 @@ func (e *Exchange) WsConnect() error {
 			log.Errorln(log.WebsocketMgr, e.Name+" "+err.Error())
 		}
 	}
-
-	// define bi-directional communication
-	channels = make(map[string]chan []byte)
-	channels["hb"] = make(chan []byte, 1)
 
 	return nil
 }
@@ -156,7 +150,8 @@ func (e *Exchange) wsHandleData(ctx context.Context, respRaw []byte) error {
 
 	switch incoming.Reply {
 	case "hb":
-		channels["hb"] <- respRaw
+		// GCT sends no heartbeat requests, so nothing waits for this reply
+		return nil
 	case "user_balance":
 		var userBalance WsUserBalanceResponse
 		err := json.Unmarshal(respRaw, &userBalance)
@@ -555,7 +550,7 @@ func (e *Exchange) WsProcessOrderbookUpdate(ctx context.Context, update *WsOrder
 }
 
 // GenerateDefaultSubscriptions Adds default subscriptions to websocket to be handled by ManageSubscriptions()
-func (e *Exchange) GenerateDefaultSubscriptions() (subscription.List, error) {
+func (e *Exchange) GenerateDefaultSubscriptions(_ context.Context) (subscription.List, error) {
 	channels := []string{"inst_tick", "inst_order_book", "inst_trade"}
 	var subscriptions subscription.List
 	enabledPairs, err := e.GetEnabledPairs(asset.Spot)

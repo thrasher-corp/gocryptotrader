@@ -14,11 +14,10 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/core"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
-	"github.com/thrasher-corp/gocryptotrader/gctrpc/auth"
+	"github.com/thrasher-corp/gocryptotrader/gctrpc/grpcclient"
 	"github.com/thrasher-corp/gocryptotrader/signaler"
 	"github.com/urfave/cli/v2"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials"
 )
 
 const (
@@ -37,7 +36,10 @@ var (
 
 const defaultTimeout = time.Second * 30
 
-var errPositionalArgument = errors.New("unexpected positional argument; use named flags")
+var (
+	errPositionalArgument = errors.New("unexpected positional argument; use named flags")
+	errPrintResponse      = errors.New("error printing response")
+)
 
 func rejectPositionalArguments(commands []*cli.Command) {
 	for _, command := range commands {
@@ -55,32 +57,25 @@ func rejectPositionalArguments(commands []*cli.Command) {
 	}
 }
 
-func jsonOutput(in any) {
-	j, err := json.MarshalIndent(in, "", " ")
-	if err != nil {
-		return
+func jsonOutput(in any) error {
+	if err := json.WriteIndent(os.Stdout, in); err != nil {
+		return fmt.Errorf("%w: %w", errPrintResponse, err)
 	}
-	fmt.Print(string(j))
+	return nil
 }
 
 func setupClient(c *cli.Context) (*grpc.ClientConn, context.CancelFunc, error) {
-	creds, err := credentials.NewClientTLSFromFile(certPath, "")
+	conn, err := grpcclient.New(host, certPath, username, password)
 	if err != nil {
 		return nil, nil, err
 	}
-
-	opts := []grpc.DialOption{
-		grpc.WithTransportCredentials(creds),
-		grpc.WithPerRPCCredentials(auth.BasicAuth{
-			Username: username,
-			Password: password,
-		}),
+	if err := grpcclient.CheckCertificateAlgorithm(certPath); err != nil {
+		_, _ = fmt.Fprintln(c.App.ErrWriter, "Warning:", err)
 	}
 
 	var cancel context.CancelFunc
 	c.Context, cancel = context.WithTimeout(c.Context, timeout)
-	conn, err := grpc.NewClient(host, opts...)
-	return conn, cancel, err
+	return conn, cancel, nil
 }
 
 func main() {

@@ -42,6 +42,9 @@ import (
 	"io"
 )
 
+// Null is the JSON null literal
+const Null = "null"
+
 // readLatch remembers the first read failure so that every later call reports it, as v1 latches it,
 // rather than carrying on with whatever the reader served next. A failure served alongside data is
 // not latched: v1 reports the value that data completed and only fails once a read it needed does
@@ -75,3 +78,14 @@ type (
 	// an empty message for trailing data
 	SyntaxError = jsonv1.SyntaxError
 )
+
+// WriteIndent writes v to w as JSON, indented with a space for each level and without the newline an Encoder ends with.
+// It writes nothing when v fails to encode
+func WriteIndent(w io.Writer, v any) error {
+	data, err := MarshalIndent(v, "", " ")
+	if err != nil {
+		return err
+	}
+	_, err = w.Write(data)
+	return err
+}

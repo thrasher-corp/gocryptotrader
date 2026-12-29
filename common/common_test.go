@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/user"
@@ -12,6 +14,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -31,22 +34,34 @@ func TestSendHTTPRequest(t *testing.T) {
 	headers := make(map[string]string)
 	headers["Content-Type"] = "application/x-www-form-urlencoded"
 
+	type received struct{ method, userAgent string }
+	var (
+		mu       sync.Mutex
+		requests []received
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		requests = append(requests, received{method: r.Method, userAgent: r.Header.Get("User-Agent")})
+	}))
+	t.Cleanup(server.Close)
+
 	_, err := SendHTTPRequest(t.Context(),
-		methodGarbage, "https://www.google.com", headers,
+		methodGarbage, server.URL, headers,
 		strings.NewReader(""), true,
 	)
 	if err == nil {
 		t.Error("Expected error 'invalid HTTP method specified'")
 	}
 	_, err = SendHTTPRequest(t.Context(),
-		methodPost, "https://www.google.com", headers,
+		methodPost, server.URL, headers,
 		strings.NewReader(""), true,
 	)
 	if err != nil {
 		t.Error(err)
 	}
 	_, err = SendHTTPRequest(t.Context(),
-		methodGet, "https://www.google.com", headers,
+		methodGet, server.URL, headers,
 		strings.NewReader(""), true,
 	)
 	if err != nil {
@@ -57,7 +72,7 @@ func TestSendHTTPRequest(t *testing.T) {
 	require.NoError(t, err)
 
 	_, err = SendHTTPRequest(t.Context(),
-		methodDelete, "https://www.google.com", headers,
+		methodDelete, server.URL, headers,
 		strings.NewReader(""), true,
 	)
 	if err != nil {
@@ -77,6 +92,14 @@ func TestSendHTTPRequest(t *testing.T) {
 	if err == nil {
 		t.Error("Common HTTPRequest accepted invalid protocol")
 	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Len(t, requests, 3, "the server must receive the three valid requests")
+	assert.Equal(t, http.MethodPost, requests[0].method, "the first request should be a POST")
+	assert.Equal(t, http.MethodGet, requests[1].method, "the second request should be a GET")
+	assert.Equal(t, http.MethodDelete, requests[2].method, "the third request should be a DELETE")
+	assert.Equal(t, "GCTbot/1337.69 (+http://www.lol.com/)", requests[2].userAgent, "the request after SetHTTPUserAgent should carry its user agent")
 }
 
 func TestSetHTTPClientWithTimeout(t *testing.T) {
@@ -137,7 +160,16 @@ func TestIsValidCryptoAddress(t *testing.T) {
 		{"Valid LTC", "3CDJNfdWX8m2NwuGUV3nhXHXEeLygMXoAj", "lTc", nil},
 		{"Invalid LTC (starts with N)", "NCDJNfdWX8m2NwuGUV3nhXHXEeLygMXoAj", "lTc", ErrAddressIsEmptyOrInvalid},
 		{"Valid ETH", "0xb794f5ea0ba39494ce839613fffba74279579268", "eth", nil},
+		{"Valid ETH (EIP-55 mixed case)", "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed", "eth", nil},
+		{"Valid ETH (upper case)", "0x52908400098527886E0F7030069857D2E4169EE7", "eth", nil},
 		{"Invalid ETH (starts with xx)", "xxb794f5ea0ba39494ce839613fffba74279579268", "eth", ErrAddressIsEmptyOrInvalid},
+		{"Invalid ETH (non-hex character)", "0xg794f5ea0ba39494ce839613fffba74279579268", "eth", ErrAddressIsEmptyOrInvalid},
+		{"Invalid ETH (39 hex characters)", "0xb794f5ea0ba39494ce839613fffba7427957926", "eth", ErrAddressIsEmptyOrInvalid},
+		{"Invalid ETH (41 hex characters)", "0xb794f5ea0ba39494ce839613fffba742795792680", "eth", ErrAddressIsEmptyOrInvalid},
+		{"Invalid ETH (42 hex characters)", "0xb794f5ea0ba39494ce839613fffba7427957926800", "eth", ErrAddressIsEmptyOrInvalid},
+		{"Invalid ETH (upper-case non-hex character)", "0xb794f5ea0ba39494ce839613fffba7427957926G", "eth", ErrAddressIsEmptyOrInvalid},
+		{"Invalid ETH (no 0x prefix)", "b794f5ea0ba39494ce839613fffba74279579268", "eth", ErrAddressIsEmptyOrInvalid},
+		{"Invalid ETH (ethereum: URI prefix)", "ethereum:0xb794f5ea0ba39494ce839613fffba74279579268", "eth", ErrAddressIsEmptyOrInvalid},
 		{"Unsupported crypto", "xxb794f5ea0ba39494ce839613fffba74279579268", "wif", ErrUnsupportedCryptocurrency},
 		{"Empty address", "", "btc", ErrAddressIsEmptyOrInvalid},
 	}
@@ -227,19 +259,6 @@ func TestExtractPortOrDefault(t *testing.T) {
 
 	assert.Equal(t, 1337, ExtractPortOrDefault("localhost:1337"))
 	assert.Equal(t, 80, ExtractPortOrDefault("localhost"))
-}
-
-func TestGetURIPath(t *testing.T) {
-	t.Parallel()
-	// mapping of input vs expected result
-	testTable := map[string]string{
-		"https://api.pro.coinbase.com/accounts":         "/accounts",
-		"https://api.pro.coinbase.com/accounts?a=1&b=2": "/accounts?a=1&b=2",
-		"http://www.google.com/accounts?!@#$%;^^":       "",
-	}
-	for testInput, expectedOutput := range testTable {
-		assert.Equal(t, expectedOutput, GetURIPath(testInput))
-	}
 }
 
 func TestGetExecutablePath(t *testing.T) {
@@ -616,6 +635,74 @@ func TestMatchesEmailPattern(t *testing.T) {
 	}
 }
 
+func TestUnixMilliParam(t *testing.T) {
+	t.Parallel()
+	west := time.FixedZone("UTC-5", -5*60*60)
+	for _, tc := range []struct {
+		name string
+		t    time.Time
+		exp  uint64
+		err  error
+	}{
+		{name: "zero time"},
+		{name: "after the epoch", t: time.UnixMilli(1700000000123), exp: 1700000000123},
+		{name: "before the epoch", t: time.UnixMilli(-1), err: ErrTimeBeforeUnixEpoch},
+		{name: "the epoch", t: time.Unix(0, 0)},
+		{name: "the epoch in a zone west of UTC", t: time.Unix(0, 0).In(west)},
+		{name: "a nanosecond before the epoch", t: time.Unix(0, -1), err: ErrTimeBeforeUnixEpoch},
+		{name: "a nanosecond after the epoch", t: time.Unix(0, 1)},
+		{name: "the zero time in a zone west of UTC", t: time.Time{}.In(west)},
+		{name: "a nanosecond after the zero time", t: time.Time{}.Add(time.Nanosecond), err: ErrTimeBeforeUnixEpoch},
+		{name: "the last millisecond an int64 holds", t: time.UnixMilli(math.MaxInt64), exp: math.MaxInt64},
+		{name: "the end of the last millisecond an int64 holds", t: time.UnixMilli(math.MaxInt64).Add(time.Millisecond - time.Nanosecond), exp: math.MaxInt64},
+		{name: "after the last millisecond an int64 holds", t: time.UnixMilli(math.MaxInt64).Add(time.Millisecond), err: ErrTimeTooLate},
+		{name: "so long before the epoch its milliseconds would wrap", t: time.Date(-300000000, 1, 1, 0, 0, 0, 0, time.UTC), err: ErrTimeBeforeUnixEpoch},
+		{name: "so long after the epoch its milliseconds would wrap to zero", t: time.Unix(18446744073709551, 616000000), err: ErrTimeTooLate},
+		{name: "a millisecond after its milliseconds wrap to zero", t: time.Unix(18446744073709551, 617000000), err: ErrTimeTooLate},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := UnixMilliParam(tc.t)
+			require.ErrorIsf(t, err, tc.err, "UnixMilliParam must return the expected error for %s", tc.t)
+			assert.Equalf(t, tc.exp, got, "UnixMilliParam should give %s in Unix milliseconds", tc.t)
+		})
+	}
+}
+
+func TestUnixNanoParam(t *testing.T) {
+	t.Parallel()
+	west := time.FixedZone("UTC-5", -5*60*60)
+	for _, tc := range []struct {
+		name string
+		t    time.Time
+		exp  uint64
+		err  error
+	}{
+		{name: "zero time"},
+		{name: "after the epoch", t: time.Unix(0, 1700000000123456789), exp: 1700000000123456789},
+		{name: "before the epoch", t: time.Unix(0, -1), err: ErrTimeBeforeUnixEpoch},
+		{name: "the epoch", t: time.Unix(0, 0)},
+		{name: "the epoch in a zone west of UTC", t: time.Unix(0, 0).In(west)},
+		{name: "a nanosecond after the epoch", t: time.Unix(0, 1), exp: 1},
+		{name: "the zero time in a zone west of UTC", t: time.Time{}.In(west)},
+		{name: "a nanosecond after the zero time", t: time.Time{}.Add(time.Nanosecond), err: ErrTimeBeforeUnixEpoch},
+		{name: "the last nanosecond an int64 holds", t: time.Unix(0, math.MaxInt64), exp: math.MaxInt64},
+		{name: "after the last nanosecond an int64 holds", t: time.Unix(0, math.MaxInt64).Add(time.Nanosecond), err: ErrTimeTooLate},
+		{name: "after the last millisecond an int64 holds", t: time.UnixMilli(math.MaxInt64).Add(time.Millisecond), err: ErrTimeTooLate},
+		{name: "so long after the epoch its nanoseconds would wrap to zero", t: time.Unix(18446744073, 709551616), err: ErrTimeTooLate},
+		{name: "so long after the epoch its milliseconds would wrap to zero", t: time.Unix(18446744073709551, 616000000), err: ErrTimeTooLate},
+		{name: "a year an int64 of nanoseconds wraps", t: time.Date(2600, 1, 1, 0, 0, 0, 0, time.UTC), err: ErrTimeTooLate},
+		{name: "a year before the first an int64 of nanoseconds holds", t: time.Date(1600, 1, 1, 0, 0, 0, 0, time.UTC), err: ErrTimeBeforeUnixEpoch},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := UnixNanoParam(tc.t)
+			require.ErrorIsf(t, err, tc.err, "UnixNanoParam must return the expected error for %s", tc.t)
+			assert.Equalf(t, tc.exp, got, "UnixNanoParam should give %s in Unix nanoseconds", tc.t)
+		})
+	}
+}
+
 func TestGenerateRandomString(t *testing.T) {
 	t.Parallel()
 	sample, err := GenerateRandomString(5, NumberCharacters)
@@ -791,6 +878,161 @@ func TestSeenCheckAndRecordStructKeys(t *testing.T) {
 	assert.False(t, seen.CheckAndRecord(key{}), "CheckAndRecord should record a zero-value struct key")
 	assert.True(t, seen.CheckAndRecord(key{}), "CheckAndRecord should recognise a repeated zero-value struct key")
 	assert.Len(t, seen, 3, "CheckAndRecord should retain each distinct struct key")
+}
+
+// TestRegisterContextKey runs serially, as it replaces the package's registered keys
+func TestRegisterContextKey(t *testing.T) {
+	keys := contextKeys.Load()
+	t.Cleanup(func() { contextKeys.Store(keys) })
+	type key string
+	k := key("TestRegisterContextKey")
+	// The cases run in turn on the package's registered keys, so each case also covers what earlier registrations left
+	contextKeys.Store(nil)
+	RegisterContextKey(k)
+	before := contextKeys.Load()
+	require.NotNil(t, before, "RegisterContextKey must publish the keys")
+
+	t.Run("new key", func(t *testing.T) {
+		assert.Contains(t, *before, k, "RegisterContextKey should publish the key")
+	})
+
+	t.Run("key already registered", func(t *testing.T) {
+		RegisterContextKey(k)
+		assert.Same(t, before, contextKeys.Load(), "RegisterContextKey should not republish a key it already holds")
+	})
+
+	t.Run("another key", func(t *testing.T) {
+		other := key("TestRegisterContextKeyOther")
+		RegisterContextKey(other)
+		after := contextKeys.Load()
+		assert.Contains(t, *after, other, "RegisterContextKey should publish a new key")
+		assert.NotContains(t, *before, other, "RegisterContextKey should leave keys already published unchanged")
+	})
+}
+
+// TestFreezeContext runs serially, as it replaces the package's registered keys
+func TestFreezeContext(t *testing.T) {
+	keys := contextKeys.Load()
+	t.Cleanup(func() { contextKeys.Store(keys) })
+	type key string
+	k := key("TestFreezeContext")
+	withValue := context.WithValue(context.Background(), k, "value")
+
+	// The cases run in turn on the package's registered keys, changed between them, so each case also covers what
+	// earlier calls left on them
+	contextKeys.Store(nil)
+	t.Run("no key registered", func(t *testing.T) {
+		assert.Nil(t, FreezeContext(withValue), "FreezeContext should return nil when no key is registered")
+	})
+
+	RegisterContextKey(k)
+	t.Run("context without the registered key", func(t *testing.T) {
+		assert.Nil(t, FreezeContext(context.Background()), "FreezeContext should return nil when the context holds no registered key")
+	})
+
+	t.Run("context with the registered key", func(t *testing.T) {
+		assert.Equal(t, FrozenContext{k: "value"}, FreezeContext(withValue), "FreezeContext should capture the registered key's value")
+	})
+}
+
+// The context benchmarks store their results here, so that what they return is allocated as it is for their callers,
+// which pass it on
+var (
+	benchmarkFrozenContextSink FrozenContext
+	benchmarkContextSink       any
+)
+
+// BenchmarkFreezeContext freezes a context without and with a value for the registered key, as relaying each websocket
+// message does
+func BenchmarkFreezeContext(b *testing.B) {
+	keys := contextKeys.Load()
+	b.Cleanup(func() { contextKeys.Store(keys) })
+	type key string
+	k := key("BenchmarkFreezeContext")
+	contextKeys.Store(nil)
+	RegisterContextKey(k)
+	for _, tc := range []struct {
+		name  string
+		value any
+	}{
+		{name: "registered key absent"},
+		{name: "registered key present", value: "value"},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			ctx := context.Background()
+			if tc.value != nil {
+				ctx = context.WithValue(ctx, k, tc.value)
+			}
+			for b.Loop() {
+				benchmarkFrozenContextSink = FreezeContext(ctx)
+			}
+		})
+	}
+}
+
+func TestThawContext(t *testing.T) { //nolint:tparallel // The cases run in turn, so the frozen values case catches a thaw that reuses the context it returned for nothing frozen
+	t.Parallel()
+	type key string
+
+	t.Run("nothing frozen", func(t *testing.T) {
+		assert.Equal(t, context.Background(), ThawContext(nil), "ThawContext should return the background context for nothing frozen")
+	})
+
+	t.Run("frozen values", func(t *testing.T) {
+		assert.Equal(t, "value", ThawContext(FrozenContext{key("k"): "value"}).Value(key("k")), "ThawContext should restore frozen values")
+	})
+}
+
+func TestMergeContext(t *testing.T) { //nolint:tparallel // The cases run in turn, as most merge into the same parent
+	t.Parallel()
+	type key string
+	parent := context.WithValue(context.Background(), key("parent"), "parent value")
+
+	t.Run("nothing frozen", func(t *testing.T) {
+		assert.Same(t, parent, MergeContext(parent, nil), "MergeContext should return the parent when nothing is frozen")
+	})
+
+	t.Run("nil parent", func(t *testing.T) {
+		var nilParent context.Context
+		assert.IsType(t, &mergedContext{}, MergeContext(nilParent, nil), "MergeContext should still wrap a nil parent")
+	})
+
+	t.Run("typed-nil parent", func(t *testing.T) {
+		var typedNilParent *mergedContext
+		assert.Same(t, typedNilParent, MergeContext(typedNilParent, nil), "MergeContext should return a typed-nil parent when nothing is frozen")
+	})
+
+	t.Run("values frozen after merging", func(t *testing.T) {
+		empty := FrozenContext{}
+		mergedEmpty := MergeContext(parent, empty)
+		empty[key("later")] = "later value"
+		assert.Equal(t, "later value", mergedEmpty.Value(key("later")), "MergeContext should observe values added to a frozen context after merging")
+	})
+
+	t.Run("frozen and parent values", func(t *testing.T) {
+		merged := MergeContext(parent, FrozenContext{key("frozen"): "frozen value"})
+		assert.Equal(t, "frozen value", merged.Value(key("frozen")), "MergeContext should expose frozen values")
+		assert.Equal(t, "parent value", merged.Value(key("parent")), "MergeContext should fall back to the parent's values")
+	})
+}
+
+// BenchmarkMergeContext merges nothing and a frozen value into a context, as thawing a buffered orderbook update's
+// context does
+func BenchmarkMergeContext(b *testing.B) {
+	type key string
+	for _, tc := range []struct {
+		name   string
+		frozen FrozenContext
+	}{
+		{name: "nothing frozen"},
+		{name: "frozen value", frozen: FrozenContext{key("k"): "value"}},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			for b.Loop() {
+				benchmarkContextSink = MergeContext(context.Background(), tc.frozen)
+			}
+		})
+	}
 }
 
 func TestContextFunctions(t *testing.T) {

@@ -11,9 +11,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
-	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/thrasher-corp/gocryptotrader/common/file"
@@ -41,11 +39,11 @@ type VCRMock struct {
 	Routes map[string]map[string][]HTTPResponse `json:"routes"`
 }
 
-// NewVCRServer starts a new VCR server for replaying HTTP requests for testing
-// purposes and returns the server connection details
-func NewVCRServer(path string) (string, *http.Client, error) {
+// NewVCRServer starts a TLS server replaying the HTTP responses recorded at path, creating an empty recording there
+// if none exists; the caller closes the server
+func NewVCRServer(path string) (*httptest.Server, error) {
 	if path == "" {
-		return "", nil, errJSONMockFilePathRequired
+		return nil, errJSONMockFilePathRequired
 	}
 
 	var mockFile VCRMock
@@ -53,30 +51,22 @@ func NewVCRServer(path string) (string, *http.Client, error) {
 	contents, err := os.ReadFile(path)
 	if err != nil {
 		if !errors.Is(err, fs.ErrNotExist) {
-			return "", nil, fmt.Errorf("error reading mock recording %q: %w", path, err)
+			return nil, fmt.Errorf("error reading mock recording %q: %w", path, err)
 		}
-		data, jErr := json.MarshalIndent(mockFile, "", " ")
-		if jErr != nil {
-			return "", nil, jErr
+		contents = []byte("{\n \"routes\": null\n}")
+		if err := file.Write(path, contents); err != nil {
+			return nil, fmt.Errorf("error creating mock recording %q: %w", path, err)
 		}
-
-		err = file.Write(path, data)
-		if err != nil {
-			return "", nil, err
-		}
-		contents = data
 	}
 
 	if !json.Valid(contents) {
-		return "",
-			nil,
-			fmt.Errorf("contents of file %s are not valid JSON", path)
+		return nil, fmt.Errorf("contents of file %s are not valid JSON", path)
 	}
 
 	// Get mocking data for the specific service
 	err = json.Unmarshal(contents, &mockFile)
 	if err != nil {
-		return "", nil, err
+		return nil, fmt.Errorf("error decoding mock recording %q: %w", path, err)
 	}
 
 	newMux := http.NewServeMux()
@@ -95,9 +85,7 @@ func NewVCRServer(path string) (string, *http.Client, error) {
 			}
 		})
 	}
-	tlsServer := httptest.NewTLSServer(newMux)
-
-	return tlsServer.URL, tlsServer.Client(), nil
+	return httptest.NewTLSServer(newMux), nil
 }
 
 // RegisterHandler registers a generalised mock response logic for specific
@@ -126,7 +114,7 @@ func RegisterHandler(pattern string, mock map[string][]HTTPResponse, mux *http.S
 			MessageWriteJSON(w, http.StatusOK, payload)
 			return
 
-		case http.MethodPost, http.MethodPut:
+		case http.MethodPost, http.MethodPut, http.MethodPatch:
 			switch r.Header.Get(contentType) {
 			case applicationURLEncoded:
 				readBody, err := io.ReadAll(r.Body)
@@ -276,37 +264,19 @@ func MatchAndGetResponse(mockData []HTTPResponse, requestVals url.Values, isQuer
 			data = mockData[i].BodyParams
 		}
 
-		mockVals := url.Values{}
+		var mockVals url.Values
+		var err error
 		if data != "" && json.Valid([]byte(data)) {
 			if getJSONBodyShape(data) != jsonBodyObject {
 				continue
 			}
-			dataMap := make(map[string]any)
-			if err := json.Unmarshal([]byte(data), &dataMap); err != nil {
-				return nil, err
-			}
-
-			for k, v := range dataMap {
-				switch val := v.(type) {
-				case string:
-					mockVals.Add(k, val)
-				case bool:
-					mockVals.Add(k, strconv.FormatBool(val))
-				case float64:
-					mockVals.Add(k, strconv.FormatFloat(val, 'f', -1, 64))
-				case map[string]any, []any, nil:
-					mockVals.Add(k, fmt.Sprintf("%v", val))
-				default:
-					log.Println(reflect.TypeOf(val))
-					log.Fatal("unhandled type please add as needed")
-				}
-			}
+			// Recorded values are derived exactly as request bodies are, so nested arrays and objects compare as JSON
+			mockVals, err = DeriveURLValsFromJSONMap([]byte(data))
 		} else {
-			var err error
 			mockVals, err = url.ParseQuery(data)
-			if err != nil {
-				return nil, err
-			}
+		}
+		if err != nil {
+			return nil, err
 		}
 
 		if MatchURLVals(mockVals, requestVals) {

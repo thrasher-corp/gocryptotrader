@@ -155,22 +155,24 @@ func (e *Exchange) Setup(exch *config.Exchange) error {
 		return err
 	}
 	err = e.Websocket.Setup(&websocket.ManagerSetup{
-		ExchangeConfig:        exch,
-		DefaultURL:            wsEndpoint,
-		RunningURL:            ePoint,
-		Connector:             e.WsConnect,
-		Subscriber:            e.Subscribe,
-		GenerateSubscriptions: e.generateSubscriptions,
-		Features:              &e.Features.Supports.WebsocketCapabilities,
+		ExchangeConfig:               exch,
+		UseMultiConnectionManagement: true,
+		Features:                     &e.Features.Supports.WebsocketCapabilities,
 	})
 	if err != nil {
 		return err
 	}
 
 	return e.Websocket.SetupNewConnection(&websocket.ConnectionSetup{
-		ResponseCheckTimeout: exch.WebsocketResponseCheckTimeout,
-		ResponseMaxLimit:     exch.WebsocketResponseMaxLimit,
-		RateLimit:            request.NewWeightedRateLimitByDuration(time.Second),
+		URL:                   ePoint,
+		Connector:             e.dialWebsocket,
+		Subscriber:            e.Subscribe,
+		GenerateSubscriptions: e.generateSubscriptions,
+		Handler:               e.wsHandleData,
+		MessageFilter:         asset.Spot,
+		ResponseCheckTimeout:  exch.WebsocketResponseCheckTimeout,
+		ResponseMaxLimit:      exch.WebsocketResponseMaxLimit,
+		RateLimit:             request.NewWeightedRateLimitByDuration(time.Second),
 	})
 }
 
@@ -492,6 +494,8 @@ func (e *Exchange) GetOrderInfo(ctx context.Context, orderID string, pair curren
 			continue
 		}
 		orderDetail := order.Detail{
+			// GetOrders queries the spot API; the incoming asset does not select its market.
+			AssetType:       asset.Spot,
 			Amount:          orders.Data[i].Units,
 			Exchange:        e.Name,
 			ExecutedAmount:  orders.Data[i].Units - orders.Data[i].UnitsRemaining,

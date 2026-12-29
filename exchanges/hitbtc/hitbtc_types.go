@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/thrasher-corp/gocryptotrader/currency"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
@@ -338,6 +339,15 @@ type wsOrderData struct {
 	TradePrice                   float64   `json:"tradePrice,string"`
 	TradeID                      float64   `json:"tradeId"`
 	TradeFee                     float64   `json:"tradeFee,string"`
+}
+
+// WebsocketPlaceOrderRequest holds the parameters of a websocket newOrder request
+type WebsocketPlaceOrderRequest struct {
+	Pair          currency.Pair
+	Side          order.Side
+	ClientOrderID string
+	Price         float64
+	Quantity      float64
 }
 
 // WsSubmitOrderRequest WS request

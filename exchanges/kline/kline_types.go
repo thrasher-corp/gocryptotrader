@@ -79,6 +79,8 @@ var (
 	// ErrRequestExceedsMaxLookback defines an error for when you cannot look
 	// back further than what is allowed.
 	ErrRequestExceedsMaxLookback = errors.New("the requested time window exceeds the maximum lookback period available in the historical data, please reduce window between start and end date of your request")
+	// ErrDuplicateCandleTime is returned when two candles start at the same time
+	ErrDuplicateCandleTime = errors.New("duplicate candle start time")
 
 	errInsufficientTradeData            = errors.New("insufficient trade data")
 	errCandleDataNotPadded              = errors.New("candle data not padded")
@@ -88,6 +90,7 @@ var (
 	errCannotFetchIntervalLimit         = errors.New("cannot fetch interval limit")
 	errIntervalNotSupported             = errors.New("interval not supported")
 	errCandleOpenTimeIsNotUTCAligned    = errors.New("candle open time is not UTC aligned")
+	errCandleTimeMismatch               = errors.New("candle time does not match its interval start")
 
 	oneYearDurationInNano = float64(OneYear.Duration().Nanoseconds())
 
@@ -97,6 +100,7 @@ var (
 		ThousandMilliseconds,
 		TenSecond,
 		FifteenSecond,
+		ThirtySecond,
 		OneMin,
 		ThreeMin,
 		FiveMin,
@@ -112,18 +116,17 @@ var (
 		EightHour,
 		TwelveHour,
 		OneDay,
+		TwoDay,
 		ThreeDay,
 		FiveDay,
-		SevenDay,
-		FifteenDay,
 		OneWeek,
 		TwoWeek,
+		FifteenDay,
+		ThreeWeek,
 		OneMonth,
 		ThreeMonth,
 		SixMonth,
 		OneYear,
-		ThreeMonth,
-		SixMonth,
 	}
 )
 
@@ -202,12 +205,10 @@ type IntervalData struct {
 	HasData bool
 }
 
-// IntervalTime benchmarks demonstrate, see
-// BenchmarkJustifyIntervalTimeStoringUnixValues1 &&
-// BenchmarkJustifyIntervalTimeStoringUnixValues2
+// IntervalTime stores an interval boundary and its cached Unix timestamp.
 type IntervalTime struct {
 	Time  time.Time
-	Ticks int64
+	Ticks int64 // Nanoseconds since the Unix epoch.
 }
 
 // IntervalCapacity is used to store the interval and capacity for a candle return

@@ -688,14 +688,14 @@ func (e *Exchange) GetSubscriptionTemplate(_ *subscription.Subscription) (*templ
 	return template.New("master.tmpl").Funcs(template.FuncMap{"channelName": channelName}).Parse(subTplText)
 }
 
-func (e *Exchange) generateSubscriptions() (subscription.List, error) {
+func (e *Exchange) generateSubscriptions(_ context.Context) (subscription.List, error) {
 	return e.Features.Subscriptions.ExpandTemplates(e)
 }
 
 // Subscribe adds a channel subscription to the websocket
 func (e *Exchange) Subscribe(in subscription.List) error {
 	ctx := context.TODO()
-	in, errs := in.ExpandTemplates(e)
+	in, errs := in.ExpandTemplatesIfNeeded(e)
 
 	// Collect valid new subs and add to websocket in Subscribing state
 	subs := subscription.List{}

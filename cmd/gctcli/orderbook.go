@@ -8,7 +8,6 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"time"
 	"unicode"
 
 	"github.com/thrasher-corp/gocryptotrader/common"
@@ -63,10 +62,6 @@ var nominal = &cli.Command{
 }
 
 func getNominal(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	currencyPair := c.String(pairFlagName)
 
 	if !validPair(currencyPair) {
@@ -105,8 +100,7 @@ func getNominal(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var impact = &cli.Command{
@@ -121,10 +115,6 @@ var impact = &cli.Command{
 }
 
 func getImpact(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	currencyPair := c.String(pairFlagName)
 
 	if !validPair(currencyPair) {
@@ -163,8 +153,7 @@ func getImpact(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var purchase = &cli.BoolFlag{
@@ -218,10 +207,6 @@ var quoteRequired = &cli.Command{
 }
 
 func getMovement(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	currencyPair := c.String(pairFlagName)
 
 	if !validPair(currencyPair) {
@@ -260,9 +245,7 @@ func getMovement(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-
-	return nil
+	return jsonOutput(result)
 }
 
 var getOrderbookCommand = &cli.Command{
@@ -281,10 +264,6 @@ var getOrderbookCommand = &cli.Command{
 }
 
 func getOrderbook(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	exchangeName := c.String(exchangeFlagName)
 	pair := c.String(pairFlagName)
 
@@ -330,10 +309,9 @@ func getOrderbook(c *cli.Context) error {
 	}
 
 	if c.Bool(exchangeStyleFlagName) {
-		return renderOrderbookExchangeStyle(os.Stdout, result, exchangeName, assetType, depthLimit, false)
+		return renderOrderbookExchangeStyle(os.Stdout, result, exchangeName, assetType, depthLimit)
 	}
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var getOrderbooksCommand = &cli.Command{
@@ -355,8 +333,7 @@ func getOrderbooks(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }
 
 var getOrderbookStreamCommand = &cli.Command{
@@ -375,10 +352,6 @@ var getOrderbookStreamCommand = &cli.Command{
 }
 
 func getOrderbookStream(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	exchangeName := c.String(exchangeFlagName)
 	pair := c.String(pairFlagName)
 
@@ -440,7 +413,7 @@ func getOrderbookStream(c *cli.Context) error {
 		}
 
 		if c.Bool(exchangeStyleFlagName) {
-			err = renderOrderbookExchangeStyle(os.Stdout, resp, exchangeName, assetType, depthLimit, true)
+			err = renderOrderbookExchangeStyle(os.Stdout, resp, exchangeName, assetType, depthLimit)
 		} else {
 			err = renderOrderbookStream(os.Stdout, resp, exchangeName, depthLimit)
 		}
@@ -608,7 +581,7 @@ func renderOrderbookStream(w io.Writer, resp *gctrpc.OrderbookResponse, exchange
 	return writeOrderbookFrame(w, &frame)
 }
 
-func renderOrderbookExchangeStyle(w io.Writer, resp *gctrpc.OrderbookResponse, exchangeName, assetType string, depthLimit int, includeLastUpdated bool) error {
+func renderOrderbookExchangeStyle(w io.Writer, resp *gctrpc.OrderbookResponse, exchangeName, assetType string, depthLimit int) error {
 	bids, asks := orderbookDisplayLevels(resp.Bids, depthLimit), orderbookDisplayLevels(resp.Asks, depthLimit)
 	normaliseOrderbookPrecision(bids, asks)
 	upperBase, upperQuote := strings.ToUpper(resp.Pair.Base), strings.ToUpper(resp.Pair.Quote)
@@ -617,9 +590,8 @@ func renderOrderbookExchangeStyle(w io.Writer, resp *gctrpc.OrderbookResponse, e
 	var frame bytes.Buffer
 	frame.Grow(256 + (len(redText)+priceWidth+amountWidth+3)*(len(bids)+len(asks)))
 	fmt.Fprintf(&frame, "%sOrderbook stream for %v %v %v", whiteText, strings.ToUpper(exchangeName), assetType, upperBase+"-"+upperQuote)
-	// Only stream RPCs guarantee microseconds; snapshots use daemon-configured units.
-	if includeLastUpdated {
-		fmt.Fprintf(&frame, " - Last updated %s", time.UnixMicro(resp.LastUpdated).Format(common.SimpleTimeFormatWithTimezone))
+	if resp.LastUpdated != nil {
+		fmt.Fprintf(&frame, " - Last updated %s", resp.LastUpdated.AsTime().Format(common.SimpleTimeFormatWithTimezone))
 	}
 	frame.WriteByte('\n')
 	frame.WriteString(grayText)
@@ -646,7 +618,7 @@ func renderExchangeOrderbookStream(w io.Writer, resp *gctrpc.OrderbookResponse, 
 		return nil
 	}
 	_, err := fmt.Fprintf(w, "Orderbook streamed for %s %s-%s at %s",
-		exchangeName, strings.ToUpper(resp.Pair.Base), strings.ToUpper(resp.Pair.Quote), time.UnixMicro(resp.LastUpdated).Format(common.SimpleTimeFormatWithTimezone))
+		exchangeName, strings.ToUpper(resp.Pair.Base), strings.ToUpper(resp.Pair.Quote), resp.LastUpdated.AsTime().Format(common.SimpleTimeFormatWithTimezone))
 	return err
 }
 
@@ -660,10 +632,6 @@ var getExchangeOrderbookStreamCommand = &cli.Command{
 }
 
 func getExchangeOrderbookStream(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	exchangeName := c.String(exchangeFlagName)
 
 	conn, cancel, err := setupClient(c)
@@ -717,10 +685,6 @@ var whaleBombCommand = &cli.Command{
 }
 
 func whaleBomb(c *cli.Context) error {
-	if c.NumFlags() == 0 {
-		return cli.ShowSubcommandHelp(c)
-	}
-
 	currencyPair := c.String(pairFlagName)
 
 	if !validPair(currencyPair) {
@@ -760,6 +724,5 @@ func whaleBomb(c *cli.Context) error {
 		return err
 	}
 
-	jsonOutput(result)
-	return nil
+	return jsonOutput(result)
 }

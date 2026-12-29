@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"net/http/httptest"
@@ -79,8 +80,48 @@ func TestUpdateTradablePairs(t *testing.T) {
 }
 
 func TestFetchFundingHistory(t *testing.T) {
-	_, err := e.FetchFundingHistory(t.Context(), "")
-	assert.NoError(t, err, "FetchFundingHistory should not error")
+	t.Parallel()
+
+	for _, tt := range []struct {
+		name      string
+		symbol    string
+		wantQuery string
+	}{
+		{name: "without symbol"},
+		{name: "with symbol", symbol: "BTC-PERP", wantQuery: "symbol=BTC-PERP"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			t.Run("mocked", func(t *testing.T) {
+				t.Parallel()
+
+				ex := new(Exchange)
+				require.NoError(t, testexch.Setup(ex), "Test exchange Setup must not error")
+
+				server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					assert.Equal(t, http.MethodGet, r.Method, "FetchFundingHistory should use GET")
+					assert.Equal(t, "/futures/api/v2.1/funding_history", r.URL.Path, "FetchFundingHistory should request the funding history path")
+					assert.Equal(t, tt.wantQuery, r.URL.RawQuery, "FetchFundingHistory should send the correct query")
+					_, err := io.WriteString(w, `{}`)
+					assert.NoError(t, err, "writing mock response should not error")
+				}))
+				require.NoError(t, ex.SetHTTPClient(server.Client()), "SetHTTPClient must not error")
+				require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestFutures.String(), server.URL), "SetRunningURL must not error")
+
+				_, err := ex.FetchFundingHistory(t.Context(), tt.symbol)
+				require.NoErrorf(t, err, "FetchFundingHistory must not error for symbol %q", tt.symbol)
+			})
+
+			t.Run("live", func(t *testing.T) {
+				t.Parallel()
+
+				result, err := e.FetchFundingHistory(t.Context(), tt.symbol)
+				require.NoErrorf(t, err, "FetchFundingHistory must not error for symbol %q", tt.symbol)
+				assert.NotEmptyf(t, result, "FetchFundingHistory should return funding history for symbol %q", tt.symbol)
+			})
+		})
+	}
 }
 
 func TestGetMarketsSummary(t *testing.T) {
@@ -482,28 +523,74 @@ func TestGetOrders(t *testing.T) {
 
 func TestGetActiveOrders(t *testing.T) {
 	t.Parallel()
-	sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
+	t.Run("reported spot asset", func(t *testing.T) {
+		t.Parallel()
+		// GetActiveOrders queries the spot API whatever asset the caller requests
+		for _, requested := range []asset.Item{asset.Spot, asset.Futures} {
+			t.Run(requested.String()+" request", func(t *testing.T) {
+				t.Parallel()
+				ex := new(Exchange)
+				require.NoError(t, testexch.Setup(ex), "Setup must not error")
+				ex.SkipAuthCheck = true
+				ex.SetCredentials(&accounts.Credentials{Key: "mock-key", Secret: "mock-secret"})
+				require.NoError(t, ex.Requester.DisableRateLimiter(), "DisableRateLimiter must not error")
+				sharedtestvalues.SetupCurrencyPairsForExchangeAsset(t, ex, asset.Spot, currency.NewBTCUSD())
+				server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					var payload string
+					switch r.URL.Path {
+					case "/spot/api/v3.2/user/open_orders":
+						payload = `[{"orderID":"1","symbol":"BTC-USD","side":"BUY","orderState":"open","orderType":76},{"orderID":"2","symbol":"BTC-USD","side":"BUY","orderState":"open","orderType":76}]`
+					case "/spot/api/v3.2/user/trade_history":
+						payload = `[]`
+						if r.URL.Query().Get("orderID") == "1" {
+							payload = `[{"orderId":"1","tradeId":"fill-1","side":"BUY","timestamp":1789618131546}]`
+						}
+					default:
+						t.Errorf("active order lookup should not query unexpected path %s", r.URL.Path)
+						w.WriteHeader(http.StatusNotFound)
+						return
+					}
+					_, err := w.Write([]byte(payload))
+					assert.NoError(t, err, "writing the response should not error")
+				}))
+				require.NoError(t, ex.SetHTTPClient(server.Client()), "SetHTTPClient must not error")
+				require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestSpot.String(), server.URL), "fixture URL must be installed")
+				orders, err := ex.GetActiveOrders(t.Context(), &order.MultiOrderRequest{AssetType: requested, Pairs: currency.Pairs{currency.NewBTCUSD()}, Side: order.AnySide, Type: order.AnyType})
+				require.NoError(t, err, "active orders must remain readable")
+				require.Len(t, orders, 2, "the wrapper must return both active orders")
+				for i := range orders {
+					assert.Equalf(t, asset.Spot, orders[i].AssetType, "active order %s should identify its actual spot endpoint", orders[i].OrderID)
+				}
+				assert.Len(t, orders[0].Trades, 1, "asset classification should retain fills")
+				assert.Empty(t, orders[1].Trades, "an unfilled order should have no fills")
+			})
+		}
+	})
+	t.Run("live API", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
 
-	getOrdersRequest := order.MultiOrderRequest{
-		Pairs: []currency.Pair{
-			{
-				Delimiter: "-",
-				Base:      currency.BTC,
-				Quote:     currency.USD,
+		getOrdersRequest := order.MultiOrderRequest{
+			Pairs: []currency.Pair{
+				{
+					Delimiter: "-",
+					Base:      currency.BTC,
+					Quote:     currency.USD,
+				},
+				{
+					Delimiter: "-",
+					Base:      currency.XRP,
+					Quote:     currency.USD,
+				},
 			},
-			{
-				Delimiter: "-",
-				Base:      currency.XRP,
-				Quote:     currency.USD,
-			},
-		},
-		Type:      order.AnyType,
-		AssetType: asset.Spot,
-		Side:      order.AnySide,
-	}
+			Type:      order.AnyType,
+			AssetType: asset.Spot,
+			Side:      order.AnySide,
+		}
 
-	_, err := e.GetActiveOrders(t.Context(), &getOrdersRequest)
-	assert.NoError(t, err, "GetActiveOrders should not error")
+		_, err := e.GetActiveOrders(t.Context(), &getOrdersRequest)
+		assert.NoError(t, err, "GetActiveOrders should not error")
+	})
 }
 
 func TestGetOrderHistory(t *testing.T) {
@@ -1038,7 +1125,7 @@ func TestGenerateSubscriptions(t *testing.T) {
 	}
 
 	e.Websocket.SetCanUseAuthenticatedEndpoints(true)
-	subs, err := e.generateSubscriptions()
+	subs, err := e.generateSubscriptions(t.Context())
 	require.NoError(t, err, "generateSubscriptions must not error")
 	testsubs.EqualLists(t, exp, subs)
 

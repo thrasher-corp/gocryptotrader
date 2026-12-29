@@ -49,6 +49,16 @@ func (l *LRU) Get(key any) any {
 	return nil
 }
 
+// Peek returns a key's value from the cache if found, without marking it as recently used
+func (l *LRU) Peek(key any) any {
+	if i, f := l.items[key]; f {
+		if v, ok := i.Value.(*item); ok {
+			return v.value
+		}
+	}
+	return nil
+}
+
 // getOldest returns the oldest entry
 func (l *LRU) getOldest() (key, value any) {
 	if x := l.l.Back(); x != nil {

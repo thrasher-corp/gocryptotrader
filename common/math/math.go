@@ -50,6 +50,16 @@ func PercentageChange(x, y float64) float64 {
 	return (y - x) / x * 100
 }
 
+// PercentageChangeDecimal returns the percentage change between two decimal
+// values, x is the reference value. A zero x returns zero to avoid division by
+// zero.
+func PercentageChangeDecimal(x, y decimal.Decimal) decimal.Decimal {
+	if x.IsZero() {
+		return decimal.Zero
+	}
+	return y.Sub(x).Div(x).Mul(oneHundred)
+}
+
 // PercentageDifference returns difference between two numbers as a percentage of their average
 func PercentageDifference(x, y float64) float64 {
 	return math.Abs(x-y) / ((x + y) / 2) * 100
@@ -461,10 +471,13 @@ func DecimalSampleStandardDeviation(values []decimal.Decimal) (decimal.Decimal, 
 	for i := range values {
 		pow := values[i].Sub(mean).Pow(two)
 		superMean[i] = pow
-		combined.Add(pow)
+		combined = combined.Add(pow)
 	}
 	avg := combined.Div(decimal.NewFromInt(int64(len(superMean))).Sub(one))
 	f, exact := avg.Float64()
+	if math.IsInf(f, 0) {
+		return decimal.Zero, fmt.Errorf("%w: sample variance %v", errNonFiniteFloat, avg)
+	}
 	err = nil
 	if !exact {
 		err = fmt.Errorf("%w from %v to %v", ErrInexactConversion, avg, f)

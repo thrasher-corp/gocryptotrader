@@ -43,9 +43,11 @@ type Connection interface {
 	SetupPingHandler(request.EndpointLimit, PingHandler)
 	// SendMessageReturnResponse will send a WS message to the connection and wait for response
 	SendMessageReturnResponse(ctx context.Context, epl request.EndpointLimit, signature, request any) ([]byte, error)
-	// SendMessageReturnResponses will send a WS message to the connection and wait for N responses
+	// SendMessageReturnResponses will send a WS message to the connection and wait for N responses; on a timeout or
+	// cancellation the responses received before it are returned with the error
 	SendMessageReturnResponses(ctx context.Context, epl request.EndpointLimit, signature, request any, expected int) ([][]byte, error)
-	// SendMessageReturnResponsesWithInspector will send a WS message to the connection and wait for N responses with message inspection
+	// SendMessageReturnResponsesWithInspector will send a WS message to the connection and wait for N responses with message inspection;
+	// on a timeout or cancellation the responses received before it are returned with the error
 	SendMessageReturnResponsesWithInspector(ctx context.Context, epl request.EndpointLimit, signature, request any, expected int, messageInspector Inspector) ([][]byte, error)
 	// SendRawMessage sends a message over the connection without JSON encoding it
 	SendRawMessage(ctx context.Context, epl request.EndpointLimit, messageType int, message []byte) error
@@ -79,6 +81,9 @@ type ConnectionSetup struct {
 	// limit differs from the manager's. Zero uses the manager's MaxSubscriptionsPerConnection. Multi-connection
 	// management only; SetupNewConnection rejects a positive value otherwise.
 	MaxSubscriptions int
+	// AuthenticatedOnly skips connecting and flushing subscriptions while authenticated endpoints cannot be used, for a
+	// connection that only carries authenticated requests and whose failure would otherwise stop the public connections
+	AuthenticatedOnly bool
 
 	// URL defines the websocket server URL to connect to
 	URL string
@@ -88,7 +93,7 @@ type ConnectionSetup struct {
 	Connector func(ctx context.Context, conn Connection) error
 	// GenerateSubscriptions is a function that will be called to generate a
 	// list of subscriptions to be made to the exchange's websocket server.
-	GenerateSubscriptions func() (subscription.List, error)
+	GenerateSubscriptions func(ctx context.Context) (subscription.List, error)
 	// Subscriber is a function that will be called to send subscription
 	// messages based on the exchange's websocket server requirements to
 	// subscribe to specific channels.
@@ -332,19 +337,30 @@ func (c *connection) ReadMessage() Response {
 	return Response{Raw: standardMessage, Type: mType}
 }
 
+// gzipReader decompresses GZIP frames; it is pooled because a new gzip.Reader allocates its decompression state,
+// over 40 KiB, for every frame
+type gzipReader struct {
+	src bytes.Reader
+	zr  gzip.Reader
+}
+
+var gzipReaders = sync.Pool{New: func() any { return new(gzipReader) }}
+
 // parseBinaryResponse decompresses GZIP frames and returns all other payloads unchanged
 func parseBinaryResponse(resp []byte) ([]byte, error) {
 	if len(resp) < 2 || resp[0] != 0x1f || resp[1] != 0x8b {
 		return resp, nil // non-GZIP response, return as-is
 	}
-	reader, err := gzip.NewReader(bytes.NewReader(resp))
-	if err != nil {
+	r := gzipReaders.Get().(*gzipReader) //nolint:forcetypeassert // Not necessary from a pool
+	defer func() {
+		r.src.Reset(nil) // The pool should not keep the frame
+		gzipReaders.Put(r)
+	}()
+	r.src.Reset(resp)
+	if err := r.zr.Reset(&r.src); err != nil {
 		return nil, err
 	}
-	msg, err := io.ReadAll(reader)
-	if closeErr := reader.Close(); err == nil {
-		err = closeErr
-	}
+	msg, err := io.ReadAll(&r.zr)
 	if err != nil {
 		return nil, err
 	}
@@ -396,13 +412,15 @@ func (c *connection) SendMessageReturnResponse(ctx context.Context, epl request.
 }
 
 // SendMessageReturnResponses will send a WS message to the connection and wait for N responses
-// An error of ErrSignatureTimeout can be ignored if individual responses are being otherwise tracked
+// An error of ErrSignatureTimeout can be ignored if individual responses are being otherwise tracked, as the responses
+// received before a timeout or cancellation are returned with its error
 func (c *connection) SendMessageReturnResponses(ctx context.Context, epl request.EndpointLimit, signature, payload any, expected int) ([][]byte, error) {
 	return c.SendMessageReturnResponsesWithInspector(ctx, epl, signature, payload, expected, nil)
 }
 
 // SendMessageReturnResponsesWithInspector will send a WS message to the connection and wait for N responses
-// An error of ErrSignatureTimeout can be ignored if individual responses are being otherwise tracked
+// An error of ErrSignatureTimeout can be ignored if individual responses are being otherwise tracked, as the responses
+// received before a timeout or cancellation are returned with its error
 func (c *connection) SendMessageReturnResponsesWithInspector(ctx context.Context, epl request.EndpointLimit, signature, payload any, expected int, messageInspector Inspector) ([][]byte, error) {
 	outbound, err := json.Marshal(payload)
 	if err != nil {
@@ -423,7 +441,7 @@ func (c *connection) SendMessageReturnResponsesWithInspector(ctx context.Context
 
 	resps, err := c.waitForResponses(ctx, signature, ch, expected, messageInspector)
 	if err != nil {
-		return nil, err
+		return resps, err
 	}
 
 	if c.Reporter != nil {
@@ -433,12 +451,14 @@ func (c *connection) SendMessageReturnResponsesWithInspector(ctx context.Context
 	return resps, err
 }
 
-// waitForResponses waits for N responses from a channel
+// waitForResponses waits for N responses from a channel, returning those received before a timeout or cancellation
+// with its error; responses already queued when it stops count as received, so a sequence they complete succeeds
 func (c *connection) waitForResponses(ctx context.Context, signature any, ch <-chan []byte, expected int, messageInspector Inspector) ([][]byte, error) {
 	timeout := time.NewTimer(c.ResponseMaxLimit * time.Duration(expected))
 	defer timeout.Stop()
 
 	resps := make([][]byte, 0, expected)
+	var stopErr error
 inspection:
 	for range expected {
 		select {
@@ -450,11 +470,28 @@ inspection:
 				break inspection
 			}
 		case <-timeout.C:
-			c.Match.RemoveSignature(signature)
-			return nil, fmt.Errorf("%s %w %v", c.ExchangeName, ErrSignatureTimeout, signature)
+			stopErr = fmt.Errorf("%s %w %v", c.ExchangeName, ErrSignatureTimeout, signature)
+			break inspection
 		case <-ctx.Done():
-			c.Match.RemoveSignature(signature)
-			return nil, ctx.Err()
+			stopErr = ctx.Err()
+			break inspection
+		}
+	}
+
+	if stopErr != nil {
+		// select chooses among ready cases at random, so responses may still be queued; unregistering first stops any
+		// more being queued, which bounds the drain
+		c.Match.RemoveSignature(signature)
+		for range len(ch) {
+			resp := <-ch
+			resps = append(resps, resp)
+			if messageInspector != nil && messageInspector.IsFinal(resp) {
+				stopErr = nil
+				break
+			}
+		}
+		if stopErr != nil && len(resps) < expected {
+			return resps, stopErr
 		}
 	}
 

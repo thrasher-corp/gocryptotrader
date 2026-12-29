@@ -21,6 +21,13 @@ func (l *LRUCache) Get(key any) (value any) {
 	return l.lru.Get(key)
 }
 
+// Peek looks up a key's value from the cache without marking it as recently used.
+func (l *LRUCache) Peek(key any) (value any) {
+	l.m.Lock()
+	defer l.m.Unlock()
+	return l.lru.Peek(key)
+}
+
 // getOldest looks up old key's value from the cache
 func (l *LRUCache) getOldest() (key, value any) {
 	l.m.Lock()
@@ -72,4 +79,15 @@ func (l *LRUCache) Len() uint64 {
 	l.m.Lock()
 	defer l.m.Unlock()
 	return l.lru.Len()
+}
+
+// SetCapacity resizes the cache in place, evicting the least recently used entries.
+// A zero capacity removes all entries and prevents new entries being retained.
+func (l *LRUCache) SetCapacity(capacity uint64) {
+	l.m.Lock()
+	defer l.m.Unlock()
+	l.lru.Cap = capacity
+	for l.lru.Len() > capacity {
+		l.lru.removeOldestEntry()
+	}
 }
