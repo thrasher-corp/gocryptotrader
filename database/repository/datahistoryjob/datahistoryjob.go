@@ -192,7 +192,8 @@ func (db *DBService) SetRelationshipByID(prerequisiteJobID, followingJobID strin
 // relationship during upsertion
 func (db *DBService) SetRelationshipByNickname(prerequisiteNickname, followingNickname string, status int64) error {
 	ctx := context.TODO()
-	if strings.EqualFold(prerequisiteNickname, followingNickname) {
+	prerequisiteNickname, followingNickname = strings.ToLower(prerequisiteNickname), strings.ToLower(followingNickname)
+	if prerequisiteNickname == followingNickname {
 		return errCannotSetSamePrerequisite
 	}
 	tx, err := db.sql.BeginTx(ctx, nil)

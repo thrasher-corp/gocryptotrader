@@ -215,6 +215,9 @@ func TestDataHistoryJob(t *testing.T) {
 			err = db.SetRelationshipByNickname(results[2].Nickname, results[2].Nickname, 0)
 			assert.ErrorIs(t, err, errCannotSetSamePrerequisite)
 
+			err = db.SetRelationshipByNickname("TestDataH\u0130storyJob5", "testdatahistoryjob5", 0)
+			assert.ErrorIs(t, err, errCannotSetSamePrerequisite, "SetRelationshipByNickname should refuse nicknames which are the same in lower case")
+
 			err = db.SetRelationshipByNickname(results[3].Nickname, results[2].Nickname, 0)
 			assert.NoError(t, err)
 
@@ -227,6 +230,29 @@ func TestDataHistoryJob(t *testing.T) {
 			rel, err = db.GetRelatedUpcomingJobs(results[3].Nickname)
 			require.NoError(t, err)
 			assert.Len(t, rel, 1)
+
+			// The database connection closes below, so these run serially
+			for _, names := range []struct {
+				name         string
+				prerequisite string
+				following    string
+			}{
+				{name: "prerequisite with capitals", prerequisite: "TestDataHistoryJob5", following: "testdatahistoryjob6"},
+				{name: "following job with capitals", prerequisite: "testdatahistoryjob5", following: "TestDataHistoryJob7"},
+				{name: "both with capitals", prerequisite: "TestDataHistoryJob5", following: "TestDataHistoryJob8"},
+				{name: "removal with capitals", following: "TestDataHistoryJob9"},
+			} {
+				t.Run(names.name, func(t *testing.T) {
+					err := db.SetRelationshipByNickname("testdatahistoryjob4", strings.ToLower(names.following), 0)
+					require.NoError(t, err, "SetRelationshipByNickname must not error for nicknames in lower case")
+					err = db.SetRelationshipByNickname(names.prerequisite, names.following, 1337)
+					require.NoError(t, err, "SetRelationshipByNickname must not error for nicknames with capitals")
+					following, err := db.GetByNickName(names.following)
+					require.NoError(t, err, "GetByNickName must not error")
+					assert.Equal(t, int64(1337), following.Status, "the following job should have the status given")
+					assert.Equal(t, strings.ToLower(names.prerequisite), following.PrerequisiteJobNickname, "the following job should have the prerequisite given")
+				})
+			}
 
 			err = testhelpers.CloseDatabase(dbConn)
 			assert.NoError(t, err)

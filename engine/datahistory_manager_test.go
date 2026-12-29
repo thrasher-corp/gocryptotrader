@@ -193,6 +193,37 @@ func TestUpsertJob(t *testing.T) {
 		err := mgr.UpsertJob(job, false)
 		assert.ErrorIs(t, err, common.ErrStartEqualsEnd, "UpsertJob should refuse a conversion job whose dates round to one conversion interval start")
 	})
+
+	for _, tc := range []struct {
+		name         string
+		prerequisite string
+		err          error
+		saved        []int64
+	}{
+		{name: "job without a prerequisite is saved as active", saved: []int64{int64(dataHistoryStatusActive)}},
+		{name: "job is saved as paused when setting its prerequisite fails", prerequisite: "prerequisite", err: errExpectedTestError, saved: []int64{int64(dataHistoryStatusPaused)}},
+		{name: "job which is its own prerequisite is not saved", prerequisite: "testupsertjobprerequisite", err: errJobInvalid},
+		{name: "job which is its own prerequisite with a dotted capital I is not saved", prerequisite: "TestUpsertJobPrerequ\u0130site", err: errJobInvalid},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			mgr, dbJob := createDHM(t)
+			store := &failingRelationshipJobDB{job: dbJob}
+			mgr.jobDB = store
+			err := mgr.UpsertJob(&DataHistoryJob{
+				Nickname:                "TestUpsertJobPrerequisite",
+				Exchange:                testExchange,
+				Asset:                   asset.Spot,
+				Pair:                    currency.NewBTCUSD(),
+				StartDate:               startDate,
+				EndDate:                 endDate,
+				Interval:                kline.OneHour,
+				PrerequisiteJobNickname: tc.prerequisite,
+			}, false)
+			assert.ErrorIs(t, err, tc.err, "UpsertJob should return the expected error")
+			assert.Equal(t, tc.saved, store.saved, "UpsertJob should save the job with the expected status")
+		})
+	}
 }
 
 func TestSetJobStatus(t *testing.T) {
@@ -3745,6 +3776,23 @@ func (failingJobDB) GetByNickName(string) (*datahistoryjob.DataHistoryJob, error
 
 func (failingJobDB) GetJobAndAllResults(string) (*datahistoryjob.DataHistoryJob, error) {
 	return nil, errExpectedTestError
+}
+
+// failingRelationshipJobDB records the status each job is saved with and fails to set relationships
+type failingRelationshipJobDB struct {
+	dataHistoryJobService
+	saved []int64
+}
+
+func (f *failingRelationshipJobDB) Upsert(jobs ...*datahistoryjob.DataHistoryJob) error {
+	for i := range jobs {
+		f.saved = append(f.saved, jobs[i].Status)
+	}
+	return nil
+}
+
+func (*failingRelationshipJobDB) SetRelationshipByNickname(string, string, int64) error {
+	return errExpectedTestError
 }
 
 // missingJobDB finds no job, as the database answers a lookup for a nickname or ID it does not hold

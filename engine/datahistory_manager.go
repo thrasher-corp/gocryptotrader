@@ -1272,6 +1272,9 @@ func (m *DataHistoryManager) UpsertJob(job *DataHistoryJob, insertOnly bool) err
 		return fmt.Errorf("upsert job %w nickname: %s - status: %s ", errNicknameInUse, j.Nickname, j.Status)
 	}
 	if job.PrerequisiteJobNickname != "" {
+		if prerequisite, nickname := strings.ToLower(job.PrerequisiteJobNickname), strings.ToLower(job.Nickname); prerequisite == nickname {
+			return fmt.Errorf("upsert job %s cannot be its own prerequisite: %w", job.Nickname, errJobInvalid)
+		}
 		var p *DataHistoryJob
 		p, err = m.GetByNickname(job.PrerequisiteJobNickname, false)
 		if err != nil {
@@ -1301,6 +1304,10 @@ func (m *DataHistoryManager) UpsertJob(job *DataHistoryJob, insertOnly bool) err
 		return err
 	}
 
+	if job.PrerequisiteJobNickname != "" {
+		// Saved as paused, so that the job doesn't run without its prerequisite if setting the relationship fails
+		job.Status = dataHistoryStatusPaused
+	}
 	dbJob := m.convertJobToDBModel(job)
 	err = m.jobDB.Upsert(dbJob)
 	if err != nil {
@@ -1309,7 +1316,6 @@ func (m *DataHistoryManager) UpsertJob(job *DataHistoryJob, insertOnly bool) err
 	if job.PrerequisiteJobNickname == "" {
 		return nil
 	}
-	job.Status = dataHistoryStatusPaused
 	return m.jobDB.SetRelationshipByNickname(job.PrerequisiteJobNickname, job.Nickname, int64(dataHistoryStatusPaused))
 }
 
