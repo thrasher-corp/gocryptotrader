@@ -1774,7 +1774,7 @@ func TestConvertToNewInterval(t *testing.T) {
 	})
 }
 
-func TestTilesInterval(t *testing.T) {
+func TestCanTileInterval(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name           string
@@ -1799,12 +1799,12 @@ func TestTilesInterval(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			assert.Equal(t, tc.want, tilesInterval(tc.source, tc.target), "tilesInterval should report whether source candles tile target")
+			assert.Equal(t, tc.want, tc.source.CanTileInterval(tc.target), "CanTileInterval should report whether source candles tile target")
 		})
 	}
 }
 
-func TestTilesCalendarInterval(t *testing.T) {
+func TestCanTileCalendarInterval(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		source, target Interval
@@ -1827,7 +1827,7 @@ func TestTilesCalendarInterval(t *testing.T) {
 	} {
 		t.Run(tc.source.Word()+" into "+tc.target.Word(), func(t *testing.T) {
 			t.Parallel()
-			assert.Equal(t, tc.want, tilesCalendarInterval(tc.source, tc.target), "tilesCalendarInterval should report whether the source fits whole in each period")
+			assert.Equal(t, tc.want, tc.source.CanTileCalendarInterval(tc.target), "CanTileCalendarInterval should report whether the source fits whole in each period")
 		})
 	}
 }
@@ -1872,6 +1872,15 @@ func TestMergePeriodCandles(t *testing.T) {
 				{Open: 12, High: 14, Low: 11, Close: 13, Volume: 0.25},
 			},
 			want: Candle{Time: start, Open: 12, High: 14, Low: 11, Close: 13, Volume: 0.25},
+		},
+		{
+			name: "quote volume summed beside the volume",
+			group: []Candle{
+				{},
+				{Open: 10, High: 12, Low: 9, Close: 11, Volume: 1, QuoteVolume: 10.5},
+				{Open: 11, High: 15, Low: 10, Close: 14, Volume: 2, QuoteVolume: 25},
+			},
+			want: Candle{Time: start, Open: 10, High: 15, Low: 9, Close: 14, Volume: 3, QuoteVolume: 35.5},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2118,7 +2127,10 @@ func TestDeployExchangeIntervals(t *testing.T) {
 	if request != OneDay {
 		t.Errorf("received '%v' expected '%v'", request, OneDay)
 	}
+}
 
+func TestExchangeIntervalsConstruct(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name      string
 		supported []Interval
@@ -2131,7 +2143,8 @@ func TestDeployExchangeIntervals(t *testing.T) {
 		{name: "months from four-hour candles", supported: []Interval{OneHour, FourHour}, required: OneMonth, want: FourHour},
 		{name: "half years from days rather than fifteen days", supported: []Interval{OneDay, FifteenDay}, required: SixMonth, want: OneDay},
 		{name: "years from days rather than five days", supported: []Interval{OneDay, FiveDay}, required: OneYear, want: OneDay},
-		{name: "zero interval", supported: []Interval{0}, required: OneHour, wantErr: ErrCannotConstructInterval},
+		{name: "zero interval", supported: []Interval{0}, required: OneHour, wantErr: ErrInvalidInterval},
+		{name: "raw alongside an interval too long to use", supported: []Interval{Raw, OneDay}, required: OneHour, wantErr: ErrInvalidInterval},
 		{name: "zero alongside minutes", supported: []Interval{0, OneMin}, required: FiveMin, want: OneMin},
 		{name: "years from days rather than calendar intervals", supported: []Interval{OneDay, OneMonth, ThreeMonth, SixMonth}, required: OneYear, want: OneDay},
 		{name: "years from calendar intervals alone", supported: []Interval{OneMonth, ThreeMonth, SixMonth, NineMonth}, required: OneYear, wantErr: ErrCannotConstructInterval},
