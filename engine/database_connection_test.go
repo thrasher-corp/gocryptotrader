@@ -90,7 +90,7 @@ func TestStartPostgresCancelledContext(t *testing.T) {
 	var lc net.ListenConfig
 	listener, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
 	require.NoError(t, err, "Listen must not error")
-	t.Cleanup(func() { assert.NoError(t, listener.Close(), "listener Close must not error") })
+	t.Cleanup(func() { assert.NoError(t, listener.Close(), "listener Close should not error") })
 	addrPort, err := netip.ParseAddrPort(listener.Addr().String())
 	require.NoError(t, err, "ParseAddrPort must not error")
 	go func() {

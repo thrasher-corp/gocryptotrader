@@ -207,7 +207,7 @@ func TestSeries(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			cancel()
 			_, err = Series(ctx, testExchanges[0].Name, "BTC", "USDT", 86400, "spot", start, end)
-			require.ErrorIs(t, err, context.Canceled, "Series should give up when the request is cancelled")
+			require.ErrorIs(t, err, context.Canceled, "Series must give up when the request is cancelled")
 			assert.NoError(t, testhelpers.CloseDatabase(dbConn))
 		})
 	}

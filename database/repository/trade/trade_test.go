@@ -194,7 +194,7 @@ func tradeSQLTester(t *testing.T) {
 		firstTime.Add(-time.Hour),
 		firstTime.Add(time.Hour),
 	)
-	require.ErrorIs(t, err, context.Canceled, "GetInRange should give up when the request is cancelled")
+	require.ErrorIs(t, err, context.Canceled, "GetInRange must give up when the request is cancelled")
 
 	v, err := GetInRange(
 		t.Context(),
