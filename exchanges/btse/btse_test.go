@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -546,10 +547,30 @@ func TestCreateOrder(t *testing.T) {
 	testPlacement(t, func(ctx context.Context, ex *Exchange, deviation float64) ([]Order, error) {
 		return ex.CreateOrder(ctx, "Mine-1", deviation, true, 22062.5, "BUY", 1.5, 0.2, 21000, "BTC-USD", "GTC", 10, 21500, "STOP", "PEG")
 	})
+	for i, name := range []string{"deviation", "price", "size", "stealth", "stopPrice", "trailValue", "triggerPrice"} {
+		create := func(t *testing.T, value float64) ([]Order, error) {
+			t.Helper()
+			var values [7]float64
+			values[i] = value
+			ex := newMockSpotExchange(t, map[string]string{`POST order {"` + name + `":-7}`: `[{"orderID":"1"}]`})
+			return ex.CreateOrder(t.Context(), "", values[0], false, values[1], "", values[2], values[3], values[4], "", "", values[5], values[6], "", "")
+		}
+		t.Run(name+" below zero", func(t *testing.T) {
+			t.Parallel()
+			orders, err := create(t, -7)
+			require.NoError(t, err, "CreateOrder must not error")
+			assert.Equal(t, []Order{{OrderID: "1"}}, orders, "BTSE's reply should be returned")
+		})
+		t.Run(name+" that is not a number", func(t *testing.T) {
+			t.Parallel()
+			_, err := create(t, math.NaN())
+			assert.ErrorContains(t, err, "unsupported value", "CreateOrder should return an error without sending the order")
+		})
+	}
 	t.Run("live API", func(t *testing.T) {
 		t.Parallel()
 		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-		_, err := e.CreateOrder(t.Context(), "", 0.0, false, -1, "BUY", 100, 0, 0, spotPair.String(), "GTC", 0.0, 0.0, "LIMIT", "LIMIT")
+		_, err := e.CreateOrder(t.Context(), "", 0.0, false, 1, "BUY", 100, 0, 0, spotPair.String(), "GTC", 0.0, 0.0, "LIMIT", "LIMIT")
 		assert.NoError(t, err, "CreateOrder should not error")
 	})
 }
@@ -562,7 +583,7 @@ func TestIndexOrderPeg(t *testing.T) {
 	t.Run("live API", func(t *testing.T) {
 		t.Parallel()
 		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-		_, err := e.IndexOrderPeg(t.Context(), "", 0.0, false, -1, "BUY", 100, 0, 0, spotPair.String(), "GTC", 0.0, 0.0, "", "LIMIT")
+		_, err := e.IndexOrderPeg(t.Context(), "", 0.0, false, 1, "BUY", 100, 0, 0, spotPair.String(), "GTC", 0.0, 0.0, "", "LIMIT")
 		assert.NoError(t, err, "IndexOrderPeg should not error")
 	})
 }
@@ -596,8 +617,11 @@ func newMockSpotExchange(t *testing.T, replies map[string]string) *Exchange {
 	ex.SkipAuthCheck = true
 	ex.SetCredentials(&accounts.Credentials{Key: "mock-key", Secret: "mock-secret", ClientID: "mock-client"})
 	require.NoError(t, ex.DisableRateLimiter(), "DisableRateLimiter must not error")
+	// BTSE's spot and futures APIs share a URL by default, so the mock gives futures its own
+	require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestFutures.String(), "https://futures.test"), "SetRunningURL must not error")
 	var sent sync.Map
 	require.NoError(t, ex.SetHTTPClient(standin.Client(func(r *http.Request) (standin.Reply, error) {
+		assert.Equal(t, btseAPIURL, r.URL.Scheme+"://"+r.URL.Host, "a request should go to the spot API")
 		req := strings.TrimPrefix(r.URL.RequestURI(), "/spot/api/v3.2/user/")
 		if r.Method != http.MethodGet {
 			req = r.Method + " " + strings.TrimPrefix(r.URL.RequestURI(), "/spot/api/v3.2/")
@@ -1043,32 +1067,44 @@ func TestSubmitOrder(t *testing.T) {
 		assert.Equal(t, "4242", response.ClientOrderID, "response should retain the client order ID")
 		assert.Equal(t, "account", submission.ClientID, "submission should retain its account identifier")
 	})
+
+	limit := order.Submit{Exchange: e.Name, Pair: currency.NewBTCUSD(), AssetType: asset.Spot, Side: order.Sell, Type: order.Limit, Price: 100, Amount: 1}
+	t.Run("trigger price below zero", func(t *testing.T) {
+		t.Parallel()
+		ex := newMockSpotExchange(t, map[string]string{
+			`POST order {"price":100,"side":"SELL","size":1,"symbol":"BTC-USD","time_in_force":"GTC","triggerPrice":-7,"type":"LIMIT"}`: `[{"orderID":"1"}]`,
+		})
+		submission := limit
+		submission.TriggerPrice = -7
+		response, err := ex.SubmitOrder(t.Context(), &submission)
+		require.NoError(t, err, "SubmitOrder must send the trigger price for BTSE to refuse")
+		assert.Equal(t, "1", response.OrderID, "OrderID should be BTSE's")
+	})
+	t.Run("price that is not a number", func(t *testing.T) {
+		t.Parallel()
+		submission := limit
+		submission.Price = math.NaN()
+		_, err := newMockSpotExchange(t, nil).SubmitOrder(t.Context(), &submission)
+		assert.ErrorContains(t, err, "unsupported value", "SubmitOrder should return an error without sending the order")
+	})
 	t.Run("order that times out", func(t *testing.T) {
 		t.Parallel()
 		ex := newMockSpotExchange(t, nil)
 		require.NoError(t, ex.SetHTTPClient(standin.Client(standin.TimeoutOnce(t))), "SetHTTPClient must not error")
-		_, err := ex.SubmitOrder(t.Context(), &order.Submit{Exchange: ex.Name, Pair: currency.NewBTCUSD(), AssetType: asset.Spot, Side: order.Sell, Type: order.Limit, Price: 100, Amount: 1})
+		submission := limit
+		_, err := ex.SubmitOrder(t.Context(), &submission)
 		assert.ErrorIs(t, err, context.DeadlineExceeded, "SubmitOrder should return the timeout")
 	})
 
-	sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-
-	orderSubmission := &order.Submit{
-		Exchange: e.Name,
-		Pair: currency.Pair{
-			Base:  currency.BTC,
-			Quote: currency.USD,
-		},
-		Side:      order.Buy,
-		Type:      order.Limit,
-		Price:     -100000000,
-		Amount:    1,
-		ClientID:  "",
-		AssetType: asset.Spot,
-	}
-	response, err := e.SubmitOrder(t.Context(), orderSubmission)
-	assert.NoError(t, err, "SubmitOrder should not error")
-	assert.Equal(t, order.New, response.Status, "Response Status should be New")
+	t.Run("live API", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
+		submission := limit
+		submission.Side, submission.Price = order.Buy, 1
+		response, err := e.SubmitOrder(t.Context(), &submission)
+		require.NoError(t, err, "SubmitOrder must not error")
+		assert.Equal(t, order.New, response.Status, "Status should be New")
+	})
 }
 
 func TestCancelAllAfter(t *testing.T) {

@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -891,27 +892,17 @@ func TestSubmitOrder(t *testing.T) {
 		assert.ErrorIs(t, err, context.DeadlineExceeded, "SubmitOrder should return the timeout")
 	})
 
-	sharedtestvalues.SkipTestIfCannotManipulateOrders(t, e, canManipulateRealOrders)
-
-	orderSubmission := &order.Submit{
-		Exchange: e.Name,
-		Pair: currency.Pair{
-			Base:  currency.BTC,
-			Quote: currency.USD,
-		},
-		Side:          order.Buy,
-		Type:          order.Limit,
-		Price:         1,
-		Amount:        1,
-		ClientOrderID: "123",
-		AssetType:     asset.Spot,
-	}
-	response, err := e.SubmitOrder(t.Context(), orderSubmission)
-	if sharedtestvalues.AreAPICredentialsSet(e) && (err != nil || response.Status != order.New) {
-		t.Errorf("Order failed to be placed: %v", err)
-	} else if !sharedtestvalues.AreAPICredentialsSet(e) && err == nil {
-		t.Error("Expecting an error when no keys are set")
-	}
+	t.Run("live API", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipTestIfCannotManipulateOrders(t, e, canManipulateRealOrders)
+		response, err := e.SubmitOrder(t.Context(), &order.Submit{Exchange: e.Name, Pair: currency.NewBTCUSDT(), AssetType: asset.Spot, Side: order.Buy, Type: order.Limit, Price: 1, Amount: 1, ClientOrderID: "123"})
+		if !sharedtestvalues.AreAPICredentialsSet(e) {
+			assert.ErrorIs(t, err, exchange.ErrAuthenticationSupportNotEnabled, "SubmitOrder should not send an order without API keys")
+			return
+		}
+		require.NoError(t, err, "SubmitOrder must not error")
+		assert.Equal(t, order.New, response.Status, "Status should be New")
+	})
 }
 
 func TestCancelExchangeOrder(t *testing.T) {
@@ -1497,16 +1488,24 @@ func TestWebsocketReplyStatus(t *testing.T) {
 			name    string
 			members string
 			err     error
+			restOff bool
 		}{
 			{name: "no status", members: `"reply":"order_accepted","side":"BUY"`, err: errStatusMissing},
 			{name: "empty status", members: `"reply":"order_accepted","side":"BUY","status":[]`, err: errStatusMissing},
 			{name: "refused", members: `"reply":"order_accepted","side":"BUY","status":["INVALID_ORDER_ID"]`, err: errStatusNotOK},
 			{name: "accepted", members: tc.accepted},
+			{name: "accepted with REST authentication off", members: tc.accepted, restOff: true},
 		} {
 			t.Run(tc.name+" "+reply.name, func(t *testing.T) {
 				t.Parallel()
-				ex := newMockWebsocketExchange(t, func(string) string { return reply.members })
+				var sent atomic.Bool
+				ex := newMockWebsocketExchange(t, func(string) string {
+					sent.Store(true)
+					return reply.members
+				})
+				ex.API.AuthenticatedSupport = !reply.restOff // Websocket requests should not need REST authentication
 				assert.ErrorIs(t, tc.call(t.Context(), ex), reply.err, "the reply's status should be checked")
+				assert.True(t, sent.Load(), "the request should be sent")
 			})
 		}
 	}
