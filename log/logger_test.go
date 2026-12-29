@@ -140,8 +140,7 @@ func TestGetLogPath(t *testing.T) {
 }
 
 func TestSetFileLoggingState(t *testing.T) {
-	t.Parallel()
-
+	// Not parallel, as TestGetWriters sets the same state
 	SetFileLoggingState(true)
 	if !getFileLoggingState() {
 		t.Fatal("unexpected value")
