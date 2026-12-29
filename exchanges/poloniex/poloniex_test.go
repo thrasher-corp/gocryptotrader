@@ -2651,6 +2651,18 @@ func TestWsFuturesHandleData(t *testing.T) {
 				asks:   orderbook.Levels{{Price: 103, Amount: 1}, {Price: 104, Amount: 2}, {Price: 104.5, Amount: 9}, {Price: 105, Amount: 3}},
 				bids:   orderbook.Levels{{Price: 102, Amount: 4}, {Price: 101, Amount: 5}, {Price: 100.5, Amount: 9}, {Price: 100, Amount: 6}},
 			},
+			{
+				name:   "one bid replaces another",
+				update: `"asks":[],"bids":[["102","0"],["99.5","9"]]`,
+				asks:   orderbook.Levels{{Price: 103, Amount: 1}, {Price: 104, Amount: 2}, {Price: 105, Amount: 3}},
+				bids:   orderbook.Levels{{Price: 101, Amount: 5}, {Price: 100, Amount: 6}, {Price: 99.5, Amount: 9}},
+			},
+			{
+				name:   "one ask replaces another",
+				update: `"asks":[["103.5","9"],["105","0"]],"bids":[]`,
+				asks:   orderbook.Levels{{Price: 103, Amount: 1}, {Price: 103.5, Amount: 9}, {Price: 104, Amount: 2}},
+				bids:   orderbook.Levels{{Price: 102, Amount: 4}, {Price: 101, Amount: 5}, {Price: 100, Amount: 6}},
+			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
