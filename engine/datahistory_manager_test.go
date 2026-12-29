@@ -199,9 +199,10 @@ func TestUpsertJob(t *testing.T) {
 		prerequisite string
 		err          error
 		saved        []int64
+		related      []any
 	}{
 		{name: "job without a prerequisite is saved as active", saved: []int64{int64(dataHistoryStatusActive)}},
-		{name: "job is saved as paused when setting its prerequisite fails", prerequisite: "prerequisite", err: errExpectedTestError, saved: []int64{int64(dataHistoryStatusPaused)}},
+		{name: "job is saved as paused when setting its prerequisite fails", prerequisite: "prerequisite", err: errExpectedTestError, saved: []int64{int64(dataHistoryStatusPaused)}, related: []any{"prerequisite", "TestUpsertJobPrerequisite", int64(dataHistoryStatusPaused)}},
 		{name: "job which is its own prerequisite is not saved", prerequisite: "testupsertjobprerequisite", err: errJobInvalid},
 		{name: "job which is its own prerequisite with a dotted capital I is not saved", prerequisite: "TestUpsertJobPrerequ\u0130site", err: errJobInvalid},
 	} {
@@ -221,7 +222,11 @@ func TestUpsertJob(t *testing.T) {
 				PrerequisiteJobNickname: tc.prerequisite,
 			}, false)
 			assert.ErrorIs(t, err, tc.err, "UpsertJob should return the expected error")
+			if tc.related != nil {
+				assert.ErrorContains(t, err, "job TestUpsertJobPrerequisite saved as paused, error setting prerequisite "+tc.prerequisite, "UpsertJob should say what was saved and what failed")
+			}
 			assert.Equal(t, tc.saved, store.saved, "UpsertJob should save the job with the expected status")
+			assert.Equal(t, tc.related, store.related, "UpsertJob should request the expected relationship")
 		})
 	}
 }
@@ -3778,10 +3783,11 @@ func (failingJobDB) GetJobAndAllResults(string) (*datahistoryjob.DataHistoryJob,
 	return nil, errExpectedTestError
 }
 
-// failingRelationshipJobDB records the status each job is saved with and fails to set relationships
+// failingRelationshipJobDB records the status each job is saved with and what it's asked to relate, and fails to set relationships
 type failingRelationshipJobDB struct {
 	dataHistoryJobService
-	saved []int64
+	saved   []int64
+	related []any
 }
 
 func (f *failingRelationshipJobDB) Upsert(jobs ...*datahistoryjob.DataHistoryJob) error {
@@ -3791,7 +3797,8 @@ func (f *failingRelationshipJobDB) Upsert(jobs ...*datahistoryjob.DataHistoryJob
 	return nil
 }
 
-func (*failingRelationshipJobDB) SetRelationshipByNickname(string, string, int64) error {
+func (f *failingRelationshipJobDB) SetRelationshipByNickname(prerequisite, following string, status int64) error {
+	f.related = append(f.related, prerequisite, following, status)
 	return errExpectedTestError
 }
 

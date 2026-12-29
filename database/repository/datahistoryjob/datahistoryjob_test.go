@@ -215,8 +215,11 @@ func TestDataHistoryJob(t *testing.T) {
 			err = db.SetRelationshipByNickname(results[2].Nickname, results[2].Nickname, 0)
 			assert.ErrorIs(t, err, errCannotSetSamePrerequisite)
 
-			err = db.SetRelationshipByNickname("TestDataH\u0130storyJob5", "testdatahistoryjob5", 0)
-			assert.ErrorIs(t, err, errCannotSetSamePrerequisite, "SetRelationshipByNickname should refuse nicknames which are the same in lower case")
+			// The database connection closes below, so this runs serially
+			t.Run("same nickname with a dotted capital I", func(t *testing.T) {
+				err := db.SetRelationshipByNickname("TestDataH\u0130storyJob5", "testdatahistoryjob5", 0)
+				assert.ErrorIs(t, err, errCannotSetSamePrerequisite, "SetRelationshipByNickname should refuse nicknames which are the same in lower case")
+			})
 
 			err = db.SetRelationshipByNickname(results[3].Nickname, results[2].Nickname, 0)
 			assert.NoError(t, err)

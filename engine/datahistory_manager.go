@@ -1316,7 +1316,11 @@ func (m *DataHistoryManager) UpsertJob(job *DataHistoryJob, insertOnly bool) err
 	if job.PrerequisiteJobNickname == "" {
 		return nil
 	}
-	return m.jobDB.SetRelationshipByNickname(job.PrerequisiteJobNickname, job.Nickname, int64(dataHistoryStatusPaused))
+	err = m.jobDB.SetRelationshipByNickname(job.PrerequisiteJobNickname, job.Nickname, int64(dataHistoryStatusPaused))
+	if err != nil {
+		return fmt.Errorf("job %s saved as paused, error setting prerequisite %s: %w", job.Nickname, job.PrerequisiteJobNickname, err)
+	}
+	return nil
 }
 
 func (m *DataHistoryManager) validateJob(job *DataHistoryJob) error {
