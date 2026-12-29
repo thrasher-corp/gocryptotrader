@@ -38,6 +38,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/internal/testing/standin"
 	mockws "github.com/thrasher-corp/gocryptotrader/internal/testing/websocket"
 	"github.com/thrasher-corp/gocryptotrader/portfolio/withdraw"
+	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
 var (
@@ -124,10 +125,11 @@ func TestSeedInstruments(t *testing.T) {
 	})
 }
 
-// TestFetchTradablePairs is not parallel, as each mocked websocket connection writes to Coinut's shared channels map
 func TestFetchTradablePairs(t *testing.T) {
+	t.Parallel()
 	for _, transport := range mockTransports {
 		t.Run("markets without an instrument over "+transport.name, func(t *testing.T) {
+			t.Parallel()
 			ex := transport.newExchange(t, func(string) string { return listWithEmptyMarkets })
 			pairs, err := ex.FetchTradablePairs(t.Context(), asset.Spot)
 			require.NoError(t, err, "FetchTradablePairs must not error")
@@ -141,12 +143,14 @@ func TestFetchTradablePairs(t *testing.T) {
 		{name: "name that is not a currency", reply: `"reply":"inst_list","status":["OK"],"SPOT":{"LTCBTC":[{"base":"L TC","inst_id":1,"decimal_places":5,"quote":"BTC"}]}`, err: "[L TC]"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			_, err := newMockRESTExchange(t, func(string) string { return tc.reply }).FetchTradablePairs(t.Context(), asset.Spot)
 			assert.ErrorContains(t, err, tc.err, "FetchTradablePairs should return the cause")
 		})
 	}
 
 	t.Run("live API", func(t *testing.T) {
+		t.Parallel()
 		pairs, err := e.FetchTradablePairs(t.Context(), asset.Spot)
 		require.NoError(t, err, "FetchTradablePairs must not error")
 		assert.NotEmpty(t, pairs, "Coinut's markets should be returned")
@@ -382,6 +386,7 @@ func TestGetActiveOrders(t *testing.T) {
 }
 
 func TestGetOrderHistory(t *testing.T) {
+	t.Parallel()
 	const (
 		emptyTradeHistoryResponse = `{"status":["OK"],"total_number":0,"trades":[]}`
 		validTradeHistoryResponse = `{"status":["OK"],"total_number":1,"trades":[{"commission":{"currency":"USD","amount":"0.1"},"fill_price":"10","fill_qty":"2","order":{"order_id":42,"open_qty":"0","price":"10","qty":"2","inst_id":123,"timestamp":1700000000,"order_price":"10","side":"BUY"}}]}`
@@ -497,6 +502,7 @@ func TestGetOrderHistory(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			var (
 				requestMutex sync.Mutex
 				requests     []map[string]any
@@ -610,18 +616,24 @@ func TestGetOrderHistory(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			var (
 				requestMutex sync.Mutex
 				requests     []WsTradeHistoryRequest
 			)
-			server := httptest.NewTestServer(t, mockws.CurryWsMockUpgrader(t, func(_ testing.TB, payload []byte, conn *gws.Conn) error {
-				var request WsTradeHistoryRequest
-				if err := json.Unmarshal(payload, &request); err != nil {
+			ex := newMockRESTExchange(t, refuseRequests(t))
+			connectMockWebsocket(t, ex, func(_ testing.TB, payload []byte, conn *gws.Conn) error {
+				var req WsTradeHistoryRequest
+				if err := json.Unmarshal(payload, &req); err != nil {
 					return err
 				}
 				requestMutex.Lock()
-				requests = append(requests, request)
+				requests = append(requests, req)
+				received := len(requests)
 				requestMutex.Unlock()
+				if received > len(tc.wantStarts) {
+					return fmt.Errorf("unexpected request for the page from %d", req.Start)
+				}
 
 				status := []string{"OK"}
 				trades := make([]map[string]any, 0, 1)
@@ -629,7 +641,7 @@ func TestGetOrderHistory(t *testing.T) {
 				instrumentID := int64(123)
 				side := "BUY"
 				if tc.mode == "second page error" {
-					if request.Start == 100 {
+					if req.Start == 100 {
 						status = []string{"ERROR"}
 						tradeCount = 0
 					} else {
@@ -657,7 +669,7 @@ func TestGetOrderHistory(t *testing.T) {
 					})
 				}
 				response, err := json.Marshal(map[string]any{
-					"nonce":        request.Nonce,
+					"nonce":        req.Nonce,
 					"reply":        "trade_history",
 					"status":       status,
 					"total_number": len(trades),
@@ -667,28 +679,10 @@ func TestGetOrderHistory(t *testing.T) {
 					return err
 				}
 				return conn.WriteMessage(gws.TextMessage, response)
-			}))
-			server.Start()
-
-			ex := new(Exchange)
-			require.NoError(t, testexch.Setup(ex), "GetOrderHistory exchange setup must not error")
+			})
 			for instrument, id := range tc.instruments {
 				ex.instrumentMap.Seed(instrument, id)
 			}
-			ex.API.AuthenticatedWebsocketSupport = false
-			ex.Features.Subscriptions = nil
-			require.NoError(t, ex.Websocket.SetAllConnectionURLs("ws"+strings.TrimPrefix(server.URL, "http")), "GetOrderHistory websocket URL setup must not error")
-			ex.Websocket.SetSubscriptionsNotRequired()
-			t.Cleanup(func() {
-				if err := ex.Websocket.Disable(); err != nil {
-					assert.ErrorIs(t, err, websocket.ErrAlreadyDisabled, "GetOrderHistory websocket should disable")
-				}
-				if err := ex.Websocket.Shutdown(); err != nil {
-					assert.ErrorIs(t, err, websocket.ErrNotConnected, "GetOrderHistory websocket should shut down")
-				}
-			})
-			require.NoError(t, ex.Websocket.Enable(t.Context()), "GetOrderHistory websocket connection must not error")
-			ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
 
 			orders, err := ex.GetOrderHistory(t.Context(), &order.MultiOrderRequest{
 				Pairs:     currency.Pairs{currency.NewBTCUSD()},
@@ -741,30 +735,18 @@ func TestSubmitOrder(t *testing.T) {
 	}
 
 	for _, tc := range []struct {
-		name, body string
-		wantErr    error
+		name, reply string
+		wantErr     error
 	}{
-		{name: "accepted", body: `{"status":["OK"],"reply":"order_accepted","order_id":123}`},
-		{name: "rejected", body: `{"status":["OK"],"reply":"order_rejected","reasons":["invalid-order"]}`, wantErr: request.ErrAuthRequestFailed},
+		{name: "accepted", reply: `"status":["OK"],"reply":"order_accepted","order_id":123`},
+		{name: "rejected", reply: `"status":["OK"],"reply":"order_rejected","reasons":["invalid-order"]`, wantErr: request.ErrAuthRequestFailed},
 	} {
 		t.Run("client order identifier on the wire "+tc.name, func(t *testing.T) {
 			t.Parallel()
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				var payload map[string]any
-				if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&payload), "order payload should decode") {
-					return
-				}
-				assert.Equal(t, 4242.0, payload["client_ord_id"], "dedicated client order ID should reach the exchange")
-				_, err := w.Write([]byte(tc.body))
-				assert.NoError(t, err, "mock response should write")
-			}))
-			t.Cleanup(server.Close)
-			h := new(Exchange)
-			require.NoError(t, testexch.Setup(h), "exchange must initialise")
-			h.SkipAuthCheck = true
-			h.SetCredentials(&accounts.Credentials{Key: "key", Secret: "c2VjcmV0", ClientID: "account"})
-			require.NoError(t, h.SetHTTPClient(server.Client()), "mock HTTP client must install")
-			require.NoError(t, h.API.Endpoints.SetRunningURL(exchange.RestSpot.String(), server.URL), "mock endpoint must install")
+			h := newMockRESTExchange(t, func(request string) string {
+				assert.JSONEq(t, `{"client_ord_id":4242,"inst_id":1,"price":"100","qty":"1","request":"new_order","side":"BUY"}`, request, "dedicated client order ID should reach the exchange")
+				return tc.reply
+			})
 			h.instrumentMap.Seed("BTCUSD", 1)
 			submission := &order.Submit{Exchange: h.Name, Pair: currency.NewBTCUSD(), AssetType: asset.Spot, Side: order.Buy, Type: order.Limit, Price: 100, Amount: 1, ClientID: "account", ClientOrderID: "4242"}
 			response, err := h.SubmitOrder(t.Context(), submission)
@@ -789,40 +771,12 @@ func TestSubmitOrder(t *testing.T) {
 	} {
 		t.Run("client order identifier over the websocket "+tc.name, func(t *testing.T) {
 			t.Parallel()
-			// WebSockets start with an HTTP upgrade; the handler below inspects the order frame.
-			server := httptest.NewTestServer(t, mockws.CurryWsMockUpgrader(t, func(_ testing.TB, payload []byte, conn *gws.Conn) error {
-				var req WsSubmitOrderRequest
-				if err := json.Unmarshal(payload, &req); err != nil {
-					return err
-				}
-				if req.Request != "new_order" {
-					return nil
-				}
-				assert.Equal(t, int64(tc.clientOrderID), req.OrderID, "dedicated client order ID should reach Coinut over the websocket")
-				return conn.WriteMessage(gws.TextMessage, []byte(`{"nonce":`+strconv.FormatInt(req.Nonce, 10)+`,"reply":"order_accepted","status":["OK"],"order_id":42,"inst_id":7,"side":"BUY","qty":"2","price":"100","open_qty":"2"}`))
-			}))
-			server.Start()
-			h := new(Exchange)
-			require.NoError(t, testexch.Setup(h), "exchange must initialise")
-			h.instrumentMap.Seed("LTCUSDT", 7)
-			h.API.AuthenticatedWebsocketSupport = false
-			h.Features.Subscriptions = nil
-			require.NoError(t, h.Websocket.SetAllConnectionURLs("ws"+strings.TrimPrefix(server.URL, "http")), "mock websocket URL must install")
-			h.Websocket.SetSubscriptionsNotRequired()
-			t.Cleanup(func() {
-				if err := h.Websocket.Disable(); err != nil {
-					assert.ErrorIs(t, err, websocket.ErrAlreadyDisabled, "mock websocket should disable")
-				}
-				if err := h.Websocket.Shutdown(); err != nil {
-					assert.ErrorIs(t, err, websocket.ErrNotConnected, "mock websocket should shut down")
-				}
+			h := newMockWebsocketExchange(t, func(request string) string {
+				assert.JSONEq(t, fmt.Sprintf(`{"client_ord_id":%d,"inst_id":7,"price":"100","qty":"2","request":"new_order","side":"BUY"}`, tc.clientOrderID), request, "dedicated client order ID should reach Coinut over the websocket")
+				return `"reply":"order_accepted","status":["OK"],"order_id":42,"inst_id":7,"side":"BUY","qty":"2","order_price":"100","open_qty":"2"`
 			})
-			require.NoError(t, h.Websocket.Enable(t.Context()), "mock websocket must connect")
-			h.Websocket.SetCanUseAuthenticatedEndpoints(true)
-			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-			defer cancel()
 			submission := &order.Submit{Exchange: h.Name, Pair: currency.NewPair(currency.LTC, currency.USDT), AssetType: asset.Spot, Side: order.Buy, Type: order.Limit, Price: 100, Amount: 2, ClientID: "account", ClientOrderID: strconv.FormatUint(uint64(tc.clientOrderID), 10)}
-			response, err := h.SubmitOrder(ctx, submission)
+			response, err := h.SubmitOrder(t.Context(), submission)
 			require.NoError(t, err, "websocket order must accept the dedicated client order ID")
 			assert.Equal(t, "42", response.OrderID, "websocket order ID should be returned")
 			assert.Equal(t, submission.ClientOrderID, response.ClientOrderID, "response should retain the client order ID")
@@ -835,6 +789,7 @@ func TestSubmitOrder(t *testing.T) {
 	marketWithPrice.Type, marketWithPrice.TimeInForce = order.Market, order.ImmediateOrCancel
 	market := marketWithPrice
 	market.Price = 0
+	const accepted = `"reply":"order_accepted","status":["OK"],"order_id":9007199254740993,"open_qty":"0.02000000","inst_id":7,"qty":"0.02000000","client_ord_id":16777215,"order_price":"748.12345678","side":"BUY","trans_id":127303`
 	fill := func(openQuantity, side string) string {
 		return `"reply":"order_filled","status":["OK"],"commission":{"amount":"0.00799000","currency":"USDT"},"fill_price":"799.00000000","fill_qty":"0.01000000","order":{"client_ord_id":16777215,"inst_id":7,"open_qty":"` + openQuantity + `","order_id":9007199254740993,"price":"748.12345678","qty":"0.02000000","side":"` + side + `","timestamp":1482903034617491},"timestamp":1482903034617491,"trans_id":20859252`
 	}
@@ -846,7 +801,7 @@ func TestSubmitOrder(t *testing.T) {
 			sent, reply string
 			status      order.Status
 		}{
-			{name: "accepted limit buy", submission: limit, side: order.Buy, sent: `"price":"748.12345678","side":"BUY"`, reply: `"reply":"order_accepted","status":["OK"],"order_id":9007199254740993,"open_qty":"0.02000000","inst_id":7,"qty":"0.02000000","client_ord_id":16777215,"order_price":"748.12345678","side":"BUY","trans_id":127303`, status: order.New},
+			{name: "accepted limit buy", submission: limit, side: order.Buy, sent: `"price":"748.12345678","side":"BUY"`, reply: accepted, status: order.New},
 			{name: "filled limit sell", submission: limit, side: order.Sell, sent: `"price":"748.12345678","side":"SELL"`, reply: fill("0.00000000", "SELL"), status: order.Filled},
 			{name: "partly filled limit sell", submission: limit, side: order.Sell, sent: `"price":"748.12345678","side":"SELL"`, reply: fill("0.00000001", "SELL"), status: order.PartiallyFilled},
 			{name: "limit bid", submission: limit, side: order.Bid, sent: `"price":"748.12345678","side":"BUY"`, reply: fill("0.00000001", "BUY"), status: order.PartiallyFilled},
@@ -857,6 +812,7 @@ func TestSubmitOrder(t *testing.T) {
 			{name: "market sell with a price", submission: marketWithPrice, side: order.Sell, sent: `"side":"SELL"`, reply: fill("0.00000000", "SELL"), status: order.Filled},
 		} {
 			t.Run(tc.name+" over "+transport.name, func(t *testing.T) {
+				t.Parallel()
 				ex := transport.newExchange(t, func(request string) string {
 					assert.JSONEq(t, `{"client_ord_id":16777215,"inst_id":7,"qty":"0.02","request":"new_order",`+tc.sent+`}`, request, "the order should be sent by its instrument's ID, with a price only when it is a limit order")
 					return tc.reply
@@ -884,33 +840,55 @@ func TestSubmitOrder(t *testing.T) {
 			{name: "market order good till cancelled", pair: limit.Pair, side: order.Buy, orderType: order.Market, err: order.ErrUnsupportedTimeInForce},
 		} {
 			t.Run(tc.name+" over "+transport.name, func(t *testing.T) {
+				t.Parallel()
 				refused := limit
 				refused.Pair, refused.Side, refused.Type = tc.pair, tc.side, tc.orderType
 				_, err := transport.newExchange(t, refuseRequests(t)).SubmitOrder(t.Context(), &refused)
 				assert.ErrorIs(t, err, tc.err, "SubmitOrder should refuse the order before it sends anything")
 			})
 		}
-		t.Run("rejected order over "+transport.name, func(t *testing.T) {
-			_, err := transport.newExchange(t, func(string) string {
-				return `"reply":"order_rejected","status":["OK"],"order_id":7171,"open_qty":"0.02000000","price":"748.12345678","inst_id":7,"reasons":["NOT_ENOUGH_BALANCE"],"client_ord_id":16777215,"timestamp":1482080535098689,"qty":"0.02000000","side":"SELL","trans_id":3282993`
-			}).SubmitOrder(t.Context(), &limit)
-			assert.ErrorContains(t, err, "NOT_ENOUGH_BALANCE", "SubmitOrder should give Coinut's reason")
-		})
-		for name, reply := range map[string]string{
-			"acceptance without an ID": `"reply":"order_accepted","status":["OK"],"inst_id":7,"client_ord_id":16777215`,
-			"fill without an ID":       `"reply":"order_filled","status":["OK"],"order":{"inst_id":7,"client_ord_id":16777215,"side":"SELL"}`,
+		for _, tc := range []struct {
+			name, reply, reason string
+			err                 error
+		}{
+			{name: "refused order", reply: `"reply":"new_order","status":["AUTH_NEEDED"]`, reason: "AUTH_NEEDED", err: errStatusNotOK},
+			{name: "rejected order", reply: `"reply":"order_rejected","status":["OK"],"order_id":7171,"open_qty":"0.02000000","price":"748.12345678","inst_id":7,"reasons":["NOT_ENOUGH_BALANCE"],"client_ord_id":16777215,"timestamp":1482080535098689,"qty":"0.02000000","side":"SELL","trans_id":3282993`, reason: "NOT_ENOUGH_BALANCE", err: request.ErrAuthRequestFailed},
+			{name: "acceptance without a status", reply: `"reply":"order_accepted","order_id":331`, err: errStatusMissing},
+			{name: "acceptance without an ID", reply: `"reply":"order_accepted","status":["OK"],"inst_id":7,"client_ord_id":16777215,"trans_id":127303`, err: order.ErrOrderIDNotSet},
+			{name: "fill without an ID", reply: `"reply":"order_filled","status":["OK"],"order_id":331,"order":{"inst_id":7,"client_ord_id":16777215,"side":"SELL"},"trans_id":20859252`, err: order.ErrOrderIDNotSet},
+			{name: "reply that is not known", reply: `"reply":"order_queued","status":["OK"],"order_id":9007199254740993`, err: order.ErrOrderIDNotSet},
 		} {
-			t.Run(name+" over "+transport.name, func(t *testing.T) {
-				_, err := transport.newExchange(t, func(string) string { return reply }).SubmitOrder(t.Context(), &limit)
-				assert.ErrorIs(t, err, order.ErrOrderIDNotSet, "SubmitOrder should error when Coinut does not say which order it placed")
+			t.Run(tc.name+" over "+transport.name, func(t *testing.T) {
+				t.Parallel()
+				response, err := transport.newExchange(t, func(string) string { return tc.reply }).SubmitOrder(t.Context(), &limit)
+				assert.ErrorIs(t, err, tc.err, "SubmitOrder should return the expected error")
+				assert.ErrorContains(t, err, tc.reason, "SubmitOrder should give Coinut's reason")
+				assert.Nil(t, response, "SubmitOrder should not return an order")
+			})
+		}
+		for name, reply := range map[string]string{"accepted": accepted, "filled": fill("0.00000000", "BUY")} {
+			t.Run(name+" order for a pair that is not enabled over "+transport.name, func(t *testing.T) {
+				t.Parallel()
+				ex := transport.newExchange(t, func(string) string { return strings.Replace(reply, `"inst_id":7`, `"inst_id":8`, 1) })
+				ex.instrumentMap.Seed("BTCUSDT", 8)
+				submission := limit
+				submission.Pair, submission.Side = currency.NewBTCUSDT(), order.Buy
+				response, err := ex.SubmitOrder(t.Context(), &submission)
+				require.NoError(t, err, "SubmitOrder must not error")
+				assert.Equal(t, "9007199254740993", response.OrderID, "OrderID should be Coinut's")
 			})
 		}
 	}
-	t.Run("reply that is not known", func(t *testing.T) {
+	testWebsocketTimeout(t, func(ctx context.Context, ex *Exchange) error {
+		_, err := ex.SubmitOrder(ctx, &limit)
+		return err
+	})
+	t.Run("timed out over REST", func(t *testing.T) {
 		t.Parallel()
-		ex := newMockRESTExchange(t, func(string) string { return `"reply":"order_queued","status":["OK"],"order_id":9007199254740993` })
+		ex := newMockRESTExchange(t, nil)
+		require.NoError(t, ex.SetHTTPClient(standin.Client(standin.TimeoutOnce(t))), "SetHTTPClient must not error")
 		_, err := ex.SubmitOrder(t.Context(), &limit)
-		assert.ErrorIs(t, err, order.ErrOrderIDNotSet, "SubmitOrder should error when Coinut does not say it placed the order")
+		assert.ErrorIs(t, err, context.DeadlineExceeded, "SubmitOrder should return the timeout")
 	})
 
 	sharedtestvalues.SkipTestIfCannotManipulateOrders(t, e, canManipulateRealOrders)
@@ -936,7 +914,8 @@ func TestSubmitOrder(t *testing.T) {
 	}
 }
 
-func TestCancelExchangeOrder(t *testing.T) { //nolint:tparallel // The websocket cases share Coinut's channels map
+func TestCancelExchangeOrder(t *testing.T) {
+	t.Parallel()
 	pair := currency.NewPairWithDelimiter("LTC", "USDT", "-")
 	const (
 		restRequest      = `{"entries":[{"inst_id":7,"order_id":35}],"request":"cancel_orders"}`
@@ -953,6 +932,7 @@ func TestCancelExchangeOrder(t *testing.T) { //nolint:tparallel // The websocket
 		{name: "refused over websocket", newExchange: newMockWebsocketExchange, request: websocketRequest, reply: `"reply":"cancel_order","order_id":35,"client_ord_id":0,"status":["INVALID_ORDER_ID"]`, err: errStatusNotOK},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			ex := tc.newExchange(t, func(request string) string {
 				assert.JSONEq(t, tc.request, request, "the order should be cancelled by its instrument's ID")
 				return tc.reply
@@ -972,11 +952,15 @@ func TestCancelExchangeOrder(t *testing.T) { //nolint:tparallel // The websocket
 			{name: "unknown pair", cancel: order.Cancel{Pair: currency.NewBTCUSD(), OrderID: "35"}, err: errLookupInstrumentID},
 		} {
 			t.Run(tc.name+" over "+transport.name, func(t *testing.T) {
+				t.Parallel()
 				ex := transport.newExchange(t, refuseRequests(t))
 				assert.ErrorIs(t, ex.CancelOrder(t.Context(), &tc.cancel), tc.err, "CancelOrder should return the expected error")
 			})
 		}
 	}
+	testWebsocketTimeout(t, func(ctx context.Context, ex *Exchange) error {
+		return ex.CancelOrder(ctx, &order.Cancel{OrderID: "35", Pair: pair, AssetType: asset.Spot})
+	})
 
 	t.Run("live API", func(t *testing.T) {
 		t.Parallel()
@@ -1023,7 +1007,8 @@ func TestCancelExistingOrder(t *testing.T) {
 	})
 }
 
-func TestCancelAllExchangeOrders(t *testing.T) { //nolint:tparallel // The websocket cases share Coinut's channels map
+func TestCancelAllExchangeOrders(t *testing.T) {
+	t.Parallel()
 	pair := currency.NewPairWithDelimiter("LTC", "USDT", "-")
 	const (
 		buy35   = `{"order_id":35,"open_qty":"0.01000000","price":"750.58200000","inst_id":7,"client_ord_id":4,"timestamp":1481138766081720,"qty":"0.01000000","side":"BUY"}`
@@ -1094,6 +1079,7 @@ func TestCancelAllExchangeOrders(t *testing.T) { //nolint:tparallel // The webso
 			},
 		} {
 			t.Run(tc.name+" over "+transport.name, func(t *testing.T) {
+				t.Parallel()
 				var mu sync.Mutex
 				var requests []string
 				ex := transport.newExchange(t, func(request string) string {
@@ -1129,6 +1115,7 @@ func TestCancelAllExchangeOrders(t *testing.T) { //nolint:tparallel // The webso
 			{name: "second of three batches refused", refusedBatch: 2, sent: 2, err: errStatusNotOK},
 		} {
 			t.Run(tc.name+" over "+transport.name, func(t *testing.T) {
+				t.Parallel()
 				entries := make([]CancelOrders, 2001)
 				orders := make([]string, len(entries))
 				for i := range entries {
@@ -1187,6 +1174,7 @@ func TestCancelAllExchangeOrders(t *testing.T) { //nolint:tparallel // The webso
 			{name: "unsupported side", cancel: &order.Cancel{Pair: pair, Side: order.ClosePosition}, err: order.ErrSideIsInvalid},
 		} {
 			t.Run(tc.name+" over "+transport.name, func(t *testing.T) {
+				t.Parallel()
 				_, err := transport.newExchange(t, refuseRequests(t)).CancelAllOrders(t.Context(), tc.cancel)
 				assert.ErrorIs(t, err, tc.err, "CancelAllOrders should return the expected error")
 			})
@@ -1232,16 +1220,18 @@ var mockTransports = []struct {
 // listWithEmptyMarkets also has a market with several instruments, as only a market's first is used
 const listWithEmptyMarkets = `"reply":"inst_list","status":["OK"],"SPOT":{"ETHUSDT":[],"LTCBTC":[{"base":"LTC","inst_id":1,"decimal_places":0,"quote":"BTC"}],"LTCUSD":[],"ETHBTC":[{"base":"ETH","inst_id":2,"decimal_places":5,"quote":"BTC"},{"base":"ETH","inst_id":3,"decimal_places":5,"quote":"BTC"},{"base":"XRP","inst_id":4,"decimal_places":5,"quote":"BTC"}]}`
 
-// newMockRESTExchange returns an exchange with credentials, whose REST requests mockReply answers
+// newMockRESTExchange returns an exchange with credentials and LTCUSDT's instrument ID, whose REST requests mockReply answers
 func newMockRESTExchange(t *testing.T, reply func(request string) string) *Exchange {
 	t.Helper()
+	reply = sentOnce(t, reply)
 	ex := new(Exchange)
 	require.NoError(t, testexch.Setup(ex), "Setup must not error")
-	ex.SkipAuthCheck = true
+	ex.API.AuthenticatedSupport = true
 	ex.SetCredentials(&accounts.Credentials{Key: "mock-key", ClientID: "mock-client"})
 	ex.instrumentMap.Seed("LTCUSDT", 7)
 	require.NoError(t, ex.DisableRateLimiter(), "DisableRateLimiter must not error")
 	require.NoError(t, ex.SetHTTPClient(standin.Client(func(r *http.Request) (standin.Reply, error) {
+		assert.Equal(t, coinutAPIURL, r.URL.String(), "a request should go to Coinut's REST API")
 		payload, err := io.ReadAll(r.Body)
 		if err != nil {
 			return standin.Reply{}, err
@@ -1252,40 +1242,76 @@ func newMockRESTExchange(t *testing.T, reply func(request string) string) *Excha
 	return ex
 }
 
-// newMockWebsocketExchange returns an exchange authenticated on a websocket, whose requests mockReply answers. Its tests
-// cannot run in parallel, as each connection writes to Coinut's shared channels map.
+// connectMockWebsocket connects ex to a mock websocket that passes each message to handler, and disconnects it when the test ends
+func connectMockWebsocket(t *testing.T, ex *Exchange, handler mockws.WsMockFunc) {
+	t.Helper()
+	server := httptest.NewTestServer(t, mockws.CurryWsMockUpgrader(t, handler))
+	server.Start()
+	ex.API.AuthenticatedWebsocketSupport = false
+	ex.Features.Subscriptions = nil
+	require.NoError(t, ex.Websocket.SetAllConnectionURLs("ws"+strings.TrimPrefix(server.URL, "http")), "SetAllConnectionURLs must not error")
+	ex.Websocket.SetSubscriptionsNotRequired()
+	t.Cleanup(func() {
+		if err := ex.Websocket.Disable(); err != nil {
+			assert.ErrorIs(t, err, websocket.ErrAlreadyDisabled, "Disable should not error")
+		}
+		// Shutdown waits for every routine the websocket started, so bound it: a stuck reader fails the test instead of hanging it
+		stopped := make(chan error, 1)
+		go func() { stopped <- ex.Websocket.Shutdown() }()
+		select {
+		case err := <-stopped:
+			if err != nil {
+				assert.ErrorIs(t, err, websocket.ErrNotConnected, "Shutdown should not error")
+			}
+		case <-time.After(30 * time.Second):
+			assert.Fail(t, "Shutdown should stop every routine the websocket started")
+		}
+	})
+	require.NoError(t, ex.Websocket.Enable(t.Context()), "Enable must not error")
+	ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+}
+
+// newMockWebsocketExchange returns an exchange like newMockRESTExchange's, connected to a mock websocket whose requests mockReply
+// answers. A REST request fails the test
 func newMockWebsocketExchange(t *testing.T, reply func(request string) string) *Exchange {
 	t.Helper()
-	server := httptest.NewTestServer(t, mockws.CurryWsMockUpgrader(t, func(_ testing.TB, payload []byte, conn *gws.Conn) error {
+	reply = sentOnce(t, reply)
+	ex := newMockRESTExchange(t, refuseRequests(t))
+	connectMockWebsocket(t, ex, func(_ testing.TB, payload []byte, conn *gws.Conn) error {
 		body, err := mockReply(payload, reply)
 		if err != nil {
 			return err
 		}
 		return conn.WriteMessage(gws.TextMessage, []byte(body))
-	}))
-	server.Start()
-	ex := new(Exchange)
-	require.NoError(t, testexch.Setup(ex), "Setup must not error")
-	ex.instrumentMap.Seed("LTCUSDT", 7)
-	ex.API.AuthenticatedWebsocketSupport = false
-	ex.Features.Subscriptions = nil
-	require.NoError(t, ex.Websocket.SetAllConnectionURLs("ws"+strings.TrimPrefix(server.URL, "http")), "SetAllConnectionURLs must not error")
-	ex.Websocket.SetSubscriptionsNotRequired()
-	require.NoError(t, ex.Websocket.SetupNewConnection(&websocket.ConnectionSetup{ResponseMaxLimit: exchange.DefaultWebsocketResponseMaxLimit}), "SetupNewConnection must not error")
-	t.Cleanup(func() {
-		if err := ex.Websocket.Disable(); err != nil {
-			assert.ErrorIs(t, err, websocket.ErrAlreadyDisabled, "Disable should not error")
-		}
-		if err := ex.Websocket.Shutdown(); err != nil {
-			assert.ErrorIs(t, err, websocket.ErrNotConnected, "Shutdown should not error")
-		}
 	})
-	require.NoError(t, ex.Websocket.Enable(t.Context()), "Enable must not error")
-	ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
 	return ex
 }
 
-// mockReply returns a request's nonce with the members reply returns for the request, which it is given without its nonce
+// testWebsocketTimeout checks that send makes one request over the websocket and returns the timeout when Coinut does not
+// answer it. Messages arrive in the order they are sent, so all of send's come before "end"
+func testWebsocketTimeout(t *testing.T, send func(ctx context.Context, ex *Exchange) error) {
+	t.Helper()
+	t.Run("timed out over websocket", func(t *testing.T) {
+		t.Parallel()
+		received := make(chan string, 3)
+		ex := newMockRESTExchange(t, refuseRequests(t))
+		require.NoError(t, ex.Websocket.SetupNewConnection(&websocket.ConnectionSetup{ResponseMaxLimit: 50 * time.Millisecond}), "SetupNewConnection must not error")
+		connectMockWebsocket(t, ex, func(_ testing.TB, payload []byte, _ *gws.Conn) error {
+			received <- string(payload)
+			return nil
+		})
+		require.ErrorIs(t, send(t.Context(), ex), websocket.ErrSignatureTimeout, "the timeout must be returned")
+		require.NoError(t, ex.Websocket.Conn.SendRawMessage(t.Context(), request.Unset, gws.TextMessage, []byte("end")), "SendRawMessage must not error")
+		requests := 0
+		for frame := <-received; frame != "end"; frame = <-received {
+			requests++
+		}
+		assert.Equal(t, 1, requests, "the request should be sent once")
+	})
+}
+
+// mockReply gives reply the request without its nonce, and returns that nonce with the members reply answers with, or a list as
+// reply gives it
 func mockReply(payload []byte, reply func(request string) string) (string, error) {
 	var req struct {
 		Nonce int64 `json:"nonce"`
@@ -1294,7 +1320,23 @@ func mockReply(payload []byte, reply func(request string) string) (string, error
 		return "", err
 	}
 	nonce := `"nonce":` + strconv.FormatInt(req.Nonce, 10)
-	return `{` + nonce + `,` + reply(strings.NewReplacer(`,`+nonce, "", nonce+`,`, "").Replace(string(payload))) + `}`, nil
+	members := reply(strings.NewReplacer(`,`+nonce, "", nonce+`,`, "").Replace(string(payload)))
+	if strings.HasPrefix(members, "[") {
+		return members, nil
+	}
+	return `{` + nonce + `,` + members + `}`, nil
+}
+
+// sentOnce returns reply for an exchange that should send each request once
+func sentOnce(t *testing.T, reply func(request string) string) func(request string) string {
+	t.Helper()
+	var sent sync.Map
+	return func(request string) string {
+		if _, again := sent.LoadOrStore(request, true); !assert.Falsef(t, again, "a request should be sent once: %s", request) {
+			return `"status":["JSON_VALIDATION_FAILED"]`
+		}
+		return reply(request)
+	}
 }
 
 // refuseRequests returns a reply for an exchange that should send nothing
@@ -1346,8 +1388,80 @@ func TestCheckStatus(t *testing.T) {
 	}
 }
 
-// TestWebsocketReplyStatus is not parallel, as each connection writes to Coinut's shared channels map
+func TestParseOrderContainer(t *testing.T) {
+	t.Parallel()
+	ex := new(Exchange)
+	require.NoError(t, testexch.Setup(ex), "Setup must not error")
+	ex.instrumentMap.Seed("LTCUSDT", 7)
+
+	traded := time.UnixMicro(1482903034617491)
+	for _, tc := range []struct {
+		name, reply string
+		exp         order.Detail
+	}{
+		{
+			name:  "accepted",
+			reply: `{"nonce":956475,"status":["OK"],"order_id":1,"open_qty":"0.02","inst_id":7,"qty":"0.03","client_ord_id":1345,"order_price":"750.581","reply":"order_accepted","side":"SELL","trans_id":127303}`,
+			exp:   order.Detail{OrderID: "1", Side: order.Sell, Status: order.Active, Price: 750.581, Amount: 0.03, RemainingAmount: 0.02},
+		},
+		{
+			name:  "accepted in a batch",
+			reply: `{"nonce":621701,"status":["OK"],"order_id":332,"open_qty":"0.02000000","price":"750.32100000","inst_id":7,"client_ord_id":50001346,"timestamp":1482903034617491,"reply":"order_accepted","qty":"0.03000000","side":"BUY","trans_id":15155497}`,
+			exp:   order.Detail{OrderID: "332", Side: order.Buy, Status: order.Active, Price: 750.321, Amount: 0.03, RemainingAmount: 0.02, Date: traded},
+		},
+		{
+			name:  "filled",
+			reply: `{"commission":{"amount":"0.00799000","currency":"USDT"},"fill_price":"799.00000000","fill_qty":"0.01000000","nonce":956475,"order":{"client_ord_id":12345,"inst_id":7,"open_qty":"0.00000000","order_id":721923,"price":"748.12345678","qty":"0.01000000","side":"SELL","timestamp":1482903034617491},"reply":"order_filled","status":["OK"],"timestamp":1482903034617491,"trans_id":20859252}`,
+			exp:   order.Detail{OrderID: "721923", Side: order.Sell, Status: order.Filled, Price: 748.12345678, Amount: 0.01, ExecutedAmount: 0.01, Date: traded, LastUpdated: traded, Trades: []order.TradeHistory{{Exchange: ex.Name, TID: "20859252", Side: order.Sell, Price: 799, Amount: 0.01, Timestamp: traded}}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var reply wsOrderContainer
+			require.NoError(t, json.Unmarshal([]byte(tc.reply), &reply), "Unmarshal must not error")
+			tc.exp.Exchange, tc.exp.AssetType, tc.exp.Pair = ex.Name, asset.Spot, currency.NewPair(currency.LTC, currency.USDT)
+			detail, err := ex.parseOrderContainer(&reply)
+			require.NoError(t, err, "parseOrderContainer must not error")
+			assert.Equal(t, &tc.exp, detail, "the order should have the values Coinut gives for it")
+		})
+	}
+	t.Run("partly filled", func(t *testing.T) {
+		t.Parallel()
+		var reply wsOrderContainer
+		require.NoError(t, json.Unmarshal([]byte(`{"fill_price":"799","fill_qty":"0.25","order":{"inst_id":7,"open_qty":"0.75","order_id":721923,"price":"800","qty":"1","side":"BUY"},"reply":"order_filled","status":["OK"]}`), &reply), "Unmarshal must not error")
+		detail, err := ex.parseOrderContainer(&reply)
+		require.NoError(t, err, "parseOrderContainer must not error")
+		assert.Equal(t, 0.75, detail.RemainingAmount, "the order's own open quantity should remain")
+	})
+
+	for _, tc := range []struct {
+		name  string
+		reply wsOrderContainer
+		err   error
+		text  string
+	}{
+		{name: "no status", reply: wsOrderContainer{Reply: "new_order"}, err: errStatusMissing},
+		{name: "refused", reply: wsOrderContainer{Reply: "new_order", Status: []string{"AUTH_NEEDED"}}, err: errStatusNotOK, text: "AUTH_NEEDED"},
+		{name: "refused with an unknown side", reply: wsOrderContainer{Reply: "order_rejected", Status: []string{"INVALID_SIDE"}, Side: "NEITHER"}, err: errStatusNotOK, text: "INVALID_SIDE"},
+		{name: "rejected with an unknown side", reply: wsOrderContainer{Reply: "order_rejected", Status: []string{"OK"}, Side: "NEITHER", Reasons: []string{"INVALID_PRICE"}}, text: "INVALID_PRICE"},
+		{name: "unknown reply", reply: wsOrderContainer{Reply: "order_queued", Status: []string{"OK"}}, text: "order_queued not recognised"},
+		{name: "unknown side", reply: wsOrderContainer{Reply: "order_accepted", Status: []string{"OK"}, Side: "NEITHER"}, err: order.ErrSideIsInvalid},
+		{name: "unknown instrument", reply: wsOrderContainer{Reply: "order_accepted", Status: []string{"OK"}, Side: "BUY", InstrumentID: 8}, err: currency.ErrPairNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := ex.parseOrderContainer(&tc.reply)
+			require.Error(t, err, "parseOrderContainer must error")
+			if tc.err != nil {
+				assert.ErrorIs(t, err, tc.err, "parseOrderContainer should return the expected error")
+			}
+			assert.ErrorContains(t, err, tc.text, "the error should give the reason")
+		})
+	}
+}
+
 func TestWebsocketReplyStatus(t *testing.T) {
+	t.Parallel()
 	pair := currency.NewPair(currency.LTC, currency.USDT)
 	for _, tc := range []struct {
 		name     string
@@ -1390,6 +1504,7 @@ func TestWebsocketReplyStatus(t *testing.T) {
 			{name: "accepted", members: tc.accepted},
 		} {
 			t.Run(tc.name+" "+reply.name, func(t *testing.T) {
+				t.Parallel()
 				ex := newMockWebsocketExchange(t, func(string) string { return reply.members })
 				assert.ErrorIs(t, tc.call(t.Context(), ex), reply.err, "the reply's status should be checked")
 			})
@@ -1426,6 +1541,29 @@ func TestSendHTTPRequest(t *testing.T) {
 		})
 	}
 
+	t.Run("list", func(t *testing.T) {
+		t.Parallel()
+		ex := newMockRESTExchange(t, func(string) string { return `[{"status":["INVALID_INST"]},{"status":["AUTH_NEEDED"]}]` })
+		var result []GenericResponse
+		require.NoError(t, ex.SendHTTPRequest(t.Context(), exchange.RestSpot, coinutOrders, nil, true, &result), "SendHTTPRequest must not error")
+		assert.Equal(t, []GenericResponse{{Status: []string{"INVALID_INST"}}, {Status: []string{"AUTH_NEEDED"}}}, result, "each entry should keep its own status")
+	})
+	for _, tc := range []struct {
+		name, request string
+		result        any
+	}{
+		{name: "list for a single order", request: coinutOrder, result: new(any)},
+		{name: "list for open orders", request: coinutOrdersOpen, result: new(any)},
+		{name: "list for cancellations", request: coinutOrdersCancel, result: new(any)},
+		{name: "list that does not fit", request: coinutOrders, result: new(GenericResponse)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newMockRESTExchange(t, func(string) string { return `[{"status":["OK"]}]` })
+			assert.Error(t, ex.SendHTTPRequest(t.Context(), exchange.RestSpot, tc.request, nil, true, tc.result), "SendHTTPRequest should error")
+		})
+	}
+
 	t.Run("live API", func(t *testing.T) {
 		t.Parallel()
 		var result Instruments
@@ -1435,15 +1573,68 @@ func TestSendHTTPRequest(t *testing.T) {
 	})
 }
 
-func TestGetAccountInfo(t *testing.T) {
+func TestUpdateAccountBalances(t *testing.T) {
 	t.Parallel()
-	if apiCredentials.Key != "" || apiCredentials.ClientID != "" {
-		_, err := e.UpdateAccountBalances(t.Context(), asset.Spot)
-		require.NoError(t, err, "UpdateAccountBalances must not error")
-	} else {
-		_, err := e.UpdateAccountBalances(t.Context(), asset.Spot)
-		require.Error(t, err, "UpdateAccountBalances must error")
+	exp := map[currency.Code]float64{
+		currency.BCH:  1.5,
+		currency.BTC:  192.46630415,
+		currency.BTG:  2.5,
+		currency.CAD:  3.5,
+		currency.DAI:  4.5,
+		currency.ETC:  800,
+		currency.ETH:  496.99938,
+		currency.LCH:  5.5,
+		currency.LTC:  6000,
+		currency.MYR:  6.5,
+		currency.SGD:  7.5,
+		currency.USD:  8.5,
+		currency.USDT: 9.5,
+		currency.XIDR: 10.5,
+		currency.XMR:  11.5,
+		currency.XSGD: 12.5,
+		currency.ZEC:  13.5,
 	}
+	var reply strings.Builder
+	reply.WriteString(`"status":["OK"],"floating_pl":"0.00000000","initial_margin":"0.00000000","realized_pl":"0.00000000","maintenance_margin":"0.00000000","equity":"192.46630415","reply":"user_balance","trans_id":15159032`)
+	for code, balance := range exp {
+		fmt.Fprintf(&reply, `,%q:"%.8f"`, code, balance)
+	}
+	for _, transport := range mockTransports {
+		t.Run("accepted over "+transport.name, func(t *testing.T) {
+			t.Parallel()
+			ex := transport.newExchange(t, func(request string) string {
+				assert.JSONEq(t, `{"request":"user_balance"}`, request, "the balances should be requested")
+				return reply.String()
+			})
+			subAccts, err := ex.UpdateAccountBalances(t.Context(), asset.Spot)
+			require.NoError(t, err, "UpdateAccountBalances must not error")
+			require.Len(t, subAccts, 1, "Coinut must have one account")
+			assert.Equal(t, asset.Spot, subAccts[0].AssetType, "AssetType should be the one given")
+			got := make(map[currency.Code]float64)
+			for code, balance := range subAccts[0].Balances {
+				assert.Equal(t, code, balance.Currency, "a balance should be in its own currency")
+				got[code] = balance.Total
+			}
+			assert.Equal(t, exp, got, "each currency should have the balance Coinut gives")
+			stored, err := ex.Accounts.CurrencyBalances(nil, asset.Spot)
+			require.NoError(t, err, "CurrencyBalances must not error")
+			assert.Equal(t, 4.5, stored[currency.DAI].Total, "the balances should be stored")
+		})
+		t.Run("refused over "+transport.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := transport.newExchange(t, func(string) string { return `"reply":"user_balance","status":["AUTH_NEEDED"]` }).UpdateAccountBalances(t.Context(), asset.Spot)
+			assert.ErrorIs(t, err, errStatusNotOK, "UpdateAccountBalances should return Coinut's refusal")
+		})
+	}
+	t.Run("live API", func(t *testing.T) {
+		t.Parallel()
+		_, err := e.UpdateAccountBalances(t.Context(), asset.Spot)
+		if sharedtestvalues.AreAPICredentialsSet(e) {
+			assert.NoError(t, err, "UpdateAccountBalances should not error")
+		} else {
+			assert.Error(t, err, "UpdateAccountBalances should error without credentials")
+		}
+	})
 }
 
 func TestModifyOrder(t *testing.T) {
@@ -1515,21 +1706,21 @@ func TestWsAuthGetAccountBalance(t *testing.T) {
 	}
 }
 
-func TestWsAuthSubmitOrder(t *testing.T) {
-	setupWSTestAuth(t)
-	if !canManipulateRealOrders {
-		t.Skip("API keys set, canManipulateRealOrders false, skipping test")
-	}
-	ord := WsSubmitOrderParameters{
-		Amount:   1,
-		Currency: currency.NewPair(currency.LTC, currency.BTC),
-		OrderID:  1,
-		Price:    1,
-		Side:     order.Buy,
-	}
-	if _, err := e.wsSubmitOrder(t.Context(), &ord); err != nil {
-		t.Error(err)
-	}
+func TestWebsocketSubmitOrder(t *testing.T) {
+	t.Parallel()
+	testNewOrderReplies(t, newMockWebsocketExchange, func(ctx context.Context, ex *Exchange) (*NewOrderResponse, error) {
+		return ex.wsSubmitOrder(ctx, &WsSubmitOrderParameters{Currency: currency.NewPair(currency.LTC, currency.USDT), OrderID: 12345, Side: order.Sell, Amount: 0.01, Price: 750.581})
+	})
+
+	t.Run("live API", func(t *testing.T) {
+		t.Parallel()
+		setupWSTestAuth(t)
+		if !canManipulateRealOrders {
+			t.Skip("API keys set, canManipulateRealOrders false, skipping test")
+		}
+		_, err := e.wsSubmitOrder(t.Context(), &WsSubmitOrderParameters{Currency: currency.NewPair(currency.LTC, currency.BTC), OrderID: 1, Side: order.Buy, Amount: 1, Price: 1})
+		assert.NoError(t, err, "wsSubmitOrder should not error")
+	})
 }
 
 func TestWsAuthSubmitOrders(t *testing.T) {
@@ -1827,7 +2018,10 @@ func TestWebsocketHandleData(t *testing.T) {
 
 	t.Run("heartbeat replies do not stall the connection reader", func(t *testing.T) {
 		t.Parallel()
-		server := httptest.NewTestServer(t, mockws.CurryWsMockUpgrader(t, func(_ testing.TB, payload []byte, conn *gws.Conn) error {
+		h := new(Exchange)
+		require.NoError(t, testexch.Setup(h), "exchange must initialise")
+		h.instrumentMap.Seed("LTCUSDT", 7)
+		connectMockWebsocket(t, h, func(_ testing.TB, payload []byte, conn *gws.Conn) error {
 			var req WsSubmitOrderRequest
 			if err := json.Unmarshal(payload, &req); err != nil {
 				return err
@@ -1842,39 +2036,14 @@ func TestWebsocketHandleData(t *testing.T) {
 					return err
 				}
 			}
-			return conn.WriteMessage(gws.TextMessage, []byte(`{"nonce":`+strconv.FormatInt(req.Nonce, 10)+`,"reply":"order_accepted","status":["OK"],"order_id":42,"inst_id":7,"side":"BUY","qty":"2","price":"100","open_qty":"2"}`))
-		}))
-		server.Start()
-		h := new(Exchange)
-		require.NoError(t, testexch.Setup(h), "exchange must initialise")
-		h.instrumentMap.Seed("LTCUSDT", 7)
-		h.API.AuthenticatedWebsocketSupport = false
-		h.Features.Subscriptions = nil
-		require.NoError(t, h.Websocket.SetAllConnectionURLs("ws"+strings.TrimPrefix(server.URL, "http")), "mock websocket URL must install")
-		h.Websocket.SetSubscriptionsNotRequired()
-		t.Cleanup(func() {
-			if err := h.Websocket.Disable(); err != nil {
-				assert.ErrorIs(t, err, websocket.ErrAlreadyDisabled, "mock websocket should disable")
-			}
-			// Shutdown waits for every routine the websocket started, so bound it: a stuck reader fails the test instead of hanging it
-			stopped := make(chan error, 1)
-			go func() { stopped <- h.Websocket.Shutdown() }()
-			select {
-			case err := <-stopped:
-				if err != nil {
-					assert.ErrorIs(t, err, websocket.ErrNotConnected, "mock websocket should shut down")
-				}
-			case <-time.After(30 * time.Second):
-				assert.Fail(t, "Shutdown should stop every routine the websocket started")
-			}
+			return conn.WriteMessage(gws.TextMessage, []byte(`{"nonce":`+strconv.FormatInt(req.Nonce, 10)+`,"reply":"order_accepted","status":["OK"],"order_id":42,"inst_id":7,"side":"BUY","qty":"2","order_price":"100","open_qty":"2"}`))
 		})
-		require.NoError(t, h.Websocket.Enable(t.Context()), "mock websocket must connect")
-		h.Websocket.SetCanUseAuthenticatedEndpoints(true)
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
 		response, err := h.SubmitOrder(ctx, &order.Submit{Exchange: h.Name, Pair: currency.NewPair(currency.LTC, currency.USDT), AssetType: asset.Spot, Side: order.Buy, Type: order.Limit, Price: 100, Amount: 2, ClientID: "account", ClientOrderID: "1"})
 		require.NoError(t, err, "order reply after two heartbeat replies must be read")
 		assert.Equal(t, "42", response.OrderID, "websocket order ID should be returned")
+		assert.Empty(t, h.Websocket.DataHandler.C, "neither the heartbeats nor the order's reply should be relayed to the data handler")
 	})
 }
 
@@ -2262,7 +2431,8 @@ func TestWsCancelOrder(t *testing.T) {
 	}
 }
 
-func TestWsCancelOrders(t *testing.T) { //nolint:tparallel // The websocket case shares Coinut's channels map
+func TestWsCancelOrders(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, batch, first, second string
 		relayed                    []string
@@ -2318,6 +2488,7 @@ func TestWsCancelOrders(t *testing.T) { //nolint:tparallel // The websocket case
 	}
 
 	t.Run("logged out", func(t *testing.T) {
+		t.Parallel()
 		ex := newMockWebsocketExchange(t, refuseRequests(t))
 		ex.Websocket.SetCanUseAuthenticatedEndpoints(false)
 		_, err := ex.wsCancelOrders(t.Context(), []WsCancelOrderParameters{{Currency: currency.NewPair(currency.LTC, currency.USDT), OrderID: 1}})
@@ -2504,45 +2675,61 @@ func TestGetCurrencyTradeURL(t *testing.T) {
 	}
 }
 
+// testNewOrderReplies checks that place, which passes on the parameters of the request below, sends Coinut each of them and
+// returns the reply, as REST and the websocket share both
+func testNewOrderReplies(t *testing.T, newExchange func(t *testing.T, reply func(request string) string) *Exchange, place func(ctx context.Context, ex *Exchange) (*NewOrderResponse, error)) {
+	t.Helper()
+	for _, tc := range []struct {
+		name, reply string
+		exp         *NewOrderResponse
+	}{
+		{
+			name:  "accepted",
+			reply: `"reply":"order_accepted","status":["OK"],"order_id":331,"open_qty":"0.01000000","inst_id":7,"qty":"0.01000000","client_ord_id":12345,"order_price":"750.58100000","side":"SELL","trans_id":127303`,
+			exp:   &NewOrderResponse{Reply: "order_accepted", Status: []string{"OK"}, TransactionID: 127303, OrderID: 331, OpenQuantity: 0.01, InstrumentID: 7, Quantity: 0.01, ClientOrderID: 12345, OrderPrice: 750.581, Side: "SELL"},
+		},
+		{
+			name:  "rejected",
+			reply: `"reply":"order_rejected","status":["OK"],"order_id":7171,"open_qty":"0.01000000","price":"750.58100000","inst_id":7,"reasons":["NOT_ENOUGH_BALANCE","INVALID_PRICE"],"client_ord_id":12345,"timestamp":1482080535098689,"qty":"0.01000000","side":"SELL","trans_id":3282993`,
+			exp:   &NewOrderResponse{Reply: "order_rejected", Status: []string{"OK"}, TransactionID: 3282993, OrderID: 7171, OpenQuantity: 0.01, Price: 750.581, InstrumentID: 7, Reasons: []string{"NOT_ENOUGH_BALANCE", "INVALID_PRICE"}, ClientOrderID: 12345, Timestamp: types.Time(time.UnixMicro(1482080535098689)), Quantity: 0.01, Side: "SELL"},
+		},
+		{
+			name:  "filled",
+			reply: `"reply":"order_filled","status":["OK"],"commission":{"amount":"0.00799000","currency":"USD"},"fill_price":"799.00000000","fill_qty":"0.01000000","order":{"client_ord_id":12345,"inst_id":7,"open_qty":"0.00000000","order_id":721923,"price":"750.58100000","qty":"0.01000000","side":"SELL","timestamp":1482903034617491},"timestamp":1482903034617492,"trans_id":20859252`,
+			exp: &NewOrderResponse{
+				Reply: "order_filled", Status: []string{"OK"}, TransactionID: 20859252, Commission: Commission{Currency: "USD", Amount: 0.00799}, FillPrice: 799, FillQuantity: 0.01, Timestamp: types.Time(time.UnixMicro(1482903034617492)),
+				Order: OrderResponse{OrderID: 721923, InstrumentID: 7, Price: 750.581, Quantity: 0.01, ClientOrderID: 12345, Side: "SELL", Timestamp: types.Time(time.UnixMicro(1482903034617491))},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			response, err := place(t.Context(), newExchange(t, func(request string) string {
+				assert.JSONEq(t, `{"request":"new_order","inst_id":7,"price":"750.581","qty":"0.01","client_ord_id":12345,"side":"SELL"}`, request, "the order should be sent")
+				return tc.reply
+			}))
+			require.NoError(t, err, "placing an order must not error")
+			assert.NotZero(t, response.Nonce, "Nonce should be the request's")
+			tc.exp.Nonce = response.Nonce
+			assert.Equal(t, tc.exp, response, "Coinut's reply should be returned")
+		})
+	}
+	t.Run("refused", func(t *testing.T) {
+		t.Parallel()
+		_, err := place(t.Context(), newExchange(t, func(string) string { return `"reply":"new_order","status":["AUTH_NEEDED"]` }))
+		assert.ErrorIs(t, err, errStatusNotOK, "Coinut's refusal should be returned")
+	})
+	t.Run("reply that does not decode", func(t *testing.T) {
+		t.Parallel()
+		_, err := place(t.Context(), newExchange(t, func(string) string { return `"reply":"order_accepted","status":["OK"],"order_id":331,"trans_id":"x"` }))
+		assert.Error(t, err, "a reply that does not decode should be an error")
+	})
+}
+
 func TestNewOrder(t *testing.T) {
 	t.Parallel()
-
-	t.Run("accepted", func(t *testing.T) {
-		t.Parallel()
-		ex := newMockRESTExchange(t, func(string) string { return `"status":["OK"],"reply":"order_accepted","order_id":123` })
-		response, err := ex.NewOrder(t.Context(), 1, 1, 100, true, 4242)
-		require.NoError(t, err, "NewOrder must not error")
-		assert.Equal(t, "order_accepted", response.Reply, "Reply should say what became of the order")
-		assert.Equal(t, int64(123), response.OrderID, "OrderID should be Coinut's")
-	})
-
-	t.Run("filled", func(t *testing.T) {
-		t.Parallel()
-		ex := newMockRESTExchange(t, func(string) string {
-			return `"reply":"order_filled","status":["OK"],"commission":{"amount":"0.00799000","currency":"USD"},"fill_price":"799.00000000","fill_qty":"0.01000000","order":{"client_ord_id":12345,"inst_id":2,"open_qty":"0.00000000","order_id":721923,"price":"748.00000000","qty":"0.01000000","side":"SELL","timestamp":1482903034617491},"timestamp":1482903034617492,"trans_id":20859252`
-		})
-		response, err := ex.NewOrder(t.Context(), 2, 0.01, 748, false, 12345)
-		require.NoError(t, err, "NewOrder must not error")
-		assert.NotZero(t, response.Nonce, "Nonce should be the request's")
-		assert.Equal(t, []string{"OK"}, response.Status, "Status should be Coinut's")
-		assert.Equal(t, time.UnixMicro(1482903034617492), response.Timestamp.Time(), "Timestamp should be the fill's")
-		assert.Equal(t, int64(721923), response.Order.OrderID, "Order should be the one that was filled")
-		assert.Equal(t, time.UnixMicro(1482903034617491), response.Order.Timestamp.Time(), "the order should keep its own timestamp")
-		assert.Equal(t, Commission{Currency: "USD", Amount: 0.00799}, response.Commission, "Commission should be what Coinut charged")
-		assert.Equal(t, 799.0, response.FillPrice.Float64(), "FillPrice should be the price it traded at")
-		assert.Equal(t, 0.01, response.FillQuantity.Float64(), "FillQuantity should be what traded")
-	})
-
-	t.Run("rejected", func(t *testing.T) {
-		t.Parallel()
-		ex := newMockRESTExchange(t, func(string) string {
-			return `"status":["OK"],"order_id":7171,"open_qty":"100000.00000000","price":"750.60000000","inst_id":2,"reasons":["NOT_ENOUGH_BALANCE"],"client_ord_id":4,"timestamp":1482080535098689,"reply":"order_rejected","qty":"100000.00000000","side":"BUY","trans_id":3282993`
-		})
-		response, err := ex.NewOrder(t.Context(), 2, 100000, 750.6, true, 4)
-		require.NoError(t, err, "NewOrder must not error")
-		assert.Equal(t, "order_rejected", response.Reply, "Reply should say what became of the order")
-		assert.Equal(t, int64(7171), response.OrderID, "OrderID should be Coinut's")
-		assert.Equal(t, []string{"NOT_ENOUGH_BALANCE"}, response.Reasons, "Reasons should be Coinut's")
+	testNewOrderReplies(t, newMockRESTExchange, func(ctx context.Context, ex *Exchange) (*NewOrderResponse, error) {
+		return ex.NewOrder(ctx, 7, 0.01, 750.581, false, 12345)
 	})
 
 	for _, price := range []float64{748, -748, math.Inf(1), math.Inf(-1), math.NaN()} {
@@ -2556,11 +2743,64 @@ func TestNewOrder(t *testing.T) {
 		})
 	}
 
+	t.Run("timed out", func(t *testing.T) {
+		t.Parallel()
+		ex := newMockRESTExchange(t, nil)
+		require.NoError(t, ex.SetHTTPClient(standin.Client(standin.TimeoutOnce(t))), "SetHTTPClient must not error")
+		_, err := ex.NewOrder(t.Context(), 1, 1, 100, true, 4242)
+		assert.ErrorIs(t, err, context.DeadlineExceeded, "NewOrder should return the timeout")
+	})
+
 	t.Run("live API", func(t *testing.T) {
 		t.Parallel()
 		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
 		response, err := e.NewOrder(t.Context(), 1, 0.01, 0.0001, true, 4242)
 		require.NoError(t, err, "NewOrder must not error")
 		assert.NotEmpty(t, response.Reply, "Reply should say what became of the order")
+	})
+}
+
+func TestNewOrders(t *testing.T) {
+	t.Parallel()
+	orders := []Order{
+		{InstrumentID: 1, Price: 750.581, Quantity: 0.01, ClientOrderID: 1345, Side: "SELL"},
+		{InstrumentID: 2, Price: 750.6, Quantity: 100000, ClientOrderID: 4, Side: "BUY"},
+	}
+
+	t.Run("one accepted and one rejected", func(t *testing.T) {
+		t.Parallel()
+		ex := newMockRESTExchange(t, func(request string) string {
+			assert.JSONEq(t, `{"request":"new_orders","orders":[{"inst_id":1,"price":"750.581","qty":"0.01","client_ord_id":1345,"side":"SELL"},{"inst_id":2,"price":"750.6","qty":"100000","client_ord_id":4,"side":"BUY"}]}`, request, "both orders should be sent")
+			return `[{"nonce":621701,"status":["OK"],"order_id":331,"open_qty":"0.01000000","price":"750.58100000","inst_id":1,"client_ord_id":1345,"timestamp":1490713990542441,"reply":"order_accepted","qty":"0.01000000","side":"SELL","trans_id":15155495},{"nonce":621701,"status":["OK"],"order_id":7171,"open_qty":"100000.00000000","price":"750.60000000","inst_id":2,"reasons":["NOT_ENOUGH_BALANCE"],"client_ord_id":4,"timestamp":1482080535098689,"reply":"order_rejected","qty":"100000.00000000","side":"BUY","trans_id":3282993}]`
+		})
+		response, err := ex.NewOrders(t.Context(), orders)
+		require.NoError(t, err, "NewOrders must not error")
+		assert.Equal(t, []NewOrderResponse{
+			{Nonce: 621701, Reply: "order_accepted", Status: []string{"OK"}, TransactionID: 15155495, OrderID: 331, OpenQuantity: 0.01, Price: 750.581, Quantity: 0.01, InstrumentID: 1, ClientOrderID: 1345, Timestamp: types.Time(time.UnixMicro(1490713990542441)), Side: "SELL"},
+			{Nonce: 621701, Reply: "order_rejected", Status: []string{"OK"}, TransactionID: 3282993, OrderID: 7171, OpenQuantity: 100000, Price: 750.6, Quantity: 100000, InstrumentID: 2, ClientOrderID: 4, Timestamp: types.Time(time.UnixMicro(1482080535098689)), Side: "BUY", Reasons: []string{"NOT_ENOUGH_BALANCE"}},
+		}, response, "each order should have Coinut's reply to it")
+	})
+
+	t.Run("refused", func(t *testing.T) {
+		t.Parallel()
+		_, err := newMockRESTExchange(t, func(string) string { return `"reply":"new_orders","status":["AUTH_NEEDED"]` }).NewOrders(t.Context(), orders)
+		assert.ErrorIs(t, err, errStatusNotOK, "NewOrders should return Coinut's refusal")
+		assert.ErrorIs(t, err, request.ErrAuthRequestFailed, "NewOrders should send an authenticated request")
+	})
+
+	t.Run("timed out", func(t *testing.T) {
+		t.Parallel()
+		ex := newMockRESTExchange(t, nil)
+		require.NoError(t, ex.SetHTTPClient(standin.Client(standin.TimeoutOnce(t))), "SetHTTPClient must not error")
+		_, err := ex.NewOrders(t.Context(), orders)
+		assert.ErrorIs(t, err, context.DeadlineExceeded, "NewOrders should return the timeout")
+	})
+
+	t.Run("live API", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
+		response, err := e.NewOrders(t.Context(), []Order{{InstrumentID: 1, Price: 0.0001, Quantity: 0.01, ClientOrderID: 4242, Side: "BUY"}})
+		require.NoError(t, err, "NewOrders must not error")
+		assert.Len(t, response, 1, "the order should have a reply")
 	})
 }

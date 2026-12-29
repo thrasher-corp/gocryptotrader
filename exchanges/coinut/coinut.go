@@ -134,16 +134,16 @@ func (e *Exchange) NewOrder(ctx context.Context, instrumentID int64, quantity, p
 	params["client_ord_id"] = orderID
 
 	var result *NewOrderResponse
-	return result, e.SendHTTPRequest(ctx, exchange.RestSpot, coinutOrder, params, true, &result)
+	return result, e.SendHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, coinutOrder, params, true, &result)
 }
 
-// NewOrders places multiple orders on the exchange
-func (e *Exchange) NewOrders(ctx context.Context, orders []Order) ([]OrdersBase, error) {
-	var result OrdersResponse
+// NewOrders places multiple orders on the exchange, and returns COINUT's reply to each, with its own status
+func (e *Exchange) NewOrders(ctx context.Context, orders []Order) ([]NewOrderResponse, error) {
+	var result []NewOrderResponse
 	params := make(map[string]any)
 	params["orders"] = orders
 
-	return result.Data, e.SendHTTPRequest(ctx, exchange.RestSpot, coinutOrders, params, true, &result.Data)
+	return result, e.SendHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, coinutOrders, params, true, &result)
 }
 
 // GetOpenOrders returns a list of open order and relevant information
@@ -308,6 +308,11 @@ func (e *Exchange) SendHTTPRequest(ctx context.Context, ep exchange.URL, apiRequ
 	}, requestType)
 	if err != nil {
 		return err
+	}
+
+	// COINUT answers a batch of orders with a list, in which each order has its own status
+	if apiRequest == coinutOrders && bytes.HasPrefix(rawMsg, []byte("[")) {
+		return json.Unmarshal(rawMsg, result)
 	}
 
 	var genResp GenericResponse

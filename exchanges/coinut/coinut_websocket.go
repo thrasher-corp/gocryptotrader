@@ -1,6 +1,7 @@
 package coinut
 
 import (
+	"cmp"
 	"context"
 	"encoding/hex"
 	"errors"
@@ -376,6 +377,13 @@ func stringToOrderStatus(status string, quantity float64) (order.Status, error) 
 }
 
 func (e *Exchange) parseOrderContainer(oContainer *wsOrderContainer) (*order.Detail, error) {
+	if err := checkStatus(oContainer.Status); err != nil {
+		return nil, fmt.Errorf("%s - Order rejected: %w", e.Name, err)
+	}
+	if len(oContainer.Reasons) > 0 {
+		return nil, fmt.Errorf("%s - Order rejected: %v", e.Name, oContainer.Reasons)
+	}
+
 	var oSide order.Side
 	var oStatus order.Status
 	var err error
@@ -396,15 +404,9 @@ func (e *Exchange) parseOrderContainer(oContainer *wsOrderContainer) (*order.Det
 	if err != nil {
 		return nil, err
 	}
-	if err := checkStatus(oContainer.Status); err != nil {
-		return nil, fmt.Errorf("%s - Order rejected: %w", e.Name, err)
-	}
-	if len(oContainer.Reasons) > 0 {
-		return nil, fmt.Errorf("%s - Order rejected: %v", e.Name, oContainer.Reasons)
-	}
 
 	o := &order.Detail{
-		Price:           oContainer.Price,
+		Price:           cmp.Or(oContainer.Order.Price, oContainer.Price, oContainer.OrderPrice),
 		Amount:          oContainer.Quantity,
 		ExecutedAmount:  oContainer.FillQuantity,
 		RemainingAmount: oContainer.OpenQuantity,
@@ -708,7 +710,7 @@ func (e *Exchange) wsGetAccountBalance(ctx context.Context) (*UserBalance, error
 	return &response, nil
 }
 
-func (e *Exchange) wsSubmitOrder(ctx context.Context, o *WsSubmitOrderParameters) (*order.Detail, error) {
+func (e *Exchange) wsSubmitOrder(ctx context.Context, o *WsSubmitOrderParameters) (*NewOrderResponse, error) {
 	if !e.Websocket.CanUseAuthenticatedEndpoints() {
 		return nil, fmt.Errorf("%v not authorised to submit order", e.Name)
 	}
@@ -733,17 +735,14 @@ func (e *Exchange) wsSubmitOrder(ctx context.Context, o *WsSubmitOrderParameters
 	if err != nil {
 		return nil, err
 	}
-	var incoming wsOrderContainer
-	err = json.Unmarshal(resp, &incoming)
-	if err != nil {
+	var response *NewOrderResponse
+	if err := json.Unmarshal(resp, &response); err != nil {
 		return nil, err
 	}
-	var ord *order.Detail
-	ord, err = e.parseOrderContainer(&incoming)
-	if err != nil {
-		return nil, err
+	if err := checkStatus(response.Status); err != nil {
+		return nil, fmt.Errorf("%s order refused: %w", e.Name, err)
 	}
-	return ord, nil
+	return response, nil
 }
 
 func (e *Exchange) wsSubmitOrders(ctx context.Context, orders []WsSubmitOrderParameters) ([]order.Detail, []error) {

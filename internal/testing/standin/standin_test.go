@@ -14,6 +14,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	testutils "github.com/thrasher-corp/gocryptotrader/internal/testing/utils"
 )
 
 func TestTransportRoundTrip(t *testing.T) {
@@ -187,6 +188,28 @@ func TestHostReplies(t *testing.T) {
 			assert.Equal(t, tc.want, got, "transport should return the reply for the request's host")
 		})
 	}
+}
+
+func TestTimeoutOnce(t *testing.T) {
+	t.Parallel()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://example.com/order", http.NoBody)
+	require.NoError(t, err, "NewRequestWithContext must not error")
+	other := req.Clone(t.Context())
+	other.URL.Path = "/other"
+	var first, repeat, another error
+	failures := testutils.RecordFailures(t, func(tb testing.TB) {
+		tb.Helper()
+		transport := TimeoutOnce(tb)
+		_, first = transport(req)
+		_, repeat = transport(req)
+		_, another = transport(other)
+	})
+	assert.ErrorIs(t, first, context.DeadlineExceeded, "the first request should time out")
+	assert.ErrorIs(t, repeat, ErrNoReply, "a repeat should not be answered")
+	assert.ErrorIs(t, another, ErrNoReply, "another request should not be answered")
+	require.Len(t, failures, 2, "each request after the first must fail the test")
+	assert.Contains(t, failures[0], "POST /order should not be sent", "the failure should name the repeat")
+	assert.Contains(t, failures[1], "POST /other should not be sent", "the failure should name the other request")
 }
 
 func TestCloseErrorReaderClose(t *testing.T) {

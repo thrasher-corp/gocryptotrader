@@ -479,7 +479,11 @@ func (e *Exchange) CancelAllOrders(ctx context.Context, orderCancellation *order
 		Status: make(map[string]string),
 	}
 
-	side := transactionType(orderCancellation.Side)
+	covered, err := orderCancellation.CoveredSide()
+	if err != nil {
+		return cancelAllOrdersResponse, err
+	}
+	side := transactionType(covered)
 	switch {
 	case orderCancellation.AssetType != asset.Empty && orderCancellation.AssetType != asset.Spot:
 		return cancelAllOrdersResponse, fmt.Errorf("%w: %q", asset.ErrNotSupported, orderCancellation.AssetType)
@@ -489,13 +493,10 @@ func (e *Exchange) CancelAllOrders(ctx context.Context, orderCancellation *order
 		return cancelAllOrdersResponse, fmt.Errorf("%w: %s", order.ErrUnsupportedTimeInForce, orderCancellation.TimeInForce)
 	case orderCancellation.Type != order.UnknownType && orderCancellation.Type != order.AnyType:
 		return cancelAllOrdersResponse, fmt.Errorf("%w: %s", order.ErrUnsupportedOrderType, orderCancellation.Type)
-	case side == "" && orderCancellation.Side != order.UnknownSide && orderCancellation.Side != order.AnySide:
-		return cancelAllOrdersResponse, fmt.Errorf("%w: %s", order.ErrSideIsInvalid, orderCancellation.Side)
 	}
 
 	pairs := currency.Pairs{orderCancellation.Pair}
 	if orderCancellation.Pair.IsEmpty() {
-		var err error
 		pairs, err = e.GetEnabledPairs(asset.Spot)
 		if err != nil {
 			return cancelAllOrdersResponse, err

@@ -206,20 +206,23 @@ func (e *Exchange) UpdateAccountBalances(ctx context.Context, assetType asset.It
 	subAccts = accounts.SubAccounts{&accounts.SubAccount{
 		AssetType: assetType,
 		Balances: accounts.CurrencyBalances{
-			currency.BCH:  {Currency: currency.BCH, Total: bal.BCH},
-			currency.BTC:  {Currency: currency.BTC, Total: bal.BTC},
-			currency.BTG:  {Currency: currency.BTG, Total: bal.BTG},
-			currency.CAD:  {Currency: currency.CAD, Total: bal.CAD},
-			currency.ETC:  {Currency: currency.ETC, Total: bal.ETC},
-			currency.ETH:  {Currency: currency.ETH, Total: bal.ETH},
-			currency.LCH:  {Currency: currency.LCH, Total: bal.LCH},
-			currency.LTC:  {Currency: currency.LTC, Total: bal.LTC},
-			currency.MYR:  {Currency: currency.MYR, Total: bal.MYR},
-			currency.SGD:  {Currency: currency.SGD, Total: bal.SGD},
-			currency.USD:  {Currency: currency.USD, Total: bal.USD},
-			currency.XMR:  {Currency: currency.XMR, Total: bal.XMR},
-			currency.ZEC:  {Currency: currency.ZEC, Total: bal.ZEC},
-			currency.USDT: {Currency: currency.USDT, Total: bal.USDT},
+			currency.BCH:  {Currency: currency.BCH, Total: bal.BCH.Float64()},
+			currency.BTC:  {Currency: currency.BTC, Total: bal.BTC.Float64()},
+			currency.BTG:  {Currency: currency.BTG, Total: bal.BTG.Float64()},
+			currency.CAD:  {Currency: currency.CAD, Total: bal.CAD.Float64()},
+			currency.DAI:  {Currency: currency.DAI, Total: bal.DAI.Float64()},
+			currency.ETC:  {Currency: currency.ETC, Total: bal.ETC.Float64()},
+			currency.ETH:  {Currency: currency.ETH, Total: bal.ETH.Float64()},
+			currency.LCH:  {Currency: currency.LCH, Total: bal.LCH.Float64()},
+			currency.LTC:  {Currency: currency.LTC, Total: bal.LTC.Float64()},
+			currency.MYR:  {Currency: currency.MYR, Total: bal.MYR.Float64()},
+			currency.SGD:  {Currency: currency.SGD, Total: bal.SGD.Float64()},
+			currency.USD:  {Currency: currency.USD, Total: bal.USD.Float64()},
+			currency.USDT: {Currency: currency.USDT, Total: bal.USDT.Float64()},
+			currency.XIDR: {Currency: currency.XIDR, Total: bal.XIDR.Float64()},
+			currency.XMR:  {Currency: currency.XMR, Total: bal.XMR.Float64()},
+			currency.XSGD: {Currency: currency.XSGD, Total: bal.XSGD.Float64()},
+			currency.ZEC:  {Currency: currency.ZEC, Total: bal.ZEC.Float64()},
 		},
 	}}
 	return subAccts, e.Accounts.Save(ctx, subAccts, true)
@@ -418,49 +421,41 @@ func (e *Exchange) SubmitOrder(ctx context.Context, o *order.Submit) (*order.Sub
 	if o.Type == order.Market {
 		price = 0 // COINUT's orders name no type, and only a limit order has a price
 	}
-	fillStatus := func(openQuantity float64) order.Status {
-		if openQuantity == 0 {
-			return order.Filled
-		}
-		return order.PartiallyFilled
-	}
 
-	var orderID string
-	status := order.New
+	var response *NewOrderResponse
 	if e.Websocket.CanUseAuthenticatedWebsocketForWrapper() {
-		response, err := e.wsSubmitOrder(ctx, &WsSubmitOrderParameters{
+		response, err = e.wsSubmitOrder(ctx, &WsSubmitOrderParameters{
 			Currency: o.Pair,
 			OrderID:  int64(clientOrderID),
 			Side:     side,
 			Amount:   o.Amount,
 			Price:    price,
 		})
-		if err != nil {
-			return nil, err
-		}
-		orderID = response.OrderID
-		if response.Status == order.Filled || response.Status == order.PartiallyFilled {
-			status = fillStatus(response.RemainingAmount)
-		}
 	} else {
-		response, err := e.NewOrder(ctx, instrumentID, o.Amount, price, side == order.Buy, uint32(clientOrderID))
-		if err != nil {
-			return nil, err
-		}
-		switch response.Reply {
-		case "order_rejected":
-			return nil, fmt.Errorf("%w: client order ID %s rejected: %s", request.ErrAuthRequestFailed, o.ClientOrderID, response.Reasons)
-		case "order_accepted":
-			orderID = strconv.FormatInt(response.OrderID, 10)
-		case "order_filled":
-			orderID = strconv.FormatInt(response.Order.OrderID, 10)
-			status = fillStatus(response.Order.OpenQuantity)
+		response, err = e.NewOrder(ctx, instrumentID, o.Amount, price, side == order.Buy, uint32(clientOrderID))
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	var orderID int64
+	status := order.New
+	switch response.Reply {
+	case "order_rejected":
+		return nil, fmt.Errorf("%w: client order ID %s rejected: %s", request.ErrAuthRequestFailed, o.ClientOrderID, response.Reasons)
+	case "order_accepted":
+		orderID = response.OrderID
+	case "order_filled":
+		orderID = response.Order.OrderID
+		status = order.PartiallyFilled
+		if response.Order.OpenQuantity == 0 {
+			status = order.Filled
 		}
 	}
-	if orderID == "0" {
+	if orderID == 0 {
 		return nil, fmt.Errorf("%w: the reply to client order ID %s has none", order.ErrOrderIDNotSet, o.ClientOrderID)
 	}
-	resp, err := o.DeriveSubmitResponse(orderID)
+	resp, err := o.DeriveSubmitResponse(strconv.FormatInt(orderID, 10))
 	if err != nil {
 		return nil, err
 	}
@@ -549,15 +544,9 @@ func (e *Exchange) CancelAllOrders(ctx context.Context, details *order.Cancel) (
 		return order.CancelAllResponse{}, err
 	}
 
-	var side string
-	switch {
-	case details.Side == order.UnknownSide, details.Side == order.AnySide:
-	case details.Side.IsLong():
-		side = order.Buy.String()
-	case details.Side.IsShort():
-		side = order.Sell.String()
-	default:
-		return order.CancelAllResponse{}, fmt.Errorf("%w: %s", order.ErrSideIsInvalid, details.Side)
+	side, err := details.CoveredSide()
+	if err != nil {
+		return order.CancelAllResponse{}, err
 	}
 
 	instrumentID, err := e.instrumentID(ctx, details.Pair)
@@ -567,7 +556,7 @@ func (e *Exchange) CancelAllOrders(ctx context.Context, details *order.Cancel) (
 
 	cancelAllOrdersResponse := order.CancelAllResponse{Status: make(map[string]string)}
 	selectOrder := func(orderID, orderInstrumentID int64, orderSide string) bool {
-		if orderInstrumentID != instrumentID || (side != "" && orderSide != side) {
+		if orderInstrumentID != instrumentID || (side != order.AnySide && orderSide != side.String()) {
 			return false
 		}
 		cancelAllOrdersResponse.Add(strconv.FormatInt(orderID, 10), "not confirmed as cancelled")

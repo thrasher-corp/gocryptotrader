@@ -480,8 +480,16 @@ func (e *Exchange) CancelOrder(ctx context.Context, o *order.Cancel) error {
 	}
 
 	// BTSE cancels every order that shares a client order ID, so only the order's own ID is sent
-	_, err = e.CancelExistingOrder(ctx, o.OrderID, fPair.String(), "")
-	return err
+	results, err := e.CancelExistingOrder(ctx, o.OrderID, fPair.String(), "")
+	if err != nil {
+		return err
+	}
+	for i := range results {
+		if results[i].OrderID == o.OrderID {
+			return results[i].cancelError()
+		}
+	}
+	return fmt.Errorf("%w: order ID %s is not in the reply", order.ErrCancelFailed, o.OrderID)
 }
 
 // CancelBatchOrders cancels an orders by their corresponding ID numbers
@@ -489,31 +497,53 @@ func (e *Exchange) CancelBatchOrders(_ context.Context, _ []order.Cancel) (*orde
 	return nil, common.ErrFunctionNotSupported
 }
 
-// CancelAllOrders cancels all orders associated with a currency pair
-// If product ID is sent, all orders of that specified market will be cancelled
-// If not specified, all orders of all markets will be cancelled
+// CancelAllOrders cancels all orders associated with a currency pair, and only those on the side given, if any. The response
+// holds the result for each order
 func (e *Exchange) CancelAllOrders(ctx context.Context, orderCancellation *order.Cancel) (order.CancelAllResponse, error) {
 	if err := orderCancellation.Validate(); err != nil {
 		return order.CancelAllResponse{}, err
 	}
+	side, err := orderCancellation.CoveredSide()
+	if err != nil {
+		return order.CancelAllResponse{}, err
+	}
+	fPair, err := e.FormatExchangeCurrency(orderCancellation.Pair, orderCancellation.AssetType)
+	if err != nil {
+		return order.CancelAllResponse{}, err
+	}
 
-	var resp order.CancelAllResponse
+	resp := order.CancelAllResponse{Status: make(map[string]string)}
+	cancel := func(orderID string) error {
+		results, err := e.CancelExistingOrder(ctx, orderID, fPair.String(), "")
+		if err != nil {
+			return err
+		}
+		for i := range results {
+			resp.Status[results[i].OrderID] = order.Cancelled.String()
+			if err := results[i].cancelError(); err != nil {
+				resp.Status[results[i].OrderID] = err.Error()
+			}
+		}
+		return nil
+	}
+	// Without an order ID, BTSE cancels the pair's orders on both sides
+	if side == order.AnySide {
+		return resp, cancel("")
+	}
 
-	fPair, err := e.FormatExchangeCurrency(orderCancellation.Pair,
-		orderCancellation.AssetType)
+	orders, err := e.GetOrders(ctx, fPair.String(), "", "")
 	if err != nil {
 		return resp, err
 	}
-
-	allOrders, err := e.CancelExistingOrder(ctx, "", fPair.String(), "")
-	if err != nil {
-		return resp, err
-	}
-
-	resp.Status = make(map[string]string)
-	for x := range allOrders {
-		if allOrders[x].Status == orderCancelled {
-			resp.Status[allOrders[x].OrderID] = order.Cancelled.String()
+	for i := range orders {
+		orderID := orders[i].OrderID
+		// The two halves of an OCO order are cancelled together
+		if orderID == "" || orders[i].Side != side.String() || resp.Status[orderID] == order.Cancelled.String() {
+			continue
+		}
+		resp.Status[orderID] = "not confirmed as cancelled"
+		if err := cancel(orderID); err != nil {
+			resp.Status[orderID] = err.Error()
 		}
 	}
 	return resp, nil
@@ -607,7 +637,7 @@ func (e *Exchange) orderFills(ctx context.Context, orderID string) ([]order.Trad
 			Timestamp: trades[i].Timestamp.Time(),
 			TID:       trades[i].TradeID,
 			Price:     trades[i].Price,
-			Amount:    trades[i].Size,
+			Amount:    trades[i].FilledSize,
 			Exchange:  e.Name,
 			Side:      side,
 			Fee:       trades[i].FeeAmount,

@@ -12,7 +12,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -755,14 +754,7 @@ func TestSubmitOrder(t *testing.T) {
 			assert.Equal(t, "C0101000007408440032", resp.OrderID, "OrderID should be correct")
 			assert.Equal(t, tc.submit.Type, resp.Type, "Type should be correct")
 
-			var unanswered atomic.Uint64
-			require.NoError(t, ex.SetHTTPClient(standin.Client(func(*http.Request) (standin.Reply, error) {
-				if unanswered.Add(1) > 1 {
-					assert.Fail(t, "an order that times out should not be sent again")
-					return standin.Reply{}, standin.ErrNoReply
-				}
-				return standin.Reply{}, context.DeadlineExceeded
-			})), "SetHTTPClient must not error")
+			require.NoError(t, ex.SetHTTPClient(standin.Client(standin.TimeoutOnce(t))), "SetHTTPClient must not error")
 			_, err = ex.SubmitOrder(t.Context(), &tc.submit)
 			require.ErrorIs(t, err, context.DeadlineExceeded, "SubmitOrder must return the timeout")
 		})

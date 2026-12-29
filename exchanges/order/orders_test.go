@@ -1774,6 +1774,35 @@ func TestGetOrdersRequest_Filter(t *testing.T) {
 	}
 }
 
+func TestCancelCoveredSide(t *testing.T) {
+	t.Parallel()
+	for side, exp := range map[Side]Side{
+		UnknownSide: AnySide,
+		AnySide:     AnySide,
+		Buy:         Buy,
+		Bid:         Buy,
+		Long:        Buy,
+		Sell:        Sell,
+		Ask:         Sell,
+		Short:       Sell,
+	} {
+		t.Run(side.String(), func(t *testing.T) {
+			t.Parallel()
+			covered, err := (&Cancel{Side: side}).CoveredSide()
+			require.NoError(t, err, "CoveredSide must not error")
+			assert.Equal(t, exp, covered, "CoveredSide should return the side of the orders covered")
+		})
+	}
+	for name, side := range map[string]Side{"close position": ClosePosition, "both sides": Buy | Sell, "any side and a buy": AnySide | Buy} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			covered, err := (&Cancel{Side: side}).CoveredSide()
+			assert.ErrorIs(t, err, ErrSideIsInvalid, "CoveredSide should refuse a side that is neither a buy nor a sell")
+			assert.Equal(t, UnknownSide, covered, "CoveredSide should return no side with an error")
+		})
+	}
+}
+
 func TestIsValidOrderSubmissionSide(t *testing.T) {
 	t.Parallel()
 	assert.False(t, IsValidOrderSubmissionSide(UnknownSide))

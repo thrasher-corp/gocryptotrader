@@ -1319,6 +1319,21 @@ func (c *Cancel) Validate(opt ...validate.Checker) error {
 	return errs
 }
 
+// CoveredSide returns the side whose orders a request to cancel several covers: Buy, Sell, or AnySide when it names none. Any
+// other side is an ErrSideIsInvalid error
+func (c *Cancel) CoveredSide() (Side, error) {
+	switch {
+	case c.Side == UnknownSide, c.Side == AnySide:
+		return AnySide, nil
+	case c.Side.IsLong():
+		return Buy, nil
+	case c.Side.IsShort():
+		return Sell, nil
+	default:
+		return UnknownSide, fmt.Errorf("%w: %s", ErrSideIsInvalid, c.Side)
+	}
+}
+
 // Validate checks internal struct requirements and returns filter requirement
 // options for wrapper standardisation procedures.
 func (g *MultiOrderRequest) Validate(opt ...validate.Checker) error {
