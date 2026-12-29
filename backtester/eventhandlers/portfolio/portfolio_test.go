@@ -379,6 +379,27 @@ func TestOnFill(t *testing.T) {
 	f.Direction = gctorder.Buy
 	_, err = p.OnFill(f, pair)
 	assert.NoError(t, err)
+
+	for _, interval := range []gctkline.Interval{gctkline.OneDay, gctkline.OneMonth, gctkline.OneYear} {
+		t.Run(interval.Word()+" fills add to the same holdings", func(t *testing.T) {
+			t.Parallel()
+			p := Portfolio{}
+			err := p.SetCurrencySettingsMap(&exchange.Settings{Exchange: ff, Asset: asset.Spot, Pair: currency.NewBTCUSDT()})
+			require.NoError(t, err, "SetCurrencySettingsMap must not error")
+			at := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+			for range 3 {
+				ev := &event.Base{Exchange: testExchange, CurrencyPair: currency.NewBTCUSDT(), AssetType: asset.Spot, Time: at, Interval: interval}
+				require.NoError(t, p.UpdateHoldings(&kline.Kline{Base: ev, Close: leet}, pair), "UpdateHoldings must not error")
+				_, err = p.OnFill(&fill.Fill{Base: ev, Direction: gctorder.Buy, ClosePrice: leet, Order: &gctorder.Detail{Amount: 1, Price: 1337, Fee: 2}}, pair)
+				require.NoError(t, err, "OnFill must not error")
+				at = interval.End(at)
+			}
+			h := p.GetLatestHoldingsForAllCurrencies()
+			require.Len(t, h, 1, "one pair must have holdings")
+			assert.Equal(t, "3", h[0].BoughtAmount.String(), "every fill's amount should count")
+			assert.Equal(t, "6", h[0].TotalFees.String(), "every fill's fee should count")
+		})
+	}
 }
 
 func TestOnSignal(t *testing.T) {

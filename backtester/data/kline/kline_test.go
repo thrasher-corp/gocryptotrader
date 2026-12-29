@@ -167,6 +167,29 @@ func TestAppend(t *testing.T) {
 
 	err = d.AppendResults(nil)
 	assert.ErrorIs(t, err, gctcommon.ErrNilPointer)
+
+	t.Run("a calendar candle's range ends with its month", func(t *testing.T) {
+		t.Parallel()
+		january := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+		d := DataFromKline{
+			Base:        &data.Base{},
+			Item:        &gctkline.Item{Exchange: testExchange, Pair: p, Asset: a, Interval: gctkline.OneMonth},
+			RangeHolder: &gctkline.IntervalRangeHolder{},
+		}
+		err := d.AppendResults(&gctkline.Item{
+			Exchange: testExchange,
+			Pair:     p,
+			Asset:    a,
+			Interval: gctkline.OneMonth,
+			Candles: []gctkline.Candle{
+				{Time: january.AddDate(0, -1, 0), Open: 1337, High: 1337, Low: 1337, Close: 1337, Volume: 1337},
+				{Time: january, Open: 1337, High: 1337, Low: 1337, Close: 1337, Volume: 1337},
+			},
+		})
+		require.NoError(t, err, "AppendResults must not error")
+		assert.Equal(t, january.AddDate(0, 1, 0), d.RangeHolder.End.Time, "the range should end when January does")
+		assert.True(t, d.RangeHolder.HasDataAtDate(january), "the range should hold January's candle")
+	})
 }
 
 func TestStreamOpen(t *testing.T) {

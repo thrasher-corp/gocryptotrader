@@ -740,6 +740,29 @@ var drawdownTests = []struct {
 	{name: "no new high after the first close", closes: []int64{100, 90, 80}, highest: 100, lowest: 80, percent: -20},
 }
 
+// runDrawdownTests checks calculate against drawdownTests, for candles of a fixed length and ones that follow the calendar
+func runDrawdownTests(t *testing.T, calculate func([]ValueAtTime, gctkline.Interval) (Swing, error)) {
+	t.Helper()
+	for _, interval := range []gctkline.Interval{gctkline.OneDay, gctkline.OneMonth, gctkline.OneYear} {
+		for _, tc := range drawdownTests {
+			t.Run(interval.Word()+" "+tc.name, func(t *testing.T) {
+				t.Parallel()
+				closes := make([]ValueAtTime, len(tc.closes))
+				at := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+				for i, c := range tc.closes {
+					closes[i] = ValueAtTime{Time: at, Value: decimal.NewFromInt(c)}
+					at = interval.End(at)
+				}
+				resp, err := calculate(closes, interval)
+				require.NoError(t, err, "the drawdown calculation must not error")
+				assert.Truef(t, resp.Highest.Value.Equal(decimal.NewFromInt(tc.highest)), "highest value should be %d, got %s", tc.highest, resp.Highest.Value)
+				assert.Truef(t, resp.Lowest.Value.Equal(decimal.NewFromInt(tc.lowest)), "lowest value should be %d, got %s", tc.lowest, resp.Lowest.Value)
+				assert.Truef(t, resp.DrawdownPercent.Equal(decimal.NewFromInt(tc.percent)), "drawdown percent should be %d, got %s", tc.percent, resp.DrawdownPercent)
+			})
+		}
+	}
+}
+
 func TestCalculateBiggestEventDrawdown(t *testing.T) {
 	t.Parallel()
 	tt1 := time.Now().Add(-gctkline.OneDay.Duration() * 7).Round(gctkline.OneDay.Duration())
@@ -845,34 +868,20 @@ func TestCalculateBiggestEventDrawdown(t *testing.T) {
 	_, err = CalculateBiggestEventDrawdown(bogusEvent)
 	assert.ErrorIs(t, err, gctcommon.ErrDateUnset)
 
-	start := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
-	for _, tc := range drawdownTests {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			closes := make([]data.Event, len(tc.closes))
-			for i, c := range tc.closes {
-				price := decimal.NewFromInt(c)
-				closes[i] = &kline.Kline{
-					Base: &event.Base{
-						Exchange:     exch,
-						Time:         start.Add(gctkline.OneDay.Duration() * time.Duration(i)),
-						Interval:     gctkline.OneDay,
-						CurrencyPair: p,
-						AssetType:    a,
-					},
-					Close: price,
-					High:  price,
-					Low:   price,
-				}
+	runDrawdownTests(t, func(closes []ValueAtTime, interval gctkline.Interval) (Swing, error) {
+		candles := make([]data.Event, len(closes))
+		for i, c := range closes {
+			candles[i] = &kline.Kline{
+				Base:  &event.Base{Exchange: exch, Time: c.Time, Interval: interval, CurrencyPair: p, AssetType: a},
+				Close: c.Value,
+				High:  c.Value,
+				Low:   c.Value,
 			}
-			resp, err := CalculateBiggestEventDrawdown(closes)
-			require.NoError(t, err, "CalculateBiggestEventDrawdown must not error")
-			assert.Truef(t, resp.Highest.Value.Equal(decimal.NewFromInt(tc.highest)), "highest value should be %d, got %s", tc.highest, resp.Highest.Value)
-			assert.Truef(t, resp.Lowest.Value.Equal(decimal.NewFromInt(tc.lowest)), "lowest value should be %d, got %s", tc.lowest, resp.Lowest.Value)
-			assert.Truef(t, resp.DrawdownPercent.Equal(decimal.NewFromInt(tc.percent)), "drawdown percent should be %d, got %s", tc.percent, resp.DrawdownPercent)
-		})
-	}
+		}
+		return CalculateBiggestEventDrawdown(candles)
+	})
 
+	start := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
 	t.Run("final candle sets a new high and a new low", func(t *testing.T) {
 		t.Parallel()
 		candles := []data.Event{
@@ -931,23 +940,7 @@ func TestCalculateBiggestValueAtTimeDrawdown(t *testing.T) {
 	}, 0)
 	assert.ErrorIs(t, err, gctkline.ErrInvalidInterval)
 
-	for _, tc := range drawdownTests {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			values := make([]ValueAtTime, len(tc.closes))
-			for i, c := range tc.closes {
-				values[i] = ValueAtTime{
-					Time:  start.Add(gctkline.OneDay.Duration() * time.Duration(i)),
-					Value: decimal.NewFromInt(c),
-				}
-			}
-			resp, err := CalculateBiggestValueAtTimeDrawdown(values, gctkline.OneDay)
-			require.NoError(t, err, "CalculateBiggestValueAtTimeDrawdown must not error")
-			assert.Truef(t, resp.Highest.Value.Equal(decimal.NewFromInt(tc.highest)), "highest value should be %d, got %s", tc.highest, resp.Highest.Value)
-			assert.Truef(t, resp.Lowest.Value.Equal(decimal.NewFromInt(tc.lowest)), "lowest value should be %d, got %s", tc.lowest, resp.Lowest.Value)
-			assert.Truef(t, resp.DrawdownPercent.Equal(decimal.NewFromInt(tc.percent)), "drawdown percent should be %d, got %s", tc.percent, resp.DrawdownPercent)
-		})
-	}
+	runDrawdownTests(t, CalculateBiggestValueAtTimeDrawdown)
 }
 
 func TestAddPNLForTime(t *testing.T) {

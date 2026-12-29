@@ -142,6 +142,11 @@ func (i Interval) IsCalendar() bool {
 	return calendarIntervalMonths(i) != 0
 }
 
+// End returns when the candle starting at start ends, which for a calendar interval is the end of the months holding start
+func (i Interval) End(start time.Time) time.Time {
+	return nextIntervalStart(start, i)
+}
+
 func calendarIntervalMonths(interval Interval) int {
 	switch interval {
 	case OneMonth:

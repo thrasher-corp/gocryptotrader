@@ -20,6 +20,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
+	"github.com/thrasher-corp/goose"
 )
 
 var (
@@ -228,6 +229,31 @@ func TestIntervalIsCalendar(t *testing.T) {
 		t.Run(tc.interval.String(), func(t *testing.T) {
 			t.Parallel()
 			assert.Equal(t, tc.want, tc.interval.IsCalendar(), "IsCalendar should report whether the interval follows calendar months")
+		})
+	}
+}
+
+func TestIntervalEnd(t *testing.T) {
+	t.Parallel()
+	date := func(year int, month time.Month, day int) time.Time {
+		return time.Date(year, month, day, 0, 0, 0, 0, time.UTC)
+	}
+	for _, tc := range []struct {
+		interval Interval
+		start    time.Time
+		want     time.Time
+	}{
+		{interval: OneHour, start: date(2025, 1, 1), want: date(2025, 1, 1).Add(time.Hour)},
+		{interval: OneWeek, start: date(2025, 1, 6), want: date(2025, 1, 13)},
+		{interval: OneMonth, start: date(2025, 2, 1), want: date(2025, 3, 1)},
+		{interval: ThreeMonth, start: date(2025, 7, 1), want: date(2025, 10, 1)},
+		{interval: SixMonth, start: date(2025, 7, 1), want: date(2026, 1, 1)},
+		{interval: NineMonth, start: date(2025, 1, 1), want: date(2025, 10, 1)},
+		{interval: OneYear, start: date(2024, 1, 1), want: date(2025, 1, 1)},
+	} {
+		t.Run(tc.interval.String(), func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.want, tc.interval.End(tc.start), "End should return when the candle ends")
 		})
 	}
 }
@@ -781,6 +807,41 @@ func TestStoreInDatabase_OneMonthAlignment(t *testing.T) {
 
 	assert.Equal(t, time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC), loaded.Candles[0].Time, "First stored candle time should align to the start of January")
 	assert.Equal(t, time.Date(2024, 2, 1, 0, 0, 0, 0, time.UTC), loaded.Candles[1].Time, "Second stored candle time should align to the start of February")
+}
+
+func TestRemoveBuiltLongCandlesMigration(t *testing.T) {
+	setupTest(t)
+	dbConn, err := testhelpers.ConnectToDatabase(&database.Config{Driver: database.DBSQLite3, Database: "./testdb"})
+	require.NoError(t, err, "ConnectToDatabase must not error for SQLite")
+	t.Cleanup(func() {
+		assert.NoError(t, testhelpers.CloseDatabase(dbConn), "CloseDatabase should not error for SQLite")
+	})
+	require.NoError(t, seedDB(false), "seedDB must not error for SQLite")
+
+	start := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+	intervals := []Interval{OneMin, OneHour, OneDay, OneWeek, FifteenDay, ThreeWeek, OneMonth, ThreeMonth, SixMonth, NineMonth, OneYear}
+	for _, interval := range intervals {
+		_, err = StoreInDatabase(&Item{
+			Exchange: testExchanges[0].Name,
+			Pair:     currency.NewBTCUSDT(),
+			Asset:    asset.Spot,
+			Interval: interval,
+			Candles:  []Candle{{Time: start, Open: 1, High: 1, Low: 1, Close: 1, Volume: 1}},
+		}, false)
+		require.NoErrorf(t, err, "StoreInDatabase must not error for %s candles", interval.Word())
+	}
+
+	// ConnectToDatabase has already migrated the empty database
+	require.NoError(t, goose.Run("down-to", dbConn.SQL, database.DBSQLite3, testhelpers.MigrationDir, "20261023000000"), "down-to must not error")
+	require.NoError(t, goose.Run("up", dbConn.SQL, database.DBSQLite3, testhelpers.MigrationDir), "up must not error")
+	for _, interval := range intervals {
+		_, err = LoadFromDatabase(testExchanges[0].Name, currency.NewBTCUSDT(), asset.Spot, interval, start.AddDate(-1, 0, 0), start.AddDate(1, 0, 0))
+		if interval.IsCalendar() {
+			assert.ErrorIsf(t, err, candle.ErrNoCandleDataFound, "%s candles should be removed", interval.Word())
+		} else {
+			assert.NoErrorf(t, err, "%s candles should be kept", interval.Word())
+		}
+	}
 }
 
 func TestLoadFromDatabase(t *testing.T) {
