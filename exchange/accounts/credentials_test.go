@@ -1,6 +1,7 @@
 package accounts
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -40,13 +41,22 @@ func TestParseCredentialsMetadata(t *testing.T) {
 	_, err = ParseCredentialsMetadata(t.Context(), nortyMD)
 	require.ErrorIs(t, err, errInvalidCredentialMetaDataLength)
 
-	ctx = metadata.AppendToOutgoingContext(t.Context(),
-		string(ContextCredentialsFlag), "brokenstring")
-	nortyMD, _ = metadata.FromOutgoingContext(ctx)
+	checkRefused := func(t *testing.T, pairs string, fields int) {
+		t.Helper()
+		_, err := ParseCredentialsMetadata(t.Context(), metadata.Pairs(string(ContextCredentialsFlag), pairs))
+		require.ErrorIs(t, err, errMissingInfo, "ParseCredentialsMetadata must refuse a malformed pair")
+		assert.EqualError(t, err, fmt.Sprintf("%s received %d fields, expected 2; a pair is name:value, with no colon or comma in the value", errMissingInfo, fields), "the error should count the fields of the pair it refuses and say what a pair is")
+	}
+	checkRefused(t, "brokenstring", 1)
 
-	_, err = ParseCredentialsMetadata(t.Context(), nortyMD)
-	require.ErrorIs(t, err, errMissingInfo)
-	assert.EqualError(t, err, errMissingInfo.Error()+" received 1 fields, expected 2", "the error should count the fields it was given")
+	t.Run("value with a colon", func(t *testing.T) {
+		t.Parallel()
+		checkRefused(t, "key:superkey,clientid:demo:two", 3)
+	})
+	t.Run("value with a comma", func(t *testing.T) {
+		t.Parallel()
+		checkRefused(t, "key:superkey,clientid:demo,two,pemkey:superpem", 1)
+	})
 
 	beforeCreds := Credentials{
 		Key:             "superkey",
@@ -57,7 +67,8 @@ func TestParseCredentialsMetadata(t *testing.T) {
 		OneTimePassword: "superOneTimePasssssss",
 	}
 
-	flag, outGoing := beforeCreds.GetMetaData()
+	sent := beforeCreds // a copy, so that GetMetaData can't change what is expected back
+	flag, outGoing := sent.GetMetaData()
 	ctx = metadata.AppendToOutgoingContext(t.Context(), flag, outGoing)
 	lovelyMD, _ := metadata.FromOutgoingContext(ctx)
 
@@ -69,16 +80,7 @@ func TestParseCredentialsMetadata(t *testing.T) {
 		t.Fatal("should have processed")
 	}
 
-	afterCreds := store.Get()
-
-	if afterCreds.Key != "superkey" &&
-		afterCreds.Secret != "supersecret" &&
-		afterCreds.SubAccount != "supersub" &&
-		afterCreds.ClientID != "superclient" &&
-		afterCreds.PEMKey != "superpem" &&
-		afterCreds.OneTimePassword != "superOneTimePasssssss" {
-		t.Fatal("unexpected values")
-	}
+	assert.Equal(t, &beforeCreds, store.Get(), "every credential should be read back as it was sent")
 
 	// subaccount override
 	subaccount := Credentials{
