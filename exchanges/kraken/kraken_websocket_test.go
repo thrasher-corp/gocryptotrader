@@ -3,6 +3,7 @@ package kraken
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -10,6 +11,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/ticker"
@@ -122,5 +124,56 @@ func TestWsProcessTickers(t *testing.T) {
 		}, got, "the ticker should record what UpdateTickers records for the same pair")
 	default:
 		require.Fail(t, "no ticker price sent", "wsProcessTickers must send a ticker price")
+	}
+}
+
+func relayedOrders(t *testing.T, frame string) (orders []*order.Detail) {
+	t.Helper()
+	ex := new(Exchange)
+	require.NoError(t, testexch.Setup(ex), "Setup must not error")
+	require.NoError(t, ex.wsHandleData(t.Context(), []byte(frame)), "wsHandleData must not error")
+	ex.Websocket.DataHandler.Close()
+	for resp := range ex.Websocket.DataHandler.C {
+		d, ok := resp.Data.(*order.Detail)
+		require.Truef(t, ok, "wsHandleData must only relay orders, got %T", resp.Data)
+		orders = append(orders, d)
+	}
+	return orders
+}
+
+func TestWebsocketProcessOwnTrades(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		frame string
+		exp   []order.TradeHistory
+	}{
+		{name: "null trade", frame: `[[{"TDLH43-DVQXD-2KHVYY":null}],"ownTrades",{"sequence":2}]`},
+		{
+			name:  "trade beside null trades",
+			frame: `[[{"TDLH43-AAAAA-AAAAAA":null,"TDLH43-DVQXD-2KHVYY":{"cost":"1000000.00000","fee":"1600.00000","margin":"0.00000","ordertxid":"OGTT3Y-C6I3P-XRI6HR","ordertype":"limit","pair":"XBT/USD","postxid":"OGTT3Y-C6I3P-XRI6HX","price":"100000.00000","time":"1560516023.070651","type":"sell","vol":"1000000000.00000000"},"TDLH43-ZZZZZ-ZZZZZZ":null}],"ownTrades",{"sequence":2}]`,
+			exp: []order.TradeHistory{{
+				Price:     100000,
+				Amount:    1000000000,
+				Fee:       1600,
+				Exchange:  "Kraken",
+				TID:       "TDLH43-DVQXD-2KHVYY",
+				Type:      order.Limit,
+				Side:      order.Sell,
+				Timestamp: time.UnixMicro(1560516023070651),
+			}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			for range 10 { // Its trades are read in random order
+				var trades []order.TradeHistory
+				for _, d := range relayedOrders(t, tc.frame) {
+					assert.Equal(t, "OGTT3Y-C6I3P-XRI6HR", d.OrderID, "wsProcessOwnTrades should relay a trade with its order's ID")
+					trades = append(trades, d.Trades...)
+				}
+				assert.Equal(t, tc.exp, trades, "wsProcessOwnTrades should relay the expected trades")
+			}
+		})
 	}
 }

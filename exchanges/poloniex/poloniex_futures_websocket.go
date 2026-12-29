@@ -162,7 +162,7 @@ func (e *Exchange) wsFuturesHandleData(ctx context.Context, conn websocket.Conne
 	case channelFuturesTickers:
 		return e.processFuturesTickers(ctx, result.Data)
 	case channelFuturesTrades:
-		return e.processFuturesTrades(ctx, result.Data)
+		return e.processFuturesTrades(result.Data)
 	case channelFuturesIndexPrice:
 		var resp []*WSInstrumentIndexPrice
 		if err := json.Unmarshal(result.Data, &resp); err != nil {
@@ -240,8 +240,8 @@ func (e *Exchange) processFuturesAccountData(ctx context.Context, data []byte) e
 		return err
 	}
 	var accChanges []accounts.Change
-	for _, r := range resp {
-		for _, detail := range r.Details {
+	for _, r := range common.DropNil(resp) {
+		for _, detail := range common.DropNil(r.Details) {
 			accChanges = append(accChanges, accounts.Change{
 				AssetType: asset.Futures,
 				Balance: accounts.Balance{
@@ -262,6 +262,7 @@ func (e *Exchange) processFuturesTradeFills(ctx context.Context, data []byte) er
 	if err := json.Unmarshal(data, &resp); err != nil {
 		return err
 	}
+	resp = common.DropNil(resp)
 	tFills := make([]fill.Data, len(resp))
 	for i, r := range resp {
 		oSide, err := order.StringToOrderSide(r.Side)
@@ -290,6 +291,7 @@ func (e *Exchange) processFuturesOrders(ctx context.Context, data []byte) error 
 	if err := json.Unmarshal(data, &resp); err != nil {
 		return err
 	}
+	resp = common.DropNil(resp)
 	orders := make([]order.Detail, len(resp))
 	for i, r := range resp {
 		oStatus, err := order.StringToOrderStatus(r.State)
@@ -339,7 +341,7 @@ func (e *Exchange) processFuturesFundingRate(ctx context.Context, data []byte) e
 		return err
 	}
 
-	for _, r := range resp {
+	for _, r := range common.DropNil(resp) {
 		if err := e.Websocket.DataHandler.Send(ctx, websocket.FundingData{
 			CurrencyPair: r.Symbol,
 			Timestamp:    r.PushTime.Time(),
@@ -359,6 +361,7 @@ func (e *Exchange) processFuturesMarkAndIndexPriceCandlesticks(ctx context.Conte
 		return err
 	}
 
+	resp = common.DropNil(resp)
 	candles := make([]kline.Item, len(resp))
 	for i, r := range resp {
 		candles[i] = kline.Item{
@@ -383,7 +386,7 @@ func (e *Exchange) processFuturesOrderbook(ctx context.Context, data []byte) err
 	if err := json.Unmarshal(data, &resp); err != nil {
 		return err
 	}
-	for _, r := range resp {
+	for _, r := range common.DropNil(resp) {
 		if err := e.Websocket.Orderbook.LoadSnapshot(ctx, &orderbook.Book{
 			Bids:         r.Bids.Levels(),
 			Asks:         r.Asks.Levels(),
@@ -404,7 +407,7 @@ func (e *Exchange) processFuturesOrderbookLevel2(ctx context.Context, data []byt
 	if err := json.Unmarshal(data, &resp); err != nil {
 		return err
 	}
-	for _, r := range resp {
+	for _, r := range common.DropNil(resp) {
 		if action == "snapshot" {
 			if err := e.Websocket.Orderbook.LoadSnapshot(ctx, &orderbook.Book{
 				Bids:         r.Bids.Levels(),
@@ -440,6 +443,7 @@ func (e *Exchange) processFuturesTickers(ctx context.Context, data []byte) error
 	if err := json.Unmarshal(data, &resp); err != nil {
 		return err
 	}
+	resp = common.DropNil(resp)
 	tickerPrices := make([]ticker.Price, len(resp))
 	for i, r := range resp {
 		tickerPrices[i] = *e.futuresTicker(r)
@@ -452,11 +456,12 @@ func (e *Exchange) processFuturesTickers(ctx context.Context, data []byte) error
 }
 
 // processFuturesTrades handles latest trading data for this product, including the latest price, trading volume, trading direction, etc.
-func (e *Exchange) processFuturesTrades(ctx context.Context, data []byte) error {
+func (e *Exchange) processFuturesTrades(data []byte) error {
 	var resp []*FuturesTrades
 	if err := json.Unmarshal(data, &resp); err != nil {
 		return err
 	}
+	resp = common.DropNil(resp)
 	trades := make([]trade.Data, len(resp))
 	for i, r := range resp {
 		oSide, err := order.StringToOrderSide(resp[i].Side)
@@ -471,10 +476,10 @@ func (e *Exchange) processFuturesTrades(ctx context.Context, data []byte) error 
 			CurrencyPair: r.Symbol,
 			Price:        r.Price.Float64(),
 			Amount:       r.BaseAmount.Float64(),
-			Timestamp:    r.Timestamp.Time(),
+			Timestamp:    r.CreationTime.Time(),
 		}
 	}
-	return e.Websocket.DataHandler.Send(ctx, trades)
+	return e.Websocket.Trade.Update(e.IsSaveTradeDataEnabled(), trades...)
 }
 
 func (e *Exchange) processFuturesCandlesticks(ctx context.Context, data []byte, interval kline.Interval) error {
@@ -483,6 +488,7 @@ func (e *Exchange) processFuturesCandlesticks(ctx context.Context, data []byte, 
 		return err
 	}
 
+	resp = common.DropNil(resp)
 	candles := make([]kline.Item, len(resp))
 	for i, r := range resp {
 		candles[i] = kline.Item{

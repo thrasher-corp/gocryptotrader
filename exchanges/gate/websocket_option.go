@@ -9,6 +9,7 @@ import (
 	"time"
 
 	gws "github.com/gorilla/websocket"
+	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
@@ -494,6 +495,7 @@ func (e *Exchange) processOptionsOrderbookSnapshotPushData(ctx context.Context, 
 	if err := json.Unmarshal(incoming, &data); err != nil {
 		return err
 	}
+	data = common.DropNil(data)
 	dataMap := map[string][2][]orderbook.Level{}
 	for x := range data {
 		ab := dataMap[data[x].CurrencyPair]

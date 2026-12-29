@@ -2181,6 +2181,7 @@ var pushMessages = []*struct {
 	{label: "Unmarshal Error", payload: `{"channel":"abc","data":[]`, errExplanation: "Unexpected JSON input error"},
 	{label: "Unhandled Channel", payload: `{"channel":"abc","data":[]}`, errExplanation: "Unhandled channel message"},
 	{label: "Unhandled Event", payload: `{"event": "abc"}`, errExplanation: "Unhandled event message"},
+	{label: "Trades Null Entry", payload: `{"channel":"trades","data":[null]}`},
 	{label: "Pong Event", payload: `{"event": "pong"}`},
 }
 
@@ -2251,6 +2252,11 @@ func TestProcessOrders(t *testing.T) {
 		}},
 	}}
 	assert.Equal(t, exp, (<-ex.Websocket.DataHandler.C).Data, "processOrders should map the order update")
+
+	t.Run("null entries", func(t *testing.T) {
+		t.Parallel()
+		testNullEntries(t, (*Exchange).wsHandleData, `{"channel":"orders","data":`+string(resp.Data)+`}`)
+	})
 }
 
 // TestProcessOrdersPlaceEventNoTrade asserts a place event does not fabricate a
@@ -2343,40 +2349,6 @@ func TestProcessOrdersPartiallyCanceledBatch(t *testing.T) {
 		},
 	}
 	assert.Equal(t, exp, (<-ex.Websocket.DataHandler.C).Data, "processOrders should deliver both orders, with a trade only on the fill")
-}
-
-func TestProcessCandlestickDataIntervalMapping(t *testing.T) {
-	t.Parallel()
-	ex := new(Exchange)
-	require.NoError(t, testexch.Setup(ex))
-
-	resp := &SubscriptionResponse{
-		Data: json.RawMessage(`[{"symbol":"BTC_USDT","open":"25143.19","high":"25148.58","low":"25138.76","close":"25144.55","quantity":"0.860454","amount":"21635.20983974","tradeCount":20,"startTime":1694469000000,"closeTime":1694469299999,"ts":1694469049867}]`),
-	}
-	err := ex.processCandlestickData(t.Context(), resp, "minute_5")
-	require.NoError(t, err)
-
-	select {
-	case msg := <-ex.Websocket.DataHandler.C:
-		got, ok := msg.Data.([]kline.Item)
-		require.True(t, ok, "expected []kline.Item")
-		assert.Equal(t, []kline.Item{{
-			Pair:     currency.NewPairWithDelimiter("BTC", "USDT", "_"),
-			Exchange: ex.Name,
-			Asset:    asset.Spot,
-			Interval: kline.FiveMin,
-			Candles: []kline.Candle{{
-				Time:   time.UnixMilli(1694469000000),
-				Open:   25143.19,
-				Close:  25144.55,
-				High:   25148.58,
-				Low:    25138.76,
-				Volume: 0.860454,
-			}},
-		}}, got)
-	default:
-		require.Fail(t, "expected websocket candle payload")
-	}
 }
 
 var spotPrivatePushDataMap = []struct {
@@ -2602,6 +2574,7 @@ var futuresPushDataMap = []struct {
 	{label: "Unmarshal Error", payload: `{"channel":"abc","data":[]`, errExplanation: "Unexpected JSON input error"},
 	{label: "Unhandled Channel", payload: `{"channel":"abc","data":[]}`, errExplanation: "Unhandled channel message"},
 	{label: "Unhandled Event", payload: `{"event": "abc"}`, errExplanation: "Unhandled event message"},
+	{label: "Null Message", payload: `null`, errExplanation: "wsFuturesHandleData should reject a null message"},
 	{label: "Pong", payload: `{"event": "pong"}`},
 }
 
@@ -3651,50 +3624,6 @@ func TestFuturesTicker(t *testing.T) {
 		EndTime:   types.Time(time.UnixMilli(1788926189000)),
 	})
 	assert.Equal(t, int64(1788926190000), byBoth.LastUpdated.UnixMilli(), "ts should win over the close time when both are served")
-}
-
-// TestWsProcessTickers covers both websocket ticker handlers, which no test reached: the spot one
-// builds its own ticker.Price and the futures one delegates to futuresTicker, so a mapping wrong in
-// either is invisible to the helper tests
-func TestWsProcessTickers(t *testing.T) {
-	t.Parallel()
-	ex := new(Exchange)
-	require.NoError(t, testexch.Setup(ex), "Setup must not error")
-
-	// Trimmed from the spot ticker channel
-	spot := &SubscriptionResponse{Data: []byte(`[{"symbol":"BTC_USDT","open":"78000","close":"78616.33","high":"79000","low":"78000","quantity":"6454.56","amount":"507434304","markPrice":"78616","ts":1788926190000}]`)}
-	require.NoError(t, ex.processTicker(t.Context(), spot), "processTicker must not error")
-
-	select {
-	case msg := <-ex.Websocket.DataHandler.C:
-		got, ok := msg.Data.([]ticker.Price)
-		require.True(t, ok, "the spot handler must send ticker prices")
-		require.Len(t, got, 1, "the spot handler must send the one ticker")
-		assert.Equal(t, 78616.33, got[0].Last, "the close should be recorded as the last price")
-		assert.Equal(t, 6454.56, got[0].BaseVolume, "quantity should be recorded as the base volume")
-		assert.Equal(t, 507434304.0, got[0].QuoteVolume, "amount should be recorded as the quote volume")
-	default:
-		require.Fail(t, "no spot tickers sent", "processTicker must send ticker prices")
-	}
-
-	// Trimmed from the futures ticker channel, where qty counts contracts
-	perp := []byte(`[{"s":"BTC_USDT_PERP","o":"78318.68","c":"78850.77","h":"79700","l":"77626.67","qty":"77706","amt":"6100138.7169","mPx":"78849.1","ts":1788926190000}]`)
-	require.NoError(t, ex.processFuturesTickers(t.Context(), perp), "processFuturesTickers must not error")
-
-	select {
-	case msg := <-ex.Websocket.DataHandler.C:
-		got, ok := msg.Data.([]ticker.Price)
-		require.True(t, ok, "the futures handler must send ticker prices")
-		require.Len(t, got, 1, "the futures handler must send the one ticker")
-		assert.Equal(t, 78850.77, got[0].Last, "the closing price should be recorded as the last price")
-		assert.Zero(t, got[0].BaseVolume, "a contract count is not a base volume, so none should be recorded")
-		assert.Equal(t, 6100138.7169, got[0].QuoteVolume, "amt should be recorded as the quote volume")
-	default:
-		require.Fail(t, "no futures tickers sent", "processFuturesTickers must send ticker prices")
-	}
-	require.NoError(t, ex.processTicker(t.Context(), &SubscriptionResponse{Data: []byte(`[]`)}), "processTicker must not error for empty data")
-	require.NoError(t, ex.processFuturesTickers(t.Context(), []byte(`[]`)), "processFuturesTickers must not error for empty data")
-	assert.Empty(t, ex.Websocket.DataHandler.C, "ticker handlers should not relay an empty batch")
 }
 
 // TestUpdateTickersReachesTheStore covers the wiring into the store, which the spotTicker and

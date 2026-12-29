@@ -547,6 +547,16 @@ func TestProcessOptionsOrderbookSnapshotPushData(t *testing.T) {
 
 	ex.ValidateOrderbook = true
 	assert.ErrorIs(t, ex.processOptionsOrderbookSnapshotPushData(t.Context(), "update", []byte(`[{"p":"0","s":1,"c":"BTC_USDT-20211130-65000-C"}]`), time.Now()), orderbook.ErrPriceZero, "processOptionsOrderbookSnapshotPushData should return a failure to load the book")
+
+	t.Run("null entries", func(t *testing.T) {
+		t.Parallel()
+		ex := new(Exchange)
+		require.NoError(t, testexch.Setup(ex), "Setup must not error")
+		ex.Name = t.Name()
+		testexch.CheckNullEntries(t, ex, func(push []byte) error {
+			return ex.processOptionsOrderbookSnapshotPushData(t.Context(), "update", push, time.Unix(1615366379, 0))
+		}, `[{"p":"5","s":8,"c":"BTC_USDT-20211130-65000-P"},{"p":"10","s":-9,"c":"BTC_USDT-20211130-65000-P"}]`)
+	})
 }
 
 func TestProcessOptionsOrderbookUpdate(t *testing.T) {

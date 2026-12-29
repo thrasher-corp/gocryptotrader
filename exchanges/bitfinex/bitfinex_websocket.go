@@ -184,7 +184,7 @@ func (e *Exchange) wsHandleData(ctx context.Context, respRaw []byte) error {
 		return e.handleWSEvent(ctx, respRaw)
 	case []any:
 		if len(d) < 2 {
-			return fmt.Errorf("%s: websocket message too short: %s", e.Name, respRaw)
+			return fmt.Errorf("%s: %w: websocket message too short: %s", e.Name, common.ErrMalformedData, respRaw)
 		}
 		chanIDFloat, ok := d[0].(float64)
 		if !ok {
@@ -213,7 +213,7 @@ func (e *Exchange) wsHandleData(ctx context.Context, respRaw []byte) error {
 
 		// Every other authenticated channel event carries its data in d[2]
 		if eventType != wsHeartbeat && eventType != pong && len(d) < 3 {
-			return fmt.Errorf("%s: websocket %q message has no data: %s", e.Name, eventType, respRaw)
+			return fmt.Errorf("%s: %w: websocket %q message has no data: %s", e.Name, common.ErrMalformedData, eventType, respRaw)
 		}
 
 		switch eventType {
@@ -976,7 +976,7 @@ func (e *Exchange) handleWSNotification(ctx context.Context, d []any, respRaw []
 		return errors.New("unable to type assert notification data")
 	}
 	if len(notification) < 7 {
-		return fmt.Errorf("%s: websocket notification too short: %s", e.Name, respRaw)
+		return fmt.Errorf("%s: %w: websocket notification too short: %s", e.Name, common.ErrMalformedData, respRaw)
 	}
 	if data, ok := notification[4].([]any); ok {
 		channelName, ok := notification[1].(string)

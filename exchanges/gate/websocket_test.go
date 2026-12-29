@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"fmt"
-	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -148,13 +147,14 @@ func TestGenerateWebsocketSignature(t *testing.T) {
 }
 
 type websocketBalancesTest struct {
+	name        string
 	input       []byte
 	err         error
 	deployCreds bool
 	expected    accounts.SubAccounts
 }
 
-func TestProcessSpotBalances(t *testing.T) { //nolint:tparallel // Sequential tests, do not use t.Parallel(); Some timestamps are deliberately identical from trading activity
+func TestProcessSpotBalances(t *testing.T) {
 	t.Parallel()
 	e := new(Exchange)
 	e.SetDefaults()
@@ -163,17 +163,20 @@ func TestProcessSpotBalances(t *testing.T) { //nolint:tparallel // Sequential te
 
 	// Gate's websocket user value identifies the primary account, which REST saves with an empty ID, so the balances
 	// carry that ID and their arrival time
-	for i, tc := range []websocketBalancesTest{
+	for _, tc := range []websocketBalancesTest{
 		{
+			name:  "no credentials",
 			input: []byte(`[{"timestamp":"1755718222","currency":"USDT"}]`),
 			err:   exchange.ErrCredentialsAreEmpty,
 		},
 		{
+			name:        "no currency",
 			deployCreds: true,
 			input:       []byte(`[{"timestamp":"1755718222"}]`),
 			err:         currency.ErrCurrencyCodeEmpty,
 		},
 		{
+			name:        "balance on hold",
 			deployCreds: true,
 			input:       []byte(`[{"timestamp":"1755718222","timestamp_ms":"1755718222394","user":"12870774","currency":"USDT","change":"0","total":"3087.01142272991036062136","available":"3081.68642272991036062136","freeze":"5.325","freeze_change":"5.32500000000000000000","change_type":"order-create"}]`),
 			expected: accounts.SubAccounts{
@@ -193,6 +196,7 @@ func TestProcessSpotBalances(t *testing.T) { //nolint:tparallel // Sequential te
 			},
 		},
 		{
+			name:        "balance changed",
 			deployCreds: true,
 			input:       []byte(`[{"timestamp":"1755718222","timestamp_ms":"1755718222394","user":"12870774","currency":"USDT","change":"-3.99375000000000000000","total":"3083.01767272991036062136","available":"3081.68642272991036062136","freeze":"1.33125","freeze_change":"-3.99375000000000000000","change_type":"order-match"}]`),
 			expected: accounts.SubAccounts{
@@ -211,8 +215,28 @@ func TestProcessSpotBalances(t *testing.T) { //nolint:tparallel // Sequential te
 				},
 			},
 		},
+		{
+			name:        "nulls beside two balances",
+			deployCreds: true,
+			input:       []byte(`[null,{"timestamp":"1755718223","timestamp_ms":"1755718223394","user":"12870774","currency":"USDT","change":"-1","total":"3082.01767272991036062136","available":"3080.68642272991036062136"},null,{"timestamp":"1755718223","timestamp_ms":"1755718223394","user":"12870774","currency":"BTC","change":"-0.0012","total":"0","available":"0","freeze":"0","freeze_change":"0","change_type":"withdraw"}]`),
+			expected: accounts.SubAccounts{
+				{
+					ID:        "",
+					AssetType: asset.Spot,
+					Balances: accounts.CurrencyBalances{
+						currency.USDT: accounts.Balance{
+							Currency:               currency.USDT,
+							Total:                  3082.01767272991036062136,
+							Free:                   3080.68642272991036062136,
+							AvailableWithoutBorrow: 3080.68642272991036062136,
+						},
+						currency.BTC: accounts.Balance{Currency: currency.BTC},
+					},
+				},
+			},
+		},
 	} {
-		t.Run(strconv.Itoa(i), func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			// Sequential tests, do not use t.Parallel(); Some timestamps are deliberately identical from trading activity
 			ctx := t.Context()
 			if tc.deployCreds {
@@ -227,6 +251,11 @@ func TestProcessSpotBalances(t *testing.T) { //nolint:tparallel // Sequential te
 			}
 		})
 	}
+
+	t.Run("null alone", func(t *testing.T) {
+		t.Parallel()
+		assert.NoError(t, e.processSpotBalances(t.Context(), []byte(`[null]`)), "processSpotBalances should accept a push with a null alone")
+	})
 }
 
 func TestProcessBalancePushData(t *testing.T) {
@@ -249,12 +278,14 @@ func TestProcessBalancePushData(t *testing.T) {
 	// The ID must remain empty to match REST snapshots and prevent portfolio double counting.
 	usdtLower := currency.USDT.Lower()
 
-	for i, tc := range []websocketBalancesTest{
+	for _, tc := range []websocketBalancesTest{
 		{
+			name:  "no credentials",
 			input: []byte(`[{"timestamp":"1755718222"}]`),
 			err:   exchange.ErrCredentialsAreEmpty,
 		},
 		{
+			name:        "balance",
 			deployCreds: true,
 			input:       []byte(`[{"balance":2214.191673190433,"change":-0.0025776,"currency":"usdt","text":"TCOM_USDT:263179103241933596","time":1755738515,"time_ms":1755738515671,"type":"fee","user":"12870774"}]`),
 			expected: accounts.SubAccounts{
@@ -273,6 +304,7 @@ func TestProcessBalancePushData(t *testing.T) {
 			},
 		},
 		{
+			name:        "balance changed",
 			deployCreds: true,
 			input:       []byte(`[{"balance":2214.189114310433,"change":-0.00255888,"currency":"usdt","text":"TCOM_USDT:263179103241933644","time":1755738516,"time_ms":1755738516430,"type":"fee","user":"12870774"}]`),
 			expected: accounts.SubAccounts{
@@ -290,8 +322,27 @@ func TestProcessBalancePushData(t *testing.T) {
 				},
 			},
 		},
+		{
+			name:        "nulls beside a balance",
+			deployCreds: true,
+			input:       []byte(`[null,{"balance":2213.189114310433,"change":-1,"currency":"usdt","text":"TCOM_USDT:263179103241933645","time":1755738517,"time_ms":1755738517430,"type":"fee","user":"12870774"},null]`),
+			expected: accounts.SubAccounts{
+				{
+					ID:        "",
+					AssetType: asset.USDTMarginedFutures,
+					Balances: accounts.CurrencyBalances{
+						usdtLower: accounts.Balance{
+							Currency:               usdtLower,
+							Total:                  2213.189114310433,
+							Free:                   2213.189114310433,
+							AvailableWithoutBorrow: 2213.189114310433,
+						},
+					},
+				},
+			},
+		},
 	} {
-		t.Run(strconv.Itoa(i), func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			// Sequential tests, do not use t.Parallel(); Some timestamps are deliberately identical from trading activity
 			ctx := t.Context()
 			if tc.deployCreds {
@@ -306,6 +357,11 @@ func TestProcessBalancePushData(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("null alone", func(t *testing.T) {
+		t.Parallel()
+		assert.NoError(t, e.processBalancePushData(t.Context(), []byte(`[null]`), asset.USDTMarginedFutures), "processBalancePushData should accept a push with a null alone")
+	})
 }
 
 func TestProcessFuturesBalanceCapturedPayloads(t *testing.T) {
@@ -426,10 +482,11 @@ func checkAccountChange(ctx context.Context, t *testing.T, exch *Exchange, tc *w
 	require.NoError(t, err, "GetCredentials must not error")
 
 	for _, change := range received {
-		bal := slices.Collect(maps.Values(change.Balances))[0]
-		stored, err := exch.Accounts.GetBalance(change.ID, creds, change.AssetType, bal.Currency)
-		require.NoError(t, err, "GetBalance must not error")
-		assert.Equal(t, bal.Free, stored.Free, "free balance should equal with accounts stored value")
+		for _, bal := range change.Balances {
+			stored, err := exch.Accounts.GetBalance(change.ID, creds, change.AssetType, bal.Currency)
+			require.NoError(t, err, "GetBalance must not error")
+			assert.Equal(t, bal.Free, stored.Free, "free balance should equal with accounts stored value")
+		}
 	}
 }
 
@@ -725,6 +782,11 @@ func TestProcessSpotOrders(t *testing.T) {
 		assert.Equal(t, "33", details[2].OrderID, "processSpotOrders should relay the update after the finished order")
 		assert.Equal(t, 0.5, details[2].ExecutedAmount, "the updated order should carry what it executed")
 		assert.Zero(t, details[2].Fee, "the updated order should carry no fee")
+
+		t.Run("null entries", func(t *testing.T) {
+			t.Parallel()
+			testexch.CheckNullEntries(t, ex, func(push []byte) error { return ex.processSpotOrders(t.Context(), push) }, push)
+		})
 	})
 
 	ex := new(Exchange)
@@ -910,6 +972,11 @@ func TestProcessMarginBalances(t *testing.T) {
 		stored, err := ex.Accounts.GetBalance("1000001", creds, asset.Margin, currency.BTC)
 		require.NoError(t, err, "GetBalance must find the saved balance")
 		assert.Equal(t, exp[0].Balances[currency.BTC], stored, "processMarginBalances should save the balance")
+
+		t.Run("null entries", func(t *testing.T) {
+			t.Parallel()
+			testexch.CheckNullEntries(t, ex, func(push []byte) error { return ex.processMarginBalances(ctx, push) }, push)
+		})
 	})
 }
 
@@ -950,6 +1017,11 @@ func TestProcessCrossMarginBalance(t *testing.T) {
 		stored, err := ex.Accounts.GetBalance("1000001", creds, asset.CrossMargin, currency.USDT)
 		require.NoError(t, err, "GetBalance must find the saved balance")
 		assert.Equal(t, exp[0].Balances[currency.USDT], stored, "processCrossMarginBalance should save the balance")
+
+		t.Run("null entries", func(t *testing.T) {
+			t.Parallel()
+			testexch.CheckNullEntries(t, ex, func(push []byte) error { return ex.processCrossMarginBalance(ctx, push) }, push)
+		})
 	})
 }
 
@@ -1014,6 +1086,13 @@ func TestProcessUserPersonalTrades(t *testing.T) {
 		ex.SetFillsFeedStatus(true)
 		assert.Equal(t, json.Unmarshal(malformed, new(WebsocketPush[[]*WebsocketUserPersonalTrade])), ex.processUserPersonalTrades(malformed), "processUserPersonalTrades should return the decode error of malformed JSON")
 		assert.ErrorIs(t, ex.processUserPersonalTrades([]byte(`{"channel":"spot.usertrades","event":"update","result":[{"id":1,"currency_pair":"BTC_USDT","side":"bogus"}]}`)), order.ErrSideIsInvalid, "processUserPersonalTrades should reject a fill with an unknown side")
+	})
+
+	t.Run("null entries", func(t *testing.T) {
+		t.Parallel()
+		ex := new(Exchange)
+		require.NoError(t, testexch.SetupWithConfig(ex, func(c *config.Exchange) { c.Features.Enabled.FillsFeed = true }), "Setup must not error")
+		testexch.CheckNullEntries(t, ex, ex.processUserPersonalTrades, `{"channel":"spot.usertrades","event":"update","result":[{"id":5736713,"user_id":1000001,"order_id":"30784428","currency_pair":"BTC_USDT","create_time":1605176741,"create_time_ms":"1605176741123.456","side":"sell","amount":"1.00000000","role":"taker","price":"10000.00000000"}]}`)
 	})
 }
 

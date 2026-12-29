@@ -270,6 +270,9 @@ func (e *Exchange) wsProcessOwnTrades(ctx context.Context, ownOrdersRaw json.Raw
 	}
 
 	for key, val := range result[0] {
+		if val == nil {
+			continue
+		}
 		oSide, err := order.StringToOrderSide(val.Type)
 		if err != nil {
 			return err

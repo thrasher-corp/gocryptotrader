@@ -534,6 +534,7 @@ func (e *Exchange) processFuturesCandlesticks(ctx context.Context, data []byte, 
 	if err := json.Unmarshal(data, &resp); err != nil {
 		return err
 	}
+	resp.Result = common.DropNil(resp.Result)
 	klineDatas := make([]kline.Item, len(resp.Result))
 	for x := range resp.Result {
 		icp := strings.Split(resp.Result[x].Name, currency.UnderscoreDelimiter)
@@ -624,6 +625,7 @@ func (e *Exchange) processFuturesOrderbookSnapshot(ctx context.Context, event st
 	if err := json.Unmarshal(incoming, &data); err != nil {
 		return err
 	}
+	data = common.DropNil(data)
 	dataMap := map[string][2][]orderbook.Level{}
 	for x := range data {
 		ab := dataMap[data[x].CurrencyPair]
@@ -802,7 +804,7 @@ func (e *Exchange) processBalancePushData(ctx context.Context, data []byte, asse
 	// Gate's websocket user value identifies the same primary account that REST stores with an empty ID.
 	// Using it as a subaccount ID retains both snapshots and causes portfolio balances to be double counted.
 	subAcct := accounts.NewSubAccount(assetType, "")
-	for _, bal := range resp {
+	for _, bal := range common.DropNil(resp) {
 		c := bal.Currency
 		if c.IsEmpty() {
 			var err error

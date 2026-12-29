@@ -1799,6 +1799,25 @@ func TestWsOpenOrders(t *testing.T) {
 			t.Errorf("Unexpected type in DataHandler: %T (%s)", v, v)
 		}
 	}
+
+	for _, tc := range []struct {
+		name     string
+		frame    string
+		orderIDs []string
+	}{
+		{name: "null order", frame: `[[{"OKB55A-UEMMN-YUXM2A":null}],"openOrders",{"sequence":2}]`},
+		{name: "null order before an order", frame: `[[{"OKB55A-UEMMN-YUXM2A":null},{"OGTT3Y-C6I3P-XRI6HR":{"status":"open","userref":0}}],"openOrders",{"sequence":2}]`, orderIDs: []string{"OGTT3Y-C6I3P-XRI6HR"}},
+		{name: "null order after an order", frame: `[[{"OGTT3Y-C6I3P-XRI6HR":{"status":"open","userref":0}},{"OKB55A-UEMMN-YUXM2A":null}],"openOrders",{"sequence":2}]`, orderIDs: []string{"OGTT3Y-C6I3P-XRI6HR"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var orderIDs []string
+			for _, d := range relayedOrders(t, tc.frame) {
+				orderIDs = append(orderIDs, d.OrderID)
+			}
+			assert.Equal(t, tc.orderIDs, orderIDs, "wsProcessOpenOrders should relay the orders beside a null")
+		})
+	}
 }
 
 func TestGetHistoricCandles(t *testing.T) {

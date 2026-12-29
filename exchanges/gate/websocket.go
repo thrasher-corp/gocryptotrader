@@ -484,6 +484,7 @@ func (e *Exchange) processSpotOrders(ctx context.Context, data []byte) error {
 	if err := json.Unmarshal(data, &resp); err != nil {
 		return err
 	}
+	resp.Result = common.DropNil(resp.Result)
 	details := make([]order.Detail, len(resp.Result))
 	for x, o := range resp.Result {
 		side, err := order.StringToOrderSide(o.Side)
@@ -546,6 +547,7 @@ func (e *Exchange) processUserPersonalTrades(data []byte) error {
 	if err := json.Unmarshal(data, &resp); err != nil {
 		return err
 	}
+	resp.Result = common.DropNil(resp.Result)
 	fills := make([]fill.Data, len(resp.Result))
 	for x := range fills {
 		side, err := order.StringToOrderSide(resp.Result[x].Side)
@@ -574,10 +576,7 @@ func (e *Exchange) processSpotBalances(ctx context.Context, data []byte) error {
 	// Gate's websocket user value identifies the same primary account that REST stores with an empty ID, so saving under
 	// it would count the account's balances twice
 	subAcct := accounts.NewSubAccount(asset.Spot, "")
-	for _, bal := range resp {
-		if bal == nil {
-			continue
-		}
+	for _, bal := range common.DropNil(resp) {
 		balance, err := e.Accounts.UpdateBalance(ctx, "", asset.Spot, bal.Currency, func(balance *accounts.Balance) {
 			balance.Total = bal.Total.Float64()
 			balance.Free = bal.Available.Float64()
@@ -598,7 +597,7 @@ func (e *Exchange) processMarginBalances(ctx context.Context, data []byte) error
 		return err
 	}
 	subAccts := accounts.SubAccounts{}
-	for _, bal := range resp.Result {
+	for _, bal := range common.DropNil(resp.Result) {
 		a := accounts.NewSubAccount(asset.Margin, bal.User)
 		a.Balances.Set(bal.Currency, accounts.Balance{
 			Total:     bal.Available.Float64() + bal.Freeze.Float64(),
@@ -628,7 +627,7 @@ func (e *Exchange) processCrossMarginBalance(ctx context.Context, data []byte) e
 		return err
 	}
 	subAccts := accounts.SubAccounts{}
-	for _, bal := range resp.Result {
+	for _, bal := range common.DropNil(resp.Result) {
 		a := accounts.NewSubAccount(asset.CrossMargin, bal.User)
 		a.Balances.Set(bal.Currency, accounts.Balance{
 			Total:     bal.Total.Float64(),

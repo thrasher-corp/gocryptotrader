@@ -785,6 +785,26 @@ func TestSortStrings(t *testing.T) {
 	assert.Equal(t, []A{1, 2, 5, 6}, SortStrings([]A{6, 2, 5, 1}))
 }
 
+func TestDropNil(t *testing.T) {
+	t.Parallel()
+	one, two := 1, 2
+	for _, tc := range []struct {
+		name string
+		in   []*int
+		exp  []*int
+	}{
+		{name: "nil slice"},
+		{name: "no nil entries", in: []*int{&one, &two}, exp: []*int{&one, &two}},
+		{name: "nil entries around the others", in: []*int{nil, &one, nil, nil, &two, nil}, exp: []*int{&one, &two}},
+		{name: "only nil entries", in: []*int{nil, nil}, exp: []*int{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.exp, DropNil(tc.in), "DropNil should keep the other entries in order")
+		})
+	}
+}
+
 func TestCounter(t *testing.T) {
 	t.Parallel()
 	c := Counter{}
