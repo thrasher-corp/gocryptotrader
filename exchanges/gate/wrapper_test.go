@@ -3814,6 +3814,30 @@ func TestContractSizeSettledValue(t *testing.T) {
 func TestGetHistoricCandles(t *testing.T) {
 	t.Parallel()
 
+	t.Run("year from daily spot candles in a leap year", func(t *testing.T) {
+		t.Parallel()
+		ex := new(Exchange)
+		require.NoError(t, testexch.Setup(ex), "exchange setup must succeed")
+		require.NoError(t, storeTestPairs(ex), "test pairs must be available")
+		start := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+		end := start.AddDate(1, 0, 0)
+		server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			assert.Equal(t, "1d", r.URL.Query().Get("interval"), "Gate should receive a daily candle request")
+			var rows []string
+			for day := start; day.Before(end); day = day.AddDate(0, 0, 1) {
+				rows = append(rows, fmt.Sprintf(`["%d","100","101","102","99","100","1","true"]`, day.Unix()))
+			}
+			_, err := fmt.Fprint(w, "["+strings.Join(rows, ",")+"]")
+			assert.NoError(t, err, "writing the daily candles should succeed")
+		}))
+		require.NoError(t, ex.SetHTTPClient(server.Client()), "test client must be configured")
+		require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestSpot.String(), server.URL), "spot requests must use the test server")
+
+		result, err := ex.GetHistoricCandles(t.Context(), mockTestPairs()[asset.Spot], asset.Spot, kline.OneYear, start, end)
+		require.NoError(t, err, "Gate must be able to construct a yearly candle")
+		assert.Equal(t, []kline.Candle{{Time: start.Local(), Open: 100, High: 102, Low: 99, Close: 101, Volume: 366}}, result.Candles, "the yearly candle should include all 366 days")
+	})
+
 	// An interval Gate does not serve is built from the candles of a shorter one it does, requested over whole periods
 	// of the interval asked for
 	t.Run("unserved interval built from a shorter one", func(t *testing.T) {
