@@ -833,6 +833,10 @@ func (e *Exchange) GetOrderHistory(ctx context.Context, req *order.MultiOrderReq
 	if err != nil {
 		return nil, err
 	}
+	format, err := e.GetPairFormat(asset.Spot, true)
+	if err != nil {
+		return nil, err
+	}
 	var allOrders []order.Detail
 	if e.Websocket.CanUseAuthenticatedWebsocketForWrapper() {
 		for i := range req.Pairs {
@@ -845,7 +849,7 @@ func (e *Exchange) GetOrderHistory(ctx context.Context, req *order.MultiOrderReq
 				for x := range trades.Trades {
 					curr := e.instrumentMap.LookupInstrument(trades.Trades[x].Order.InstrumentID)
 					var p currency.Pair
-					p, err = currency.NewPairFromString(curr)
+					p, err = currency.NewPairFromFormattedPairs(curr, req.Pairs, format)
 					if err != nil {
 						return nil, err
 					}
@@ -885,12 +889,6 @@ func (e *Exchange) GetOrderHistory(ctx context.Context, req *order.MultiOrderReq
 
 		var pairs currency.Pairs
 		pairs, err = e.GetEnabledPairs(asset.Spot)
-		if err != nil {
-			return nil, err
-		}
-
-		var format currency.PairFormat
-		format, err = e.GetPairFormat(asset.Spot, true)
 		if err != nil {
 			return nil, err
 		}

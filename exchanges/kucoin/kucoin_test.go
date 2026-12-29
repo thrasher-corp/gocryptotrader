@@ -2400,9 +2400,7 @@ func TestGetOrderHistory(t *testing.T) {
 }
 
 func TestGetOrderHistoryExecutionAmounts(t *testing.T) {
-	ex := new(Exchange)
-	require.NoError(t, testexch.Setup(ex), "Test instance Setup must not error")
-	server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ex := testexch.MockHTTPHandler[Exchange](t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/2") {
 			_, err := w.Write([]byte(`{"code":"200000","data":{"id":"2","symbol":"BTC-USDT","type":"limit","side":"buy","tradeType":"TRADE","price":"61000","size":"0.02","dealFunds":"0","dealSize":"0","isActive":true,"createdAt":1735720637000}}`))
 			assert.NoError(t, err, "mock unfilled order detail response should be written")
@@ -2416,10 +2414,6 @@ func TestGetOrderHistoryExecutionAmounts(t *testing.T) {
 		_, err := w.Write([]byte(`{"code":"200000","data":{"currentPage":1,"pageSize":1,"totalNum":1,"totalPage":1,"items":[{"id":"1","symbol":"BTC-USDT","type":"limit","side":"buy","price":"61000","size":"0.02","dealFunds":"600","dealSize":"0.01","createdAt":1735720637000}]}}`))
 		assert.NoError(t, err, "mock order history response should be written")
 	}))
-	require.NoError(t, ex.SetHTTPClient(server.Client()), "SetHTTPClient must not error")
-	ex.API.AuthenticatedSupport = true
-	ex.API.CredentialsValidator.RequiresBase64DecodeSecret = false
-	ex.SetCredentials(&accounts.Credentials{Key: "key", Secret: "secret", ClientID: "passphrase"})
 
 	orders, err := ex.GetOrderHistory(t.Context(), &order.MultiOrderRequest{
 		AssetType: asset.Spot,
@@ -3212,20 +3206,64 @@ func TestGetFuturesPositionOrders(t *testing.T) {
 	_, err = e.GetFuturesPositionOrders(t.Context(), req)
 	require.ErrorIs(t, err, common.ErrDateUnset)
 
-	sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	req.EndDate = time.Now()
-	req.StartDate = req.EndDate.Add(-time.Hour * 24 * 7)
-	_, err = e.GetFuturesPositionOrders(t.Context(), req)
-	assert.NoError(t, err)
+	t.Run("live", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
+		req.EndDate = time.Now()
+		req.StartDate = req.EndDate.Add(-time.Hour * 24 * 7)
+		_, err := e.GetFuturesPositionOrders(t.Context(), req)
+		assert.NoError(t, err, "GetFuturesPositionOrders should not error")
 
-	req.StartDate = req.EndDate.Add(-time.Hour * 24 * 30)
-	_, err = e.GetFuturesPositionOrders(t.Context(), req)
-	require.ErrorIs(t, err, futures.ErrOrderHistoryTooLarge)
+		req.StartDate = req.EndDate.Add(-time.Hour * 24 * 30)
+		_, err = e.GetFuturesPositionOrders(t.Context(), req)
+		require.ErrorIs(t, err, futures.ErrOrderHistoryTooLarge, "GetFuturesPositionOrders must reject a window past KuCoin's history")
 
-	req.RespectOrderHistoryLimits = true
-	result, err := e.GetFuturesPositionOrders(t.Context(), req)
-	assert.NoError(t, err)
-	assert.NotNil(t, result)
+		req.RespectOrderHistoryLimits = true
+		result, err := e.GetFuturesPositionOrders(t.Context(), req)
+		assert.NoError(t, err, "GetFuturesPositionOrders should shorten the window")
+		assert.NotNil(t, result, "GetFuturesPositionOrders should return a result")
+	})
+
+	t.Run("contract values", func(t *testing.T) {
+		t.Parallel()
+		ex := new(Exchange)
+		require.NoError(t, testexch.Setup(ex), "Setup must not error")
+		require.NoError(t, ex.DisableRateLimiter(), "DisableRateLimiter must not error")
+		ex.SkipAuthCheck = true
+		server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var data any = []map[string]any{{"symbol": "XBTUSDTM", "baseCurrency": "XBT", "multiplier": 0.001}, {"symbol": "XBTUSDM", "baseCurrency": "XBT", "multiplier": -1, "isInverse": true}}
+			if r.URL.Path == "/v1/orders" {
+				data = map[string]any{"items": []map[string]any{{"id": "1", "symbol": r.URL.Query().Get("symbol"), "type": "limit", "side": "buy", "price": "61000", "size": 3, "filledSize": 2, "isActive": true, "status": "open"}}}
+			}
+			assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"code": "200000", "data": data}), "writing the reply should not error")
+		}))
+		require.NoError(t, ex.SetHTTPClient(server.Client()), "SetHTTPClient must not error")
+		require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestFutures.String(), server.URL), "SetRunningURL must not error")
+
+		contracts := []struct {
+			name  string
+			pair  currency.Pair
+			value float64
+		}{
+			{"inverse", currency.NewPairWithDelimiter("XBT", "USDM", ""), 1},
+			{"linear", currency.NewPairWithDelimiter("XBT", "USDTM", ""), 0.001},
+			{"expired", currency.NewPairWithDelimiter("XBT", "MH26", ""), 1}, // no longer listed, so its orders stay in contracts
+		}
+		req := &futures.PositionsRequest{Asset: asset.Futures, StartDate: time.Unix(1735720000, 0), EndDate: time.Unix(1735721000, 0)}
+		for i := range contracts {
+			req.Pairs = append(req.Pairs, contracts[i].pair)
+		}
+		positions, err := ex.GetFuturesPositionOrders(t.Context(), req)
+		require.NoError(t, err, "GetFuturesPositionOrders must not error")
+		require.Len(t, positions, len(contracts), "every contract must have a position")
+		for i, tc := range contracts {
+			require.Lenf(t, positions[i].Orders, 1, "the %s contract must have its order", tc.name)
+			o := &positions[i].Orders[0]
+			assert.Truef(t, tc.pair.Equal(o.Pair), "the %s contract should have its own order", tc.name)
+			assert.Equalf(t, 3.0, o.ContractAmount, "the %s contract's count should stay in contracts", tc.name)
+			assert.InDeltaSlicef(t, []float64{3 * tc.value, 2 * tc.value, tc.value}, []float64{o.Amount, o.ExecutedAmount, o.RemainingAmount}, 1e-12, "the %s contract's size, fill and remainder should share a unit", tc.name)
+		}
+	})
 }
 
 func BenchmarkIntervalToString(b *testing.B) {

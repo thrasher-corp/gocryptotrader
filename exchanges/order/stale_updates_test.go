@@ -261,6 +261,13 @@ func testUpdateOrderFromDetailDelayedSnapshots(t *testing.T) {
 	assert.Equal(t, 0.3, stored.Fee, "same-timestamp enrichment should retain reported metadata")
 	assert.Equal(t, now.Add(time.Second), stored.LastUpdated, "same-timestamp enrichment should not replace exchange time with the local clock")
 	amount, left := 0.3, 0.2
+	terms := Detail{
+		TimeInForce: PostOnly, HiddenOrder: true, Leverage: 5, Price: 60, Amount: 2, ContractAmount: 2, LimitPriceUpper: 62, LimitPriceLower: 58, TriggerPrice: 59,
+		QuoteAmount: 120, ClientOrderID: "client order", AccountID: "account", ClientID: "client", Type: Limit, Side: Buy, AssetType: asset.Spot,
+		Date: now.Add(-1234567 * time.Microsecond), CloseTime: now, LastUpdated: now.Add(time.Millisecond), Pair: currency.NewBTCUSDT(), Status: Cancelled,
+	}
+	lateTerms := terms
+	lateTerms.Status, lateTerms.CloseTime, lateTerms.LastUpdated = New, time.Time{}, now.Add(-time.Second)
 	cases := []struct {
 		name                   string
 		stored, incoming, want Detail
@@ -314,6 +321,36 @@ func testUpdateOrderFromDetailDelayedSnapshots(t *testing.T) {
 			Detail{Amount: amount, ExecutedAmount: 0.1, Fee: 0.075, FeeAsset: currency.USDT, Status: PartiallyCancelled},
 		},
 		{
+			"quote total without an average price",
+			Detail{AssetType: asset.Spot, ExecutedAmount: 0.25, Status: PartiallyCancelled},
+			Detail{AssetType: asset.Spot, ExecutedAmount: 0.25, ExecutedQuoteAmount: 14975, Status: PartiallyFilled},
+			Detail{AssetType: asset.Spot, ExecutedAmount: 0.25, ExecutedQuoteAmount: 14975, AverageExecutedPrice: 59900, Status: PartiallyCancelled},
+		},
+		{
+			"quote total with an average price",
+			Detail{AssetType: asset.Spot, ExecutedAmount: 0.25, Status: PartiallyCancelled},
+			Detail{AssetType: asset.Spot, ExecutedAmount: 0.25, ExecutedQuoteAmount: 14975, AverageExecutedPrice: 59901, Status: PartiallyFilled},
+			Detail{AssetType: asset.Spot, ExecutedAmount: 0.25, ExecutedQuoteAmount: 14975, AverageExecutedPrice: 59901, Status: PartiallyCancelled},
+		},
+		{
+			"quote total of a derivative, without an average price",
+			Detail{AssetType: asset.USDTMarginedFutures, ExecutedAmount: 0.25, Status: PartiallyCancelled},
+			Detail{AssetType: asset.USDTMarginedFutures, ExecutedAmount: 0.25, ExecutedQuoteAmount: 14975, Status: PartiallyFilled},
+			Detail{AssetType: asset.USDTMarginedFutures, ExecutedAmount: 0.25, ExecutedQuoteAmount: 14975, Status: PartiallyCancelled},
+		},
+		{
+			"quote total of an unknown asset, without an average price",
+			Detail{ExecutedAmount: 0.25, Status: PartiallyCancelled},
+			Detail{ExecutedAmount: 0.25, ExecutedQuoteAmount: 14975, Status: PartiallyFilled},
+			Detail{ExecutedAmount: 0.25, ExecutedQuoteAmount: 14975, Status: PartiallyCancelled},
+		},
+		{
+			"rounding-sized base fill of an order that only has a quote total",
+			Detail{AssetType: asset.Spot, Amount: 1000, ExecutedQuoteAmount: 100, Status: Filled},
+			Detail{AssetType: asset.Spot, Amount: 1000, ExecutedAmount: 1e-16, ExecutedQuoteAmount: 100, Status: PartiallyFilled},
+			Detail{AssetType: asset.Spot, Amount: 1000, ExecutedQuoteAmount: 100, Status: Filled},
+		},
+		{
 			"average price without a quote total",
 			Detail{Amount: 2, ExecutedAmount: 1, Status: Cancelled},
 			Detail{Amount: 2, ExecutedAmount: 1, AverageExecutedPrice: 60, Status: Active},
@@ -337,6 +374,32 @@ func testUpdateOrderFromDetailDelayedSnapshots(t *testing.T) {
 			Detail{ExecutedAmount: 1e-9, ExecutedQuoteAmount: 75, AverageExecutedPrice: 75, Fee: 0.075, FeeAsset: currency.USDT, Status: PartiallyFilled},
 			Detail{ExecutedAmount: 2e-9, Status: PartiallyFilled},
 		},
+		{"terms the order lacks", Detail{Status: Cancelled, CloseTime: terms.CloseTime, LastUpdated: terms.LastUpdated}, lateTerms, terms},
+		{
+			"terms the order has",
+			terms,
+			Detail{
+				TimeInForce: GoodTillCancel, Leverage: 6, Price: 61, Amount: 3, ContractAmount: 3, LimitPriceUpper: 63, LimitPriceLower: 57, TriggerPrice: 58,
+				QuoteAmount: 130, ClientOrderID: "other client order", AccountID: "other account", ClientID: "other client", Type: Market, Side: Sell, AssetType: asset.Margin,
+				Date: now.Add(time.Second), Pair: currency.NewBTCUSD(), Status: New,
+			},
+			terms,
+		},
+		{"contract count of the same size", Detail{Amount: 2, Status: Filled}, Detail{Amount: 2, ContractAmount: 2, Status: New}, Detail{Amount: 2, ContractAmount: 2, Status: Filled}},
+		{"contract count of another size", Detail{Amount: 3, Status: Filled}, Detail{Amount: 2, ContractAmount: 2, Status: New}, Detail{Amount: 3, Status: Filled}},
+		{"no contract count", Detail{Amount: 2, ContractAmount: 2, Status: Filled}, Detail{Amount: 2, Status: New}, Detail{Amount: 2, ContractAmount: 2, Status: Filled}},
+		{
+			"price below zero of a spread",
+			Detail{Status: Filled},
+			Detail{AssetType: asset.Spread, Price: -3, Status: New},
+			Detail{AssetType: asset.Spread, Price: -3, Status: Filled},
+		},
+		{
+			"price below zero of a spot order",
+			Detail{Status: Cancelled},
+			Detail{AssetType: asset.Spot, Price: -1, Status: New},
+			Detail{AssetType: asset.Spot, Status: Cancelled},
+		},
 		{
 			"details of an unknown fill",
 			Detail{QuoteAmount: 100, Status: Cancelled},
@@ -349,7 +412,7 @@ func testUpdateOrderFromDetailDelayedSnapshots(t *testing.T) {
 		t.Run("delayed "+tc.name, func(t *testing.T) {
 			t.Parallel()
 			require.NoError(t, tc.stored.UpdateOrderFromDetail(&tc.incoming), "delayed snapshot must not error")
-			assert.Equal(t, tc.want, tc.stored, "delayed snapshot should only supply missing details of the same fills")
+			assert.Equal(t, tc.want, tc.stored, "delayed snapshot should only supply what the order lacks")
 		})
 	}
 }

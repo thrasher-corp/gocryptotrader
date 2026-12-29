@@ -469,7 +469,7 @@ func (e *Exchange) SubmitOrder(ctx context.Context, s *order.Submit) (*order.Sub
 		resp.Status = order.Filled
 	case 5: // ORDER_PARTIALLY_TRANSACTED
 		resp.Status = order.PartiallyFilled
-	case 6: // ORDER_CANCELLED
+	case 6, 7: // ORDER_CANCELLED, ORDER_REFUNDED
 		resp.Status = order.Cancelled
 		if placed.FillSize > 0 {
 			resp.Status = order.PartiallyCancelled

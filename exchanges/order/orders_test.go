@@ -977,6 +977,7 @@ var stringsToOrderStatus = []struct {
 	{"partially_filled", PartiallyFilled, nil},
 	{"PARTIALLY_FILLED", PartiallyFilled, nil},
 	{"pArTiAlLy_FiLlEd", PartiallyFilled, nil},
+	{"partiallyFilled", PartiallyFilled, nil},
 	{"filled", Filled, nil},
 	{"FILLED", Filled, nil},
 	{"fIlLeD", Filled, nil},
@@ -984,6 +985,7 @@ var stringsToOrderStatus = []struct {
 	{"CANCELlED", Cancelled, nil},
 	{"cAnCellEd", Cancelled, nil},
 	{"MMP_CANCELED", Cancelled, nil},
+	{"suspended", Pending, nil},
 	{"pending_cancel", PendingCancel, nil},
 	{"PENDING_CANCEL", PendingCancel, nil},
 	{"pENdInG_cAnCeL", PendingCancel, nil},
@@ -1035,6 +1037,7 @@ func BenchmarkStringToOrderStatus(b *testing.B) {
 }
 
 func TestUpdateOrderFromModifyResponse(t *testing.T) {
+	t.Parallel()
 	od := Detail{OrderID: "1"}
 	updated := time.Now()
 
@@ -1070,6 +1073,45 @@ func TestUpdateOrderFromModifyResponse(t *testing.T) {
 	assert.Equal(t, od.LastUpdated, updated)
 	assert.Equal(t, "BTCUSD", od.Pair.String())
 	assert.Nil(t, od.Trades)
+
+	t.Run("an amend counts in contracts", func(t *testing.T) {
+		t.Parallel()
+		smaller := ModifyResponse{Amount: 50, RemainingAmount: 10}
+		for _, tc := range []struct {
+			name   string
+			stored Detail
+			reply  ModifyResponse
+			want   Detail
+		}{
+			{"contracts", Detail{Amount: 100, RemainingAmount: 60}, smaller, Detail{Amount: 50, RemainingAmount: 10}},
+			{"counted contracts", Detail{Amount: 100, ContractAmount: 100, RemainingAmount: 60}, smaller, Detail{Amount: 50, ContractAmount: 50, RemainingAmount: 10}},
+			{
+				"base units",
+				Detail{Amount: 1, ContractAmount: 100, ExecutedAmount: 0.25, RemainingAmount: 0.75},
+				ModifyResponse{Amount: 50},
+				Detail{Amount: 50, ContractAmount: 50, ExecutedAmount: 25, RemainingAmount: 75},
+			},
+			{
+				"base units to the same number of contracts",
+				Detail{Amount: 1, ContractAmount: 100, RemainingAmount: 1},
+				ModifyResponse{Amount: 1, RemainingAmount: 1},
+				Detail{Amount: 1, ContractAmount: 1, RemainingAmount: 1},
+			},
+			{
+				"base units with a new price only",
+				Detail{Amount: 1, ContractAmount: 100, RemainingAmount: 1, Price: 60},
+				ModifyResponse{Price: 61},
+				Detail{Amount: 1, ContractAmount: 100, RemainingAmount: 1, Price: 61},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				tc.stored.UpdateOrderFromModifyResponse(&tc.reply)
+				tc.stored.LastUpdated = time.Time{}
+				assert.Equal(t, tc.want, tc.stored, "the order's amounts should share the amend's unit")
+			})
+		}
+	})
 }
 
 func TestUpdateOrderFromDetail(t *testing.T) {
@@ -1310,6 +1352,60 @@ func TestUpdateOrderFromDetail(t *testing.T) {
 		}
 	})
 
+	t.Run("contracts and base units", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name                   string
+			stored, incoming, want Detail
+		}{
+			{
+				"base units after contracts",
+				Detail{Amount: 100, ExecutedAmount: 100, Price: 60},
+				Detail{Amount: 1, ContractAmount: 100, ExecutedAmount: 1, Price: 61},
+				Detail{Amount: 1, ContractAmount: 100, ExecutedAmount: 1, Price: 61},
+			},
+			{
+				"base units with fewer contracts filled",
+				Detail{Amount: 100, ExecutedAmount: 80, RemainingAmount: 20, Price: 60},
+				Detail{Amount: 0.9, ContractAmount: 90, ExecutedAmount: 0.2, RemainingAmount: 0.7, Price: 61},
+				Detail{Amount: 1, ContractAmount: 100, ExecutedAmount: 0.8, RemainingAmount: 0.2, Price: 60},
+			},
+			{
+				"base units of the same contracts after rounding",
+				Detail{Amount: 10, ExecutedAmount: 3, RemainingAmount: 7, AverageExecutedPrice: 59, Price: 60},
+				Detail{Amount: 1, ContractAmount: 10, ExecutedAmount: 0.3, RemainingAmount: 0.7, Price: 61},
+				Detail{Amount: 1, ContractAmount: 10, ExecutedAmount: 0.30000000000000004, RemainingAmount: 0.7, AverageExecutedPrice: 59, Price: 61},
+			},
+			{
+				"contracts after base units",
+				Detail{Amount: 10000, ContractAmount: 10, ExecutedAmount: 4000, RemainingAmount: 6000, AverageExecutedPrice: 59, Price: 60},
+				Detail{Amount: 10, ExecutedAmount: 4, RemainingAmount: 6, Price: 61},
+				Detail{Amount: 10, ContractAmount: 10, ExecutedAmount: 4, RemainingAmount: 6, AverageExecutedPrice: 59, Price: 61},
+			},
+			{
+				"fewer contracts after base units",
+				Detail{Amount: 1, ContractAmount: 100, ExecutedAmount: 1, Price: 60},
+				Detail{Amount: 90, ExecutedAmount: 80, RemainingAmount: 10, Price: 61},
+				Detail{Amount: 100, ContractAmount: 100, ExecutedAmount: 100, Price: 60},
+			},
+			{
+				"amended contracts after counted contracts",
+				Detail{Amount: 100, ContractAmount: 100, ExecutedAmount: 40, RemainingAmount: 60, Price: 60},
+				Detail{Amount: 50, ExecutedAmount: 40, RemainingAmount: 10, Price: 61},
+				Detail{Amount: 50, ContractAmount: 50, ExecutedAmount: 40, RemainingAmount: 10, Price: 61},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				incoming := tc.incoming
+				require.NoError(t, tc.stored.UpdateOrderFromDetail(&incoming), "the report must merge")
+				tc.stored.LastUpdated = time.Time{}
+				assert.Equal(t, tc.want, tc.stored, "the order's amounts should share a unit")
+				assert.Equal(t, tc.incoming, incoming, "the report should keep its own unit")
+			})
+		}
+	})
+
 	t.Run("undated order takes a filled update's creation time", func(t *testing.T) {
 		t.Parallel()
 		created := time.Date(2019, 10, 31, 4, 53, 23, 668315000, time.UTC)
@@ -1325,6 +1421,36 @@ func TestUpdateOrderFromDetail(t *testing.T) {
 		assert.Equal(t, closed, stored.CloseTime, "the order should retain the separate close time")
 		assert.Equal(t, updated, stored.LastUpdated, "the order should retain the separate update time")
 	})
+}
+
+func TestScaleContracts(t *testing.T) {
+	t.Parallel()
+	contracts := Detail{Amount: 100, ExecutedAmount: 80, RemainingAmount: 20}
+	counted := Detail{Amount: 100, ContractAmount: 100, ExecutedAmount: 80, RemainingAmount: 20}
+	baseUnits := Detail{Amount: 1, ContractAmount: 100, ExecutedAmount: 0.8, RemainingAmount: 0.2}
+	for _, tc := range []struct {
+		name                string
+		order, report, want Detail
+	}{
+		{"neither has a contract count", contracts, Detail{Amount: 1, ExecutedAmount: 0.8, RemainingAmount: 0.2}, contracts},
+		{"report in base units", contracts, baseUnits, baseUnits},
+		{"report in base units of counted contracts", counted, baseUnits, baseUnits},
+		{"report in base units with the same number", contracts, Detail{Amount: 100, ContractAmount: 10000}, baseUnits},
+		{"report in base units of an unfilled order", Detail{Amount: 100, RemainingAmount: 100}, baseUnits, Detail{Amount: 1, ContractAmount: 100, RemainingAmount: 1}},
+		{"report in contracts", baseUnits, contracts, counted},
+		{"report in counted contracts", baseUnits, counted, counted},
+		{"both in contracts", contracts, counted, contracts},
+		{"both in base units", baseUnits, Detail{Amount: 3, ContractAmount: 100, ExecutedAmount: 2, RemainingAmount: 1}, baseUnits},
+		{"report without a size", baseUnits, Detail{ExecutedAmount: 80, RemainingAmount: 20}, baseUnits},
+		{"order without a size", Detail{ExecutedAmount: 80, RemainingAmount: 20}, baseUnits, Detail{ExecutedAmount: 80, RemainingAmount: 20}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tc.order.scaleContracts(&tc.report)
+			tc.order.scaleContracts(&tc.report) // a second report must not scale the order again
+			assert.Equal(t, tc.want, tc.order, "the order should take the report's unit once")
+		})
+	}
 }
 
 // TestUpdateOrderFromDetailMergesFeeAsset asserts the commission currency propagates through order

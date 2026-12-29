@@ -3927,6 +3927,11 @@ func testSubmitMarketTimeInForce(t *testing.T) {
 				}
 			}))
 			ex.SetCredentials(&accounts.Credentials{Key: "key", Secret: "secret", ClientID: "passphrase"})
+			if tc.asset == asset.Futures {
+				// Parallel futures orders would each ask for the position mode until the first answer is cached.
+				_, err := ex.contractPositionMode(t.Context())
+				require.NoError(t, err, "contractPositionMode must not error")
+			}
 			for i := range 1 << 16 {
 				tif := order.TimeInForce(i)
 				if !tif.IsValid() {
@@ -4003,17 +4008,12 @@ func TestSubmitOrder(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
-				ex := new(Exchange)
-				require.NoError(t, testexch.Setup(ex), "Setup must not error")
-				ex.SkipAuthCheck = true
-				ex.SetCredentials(&accounts.Credentials{Key: "key", Secret: "secret", ClientID: "passphrase"})
-				require.NoError(t, ex.Requester.DisableRateLimiter(), "DisableRateLimiter must not error")
-				server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					if r.URL.Path == "/api/v5/account/config" {
+				ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path == "/account/config" {
 						writeOKXData(t, w, []map[string]string{{"posMode": positionModeNet}})
 						return
 					}
-					assert.Equal(t, "/api/v5/trade/order", r.URL.Path, "request should place an order")
+					assert.Equal(t, "/trade/order", r.URL.Path, "request should place an order")
 					var request PlaceOrderRequestParam
 					if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&request), "request should decode") {
 						return
@@ -4023,8 +4023,6 @@ func TestSubmitOrder(t *testing.T) {
 					_, err := w.Write([]byte(`{"code":"0","msg":"","data":[{"ordId":"42","sCode":"0","sMsg":""}]}`))
 					assert.NoError(t, err, "mock response should be written")
 				}))
-				require.NoError(t, ex.SetHTTPClient(server.Client()), "SetHTTPClient must not error")
-				require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestSpot.String(), server.URL+"/api/v5/"), "SetRunningURL must not error")
 				pair := mainPair
 				if tc.asset == asset.PerpetualSwap {
 					pair = perpetualSwapPair
@@ -6531,9 +6529,7 @@ func TestModifyOrder(t *testing.T) {
 
 func TestRESTOrderExecutionMappings(t *testing.T) {
 	t.Parallel()
-	ex := new(Exchange)
-	require.NoError(t, testexch.Setup(ex), "Test instance Setup must not error")
-	server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		instID, instType := "BTC-USDT", "SPOT"
 		if r.URL.Query().Get("instType") == "SWAP" {
 			instID, instType = "BTC-USDT-SWAP", "SWAP"
@@ -6559,9 +6555,6 @@ func TestRESTOrderExecutionMappings(t *testing.T) {
 		_, err := w.Write([]byte(`{"code":"0","msg":"","data":[` + data + `]}`))
 		assert.NoError(t, err, "mock response should be written")
 	}))
-	require.NoError(t, ex.SetHTTPClient(server.Client()), "SetHTTPClient must not error")
-	ex.API.AuthenticatedSupport = true
-	ex.SetCredentials(&accounts.Credentials{Key: "key", Secret: "secret", ClientID: "passphrase"})
 
 	req := &order.MultiOrderRequest{AssetType: asset.Spot, Side: order.AnySide, Type: order.AnyType, Pairs: currency.Pairs{mainPair}}
 	active, err := ex.GetActiveOrders(t.Context(), req)
@@ -6777,6 +6770,40 @@ func TestGetOrderInfo(t *testing.T) {
 		detail, err := e.GetOrderInfo(t.Context(), "ORD-1", perpetualSwapPair, asset.PerpetualSwap)
 		require.NoError(t, err, "GetOrderInfo must not error")
 		assert.Equal(t, 10.0, detail.Leverage, "GetOrderInfo should report the order's leverage")
+	})
+	t.Run("spot order asked for as margin", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			side, sizedIn, size            string
+			amount, remaining, quoteAmount float64
+		}{
+			{"buy", targetCurrencyBase, "2", 2, 1, 0},
+			{"sell", targetCurrencyQuote, "180000", 0, 0, 180000},
+		} {
+			t.Run(tc.side+" sized in "+tc.sizedIn, func(t *testing.T) {
+				t.Parallel()
+				e := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					writeOKXData(t, w, []map[string]string{{
+						"instType": instTypeSpot, "instId": mainPair.String(), "ordId": "ORD-1", "ordType": orderMarket, "side": tc.side, "state": "partially_filled",
+						"sz": tc.size, "tgtCcy": tc.sizedIn, "accFillSz": "1", "avgPx": "60000", "cTime": "1700000000000", "uTime": "1700000000000",
+					}})
+				}))
+				detail, err := e.GetOrderInfo(t.Context(), "ORD-1", mainPair, asset.Margin)
+				require.NoError(t, err, "GetOrderInfo must not error")
+				assert.Equal(t, tc.amount, detail.Amount, "Amount should be in the base currency")
+				assert.Equal(t, 1.0, detail.ExecutedAmount, "ExecutedAmount should match accFillSz")
+				assert.Equal(t, tc.remaining, detail.RemainingAmount, "RemainingAmount should be the unfilled base amount")
+				assert.Equal(t, tc.quoteAmount, detail.QuoteAmount, "QuoteAmount should carry the quote-currency size when set")
+			})
+		}
+	})
+	t.Run("rejects a reply for an unknown market", func(t *testing.T) {
+		t.Parallel()
+		e := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			writeOKXData(t, w, []map[string]string{{"instType": "OTHER", "instId": mainPair.String(), "ordId": "ORD-1", "ordType": orderLimit, "side": "buy", "state": "live"}})
+		}))
+		_, err := e.GetOrderInfo(t.Context(), "ORD-1", mainPair, asset.Spot)
+		require.ErrorIs(t, err, asset.ErrNotSupported, "GetOrderInfo must not guess which currency the order's size is in")
 	})
 	// Guards the spread branch of GetOrderInfo
 	// against a success reply without a row.

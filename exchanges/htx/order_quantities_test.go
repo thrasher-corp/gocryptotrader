@@ -12,6 +12,7 @@ import (
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
+	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
 func TestSetSpotOrderQuantities(t *testing.T) {
@@ -49,6 +50,19 @@ func TestSetSpotOrderQuantities(t *testing.T) {
 			assert.Equal(t, tc.exp, tc.in, "setSpotOrderQuantities should separate quote budgets from base quantities")
 		})
 	}
+}
+
+func TestSpotOrderDetail(t *testing.T) {
+	t.Parallel()
+	created, finished := time.UnixMilli(1700000000000), time.UnixMilli(1700000060000)
+	assert.Equal(t, order.Detail{
+		OrderID: "123", ClientOrderID: "client-123", AccountID: "7", Exchange: e.Name, Pair: btcusdtPair, AssetType: asset.Spot,
+		Type: order.Market, Side: order.Sell, Status: order.Filled, Price: 61, Amount: 2, ExecutedAmount: 1.5, ExecutedQuoteAmount: 90,
+		AverageExecutedPrice: 60, Fee: 0.3, Date: created, LastUpdated: finished, CloseTime: finished,
+	}, e.spotOrderDetail(&OrderInfo{
+		ID: 123, ClientOrderID: "client-123", AccountID: 7, Type: "sell-market", State: "filled", Price: 61, Amount: 2,
+		FieldAmount: 1.5, FieldCashAmount: 90, FieldFees: 0.3, CreatedAt: types.Time(created), FinishedAt: types.Time(finished),
+	}, btcusdtPair), "spotOrderDetail should convert a finished order")
 }
 
 func TestSpotOrderQuantities(t *testing.T) {

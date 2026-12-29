@@ -3,7 +3,6 @@ package gate
 import (
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -11,7 +10,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
-	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
@@ -33,16 +31,12 @@ func TestSpotOrderMetadata(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			ex := new(Exchange)
-			require.NoError(t, testexch.Setup(ex), "Setup must not error")
-			require.NoError(t, ex.Requester.DisableRateLimiter(), "mock requests must not wait for rate limits")
-			require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Spot, currency.Pairs{currency.NewBTCUSDT()}, true), "test pair must be enabled")
 			metadata := ""
 			if tc.tif != "" {
 				metadata = fmt.Sprintf(`,"time_in_force":%q,"text":%q`, tc.tif, tc.text)
 			}
 			payload := `{"id":"1","currency_pair":"BTC_USDT","status":"open","type":"limit","account":"spot","side":"buy","amount":"3","left":"1","price":"60000"` + metadata + `}`
-			server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ex := testexch.MockHTTPHandler[Exchange](t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				response := payload
 				if strings.HasSuffix(r.URL.Path, "/spot/open_orders") {
@@ -51,9 +45,7 @@ func TestSpotOrderMetadata(t *testing.T) {
 				_, err := w.Write([]byte(response))
 				assert.NoError(t, err, "mock order metadata should be written")
 			}))
-			require.NoError(t, ex.SetHTTPClient(server.Client()), "test client must be installed")
-			ex.API.AuthenticatedSupport = true
-			ex.SetCredentials(&accounts.Credentials{Key: "key", Secret: "secret"})
+			require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Spot, currency.Pairs{currency.NewBTCUSDT()}, true), "test pair must be enabled")
 			detail, err := ex.GetOrderInfo(t.Context(), "1", currency.NewBTCUSDT(), asset.Spot)
 			if tc.wantErr {
 				assert.ErrorIs(t, err, order.ErrInvalidTimeInForce, "unsupported time in force should be rejected by detail lookup")
@@ -96,16 +88,11 @@ func TestOrderSourceMarkerText(t *testing.T) {
 			if strings.HasPrefix(text, "t-") {
 				want = text
 			}
-			ex := new(Exchange)
-			require.NoError(t, testexch.Setup(ex), "Setup must not error")
-			require.NoError(t, ex.Requester.DisableRateLimiter(), "mock requests must not wait for rate limits")
 			spot := currency.NewBTCUSDT()
 			optionPair := currency.NewPairWithDelimiter("BTC", "USDT-20301220-50000-C", "_")
-			require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Spot, currency.Pairs{spot}, true), "spot pair must be enabled")
-			require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Options, currency.Pairs{optionPair}, true), "option pair must be enabled")
 			spotPayload := fmt.Sprintf(`{"id":"1","currency_pair":"BTC_USDT","status":"open","type":"limit","account":"spot","side":"buy","amount":"3","left":"1","price":"60000","time_in_force":"gtc","text":%q}`, text)
 			optionsPayload := fmt.Sprintf(`{"id":2,"contract":%q,"status":"open","size":"3","left":"1","price":"2","tif":"gtc","text":%q}`, optionPair.String(), text)
-			server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ex := testexch.MockHTTPHandler[Exchange](t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				payload := spotPayload
 				switch {
@@ -120,9 +107,8 @@ func TestOrderSourceMarkerText(t *testing.T) {
 				_, err := w.Write([]byte(payload))
 				assert.NoError(t, err, "fixture order should be written")
 			}))
-			require.NoError(t, ex.SetHTTPClient(server.Client()), "fixture client must be installed")
-			ex.API.AuthenticatedSupport = true
-			ex.SetCredentials(&accounts.Credentials{Key: "key", Secret: "secret"})
+			require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Spot, currency.Pairs{spot}, true), "spot pair must be enabled")
+			require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Options, currency.Pairs{optionPair}, true), "option pair must be enabled")
 			detail, err := ex.GetOrderInfo(t.Context(), "1", spot, asset.Spot)
 			require.NoError(t, err, "spot detail lookup must succeed")
 			assert.Equal(t, want, detail.ClientOrderID, "spot lookup should report only custom client IDs")

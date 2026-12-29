@@ -1,6 +1,7 @@
 package okx
 
 import (
+	"cmp"
 	"context"
 	"encoding/hex"
 	"errors"
@@ -2290,7 +2291,12 @@ func (e *Exchange) GetOrderInfo(ctx context.Context, orderID string, pair curren
 		return nil, err
 	}
 
-	amount, remaining, quoteAmount := orderAmounts(assetType, orderType, orderDetail.Side, orderDetail.QuantityType, orderDetail.Size.Float64(), orderDetail.AccumulatedFillSize.Float64(), status)
+	// Spot and margin share instrument IDs, so the order can be from the one that wasn't asked for.
+	reportedAsset, err := assetTypeFromInstrumentType(orderDetail.InstrumentType)
+	if err != nil {
+		return nil, err
+	}
+	amount, remaining, quoteAmount := orderAmounts(cmp.Or(reportedAsset, assetType), orderType, orderDetail.Side, orderDetail.QuantityType, orderDetail.Size.Float64(), orderDetail.AccumulatedFillSize.Float64(), status)
 	return &order.Detail{
 		Amount:               amount,
 		Exchange:             e.Name,

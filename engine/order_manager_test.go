@@ -925,6 +925,48 @@ func TestOrderManagerModifyReplacementExecution(t *testing.T) {
 			want:    []order.Detail{{OrderID: "old", Price: 48000, Amount: 0.02}, {OrderID: "new", Price: 50000, Amount: 0.02, Status: order.New, TimeInForce: order.GoodTillCancel}},
 		},
 		{
+			name:  "replacement listed without its asset, type, client order ID and trigger price",
+			reply: order.ModifyResponse{OrderID: "new", ClientOrderID: "client", AssetType: asset.Spot, Type: order.StopLimit, Price: 100.12, Amount: 12, TimeInForce: order.GoodTillCancel, Status: order.Active},
+			tracked: []order.Detail{
+				{OrderID: "old", ClientOrderID: "old client", AssetType: asset.Margin, Type: order.TakeProfitLimit, Price: 100, Amount: 10, TriggerPrice: 99, TimeInForce: order.FillOrKill, Status: order.Cancelled},
+				{OrderID: "new", Price: 100.12, Amount: 12},
+			},
+			want: []order.Detail{
+				{OrderID: "old", ClientOrderID: "old client", AssetType: asset.Margin, Type: order.TakeProfitLimit, Price: 100, Amount: 10, TriggerPrice: 99, TimeInForce: order.FillOrKill, Status: order.Cancelled},
+				{OrderID: "new", ClientOrderID: "client", AssetType: asset.Spot, Type: order.StopLimit, Price: 100.12, Amount: 12, TriggerPrice: 99, TimeInForce: order.GoodTillCancel, Status: order.Active},
+			},
+		},
+		{
+			name:    "replacement listed with its own terms",
+			reply:   order.ModifyResponse{OrderID: "new", ClientOrderID: "client", AssetType: asset.Margin, Type: order.Limit, Price: 100.12, Amount: 12, TriggerPrice: 98, TimeInForce: order.GoodTillCancel, Status: order.New},
+			tracked: []order.Detail{{OrderID: "old", Price: 100, Amount: 10, TriggerPrice: 99}, {OrderID: "new", ClientOrderID: "listed", AssetType: asset.Spot, Type: order.StopLimit, Price: 100.12, Amount: 12, TriggerPrice: 97, TimeInForce: order.FillOrKill, Status: order.Active}},
+			want:    []order.Detail{{OrderID: "old", Price: 100, Amount: 10, TriggerPrice: 99}, {OrderID: "new", ClientOrderID: "listed", AssetType: asset.Spot, Type: order.StopLimit, Price: 100.12, Amount: 12, TriggerPrice: 97, TimeInForce: order.FillOrKill, Status: order.Active}},
+		},
+		{
+			name:    "replacement listed without its status, and a reply with a new trigger price but no status",
+			reply:   order.ModifyResponse{OrderID: "new", ClientOrderID: "client", AssetType: asset.Spot, Type: order.StopLimit, Price: 100.12, Amount: 12, TriggerPrice: 98},
+			tracked: []order.Detail{{OrderID: "old", Price: 100, Amount: 10, TriggerPrice: 99, Status: order.Cancelled}, {OrderID: "new", Price: 100.12, Amount: 12}},
+			want:    []order.Detail{{OrderID: "old", Price: 100, Amount: 10, TriggerPrice: 99, Status: order.Cancelled}, {OrderID: "new", ClientOrderID: "client", AssetType: asset.Spot, Type: order.StopLimit, Price: 100.12, Amount: 12, TriggerPrice: 98, Status: order.New}},
+		},
+		{
+			name:    "replacement of a stop limit order that has triggered",
+			reply:   order.ModifyResponse{OrderID: "new", Type: order.Limit, Price: 100.12, Amount: 12, Status: order.Active},
+			tracked: []order.Detail{{OrderID: "old", Type: order.StopLimit, Price: 100, Amount: 10, TriggerPrice: 99}, {OrderID: "new", Price: 100.12, Amount: 12}},
+			want:    []order.Detail{{OrderID: "old", Type: order.StopLimit, Price: 100, Amount: 10, TriggerPrice: 99}, {OrderID: "new", Type: order.Limit, Price: 100.12, Amount: 12, Status: order.Active}},
+		},
+		{
+			name:    "replacement that triggers before the amend reply",
+			reply:   order.ModifyResponse{OrderID: "new", Type: order.StopLimit, Price: 100.12, Amount: 12, Status: order.Active},
+			tracked: []order.Detail{{OrderID: "old", Type: order.StopLimit, Price: 100, Amount: 10, TriggerPrice: 99}, {OrderID: "new", Type: order.Limit, Price: 100.12, Amount: 12}},
+			want:    []order.Detail{{OrderID: "old", Type: order.StopLimit, Price: 100, Amount: 10, TriggerPrice: 99}, {OrderID: "new", Type: order.Limit, Price: 100.12, Amount: 12, Status: order.Active}},
+		},
+		{
+			name:    "replacement that triggers before an amend reply with a trigger price",
+			reply:   order.ModifyResponse{OrderID: "new", Type: order.StopLimit, Price: 100.12, Amount: 12, TriggerPrice: 98, Status: order.Active},
+			tracked: []order.Detail{{OrderID: "old", Type: order.StopLimit, Price: 100, Amount: 10, TriggerPrice: 99}, {OrderID: "new", Type: order.Limit, Price: 100.12, Amount: 12}},
+			want:    []order.Detail{{OrderID: "old", Type: order.StopLimit, Price: 100, Amount: 10, TriggerPrice: 99}, {OrderID: "new", Type: order.Limit, Price: 100.12, Amount: 12, Status: order.Active}},
+		},
+		{
 			name:    "amend reply keeps the order ID",
 			reply:   order.ModifyResponse{OrderID: "old", Price: 100.12, Amount: 12, LastUpdated: time.Unix(2, 0)},
 			tracked: []order.Detail{{OrderID: "old", Price: 100, Amount: 10, ExecutedAmount: 4, LastUpdated: time.Unix(1, 0)}},

@@ -609,15 +609,10 @@ func TestGetOrderHistory(t *testing.T) {
 
 func TestGetOrderHistoryExecutionMappings(t *testing.T) {
 	t.Parallel()
-	ex := new(Exchange)
-	require.NoError(t, testexch.Setup(ex), "Test instance Setup must not error")
-	server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	ex := testexch.MockHTTPHandler[Exchange](t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, err := w.Write([]byte(`[{"orderType":76,"price":6100,"size":1,"side":"BUY","filledSize":0.4,"averageFillPrice":6000,"orderValue":6100,"timestamp":1576661434072,"orderID":"abc","clOrderID":"client-123","symbol":"BTC-USD","orderState":"STATUS_ACTIVE"}]`))
 		assert.NoError(t, err, "writing open orders should not error")
 	}))
-	require.NoError(t, ex.SetHTTPClient(server.Client()), "SetHTTPClient must not error")
-	ex.API.AuthenticatedSupport = true
-	ex.SetCredentials(&accounts.Credentials{Key: "key", Secret: "secret"})
 	got, err := ex.GetOrderHistory(t.Context(), &order.MultiOrderRequest{Type: order.AnyType, AssetType: asset.Spot, Side: order.AnySide, Pairs: currency.Pairs{spotPair}})
 	require.NoError(t, err, "GetOrderHistory must not error")
 	require.Len(t, got, 1, "GetOrderHistory must return the fixture order")
@@ -718,18 +713,12 @@ func TestSubmitOrder(t *testing.T) {
 	t.Parallel()
 	t.Run("filled market order", func(t *testing.T) {
 		t.Parallel()
-		server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ex := testexch.MockHTTPHandler[Exchange](t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			assert.Equal(t, http.MethodPost, r.Method, "placement should use POST")
 			assert.True(t, strings.HasSuffix(r.URL.Path, "/"+btseOrder), "placement should use the order endpoint")
 			_, err := w.Write([]byte(`[{"orderID":"server-order","status":4,"originalSize":2,"size":0,"fillSize":2,"averageFillPrice":59.75,"remainingSize":0}]`))
 			assert.NoError(t, err, "writing the placement response should not error")
 		}))
-		ex := new(Exchange)
-		require.NoError(t, testexch.Setup(ex), "Setup must not error")
-		ex.SkipAuthCheck = true
-		ex.SetCredentials(&accounts.Credentials{Key: "key", Secret: "c2VjcmV0", ClientID: "account"})
-		require.NoError(t, ex.SetHTTPClient(server.Client()), "SetHTTPClient must not error")
-		require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestSpot.String(), server.URL), "SetRunningURL must not error")
 
 		got, err := ex.SubmitOrder(t.Context(), &order.Submit{Exchange: ex.Name, Pair: currency.NewBTCUSD(), AssetType: asset.Spot, Side: order.Buy, Type: order.Market, Amount: 1.9})
 		require.NoError(t, err, "SubmitOrder must not error")
@@ -755,22 +744,18 @@ func TestSubmitOrder(t *testing.T) {
 			{"partly filled", `{"orderID":"o-5","status":5,"price":60,"originalSize":0.3,"size":0.3,"fillSize":0.1,"averageFillPrice":59.875,"remainingSize":0.2}`, "o-5", order.Limit, order.Buy, order.PartiallyFilled, 0.3, 0.1, 0.2, 59.875},
 			{"cancelled after a fill", `{"orderID":"o-6f","status":6,"price":60,"originalSize":2,"size":2,"fillSize":0.5,"averageFillPrice":59.625,"remainingSize":1.5}`, "o-6f", order.Limit, order.Buy, order.PartiallyCancelled, 2, 0.5, 1.5, 59.625},
 			{"cancelled unfilled", `{"orderID":"o-6","status":6,"price":60,"originalSize":2,"size":2,"fillSize":0,"averageFillPrice":0,"remainingSize":2}`, "o-6", order.Limit, order.Buy, order.Cancelled, 2, 0, 2, 0},
+			{"refunded", `{"orderID":"o-7","status":7,"price":60,"originalSize":2,"size":2,"fillSize":0,"averageFillPrice":0,"remainingSize":2}`, "o-7", order.Market, order.Sell, order.Cancelled, 2, 0, 2, 0},
+			{"refunded after a fill", `{"orderID":"o-7f","status":7,"price":60,"originalSize":2,"size":2,"fillSize":0.5,"averageFillPrice":59.625,"remainingSize":1.5}`, "o-7f", order.Limit, order.Buy, order.PartiallyCancelled, 2, 0.5, 1.5, 59.625},
 			{"insufficient balance", `{"orderID":"o-8","status":8,"price":60,"originalSize":2,"size":2,"fillSize":0,"averageFillPrice":0,"remainingSize":2}`, "o-8", order.Limit, order.Buy, order.InsufficientBalance, 2, 0, 2, 0},
 			{"market sell with insufficient balance", `{"orderID":"o-8m","status":8,"price":0,"originalSize":2,"size":2,"fillSize":0,"averageFillPrice":0,"remainingSize":2}`, "o-8m", order.Market, order.Sell, order.InsufficientBalance, 2, 0, 2, 0},
 			{"rejected", `{"orderID":"o-15","status":15,"price":60,"originalSize":2,"size":2,"fillSize":0,"averageFillPrice":0,"remainingSize":2}`, "o-15", order.Limit, order.Buy, order.Rejected, 2, 0, 2, 0},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
-				server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				ex := testexch.MockHTTPHandler[Exchange](t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 					_, err := w.Write([]byte("[" + tc.reply + "]"))
 					assert.NoError(t, err, "writing the placement response should not error")
 				}))
-				ex := new(Exchange)
-				require.NoError(t, testexch.Setup(ex), "Setup must not error")
-				ex.SkipAuthCheck = true
-				ex.SetCredentials(&accounts.Credentials{Key: "key", Secret: "c2VjcmV0", ClientID: "account"})
-				require.NoError(t, ex.SetHTTPClient(server.Client()), "SetHTTPClient must not error")
-				require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestSpot.String(), server.URL), "SetRunningURL must not error")
 
 				submit := &order.Submit{Exchange: ex.Name, Pair: currency.NewBTCUSD(), AssetType: asset.Spot, Side: tc.side, Type: tc.orderType, Amount: tc.amount}
 				if tc.orderType == order.Limit {

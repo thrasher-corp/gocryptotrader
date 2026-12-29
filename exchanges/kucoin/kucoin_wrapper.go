@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -2222,7 +2223,7 @@ func (e *Exchange) GetFuturesPositionOrders(ctx context.Context, r *futures.Posi
 	}
 	resp := make([]futures.PositionResponse, len(r.Pairs))
 	for x := range r.Pairs {
-		var multiplier float64
+		multiplier := 1.0 // an expired contract is no longer listed, so its orders stay in contracts
 		fPair, err := e.FormatExchangeCurrency(r.Pairs[x], r.Asset)
 		if err != nil {
 			return nil, err
@@ -2231,7 +2232,7 @@ func (e *Exchange) GetFuturesPositionOrders(ctx context.Context, r *futures.Posi
 			if !contracts[i].Name.Equal(fPair) {
 				continue
 			}
-			multiplier = contracts[i].Multiplier
+			multiplier = math.Abs(contracts[i].Multiplier) // KuCoin gives an inverse contract's as -1
 		}
 
 		positionOrders, err := e.GetFuturesOrders(ctx, "", fPair.String(), "", "", r.StartDate, r.EndDate)
@@ -2257,8 +2258,8 @@ func (e *Exchange) GetFuturesPositionOrders(ctx context.Context, r *futures.Posi
 				Price:           positionOrders.Items[y].Price,
 				Amount:          positionOrders.Items[y].Size * multiplier,
 				ContractAmount:  positionOrders.Items[y].Size,
-				ExecutedAmount:  positionOrders.Items[y].FilledSize,
-				RemainingAmount: positionOrders.Items[y].Size - positionOrders.Items[y].FilledSize,
+				ExecutedAmount:  positionOrders.Items[y].FilledSize * multiplier,
+				RemainingAmount: (positionOrders.Items[y].Size - positionOrders.Items[y].FilledSize) * multiplier,
 				Exchange:        e.Name,
 				OrderID:         positionOrders.Items[y].ID,
 				ClientOrderID:   positionOrders.Items[y].ClientOid,

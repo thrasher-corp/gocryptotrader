@@ -156,6 +156,7 @@ func (d *Detail) UpdateOrderFromDetail(m *Detail) error {
 	if m == nil {
 		return fmt.Errorf("incoming %w", ErrOrderDetailIsNil)
 	}
+	d.scaleContracts(m)
 	// LastUpdated can be a local stamp or a coarse exchange timestamp, so it
 	// cannot order snapshots. Use cumulative execution and terminal state instead.
 	// Venues often derive execution as amount - left, which rounds at the scale
@@ -185,6 +186,33 @@ func (d *Detail) UpdateOrderFromDetail(m *Detail) error {
 				d.Trades = append(d.Trades, m.Trades[i])
 			}
 		}
+		// This can be the only report with one of the order's terms, so take those the stored order lacks.
+		d.TimeInForce = cmp.Or(d.TimeInForce, m.TimeInForce)
+		d.HiddenOrder = d.HiddenOrder || m.HiddenOrder
+		d.Type = cmp.Or(d.Type, m.Type)
+		d.Side = cmp.Or(d.Side, m.Side)
+		d.AssetType = cmp.Or(d.AssetType, m.AssetType)
+		d.AccountID = cmp.Or(d.AccountID, m.AccountID)
+		d.ClientID = cmp.Or(d.ClientID, m.ClientID)
+		d.ClientOrderID = cmp.Or(d.ClientOrderID, m.ClientOrderID)
+		d.Amount = cmp.Or(d.Amount, m.Amount)
+		if d.Amount == m.Amount { // an amend changes the contract count as well
+			d.ContractAmount = cmp.Or(d.ContractAmount, m.ContractAmount)
+		}
+		d.QuoteAmount = cmp.Or(d.QuoteAmount, m.QuoteAmount)
+		d.LimitPriceUpper = cmp.Or(d.LimitPriceUpper, m.LimitPriceUpper)
+		d.LimitPriceLower = cmp.Or(d.LimitPriceLower, m.LimitPriceLower)
+		d.TriggerPrice = cmp.Or(d.TriggerPrice, m.TriggerPrice)
+		d.Leverage = cmp.Or(d.Leverage, m.Leverage)
+		if d.Price == 0 && (m.Price > 0 || d.AssetType.IsMultiLeg()) {
+			d.Price = m.Price
+		}
+		if d.Pair.IsEmpty() {
+			d.Pair = m.Pair
+		}
+		if d.Date.IsZero() {
+			d.Date = m.Date
+		}
 		// The finishing update can lack details that this report of the same fills
 		// carries. Either fee can leave out a trade, so keep the larger one.
 		if !quoteRegressed && m.ExecutedAmount > 0 && math.Abs(m.ExecutedAmount-d.ExecutedAmount) <= executionTolerance {
@@ -199,6 +227,9 @@ func (d *Detail) UpdateOrderFromDetail(m *Detail) error {
 			}
 			if d.AverageExecutedPrice == 0 {
 				d.AverageExecutedPrice = m.AverageExecutedPrice
+			}
+			if d.AverageExecutedPrice == 0 && d.ExecutedAmount > 0 && d.AssetType.IsValid() && !d.AssetType.IsDerivative() {
+				d.AverageExecutedPrice = d.ExecutedQuoteAmount / d.ExecutedAmount
 			}
 		}
 		return nil
@@ -234,8 +265,9 @@ func (d *Detail) UpdateOrderFromDetail(m *Detail) error {
 		d.Amount = m.Amount
 		updated = true
 	}
-	if m.ContractAmount > 0 && m.ContractAmount != d.ContractAmount {
-		d.ContractAmount = m.ContractAmount
+	// A report without a contract count gives its amount in contracts.
+	if count := cmp.Or(m.ContractAmount, m.Amount); count > 0 && count != d.ContractAmount && (m.ContractAmount != 0 || d.ContractAmount != 0) {
+		d.ContractAmount = count
 		updated = true
 	}
 	if m.LimitPriceUpper > 0 && m.LimitPriceUpper != d.LimitPriceUpper {
@@ -412,6 +444,18 @@ func (d *Detail) UpdateOrderFromDetail(m *Detail) error {
 	return nil
 }
 
+// scaleContracts puts an order's amounts in the unit of a report, as each can be in contracts or scaled by the contract value
+func (d *Detail) scaleContracts(m *Detail) {
+	count, reported := cmp.Or(d.ContractAmount, d.Amount), cmp.Or(m.ContractAmount, m.Amount)
+	if d.Amount == 0 || m.Amount == 0 || (d.Amount == count) == (m.Amount == reported) {
+		return
+	}
+	amount := m.Amount / reported * count
+	d.ExecutedAmount *= amount / d.Amount
+	d.RemainingAmount *= amount / d.Amount
+	d.Amount, d.ContractAmount = amount, count
+}
+
 // UpdateOrderFromModifyResponse Will update an order detail (used in order management)
 // by comparing passed in and existing values
 func (d *Detail) UpdateOrderFromModifyResponse(m *ModifyResponse) {
@@ -438,8 +482,13 @@ func (d *Detail) UpdateOrderFromModifyResponse(m *ModifyResponse) {
 		d.Price = m.Price
 		updated = true
 	}
+	// An amend counts in contracts.
+	d.scaleContracts(&Detail{Amount: m.Amount})
 	if m.Amount > 0 && m.Amount != d.Amount {
 		d.Amount = m.Amount
+		if d.ContractAmount != 0 {
+			d.ContractAmount = m.Amount
+		}
 		updated = true
 	}
 	if m.TriggerPrice > 0 && m.TriggerPrice != d.TriggerPrice {
@@ -1255,7 +1304,7 @@ func StringToOrderStatus(status string) (Status, error) {
 		return New, nil
 	case Active.String(), "STATUS_ACTIVE", "LIVE":
 		return Active, nil
-	case PartiallyFilled.String(), "PARTIAL-FILLED", "PARTIALLY MATCHED", "PARTIALLY FILLED":
+	case PartiallyFilled.String(), "PARTIAL-FILLED", "PARTIALLY MATCHED", "PARTIALLY FILLED", "PARTIALLYFILLED":
 		return PartiallyFilled, nil
 	case Filled.String(), "FULLY MATCHED", "FULLY FILLED", "ORDER_FULLY_TRANSACTED", "EFFECTIVE":
 		return Filled, nil
@@ -1269,7 +1318,7 @@ func StringToOrderStatus(status string) (Status, error) {
 		return Closed, nil
 	case Cancelled.String(), "CANCELED", "ORDER_CANCELLED", "MMP_CANCELED":
 		return Cancelled, nil
-	case Pending.String():
+	case Pending.String(), "SUSPENDED":
 		return Pending, nil
 	case PendingCancel.String(), "PENDING CANCEL", "PENDING CANCELLATION":
 		return PendingCancel, nil

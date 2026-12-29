@@ -6,10 +6,10 @@ import (
 	"io"
 	"log"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -474,6 +474,28 @@ func TestGetBatchTrades(t *testing.T) {
 	}
 }
 
+func TestGetOrderInfo(t *testing.T) {
+	t.Parallel()
+	t.Run("live", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
+		_, err := e.GetOrderInfo(t.Context(), "4477045999", spotTestPair, asset.Spot)
+		assert.NoError(t, err, "GetOrderInfo should not error")
+	})
+	for side, want := range map[string]order.Side{askSide: order.Ask, bidSide: order.Bid} {
+		t.Run(side, func(t *testing.T) {
+			t.Parallel()
+			ex := answerWith(t, replies{"/v3/orders/7524": `{"orderId":"7524","marketId":"BTC-AUD","side":"` + side + `","type":"Market","creationTime":"2023-11-14T22:13:20Z","price":"100.12","amount":"1.034","openAmount":"0","status":"Fully Matched"}`})
+			got, err := ex.GetOrderInfo(t.Context(), "7524", spotTestPair, asset.Spot)
+			require.NoError(t, err, "GetOrderInfo must not error")
+			assert.Equal(t, &order.Detail{
+				OrderID: "7524", Exchange: ex.Name, Pair: spotTestPair, AssetType: asset.Spot, Side: want, Type: order.Market,
+				Status: order.Filled, Price: 100.12, ExecutedAmount: 1.034, Date: time.Unix(1700000000, 0).UTC(),
+			}, got, "GetOrderInfo should map the order's fields")
+		})
+	}
+}
+
 func TestCancelBatch(t *testing.T) {
 	t.Parallel()
 	sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
@@ -487,21 +509,28 @@ func TestCancelBatch(t *testing.T) {
 
 func TestGetOrderHistory(t *testing.T) {
 	t.Parallel()
-	sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-
-	_, err := e.GetOrderHistory(t.Context(), &order.MultiOrderRequest{
-		Side:      order.Buy,
-		AssetType: asset.Spot,
-		Type:      order.AnyType,
+	t.Run("live", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
+		_, err := e.GetOrderHistory(t.Context(), &order.MultiOrderRequest{Side: order.Buy, AssetType: asset.Spot, Type: order.AnyType})
+		assert.NoError(t, err, "GetOrderHistory should not error")
 	})
-	if err != nil {
-		t.Error(err)
-	}
+	t.Run("sides", func(t *testing.T) {
+		t.Parallel()
+		orders := `[{"orderId":"7524","marketId":"BTC-AUD","side":"Ask","type":"Limit","creationTime":"2023-11-14T22:13:20Z","price":"100.12","amount":"1.034","openAmount":"0","status":"Fully Matched"},
+			{"orderId":"7523","marketId":"BTC-AUD","side":"Bid","type":"Limit","creationTime":"2023-11-14T22:13:20Z","price":"99.8","amount":"1.034","openAmount":"0","status":"Fully Matched"}]`
+		ex := answerWith(t, replies{"/v3/orders": orders, "/v3/batchorders/7524,7523": `{"orders":` + orders + `}`})
+		got, err := ex.GetOrderHistory(t.Context(), &order.MultiOrderRequest{AssetType: asset.Spot, Side: order.AnySide, Type: order.AnyType, Pairs: currency.Pairs{spotTestPair}})
+		require.NoError(t, err, "GetOrderHistory must not error")
+		require.Len(t, got, 2, "GetOrderHistory must return both orders")
+		assert.Equal(t, order.Ask, got[0].Side, "an order on the Ask side should be a sell")
+		assert.Equal(t, order.Bid, got[1].Side, "an order on the Bid side should be a buy")
+	})
 }
 
 func TestGetOrderHistoryExecutionMappings(t *testing.T) {
 	t.Parallel()
-	server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ex := testexch.MockHTTPHandler[Exchange](t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var response string
 		switch {
 		case strings.HasSuffix(r.URL.Path, btcMarketsOrders):
@@ -514,13 +543,6 @@ func TestGetOrderHistoryExecutionMappings(t *testing.T) {
 		_, err := w.Write([]byte(response))
 		assert.NoError(t, err, "writing the order history response should not error")
 	}))
-
-	ex := new(Exchange)
-	require.NoError(t, testexch.Setup(ex), "Setup must not error")
-	require.NoError(t, ex.SetHTTPClient(server.Client()), "SetHTTPClient must not error")
-	ex.API.AuthenticatedSupport = true
-	ex.API.CredentialsValidator.RequiresBase64DecodeSecret = false
-	ex.SetCredentials(&accounts.Credentials{Key: "key", Secret: "secret"})
 
 	got, err := ex.GetOrderHistory(t.Context(), &order.MultiOrderRequest{
 		Type:      order.AnyType,
@@ -579,13 +601,22 @@ func TestUpdateTickers(t *testing.T) {
 
 func TestGetActiveOrders(t *testing.T) {
 	t.Parallel()
-	sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-
-	_, err := e.GetActiveOrders(t.Context(),
-		&order.MultiOrderRequest{AssetType: asset.Spot, Side: order.AnySide, Type: order.AnyType})
-	if err != nil {
-		t.Fatal(err)
-	}
+	t.Run("live", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
+		_, err := e.GetActiveOrders(t.Context(), &order.MultiOrderRequest{AssetType: asset.Spot, Side: order.AnySide, Type: order.AnyType})
+		assert.NoError(t, err, "GetActiveOrders should not error")
+	})
+	t.Run("sides", func(t *testing.T) {
+		t.Parallel()
+		ex := answerWith(t, replies{"/v3/orders": `[{"orderId":"7524","marketId":"BTC-AUD","side":"Ask","type":"Limit","creationTime":"2023-11-14T22:13:20Z","price":"100.12","amount":"1.034","openAmount":"1.034","status":"Accepted"},
+			{"orderId":"7523","marketId":"BTC-AUD","side":"Bid","type":"Limit","creationTime":"2023-11-14T22:13:20Z","price":"99.8","amount":"1.034","openAmount":"1.034","status":"Accepted"}]`})
+		got, err := ex.GetActiveOrders(t.Context(), &order.MultiOrderRequest{AssetType: asset.Spot, Side: order.AnySide, Type: order.AnyType, Pairs: currency.Pairs{spotTestPair}})
+		require.NoError(t, err, "GetActiveOrders must not error")
+		require.Len(t, got, 2, "GetActiveOrders must return both orders")
+		assert.Equal(t, order.Ask, got[0].Side, "an order on the Ask side should be a sell")
+		assert.Equal(t, order.Bid, got[1].Side, "an order on the Bid side should be a buy")
+	})
 }
 
 func TestWsTicker(t *testing.T) {
@@ -1120,21 +1151,33 @@ func TestWrapperModifyOrder(t *testing.T) {
 	_, err := e.ModifyOrder(t.Context(), &order.Modify{})
 	require.ErrorIs(t, err, order.ErrPairIsEmpty)
 
-	sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-
-	mo, err := e.ModifyOrder(t.Context(), &order.Modify{
-		Pair:          currency.NewPair(currency.BTC, currency.AUD),
-		AssetType:     asset.Spot,
-		Price:         100000,
-		Amount:        0.001,
-		OrderID:       "8207123461",
-		ClientOrderID: "bruh3",
+	t.Run("trigger price from the reply", func(t *testing.T) {
+		t.Parallel()
+		ex := new(Exchange)
+		require.NoError(t, testexch.Setup(ex), "Setup must not error")
+		require.NoError(t, ex.DisableRateLimiter(), "DisableRateLimiter must not error")
+		ex.SkipAuthCheck = true
+		reply := `{"orderId":"102","marketId":"BTC-AUD","side":"Bid","type":"Stop Limit","creationTime":"2023-11-14T22:13:20Z","price":"63000","amount":"0.06","openAmount":"0.06","status":"Accepted","triggerPrice":"61500"}`
+		require.NoError(t, ex.SetHTTPClient(&http.Client{Transport: http.NewFileTransportFS(fstest.MapFS{"v3/orders/101": {Data: []byte(reply)}})}), "SetHTTPClient must not error")
+		got, err := ex.ModifyOrder(t.Context(), &order.Modify{OrderID: "101", Pair: spotTestPair, AssetType: asset.Spot, Price: 63000, Amount: 0.06, TriggerPrice: 61600})
+		require.NoError(t, err, "ModifyOrder must not error")
+		assert.Equal(t, "102", got.OrderID, "OrderID should be the new order's")
+		assert.Equal(t, 61500.0, got.TriggerPrice, "TriggerPrice should be the new order's, not the request's")
 	})
-	require.NoError(t, err)
-
-	if mo == nil {
-		t.Fatal("expected data return")
-	}
+	t.Run("live", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
+		mo, err := e.ModifyOrder(t.Context(), &order.Modify{
+			Pair:          currency.NewPair(currency.BTC, currency.AUD),
+			AssetType:     asset.Spot,
+			Price:         100000,
+			Amount:        0.001,
+			OrderID:       "8207123461",
+			ClientOrderID: "bruh3",
+		})
+		require.NoError(t, err, "ModifyOrder must not error")
+		assert.NotNil(t, mo, "ModifyOrder should return the amended order")
+	})
 }
 
 func TestUpdateOrderExecutionLimits(t *testing.T) {
@@ -1225,6 +1268,24 @@ func TestGenerateSubscriptions(t *testing.T) {
 		func() { channelName(&subscription.Subscription{Channel: "wibble"}) },
 		"should panic on invalid channel",
 	)
+}
+
+// answerWith returns an exchange that gets its replies from memory.
+func answerWith(t *testing.T, r replies) *Exchange {
+	t.Helper()
+	ex := new(Exchange)
+	require.NoError(t, testexch.Setup(ex), "Setup must not error")
+	require.NoError(t, ex.SetHTTPClient(&http.Client{Transport: r}), "SetHTTPClient must not error")
+	require.NoError(t, ex.DisableRateLimiter(), "DisableRateLimiter must not error")
+	ex.SkipAuthCheck = true
+	return ex
+}
+
+// replies answers each path in-process because the legacy sender hardcodes its URL.
+type replies map[string]string
+
+func (r replies) RoundTrip(req *http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(r[req.URL.Path])), Request: req}, nil
 }
 
 // clientOrderIDTransport captures requests in-process because the legacy sender hardcodes its URL.

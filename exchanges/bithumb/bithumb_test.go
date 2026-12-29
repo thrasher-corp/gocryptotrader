@@ -455,17 +455,11 @@ func TestGetOrderHistory(t *testing.T) {
 
 func TestGetOrderHistoryExecutionMappings(t *testing.T) {
 	t.Parallel()
-	server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ex := testexch.MockHTTPHandler[Exchange](t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, privateOrders, r.URL.Path, "request path should be the orders endpoint")
 		_, err := w.Write([]byte(`{"status":"0000","data":[{"order_id":"order-123","order_currency":"BTC","order_date":"1576661434072","payment_currency":"KRW","type":"bid","status":"completed","units":"7","units_remaining":"5","price":"60","fee":"0.1","total":"120"}]}`))
 		assert.NoError(t, err, "writing the order history response should not error")
 	}))
-	ex := new(Exchange)
-	require.NoError(t, testexch.Setup(ex), "Setup must not error")
-	ex.API.AuthenticatedSupport = true
-	ex.SetCredentials(&accounts.Credentials{Key: "key", Secret: "secret"})
-	require.NoError(t, ex.SetHTTPClient(server.Client()), "SetHTTPClient must not error")
-	require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestSpot.String(), server.URL), "SetRunningURL must not error")
 
 	got, err := ex.GetOrderHistory(t.Context(), &order.MultiOrderRequest{
 		Type:      order.AnyType,
@@ -835,7 +829,7 @@ func TestGetOrderInfoFinalStatus(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ex := testexch.MockHTTPHandler[Exchange](t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				assert.Equal(t, "/info/order_detail", r.URL.Path, "lookup should use the detail endpoint")
 				assert.NoError(t, r.ParseForm(), "lookup parameters should decode")
 				assert.Equal(t, "order-123", r.Form.Get("order_id"), "lookup should send the order ID")
@@ -848,12 +842,6 @@ func TestGetOrderInfoFinalStatus(t *testing.T) {
 				_, err := fmt.Fprintf(w, `{"status":"0000","data":%s}`, data)
 				assert.NoError(t, err, "writing the order response should not error")
 			}))
-			ex := new(Exchange)
-			require.NoError(t, testexch.Setup(ex), "Setup must not error")
-			ex.API.AuthenticatedSupport = true
-			ex.SetCredentials(&accounts.Credentials{Key: "key", Secret: "secret"})
-			require.NoError(t, ex.SetHTTPClient(server.Client()), "SetHTTPClient must not error")
-			require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestSpot.String(), server.URL), "SetRunningURL must not error")
 
 			got, err := ex.GetOrderInfo(t.Context(), "order-123", testPair, asset.Spot)
 			require.NoError(t, err, "GetOrderInfo must not error")
@@ -872,16 +860,10 @@ func TestGetOrderInfoFinalStatus(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			ex := testexch.MockHTTPHandler[Exchange](t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				_, err := w.Write([]byte(tc.body))
 				assert.NoError(t, err, "writing the order response should not error")
 			}))
-			ex := new(Exchange)
-			require.NoError(t, testexch.Setup(ex), "Setup must not error")
-			ex.API.AuthenticatedSupport = true
-			ex.SetCredentials(&accounts.Credentials{Key: "key", Secret: "secret"})
-			require.NoError(t, ex.SetHTTPClient(server.Client()), "SetHTTPClient must not error")
-			require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestSpot.String(), server.URL), "SetRunningURL must not error")
 			_, err := ex.GetOrderInfo(t.Context(), "order-123", testPair, asset.Spot)
 			assert.ErrorIs(t, err, order.ErrOrderNotFound, "GetOrderInfo should report an order Bithumb does not return")
 		})

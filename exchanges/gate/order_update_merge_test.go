@@ -3,7 +3,6 @@ package gate
 import (
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"strconv"
 	"testing"
 	"time"
@@ -12,7 +11,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/currency"
-	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
@@ -23,12 +21,7 @@ func TestFuturesCancellationMixedClocks(t *testing.T) {
 	for _, fills := range []bool{false, true} {
 		t.Run(strconv.FormatBool(fills), func(t *testing.T) {
 			t.Parallel()
-			ex := new(Exchange)
-			require.NoError(t, testexch.Setup(ex), "exchange setup must succeed")
-			require.NoError(t, ex.Requester.DisableRateLimiter(), "mock requests must not wait for rate limits")
-			pair := currency.NewBTCUSDT()
-			require.NoError(t, ex.CurrencyPairs.StorePairs(asset.USDTMarginedFutures, currency.Pairs{pair}, true), "futures pair must be enabled")
-			server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ex := testexch.MockHTTPHandler[Exchange](t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				state, reason, finish := "open", "", "0"
 				if r.Method == http.MethodGet {
 					state, reason, finish = "finished", "cancelled", "1735720640.77"
@@ -36,9 +29,8 @@ func TestFuturesCancellationMixedClocks(t *testing.T) {
 				_, err := fmt.Fprintf(w, `{"id":1,"contract":"BTC_USDT","size":3,"left":3,"price":"60000","status":%q,"finish_as":%q,"finish_time":%s,"create_time":1735720640,"tif":"gtc"}`, state, reason, finish)
 				assert.NoError(t, err, "mock futures response should be written")
 			}))
-			require.NoError(t, ex.SetHTTPClient(server.Client()), "mock client must be installed")
-			ex.API.AuthenticatedSupport = true
-			ex.SetCredentials(&accounts.Credentials{Key: "key", Secret: "secret"})
+			pair := currency.NewBTCUSDT()
+			require.NoError(t, ex.CurrencyPairs.StorePairs(asset.USDTMarginedFutures, currency.Pairs{pair}, true), "futures pair must be enabled")
 			submitted, err := ex.SubmitOrder(t.Context(), &order.Submit{Exchange: ex.Name, Pair: pair, AssetType: asset.USDTMarginedFutures, Side: order.Buy, Type: order.Limit, Amount: 3, Price: 60000, TimeInForce: order.GoodTillCancel})
 			require.NoError(t, err, "mock futures submission must succeed")
 			stored, err := submitted.DeriveDetail(uuid.Nil())

@@ -52,7 +52,7 @@ func writeOKXData(t *testing.T, w http.ResponseWriter, data any) {
 // mockRequestLimit caps the requests one mock exchange answers. A pager whose
 // stop regresses asks for the same page forever, so past the cap the mock fails
 // the request and the test fails instead of hanging until go test's timeout.
-// The busiest test sends 29.
+// The busiest test sends 67.
 const mockRequestLimit = 100
 
 // limitMockRequests serves the first mockRequestLimit requests with h and fails

@@ -69,6 +69,30 @@ func TestUpsertPNLEntry(t *testing.T) {
 	if !results[0].Fee.Equal(result.Fee) {
 		t.Errorf("expected %v received %v", result.Fee, results[0].Fee)
 	}
+
+	entry := func(at time.Time, isOrder bool, n int64, status order.Status, side order.Side) PNLResult {
+		d := decimal.NewFromInt
+		return PNLResult{Time: at, IsOrder: isOrder, Status: status, Direction: side, Price: d(n), Exposure: d(n + 1), Fee: d(n - 10), UnrealisedPNL: d(n + 3), RealisedPNL: d(n + 4), RealisedPNLBeforeFees: d(n + 5)}
+	}
+	booked, mark, lower := entry(tt, true, 10, order.Open, order.Long), entry(tt, false, 20, order.Closed, order.ClosePosition), entry(tt, false, 30, order.Open, order.Short)
+	marked := booked
+	marked.Status, marked.UnrealisedPNL = mark.Status, mark.UnrealisedPNL
+	earlier, later := entry(tt.Add(-time.Second), false, 40, order.Open, order.Long), entry(tt.Add(time.Second), false, 50, order.Open, order.Long)
+	for _, tc := range []struct {
+		name                string
+		first, second, want PNLResult
+	}{
+		{"mark after an order at the same time", booked, mark, marked},
+		{"order after a mark at the same time", mark, booked, booked},
+		{"mark after a mark at the same time", mark, lower, lower},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := upsertPNLEntry([]PNLResult{earlier, tc.first, later}, &tc.second)
+			require.NoError(t, err, "upsertPNLEntry must not error")
+			assert.Equal(t, []PNLResult{earlier, tc.want, later}, got, "a mark should change only an order's status and unrealised PNL")
+		})
+	}
 }
 
 func TestTrackNewOrder(t *testing.T) {
@@ -226,6 +250,51 @@ func TestTrackNewOrder(t *testing.T) {
 				require.Len(t, tracker.pnlHistory, 1, "the repeated order must not create a new PNL entry")
 				assert.True(t, tracker.pnlHistory[0].Exposure.Equal(decimal.NewFromInt(10)), "the position should include the order only once")
 			})
+		}
+	})
+
+	t.Run("mark at an order's own time", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name           string
+			orders         []order.Detail
+			marks          []time.Duration
+			closes         order.Side
+			wantRealised   string
+			wantUnrealised string
+		}{
+			{"opens long", []order.Detail{{Side: order.Long, Amount: 1}}, []time.Duration{0}, order.Short, "987.9", "500"},
+			{"opens short", []order.Detail{{Side: order.Short, Amount: 1}}, []time.Duration{0}, order.Long, "-1012.1", "-500"},
+			{"between an earlier and a later mark", []order.Detail{{Side: order.Long, Amount: 1}}, []time.Duration{-time.Second, time.Second, 0}, order.Short, "987.9", "500"},
+			{"adds to the position", []order.Detail{{Side: order.Long, Amount: 1}, {Side: order.Long, Amount: 1}}, []time.Duration{0}, order.Short, "1975.8", "1000"},
+			{"reduces the position", []order.Detail{{Side: order.Long, Amount: 2}, {Side: order.Short, Amount: 1}}, []time.Duration{0}, order.Short, "975.9", "500"},
+		} {
+			for reports := 1; reports <= 2; reports++ {
+				t.Run(fmt.Sprintf("%s, reported %d times", tc.name, reports), func(t *testing.T) {
+					t.Parallel()
+					trackerSetup := *setup
+					tracker, err := SetupPositionTracker(&trackerSetup)
+					require.NoError(t, err, "SetupPositionTracker must not error")
+					var o order.Detail
+					for i := range tc.orders {
+						o = tc.orders[i]
+						o.Exchange, o.AssetType, o.Pair, o.OrderID = exch, item, pair, fmt.Sprintf("order %d", i)
+						o.Price, o.Fee, o.Date = 60000, 6*o.Amount, time.Unix(1700000000, 0).Add(time.Duration(i)*time.Minute)
+						require.NoErrorf(t, tracker.TrackNewOrder(&o, i == 0), "%s must be tracked", o.OrderID)
+					}
+					for _, lag := range tc.marks {
+						require.NoError(t, tracker.TrackPNLByTime(o.Date.Add(lag), 60500), "the mark must be tracked")
+					}
+					if reports == 2 {
+						require.NoError(t, tracker.TrackNewOrder(&o, false), "the repeated order must be tracked")
+					}
+					assert.Equal(t, tc.wantUnrealised, tracker.unrealisedPNL.String(), "the mark's unrealised PNL should be kept")
+					o.OrderID, o.Side, o.Amount = "closing", tc.closes, tracker.exposure.InexactFloat64()
+					o.Price, o.Fee, o.Date = 61000, 6.1*o.Amount, o.Date.Add(time.Minute)
+					require.NoError(t, tracker.TrackNewOrder(&o, false), "the closing order must be tracked")
+					assert.Equal(t, tc.wantRealised, tracker.realisedPNL.String(), "the realised PNL should use every order's price and fee")
+				})
+			}
 		}
 	})
 

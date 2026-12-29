@@ -97,6 +97,7 @@ type OrderData struct {
 	Amount       float64       `json:"amount,string"`
 	OpenAmount   float64       `json:"openAmount,string"`
 	Status       string        `json:"status"`
+	TriggerPrice types.Number  `json:"triggerPrice"`
 	TargetAmount float64       `json:"targetAmount,string"`
 	TimeInForce  string        `json:"timeInForce"`
 }

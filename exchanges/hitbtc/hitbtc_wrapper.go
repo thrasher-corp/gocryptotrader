@@ -533,9 +533,15 @@ func (e *Exchange) GetOrderInfo(ctx context.Context, orderID string, pair curren
 	var resp OrderHistoryResponse
 	_, exchangeIDErr := strconv.ParseUint(orderID, 10, 64)
 	if exchangeIDErr != nil {
-		resp, err = e.GetActiveOrderByClientOrderID(ctx, orderID)
-		if err != nil && !errors.Is(err, request.ErrBadStatus) {
+		open, err := e.GetOpenOrders(ctx, pair.String())
+		if err != nil {
 			return nil, err
+		}
+		for i := range open {
+			if open[i].Symbol == pair.String() && open[i].ClientOrderID == orderID {
+				resp = open[i]
+				break
+			}
 		}
 	}
 	if resp.ID == "" {
@@ -563,39 +569,33 @@ func (e *Exchange) GetOrderInfo(ctx context.Context, orderID string, pair curren
 		}
 	}
 
-	side, err := order.StringToOrderSide(resp.Side)
+	detail, err := e.orderDetail(&resp, pair)
 	if err != nil {
 		return nil, err
 	}
-	var status order.Status
-	switch resp.Status {
-	case "partiallyFilled":
-		status = order.PartiallyFilled
-	case "suspended":
-		status = order.Pending
-	default:
-		status, err = order.StringToOrderStatus(resp.Status)
-		if err != nil {
-			return nil, err
-		}
-	}
+	return detail, nil
+}
+
+// orderDetail converts a HitBTC spot order. An unknown side or status is returned as an error along with the order.
+func (e *Exchange) orderDetail(o *OrderHistoryResponse, pair currency.Pair) (*order.Detail, error) {
+	side, sideErr := order.StringToOrderSide(o.Side)
+	status, statusErr := order.StringToOrderStatus(o.Status)
 	return &order.Detail{
-		OrderID:              resp.ID,
-		ClientOrderID:        resp.ClientOrderID,
-		Amount:               resp.Quantity,
-		ExecutedAmount:       resp.CumQuantity,
-		RemainingAmount:      max(0, resp.Quantity-resp.CumQuantity),
-		AverageExecutedPrice: resp.AvgPrice,
+		OrderID:              o.ID,
+		ClientOrderID:        o.ClientOrderID,
+		Amount:               o.Quantity,
+		ExecutedAmount:       o.CumQuantity,
+		RemainingAmount:      max(0, o.Quantity-o.CumQuantity),
+		AverageExecutedPrice: o.AvgPrice,
 		Exchange:             e.Name,
-		Price:                resp.Price,
-		Date:                 resp.CreatedAt,
-		LastUpdated:          resp.UpdatedAt,
+		Price:                o.Price,
+		Date:                 o.CreatedAt,
+		LastUpdated:          o.UpdatedAt,
 		Side:                 side,
+		Status:               status,
 		Pair:                 pair,
-		// Both active and historical order lookups use the spot API.
-		AssetType: asset.Spot,
-		Status:    status,
-	}, nil
+		AssetType:            asset.Spot,
+	}, common.AppendError(sideErr, statusErr)
 }
 
 // GetDepositAddress returns a deposit address for a specified currency
@@ -655,60 +655,18 @@ func (e *Exchange) GetFeeByType(ctx context.Context, feeBuilder *exchange.FeeBui
 
 // GetActiveOrders retrieves any orders that are active/open
 func (e *Exchange) GetActiveOrders(ctx context.Context, req *order.MultiOrderRequest) (order.FilteredOrders, error) {
-	err := req.Validate()
-	if err != nil {
-		return nil, err
-	}
-
-	if len(req.Pairs) == 0 {
-		return nil, errors.New("currency must be supplied")
-	}
-
-	var allOrders []OrderHistoryResponse
-	for i := range req.Pairs {
-		var symbol string
-		symbol, err = e.FormatSymbol(req.Pairs[i], asset.Spot)
-		if err != nil {
-			return nil, err
-		}
-		var resp []OrderHistoryResponse
-		resp, err = e.GetOpenOrders(ctx, symbol)
-		if err != nil {
-			return nil, err
-		}
-		allOrders = append(allOrders, resp...)
-	}
-
-	orders := make([]order.Detail, len(allOrders))
-	for i := range allOrders {
-		var symbol currency.Pair
-		symbol, err = e.MatchSymbolWithAvailablePairs(allOrders[i].Symbol, asset.Spot, true)
-		if err != nil {
-			return nil, err
-		}
-		var side order.Side
-		side, err = order.StringToOrderSide(allOrders[i].Side)
-		if err != nil {
-			return nil, err
-		}
-		orders[i] = order.Detail{
-			OrderID:  allOrders[i].ID,
-			Amount:   allOrders[i].Quantity,
-			Exchange: e.Name,
-			Price:    allOrders[i].Price,
-			Date:     allOrders[i].CreatedAt,
-			Side:     side,
-			Pair:     symbol,
-		}
-	}
-	return req.Filter(e.Name, orders), nil
+	return e.listOrders(ctx, req, e.GetOpenOrders)
 }
 
 // GetOrderHistory retrieves account order information
 // Can Limit response to specific order status
 func (e *Exchange) GetOrderHistory(ctx context.Context, req *order.MultiOrderRequest) (order.FilteredOrders, error) {
-	err := req.Validate()
-	if err != nil {
+	return e.listOrders(ctx, req, e.GetOrders)
+}
+
+// listOrders returns the orders that list reports for each of the request's pairs.
+func (e *Exchange) listOrders(ctx context.Context, req *order.MultiOrderRequest, list func(context.Context, string) ([]OrderHistoryResponse, error)) (order.FilteredOrders, error) {
+	if err := req.Validate(); err != nil {
 		return nil, err
 	}
 
@@ -716,54 +674,28 @@ func (e *Exchange) GetOrderHistory(ctx context.Context, req *order.MultiOrderReq
 		return nil, errors.New("currency must be supplied")
 	}
 
-	var allOrders []OrderHistoryResponse
+	var orders []order.Detail
 	for i := range req.Pairs {
-		var symbol string
-		symbol, err = e.FormatSymbol(req.Pairs[i], asset.Spot)
+		symbol, err := e.FormatSymbol(req.Pairs[i], asset.Spot)
 		if err != nil {
 			return nil, err
 		}
-		var resp []OrderHistoryResponse
-		resp, err = e.GetOrders(ctx, symbol)
+		resp, err := list(ctx, symbol)
 		if err != nil {
 			return nil, err
 		}
-		allOrders = append(allOrders, resp...)
-	}
-
-	orders := make([]order.Detail, len(allOrders))
-	for i := range allOrders {
-		var pair currency.Pair
-		pair, err = e.MatchSymbolWithAvailablePairs(allOrders[i].Symbol, asset.Spot, true)
-		if err != nil {
-			return nil, err
+		for j := range resp {
+			pair, err := e.MatchSymbolWithAvailablePairs(resp[j].Symbol, asset.Spot, true)
+			if err != nil {
+				return nil, err
+			}
+			detail, err := e.orderDetail(&resp[j], pair)
+			if err != nil {
+				log.Errorf(log.ExchangeSys, "%s %v", e.Name, err)
+			}
+			detail.InferExecutionAndTimes()
+			orders = append(orders, *detail)
 		}
-		var side order.Side
-		side, err = order.StringToOrderSide(allOrders[i].Side)
-		if err != nil {
-			log.Errorf(log.ExchangeSys, "%s %v", e.Name, err)
-		}
-		var status order.Status
-		status, err = order.StringToOrderStatus(allOrders[i].Status)
-		if err != nil {
-			log.Errorf(log.ExchangeSys, "%s %v", e.Name, err)
-		}
-		detail := order.Detail{
-			OrderID:              allOrders[i].ID,
-			Amount:               allOrders[i].Quantity,
-			ExecutedAmount:       allOrders[i].CumQuantity,
-			RemainingAmount:      allOrders[i].Quantity - allOrders[i].CumQuantity,
-			Exchange:             e.Name,
-			Price:                allOrders[i].Price,
-			AverageExecutedPrice: allOrders[i].AvgPrice,
-			Date:                 allOrders[i].CreatedAt,
-			LastUpdated:          allOrders[i].UpdatedAt,
-			Side:                 side,
-			Status:               status,
-			Pair:                 pair,
-		}
-		detail.InferExecutionAndTimes()
-		orders[i] = detail
 	}
 	return req.Filter(e.Name, orders), nil
 }

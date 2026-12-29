@@ -1055,12 +1055,16 @@ func upsertPNLEntry(pnlHistory []PNLResult, entry *PNLResult) ([]PNLResult, erro
 			continue
 		}
 		pnlHistory[i].UnrealisedPNL = entry.UnrealisedPNL
+		pnlHistory[i].Status = entry.Status
+		if pnlHistory[i].IsOrder && !entry.IsOrder {
+			// A mark at an order's own time must not replace the price and fee that the order was booked at.
+			return pnlHistory, nil
+		}
 		pnlHistory[i].RealisedPNL = entry.RealisedPNL
 		pnlHistory[i].RealisedPNLBeforeFees = entry.RealisedPNLBeforeFees
 		pnlHistory[i].Exposure = entry.Exposure
 		pnlHistory[i].Direction = entry.Direction
 		pnlHistory[i].Price = entry.Price
-		pnlHistory[i].Status = entry.Status
 		pnlHistory[i].Fee = entry.Fee
 		if entry.IsOrder {
 			pnlHistory[i].IsOrder = true

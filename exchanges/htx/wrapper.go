@@ -2438,23 +2438,7 @@ func (e *Exchange) GetActiveOrders(ctx context.Context, req *order.MultiOrderReq
 				return nil, err
 			}
 			for x := range resp {
-				orderDetail := order.Detail{
-					OrderID:             strconv.FormatUint(resp[x].ID, 10),
-					ClientOrderID:       resp[x].ClientOrderID,
-					Price:               resp[x].Price.Float64(),
-					Amount:              resp[x].Amount.Float64(),
-					ExecutedAmount:      firstNonZero(resp[x].FieldAmount, resp[x].FilledAmount),
-					ExecutedQuoteAmount: firstNonZero(resp[x].FieldCashAmount, resp[x].FilledCashAmount),
-					Pair:                req.Pairs[i],
-					Exchange:            e.Name,
-					Date:                resp[x].CreatedAt.Time(),
-					AccountID:           strconv.FormatUint(resp[x].AccountID, 10),
-					Fee:                 firstNonZero(resp[x].FieldFees, resp[x].FilledFees),
-					AssetType:           req.AssetType,
-				}
-				setOrderSideStatusAndType(resp[x].State, resp[x].Type, &orderDetail)
-				setSpotOrderQuantities(&orderDetail)
-				orders = append(orders, orderDetail)
+				orders = append(orders, e.spotOrderDetail(&resp[x], req.Pairs[i]))
 			}
 		}
 	case asset.CoinMarginedFutures:
@@ -2645,6 +2629,28 @@ func setSpotOrderQuantities(detail *order.Detail) {
 	detail.InferExecutionAndTimes()
 }
 
+// spotOrderDetail converts a listed spot order.
+func (e *Exchange) spotOrderDetail(o *OrderInfo, pair currency.Pair) order.Detail {
+	detail := order.Detail{
+		OrderID:             strconv.FormatUint(o.ID, 10),
+		ClientOrderID:       o.ClientOrderID,
+		Price:               o.Price.Float64(),
+		Amount:              o.Amount.Float64(),
+		ExecutedAmount:      firstNonZero(o.FieldAmount, o.FilledAmount),
+		ExecutedQuoteAmount: firstNonZero(o.FieldCashAmount, o.FilledCashAmount),
+		Pair:                pair,
+		Exchange:            e.Name,
+		Date:                o.CreatedAt.Time(),
+		CloseTime:           o.FinishedAt.Time(),
+		AccountID:           strconv.FormatUint(o.AccountID, 10),
+		Fee:                 firstNonZero(o.FieldFees, o.FilledFees),
+		AssetType:           asset.Spot,
+	}
+	setOrderSideStatusAndType(o.State, o.Type, &detail)
+	setSpotOrderQuantities(&detail)
+	return detail
+}
+
 // GetOrderHistory retrieves account order information
 // Can Limit response to specific order status
 func (e *Exchange) GetOrderHistory(ctx context.Context, req *order.MultiOrderRequest) (order.FilteredOrders, error) {
@@ -2689,24 +2695,7 @@ func (e *Exchange) GetOrderHistory(ctx context.Context, req *order.MultiOrderReq
 							continue
 						}
 						seen[resp[x].ID] = struct{}{}
-						orderDetail := order.Detail{
-							OrderID:             strconv.FormatUint(resp[x].ID, 10),
-							ClientOrderID:       resp[x].ClientOrderID,
-							Price:               resp[x].Price.Float64(),
-							Amount:              resp[x].Amount.Float64(),
-							ExecutedAmount:      firstNonZero(resp[x].FieldAmount, resp[x].FilledAmount),
-							ExecutedQuoteAmount: firstNonZero(resp[x].FieldCashAmount, resp[x].FilledCashAmount),
-							Pair:                req.Pairs[i],
-							Exchange:            e.Name,
-							Date:                resp[x].CreatedAt.Time(),
-							CloseTime:           resp[x].FinishedAt.Time(),
-							AccountID:           strconv.FormatUint(resp[x].AccountID, 10),
-							Fee:                 firstNonZero(resp[x].FieldFees, resp[x].FilledFees),
-							AssetType:           req.AssetType,
-						}
-						setOrderSideStatusAndType(resp[x].State, resp[x].Type, &orderDetail)
-						setSpotOrderQuantities(&orderDetail)
-						orders = append(orders, orderDetail)
+						orders = append(orders, e.spotOrderDetail(&resp[x], req.Pairs[i]))
 					}
 					if len(resp) < pageSize {
 						break

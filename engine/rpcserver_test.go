@@ -3041,6 +3041,24 @@ func TestGetManagedOrders(t *testing.T) {
 	assert.Empty(t, oo.Orders[1].GetFeeCurrency(), "a fee without its currency should return none")
 }
 
+func TestOrderResponse(t *testing.T) {
+	t.Parallel()
+
+	filledAt := time.Unix(1700000000, 0)
+	got := orderResponse(testExchange, asset.Spot, &order.Detail{Pair: currency.NewBTCUSD(), Amount: 3, ExecutedAmount: 1, Trades: []order.TradeHistory{
+		{TID: "1", Side: order.Buy},
+		{TID: "2", Side: order.Sell, Price: 60, Amount: 1, Fee: 0.1, Total: 60, Timestamp: filledAt},
+	}})
+	assert.Equal(t, testExchange, got.Exchange, "orderResponse should name the requested exchange")
+	assert.Equal(t, 2.0, got.OpenVolume, "orderResponse should report the size still open")
+	assert.Empty(t, got.CreationTime, "orderResponse should leave an unknown creation time empty")
+	assert.Empty(t, got.UpdateTime, "orderResponse should leave an unknown update time empty")
+	assert.Equal(t, []*gctrpc.TradeHistory{
+		{Id: "1", Exchange: testExchange, AssetType: asset.Spot.String(), OrderSide: order.Buy.String()},
+		{Id: "2", Exchange: testExchange, AssetType: asset.Spot.String(), OrderSide: order.Sell.String(), Price: 60, Amount: 1, Fee: 0.1, Total: 60, CreationTime: timestamppb.New(filledAt)},
+	}, got.Trades, "orderResponse should give each fill its own terms, and a time only if it has one")
+}
+
 func TestTickerResponse(t *testing.T) {
 	t.Parallel()
 
@@ -4499,6 +4517,56 @@ func TestGetLatestFundingRate(t *testing.T) {
 	})
 }
 
+// managedFuturesOrder returns a futures order and the reply a managed position should hold for it.
+func managedFuturesOrder(pair currency.Pair, createdAt time.Time) (*order.Detail, *gctrpc.OrderDetails) {
+	updatedAt := createdAt.Add(time.Minute)
+	detail := &order.Detail{
+		Leverage:             9,
+		Price:                60,
+		Amount:               7,
+		LimitPriceUpper:      70,
+		LimitPriceLower:      50,
+		TriggerPrice:         55,
+		AverageExecutedPrice: 60,
+		QuoteAmount:          420,
+		ExecutedAmount:       2,
+		RemainingAmount:      5,
+		ExecutedQuoteAmount:  120.25,
+		Fee:                  3,
+		Exchange:             fakeExchangeName,
+		OrderID:              "order-id",
+		ClientOrderID:        "client-order-id",
+		Type:                 order.Market,
+		Side:                 order.Buy,
+		Status:               order.Filled,
+		AssetType:            asset.Futures,
+		Date:                 createdAt,
+		LastUpdated:          updatedAt,
+		Pair:                 pair,
+	}
+	reply := &gctrpc.OrderDetails{
+		Exchange:             fakeExchangeName,
+		Id:                   "order-id",
+		ClientOrderId:        "client-order-id",
+		BaseCurrency:         pair.Base.String(),
+		QuoteCurrency:        pair.Quote.String(),
+		AssetType:            asset.Futures.String(),
+		OrderSide:            order.Buy.String(),
+		OrderType:            order.Market.String(),
+		CreationTime:         createdAt.Format(common.SimpleTimeFormatWithTimezone),
+		UpdateTime:           updatedAt.Format(common.SimpleTimeFormatWithTimezone),
+		Status:               order.Filled.String(),
+		Price:                60,
+		Amount:               7,
+		OpenVolume:           5,
+		Fee:                  3,
+		ExecutedAmount:       2,
+		ExecutedQuoteAmount:  120.25,
+		AverageExecutedPrice: 60,
+	}
+	return detail, reply
+}
+
 func TestGetManagedPosition(t *testing.T) {
 	t.Parallel()
 	em := NewExchangeManager()
@@ -4587,43 +4655,11 @@ func TestGetManagedPosition(t *testing.T) {
 	assert.ErrorIs(t, err, futures.ErrPositionNotFound)
 
 	createdAt := time.Date(2025, time.February, 3, 4, 5, 6, 0, time.UTC)
-	updatedAt := createdAt.Add(time.Minute)
-	err = s.OrderManager.orderStore.futuresPositionController.TrackNewOrder(&order.Detail{
-		Leverage:             9,
-		Price:                60,
-		Amount:               7,
-		LimitPriceUpper:      70,
-		LimitPriceLower:      50,
-		TriggerPrice:         55,
-		AverageExecutedPrice: 60,
-		QuoteAmount:          420,
-		ExecutedAmount:       2,
-		RemainingAmount:      5,
-		ExecutedQuoteAmount:  120.25,
-		Fee:                  3,
-		Exchange:             fakeExchangeName,
-		OrderID:              "order-id",
-		ClientOrderID:        "client-order-id",
-		Type:                 order.Market,
-		Side:                 order.Buy,
-		Status:               order.Filled,
-		AssetType:            asset.Futures,
-		Date:                 createdAt,
-		LastUpdated:          updatedAt,
-		Pair:                 cp2,
-		Trades: []order.TradeHistory{
-			{
-				Timestamp: createdAt.Add(time.Second + 123_456_789*time.Nanosecond),
-				TID:       "trade-id",
-				Price:     61,
-				Amount:    4,
-				Exchange:  fakeExchangeName,
-				Side:      order.Sell,
-				Fee:       6,
-				Total:     244,
-			},
-		},
-	})
+	filledAt := createdAt.Add(time.Second + 123_456_789*time.Nanosecond)
+	managed, exp := managedFuturesOrder(cp2, createdAt)
+	managed.Trades = []order.TradeHistory{{Timestamp: filledAt, TID: "trade-id", Price: 61, Amount: 4, Exchange: fakeExchangeName, Side: order.Sell, Fee: 6, Total: 244}}
+	exp.Trades = []*gctrpc.TradeHistory{{CreationTime: timestamppb.New(filledAt), Id: "trade-id", Price: 61, Amount: 4, Exchange: fakeExchangeName, AssetType: asset.Futures.String(), OrderSide: order.Sell.String(), Fee: 6, Total: 244}}
+	err = s.OrderManager.orderStore.futuresPositionController.TrackNewOrder(managed)
 	assert.NoError(t, err)
 
 	request.IncludeFullOrderData = true
@@ -4631,39 +4667,6 @@ func TestGetManagedPosition(t *testing.T) {
 	require.NoError(t, err, "GetManagedPosition must not error")
 	require.Len(t, response.Positions, 1, "response must contain one position")
 	require.Len(t, response.Positions[0].Orders, 1, "position must contain one order")
-	exp := &gctrpc.OrderDetails{
-		Exchange:             fakeExchangeName,
-		Id:                   "order-id",
-		ClientOrderId:        "client-order-id",
-		BaseCurrency:         cp2.Base.String(),
-		QuoteCurrency:        cp2.Quote.String(),
-		AssetType:            asset.Futures.String(),
-		OrderSide:            order.Buy.String(),
-		OrderType:            order.Market.String(),
-		CreationTime:         createdAt.Format(common.SimpleTimeFormatWithTimezone),
-		UpdateTime:           updatedAt.Format(common.SimpleTimeFormatWithTimezone),
-		Status:               order.Filled.String(),
-		Price:                60,
-		Amount:               7,
-		OpenVolume:           5,
-		Fee:                  3,
-		ExecutedAmount:       2,
-		ExecutedQuoteAmount:  120.25,
-		AverageExecutedPrice: 60,
-		Trades: []*gctrpc.TradeHistory{
-			{
-				CreationTime: timestamppb.New(createdAt.Add(time.Second + 123_456_789*time.Nanosecond)),
-				Id:           "trade-id",
-				Price:        61,
-				Amount:       4,
-				Exchange:     fakeExchangeName,
-				AssetType:    asset.Futures.String(),
-				OrderSide:    order.Sell.String(),
-				Fee:          6,
-				Total:        244,
-			},
-		},
-	}
 	assert.Equal(t, exp, response.Positions[0].Orders[0], "returned order should match the managed position order")
 
 	t.Run("funding options need funding payments", func(t *testing.T) {
@@ -4752,31 +4755,9 @@ func TestGetAllManagedPositions(t *testing.T) {
 
 	createdAt := time.Date(2025, time.March, 4, 5, 6, 7, 0, time.UTC)
 	updatedAt := createdAt.Add(time.Minute)
-	err = s.OrderManager.orderStore.futuresPositionController.TrackNewOrder(&order.Detail{
-		Leverage:             9,
-		Price:                60,
-		Amount:               7,
-		LimitPriceUpper:      70,
-		LimitPriceLower:      50,
-		TriggerPrice:         55,
-		AverageExecutedPrice: 60,
-		QuoteAmount:          420,
-		ExecutedAmount:       2,
-		RemainingAmount:      5,
-		ExecutedQuoteAmount:  120.25,
-		Fee:                  3,
-		FeeAsset:             currency.BNB,
-		Exchange:             fakeExchangeName,
-		OrderID:              "order-id",
-		ClientOrderID:        "client-order-id",
-		Type:                 order.Market,
-		Side:                 order.Buy,
-		Status:               order.Filled,
-		AssetType:            asset.Futures,
-		Date:                 createdAt,
-		LastUpdated:          updatedAt,
-		Pair:                 cp2,
-	})
+	managed, exp := managedFuturesOrder(cp2, createdAt)
+	managed.FeeAsset, exp.FeeCurrency = currency.BNB, currency.BNB.String()
+	err = s.OrderManager.orderStore.futuresPositionController.TrackNewOrder(managed)
 	assert.NoError(t, err, "TrackNewOrder should not error")
 	require.NoError(t, s.OrderManager.orderStore.futuresPositionController.TrackNewOrder(&order.Detail{
 		Price: 61, Amount: 1, ExecutedAmount: 1, AverageExecutedPrice: 60.9, Fee: 0.5, Exchange: fakeExchangeName, OrderID: "order-id-2", Type: order.Market,
@@ -4791,27 +4772,6 @@ func TestGetAllManagedPositions(t *testing.T) {
 	require.NoError(t, err, "GetAllManagedPositions must not error")
 	require.Len(t, response.Positions, 1, "response must contain one position")
 	require.Len(t, response.Positions[0].Orders, 2, "position must contain both orders")
-	exp := &gctrpc.OrderDetails{
-		Exchange:             fakeExchangeName,
-		Id:                   "order-id",
-		ClientOrderId:        "client-order-id",
-		BaseCurrency:         cp2.Base.String(),
-		QuoteCurrency:        cp2.Quote.String(),
-		AssetType:            asset.Futures.String(),
-		OrderSide:            order.Buy.String(),
-		OrderType:            order.Market.String(),
-		CreationTime:         createdAt.Format(common.SimpleTimeFormatWithTimezone),
-		UpdateTime:           updatedAt.Format(common.SimpleTimeFormatWithTimezone),
-		Status:               order.Filled.String(),
-		Price:                60,
-		Amount:               7,
-		OpenVolume:           5,
-		Fee:                  3,
-		ExecutedAmount:       2,
-		ExecutedQuoteAmount:  120.25,
-		AverageExecutedPrice: 60,
-		FeeCurrency:          currency.BNB.String(),
-	}
 	assert.Equal(t, exp, response.Positions[0].Orders[0], "returned order should match the managed position order")
 	assert.Zero(t, response.Positions[0].Orders[1].GetExecutedQuoteAmount(), "an order without a quote total should return none")
 	assert.Equal(t, 60.9, response.Positions[0].Orders[1].GetAverageExecutedPrice(), "an order without a quote total should still carry its average price")

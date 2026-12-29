@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -1038,12 +1039,17 @@ func (s *store) modifyExisting(id string, mod *order.ModifyResponse) error {
 			continue
 		}
 		if mod.OrderID != "" && mod.OrderID != id {
-			// A websocket update can create the replacement before the amend reply
-			// arrives. Keep the original ID so each order retains its own fills, and
+			// A websocket update or a sweep can create the replacement before the amend
+			// reply arrives. Keep the original ID so each order retains its own fills, and
 			// take the terms of the replacement, which the update can lack or misstate.
 			if i := slices.IndexFunc(r, func(o *order.Detail) bool { return o.OrderID == mod.OrderID }); i >= 0 {
-				if r[i].TimeInForce == order.UnknownTIF {
-					r[i].TimeInForce = mod.TimeInForce
+				r[i].TimeInForce = cmp.Or(r[i].TimeInForce, mod.TimeInForce)
+				r[i].AssetType = cmp.Or(r[i].AssetType, mod.AssetType)
+				r[i].Type = cmp.Or(r[i].Type, mod.Type)
+				r[i].ClientOrderID = cmp.Or(r[i].ClientOrderID, mod.ClientOrderID)
+				r[i].Status = cmp.Or(r[i].Status, mod.Status, order.New)
+				if r[i].Type != order.Limit { // a stop limit order becomes a limit order once triggered
+					r[i].TriggerPrice = cmp.Or(r[i].TriggerPrice, mod.TriggerPrice, r[x].TriggerPrice)
 				}
 				// A reply with a status describes the order. Others can repeat the
 				// request, whose amount can be in the quote currency.

@@ -148,6 +148,7 @@ type TradeHistory struct {
 	Timestamp       types.Time    `json:"timestamp"`
 	TimestampMS     types.Time    `json:"timestampms"`
 	Type            string        `json:"type"`
+	IsTaker         bool          `json:"aggressor"`
 	FeeCurrency     currency.Code `json:"fee_currency"`
 	FeeAmount       float64       `json:"fee_amount,string"`
 	TID             int64         `json:"tid"`

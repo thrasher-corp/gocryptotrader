@@ -3,7 +3,6 @@ package coinut
 import (
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"strconv"
 	"testing"
 	"time"
@@ -11,7 +10,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/currency"
-	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
@@ -32,19 +30,14 @@ func TestWebsocketOrderFilledCumulativeExecution(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			ex := new(Exchange)
-			require.NoError(t, testexch.Setup(ex), "exchange setup must not error")
+			ex := testexch.MockHTTPHandler[Exchange](t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, err := fmt.Fprintf(w, `{"status":["OK"],"orders":[{"order_id":42,"inst_id":123,"qty":%q,"open_qty":%q,"side":"BUY","price":"60000","timestamp":1735720637000000}]}`, tc.quantity, tc.priorOpen)
+				assert.NoError(t, err, "mock earlier active order should be written")
+			}))
 			ex.instrumentMap.Seed("BTCUSD", 123)
 			pair := currency.NewBTCUSD()
 			require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Spot, currency.Pairs{pair}, false), "available pairs setup must not error")
 			require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Spot, currency.Pairs{pair}, true), "enabled pairs setup must not error")
-			ex.SkipAuthCheck = true
-			server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				_, err := fmt.Fprintf(w, `{"status":["OK"],"orders":[{"order_id":42,"inst_id":123,"qty":%q,"open_qty":%q,"side":"BUY","price":"60000","timestamp":1735720637000000}]}`, tc.quantity, tc.priorOpen)
-				assert.NoError(t, err, "mock earlier active order should be written")
-			}))
-			require.NoError(t, ex.SetHTTPClient(server.Client()), "mock REST client must be installed")
-			require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestSpot.String(), server.URL), "mock REST endpoint must be installed")
 			active, err := ex.GetActiveOrders(t.Context(), &order.MultiOrderRequest{Pairs: currency.Pairs{pair}, AssetType: asset.Spot, Type: order.AnyType, Side: order.AnySide})
 			require.NoError(t, err, "earlier cumulative execution must load through REST")
 			require.Len(t, active, 1, "REST must return the earlier active order")

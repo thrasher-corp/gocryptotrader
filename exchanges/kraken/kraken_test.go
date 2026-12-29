@@ -1070,7 +1070,7 @@ func TestGetOrderHistory(t *testing.T) {
 func TestSpotOrderExecutionMappings(t *testing.T) {
 	t.Parallel()
 	const orderResponse = `{"status":"closed","opentm":1700000000,"closetm":1700000060,"descr":{"pair":"XBTUSD","type":"buy","ordertype":"limit","price":"61"},"vol":"2","vol_exec":"1.5","cost":"90","fee":"0.3","price":"60","trades":["trade-1","trade-2"]}`
-	server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ex := testexch.MockHTTPHandler[Exchange](t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var response string
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/"+krakenQueryOrders):
@@ -1085,14 +1085,7 @@ func TestSpotOrderExecutionMappings(t *testing.T) {
 		_, err := w.Write([]byte(response))
 		assert.NoError(t, err, "writing the order response should not error")
 	}))
-
-	ex := new(Exchange)
-	require.NoError(t, testexch.Setup(ex), "Setup must not error")
 	require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Spot, currency.Pairs{spotTestPair}, true), "spot pair must be enabled")
-	require.NoError(t, ex.SetHTTPClient(server.Client()), "SetHTTPClient must not error")
-	require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestSpot.String(), server.URL), "SetRunningURL must not error")
-	ex.API.AuthenticatedSupport = true
-	ex.SetCredentials(&accounts.Credentials{Key: "key", Secret: "c2VjcmV0"})
 
 	orderTime := time.Unix(1700000000, 0)
 	closeTime := time.Unix(1700000060, 0)
@@ -1159,7 +1152,7 @@ func TestSpotOrderExecutionMappings(t *testing.T) {
 	t.Run("rounded average", func(t *testing.T) {
 		t.Parallel()
 		const roundedResponse = `{"status":"closed","opentm":1700000000,"closetm":1700000060,"descr":{"pair":"XBTUSD","type":"buy","ordertype":"limit","price":"61"},"vol":"2","vol_exec":"1.5","cost":"90.01","fee":"0.3","price":"60.0"}`
-		server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ex := testexch.MockHTTPHandler[Exchange](t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			response := `{"error":[],"result":{"order-124":` + roundedResponse + `}}`
 			if strings.HasSuffix(r.URL.Path, "/"+krakenClosedOrders) {
 				response = `{"error":[],"result":{"closed":{"order-124":` + roundedResponse + `},"count":1}}`
@@ -1167,13 +1160,7 @@ func TestSpotOrderExecutionMappings(t *testing.T) {
 			_, err := w.Write([]byte(response))
 			assert.NoError(t, err, "writing the order response should not error")
 		}))
-		ex := new(Exchange)
-		require.NoError(t, testexch.Setup(ex), "Setup must not error")
 		require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Spot, currency.Pairs{spotTestPair}, true), "spot pair must be enabled")
-		require.NoError(t, ex.SetHTTPClient(server.Client()), "SetHTTPClient must not error")
-		require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestSpot.String(), server.URL), "SetRunningURL must not error")
-		ex.API.AuthenticatedSupport = true
-		ex.SetCredentials(&accounts.Credentials{Key: "key", Secret: "c2VjcmV0"})
 		gotInfo, err := ex.GetOrderInfo(t.Context(), "order-124", currency.EMPTYPAIR, asset.Spot)
 		require.NoError(t, err, "GetOrderInfo must not error")
 		assert.Equal(t, 90.01, gotInfo.ExecutedQuoteAmount, "GetOrderInfo should map the reported cost")
@@ -1206,6 +1193,7 @@ func TestGetOrderInfo(t *testing.T) {
 		}))
 		ex := new(Exchange)
 		require.NoError(t, testexch.Setup(ex), "Setup must not error")
+		require.NoError(t, ex.DisableRateLimiter(), "DisableRateLimiter must not error")
 		ex.API.AuthenticatedSupport = true
 		ex.SetCredentials(&accounts.Credentials{Key: "key", Secret: "c2VjcmV0"})
 		require.NoError(t, ex.SetHTTPClient(server.Client()), "SetHTTPClient must not error")
@@ -1241,6 +1229,7 @@ func TestSubmitOrder(t *testing.T) {
 		}))
 		ex := new(Exchange)
 		require.NoError(t, testexch.Setup(ex), "Setup must not error")
+		require.NoError(t, ex.DisableRateLimiter(), "DisableRateLimiter must not error")
 		require.NoError(t, ex.SetHTTPClient(server.Client()), "the mock client must be configured")
 		require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestSpot.String(), server.URL), "the mock endpoint must be configured")
 		ex.API.AuthenticatedSupport = true

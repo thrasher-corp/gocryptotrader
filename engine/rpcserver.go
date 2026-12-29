@@ -901,50 +901,7 @@ func (s *RPCServer) GetOrders(ctx context.Context, r *gctrpc.GetOrdersRequest) (
 
 	orders := make([]*gctrpc.OrderDetails, len(resp))
 	for x := range resp {
-		trades := make([]*gctrpc.TradeHistory, len(resp[x].Trades))
-		for i := range resp[x].Trades {
-			t := &gctrpc.TradeHistory{
-				Id:        resp[x].Trades[i].TID,
-				Price:     resp[x].Trades[i].Price,
-				Amount:    resp[x].Trades[i].Amount,
-				Exchange:  r.Exchange,
-				AssetType: a.String(),
-				OrderSide: resp[x].Trades[i].Side.String(),
-				Fee:       resp[x].Trades[i].Fee,
-				Total:     resp[x].Trades[i].Total,
-			}
-			if !resp[x].Trades[i].Timestamp.IsZero() {
-				t.CreationTime = timestamppb.New(resp[x].Trades[i].Timestamp)
-			}
-			trades[i] = t
-		}
-		o := &gctrpc.OrderDetails{
-			Exchange:             r.Exchange,
-			Id:                   resp[x].OrderID,
-			ClientOrderId:        resp[x].ClientOrderID,
-			BaseCurrency:         resp[x].Pair.Base.String(),
-			QuoteCurrency:        resp[x].Pair.Quote.String(),
-			AssetType:            resp[x].AssetType.String(),
-			OrderSide:            resp[x].Side.String(),
-			OrderType:            resp[x].Type.String(),
-			Status:               resp[x].Status.String(),
-			Price:                resp[x].Price,
-			Amount:               resp[x].Amount,
-			OpenVolume:           resp[x].Amount - resp[x].ExecutedAmount, // TODO: Use the authoritative RemainingAmount once all active-order adapters populate it consistently. See #2386.
-			Fee:                  resp[x].Fee,
-			ExecutedAmount:       resp[x].ExecutedAmount,
-			ExecutedQuoteAmount:  resp[x].ExecutedQuoteAmount,
-			AverageExecutedPrice: resp[x].AverageExecutedPrice,
-			Trades:               trades,
-			FeeCurrency:          resp[x].FeeAsset.String(),
-		}
-		if !resp[x].Date.IsZero() {
-			o.CreationTime = resp[x].Date.Format(common.SimpleTimeFormatWithTimezone)
-		}
-		if !resp[x].LastUpdated.IsZero() {
-			o.UpdateTime = resp[x].LastUpdated.Format(common.SimpleTimeFormatWithTimezone)
-		}
-		orders[x] = o
+		orders[x] = orderResponse(r.Exchange, a, &resp[x])
 	}
 
 	return &gctrpc.GetOrdersResponse{Orders: orders}, nil
@@ -994,53 +951,56 @@ func (s *RPCServer) GetManagedOrders(_ context.Context, r *gctrpc.GetOrdersReque
 
 	orders := make([]*gctrpc.OrderDetails, len(resp))
 	for x := range resp {
-		trades := make([]*gctrpc.TradeHistory, len(resp[x].Trades))
-		for i := range resp[x].Trades {
-			t := &gctrpc.TradeHistory{
-				Id:        resp[x].Trades[i].TID,
-				Price:     resp[x].Trades[i].Price,
-				Amount:    resp[x].Trades[i].Amount,
-				Exchange:  r.Exchange,
-				AssetType: a.String(),
-				OrderSide: resp[x].Trades[i].Side.String(),
-				Fee:       resp[x].Trades[i].Fee,
-				Total:     resp[x].Trades[i].Total,
-			}
-			if !resp[x].Trades[i].Timestamp.IsZero() {
-				t.CreationTime = timestamppb.New(resp[x].Trades[i].Timestamp)
-			}
-			trades[i] = t
-		}
-		o := &gctrpc.OrderDetails{
-			Exchange:             r.Exchange,
-			Id:                   resp[x].OrderID,
-			ClientOrderId:        resp[x].ClientOrderID,
-			BaseCurrency:         resp[x].Pair.Base.String(),
-			QuoteCurrency:        resp[x].Pair.Quote.String(),
-			AssetType:            resp[x].AssetType.String(),
-			OrderSide:            resp[x].Side.String(),
-			OrderType:            resp[x].Type.String(),
-			Status:               resp[x].Status.String(),
-			Price:                resp[x].Price,
-			Amount:               resp[x].Amount,
-			OpenVolume:           resp[x].Amount - resp[x].ExecutedAmount, // TODO: Use the authoritative RemainingAmount once all active-order adapters populate it consistently. See #2386.
-			Fee:                  resp[x].Fee,
-			ExecutedAmount:       resp[x].ExecutedAmount,
-			ExecutedQuoteAmount:  resp[x].ExecutedQuoteAmount,
-			AverageExecutedPrice: resp[x].AverageExecutedPrice,
-			Trades:               trades,
-			FeeCurrency:          resp[x].FeeAsset.String(),
-		}
-		if !resp[x].Date.IsZero() {
-			o.CreationTime = resp[x].Date.Format(common.SimpleTimeFormatWithTimezone)
-		}
-		if !resp[x].LastUpdated.IsZero() {
-			o.UpdateTime = resp[x].LastUpdated.Format(common.SimpleTimeFormatWithTimezone)
-		}
-		orders[x] = o
+		orders[x] = orderResponse(r.Exchange, a, &resp[x])
 	}
 
 	return &gctrpc.GetOrdersResponse{Orders: orders}, nil
+}
+
+// orderResponse returns the RPC reply for a listed order, giving it the request's exchange name and its fills the request's asset.
+func orderResponse(exchName string, a asset.Item, o *order.Detail) *gctrpc.OrderDetails {
+	resp := &gctrpc.OrderDetails{
+		Exchange:             exchName,
+		Id:                   o.OrderID,
+		ClientOrderId:        o.ClientOrderID,
+		BaseCurrency:         o.Pair.Base.String(),
+		QuoteCurrency:        o.Pair.Quote.String(),
+		AssetType:            o.AssetType.String(),
+		OrderSide:            o.Side.String(),
+		OrderType:            o.Type.String(),
+		Status:               o.Status.String(),
+		Price:                o.Price,
+		Amount:               o.Amount,
+		OpenVolume:           o.Amount - o.ExecutedAmount, // TODO: Use the authoritative RemainingAmount once all active-order adapters populate it consistently. See #2386.
+		Fee:                  o.Fee,
+		ExecutedAmount:       o.ExecutedAmount,
+		ExecutedQuoteAmount:  o.ExecutedQuoteAmount,
+		AverageExecutedPrice: o.AverageExecutedPrice,
+		Trades:               make([]*gctrpc.TradeHistory, len(o.Trades)),
+		FeeCurrency:          o.FeeAsset.String(),
+	}
+	if !o.Date.IsZero() {
+		resp.CreationTime = o.Date.Format(common.SimpleTimeFormatWithTimezone)
+	}
+	if !o.LastUpdated.IsZero() {
+		resp.UpdateTime = o.LastUpdated.Format(common.SimpleTimeFormatWithTimezone)
+	}
+	for i := range o.Trades {
+		resp.Trades[i] = &gctrpc.TradeHistory{
+			Id:        o.Trades[i].TID,
+			Price:     o.Trades[i].Price,
+			Amount:    o.Trades[i].Amount,
+			Exchange:  exchName,
+			AssetType: a.String(),
+			OrderSide: o.Trades[i].Side.String(),
+			Fee:       o.Trades[i].Fee,
+			Total:     o.Trades[i].Total,
+		}
+		if !o.Trades[i].Timestamp.IsZero() {
+			resp.Trades[i].CreationTime = timestamppb.New(o.Trades[i].Timestamp)
+		}
+	}
+	return resp
 }
 
 // GetOrder returns order information based on exchange and order ID

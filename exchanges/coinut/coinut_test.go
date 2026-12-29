@@ -436,19 +436,14 @@ func TestOrderResponsePriceRepresentations(t *testing.T) {
 }
 
 func TestGetActiveOrdersDecimalQuantities(t *testing.T) {
-	ex := new(Exchange)
-	require.NoError(t, testexch.Setup(ex), "exchange setup must not error")
-	ex.SkipAuthCheck = true
+	ex := testexch.MockHTTPHandler[Exchange](t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, err := w.Write([]byte(`{"status":["OK"],"orders":[{"order_id":42,"open_qty":"0.01","price":"10","qty":"0.03","inst_id":123,"timestamp":1700000000,"side":"SELL"},{"order_id":43,"open_qty":"200000000.00000001","price":"10","qty":"200000000.00000003","inst_id":123,"timestamp":1700000000,"side":"SELL"}]}`))
+		assert.NoError(t, err, "open-order fixture response should be written")
+	}))
 	ex.instrumentMap.Seed("BTCUSD", 123)
 	pair := currency.NewBTCUSD()
 	require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Spot, currency.Pairs{pair}, false), "available pairs setup must not error")
 	require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Spot, currency.Pairs{pair}, true), "enabled pairs setup must not error")
-	server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, err := w.Write([]byte(`{"status":["OK"],"orders":[{"order_id":42,"open_qty":"0.01","price":"10","qty":"0.03","inst_id":123,"timestamp":1700000000,"side":"SELL"},{"order_id":43,"open_qty":"200000000.00000001","price":"10","qty":"200000000.00000003","inst_id":123,"timestamp":1700000000,"side":"SELL"}]}`))
-		assert.NoError(t, err, "open-order fixture response should be written")
-	}))
-	require.NoError(t, ex.SetHTTPClient(server.Client()), "HTTP client setup must not error")
-	require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestSpot.String(), server.URL), "REST endpoint setup must not error")
 	got, err := ex.GetActiveOrders(t.Context(), &order.MultiOrderRequest{Pairs: currency.Pairs{pair}, AssetType: asset.Spot, Type: order.AnyType, Side: order.AnySide})
 	require.NoError(t, err, "GetActiveOrders must not error")
 	assert.Equal(t, order.FilteredOrders{{
@@ -740,6 +735,7 @@ func TestGetOrderHistory(t *testing.T) {
 		wantErrorIs error
 		wantOrders  int
 		wantStarts  []int64
+		pair        currency.Pair
 	}{
 		{
 			name:        "websocket valid single trade",
@@ -747,6 +743,14 @@ func TestGetOrderHistory(t *testing.T) {
 			instruments: map[string]int64{"BTCUSD": 123},
 			wantOrders:  1,
 			wantStarts:  []int64{0},
+		},
+		{
+			name:        "websocket trade on a pair with a four letter base",
+			mode:        "single",
+			instruments: map[string]int64{"USDTXSGD": 123},
+			wantOrders:  1,
+			wantStarts:  []int64{0},
+			pair:        currency.NewPairWithDelimiter("USDT", "XSGD", "-"),
 		},
 		{
 			name:        "websocket fully filled trade",
@@ -863,6 +867,10 @@ func TestGetOrderHistory(t *testing.T) {
 
 			ex := new(Exchange)
 			require.NoError(t, testexch.Setup(ex), "GetOrderHistory exchange setup must not error")
+			pair := currency.NewBTCUSD()
+			if !tc.pair.IsEmpty() {
+				pair = tc.pair
+			}
 			for instrument, id := range tc.instruments {
 				ex.instrumentMap.Seed(instrument, id)
 			}
@@ -882,7 +890,7 @@ func TestGetOrderHistory(t *testing.T) {
 			ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
 
 			orders, err := ex.GetOrderHistory(t.Context(), &order.MultiOrderRequest{
-				Pairs:     currency.Pairs{currency.NewBTCUSD()},
+				Pairs:     currency.Pairs{pair},
 				AssetType: asset.Spot,
 				Type:      order.AnyType,
 				Side:      order.AnySide,
@@ -901,7 +909,7 @@ func TestGetOrderHistory(t *testing.T) {
 				expected := order.Detail{
 					Exchange:             "COINUT",
 					OrderID:              "42",
-					Pair:                 currency.NewBTCUSD(),
+					Pair:                 pair,
 					Side:                 order.Buy,
 					Date:                 time.Unix(1700000000, 0),
 					LastUpdated:          time.Unix(1700000060, 0),

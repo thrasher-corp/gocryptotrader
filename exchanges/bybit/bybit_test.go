@@ -486,16 +486,10 @@ func TestGetOrderInfo(t *testing.T) {
 }
 
 func TestGetOrderInfoExecutionMappings(t *testing.T) {
-	ex := new(Exchange)
-	require.NoError(t, testexch.Setup(ex), "Test instance Setup must not error")
 	spotPair := currency.NewBTCUSDT()
 	inversePair := currency.NewBTCUSD()
 	linearPair := currency.NewPair(currency.ETH, currency.USDT)
-	require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Spot, currency.Pairs{spotPair}, true), "spot pair must be enabled")
-	require.NoError(t, ex.CurrencyPairs.StorePairs(asset.CoinMarginedFutures, currency.Pairs{inversePair}, true), "inverse pair must be enabled")
-	require.NoError(t, ex.CurrencyPairs.StorePairs(asset.USDTMarginedFutures, currency.Pairs{linearPair}, true), "linear pair must be enabled")
-
-	server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ex := testexch.MockHTTPHandler[Exchange](t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var response []byte
 		switch r.URL.Query().Get("symbol") {
 		case spotPair.String():
@@ -511,9 +505,9 @@ func TestGetOrderInfoExecutionMappings(t *testing.T) {
 		_, err := w.Write(response)
 		assert.NoError(t, err, "mock order response should be written")
 	}))
-	require.NoError(t, ex.SetHTTPClient(server.Client()), "SetHTTPClient must not error")
-	ex.API.AuthenticatedSupport = true
-	ex.SetCredentials(&accounts.Credentials{Key: "key", Secret: "secret"})
+	require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Spot, currency.Pairs{spotPair}, true), "spot pair must be enabled")
+	require.NoError(t, ex.CurrencyPairs.StorePairs(asset.CoinMarginedFutures, currency.Pairs{inversePair}, true), "inverse pair must be enabled")
+	require.NoError(t, ex.CurrencyPairs.StorePairs(asset.USDTMarginedFutures, currency.Pairs{linearPair}, true), "linear pair must be enabled")
 
 	spotDetail, err := ex.GetOrderInfo(t.Context(), "1", spotPair, asset.Spot)
 	require.NoError(t, err, "spot GetOrderInfo must not error")
@@ -554,16 +548,11 @@ func TestGetOrderFee(t *testing.T) {
 
 func TestGetOrderHistorySpotExecutionMappings(t *testing.T) {
 	t.Parallel()
-	ex := new(Exchange)
-	require.NoError(t, testexch.Setup(ex), "Test instance Setup must not error")
-	require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Spot, currency.Pairs{currency.NewBTCUSDT()}, true), "spot pair must be enabled")
-	server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	ex := testexch.MockHTTPHandler[Exchange](t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, err := w.Write([]byte(`{"retCode":0,"retMsg":"OK","result":{"category":"spot","list":[{"orderId":"1","symbol":"BTCUSDT","side":"Buy","orderType":"Limit","orderStatus":"PartiallyFilledCanceled","price":"61000","qty":"2","leavesQty":"0.5","cumExecQty":"1","cumExecValue":"60000","avgPrice":"60000","cumExecFee":"0","cumFeeDetail":{"BTC":"0.001"},"createdTime":"1735720637000","updatedTime":"1735720638000"},{"orderId":"2","symbol":"BTCUSDT","side":"Sell","orderType":"Limit","orderStatus":"Filled","price":"62000","qty":"0.5","leavesQty":"0","cumExecQty":"0.5","cumExecValue":"31000","avgPrice":"62000","cumExecFee":"0.1","cumFeeDetail":{"MNT":"0.00242968"},"createdTime":"1735720639000","updatedTime":"1735720640000"},{"orderId":"3","symbol":"BTCUSDT","side":"Sell","orderType":"Limit","orderStatus":"Filled","price":"62000","qty":"0.3","leavesQty":"0","cumExecQty":"0.3","cumExecValue":"18600.1","avgPrice":"62000.33","cumExecFee":"0.1","cumFeeDetail":{"MNT":"0.00242968"},"createdTime":"1735720641000","updatedTime":"1735720642000"}],"nextPageCursor":""},"time":1735720638000}`))
 		assert.NoError(t, err, "mock order history response should be written")
 	}))
-	require.NoError(t, ex.SetHTTPClient(server.Client()), "SetHTTPClient must not error")
-	ex.API.AuthenticatedSupport = true
-	ex.SetCredentials(&accounts.Credentials{Key: "key", Secret: "secret"})
+	require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Spot, currency.Pairs{currency.NewBTCUSDT()}, true), "spot pair must be enabled")
 
 	orders, err := ex.GetOrderHistory(t.Context(), &order.MultiOrderRequest{AssetType: asset.Spot, Side: order.AnySide, Type: order.AnyType})
 	require.NoError(t, err, "GetOrderHistory must not error")

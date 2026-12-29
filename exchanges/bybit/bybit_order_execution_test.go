@@ -2,14 +2,12 @@ package bybit
 
 import (
 	"net/http"
-	"net/http/httptest"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
-	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
@@ -127,17 +125,12 @@ func TestGetOrderHistoryDerivativeExecutionMappings(t *testing.T) {
 	} {
 		t.Run(tc.assetType.String(), func(t *testing.T) {
 			t.Parallel()
-			ex := new(Exchange)
-			require.NoError(t, testexch.Setup(ex), "Test instance Setup must not error")
-			require.NoError(t, ex.CurrencyPairs.StorePairs(tc.assetType, currency.Pairs{tc.pair}, false), "StorePairs must not error for available pairs")
-			require.NoError(t, ex.CurrencyPairs.StorePairs(tc.assetType, currency.Pairs{tc.pair}, true), "StorePairs must not error for enabled pairs")
-			server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			ex := testexch.MockHTTPHandler[Exchange](t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				_, err := w.Write([]byte(`{"retCode":0,"retMsg":"OK","result":{"list":[` + tc.row + `],"nextPageCursor":""},"time":1735720638000}`))
 				assert.NoError(t, err, "mock order history response should be written")
 			}))
-			require.NoError(t, ex.SetHTTPClient(server.Client()), "SetHTTPClient must not error")
-			ex.API.AuthenticatedSupport = true
-			ex.SetCredentials(&accounts.Credentials{Key: "key", Secret: "secret"})
+			require.NoError(t, ex.CurrencyPairs.StorePairs(tc.assetType, currency.Pairs{tc.pair}, false), "StorePairs must not error for available pairs")
+			require.NoError(t, ex.CurrencyPairs.StorePairs(tc.assetType, currency.Pairs{tc.pair}, true), "StorePairs must not error for enabled pairs")
 
 			orders, err := ex.GetOrderHistory(t.Context(), &order.MultiOrderRequest{AssetType: tc.assetType, Side: order.AnySide, Type: order.AnyType})
 			require.NoError(t, err, "GetOrderHistory must not error")

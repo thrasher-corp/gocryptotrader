@@ -738,7 +738,7 @@ func tradeHistoryToOrderDetail(history *TradeHistory, format currency.PairFormat
 		Trades: []order.TradeHistory{{
 			TID: strconv.FormatInt(history.TID, 10), Price: history.Price, Amount: history.Amount,
 			Fee: history.FeeAmount, FeeAsset: history.FeeCurrency.String(),
-			Side: side, Timestamp: history.Timestamp.Time(), Exchange: exchangeName,
+			Side: side, Timestamp: history.Timestamp.Time(), Exchange: exchangeName, IsMaker: !history.IsTaker,
 		}},
 		Pair: currency.NewPairWithDelimiter(history.BaseCurrency, history.QuoteCurrency, format.Delimiter),
 	}

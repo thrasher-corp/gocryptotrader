@@ -14,6 +14,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/core"
 	"github.com/thrasher-corp/gocryptotrader/currency"
+	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
@@ -178,6 +179,7 @@ func TestGetTradeHistory(t *testing.T) {
 	if mockTests {
 		require.NotEmpty(t, history, "trade history must not be empty")
 		assert.Equal(t, currency.USD, history[0].FeeCurrency, "fee currency should be decoded")
+		assert.True(t, history[0].IsTaker, "the taker side of a trade should be decoded")
 	}
 }
 
@@ -396,7 +398,7 @@ func TestTradeHistoryToOrderDetail(t *testing.T) {
 	require.NoError(t, err, "tradeHistoryToOrderDetail must not error")
 	assert.Equal(t, order.Detail{
 		OrderID: "42", Exchange: "Gemini", Side: order.Buy, Pair: currency.NewPairWithDelimiter("BTC", "USD", "-"),
-		Trades: []order.TradeHistory{{TID: "0", Price: 60, Amount: 2, Fee: 0.3, FeeAsset: "USD", Side: order.Buy, Exchange: "Gemini"}},
+		Trades: []order.TradeHistory{{TID: "0", Price: 60, Amount: 2, Fee: 0.3, FeeAsset: "USD", Side: order.Buy, Exchange: "Gemini", IsMaker: true}},
 	}, got, "conversion should preserve the fill without inventing order totals")
 	for i, fill := range []TradeHistory{
 		{TID: 101, OrderID: 42, Amount: 1.5, Price: 11, FeeAmount: 0.1, FeeCurrency: currency.USD},
@@ -409,7 +411,7 @@ func TestTradeHistoryToOrderDetail(t *testing.T) {
 			OrderID: "42", Exchange: "Gemini", Side: order.Sell, Pair: currency.NewPairWithDelimiter("BTC", "USD", "-"),
 			Trades: []order.TradeHistory{{
 				TID: strconv.Itoa(101 + i), Price: fill.Price, Amount: fill.Amount,
-				Fee: fill.FeeAmount, FeeAsset: fill.FeeCurrency.String(), Side: order.Sell, Exchange: "Gemini",
+				Fee: fill.FeeAmount, FeeAsset: fill.FeeCurrency.String(), Side: order.Sell, Exchange: "Gemini", IsMaker: true,
 			}},
 		}, got, "each fill should remain separate from unknown order totals")
 	}
@@ -422,8 +424,21 @@ func TestTradeHistoryToOrderDetail(t *testing.T) {
 		require.NoError(t, err, "tradeHistoryToOrderDetail must not error")
 		assert.Equal(t, order.Detail{
 			OrderID: "42", Exchange: "Gemini", Date: filledAt, LastUpdated: filledAt, Side: order.Buy, Pair: currency.NewPairWithDelimiter("BTC", "USD", "-"),
-			Trades: []order.TradeHistory{{TID: "100", Price: 60, Amount: 2, Fee: 0.01, FeeAsset: "BTC", Side: order.Buy, Timestamp: filledAt, Exchange: "Gemini"}},
+			Trades: []order.TradeHistory{{TID: "100", Price: 60, Amount: 2, Fee: 0.01, FeeAsset: "BTC", Side: order.Buy, Timestamp: filledAt, Exchange: "Gemini", IsMaker: true}},
 		}, got, "conversion should date the order and its fill")
+	})
+	t.Run("documented taker and maker", func(t *testing.T) {
+		t.Parallel()
+		var fills []TradeHistory
+		require.NoError(t, json.Unmarshal([]byte(`[{"price":"3648.09","amount":"0.0027343246","timestamp":1547232911,"timestampms":1547232911021,"type":"Buy","aggressor":true,"fee_currency":"USD","fee_amount":"0.024937655575035","tid":107317526,"order_id":"107317524","exchange":"gemini","is_clearing_fill":false,"symbol":"BTCUSD"},
+			{"price":"3633.00","amount":"0.00423677","timestamp":1547220640,"timestampms":1547220640195,"type":"Buy","aggressor":false,"fee_currency":"USD","fee_amount":"0.038480463525","tid":106921823,"order_id":"106817811","exchange":"gemini","is_clearing_fill":false,"symbol":"BTCUSD"}]`), &fills), "the fills must decode")
+		require.Len(t, fills, 2, "both fills must decode")
+		for i, isMaker := range []bool{false, true} {
+			got, err := tradeHistoryToOrderDetail(&fills[i], currency.PairFormat{}, "Gemini")
+			require.NoError(t, err, "tradeHistoryToOrderDetail must not error")
+			require.Len(t, got.Trades, 1, "an order must have its fill")
+			assert.Equal(t, isMaker, got.Trades[0].IsMaker, "IsMaker should be the opposite of aggressor")
+		}
 	})
 	t.Run("unknown side", func(t *testing.T) {
 		t.Parallel()

@@ -35,25 +35,17 @@ func TestGetOrderInfoFuturesExecutionMetadata(t *testing.T) {
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					t.Parallel()
-					ex := new(Exchange)
-					require.NoError(t, testexch.Setup(ex), "Setup must not error")
-					require.NoError(t, ex.Requester.DisableRateLimiter(), "mock requests must not wait for rate limits")
 					pair := currency.NewPairWithDelimiter("XBT", quote, "")
-					sharedtestvalues.SetupCurrencyPairsForExchangeAsset(t, ex, asset.Futures, pair)
 					average := ""
 					if tc.average != "" {
 						average = `,"avgDealPrice":` + tc.average
 					}
-					server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					ex := testexch.MockHTTPHandler[Exchange](t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 						w.Header().Set("Content-Type", "application/json")
 						_, err := fmt.Fprintf(w, `{"code":"200000","data":{"id":"1","symbol":%q,"type":"limit","side":"buy","price":"61000","size":3,"dealSize":%v,"isActive":true,"createdAt":1735720637000,"updatedAt":1735720638000,"endAt":null%s}}`, pair.String(), tc.filled, average)
 						assert.NoError(t, err, "mock futures order should be written")
 					}))
-					require.NoError(t, ex.SetHTTPClient(server.Client()), "test client must be installed")
-					require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestFutures.String(), server.URL), "fixture URL must be installed")
-					ex.API.AuthenticatedSupport = true
-					ex.API.CredentialsValidator.RequiresBase64DecodeSecret = false
-					ex.SetCredentials(&accounts.Credentials{Key: "key", Secret: "secret", ClientID: "passphrase"})
+					sharedtestvalues.SetupCurrencyPairsForExchangeAsset(t, ex, asset.Futures, pair)
 					got, err := ex.GetOrderInfo(t.Context(), "1", pair, asset.Futures)
 					require.NoError(t, err, "futures order lookup must not error")
 					assert.Equal(t, 61000.0, got.Price, "request price should remain distinct from execution price")

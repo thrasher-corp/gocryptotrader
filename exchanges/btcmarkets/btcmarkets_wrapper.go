@@ -474,6 +474,7 @@ func (e *Exchange) ModifyOrder(ctx context.Context, action *order.Modify) (*orde
 	mod.Price = resp.Price
 	mod.Amount = resp.Amount
 	mod.RemainingAmount = resp.OpenAmount
+	mod.TriggerPrice = resp.TriggerPrice.Float64() // the request can't change it
 	return mod, nil
 }
 
@@ -564,7 +565,7 @@ func (e *Exchange) GetOrderInfo(ctx context.Context, orderID string, _ currency.
 	resp.Date = o.CreationTime
 	resp.ExecutedAmount = o.Amount - o.OpenAmount
 	resp.Side = order.Bid
-	if o.Side == ask {
+	if o.Side == askSide {
 		resp.Side = order.Ask
 	}
 	switch o.Type {
@@ -711,7 +712,7 @@ func (e *Exchange) GetActiveOrders(ctx context.Context, req *order.MultiOrderReq
 			tempResp.Pair = req.Pairs[x]
 			tempResp.OrderID = tempData[y].OrderID
 			tempResp.Side = order.Bid
-			if tempData[y].Side == ask {
+			if tempData[y].Side == askSide {
 				tempResp.Side = order.Ask
 			}
 			tempResp.Date = tempData[y].CreationTime
@@ -812,7 +813,7 @@ func (e *Exchange) GetOrderHistory(ctx context.Context, req *order.MultiOrderReq
 			tempResp.Exchange = e.Name
 			tempResp.Pair = tempData.Orders[c].MarketID
 			tempResp.Side = order.Bid
-			if tempData.Orders[c].Side == ask {
+			if tempData.Orders[c].Side == askSide {
 				tempResp.Side = order.Ask
 			}
 			tempResp.OrderID = tempData.Orders[c].OrderID

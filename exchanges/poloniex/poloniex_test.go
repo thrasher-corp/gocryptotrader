@@ -193,17 +193,11 @@ func TestGetActiveOrders(t *testing.T) {
 
 func TestGetActiveFuturesOrdersExecution(t *testing.T) {
 	t.Parallel()
-	server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ex := testexch.MockHTTPHandler[Exchange](t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, tradePathV3+"order/opens", r.URL.Path, "lookup should use the open futures orders endpoint")
 		_, err := w.Write([]byte(`{"code":200,"data":[{"ordId":"order-1","symbol":"BTC_USDT_PERP","side":"BUY","type":"LIMIT","state":"PARTIALLY_FILLED","px":"61000","sz":"5","execQty":"3","execAmt":"180.01","avgPx":"60000","cTime":1735720637000,"uTime":1735720638000}]}`))
 		assert.NoError(t, err, "writing the active orders response should not error")
 	}))
-	ex := new(Exchange)
-	require.NoError(t, testexch.Setup(ex), "Setup must not error")
-	require.NoError(t, ex.SetHTTPClient(server.Client()), "SetHTTPClient must not error")
-	require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestSpot.String(), server.URL), "SetRunningURL must not error")
-	ex.API.AuthenticatedSupport = true
-	ex.SetCredentials(&accounts.Credentials{Key: "key", Secret: "secret"})
 
 	got, err := ex.GetActiveOrders(t.Context(), &order.MultiOrderRequest{AssetType: asset.Futures, Side: order.AnySide, Type: order.AnyType})
 	require.NoError(t, err, "GetActiveOrders must not error")
@@ -651,6 +645,36 @@ func TestModifyOrder(t *testing.T) {
 	arg.AssetType = asset.Spot
 	_, err = e.ModifyOrder(t.Context(), arg)
 	assert.ErrorIs(t, err, order.ErrUnsupportedOrderType)
+
+	for _, tc := range []struct {
+		oType               order.Type
+		path, clientOrderID string
+	}{
+		{order.Limit, "/orders/1337", "new"},
+		{order.Limit, "/orders/1337", ""},
+		{order.StopLimit, "/smartorders/1337", "new"},
+		{order.StopLimit, "/smartorders/1337", ""},
+	} {
+		t.Run(fmt.Sprintf("%s replacement with client order ID %q", tc.oType, tc.clientOrderID), func(t *testing.T) {
+			t.Parallel()
+			server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, tc.path, r.URL.Path, "the amend should name the original order")
+				_, err := fmt.Fprintf(w, `{"id":"1338","clientOrderId":%q}`, tc.clientOrderID)
+				assert.NoError(t, err, "writing the reply should not error")
+			}))
+			ex := new(Exchange)
+			require.NoError(t, testexch.Setup(ex), "Setup must not error")
+			require.NoError(t, ex.SetHTTPClient(server.Client()), "SetHTTPClient must not error")
+			require.NoError(t, ex.DisableRateLimiter(), "DisableRateLimiter must not error")
+			ex.SkipAuthCheck = true
+			got, err := ex.ModifyOrder(t.Context(), &order.Modify{
+				OrderID: "1337", ClientOrderID: "old", NewClientOrderID: tc.clientOrderID, Type: tc.oType, AssetType: asset.Spot, Pair: spotTradablePair, Price: 1337, Amount: 1,
+			})
+			require.NoError(t, err, "ModifyOrder must not error")
+			assert.Equal(t, "1338", got.OrderID, "OrderID should be the replacement's")
+			assert.Equal(t, tc.clientOrderID, got.ClientOrderID, "ClientOrderID should be the replacement's")
+		})
+	}
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	// TimeInForce is defined in the type declaration, and its value conversion
@@ -1604,11 +1628,8 @@ func TestGetOrderInfo(t *testing.T) {
 }
 
 func TestSpotOrderExecutionMappings(t *testing.T) {
-	ex := new(Exchange)
-	require.NoError(t, testexch.Setup(ex), "Test instance Setup must not error")
-
 	const orderResponse = `{"id":"1","symbol":"BTC_USDT","state":"FILLED","accountType":"SPOT","side":"BUY","type":"LIMIT","price":"61000","avgPrice":"60000","quantity":"0.01","amount":"610","filledQuantity":"0.01","filledAmount":"600","createTime":1735720637000,"updateTime":1735720638000}`
-	server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ex := testexch.MockHTTPHandler[Exchange](t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var response string
 		switch r.URL.Path {
 		case "/orders/1/trades":
@@ -1628,9 +1649,6 @@ func TestSpotOrderExecutionMappings(t *testing.T) {
 		_, err := w.Write([]byte(response))
 		assert.NoError(t, err, "mock order response should be written")
 	}))
-	require.NoError(t, ex.SetHTTPClient(server.Client()), "SetHTTPClient must not error")
-	ex.API.AuthenticatedSupport = true
-	ex.SetCredentials(&accounts.Credentials{Key: "key", Secret: "secret"})
 
 	detail, err := ex.GetOrderInfo(t.Context(), "1", currency.NewBTCUSDT(), asset.Spot)
 	require.NoError(t, err, "GetOrderInfo must not error")

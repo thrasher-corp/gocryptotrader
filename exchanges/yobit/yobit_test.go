@@ -565,15 +565,10 @@ func TestTradeHistoryToOrderDetail(t *testing.T) {
 
 func TestGetOrderHistorySeparateFills(t *testing.T) {
 	t.Parallel()
-	ex := new(Exchange)
-	require.NoError(t, testexch.Setup(ex), "exchange setup must not error")
-	ex.SkipAuthCheck = true
-	server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	ex := testexch.MockHTTPHandler[Exchange](t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, err := w.Write([]byte(`{"success":1,"return":{"101":{"pair":"btc_usd","type":"sell","amount":1.5,"rate":11,"order_id":42,"timestamp":1700000000},"102":{"pair":"btc_usd","type":"sell","amount":0.5,"rate":12,"order_id":42,"timestamp":1700000060}}}`))
 		assert.NoError(t, err, "trade-history response should be written")
 	}))
-	require.NoError(t, ex.SetHTTPClient(server.Client()), "HTTP client setup must not error")
-	require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestSpotSupplementary.String(), server.URL), "REST endpoint setup must not error")
 	got, err := ex.GetOrderHistory(t.Context(), &order.MultiOrderRequest{Pairs: currency.Pairs{currency.NewBTCUSD()}, AssetType: asset.Spot, Type: order.AnyType, Side: order.AnySide})
 	require.NoError(t, err, "GetOrderHistory must not error")
 	assert.ElementsMatch(t, order.FilteredOrders{
