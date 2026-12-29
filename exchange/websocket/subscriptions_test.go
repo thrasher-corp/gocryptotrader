@@ -42,12 +42,27 @@ func TestSubscribe(t *testing.T) {
 			if tc.login {
 				ws.setup.Authenticate = func(context.Context, Connection) error { return nil }
 			}
-			err := ws.subscribe(t.Context(), nil, nil)
+			m := NewManager()
+			conn := &fakeConnection{}
+			m.trackConnection(conn, ws)
+			err := m.subscribe(t.Context(), ws, conn, nil)
 			assert.ErrorIs(t, err, tc.err, "the original subscription result should be preserved")
 			assert.Equal(t, tc.retry, errors.Is(err, errFailedToAuthenticate), "only a refused signed subscription should be an authentication failure")
 			assert.Equal(t, tc.retry, ws.retryAuthentication.Load(), "only the refused private setup should be scheduled for retry")
 		})
 	}
+}
+
+func TestHasPendingSignedSubscriptions(t *testing.T) {
+	t.Parallel()
+	ws := new(websocket)
+	assert.False(t, ws.hasPendingSignedSubscriptions(), "a new setup should not owe a retry")
+	ws.signedSubscriptionFailures.Add(1)
+	assert.True(t, ws.hasPendingSignedSubscriptions(), "a failure should queue a retry")
+	ws.handledSignedSubscriptionFailures = ws.signedSubscriptionFailures.Load()
+	assert.False(t, ws.hasPendingSignedSubscriptions(), "the handled generation should not be retried")
+	ws.signedSubscriptionFailures.Add(1)
+	assert.True(t, ws.hasPendingSignedSubscriptions(), "a later failure should remain pending")
 }
 
 func TestSubscribeUnsubscribe(t *testing.T) {

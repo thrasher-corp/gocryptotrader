@@ -1676,3 +1676,110 @@ func TestAuthenticatePendingConnections(t *testing.T) {
 	require.NoError(t, m.authenticatePendingConnections(t.Context(), ws), "previously refused login must recover")
 	assert.Empty(t, ws.pendingAuthentication, "logged-in sockets should no longer await authentication")
 }
+
+// A direct signed refusal can arrive concurrently with the monitor's generation.
+// It must withdraw private-only authentication immediately and remain queued after
+// a successful earlier retry, while mixed routes retain successful login readiness.
+func TestSubscribeToChannelsAuthenticationRetry(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name           string
+		private, login bool
+	}{
+		{name: "private signed setup", private: true},
+		{name: "mixed signed setup"},
+		{name: "mixed setup with login", login: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			server, dialer := mockws.NewTestServer(t, mockws.CurryWsMockUpgrader(t, func(testing.TB, []byte, *gws.Conn) error { return nil }))
+			manager := newHandDrivenRecoveryManager(t)
+			var wanted, refused, generations, logins atomic.Int64
+			var blockGeneration atomic.Bool
+			entered, release := make(chan struct{}), make(chan struct{})
+			var releaseOnce sync.Once
+			t.Cleanup(func() { releaseOnce.Do(func() { close(release) }) })
+			setup := &ConnectionSetup{
+				URL:           "ws" + strings.TrimPrefix(server.URL, "http"),
+				MessageFilter: "route",
+				Authenticated: tc.private,
+				Connector:     func(ctx context.Context, conn Connection) error { return conn.Dial(ctx, dialer, nil, nil) },
+				GenerateSubscriptions: func(context.Context) (subscription.List, error) {
+					generations.Add(1)
+					subs := subscription.List{{Channel: "initial", Authenticated: tc.private}}
+					for i := int64(1); i <= wanted.Load(); i++ {
+						subs = append(subs, &subscription.Subscription{Channel: fmt.Sprintf("signed %d", i), Authenticated: true})
+					}
+					if blockGeneration.Swap(false) {
+						close(entered)
+						<-release
+					}
+					return subs, nil
+				},
+				Subscriber: func(_ context.Context, conn Connection, subs subscription.List) error {
+					if n := refused.Load(); n != 0 {
+						for _, s := range subs {
+							if s.Channel == fmt.Sprintf("signed %d", n) {
+								return request.ErrAuthRequestFailed
+							}
+						}
+					}
+					return manager.AddSuccessfulSubscriptions(conn, subs...)
+				},
+				Unsubscriber: func(_ context.Context, conn Connection, subs subscription.List) error {
+					return manager.RemoveSubscriptions(conn, subs...)
+				},
+				Handler: func(context.Context, Connection, []byte) error { return nil },
+			}
+			if tc.login {
+				setup.Authenticate = func(context.Context, Connection) error { logins.Add(1); return nil }
+			}
+			require.NoError(t, manager.SetupNewConnection(setup), "route registration must succeed")
+			require.NoError(t, manager.Connect(t.Context()), "initial connection must succeed")
+			socket, err := manager.GetConnection("route")
+			require.NoError(t, err, "route socket must be connected")
+			require.True(t, manager.CanUseAuthenticatedEndpoints(), "initial authentication must be ready")
+			wanted.Store(1)
+			refused.Store(1)
+			first := &subscription.Subscription{Channel: "signed 1", Authenticated: true}
+			require.ErrorIs(t, manager.SubscribeToChannels(t.Context(), socket, subscription.List{first}), request.ErrAuthRequestFailed, "direct refusal must remain visible")
+			assert.Equal(t, !tc.private, manager.CanUseAuthenticatedEndpoints(), "direct signed refusal should gate only private signed-only readiness")
+
+			refused.Store(0)
+			blockGeneration.Store(true)
+			done := make(chan error, 1)
+			go func() { done <- manager.retryAuthentication(t.Context()) }()
+			select {
+			case <-entered:
+			case err := <-done:
+				t.Fatalf("monitor skipped pending signed retry: %v", err)
+			case <-time.After(time.Second):
+				t.Fatal("monitor did not start pending retry")
+			}
+			// The active recovery already captured its generation. Lose another
+			// signed channel while that recovery is blocked.
+			wanted.Store(2)
+			refused.Store(2)
+			second := &subscription.Subscription{Channel: "signed 2", Authenticated: true}
+			require.ErrorIs(t, manager.SubscribeToChannels(t.Context(), socket, subscription.List{second}), request.ErrAuthRequestFailed, "concurrent direct refusal must remain visible")
+			releaseOnce.Do(func() { close(release) })
+			require.NoError(t, <-done, "earlier retry must succeed")
+			require.NotNil(t, socket.Subscriptions().Get(first), "first signed channel must be restored")
+			assert.Nil(t, socket.Subscriptions().Get(second), "the later channel should remain pending")
+			assert.Equal(t, !tc.private, manager.CanUseAuthenticatedEndpoints(), "the earlier success should not erase the new refusal")
+			refused.Store(0)
+			require.NoError(t, manager.retryAuthentication(t.Context()), "second retry must succeed")
+			require.NotNil(t, socket.Subscriptions().Get(second), "new refusal must be retried on the existing socket")
+			assert.True(t, manager.CanUseAuthenticatedEndpoints(), "all required authentication should be ready after recovery")
+			current, err := manager.GetConnection("route")
+			require.NoError(t, err, "route must remain connected")
+			assert.Same(t, socket, current, "recovery should preserve the existing socket")
+			if tc.login {
+				assert.EqualValues(t, 1, logins.Load(), "signed channel retries should not repeat successful login")
+			}
+			before := generations.Load()
+			require.NoError(t, manager.retryAuthentication(t.Context()), "idle retry must succeed")
+			assert.Equal(t, before, generations.Load(), "completed retry should not regenerate continuously")
+		})
+	}
+}

@@ -157,7 +157,7 @@ func (m *Manager) subscribeWithoutRecording(ctx context.Context, conn Connection
 	}
 
 	if ws, ok := m.managedWebsocket(conn); ok {
-		return ws.subscribe(ctx, conn, subs)
+		return m.subscribe(ctx, ws, conn, subs)
 	}
 
 	if m.Subscriber == nil {
@@ -170,15 +170,40 @@ func (m *Manager) subscribeWithoutRecording(ctx context.Context, conn Connection
 	return nil
 }
 
-// Some private connections authenticate each subscription. A refused signature
-// leaves the missing channels for the same monitor that retries a refused login.
-func (ws *websocket) subscribe(ctx context.Context, conn Connection, subs subscription.List) error {
+// subscribe tracks refused signed channels independently of socket login. A private
+// setup that authenticates only by subscription must also withdraw runtime readiness.
+func (m *Manager) subscribe(ctx context.Context, ws *websocket, conn Connection, subs subscription.List) error {
 	err := ws.setup.Subscriber(ctx, conn, subs)
-	if ws.setup.privateOnly() && ws.setup.Authenticate == nil && errors.Is(err, request.ErrAuthRequestFailed) {
-		ws.retryAuthentication.Store(true)
+	if !errors.Is(err, request.ErrAuthRequestFailed) {
+		return err
+	}
+	privateSignedOnly := ws.setup.privateOnly() && ws.setup.Authenticate == nil
+	if !privateSignedOnly && !slices.ContainsFunc(subs, func(s *subscription.Subscription) bool { return s.Authenticated }) {
+		return err
+	}
+	m.authenticationStatusMu.Lock()
+	defer m.authenticationStatusMu.Unlock()
+	// A late refusal from a retired socket must not queue work for its replacement.
+	m.connectionManagerMu.RLock()
+	defer m.connectionManagerMu.RUnlock()
+	if conn != nil && m.connections[conn] == ws {
+		ws.signedSubscriptionFailures.Add(1)
+		if privateSignedOnly {
+			ws.retryAuthentication.Store(true)
+			m.authenticationPending.Store(true)
+			m.SetCanUseAuthenticatedEndpoints(false)
+		}
+	}
+	if privateSignedOnly {
 		return fmt.Errorf("%w: %w", errFailedToAuthenticate, err)
 	}
 	return err
+}
+
+// hasPendingSignedSubscriptions reports a refusal that occurred after the last
+// successful generation pass. The caller holds the manager lock.
+func (ws *websocket) hasPendingSignedSubscriptions() bool {
+	return ws.signedSubscriptionFailures.Load() != ws.handledSignedSubscriptionFailures
 }
 
 // AddSubscriptions adds subscriptions to the subscription store
@@ -419,6 +444,7 @@ func (m *Manager) flushChannels(ctx context.Context) error {
 			}
 			continue
 		}
+		signedFailures := ws.signedSubscriptionFailures.Load()
 		newSubs, err := ws.setup.GenerateSubscriptions(ctx)
 		if ws.deferSubscriptionGeneration(err) {
 			continue
@@ -430,7 +456,7 @@ func (m *Manager) flushChannels(ctx context.Context) error {
 			flushAborted = true
 			continue
 		}
-		if ws.retryAuthentication.Load() {
+		if ws.retryAuthentication.Load() || (ws.hasPendingSignedSubscriptions() && ws.setup.privateOnly() && ws.setup.Authenticate == nil) {
 			// The login may keep failing, so only private channels wait for it
 			wanted := ws.subscriptions.Contained(newSubs)
 			if !ws.setup.privateOnly() {
@@ -463,6 +489,7 @@ func (m *Manager) flushChannels(ctx context.Context) error {
 
 		// Case if there is nothing to unsubscribe from and the connection is nil
 		if len(newSubs) == 0 && len(m.snapshotManagedConnections(ws)) == 0 {
+			ws.handledSignedSubscriptionFailures = signedFailures
 			ws.retryGeneration = false
 			continue
 		}
@@ -476,6 +503,7 @@ func (m *Manager) flushChannels(ctx context.Context) error {
 			continue
 		}
 		ws.retryGeneration = false
+		ws.handledSignedSubscriptionFailures = signedFailures
 	}
 	return subscriptionError
 }
@@ -494,6 +522,7 @@ func (m *Manager) releaseDisabledPrivateSetup(ctx context.Context, ws *websocket
 	ws.subscriptions.Clear()
 	ws.retryAuthentication.Store(false)
 	ws.retryGeneration = false
+	ws.handledSignedSubscriptionFailures = ws.signedSubscriptionFailures.Load()
 	clear(ws.pendingAuthentication)
 	return err
 }

@@ -233,6 +233,59 @@ func TestFuturesAccountSubscriptionRecovery(t *testing.T) {
 }
 
 // futuresRecoveryVenue controls the account and login outages independently and records each signed channel on the wire.
+func TestMixedFuturesSignatureRecovery(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, path string
+		asset      asset.Item
+	}{
+		{name: "coin margined market", path: "/btc", asset: asset.CoinMarginedFutures},
+		{name: "USDT margined market and API", path: "/usdt", asset: asset.USDTMarginedFutures},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			venue := &futuresRecoveryVenue{
+				refuseMarketSignatureOn: tc.path,
+				seen:                    map[string]map[string]int{"20011": {}, "20012": {}},
+			}
+			venue.usdtReady.Store(true)
+			venue.btcReady.Store(true)
+			ex := venue.setupExchange(t)
+			require.ErrorIs(t, ex.Websocket.Connect(t.Context()), request.ErrAuthRequestFailed, "the rejected signed market request must be reported")
+			public, err := ex.Websocket.GetConnection(tc.asset)
+			require.NoError(t, err, "public market socket must remain connected")
+			assert.True(t, ex.Websocket.CanUseAuthenticatedEndpoints(), "a signed market channel refusal should not invalidate successful login")
+			atConnect := venue.marketRefusals.Load()
+			require.Positive(t, atConnect, "the venue must receive refused signed requests")
+			require.Eventually(t, func() bool {
+				return venue.marketRefusals.Load() > atConnect
+			}, 3*time.Second, 10*time.Millisecond, "monitor must retry refused signed market channels")
+			venue.loginReady.Store(true)
+			require.Eventually(t, func() bool {
+				var positions, autoorders bool
+				for _, sub := range public.Subscriptions().List() {
+					if sub.Channel == futuresPositionsChannel {
+						positions = true
+					}
+					if sub.Channel == futuresAutoOrdersChannel {
+						autoorders = true
+					}
+				}
+				return positions && autoorders
+			}, 5*time.Second, 10*time.Millisecond, "both signed channels must recover on the existing market socket")
+			for _, sub := range public.Subscriptions().List() {
+				if sub.Channel == futuresPositionsChannel || sub.Channel == futuresAutoOrdersChannel {
+					assert.True(t, sub.Authenticated, "signed channels should be marked authenticated")
+				}
+			}
+			current, err := ex.Websocket.GetConnection(tc.asset)
+			require.NoError(t, err, "public route must remain connected")
+			assert.Same(t, public, current, "recovering signed channels should not replace the public socket")
+			assert.True(t, ex.Websocket.CanUseAuthenticatedEndpoints(), "authenticated API readiness should be retained")
+		})
+	}
+}
+
 func TestOptionsAccountSubscriptionRecovery(t *testing.T) {
 	t.Parallel()
 	for _, refusedLogin := range []string{"", "spot.login"} {
@@ -281,6 +334,8 @@ func TestOptionsAccountSubscriptionRecovery(t *testing.T) {
 type futuresRecoveryVenue struct {
 	refusedLogin, unavailableLabel  string
 	refuseSignatureOn               string
+	refuseMarketSignatureOn         string
+	marketRefusals                  atomic.Int64
 	options                         bool
 	optionsReady                    atomic.Bool
 	optionLookups                   atomic.Int64
@@ -422,6 +477,11 @@ func (v *futuresRecoveryVenue) handleWebsocket(tb testing.TB, path string, msg [
 			}
 			assert.Equalf(tb, want, payload, "%s %s should cover the entire settlement", req.Event, req.Channel)
 		}
+	}
+	if v.refuseMarketSignatureOn == path && req.Event == subscribeEvent &&
+		(req.Channel == futuresPositionsChannel || req.Channel == futuresAutoOrdersChannel) && !v.loginReady.Load() {
+		v.marketRefusals.Add(1)
+		return conn.WriteJSON(map[string]any{"id": req.ID, "channel": req.Channel, "event": req.Event, "error": map[string]any{"code": 4, "message": "authentication fail"}})
 	}
 	if (v.refuseSignatureOn == "both" || v.refuseSignatureOn == path) && req.Event == subscribeEvent && req.Channel == futuresUserTradesChannel && !v.loginReady.Load() {
 		return conn.WriteJSON(map[string]any{"id": req.ID, "channel": req.Channel, "event": req.Event, "error": map[string]any{"code": 4, "message": "authentication fail"}})

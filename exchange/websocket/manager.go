@@ -100,6 +100,7 @@ type Manager struct {
 	exchangeName                  string
 	features                      *protocol.Features
 	m                             sync.Mutex
+	authenticationStatusMu        sync.Mutex // Serialises readiness recomputation with direct subscription refusals.
 	connectionManagerMu           sync.RWMutex
 	downSince                     time.Time
 	connections                   map[Connection]*websocket
@@ -174,13 +175,15 @@ type ManagerSetup struct {
 // knows of all subscriptions for each connection. Each connection will have its own subscription
 // store to track subscriptions made on that specific connection.
 type websocket struct {
-	setup                 *ConnectionSetup
-	subscriptions         *subscription.Store
-	connections           []Connection
-	retryAuthentication   atomic.Bool
-	retryGeneration       bool                // Retry deferred or missing channels independently of login. Protected by the manager lock.
-	pendingAuthentication map[Connection]bool // true for an active failed login; false for a login deferred while support was disabled.
-	downSince             time.Time
+	setup                             *ConnectionSetup
+	subscriptions                     *subscription.Store
+	connections                       []Connection
+	retryAuthentication               atomic.Bool
+	signedSubscriptionFailures        atomic.Uint64       // May be incremented by a direct subscriber outside the manager lock.
+	handledSignedSubscriptionFailures uint64              // Protected by the manager lock; only acknowledge the generation actually retried.
+	retryGeneration                   bool                // Retry deferred or missing channels independently of login. Protected by the manager lock.
+	pendingAuthentication             map[Connection]bool // true for an active failed login; false for a login deferred while support was disabled.
+	downSince                         time.Time
 }
 
 var globalReporter Reporter
@@ -599,6 +602,7 @@ func (m *Manager) connect(ctx context.Context) error {
 	for i, ws := range connectionManager {
 		ws.retryAuthentication.Store(false)
 		ws.retryGeneration = false
+		ws.handledSignedSubscriptionFailures = ws.signedSubscriptionFailures.Load()
 		if ws.setup.privateOnly() && !m.CanAttemptAuthentication() {
 			continue
 		}
@@ -795,7 +799,7 @@ func (m *Manager) reportConnectionsRestored(ctx context.Context) {
 			continue
 		}
 		// A recovering setup is restored once it serves a channel or has a logged-in request socket.
-		if (ws.retryAuthentication.Load() || ws.retryGeneration) && ws.subscriptions.Len() == 0 &&
+		if (ws.retryAuthentication.Load() || ws.retryGeneration || ws.hasPendingSignedSubscriptions()) && ws.subscriptions.Len() == 0 &&
 			(!ws.setup.SubscriptionsNotRequired || len(ws.pendingAuthentication) == len(ws.connections)) {
 			continue
 		}
@@ -947,7 +951,7 @@ func (m *Manager) createConnectAndSubscribe(ctx context.Context, ws *websocket, 
 		}
 		return authenticationError
 	}
-	if err := ws.subscribe(ctx, conn, subs); err != nil {
+	if err := m.subscribe(ctx, ws, conn, subs); err != nil {
 		return common.AppendError(authenticationError, common.AppendError(fmt.Errorf("%w: %w", ErrSubscriptionFailure, err), recordConnectionSubscriptions(conn.Subscriptions(), ws.subscriptions, subs)))
 	}
 	if missing := ws.subscriptions.Missing(subs); len(missing) > 0 {
@@ -1065,6 +1069,7 @@ func (m *Manager) teardown() (nonFatalCloseConnectionErrors, err error) {
 		clear(ws.pendingAuthentication)
 		ws.retryAuthentication.Store(false)
 		ws.retryGeneration = false
+		ws.handledSignedSubscriptionFailures = ws.signedSubscriptionFailures.Load()
 		// Flush any subscriptions from last connection across any managed connections
 		ws.subscriptions.Clear()
 	}
@@ -1518,9 +1523,12 @@ func (m *Manager) removeFailedAuthenticationConnection(ctx context.Context, ws *
 // updateAuthenticationStatus keeps the legacy aggregate status conservative while
 // configured support remains available to retry individual failed connections.
 func (m *Manager) updateAuthenticationStatus() {
+	m.authenticationStatusMu.Lock()
+	defer m.authenticationStatusMu.Unlock()
 	pending := false
 	for _, ws := range m.snapshotConnectionManager() {
-		if ws.retryAuthentication.Load() || len(ws.pendingAuthentication) != 0 {
+		if ws.retryAuthentication.Load() || len(ws.pendingAuthentication) != 0 ||
+			(ws.hasPendingSignedSubscriptions() && ws.setup.privateOnly() && ws.setup.Authenticate == nil) {
 			pending = true
 			break
 		}
@@ -1544,10 +1552,13 @@ func (m *Manager) retryAuthentication(ctx context.Context) error {
 	}
 	var errs error
 	for _, ws := range m.snapshotConnectionManager() {
-		if ws.retryAuthentication.Load() || len(ws.pendingAuthentication) != 0 {
+		signedFailures := ws.signedSubscriptionFailures.Load()
+		signedPending := signedFailures != ws.handledSignedSubscriptionFailures
+		if ws.retryAuthentication.Load() || len(ws.pendingAuthentication) != 0 ||
+			(signedPending && ws.setup.privateOnly() && ws.setup.Authenticate == nil) {
 			m.authenticationPending.Store(true)
 			ws.retryAuthentication.Store(true)
-		} else if !ws.retryGeneration {
+		} else if !ws.retryGeneration && !signedPending {
 			continue
 		}
 		if err := m.authenticatePendingConnections(ctx, ws); err != nil {
@@ -1588,6 +1599,7 @@ func (m *Manager) retryAuthentication(ctx context.Context) error {
 		}
 		ws.retryAuthentication.Store(false)
 		ws.retryGeneration = false
+		ws.handledSignedSubscriptionFailures = signedFailures
 	}
 	return errs
 }
@@ -1656,8 +1668,10 @@ func (m *Manager) abandonAuthenticationRecovery(ctx context.Context) error {
 			errs = common.AppendError(errs, m.releaseDisabledPrivateSetup(ctx, ws))
 			continue
 		}
+		signedPending := ws.hasPendingSignedSubscriptions()
+		ws.handledSignedSubscriptionFailures = ws.signedSubscriptionFailures.Load()
 		ws.retryGeneration = false
-		if !ws.retryAuthentication.Load() {
+		if !ws.retryAuthentication.Load() && !signedPending {
 			continue
 		}
 		// Cleared before rescaling so the public subscriptions are not refused as awaiting a login.
@@ -1687,7 +1701,7 @@ func (m *Manager) abandonAuthenticationRecovery(ctx context.Context) error {
 // awaitingAuthentication includes both a refused socket login and a private setup retrying signed subscriptions.
 // The caller holds the manager lock protecting pendingAuthentication.
 func (ws *websocket) awaitingAuthentication(conn Connection) bool {
-	return ws.pendingAuthentication[conn] || (ws.setup.privateOnly() && ws.setup.Authenticate == nil && ws.retryAuthentication.Load())
+	return ws.pendingAuthentication[conn] || (ws.setup.privateOnly() && ws.setup.Authenticate == nil && (ws.retryAuthentication.Load() || ws.hasPendingSignedSubscriptions()))
 }
 
 // sweepClosedConnections removes closed sockets awaiting authentication and reports whether any other tracked socket has

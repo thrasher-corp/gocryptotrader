@@ -180,16 +180,18 @@ func (e *Exchange) generateFuturesSubscriptions(ctx context.Context, a asset.Ite
 		subs = append(subs,
 			// Gate requires the deprecated user ID position in the positions payload.
 			&subscription.Subscription{
-				Channel: futuresPositionsChannel,
-				Pairs:   pairs[:1],
-				Asset:   a,
-				Params:  map[string]any{contractPayloadOverrideParam: allFuturesContracts, requiresUserPlaceholderParam: true},
+				Channel:       futuresPositionsChannel,
+				Authenticated: true,
+				Pairs:         pairs[:1],
+				Asset:         a,
+				Params:        map[string]any{contractPayloadOverrideParam: allFuturesContracts, requiresUserPlaceholderParam: true},
 			},
 			&subscription.Subscription{
-				Channel: futuresAutoOrdersChannel,
-				Pairs:   pairs[:1],
-				Asset:   a,
-				Params:  map[string]any{contractPayloadOverrideParam: allFuturesContracts},
+				Channel:       futuresAutoOrdersChannel,
+				Authenticated: true,
+				Pairs:         pairs[:1],
+				Asset:         a,
+				Params:        map[string]any{contractPayloadOverrideParam: allFuturesContracts},
 			},
 		)
 	}
