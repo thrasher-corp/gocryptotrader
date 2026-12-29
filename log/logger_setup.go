@@ -96,17 +96,16 @@ func SetLogPath(newLogPath string) error {
 	if newLogPath == "" {
 		return errLogPathIsEmpty
 	}
-	mu.Lock()
-	defer mu.Unlock()
-	logPath = newLogPath
+	logPath.Store(&newLogPath)
 	return nil
 }
 
 // GetLogPath returns path of log file
 func GetLogPath() string {
-	mu.RLock()
-	defer mu.RUnlock()
-	return logPath
+	if path := logPath.Load(); path != nil {
+		return *path
+	}
+	return ""
 }
 
 // configureSubLogger configures a new sub logger. Note: Calling function must
