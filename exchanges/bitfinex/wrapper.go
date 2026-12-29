@@ -1831,12 +1831,11 @@ func (e *Exchange) cryptocurrencyWithdrawalFee(ctx context.Context, c currency.C
 		}
 		return fees[i].Fee.Amount, true
 	}
-	c = exchangeCurrency(c)
-	if fee, ok := feeOf(c.String()); ok {
+	if fee, ok := feeOf(exchangeCurrency(c).String()); ok {
 		return fee, nil
 	}
 	method, err := e.transferMethod(ctx, c, "")
-	if err != nil && !errors.Is(err, errTransferMethodUnknown) {
+	if err != nil {
 		return 0, err
 	}
 	if chain, ok := strings.CutPrefix(method, "tether"); ok {
@@ -1918,15 +1917,15 @@ func (e *Exchange) GetAvailableTransferChains(ctx context.Context, c currency.Co
 	if err != nil {
 		return nil, err
 	}
-	c = exchangeCurrency(c)
+	name := exchangeCurrency(c)
 	chains := make([]string, 0, len(methods))
 	for i := range methods {
-		if slices.ContainsFunc(methods[i].Currencies, c.Equal) {
+		if slices.ContainsFunc(methods[i].Currencies, name.Equal) {
 			chains = append(chains, strings.ToLower(methods[i].Method))
 		}
 	}
 	if len(chains) == 0 {
-		return nil, fmt.Errorf("%w %s", errTransferMethodUnknown, c)
+		return nil, fmt.Errorf("%w: %w %s", currency.ErrCurrencyNotSupported, errTransferMethodUnknown, c)
 	}
 	return chains, nil
 }

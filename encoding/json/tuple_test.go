@@ -478,6 +478,12 @@ func TestMarshalTuple(t *testing.T) {
 		assert.Equal(t, tupleProbeKeyed{Symbol: "tBTCUSD", Level: tupleProbeLevel{Price: 1.5, Amount: -2}}, got, "A tuple should survive a round trip")
 	})
 
+	t.Run("a value JSON cannot hold", func(t *testing.T) {
+		t.Parallel()
+		_, err := MarshalTuple(&tupleProbeKeyed{Level: tupleProbeLevel{Price: math.NaN()}})
+		assert.ErrorContains(t, err, "NaN", "MarshalTuple should return the error of a value it cannot encode")
+	})
+
 	t.Run("invalid type with no tags", func(t *testing.T) {
 		t.Parallel()
 		_, err := MarshalTuple(&tupleUntagged{})

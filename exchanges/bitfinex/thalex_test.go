@@ -25,6 +25,21 @@ func testThalexTwoFactorToken() *TwoFactorToken {
 	return &TwoFactorToken{Method: TwoFactorMethodOneTimePassword, Token: "123456"}
 }
 
+// testThalexPasskeyTransfer returns a transfer with every field of a passkey the Thalex transfers use, which
+// testThalexPasskeyTransferBody requests
+func testThalexPasskeyTransfer() *ThalexTransferRequest {
+	return &ThalexTransferRequest{Currency: currency.NewCode("eth"), Amount: 0.5, TwoFactorToken: &TwoFactorToken{
+		Method: TwoFactorMethodU2F,
+		Response: &WebAuthnAssertion{
+			ID:       "id1",
+			RawID:    "raw1",
+			Response: &WebAuthnAssertionResponse{ClientDataJSON: "client", AttestationObject: "attestation", Signature: "signature", UserHandle: "user"},
+		},
+	}}
+}
+
+const testThalexPasskeyTransferBody = `{"provider":"thalex","amount":"0.5","ccy":"ETH","tfaToken":{"method":"u2f","response":{"id":"id1","rawId":"raw1","response":{"attestationObject":"attestation","clientDataJSON":"client","signature":"signature","userHandle":"user"}}}}`
+
 // liveOneTimePasswordSent records that a live Thalex transfer has sent the credentials' one time password, which
 // Bitfinex may take only once
 var liveOneTimePasswordSent atomic.Bool
@@ -125,6 +140,13 @@ func TestRequestThalexDeposit(t *testing.T) {
 		}
 		assert.Equal(t, exp, result, "RequestThalexDeposit should decode every field")
 	}
+
+	t.Run("a passkey", func(t *testing.T) {
+		t.Parallel()
+		ex := newRequestCheckExchange(t, http.StatusOK, `{"type":"deposit","status":"PENDING"}`, "POST /v2/auth/w/ext/wallets/deposits/request "+testThalexPasskeyTransferBody)
+		_, err := ex.RequestThalexDeposit(t.Context(), testThalexPasskeyTransfer())
+		assert.NoError(t, err, "RequestThalexDeposit should not error with a passkey")
+	})
 }
 
 func TestRequestThalexWithdrawal(t *testing.T) {
@@ -176,6 +198,13 @@ func TestRequestThalexWithdrawal(t *testing.T) {
 			`"createdAt":1732126385718,"updatedAt":1732126385718,"id":"f70a4286-6f7c-4af8-931f-3e89f74ebdf3","status":"PENDING","fee":"1.5"}`).RequestThalexWithdrawal(t.Context(), req)
 		require.NoError(t, err, "RequestThalexWithdrawal must not error")
 		assert.Equal(t, types.Number(1.5), result.Fee, "RequestThalexWithdrawal should decode the fee")
+	})
+
+	t.Run("a passkey", func(t *testing.T) {
+		t.Parallel()
+		ex := newRequestCheckExchange(t, http.StatusOK, `{"type":"withdraw","status":"PENDING"}`, "POST /v2/auth/w/ext/wallets/withdrawals/request "+testThalexPasskeyTransferBody)
+		_, err := ex.RequestThalexWithdrawal(t.Context(), testThalexPasskeyTransfer())
+		assert.NoError(t, err, "RequestThalexWithdrawal should not error with a passkey")
 	})
 }
 
@@ -231,18 +260,11 @@ func TestNewThalexTransferBody(t *testing.T) { //nolint:tparallel // newThalexTr
 		})
 	}
 
-	token := &TwoFactorToken{
-		Method: TwoFactorMethodU2F,
-		Response: &WebAuthnAssertion{
-			ID:       "id1",
-			RawID:    "raw1",
-			Response: &WebAuthnAssertionResponse{ClientDataJSON: "client", AttestationObject: "attestation", Signature: "signature", UserHandle: "user"},
-		},
-	}
-	body, err := newThalexTransferBody(&ThalexTransferRequest{Currency: currency.NewCode("eth"), Amount: 0.5, TwoFactorToken: token})
+	req := testThalexPasskeyTransfer()
+	body, err := newThalexTransferBody(req)
 	require.NoError(t, err, "newThalexTransferBody must not error")
-	assert.Equal(t, &thalexTransferBody{Provider: thalexProvider, Amount: "0.5", Currency: "ETH", TwoFactorToken: token}, body, "newThalexTransferBody should send the currency in upper case")
+	assert.Equal(t, &thalexTransferBody{Provider: thalexProvider, Amount: "0.5", Currency: "ETH", TwoFactorToken: req.TwoFactorToken}, body, "newThalexTransferBody should send the currency in upper case")
 	encoded, err := json.Marshal(body)
 	require.NoError(t, err, "Marshal must not error")
-	assert.JSONEq(t, `{"provider":"thalex","amount":"0.5","ccy":"ETH","tfaToken":{"method":"u2f","response":{"id":"id1","rawId":"raw1","response":{"clientDataJSON":"client","attestationObject":"attestation","signature":"signature","userHandle":"user"}}}}`, string(encoded), "A Thalex transfer body should hold the docs' keys")
+	assert.JSONEq(t, testThalexPasskeyTransferBody, string(encoded), "A Thalex transfer body should hold the docs' keys")
 }

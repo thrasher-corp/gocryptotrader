@@ -5,6 +5,7 @@ import (
 	"math"
 	"net/http"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -93,6 +94,68 @@ func assertBodyJSON(t *testing.T, exp string, body any) {
 	assert.JSONEq(t, exp, string(encoded), "The body should marshal to the request Bitfinex takes")
 }
 
+// openOrderFilters holds each filter of the open orders alone, and all of them together, by the body it is sent as
+var openOrderFilters = map[string]OpenOrdersRequest{
+	`{"id":[1,2]}`:                      {IDs: []uint64{1, 2}},
+	`{"gid":3}`:                         {GroupID: 3},
+	`{"cid":4,"cid_date":"2023-03-16"}`: {ClientOrderID: 4, ClientOrderIDDate: testClientOrderIDDate},
+	`{"id":[1,2],"gid":3,"cid":4,"cid_date":"2023-03-16"}`: {IDs: []uint64{1, 2}, GroupID: 3, ClientOrderID: 4, ClientOrderIDDate: testClientOrderIDDate},
+}
+
+// testFullOrder, testFullUpdate and testFullCancellation hold every field of an order, an update and a cancellation of
+// several orders, and are sent as testFullOrderBody, testFullUpdateBody and testFullCancellationBody
+var (
+	testFullOrder = PlaceOrderRequest{
+		Type:                     OrderTypeLimit,
+		Symbol:                   "tBTCF0:USTF0",
+		Amount:                   -0.00000001,
+		Price:                    25000.5,
+		Leverage:                 20,
+		TrailingPrice:            10,
+		AuxiliaryLimitPrice:      24999,
+		OneCancelsOtherStopPrice: 26000,
+		GroupID:                  7,
+		ClientOrderID:            8,
+		Flags:                    OrderFlagHidden | OrderFlagOneCancelsOther,
+		TimeInForce:              time.Date(2020, time.January, 15, 21, 45, 23, 0, time.FixedZone("AEDT", 11*60*60)),
+		Meta:                     &OrderMeta{AffiliateCode: "abc", MakeVisible: true, ProtectSelfMatch: true},
+	}
+	testFullUpdate = UpdateOrderRequest{
+		ID:                  1,
+		Amount:              -0.5,
+		Price:               100,
+		Delta:               0.1,
+		ClientOrderID:       2,
+		ClientOrderIDDate:   testClientOrderIDDate,
+		GroupID:             3,
+		Flags:               new(uint64(0)),
+		Leverage:            5,
+		TrailingPrice:       1.5,
+		AuxiliaryLimitPrice: 99,
+		TimeInForce:         time.Date(2020, time.June, 30, 12, 0, 0, 0, time.UTC),
+		Meta:                &OrderMeta{AffiliateCode: "abc", MakeVisible: true, ProtectSelfMatch: true},
+	}
+	testFullCancellation = CancelOrdersRequest{
+		IDs:            []uint64{1, 2},
+		GroupIDs:       []uint64{3},
+		ClientOrderIDs: []DatedClientOrderID{{ID: 4, Date: testClientOrderIDDate}, {ID: 5, Date: time.Date(2023, time.March, 16, 23, 30, 0, 0, time.FixedZone("UTC-1", -60*60))}},
+		All:            true,
+	}
+)
+
+const (
+	testFullOrderBody        = `{"type":"LIMIT","symbol":"tBTCF0:USTF0","amount":"-0.00000001","price":"25000.5","lev":20,"price_trailing":"10","price_aux_limit":"24999","price_oco_stop":"26000","gid":7,"cid":8,"flags":16448,"tif":"2020-01-15 10:45:23","meta":{"aff_code":"abc","make_visible":1,"protect_selfmatch":1}}`
+	testFullUpdateBody       = `{"id":1,"amount":"-0.5","price":"100","delta":"0.1","cid":2,"cid_date":"2023-03-16","gid":3,"flags":0,"lev":5,"price_trailing":"1.5","price_aux_limit":"99","tif":"2020-06-30 12:00:00","meta":{"aff_code":"abc","make_visible":1,"protect_selfmatch":1}}`
+	testFullCancellationBody = `{"id":[1,2],"gid":[3],"cid":[[4,"2023-03-16"],[5,"2023-03-17"]],"all":1}`
+)
+
+// testRequestOrderTypes are the types an order can be sent as, each also after ExchangeOrderTypePrefix, by the name
+// Bitfinex gives it
+var testRequestOrderTypes = map[string]string{
+	"LIMIT": OrderTypeLimit, "MARKET": OrderTypeMarket, "STOP": OrderTypeStop, "STOP LIMIT": OrderTypeStopLimit,
+	"TRAILING STOP": OrderTypeTrailingStop, "FOK": OrderTypeFillOrKill, "IOC": OrderTypeImmediateOrCancel,
+}
+
 func TestGetOpenOrders(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetOpenOrders(t.Context(), nil)
@@ -119,12 +182,13 @@ func TestGetOpenOrders(t *testing.T) {
 		}
 	})
 
-	t.Run("every filter", func(t *testing.T) {
-		t.Parallel()
-		_, err := newRequestCheckExchange(t, http.StatusOK, `[]`, `POST /v2/auth/r/orders {"id":[1,2],"gid":3,"cid":4,"cid_date":"2023-03-16"}`).
-			GetOpenOrders(t.Context(), &OpenOrdersRequest{IDs: []uint64{1, 2}, GroupID: 3, ClientOrderID: 4, ClientOrderIDDate: testClientOrderIDDate})
-		assert.NoError(t, err, "GetOpenOrders should not error with every filter")
-	})
+	for body, req := range openOrderFilters {
+		t.Run(body, func(t *testing.T) {
+			t.Parallel()
+			_, err := newRequestCheckExchange(t, http.StatusOK, `[]`, "POST /v2/auth/r/orders "+body).GetOpenOrders(t.Context(), &req)
+			assert.NoError(t, err, "GetOpenOrders should not error")
+		})
+	}
 
 	_, err = newUnavailableServerExchange(t).GetOpenOrders(t.Context(), &OpenOrdersRequest{})
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetOpenOrders should return the request failure")
@@ -163,12 +227,14 @@ func TestGetOpenOrdersBySymbol(t *testing.T) {
 		}
 	})
 
-	t.Run("every filter", func(t *testing.T) {
-		t.Parallel()
-		_, err := newRequestCheckExchange(t, http.StatusOK, `[]`, `POST /v2/auth/r/orders/tBTCUSD {"id":[1,2],"gid":3,"cid":4,"cid_date":"2023-03-16"}`).
-			GetOpenOrdersBySymbol(t.Context(), &OpenOrdersBySymbolRequest{Symbol: "tBTCUSD", IDs: []uint64{1, 2}, GroupID: 3, ClientOrderID: 4, ClientOrderIDDate: testClientOrderIDDate})
-		assert.NoError(t, err, "GetOpenOrdersBySymbol should not error with every filter")
-	})
+	for body, req := range openOrderFilters {
+		t.Run(body, func(t *testing.T) {
+			t.Parallel()
+			_, err := newRequestCheckExchange(t, http.StatusOK, `[]`, "POST /v2/auth/r/orders/tBTCUSD "+body).
+				GetOpenOrdersBySymbol(t.Context(), &OpenOrdersBySymbolRequest{Symbol: "tBTCUSD", IDs: req.IDs, GroupID: req.GroupID, ClientOrderID: req.ClientOrderID, ClientOrderIDDate: req.ClientOrderIDDate})
+			assert.NoError(t, err, "GetOpenOrdersBySymbol should not error")
+		})
+	}
 
 	_, err = newUnavailableServerExchange(t).GetOpenOrdersBySymbol(t.Context(), &OpenOrdersBySymbolRequest{Symbol: "tBTCUSD"})
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetOpenOrdersBySymbol should return the request failure")
@@ -215,6 +281,13 @@ func TestPlaceOrder(t *testing.T) {
 		}
 	})
 
+	t.Run("every field", func(t *testing.T) {
+		t.Parallel()
+		ex := newRequestCheckExchange(t, http.StatusOK, `[1678987199,"on-req",null,null,[],null,"SUCCESS",null]`, "POST /v2/auth/w/order/submit "+testFullOrderBody)
+		_, err := ex.PlaceOrder(t.Context(), &testFullOrder)
+		assert.NoError(t, err, "PlaceOrder should send every field of an order")
+	})
+
 	req := &PlaceOrderRequest{Type: OrderTypeLimit, Symbol: "tBTCUSD", Amount: 1, Price: 1}
 	_, err = newResponseServerExchange(t, `null`).PlaceOrder(t.Context(), req)
 	assert.ErrorIs(t, err, common.ErrNoResponse, "PlaceOrder should error for a null response")
@@ -256,6 +329,13 @@ func TestUpdateOrder(t *testing.T) {
 		}
 		_, err := ex.UpdateOrder(t.Context(), &UpdateOrderRequest{ID: liveForeignID, Price: 25000})
 		requireRefusedAsUnknownOrder(t, err, "UpdateOrder")
+	})
+
+	t.Run("every field", func(t *testing.T) {
+		t.Parallel()
+		ex := newRequestCheckExchange(t, http.StatusOK, `[1678988263842,"ou-req",null,null,[1],null,"SUCCESS",null]`, "POST /v2/auth/w/order/update "+testFullUpdateBody)
+		_, err := ex.UpdateOrder(t.Context(), &testFullUpdate)
+		assert.NoError(t, err, "UpdateOrder should send every field of an update")
 	})
 
 	_, err = newResponseServerExchange(t, `null`).UpdateOrder(t.Context(), &UpdateOrderRequest{ID: 1})
@@ -356,6 +436,13 @@ func TestCancelOrders(t *testing.T) {
 		assert.Empty(t, result.Data, "CancelOrders should cancel neither order Bitfinex does not know")
 	})
 
+	t.Run("every field", func(t *testing.T) {
+		t.Parallel()
+		ex := newRequestCheckExchange(t, http.StatusOK, noOrdersCancelled, "POST /v2/auth/w/order/cancel/multi "+testFullCancellationBody)
+		_, err := ex.CancelOrders(t.Context(), &testFullCancellation)
+		assert.NoError(t, err, "CancelOrders should send every field of a cancellation")
+	})
+
 	_, err = newResponseServerExchange(t, `null`).CancelOrders(t.Context(), &CancelOrdersRequest{All: true})
 	assert.ErrorIs(t, err, common.ErrNoResponse, "CancelOrders should error for a null response")
 	_, err = newUnavailableServerExchange(t).CancelOrders(t.Context(), &CancelOrdersRequest{All: true})
@@ -430,7 +517,8 @@ func TestOrderMultiOp(t *testing.T) {
 		assert.ErrorIs(t, err, errTooManyOrderOperations, "OrderMultiOp should refuse too many operations before checking each one")
 		assert.Empty(t, bodies, "OrderMultiOp should send no request for operations it refuses")
 	})
-	// The cases share e in order, so each also checks that a call keeps nothing from the last
+	// The cases share unsent in order, so each also checks that a call keeps nothing from the last
+	unsent := newRefusingTestExchange(t)
 	for _, tc := range []struct {
 		name string
 		op   OrderOperation
@@ -442,11 +530,11 @@ func TestOrderMultiOp(t *testing.T) {
 		{"nil CancelOrdersRequest", (*CancelOrdersRequest)(nil)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err = e.OrderMultiOp(t.Context(), []OrderOperation{&CancelExistingOrderRequest{ID: 1}, tc.op})
-			assert.ErrorIsf(t, err, common.ErrNilPointer, "OrderMultiOp should refuse a nil %T operation", tc.op)
+			_, err := unsent.OrderMultiOp(t.Context(), []OrderOperation{&CancelExistingOrderRequest{ID: 1}, tc.op})
+			assert.ErrorIsf(t, err, common.ErrNilPointer, "OrderMultiOp should refuse a nil %T operation, sending nothing", tc.op)
 		})
 	}
-	// The cases share e in order, so each also checks that a call keeps nothing from the last
+	// The cases share unsent in order, so each also checks that a call keeps nothing from the last
 	for _, tc := range []struct {
 		name string
 		op   OrderOperation
@@ -457,12 +545,21 @@ func TestOrderMultiOp(t *testing.T) {
 		{"CancelExistingOrderRequest without an ID", &CancelExistingOrderRequest{}, errOrderIDRequired},
 		{"CancelOrdersRequest selecting no orders", &CancelOrdersRequest{}, errOrdersToCancelRequired},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			_, err = e.OrderMultiOp(t.Context(), []OrderOperation{tc.op})
-			assert.ErrorIsf(t, err, tc.err, "OrderMultiOp should return the validation error of a %T operation", tc.op)
-		})
+		for name, ops := range map[string][]OrderOperation{tc.name: {tc.op}, tc.name + ", after a valid operation": {&CancelExistingOrderRequest{ID: 1}, tc.op}} {
+			t.Run(name, func(t *testing.T) {
+				_, err := unsent.OrderMultiOp(t.Context(), ops)
+				assert.ErrorIsf(t, err, tc.err, "OrderMultiOp should return the validation error of a %T, sending nothing", tc.op)
+			})
+		}
 	}
 
+	t.Run("every field of each operation", func(t *testing.T) {
+		t.Parallel()
+		ex := newRequestCheckExchange(t, http.StatusOK, `[1569347312984,"ox_multi-req",null,null,[],null,"SUCCESS","Submitting order operations."]`,
+			`POST /v2/auth/w/order/multi {"ops":[["on",`+testFullOrderBody+`],["ou",`+testFullUpdateBody+`],["oc",{"id":1,"cid":2,"cid_date":"2023-03-16"}],["oc_multi",`+testFullCancellationBody+`]]}`)
+		_, err := ex.OrderMultiOp(t.Context(), []OrderOperation{&testFullOrder, &testFullUpdate, &CancelExistingOrderRequest{ID: 1, ClientOrderID: 2, ClientOrderIDDate: testClientOrderIDDate}, &testFullCancellation})
+		assert.NoError(t, err, "OrderMultiOp should send every field of each operation")
+	})
 	t.Run("operations carried out", func(t *testing.T) {
 		t.Parallel()
 		if !mockTests || e.HTTPRecording {
@@ -636,12 +733,16 @@ func TestGetOrdersHistoryBySymbol(t *testing.T) {
 		}
 	})
 
-	t.Run("orders by ID", func(t *testing.T) {
-		t.Parallel()
-		_, err := newRequestCheckExchange(t, http.StatusOK, `[]`, `POST /v2/auth/r/orders/tBTCUSD/hist {"id":[1,2]}`).
-			GetOrdersHistoryBySymbol(t.Context(), &OrdersHistoryBySymbolRequest{Symbol: "tBTCUSD", IDs: []uint64{1, 2}})
-		assert.NoError(t, err, "GetOrdersHistoryBySymbol should not error for orders by ID")
-	})
+	for body, req := range map[string]*OrdersHistoryBySymbolRequest{
+		`{"id":[1,2]}`: {Symbol: "tBTCUSD", IDs: []uint64{1, 2}},
+		`{"start":1573482000000,"end":1573486000000,"limit":25,"id":[1,2]}`: {Symbol: "tBTCUSD", Start: time.UnixMilli(1573482000000), End: time.UnixMilli(1573486000000), Limit: 25, IDs: []uint64{1, 2}},
+	} {
+		t.Run("orders by ID, sending "+body, func(t *testing.T) {
+			t.Parallel()
+			_, err := newRequestCheckExchange(t, http.StatusOK, `[]`, "POST /v2/auth/r/orders/tBTCUSD/hist "+body).GetOrdersHistoryBySymbol(t.Context(), req)
+			assert.NoError(t, err, "GetOrdersHistoryBySymbol should not error for orders by ID")
+		})
+	}
 
 	_, err = newUnavailableServerExchange(t).GetOrdersHistoryBySymbol(t.Context(), &OrdersHistoryBySymbolRequest{Symbol: "tBTCUSD"})
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetOrdersHistoryBySymbol should return the request failure")
@@ -814,6 +915,12 @@ func TestGetOverTheCounterOrdersHistory(t *testing.T) {
 		}
 	})
 
+	t.Run("orders by their IDs", func(t *testing.T) {
+		t.Parallel()
+		_, err := newRequestCheckExchange(t, http.StatusOK, `[]`, `POST /v2/auth/r/orders/otc/hist {"id":[123]}`).GetOverTheCounterOrdersHistory(t.Context(), &OverTheCounterOrdersHistoryRequest{IDs: []uint64{123}})
+		assert.NoError(t, err, "GetOverTheCounterOrdersHistory should not error")
+	})
+
 	_, err = newUnavailableServerExchange(t).GetOverTheCounterOrdersHistory(t.Context(), &OverTheCounterOrdersHistoryRequest{})
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetOverTheCounterOrdersHistory should return the request failure")
 }
@@ -852,12 +959,19 @@ func TestGetLedgers(t *testing.T) {
 		}
 	})
 
-	t.Run("a category of every currency", func(t *testing.T) {
-		t.Parallel()
-		_, err := newRequestCheckExchange(t, http.StatusOK, `[]`, `POST /v2/auth/r/ledgers/hist {"limit":100,"category":51}`).
-			GetLedgers(t.Context(), &LedgersRequest{Category: LedgerCategoryTransfer, Limit: 100})
-		assert.NoError(t, err, "GetLedgers should not error for a category of every currency")
-	})
+	for sent, req := range map[string]*LedgersRequest{
+		`ledgers/USD/hist {}`:                      {Currency: currency.USD},
+		`ledgers/hist {"wallet":"margin"}`:         {Wallet: "margin"},
+		`ledgers/hist {"limit":25}`:                {Limit: 25},
+		`ledgers/hist {"limit":100,"category":51}`: {Category: LedgerCategoryTransfer, Limit: 100},
+		`ledgers/hist {"start":1573500000000,"end":1573530000000,"wallet":"margin"}`: {Start: time.UnixMilli(1573500000000), End: time.UnixMilli(1573530000000), Wallet: "margin"},
+	} {
+		t.Run(sent, func(t *testing.T) {
+			t.Parallel()
+			_, err := newRequestCheckExchange(t, http.StatusOK, `[]`, "POST /v2/auth/r/"+sent).GetLedgers(t.Context(), req)
+			assert.NoError(t, err, "GetLedgers should not error")
+		})
+	}
 
 	_, err = newUnavailableServerExchange(t).GetLedgers(t.Context(), &LedgersRequest{})
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetLedgers should return the request failure")
@@ -879,34 +993,48 @@ func TestPlaceOrderRequestBody(t *testing.T) {
 	t.Parallel()
 	_, err := (*PlaceOrderRequest)(nil).body()
 	require.ErrorIs(t, err, common.ErrNilPointer, "body must reject a nil request")
-	body, err := (&PlaceOrderRequest{
-		Type:                     OrderTypeStopLimit,
-		Symbol:                   "tBTCF0:USTF0",
-		Amount:                   -0.00000001,
-		Price:                    25000.5,
-		Leverage:                 20,
-		TrailingPrice:            10,
-		AuxiliaryLimitPrice:      24999,
-		OneCancelsOtherStopPrice: 26000,
-		GroupID:                  7,
-		ClientOrderID:            8,
-		Flags:                    OrderFlagHidden | OrderFlagOneCancelsOther,
-		TimeInForce:              time.Date(2020, time.January, 15, 21, 45, 23, 0, time.FixedZone("AEDT", 11*60*60)),
-		Meta:                     &OrderMeta{AffiliateCode: "abc", MakeVisible: true, ProtectSelfMatch: true},
-	}).body()
-	require.NoError(t, err, "body must not error")
-	assertBodyJSON(t, `{"type":"STOP LIMIT","symbol":"tBTCF0:USTF0","amount":"-0.00000001","price":"25000.5","lev":20,"price_trailing":"10","price_aux_limit":"24999","price_oco_stop":"26000","gid":7,"cid":8,"flags":16448,"tif":"2020-01-15 10:45:23","meta":{"aff_code":"abc","make_visible":1,"protect_selfmatch":1}}`, body)
-	body, err = (&PlaceOrderRequest{Type: ExchangeOrderTypePrefix + OrderTypeMarket, Symbol: "tBTCUSD", Amount: 1}).body()
+	for prefix, exchangeName := range map[string]string{"": "", ExchangeOrderTypePrefix: "EXCHANGE "} {
+		for name, orderType := range testRequestOrderTypes {
+			name = exchangeName + name
+			t.Run("every field with type "+name, func(t *testing.T) {
+				t.Parallel()
+				r := testFullOrder
+				r.Type = prefix + orderType
+				body, err := r.body()
+				require.NoError(t, err, "body must not error")
+				assertBodyJSON(t, strings.Replace(testFullOrderBody, `"LIMIT"`, strconv.Quote(name), 1), body)
+			})
+		}
+	}
+	body, err := (&PlaceOrderRequest{Type: ExchangeOrderTypePrefix + OrderTypeMarket, Symbol: "tBTCUSD", Amount: 1}).body()
 	require.NoError(t, err, "body must not error for a market order without a price")
 	assertBodyJSON(t, `{"type":"EXCHANGE MARKET","symbol":"tBTCUSD","amount":"1","price":"0"}`, body)
-	for exp, flag := range map[string]uint64{
-		"64": OrderFlagHidden, "512": OrderFlagClose, "1024": OrderFlagReduceOnly, "4096": OrderFlagPostOnly, "16384": OrderFlagOneCancelsOther, "524288": OrderFlagNoVariableRates,
+	expiry := time.Date(2020, time.January, 15, 10, 45, 23, 0, time.UTC)
+	body, err = (&PlaceOrderRequest{Type: OrderTypeStop, Symbol: "tBTCUSD", Amount: 1, Price: 0.0000051234, TimeInForce: expiry}).body()
+	require.NoError(t, err, "body must not error for a stop at a small price with an expiry")
+	assertBodyJSON(t, `{"type":"STOP","symbol":"tBTCUSD","amount":"1","price":"0.0000051234","tif":"2020-01-15 10:45:23"}`, body)
+	for exp, r := range map[string]PlaceOrderRequest{
+		`"flags":64`:                  {Flags: OrderFlagHidden},
+		`"flags":512`:                 {Flags: OrderFlagClose},
+		`"flags":1024`:                {Flags: OrderFlagReduceOnly},
+		`"flags":4096`:                {Flags: OrderFlagPostOnly},
+		`"flags":16384`:               {Flags: OrderFlagOneCancelsOther},
+		`"flags":524288`:              {Flags: OrderFlagNoVariableRates},
+		`"lev":20`:                    {Leverage: 20},
+		`"price_trailing":"10"`:       {TrailingPrice: 10},
+		`"price_aux_limit":"24999"`:   {AuxiliaryLimitPrice: 24999},
+		`"price_oco_stop":"26000"`:    {OneCancelsOtherStopPrice: 26000},
+		`"gid":7`:                     {GroupID: 7},
+		`"cid":8`:                     {ClientOrderID: 8},
+		`"tif":"2020-01-15 10:45:23"`: {TimeInForce: expiry},
+		`"meta":{"aff_code":"abc"}`:   {Meta: &OrderMeta{AffiliateCode: "abc"}},
 	} {
-		t.Run("flag "+exp, func(t *testing.T) {
+		t.Run(exp+" alone", func(t *testing.T) {
 			t.Parallel()
-			body, err := (&PlaceOrderRequest{Type: OrderTypeLimit, Symbol: "tBTCUSD", Amount: 1, Price: 2, Flags: flag}).body()
-			require.NoErrorf(t, err, "body must not error for flag %s", exp)
-			assertBodyJSON(t, `{"type":"LIMIT","symbol":"tBTCUSD","amount":"1","price":"2","flags":`+exp+`}`, body)
+			r.Type, r.Symbol, r.Amount, r.Price = OrderTypeLimit, "tBTCUSD", 1, 2
+			body, err := r.body()
+			require.NoErrorf(t, err, "body must not error for %s alone", exp)
+			assertBodyJSON(t, `{"type":"LIMIT","symbol":"tBTCUSD","amount":"1","price":"2",`+exp+`}`, body)
 		})
 	}
 	for _, tc := range []struct {
@@ -934,26 +1062,33 @@ func TestUpdateOrderRequestBody(t *testing.T) {
 	t.Parallel()
 	_, err := (*UpdateOrderRequest)(nil).body()
 	require.ErrorIs(t, err, common.ErrNilPointer, "body must reject a nil request")
-	body, err := (&UpdateOrderRequest{
-		ID:                  1,
-		Amount:              -0.5,
-		Price:               100,
-		Delta:               0.1,
-		ClientOrderID:       2,
-		ClientOrderIDDate:   testClientOrderIDDate,
-		GroupID:             3,
-		Flags:               new(uint64(0)),
-		Leverage:            5,
-		TrailingPrice:       1.5,
-		AuxiliaryLimitPrice: 99,
-		TimeInForce:         time.Date(2020, time.June, 30, 12, 0, 0, 0, time.UTC),
-		Meta:                &OrderMeta{MakeVisible: true},
-	}).body()
+	body, err := testFullUpdate.body()
 	require.NoError(t, err, "body must not error")
-	assertBodyJSON(t, `{"id":1,"amount":"-0.5","price":"100","delta":"0.1","cid":2,"cid_date":"2023-03-16","gid":3,"flags":0,"lev":5,"price_trailing":"1.5","price_aux_limit":"99","tif":"2020-06-30 12:00:00","meta":{"make_visible":1}}`, body)
+	assertBodyJSON(t, testFullUpdateBody, body)
 	body, err = (&UpdateOrderRequest{ID: 1}).body()
 	require.NoError(t, err, "body must not error for an update of nothing")
 	assertBodyJSON(t, `{"id":1}`, body)
+	for exp, r := range map[string]UpdateOrderRequest{
+		`"amount":"-0.5"`:                 {Amount: -0.5},
+		`"price":"0.0000051234"`:          {Price: 0.0000051234},
+		`"delta":"-0.1"`:                  {Delta: -0.1},
+		`"cid":2,"cid_date":"2023-03-16"`: {ClientOrderID: 2, ClientOrderIDDate: testClientOrderIDDate},
+		`"gid":3`:                         {GroupID: 3},
+		`"flags":4160`:                    {Flags: new(OrderFlagHidden | OrderFlagPostOnly)},
+		`"lev":5`:                         {Leverage: 5},
+		`"price_trailing":"1.5"`:          {TrailingPrice: 1.5},
+		`"price_aux_limit":"99"`:          {AuxiliaryLimitPrice: 99},
+		`"tif":"2020-06-30 12:00:00"`:     {TimeInForce: time.Date(2020, time.June, 30, 12, 0, 0, 0, time.UTC)},
+		`"meta":{"make_visible":1}`:       {Meta: &OrderMeta{MakeVisible: true}},
+	} {
+		t.Run(exp+" alone", func(t *testing.T) {
+			t.Parallel()
+			r.ID = 1
+			body, err := r.body()
+			require.NoErrorf(t, err, "body must not error for %s alone", exp)
+			assertBodyJSON(t, `{"id":1,`+exp+`}`, body)
+		})
+	}
 	for _, tc := range []struct {
 		name string
 		r    UpdateOrderRequest
@@ -999,32 +1134,34 @@ func TestCancelExistingOrderRequestBody(t *testing.T) {
 	t.Parallel()
 	_, err := (*CancelExistingOrderRequest)(nil).body()
 	require.ErrorIs(t, err, common.ErrNilPointer, "body must reject a nil request")
-	body, err := (&CancelExistingOrderRequest{ID: 1}).body()
-	require.NoError(t, err, "body must not error for an order ID")
-	assertBodyJSON(t, `{"id":1}`, body)
-	body, err = (&CancelExistingOrderRequest{ClientOrderID: 2, ClientOrderIDDate: time.Date(2023, time.March, 16, 23, 30, 0, 0, time.FixedZone("UTC-1", -60*60))}).body()
-	require.NoError(t, err, "body must not error for a client order ID")
-	assertBodyJSON(t, `{"cid":2,"cid_date":"2023-03-17"}`, body)
+	for exp, req := range map[string]*CancelExistingOrderRequest{
+		`{"id":1}`:                                 {ID: 1},
+		`{"cid":2,"cid_date":"2023-03-17"}`:        {ClientOrderID: 2, ClientOrderIDDate: time.Date(2023, time.March, 16, 23, 30, 0, 0, time.FixedZone("UTC-1", -60*60))},
+		`{"id":1,"cid":2,"cid_date":"2023-03-16"}`: {ID: 1, ClientOrderID: 2, ClientOrderIDDate: testClientOrderIDDate},
+	} {
+		t.Run(exp, func(t *testing.T) {
+			t.Parallel()
+			body, err := req.body()
+			require.NoError(t, err, "body must not error")
+			assertBodyJSON(t, exp, body)
+		})
+	}
 }
 
 func TestCancelOrdersRequestBody(t *testing.T) {
 	t.Parallel()
 	_, err := (*CancelOrdersRequest)(nil).body()
 	require.ErrorIs(t, err, common.ErrNilPointer, "body must reject a nil request")
-	body, err := (&CancelOrdersRequest{
-		IDs:            []uint64{1, 2},
-		GroupIDs:       []uint64{3},
-		ClientOrderIDs: []DatedClientOrderID{{ID: 4, Date: testClientOrderIDDate}, {ID: 5, Date: time.Date(2023, time.March, 16, 23, 30, 0, 0, time.FixedZone("UTC-1", -60*60))}},
-		All:            true,
-	}).body()
+	body, err := testFullCancellation.body()
 	require.NoError(t, err, "body must not error")
-	assertBodyJSON(t, `{"id":[1,2],"gid":[3],"cid":[[4,"2023-03-16"],[5,"2023-03-17"]],"all":1}`, body)
+	assertBodyJSON(t, testFullCancellationBody, body)
 	body, err = (&CancelOrdersRequest{All: true}).body()
 	require.NoError(t, err, "body must not error cancelling every order")
 	assertBodyJSON(t, `{"all":1}`, body)
 	for exp, req := range map[string]*CancelOrdersRequest{
 		`{"id":[1]}`:                 {IDs: []uint64{1}},
 		`{"gid":[2]}`:                {GroupIDs: []uint64{2}},
+		`{"gid":[2,3]}`:              {GroupIDs: []uint64{2, 3}},
 		`{"cid":[[3,"2023-03-16"]]}`: {ClientOrderIDs: []DatedClientOrderID{{ID: 3, Date: testClientOrderIDDate}}},
 	} {
 		t.Run(exp, func(t *testing.T) {
@@ -1135,8 +1272,18 @@ func TestCancelOrdersRequestOperation(t *testing.T) {
 func TestOrderMetaBody(t *testing.T) {
 	t.Parallel()
 	assert.Nil(t, (*OrderMeta)(nil).body(), "body should send no meta object without meta data")
-	assertBodyJSON(t, `{}`, (&OrderMeta{}).body())
-	assertBodyJSON(t, `{"aff_code":"abc","make_visible":1,"protect_selfmatch":1}`, (&OrderMeta{AffiliateCode: "abc", MakeVisible: true, ProtectSelfMatch: true}).body())
+	for exp, meta := range map[string]*OrderMeta{
+		`{}`:                      {},
+		`{"aff_code":"abc"}`:      {AffiliateCode: "abc"},
+		`{"make_visible":1}`:      {MakeVisible: true},
+		`{"protect_selfmatch":1}`: {ProtectSelfMatch: true},
+		`{"aff_code":"abc","make_visible":1,"protect_selfmatch":1}`: {AffiliateCode: "abc", MakeVisible: true, ProtectSelfMatch: true},
+	} {
+		t.Run(exp, func(t *testing.T) {
+			t.Parallel()
+			assertBodyJSON(t, exp, meta.body())
+		})
+	}
 }
 
 func TestOrderOperationOrdersResponseUnmarshalJSON(t *testing.T) {
@@ -1175,7 +1322,7 @@ func TestLedgerEntryResponseUnmarshalJSON(t *testing.T) {
 func TestIsOrderType(t *testing.T) {
 	t.Parallel()
 	// Serial, as isOrderType is called again after these cases
-	for _, orderType := range []string{OrderTypeLimit, OrderTypeMarket, OrderTypeStop, OrderTypeStopLimit, OrderTypeTrailingStop, OrderTypeFillOrKill, OrderTypeImmediateOrCancel} {
+	for _, orderType := range testRequestOrderTypes {
 		t.Run("accepts "+orderType, func(t *testing.T) {
 			assert.Truef(t, isOrderType(orderType), "isOrderType should accept %q", orderType)
 			assert.Truef(t, isOrderType(ExchangeOrderTypePrefix+orderType), "isOrderType should accept %q", ExchangeOrderTypePrefix+orderType)
@@ -1218,7 +1365,7 @@ func TestIsLedgerCategory(t *testing.T) {
 
 func TestOrderDecimalParam(t *testing.T) {
 	t.Parallel()
-	for v, want := range map[float64]string{0: "", 0.1: "0.1", -2.5: "-2.5", 1e-8: "0.00000001", 1e21: "1000000000000000000000", 25000: "25000"} {
+	for v, want := range map[float64]string{0: "", 0.1: "0.1", -2.5: "-2.5", 1e-8: "0.00000001", 0.0000051234: "0.0000051234", 1e21: "1000000000000000000000", 25000: "25000"} {
 		t.Run(strconv.FormatFloat(v, 'g', -1, 64), func(t *testing.T) {
 			t.Parallel()
 			assert.Equalf(t, want, orderDecimalParam(v), "orderDecimalParam should format %v", v)
@@ -1229,7 +1376,18 @@ func TestOrderDecimalParam(t *testing.T) {
 func TestOrderTimeParam(t *testing.T) {
 	t.Parallel()
 	assert.Empty(t, orderTimeParam(time.Time{}, timeInForceLayout), "orderTimeParam should leave the zero time unsent")
-	local := time.Date(2020, time.January, 15, 21, 45, 23, 999, time.FixedZone("AEDT", 11*60*60))
-	assert.Equal(t, "2020-01-15 10:45:23", orderTimeParam(local, timeInForceLayout), "orderTimeParam should format a time in force in UTC")
-	assert.Equal(t, "2020-01-15", orderTimeParam(local, clientOrderIDDateLayout), "orderTimeParam should format a client order ID date in UTC")
+	for _, tc := range []struct {
+		name           string
+		at             time.Time
+		expiry, idDate string
+	}{
+		{name: "a time in another location", at: time.Date(2020, time.January, 15, 21, 45, 23, 999, time.FixedZone("AEDT", 11*60*60)), expiry: "2020-01-15 10:45:23", idDate: "2020-01-15"},
+		{name: "a day's last nanosecond", at: time.Date(2020, time.January, 15, 23, 59, 59, 999999999, time.UTC), expiry: "2020-01-15 23:59:59", idDate: "2020-01-15"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.expiry, orderTimeParam(tc.at, timeInForceLayout), "orderTimeParam should format a time in force in UTC, cut to its second")
+			assert.Equal(t, tc.idDate, orderTimeParam(tc.at, clientOrderIDDateLayout), "orderTimeParam should format a client order ID date in UTC")
+		})
+	}
 }

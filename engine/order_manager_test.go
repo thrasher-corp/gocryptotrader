@@ -754,6 +754,52 @@ func TestSubmitOrderAlreadyInStore(t *testing.T) {
 	}
 }
 
+func TestProcessSubmittedOrder(t *testing.T) {
+	t.Parallel()
+	_, err := OrdersSetup(t).processSubmittedOrder(nil)
+	require.ErrorIs(t, err, order.ErrOrderDetailIsNil, "processSubmittedOrder must refuse a nil response")
+
+	stopLimit := order.SubmitResponse{
+		Exchange: testExchange, OrderID: "18", Pair: btcusdPair, AssetType: asset.Spot, Price: 95, TriggerPrice: 90.25, Amount: 1, QuoteAmount: 2,
+		Side: order.Sell, Type: order.StopLimit, Date: time.Date(2026, 12, 29, 1, 2, 3, 0, time.UTC),
+	}
+	stop, trailing, limit := stopLimit, stopLimit, stopLimit
+	stop.Type, stop.Price, stop.TriggerPrice = order.Stop, 0, 90.12345678
+	trailing.Type, trailing.Price, trailing.TriggerPrice = order.TrailingStop, 0, 88.125
+	limit.Type, limit.TriggerPrice = order.Limit, 0
+	for _, tc := range []struct {
+		name      string
+		submitted *order.SubmitResponse
+		streamed  bool
+		prices    string
+	}{
+		{name: "a stop limit", submitted: &stopLimit, prices: "price=95 triggerPrice=90.25"},
+		{name: "a stop, which has no price of its own", submitted: &stop, prices: "price=0 triggerPrice=90.12345678"},
+		{name: "a trailing stop", submitted: &trailing, prices: "price=0 triggerPrice=88.125"},
+		{name: "a limit, which has no trigger price", submitted: &limit, prices: "price=95 triggerPrice=0"},
+		{name: "a stop limit the websocket stored first", submitted: &stopLimit, streamed: true, prices: "price=97 triggerPrice=92.5"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			m, comms := OrdersSetup(t), new(testCommsManager)
+			m.orderStore.commsManager = comms
+			if tc.streamed {
+				streamed, err := tc.submitted.DeriveDetail(uuid.NewV4())
+				require.NoError(t, err, "DeriveDetail must not error")
+				streamed.Price, streamed.TriggerPrice = 97, 92.5
+				require.NoError(t, m.orderStore.add(streamed), "add must not error")
+			}
+			resp, err := m.processSubmittedOrder(tc.submitted)
+			require.NoError(t, err, "processSubmittedOrder must not error")
+			assert.Equal(t, []base.Event{{
+				Type: orderEventType,
+				Message: "Exchange " + testExchange + " submitted order ID=18 [Ours: " + resp.InternalOrderID +
+					"] pair=BTCUSD " + tc.prices + " amount=1 quoteAmount=2 side=SELL type=" + tc.submitted.Type.String() + " for time 2026-12-29 01:02:03 +0000 UTC.",
+			}}, comms.events, "processSubmittedOrder should report the order once, with the price it triggers at beside its own")
+		})
+	}
+}
+
 func TestOrderManager_Modify(t *testing.T) {
 	// Parallel, so the scenarios run with the package's parallel tests once this test turns parallel below, as they did
 	// when they were tests of their own, and registered first, so they still run when this test's own cases stop it early
@@ -1607,6 +1653,62 @@ func TestUpdateExisting(t *testing.T) {
 
 	if len(pos) != 1 {
 		t.Error("expected 1")
+	}
+}
+
+func TestUpsertOrder(t *testing.T) {
+	t.Parallel()
+	_, err := (*OrderManager)(nil).UpsertOrder(nil)
+	require.ErrorIs(t, err, ErrNilSubsystem, "UpsertOrder must refuse a nil manager")
+	_, err = new(OrderManager).UpsertOrder(nil)
+	require.ErrorIs(t, err, ErrSubSystemNotStarted, "UpsertOrder must refuse a manager that has not started")
+
+	id := uuid.NewV4()
+	stopLimit := order.Detail{
+		Exchange: testExchange, OrderID: "18", InternalOrderID: id, Pair: btcusdPair, AssetType: asset.Spot, Price: 95, TriggerPrice: 90.25, Amount: 1,
+		Side: order.Sell, Type: order.StopLimit, Status: order.Active,
+	}
+	stop, limit, repriced, retriggered, elsewhere := stopLimit, stopLimit, stopLimit, stopLimit, stopLimit
+	stop.Type, stop.Price, stop.TriggerPrice = order.Stop, 0, 90.12345678
+	limit.Type, limit.TriggerPrice = order.Limit, 0
+	repriced.Price, repriced.TriggerPrice, repriced.Amount = 97, 0, 0
+	retriggered.Price, retriggered.TriggerPrice, retriggered.Amount = 0, 92.5, 0
+	elsewhere.Exchange, elsewhere.TriggerPrice = "elsewhere", 90.12345678
+	report := func(action, prices, end string) []base.Event {
+		return []base.Event{{
+			Type:    orderEventType,
+			Message: "Exchange " + action + " order ID=18 internal ID=" + id.String() + " pair=BTCUSD " + prices + " amount=1.00000000 side=SELL type=" + end,
+		}}
+	}
+	for _, tc := range []struct {
+		name   string
+		stored bool
+		od     *order.Detail
+		err    error
+		exp    []base.Event
+	}{
+		{name: "no order", err: errNilOrder},
+		{name: "a new stop limit", od: &stopLimit, exp: report(testExchange+" added", "price=95.00000000 triggerPrice=90.25000000", "STOP LIMIT status=ACTIVE.")},
+		{name: "a new stop, which has no price of its own", od: &stop, exp: report(testExchange+" added", "price=0.00000000 triggerPrice=90.12345678", "STOP status=ACTIVE.")},
+		{name: "a new limit, which has no trigger price", od: &limit, exp: report(testExchange+" added", "price=95.00000000 triggerPrice=0.00000000", "LIMIT status=ACTIVE.")},
+		{name: "an update of the price alone", stored: true, od: &repriced, exp: report(testExchange+" updated", "price=97.00000000 triggerPrice=90.25000000", "STOP LIMIT status=ACTIVE.")},
+		{name: "an update of the trigger price alone", stored: true, od: &retriggered, exp: report(testExchange+" updated", "price=95.00000000 triggerPrice=92.50000000", "STOP LIMIT status=ACTIVE.")},
+		{name: "an exchange that is not loaded", od: &elsewhere, err: ErrExchangeNotFound, exp: report("elsewhere unable to upsert", "price=95.00000000 triggerPrice=90.12345678", "STOP LIMIT status=ACTIVE: exchange manager: elsewhere exchange not found")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			m, comms := OrdersSetup(t), new(testCommsManager)
+			m.orderStore.commsManager = comms
+			if tc.stored {
+				require.NoError(t, m.orderStore.add(stopLimit.CopyToPointer()), "add must not error")
+			}
+			resp, err := m.UpsertOrder(tc.od)
+			require.ErrorIs(t, err, tc.err, "UpsertOrder must return the expected error")
+			assert.Equal(t, tc.exp, comms.events, "UpsertOrder should report an order once, with the price it triggers at beside its own, and nothing without an order")
+			if tc.err == nil {
+				assert.Equal(t, !tc.stored, resp.IsNewOrder, "UpsertOrder should return whether the order is new")
+			}
+		})
 	}
 }
 

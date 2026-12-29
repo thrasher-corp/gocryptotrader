@@ -559,6 +559,9 @@ func venueOrder(id uint64, data map[string]any, status string) []any {
 	order[0], order[2], order[3], order[4], order[5] = id, data["cid"], data["symbol"], int64(1575287438515), int64(1575287438519)
 	order[6], order[7], order[8], order[13] = venueFloat(data["amount"]), venueFloat(data["amount"]), data["type"], status
 	order[16], order[28] = venueFloat(data["price"]), "API>BFX"
+	if data["price_trailing"] != nil {
+		order[16] = 100 // Bitfinex works a trailing stop's price out from its distance
+	}
 	return order
 }
 

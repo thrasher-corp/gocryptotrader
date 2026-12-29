@@ -1943,6 +1943,7 @@ type Account struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
 	Currencies    []*AccountCurrencyInfo `protobuf:"bytes,2,rep,name=currencies,proto3" json:"currencies,omitempty"`
+	Asset         string                 `protobuf:"bytes,3,opt,name=asset,proto3" json:"asset,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1989,6 +1990,13 @@ func (x *Account) GetCurrencies() []*AccountCurrencyInfo {
 		return x.Currencies
 	}
 	return nil
+}
+
+func (x *Account) GetAsset() string {
+	if x != nil {
+		return x.Asset
+	}
+	return ""
 }
 
 type AccountCurrencyInfo struct {
@@ -14864,12 +14872,13 @@ const file_rpc_proto_rawDesc = "" +
 	"\x19GetAccountBalancesRequest\x12\x1a\n" +
 	"\bexchange\x18\x01 \x01(\tR\bexchange\x12\x1d\n" +
 	"\n" +
-	"asset_type\x18\x02 \x01(\tR\tassetType\"V\n" +
+	"asset_type\x18\x02 \x01(\tR\tassetType\"l\n" +
 	"\aAccount\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12;\n" +
 	"\n" +
 	"currencies\x18\x02 \x03(\v2\x1b.gctrpc.AccountCurrencyInfoR\n" +
-	"currencies\"\x81\x02\n" +
+	"currencies\x12\x14\n" +
+	"\x05asset\x18\x03 \x01(\tR\x05asset\"\x81\x02\n" +
 	"\x13AccountCurrencyInfo\x12\x1a\n" +
 	"\bcurrency\x18\x01 \x01(\tR\bcurrency\x12\x1f\n" +
 	"\vtotal_value\x18\x02 \x01(\x01R\n" +

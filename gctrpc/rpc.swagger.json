@@ -4477,6 +4477,9 @@
             "type": "object",
             "$ref": "#/definitions/gctrpcAccountCurrencyInfo"
           }
+        },
+        "asset": {
+          "type": "string"
         }
       }
     },

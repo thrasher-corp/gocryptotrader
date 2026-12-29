@@ -299,17 +299,19 @@ func TestGenerateToken(t *testing.T) {
 	ex, bodies := newRequestBodyExchange(t, "/v2/auth/w/token", `["pub:api:0"]`)
 	for _, tc := range []struct {
 		name string
-		ttl  time.Duration
+		req  GenerateTokenRequest
 		exp  string
 	}{
 		{name: "Bitfinex's default time to live", exp: `{"scope":"api"}`},
-		{name: "a time to live in seconds", ttl: 90 * time.Minute, exp: `{"scope":"api","ttl":5400}`},
-		{name: "a time to live that is no whole minute", ttl: 61 * time.Second, exp: `{"scope":"api","ttl":61}`},
+		{name: "a time to live in seconds", req: GenerateTokenRequest{TimeToLive: 90 * time.Minute}, exp: `{"scope":"api","ttl":5400}`},
+		{name: "a time to live that is no whole minute", req: GenerateTokenRequest{TimeToLive: 61 * time.Second}, exp: `{"scope":"api","ttl":61}`},
+		{name: "write permission alone", req: GenerateTokenRequest{WritePermission: true}, exp: `{"scope":"api","writePermission":true}`},
+		{name: "a user's IP address alone", req: GenerateTokenRequest{UserIP: "192.0.2.1"}, exp: `{"scope":"api","_cust_ip":"192.0.2.1"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := ex.GenerateToken(t.Context(), &GenerateTokenRequest{TimeToLive: tc.ttl})
+			_, err := ex.GenerateToken(t.Context(), &tc.req)
 			require.NoError(t, err, "GenerateToken must not error")
-			assert.JSONEq(t, tc.exp, requestBody(t, bodies), "GenerateToken should send a time to live only when given one, in seconds")
+			assert.JSONEq(t, tc.exp, requestBody(t, bodies), "GenerateToken should send only what it is given, a time to live in seconds")
 		})
 	}
 	t.Run("every capability with write permission", func(t *testing.T) {
@@ -418,6 +420,25 @@ func TestTransferBetweenWallets(t *testing.T) {
 	_, err = ex.TransferBetweenWallets(t.Context(), &TransferBetweenWalletsRequest{From: WalletTypeExchange, To: WalletTypeExchange, Currency: currency.UST, Amount: 10, DestinationUserID: 1234, TwoFactorToken: &TwoFactorToken{Method: TwoFactorMethodU2F, Response: assertion}})
 	require.NoError(t, err, "TransferBetweenWallets must not error to another account by user ID")
 	assert.JSONEq(t, `{"from":"exchange","to":"exchange","currency":"UST","amount":"10","user_id_dst":1234,"tfaToken":{"method":"u2f","response":{"id":"id1","response":{"authenticatorData":"authenticator","clientDataJSON":"client","signature":"signature"}}}}`, requestBody(t, bodies), "TransferBetweenWallets should send the destination user ID and assertion")
+
+	for _, tc := range []struct {
+		name string
+		req  TransferBetweenWalletsRequest
+		body string
+	}{
+		{name: "currencies in lower case", req: TransferBetweenWalletsRequest{To: WalletTypeMargin, Currency: currency.NewCode("ust"), CurrencyTo: currency.NewCode("ustf0")}, body: `"to":"margin","currency":"UST","currency_to":"USTF0","amount":"200"}`},
+		{name: "another account's email and no token", req: TransferBetweenWalletsRequest{To: WalletTypeExchange, Currency: currency.UST, DestinationEmail: "sub@example.com"}, body: `"to":"exchange","currency":"UST","amount":"200","email_dst":"sub@example.com"}`},
+		{name: "another account's user ID and no token", req: TransferBetweenWalletsRequest{To: WalletTypeExchange, Currency: currency.UST, DestinationUserID: 1234}, body: `"to":"exchange","currency":"UST","amount":"200","user_id_dst":1234}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex, bodies := newRequestBodyExchange(t, "/v2/auth/w/transfer", `[1574173088379,"acc_tf",null,null,[1574173088379,"exchange","margin",null,"UST","USTF0",null,200],null,"SUCCESS","200.0 Tether USDt transferred from Exchange to Margin"]`)
+			tc.req.From, tc.req.Amount = WalletTypeExchange, 200
+			_, err := ex.TransferBetweenWallets(t.Context(), &tc.req)
+			require.NoError(t, err, "TransferBetweenWallets must not error")
+			assert.JSONEq(t, `{"from":"exchange",`+tc.body, requestBody(t, bodies), "TransferBetweenWallets should send the transfer given, its currencies in upper case")
+		})
+	}
 
 	t.Run("transfers between the account's wallets", func(t *testing.T) {
 		t.Parallel()
@@ -546,6 +567,17 @@ func TestGetDepositAddressList(t *testing.T) {
 			assert.Equal(t, exp, result, "GetDepositAddressList should decode every address")
 		}
 	})
+
+	for body, req := range map[string]*DepositAddressListRequest{
+		`{"method":"bitcoin","page":2}`:      {Method: "bitcoin", Page: 2},
+		`{"method":"bitcoin","pageSize":25}`: {Method: "bitcoin", PageSize: 25},
+	} {
+		t.Run(body, func(t *testing.T) {
+			t.Parallel()
+			_, err := newRequestCheckExchange(t, http.StatusOK, `[]`, "POST /v2/auth/r/deposit/address/all "+body).GetDepositAddressList(t.Context(), req)
+			assert.NoError(t, err, "GetDepositAddressList should not error")
+		})
+	}
 
 	_, err = newUnavailableServerExchange(t).GetDepositAddressList(t.Context(), req)
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetDepositAddressList should return the request failure")
@@ -751,6 +783,26 @@ func TestRequestWithdrawal(t *testing.T) {
 	_, err = ex.RequestWithdrawal(t.Context(), &WithdrawalRequest{Wallet: WalletTypeFunding, Method: "ripple", Amount: 25.5, Address: "rAddress", PaymentID: "1234", TravelRule: &TravelRuleDetails{CorporateName: "Yotsuba Ltd"}})
 	require.NoError(t, err, "RequestWithdrawal must not error for a withdrawal with a tag")
 	assert.JSONEq(t, `{"wallet":"funding","method":"ripple","amount":"25.5","address":"rAddress","payment_id":"1234","travel_rule_tos":true,"dest_corp_name":"Yotsuba Ltd"}`, requestBody(t, bodies), "RequestWithdrawal should send the payment ID and corporate name")
+	for sent, req := range map[string]WithdrawalRequest{
+		`"payment_id":"1234"`:    {PaymentID: "1234"},
+		`"fee_deduct":1`:         {DeductFee: true},
+		`"note":"rent"`:          {Note: "rent"},
+		`"travel_rule_tos":true`: {TravelRule: &TravelRuleDetails{}},
+		`"travel_rule_tos":true,"vasp_did":"did:ethr:1"`:                             {TravelRule: &TravelRuleDetails{VirtualAssetServiceProviderDID: "did:ethr:1"}},
+		`"travel_rule_tos":true,"vasp_name":"Strawb"`:                                {TravelRule: &TravelRuleDetails{VirtualAssetServiceProviderName: "Strawb"}},
+		`"travel_rule_tos":true,"beneficiary_self":true`:                             {TravelRule: &TravelRuleDetails{BeneficiarySelf: true}},
+		`"travel_rule_tos":true,"dest_corp_name":"Yotsu"`:                            {TravelRule: &TravelRuleDetails{CorporateName: "Yotsu"}},
+		`"travel_rule_tos":true,"dest_firstname":"Mary Ann","dest_lastname":"Smith"`: {TravelRule: &TravelRuleDetails{FirstName: "Mary Ann", LastName: "Smith"}},
+	} {
+		t.Run(sent, func(t *testing.T) {
+			t.Parallel()
+			ex, bodies := newRequestBodyExchange(t, "/v2/auth/w/withdraw", `[1568742390999,"acc_wd-req",null,null,[13080092,null,"ripple",null,"funding",25.5,null,null,0],null,"SUCCESS","Your withdrawal request has been successfully submitted."]`)
+			req.Wallet, req.Method, req.Amount, req.Address = WalletTypeFunding, "ripple", 25.5, "rAddress"
+			_, err := ex.RequestWithdrawal(t.Context(), &req)
+			require.NoError(t, err, "RequestWithdrawal must not error")
+			assert.JSONEq(t, `{"wallet":"funding","method":"ripple","amount":"25.5","address":"rAddress",`+sent+`}`, requestBody(t, bodies), "RequestWithdrawal should send each optional field whether or not it has another")
+		})
+	}
 	_, err = newResponseServerExchange(t, `null`).RequestWithdrawal(t.Context(), testWithdrawalRequest())
 	assert.ErrorIs(t, err, common.ErrNoResponse, "RequestWithdrawal should error for a null response")
 	_, err = newUnavailableServerExchange(t).RequestWithdrawal(t.Context(), testWithdrawalRequest())
@@ -847,6 +899,19 @@ func TestGetMovements(t *testing.T) {
 		}}
 		assert.Equal(t, exp, result, "GetMovements should decode every field of a withdrawal")
 	})
+
+	for sent, req := range map[string]*MovementsRequest{
+		`movements/BTC/hist {}`:                         {Currency: currency.NewCode("btc")},
+		`movements/BTC/hist {"id":[13105603,13293039]}`: {Currency: currency.BTC, IDs: []uint64{13105603, 13293039}},
+		`movements/hist {"address":"a"}`:                {Address: "a"},
+		`movements/hist {"limit":25}`:                   {Limit: 25},
+	} {
+		t.Run(sent, func(t *testing.T) {
+			t.Parallel()
+			_, err := newRequestCheckExchange(t, http.StatusOK, `[]`, "POST /v2/auth/r/"+sent).GetMovements(t.Context(), req)
+			assert.NoError(t, err, "GetMovements should not error")
+		})
+	}
 
 	_, err = newUnavailableServerExchange(t).GetMovements(t.Context(), &MovementsRequest{})
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetMovements should return the request failure")
@@ -1045,9 +1110,10 @@ func TestGetBalanceAvailable(t *testing.T) {
 	}{
 		{&BalanceAvailableRequest{Symbol: "tBTCUSD", Type: BalanceAvailableTypeMargin, Direction: -1, Rate: 0.5}, `{"symbol":"tBTCUSD","dir":-1,"rate":"0.5","type":"MARGIN"}`},
 		{&BalanceAvailableRequest{Symbol: "tBTCF0:USTF0", Type: BalanceAvailableTypeDerivative}, `{"symbol":"tBTCF0:USTF0","type":"DERIV"}`},
+		{&BalanceAvailableRequest{Symbol: "tBTCF0:USTF0", Type: BalanceAvailableTypeDerivative, Leverage: 10}, `{"symbol":"tBTCF0:USTF0","type":"DERIV","lev":"10"}`},
 		{&BalanceAvailableRequest{Symbol: "fUSD", Type: BalanceAvailableTypeFunding}, `{"symbol":"fUSD","type":"FUNDING"}`},
 	} {
-		t.Run(tc.req.Type, func(t *testing.T) {
+		t.Run(tc.body, func(t *testing.T) {
 			t.Parallel()
 			_, err := newRequestCheckExchange(t, http.StatusOK, `[0.8056309]`, "POST /v2/auth/calc/order/avail "+tc.body).GetBalanceAvailable(t.Context(), tc.req)
 			assert.NoErrorf(t, err, "GetBalanceAvailable should not error for %+v", tc.req)

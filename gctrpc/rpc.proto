@@ -199,6 +199,7 @@ message GetAccountBalancesRequest {
 message Account {
   string id = 1;
   repeated AccountCurrencyInfo currencies = 2;
+  string asset = 3;
 }
 
 message AccountCurrencyInfo {

@@ -1505,17 +1505,26 @@ func TestValidateSubscriptions(t *testing.T) {
 		})
 	}
 
-	t.Run("expanded subscriptions", func(t *testing.T) {
-		t.Parallel()
-		ex := newTestExchange(t)
-		raw, aggregated := book(asset.Spot, "R0", 100, btc), book(asset.Spot, "P0", 100, testETHUSD, btc)
-		raw.QualifiedChannel, aggregated.QualifiedChannel = "raw", "aggregated"
-		assert.NoError(t, ex.ValidateSubscriptions(nil), "ValidateSubscriptions should accept no subscriptions")
-		assert.NoError(t, ex.ValidateSubscriptions(subscription.List{raw, raw.Clone()}), "ValidateSubscriptions should accept equal books, as a flush generates those already subscribed")
-		err := ex.ValidateSubscriptions(subscription.List{raw, aggregated})
-		require.ErrorIs(t, err, subscription.ErrExclusiveSubscription, "ValidateSubscriptions must refuse different books of a market, whichever of a subscription's pairs it is")
-		assert.ErrorContains(t, err, "for BTCUSD spot between raw and aggregated", "ValidateSubscriptions should name the market and both books")
-	})
+	assert.NoError(t, newTestExchange(t).ValidateSubscriptions(nil), "ValidateSubscriptions should accept no subscriptions")
+	btcEuro, btcTether := currency.NewPair(currency.BTC, currency.EUR), currency.NewBTCUSDT()
+	for _, tc := range []struct {
+		name            string
+		raw, aggregated currency.Pairs
+	}{
+		{name: "expanded subscriptions", raw: currency.Pairs{btc}, aggregated: currency.Pairs{testETHUSD, btc}},
+		{name: "expanded subscriptions sharing neither's first pair", raw: currency.Pairs{btcEuro, btc}, aggregated: currency.Pairs{testETHUSD, btc, btcTether}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newTestExchange(t)
+			raw, aggregated := book(asset.Spot, "R0", 100, tc.raw...), book(asset.Spot, "P0", 100, tc.aggregated...)
+			raw.QualifiedChannel, aggregated.QualifiedChannel = "raw", "aggregated"
+			assert.NoError(t, ex.ValidateSubscriptions(subscription.List{raw, raw.Clone()}), "ValidateSubscriptions should accept equal books, as a flush generates those already subscribed")
+			err := ex.ValidateSubscriptions(subscription.List{raw, aggregated})
+			require.ErrorIs(t, err, subscription.ErrExclusiveSubscription, "ValidateSubscriptions must refuse different books of a market, whichever of a subscription's pairs it is")
+			assert.ErrorContains(t, err, "for BTCUSD spot between raw and aggregated", "ValidateSubscriptions should name the market and both books")
+		})
+	}
 }
 
 func TestGenerateAccountSubscriptions(t *testing.T) {
@@ -1855,6 +1864,12 @@ func TestSubToMap(t *testing.T) {
 	got, err := subToMap(&subscription.Subscription{Channel: "novel", Params: map[string]any{"freq": "F1"}}, asset.Spot, currency.NewPair(currency.NewCode("AVAX"), currency.USD))
 	require.NoError(t, err, "subToMap must not error")
 	assert.Equal(t, map[string]any{"channel": "novel", "freq": "F1", "symbol": "tAVAX:USD"}, got, "subToMap should pass other channels and parameters through, with the pair's symbol")
+	t.Run("an order book without a precision", func(t *testing.T) {
+		t.Parallel()
+		book, err := subToMap(&subscription.Subscription{Channel: subscription.OrderbookChannel, Levels: 25}, asset.Spot, currency.NewBTCUSD())
+		require.NoError(t, err, "subToMap must not error")
+		assert.Equal(t, map[string]any{"channel": "book", "len": "25", "symbol": "tBTCUSD"}, book, "subToMap should send an order book's levels whether or not it has a precision")
+	})
 	// Serial, as subToMap is called again after these cases
 	for a, p := range map[asset.Item]currency.Pair{asset.USDTMarginedFutures: testDerivativePair, asset.CoinMarginedFutures: testCoinMarginedPair} {
 		t.Run(a.String()+" status", func(t *testing.T) {
@@ -1928,22 +1943,39 @@ func TestWebsocketSubscribe(t *testing.T) { //nolint:tparallel // Other tests sh
 		assert.Len(t, venue.events("unsubscribe"), 2, "each channel should be unsubscribed")
 	}
 
-	t.Run("one connection", func(t *testing.T) {
-		t.Parallel()
-		ex, test := newChannelTestExchange(t)
-		conn := &scriptedConnection{Connection: test}
-		conn.script = []func(any) ([]byte, error){func(payload any) ([]byte, error) {
-			req, _ := payload.(map[string]any)
-			subID, _ := req["subId"].(string)
-			assert.Equal(t, map[string]any{"event": "subscribe", "subId": subID, "channel": "ticker", "symbol": "tBTCUSD"}, req, "wsSubscribe should send the subscription's request")
-			resp := []byte(`{"event":"subscribed","channel":"ticker","chanId":7,"symbol":"tBTCUSD","subId":"` + subID + `"}`)
-			return resp, ex.wsHandleData(t.Context(), conn, resp)
-		}}
-		require.NoError(t, ex.wsSubscribe(t.Context(), conn, enabledFixtureSubscriptions(t, "ticker:tBTCUSD")), "wsSubscribe must not error")
-		stored := ex.Websocket.GetSubscriptions()
-		require.Len(t, stored, 1, "wsSubscribe must record the subscription Bitfinex confirms")
-		assert.Same(t, stored[0], ex.wsChannels.get(conn, 7), "wsSubscribe should map the confirmed channel to the subscription it records")
-	})
+	for _, tc := range []struct {
+		name, channel, param, value string
+		expanded                    bool
+	}{
+		{name: "one connection", channel: "ticker", param: "symbol", value: "tBTCUSD"},
+		{name: "one connection, already expanded", channel: "ticker", param: "symbol", value: "tBTCUSD", expanded: true},
+		{name: "one connection's candles", channel: "candles", param: "key", value: "trade:1m:tBTCUSD"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex, test := newChannelTestExchange(t)
+			conn := &scriptedConnection{Connection: test}
+			conn.script = []func(any) ([]byte, error){func(payload any) ([]byte, error) {
+				req, _ := payload.(map[string]any)
+				subID, _ := req["subId"].(string)
+				assert.Equal(t, map[string]any{"event": "subscribe", "subId": subID, "channel": tc.channel, tc.param: tc.value}, req, "wsSubscribe should send the subscription's request")
+				resp := []byte(`{"event":"subscribed","channel":"` + tc.channel + `","chanId":7,"` + tc.param + `":"` + tc.value + `","subId":"` + subID + `"}`)
+				return resp, ex.wsHandleData(t.Context(), conn, resp)
+			}}
+			subs := enabledFixtureSubscriptions(t, tc.channel+":"+tc.value)
+			if tc.expanded {
+				subs[0].QualifiedChannel = `{"channel":"` + tc.channel + `","` + tc.param + `":"` + tc.value + `"}`
+			}
+			require.NoError(t, ex.wsSubscribe(t.Context(), conn, subs), "wsSubscribe must not error")
+			stored := ex.Websocket.GetSubscriptions()
+			require.Len(t, stored, 1, "wsSubscribe must record the subscription Bitfinex confirms")
+			assert.Same(t, stored[0], ex.wsChannels.get(conn, 7), "wsSubscribe should map the confirmed channel to the subscription it records")
+			assert.True(t, subscription.ExactKey{Subscription: enabledFixtureSubscriptions(t, tc.channel+":"+tc.value)[0]}.Match(subscription.ExactKey{Subscription: stored[0]}), "wsSubscribe should record the channel, asset, pair and interval it is given")
+			if tc.expanded {
+				assert.Same(t, subs[0], stored[0], "wsSubscribe should record the subscription it is given once expanded, as the manager checks its own")
+			}
+		})
+	}
 
 	several := &subscription.Subscription{Channel: subscription.TickerChannel, Asset: asset.Spot, Pairs: currency.Pairs{currency.NewBTCUSD(), testETHUSD}, QualifiedChannel: `{"channel":"ticker"}`}
 	unreadable := &subscription.Subscription{Channel: subscription.TickerChannel, Asset: asset.Spot, Pairs: currency.Pairs{currency.NewBTCUSD()}, QualifiedChannel: `{`}
@@ -2633,6 +2665,9 @@ func TestWebsocketUnsubscribeChannel(t *testing.T) { //nolint:tparallel // Other
 			ex, venue := newWebsocketTestExchange(t, subs)
 			for i := range subs {
 				subs[i] = ex.wsStoredSubscription(subs[i])
+				if tc.plain {
+					require.Equal(t, bases[i], subs[i].Key, "the manager must store the subscription under its plain key")
+				}
 			}
 			conn, err := ex.Websocket.GetConnection(wsPublicConnection)
 			require.NoError(t, err, "GetConnection must not error")
@@ -3356,12 +3391,14 @@ func TestInvalidateUnfedBooks(t *testing.T) {
 	resubscribing := spot.Clone()
 	require.NoError(t, resubscribing.SetState(subscription.ResubscribingState), "SetState must not error")
 	// otherPairs' channels carry none of the books the cases load, though all but funding's share a currency with the book of
-	// their asset. Margin shares the first, wherever it is mapped
+	// their asset, and one is spot's pair reversed, as Bitfinex lists both BTC/XAUT and XAUT/BTC. Margin shares the first,
+	// wherever it is mapped
 	bitcoinTether, litecoin := currency.NewPair(currency.BTC, currency.UST), currency.NewPair(currency.LTC, currency.USD)
 	otherPairs := subscription.List{
 		expandedBook(t, asset.Spot, testETHUSD, 25, "R0"),
 		expandedBook(t, asset.Spot, bitcoinTether, 25, "R0"),
 		expandedBook(t, asset.Spot, litecoin, 25, "P0"),
+		expandedBook(t, asset.Spot, currency.NewPair(currency.USD, currency.BTC), 25, "R0"),
 		expandedBook(t, asset.Margin, testETHUSD, 100, "R0"),
 		expandedBook(t, asset.Margin, bitcoinTether, 100, "R0"),
 		expandedBook(t, asset.Margin, litecoin, 100, "P0"),
@@ -4125,16 +4162,22 @@ func TestWebsocketUnsubscribe(t *testing.T) {
 		assert.ErrorIs(t, ex.wsRenewChannel(t.Context(), conn, s, 1), errWebsocketChannelDropped, "a renewal cancelled by unsubscribing should not subscribe")
 		assert.Empty(t, conn.sent, "unsubscribing a parked subscription should send no request, as its channel is already unsubscribed")
 	})
-	t.Run("a subscription without a channel", func(t *testing.T) {
-		t.Parallel()
-		ex, test := newChannelTestExchange(t)
-		conn := &scriptedConnection{Connection: test}
-		s := &subscription.Subscription{Channel: subscription.TickerChannel, Asset: asset.Spot, Pairs: currency.Pairs{currency.NewBTCUSD()}, QualifiedChannel: `{"channel":"ticker"}`}
-		require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, s), "AddSuccessfulSubscriptions must not error")
-		require.NoError(t, ex.wsUnsubscribe(t.Context(), conn, subscription.List{s}), "wsUnsubscribe must not error for a subscription without a channel")
-		assert.Empty(t, ex.Websocket.GetSubscriptions(), "wsUnsubscribe should forget a subscription without a channel")
-		assert.Empty(t, conn.sent, "wsUnsubscribe should send no request for a subscription without a channel")
-	})
+	for name, clone := range map[string]bool{"a subscription without a channel": false, "a copy of a subscription without a channel": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ex, test := newChannelTestExchange(t)
+			conn := &scriptedConnection{Connection: test}
+			s := &subscription.Subscription{Channel: subscription.TickerChannel, Asset: asset.Spot, Pairs: currency.Pairs{currency.NewBTCUSD()}, QualifiedChannel: `{"channel":"ticker"}`}
+			require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, s), "AddSuccessfulSubscriptions must not error")
+			if clone {
+				s = s.Clone()
+			}
+			require.NoError(t, ex.wsUnsubscribe(t.Context(), conn, subscription.List{s}), "wsUnsubscribe must not error for a subscription without a channel")
+			assert.Empty(t, ex.Websocket.GetSubscriptions(), "wsUnsubscribe should forget a subscription without a channel")
+			assert.Equal(t, subscription.UnsubscribedState, s.State(), "wsUnsubscribe should mark the subscription it is given unsubscribed, as the manager checks its own")
+			assert.Empty(t, conn.sent, "wsUnsubscribe should send no request for a subscription without a channel")
+		})
+	}
 	t.Run("a subscription it cannot expand", func(t *testing.T) {
 		t.Parallel()
 		ex, conn := newChannelTestExchange(t)

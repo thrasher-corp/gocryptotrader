@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -25,6 +26,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/nonce"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
@@ -216,11 +218,38 @@ func subtestName(s string) string {
 	return s
 }
 
-// testEmptyPayloads sends requests through send in two subtests, one to a local server replying null with HTTP 200 and
-// the other to one replying empty with HTTP 204, checking that the sender returns common.ErrNoResponse for an object
-// result, leaves a list empty without an error and returns no error without a result
-func testEmptyPayloads(t *testing.T, sender string, send func(ctx context.Context, ex *Exchange, result any) error) {
+// testSender checks what each REST sender does whatever it requests. It errors without an endpoint and waits for the lock
+// another request's nonce holds, but not for one of its own. For a reply of null with HTTP 200, or an empty one
+// with HTTP 204, it returns common.ErrNoResponse for an object result, leaves a list empty without an error and returns
+// no error without a result
+func testSender(t *testing.T, sender string, send func(ctx context.Context, ex *Exchange, result any) error) {
 	t.Helper()
+	t.Run("no endpoint", func(t *testing.T) {
+		t.Parallel()
+		ex := new(Exchange)
+		ex.SetDefaults()
+		ex.API.Endpoints = ex.NewEndpoints()
+		ctx := accounts.DeployCredentialsToContext(t.Context(), &accounts.Credentials{Key: testAPIKey, Secret: testAPISecret})
+		list := []float64{1.5}
+		assert.ErrorIsf(t, send(ctx, ex, &list), exchange.ErrEndpointPathNotFound, "%s should error without an endpoint", sender)
+	})
+	t.Run("the lock a nonce takes", func(t *testing.T) {
+		t.Parallel()
+		ex := newResponseServerExchange(t, `[1.5]`)
+		// A sender waiting for its own nonce's lock is late every time, as one on a slow host is not
+		assert.Eventuallyf(t, func() bool {
+			var list []float64
+			start := time.Now()
+			return send(t.Context(), ex, &list) == nil && len(list) == 1 && list[0] == 1.5 && time.Since(start) < request.DefaultMutexLockTimeout
+		}, 5*time.Second, time.Millisecond, "%s should not wait for a lock of its own to run out, as another request could then send a later nonce first", sender)
+		// More than once, as one slow send alone looks like one that waits
+		for range 3 {
+			start := time.Now()
+			ex.Requester.GetNonce(nonce.UnixNano)
+			require.NoErrorf(t, send(t.Context(), ex, nil), "%s must not error while another nonce holds the lock", sender)
+			assert.GreaterOrEqualf(t, time.Since(start), request.DefaultMutexLockTimeout, "%s should wait for the lock another nonce holds", sender)
+		}
+	})
 	for _, payload := range []struct {
 		name   string
 		status int
@@ -231,46 +260,63 @@ func testEmptyPayloads(t *testing.T, sender string, send func(ctx context.Contex
 	} {
 		t.Run(payload.name+" payload", func(t *testing.T) {
 			t.Parallel()
+			var requests atomic.Int64
 			ex := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				requests.Add(1)
 				w.WriteHeader(payload.status)
 				_, err := w.Write([]byte(payload.body))
 				assert.NoError(t, err, "Writing the response should not error")
 			}))
 			var object *PlatformStatusResponse
 			assert.ErrorIsf(t, send(t.Context(), ex, &object), common.ErrNoResponse, "%s should error for an object when the payload is %s", sender, payload.name)
+			assert.Equalf(t, int64(1), requests.Load(), "%s should send a request for an object once", sender)
 			var list []float64
 			assert.NoErrorf(t, send(t.Context(), ex, &list), "%s should not error for a list when the payload is %s", sender, payload.name)
 			assert.Emptyf(t, list, "%s should leave a list empty when the payload is %s", sender, payload.name)
+			assert.Equalf(t, int64(2), requests.Load(), "%s should send a request for a list once", sender)
 			assert.NoErrorf(t, send(t.Context(), ex, nil), "%s should not error without a result when the payload is %s", sender, payload.name)
+			assert.Equalf(t, int64(3), requests.Load(), "%s should send a request without a result once", sender)
 		})
 	}
 }
 
 func TestSendHTTPRequest(t *testing.T) {
 	t.Parallel()
-	ex := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.Method {
-		case http.MethodGet:
-			assert.Equal(t, "/v2/ticker/tBTCUSD", r.URL.Path, "SendHTTPRequest should request the path under the version path")
-			assert.Equal(t, "a=1", r.URL.RawQuery, "SendHTTPRequest should send the query string")
-			assert.Empty(t, r.Header.Get("Content-Type"), "SendHTTPRequest should not send a content type without a body")
-			assert.Empty(t, r.Header.Get("bfx-apikey"), "SendHTTPRequest should not sign the request")
-		case http.MethodPost:
-			assert.Equal(t, "/v2/calc/fx", r.URL.Path, "SendHTTPRequest should request the path under the version path")
-			assert.Equal(t, "application/json", r.Header.Get("Content-Type"), "SendHTTPRequest should send a body as JSON")
-			body, err := io.ReadAll(r.Body)
-			if assert.NoError(t, err, "Reading the request body should not error") {
-				assert.JSONEq(t, `{"ccy1":"BTC","ccy2":"USD"}`, string(body), "SendHTTPRequest should send the body")
-			}
-		}
-		_, err := w.Write([]byte(`[1.5]`))
-		assert.NoError(t, err, "Writing the response should not error")
-	}))
-	var result []float64
-	require.NoError(t, ex.SendHTTPRequest(t.Context(), tickerEPL, http.MethodGet, "ticker/tBTCUSD?a=1", nil, &result), "SendHTTPRequest must not error")
-	assert.Equal(t, []float64{1.5}, result, "SendHTTPRequest should decode the response")
-	require.NoError(t, ex.SendHTTPRequest(t.Context(), foreignExchangeRateEPL, http.MethodPost, "calc/fx", map[string]string{"ccy1": "BTC", "ccy2": "USD"}, &result), "SendHTTPRequest must not error with a body")
+	for name, refusals := range map[string]int64{"requests with and without a body": 0, "a request with a body, refused once for its rate": 1} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var posts atomic.Int64
+			ex := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.Method {
+				case http.MethodGet:
+					assert.Equal(t, "/v2/ticker/tBTCUSD", r.URL.Path, "SendHTTPRequest should request the path under the version path")
+					assert.Equal(t, "a=1", r.URL.RawQuery, "SendHTTPRequest should send the query string")
+					assert.Empty(t, r.Header.Get("Content-Type"), "SendHTTPRequest should not send a content type without a body")
+					assert.Empty(t, r.Header.Get("bfx-apikey"), "SendHTTPRequest should not sign the request")
+				case http.MethodPost:
+					assert.Equal(t, "/v2/calc/fx", r.URL.Path, "SendHTTPRequest should request the path under the version path")
+					assert.Equal(t, "application/json", r.Header.Get("Content-Type"), "SendHTTPRequest should send a body as JSON")
+					body, err := io.ReadAll(r.Body)
+					if assert.NoError(t, err, "Reading the request body should not error") {
+						assert.JSONEq(t, `{"ccy1":"BTC","ccy2":"USD"}`, string(body), "SendHTTPRequest should send the body, with a retry too")
+					}
+					if posts.Add(1) <= refusals {
+						w.WriteHeader(http.StatusTooManyRequests)
+						return
+					}
+				}
+				_, err := w.Write([]byte(`[1.5]`))
+				assert.NoError(t, err, "Writing the response should not error")
+			}))
+			var result []float64
+			require.NoError(t, ex.SendHTTPRequest(t.Context(), tickerEPL, http.MethodGet, "ticker/tBTCUSD?a=1", nil, &result), "SendHTTPRequest must not error")
+			assert.Equal(t, []float64{1.5}, result, "SendHTTPRequest should decode the response")
+			require.NoError(t, ex.SendHTTPRequest(t.Context(), foreignExchangeRateEPL, http.MethodPost, "calc/fx", map[string]string{"ccy1": "BTC", "ccy2": "USD"}, &result), "SendHTTPRequest must not error with a body")
+			assert.Equal(t, refusals+1, posts.Load(), "SendHTTPRequest should send a request once, and again only when it is refused for its rate")
+		})
+	}
 
+	var result []float64
 	err := newResponseServerExchange(t, `["error",10020,"symbol: invalid"]`).SendHTTPRequest(t.Context(), tickerEPL, http.MethodGet, "ticker/tBTCUSD", nil, &result)
 	var apiErr *APIError
 	require.ErrorAs(t, err, &apiErr, "SendHTTPRequest must return the error Bitfinex reports")
@@ -282,77 +328,79 @@ func TestSendHTTPRequest(t *testing.T) {
 	})).SendHTTPRequest(t.Context(), tickerEPL, http.MethodGet, "ticker/tBTCUSD", nil, &result)
 	require.ErrorAs(t, err, &apiErr, "SendHTTPRequest must return the error Bitfinex reports with an error status")
 	assert.Equal(t, uint64(10020), apiErr.Code, "SendHTTPRequest should decode the error code reported with an error status")
+	assert.NotErrorIs(t, err, request.ErrAuthRequestFailed, "SendHTTPRequest should not mark a public request's error as a signed one's")
 
 	err = newUnavailableServerExchange(t).SendHTTPRequest(t.Context(), tickerEPL, http.MethodGet, "ticker/tBTCUSD", nil, &result)
 	assert.ErrorIs(t, err, request.ErrBadStatus, "SendHTTPRequest should return a request failure without a reported error")
 	assert.Error(t, e.SendHTTPRequest(t.Context(), tickerEPL, http.MethodPost, "calc/fx", make(chan int), &result), "SendHTTPRequest should error for a body that cannot be marshalled")
 
-	ex = new(Exchange)
-	ex.SetDefaults()
-	ex.API.Endpoints = ex.NewEndpoints()
-	err = ex.SendHTTPRequest(t.Context(), tickerEPL, http.MethodGet, "ticker/tBTCUSD", nil, &result)
-	assert.ErrorIs(t, err, exchange.ErrEndpointPathNotFound, "SendHTTPRequest should error without an endpoint")
-
-	testEmptyPayloads(t, "SendHTTPRequest", func(ctx context.Context, ex *Exchange, result any) error {
+	testSender(t, "SendHTTPRequest", func(ctx context.Context, ex *Exchange, result any) error {
 		return ex.SendHTTPRequest(ctx, tickerEPL, http.MethodGet, "ticker/tBTCUSD", nil, result)
 	})
 }
 
 func TestSendAuthenticatedHTTPRequest(t *testing.T) {
 	t.Parallel()
-	var nonces []int64
-	var mu sync.Mutex
-	ex := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, http.MethodPost, r.Method, "SendAuthenticatedHTTPRequest should send a POST request")
-		assert.Equal(t, "/v2/auth/r/wallets", r.URL.Path, "SendAuthenticatedHTTPRequest should request the path under the version path")
-		assert.Equal(t, "application/json", r.Header.Get("Content-Type"), "SendAuthenticatedHTTPRequest should send a JSON body")
-		assert.Equal(t, testAPIKey, r.Header.Get("bfx-apikey"), "SendAuthenticatedHTTPRequest should send the API key")
-		body, err := io.ReadAll(r.Body)
-		if !assert.NoError(t, err, "Reading the request body should not error") {
-			return
-		}
-		nonce := r.Header.Get("bfx-nonce")
-		signature, err := crypto.GetHMAC(crypto.HashSHA512_384, []byte("/api/v2/auth/r/wallets"+nonce+string(body)), []byte(testAPISecret))
-		if assert.NoError(t, err, "GetHMAC should not error") {
-			assert.Equal(t, hex.EncodeToString(signature), r.Header.Get("bfx-signature"), "SendAuthenticatedHTTPRequest should sign the path, nonce and body")
-		}
-		n, err := strconv.ParseInt(nonce, 10, 64)
-		if assert.NoError(t, err, "The nonce should be an integer") {
-			mu.Lock()
-			nonces = append(nonces, n)
-			mu.Unlock()
-		}
-		switch string(body) {
-		case "{}":
-		default:
-			assert.JSONEq(t, `{"id":[1,2]}`, string(body), "SendAuthenticatedHTTPRequest should send the body")
-		}
-		_, err = w.Write([]byte(`[["exchange","BTC",1,0,1,null,null]]`))
-		assert.NoError(t, err, "Writing the response should not error")
-	}))
-	var result json.RawMessage
-	require.NoError(t, ex.SendAuthenticatedHTTPRequest(t.Context(), walletsEPL, "auth/r/wallets", nil, &result), "SendAuthenticatedHTTPRequest must not error")
-	assert.JSONEq(t, `[["exchange","BTC",1,0,1,null,null]]`, string(result), "SendAuthenticatedHTTPRequest should decode the response")
-	require.NoError(t, ex.SendAuthenticatedHTTPRequest(t.Context(), walletsEPL, "auth/r/wallets", map[string][]int{"id": {1, 2}}, &result), "SendAuthenticatedHTTPRequest must not error with a body")
-	require.Len(t, nonces, 2, "SendAuthenticatedHTTPRequest must have sent two requests")
-	assert.Greater(t, nonces[1], nonces[0], "SendAuthenticatedHTTPRequest should send increasing nonces")
-	// A key keeps the largest nonce it has seen, and the nonces GCT signed with were the time in nanoseconds
-	assert.Greater(t, nonces[0], time.Now().Add(-time.Hour).UnixNano(), "SendAuthenticatedHTTPRequest should send nanosecond nonces")
+	for name, refusals := range map[string]int{"requests with and without a body": 0, "a request with a body, refused once for its rate": 1} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var nonces []int64
+			var bodies []string
+			var mu sync.Mutex
+			ex := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, http.MethodPost, r.Method, "SendAuthenticatedHTTPRequest should send a POST request")
+				assert.Equal(t, "/v2/auth/r/wallets", r.URL.Path, "SendAuthenticatedHTTPRequest should request the path under the version path")
+				assert.Equal(t, "application/json", r.Header.Get("Content-Type"), "SendAuthenticatedHTTPRequest should send a JSON body")
+				assert.Equal(t, "application/json", r.Header.Get("Accept"), "SendAuthenticatedHTTPRequest should ask for JSON")
+				assert.Equal(t, testAPIKey, r.Header.Get("bfx-apikey"), "SendAuthenticatedHTTPRequest should send the API key")
+				body, err := io.ReadAll(r.Body)
+				if !assert.NoError(t, err, "Reading the request body should not error") {
+					return
+				}
+				nonce := r.Header.Get("bfx-nonce")
+				signature, err := crypto.GetHMAC(crypto.HashSHA512_384, []byte("/api/v2/auth/r/wallets"+nonce+string(body)), []byte(testAPISecret))
+				if assert.NoError(t, err, "GetHMAC should not error") {
+					assert.Equal(t, hex.EncodeToString(signature), r.Header.Get("bfx-signature"), "SendAuthenticatedHTTPRequest should sign the path, nonce and body")
+				}
+				n, err := strconv.ParseInt(nonce, 10, 64)
+				assert.NoError(t, err, "The nonce should be an integer")
+				mu.Lock()
+				nonces, bodies = append(nonces, n), append(bodies, string(body))
+				refused := len(bodies) > 1 && len(bodies) <= 1+refusals
+				mu.Unlock()
+				if refused {
+					w.WriteHeader(http.StatusTooManyRequests)
+					return
+				}
+				_, err = w.Write([]byte(`[["exchange","BTC",1,0,1,null,null]]`))
+				assert.NoError(t, err, "Writing the response should not error")
+			}))
+			var result json.RawMessage
+			require.NoError(t, ex.SendAuthenticatedHTTPRequest(t.Context(), walletsEPL, "auth/r/wallets", nil, &result), "SendAuthenticatedHTTPRequest must not error")
+			assert.JSONEq(t, `[["exchange","BTC",1,0,1,null,null]]`, string(result), "SendAuthenticatedHTTPRequest should decode the response")
+			require.NoError(t, ex.SendAuthenticatedHTTPRequest(t.Context(), walletsEPL, "auth/r/wallets", map[string][]int{"id": {1, 2}}, &result), "SendAuthenticatedHTTPRequest must not error with a body")
+			require.Equal(t, append([]string{`{}`}, slices.Repeat([]string{`{"id":[1,2]}`}, 1+refusals)...), bodies, "SendAuthenticatedHTTPRequest must send each request's body once, and again only when it is refused for its rate")
+			assert.IsIncreasing(t, nonces, "SendAuthenticatedHTTPRequest should send increasing nonces, a retry's too")
+			// A key keeps the largest nonce it has seen, and the nonces GCT signed with were the time in nanoseconds
+			assert.Greater(t, nonces[0], time.Now().Add(-time.Hour).UnixNano(), "SendAuthenticatedHTTPRequest should send nanosecond nonces")
+		})
+	}
 
+	var result json.RawMessage
 	err := newResponseServerExchange(t, `["error",10100,"apikey: invalid"]`).SendAuthenticatedHTTPRequest(t.Context(), walletsEPL, "auth/r/wallets", nil, &result)
 	var apiErr *APIError
 	require.ErrorAs(t, err, &apiErr, "SendAuthenticatedHTTPRequest must return the error Bitfinex reports")
 	assert.Equal(t, &APIError{Code: 10100, Message: "apikey: invalid"}, apiErr, "SendAuthenticatedHTTPRequest should decode the reported error")
 	err = newUnavailableServerExchange(t).SendAuthenticatedHTTPRequest(t.Context(), walletsEPL, "auth/r/wallets", nil, &result)
 	assert.ErrorIs(t, err, request.ErrBadStatus, "SendAuthenticatedHTTPRequest should return a request failure without a reported error")
-	assert.Error(t, ex.SendAuthenticatedHTTPRequest(t.Context(), walletsEPL, "auth/r/wallets", make(chan int), &result), "SendAuthenticatedHTTPRequest should error for a body that cannot be marshalled")
+	assert.Error(t, newResponseServerExchange(t, `[]`).SendAuthenticatedHTTPRequest(t.Context(), walletsEPL, "auth/r/wallets", make(chan int), &result), "SendAuthenticatedHTTPRequest should error for a body that cannot be marshalled")
 
 	unauthenticated := new(Exchange)
 	require.NoError(t, testexch.Setup(unauthenticated), "Setup must not error")
 	err = unauthenticated.SendAuthenticatedHTTPRequest(t.Context(), walletsEPL, "auth/r/wallets", nil, &result)
 	assert.ErrorIs(t, err, exchange.ErrAuthenticationSupportNotEnabled, "SendAuthenticatedHTTPRequest should error without authentication support")
 
-	testEmptyPayloads(t, "SendAuthenticatedHTTPRequest", func(ctx context.Context, ex *Exchange, result any) error {
+	testSender(t, "SendAuthenticatedHTTPRequest", func(ctx context.Context, ex *Exchange, result any) error {
 		return ex.SendAuthenticatedHTTPRequest(ctx, walletsEPL, "auth/r/wallets", nil, result)
 	})
 }
@@ -415,14 +463,15 @@ func TestResponseError(t *testing.T) { //nolint:tparallel // responseError is ca
 			assert.Equalf(t, want, responseError([]byte(body)), "responseError should report the error in %s", body)
 		})
 	}
-	assert.Error(t, responseError([]byte(`["error","code","message"]`)), "responseError should report an error array it cannot decode")
-	assert.Error(t, responseError([]byte(`["error",-1,"message"]`)), "responseError should report an error array whose code is not a Bitfinex code")
+	assert.ErrorIs(t, responseError([]byte(`["error","code","message"]`)), json.ErrTupleElementType, "responseError should report an error array it cannot decode")
+	assert.ErrorIs(t, responseError([]byte(`["error",-1,"message"]`)), json.ErrTupleElementType, "responseError should report an error array whose code is not a Bitfinex code")
 }
 
 func TestDecodeResponse(t *testing.T) {
 	t.Parallel()
 	var result []int64
 	assert.ErrorIs(t, decodeResponse(json.RawMessage(`[1]`), common.ErrNoResponse, &result), common.ErrNoResponse, "decodeResponse should return the request error without a reported one")
+	assert.ErrorIs(t, decodeResponse(nil, common.ErrNoResponse, nil), common.ErrNoResponse, "decodeResponse should return the request error without a result")
 	var apiErr *APIError
 	assert.ErrorAs(t, decodeResponse(json.RawMessage(`["error",1,"x"]`), common.ErrNoResponse, &result), &apiErr, "decodeResponse should return the reported error over the request's")
 	err := decodeResponse(json.RawMessage(`["error",10100,"apikey: digest invalid"]`), fmt.Errorf("%w: status 500", request.ErrAuthRequestFailed), &result)
@@ -545,6 +594,21 @@ func TestSetHistoryParams(t *testing.T) {
 	params = url.Values{}
 	require.NoError(t, setHistoryParams(params, time.Time{}, time.Time{}, 0, 0), "setHistoryParams must not error with nothing set")
 	assert.Empty(t, params, "setHistoryParams should set no unset parameter")
+	for _, tc := range []struct {
+		name       string
+		start, end time.Time
+		exp        url.Values
+	}{
+		{name: "a start alone", start: start, exp: url.Values{"start": {"1700000000000"}}},
+		{name: "an end alone", end: end, exp: url.Values{"end": {"1700000100000"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			params := url.Values{}
+			require.NoError(t, setHistoryParams(params, tc.start, tc.end, 0, 0), "setHistoryParams must not error")
+			assert.Equal(t, tc.exp, params, "setHistoryParams should set the one time given")
+		})
+	}
 	assert.ErrorIs(t, setHistoryParams(url.Values{}, end, start, 0, 0), common.ErrStartAfterEnd, "setHistoryParams should refuse a reversed window")
 	assert.ErrorIs(t, setHistoryParams(url.Values{}, time.Time{}, time.Time{}, 0, 2), errInvalidSort, "setHistoryParams should refuse an invalid sort")
 }

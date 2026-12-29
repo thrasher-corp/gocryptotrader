@@ -500,14 +500,20 @@ func TestFundingAutoRenew(t *testing.T) {
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "FundingAutoRenew must require a currency")
 
 	// Status 0 deactivates auto-renew, so it must be sent rather than left out
-	ex := newRequestCheckExchange(t, http.StatusOK, `[1574075756185,"fa-req",null,null,["USD",30,0.0002,100],null,"SUCCESS",null]`,
-		`POST /v2/auth/w/funding/auto {"status":0,"currency":"USD"}`,
-		`POST /v2/auth/w/funding/auto {"status":1,"currency":"USD","amount":"100","rate":"0.0002","period":30}`,
-	)
-	_, err = ex.FundingAutoRenew(t.Context(), &FundingAutoRenewRequest{Currency: currency.USD})
-	require.NoError(t, err, "FundingAutoRenew must not error when deactivating")
-	_, err = ex.FundingAutoRenew(t.Context(), &FundingAutoRenewRequest{Activate: true, Currency: currency.USD.Lower(), Amount: 100, Rate: 0.0002, Period: 30})
-	require.NoError(t, err, "FundingAutoRenew must not error when activating with every setting")
+	for body, req := range map[string]*FundingAutoRenewRequest{
+		`{"status":0,"currency":"USD"}`:                                            {Currency: currency.USD},
+		`{"status":1,"currency":"USD","amount":"100","rate":"0.0002","period":30}`: {Activate: true, Currency: currency.USD.Lower(), Amount: 100, Rate: 0.0002, Period: 30},
+		`{"status":0,"currency":"USD","amount":"100"}`:                             {Currency: currency.USD, Amount: 100},
+		`{"status":1,"currency":"USD","rate":"0.0002"}`:                            {Activate: true, Currency: currency.USD, Rate: 0.0002},
+		`{"status":1,"currency":"USD","period":30}`:                                {Activate: true, Currency: currency.USD, Period: 30},
+	} {
+		t.Run(body, func(t *testing.T) {
+			t.Parallel()
+			ex := newRequestCheckExchange(t, http.StatusOK, `[1574075756185,"fa-req",null,null,["USD",30,0.0002,100],null,"SUCCESS",null]`, "POST /v2/auth/w/funding/auto "+body)
+			_, err := ex.FundingAutoRenew(t.Context(), req)
+			assert.NoErrorf(t, err, "FundingAutoRenew should not error for %+v", req)
+		})
+	}
 
 	// FundingAutoRenew changes a setting no endpoint reads back for a test to restore, so the live case names a currency
 	// Bitfinex lists nowhere, which it may refuse, or take and then turn off again
@@ -548,7 +554,7 @@ func TestFundingAutoRenew(t *testing.T) {
 	assert.ErrorIs(t, err, request.ErrBadStatus, "FundingAutoRenew should return the request failure")
 }
 
-func TestKeepFunding(t *testing.T) { //nolint:tparallel // The subtests share e in order, and the local cases reuse the input the account case selects
+func TestKeepFunding(t *testing.T) {
 	t.Parallel()
 	_, err := e.KeepFunding(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "KeepFunding must reject a nil request")
@@ -561,10 +567,17 @@ func TestKeepFunding(t *testing.T) { //nolint:tparallel // The subtests share e 
 	}
 
 	// Changes sends 1 to keep and 0 to stop keeping
-	_, err = newRequestCheckExchange(t, http.StatusOK, `[1573914639029,"fk-req",null,null,null,null,"SUCCESS","Loan updated"]`,
-		`POST /v2/auth/w/funding/keep {"type":"loan","id":[1,2],"changes":{"1":1,"2":0}}`,
-	).KeepFunding(t.Context(), &KeepFundingRequest{Type: KeepFundingTypeLoan, IDs: []uint64{1, 2}, Changes: map[uint64]bool{1: true, 2: false}})
-	require.NoError(t, err, "KeepFunding must not error for loans")
+	for body, req := range map[string]*KeepFundingRequest{
+		`{"type":"loan","id":[1,2],"changes":{"1":1,"2":0}}`: {Type: KeepFundingTypeLoan, IDs: []uint64{1, 2}, Changes: map[uint64]bool{1: true, 2: false}},
+		`{"type":"loan","id":[1,2]}`:                         {Type: KeepFundingTypeLoan, IDs: []uint64{1, 2}},
+		`{"type":"loan","changes":{"2":0}}`:                  {Type: KeepFundingTypeLoan, Changes: map[uint64]bool{2: false}},
+	} {
+		t.Run(body, func(t *testing.T) {
+			t.Parallel()
+			_, err := newRequestCheckExchange(t, http.StatusOK, `[1573914639029,"fk-req",null,null,null,null,"SUCCESS","Loan updated"]`, "POST /v2/auth/w/funding/keep "+body).KeepFunding(t.Context(), req)
+			assert.NoError(t, err, "KeepFunding should not error")
+		})
+	}
 
 	req := &KeepFundingRequest{Type: KeepFundingTypeCredit, IDs: []uint64{26222883}, Changes: map[uint64]bool{26222883: true}}
 	// Serial, as the local cases after it reuse the request it selects

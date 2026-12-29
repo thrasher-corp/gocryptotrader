@@ -483,6 +483,13 @@ func TestGetLastStat(t *testing.T) {
 	assert.ErrorIs(t, err, common.ErrNoResponse, "GetLastStat should error for the null Bitfinex sends for an unlisted pair")
 	_, err = newUnavailableServerExchange(t).GetLastStat(t.Context(), &StatsRequest{Key: StatsKeyPositionSize, Symbol: "tBTCUSD", Side: StatsSideLong})
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetLastStat should return the request failure")
+
+	t.Run("the funding used by a pair's positions", func(t *testing.T) {
+		t.Parallel()
+		ex := newRequestCheckExchange(t, http.StatusOK, `[1792129680000,5600850891.1279125]`, "GET /v2/stats1/credits.size.sym:1m:fUSD:tBTCUSD/last ")
+		_, err := ex.GetLastStat(t.Context(), &StatsRequest{Key: StatsKeyCreditsSizeByPair, Symbol: "fUSD", Pair: "tBTCUSD"})
+		assert.NoError(t, err, "GetLastStat should not error for the funding a pair's positions use")
+	})
 }
 
 func TestGetStatsHistory(t *testing.T) {
@@ -591,6 +598,13 @@ func TestGetLastCandle(t *testing.T) {
 	assert.ErrorIs(t, err, common.ErrNoResponse, "GetLastCandle should error for the null Bitfinex sends for an unlisted pair")
 	_, err = newUnavailableServerExchange(t).GetLastCandle(t.Context(), &CandlesRequest{Symbol: "tBTCUSD", Interval: kline.OneDay})
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetLastCandle should return the request failure")
+
+	t.Run("a funding currency's aggregated candle", func(t *testing.T) {
+		t.Parallel()
+		ex := newRequestCheckExchange(t, http.StatusOK, `[1792029600000,0.000133,0.00014,0.0001784,0.0001244,4190168.7710503098]`, "GET /v2/candles/trade:1h:fUSD:a30:p2:p30/last ")
+		_, err := ex.GetLastCandle(t.Context(), &CandlesRequest{Symbol: "fUSD", Interval: kline.OneHour, Aggregation: 30, PeriodStart: 2, PeriodEnd: 30})
+		assert.NoError(t, err, "GetLastCandle should not error for aggregated funding candles")
+	})
 }
 
 func TestGetCandlesHistory(t *testing.T) {

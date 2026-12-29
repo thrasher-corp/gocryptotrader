@@ -996,6 +996,18 @@ func TestWebsocketHandleOrders(t *testing.T) {
 		errFull := fillRelay(t, ex)
 		assert.ErrorIs(t, ex.wsHandleOrders(t.Context(), []byte(`[0,"os",[`+open+`]]`)), errFull, "wsHandleOrders should report orders it cannot relay")
 	})
+	t.Run("a partly filled order on another pair", func(t *testing.T) {
+		t.Parallel()
+		ex, _ := newAccountTestExchange(t)
+		const partial = `[1185815099,null,null,"tBTCUSD",1575287438516,1575287438520,0.5,1.5,"EXCHANGE LIMIT",null,null,null,0,"PARTIALLY FILLED @ 7300.0(1.0)",null,null,7310,7300,0,0,null,null,null,0,0,null,null,null,"API>BFX",null,null,null]`
+		require.NoError(t, ex.wsHandleOrders(t.Context(), []byte(`[0,"os",[`+open+`,`+partial+`]]`)), "wsHandleOrders must not error for a snapshot of two orders")
+		orders := append(slices.Clone(exp), order.Detail{
+			OrderID: "1185815099", Pair: currency.NewBTCUSD(), AssetType: asset.Spot, Side: order.Buy, Type: order.Limit, Status: order.PartiallyFilled,
+			Price: 7310, Amount: 1.5, RemainingAmount: 0.5, ExecutedAmount: 1, AverageExecutedPrice: 7300, Date: time.UnixMilli(1575287438516), LastUpdated: time.UnixMilli(1575287438520),
+		})
+		orders[0].Exchange, orders[1].Exchange = ex.Name, ex.Name
+		assert.Equal(t, []any{orders}, relayedPayloads(ex), "wsHandleOrders should relay each order on its own pair and with its own status")
+	})
 	t.Run("orders around those it cannot read", func(t *testing.T) {
 		t.Parallel()
 		ex, _ := newAccountTestExchange(t)
@@ -1003,6 +1015,9 @@ func TestWebsocketHandleOrders(t *testing.T) {
 		err := ex.wsHandleOrders(t.Context(), []byte(`[0,"os",[`+open+`,`+novel+`,[2,null,null,"tETHUSD",null,null,0,0,"LIMIT"],`+strings.Replace(open, exp[0].OrderID, otherID, 1)+`]]`))
 		assert.ErrorIs(t, err, order.ErrUnrecognisedOrderType, "wsHandleOrders should report an order of an unknown type")
 		assert.ErrorIs(t, err, errOrderSideUnresolved, "wsHandleOrders should report an order without a side too")
+		for _, refused := range []string{"order 1:", "order 2:"} {
+			assert.ErrorContains(t, err, refused, "wsHandleOrders should name each order it cannot read")
+		}
 		orders := slices.Repeat(exp, 2)
 		orders[0].Exchange, orders[1].Exchange, orders[1].OrderID = ex.Name, ex.Name, otherID
 		assert.Equal(t, []any{orders}, relayedPayloads(ex), "wsHandleOrders should relay the orders around those it cannot read")
@@ -1078,6 +1093,18 @@ func TestWebsocketHandleAccountTrade(t *testing.T) {
 			ID: "402088409", Timestamp: time.UnixMilli(1574963975602), Exchange: ex.Name, AssetType: asset.USDTMarginedFutures, CurrencyPair: testDerivativePair, Side: order.Buy,
 			OrderID: "34938060783", TradeID: "402088409", Price: 8000, Amount: 0.1,
 		}}}, relayedPayloads(ex), "wsHandleAccountTrade should relay a derivative trade, and its fill under the trade's asset")
+	})
+	t.Run("a limit order's trade below its price, earning a rebate", func(t *testing.T) {
+		t.Parallel()
+		ex, _ := newAccountTestExchange(t)
+		require.NoError(t, ex.wsHandleAccountTrade(t.Context(), "tu", []byte(`[0,"tu",[402088410,"tETHUST",1574963975602,34938060784,0.1,153.57,"LIMIT",155,1,0.003,"UST",0]]`)), "wsHandleAccountTrade must not error for a trade earning a rebate")
+		assert.Equal(t, []any{&AccountTradeResponse{
+			ID: 402088410, Symbol: "tETHUST", ExecutedAt: executed.ExecutedAt, OrderID: 34938060784, ExecutedAmount: 0.1, ExecutedPrice: 153.57,
+			OrderType: OrderTypeLimit, OrderPrice: 155, Maker: 1, Fee: 0.003, FeeCurrency: currency.UST,
+		}, []fill.Data{{
+			ID: "402088410", Timestamp: time.UnixMilli(1574963975602), Exchange: ex.Name, AssetType: asset.Margin, CurrencyPair: ethUST, Side: order.Buy,
+			OrderID: "34938060784", TradeID: "402088410", Price: 153.57, Amount: 0.1,
+		}}}, relayedPayloads(ex), "wsHandleAccountTrade should relay a trade earning a rebate, and its fill at the price it executed at rather than its order's")
 	})
 	t.Run("a fill it cannot relay", func(t *testing.T) {
 		t.Parallel()
@@ -1371,6 +1398,7 @@ func TestWebsocketStoreWallets(t *testing.T) {
 		{Type: "other", Currency: currency.BTC, Balance: 1},
 		{Type: WalletTypeMargin, Currency: currency.UST, Balance: 2},
 		{Type: WalletTypeFunding, Currency: currency.USD, Balance: 3},
+		{Type: WalletTypeMargin, Currency: testDerivativePair.Quote, Balance: 5, AvailableBalance: &available},
 		{Type: WalletTypeExchange, Currency: currency.ETH, Balance: 4, AvailableBalance: &available},
 	})
 	assert.ErrorIs(t, err, errUnknownWalletType, "wsStoreWallets should report a wallet of an unknown type")
@@ -1379,9 +1407,10 @@ func TestWebsocketStoreWallets(t *testing.T) {
 	}
 	assert.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "wsStoreWallets should report a balance it cannot store")
 	exp := map[asset.Item]map[currency.Code][3]float64{
-		asset.Spot:          {currency.BTC: {1, 0.25, 0.75}, currency.ETH: {4, 0.25, 3.75}},
-		asset.Margin:        {currency.UST: {2, 0, 2}},
-		asset.MarginFunding: {currency.USD: {3, 0, 3}},
+		asset.Spot:                {currency.BTC: {1, 0.25, 0.75}, currency.ETH: {4, 0.25, 3.75}},
+		asset.Margin:              {currency.UST: {2, 0, 2}},
+		asset.MarginFunding:       {currency.USD: {3, 0, 3}},
+		asset.USDTMarginedFutures: {testDerivativePair.Quote: {5, 0.25, 4.75}},
 	}
 	assert.Equal(t, exp, relayedWalletBalances(t, ex), "wsStoreWallets should relay the balances it stored, each under the asset it funds")
 	assertWalletBalances(t, ex, exp)
@@ -1394,6 +1423,14 @@ func TestWebsocketStoreWallets(t *testing.T) {
 		ex, conn := newAccountTestExchange(t)
 		errFull := fillRelay(t, ex)
 		assert.ErrorIs(t, ex.wsStoreWallets(t.Context(), conn, []WalletResponse{bitcoin}), errFull, "wsStoreWallets should report a balance it cannot relay")
+	})
+	t.Run("a balance it cannot relay beside one Bitfinex has yet to calculate", func(t *testing.T) {
+		t.Parallel()
+		ex, conn := newAccountTestExchange(t)
+		errFull := fillRelay(t, ex)
+		err := ex.wsStoreWallets(t.Context(), conn, []WalletResponse{bitcoin, {Type: WalletTypeFunding, Currency: currency.USD, Balance: 820}})
+		assert.ErrorIs(t, err, errFull, "wsStoreWallets should report the balances it cannot relay")
+		assert.Equal(t, []string{`[0,"calc",null,[["wallet_funding_USD"]]]`}, conn.messages(), "wsStoreWallets should still ask Bitfinex to calculate the available balance it has yet to")
 	})
 	t.Run("a wallet of an unknown type beside one it cannot relay", func(t *testing.T) {
 		t.Parallel()

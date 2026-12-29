@@ -598,7 +598,8 @@ func accountBalanceResp(eName string, s accounts.SubAccounts) *gctrpc.GetAccount
 	subAccts := make([]*gctrpc.Account, len(s))
 	for i, sa := range s {
 		subAccts[i] = &gctrpc.Account{
-			Id: sa.ID,
+			Id:    sa.ID,
+			Asset: sa.AssetType.String(),
 		}
 		for curr, bal := range sa.Balances {
 			if bal.Total == 0 && bal.Hold == 0 && bal.Free == 0 && bal.AvailableWithoutBorrow == 0 && bal.Borrowed == 0 {

@@ -2,6 +2,7 @@ package bitfinex
 
 import (
 	"context"
+	"slices"
 	"strconv"
 	"sync"
 	"testing"
@@ -17,6 +18,7 @@ import (
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
+	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
 // mockOrderRequest is the order the mock websocket places and the mock tests place, an EXCHANGE LIMIT buy
@@ -132,6 +134,46 @@ func TestWebsocketPlaceOrder(t *testing.T) {
 	require.NoError(t, err, "WebsocketPlaceOrder must not error for a second order")
 	assert.Greater(t, again.ClientOrderID, placed.ClientOrderID, "each order should get its own client order ID")
 
+	// Serial, as another order is placed after these
+	t.Run("orders placed at once", func(t *testing.T) {
+		before := len(venue.inputs(wsOrderNew))
+		returned := make([]uint64, 8)
+		var wg sync.WaitGroup
+		for i := range returned {
+			wg.Go(func() {
+				own := *req
+				own.Price += float64(i) // which tells the callers' orders apart
+				o, err := ex.WebsocketPlaceOrder(t.Context(), &own)
+				if assert.NoError(t, err, "WebsocketPlaceOrder should not error") && assert.NotNil(t, o, "WebsocketPlaceOrder should return the order placed") {
+					returned[i] = o.ClientOrderID
+				}
+			})
+		}
+		wg.Wait()
+		inputs := venue.inputs(wsOrderNew)[before:]
+		require.Len(t, inputs, len(returned), "WebsocketPlaceOrder must send each order once")
+		for _, input := range inputs {
+			var body struct {
+				ClientOrderID uint64       `json:"cid"`
+				Price         types.Number `json:"price"`
+			}
+			require.NoError(t, json.Unmarshal(input, &body), "each order must decode")
+			caller := slices.Index(returned, body.ClientOrderID)
+			assert.Equal(t, req.Price+float64(caller), body.Price.Float64(), "WebsocketPlaceOrder should return each order to the call that placed it")
+		}
+		slices.Sort(returned)
+		assert.Len(t, slices.Compact(returned), len(inputs), "orders placed at once should not share a client order ID")
+	})
+	// Serial, as another order is placed after it
+	t.Run("every field", func(t *testing.T) {
+		before := len(venue.inputs(wsOrderNew))
+		_, err := ex.WebsocketPlaceOrder(t.Context(), &testFullOrder)
+		require.NoError(t, err, "WebsocketPlaceOrder must not error")
+		inputs := venue.inputs(wsOrderNew)[before:]
+		require.Len(t, inputs, 1, "WebsocketPlaceOrder must send the order once")
+		assert.JSONEq(t, testFullOrderBody, string(inputs[0]), "WebsocketPlaceOrder should send every field of an order")
+	})
+
 	_, err = ex.WebsocketPlaceOrder(t.Context(), &PlaceOrderRequest{Type: OrderTypeLimit, Symbol: "tNOPEUSD", Amount: 1, Price: 1, ClientOrderID: 77})
 	assert.ErrorIs(t, err, errNotificationFailed, "WebsocketPlaceOrder should return a refused order's notification as an error")
 }
@@ -144,19 +186,28 @@ func TestWebsocketUpdateOrder(t *testing.T) { //nolint:tparallel // Other tests 
 	_, err = newUnauthenticatedWebsocketExchange(t).WebsocketUpdateOrder(t.Context(), &UpdateOrderRequest{ID: 1, Price: 1})
 	require.ErrorIs(t, err, errWebsocketNotAuthenticated, "WebsocketUpdateOrder must need an authenticated websocket")
 
-	t.Run("an order updated", func(t *testing.T) {
-		t.Parallel()
-		if !mockTests {
-			t.Skip("The mock's order is not the account's, so Bitfinex would refuse to update it")
-		}
-		ex, venue := newWebsocketTestExchange(t, nil)
-		updated, err := ex.WebsocketUpdateOrder(t.Context(), &UpdateOrderRequest{ID: 1185815100, Amount: 0.0003, Price: 41000})
-		require.NoError(t, err, "WebsocketUpdateOrder must not error")
-		assert.Equal(t, uint64(1185815100), updated.ID, "WebsocketUpdateOrder should return the order updated")
-		require.Equal(t, []string{wsOrderUpdate}, venue.inputTypes(), "WebsocketUpdateOrder must send one update and no other input")
-		inputs := venue.inputs(wsOrderUpdate)
-		assert.JSONEq(t, `{"id":1185815100,"amount":"0.0003","price":"41000"}`, string(inputs[0]), "WebsocketUpdateOrder should send the update's fields")
-	})
+	for _, tc := range []struct {
+		name string
+		req  *UpdateOrderRequest
+		body string
+	}{
+		{name: "an order updated", req: &UpdateOrderRequest{ID: 1185815100, Amount: 0.0003, Price: 41000}, body: `{"id":1185815100,"amount":"0.0003","price":"41000"}`},
+		{name: "every field", req: &testFullUpdate, body: testFullUpdateBody},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if !mockTests {
+				t.Skip("The mock's order is not the account's, so Bitfinex would refuse to update it")
+			}
+			ex, venue := newWebsocketTestExchange(t, nil)
+			updated, err := ex.WebsocketUpdateOrder(t.Context(), tc.req)
+			require.NoError(t, err, "WebsocketUpdateOrder must not error")
+			assert.Equal(t, tc.req.ID, updated.ID, "WebsocketUpdateOrder should return the order updated")
+			require.Equal(t, []string{wsOrderUpdate}, venue.inputTypes(), "WebsocketUpdateOrder must send one update and no other input")
+			inputs := venue.inputs(wsOrderUpdate)
+			assert.JSONEq(t, tc.body, string(inputs[0]), "WebsocketUpdateOrder should send the update's fields")
+		})
+	}
 	t.Run("an order Bitfinex does not know", func(t *testing.T) {
 		t.Parallel()
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
@@ -212,18 +263,27 @@ func TestWebsocketCancelOrders(t *testing.T) { //nolint:tparallel // Other tests
 		t.Parallel()
 		assert.ErrorIs(t, newUnauthenticatedWebsocketExchange(t).WebsocketCancelOrders(t.Context(), &CancelOrdersRequest{IDs: []uint64{1}}), errWebsocketNotAuthenticated, "WebsocketCancelOrders should need an authenticated websocket")
 	})
-	t.Run("orders cancelled", func(t *testing.T) {
-		t.Parallel()
-		if !mockTests {
-			t.Skip("The mock's orders are not the account's, so Bitfinex would refuse to cancel them")
-		}
-		ex, venue := newWebsocketTestExchange(t, nil)
-		ctx := contextInTurn(t, ex.wsCancelTurn, ex.wsOfferTurn)
-		require.NoError(t, ex.WebsocketCancelOrders(ctx, &CancelOrdersRequest{IDs: []uint64{1185815100, 1185815101}}), "WebsocketCancelOrders must not error")
-		require.Equal(t, []string{wsOrderCancelMulti}, venue.inputTypes(), "WebsocketCancelOrders must send one cancellation and no other input")
-		inputs := venue.inputs(wsOrderCancelMulti)
-		assert.JSONEq(t, `{"id":[1185815100,1185815101]}`, string(inputs[0]), "WebsocketCancelOrders should cancel the orders by their IDs")
-	})
+	for _, tc := range []struct {
+		name string
+		req  *CancelOrdersRequest
+		body string
+	}{
+		{name: "orders cancelled", req: &CancelOrdersRequest{IDs: []uint64{1185815100, 1185815101}}, body: `{"id":[1185815100,1185815101]}`},
+		{name: "every field", req: &testFullCancellation, body: testFullCancellationBody},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if !mockTests {
+				t.Skip("The mock's orders are not the account's, so Bitfinex would refuse to cancel them")
+			}
+			ex, venue := newWebsocketTestExchange(t, nil)
+			ctx := contextInTurn(t, ex.wsCancelTurn, ex.wsOfferTurn)
+			require.NoError(t, ex.WebsocketCancelOrders(ctx, tc.req), "WebsocketCancelOrders must not error")
+			require.Equal(t, []string{wsOrderCancelMulti}, venue.inputTypes(), "WebsocketCancelOrders must send one cancellation and no other input")
+			inputs := venue.inputs(wsOrderCancelMulti)
+			assert.JSONEq(t, tc.body, string(inputs[0]), "WebsocketCancelOrders should send the orders to cancel as given")
+		})
+	}
 	// Cancel Orders (multiple) names only the orders it cancels, so a cancellation of orders Bitfinex does not know is
 	// expected to succeed naming none, which is not verified live
 	t.Run("orders Bitfinex does not know", func(t *testing.T) {
@@ -266,6 +326,15 @@ func TestWebsocketSubmitFundingOffer(t *testing.T) {
 	inputs := venue.inputs(wsFundingOfferNew)
 	require.Len(t, inputs, 1, "WebsocketSubmitFundingOffer must send one offer")
 	assert.JSONEq(t, `{"type":"LIMIT","symbol":"fUST","amount":"500","rate":"0.02","period":2}`, string(inputs[0]), "WebsocketSubmitFundingOffer should send the offer's fields")
+
+	t.Run("a hidden offer", func(t *testing.T) {
+		req.Flags = FundingOfferFlagHidden
+		_, err := ex.WebsocketSubmitFundingOffer(t.Context(), req)
+		require.NoError(t, err, "WebsocketSubmitFundingOffer must not error for a hidden offer")
+		inputs := venue.inputs(wsFundingOfferNew)
+		require.Len(t, inputs, 2, "WebsocketSubmitFundingOffer must send the hidden offer once")
+		assert.JSONEq(t, `{"type":"LIMIT","symbol":"fUST","amount":"500","rate":"0.02","period":2,"flags":64}`, string(inputs[1]), "WebsocketSubmitFundingOffer should send the offer's flags")
+	})
 }
 
 func TestWebsocketCancelFundingOffer(t *testing.T) { //nolint:tparallel // Other tests sharing the CPU could push this one past its time limits, so only its cases run in parallel

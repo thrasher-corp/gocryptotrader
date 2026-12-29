@@ -28,6 +28,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/ticker"
+	"github.com/thrasher-corp/gocryptotrader/internal/testing/logtest"
 )
 
 type tickerSyncRecorder struct {
@@ -609,6 +610,33 @@ func TestRegisterWebsocketDataHandlerWithFunctionality(t *testing.T) {
 	if r := <-dataChan; r != "intercepted" {
 		t.Fatal("unexpected value received")
 	}
+}
+
+// TestPrintOrderSummary is not parallel, as it captures the process-wide logger
+func TestPrintOrderSummary(t *testing.T) {
+	logged := logtest.Capture(t)
+	o := &order.Detail{
+		Exchange: "Bitstamp", AssetType: asset.Spot, Pair: btcusdPair, Status: order.PartiallyFilled, Type: order.StopLimit, Side: order.Sell, OrderID: "18", ClientOrderID: "19",
+		Price: 95, TriggerPrice: 90.25, AverageExecutedPrice: 96, Amount: 3, ExecutedAmount: 1, RemainingAmount: 2, TimeInForce: order.GoodTillCancel, ReduceOnly: true,
+	}
+	m := new(WebsocketRoutineManager)
+	(*WebsocketRoutineManager)(nil).printOrderSummary(o, false)
+	m.printOrderSummary(o, false)
+	m.state.Store(readyState)
+	m.printOrderSummary(nil, false)
+	require.Empty(t, logged(), "printOrderSummary must log nothing with no manager, a stopped one or no order")
+
+	m.printOrderSummary(o, false)
+	// A stop, which has no price of its own
+	o.Type, o.Price, o.TriggerPrice = order.Stop, 0, 90.12345678
+	m.printOrderSummary(o, true)
+	summary := func(orderType, prices string) string {
+		return " Bitstamp spot BTCUSD PARTIALLY_FILLED " + orderType + " SELL OrderID:18 ClientOrderID:19 " + prices + " Average Executed Price:96.00000000 Amount:3.00000000 Executed Amount:1.00000000 Remaining Amount:2.00000000 TimeInForce:GTC ReduceOnly:true"
+	}
+	assert.Equal(t, []logtest.Line{
+		{Header: "[DEBUG]", SubLogger: "WEBSOCKET", Message: "New Order:" + summary("STOP LIMIT", "Price:95.00000000 Trigger Price:90.25000000")},
+		{Header: "[DEBUG]", SubLogger: "WEBSOCKET", Message: "Order Change:" + summary("STOP", "Price:0.00000000 Trigger Price:90.12345678")},
+	}, logged(), "printOrderSummary should log a new order and a change to one, with the price it triggers at beside its own")
 }
 
 func TestSetWebsocketDataHandler(t *testing.T) {

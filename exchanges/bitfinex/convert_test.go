@@ -277,12 +277,13 @@ func TestOrderTypeFromExchange(t *testing.T) {
 		OrderTypeLimit: {t: order.Limit},
 		ExchangeOrderTypePrefix + OrderTypeMarket: {t: order.Market},
 		OrderTypeStop: {t: order.Stop},
-		ExchangeOrderTypePrefix + OrderTypeStopLimit:      {t: order.StopLimit},
-		OrderTypeTrailingStop:                             {t: order.TrailingStop},
-		ExchangeOrderTypePrefix + OrderTypeFillOrKill:     {t: order.Limit, timeInForce: order.FillOrKill},
-		OrderTypeImmediateOrCancel:                        {t: order.Limit, timeInForce: order.ImmediateOrCancel},
-		ExchangeOrderTypePrefix + OrderTypeTrailingStop:   {t: order.TrailingStop},
-		ExchangeOrderTypePrefix + OrderTypeLimit + "    ": {t: order.UnknownType},
+		ExchangeOrderTypePrefix + OrderTypeStopLimit:         {t: order.StopLimit},
+		OrderTypeTrailingStop:                                {t: order.TrailingStop},
+		ExchangeOrderTypePrefix + OrderTypeFillOrKill:        {t: order.Limit, timeInForce: order.FillOrKill},
+		OrderTypeImmediateOrCancel:                           {t: order.Limit, timeInForce: order.ImmediateOrCancel},
+		ExchangeOrderTypePrefix + OrderTypeImmediateOrCancel: {t: order.Limit, timeInForce: order.ImmediateOrCancel},
+		ExchangeOrderTypePrefix + OrderTypeTrailingStop:      {t: order.TrailingStop},
+		ExchangeOrderTypePrefix + OrderTypeLimit + "    ":    {t: order.UnknownType},
 	} {
 		t.Run(orderType, func(t *testing.T) {
 			t.Parallel()
@@ -459,8 +460,11 @@ func TestOrderExecutedAmount(t *testing.T) {
 		exp  string
 	}{
 		{name: "active order raised by an update", o: &OrderResponse{Amount: 0.25, OriginalAmount: 0.1, Status: "ACTIVE"}, exp: "0"},
+		{name: "active order lowered by an update", o: &OrderResponse{Amount: 0.4, OriginalAmount: 1, Status: "ACTIVE"}, exp: "0"},
 		{name: "partly filled order lowered by an update", o: &OrderResponse{Amount: -0.4, OriginalAmount: -1, Status: "PARTIALLY FILLED @ 100.0(-0.3)"}, exp: "0.3"},
 		{name: "status cut short", o: &OrderResponse{Amount: 694.14534185, OriginalAmount: 1093.673236, Status: "... 2365.3(53.94146517), PARTIALLY FILLED @ 2365.3(45.58642898)"}, exp: "399.52789415"},
+		{name: "status of a sell cut short", o: &OrderResponse{Amount: -694.14534185, OriginalAmount: -1093.673236, Status: "... 2365.3(-53.94146517), PARTIALLY FILLED @ 2365.3(-45.58642898)"}, exp: "399.52789415"},
+		{name: "status cut short of an order raised by an update", o: &OrderResponse{Amount: 1.8, OriginalAmount: 1, Status: "...LLED @ 100.0(0.2), PARTIALLY FILLED @ 100.0(0.1)"}, exp: "0.3"},
 		{name: "status cut short listing more than the amounts give", o: &OrderResponse{Amount: -0.9, OriginalAmount: -1, Status: "...LLED @ 100.0(-0.2), PARTIALLY FILLED @ 100.0(-0.2)"}, exp: "0.4"},
 		{name: "cancelled order whose status is cut short", o: &OrderResponse{OriginalAmount: 1, Status: "CANCELED was: ...LLED @ 100.0(0.2)"}, exp: "1"},
 	} {
@@ -484,7 +488,7 @@ func TestOrderSideFromAmount(t *testing.T) {
 	assert.ErrorIs(t, err, errOrderSideUnresolved, "a zero amount should have no side")
 }
 
-func TestOrderDetail(t *testing.T) { //nolint:tparallel // the cases share e in order
+func TestOrderDetail(t *testing.T) {
 	t.Parallel()
 	got, err := e.orderDetail(&OrderResponse{
 		ID: 1, ClientOrderID: 2, Symbol: "tBTCUSD", CreatedAt: types.Time(time.UnixMilli(1700000000001)), UpdatedAt: types.Time(time.UnixMilli(1700000000002)),
@@ -500,14 +504,50 @@ func TestOrderDetail(t *testing.T) { //nolint:tparallel // the cases share e in 
 		LastUpdated: time.UnixMilli(1700000000002),
 	}, got, "orderDetail should convert every field, a stop limit's price being its trigger")
 
-	stop, err := e.orderDetail(&OrderResponse{ID: 1, Symbol: "tBTCUSD", Amount: 1, OriginalAmount: 1, Type: OrderTypeStop, Price: 90, Hidden: true})
-	require.NoError(t, err, "orderDetail must not error for a stop order")
-	assert.Equal(t, 90.0, stop.TriggerPrice, "a stop order's price should be its trigger")
-	assert.Zero(t, stop.Price, "a stop order should trade at the market once triggered")
-	assert.True(t, stop.HiddenOrder, "an order Bitfinex reports hidden should be hidden")
-	trailing, err := e.orderDetail(&OrderResponse{ID: 1, Symbol: "tBTCUSD", Amount: -1, OriginalAmount: -1, Type: OrderTypeTrailingStop, Price: 95, TrailingPrice: 5})
-	require.NoError(t, err, "orderDetail must not error for a trailing stop order")
-	assert.Equal(t, [2]float64{95, 0}, [2]float64{trailing.TriggerPrice, trailing.Price}, "a trailing stop order's price should be the stop Bitfinex works out from its distance, its trigger")
+	for _, tc := range []struct {
+		name string
+		o    OrderResponse
+		exp  order.Detail
+	}{
+		{name: "a hidden stop, whose price is its trigger", o: OrderResponse{Amount: 1, OriginalAmount: 1, Type: OrderTypeStop, Price: 90, Hidden: true}, exp: order.Detail{TriggerPrice: 90, HiddenOrder: true}},
+		{name: "a stop limit with decimals in its prices", o: OrderResponse{Amount: 1, OriginalAmount: 1, Type: OrderTypeStopLimit, Price: 0.0621, AuxiliaryLimitPrice: 0.0625}, exp: order.Detail{TriggerPrice: 0.0621, Price: 0.0625}},
+		{name: "a trailing stop, whose price is the stop Bitfinex works out from its distance", o: OrderResponse{Amount: -1, OriginalAmount: -1, Type: OrderTypeTrailingStop, Price: 95, TrailingPrice: 5}, exp: order.Detail{TriggerPrice: 95}},
+		{name: "a market order, with an average and no price", o: OrderResponse{OriginalAmount: 1, Type: OrderTypeMarket, Status: "EXECUTED @ 100.0(1)", AveragePrice: 100}, exp: order.Detail{AverageExecutedPrice: 100}},
+	} {
+		for _, prefix := range []string{"", ExchangeOrderTypePrefix} {
+			t.Run(tc.name+", type "+prefix+tc.o.Type, func(t *testing.T) {
+				t.Parallel()
+				o := tc.o
+				o.ID, o.Symbol, o.Type = 1, "tBTCUSD", prefix+o.Type
+				got, err := e.orderDetail(&o)
+				require.NoError(t, err, "orderDetail must not error")
+				assert.Equal(t, tc.exp, order.Detail{Price: got.Price, TriggerPrice: got.TriggerPrice, AverageExecutedPrice: got.AverageExecutedPrice, HiddenOrder: got.HiddenOrder}, "orderDetail should report the prices the order's type has, and whether it is hidden")
+			})
+		}
+	}
+
+	// Each flag alone, as the first order has all three, the flags GCT reports nothing for, and post only in the meta data
+	// of an order with another flag
+	for _, tc := range []struct {
+		name  string
+		flags uint64
+		meta  string
+		exp   order.Detail
+	}{
+		{name: "hidden", flags: OrderFlagHidden, exp: order.Detail{HiddenOrder: true}},
+		{name: "reduce only", flags: OrderFlagReduceOnly, exp: order.Detail{ReduceOnly: true}},
+		{name: "post only", flags: OrderFlagPostOnly, exp: order.Detail{TimeInForce: order.PostOnly}},
+		{name: "other flags", flags: OrderFlagClose | OrderFlagOneCancelsOther | OrderFlagNoVariableRates},
+		{name: "hidden, with post only in its meta data", flags: OrderFlagHidden, meta: `{"$F7":1}`, exp: order.Detail{HiddenOrder: true, TimeInForce: order.PostOnly}},
+		{name: "hidden, with post only and its leverage in its meta data", flags: OrderFlagHidden, meta: `{"$F7":1,"$F33":10}`, exp: order.Detail{HiddenOrder: true, TimeInForce: order.PostOnly, Leverage: 10}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := e.orderDetail(&OrderResponse{ID: 1, Symbol: "tBTCUSD", Amount: 1, OriginalAmount: 1, Type: OrderTypeLimit, Flags: tc.flags, Meta: json.RawMessage(tc.meta)})
+			require.NoError(t, err, "orderDetail must not error")
+			assert.Equal(t, tc.exp, order.Detail{HiddenOrder: got.HiddenOrder, ReduceOnly: got.ReduceOnly, TimeInForce: got.TimeInForce, Leverage: got.Leverage}, "orderDetail should report no flag but those the order has")
+		})
+	}
 
 	// Bitfinex keeps an order's original amount from before any update, as the documented update reply does: one raised
 	// from 0.1 to 0.25, and one lowered from 1 to 0.4 after executing 0.3, each by an update. The cases share e in order,

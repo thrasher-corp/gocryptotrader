@@ -2064,18 +2064,52 @@ func TestAccountBalanceResp(t *testing.T) {
 		})
 	}
 
-	t.Run("each account keeps its own balances", func(t *testing.T) {
-		t.Parallel()
-		resp := accountBalanceResp("Binance", accounts.SubAccounts{
-			{ID: "first", Balances: accounts.CurrencyBalances{currency.XRP: {Currency: currency.XRP, Total: 7, UpdatedAt: updatedAt}}},
-			{ID: "second", Balances: accounts.CurrencyBalances{currency.XRP: {Currency: currency.XRP, Total: 8, UpdatedAt: updatedAt}}},
+	type account struct {
+		id, asset string
+		totals    []float64
+	}
+	ripple := func(total float64) accounts.CurrencyBalances {
+		return accounts.CurrencyBalances{currency.XRP: {Currency: currency.XRP, Total: total, UpdatedAt: updatedAt}}
+	}
+	for _, tc := range []struct {
+		name  string
+		accts accounts.SubAccounts
+		exp   []account
+	}{
+		{
+			name:  "each account keeps its own balances",
+			accts: accounts.SubAccounts{{ID: "first", Balances: ripple(7)}, {ID: "second", Balances: ripple(8)}},
+			exp:   []account{{id: "first", totals: []float64{7}}, {id: "second", totals: []float64{8}}},
+		},
+		{
+			name: "each account keeps its own asset",
+			accts: accounts.SubAccounts{
+				{ID: "first", AssetType: asset.Spot, Balances: ripple(7)},
+				{ID: "second", AssetType: asset.Margin, Balances: ripple(8)},
+				{AssetType: asset.MarginFunding, Balances: ripple(9)},
+				{AssetType: asset.USDTMarginedFutures},
+			},
+			exp: []account{
+				{id: "first", asset: "spot", totals: []float64{7}},
+				{id: "second", asset: "margin", totals: []float64{8}},
+				{asset: "marginfunding", totals: []float64{9}},
+				{asset: "usdtmarginedfutures"},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var got []account
+			for _, a := range accountBalanceResp("Binance", tc.accts).Accounts {
+				acct := account{id: a.GetId(), asset: a.GetAsset()}
+				for _, c := range a.GetCurrencies() {
+					acct.totals = append(acct.totals, c.GetTotalValue())
+				}
+				got = append(got, acct)
+			}
+			assert.Equal(t, tc.exp, got, "each account should have the ID, asset and balances it holds, and no other's")
 		})
-		require.Len(t, resp.Accounts, 2, "response must hold both accounts")
-		for i, total := range []float64{7, 8} {
-			require.Lenf(t, resp.Accounts[i].Currencies, 1, "account %d must hold one currency", i)
-			assert.Equalf(t, total, resp.Accounts[i].Currencies[0].TotalValue, "account %d total should be its own", i)
-		}
-	})
+	}
 }
 
 func TestGetOrders(t *testing.T) {
@@ -2915,6 +2949,16 @@ func TestGetManagedOrders(t *testing.T) {
 	assert.InDelta(t, 0.25, got.GetFee(), 1e-9, "the managed order should carry its fee")
 	assert.Equal(t, "USDT", got.GetFeeCurrency(), "the managed order should carry its fee currency from the stored order")
 	assert.Equal(t, []float64{99000, 98000}, []float64{got.GetTriggerPrice(), oo.GetOrders()[1].GetTriggerPrice()}, "each managed order should carry its own trigger price")
+
+	t.Run("an order without a trigger price", func(t *testing.T) {
+		untriggered := o
+		untriggered.OrderID, untriggered.TriggerPrice = "3", 0
+		require.NoError(t, om.Add(&untriggered), "Add must not error")
+		oo, err := s.GetManagedOrders(t.Context(), &gctrpc.GetOrdersRequest{Exchange: exchName, AssetType: "spot", Pair: p})
+		require.NoError(t, err, "GetManagedOrders must not error")
+		require.Len(t, oo.GetOrders(), 3, "GetManagedOrders must return every stored order")
+		assert.Equal(t, []float64{99000, 98000, 0}, []float64{oo.GetOrders()[0].GetTriggerPrice(), oo.GetOrders()[1].GetTriggerPrice(), oo.GetOrders()[2].GetTriggerPrice()}, "an order without a trigger price should not be given its price, or another's trigger")
+	})
 }
 
 func TestTickerResponse(t *testing.T) {
@@ -3422,6 +3466,17 @@ func TestGetFuturesPositionsOrders(t *testing.T) {
 		},
 	})
 	assert.ErrorIs(t, err, futures.ErrNotFuturesAsset)
+
+	t.Run("an order without a trigger price", func(t *testing.T) {
+		t.Parallel()
+		s, exch := newUpstreamErrorServer(t, nil)
+		resp, err := s.GetFuturesPositionsOrders(t.Context(), &gctrpc.GetFuturesPositionsOrdersRequest{Exchange: exch.GetName(), Asset: asset.Futures.String(), Pair: &gctrpc.CurrencyPair{Base: "BTC", Quote: "USD"}})
+		require.NoError(t, err, "GetFuturesPositionsOrders must not error")
+		require.Len(t, resp.GetPositions(), 1, "GetFuturesPositionsOrders must return the pair's position")
+		require.Len(t, resp.GetPositions()[0].GetOrders(), 1, "GetFuturesPositionsOrders must return the position's order")
+		got := resp.GetPositions()[0].GetOrders()[0]
+		assert.Equal(t, []float64{1, 0}, []float64{got.GetPrice(), got.GetTriggerPrice()}, "a position order without a trigger price should not be given its price as one")
+	})
 
 	t.Run("sync without an order manager", func(t *testing.T) {
 		t.Parallel()
@@ -6591,6 +6646,12 @@ func TestBuildFuturePosition(t *testing.T) {
 		require.Len(t, response.GetOrders(), 1, "position must include its order")
 		assert.Equal(t, 2.0, response.GetOrders()[0].GetAmount(), "order amount should retain its quantity")
 		assert.Equal(t, 52.0, response.GetOrders()[0].GetCost(), "order cost should retain its separate value")
+	})
+	t.Run("an order without a trigger price", func(t *testing.T) {
+		t.Parallel()
+		response := new(RPCServer).buildFuturePosition(&futures.Position{Orders: []order.Detail{{Price: 70}}}, false, false, true, false)
+		require.Len(t, response.GetOrders(), 1, "position must include its order")
+		assert.Equal(t, []float64{70, 0}, []float64{response.GetOrders()[0].GetPrice(), response.GetOrders()[0].GetTriggerPrice()}, "an order without a trigger price should not be given its price as one")
 	})
 
 	position := &futures.Position{

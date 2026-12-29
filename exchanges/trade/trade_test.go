@@ -201,6 +201,23 @@ func TestAddTradesToBuffer(t *testing.T) {
 			assert.Equal(t, a == asset.MarginFunding, len(emptyBuffer()) == 1, "AddTradesToBuffer should save the trade only if it takes it")
 		})
 	}
+
+	t.Run("good trades beside bad ones", func(t *testing.T) {
+		now, btcusd := time.Now(), currency.NewBTCUSD()
+		err := AddTradesToBuffer(
+			Data{Timestamp: now, Exchange: "test!", CurrencyPair: currency.NewPair(currency.GBP, currency.EMPTYCODE), AssetType: asset.MarginFunding, Amount: 1},
+			Data{Timestamp: now, Exchange: "test!", CurrencyPair: btcusd, AssetType: asset.Spot, Price: 1, Amount: 1},
+			Data{Timestamp: now, Exchange: "test!", CurrencyPair: btcusd, AssetType: asset.Spot, Amount: 1},
+			Data{Timestamp: now, Exchange: "test!", CurrencyPair: btcusd, AssetType: asset.Spot, Price: 1},
+			Data{Timestamp: now, Exchange: "test!", AssetType: asset.Spot, Price: 1, Amount: 1},
+			Data{Timestamp: now, CurrencyPair: btcusd, AssetType: asset.Spot, Price: 1, Amount: 1},
+			Data{Exchange: "test!", CurrencyPair: btcusd, AssetType: asset.Spot, Price: 1, Amount: 1},
+		)
+		assert.ErrorContains(t, err, "received invalid trade data", "AddTradesToBuffer should report the trades that lack a value")
+		saved := emptyBuffer()
+		require.Len(t, saved, 2, "AddTradesToBuffer must save the good trades alone, each checked by its own values")
+		assert.Equal(t, [2]asset.Item{asset.MarginFunding, asset.Spot}, [2]asset.Item{saved[0].AssetType, saved[1].AssetType}, "AddTradesToBuffer should save the good trades in order")
+	})
 }
 
 func TestSQLDataToTrade(t *testing.T) {

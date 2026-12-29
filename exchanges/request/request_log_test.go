@@ -987,13 +987,18 @@ func TestExecuteRequest(t *testing.T) {
 		t.Run("a confidential response in the error for "+tc.name, func(t *testing.T) {
 			r := newRequester(t, tc.status, tc.reply)
 			logged := logtest.Capture(t)
-			item := &Item{Method: http.MethodPost, Path: path, Result: tc.result, HTTPDebugging: true}
+			item := &Item{Method: http.MethodPost, Path: path, Result: tc.result}
 			req, err := http.NewRequestWithContext(t.Context(), item.Method, path, http.NoBody)
 			require.NoError(t, err, "http.NewRequestWithContext must not error")
-			_, err = r.executeRequest(WithConfidentialResponse(t.Context()), item, req, 1, true)
-			require.ErrorIs(t, err, tc.err, "executeRequest must return the error expected")
-			assert.ErrorContains(t, err, tc.marked, "a marked context's error should say what was wrong")
-			assert.NotContains(t, err.Error(), "unnamed", "a marked context's error should not hold the response")
+			for name, on := range map[string]bool{"logged": true, "not logged": false} {
+				t.Run(name, func(t *testing.T) {
+					item.HTTPDebugging = on
+					_, err := r.executeRequest(WithConfidentialResponse(t.Context()), item, req, 1, on)
+					require.ErrorIs(t, err, tc.err, "executeRequest must return the error expected")
+					assert.ErrorContains(t, err, tc.marked, "a marked context's error should say what was wrong")
+					assert.NotContains(t, err.Error(), "unnamed", "a marked context's error should not hold the response")
+				})
+			}
 			for _, l := range logged() {
 				assert.NotContains(t, l.Message, "unnamed", "the logs should not hold a marked context's response")
 			}

@@ -408,6 +408,12 @@ func TestGetPositionsHistory(t *testing.T) {
 		}
 	})
 
+	t.Run("one position", func(t *testing.T) {
+		t.Parallel()
+		_, err := newRequestCheckExchange(t, http.StatusOK, `[]`, `POST /v2/auth/r/positions/hist {"id":142355652}`).GetPositionsHistory(t.Context(), &PositionsHistoryRequest{PositionID: 142355652})
+		assert.NoError(t, err, "GetPositionsHistory should not error")
+	})
+
 	_, err = newUnavailableServerExchange(t).GetPositionsHistory(t.Context(), req)
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetPositionsHistory should return the request failure")
 }
@@ -444,6 +450,12 @@ func TestGetPositionsSnapshot(t *testing.T) {
 				assert.Truef(t, isTradingSymbol(result[i].Symbol), "GetPositionsSnapshot should return snapshot %d's trading pair", i)
 			}
 		}
+	})
+
+	t.Run("one position", func(t *testing.T) {
+		t.Parallel()
+		_, err := newRequestCheckExchange(t, http.StatusOK, `[]`, `POST /v2/auth/r/positions/snap {"id":142661142}`).GetPositionsSnapshot(t.Context(), &PositionsSnapshotRequest{PositionID: 142661142})
+		assert.NoError(t, err, "GetPositionsSnapshot should not error")
 	})
 
 	_, err = newUnavailableServerExchange(t).GetPositionsSnapshot(t.Context(), req)
@@ -483,6 +495,12 @@ func TestGetPositionsAudit(t *testing.T) {
 				assert.Truef(t, isTradingSymbol(result[i].Symbol), "GetPositionsAudit should return entry %d's trading pair", i)
 			}
 		}
+	})
+
+	t.Run("positions by their IDs", func(t *testing.T) {
+		t.Parallel()
+		_, err := newRequestCheckExchange(t, http.StatusOK, `[]`, `POST /v2/auth/r/positions/audit {"id":[142358085]}`).GetPositionsAudit(t.Context(), &PositionsAuditRequest{PositionIDs: []uint64{142358085}})
+		assert.NoError(t, err, "GetPositionsAudit should not error")
 	})
 
 	_, err = newUnavailableServerExchange(t).GetPositionsAudit(t.Context(), req)

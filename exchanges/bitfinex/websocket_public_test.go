@@ -100,17 +100,18 @@ func TestWebsocketHandleChannelEvent(t *testing.T) { //nolint:tparallel // Other
 	assert.Empty(t, relayedPayloads(ex), "wsHandleChannelEvent should relay nothing it refuses or skips")
 
 	frames := mustPublicFixture(t).frames
-	// The cases share ex and its relay in order, and the book one loads is read after them
+	// The cases share ex and its relay in order
 	for _, tc := range []struct {
 		name      string
 		channelID uint64
 		frame     []byte
 		exp       []any
+		bids      orderbook.Levels
 	}{
 		{name: "a ticker", channelID: 1, frame: frames["ticker:tBTCUSD"][0], exp: []any{&ticker.Price{}}},
 		{name: "a trades snapshot", channelID: 2, frame: frames["trades:tBTCUSD"][0], exp: []any{[]trade.Data{}}},
 		{name: "a trade executed", channelID: 2, frame: frames["trades:tBTCUSD"][1], exp: []any{[]trade.Data{}}},
-		{name: "a book snapshot", channelID: 3, frame: []byte(`[3,[[1,100,0.5],[2,101,-0.25]],1792128962861]`)},
+		{name: "a book snapshot", channelID: 3, frame: []byte(`[3,[[1,100,0.5],[2,101,-0.25]],1792128962861]`), bids: orderbook.Levels{{ID: 1, Price: 100, Amount: 0.5}}},
 		{name: "a candle", channelID: 4, frame: []byte(`[4,[1792128960000,82200,82202,82202,82200,0.00170513],1792128968974]`), exp: []any{kline.Item{}}},
 		{name: "a derivative status", channelID: 5, frame: frames["status:deriv:tBTCF0:USTF0"][0], exp: []any{websocket.FundingData{}, &WebsocketDerivativeStatus{}}},
 	} {
@@ -121,11 +122,13 @@ func TestWebsocketHandleChannelEvent(t *testing.T) { //nolint:tparallel // Other
 			for i := range tc.exp {
 				assert.IsTypef(t, tc.exp[i], relayed[i], "wsHandleChannelEvent should relay %s as its channel's data", tc.name)
 			}
+			if tc.bids != nil {
+				book, err := ex.Websocket.Orderbook.GetOrderbook(currency.NewBTCUSD(), asset.Spot)
+				require.NoError(t, err, "GetOrderbook must not error")
+				assert.Equal(t, tc.bids, book.Bids, "wsHandleChannelEvent should load a book's snapshot")
+			}
 		})
 	}
-	book, err := ex.Websocket.Orderbook.GetOrderbook(currency.NewBTCUSD(), asset.Spot)
-	require.NoError(t, err, "GetOrderbook must not error")
-	assert.Equal(t, orderbook.Levels{{ID: 1, Price: 100, Amount: 0.5}}, book.Bids, "wsHandleChannelEvent should load a book's snapshot")
 
 	t.Run("an update its book cannot take", func(t *testing.T) {
 		t.Parallel()
@@ -139,6 +142,53 @@ func TestWebsocketHandleChannelEvent(t *testing.T) { //nolint:tparallel // Other
 		waitForRenewals(t, ex)
 		assert.Equal(t, []string{`{"event":"unsubscribe","chanId":3}`}, scripted.sent, "wsHandleChannelEvent should renew a book's channel over the connection its event came from")
 	})
+
+	for a, p := range map[asset.Item]currency.Pair{asset.USDTMarginedFutures: testDerivativePair, asset.CoinMarginedFutures: testCoinMarginedPair} {
+		t.Run("each channel of a "+a.String()+" pair", func(t *testing.T) {
+			t.Parallel()
+			ex, conn := newChannelTestExchange(t)
+			type market struct {
+				a asset.Item
+				p currency.Pair
+			}
+			var channelID uint64
+			// How many tickers, trades, candle events and statuses each channel's recorded events hold, a status relaying its
+			// funding too. A book's are stored rather than relayed
+			for k, records := range map[string]int{"ticker:tBTCUSD": 2, "trades:tBTCUSD": 9, "candles:trade:1m:tBTCUSD": 4, "book:tBTCUSD:R0": 0, "status:deriv:tBTCF0:USTF0": 4} {
+				channelID++
+				s := fixtureSubscription(t, k)
+				s.Asset, s.Pairs = a, currency.Pairs{p}
+				confirmChannel(t, ex.wsChannels, conn, channelID, s)
+				got := make([]market, 0, records)
+				for _, frame := range frames[k] {
+					require.NoErrorf(t, ex.wsHandleChannelEvent(t.Context(), conn, channelID, frame), "wsHandleChannelEvent must not error for %s", frame)
+					for _, relayed := range relayedPayloads(ex) {
+						switch v := relayed.(type) {
+						case *ticker.Price:
+							got = append(got, market{v.AssetType, v.Pair})
+						case []trade.Data:
+							for i := range v {
+								got = append(got, market{v[i].AssetType, v[i].CurrencyPair})
+							}
+						case kline.Item:
+							got = append(got, market{v.Asset, v.Pair})
+						case websocket.FundingData:
+							got = append(got, market{v.AssetType, v.CurrencyPair})
+						case *WebsocketDerivativeStatus:
+							got = append(got, market{v.AssetType, v.Pair})
+						default:
+							assert.Failf(t, "wsHandleChannelEvent should relay only the channel's data", "%s relayed %T", k, relayed)
+						}
+					}
+				}
+				assert.Equalf(t, slices.Repeat([]market{{a, p}}, records), got, "wsHandleChannelEvent should relay everything %s holds as the pair's, under its own asset", k)
+			}
+			_, err := ticker.GetTicker(ex.Name, p, a)
+			assert.NoError(t, err, "wsHandleChannelEvent should store the pair's ticker under its own asset")
+			_, err = ex.Websocket.Orderbook.GetOrderbook(p, a)
+			assert.NoError(t, err, "wsHandleChannelEvent should load the pair's book under its own asset, and match its checksums")
+		})
+	}
 }
 
 func TestWebsocketHandleSharedChannels(t *testing.T) {
@@ -1452,6 +1502,7 @@ func TestWebsocketHandleChecksum(t *testing.T) { //nolint:tparallel // Other tes
 		{name: "orders both books hold", key: "book:tBTCUSD:R0", snapshot: `[[1,100,1],[2,101,-1]]`, checked: "1:1:2:-1", shared: true},
 		{name: "aggregated levels both books hold", key: "book:tETHUSD:P0", snapshot: `[[100,1,1],[101,1,-1]]`, checked: "100:1:101:-1", shared: true},
 		{name: "a spot book that differs", key: "book:tBTCUSD:R0", snapshot: `[[1,100,1],[2,101,-1]]`, checked: "1:1:2:-1", shared: true, stale: asset.Spot, err: errChecksumMismatch, invalid: []asset.Item{asset.Spot, asset.Margin}},
+		{name: "an aggregated spot book that differs", key: "book:tETHUSD:P0", snapshot: `[[100,1,1],[101,1,-1]]`, checked: "100:1:101:-1", shared: true, stale: asset.Spot, err: errChecksumMismatch, invalid: []asset.Item{asset.Spot, asset.Margin}},
 		{name: "a margin book that differs", key: "book:tBTCUSD:R0", snapshot: `[[1,100,1],[2,101,-1]]`, checked: "1:1:2:-1", shared: true, stale: asset.Margin, err: errChecksumMismatch, invalid: []asset.Item{asset.Spot, asset.Margin}},
 		{name: "a spot book that differs beside a margin book of another channel", key: "book:tBTCUSD:R0", snapshot: `[[1,100,1],[2,101,-1]]`, checked: "1:1:2:-1", stale: asset.Spot, err: errChecksumMismatch, invalid: []asset.Item{asset.Spot}},
 	} {
