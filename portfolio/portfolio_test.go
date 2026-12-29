@@ -566,10 +566,13 @@ func TestGetWhitelistedAddresses(t *testing.T) {
 		})
 	}
 
-	got := b.GetWhitelistedAddresses(currency.XRP, testXRPAddress, "1337")
-	require.Len(t, got, 1, "GetWhitelistedAddresses must return the address")
-	got[0].WhiteListed = false
-	assert.True(t, b.Addresses[3].WhiteListed, "GetWhitelistedAddresses should return a copy")
+	// Serial, so that the table's cases run after it and can show what it changes in b
+	t.Run("the result is a copy", func(t *testing.T) {
+		got := b.GetWhitelistedAddresses(currency.XRP, testXRPAddress, "1337")
+		require.Len(t, got, 1, "GetWhitelistedAddresses must return the address")
+		got[0].WhiteListed = false
+		assert.True(t, b.Addresses[3].WhiteListed, "GetWhitelistedAddresses should return a copy")
+	})
 }
 
 func TestStartPortfolioWatcher(t *testing.T) {

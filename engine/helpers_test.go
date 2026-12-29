@@ -809,9 +809,13 @@ func TestGetExchangeCryptocurrencyDepositAddress(t *testing.T) {
 	require.NoError(t, err, "GetExchangeCryptocurrencyDepositAddress must not error")
 	assert.Equal(t, "fakeaddr", r.Address, "Should return the correct r.Address")
 	e.DepositAddressManager = SetupDepositAddressManager()
-	r, err = e.GetExchangeCryptocurrencyDepositAddress(t.Context(), exchName, "", "", currency.BTC, false)
-	require.NoError(t, err, "GetExchangeCryptocurrencyDepositAddress must not error before the manager has synced")
-	assert.Equal(t, "fakeaddr", r.Address, "GetExchangeCryptocurrencyDepositAddress should ask the exchange before the manager has synced")
+	ctx := t.Context()
+	// Serial, as the manager syncs right after it
+	t.Run("before the manager has synced", func(t *testing.T) {
+		r, err := e.GetExchangeCryptocurrencyDepositAddress(ctx, exchName, "", "", currency.BTC, false)
+		require.NoError(t, err, "GetExchangeCryptocurrencyDepositAddress must not error")
+		assert.Equal(t, "fakeaddr", r.Address, "GetExchangeCryptocurrencyDepositAddress should ask the exchange")
+	})
 	err = e.DepositAddressManager.Sync(e.GetAllExchangeCryptocurrencyDepositAddresses())
 	assert.NoError(t, err, "Sync should not error")
 	_, err = e.GetExchangeCryptocurrencyDepositAddress(t.Context(), "meow", "", "", currency.BTC, false)
@@ -854,8 +858,12 @@ func TestGetExchangeCryptocurrencyDepositAddress(t *testing.T) {
 			assert.Equal(t, tc.chain, r.Chain, "GetExchangeCryptocurrencyDepositAddress should return an address on the chain asked for")
 		})
 	}
-	_, err = e.GetExchangeCryptocurrencyDepositAddress(context.WithValue(t.Context(), accounts.ContextCredentialsFlag, "configured"), exchName, "", "", currency.BTC, false)
-	assert.ErrorIs(t, err, common.ErrTypeAssertFailure, "GetExchangeCryptocurrencyDepositAddress should return the credentials' error")
+
+	// Serial, so that the table's cases run after it and can show what it leaves in e
+	t.Run("credentials of another type", func(t *testing.T) {
+		_, err := e.GetExchangeCryptocurrencyDepositAddress(context.WithValue(ctx, accounts.ContextCredentialsFlag, "configured"), exchName, "", "", currency.BTC, false)
+		assert.ErrorIs(t, err, common.ErrTypeAssertFailure, "GetExchangeCryptocurrencyDepositAddress should return the credentials' error")
+	})
 
 	t.Run("an exchange without an address", func(t *testing.T) {
 		t.Parallel()
@@ -894,8 +902,13 @@ func TestIsConfiguredAccount(t *testing.T) {
 			assert.Equal(t, tc.exp, got, "isConfiguredAccount should tell the configured account from others")
 		})
 	}
-	_, err := isConfiguredAccount(context.WithValue(t.Context(), accounts.ContextCredentialsFlag, "configured"), exch)
-	assert.ErrorIs(t, err, common.ErrTypeAssertFailure, "isConfiguredAccount should return the credentials' error")
+
+	ctx := context.WithValue(t.Context(), accounts.ContextCredentialsFlag, "configured")
+	// Serial, so that the table's cases run after it and can show what it leaves in exch
+	t.Run("credentials of another type", func(t *testing.T) {
+		_, err := isConfiguredAccount(ctx, exch)
+		assert.ErrorIs(t, err, common.ErrTypeAssertFailure, "isConfiguredAccount should return the credentials' error")
+	})
 }
 
 func TestGetAllExchangeCryptocurrencyDepositAddresses(t *testing.T) {

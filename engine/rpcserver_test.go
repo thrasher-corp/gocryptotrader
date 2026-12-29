@@ -6462,10 +6462,16 @@ func TestGetCryptocurrencyDepositAddresses(t *testing.T) {
 	}
 
 	s := &RPCServer{Engine: createDepositEngine(&fakeDepositExchangeOpts{})}
-	_, err := s.GetCryptocurrencyDepositAddresses(t.Context(), r)
-	assert.ErrorIs(t, err, exchange.ErrAuthenticationSupportNotEnabled)
-	_, err = s.GetCryptocurrencyDepositAddresses(t.Context(), &gctrpc.GetCryptocurrencyDepositAddressesRequest{Exchange: "non-existent"})
-	assert.ErrorIs(t, err, ErrExchangeNotFound)
+	ctx := t.Context()
+	// Both are serial, so that the second finds the server as the first left it
+	t.Run("an exchange without authentication", func(t *testing.T) {
+		_, err := s.GetCryptocurrencyDepositAddresses(ctx, r)
+		assert.ErrorIs(t, err, exchange.ErrAuthenticationSupportNotEnabled)
+	})
+	t.Run("an unknown exchange", func(t *testing.T) {
+		_, err := s.GetCryptocurrencyDepositAddresses(ctx, &gctrpc.GetCryptocurrencyDepositAddressesRequest{Exchange: "non-existent"})
+		assert.ErrorIs(t, err, ErrExchangeNotFound)
+	})
 }
 
 func TestGetCryptocurrencyDepositAddress(t *testing.T) {
@@ -6511,11 +6517,17 @@ func TestGetCryptocurrencyDepositAddress(t *testing.T) {
 		})
 	}
 
-	_, err := s.GetCryptocurrencyDepositAddress(t.Context(), &gctrpc.GetCryptocurrencyDepositAddressRequest{Exchange: "non-existent"})
-	assert.ErrorIs(t, err, ErrExchangeNotFound)
-	unauthenticated := &RPCServer{Engine: createDepositEngine(&fakeDepositExchangeOpts{})}
-	_, err = unauthenticated.GetCryptocurrencyDepositAddress(t.Context(), &gctrpc.GetCryptocurrencyDepositAddressRequest{Exchange: exchName})
-	assert.ErrorIs(t, err, exchange.ErrAuthenticationSupportNotEnabled)
+	ctx := t.Context()
+	// Both are serial, so that the table's cases run after them and can show what the first leaves in s
+	t.Run("an unknown exchange", func(t *testing.T) {
+		_, err := s.GetCryptocurrencyDepositAddress(ctx, &gctrpc.GetCryptocurrencyDepositAddressRequest{Exchange: "non-existent"})
+		assert.ErrorIs(t, err, ErrExchangeNotFound)
+	})
+	t.Run("an exchange without authentication", func(t *testing.T) {
+		unauthenticated := &RPCServer{Engine: createDepositEngine(&fakeDepositExchangeOpts{})}
+		_, err := unauthenticated.GetCryptocurrencyDepositAddress(ctx, &gctrpc.GetCryptocurrencyDepositAddressRequest{Exchange: exchName})
+		assert.ErrorIs(t, err, exchange.ErrAuthenticationSupportNotEnabled)
+	})
 }
 
 func TestWithdrawalEventByID(t *testing.T) {
