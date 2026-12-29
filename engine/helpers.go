@@ -189,7 +189,7 @@ func (bot *Engine) SetSubsystem(subSystemName string, enable bool) error {
 					return err
 				}
 			}
-			return bot.DatabaseManager.Start(&bot.ServicesWG)
+			return bot.DatabaseManager.Start(runtimeCtx, &bot.ServicesWG)
 		}
 		return bot.DatabaseManager.Stop()
 	case SyncManagerName:

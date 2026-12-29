@@ -1,6 +1,7 @@
 package trade
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"log"
@@ -167,6 +168,7 @@ func tradeSQLTester(t *testing.T) {
 		t.Fatal(err)
 	}
 	resp, err := GetInRange(
+		t.Context(),
 		testExchanges[0].Name,
 		asset.Spot.String(),
 		currency.BTC.String(),
@@ -181,7 +183,21 @@ func tradeSQLTester(t *testing.T) {
 		t.Fatalf("unique constraints failing, got %v", resp)
 	}
 
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err = GetInRange(
+		cancelled,
+		testExchanges[0].Name,
+		asset.Spot.String(),
+		currency.BTC.String(),
+		currency.USD.String(),
+		firstTime.Add(-time.Hour),
+		firstTime.Add(time.Hour),
+	)
+	require.ErrorIs(t, err, context.Canceled, "GetInRange should give up when the request is cancelled")
+
 	v, err := GetInRange(
+		t.Context(),
 		testExchanges[0].Name,
 		asset.Spot.String(),
 		currency.BTC.String(),
@@ -218,6 +234,7 @@ func tradeSQLTester(t *testing.T) {
 	}
 
 	v, err = GetInRange(
+		t.Context(),
 		testExchanges[0].Name,
 		asset.Spot.String(),
 		currency.BTC.String(),

@@ -144,7 +144,7 @@ func (m *DataHistoryManager) retrieveJobs() ([]*DataHistoryJob, error) {
 // PrepareJobs will validate the config jobs, verify their status with the database
 // and return all valid jobs to be processed
 // m.jobs will be overridden by this function
-func (m *DataHistoryManager) PrepareJobs() ([]*DataHistoryJob, error) {
+func (m *DataHistoryManager) PrepareJobs(ctx context.Context) ([]*DataHistoryJob, error) {
 	if m == nil {
 		return nil, ErrNilSubsystem
 	}
@@ -161,7 +161,7 @@ func (m *DataHistoryManager) PrepareJobs() ([]*DataHistoryJob, error) {
 		}()
 		return nil, fmt.Errorf("error retrieving jobs, has everything been setup? Data history manager will shut down. %w", err)
 	}
-	err = m.compareJobsToData(jobs...)
+	err = m.compareJobsToData(ctx, jobs...)
 	if err != nil {
 		return nil, err
 	}
@@ -300,7 +300,7 @@ func candlesBefore(candles []kline.Candle, end time.Time) []kline.Candle {
 	return slices.DeleteFunc(candles, func(c kline.Candle) bool { return !c.Time.Before(end) })
 }
 
-func (m *DataHistoryManager) compareJobsToData(jobs ...*DataHistoryJob) error {
+func (m *DataHistoryManager) compareJobsToData(ctx context.Context, jobs ...*DataHistoryJob) error {
 	if m == nil {
 		return ErrNilSubsystem
 	}
@@ -319,7 +319,7 @@ func (m *DataHistoryManager) compareJobsToData(jobs ...*DataHistoryJob) error {
 			dataHistoryCandleValidationDataType,
 			dataHistoryCandleValidationSecondarySourceType,
 			dataHistoryConvertTradesDataType:
-			candles, err = m.candleLoader(jobs[i].Exchange, jobs[i].Pair, jobs[i].Asset, jobs[i].Interval, jobs[i].StartDate, jobs[i].EndDate)
+			candles, err = m.candleLoader(ctx, jobs[i].Exchange, jobs[i].Pair, jobs[i].Asset, jobs[i].Interval, jobs[i].StartDate, jobs[i].EndDate)
 			if err != nil && !errors.Is(err, candle.ErrNoCandleDataFound) {
 				return fmt.Errorf("%s could not load candle data: %w", jobs[i].Nickname, err)
 			}
@@ -339,7 +339,7 @@ func (m *DataHistoryManager) compareJobsToData(jobs ...*DataHistoryJob) error {
 				}
 			}
 		case dataHistoryConvertCandlesDataType:
-			candles, err = m.candleLoader(jobs[i].Exchange, jobs[i].Pair, jobs[i].Asset, jobs[i].ConversionInterval, jobs[i].rangeHolder.Start.Time, jobs[i].rangeHolder.End.Time)
+			candles, err = m.candleLoader(ctx, jobs[i].Exchange, jobs[i].Pair, jobs[i].Asset, jobs[i].ConversionInterval, jobs[i].rangeHolder.Start.Time, jobs[i].rangeHolder.End.Time)
 			if err != nil && !errors.Is(err, candle.ErrNoCandleDataFound) {
 				return fmt.Errorf("%s could not load candle data: %w", jobs[i].Nickname, err)
 			}
@@ -388,7 +388,7 @@ func (m *DataHistoryManager) runJobs(ctx context.Context) error {
 	}
 	defer m.processing.Store(false)
 
-	validJobs, err := m.PrepareJobs()
+	validJobs, err := m.PrepareJobs(ctx)
 	if err != nil {
 		return err
 	}
@@ -573,9 +573,9 @@ ranges:
 		case dataHistoryTradeDataType:
 			result, err = m.processTradeData(ctx, job, exch, job.rangeHolder.Ranges[i].Start.Time, job.rangeHolder.Ranges[i].End.Time, int64(i))
 		case dataHistoryConvertTradesDataType:
-			result, err = m.convertTradesToCandles(job, job.rangeHolder.Ranges[i].Start.Time, job.rangeHolder.Ranges[i].End.Time)
+			result, err = m.convertTradesToCandles(ctx, job, job.rangeHolder.Ranges[i].Start.Time, job.rangeHolder.Ranges[i].End.Time)
 		case dataHistoryConvertCandlesDataType:
-			result, err = m.convertCandleData(job, job.rangeHolder.Ranges[i].Start.Time, job.rangeHolder.Ranges[i].End.Time)
+			result, err = m.convertCandleData(ctx, job, job.rangeHolder.Ranges[i].Start.Time, job.rangeHolder.Ranges[i].End.Time)
 		default:
 			return errUnknownDataType
 		}
@@ -927,7 +927,7 @@ func (m *DataHistoryManager) processTradeData(ctx context.Context, job *DataHist
 	return r, nil
 }
 
-func (m *DataHistoryManager) convertTradesToCandles(job *DataHistoryJob, startRange, endRange time.Time) (*DataHistoryJobResult, error) {
+func (m *DataHistoryManager) convertTradesToCandles(ctx context.Context, job *DataHistoryJob, startRange, endRange time.Time) (*DataHistoryJobResult, error) {
 	if !m.IsRunning() {
 		return nil, ErrSubSystemNotStarted
 	}
@@ -946,7 +946,7 @@ func (m *DataHistoryManager) convertTradesToCandles(job *DataHistoryJob, startRa
 		Status:            dataHistoryStatusComplete,
 		Date:              time.Now(),
 	}
-	trades, err := m.tradeLoader(job.Exchange, job.Asset.String(), job.Pair.Base.String(), job.Pair.Quote.String(), startRange, endRange)
+	trades, err := m.tradeLoader(ctx, job.Exchange, job.Asset.String(), job.Pair.Base.String(), job.Pair.Quote.String(), startRange, endRange)
 	if err != nil {
 		r.Result = "could not get trades in range: " + err.Error()
 		r.Status = dataHistoryStatusFailed
@@ -963,7 +963,7 @@ func (m *DataHistoryManager) convertTradesToCandles(job *DataHistoryJob, startRa
 	return r, err
 }
 
-func (m *DataHistoryManager) convertCandleData(job *DataHistoryJob, startRange, endRange time.Time) (*DataHistoryJobResult, error) {
+func (m *DataHistoryManager) convertCandleData(ctx context.Context, job *DataHistoryJob, startRange, endRange time.Time) (*DataHistoryJobResult, error) {
 	if !m.IsRunning() {
 		return nil, ErrSubSystemNotStarted
 	}
@@ -988,7 +988,7 @@ func (m *DataHistoryManager) convertCandleData(job *DataHistoryJob, startRange, 
 		r.Status = dataHistoryStatusFailed
 		return r, nil //nolint:nilerr // error is returned in the job result
 	}
-	candles, err := m.candleLoader(job.Exchange, job.Pair, job.Asset, job.Interval, intervals.Start.Time, intervals.End.Time)
+	candles, err := m.candleLoader(ctx, job.Exchange, job.Pair, job.Asset, job.Interval, intervals.Start.Time, intervals.End.Time)
 	if err != nil {
 		r.Result = "could not get candles in range: " + err.Error()
 		r.Status = dataHistoryStatusFailed
@@ -1023,7 +1023,7 @@ func (m *DataHistoryManager) convertCandleData(job *DataHistoryJob, startRange, 
 		return r, nil
 	}
 	// The batch is judged on what the store holds, as the next preparation will judge it
-	saved, err := m.candleLoader(job.Exchange, job.Pair, job.Asset, job.ConversionInterval, intervals.Start.Time, intervals.End.Time)
+	saved, err := m.candleLoader(ctx, job.Exchange, job.Pair, job.Asset, job.ConversionInterval, intervals.Start.Time, intervals.End.Time)
 	if err != nil && !errors.Is(err, candle.ErrNoCandleDataFound) {
 		return nil, fmt.Errorf("%s could not load saved candles: %w", job.Nickname, err)
 	}
@@ -1078,7 +1078,7 @@ func (m *DataHistoryManager) validateCandles(ctx context.Context, job *DataHisto
 		return r, nil
 	}
 	apiCandles.ValidationJobID = job.ID
-	dbCandles, err := m.candleLoader(job.Exchange, job.Pair, job.Asset, job.Interval, startRange, endRange)
+	dbCandles, err := m.candleLoader(ctx, job.Exchange, job.Pair, job.Asset, job.Interval, startRange, endRange)
 	if err != nil {
 		r.Result = "could not get database candles: " + err.Error()
 		r.Status = dataHistoryStatusFailed
@@ -1625,7 +1625,7 @@ func (m *DataHistoryManager) GetActiveJobs() ([]DataHistoryJob, error) {
 }
 
 // GenerateJobSummary returns a human readable summary of a job's status
-func (m *DataHistoryManager) GenerateJobSummary(nickname string) (*DataHistoryJobSummary, error) {
+func (m *DataHistoryManager) GenerateJobSummary(ctx context.Context, nickname string) (*DataHistoryJobSummary, error) {
 	if m == nil {
 		return nil, ErrNilSubsystem
 	}
@@ -1637,7 +1637,7 @@ func (m *DataHistoryManager) GenerateJobSummary(nickname string) (*DataHistoryJo
 		return nil, fmt.Errorf("job: %v %w", nickname, err)
 	}
 
-	err = m.compareJobsToData(job)
+	err = m.compareJobsToData(ctx, job)
 	if err != nil {
 		return nil, err
 	}

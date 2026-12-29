@@ -811,7 +811,7 @@ func TestStoreInDatabase_OneMonthAlignment(t *testing.T) {
 	_, err = StoreInDatabase(in, false)
 	require.NoError(t, err, "StoreInDatabase must not error for month-based data")
 
-	loaded, err := LoadFromDatabase(testExchanges[0].Name, currency.NewBTCUSDT(), asset.Spot, OneMonth, time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC), time.Date(2024, 3, 1, 0, 0, 0, 0, time.UTC))
+	loaded, err := LoadFromDatabase(t.Context(), testExchanges[0].Name, currency.NewBTCUSDT(), asset.Spot, OneMonth, time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC), time.Date(2024, 3, 1, 0, 0, 0, 0, time.UTC))
 	require.NoError(t, err, "LoadFromDatabase must not error for stored month-based data")
 	require.Len(t, loaded.Candles, 2, "LoadFromDatabase must return the stored month-based candles")
 
@@ -856,7 +856,7 @@ func TestLoadFromDatabase(t *testing.T) {
 			}
 			start := time.Date(2019, 1, 1, 0, 0, 0, 0, time.UTC)
 			end := start.AddDate(1, 0, 0)
-			ret, err := LoadFromDatabase(testExchanges[0].Name, currency.NewBTCUSDT(), asset.Spot, OneDay, start, end)
+			ret, err := LoadFromDatabase(t.Context(), testExchanges[0].Name, currency.NewBTCUSDT(), asset.Spot, OneDay, start, end)
 			require.NoError(t, err)
 			assert.Equal(t, ret.Exchange, testExchanges[0].Name)
 

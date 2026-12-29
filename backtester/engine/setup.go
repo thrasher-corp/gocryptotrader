@@ -47,7 +47,22 @@ import (
 // databaseLoadMu serialises loading data from the database, as every backtest's database manager connects, and
 // later closes, the one global database connection. SetupFromConfig takes it too to set up a task's manager, as that
 // rewrites the global database config whose driver a load's queries read
-var databaseLoadMu sync.Mutex
+var databaseLoadMu = make(chan struct{}, 1)
+
+// lockDatabaseLoad takes databaseLoadMu, giving up when ctx ends
+func lockDatabaseLoad(ctx context.Context) error {
+	select {
+	case databaseLoadMu <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// unlockDatabaseLoad releases databaseLoadMu
+func unlockDatabaseLoad() {
+	<-databaseLoadMu
+}
 
 // newExchangeManager creates each backtest's exchange manager; tests replace it to stand in for live APIs
 var newExchangeManager = engine.NewExchangeManager
@@ -85,9 +100,11 @@ func (bt *BackTest) SetupFromConfig(ctx context.Context, cfg *config.Config, tem
 		return fmt.Errorf("%w %v min interval size of %v", gctkline.ErrInvalidInterval, cfg.DataSettings.Interval, gctkline.FifteenSecond)
 	}
 	if cfg.DataSettings.DatabaseData != nil {
-		databaseLoadMu.Lock()
+		if err = lockDatabaseLoad(ctx); err != nil {
+			return err
+		}
 		bt.databaseManager, err = engine.SetupDatabaseConnectionManager(&cfg.DataSettings.DatabaseData.Config)
-		databaseLoadMu.Unlock()
+		unlockDatabaseLoad()
 		if err != nil {
 			return err
 		}
@@ -805,14 +822,16 @@ func (bt *BackTest) loadData(ctx context.Context, cfg *config.Config, exch gctex
 		if cfg.DataSettings.DatabaseData.Path == "" {
 			cfg.DataSettings.DatabaseData.Path = filepath.Join(gctcommon.GetDefaultDataDir(runtime.GOOS), "database")
 		}
-		databaseLoadMu.Lock()
-		defer databaseLoadMu.Unlock()
+		if err = lockDatabaseLoad(ctx); err != nil {
+			return nil, err
+		}
+		defer unlockDatabaseLoad()
 		gctdatabase.DB.DataPath = cfg.DataSettings.DatabaseData.Path
 		err = gctdatabase.DB.SetConfig(&cfg.DataSettings.DatabaseData.Config)
 		if err != nil {
 			return nil, err
 		}
-		err = bt.databaseManager.Start(&sync.WaitGroup{})
+		err = bt.databaseManager.Start(ctx, &sync.WaitGroup{})
 		if err != nil {
 			return nil, err
 		}
@@ -822,9 +841,9 @@ func (bt *BackTest) loadData(ctx context.Context, cfg *config.Config, exch gctex
 				log.Errorln(common.Setup, stopErr)
 			}
 		}()
-		resp, err = loadDatabaseData(cfg, exch.GetName(), fPair, a, dataType, isUSDTrackingPair)
+		resp, err = loadDatabaseData(ctx, cfg, exch.GetName(), fPair, a, dataType, isUSDTrackingPair)
 		if err != nil {
-			return nil, fmt.Errorf("unable to retrieve data from GoCryptoTrader database. Error: %v. Please ensure the database is setup correctly and has data before use", err)
+			return nil, fmt.Errorf("unable to retrieve data from GoCryptoTrader database. Error: %w. Please ensure the database is setup correctly and has data before use", err)
 		}
 
 		resp.Item.RemoveDuplicates()
@@ -900,7 +919,7 @@ func (bt *BackTest) loadData(ctx context.Context, cfg *config.Config, exch gctex
 	return resp, nil
 }
 
-func loadDatabaseData(cfg *config.Config, name string, fPair currency.Pair, a asset.Item, dataType int64, isUSDTrackingPair bool) (*kline.DataFromKline, error) {
+func loadDatabaseData(ctx context.Context, cfg *config.Config, name string, fPair currency.Pair, a asset.Item, dataType int64, isUSDTrackingPair bool) (*kline.DataFromKline, error) {
 	if cfg == nil || cfg.DataSettings.DatabaseData == nil {
 		return nil, errors.New("nil config data received")
 	}
@@ -909,6 +928,7 @@ func loadDatabaseData(cfg *config.Config, name string, fPair currency.Pair, a as
 	}
 
 	return database.LoadData(
+		ctx,
 		cfg.DataSettings.DatabaseData.StartDate,
 		cfg.DataSettings.DatabaseData.EndDate,
 		cfg.DataSettings.Interval.Duration(),

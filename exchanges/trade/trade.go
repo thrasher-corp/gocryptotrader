@@ -151,14 +151,14 @@ func SaveTradesToDatabase(trades ...Data) error {
 
 // GetTradesInRange calls db function to return trades in range
 // to minimise tradesql package usage
-func GetTradesInRange(exchangeName, assetType, base, quote string, startDate, endDate time.Time) ([]Data, error) {
+func GetTradesInRange(ctx context.Context, exchangeName, assetType, base, quote string, startDate, endDate time.Time) ([]Data, error) {
 	if exchangeName == "" || assetType == "" || base == "" || quote == "" || startDate.IsZero() || endDate.IsZero() {
 		return nil, errors.New("invalid arguments received")
 	}
 	if !database.DB.IsConnected() {
 		return nil, fmt.Errorf("cannot process trades in range %s-%s as %w", startDate, endDate, database.ErrDatabaseNotConnected)
 	}
-	results, err := tradesql.GetInRange(exchangeName, assetType, base, quote, startDate, endDate)
+	results, err := tradesql.GetInRange(ctx, exchangeName, assetType, base, quote, startDate, endDate)
 	if err != nil {
 		return nil, err
 	}

@@ -1,6 +1,7 @@
 package kline
 
 import (
+	"context"
 	"errors"
 	"time"
 	"uuid"
@@ -12,8 +13,8 @@ import (
 )
 
 // LoadFromDatabase returns Item from database seeded data
-func LoadFromDatabase(exch string, pair currency.Pair, a asset.Item, interval Interval, start, end time.Time) (*Item, error) {
-	retCandle, err := candle.Series(exch, pair.Base.String(), pair.Quote.String(), int64(interval.Duration().Seconds()), a.String(), start, end)
+func LoadFromDatabase(ctx context.Context, exch string, pair currency.Pair, a asset.Item, interval Interval, start, end time.Time) (*Item, error) {
+	retCandle, err := candle.Series(ctx, exch, pair.Base.String(), pair.Quote.String(), int64(interval.Duration().Seconds()), a.String(), start, end)
 	if err != nil {
 		return nil, err
 	}

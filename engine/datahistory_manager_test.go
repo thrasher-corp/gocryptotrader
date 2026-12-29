@@ -794,18 +794,18 @@ func TestGetAllJobStatusBetween(t *testing.T) {
 func TestPrepareJobs(t *testing.T) {
 	t.Parallel()
 	m, _ := createDHM(t)
-	jobs, err := m.PrepareJobs()
+	jobs, err := m.PrepareJobs(t.Context())
 	assert.NoError(t, err)
 
 	if len(jobs) != 1 {
 		t.Errorf("expected 1 job, received %v", len(jobs))
 	}
 	m.started.Store(false)
-	_, err = m.PrepareJobs()
+	_, err = m.PrepareJobs(t.Context())
 	assert.ErrorIs(t, err, ErrSubSystemNotStarted)
 
 	m = nil
-	_, err = m.PrepareJobs()
+	_, err = m.PrepareJobs(t.Context())
 	assert.ErrorIs(t, err, ErrNilSubsystem)
 }
 
@@ -1097,19 +1097,19 @@ func TestCompareJobsToData(t *testing.T) {
 		Interval:           kline.OneMin,
 		ConversionInterval: kline.FiveMin,
 	}
-	err := m.compareJobsToData(dhj)
+	err := m.compareJobsToData(t.Context(), dhj)
 	assert.NoError(t, err)
 
 	dhj.DataType = dataHistoryTradeDataType
-	err = m.compareJobsToData(dhj)
+	err = m.compareJobsToData(t.Context(), dhj)
 	assert.NoError(t, err)
 
 	dhj.DataType = 1337
-	err = m.compareJobsToData(dhj)
+	err = m.compareJobsToData(t.Context(), dhj)
 	assert.ErrorIs(t, err, errUnknownDataType)
 
 	dhj.DataType = dataHistoryConvertCandlesDataType
-	err = m.compareJobsToData(dhj)
+	err = m.compareJobsToData(t.Context(), dhj)
 	assert.NoError(t, err)
 
 	t.Run("no existing candle data for primary interval", func(t *testing.T) {
@@ -1118,6 +1118,7 @@ func TestCompareJobsToData(t *testing.T) {
 		calls := 0
 		var gotInterval kline.Interval
 		mgr.candleLoader = func(
+			_ context.Context,
 			exchangeName string,
 			pair currency.Pair,
 			assetType asset.Item,
@@ -1146,7 +1147,7 @@ func TestCompareJobsToData(t *testing.T) {
 			ConversionInterval: kline.FiveMin,
 		}
 		// ErrNoCandleDataFound is recoverable and should mark intervals as missing.
-		err := mgr.compareJobsToData(job)
+		err := mgr.compareJobsToData(t.Context(), job)
 		require.NoError(t, err, "ErrNoCandleDataFound must be non-fatal for primary interval")
 		require.Equal(t, 1, calls)
 		require.Equal(t, kline.OneMin, gotInterval)
@@ -1165,6 +1166,7 @@ func TestCompareJobsToData(t *testing.T) {
 		calls := 0
 		var gotInterval kline.Interval
 		mgr.candleLoader = func(
+			_ context.Context,
 			exchangeName string,
 			pair currency.Pair,
 			assetType asset.Item,
@@ -1193,7 +1195,7 @@ func TestCompareJobsToData(t *testing.T) {
 			DataType:           dataHistoryConvertCandlesDataType,
 			ConversionInterval: kline.FiveMin,
 		}
-		err := mgr.compareJobsToData(job)
+		err := mgr.compareJobsToData(t.Context(), job)
 		require.NoError(t, err, "ErrNoCandleDataFound must be non-fatal for conversion interval")
 		require.Equal(t, 1, calls)
 		require.Equal(t, kline.FiveMin, gotInterval)
@@ -1219,7 +1221,7 @@ func TestCompareJobsToData(t *testing.T) {
 			RequestSizeLimit:   2,
 		}
 		var saved *kline.Item
-		mgr.candleLoader = func(_ string, _ currency.Pair, _ asset.Item, interval kline.Interval, from, until time.Time) (*kline.Item, error) {
+		mgr.candleLoader = func(_ context.Context, _ string, _ currency.Pair, _ asset.Item, interval kline.Interval, from, until time.Time) (*kline.Item, error) {
 			if interval == job.ConversionInterval {
 				return saved, nil
 			}
@@ -1229,11 +1231,11 @@ func TestCompareJobsToData(t *testing.T) {
 			saved = item
 			return uint64(len(item.Candles)), nil
 		}
-		result, err := mgr.convertCandleData(job, start, start.Add(10*time.Minute))
+		result, err := mgr.convertCandleData(t.Context(), job, start, start.Add(10*time.Minute))
 		require.NoError(t, err, "convertCandleData must not error")
 		require.Equal(t, dataHistoryStatusComplete, result.Status, "convertCandleData must complete the first batch")
 		require.Len(t, saved.Candles, 2, "convertCandleData must save two five-minute candles")
-		require.NoError(t, mgr.compareJobsToData(job), "compareJobsToData must prepare the partly converted job")
+		require.NoError(t, mgr.compareJobsToData(t.Context(), job), "compareJobsToData must prepare the partly converted job")
 		require.Len(t, job.rangeHolder.Ranges, 2, "the job must have two batches")
 		for _, interval := range job.rangeHolder.Ranges[0].Intervals {
 			assert.True(t, interval.HasData, "each saved candle should be recognised")
@@ -1258,7 +1260,7 @@ func TestCompareJobsToData(t *testing.T) {
 		}
 		source := generateCandles(10, start.Add(5*time.Minute), kline.OneMin)
 		var saved []kline.Candle
-		mgr.candleLoader = func(_ string, _ currency.Pair, _ asset.Item, interval kline.Interval, from, until time.Time) (*kline.Item, error) {
+		mgr.candleLoader = func(_ context.Context, _ string, _ currency.Pair, _ asset.Item, interval kline.Interval, from, until time.Time) (*kline.Item, error) {
 			if interval == job.ConversionInterval {
 				return loadSavedCandles(saved, interval, from, until)
 			}
@@ -1268,15 +1270,15 @@ func TestCompareJobsToData(t *testing.T) {
 			saved = append(saved, item.Candles...)
 			return uint64(len(item.Candles)), nil
 		}
-		require.NoError(t, mgr.compareJobsToData(job), "compareJobsToData must prepare the new job")
+		require.NoError(t, mgr.compareJobsToData(t.Context(), job), "compareJobsToData must prepare the new job")
 		statuses := make([]dataHistoryStatus, 0, len(job.rangeHolder.Ranges))
 		for _, r := range job.rangeHolder.Ranges {
-			result, err := mgr.convertCandleData(job, r.Start.Time, r.End.Time)
+			result, err := mgr.convertCandleData(t.Context(), job, r.Start.Time, r.End.Time)
 			require.NoError(t, err, "convertCandleData must not error")
 			statuses = append(statuses, result.Status)
 		}
 		require.Equal(t, []dataHistoryStatus{dataHistoryStatusFailed, dataHistoryStatusComplete, dataHistoryStatusComplete}, statuses, "only the batch before the source candles must fail")
-		require.NoError(t, mgr.compareJobsToData(job), "compareJobsToData must prepare a job whose first batch failed")
+		require.NoError(t, mgr.compareJobsToData(t.Context(), job), "compareJobsToData must prepare a job whose first batch failed")
 		var hasData []bool
 		for _, r := range job.rangeHolder.Ranges {
 			for _, interval := range r.Intervals {
@@ -1308,9 +1310,9 @@ func TestCompareJobsToData(t *testing.T) {
 		_, err := store.save(&kline.Item{Interval: kline.FiveMin, Candles: generateCandles(1, start, kline.FiveMin)}, false)
 		require.NoError(t, err, "storing the converted candle of the shorter batch must not error")
 		store.saves = nil
-		mgr.candleLoader = func(exchangeName string, pair currency.Pair, a asset.Item, interval kline.Interval, from, until time.Time) (*kline.Item, error) {
+		mgr.candleLoader = func(_ context.Context, exchangeName string, pair currency.Pair, a asset.Item, interval kline.Interval, from, until time.Time) (*kline.Item, error) {
 			if interval == job.ConversionInterval {
-				return store.load(exchangeName, pair, a, interval, from, until)
+				return store.load(t.Context(), exchangeName, pair, a, interval, from, until)
 			}
 			return loadSavedCandles(source, interval, from, until)
 		}
@@ -1321,7 +1323,7 @@ func TestCompareJobsToData(t *testing.T) {
 			}
 			return store.save(item, overwrite)
 		}
-		require.NoError(t, mgr.compareJobsToData(job), "compareJobsToData must prepare the job")
+		require.NoError(t, mgr.compareJobsToData(t.Context(), job), "compareJobsToData must prepare the job")
 		assert.Empty(t, job.Results, "compareJobsToData should set aside the result of the shorter batch")
 		require.NoError(t, mgr.runDataJob(t.Context(), job, nil), "runDataJob must not error")
 		assert.Equal(t, []int64{start.UnixNano(), start.Add(5 * time.Minute).UnixNano(), start.Add(10 * time.Minute).UnixNano(), start.Add(15 * time.Minute).UnixNano(), start.Add(20 * time.Minute).UnixNano()}, converted, "runDataJob should convert the whole batch")
@@ -1352,7 +1354,7 @@ func TestCompareJobsToData(t *testing.T) {
 					{IntervalStartDate: start, IntervalEndDate: start.Add(tc.resultEnd), Status: tc.resultStatus},
 				}},
 			}
-			require.NoError(t, mgr.compareJobsToData(job), "compareJobsToData must not error")
+			require.NoError(t, mgr.compareJobsToData(t.Context(), job), "compareJobsToData must not error")
 			var hasData []bool
 			for _, r := range job.rangeHolder.Ranges {
 				for _, interval := range r.Intervals {
@@ -1383,7 +1385,7 @@ func TestCompareJobsToData(t *testing.T) {
 					t.Run(name, func(t *testing.T) {
 						t.Parallel()
 						mgr, _ := createDHM(t)
-						mgr.candleLoader = func(_ string, _ currency.Pair, _ asset.Item, interval kline.Interval, from, until time.Time) (*kline.Item, error) {
+						mgr.candleLoader = func(_ context.Context, _ string, _ currency.Pair, _ asset.Item, interval kline.Interval, from, until time.Time) (*kline.Item, error) {
 							return loadSavedCandles(tc.saved, interval, from, until)
 						}
 						job := &DataHistoryJob{
@@ -1398,7 +1400,7 @@ func TestCompareJobsToData(t *testing.T) {
 						if dataType == dataHistoryConvertCandlesDataType {
 							job.Interval = kline.OneMin
 						}
-						require.NoError(t, mgr.compareJobsToData(job), "compareJobsToData must prepare a job whose candle series has a gap")
+						require.NoError(t, mgr.compareJobsToData(t.Context(), job), "compareJobsToData must prepare a job whose candle series has a gap")
 						var hasData []bool
 						for _, r := range job.rangeHolder.Ranges {
 							for _, interval := range r.Intervals {
@@ -1425,10 +1427,10 @@ func TestCompareJobsToData(t *testing.T) {
 			RequestSizeLimit:   1,
 		}
 		saved := generateCandles(3, start, kline.FiveMin)
-		mgr.candleLoader = func(_ string, _ currency.Pair, _ asset.Item, interval kline.Interval, from, until time.Time) (*kline.Item, error) {
+		mgr.candleLoader = func(_ context.Context, _ string, _ currency.Pair, _ asset.Item, interval kline.Interval, from, until time.Time) (*kline.Item, error) {
 			return loadSavedCandles(saved, interval, from, until)
 		}
-		require.NoError(t, mgr.compareJobsToData(job), "compareJobsToData must prepare the job")
+		require.NoError(t, mgr.compareJobsToData(t.Context(), job), "compareJobsToData must prepare the job")
 		require.True(t, job.rangeHolder.Start.Time.Equal(start), "the ranges must start on the conversion interval")
 		var hasData []bool
 		for _, r := range job.rangeHolder.Ranges {
@@ -1448,7 +1450,7 @@ func TestCompareJobsToData(t *testing.T) {
 			mgr, _ := createDHM(t)
 			start := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
 			// BTC/USD has its second hour stored and BTC/USDT its first
-			mgr.candleLoader = func(_ string, pair currency.Pair, _ asset.Item, interval kline.Interval, from, until time.Time) (*kline.Item, error) {
+			mgr.candleLoader = func(_ context.Context, _ string, pair currency.Pair, _ asset.Item, interval kline.Interval, from, until time.Time) (*kline.Item, error) {
 				hour := 1
 				if pair.Equal(currency.NewBTCUSDT()) {
 					hour = 0
@@ -1462,7 +1464,7 @@ func TestCompareJobsToData(t *testing.T) {
 				}
 			}
 			btcusd, btcusdt := newJob(currency.NewBTCUSD()), newJob(currency.NewBTCUSDT())
-			require.NoError(t, mgr.compareJobsToData(btcusd, btcusdt), "compareJobsToData must not error")
+			require.NoError(t, mgr.compareJobsToData(t.Context(), btcusd, btcusdt), "compareJobsToData must not error")
 			assert.Equal(t, [][]bool{{false}, {true}}, rangesHasData(btcusd.rangeHolder), "compareJobsToData should mark the first job's own stored candles")
 			assert.Equal(t, [][]bool{{true}, {false}}, rangesHasData(btcusdt.rangeHolder), "compareJobsToData should mark the second job's own stored candles")
 		})
@@ -1477,7 +1479,7 @@ func TestCompareJobsToData(t *testing.T) {
 				mgr, _ := createDHM(t)
 				start := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
 				// BTC/USDT's stored candles are distinct and BTC/USD's share a start
-				mgr.candleLoader = func(_ string, pair currency.Pair, _ asset.Item, interval kline.Interval, from, until time.Time) (*kline.Item, error) {
+				mgr.candleLoader = func(_ context.Context, _ string, pair currency.Pair, _ asset.Item, interval kline.Interval, from, until time.Time) (*kline.Item, error) {
 					candles := generateCandles(2, start, interval)
 					if pair.Equal(currency.NewBTCUSD()) {
 						candles = slices.Concat(generateCandles(1, start, interval), candles)
@@ -1498,7 +1500,7 @@ func TestCompareJobsToData(t *testing.T) {
 					return job
 				}
 				after := newJob("after", currency.NewBTCUSDT())
-				err := mgr.compareJobsToData(newJob("before", currency.NewBTCUSDT()), newJob("shared start", currency.NewBTCUSD()), after)
+				err := mgr.compareJobsToData(t.Context(), newJob("before", currency.NewBTCUSDT()), newJob("shared start", currency.NewBTCUSD()), after)
 				assert.ErrorIs(t, err, kline.ErrDuplicateCandleTime, "compareJobsToData should return ErrDuplicateCandleTime for stored candles sharing a start time")
 				assert.ErrorContains(t, err, "shared start could not match stored candles to intervals", "compareJobsToData should name the job whose stored candles share a start")
 				assert.Nil(t, after.rangeHolder, "compareJobsToData should stop at the job whose stored candles share a start")
@@ -1515,7 +1517,7 @@ func TestCompareJobsToData(t *testing.T) {
 				mgr, _ := createDHM(t)
 				start := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
 				end := start.Add(2 * time.Hour)
-				mgr.candleLoader = func(_ string, _ currency.Pair, _ asset.Item, interval kline.Interval, from, until time.Time) (*kline.Item, error) {
+				mgr.candleLoader = func(_ context.Context, _ string, _ currency.Pair, _ asset.Item, interval kline.Interval, from, until time.Time) (*kline.Item, error) {
 					return loadSavedCandles(slices.Concat(generateCandles(2, start, interval), generateCandles(1, end, interval), generateCandles(1, end, interval)), interval, from, until)
 				}
 				job := &DataHistoryJob{
@@ -1525,7 +1527,7 @@ func TestCompareJobsToData(t *testing.T) {
 				if dataType == dataHistoryConvertCandlesDataType {
 					job.Interval, job.ConversionInterval = kline.OneMin, kline.OneHour
 				}
-				require.NoError(t, mgr.compareJobsToData(job), "compareJobsToData must not refuse stored candles sharing the start after the job's dates")
+				require.NoError(t, mgr.compareJobsToData(t.Context(), job), "compareJobsToData must not refuse stored candles sharing the start after the job's dates")
 				assert.Equal(t, [][]bool{{true}, {true}}, rangesHasData(job.rangeHolder), "compareJobsToData should mark each interval a stored candle starts")
 			})
 		}
@@ -1536,7 +1538,7 @@ func TestCompareJobsToData(t *testing.T) {
 			start := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
 			end := start.Add(2 * time.Hour)
 			shared := kline.Candle{Time: end.Add(-500 * time.Millisecond), Open: 1, High: 1, Low: 1, Close: 1, Volume: 1}
-			mgr.candleLoader = func(_ string, _ currency.Pair, _ asset.Item, interval kline.Interval, from, until time.Time) (*kline.Item, error) {
+			mgr.candleLoader = func(_ context.Context, _ string, _ currency.Pair, _ asset.Item, interval kline.Interval, from, until time.Time) (*kline.Item, error) {
 				return loadSavedCandles(slices.Concat(generateCandles(2, start, interval), []kline.Candle{shared, shared}), interval, from, until)
 			}
 			job := &DataHistoryJob{
@@ -1546,7 +1548,7 @@ func TestCompareJobsToData(t *testing.T) {
 			if dataType == dataHistoryConvertCandlesDataType {
 				job.Interval, job.ConversionInterval = kline.OneMin, kline.OneHour
 			}
-			err := mgr.compareJobsToData(job)
+			err := mgr.compareJobsToData(t.Context(), job)
 			assert.ErrorIs(t, err, kline.ErrDuplicateCandleTime, "compareJobsToData should return ErrDuplicateCandleTime for stored candles sharing a start before the end of the job's dates")
 			assert.ErrorContains(t, err, "last second could not match stored candles to intervals", "compareJobsToData should name the job whose stored candles share a start")
 		})
@@ -1557,7 +1559,7 @@ func TestCompareJobsToData(t *testing.T) {
 		mgr, _ := createDHM(t)
 		start := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
 		april := time.Date(2025, 4, 1, 0, 0, 0, 0, time.UTC)
-		mgr.candleLoader = func(_ string, _ currency.Pair, _ asset.Item, interval kline.Interval, from, until time.Time) (*kline.Item, error) {
+		mgr.candleLoader = func(_ context.Context, _ string, _ currency.Pair, _ asset.Item, interval kline.Interval, from, until time.Time) (*kline.Item, error) {
 			var candles []kline.Candle
 			for month := start; !month.After(april); month = month.AddDate(0, 1, 0) {
 				candles = append(candles, generateCandles(1, month, interval)...)
@@ -1569,7 +1571,7 @@ func TestCompareJobsToData(t *testing.T) {
 			Nickname: "monthly", Exchange: testExchange, Asset: asset.Spot, Pair: currency.NewBTCUSD(), StartDate: start, EndDate: april.AddDate(0, 0, 9),
 			Interval: kline.OneMonth, DataType: dataHistoryCandleDataType, RequestSizeLimit: 1,
 		}
-		require.NoError(t, mgr.compareJobsToData(job), "compareJobsToData must not refuse stored candles sharing the start after the job's last range")
+		require.NoError(t, mgr.compareJobsToData(t.Context(), job), "compareJobsToData must not refuse stored candles sharing the start after the job's last range")
 		assert.Equal(t, [][]bool{{true}, {true}, {true}}, rangesHasData(job.rangeHolder), "compareJobsToData should mark each monthly interval a stored candle starts")
 	})
 
@@ -1579,7 +1581,7 @@ func TestCompareJobsToData(t *testing.T) {
 			mgr, _ := createDHM(t)
 			start := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
 			// BTC/USD's stored candles share the start of its third hour, after BTC/USDT's job ends
-			mgr.candleLoader = func(_ string, pair currency.Pair, _ asset.Item, interval kline.Interval, from, until time.Time) (*kline.Item, error) {
+			mgr.candleLoader = func(_ context.Context, _ string, pair currency.Pair, _ asset.Item, interval kline.Interval, from, until time.Time) (*kline.Item, error) {
 				candles := generateCandles(3, start, interval)
 				if pair.Equal(currency.NewBTCUSD()) {
 					candles = append(candles, generateCandles(1, start.Add(2*time.Hour), interval)...)
@@ -1596,18 +1598,18 @@ func TestCompareJobsToData(t *testing.T) {
 				}
 				return job
 			}
-			err := mgr.compareJobsToData(newJob("short", currency.NewBTCUSDT(), 1), newJob("long", currency.NewBTCUSD(), 3))
+			err := mgr.compareJobsToData(t.Context(), newJob("short", currency.NewBTCUSDT(), 1), newJob("long", currency.NewBTCUSD(), 3))
 			assert.ErrorIs(t, err, kline.ErrDuplicateCandleTime, "compareJobsToData should return ErrDuplicateCandleTime for stored candles sharing a start within the job's own dates")
 			assert.ErrorContains(t, err, "long could not match stored candles to intervals", "compareJobsToData should name the job whose stored candles share a start")
 		})
 	}
 
 	m.started.Store(false)
-	err = m.compareJobsToData(dhj)
+	err = m.compareJobsToData(t.Context(), dhj)
 	assert.ErrorIs(t, err, ErrSubSystemNotStarted)
 
 	m = nil
-	err = m.compareJobsToData(dhj)
+	err = m.compareJobsToData(t.Context(), dhj)
 	assert.ErrorIs(t, err, ErrNilSubsystem)
 }
 
@@ -1922,7 +1924,7 @@ func TestGenerateJobSummaryTest(t *testing.T) {
 	err := m.UpsertJob(dhj, false)
 	assert.NoError(t, err)
 
-	summary, err := m.GenerateJobSummary("TestGenerateJobSummary")
+	summary, err := m.GenerateJobSummary(t.Context(), "TestGenerateJobSummary")
 	assert.NoError(t, err)
 
 	if len(summary.ResultRanges) == 0 {
@@ -1930,11 +1932,11 @@ func TestGenerateJobSummaryTest(t *testing.T) {
 	}
 
 	m.started.Store(false)
-	_, err = m.GenerateJobSummary("TestGenerateJobSummary")
+	_, err = m.GenerateJobSummary(t.Context(), "TestGenerateJobSummary")
 	assert.ErrorIs(t, err, ErrSubSystemNotStarted)
 
 	m = nil
-	_, err = m.GenerateJobSummary("TestGenerateJobSummary")
+	_, err = m.GenerateJobSummary(t.Context(), "TestGenerateJobSummary")
 	assert.ErrorIs(t, err, ErrNilSubsystem)
 }
 
@@ -2335,7 +2337,7 @@ func TestProcessTradeData(t *testing.T) {
 func TestConvertJobTradesToCandles(t *testing.T) {
 	t.Parallel()
 	m, _ := createDHM(t)
-	_, err := m.convertTradesToCandles(nil, time.Time{}, time.Time{})
+	_, err := m.convertTradesToCandles(t.Context(), nil, time.Time{}, time.Time{})
 	assert.ErrorIs(t, err, errNilJob)
 
 	j := &DataHistoryJob{
@@ -2347,12 +2349,12 @@ func TestConvertJobTradesToCandles(t *testing.T) {
 		EndDate:   time.Now(),
 		Interval:  kline.OneHour,
 	}
-	_, err = m.convertTradesToCandles(j, time.Time{}, time.Time{})
+	_, err = m.convertTradesToCandles(t.Context(), j, time.Time{}, time.Time{})
 	assert.ErrorIs(t, err, common.ErrDateUnset)
 
 	m.tradeLoader = dataHistoryTraderLoader
 	m.candleSaver = dataHistoryCandleSaver
-	r, err := m.convertTradesToCandles(j, j.StartDate, j.EndDate)
+	r, err := m.convertTradesToCandles(t.Context(), j, j.StartDate, j.EndDate)
 	assert.NoError(t, err)
 
 	if r.Status != dataHistoryStatusComplete {
@@ -2364,7 +2366,7 @@ func TestConvertCandleData(t *testing.T) {
 	t.Parallel()
 	m, _ := createDHM(t)
 	m.candleSaver = dataHistoryCandleSaver
-	_, err := m.convertCandleData(nil, time.Time{}, time.Time{})
+	_, err := m.convertCandleData(t.Context(), nil, time.Time{}, time.Time{})
 	assert.ErrorIs(t, err, errNilJob)
 
 	today := time.Now().UTC().Truncate(kline.OneDay.Duration())
@@ -2378,10 +2380,10 @@ func TestConvertCandleData(t *testing.T) {
 		Interval:           kline.OneHour,
 		ConversionInterval: kline.OneDay,
 	}
-	_, err = m.convertCandleData(j, time.Time{}, time.Time{})
+	_, err = m.convertCandleData(t.Context(), j, time.Time{}, time.Time{})
 	assert.ErrorIs(t, err, common.ErrDateUnset)
 
-	r, err := m.convertCandleData(j, j.StartDate, j.EndDate)
+	r, err := m.convertCandleData(t.Context(), j, j.StartDate, j.EndDate)
 	assert.NoError(t, err)
 
 	if r.Status != dataHistoryStatusComplete {
@@ -2397,7 +2399,7 @@ func TestConvertCandleData(t *testing.T) {
 			return 0, nil
 		}
 		job := *j
-		_, err := m.convertCandleData(&job, job.StartDate, job.EndDate)
+		_, err := m.convertCandleData(t.Context(), &job, job.StartDate, job.EndDate)
 		require.NoError(t, err, "convertCandleData must not error")
 		require.NotNil(t, saved, "convertCandleData must save candles")
 		assert.Equal(t, kline.OneDay, saved.Interval, "saved candles should be at the conversion interval")
@@ -2706,7 +2708,7 @@ func TestConvertCandleData(t *testing.T) {
 				require.NoError(t, err, "storing the existing converted candles must not error")
 				store.saves = nil
 			}
-			m.candleLoader = func(exchangeName string, pair currency.Pair, a asset.Item, interval kline.Interval, from, until time.Time) (*kline.Item, error) {
+			m.candleLoader = func(_ context.Context, exchangeName string, pair currency.Pair, a asset.Item, interval kline.Interval, from, until time.Time) (*kline.Item, error) {
 				if interval == kline.OneMin {
 					if tc.stopOnRead {
 						m.started.Store(false)
@@ -2720,7 +2722,7 @@ func TestConvertCandleData(t *testing.T) {
 				if tc.loadFails {
 					return nil, errExpectedTestError
 				}
-				saved, err := store.load(exchangeName, pair, a, interval, from, until)
+				saved, err := store.load(t.Context(), exchangeName, pair, a, interval, from, until)
 				if tc.editSaved != nil && err == nil {
 					saved.Candles = tc.editSaved(saved.Candles, until)
 				}
@@ -2744,7 +2746,7 @@ func TestConvertCandleData(t *testing.T) {
 			if tc.conversion != 0 {
 				job.ConversionInterval = tc.conversion
 			}
-			r, err := m.convertCandleData(&job, start.Add(tc.begin), start.Add(tc.end))
+			r, err := m.convertCandleData(t.Context(), &job, start.Add(tc.begin), start.Add(tc.end))
 			if tc.wantErr != nil {
 				assert.ErrorIs(t, err, tc.wantErr, "convertCandleData should return the error")
 				if tc.wantErrText != "" {
@@ -2810,7 +2812,7 @@ func (s *candleStore) save(item *kline.Item, overwrite bool) (uint64, error) {
 	return uint64(len(item.Candles)), nil
 }
 
-func (s *candleStore) load(_ string, _ currency.Pair, _ asset.Item, interval kline.Interval, from, until time.Time) (*kline.Item, error) {
+func (s *candleStore) load(_ context.Context, _ string, _ currency.Pair, _ asset.Item, interval kline.Interval, from, until time.Time) (*kline.Item, error) {
 	candles := make([]kline.Candle, 0, len(s.candles[interval]))
 	for _, c := range s.candles[interval] {
 		candles = append(candles, c)
@@ -2955,7 +2957,7 @@ func TestRunValidationJob(t *testing.T) {
 		}
 		var validated []time.Time
 		mgr.candleSaver = dataHistoryCandleSaver
-		mgr.candleLoader = func(_ string, _ currency.Pair, _ asset.Item, interval kline.Interval, from, _ time.Time) (*kline.Item, error) {
+		mgr.candleLoader = func(_ context.Context, _ string, _ currency.Pair, _ asset.Item, interval kline.Interval, from, _ time.Time) (*kline.Item, error) {
 			validated = append(validated, from.UTC())
 			return &kline.Item{Interval: interval, Candles: candle(from)}, nil
 		}
@@ -3184,7 +3186,7 @@ func TestRunDataJob(t *testing.T) {
 		for _, hour := range storedHours {
 			stored = append(stored, generateCandles(1, start.Add(time.Duration(hour)*time.Hour), kline.OneHour)...)
 		}
-		m.candleLoader = func(_ string, _ currency.Pair, _ asset.Item, interval kline.Interval, from, until time.Time) (*kline.Item, error) {
+		m.candleLoader = func(_ context.Context, _ string, _ currency.Pair, _ asset.Item, interval kline.Interval, from, until time.Time) (*kline.Item, error) {
 			return loadSavedCandles(stored, interval, from, until)
 		}
 		job := &DataHistoryJob{
@@ -3201,7 +3203,7 @@ func TestRunDataJob(t *testing.T) {
 			MaxRetryAttempts: 3,
 			Results:          map[int64][]DataHistoryJobResult{start.Unix(): results},
 		}
-		require.NoError(t, m.compareJobsToData(job), "compareJobsToData must not error")
+		require.NoError(t, m.compareJobsToData(t.Context(), job), "compareJobsToData must not error")
 		return m, job, &rangeRequestExchange{err: fetchErr}
 	}
 	start := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -3286,7 +3288,7 @@ func TestRunDataJob(t *testing.T) {
 			MaxRetryAttempts:   3,
 		}
 		require.NoError(t, m.validateJob(job), "validateJob must not error")
-		require.NoError(t, m.compareJobsToData(job), "compareJobsToData must not error")
+		require.NoError(t, m.compareJobsToData(t.Context(), job), "compareJobsToData must not error")
 		require.NoError(t, m.runDataJob(t.Context(), job, nil), "runDataJob must not error")
 		assert.Equal(t, dataHistoryStatusComplete, job.Status, "runDataJob should complete a conversion of every whole conversion interval within the job's dates")
 		converted := make([]int64, 0, len(store.candles[kline.FiveMin]))
@@ -3319,7 +3321,7 @@ func TestRunDataJob(t *testing.T) {
 		}
 		var cycles int
 		for ; cycles < 6 && job.Status == dataHistoryStatusActive; cycles++ {
-			require.NoError(t, m.compareJobsToData(job), "compareJobsToData must not error")
+			require.NoError(t, m.compareJobsToData(t.Context(), job), "compareJobsToData must not error")
 			require.NoError(t, m.runDataJob(t.Context(), job, nil), "runDataJob must not error")
 		}
 		assert.Equal(t, 3, cycles, "runDataJob should convert one batch a cycle")
@@ -3781,7 +3783,7 @@ func (d dataHistoryJobResultService) GetJobResultsBetween(_ string, _, _ time.Ti
 	return nil, nil
 }
 
-func dataHistoryTraderLoader(exch, a, base, quote string, start, _ time.Time) ([]trade.Data, error) {
+func dataHistoryTraderLoader(_ context.Context, exch, a, base, quote string, start, _ time.Time) ([]trade.Data, error) {
 	cp, err := currency.NewPairFromStrings(base, quote)
 	if err != nil {
 		return nil, err
@@ -3803,7 +3805,7 @@ func dataHistoryTraderLoader(exch, a, base, quote string, start, _ time.Time) ([
 	}, nil
 }
 
-func dataHistoryCandleLoader(exch string, cp currency.Pair, a asset.Item, interval kline.Interval, start, end time.Time) (*kline.Item, error) {
+func dataHistoryCandleLoader(_ context.Context, exch string, cp currency.Pair, a asset.Item, interval kline.Interval, start, end time.Time) (*kline.Item, error) {
 	start = start.Truncate(interval.Duration())
 	end = end.Truncate(interval.Duration())
 	intervals := end.Sub(start) / interval.Duration()

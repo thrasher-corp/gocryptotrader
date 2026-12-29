@@ -74,7 +74,7 @@ func TestSetPostgresConnection(t *testing.T) {
 	con, err := sql.Open("sqlite3", databaseFullLocation)
 	assert.NoError(t, err)
 
-	err = inst.SetPostgresConnection(con)
+	err = inst.SetPostgresConnection(t.Context(), con)
 	assert.NoError(t, err)
 
 	err = con.Close()
@@ -204,7 +204,7 @@ func TestConnectionReplacement(t *testing.T) {
 	t.Parallel()
 	for name, set := range map[string]func(*Instance, *sql.DB) error{
 		"sqlite":   (*Instance).SetSQLiteConnection,
-		"postgres": (*Instance).SetPostgresConnection,
+		"postgres": func(i *Instance, con *sql.DB) error { return i.SetPostgresConnection(t.Context(), con) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

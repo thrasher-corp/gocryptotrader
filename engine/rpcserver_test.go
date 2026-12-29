@@ -528,7 +528,7 @@ func RPCTestSetup(t *testing.T) *Engine {
 	dbm.dbConn.DataPath = t.TempDir()
 	engerino.DatabaseManager = dbm
 	var wg sync.WaitGroup
-	err = dbm.Start(&wg)
+	err = dbm.Start(t.Context(), &wg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -584,7 +584,7 @@ func RPCTestSetup(t *testing.T) *Engine {
 	if err != nil {
 		log.Fatal(err)
 	}
-	err = engerino.DatabaseManager.Start(&engerino.ServicesWG)
+	err = engerino.DatabaseManager.Start(t.Context(), &engerino.ServicesWG)
 	if err != nil {
 		log.Fatal(err)
 	}

@@ -665,25 +665,45 @@ func TestLoadDataDatabaseConcurrently(t *testing.T) {
 	}
 }
 
+func TestLoadDataDatabaseCancelledContext(t *testing.T) {
+	require.NoError(t, lockDatabaseLoad(t.Context()), "lockDatabaseLoad must not error")
+	defer unlockDatabaseLoad()
+
+	em := newExchangeManager()
+	exch, err := em.NewExchangeByName(testExchange)
+	require.NoError(t, err, "NewExchangeByName must not error")
+	exch.SetDefaults()
+
+	start := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	cfg := &config.Config{
+		DataSettings: config.DataSettings{
+			DataType: common.CandleStr,
+			Interval: gctkline.OneHour,
+			DatabaseData: &config.DatabaseData{
+				Config:    database.Config{Enabled: true, Driver: database.DBSQLite3, Database: "cancelled.db"},
+				StartDate: start,
+				EndDate:   start.Add(time.Hour),
+				Path:      t.TempDir(),
+			},
+		},
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	bt := &BackTest{Reports: &report.Data{}, shutdown: make(chan struct{})}
+	_, err = bt.loadData(ctx, cfg, exch, currency.NewBTCUSDT(), asset.Spot, false)
+	assert.ErrorIs(t, err, context.Canceled, "loadData should give up waiting for another task's load when the request is cancelled")
+}
+
 // seedCandleDatabase migrates the SQLite database cfg names in dataPath and stores one hourly candle at start
 func seedCandleDatabase(t *testing.T, dataPath string, cfg *database.Config, pair currency.Pair, start time.Time) {
 	t.Helper()
-	locked := make(chan struct{})
-	go func() {
-		databaseLoadMu.Lock()
-		close(locked)
-	}()
-	select {
-	case <-locked:
-	case <-time.After(time.Minute):
-		require.FailNow(t, "seedCandleDatabase must take the database load mutex within a minute")
-	}
-	defer databaseLoadMu.Unlock()
+	require.NoError(t, lockDatabaseLoad(t.Context()), "lockDatabaseLoad must not error")
+	defer unlockDatabaseLoad()
 	database.DB.DataPath = dataPath
 	require.NoError(t, database.DB.SetConfig(cfg), "SetConfig must not error")
 	m, err := engine.SetupDatabaseConnectionManager(cfg)
 	require.NoError(t, err, "SetupDatabaseConnectionManager must not error")
-	require.NoError(t, m.Start(&sync.WaitGroup{}), "Start must not error")
+	require.NoError(t, m.Start(t.Context(), &sync.WaitGroup{}), "Start must not error")
 	defer func() { assert.NoError(t, m.Stop(), "Stop should not error") }()
 	err = goose.Run("up", database.DB.SQL, repository.GetSQLDialect(), filepath.Join("..", "..", "database", "migrations"), "")
 	require.NoError(t, err, "goose.Run must not error")

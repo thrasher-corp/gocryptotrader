@@ -34,7 +34,7 @@ func TestConnectClosesConnectionWhenPingFails(t *testing.T) {
 	require.NoError(t, control.Close(), "Close must not error")
 	require.Eventually(t, func() bool { return connectionOpeners() == 0 }, 5*time.Second, 10*time.Millisecond, "a closed pool must stop its connection opener")
 
-	_, err = Connect(&database.Config{
+	_, err = Connect(t.Context(), &database.Config{
 		Enabled:  true,
 		Driver:   database.DBPostgreSQL,
 		Host:     "127.0.0.1",
@@ -43,4 +43,43 @@ func TestConnectClosesConnectionWhenPingFails(t *testing.T) {
 	})
 	require.Error(t, err, "Connect must error when the server refuses connections")
 	assert.Eventually(t, func() bool { return connectionOpeners() == 0 }, 5*time.Second, 10*time.Millisecond, "Connect should close the connection it could not ping")
+}
+
+func TestConnectStalledHandshakeTimesOut(t *testing.T) {
+	var lc net.ListenConfig
+	listener, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
+	require.NoError(t, err, "Listen must not error")
+	addrPort, err := netip.ParseAddrPort(listener.Addr().String())
+	require.NoError(t, err, "ParseAddrPort must not error")
+	accepted := make(chan net.Conn, 1)
+	go func() {
+		conn, err := listener.Accept()
+		if err == nil {
+			accepted <- conn
+		}
+	}()
+	t.Cleanup(func() {
+		select {
+		case conn := <-accepted:
+			_ = conn.Close()
+		default:
+		}
+		_ = listener.Close()
+	})
+
+	timeout := connectTimeout
+	connectTimeout = time.Second
+	t.Cleanup(func() { connectTimeout = timeout })
+
+	start := time.Now()
+	_, err = Connect(t.Context(), &database.Config{
+		Enabled:  true,
+		Driver:   database.DBPostgreSQL,
+		Host:     "127.0.0.1",
+		Port:     uint32(addrPort.Port()),
+		Database: "gct",
+	})
+	require.Error(t, err, "Connect must not wait for a server that never answers")
+	assert.ErrorContains(t, err, "i/o timeout", "Connect should time out the stalled handshake")
+	assert.Less(t, time.Since(start), 10*time.Second, "Connect should return once the handshake timeout passes")
 }
