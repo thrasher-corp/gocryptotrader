@@ -1225,12 +1225,18 @@ func TestEnabledContains(t *testing.T) {
 		})
 	}
 
-	t.Run("one list at two lengths", func(t *testing.T) {
+	t.Run("lists with the same first pair", func(t *testing.T) {
 		t.Parallel()
-		p := new(PairsManager)
-		enabled := slices.Concat(pairs, Pairs{NewBTCUSD()})
-		for _, n := range []int{len(enabled), len(pairs), len(enabled)} {
-			assert.Equalf(t, n == len(enabled), p.enabledContains(asset.Spot, enabled[:n], NewBTCUSD()), "enabledContains should find a pair only while it is enabled, with %d pairs", n)
+		p := new(PairsManager) // Shared by the lists, as an index kept for one must not answer for the next
+		longer := slices.Concat(pairs, Pairs{NewBTCUSD()})
+		shorter := longer[:len(pairs)]
+		changed := slices.Clone(shorter)
+		changed[5] = NewBTCUSDT()
+		checks := Pairs{NewBTCUSDT(), NewBTCUSD()}
+		for _, enabled := range []Pairs{changed, longer, shorter, longer, shorter, changed, shorter, changed[:enabledLinearMax]} {
+			for _, pair := range slices.Concat(checks, checks.Format(PairFormat{Delimiter: DashDelimiter})) {
+				assert.Equalf(t, enabled.Contains(pair, true), p.enabledContains(asset.Spot, enabled, pair), "enabledContains should report whether %s is one of %d enabled pairs", pair, len(enabled))
+			}
 		}
 	})
 }
