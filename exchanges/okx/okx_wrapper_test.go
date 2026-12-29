@@ -1614,6 +1614,9 @@ func newMockWebsocketExchange(t *testing.T, rest http.HandlerFunc, wsReply func(
 			if err := json.Unmarshal(msg, &req); err != nil {
 				return err
 			}
+			if req.Operation == operationLogin {
+				return c.WriteMessage(gws.TextMessage, []byte(`{"event":"login","code":"0","msg":""}`))
+			}
 			code, data := wsReply(req.Operation, req.Arguments)
 			reply, err := json.Marshal(map[string]any{"id": req.ID, "op": req.Operation, "code": code, "msg": "", "data": data})
 			if err != nil {
@@ -1627,7 +1630,9 @@ func newMockWebsocketExchange(t *testing.T, rest http.HandlerFunc, wsReply func(
 	for k := range e.API.Endpoints.GetURLMap() {
 		require.NoErrorf(t, e.API.Endpoints.SetRunningURL(k, mockURL+"/"), "SetRunningURL must not error for %s", k)
 	}
+	e.SetCredentials(&accounts.Credentials{Key: "mock-key", Secret: "mock-secret", ClientID: "mock-passphrase"})
 	e.Websocket.SetAuthenticatedWebsocketSupport(true)
+	require.NoError(t, e.Websocket.FlushChannels(t.Context()), "the fixture must complete deferred mock logins")
 	require.True(t, e.Websocket.CanUseAuthenticatedWebsocketForWrapper(), "the mock websocket must be available to the wrapper")
 	e.instrumentIDCodeMap = map[string]uint64{mainPair.String(): 12345}
 	require.NoError(t, e.DisableRateLimiter(), "DisableRateLimiter must not error")
@@ -2141,6 +2146,9 @@ func TestSpreadOrdersUseRESTWithAuthenticatedWebsocket(t *testing.T) {
 				if err := json.Unmarshal(msg, &req); err != nil {
 					return err
 				}
+				if req.Operation == operationLogin {
+					return c.WriteMessage(gws.TextMessage, []byte(`{"event":"login","code":"0","msg":""}`))
+				}
 				mu.Lock()
 				wsOps = append(wsOps, req.Operation)
 				mu.Unlock()
@@ -2182,7 +2190,9 @@ func TestSpreadOrdersUseRESTWithAuthenticatedWebsocket(t *testing.T) {
 	// A connected websocket with authenticated endpoints available is what the
 	// broken code branches on before sending spread operations to the private
 	// connection.
+	e.SetCredentials(&accounts.Credentials{Key: "mock-key", Secret: "mock-secret", ClientID: "mock-passphrase"})
 	e.Websocket.SetAuthenticatedWebsocketSupport(true)
+	require.NoError(t, e.Websocket.FlushChannels(t.Context()), "the fixture must complete deferred mock logins")
 	require.True(t, e.Websocket.CanUseAuthenticatedWebsocketForWrapper(), "the mock websocket must report availability for the wrapper")
 
 	sub, err := e.SubmitOrder(t.Context(), &order.Submit{
