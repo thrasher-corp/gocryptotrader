@@ -614,12 +614,11 @@ func (bot *Engine) GetExchangeCryptocurrencyDepositAddress(ctx context.Context, 
 
 // isConfiguredAccount reports whether a call acts for the account that the exchange is configured with
 func isConfiguredAccount(ctx context.Context, exch exchange.IBotExchange) (bool, error) {
-	b := exch.GetBase()
-	creds, err := b.GetCredentials(ctx)
+	creds, err := exch.GetCredentials(ctx)
 	if err != nil {
 		return false, err
 	}
-	return creds.Equal(b.GetDefaultCredentials()), nil
+	return creds.Equal(exch.GetDefaultCredentials()), nil
 }
 
 // GetAllExchangeCryptocurrencyDepositAddresses obtains an exchanges deposit cryptocurrency list

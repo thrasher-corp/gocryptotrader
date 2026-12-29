@@ -662,7 +662,8 @@ type fakeDepositExchangeOpts struct {
 type fakeDepositExchange struct {
 	exchange.IBotExchange
 	*fakeDepositExchangeOpts
-	base *exchange.Base
+	base     *exchange.Base
+	returned *exchange.Base // what GetBase returns in place of base, as a custom exchange can answer for its credentials itself
 }
 
 func newFakeDepositExchange(opts *fakeDepositExchangeOpts) fakeDepositExchange {
@@ -683,7 +684,15 @@ func (f fakeDepositExchange) GetName() string {
 }
 
 func (f fakeDepositExchange) GetBase() *exchange.Base {
-	return f.base
+	return cmp.Or(f.returned, f.base)
+}
+
+func (f fakeDepositExchange) GetCredentials(ctx context.Context) (*accounts.Credentials, error) {
+	return f.base.GetCredentials(ctx)
+}
+
+func (f fakeDepositExchange) GetDefaultCredentials() *accounts.Credentials {
+	return f.base.GetDefaultCredentials()
 }
 
 func (f fakeDepositExchange) IsRESTAuthenticationSupported() bool {
@@ -878,6 +887,8 @@ func TestIsConfiguredAccount(t *testing.T) {
 	configured := accounts.Credentials{Key: "configured", ClientID: "client", SubAccount: "sub"}
 	exch := newFakeDepositExchange(&fakeDepositExchangeOpts{})
 	exch.base.SetCredentials(&configured)
+	otherBase := new(exchange.Base)
+	otherBase.SetCredentials(&accounts.Credentials{Key: "configured", ClientID: "client", SubAccount: "other"})
 	for _, tc := range []struct {
 		name       string
 		creds      *accounts.Credentials
@@ -895,12 +906,18 @@ func TestIsConfiguredAccount(t *testing.T) {
 		{name: "the configured key without its sub-account", creds: &accounts.Credentials{Key: "configured", ClientID: "client"}},
 		{name: "another sub-account", subAccount: "other"},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			got, err := isConfiguredAccount(accountContext(t.Context(), tc.creds, tc.subAccount), exch)
-			require.NoError(t, err, "isConfiguredAccount must not error")
-			assert.Equal(t, tc.exp, got, "isConfiguredAccount should tell the configured account from others")
-		})
+		for suffix, exch := range map[string]fakeDepositExchange{
+			"":                                exch,
+			", a Base without credentials":    {base: exch.base, returned: new(exchange.Base)},
+			", a Base with other credentials": {base: exch.base, returned: otherBase},
+		} {
+			t.Run(tc.name+suffix, func(t *testing.T) {
+				t.Parallel()
+				got, err := isConfiguredAccount(accountContext(t.Context(), tc.creds, tc.subAccount), exch)
+				require.NoError(t, err, "isConfiguredAccount must not error")
+				assert.Equal(t, tc.exp, got, "isConfiguredAccount should tell the configured account from others")
+			})
+		}
 	}
 
 	ctx := context.WithValue(t.Context(), accounts.ContextCredentialsFlag, "configured")
