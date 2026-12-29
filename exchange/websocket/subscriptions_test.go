@@ -1076,6 +1076,95 @@ func TestFlushChannels(t *testing.T) {
 			assert.Same(t, public, current, "refresh should preserve the public socket")
 		})
 	}
+	t.Run("re-enabling authentication on an existing mixed socket", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name             string
+			monitor, refused bool
+		}{
+			{name: "refresh succeeds"},
+			{name: "refresh fails then monitor recovers", refused: true},
+			{name: "monitor succeeds without refresh", monitor: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				m := newHandDrivenRecoveryManager(t)
+				m.SetAuthenticatedWebsocketSupport(false)
+				url, dialer, _ := newConnectionCountingServer(t)
+				refused := tc.refused
+				logins := 0
+				require.NoError(t, m.SetupNewConnection(&ConnectionSetup{
+					URL:           url,
+					MessageFilter: "mixed",
+					Connector:     func(ctx context.Context, conn Connection) error { return conn.Dial(ctx, dialer, nil, nil) },
+					Authenticate: func(context.Context, Connection) error {
+						logins++
+						assert.True(t, m.CanAttemptAuthentication(), "login should have configured permission")
+						assert.False(t, m.CanUseAuthenticatedEndpoints(), "requests should wait until login succeeds")
+						if refused {
+							return errDastardlyReason
+						}
+						return nil
+					},
+					GenerateSubscriptions: func(context.Context) (subscription.List, error) {
+						subs := subscription.List{{Channel: "ticker"}}
+						if m.CanGenerateAuthenticatedSubscriptions() {
+							subs = append(subs, &subscription.Subscription{Channel: "orders", Authenticated: true})
+						}
+						return subs, nil
+					},
+					Subscriber: func(_ context.Context, conn Connection, subs subscription.List) error {
+						for _, sub := range subs {
+							if sub.Authenticated {
+								assert.Positive(t, logins, "private subscription should follow login")
+								assert.False(t, refused, "private subscription should never follow refused login")
+							}
+						}
+						return m.AddSuccessfulSubscriptions(conn, subs...)
+					},
+					Unsubscriber: func(_ context.Context, conn Connection, subs subscription.List) error {
+						return m.RemoveSubscriptions(conn, subs...)
+					},
+					Handler: func(context.Context, Connection, []byte) error { return nil },
+				}), "mixed setup must register")
+				require.NoError(t, m.Connect(t.Context()), "public-only use must connect")
+				require.NoError(t, m.retryAuthentication(t.Context()), "disabled monitor must not attempt login")
+				assert.Zero(t, logins, "disabled support should skip login")
+				socket, err := m.GetConnection("mixed")
+				require.NoError(t, err, "mixed socket must exist")
+				m.SetAuthenticatedWebsocketSupport(true)
+				assert.False(t, m.CanUseAuthenticatedEndpoints(), "re-enabling should not advertise readiness before login")
+				if tc.monitor {
+					err = m.retryAuthentication(t.Context())
+				} else {
+					err = m.FlushChannels(t.Context())
+				}
+				if tc.refused {
+					require.ErrorIs(t, err, errDastardlyReason, "refresh must report refused login")
+					assert.False(t, m.CanUseAuthenticatedEndpoints(), "failed login should keep requests gated")
+					assert.Nil(t, socket.Subscriptions().Get(&subscription.Subscription{Channel: "orders", Authenticated: true}), "private subscription should not be sent")
+					refused = false
+					require.NoError(t, m.retryAuthentication(t.Context()), "monitor must recover refused login")
+					assert.Equal(t, 2, logins, "one refused and one successful login should run")
+				} else {
+					require.NoError(t, err, "re-enabled login must succeed")
+					assert.Equal(t, 1, logins, "existing socket should log in once")
+				}
+				assert.True(t, m.CanUseAuthenticatedEndpoints(), "successful login should grant readiness")
+				assert.NotNil(t, socket.Subscriptions().Get(&subscription.Subscription{Channel: "orders", Authenticated: true}), "private subscription should be restored")
+				current, err := m.GetConnection("mixed")
+				require.NoError(t, err, "mixed socket must stay available")
+				assert.Same(t, socket, current, "login should not replace the public socket")
+				require.NoError(t, m.retryAuthentication(t.Context()), "idle monitor tick must succeed")
+				if tc.refused {
+					assert.Equal(t, 2, logins, "idle tick should not repeat login")
+				} else {
+					assert.Equal(t, 1, logins, "idle tick should not repeat login")
+				}
+			})
+		}
+	})
+
 	t.Run("removing the last deferred channel cancels its retry", func(t *testing.T) {
 		t.Parallel()
 		m := newHandDrivenRecoveryManager(t)
@@ -3717,4 +3806,20 @@ func TestSubscribeWithoutRecording(t *testing.T) {
 		assert.Nil(t, ws.subscriptions.Get(rejected), "manager should omit the rejected channel")
 		assert.Empty(t, conn.Subscriptions().List(), "connection should not record either channel")
 	})
+}
+
+func TestReleaseDisabledPrivateSetup(t *testing.T) {
+	t.Parallel()
+	m := NewManager()
+	ws := &websocket{
+		setup:                 &ConnectionSetup{Authenticated: true},
+		subscriptions:         subscription.NewStore(),
+		retryGeneration:       true,
+		pendingAuthentication: map[Connection]bool{&connection{}: true},
+	}
+	ws.retryAuthentication.Store(true)
+	require.NoError(t, m.releaseDisabledPrivateSetup(t.Context(), ws), "a disconnected private setup must be released")
+	assert.False(t, ws.retryAuthentication.Load(), "authentication retry should be cleared")
+	assert.False(t, ws.retryGeneration, "generation retry should be cleared")
+	assert.Empty(t, ws.pendingAuthentication, "removed sockets should not await a login")
 }

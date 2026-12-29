@@ -221,6 +221,9 @@ func TestWebsocketFuturesLogin(t *testing.T) {
 	require.NoError(t, err, "USDT private websocket connection must be available")
 	conn.SetURL(wsUSDTMarginedPrivateURL)
 	h.Websocket.SetAuthenticatedWebsocketSupport(true)
+	// The mock opens sockets with login disabled. Complete all deferred logins before testing one callback's runtime status.
+	require.NoError(t, h.Websocket.FlushChannels(t.Context()), "deferred mock logins must complete")
+	require.True(t, h.Websocket.CanUseAuthenticatedEndpoints(), "all mock logins must be ready")
 	h.Websocket.SetCanUseAuthenticatedEndpoints(false)
 	require.NoError(t, h.wsFuturesLogin(t.Context(), conn), "wsFuturesLogin must accept a successful authentication response")
 	assert.True(t, h.Websocket.CanUseAuthenticatedEndpoints(), "successful login should enable authenticated endpoints")

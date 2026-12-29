@@ -395,22 +395,21 @@ func (m *Manager) flushChannels(ctx context.Context) error {
 			return common.AppendError(subscriptionError, err)
 		}
 		if ws.setup.privateOnly() && !m.CanAttemptAuthentication() {
-			if ws.subscriptions.Len() != 0 {
-				subscriptionError = common.AppendError(subscriptionError, m.scaleConnectionsToSubscriptions(ctx, ws, nil))
-			}
-			// A refused unsubscribe must not leave a logged-in socket serving after permission is withdrawn.
-			for _, conn := range m.snapshotManagedConnections(ws) {
-				subscriptionError = common.AppendError(subscriptionError, m.removeFailedAuthenticationConnection(ctx, ws, conn, nil))
-			}
-			ws.subscriptions.Clear()
-			ws.retryAuthentication.Store(false)
-			ws.retryGeneration = false
-			clear(ws.pendingAuthentication)
+			subscriptionError = common.AppendError(subscriptionError, m.releaseDisabledPrivateSetup(ctx, ws))
 			continue
 		}
 		// Continue releasing disabled private sockets after a fatal refresh error.
 		if flushAborted {
 			continue
+		}
+		// A socket opened without authentication can be reused only after its deferred login.
+		// Already failed logins remain the monitor's responsibility.
+		if m.CanAttemptAuthentication() && !ws.retryAuthentication.Load() && len(ws.pendingAuthentication) != 0 {
+			m.authenticationPending.Store(true)
+			if err := m.authenticatePendingConnections(ctx, ws); err != nil {
+				ws.retryAuthentication.Store(true)
+				subscriptionError = common.AppendError(subscriptionError, err)
+			}
 		}
 		if ws.setup.SubscriptionsNotRequired {
 			if ws.setup.privateOnly() && !ws.retryAuthentication.Load() && len(m.snapshotManagedConnections(ws)) == 0 {
@@ -479,6 +478,24 @@ func (m *Manager) flushChannels(ctx context.Context) error {
 		ws.retryGeneration = false
 	}
 	return subscriptionError
+}
+
+// releaseDisabledPrivateSetup releases all private subscriptions and sockets when configured permission is withdrawn.
+// The caller holds the manager lock.
+func (m *Manager) releaseDisabledPrivateSetup(ctx context.Context, ws *websocket) error {
+	var err error
+	if ws.subscriptions.Len() != 0 {
+		err = m.scaleConnectionsToSubscriptions(ctx, ws, nil)
+	}
+	// A refused unsubscribe must not leave a logged-in socket serving after permission is withdrawn.
+	for _, conn := range m.snapshotManagedConnections(ws) {
+		err = common.AppendError(err, m.removeFailedAuthenticationConnection(ctx, ws, conn, nil))
+	}
+	ws.subscriptions.Clear()
+	ws.retryAuthentication.Store(false)
+	ws.retryGeneration = false
+	clear(ws.pendingAuthentication)
+	return err
 }
 
 // deferSubscriptionGeneration queues a private setup's subscriptions without marking its authentication failed.

@@ -178,8 +178,8 @@ type websocket struct {
 	subscriptions         *subscription.Store
 	connections           []Connection
 	retryAuthentication   atomic.Bool
-	retryGeneration       bool // Retry deferred or missing channels independently of login. Protected by the manager lock.
-	pendingAuthentication map[Connection]bool
+	retryGeneration       bool                // Retry deferred or missing channels independently of login. Protected by the manager lock.
+	pendingAuthentication map[Connection]bool // true for an active failed login; false for a login deferred while support was disabled.
 	downSince             time.Time
 }
 
@@ -885,7 +885,8 @@ func (m *Manager) createConnectAndSubscribe(ctx context.Context, ws *websocket, 
 	go m.Reader(ctx, conn, ws.setup.Handler)
 
 	var authenticationError error
-	if ws.setup.Authenticate != nil && m.CanAttemptAuthentication() {
+	loginDeferred := ws.setup.Authenticate != nil && !m.CanAttemptAuthentication()
+	if ws.setup.Authenticate != nil && !loginDeferred {
 		// A refresh can open a new login while the manager is already connected.
 		m.authenticationPending.Store(true)
 		err := ws.setup.Authenticate(ctx, conn)
@@ -902,7 +903,16 @@ func (m *Manager) createConnectAndSubscribe(ctx context.Context, ws *websocket, 
 			authenticationError = fmt.Errorf("%w: %w", errFailedToAuthenticate, err)
 		}
 	}
-	if ws.setup.Authenticate != nil && (authenticationError != nil || !m.CanAttemptAuthentication()) {
+	if loginDeferred {
+		// Keep the identity of an unauthenticated socket even while login is disabled.
+		// Reusing it must not grant private requests upon re-enabling support.
+		if ws.pendingAuthentication == nil {
+			ws.pendingAuthentication = make(map[Connection]bool)
+		}
+		m.authenticationPending.Store(true)
+		ws.pendingAuthentication[conn] = false
+	}
+	if ws.setup.Authenticate != nil && (loginDeferred || authenticationError != nil || !m.CanAttemptAuthentication()) {
 		subs = subs.Public()
 		if !ws.setup.privateOnly() && len(subs) != 0 && ws.setup.GenerateSubscriptions != nil {
 			// Some generators select private channels from eligibility rather than
@@ -1510,7 +1520,7 @@ func (m *Manager) removeFailedAuthenticationConnection(ctx context.Context, ws *
 func (m *Manager) updateAuthenticationStatus() {
 	pending := false
 	for _, ws := range m.snapshotConnectionManager() {
-		if ws.retryAuthentication.Load() {
+		if ws.retryAuthentication.Load() || len(ws.pendingAuthentication) != 0 {
 			pending = true
 			break
 		}
@@ -1534,33 +1544,14 @@ func (m *Manager) retryAuthentication(ctx context.Context) error {
 	}
 	var errs error
 	for _, ws := range m.snapshotConnectionManager() {
-		if ws.retryAuthentication.Load() {
+		if ws.retryAuthentication.Load() || len(ws.pendingAuthentication) != 0 {
 			m.authenticationPending.Store(true)
+			ws.retryAuthentication.Store(true)
 		} else if !ws.retryGeneration {
 			continue
 		}
-		var authenticationError error
-		for conn := range ws.pendingAuthentication {
-			if _, managed := m.managedWebsocket(conn); !managed {
-				delete(ws.pendingAuthentication, conn)
-				continue
-			}
-			if !m.CanAttemptAuthentication() {
-				authenticationError = common.AppendError(authenticationError, errFailedToAuthenticate)
-				break
-			}
-			err := ws.setup.Authenticate(ctx, conn)
-			if err == nil && !m.CanAttemptAuthentication() {
-				err = errFailedToAuthenticate
-			}
-			if err != nil {
-				authenticationError = common.AppendError(authenticationError, fmt.Errorf("%w: %w", errFailedToAuthenticate, err))
-				continue
-			}
-			delete(ws.pendingAuthentication, conn)
-		}
-		if authenticationError != nil {
-			errs = common.AppendError(errs, authenticationError)
+		if err := m.authenticatePendingConnections(ctx, ws); err != nil {
+			errs = common.AppendError(errs, err)
 			continue
 		}
 		if !m.CanAttemptAuthentication() {
@@ -1601,6 +1592,32 @@ func (m *Manager) retryAuthentication(ctx context.Context) error {
 	return errs
 }
 
+// authenticatePendingConnections logs in tracked sockets that have never successfully authenticated.
+// The caller holds the manager lock.
+func (m *Manager) authenticatePendingConnections(ctx context.Context, ws *websocket) error {
+	var errs error
+	for conn := range ws.pendingAuthentication {
+		if _, managed := m.managedWebsocket(conn); !managed {
+			delete(ws.pendingAuthentication, conn)
+			continue
+		}
+		if !m.CanAttemptAuthentication() {
+			return common.AppendError(errs, errFailedToAuthenticate)
+		}
+		err := ws.setup.Authenticate(ctx, conn)
+		if err == nil && !m.CanAttemptAuthentication() {
+			err = errFailedToAuthenticate
+		}
+		if err != nil {
+			ws.pendingAuthentication[conn] = true
+			errs = common.AppendError(errs, fmt.Errorf("%w: %w", errFailedToAuthenticate, err))
+			continue
+		}
+		delete(ws.pendingAuthentication, conn)
+	}
+	return errs
+}
+
 // loggedIn reports whether every required socket is open and has completed login.
 // Without an Authenticate callback, only a successful subscription retry establishes readiness.
 // The caller holds the manager lock while checking pending logins.
@@ -1635,14 +1652,25 @@ func (m *Manager) loggedIn(ws *websocket, subs subscription.List) bool {
 func (m *Manager) abandonAuthenticationRecovery(ctx context.Context) error {
 	var errs error
 	for _, ws := range m.snapshotConnectionManager() {
+		if ws.setup.privateOnly() {
+			errs = common.AppendError(errs, m.releaseDisabledPrivateSetup(ctx, ws))
+			continue
+		}
 		ws.retryGeneration = false
 		if !ws.retryAuthentication.Load() {
 			continue
 		}
 		// Cleared before rescaling so the public subscriptions are not refused as awaiting a login.
 		ws.retryAuthentication.Store(false)
-		clear(ws.pendingAuthentication)
-		if ws.setup.privateOnly() || ws.setup.SubscriptionsNotRequired {
+		for conn := range ws.pendingAuthentication {
+			if _, managed := m.managedWebsocket(conn); managed {
+				// No active retry while disabled, but this socket must log in if support returns.
+				ws.pendingAuthentication[conn] = false
+			} else {
+				delete(ws.pendingAuthentication, conn)
+			}
+		}
+		if ws.setup.SubscriptionsNotRequired {
 			continue
 		}
 		subs, err := ws.setup.GenerateSubscriptions(ctx)

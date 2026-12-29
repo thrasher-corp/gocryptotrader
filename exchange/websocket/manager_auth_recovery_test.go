@@ -1096,7 +1096,10 @@ func TestAuthenticationRecoveryIntegration(t *testing.T) {
 					dropSocket()
 				}
 				require.NoError(t, manager.retryAuthentication(t.Context()), "recovery must return the setup to public use")
-				assert.False(t, manager.authenticationPending.Load(), "abandoned recovery should clear the pending login state")
+				assert.False(t, manager.CanAttemptAuthentication(), "abandoned recovery should no longer attempt login")
+				for _, ws := range manager.snapshotConnectionManager() {
+					assert.False(t, ws.retryAuthentication.Load(), "abandoned recovery should clear active retry state")
+				}
 				if drop == "after recovery is abandoned" {
 					dropSocket()
 				}
@@ -1593,4 +1596,83 @@ func TestAbandonAuthenticationRecovery(t *testing.T) {
 	require.ErrorIs(t, m.abandonAuthenticationRecovery(t.Context()), errDastardlyReason, "abandoning recovery must report public subscription generation errors")
 	assert.False(t, ws.retryAuthentication.Load(), "the private retry should be cleared")
 	assert.Empty(t, ws.pendingAuthentication, "pending logins should be released")
+
+	t.Run("disabled healthy private setup", func(t *testing.T) {
+		t.Parallel()
+		for _, refuse := range []bool{false, true} {
+			t.Run(fmt.Sprintf("refused unsubscribe=%t", refuse), func(t *testing.T) {
+				t.Parallel()
+				manager := newHandDrivenRecoveryManager(t)
+				url, dialer, _ := newConnectionCountingServer(t)
+				for _, filter := range []string{"public", "private"} {
+					require.NoError(t, manager.SetupNewConnection(&ConnectionSetup{
+						URL:           url,
+						MessageFilter: filter,
+						Authenticated: filter == "private",
+						Connector:     func(ctx context.Context, conn Connection) error { return conn.Dial(ctx, dialer, nil, nil) },
+						GenerateSubscriptions: func(context.Context) (subscription.List, error) {
+							return subscription.List{{Channel: filter, Authenticated: filter == "private"}}, nil
+						},
+						Subscriber: func(_ context.Context, conn Connection, subs subscription.List) error {
+							return manager.AddSuccessfulSubscriptions(conn, subs...)
+						},
+						Unsubscriber: func(_ context.Context, conn Connection, subs subscription.List) error {
+							if filter == "private" && refuse {
+								return errDastardlyReason
+							}
+							return manager.RemoveSubscriptions(conn, subs...)
+						},
+						Handler: func(context.Context, Connection, []byte) error { return nil },
+					}), "setup must register")
+				}
+				require.NoError(t, manager.Connect(t.Context()), "both setups must connect")
+				public, err := manager.GetConnection("public")
+				require.NoError(t, err, "public connection must exist")
+				private, err := manager.GetConnection("private")
+				require.NoError(t, err, "private connection must exist")
+				manager.SetAuthenticatedWebsocketSupport(false)
+				err = manager.retryAuthentication(t.Context())
+				if refuse {
+					require.ErrorIs(t, err, errDastardlyReason, "monitor must report refused unsubscribe")
+				} else {
+					require.NoError(t, err, "monitor must release private setup")
+				}
+				_, err = manager.GetConnection("private")
+				assert.ErrorIs(t, err, ErrNotConnected, "disabled private connection should be released without a flush")
+				privateSocket, ok := private.(*connection)
+				require.True(t, ok, "private connection must use a managed socket")
+				assert.False(t, privateSocket.IsConnected(), "private physical socket should close")
+				assert.Nil(t, manager.GetSubscription(&subscription.Subscription{Channel: "private", Authenticated: true}), "private subscription should be removed")
+				current, err := manager.GetConnection("public")
+				require.NoError(t, err, "public connection must survive")
+				assert.Same(t, public, current, "monitor should preserve healthy public socket")
+				require.NoError(t, manager.retryAuthentication(t.Context()), "later monitor tick must not repeat unsubscribe")
+			})
+		}
+	})
+}
+
+func TestAuthenticatePendingConnections(t *testing.T) {
+	t.Parallel()
+	m := NewManager()
+	m.useMultiConnectionManagement = true
+	m.SetAuthenticatedWebsocketSupport(true)
+	tracked, stale := &connection{}, &connection{}
+	refused := true
+	ws := &websocket{
+		setup: &ConnectionSetup{Authenticate: func(_ context.Context, conn Connection) error {
+			assert.Same(t, tracked, conn, "only tracked sockets should be logged in")
+			if refused {
+				return errDastardlyReason
+			}
+			return nil
+		}},
+		pendingAuthentication: map[Connection]bool{tracked: false, stale: true},
+	}
+	m.trackConnection(tracked, ws)
+	require.ErrorIs(t, m.authenticatePendingConnections(t.Context(), ws), errDastardlyReason, "refused deferred login must be reported")
+	assert.Equal(t, map[Connection]bool{tracked: true}, ws.pendingAuthentication, "only the refused tracked socket should await recovery")
+	refused = false
+	require.NoError(t, m.authenticatePendingConnections(t.Context(), ws), "previously refused login must recover")
+	assert.Empty(t, ws.pendingAuthentication, "logged-in sockets should no longer await authentication")
 }
