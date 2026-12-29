@@ -62,6 +62,67 @@ type Candle struct {
 
 A helper tool [cmd/dbseed](../cmd/dbseed/README.md) has been created for assisting with candle data migration
 
+## Import hourly candles into the backtester
+
+The [CSV reader](../backtester/data/kline/csv/csv.go) expects `timestamp,volume,open,high,low,close` without a header. Use the candle start in Unix seconds. Putting volume last can silently shift all five numeric fields.
+
+For example, save a [SoSoValue](https://sosovalue.com/developer) [v3 listing candles](https://sosovalue.com/developer/docs/reference/v3-listing-candles) response for `BTC-USDT-PERP.BINANCE` with `interval=60m&price_type=trade` as `candles.json`. Check warnings and confirm that one page covers your time range. To try the conversion offline, save this synthetic excerpt instead.
+
+```json
+{
+  "data": {
+    "candles": [
+      {"bar_start_at": "2025-01-01T02:00:00Z", "open": "103", "high": "105", "low": "102", "close": "104", "volume": "1", "provisional": true},
+      {"bar_start_at": "2025-01-01T01:00:00Z", "open": "102", "high": "104", "low": "101", "close": "103", "volume": "3.25"},
+      {"bar_start_at": "2025-01-01T00:00:00Z", "open": "100", "high": "103", "low": "99", "close": "102", "volume": "2.5"}
+    ]
+  }
+}
+```
+
+Run this Python 3.8+ example in the same directory. It skips provisional bars and checks for gaps and duplicate hours before creating a new file.
+
+```python
+import csv
+import json
+import math
+from datetime import datetime
+
+with open("candles.json", encoding="utf-8") as source:
+    bars = json.load(source)["data"]["candles"]
+
+rows = []
+for bar in bars:
+    if bar.get("provisional"):
+        continue
+    start = datetime.fromisoformat(bar["bar_start_at"].replace("Z", "+00:00"))
+    if start.tzinfo is None:
+        raise ValueError("Missing UTC offset")
+    seconds = start.timestamp()
+    if seconds % 3600 or not -(2**31) <= seconds < 2**31:
+        raise ValueError("Expected an hourly timestamp within the CSV reader's int32 range")
+    values = [bar[key] for key in ("volume", "open", "high", "low", "close")]
+    if not all(math.isfinite(float(value)) for value in values):
+        raise ValueError("Expected finite prices and volume")
+    rows.append([int(seconds), *values])
+
+rows.sort()
+if not rows or any(b[0] - a[0] != 3600 for a, b in zip(rows, rows[1:])):
+    raise ValueError("Expected a non-empty series of consecutive hourly candles")
+
+with open("candles.csv", "x", newline="") as output:
+    csv.writer(output).writerows(rows)
+```
+
+The example produces these rows in `candles.csv`.
+
+```csv
+1735689600,2.5,100,103,99,102
+1735693200,3.25,102,104,101,103
+```
+
+In the strategy's [data settings](../backtester/config/README.md#datasettings), set `data-type` to `candle`, `csv-data.full-path` to the file's absolute path and `interval` to `3600000000000` (one hour in nanoseconds). Match the exchange, pair and asset to the file. This example uses Binance BTC/USDT perpetual futures (`usdtmarginedfutures`).
+
 ## Exchange status
 
 | Exchange       | Supported   |
