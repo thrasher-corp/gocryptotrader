@@ -693,25 +693,22 @@ func CalculateCandleDateRanges(start, end time.Time, interval Interval, limit ui
 	return h, nil
 }
 
-// HasDataAtDate determines whether a there is any data at a set
-// date inside the existing limits
+// HasDataAtDate reports whether the interval containing t has data.
 func (h *IntervalRangeHolder) HasDataAtDate(t time.Time) bool {
-	if t.Before(h.Start.Time) || t.After(h.End.Time) {
+	if t.Before(h.Start.Time) || !t.Before(h.End.Time) {
 		return false
 	}
-	tu := t.Unix()
+	ticks := t.UnixNano()
 	for i := range h.Ranges {
+		// Compare Time here, as a range can end after 2262, where Unix nanoseconds overflow
 		if t.Before(h.Ranges[i].Start.Time) || !t.Before(h.Ranges[i].End.Time) {
 			continue
 		}
 
 		for j := range h.Ranges[i].Intervals {
-			// Ticks rule out most intervals cheaply, but only Time can tell apart intervals within the same second
-			if tu >= h.Ranges[i].Intervals[j].Start.Ticks &&
-				tu <= h.Ranges[i].Intervals[j].End.Ticks &&
-				!t.Before(h.Ranges[i].Intervals[j].Start.Time) &&
-				t.Before(h.Ranges[i].Intervals[j].End.Time) {
-				return h.Ranges[i].Intervals[j].HasData
+			interval := &h.Ranges[i].Intervals[j]
+			if ticks >= interval.Start.Ticks && ticks < interval.End.Ticks {
+				return interval.HasData
 			}
 		}
 	}
@@ -845,14 +842,14 @@ func (h *IntervalRangeHolder) createDateSummaryRange(start, end time.Time, hasDa
 		end.Format(time.DateTime))
 }
 
-// CreateIntervalTime is a simple helper function to set the time twice
+// CreateIntervalTime caches Unix nanoseconds for interval lookups.
 func CreateIntervalTime(tt time.Time) IntervalTime {
-	return IntervalTime{Time: tt, Ticks: tt.Unix()}
+	return IntervalTime{Time: tt, Ticks: tt.UnixNano()}
 }
 
-// Equal allows for easier unix comparison
+// Equal reports whether tt represents the same instant.
 func (i *IntervalTime) Equal(tt time.Time) bool {
-	return tt.Unix() == i.Ticks
+	return tt.UnixNano() == i.Ticks
 }
 
 // EqualSource checks whether two sets of candles

@@ -589,7 +589,7 @@ func TestCalculateCandleDateRanges(t *testing.T) {
 
 	v, err := CalculateCandleDateRanges(pt, et, OneWeek, 300)
 	require.NoError(t, err)
-	assert.Equal(t, int64(1546214400), v.Ranges[0].Start.Ticks)
+	assert.Equal(t, int64(1_546_214_400_000_000_000), v.Ranges[0].Start.Ticks, "weekly start should be in Unix nanoseconds")
 
 	v, err = CalculateCandleDateRanges(pt, et, OneWeek, 100)
 	require.NoError(t, err)
@@ -1004,6 +1004,14 @@ func TestIntervalsWithoutData(t *testing.T) {
 	})
 }
 
+func TestIntervalTimeEqual(t *testing.T) {
+	t.Parallel()
+	start := time.Unix(1_700_000_000, 123)
+	interval := CreateIntervalTime(start)
+	assert.True(t, interval.Equal(start.UTC()), "the same instant should match across time zones")
+	assert.False(t, interval.Equal(start.Add(time.Nanosecond)), "instants one nanosecond apart should differ")
+}
+
 func TestHasDataAtDate(t *testing.T) {
 	t.Parallel()
 	tt1 := time.Now().Round(OneDay.Duration())
@@ -1079,6 +1087,14 @@ func TestHasDataAtDate(t *testing.T) {
 			assert.False(t, ranges.HasDataAtDate(end.Add(1)), "HasDataAtDate should be false after the end")
 		})
 	}
+
+	t.Run("range ending after 2262", func(t *testing.T) {
+		t.Parallel()
+		ranges, err := CalculateCandleDateRanges(start, time.Date(2300, 1, 1, 0, 0, 0, 0, time.UTC), OneYear, 0)
+		require.NoError(t, err, "CalculateCandleDateRanges must not error")
+		require.NoError(t, ranges.SetHasDataFromCandles([]Candle{{Time: start, Close: 1337}}), "SetHasDataFromCandles must not error")
+		assert.True(t, ranges.HasDataAtDate(start), "HasDataAtDate should find data when Unix nanoseconds cannot hold the range's end")
+	})
 }
 
 func TestIntervalsPerYear(t *testing.T) {
