@@ -4017,22 +4017,25 @@ func TestGetHistoricCandlesExtended(t *testing.T) {
 		t.Parallel()
 		ex := newCandleLimitExchange(t)
 		start := time.Unix(1744099200, 0)
-		end := start.Add(2500 * time.Hour)
 		ctx := t.Context()
 		// Cases share the exchange and run in order
 		for _, a := range []asset.Item{asset.Spot, asset.USDTMarginedFutures, asset.CoinMarginedFutures, asset.DeliveryFutures} {
 			t.Run(a.String(), func(t *testing.T) {
-				result, err := ex.GetHistoricCandlesExtended(ctx, mockTestPairs()[a], a, kline.OneHour, start, end)
-				require.NoErrorf(t, err, "GetHistoricCandlesExtended must not error for %s", a)
-				require.Lenf(t, result.Candles, 2500, "GetHistoricCandlesExtended must return every %s candle", a)
-				for i := range result.Candles {
-					exp := kline.Candle{Time: start.Add(time.Duration(i) * time.Hour), Open: 100, High: 120, Low: 90, Close: 110, Volume: 5}
-					if a != asset.Spot && i == 2000 { // no contract was traded in the first hour of the third request
-						exp.Open, exp.High, exp.Low, exp.Volume = 110, 110, 110, 0
-					}
-					require.Equalf(t, exp, result.Candles[i], "GetHistoricCandlesExtended must return the %s candle %d", a, i)
+				for _, hours := range []int{2500, 3001} { // the last request of the second window covers a single hour
+					t.Run(strconv.Itoa(hours)+" hours", func(t *testing.T) {
+						result, err := ex.GetHistoricCandlesExtended(ctx, mockTestPairs()[a], a, kline.OneHour, start, start.Add(time.Duration(hours)*time.Hour))
+						require.NoErrorf(t, err, "GetHistoricCandlesExtended must not error for %s", a)
+						require.Lenf(t, result.Candles, hours, "GetHistoricCandlesExtended must return every %s candle", a)
+						for i := range result.Candles {
+							exp := kline.Candle{Time: start.Add(time.Duration(i) * time.Hour), Open: 100, High: 120, Low: 90, Close: 110, Volume: 5}
+							if a != asset.Spot && i == 2000 { // no contract was traded in the first hour of the third request
+								exp.Open, exp.High, exp.Low, exp.Volume = 110, 110, 110, 0
+							}
+							require.Equalf(t, exp, result.Candles[i], "GetHistoricCandlesExtended must return the %s candle %d", a, i)
+						}
+					})
 				}
-				result, err = ex.GetHistoricCandles(ctx, mockTestPairs()[a], a, kline.OneHour, start, start.Add(1000*time.Hour))
+				result, err := ex.GetHistoricCandles(ctx, mockTestPairs()[a], a, kline.OneHour, start, start.Add(1000*time.Hour))
 				require.NoErrorf(t, err, "GetHistoricCandles must not error for the largest %s request", a)
 				require.Lenf(t, result.Candles, 1000, "GetHistoricCandles must return every candle of the largest %s request", a)
 				assert.Equalf(t, 5.0, result.Candles[999].Volume, "GetHistoricCandles should return the trades of the last %s candle", a)
@@ -4048,10 +4051,7 @@ func TestGetHistoricCandlesExtended(t *testing.T) {
 func newCandleLimitExchange(t *testing.T) *Exchange {
 	t.Helper()
 	const quietHour = 1744099200 + 2000*3600
-	ex := new(Exchange)
-	require.NoError(t, testexch.Setup(ex), "Setup must not error")
-	require.NoError(t, storeTestPairs(ex), "storeTestPairs must not error")
-	server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ex := newServedExchange(t, func(w http.ResponseWriter, r *http.Request) {
 		from, err := strconv.ParseInt(r.URL.Query().Get("from"), 10, 64)
 		assert.NoError(t, err, "from should be a Unix timestamp")
 		to, err := strconv.ParseInt(r.URL.Query().Get("to"), 10, 64)
@@ -4079,9 +4079,8 @@ func newCandleLimitExchange(t *testing.T) *Exchange {
 		}
 		_, err = fmt.Fprint(w, "["+strings.Join(candles, ",")+"]")
 		assert.NoError(t, err, "writing the candles should not error")
-	}))
-	require.NoError(t, ex.SetHTTPClient(server.Client()), "SetHTTPClient must not error")
-	require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestSpot.String(), server.URL), "SetRunningURL must not error")
+	})
+	require.NoError(t, storeTestPairs(ex), "storeTestPairs must not error")
 	return ex
 }
 
