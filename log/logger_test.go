@@ -129,6 +129,16 @@ func TestSetLogPath(t *testing.T) {
 	}
 }
 
+func TestGetLogPath(t *testing.T) {
+	// Not parallel, as other tests write log files to the path it clears
+	original := logPath.Swap(nil)
+	t.Cleanup(func() { logPath.Store(original) })
+	assert.Empty(t, GetLogPath(), "GetLogPath should return an empty path before one is set")
+
+	require.NoError(t, SetLogPath("logs"), "SetLogPath must not error")
+	assert.Equal(t, "logs", GetLogPath(), "GetLogPath should return the path that was set")
+}
+
 func TestSetFileLoggingState(t *testing.T) {
 	t.Parallel()
 
