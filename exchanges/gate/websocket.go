@@ -1006,6 +1006,10 @@ func (e *Exchange) SendWebsocketRequest(ctx context.Context, epl request.Endpoin
 	if err != nil {
 		return err
 	}
+	// A mixed public/API socket may remain connected while its login is pending.
+	if !e.Websocket.CanUseAuthenticatedEndpoints() {
+		return request.ErrAuthRequestFailed
+	}
 
 	tn := unixSeconds(time.Now())
 	req := &WebsocketRequest{

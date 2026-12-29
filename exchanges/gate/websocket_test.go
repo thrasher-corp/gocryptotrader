@@ -1450,6 +1450,31 @@ func TestManageSubReq(t *testing.T) {
 func TestSendWebsocketRequest(t *testing.T) {
 	t.Parallel()
 
+	for _, tc := range []struct {
+		a       asset.Item
+		channel string
+		limit   request.EndpointLimit
+		params  any
+		result  any
+	}{
+		{asset.Spot, "spot.order_status", spotGetOrdersEPL, &WebsocketOrderRequest{OrderID: "1700664330", Pair: "BTC_USDT"}, new(*WebsocketOrderResponse)},
+		{asset.USDTMarginedFutures, "futures.order_status", perpetualFetchOrderEPL, &websocketOrderIDParams{OrderID: "74046543"}, new(*WebsocketFuturesOrderResponse)},
+	} {
+		t.Run("connected but not authenticated "+tc.a.String(), func(t *testing.T) {
+			t.Parallel()
+			if !mockTests {
+				t.Skip("authentication rejection fixture is mock-only")
+			}
+			ex := newWsAPITestExchange(t, tc.a)
+			require.NoError(t, ex.SendWebsocketRequest(t.Context(), tc.limit, tc.channel, tc.a, tc.params, tc.result, 1), "the authenticated control request must succeed")
+			ex.Websocket.SetCanUseAuthenticatedEndpoints(false)
+			_, err := ex.Websocket.GetConnection(tc.a)
+			require.NoError(t, err, "the mixed public connection must remain reachable")
+			err = ex.SendWebsocketRequest(t.Context(), tc.limit, tc.channel, tc.a, tc.params, tc.result, 1)
+			assert.ErrorIs(t, err, request.ErrAuthRequestFailed, "explicit requests should be refused while authentication is unavailable")
+		})
+	}
+
 	t.Run("parameters that do not marshal", func(t *testing.T) {
 		t.Parallel()
 		ex := new(Exchange)

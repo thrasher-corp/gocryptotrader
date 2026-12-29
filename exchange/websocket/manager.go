@@ -886,6 +886,8 @@ func (m *Manager) createConnectAndSubscribe(ctx context.Context, ws *websocket, 
 
 	var authenticationError error
 	if ws.setup.Authenticate != nil && m.CanAttemptAuthentication() {
+		// A refresh can open a new login while the manager is already connected.
+		m.authenticationPending.Store(true)
 		err := ws.setup.Authenticate(ctx, conn)
 		if err == nil && !m.CanAttemptAuthentication() {
 			err = errFailedToAuthenticate

@@ -1018,6 +1018,64 @@ func TestDeferSubscriptionGeneration(t *testing.T) {
 
 func TestFlushChannels(t *testing.T) {
 	t.Parallel()
+	for _, refused := range []bool{false, true} {
+		name := "successful new login during refresh"
+		if refused {
+			name = "refused new login during refresh"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			m := newHandDrivenRecoveryManager(t)
+			m.SetAuthenticatedWebsocketSupport(false)
+			url, dialer, _ := newConnectionCountingServer(t)
+			publicSetup := &ConnectionSetup{
+				URL: url, MessageFilter: "public",
+				Connector:             func(ctx context.Context, conn Connection) error { return conn.Dial(ctx, dialer, nil, nil) },
+				GenerateSubscriptions: func(context.Context) (subscription.List, error) { return subscription.List{{Channel: "ticker"}}, nil },
+				Subscriber: func(_ context.Context, conn Connection, subs subscription.List) error {
+					return m.AddSuccessfulSubscriptions(conn, subs...)
+				},
+				Unsubscriber: func(_ context.Context, conn Connection, subs subscription.List) error {
+					return m.RemoveSubscriptions(conn, subs...)
+				},
+				Handler: func(context.Context, Connection, []byte) error { return nil },
+			}
+			require.NoError(t, m.SetupNewConnection(publicSetup), "public setup must register")
+			privateSetup := *publicSetup
+			privateSetup.MessageFilter = "private"
+			privateSetup.Authenticated = true
+			privateSetup.GenerateSubscriptions = func(context.Context) (subscription.List, error) {
+				return subscription.List{{Channel: "orders", Authenticated: true}}, nil
+			}
+			logins := 0
+			privateSetup.Authenticate = func(context.Context, Connection) error {
+				logins++
+				assert.True(t, m.CanAttemptAuthentication(), "the callback should retain configured permission")
+				assert.False(t, m.CanUseAuthenticatedEndpoints(), "requests should remain gated until the refreshed login completes")
+				if refused {
+					return errDastardlyReason
+				}
+				return nil
+			}
+			require.NoError(t, m.SetupNewConnection(&privateSetup), "private setup must register")
+			require.NoError(t, m.Connect(t.Context()), "public-only manager must connect")
+			assert.Zero(t, logins, "disabled support should not log in")
+			public, err := m.GetConnection("public")
+			require.NoError(t, err, "public connection must be present")
+			m.SetAuthenticatedWebsocketSupport(true)
+			err = m.FlushChannels(t.Context())
+			if refused {
+				require.ErrorIs(t, err, errDastardlyReason, "refresh must report refused login")
+			} else {
+				require.NoError(t, err, "refresh must complete")
+			}
+			assert.Equal(t, 1, logins, "refresh should log in once")
+			assert.Equal(t, !refused, m.CanUseAuthenticatedEndpoints(), "readiness should reflect the login result")
+			current, err := m.GetConnection("public")
+			require.NoError(t, err, "public connection must remain present")
+			assert.Same(t, public, current, "refresh should preserve the public socket")
+		})
+	}
 	t.Run("removing the last deferred channel cancels its retry", func(t *testing.T) {
 		t.Parallel()
 		m := newHandDrivenRecoveryManager(t)
