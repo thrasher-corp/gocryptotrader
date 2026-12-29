@@ -402,6 +402,28 @@ func TestAtOrBeyond(t *testing.T) {
 	}
 }
 
+func TestLevelsRetrieve(t *testing.T) {
+	t.Parallel()
+	held := Levels{
+		{Price: 1, Amount: 1, ID: 1},
+		{Price: 3, Amount: 1337, ID: 3},
+		{Price: 5, Amount: 1, ID: 5},
+		{Price: 7, Amount: 1, ID: 7},
+		{Price: 9, Amount: 1, ID: 9},
+		{Price: 11, Amount: 1, ID: 11},
+	}
+	for count, expected := range map[int]int{0: 6, 1: 1, 2: 2, 3: 3, 6: 6, 7: 6, 1000: 6} {
+		t.Run(strconv.Itoa(count), func(t *testing.T) {
+			t.Parallel()
+			levels := slices.Clone(held)
+			got := levels.retrieve(count)
+			require.Equal(t, held[:expected], got, "retrieve must return the best levels for the count")
+			assert.NotSame(t, &levels[0], &got[0], "retrieve should return a copy")
+			assert.Equal(t, held, levels, "retrieve should not change the levels held")
+		})
+	}
+}
+
 func TestDeleteByID(t *testing.T) {
 	a := askLevels{}
 	asksSnapshot := Levels{
