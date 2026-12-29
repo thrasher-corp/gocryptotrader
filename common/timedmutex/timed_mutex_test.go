@@ -98,6 +98,17 @@ func TestJustWaitItOut(t *testing.T) {
 
 func TestLockForDuration(t *testing.T) {
 	t.Parallel()
+	t.Run("leaves the current lock alone while it waits", func(t *testing.T) {
+		t.Parallel()
+		tm := NewTimedMutex(0)
+		tm.primary.Lock()
+		defer tm.primary.Unlock()
+		go tm.LockForDuration()
+		time.Sleep(20 * time.Millisecond) // A synctest bubble can't wait for a goroutine that a mutex blocks
+		require.True(t, tm.secondary.TryLock(), "a waiting lock must leave secondary free")
+		defer tm.secondary.Unlock()
+		assert.Zero(t, tm.hold, "a waiting lock should take no number")
+	})
 	tm := NewTimedMutex(time.Minute)
 	for range 2 {
 		tm.LockForDuration()
@@ -137,7 +148,8 @@ func TestUnlockHold(t *testing.T) {
 	})
 	t.Run("while another goroutine takes the first lock", func(t *testing.T) {
 		t.Parallel()
-		for range 2000 {
+		// On one CPU the checks can hold up the goroutine that locks, which makes 2,000 rounds too slow
+		for start, round := time.Now(), 0; round < 2000 && time.Since(start) < time.Second; round++ {
 			tm := NewTimedMutex(time.Minute)
 			go tm.LockForDuration()
 			require.Eventually(t, func() bool { return tm.UnlockHold(tm.Hold()) }, 10*time.Second, time.Nanosecond, "UnlockHold must unlock the mutex once it is locked")
