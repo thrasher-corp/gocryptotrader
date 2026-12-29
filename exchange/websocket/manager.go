@@ -178,16 +178,19 @@ type ManagerSetup struct {
 // knows of all subscriptions for each connection. Each connection will have its own subscription
 // store to track subscriptions made on that specific connection.
 type websocket struct {
-	setup             *ConnectionSetup
-	subscriptions     *subscription.Store
-	subscribing       map[*subscription.Store]Connection // Outstanding batches, protected by Manager.connectionManagerMu.
-	connections       []Connection
-	downSince         time.Time
-	lostSubscriptions *subscription.Store // Records only the subscriptions on sockets reported lost. Protected by Manager.m.
-	repackPending     bool                // A static refresh released a slot and is waiting for its replacement. Protected by Manager.m.
-	retry             bool                // A transport or setup failure left some connections to establish. Protected by Manager.m.
-	retryDelay        time.Duration       // Back off repeated subscription refusals for this setup only.
-	retryAt           time.Time
+	setup                   *ConnectionSetup
+	subscriptions           *subscription.Store
+	subscribing             map[*subscription.Store]Connection // Outstanding batches, protected by Manager.connectionManagerMu.
+	unrecordedSubscribing   map[*subscription.Store]Connection // Raw subscription acknowledgements leave the connection store unchanged.
+	unrecordedUnsubscribing map[*subscription.Store]Connection // Raw unsubscribe acknowledgements retain the connection slot.
+	resubscribing           map[*subscription.Store]Connection // Repair reservations span the unsubscribe and subscribe calls.
+	connections             []Connection
+	downSince               time.Time
+	lostSubscriptions       *subscription.Store // Records only the subscriptions on sockets reported lost. Protected by Manager.m.
+	repackPending           bool                // A static refresh released a slot and is waiting for its replacement. Protected by Manager.m.
+	retry                   bool                // A transport or setup failure left some connections to establish. Protected by Manager.m.
+	retryDelay              time.Duration       // Back off repeated subscription refusals for this setup only.
+	retryAt                 time.Time
 }
 
 var globalReporter Reporter
@@ -381,6 +384,9 @@ func (m *Manager) SetupNewConnection(c *ConnectionSetup) error {
 	if c.ConnectionLevelReporter == nil {
 		c.ConnectionLevelReporter = globalReporter
 	}
+	if c.MaxSubscriptions < 0 {
+		return fmt.Errorf("%w: %w", errConnSetup, errInvalidMaxSubscriptions)
+	}
 
 	if m.useMultiConnectionManagement {
 		// The connection and supporting functions are defined per connection and the connection websocket is stored in
@@ -407,10 +413,6 @@ func (m *Manager) SetupNewConnection(c *ConnectionSetup) error {
 		if c.MessageFilter != nil && !reflect.TypeOf(c.MessageFilter).Comparable() {
 			return errMessageFilterNotComparable
 		}
-		if c.MaxSubscriptions < 0 {
-			return fmt.Errorf("%w: %w", errConnSetup, errInvalidMaxSubscriptions)
-		}
-
 		m.connectionManagerMu.Lock()
 		defer m.connectionManagerMu.Unlock()
 		for x := range m.connectionManager {
@@ -673,8 +675,36 @@ func (m *Manager) connectSetup(ctx context.Context, ws *websocket) error {
 				subs = batch.Missing(subs)
 			}
 		}
-		m.connectionManagerMu.RUnlock()
+		for batch, owner := range ws.resubscribing {
+			if m.connections[owner] == ws {
+				subs = batch.Missing(subs)
+			}
+		}
 		awaiting = len(subs) != missing
+		// A refused raw resubscribe can retain its slot without a manager entry.
+		// Retry the original instance there instead of dialling a duplicate feed.
+		type retainedBatch struct {
+			conn Connection
+			subs subscription.List
+		}
+		var retained []retainedBatch
+		for _, conn := range ws.connections {
+			store := conn.Subscriptions()
+			if store == nil {
+				continue
+			}
+			if held := store.Contained(subs); len(held) != 0 {
+				retained = append(retained, retainedBatch{conn: conn, subs: held})
+				subs = store.Missing(subs)
+			}
+		}
+		m.connectionManagerMu.RUnlock()
+		for _, batch := range retained {
+			if err := m.SubscribeToChannels(ctx, batch.conn, batch.subs); err != nil {
+				awaiting = true
+				errs = common.AppendError(errs, fmt.Errorf("%w: %w", ErrSubscriptionFailure, err))
+			}
+		}
 		if len(subs) == 0 {
 			ws.retry = awaiting || errors.Is(errs, ErrSubscriptionDeferred)
 			return errs

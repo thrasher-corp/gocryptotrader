@@ -1,10 +1,13 @@
 package websocket
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"net"
 	"net/http"
 	"os"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -321,5 +324,23 @@ func TestReportConnectionFault(t *testing.T) {
 		c.setConnectedStatus(true)
 		c.reportConnectionFault(errTrafficTimeout)
 		assert.False(t, c.IsConnected(), "a full notification channel should still leave the socket available for the recovery scan")
+	})
+}
+
+func BenchmarkParseBinaryResponse(b *testing.B) {
+	b.Run("gzip", func(b *testing.B) {
+		payload := []byte(`{"ch":"market.btcusdt.depth.step0","ts":1700000000000,"tick":{"bids":[` + strings.Repeat(`[50000.12,1.2345],`, 64) + `[49900.0,0.5]]}}`)
+		var compressed bytes.Buffer
+		gw := gzip.NewWriter(&compressed)
+		_, err := gw.Write(payload)
+		require.NoError(b, err, "gzip Write must not error")
+		require.NoError(b, gw.Close(), "gzip Close must not error")
+		frame := compressed.Bytes()
+		b.ReportAllocs()
+		for b.Loop() {
+			if _, err := parseBinaryResponse(frame); err != nil {
+				b.Fatal(err)
+			}
+		}
 	})
 }
