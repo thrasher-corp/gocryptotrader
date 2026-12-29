@@ -285,7 +285,7 @@ func (e *Exchange) Setup(exch *config.Exchange) error {
 	if err != nil {
 		return err
 	}
-	return e.Websocket.SetupNewConnection(&websocket.ConnectionSetup{
+	options := websocket.ConnectionSetup{
 		URL:                   wsOptionsURL,
 		ResponseCheckTimeout:  exch.WebsocketResponseCheckTimeout,
 		ResponseMaxLimit:      exch.WebsocketResponseMaxLimit,
@@ -295,7 +295,15 @@ func (e *Exchange) Setup(exch *config.Exchange) error {
 		GenerateSubscriptions: e.GenerateOptionsDefaultSubscriptions,
 		Connector:             e.WebsocketOptionsConnect,
 		MessageFilter:         asset.Options,
-	})
+	}
+	if err := e.Websocket.SetupNewConnection(&options); err != nil {
+		return err
+	}
+	account := options
+	account.MessageFilter = optionsAccountFilter{}
+	account.Authenticated = true
+	account.GenerateSubscriptions = e.generateOptionsAccountSubscriptions
+	return e.Websocket.SetupNewConnection(&account)
 }
 
 // testnetEndpoints pairs each endpoint's production default with its Gate testnet equivalent

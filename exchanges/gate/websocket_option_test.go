@@ -262,30 +262,60 @@ func TestGenerateOptionsDefaultSubscriptions(t *testing.T) {
 	})
 
 	ex := newIsolatedExchange(t)
+	ex.Websocket.SetAuthenticatedWebsocketSupport(true)
+	subs, err := ex.GenerateOptionsDefaultSubscriptions(t.Context())
+	require.NoError(t, err, "GenerateOptionsDefaultSubscriptions must not error")
+	require.NotEmpty(t, subs, "public options subscriptions must be generated")
+	for _, sub := range subs {
+		assert.False(t, sub.Authenticated, "public generation should not include signed channels")
+		assert.NotContains(t, sub.Params, "user_id", "public generation should not require an account ID")
+	}
+}
+
+func TestGenerateOptionsSubscriptions(t *testing.T) {
+	t.Parallel()
+	ex := newIsolatedExchange(t)
+	subs, err := ex.generateOptionsSubscriptions([]string{optionsBalancesChannel}, 42)
+	require.NoError(t, err, "generation must succeed")
+	require.NotEmpty(t, subs, "signed subscriptions must be generated")
+	for _, sub := range subs {
+		assert.True(t, sub.Authenticated, "signed subscriptions should be marked authenticated")
+		assert.Equal(t, uint64(42), sub.Params["user_id"], "account ID should be preserved")
+	}
+}
+
+func TestGenerateOptionsAccountSubscriptions(t *testing.T) {
+	t.Parallel()
+	ex := newIsolatedExchange(t)
 	if !mockTests {
 		sharedtestvalues.SkipTestIfCredentialsUnset(t, ex)
 	}
 	ex.Websocket.SetAuthenticatedWebsocketSupport(true)
-	subs, err := ex.GenerateOptionsDefaultSubscriptions(t.Context())
-	require.NoError(t, err, "GenerateOptionsDefaultSubscriptions must not error")
+	subs, err := ex.generateOptionsAccountSubscriptions(t.Context())
+	require.NoError(t, err, "private generation must succeed")
 	var userChannels int
 	for _, s := range subs {
 		if s.Channel != optionsUserTradesChannel && s.Channel != optionsBalancesChannel {
 			continue
 		}
 		userChannels++
+		assert.True(t, s.Authenticated, "private generation should mark signed channels")
 		userID, ok := s.Params["user_id"].(uint64)
-		require.Truef(t, ok, "GenerateOptionsDefaultSubscriptions must set a user ID for %s", s.Channel)
+		require.Truef(t, ok, "generateOptionsAccountSubscriptions must set a user ID for %s", s.Channel)
 		if mockTests {
-			assert.Equalf(t, uint64(666), userID, "GenerateOptionsDefaultSubscriptions should use the options account's user ID for %s", s.Channel)
+			assert.Equalf(t, uint64(666), userID, "generateOptionsAccountSubscriptions should use the options account's user ID for %s", s.Channel)
 		}
 	}
-	assert.NotZero(t, userChannels, "GenerateOptionsDefaultSubscriptions should add the authenticated channels")
+	assert.NotZero(t, userChannels, "generateOptionsAccountSubscriptions should add the authenticated channels")
 
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	_, err = ex.GenerateOptionsDefaultSubscriptions(ctx)
-	assert.ErrorIs(t, err, context.Canceled, "GenerateOptionsDefaultSubscriptions should request the options account under the context it is given")
+	_, err = ex.generateOptionsAccountSubscriptions(ctx)
+	assert.ErrorIs(t, err, context.Canceled, "private generation should request the options account under the context it is given")
+	ex.Websocket.SetAuthenticatedWebsocketSupport(false)
+	subs, err = ex.generateOptionsAccountSubscriptions(t.Context())
+	require.NoError(t, err, "disabled private support must skip the lookup")
+	assert.Empty(t, subs, "disabled private support should not produce signed subscriptions")
 }
 
 func TestProcessOptionsTradesPushData(t *testing.T) {

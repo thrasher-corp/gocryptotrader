@@ -233,9 +233,57 @@ func TestFuturesAccountSubscriptionRecovery(t *testing.T) {
 }
 
 // futuresRecoveryVenue controls the account and login outages independently and records each signed channel on the wire.
+func TestOptionsAccountSubscriptionRecovery(t *testing.T) {
+	t.Parallel()
+	for _, refusedLogin := range []string{"", "spot.login"} {
+		name := "account lookup alone"
+		if refusedLogin != "" {
+			name = "account lookup and spot login refused"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			venue := &futuresRecoveryVenue{
+				refusedLogin: refusedLogin, unavailableLabel: "FORBIDDEN", options: true,
+				seen: map[string]map[string]int{"20011": {}, "20012": {}, "30001": {}},
+			}
+			venue.usdtReady.Store(true)
+			venue.btcReady.Store(true)
+			ex := venue.setupExchange(t)
+			err := ex.Websocket.Connect(t.Context())
+			if refusedLogin == "" {
+				require.NoError(t, err, "unavailable options account must not fail Connect")
+			} else {
+				require.ErrorContains(t, err, "REFUSED", "Connect must report the spot login failure")
+			}
+			public := make(map[asset.Item]websocket.Connection)
+			for _, a := range []asset.Item{asset.Spot, asset.USDTMarginedFutures, asset.CoinMarginedFutures, asset.Options} {
+				conn, err := ex.Websocket.GetConnection(a)
+				require.NoError(t, err, "public socket must survive the options account refusal")
+				public[a] = conn
+			}
+			require.NotZero(t, venue.optionLookups.Load(), "Connect must attempt the private account lookup")
+			venue.optionsReady.Store(true)
+			venue.loginReady.Store(true)
+			require.Eventually(t, func() bool {
+				venue.mu.Lock()
+				defer venue.mu.Unlock()
+				return venue.seen["30001"][optionsUserTradesChannel] > 0 && venue.seen["30001"][optionsBalancesChannel] > 0
+			}, 5*time.Second, 10*time.Millisecond, "monitor must recover both signed options channels")
+			for a, original := range public {
+				conn, err := ex.Websocket.GetConnection(a)
+				require.NoError(t, err, "public socket must remain tracked")
+				assert.Same(t, original, conn, "recovery should preserve the public socket")
+			}
+		})
+	}
+}
+
 type futuresRecoveryVenue struct {
 	refusedLogin, unavailableLabel  string
 	refuseSignatureOn               string
+	options                         bool
+	optionsReady                    atomic.Bool
+	optionLookups                   atomic.Int64
 	usdtReady, btcReady, loginReady atomic.Bool
 	lookups                         atomic.Int64
 	mu                              sync.Mutex
@@ -247,6 +295,12 @@ func (v *futuresRecoveryVenue) setupExchange(t *testing.T) *Exchange {
 	rest := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		v.lookups.Add(1)
 		switch r.URL.Path {
+		case "/api/v4/options/accounts":
+			v.optionLookups.Add(1)
+			if v.optionsReady.Load() {
+				_, _ = w.Write([]byte(`{"user":30001}`))
+				return
+			}
 		case "/api/v4/futures/usdt/accounts":
 			if v.usdtReady.Load() {
 				_, _ = w.Write([]byte(`{"user":20011}`))
@@ -289,9 +343,10 @@ func (v *futuresRecoveryVenue) setupExchange(t *testing.T) *Exchange {
 			exchange.WebsocketSpot.String():         wsURL + "/spot",
 			exchange.WebsocketUSDTMargined.String(): wsURL + "/usdt",
 			exchange.WebsocketCoinMargined.String(): wsURL + "/btc",
+			exchange.WebsocketOptions.String():      wsURL + "/options",
 		}
 		for a, pairStore := range cfg.CurrencyPairs.Pairs {
-			pairStore.AssetEnabled = a == asset.Spot || a == asset.USDTMarginedFutures || a == asset.CoinMarginedFutures
+			pairStore.AssetEnabled = a == asset.Spot || a == asset.USDTMarginedFutures || a == asset.CoinMarginedFutures || (v.options && a == asset.Options)
 		}
 	}), "Gate must register the configured websockets")
 	ex.Name = t.Name()
@@ -342,6 +397,18 @@ func (v *futuresRecoveryVenue) handleWebsocket(tb testing.TB, path string, msg [
 		return err
 	}
 	switch req.Channel {
+	case optionsUserTradesChannel, optionsBalancesChannel:
+		if assert.NotNil(tb, req.Auth, "private options messages should be signed") {
+			assert.Equal(tb, "mock-api-key", req.Auth.Key, "the signature should identify the configured credential")
+			assert.NotEmpty(tb, req.Auth.Sign, "the private message should be signed")
+		}
+		assert.Equal(tb, "/options", path, "options account should use the options endpoint")
+		if req.Channel == optionsBalancesChannel {
+			assert.Equal(tb, []string{"30001"}, payload, "balances should select the options account")
+		} else if assert.Len(tb, payload, 2, "user trades should select an account and contract") {
+			assert.Equal(tb, "30001", payload[0], "user trades should select the options account")
+			assert.Equal(tb, "XRP_USDT-20260313-1.5-C", payload[1], "user trades should select the configured option contract")
+		}
 	case futuresOrdersChannel, futuresUserTradesChannel, futuresLiquidatesChannel, futuresAutoDeleveragesChannel,
 		futuresAutoPositionCloseChannel, futuresBalancesChannel, futuresReduceRiskLimitsChannel, futuresPositionsChannel, futuresAutoOrdersChannel:
 		if assert.NotNil(tb, req.Auth, "private subscriptions and cancellations should carry a signature") {
@@ -363,8 +430,11 @@ func (v *futuresRecoveryVenue) handleWebsocket(tb testing.TB, path string, msg [
 		v.mu.Lock()
 		if channels := v.seen[payload[0]]; channels != nil {
 			wantPath := "/usdt"
-			if payload[0] == "20012" {
+			switch payload[0] {
+			case "20012":
 				wantPath = "/btc"
+			case "30001":
+				wantPath = "/options"
 			}
 			assert.Equal(tb, wantPath, path, "the account ID should belong to the socket's settlement")
 			channels[req.Channel]++
