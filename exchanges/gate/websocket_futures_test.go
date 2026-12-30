@@ -398,6 +398,16 @@ func TestProcessFuturesOrderbookSnapshot(t *testing.T) {
 
 	ex.ValidateOrderbook = true
 	assert.ErrorIs(t, ex.processFuturesOrderbookSnapshot(t.Context(), "update", []byte(`[{"p":"0","s":1,"c":"BTC_USDT"}]`), asset.USDTMarginedFutures, time.Now()), orderbook.ErrPriceZero, "processFuturesOrderbookSnapshot should return a failure to load the book")
+
+	t.Run("null entries", func(t *testing.T) {
+		t.Parallel()
+		ex := new(Exchange)
+		require.NoError(t, testexch.Setup(ex), "Setup must not error")
+		ex.Name = t.Name()
+		testexch.CheckNullEntries(t, ex, func(push []byte) error {
+			return ex.processFuturesOrderbookSnapshot(t.Context(), "update", push, asset.USDTMarginedFutures, time.Unix(1615366379, 0))
+		}, `[{"p":"98","s":8,"c":"ETH_USDT","id":6},{"p":"103","s":-9,"c":"ETH_USDT","id":7}]`)
+	})
 }
 
 func TestWebsocketFuturesPointNumbers(t *testing.T) {
@@ -655,14 +665,14 @@ func TestProcessPositionCloseData(t *testing.T) {
 
 func TestProcessFuturesCandlesticks(t *testing.T) {
 	t.Parallel()
+	const push = `{"time":1606292600,"channel":"futures.candlesticks","event":"update","result":[{"t":1606292580,"v":"2362.32035","c":"19128.1","h":"19128.1","l":"19128.1","o":"19128.1","n":"1m_BTC_USDT"}]}`
 
 	t.Run("relays the candle with the interval its name gives", func(t *testing.T) {
 		t.Parallel()
 		ex := new(Exchange)
 		require.NoError(t, testexch.Setup(ex), "Test instance Setup must not error")
 
-		payload := []byte(`{"time":1606292600,"channel":"futures.candlesticks","event":"update","result":[{"t":1606292580,"v":"2362.32035","c":"19128.1","h":"19128.1","l":"19128.1","o":"19128.1","n":"1m_BTC_USDT"}]}`)
-		require.NoError(t, ex.processFuturesCandlesticks(t.Context(), payload, asset.USDTMarginedFutures))
+		require.NoError(t, ex.processFuturesCandlesticks(t.Context(), []byte(push), asset.USDTMarginedFutures))
 
 		select {
 		case msg := <-ex.Websocket.DataHandler.C:
@@ -686,6 +696,15 @@ func TestProcessFuturesCandlesticks(t *testing.T) {
 		default:
 			require.Fail(t, "expected futures websocket candle payload")
 		}
+	})
+
+	t.Run("null entries", func(t *testing.T) {
+		t.Parallel()
+		ex := new(Exchange)
+		require.NoError(t, testexch.Setup(ex), "Setup must not error")
+		testexch.CheckNullEntries(t, ex, func(push []byte) error {
+			return ex.processFuturesCandlesticks(t.Context(), push, asset.USDTMarginedFutures)
+		}, push)
 	})
 }
 

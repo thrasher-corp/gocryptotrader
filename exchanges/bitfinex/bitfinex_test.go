@@ -1923,17 +1923,63 @@ func TestWSOrderSnapshot(t *testing.T) {
 	}
 }
 
-func TestWSNotifications(t *testing.T) {
-	pressXToJSON := `[0,"n",[1575282446099,"fon-req",null,null,[41238905,null,null,null,-1000,null,null,null,null,null,null,null,null,null,0.002,2,null,null,null,null,null],null,"SUCCESS","Submitting funding bid of 1000.0 USD at 0.2000 for 2 days."]]`
-	err := e.wsHandleData(t.Context(), []byte(pressXToJSON))
-	if err != nil {
-		t.Error(err)
+func TestWebsocketHandleData(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		frame string
+		err   error
+	}{
+		{name: "empty array", frame: `[]`, err: common.ErrMalformedData},
+		{name: "channel ID only", frame: `[0]`, err: common.ErrMalformedData},
+		{name: "account heartbeat", frame: `[0,"hb"]`},
+		{name: "account pong", frame: `[0,"pong"]`},
+		{name: "notification without data", frame: `[0,"n"]`, err: common.ErrMalformedData},
+		{name: "order snapshot without data", frame: `[0,"os"]`, err: common.ErrMalformedData},
+		{name: "empty order snapshot", frame: `[0,"os",[]]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := new(Exchange)
+			require.NoError(t, testexch.Setup(ex), "Setup must not error")
+			assert.ErrorIs(t, ex.wsHandleData(t.Context(), []byte(tc.frame)), tc.err, "wsHandleData should return the expected error")
+			assert.Empty(t, ex.Websocket.DataHandler.C, "wsHandleData should relay nothing")
+		})
 	}
+}
 
-	pressXToJSON = `[0,"n",[1575287438.515,"on-req",null,null,[1185815098,null,1575287436979,"tETHUSD",1575287438515,1575287438515,-2.5,-2.5,"LIMIT",null,null,null,0,"ACTIVE",null,null,230,0,0,0,null,null,null,0,null,null,null,null,"API>BFX",null,null,null],null,"SUCCESS","Submitting limit sell order for -2.5 ETH."]]`
-	err = e.wsHandleData(t.Context(), []byte(pressXToJSON))
-	if err != nil {
-		t.Error(err)
+func TestHandleWebsocketNotification(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		frame string
+		err   error
+		ids   []any
+	}{
+		{name: "empty", frame: `[0,"n",[]]`, err: common.ErrMalformedData},
+		{name: "one field short", frame: `[0,"n",[0,"on-req",null,null,null,null]]`, err: common.ErrMalformedData},
+		{name: "funding offer", frame: `[0,"n",[1575282446099,"fon-req",null,null,[41238905,null,null,null,-1000,null,null,null,null,null,null,null,null,null,0.002,2,null,null,null,null,null],null,"SUCCESS","Submitting funding bid of 1000.0 USD at 0.2000 for 2 days."]]`, ids: []any{int64(41238905)}},
+		{name: "order", frame: `[0,"n",[1575287438.515,"on-req",null,null,[1185815098,null,1575287436979,"tETHUSD",1575287438515,1575287438515,-2.5,-2.5,"LIMIT",null,null,null,0,"ACTIVE",null,null,230,0,0,0,null,null,null,0,null,null,null,null,"API>BFX",null,null,null],null,"SUCCESS","Submitting limit sell order for -2.5 ETH."]]`, ids: []any{"1185815098"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := new(Exchange)
+			require.NoError(t, testexch.Setup(ex), "Setup must not error")
+			assert.ErrorIs(t, ex.wsHandleData(t.Context(), []byte(tc.frame)), tc.err, "wsHandleData should return the expected error")
+			ex.Websocket.DataHandler.Close()
+			var ids []any
+			for resp := range ex.Websocket.DataHandler.C {
+				switch v := resp.Data.(type) {
+				case *WsFundingOffer:
+					ids = append(ids, v.ID)
+				case *order.Detail:
+					ids = append(ids, v.OrderID)
+				default:
+					ids = append(ids, v)
+				}
+			}
+			assert.Equal(t, tc.ids, ids, "handleWSNotification should relay the offer or order it reports")
+		})
 	}
 }
 

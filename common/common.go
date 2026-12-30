@@ -708,6 +708,11 @@ func SortStrings[S ~[]E, E fmt.Stringer](x S) S {
 	return n
 }
 
+// DropNil returns s without its nil entries, which JSON null entries decode to, reusing s's storage
+func DropNil[S ~[]*E, E any](s S) S {
+	return slices.DeleteFunc(s, func(e *E) bool { return e == nil })
+}
+
 // Counter is a thread-safe counter.
 type Counter struct {
 	n atomic.Int64 // private so you can't use counter as a value type

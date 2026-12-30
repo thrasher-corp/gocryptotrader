@@ -193,7 +193,7 @@ func (e *Exchange) processBalance(ctx context.Context, result *SubscriptionRespo
 		return err
 	}
 	subAccts := accounts.SubAccounts{}
-	for _, r := range resp {
+	for _, r := range common.DropNil(resp) {
 		subAcct := accounts.NewSubAccount(stringToAccountType(r.AccountType), r.AccountID)
 		available := r.Available.Float64()
 		hold := r.Hold.Float64()
@@ -217,6 +217,7 @@ func (e *Exchange) processOrders(ctx context.Context, result *SubscriptionRespon
 	if err := json.Unmarshal(result.Data, &response); err != nil {
 		return err
 	}
+	response = common.DropNil(response)
 	orderDetails := make([]order.Detail, len(response))
 	for x, r := range response {
 		oStatus, err := order.StringToOrderStatus(r.State)
@@ -277,7 +278,7 @@ func (e *Exchange) processBooks(ctx context.Context, result *SubscriptionRespons
 	if err := json.Unmarshal(result.Data, &resp); err != nil {
 		return err
 	}
-	for _, r := range resp {
+	for _, r := range common.DropNil(resp) {
 		if err := e.Websocket.Orderbook.LoadSnapshot(ctx, &orderbook.Book{
 			Pair:         r.Symbol,
 			Exchange:     e.Name,
@@ -331,6 +332,7 @@ func (e *Exchange) processTicker(ctx context.Context, result *SubscriptionRespon
 	if err := json.Unmarshal(result.Data, &resp); err != nil {
 		return err
 	}
+	resp = common.DropNil(resp)
 	tickerData := make([]ticker.Price, len(resp))
 	for x, r := range resp {
 		tickerData[x] = ticker.Price{
@@ -360,19 +362,21 @@ func (e *Exchange) processTrades(result *SubscriptionResponse) error {
 	if err := json.Unmarshal(result.Data, &resp); err != nil {
 		return err
 	}
+	resp = common.DropNil(resp)
 	trades := make([]trade.Data, len(resp))
 	for x, r := range resp {
 		trades[x] = trade.Data{
 			TID:          strconv.FormatUint(r.ID, 10),
 			Exchange:     e.Name,
 			CurrencyPair: r.Symbol,
+			AssetType:    asset.Spot,
 			Side:         r.TakerSide,
 			Price:        r.Price.Float64(),
 			Timestamp:    r.Timestamp.Time(),
 			Amount:       r.BaseAmount.Float64(),
 		}
 	}
-	return trade.AddTradesToBuffer(trades...)
+	return e.Websocket.Trade.Update(e.IsSaveTradeDataEnabled(), trades...)
 }
 
 func (e *Exchange) processCandlestickData(ctx context.Context, result *SubscriptionResponse, intervalString string) error {
@@ -384,6 +388,7 @@ func (e *Exchange) processCandlestickData(ctx context.Context, result *Subscript
 	if err != nil {
 		return err
 	}
+	resp = common.DropNil(resp)
 	candles := make([]kline.Item, len(resp))
 	for x, r := range resp {
 		candles[x] = kline.Item{
