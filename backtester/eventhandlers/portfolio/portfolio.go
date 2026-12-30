@@ -120,7 +120,7 @@ func (p *Portfolio) OnSignal(ev signal.Event, exchangeSettings *exchange.Setting
 	if sizingFunds.LessThanOrEqual(decimal.Zero) {
 		return cannotPurchase(ev, o)
 	}
-	sizedOrder, err := p.sizeOrder(ev, exchangeSettings, o, sizingFunds, funds)
+	sizedOrder, err := p.sizeOrder(ev, exchangeSettings, o, sizingFunds)
 	if err != nil {
 		return sizedOrder, err
 	}
@@ -130,7 +130,14 @@ func (p *Portfolio) OnSignal(ev signal.Event, exchangeSettings *exchange.Setting
 	if ev.GetDirection() == gctorder.ClosePosition {
 		sizedOrder.ClosingPosition = true
 	}
-	return p.evaluateOrder(ev, o, sizedOrder)
+	evaluatedOrder, err := p.evaluateOrder(ev, o, sizedOrder)
+	if err != nil || !common.CanTransact(evaluatedOrder.Direction) {
+		return evaluatedOrder, err
+	}
+	if err = funds.Reserve(evaluatedOrder.AllocatedFunds, ev.GetDirection()); err != nil {
+		evaluatedOrder.Direction = gctorder.DoNothing
+	}
+	return evaluatedOrder, err
 }
 
 func cannotPurchase(ev signal.Event, o *order.Order) (*order.Order, error) {
@@ -187,7 +194,7 @@ func (p *Portfolio) evaluateOrder(d common.Directioner, originalOrderSignal, ev 
 	return evaluatedOrder, nil
 }
 
-func (p *Portfolio) sizeOrder(d common.Directioner, cs *exchange.Settings, originalOrderSignal *order.Order, sizingFunds decimal.Decimal, funds funding.IFundReserver) (*order.Order, error) {
+func (p *Portfolio) sizeOrder(d common.Directioner, cs *exchange.Settings, originalOrderSignal *order.Order, sizingFunds decimal.Decimal) (*order.Order, error) {
 	sizedOrder, estFee, err := p.sizeManager.SizeOrder(originalOrderSignal, sizingFunds, cs)
 	if err != nil || sizedOrder.Amount.IsZero() {
 		switch originalOrderSignal.Direction {
@@ -221,11 +228,6 @@ func (p *Portfolio) sizeOrder(d common.Directioner, cs *exchange.Settings, origi
 		sizedOrder.AllocatedFunds = sizedOrder.Amount
 	default:
 		return nil, errInvalidDirection
-	}
-	err = funds.Reserve(sizedOrder.AllocatedFunds, d.GetDirection())
-	if err != nil {
-		sizedOrder.Direction = gctorder.DoNothing
-		return sizedOrder, err
 	}
 	return sizedOrder, nil
 }

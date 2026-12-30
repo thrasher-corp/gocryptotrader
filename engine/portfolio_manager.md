@@ -34,12 +34,13 @@ Join our slack to discuss all things related to GoCryptoTrader! [GoCryptoTrader 
 | Config | Description | Example |
 | ------ | ----------- | ------- |
 | Address | The wallet address  |  `bc1qk0jareu4jytc0cfrhr5wgshsq8282awpavfahc` |
+| AddressTag | The tag or memo for the wallet address, if it uses one | `"1337"` |
 | CoinType | The coin for the wallet address | `BTC` |
 | Balance | The balance of the wallet |   |
 | Description | A customisable description  | `My secret billion stash`  |
-| WhiteListed | Determines whether GoCryptoTrader withdraw manager subsystem can make withdrawals from this address | `true` |
+| WhiteListed | Determines whether GoCryptoTrader withdraw manager subsystem can make withdrawals to this address. A withdrawal's coin, address, tag and exchange must all match the same entry | `true` |
 | ColdStorage | Describes whether the wallet address is a cold storage wallet eg Ledger | `false`  |
-| SupportedExchanges | A comma delimited string of which exchanges are allowed to interact with this wallet | `"Binance"`  |
+| SupportedExchanges | A comma delimited string of which exchanges are allowed to interact with this wallet, by their full names in any case | `"Binance"`  |
 
 ## Donations
 

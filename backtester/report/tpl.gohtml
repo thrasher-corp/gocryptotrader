@@ -1719,36 +1719,35 @@
 							</tr>
 							<tbody >
 							{{range $ev := $val.Events}}
+								{{ $currency := $key.Quote }}
+								{{if $key.Asset.IsFutures}}
+									{{ $currency = "" }}
+									{{with $ev.PNL}}{{ $currency = .GetCollateralCurrency }}{{end}}
+								{{end}}
 								<tr>
-									{{ if ne $ev.FillEvent nil }}
-										<td><b>{{$ev.FillEvent.GetTime}}</b></td>
-										<td>{{ $.Prettify.Decimal8 $ev.FillEvent.GetClosePrice}} {{if $key.Asset.IsFutures}}{{if ne $ev.PNL nil }}{{$ev.PNL.GetCollateralCurrency}}{{end}}{{else}}{{$key.Quote}}{{end}}</td>
-										<td>{{$ev.FillEvent.GetDirection}}</td>
+									{{with or $ev.FillEvent $ev.SignalEvent}}
+										<td>{{if $ev.FillEvent}}<b>{{.GetTime}}</b>{{else}}{{.GetTime}}{{end}}</td>
+										<td>{{ $.Prettify.Decimal8 .GetClosePrice}} {{$currency}}</td>
+										<td>{{.GetDirection}}</td>
 										<td>
 											<ul>
-												{{ range  $ev.FillEvent.GetReasons }}
+												{{range .GetReasons}}
 													<li>{{.}}</li>
 												{{end}}
 											</ul>
 										</td>
-									{{ else if ne $ev.SignalEvent nil}}
-										<td>{{$ev.SignalEvent.GetTime}}</td>
-										<td>{{ $.Prettify.Decimal8 $ev.SignalEvent.GetClosePrice}} {{if $key.Asset.IsFutures}}{{if ne $ev.PNL nil }}{{$ev.PNL.GetCollateralCurrency}}{{end}}{{else}}{{$key.Quote}}{{end}}</td>
-										<td>{{$ev.SignalEvent.GetDirection}}</td>
-										<td>
-											<ul>
-												{{ range $ev.SignalEvent.GetReasons }}
-													<li>{{.}}</li>
-												{{end}}
-											</ul>
-										</td>
-									{{ end }}
+									{{else}}
+										<td>{{with $ev.DataEvent}}{{.GetTime}}{{else}}{{$ev.Time}}{{end}}</td>
+										<td>{{with $ev.DataEvent}}{{ $.Prettify.Decimal8 .GetClosePrice}} {{$currency}}{{end}}</td>
+										<td></td>
+										<td></td>
+									{{end}}
 									{{if $key.Asset.IsFutures}}
 										{{if ne $ev.PNL nil }}
 											<td>{{ $.Prettify.Decimal8 $ev.PNL.GetExposure}} {{$key.Base}}-{{$key.Quote}}</td>
 											<td>{{$ev.PNL.GetDirection}}</td>
-											<td>{{$.Prettify.Decimal8 $ev.PNL.GetUnrealisedPNL.PNL}} {{if ne $ev.PNL nil }}{{$ev.PNL.GetCollateralCurrency}}{{end}}</td>
-											<td>{{$.Prettify.Decimal8 $ev.PNL.GetRealisedPNL.PNL}} {{if ne $ev.PNL nil }}{{$ev.PNL.GetCollateralCurrency}}{{end}}</td>
+											<td>{{$.Prettify.Decimal8 $ev.PNL.GetUnrealisedPNL.PNL}} {{$currency}}</td>
+											<td>{{$.Prettify.Decimal8 $ev.PNL.GetRealisedPNL.PNL}} {{$currency}}</td>
 										{{else}}
 											<td>0 {{$key.Base}}-{{$key.Quote}}</td>
 											<td>N/A</td>

@@ -194,12 +194,7 @@ func (m *portfolioManager) updateExchangeAddressBalances(e exchange.IBotExchange
 
 			log.Debugf(log.PortfolioMgr, "Portfolio [REST]: Adding new exchange address: %s, %s, %f, %s", eName, c, b.Total, portfolio.ExchangeAddress)
 
-			m.base.Addresses = append(m.base.Addresses, portfolio.Address{
-				Address:     eName,
-				CoinType:    c,
-				Balance:     b.Total,
-				Description: portfolio.ExchangeAddress,
-			})
+			m.base.AddExchangeAddress(eName, c, b.Total)
 			continue
 		}
 
@@ -269,18 +264,10 @@ func (m *portfolioManager) GetPortfolio() *portfolio.Base {
 	return resp
 }
 
-// IsWhiteListed checks if an address is whitelisted to withdraw to
-func (m *portfolioManager) IsWhiteListed(address string) bool {
+// GetWhitelistedAddresses returns the whitelisted addresses that match a withdrawal's coin, address and tag
+func (m *portfolioManager) GetWhitelistedAddresses(coinType currency.Code, address, addressTag string) []portfolio.Address {
 	if m == nil || !m.IsRunning() {
-		return false
+		return nil
 	}
-	return m.base.IsWhiteListed(address)
-}
-
-// IsExchangeSupported checks if an exchange is supported
-func (m *portfolioManager) IsExchangeSupported(exch, address string) bool {
-	if m == nil || !m.IsRunning() {
-		return false
-	}
-	return m.base.IsExchangeSupported(exch, address)
+	return m.base.GetWhitelistedAddresses(coinType, address, addressTag)
 }

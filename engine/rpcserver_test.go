@@ -6417,6 +6417,119 @@ func TestGetOrderbooks(t *testing.T) {
 	}
 }
 
+func TestGetCryptocurrencyDepositAddresses(t *testing.T) {
+	t.Parallel()
+	const exchName = "fake"
+	r := &gctrpc.GetCryptocurrencyDepositAddressesRequest{Exchange: exchName}
+	for _, tc := range []struct {
+		name   string
+		stored ExchangeDepositAddresses
+		exp    map[string]*gctrpc.DepositAddresses
+	}{
+		{
+			name:   "with the deposit address manager",
+			stored: ExchangeDepositAddresses{"BTC": {{Address: "stored", Tag: "1337", Chain: "bitcoin"}, {Address: "another"}}},
+			exp:    map[string]*gctrpc.DepositAddresses{"BTC": {Addresses: []*gctrpc.DepositAddress{{Address: "stored", Tag: "1337", Chain: "bitcoin"}, {Address: "another"}}}},
+		},
+		{
+			name: "without the deposit address manager",
+			exp: map[string]*gctrpc.DepositAddresses{
+				"btc":  {Addresses: []*gctrpc.DepositAddress{{Address: "fakeaddr", Tag: "faketag", Chain: "btc"}, {Address: "fakeaddr on BITCOIN", Tag: "faketag", Chain: "BITCOIN"}}},
+				"usdt": {Addresses: []*gctrpc.DepositAddress{{Address: "fakeaddr for usdt on sol", Tag: "faketag", Chain: "sol"}, {Address: "fakeaddr for usdt on btc", Tag: "faketag", Chain: "btc"}, {Address: "fakeaddr for usdt on usdt", Tag: "faketag", Chain: "usdt"}}},
+				"xrp":  {Addresses: []*gctrpc.DepositAddress{{Address: "fakeaddr for xrp", Tag: "faketag"}}},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := &RPCServer{Engine: createDepositEngine(&fakeDepositExchangeOpts{SupportsAuth: true, SupportsMultiChain: true})}
+			if tc.stored != nil {
+				s.DepositAddressManager = SetupDepositAddressManager()
+				require.NoError(t, s.DepositAddressManager.Sync(map[string]ExchangeDepositAddresses{exchName: tc.stored}), "Sync must not error")
+			}
+			resp, err := s.GetCryptocurrencyDepositAddresses(t.Context(), r)
+			require.NoError(t, err, "GetCryptocurrencyDepositAddresses must not error")
+			want := &gctrpc.GetCryptocurrencyDepositAddressesResponse{Addresses: tc.exp}
+			assert.Truef(t, proto.Equal(want, resp), "GetCryptocurrencyDepositAddresses should return the configured account's addresses: %v, not %v", want, resp)
+
+			_, err = s.GetCryptocurrencyDepositAddresses(accountContext(t.Context(), &accounts.Credentials{Key: "other"}, ""), r)
+			assert.ErrorIs(t, err, errNotConfiguredAccount, "GetCryptocurrencyDepositAddresses should refuse another account's credentials")
+			_, err = s.GetCryptocurrencyDepositAddresses(accountContext(t.Context(), nil, "sub"), r)
+			assert.ErrorIs(t, err, errNotConfiguredAccount, "GetCryptocurrencyDepositAddresses should refuse a sub-account")
+			_, err = s.GetCryptocurrencyDepositAddresses(context.WithValue(t.Context(), accounts.ContextCredentialsFlag, "other"), r)
+			assert.ErrorIs(t, err, common.ErrTypeAssertFailure, "GetCryptocurrencyDepositAddresses should return the credentials' error")
+		})
+	}
+
+	s := &RPCServer{Engine: createDepositEngine(&fakeDepositExchangeOpts{})}
+	ctx := t.Context()
+	// Both are serial, so that the second finds the server as the first left it
+	t.Run("an exchange without authentication", func(t *testing.T) {
+		_, err := s.GetCryptocurrencyDepositAddresses(ctx, r)
+		assert.ErrorIs(t, err, exchange.ErrAuthenticationSupportNotEnabled)
+	})
+	t.Run("an unknown exchange", func(t *testing.T) {
+		_, err := s.GetCryptocurrencyDepositAddresses(ctx, &gctrpc.GetCryptocurrencyDepositAddressesRequest{Exchange: "non-existent"})
+		assert.ErrorIs(t, err, ErrExchangeNotFound)
+	})
+}
+
+func TestGetCryptocurrencyDepositAddress(t *testing.T) {
+	t.Parallel()
+	const exchName = "fake"
+	s := &RPCServer{Engine: createDepositEngine(&fakeDepositExchangeOpts{SupportsAuth: true, SupportsMultiChain: true})}
+	s.DepositAddressManager = SetupDepositAddressManager()
+	require.NoError(t, s.DepositAddressManager.Sync(map[string]ExchangeDepositAddresses{exchName: {"BTC": {{Address: "stored", Tag: "1337"}, {Address: "stored on lightning", Tag: "42", Chain: "lightning"}}}}), "Sync must not error")
+	other := &accounts.Credentials{Key: "other"}
+	for _, tc := range []struct {
+		name   string
+		creds  *accounts.Credentials
+		coin   string // BTC when unset
+		chain  string
+		bypass bool
+		exp    string
+		tag    string
+		err    error
+	}{
+		{name: "the configured account", exp: "stored", tag: "1337"},
+		{name: "a stored chain", chain: "Lightning", exp: "stored on lightning", tag: "42"},
+		{name: "the configured account past the store", bypass: true, exp: "fakeaddr", tag: "faketag"},
+		{name: "a chain past the store", chain: "Bitcoin", bypass: true, exp: "fakeaddr on Bitcoin", tag: "faketag"},
+		{name: "a coin that is not stored", coin: "USDT", err: ErrDepositAddressNotFound},
+		{name: "a chain that is not stored", chain: "bitcoin", err: errDepositAddressChainNotFound},
+		{name: "another account", creds: other, exp: "fakeaddr of other//", tag: "faketag"},
+		{name: "another account past the store", creds: other, bypass: true, exp: "fakeaddr of other//", tag: "faketag"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			resp, err := s.GetCryptocurrencyDepositAddress(accountContext(t.Context(), tc.creds, ""), &gctrpc.GetCryptocurrencyDepositAddressRequest{
+				Exchange:       exchName,
+				Cryptocurrency: cmp.Or(tc.coin, "BTC"),
+				Chain:          tc.chain,
+				Bypass:         tc.bypass,
+			})
+			require.ErrorIs(t, err, tc.err, "GetCryptocurrencyDepositAddress must return the expected error")
+			if tc.err != nil {
+				return
+			}
+			assert.Equal(t, tc.exp, resp.Address, "GetCryptocurrencyDepositAddress should return the address of the account the call acts for")
+			assert.Equal(t, tc.tag, resp.Tag, "GetCryptocurrencyDepositAddress should return the address's tag")
+		})
+	}
+
+	ctx := t.Context()
+	// Both are serial, so that the table's cases run after them and can show what the first leaves in s
+	t.Run("an unknown exchange", func(t *testing.T) {
+		_, err := s.GetCryptocurrencyDepositAddress(ctx, &gctrpc.GetCryptocurrencyDepositAddressRequest{Exchange: "non-existent"})
+		assert.ErrorIs(t, err, ErrExchangeNotFound)
+	})
+	t.Run("an exchange without authentication", func(t *testing.T) {
+		unauthenticated := &RPCServer{Engine: createDepositEngine(&fakeDepositExchangeOpts{})}
+		_, err := unauthenticated.GetCryptocurrencyDepositAddress(ctx, &gctrpc.GetCryptocurrencyDepositAddressRequest{Exchange: exchName})
+		assert.ErrorIs(t, err, exchange.ErrAuthenticationSupportNotEnabled)
+	})
+}
+
 func TestWithdrawalEventByID(t *testing.T) {
 	t.Parallel()
 	withdrawManager, err := SetupWithdrawManager(NewExchangeManager(), nil, false)
@@ -7023,7 +7136,7 @@ func TestRPCStatusCode(t *testing.T) {
 		}},
 		{want: codes.InvalidArgument, errs: []error{
 			errInvalidArguments, errCurrencyPairUnset, errOtherPairUnset, errInvalidTimes, errAssetTypeUnset,
-			errCurrencyNotSpecified, errCurrencyPairInvalid, errNilRequestData, errInvalidStrategy, errDuplicateOrderID,
+			errCurrencyNotSpecified, errCurrencyPairInvalid, errNilRequestData, errInvalidStrategy, errDuplicateOrderID, errNotConfiguredAccount,
 			errRangeTooLarge, errInvalidDecimalPlaces, errIntervalNotWholeSeconds, errNicknameIDUnset, errOnlyNicknameOrID,
 			ErrOrderIDCannotBeEmpty, common.ErrExchangeNameNotSet, common.ErrNilPointer, common.ErrDateUnset, common.ErrStartAfterEnd,
 			common.ErrStartEqualsEnd, common.ErrStartAfterTimeNow, common.ErrAddressIsEmptyOrInvalid,

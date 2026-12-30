@@ -176,6 +176,11 @@ func TestCalculateExchangeFee(t *testing.T) {
 	if !fee.Equal(decimal.MustFromFloat(0.01)) {
 		t.Error("expected 0.01")
 	}
+	t.Run("a fee that rounds", func(t *testing.T) {
+		t.Parallel()
+		price, amount, rate := decimal.MustFromString("0.123456789012"), decimal.MustFromString("2.00001778"), decimal.MustFromString("0.003")
+		assert.Equal(t, amount.Mul(price).Mul(rate).String(), calculateExchangeFee(price, amount, rate).String(), "calculateExchangeFee should round a fee as sizing does")
+	})
 }
 
 func TestPlaceOrder(t *testing.T) {
@@ -215,10 +220,36 @@ func TestPlaceOrder(t *testing.T) {
 	f.CurrencyPair = currency.NewBTCUSDT()
 	f.AssetType = asset.Spot
 	f.Direction = gctorder.Buy
-	_, err = e.placeOrder(t.Context(), decimal.NewFromInt(1), decimal.NewFromInt(1), decimal.Zero, false, true, f, bot.OrderManager)
-	assert.NoError(t, err, "placeOrder should not error")
+	id, err := e.placeOrder(t.Context(), decimal.NewFromInt(1), decimal.NewFromInt(1), decimal.Zero, false, true, f, bot.OrderManager)
+	require.NoError(t, err, "placeOrder must not error")
+	placed, err := bot.OrderManager.GetByExchangeAndID(testExchange, id)
+	require.NoError(t, err, "GetByExchangeAndID must not error")
+	assert.Equal(t, 1.0, placed.QuoteAmount, "quote amount should be the order's value")
+	assert.Equal(t, id, placed.ClientOrderID, "client order ID should be the order's ID")
 	_, err = e.placeOrder(t.Context(), decimal.NewFromInt(1), decimal.NewFromInt(1), decimal.Zero, true, true, f, bot.OrderManager)
 	assert.ErrorIs(t, err, exchange.ErrCredentialsAreEmpty)
+
+	// the exchanges that need a quote amount or a client order ID
+	for _, name := range []string{"bybit", "gate", "htx", "kucoin", "lbank"} {
+		exch, err := em.NewExchangeByName(name)
+		require.NoErrorf(t, err, "NewExchangeByName must not error for %s", name)
+		exch.SetDefaults()
+		require.NoErrorf(t, em.Add(exch), "Add must not error for %s", name)
+		for a, sides := range map[asset.Item][]gctorder.Side{asset.Spot: {gctorder.Buy, gctorder.Sell}, asset.Futures: {gctorder.Long, gctorder.Short}} {
+			for _, side := range sides {
+				t.Run("simulated "+a.String()+" "+side.Lower()+" on "+name, func(t *testing.T) {
+					t.Parallel()
+					f := &fill.Fill{Base: &event.Base{Exchange: name, Time: time.Now(), CurrencyPair: currency.NewBTCUSDT(), AssetType: a}, Direction: side}
+					id, err := e.placeOrder(t.Context(), decimal.MustFromFloat(1.005), decimal.MustFromFloat(0.012345678), decimal.NewFromInt(1), false, false, f, bot.OrderManager)
+					require.NoError(t, err, "placeOrder must not error")
+					placed, err := bot.OrderManager.GetByExchangeAndID(name, id)
+					require.NoError(t, err, "GetByExchangeAndID must not error")
+					assert.Equal(t, 0.01240740639, placed.QuoteAmount, "quote amount should be the order's value without its fee")
+					assert.Equal(t, id, placed.ClientOrderID, "client order ID should be the order's ID")
+				})
+			}
+		}
+	}
 }
 
 func TestExecuteOrder(t *testing.T) {
@@ -480,6 +511,84 @@ func TestExecuteOrderBuySellSizeLimit(t *testing.T) {
 	e.CurrencySettings = []Settings{cs}
 	_, err = e.ExecuteOrder(o, d, bot.OrderManager, &fakeFund{})
 	assert.ErrorIs(t, err, exchange.ErrCredentialsAreEmpty)
+
+	spotOrder := func(side gctorder.Side, amount int64) *order.Order {
+		return &order.Order{
+			Base:            &event.Base{Exchange: testExchange, CurrencyPair: p, AssetType: a},
+			Direction:       side,
+			Amount:          decimal.NewFromInt(amount),
+			AllocatedFunds:  decimal.NewFromInt(4),
+			ClosePrice:      decimal.NewFromInt(1),
+			ClosingPosition: side == gctorder.Sell,
+		}
+	}
+	for _, tc := range []struct {
+		name          string
+		side          gctorder.Side
+		amount        int64
+		useRealOrders bool
+		expected      gctorder.Side
+		err           error
+		base          string
+		quote         string
+	}{
+		{name: "buy under the minimum size", side: gctorder.Buy, amount: 1, expected: gctorder.CouldNotBuy, err: errExceededPortfolioLimit, base: "10", quote: "5"},
+		{name: "sell under the minimum size", side: gctorder.Sell, amount: 1, expected: gctorder.CouldNotSell, err: errExceededPortfolioLimit, base: "5", quote: "10"},
+		{name: "real buy under the minimum size", side: gctorder.Buy, amount: 1, useRealOrders: true, expected: gctorder.CouldNotBuy, err: errExceededPortfolioLimit, base: "10", quote: "1"},
+		{name: "real sell under the minimum size", side: gctorder.Sell, amount: 1, useRealOrders: true, expected: gctorder.CouldNotSell, err: errExceededPortfolioLimit, base: "1", quote: "10"},
+		{name: "buy that cannot be placed", side: gctorder.Buy, amount: 2, expected: gctorder.CouldNotBuy, err: engine.ErrNilSubsystem, base: "10", quote: "5"},
+		{name: "sell that cannot be placed", side: gctorder.Sell, amount: 2, expected: gctorder.CouldNotSell, err: engine.ErrNilSubsystem, base: "5", quote: "10"},
+		{name: "real buy that returns an error", side: gctorder.Buy, amount: 2, useRealOrders: true, expected: gctorder.CouldNotBuy, err: exchange.ErrCredentialsAreEmpty, base: "10", quote: "1"},
+		{name: "real sell that returns an error", side: gctorder.Sell, amount: 2, useRealOrders: true, expected: gctorder.CouldNotSell, err: exchange.ErrCredentialsAreEmpty, base: "1", quote: "10"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			limits := MinMax{MinimumSize: decimal.NewFromInt(2)}
+			e := Exchange{CurrencySettings: []Settings{{
+				Exchange: f, Pair: p, Asset: a, BuySide: limits, SellSide: limits, Limits: l,
+				UseRealOrders: tc.useRealOrders, CanUseExchangeLimits: true, SkipCandleVolumeFitting: true, MaximumSlippageRate: decimal.NewFromInt(1),
+			}}}
+			var om *engine.OrderManager
+			if tc.useRealOrders {
+				om = bot.OrderManager
+			}
+			funds := newReservedPair(t, tc.side, decimal.NewFromInt(9)) // 4 for this order and 5 for another
+			resp, err := e.ExecuteOrder(spotOrder(tc.side, tc.amount), d, om, funds)
+			require.ErrorIs(t, err, tc.err, "ExecuteOrder must return the expected error")
+			assert.Equal(t, tc.expected, resp.GetDirection(), "ExecuteOrder should report that the order was not placed")
+			assert.Equal(t, tc.base, funds.BaseAvailable().String(), "available base currency should be correct")
+			assert.Equal(t, tc.quote, funds.QuoteAvailable().String(), "available quote currency should be correct")
+		})
+	}
+
+	// these run one at a time, as they submit their orders to the same order manager
+	for _, tc := range []struct {
+		name  string
+		side  gctorder.Side
+		base  string
+		quote string
+	}{
+		{name: "buy reduced to fit the candle's volume", side: gctorder.Buy, base: "10.99999999", quote: "8.9900000101"},
+		{name: "sell reduced to fit the candle's volume", side: gctorder.Sell, base: "9.00000001", quote: "10.9899999901"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := Exchange{CurrencySettings: []Settings{{Exchange: f, Pair: p, Asset: a, TakerFee: decimal.MustFromFloat(0.01), MaximumSlippageRate: decimal.NewFromInt(1)}}}
+			funds := newReservedPair(t, tc.side, decimal.NewFromInt(4))
+			resp, err := e.ExecuteOrder(spotOrder(tc.side, 2), d, bot.OrderManager, funds)
+			require.NoError(t, err, "ExecuteOrder must not error")
+			assert.Equal(t, "0.99999999", resp.GetAmount().String(), "ExecuteOrder should return the amount placed")
+			assert.Equal(t, "0.0099999999", resp.GetExchangeFee().String(), "ExecuteOrder should return the fee of the amount placed")
+			assert.Equal(t, tc.base, funds.BaseAvailable().String(), "available base currency should be correct")
+			assert.Equal(t, tc.quote, funds.QuoteAvailable().String(), "available quote currency should be correct")
+		})
+	}
+
+	t.Run("an order that cannot be paid for", func(t *testing.T) {
+		t.Parallel()
+		e := Exchange{CurrencySettings: []Settings{{Exchange: f, Pair: p, Asset: a, SkipCandleVolumeFitting: true, MaximumSlippageRate: decimal.NewFromInt(1)}}}
+		_, err := e.ExecuteOrder(spotOrder(gctorder.Buy, 2), d, bot.OrderManager, (*funding.SpotPair)(nil))
+		assert.ErrorIs(t, err, funding.ErrNilPair, "ExecuteOrder should return the error of paying for the order")
+	})
 }
 
 func TestApplySlippageToPrice(t *testing.T) {
@@ -574,9 +683,65 @@ func TestVerifyOrderWithinLimits(t *testing.T) {
 	assert.ErrorIs(t, err, errExceededPortfolioLimit)
 }
 
+// newReservedPair returns a pair that holds 10 of each currency, with an amount of the one that side spends reserved
+func newReservedPair(tb testing.TB, side gctorder.Side, reserved decimal.Decimal) *funding.SpotPair {
+	tb.Helper()
+	ten := decimal.NewFromInt(10)
+	base, err := funding.CreateItem(testExchange, asset.Spot, currency.BTC, ten, decimal.Zero)
+	require.NoError(tb, err, "CreateItem must not error")
+	quote, err := funding.CreateItem(testExchange, asset.Spot, currency.USDT, ten, decimal.Zero)
+	require.NoError(tb, err, "CreateItem must not error")
+	pair, err := funding.CreatePair(base, quote)
+	require.NoError(tb, err, "CreatePair must not error")
+	require.NoError(tb, pair.Reserve(reserved, side), "Reserve must not error")
+	return pair
+}
+
+func TestReleaseReservedFunds(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name        string
+		side        gctorder.Side
+		asset       asset.Item
+		liquidating bool
+		realOrders  bool
+		allocated   int64
+		base        string
+		quote       string
+		reasons     int
+	}{
+		{name: "spot buy", side: gctorder.Buy, asset: asset.Spot, allocated: 4, base: "10", quote: "10"},
+		{name: "spot sell", side: gctorder.Sell, asset: asset.Spot, allocated: 4, base: "10", quote: "10"},
+		{name: "more than is reserved", side: gctorder.Buy, asset: asset.Spot, allocated: 5, base: "10", quote: "6", reasons: 1},
+		{name: "liquidation", side: gctorder.Sell, asset: asset.Spot, liquidating: true, allocated: 4, base: "6", quote: "10"},
+		{name: "real order", side: gctorder.Sell, asset: asset.Spot, realOrders: true, allocated: 4, base: "6", quote: "10"},
+		{name: "futures", side: gctorder.Buy, asset: asset.Futures, allocated: 4, base: "10", quote: "6"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			funds := newReservedPair(t, tc.side, decimal.NewFromInt(4))
+			f := &fill.Fill{Base: &event.Base{AssetType: tc.asset}}
+			releaseReservedFunds(f, funds, &order.Order{Base: f.Base, Direction: tc.side, AllocatedFunds: decimal.NewFromInt(tc.allocated), LiquidatingPosition: tc.liquidating}, tc.realOrders)
+			assert.Equal(t, tc.base, funds.BaseAvailable().String(), "available base currency should be correct")
+			assert.Equal(t, tc.quote, funds.QuoteAvailable().String(), "available quote currency should be correct")
+			assert.Len(t, f.Base.Reasons, tc.reasons, "a release that fails should give its reason")
+		})
+	}
+
+	t.Run("no funds", func(t *testing.T) {
+		t.Parallel()
+		f := &fill.Fill{Base: &event.Base{AssetType: asset.Spot, Reasons: []string{"refused"}}}
+		o := &order.Order{Base: f.Base, Direction: gctorder.Buy}
+		releaseReservedFunds(f, nil, o, false)
+		assert.Equal(t, []string{"refused"}, f.Base.Reasons, "releaseReservedFunds should do nothing without funds")
+		releaseReservedFunds(f, (*funding.SpotPair)(nil), o, false)
+		assert.Equal(t, []string{"refused", funding.ErrNilPair.Error()}, f.Base.Reasons, "releaseReservedFunds should add the reason it released nothing")
+	})
+}
+
 func TestAllocateFundsPostOrder(t *testing.T) {
 	t.Parallel()
-	err := allocateFundsPostOrder(nil, nil, nil, decimal.Zero, decimal.Zero, decimal.Zero, decimal.Zero, decimal.Zero)
+	err := allocateFundsPostOrder(nil, nil, decimal.Zero, decimal.Zero, decimal.Zero, decimal.Zero)
 	assert.ErrorIs(t, err, common.ErrNilEvent)
 
 	f := &fill.Fill{
@@ -585,35 +750,55 @@ func TestAllocateFundsPostOrder(t *testing.T) {
 		},
 		Direction: gctorder.Buy,
 	}
-	err = allocateFundsPostOrder(f, nil, nil, decimal.Zero, decimal.Zero, decimal.Zero, decimal.Zero, decimal.Zero)
+	err = allocateFundsPostOrder(f, nil, decimal.Zero, decimal.Zero, decimal.Zero, decimal.Zero)
 	assert.ErrorIs(t, err, gctcommon.ErrNilPointer)
 
+	for _, tc := range []struct {
+		name      string
+		side      gctorder.Side
+		allocated int64
+		amount    float64
+		price     int64
+		fee       float64
+		base      string
+		quote     string
+		err       string
+	}{
+		{name: "buy with everything allocated", side: gctorder.Buy, allocated: 1, amount: 1, price: 1, base: "11", quote: "6"},
+		{name: "sell of everything allocated", side: gctorder.Sell, allocated: 1, amount: 1, price: 1, base: "6", quote: "11"},
+		{name: "buy", side: gctorder.Buy, allocated: 4, amount: 0.4, price: 2, fee: 0.1, base: "10.4", quote: "9.1"},
+		{name: "bid", side: gctorder.Bid, allocated: 4, amount: 0.4, price: 2, fee: 0.1, base: "10.4", quote: "9.1"},
+		{name: "sell", side: gctorder.Sell, allocated: 4, amount: 0.4, price: 2, fee: 0.1, base: "9.6", quote: "10.7"},
+		{name: "ask", side: gctorder.Ask, allocated: 4, amount: 0.4, price: 2, fee: 0.1, base: "9.6", quote: "10.7"},
+		{name: "buy with more than is reserved", side: gctorder.Buy, allocated: 5, amount: 0.4, price: 2, fee: 0.1, base: "10", quote: "6", err: "cannot allocate funds"},
+		{name: "sell worth no more than its fee", side: gctorder.Sell, allocated: 4, amount: 0.4, price: 2, fee: 0.8, base: "9.6", quote: "10", err: "amount received less than or equal to zero"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			funds := newReservedPair(t, tc.side, decimal.NewFromInt(4))
+			spotFill := &fill.Fill{Base: &event.Base{AssetType: asset.Spot}, Direction: tc.side}
+			err := allocateFundsPostOrder(spotFill, funds, decimal.NewFromInt(tc.allocated), decimal.MustFromFloat(tc.amount), decimal.NewFromInt(tc.price), decimal.MustFromFloat(tc.fee))
+			if tc.err == "" {
+				require.NoError(t, err, "allocateFundsPostOrder must not error")
+			} else {
+				require.ErrorContains(t, err, tc.err, "allocateFundsPostOrder must return the expected error")
+			}
+			assert.Equal(t, tc.base, funds.BaseAvailable().String(), "available base currency should be correct")
+			assert.Equal(t, tc.quote, funds.QuoteAvailable().String(), "available quote currency should be correct")
+		})
+	}
+
 	one := decimal.NewFromInt(1)
-	item, err := funding.CreateItem(testExchange, asset.Spot, currency.BTC, decimal.NewFromInt(1337), decimal.Zero)
-	require.NoError(t, err, "CreateItem must not error")
-
-	item2, err := funding.CreateItem(testExchange, asset.Spot, currency.USDT, decimal.NewFromInt(1337), decimal.Zero)
-	require.NoError(t, err, "CreateItem must not error")
-
-	err = item.Reserve(one)
-	require.NoError(t, err, "Reserve must not error")
-
-	err = item2.Reserve(one)
-	require.NoError(t, err, "Reserve must not error")
-
-	fundPair, err := funding.CreatePair(item, item2)
-	require.NoError(t, err, "CreatePair must not error")
-
-	f.Order = &gctorder.Detail{}
-	err = allocateFundsPostOrder(f, fundPair, nil, one, one, one, one, decimal.Zero)
-	require.NoError(t, err, "allocateFundsPostOrder must not error")
-
-	f.SetDirection(gctorder.Sell)
-	err = allocateFundsPostOrder(f, fundPair, nil, one, one, one, one, decimal.Zero)
-	require.NoError(t, err, "allocateFundsPostOrder must not error")
-
-	err = allocateFundsPostOrder(f, fundPair, gctorder.ErrSubmissionIsNil, one, one, one, one, decimal.Zero)
-	assert.ErrorIs(t, err, gctorder.ErrSubmissionIsNil)
+	t.Run("a spot order without a side", func(t *testing.T) {
+		t.Parallel()
+		err := allocateFundsPostOrder(&fill.Fill{Base: &event.Base{AssetType: asset.Spot}, Direction: gctorder.DoNothing}, &fakeFund{}, one, one, one, decimal.Zero)
+		assert.ErrorIs(t, err, common.ErrInvalidDataType, "allocateFundsPostOrder should return the expected error")
+	})
+	t.Run("a futures order without collateral", func(t *testing.T) {
+		t.Parallel()
+		err := allocateFundsPostOrder(&fill.Fill{Base: &event.Base{AssetType: asset.Futures}, Direction: gctorder.Short}, &funding.SpotPair{}, one, one, one, decimal.Zero)
+		assert.ErrorIs(t, err, funding.ErrNotCollateral, "allocateFundsPostOrder should return the expected error")
+	})
 
 	f.AssetType = asset.Futures
 	f.SetDirection(gctorder.Short)
@@ -629,23 +814,17 @@ func TestAllocateFundsPostOrder(t *testing.T) {
 	err = item4.Reserve(one)
 	require.NoError(t, err, "Reserve must not error")
 
-	collateralPair, err := funding.CreateCollateral(item, item2)
+	collateralPair, err := funding.CreateCollateral(item3, item4)
 	require.NoError(t, err, "CreateCollateral must not error")
 
-	err = allocateFundsPostOrder(f, collateralPair, gctorder.ErrSubmissionIsNil, one, one, one, one, decimal.Zero)
-	assert.ErrorIs(t, err, gctorder.ErrSubmissionIsNil)
-
-	err = allocateFundsPostOrder(f, collateralPair, nil, one, one, one, one, decimal.Zero)
+	err = allocateFundsPostOrder(f, collateralPair, one, one, one, decimal.Zero)
 	require.NoError(t, err, "allocateFundsPostOrder must not error")
 
 	f.SetDirection(gctorder.Long)
-	err = allocateFundsPostOrder(f, collateralPair, gctorder.ErrSubmissionIsNil, one, one, one, one, decimal.Zero)
-	assert.ErrorIs(t, err, gctorder.ErrSubmissionIsNil)
-
-	err = allocateFundsPostOrder(f, collateralPair, nil, one, one, one, one, decimal.Zero)
+	err = allocateFundsPostOrder(f, collateralPair, one, one, one, decimal.Zero)
 	assert.NoError(t, err, "allocateFundsPostOrder should not error")
 
 	f.AssetType = asset.Margin
-	err = allocateFundsPostOrder(f, collateralPair, nil, one, one, one, one, decimal.Zero)
+	err = allocateFundsPostOrder(f, collateralPair, one, one, one, decimal.Zero)
 	assert.ErrorIs(t, err, common.ErrInvalidDataType)
 }

@@ -6,6 +6,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -782,7 +784,7 @@ func TestLoadDataLive(t *testing.T) {
 	assert.NoError(t, err)
 }
 
-func TestReset(t *testing.T) {
+func TestBackTestReset(t *testing.T) {
 	t.Parallel()
 	f, err := funding.SetupFundingManager(&engine.ExchangeManager{}, true, false, false)
 	assert.NoError(t, err)
@@ -797,9 +799,12 @@ func TestReset(t *testing.T) {
 		EventQueue: &eventholder.Holder{},
 		Reports:    &report.Data{},
 		Funding:    f,
+
+		unraisedEvents: []signal.Event{&signal.Signal{}},
 	}
 	err = bt.Reset()
 	assert.NoError(t, err)
+	assert.Empty(t, bt.unraisedEvents, "Reset should forget the events that weren't raised")
 
 	if bt.Funding.IsUsingExchangeLevelFunding() {
 		t.Error("expected false")
@@ -1024,6 +1029,67 @@ func TestFullCycleMulti(t *testing.T) {
 	assert.NoError(t, err)
 }
 
+func TestRun(t *testing.T) {
+	t.Parallel()
+	t.Run("an order that isn't placed leaves its linked pair without a fill", func(t *testing.T) {
+		t.Parallel()
+		p, err := portfolio.Setup(&size.Size{}, &risk.Risk{}, decimal.Zero)
+		require.NoError(t, err, "Setup must not error")
+		f, err := funding.SetupFundingManager(&engine.ExchangeManager{}, false, true, false)
+		require.NoError(t, err, "SetupFundingManager must not error")
+		stats := &statistics.Statistic{FundManager: f, CandleInterval: gctkline.OneHour}
+		queue := &unraisedQueue{}
+		bt := BackTest{
+			MetaData:                 TaskMetaData{DateLoaded: time.Now()},
+			DataHolder:               data.NewHandlerHolder(),
+			Strategy:                 linkedStrat{},
+			Portfolio:                p,
+			Exchange:                 &exchange.Exchange{},
+			Statistic:                stats,
+			EventQueue:               queue,
+			Funding:                  f,
+			hasProcessedDataAtOffset: make(map[int64]bool),
+		}
+		queue.bt = &bt
+		btc, eth := currency.NewBTCUSDT(), currency.NewPair(currency.ETH, currency.USDT)
+		for _, cp := range []currency.Pair{btc, eth, currency.NewPair(currency.LTC, currency.USDT)} {
+			settings := &exchange.Settings{Exchange: &binance.Exchange{Name: testExchange}, Asset: asset.Spot, Pair: cp}
+			require.NoError(t, p.SetCurrencySettingsMap(settings), "SetCurrencySettingsMap must not error")
+			bt.Exchange.SetExchangeAssetCurrencySettings(asset.Spot, cp, settings)
+			coins, err := funding.CreateItem(testExchange, asset.Spot, cp.Base, decimal.NewFromInt(2), decimal.Zero)
+			require.NoError(t, err, "CreateItem must not error")
+			quote, err := funding.CreateItem(testExchange, asset.Spot, cp.Quote, decimal.Zero, decimal.Zero)
+			require.NoError(t, err, "CreateItem must not error")
+			pair, err := funding.CreatePair(coins, quote)
+			require.NoError(t, err, "CreatePair must not error")
+			require.NoError(t, f.AddPair(pair), "AddPair must not error")
+			k := &kline.DataFromKline{Base: &data.Base{}, Item: &gctkline.Item{
+				Exchange: testExchange, Pair: cp, Asset: asset.Spot, Interval: gctkline.OneHour,
+				Candles: []gctkline.Candle{{Time: time.Unix(0, 0), Close: 5}, {Time: time.Unix(3600, 0), Close: 6}},
+			}}
+			require.NoError(t, k.Load(), "Load must not error")
+			require.NoError(t, bt.DataHolder.SetDataForCurrency(testExchange, asset.Spot, cp, k), "SetDataForCurrency must not error")
+		}
+
+		require.NoError(t, bt.Run(), "Run must not error")
+		assert.Equal(t, []int{0, 1, 1}, queue.unraised, "a linked event should wait for the event queue to be empty, as an event in it can change what the pair holds")
+		require.NoError(t, stats.CalculateAllResults(), "CalculateAllResults must not error")
+		require.Len(t, filedEntries(t, stats, asset.Spot, eth), 2, "the linked pair must have an entry for each candle")
+		for i, linked := range filedEntries(t, stats, asset.Spot, eth) {
+			assert.Nil(t, linked.FillEvent, "the linked pair should not have a fill")
+			refused := filedEntries(t, stats, asset.Spot, btc)[i]
+			assert.NotNil(t, refused.SignalEvent, "the statistics should have the signal of the order that isn't placed")
+			assert.NotNil(t, refused.FillEvent, "the statistics should have the fill of the order that isn't placed")
+		}
+		result := stats.ExchangeAssetPairStatistics[key.NewExchangeAssetPair(testExchange, asset.Spot, eth)]
+		assert.Equal(t, "20", result.StrategyMovement.String(), "2 ETH going from 10 to 12 USDT should be a gain of 20 percent")
+		assert.Equal(t, "0", result.Events[1].Holdings.ChangeInTotalValuePercent.String(), "a candle without a fill should count as a return of 0")
+		held, err := p.ViewHoldingAtTimePeriod(result.Events[1].DataEvent)
+		require.NoError(t, err, "ViewHoldingAtTimePeriod must not error")
+		assert.Equal(t, "0.2", held.ChangeInTotalValuePercent.String(), "the portfolio's own holdings should keep their return")
+	})
+}
+
 type portfolioOverride struct {
 	Err error
 	portfolio.Portfolio
@@ -1094,7 +1160,8 @@ func TestTriggerLiquidationsForExchange(t *testing.T) {
 		Base:        d,
 		RangeHolder: &gctkline.IntervalRangeHolder{},
 	}
-	bt.Statistic = &statistics.Statistic{}
+	stats := &statistics.Statistic{}
+	bt.Statistic = stats
 
 	bt.EventQueue = &eventholder.Holder{}
 	bt.Funding = &funding.FundManager{}
@@ -1114,6 +1181,43 @@ func TestTriggerLiquidationsForExchange(t *testing.T) {
 	ev2o, ok := ev2.(order.Event)
 	require.True(t, ok, "NextEvent must return an order event")
 	assert.Equal(t, gctorder.Short, ev2o.GetDirection())
+	assert.Same(t, ev2, filedEntries(t, stats, a, cp)[0].OrderEvent, "triggerLiquidationsForExchange should give the statistics the order")
+}
+
+// filedEntries returns the entries that the statistics have for a pair of the test exchange
+func filedEntries(t *testing.T, stats *statistics.Statistic, a asset.Item, cp currency.Pair) []statistics.DataAtOffset {
+	t.Helper()
+	pair := stats.ExchangeAssetPairStatistics[key.NewExchangeAssetPair(testExchange, a, cp)]
+	require.NotNil(t, pair, "the statistics must have the pair")
+	return pair.Events
+}
+
+func TestQueueEvent(t *testing.T) {
+	t.Parallel()
+	for name, ev := range map[string]common.Event{"a nil event": nil, "a typed nil signal": (*signal.Signal)(nil), "a typed nil order": (*order.Order)(nil)} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			queue := &eventholder.Holder{}
+			bt := &BackTest{Statistic: &statistics.Statistic{}, EventQueue: queue}
+			bt.queueEvent(ev)
+			assert.Empty(t, queue.Queue, "queueEvent should not queue a nil event")
+		})
+	}
+
+	t.Run("two signals for one candle", func(t *testing.T) {
+		t.Parallel()
+		stats := &statistics.Statistic{}
+		queue := &eventholder.Holder{}
+		bt := &BackTest{Statistic: stats, EventQueue: queue}
+		cp := currency.NewBTCUSDT()
+		signals := make([]*signal.Signal, 2)
+		for i := range signals {
+			signals[i] = &signal.Signal{Base: &event.Base{Exchange: testExchange, AssetType: asset.Spot, CurrencyPair: cp}, Direction: gctorder.DoNothing}
+			bt.queueEvent(signals[i])
+			assert.Same(t, signals[i], queue.NextEvent(), "queueEvent should queue an event, even one that does nothing or that the statistics refuse")
+		}
+		assert.Same(t, signals[0], filedEntries(t, stats, asset.Spot, cp)[0].SignalEvent, "the statistics should keep the first event of a candle")
+	})
 }
 
 func TestUpdateStatsForDataEvent(t *testing.T) {
@@ -1182,6 +1286,73 @@ func TestUpdateStatsForDataEvent(t *testing.T) {
 
 	err = bt.updateStatsForDataEvent(ev, pair)
 	assert.NoError(t, err, "updateStatsForDataEvent should not error")
+}
+
+func TestRecordUnraisedEvents(t *testing.T) {
+	t.Parallel()
+	stats := &fakeStats{}
+	bt := &BackTest{DataHolder: data.NewHandlerHolder(), Statistic: stats, Portfolio: &fakeFolio{}}
+	bt.unraisedEvents = append(bt.unraisedEvents, &signal.Signal{Base: &event.Base{}}) // a pair without data shouldn't stop the others
+	btc := currency.NewBTCUSDT()
+	saved := make([]unfilledCandle, 4)
+	for i, k := range []key.ExchangeAssetPair{
+		key.NewExchangeAssetPair(testExchange, asset.Spot, btc),
+		key.NewExchangeAssetPair("another exchange", asset.Spot, btc),
+		key.NewExchangeAssetPair(testExchange, asset.USDTMarginedFutures, btc),
+		key.NewExchangeAssetPair(testExchange, asset.Spot, currency.NewPair(currency.ETH, currency.USDT)),
+	} {
+		candle := &evkline.Kline{Base: &event.Base{Exchange: k.Exchange, AssetType: k.Asset, CurrencyPair: k.Pair(), Time: time.Unix(0, 0)}}
+		stream := &data.Base{}
+		require.NoError(t, stream.AppendStream(candle), "AppendStream must not error")
+		require.NoError(t, bt.DataHolder.SetDataForCurrency(k.Exchange, k.Asset, k.Pair(), &kline.DataFromKline{Base: stream}), "SetDataForCurrency must not error")
+		saved[i] = newUnfilledCandle(candle)
+		bt.unraisedEvents = append(bt.unraisedEvents, &signal.Signal{Base: candle.Base})
+	}
+	bt.recordUnraisedEvents()
+	assert.Equal(t, saved, stats.unfilled, "recordUnraisedEvents should save the candle of each exchange, asset and pair with data in order")
+	assert.Empty(t, bt.unraisedEvents, "recordUnraisedEvents should clear the list, the pair without data included")
+}
+
+func TestRecordUnfilledCandle(t *testing.T) {
+	t.Parallel()
+	candle := &evkline.Kline{Base: &event.Base{Exchange: testExchange, AssetType: asset.Spot, CurrencyPair: currency.NewBTCUSDT(), Time: time.Unix(0, 0)}}
+	linked := *candle.Base
+	linked.Time, linked.Offset = time.Unix(60, 0), 5 // a strategy can date an event otherwise than its pair's candle, and a linked one gets the first pair's number
+	ev := &signal.Signal{Base: &linked}
+	stream := &data.Base{}
+	require.NoError(t, stream.AppendStream(candle), "AppendStream must not error")
+	handler := &kline.DataFromKline{Base: stream}
+	saved := []unfilledCandle{newUnfilledCandle(candle)}
+	own := &ownCandle{candle}
+	for _, tc := range []struct {
+		name     string
+		handler  data.Handler
+		folio    fakeFolio
+		statsErr error
+		err      error
+		saved    []unfilledCandle
+	}{
+		{name: "no data handler", err: data.ErrHandlerNotFound},
+		{name: "a data handler that can't be read", handler: &kline.DataFromKline{}, err: gctcommon.ErrNilPointer},
+		{name: "no candle", handler: &kline.DataFromKline{Base: &data.Base{}}},
+		{name: "a typed nil candle", handler: latestCandle{candle: (*ownCandle)(nil)}},
+		{name: "holdings that can't be read", handler: handler, folio: fakeFolio{holdingsErr: errNilData}, err: errNilData},
+		{name: "a snapshot that can't be read", handler: handler, folio: fakeFolio{snapshotErr: errNilData}, err: errNilData},
+		{name: "a candle that can't be saved", handler: handler, statsErr: errNilData, err: errNilData, saved: saved},
+		{name: "a candle", handler: handler, saved: saved},
+		{name: "a candle of the handler's own kind", handler: latestCandle{candle: own}, saved: []unfilledCandle{newUnfilledCandle(own)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			stats := &fakeStats{unfilledErr: tc.statsErr}
+			bt := &BackTest{DataHolder: data.NewHandlerHolder(), Statistic: stats, Portfolio: &tc.folio}
+			if tc.handler != nil {
+				require.NoError(t, bt.DataHolder.SetDataForCurrency(testExchange, asset.Spot, ev.Pair(), tc.handler), "SetDataForCurrency must not error")
+			}
+			assert.ErrorIs(t, bt.recordUnfilledCandle(ev), tc.err, "recordUnfilledCandle should return the expected error")
+			assert.Equal(t, tc.saved, stats.unfilled, "recordUnfilledCandle should pass on what it reads only when it can read all of it")
+		})
+	}
 }
 
 func TestProcessSignalEvent(t *testing.T) {
@@ -1447,6 +1618,72 @@ func TestProcessFillEvent(t *testing.T) {
 
 	err = bt.processFillEvent(ev, pair)
 	assert.NoError(t, err)
+
+	for _, tc := range []struct {
+		name     string
+		order    *gctorder.Detail
+		event    *signal.Signal
+		expected string
+	}{
+		{name: "an event for the amount of an order that was placed", order: &gctorder.Detail{}, event: &signal.Signal{MatchesOrderAmount: true}, expected: "2"},
+		{name: "an event with its own amount", order: &gctorder.Detail{}, event: &signal.Signal{}, expected: "5"},
+		{name: "an event that depends on an order that was not placed", event: &signal.Signal{MatchesOrderAmount: true}},
+		{name: "a nil event", order: &gctorder.Detail{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			stats := &statistics.Statistic{}
+			bt := &BackTest{Statistic: stats, Funding: &fakeFunding{}, Portfolio: &fakeFolio{}, EventQueue: &eventholder.Holder{}}
+			spot := &event.Base{Exchange: testExchange, AssetType: asset.Spot, CurrencyPair: cp}
+			if tc.event != nil {
+				tc.event.Base, tc.event.Amount, tc.event.FillDependentEvent = spot, decimal.NewFromInt(5), &signal.Signal{Base: spot}
+			}
+			require.NoError(t, bt.processFillEvent(&fill.Fill{Base: spot, Amount: decimal.NewFromInt(2), Order: tc.order, FillDependentEvent: tc.event}, nil), "processFillEvent must not error")
+			raised := bt.EventQueue.NextEvent()
+			if tc.expected == "" {
+				assert.Nil(t, raised, "processFillEvent should not raise the event")
+				return
+			}
+			assert.Same(t, tc.event, raised, "processFillEvent should raise the event")
+			assert.Same(t, tc.event, filedEntries(t, stats, asset.Spot, cp)[0].SignalEvent, "processFillEvent should give the statistics the event it raises")
+			assert.Empty(t, bt.unraisedEvents, "processFillEvent should leave the event's own linked event to its fill")
+			assert.Equal(t, tc.expected, tc.event.Amount.String(), "processFillEvent should give the event the order's amount only when it asks for it")
+		})
+	}
+
+	for _, linked := range []int{99, 100, 101} {
+		t.Run(strconv.Itoa(linked)+" linked events when the first isn't raised", func(t *testing.T) {
+			t.Parallel()
+			events := make([]signal.Event, linked)
+			next := &signal.Signal{} // an event without a base ends a chain
+			for i := range slices.Backward(events) {
+				next = &signal.Signal{Base: &event.Base{}, MatchesOrderAmount: true, FillDependentEvent: next}
+				events[i] = next
+			}
+			bt := &BackTest{Statistic: &fakeStats{}, Funding: &fakeFunding{}, Portfolio: &fakeFolio{}, EventQueue: &eventholder.Holder{}}
+			for range 2 {
+				require.NoError(t, bt.processFillEvent(&fill.Fill{Base: &event.Base{}, Direction: gctorder.DoNothing, FillDependentEvent: next}, nil), "processFillEvent must not error")
+			}
+			noted := min(linked, 100)
+			require.Len(t, bt.unraisedEvents, 2*noted, "processFillEvent must note up to 100 events for each fill")
+			for i, ev := range bt.unraisedEvents {
+				expected := events[i%noted]
+				assert.Same(t, expected, ev, "processFillEvent should note a chain's events in order")
+			}
+		})
+	}
+
+	t.Run("a linked event that depends on itself and can't be compared", func(t *testing.T) {
+		t.Parallel()
+		bt := &BackTest{Statistic: &fakeStats{}, Funding: &fakeFunding{}, Portfolio: &fakeFolio{}, EventQueue: &eventholder.Holder{}}
+		reads := 0
+		circular := circularEvent{Signal: &signal.Signal{Base: &event.Base{}}, read: func() {
+			reads++
+			require.LessOrEqual(t, reads, 100, "processFillEvent must stop reading a circular chain")
+		}}
+		require.NoError(t, bt.processFillEvent(&fill.Fill{Base: &event.Base{}, FillDependentEvent: circular}, nil), "processFillEvent must not error")
+		assert.Len(t, bt.unraisedEvents, 100, "processFillEvent should note the event up to the limit")
+	})
 }
 
 func TestProcessFuturesFillEvent(t *testing.T) {
@@ -1587,7 +1824,8 @@ func TestCloseAllPositions(t *testing.T) {
 	bt.Portfolio = &fakeFolio{}
 	bt.Strategy = &fakeStrat{}
 	bt.Exchange = &exchange.Exchange{}
-	bt.Statistic = &fakeStats{}
+	stats, queue := &statistics.Statistic{}, &notedQueue{}
+	bt.Statistic, bt.EventQueue = stats, queue
 	bt.Reports = &fakeReport{}
 	bt.Funding = &fakeFunding{}
 	bt.DataHolder = &fakeDataHolder{}
@@ -1626,6 +1864,33 @@ func TestCloseAllPositions(t *testing.T) {
 	})
 	err = bt.CloseAllPositions()
 	assert.NoError(t, err)
+	assert.True(t, bt.hasProcessedAnEvent, "CloseAllPositions should have the closing signal processed")
+	closing := filedEntries(t, stats, asset.Spot, cp)[0]
+	assert.NotNil(t, closing.DataEvent, "CloseAllPositions should give the statistics the closing candle")
+	assert.NotNil(t, closing.SignalEvent, "CloseAllPositions should give the statistics the closing signal, as AddUnfilledCandle would hide its failure without it")
+	assert.Equal(t, []common.Event{closing.SignalEvent}, queue.added, "CloseAllPositions should queue the closing signal")
+
+	t.Run("a pair that has a signal at the closing candle already", func(t *testing.T) {
+		t.Parallel()
+		stats, queue := &statistics.Statistic{}, &notedQueue{}
+		// an event linked to another pair's order can be filed under the number that the closing candle gets
+		require.NoError(t, stats.SetEventForOffset(&signal.Signal{Base: &event.Base{Offset: 1, Exchange: testExchange, AssetType: asset.Spot, CurrencyPair: cp}}), "SetEventForOffset must not error")
+		bt := &BackTest{
+			MetaData:        TaskMetaData{DateLoaded: time.Now()},
+			Statistic:       stats,
+			Portfolio:       &fakeFolio{},
+			Strategy:        &fakeStrat{},
+			Exchange:        &exchange.Exchange{},
+			Funding:         &fakeFunding{},
+			DataHolder:      &fakeDataHolder{},
+			LiveDataHandler: dc,
+			EventQueue:      queue,
+		}
+		assert.NoError(t, bt.CloseAllPositions(), "CloseAllPositions should not error")
+		assert.True(t, bt.hasProcessedAnEvent, "CloseAllPositions should have the closing signal processed")
+		require.Len(t, queue.added, 1, "CloseAllPositions must queue one event")
+		assert.IsType(t, &signal.Signal{}, queue.added[0], "CloseAllPositions should queue the closing signal, even one the statistics refuse")
+	})
 }
 
 func TestRunLive(t *testing.T) {
@@ -2189,6 +2454,47 @@ func TestProcessSingleDataEvent(t *testing.T) {
 
 	err = bt.processSingleDataEvent(ev, collateral)
 	assert.NoError(t, err)
+
+	t.Run("a strategy's signal", func(t *testing.T) {
+		t.Parallel()
+		candle, err := k.Next()
+		require.NoError(t, err, "Next must not error")
+		stats := &statistics.Statistic{}
+		withStrategy := &BackTest{
+			Strategy:   &dollarcostaverage.Strategy{},
+			Portfolio:  &fakeFolio{},
+			Statistic:  stats,
+			Funding:    f,
+			DataHolder: bt.DataHolder,
+			EventQueue: &eventholder.Holder{},
+		}
+		require.NoError(t, withStrategy.processSingleDataEvent(candle, collateral), "processSingleDataEvent must not error")
+		assert.Same(t, withStrategy.EventQueue.NextEvent(), filedEntries(t, stats, a, cp)[0].SignalEvent, "processSingleDataEvent should queue the signal and give it to the statistics")
+	})
+}
+
+func TestProcessSimultaneousDataEvents(t *testing.T) {
+	t.Parallel()
+	stats := &statistics.Statistic{}
+	bt := &BackTest{
+		Strategy:   linkedStrat{},
+		Portfolio:  &fakeFolio{},
+		Statistic:  stats,
+		Funding:    &fakeFunding{},
+		DataHolder: data.NewHandlerHolder(),
+		EventQueue: &eventholder.Holder{},
+	}
+	pairs := []currency.Pair{currency.NewBTCUSDT(), currency.NewPair(currency.LTC, currency.USDT)}
+	for _, cp := range pairs {
+		stream := &data.Base{}
+		require.NoError(t, stream.AppendStream(&evkline.Kline{Base: &event.Base{Exchange: testExchange, AssetType: asset.Spot, CurrencyPair: cp, Time: time.Unix(0, 0)}}), "AppendStream must not error")
+		require.NoError(t, bt.DataHolder.SetDataForCurrency(testExchange, asset.Spot, cp, &kline.DataFromKline{Base: stream}), "SetDataForCurrency must not error")
+	}
+	require.NoError(t, bt.processSimultaneousDataEvents(), "processSimultaneousDataEvents must not error")
+	for _, cp := range pairs {
+		assert.Same(t, filedEntries(t, stats, asset.Spot, cp)[0].SignalEvent, bt.EventQueue.NextEvent(), "processSimultaneousDataEvents should queue each signal but a nil one, and give it to the statistics")
+	}
+	assert.Nil(t, bt.EventQueue.NextEvent(), "processSimultaneousDataEvents should queue each signal once")
 }
 
 func TestEnableStrategyPair(t *testing.T) {

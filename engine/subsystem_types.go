@@ -64,8 +64,7 @@ type iOrderManager interface {
 // iPortfolioManager limits exposure of accessible functions to portfolio manager
 type iPortfolioManager interface {
 	GetPortfolioSummary() portfolio.Summary
-	IsWhiteListed(string) bool
-	IsExchangeSupported(string, string) bool
+	GetWhitelistedAddresses(coinType currency.Code, address, addressTag string) []portfolio.Address
 }
 
 // iCurrencyPairSyncer defines a limited scoped currency pair syncer

@@ -75,6 +75,7 @@ type Handler interface {
 	SetEventForOffset(common.Event) error
 	AddHoldingsForTime(*holdings.Holding) error
 	AddComplianceSnapshotForTime(*compliance.Snapshot, common.Event) error
+	AddUnfilledCandle(*holdings.Holding, *compliance.Snapshot, common.Event) error
 	CalculateAllResults() error
 	Reset() error
 	Serialise() (string, error)

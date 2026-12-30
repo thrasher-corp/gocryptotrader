@@ -5,11 +5,15 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"github.com/thrasher-corp/gocryptotrader/backtester/data"
 	"github.com/thrasher-corp/gocryptotrader/backtester/eventhandlers/portfolio"
 	"github.com/thrasher-corp/gocryptotrader/backtester/eventhandlers/portfolio/compliance"
 	"github.com/thrasher-corp/gocryptotrader/backtester/eventhandlers/portfolio/holdings"
 	"github.com/thrasher-corp/gocryptotrader/backtester/eventtypes/event"
+	"github.com/thrasher-corp/gocryptotrader/backtester/eventtypes/fill"
 	"github.com/thrasher-corp/gocryptotrader/backtester/eventtypes/kline"
+	orderevent "github.com/thrasher-corp/gocryptotrader/backtester/eventtypes/order"
 	"github.com/thrasher-corp/gocryptotrader/backtester/eventtypes/signal"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
@@ -129,6 +133,7 @@ func TestCalculateResults(t *testing.T) {
 	if !cs.MarketMovement.Equal(decimal.MustFromFloat(-33.15)) {
 		t.Errorf("expected -33.15 received '%v'", cs.MarketMovement)
 	}
+	assert.Equal(t, "-33.15", cs.MaxDrawdown.DrawdownPercent.String(), "MaxDrawdown should include the last candle")
 	ev3 := ev2
 	ev3.DataEvent = &kline.Kline{
 		Base:   even2,
@@ -150,9 +155,21 @@ func TestCalculateResults(t *testing.T) {
 	}
 	err = cs.CalculateResults(decimal.MustFromFloat(0.03))
 	assert.NoError(t, err)
+
+	t.Run("events without a candle", func(t *testing.T) {
+		t.Parallel()
+		last := DataAtOffset{Offset: 3, Time: tt2.Add(gctkline.OneDay.Duration()), ClosePrice: decimal.NewFromInt(2674), Holdings: ev2.Holdings, ComplianceSnapshot: ev2.ComplianceSnapshot}
+		cs := CurrencyPairStatistic{Asset: a, Events: []DataAtOffset{ev, last, ev2, last}}
+		require.NoError(t, cs.CalculateResults(decimal.Zero), "CalculateResults must not error")
+		assert.Equal(t, "-33.15", cs.MaxDrawdown.DrawdownPercent.String(), "MaxDrawdown should include the candle after an event without one")
+		assert.Equal(t, "33.7", cs.MarketMovement.String(), "MarketMovement should use the event's price")
+		require.NotNil(t, cs.ArithmeticRatios, "ArithmeticRatios must be set")
+		assert.Equal(t, "-0.2367", cs.ArithmeticRatios.InformationRatio.Round(4).String(), "InformationRatio should count the event's price")
+	})
 }
 
-func TestPrintResults(t *testing.T) {
+func TestCurrencyPairStatisticPrintResults(t *testing.T) {
+	t.Parallel()
 	cs := CurrencyPairStatistic{}
 	tt1 := time.Now()
 	tt2 := time.Now().Add(gctkline.OneDay.Duration())
@@ -247,6 +264,74 @@ func TestPrintResults(t *testing.T) {
 	err := cs.PrintResults(exch, a, p, true)
 	if err != nil {
 		t.Error(err)
+	}
+	assert.Equal(t, "1337", cs.EndingClosePrice.Value.String(), "EndingClosePrice should be the candle's price")
+
+	for _, tc := range []struct {
+		name     string
+		before   []DataAtOffset
+		candle   data.Event
+		expected string
+	}{
+		{"the last entry has no candle", []DataAtOffset{ev}, nil, "42"},
+		{"the last entry has a candle", []DataAtOffset{ev}, ev2.DataEvent, "1337"},
+		{"the last entry has a candle without a price", []DataAtOffset{ev}, &kline.Kline{Base: even2}, "0"},
+		{"the only entry has a candle", nil, ev2.DataEvent, "1337"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			// a liquidation leaves the entry of another pair with its own time and price, and no signal
+			last := DataAtOffset{DataEvent: tc.candle, OrderEvent: &orderevent.Order{LiquidatingPosition: true}, Time: tt2.Add(time.Hour), ClosePrice: decimal.NewFromInt(42), ComplianceSnapshot: ev2.ComplianceSnapshot}
+			cs := CurrencyPairStatistic{Events: append(tc.before, last)}
+			require.NoError(t, cs.PrintResults(exch, a, p, true), "PrintResults must not error")
+			assert.Equal(t, tc.expected, cs.EndingClosePrice.Value.String(), "EndingClosePrice should be the candle's price, or the entry's without a candle")
+			assert.Equal(t, last.Time, cs.EndingClosePrice.Time, "EndingClosePrice should be dated at the entry")
+		})
+	}
+}
+
+func TestHasFailedOrder(t *testing.T) {
+	t.Parallel()
+	now := time.Unix(7200, 1)
+	failed := func(sinceLast time.Duration) DataAtOffset {
+		// the entry is dated the other way from the last candle, to catch a check that goes by its time instead of its signal's
+		return DataAtOffset{Time: now.Add(-sinceLast), SignalEvent: &signal.Signal{Base: &event.Base{Time: now.Add(sinceLast)}}}
+	}
+	liquidation := func(sinceLast time.Duration) DataAtOffset {
+		return DataAtOffset{Time: now.Add(-sinceLast), OrderEvent: &orderevent.Order{Base: &event.Base{Time: now.Add(sinceLast)}, LiquidatingPosition: true}}
+	}
+	last := DataAtOffset{DataEvent: &kline.Kline{Base: &event.Base{Time: now}}, ComplianceSnapshot: &compliance.Snapshot{}}
+	placed, filed, signalled, liquidated, filled := failed(0), failed(0), last, last, last
+	placed.OrderEvent, placed.ComplianceSnapshot = liquidation(0).OrderEvent, &compliance.Snapshot{}
+	filed.OrderEvent, filed.FillEvent = &orderevent.Order{}, &fill.Fill{}
+	signalled.SignalEvent = placed.SignalEvent
+	liquidated.OrderEvent = liquidation(0).OrderEvent
+	filled.FillEvent = filed.FillEvent
+	both := failed(-1)
+	both.OrderEvent = liquidation(0).OrderEvent
+	for _, tc := range []struct {
+		name         string
+		failed, last DataAtOffset
+		expected     bool
+	}{
+		{"dated just before the last candle", failed(-1), last, false},
+		{"dated at the last candle", failed(0), last, true},
+		{"dated just after the last candle", failed(1), last, true},
+		{"with an order and a fill", filed, last, true},
+		{"a liquidation dated just before the last candle", liquidation(-1), last, false},
+		{"a liquidation dated at the last candle", liquidation(0), last, true},
+		{"a liquidation dated just after the last candle", liquidation(1), last, true},
+		{"a liquidation dated at the last candle, with an earlier signal", both, last, true},
+		{"the last candle has a signal", failed(0), signalled, false},
+		{"the last candle has a liquidation's order", failed(0), liquidated, false},
+		{"the last candle has a fill", failed(0), filled, false},
+		{"the last entry has no candle", failed(0), DataAtOffset{ComplianceSnapshot: &compliance.Snapshot{}}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cs := CurrencyPairStatistic{Events: []DataAtOffset{placed, tc.failed, failed(-1), {}, tc.last}}
+			assert.Equal(t, tc.expected, cs.hasFailedOrder(), "only a signal or order without a snapshot, dated at or after a last candle without a signal, order or fill, should count")
+		})
 	}
 }
 

@@ -116,29 +116,37 @@ func (b *Base) GetRippleAddressBalance(ctx context.Context, address string) (flo
 	return result.XRPBalance, nil
 }
 
-// GetAddressBalance accesses the portfolio base and returns the balance by passed
-// in address, coin type and description
+// isExchange reports whether an entry's description marks it as an exchange's balance rather than a wallet's
+func isExchange(description string) bool {
+	return strings.EqualFold(description, ExchangeAddress)
+}
+
+// matches reports whether the entry has the address and description, which for an exchange's balance are its name and
+// ExchangeAddress in any case. A wallet's must be exact, as the case of an address can matter
+func (a *Address) matches(address, description string) bool {
+	if isExchange(a.Description) {
+		return isExchange(description) && strings.EqualFold(a.Address, address)
+	}
+	return a.Address == address && a.Description == description
+}
+
+// GetAddressBalance returns the balance of the last entry for an address, description and coin type, which for an
+// exchange is the one its totals count
 func (b *Base) GetAddressBalance(address, description string, coinType currency.Code) (float64, bool) {
 	b.mtx.RLock()
 	defer b.mtx.RUnlock()
 
-	idx := slices.IndexFunc(b.Addresses, func(a Address) bool {
-		return a.Address == address && a.Description == description && a.CoinType.Equal(coinType)
-	})
-	if idx == -1 {
-		return 0, false
+	for _, a := range slices.Backward(b.Addresses) {
+		if a.matches(address, description) && a.CoinType.Equal(coinType) {
+			return a.Balance, true
+		}
 	}
-	return b.Addresses[idx].Balance, true
+	return 0, false
 }
 
 // ExchangeExists checks to see if an exchange exists in the portfolio base
 func (b *Base) ExchangeExists(exchangeName string) bool {
-	b.mtx.RLock()
-	defer b.mtx.RUnlock()
-
-	return slices.ContainsFunc(b.Addresses, func(a Address) bool {
-		return a.Address == exchangeName && a.Description == ExchangeAddress
-	})
+	return len(b.GetPortfolioByExchange(exchangeName)) != 0
 }
 
 // AddressExists checks to see if there is an address associated with the portfolio base
@@ -154,12 +162,8 @@ func (b *Base) AddressExists(address string) bool {
 // ExchangeAddressCoinExists checks to see if there is an exchange address
 // associated with the portfolio base
 func (b *Base) ExchangeAddressCoinExists(exchangeName string, coinType currency.Code) bool {
-	b.mtx.RLock()
-	defer b.mtx.RUnlock()
-
-	return slices.ContainsFunc(b.Addresses, func(a Address) bool {
-		return a.Address == exchangeName && a.CoinType.Equal(coinType) && a.Description == ExchangeAddress
-	})
+	_, ok := b.GetAddressBalance(exchangeName, ExchangeAddress, coinType)
+	return ok
 }
 
 // AddExchangeAddress adds an exchange address to the portfolio base
@@ -180,16 +184,19 @@ func (b *Base) AddExchangeAddress(exchangeName string, coinType currency.Code, b
 	})
 }
 
-// UpdateAddressBalance updates the portfolio base balance.
-func (b *Base) UpdateAddressBalance(address string, amount float64) {
+// UpdateAddressBalance updates the balance of a wallet address's entries for a coin and reports whether it has any
+func (b *Base) UpdateAddressBalance(address string, coinType currency.Code, balance float64) bool {
 	b.mtx.Lock()
 	defer b.mtx.Unlock()
 
+	var updated bool
 	for x := range b.Addresses {
-		if b.Addresses[x].Address == address {
-			b.Addresses[x].Balance = amount
+		if !isExchange(b.Addresses[x].Description) && b.Addresses[x].Address == address && b.Addresses[x].CoinType.Equal(coinType) {
+			b.Addresses[x].Balance = balance
+			updated = true
 		}
 	}
+	return updated
 }
 
 // RemoveExchangeAddress removes an exchange address from the portfolio.
@@ -198,7 +205,7 @@ func (b *Base) RemoveExchangeAddress(exchangeName string, coinType currency.Code
 	defer b.mtx.Unlock()
 
 	b.Addresses = slices.Clip(slices.DeleteFunc(b.Addresses, func(a Address) bool {
-		return a.Address == exchangeName && a.CoinType.Equal(coinType)
+		return a.matches(exchangeName, ExchangeAddress) && a.CoinType.Equal(coinType)
 	}))
 }
 
@@ -208,13 +215,13 @@ func (b *Base) UpdateExchangeAddressBalance(exchangeName string, coinType curren
 	defer b.mtx.Unlock()
 
 	for x := range b.Addresses {
-		if b.Addresses[x].Address == exchangeName && b.Addresses[x].CoinType.Equal(coinType) {
+		if b.Addresses[x].matches(exchangeName, ExchangeAddress) && b.Addresses[x].CoinType.Equal(coinType) {
 			b.Addresses[x].Balance = balance
 		}
 	}
 }
 
-// AddAddress adds an address to the portfolio base or updates its balance if it already exists.
+// AddAddress adds an address to the portfolio base or updates its balance if it already has an entry for the coin.
 func (b *Base) AddAddress(address, description string, coinType currency.Code, balance float64) error {
 	if address == "" {
 		return common.ErrAddressIsEmptyOrInvalid
@@ -224,25 +231,24 @@ func (b *Base) AddAddress(address, description string, coinType currency.Code, b
 		return currency.ErrCurrencyCodeEmpty
 	}
 
-	if description == ExchangeAddress {
+	if isExchange(description) {
 		b.AddExchangeAddress(address, coinType, balance)
 		return nil
 	}
 
-	if !b.AddressExists(address) {
-		b.mtx.Lock()
-		defer b.mtx.Unlock()
-
-		b.Addresses = append(b.Addresses, Address{
-			Address:     address,
-			CoinType:    coinType,
-			Balance:     balance,
-			Description: description,
-		})
+	if b.UpdateAddressBalance(address, coinType, balance) {
 		return nil
 	}
 
-	b.UpdateAddressBalance(address, balance)
+	b.mtx.Lock()
+	defer b.mtx.Unlock()
+
+	b.Addresses = append(b.Addresses, Address{
+		Address:     address,
+		CoinType:    coinType,
+		Balance:     balance,
+		Description: description,
+	})
 	return nil
 }
 
@@ -255,6 +261,11 @@ func (b *Base) RemoveAddress(address, description string, coinType currency.Code
 
 	if coinType.IsEmpty() {
 		return currency.ErrCurrencyCodeEmpty
+	}
+
+	if isExchange(description) && b.ExchangeAddressCoinExists(address, coinType) {
+		b.RemoveExchangeAddress(address, coinType)
+		return nil
 	}
 
 	b.mtx.Lock()
@@ -325,35 +336,43 @@ func (b *Base) UpdatePortfolio(ctx context.Context, addresses []string, coinType
 	return errs
 }
 
-// GetPortfolioByExchange returns balances for exchange addresses matching the exact exchange name.
+// GetPortfolioByExchange returns an exchange's balances by coin, matching its whole name in any case. A later entry for
+// a coin replaces an earlier one. Each key is what currency.NewCode returns for the coin's upper-case symbol, as Upper
+// returns another code for a symbol without case, such as 42
 func (b *Base) GetPortfolioByExchange(exchangeName string) map[currency.Code]float64 {
 	b.mtx.RLock()
 	defer b.mtx.RUnlock()
 
 	result := make(map[currency.Code]float64)
 	for x := range b.Addresses {
-		if b.Addresses[x].Address == exchangeName && b.Addresses[x].Description == ExchangeAddress {
-			result[b.Addresses[x].CoinType] = b.Addresses[x].Balance
+		if b.Addresses[x].matches(exchangeName, ExchangeAddress) {
+			result[b.Addresses[x].CoinType.Item.Currency()] = b.Addresses[x].Balance
 		}
 	}
 	return result
 }
 
-// GetExchangePortfolio returns current portfolio base information
-func (b *Base) GetExchangePortfolio() map[currency.Code]float64 {
+// exchangeNames returns the name of each exchange with an entry, once whatever its case
+func (b *Base) exchangeNames() []string {
 	b.mtx.RLock()
 	defer b.mtx.RUnlock()
 
-	result := make(map[currency.Code]float64)
+	var names []string
 	for i := range b.Addresses {
-		if b.Addresses[i].Description != ExchangeAddress {
-			continue
+		if isExchange(b.Addresses[i].Description) && !common.StringSliceCompareInsensitive(names, b.Addresses[i].Address) {
+			names = append(names, b.Addresses[i].Address)
 		}
-		balance, ok := result[b.Addresses[i].CoinType]
-		if !ok {
-			result[b.Addresses[i].CoinType] = b.Addresses[i].Balance
-		} else {
-			result[b.Addresses[i].CoinType] = b.Addresses[i].Balance + balance
+	}
+	return names
+}
+
+// GetExchangePortfolio returns the total of each coin over what GetPortfolioByExchange returns for every exchange
+func (b *Base) GetExchangePortfolio() map[currency.Code]float64 {
+	b = &Base{Addresses: b.GetAddresses()} // one copy, so that every exchange is read from the same addresses
+	result := make(map[currency.Code]float64)
+	for _, name := range b.exchangeNames() {
+		for coin, balance := range b.GetPortfolioByExchange(name) {
+			result[coin] += balance
 		}
 	}
 	return result
@@ -366,50 +385,33 @@ func (b *Base) GetPersonalPortfolio() map[currency.Code]float64 {
 
 	result := make(map[currency.Code]float64)
 	for i := range b.Addresses {
-		if strings.EqualFold(b.Addresses[i].Description, ExchangeAddress) {
-			continue
-		}
-		balance, ok := result[b.Addresses[i].CoinType]
-		if !ok {
-			result[b.Addresses[i].CoinType] = b.Addresses[i].Balance
-		} else {
-			result[b.Addresses[i].CoinType] = b.Addresses[i].Balance + balance
+		if !isExchange(b.Addresses[i].Description) {
+			result[b.Addresses[i].CoinType.Item.Currency()] += b.Addresses[i].Balance
 		}
 	}
 	return result
 }
 
-// getPercentage returns the percentage of the target coin amount against the
-// total coin amount.
-func getPercentage(input map[currency.Code]float64, target currency.Code, totals map[currency.Code]float64) float64 {
-	subtotal := input[target]
-	total := totals[target]
-	percentage := (subtotal / total) * 100 / 1
-	return percentage
-}
-
 // getPercentageSpecific returns the percentage a specific value of a target coin amount
-// against the total coin amount.
+// against the total coin amount. It returns zero when that total is zero, as JSON has no NaN
 func getPercentageSpecific(input float64, target currency.Code, totals map[currency.Code]float64) float64 {
 	total := totals[target]
-	percentage := (input / total) * 100 / 1
-	return percentage
+	if total == 0 {
+		return 0
+	}
+	return input / total * 100
 }
 
 // GetPortfolioSummary returns the complete portfolio summary, showing
 // coin totals, offline and online summaries with their relative percentages.
 func (b *Base) GetPortfolioSummary() Summary {
+	b = &Base{Addresses: b.GetAddresses()} // one copy, so that every part describes the same addresses
 	personalHoldings := b.GetPersonalPortfolio()
 	exchangeHoldings := b.GetExchangePortfolio()
 	totalCoins := maps.Clone(personalHoldings)
 
 	for x, y := range exchangeHoldings {
-		balance, ok := totalCoins[x]
-		if !ok {
-			totalCoins[x] = y
-		} else {
-			totalCoins[x] = y + balance
-		}
+		totalCoins[x] += y
 	}
 
 	var portfolioOutput Summary
@@ -418,36 +420,17 @@ func (b *Base) GetPortfolioSummary() Summary {
 		portfolioOutput.Totals = append(portfolioOutput.Totals, coins)
 	}
 
-	for x, y := range personalHoldings {
-		coins := Coin{
-			Coin:       x,
-			Balance:    y,
-			Percentage: getPercentage(personalHoldings, x, totalCoins),
+	shares := func(holdings map[currency.Code]float64) (coins []Coin) {
+		for x, y := range holdings {
+			coins = append(coins, Coin{Coin: x, Balance: y, Percentage: getPercentageSpecific(y, x, totalCoins)})
 		}
-		portfolioOutput.Offline = append(portfolioOutput.Offline, coins)
+		return coins
 	}
-
-	for x, y := range exchangeHoldings {
-		coins := Coin{
-			Coin:       x,
-			Balance:    y,
-			Percentage: getPercentage(exchangeHoldings, x, totalCoins),
-		}
-		portfolioOutput.Online = append(portfolioOutput.Online, coins)
-	}
-
-	var portfolioExchanges []string
-	for i := range b.Addresses {
-		if strings.EqualFold(b.Addresses[i].Description, ExchangeAddress) {
-			if !slices.Contains(portfolioExchanges, b.Addresses[i].Address) {
-				portfolioExchanges = append(portfolioExchanges, b.Addresses[i].Address)
-			}
-		}
-	}
+	portfolioOutput.Offline = shares(personalHoldings)
+	portfolioOutput.Online = shares(exchangeHoldings)
 
 	exchangeSummary := make(map[string]map[currency.Code]OnlineCoinSummary)
-	for x := range portfolioExchanges {
-		exchgName := portfolioExchanges[x]
+	for _, exchgName := range b.exchangeNames() {
 		result := b.GetPortfolioByExchange(exchgName)
 
 		coinSummary := make(map[currency.Code]OnlineCoinSummary)
@@ -464,21 +447,13 @@ func (b *Base) GetPortfolioSummary() Summary {
 
 	offlineSummary := make(map[currency.Code][]OfflineCoinSummary)
 	for i := range b.Addresses {
-		if !strings.EqualFold(b.Addresses[i].Description, ExchangeAddress) {
-			coinSummary := OfflineCoinSummary{
-				Address: b.Addresses[i].Address,
-				Balance: b.Addresses[i].Balance,
-				Percentage: getPercentageSpecific(b.Addresses[i].Balance, b.Addresses[i].CoinType,
-					totalCoins),
-			}
-			result, ok := offlineSummary[b.Addresses[i].CoinType]
-			if !ok {
-				offlineSummary[b.Addresses[i].CoinType] = append(offlineSummary[b.Addresses[i].CoinType],
-					coinSummary)
-			} else {
-				result = append(result, coinSummary)
-				offlineSummary[b.Addresses[i].CoinType] = result
-			}
+		if !isExchange(b.Addresses[i].Description) {
+			coin := b.Addresses[i].CoinType.Item.Currency()
+			offlineSummary[coin] = append(offlineSummary[coin], OfflineCoinSummary{
+				Address:    b.Addresses[i].Address,
+				Balance:    b.Addresses[i].Balance,
+				Percentage: getPercentageSpecific(b.Addresses[i].Balance, coin, totalCoins),
+			})
 		}
 	}
 	portfolioOutput.OfflineSummary = offlineSummary
@@ -492,17 +467,18 @@ func (b *Base) GetPortfolioAddressesGroupedByCoin() map[currency.Code][]string {
 
 	result := make(map[currency.Code][]string)
 	for i := range b.Addresses {
-		if strings.EqualFold(b.Addresses[i].Description, ExchangeAddress) {
-			continue
+		if !isExchange(b.Addresses[i].Description) {
+			coin := b.Addresses[i].CoinType.Item.Currency()
+			result[coin] = append(result[coin], b.Addresses[i].Address)
 		}
-		result[b.Addresses[i].CoinType] = append(result[b.Addresses[i].CoinType], b.Addresses[i].Address)
 	}
 	return result
 }
 
 // StartPortfolioWatcher observes the portfolio object
 func (b *Base) StartPortfolioWatcher(ctx context.Context, interval time.Duration) error {
-	if len(b.Addresses) == 0 {
+	addresses := b.GetAddresses()
+	if len(addresses) == 0 {
 		return errNoPortfolioItemsToWatch
 	}
 
@@ -510,7 +486,7 @@ func (b *Base) StartPortfolioWatcher(ctx context.Context, interval time.Duration
 		interval = defaultInterval
 	}
 
-	log.Infof(log.PortfolioMgr, "PortfolioWatcher started: Have %d entries in portfolio.\n", len(b.Addresses))
+	log.Infof(log.PortfolioMgr, "PortfolioWatcher started: Have %d entries in portfolio.\n", len(addresses))
 
 	updatePortfolio := func() {
 		for key, value := range b.GetPortfolioAddressesGroupedByCoin() {
@@ -538,20 +514,6 @@ func (b *Base) StartPortfolioWatcher(ctx context.Context, interval time.Duration
 	}
 }
 
-// IsExchangeSupported checks if exchange is supported by portfolio address
-func (b *Base) IsExchangeSupported(exchange, address string) bool {
-	b.mtx.RLock()
-	defer b.mtx.RUnlock()
-
-	return slices.ContainsFunc(b.Addresses, func(a Address) bool {
-		if a.Address != address {
-			return false
-		}
-		exchangeList := strings.Split(a.SupportedExchanges, ",")
-		return common.StringSliceContainsInsensitive(exchangeList, exchange)
-	})
-}
-
 // IsColdStorage checks if address is a cold storage wallet
 func (b *Base) IsColdStorage(address string) bool {
 	b.mtx.RLock()
@@ -569,14 +531,31 @@ func (b *Base) GetAddresses() []Address {
 	return slices.Clone(b.Addresses)
 }
 
-// IsWhiteListed checks if address is whitelisted for withdraw transfers
-func (b *Base) IsWhiteListed(address string) bool {
+// GetWhitelistedAddresses returns the whitelisted addresses that match a withdrawal's coin, address and tag
+func (b *Base) GetWhitelistedAddresses(coinType currency.Code, address, addressTag string) []Address {
 	b.mtx.RLock()
 	defer b.mtx.RUnlock()
 
-	return slices.ContainsFunc(b.Addresses, func(a Address) bool {
-		return a.Address == address && a.WhiteListed
-	})
+	var matches []Address
+	for _, a := range b.Addresses {
+		if a.WhiteListed && a.Address == address && a.AddressTag == addressTag && a.CoinType.Equal(coinType) {
+			matches = append(matches, a)
+		}
+	}
+	return matches
+}
+
+// SupportsExchange reports whether the address lists an exchange by its whole name, in any case
+func (a *Address) SupportsExchange(exchangeName string) bool {
+	if exchangeName == "" {
+		return false
+	}
+	for name := range strings.SplitSeq(a.SupportedExchanges, ",") {
+		if strings.EqualFold(strings.TrimSpace(name), exchangeName) {
+			return true
+		}
+	}
+	return false
 }
 
 // GetProvider returns a provider by name

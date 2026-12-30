@@ -1413,7 +1413,7 @@ func removeEvent(c *cli.Context) error {
 
 var getCryptocurrencyDepositAddressesCommand = &cli.Command{
 	Name:   "getcryptocurrencydepositaddresses",
-	Usage:  "gets the cryptocurrency deposit addresses for an exchange",
+	Usage:  "gets the configured account's cryptocurrency deposit addresses for an exchange",
 	Action: getCryptocurrencyDepositAddresses,
 	Flags: []cli.Flag{
 		requiredExchangeFlag,

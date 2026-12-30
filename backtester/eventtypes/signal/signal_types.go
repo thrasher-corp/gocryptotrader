@@ -41,16 +41,16 @@ type Signal struct {
 	Volume     decimal.Decimal
 	// BuyLimit sets a maximum buy from the strategy
 	// it differs from amount as it is more a suggestion
-	// use Amount if you wish to have a fillOrKill style amount
 	BuyLimit decimal.Decimal
 	// SellLimit sets a maximum sell from the strategy
 	// it differs from amount as it is more a suggestion
-	// use Amount if you wish to have a fillOrKill style amount
 	SellLimit decimal.Decimal
 	// Amount set the amount when you wish to allow
 	// a strategy to dictate order quantities
-	// if the amount is not allowed by the portfolio manager
-	// the order will not be placed
+	// an amount under a configured minimum size is not placed, and one over the
+	// available funds or a configured maximum is sized as if it were not set
+	// sizing checks a close against the position alone, and executing it checks
+	// the currency's minimum and maximum size
 	Amount    decimal.Decimal
 	Direction order.Side
 	// FillDependentEvent ensures that an order can only be placed
