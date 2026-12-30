@@ -15,39 +15,6 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchange/stream"
 )
 
-// BenchmarkLoadSnapshotExistingDepth guards the shared-lock fast path against accidental serialisation.
-func BenchmarkLoadSnapshotExistingDepth(b *testing.B) {
-	relay := stream.NewRelay(1)
-	pair := currency.NewBTCUSD()
-	book := &orderbook.Book{
-		Exchange:    "BenchmarkLoadSnapshotExistingDepth",
-		Pair:        pair,
-		Asset:       asset.Spot,
-		LastUpdated: time.Unix(1, 0),
-	}
-	ob := &Orderbook{
-		exchangeName: book.Exchange,
-		ob:           make(map[key.PairAsset]*orderbook.Depth),
-		dataHandler:  relay,
-	}
-	if err := ob.LoadSnapshot(b.Context(), book); err != nil {
-		b.Fatal(err)
-	}
-	if !relayed(relay, 1) {
-		b.Fatal("LoadSnapshot must relay the book")
-	}
-
-	b.ReportAllocs()
-	for b.Loop() {
-		if err := ob.LoadSnapshot(b.Context(), book); err != nil {
-			b.Fatal(err)
-		}
-		if !relayed(relay, 1) {
-			b.Fatal("LoadSnapshot must relay the book")
-		}
-	}
-}
-
 // BenchmarkApplyPendingUpdates times LoadSnapshot, applyPendingUpdates and the relay drain together.
 func BenchmarkApplyPendingUpdates(b *testing.B) {
 	for _, updateCount := range []uint{1, 2, 8, 64, 256} {

@@ -113,6 +113,23 @@ func TestHasDataAtTime(t *testing.T) {
 	has, err = d.HasDataAtTime(dStart)
 	require.NoError(t, err)
 	assert.True(t, has)
+
+	t.Run("sub-second interval", func(t *testing.T) {
+		t.Parallel()
+		next := dStart.Add(gctkline.HundredMilliseconds.Duration())
+		ranger, err := gctkline.CalculateCandleDateRanges(dStart, dStart.Add(time.Second), gctkline.HundredMilliseconds, 0)
+		require.NoError(t, err, "CalculateCandleDateRanges must not error")
+		require.NoError(t, ranger.SetHasDataFromCandles([]gctkline.Candle{{Time: dStart, Close: 1337}, {Time: next}}), "SetHasDataFromCandles must not error")
+		d := DataFromKline{Base: &data.Base{}, RangeHolder: ranger}
+
+		has, err := d.HasDataAtTime(dStart)
+		require.NoError(t, err, "HasDataAtTime must not error")
+		assert.True(t, has, "HasDataAtTime should find the first candle's data")
+
+		has, err = d.HasDataAtTime(next)
+		require.NoError(t, err, "HasDataAtTime must not error")
+		assert.False(t, has, "HasDataAtTime should report the empty second candle as missing data")
+	})
 }
 
 func TestAppend(t *testing.T) {

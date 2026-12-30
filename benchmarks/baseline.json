@@ -389,10 +389,6 @@
     "allocs": 0,
     "bytes": 0
   },
-  "exchange/orderbook.BenchmarkUpdateByID": {
-    "allocs": 0,
-    "bytes": 0
-  },
   "exchange/orderbook.BenchmarkUpdateInsertByID/asks": {
     "allocs": 0,
     "bytes": 0

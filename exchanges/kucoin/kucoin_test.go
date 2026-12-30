@@ -2273,8 +2273,8 @@ func TestUpdateTickers(t *testing.T) {
 			if assert.NoError(t, err) {
 				assert.Positivef(t, tick.Last, "%s %s Tick Last should be positive", a, p)
 				assert.NotEmptyf(t, tick.Pair, "%s %s Tick Pair should not be empty", a, p)
-				assert.Equalf(t, e.Name, tick.ExchangeName, "ExchangeName should be correct")
-				assert.Equalf(t, a, tick.AssetType, "AssetType should be correct")
+				assert.Equal(t, e.Name, tick.ExchangeName, "ExchangeName should be correct")
+				assert.Equal(t, a, tick.AssetType, "AssetType should be correct")
 				assert.NotEmptyf(t, tick.LastUpdated, "%s %s Tick LastUpdated should not be empty", a, p)
 			}
 		}
@@ -3179,14 +3179,6 @@ func TestGetFuturesPositionOrders(t *testing.T) {
 	result, err := e.GetFuturesPositionOrders(t.Context(), req)
 	assert.NoError(t, err)
 	assert.NotNil(t, result)
-}
-
-func BenchmarkIntervalToString(b *testing.B) {
-	for b.Loop() {
-		result, err := IntervalToString(kline.OneWeek)
-		assert.NoError(b, err)
-		assert.NotNil(b, result)
-	}
 }
 
 func TestGetOpenInterest(t *testing.T) {

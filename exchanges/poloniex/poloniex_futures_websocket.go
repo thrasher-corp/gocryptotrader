@@ -420,7 +420,6 @@ func (e *Exchange) processFuturesOrderbookLevel2(ctx context.Context, data []byt
 			UpdateID:   r.ID,
 			UpdateTime: r.CreationTime.Time(),
 			LastPushed: r.Timestamp.Time(),
-			Action:     orderbook.UpdateAction,
 			Asset:      asset.Futures,
 			Pair:       r.Symbol,
 			Asks:       r.Asks.Levels(),
