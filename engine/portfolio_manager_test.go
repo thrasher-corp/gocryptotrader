@@ -156,6 +156,26 @@ func TestUpdateExchangeAddressBalances(t *testing.T) {
 	require.NoError(t, m.updateExchangeAddressBalances(e))
 	assert.Empty(t, m.base.Addresses, "should have removed address with no balance")
 
+	for _, tc := range []struct {
+		name  string
+		saved []portfolio.Address
+	}{
+		{name: "saved in another case", saved: []portfolio.Address{{Address: "MOCKY", Description: "exchange", CoinType: currency.BTC.Lower(), Balance: 4}}},
+		{name: "saved twice with the balance", saved: []portfolio.Address{{Address: "mocky", Description: "exchange", CoinType: currency.BTC, Balance: 1.5}, {Address: "mocky", Description: portfolio.ExchangeAddress, CoinType: currency.BTC, Balance: 1.5}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := &mockExchange{}
+			e.accounts = accounts.MustNewAccounts(e)
+			subAcct := accounts.NewSubAccount(asset.Spot, "")
+			subAcct.Balances.Set(currency.BTC, accounts.Balance{Total: 1.5})
+			require.NoError(t, e.accounts.Save(t.Context(), accounts.SubAccounts{subAcct}, false), "accounts.Save must not error")
+			m := &portfolioManager{base: &portfolio.Base{Addresses: tc.saved}}
+			require.NoError(t, m.updateExchangeAddressBalances(e), "updateExchangeAddressBalances must not error")
+			assert.Equal(t, []portfolio.Coin{{Coin: currency.BTC, Balance: 1.5}}, m.base.GetPortfolioSummary().Totals, "the summary should count the exchange's balance once")
+		})
+	}
+
 	t.Run("concurrent with a summary", func(t *testing.T) {
 		t.Parallel()
 		e := &mockExchange{}

@@ -114,6 +114,48 @@ func TestGetRippleAddressBalance(t *testing.T) {
 	assert.NoError(t, err, "GetRippleAddressBalance should not error")
 }
 
+func TestIsExchange(t *testing.T) {
+	t.Parallel()
+	for description, expected := range map[string]bool{
+		ExchangeAddress:    true,
+		"exchange":         true,
+		"EXCHANGE":         true,
+		PersonalAddress:    false,
+		"Exchange savings": false,
+		"":                 false,
+	} {
+		t.Run(description, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, expected, isExchange(description), "isExchange should match the whole description in any case")
+		})
+	}
+}
+
+func TestMatches(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name        string
+		entry       Address
+		address     string
+		description string
+		expected    bool
+	}{
+		{name: "exchange", entry: Address{Address: "Binance", Description: ExchangeAddress}, address: "Binance", description: ExchangeAddress, expected: true},
+		{name: "exchange in another case", entry: Address{Address: "BINANCE", Description: "exchange"}, address: "Binance", description: ExchangeAddress, expected: true},
+		{name: "start of an exchange's name", entry: Address{Address: "Binanceus", Description: ExchangeAddress}, address: "Binance", description: ExchangeAddress},
+		{name: "exchange looked up as a wallet", entry: Address{Address: "Binance", Description: ExchangeAddress}, address: "Binance", description: PersonalAddress},
+		{name: "wallet", entry: Address{Address: testBTCAddress, Description: "cold"}, address: testBTCAddress, description: "cold", expected: true},
+		{name: "wallet address in another case", entry: Address{Address: testBTCAddress, Description: "cold"}, address: strings.ToLower(testBTCAddress), description: "cold"},
+		{name: "wallet description in another case", entry: Address{Address: testBTCAddress, Description: "cold"}, address: testBTCAddress, description: "Cold"},
+		{name: "wallet looked up as an exchange", entry: Address{Address: "Binance", Description: PersonalAddress}, address: "Binance", description: ExchangeAddress},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.expected, tc.entry.matches(tc.address, tc.description), "matches should ignore the case of an exchange's entry only")
+		})
+	}
+}
+
 func TestGetAddressBalance(t *testing.T) {
 	t.Parallel()
 
@@ -132,6 +174,17 @@ func TestGetAddressBalance(t *testing.T) {
 	r, ok = b.GetAddressBalance(testLTCAddress, description, currency.LTC)
 	assert.True(t, ok, "GetAddressBalance should return true for existing address")
 	assert.Equal(t, balance, r, "GetAddressBalance should return the correct balance")
+
+	t.Run("exchange saved in two cases", func(t *testing.T) {
+		t.Parallel()
+		b := Base{Addresses: []Address{
+			{Address: "Binance", Description: ExchangeAddress, CoinType: currency.BTC, Balance: 1},
+			{Address: "binance", Description: "exchange", CoinType: currency.BTC.Lower(), Balance: 2},
+		}}
+		balance, ok := b.GetAddressBalance("BINANCE", ExchangeAddress, currency.BTC)
+		assert.True(t, ok, "GetAddressBalance should find the exchange")
+		assert.Equal(t, 2.0, balance, "GetAddressBalance should return the balance that the totals count")
+	})
 }
 
 func TestExchangeExists(t *testing.T) {
@@ -140,6 +193,7 @@ func TestExchangeExists(t *testing.T) {
 	assert.False(t, b.ExchangeExists("someaddress"))
 	b.AddExchangeAddress("someaddress", currency.LTC, 0.02)
 	assert.True(t, b.ExchangeExists("someaddress"))
+	assert.True(t, b.ExchangeExists("SomeAddress"), "ExchangeExists should match the name in any case")
 }
 
 func TestAddressExists(t *testing.T) {
@@ -201,6 +255,7 @@ func TestUpdateAddressBalance(t *testing.T) {
 			{Address: "someaddress", CoinType: currency.LTC},
 			{Address: "someaddress", CoinType: currency.NewCode("ltc"), AddressTag: "1", Description: "cold", WhiteListed: true, ColdStorage: true, SupportedExchanges: "Binance"},
 			{Address: "SOMEADDRESS", CoinType: currency.LTC},
+			{Address: "someaddress", CoinType: currency.LTC, Description: "exchange"},
 		}}
 		expected := b.GetAddresses()
 		expected[0].Balance, expected[1].Balance = 0.03, 0.03
@@ -220,6 +275,17 @@ func TestRemoveExchangeAddress(t *testing.T) {
 	bal, ok = b.GetAddressBalance("BallerExchange", ExchangeAddress, currency.LTC)
 	assert.False(t, ok, "GetAddressBalance should return false for non-existent address")
 	assert.Zero(t, bal, "GetAddressBalance should return 0 for non-existent address")
+
+	t.Run("in any case", func(t *testing.T) {
+		t.Parallel()
+		others := []Address{
+			{Address: "Binance", Description: ExchangeAddress, CoinType: currency.ETH, Balance: 1},
+			{Address: "Binance", Description: PersonalAddress, CoinType: currency.BTC, Balance: 2},
+		}
+		b := Base{Addresses: append([]Address{{Address: "binance", Description: "exchange", CoinType: currency.BTC, Balance: 3}}, others...)}
+		b.RemoveExchangeAddress("Binance", currency.BTC)
+		assert.Equal(t, others, b.Addresses, "RemoveExchangeAddress should only remove the exchange's balance of the coin")
+	})
 }
 
 func TestUpdateExchangeAddressBalance(t *testing.T) {
@@ -230,6 +296,20 @@ func TestUpdateExchangeAddressBalance(t *testing.T) {
 	bal, ok := b.GetAddressBalance("someaddress", ExchangeAddress, currency.LTC)
 	assert.True(t, ok, "GetAddressBalance should return true for existing address")
 	assert.Equal(t, 0.04, bal, "GetAddressBalance should return the correct balance")
+
+	t.Run("in any case", func(t *testing.T) {
+		t.Parallel()
+		b := Base{Addresses: []Address{
+			{Address: "Binance", Description: PersonalAddress, CoinType: currency.BTC, Balance: 1},
+			{Address: "binance", Description: "exchange", CoinType: currency.BTC.Lower(), Balance: 2, WhiteListed: true},
+			{Address: "Binance", Description: ExchangeAddress, CoinType: currency.ETH, Balance: 3},
+			{Address: "Binanceus", Description: ExchangeAddress, CoinType: currency.BTC, Balance: 5},
+		}}
+		expected := b.GetAddresses()
+		expected[1].Balance = 6
+		b.UpdateExchangeAddressBalance("Binance", currency.BTC, 6)
+		assert.Equal(t, expected, b.Addresses, "UpdateExchangeAddressBalance should only change the exchange's balance of the coin")
+	})
 }
 
 func TestAddAddress(t *testing.T) {
@@ -257,6 +337,18 @@ func TestAddAddress(t *testing.T) {
 		assert.NoError(t, b.AddAddress("someaddress", "another description", currency.LTC, 0), "AddAddress should not error")
 		assert.Equal(t, []Address{{Address: "someaddress", CoinType: currency.LTC, Description: PersonalAddress}}, b.Addresses, "AddAddress should only update the balance")
 	})
+
+	t.Run("exchange in any case beside a wallet with its name", func(t *testing.T) {
+		t.Parallel()
+		b := Base{}
+		assert.NoError(t, b.AddAddress("Binance", "exchange", currency.BTC, 1), "AddAddress should not error")
+		assert.NoError(t, b.AddAddress("Binance", "Earn wallet", currency.BTC, 4), "AddAddress should not error")
+		assert.NoError(t, b.AddAddress("BINANCE", "EXCHANGE", currency.BTC.Lower(), 2), "AddAddress should not error")
+		assert.Equal(t, []Address{
+			{Address: "Binance", CoinType: currency.BTC, Balance: 2, Description: ExchangeAddress},
+			{Address: "Binance", CoinType: currency.BTC, Balance: 4, Description: "Earn wallet"},
+		}, b.Addresses, "AddAddress should keep one entry for the exchange and one for the wallet")
+	})
 }
 
 func TestRemoveAddress(t *testing.T) {
@@ -268,6 +360,19 @@ func TestRemoveAddress(t *testing.T) {
 	assert.NoError(t, b.AddAddress("someaddress", "desc", currency.LTC, 0.02))
 	assert.NoError(t, b.RemoveAddress("someaddress", "desc", currency.LTC))
 	assert.False(t, b.AddressExists("someaddress"), "AddressExists should return false for non-existent address")
+
+	t.Run("exchange saved in two cases", func(t *testing.T) {
+		t.Parallel()
+		wallet := Address{Address: "Binance", Description: "Earn wallet", CoinType: currency.BTC, Balance: 4}
+		b := Base{Addresses: []Address{
+			{Address: "binance", Description: "exchange", CoinType: currency.BTC, Balance: 1},
+			wallet,
+			{Address: "Binance", Description: ExchangeAddress, CoinType: currency.BTC, Balance: 2},
+		}}
+		assert.NoError(t, b.RemoveAddress("BINANCE", "exchange", currency.BTC), "RemoveAddress should find the exchange in any case")
+		assert.Equal(t, []Address{wallet}, b.Addresses, "RemoveAddress should remove all that the exchange holds of the coin")
+		assert.ErrorIs(t, b.RemoveAddress("Binance", "exchange", currency.BTC), errPortfolioItemNotFound, "RemoveAddress should leave a wallet with the exchange's name")
+	})
 }
 
 func TestUpdatePortfolio(t *testing.T) {
@@ -309,30 +414,6 @@ func TestUpdatePortfolio(t *testing.T) {
 
 func TestGetPortfolioByExchange(t *testing.T) {
 	t.Parallel()
-
-	held := Base{Addresses: []Address{
-		{Address: "Alpha Pro", Description: ExchangeAddress, CoinType: currency.BTC, Balance: 2},
-		{Address: "Alpha", Description: ExchangeAddress, CoinType: currency.BTC, Balance: 1},
-		{Address: "Alpha", Description: PersonalAddress, CoinType: currency.BTC, Balance: 4},
-		{Address: "Alpha", Description: "exchange", CoinType: currency.LTC, Balance: 5},
-		{Address: "Alpha", Description: "Exchange savings", CoinType: currency.XRP, Balance: 6},
-		{Address: "Alpha Pro", Description: ExchangeAddress, CoinType: currency.ETH, Balance: 3},
-	}}
-	for _, tc := range []struct {
-		name     string
-		exchange string
-		expected map[currency.Code]float64
-	}{
-		{name: "one coin", exchange: "Alpha", expected: map[currency.Code]float64{currency.BTC: 1}},
-		{name: "two coins", exchange: "Alpha Pro", expected: map[currency.Code]float64{currency.BTC: 2, currency.ETH: 3}},
-		{name: "a name in another case", exchange: "alpha", expected: map[currency.Code]float64{}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			assert.Equal(t, tc.expected, held.GetPortfolioByExchange(tc.exchange), "GetPortfolioByExchange should return only the exchange's own balances")
-		})
-	}
-
 	b := Base{}
 	b.AddExchangeAddress("Okx", currency.LTC, 0.07)
 	b.AddExchangeAddress("Bitfinex", currency.LTC, 0.05)
@@ -349,6 +430,18 @@ func TestGetPortfolioByExchange(t *testing.T) {
 
 		assert.Equal(t, map[currency.Code]float64{currency.BTC: 1}, b.GetPortfolioByExchange("Binance"), "only Binance exchange holdings should be returned")
 	})
+}
+
+func TestExchangeNames(t *testing.T) {
+	t.Parallel()
+	b := Base{Addresses: []Address{
+		{Address: "kraken", Description: "exchange"},
+		{Address: "someaddress", Description: PersonalAddress},
+		{Address: "Kraken", Description: ExchangeAddress},
+		{Address: "Binance", Description: ExchangeAddress},
+		{Address: "Binanceus", Description: ExchangeAddress},
+	}}
+	assert.Equal(t, []string{"kraken", "Binance", "Binanceus"}, b.exchangeNames(), "exchangeNames should return each exchange once whatever its case")
 }
 
 func TestGetExchangePortfolio(t *testing.T) {
@@ -421,17 +514,27 @@ func TestGetPortfolioSummary(t *testing.T) {
 		}, summary.OnlineSummary, "GetPortfolioSummary should return each exchange's share")
 	})
 
-	t.Run("each exchange's own balances", func(t *testing.T) {
+	t.Run("names, types and coins in any case", func(t *testing.T) {
 		t.Parallel()
 		b := Base{Addresses: []Address{
-			{Address: "Alpha", Description: ExchangeAddress, CoinType: currency.BTC, Balance: 2},
-			{Address: "Alpha Pro", Description: ExchangeAddress, CoinType: currency.BTC, Balance: 3},
-			{Address: "Alpha", Description: PersonalAddress, CoinType: currency.BTC, Balance: 5},
+			{Address: "kraken", Description: "exchange", CoinType: currency.BTC.Lower(), Balance: 1},
+			{Address: "Kraken", Description: ExchangeAddress, CoinType: currency.BTC, Balance: 3},
+			{Address: "Kraken", Description: ExchangeAddress, CoinType: currency.ETH, Balance: 4},
+			{Address: "Binance", Description: "EXCHANGE", CoinType: currency.BTC, Balance: 1},
+			{Address: "someaddress", CoinType: currency.BTC.Lower(), Balance: 1},
+			{Address: "SOMEADDRESS", CoinType: currency.BTC, Balance: 3},
 		}}
+		summary := b.GetPortfolioSummary()
+		assert.ElementsMatch(t, []Coin{{Coin: currency.BTC, Balance: 8}, {Coin: currency.ETH, Balance: 4}}, summary.Totals, "GetPortfolioSummary should count every balance once")
+		assert.ElementsMatch(t, []Coin{{Coin: currency.BTC, Balance: 4, Percentage: 50}, {Coin: currency.ETH, Balance: 4, Percentage: 100}}, summary.Online, "GetPortfolioSummary should count every exchange balance as online")
+		assert.Equal(t, []Coin{{Coin: currency.BTC, Balance: 4, Percentage: 50}}, summary.Offline, "GetPortfolioSummary should count every other balance as offline")
 		assert.Equal(t, map[string]map[currency.Code]OnlineCoinSummary{
-			"Alpha":     {currency.BTC: {Balance: 2, Percentage: 20}},
-			"Alpha Pro": {currency.BTC: {Balance: 3, Percentage: 30}},
-		}, b.GetPortfolioSummary().OnlineSummary, "GetPortfolioSummary should list each exchange's own balances")
+			"kraken":  {currency.BTC: {Balance: 3, Percentage: 37.5}, currency.ETH: {Balance: 4, Percentage: 100}},
+			"Binance": {currency.BTC: {Balance: 1, Percentage: 12.5}},
+		}, summary.OnlineSummary, "GetPortfolioSummary should list each exchange once, with its last balance of each coin")
+		assert.Equal(t, map[currency.Code][]OfflineCoinSummary{
+			currency.BTC: {{Address: "someaddress", Balance: 1, Percentage: 12.5}, {Address: "SOMEADDRESS", Balance: 3, Percentage: 37.5}},
+		}, summary.OfflineSummary, "GetPortfolioSummary should keep wallet addresses apart by case")
 	})
 
 	t.Run("a balance that changes meanwhile", func(t *testing.T) {
@@ -511,6 +614,12 @@ func TestGetPortfolioAddressesGroupedByCoin(t *testing.T) {
 	assert.NoError(t, b.AddAddress("Exchange", ExchangeAddress, currency.LTC, 0.03))
 	assert.Len(t, b.GetPortfolioAddressesGroupedByCoin(), 1, "GetPortfolioAddressesGroupedByCoin should return the correct number of addresses")
 	assert.Equal(t, testLTCAddress, b.GetPortfolioAddressesGroupedByCoin()[currency.LTC][0], "GetPortfolioAddressesGroupedByCoin should return the correct address")
+
+	t.Run("coins in any case", func(t *testing.T) {
+		t.Parallel()
+		b := Base{Addresses: []Address{{Address: "one", CoinType: currency.ETH.Lower()}, {Address: "two", CoinType: currency.ETH}}}
+		assert.Equal(t, map[currency.Code][]string{currency.ETH: {"one", "two"}}, b.GetPortfolioAddressesGroupedByCoin(), "GetPortfolioAddressesGroupedByCoin should group a coin once, as UpdatePortfolio knows it")
+	})
 }
 
 func TestSupportsExchange(t *testing.T) {
