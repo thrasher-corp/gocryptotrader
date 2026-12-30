@@ -203,8 +203,8 @@ func TestUpsertJob(t *testing.T) {
 	}{
 		{name: "job without a prerequisite is saved as active", saved: []int64{int64(dataHistoryStatusActive)}},
 		{name: "job is saved as paused when setting its prerequisite fails", prerequisite: "prerequisite", err: errExpectedTestError, saved: []int64{int64(dataHistoryStatusPaused)}, related: []any{"prerequisite", "TestUpsertJobPrerequisite", int64(dataHistoryStatusPaused)}},
-		{name: "job which is its own prerequisite is not saved", prerequisite: "testupsertjobprerequisite", err: errJobInvalid},
-		{name: "job which is its own prerequisite with a dotted capital I is not saved", prerequisite: "TestUpsertJobPrerequ\u0130site", err: errJobInvalid},
+		{name: "job which is its own prerequisite is not saved", prerequisite: "testupsertjobprerequisite", err: errInvalidArguments},
+		{name: "job which is its own prerequisite with a dotted capital I is not saved", prerequisite: "TestUpsertJobPrerequ\u0130site", err: errInvalidArguments},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

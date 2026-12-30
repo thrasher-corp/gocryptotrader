@@ -1273,7 +1273,7 @@ func (m *DataHistoryManager) UpsertJob(job *DataHistoryJob, insertOnly bool) err
 	}
 	if job.PrerequisiteJobNickname != "" {
 		if prerequisite, nickname := strings.ToLower(job.PrerequisiteJobNickname), strings.ToLower(job.Nickname); prerequisite == nickname {
-			return fmt.Errorf("upsert job %s cannot be its own prerequisite: %w", job.Nickname, errJobInvalid)
+			return fmt.Errorf("upsert job %s cannot be its own prerequisite: %w", job.Nickname, errInvalidArguments)
 		}
 		var p *DataHistoryJob
 		p, err = m.GetByNickname(job.PrerequisiteJobNickname, false)
