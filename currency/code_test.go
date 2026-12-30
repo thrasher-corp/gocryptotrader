@@ -746,13 +746,6 @@ func TestItemString(t *testing.T) {
 	assert.Equal(t, "HWORLD", newItem.String())
 }
 
-func BenchmarkNewCode(b *testing.B) {
-	b.ReportAllocs()
-	for b.Loop() {
-		_ = NewCode("someCode")
-	}
-}
-
 func TestCodeMarshalText(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

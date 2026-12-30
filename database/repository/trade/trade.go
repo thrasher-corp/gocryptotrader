@@ -17,6 +17,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
 	"github.com/thrasher-corp/gocryptotrader/log"
 	"github.com/thrasher-corp/sqlboiler/boil"
+	"github.com/thrasher-corp/sqlboiler/queries"
 	"github.com/thrasher-corp/sqlboiler/queries/qm"
 )
 
@@ -154,30 +155,28 @@ func verifyTradeInIntervalsPostgres(ctx context.Context, tx *sql.Tx, exchangeNam
 	return nil
 }
 
+// insertSQLite leaves a trade that is already stored as it is, as insertPostgres does. It has a query of its own because
+// sqlboiler's SQLite models have no upsert, and names no key in it because a database not migrated yet has other keys
 func insertSQLite(ctx context.Context, tx *sql.Tx, trades ...Data) error {
+	const query = `INSERT INTO trade (id, exchange_name_id, tid, base, quote, asset, price, amount, side, timestamp)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`
 	for i := range trades {
 		if trades[i].ID == "" {
 			trades[i].ID = uuid.NewV4().String()
 		}
-		tempEvent := sqlite3.Trade{
-			ID:             trades[i].ID,
-			ExchangeNameID: trades[i].ExchangeNameID,
-			Base:           strings.ToUpper(trades[i].Base),
-			Quote:          strings.ToUpper(trades[i].Quote),
-			Asset:          strings.ToLower(trades[i].AssetType),
-			Price:          trades[i].Price,
-			Amount:         trades[i].Amount,
-			Timestamp:      trades[i].Timestamp.UTC().Format(time.RFC3339),
-		}
-		if trades[i].Side != "" {
-			tempEvent.Side.SetValid(strings.ToUpper(trades[i].Side))
-		}
-		if trades[i].TID != "" {
-			tempEvent.Tid.SetValid(trades[i].TID)
-		}
-		err := tempEvent.Insert(ctx, tx, boil.Infer())
-		if err != nil {
-			return err
+		if _, err := queries.Raw(query,
+			trades[i].ID,
+			trades[i].ExchangeNameID,
+			sql.NullString{String: trades[i].TID, Valid: trades[i].TID != ""},
+			strings.ToUpper(trades[i].Base),
+			strings.ToUpper(trades[i].Quote),
+			strings.ToLower(trades[i].AssetType),
+			trades[i].Price,
+			trades[i].Amount,
+			sql.NullString{String: strings.ToUpper(trades[i].Side), Valid: trades[i].Side != ""},
+			trades[i].Timestamp.UTC().Format(time.RFC3339),
+		).ExecContext(ctx, tx); err != nil {
+			return fmt.Errorf("error inserting trade: %w", err)
 		}
 	}
 

@@ -8,36 +8,6 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-func BenchmarkTimedMutexTime(b *testing.B) {
-	tm := NewTimedMutex(0)
-	for b.Loop() {
-		tm.LockForDuration()
-	}
-}
-
-func BenchmarkTimedMutexTimeUnlockNotPrimed(b *testing.B) {
-	tm := NewTimedMutex(0)
-	for b.Loop() {
-		tm.UnlockIfLocked()
-	}
-}
-
-func BenchmarkTimedMutexTimeUnlockPrimed(b *testing.B) {
-	tm := NewTimedMutex(0)
-	tm.LockForDuration()
-	for b.Loop() {
-		tm.UnlockIfLocked()
-	}
-}
-
-func BenchmarkTimedMutexTimeLinearInteraction(b *testing.B) {
-	tm := NewTimedMutex(0)
-	for b.Loop() {
-		tm.LockForDuration()
-		tm.UnlockIfLocked()
-	}
-}
-
 func TestConsistencyOfPanicFreeUnlock(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(*testing.T) {

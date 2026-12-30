@@ -217,7 +217,7 @@ func (b *Book) buy(quote float64) (*DeploymentAction, error) {
 	for x := range b.Asks {
 		action.LevelPositionPrice = b.Asks[x].Price
 		levelValue := b.Asks[x].Price * b.Asks[x].Amount
-		action.QuoteAmount += levelValue
+		action.QuoteAmount += min(quote, levelValue)
 		remaining := quote - levelValue
 		if remaining <= 0 {
 			if remaining == 0 {

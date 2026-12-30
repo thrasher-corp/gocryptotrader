@@ -156,7 +156,7 @@ func (s *Slack) NewConnection() error {
 			s.BuildURL(s.VerificationToken),
 			nil,
 			nil,
-			s.Verbose)
+			false) // The reply is not logged, as its websocket URL signs in as the bot
 		if err != nil {
 			return err
 		}
@@ -171,12 +171,11 @@ func (s *Slack) NewConnection() error {
 		}
 
 		if s.Verbose {
-			log.Debugf(log.CommunicationMgr, "Slack: %s [%s] connected to %s [%s] \nWebsocket URL: %s.\n",
+			log.Debugf(log.CommunicationMgr, "Slack: %s [%s] connected to %s [%s]\n",
 				s.Details.Self.Name,
 				s.Details.Self.ID,
 				s.Details.Team.Domain,
-				s.Details.Team.ID,
-				s.Details.URL)
+				s.Details.Team.ID)
 			log.Debugf(log.CommunicationMgr, "Slack: Public channels: %s\n", s.GetChannelsString())
 		}
 
@@ -336,7 +335,7 @@ func (s *Slack) handleReconnectResponse(resp []byte) error {
 	}
 	s.ReconnectURL = recURL.URL
 	if s.Verbose {
-		log.Debugf(log.CommunicationMgr, "Slack: Reconnect URL set to %s\n", s.ReconnectURL)
+		log.Debugln(log.CommunicationMgr, "Slack: Reconnect URL set")
 	}
 	return nil
 }

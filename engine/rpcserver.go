@@ -13,7 +13,6 @@ import (
 
 	"github.com/grpc-ecosystem/grpc-gateway/v2/runtime"
 	"github.com/pquerna/otp/totp"
-	"github.com/thrasher-corp/gct-ta/indicators"
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/common/key"
 	"github.com/thrasher-corp/gocryptotrader/common/timeperiods"
@@ -50,6 +49,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/protobuf/types/known/timestamppb"
+	talib "ta-lib.github.io/go"
 )
 
 var (
@@ -167,7 +167,7 @@ var rpcErrorCodes = []struct {
 		asset.ErrNotSupported, currency.ErrCurrencyPairEmpty, currency.ErrCurrencyCodeEmpty,
 		kline.ErrCannotConstructInterval,
 		order.ErrSideIsInvalid, order.ErrTypeIsInvalid, kline.ErrInvalidInterval, kline.ErrUnsupportedInterval,
-		kline.ErrInvalidPeriod, kline.ErrNotEnoughData, kline.ErrInvalidMovingAverageType,
+		kline.ErrInvalidPeriod, kline.ErrNotEnoughData, kline.ErrInvalidMovingAverageType, kline.ErrInvalidDeviationMultiplier,
 		futures.ErrNotFuturesAsset, futures.ErrGetFundingDataRequired, withdraw.ErrRequestCannotBeNil,
 	}},
 }
@@ -346,7 +346,7 @@ func (s *RPCServer) GetExchangeInfo(_ context.Context, r *gctrpc.GenericExchange
 		UsingSandbox:   exchCfg.UseSandbox,
 		HttpTimeout:    exchCfg.HTTPTimeout.String(),
 		HttpUseragent:  exchCfg.HTTPUserAgent,
-		HttpProxy:      exchCfg.ProxyAddress,
+		HttpProxy:      common.URLOrigin(exchCfg.ProxyAddress),
 		BaseCurrencies: strings.Join(exchCfg.BaseCurrencies.Strings(), ","),
 	}
 
@@ -2526,13 +2526,15 @@ func (s *RPCServer) WebsocketGetInfo(_ context.Context, r *gctrpc.WebsocketGetIn
 		return nil, err
 	}
 
+	// Listen keys and tokens are sent in the query
+	runningURL, _, _ := strings.Cut(w.GetWebsocketURL(), "?")
 	return &gctrpc.WebsocketGetInfoResponse{
 		Exchange:      exch.GetName(),
 		Supported:     exch.SupportsWebsocket(),
 		Enabled:       exch.IsWebsocketEnabled(),
 		Authenticated: w.CanUseAuthenticatedEndpoints(),
-		RunningUrl:    w.GetWebsocketURL(),
-		ProxyAddress:  w.GetProxyAddress(),
+		RunningUrl:    runningURL,
+		ProxyAddress:  common.URLOrigin(w.GetProxyAddress()),
 	}, nil
 }
 
@@ -2616,7 +2618,7 @@ func (s *RPCServer) WebsocketSetProxy(ctx context.Context, r *gctrpc.WebsocketSe
 	}
 	return &gctrpc.GenericResponse{
 		Status: MsgStatusSuccess,
-		Data:   fmt.Sprintf("new proxy has been set [%s] for %s websocket connection", r.Proxy, r.Exchange),
+		Data:   fmt.Sprintf("new proxy has been set [%s] for %s websocket connection", common.URLOrigin(r.Proxy), r.Exchange),
 	}, nil
 }
 
@@ -2635,11 +2637,10 @@ func (s *RPCServer) WebsocketSetURL(_ context.Context, r *gctrpc.WebsocketSetURL
 	if err := w.SetWebsocketURL(r.Url, false, true); err != nil {
 		return nil, err
 	}
+	newURL, _, _ := strings.Cut(r.Url, "?")
 	return &gctrpc.GenericResponse{
 		Status: MsgStatusSuccess,
-		Data: fmt.Sprintf("new URL has been set [%s] for %s websocket connection",
-			r.Url,
-			r.Exchange),
+		Data:   fmt.Sprintf("new URL has been set [%s] for %s websocket connection", newURL, r.Exchange),
 	}, nil
 }
 
@@ -4562,11 +4563,14 @@ func (s *RPCServer) GetTechnicalAnalysis(ctx context.Context, r *gctrpc.GetTechn
 		}
 		signals["ATR"] = &gctrpc.ListOfSignals{Signals: prices}
 	case "BBANDS":
+		if r.MovingAverageType != int64(talib.MATypeSMA) && r.MovingAverageType != int64(talib.MATypeEMA) {
+			return nil, fmt.Errorf("%w %d", kline.ErrInvalidMovingAverageType, r.MovingAverageType)
+		}
 		var bollinger *kline.Bollinger
 		bollinger, err = klines.GetBollingerBands(r.Period,
 			r.StandardDeviationUp,
 			r.StandardDeviationDown,
-			indicators.MaType(r.MovingAverageType)) //nolint:gosec,nolintlint // TODO: Make var types consistent, however this doesn't get flagged on Windows
+			talib.MAType(r.MovingAverageType))
 		if err != nil {
 			return nil, err
 		}

@@ -206,12 +206,10 @@ type IntervalData struct {
 	HasData bool
 }
 
-// IntervalTime benchmarks demonstrate, see
-// BenchmarkJustifyIntervalTimeStoringUnixValues1 &&
-// BenchmarkJustifyIntervalTimeStoringUnixValues2
+// IntervalTime stores an interval boundary and its cached Unix timestamp.
 type IntervalTime struct {
 	Time  time.Time
-	Ticks int64
+	Ticks int64 // Nanoseconds since the Unix epoch.
 }
 
 // IntervalCapacity is used to store the interval and capacity for a candle return

@@ -2,6 +2,7 @@ package config
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"io"
 	stdlog "log"
@@ -2068,6 +2069,69 @@ func TestLoadConfig(t *testing.T) {
 	}
 }
 
+func TestLoadConfigWithDatabase(t *testing.T) {
+	// Serial, as it works on the global database, stdin and the working directory
+	example, err := filepath.Abs(filepath.Join("..", "config_example.json"))
+	require.NoError(t, err, "Abs must not error")
+	t.Chdir(t.TempDir())
+	unusable := filepath.Join(t.TempDir(), "unusable")
+	// Even root can't make a folder in a link to nowhere. Windows can refuse a link, but a file does the same there
+	if os.Symlink("missing", unusable) != nil {
+		require.NoError(t, os.WriteFile(unusable, nil, 0o600), "WriteFile must not error")
+	}
+	mkdirErr := os.MkdirAll(filepath.Join(unusable, "database"), 0o700)
+	require.Error(t, mkdirErr, "MkdirAll must error")
+	for _, tc := range []struct {
+		name          string
+		change        func(*Config)
+		dataDirectory string
+		errs          []error
+		text          string
+	}{
+		{name: "the file's own data directory"},
+		{name: "the working directory given", dataDirectory: "."},
+		{name: "a data directory that can't be made", dataDirectory: unusable, errs: []error{errors.Unwrap(mkdirErr)}, text: "error configuring database: " + mkdirErr.Error()},
+		{name: "a config that fails its checks, with the database disabled", change: func(c *Config) { c.Exchanges, c.Database.Enabled = nil, false }, errs: []error{errCheckingConfigValues, errNoEnabledExchanges}, text: "fatal error checking config values: no exchanges enabled"},
+		{name: "a disabled database with an unsupported driver", change: func(c *Config) { c.Database.Enabled, c.Database.Driver = false, "mssql" }, errs: []error{database.ErrDatabaseSupportDisabled}, text: "database support is disabled"},
+		{name: "an unsupported driver", change: func(c *Config) { c.Database.Driver = "mssql" }, text: `error configuring database: unsupported database driver "mssql", database disabled`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			saved, c := new(Config), new(Config)
+			require.NoError(t, saved.ReadConfigFromFile(example, true), "ReadConfigFromFile must not error")
+			saved.DataDirectory, saved.Database.Enabled = filepath.Join(t.TempDir(), "own"), true
+			if tc.change != nil {
+				tc.change(saved)
+			}
+			require.NoError(t, saved.SaveConfigToFile("config.json"), "SaveConfigToFile must not error")
+
+			var err error
+			withInteractiveResponse(t, "n\n", func() { err = c.LoadConfigWithDatabase("config.json", tc.dataDirectory) })
+			assert.Equal(t, saved.EncryptConfig, c.EncryptConfig, "LoadConfigWithDatabase should not offer to encrypt the file")
+			if tc.dataDirectory != "" {
+				assert.NoDirExists(t, saved.DataDirectory, "LoadConfigWithDatabase should leave the file's own data directory alone")
+			}
+			if tc.text == "" {
+				require.NoError(t, err, "LoadConfigWithDatabase must not error")
+				assert.Equal(t, filepath.Join(cmp.Or(tc.dataDirectory, saved.DataDirectory), "database"), database.DB.DataPath, "LoadConfigWithDatabase should use the expected data directory")
+			} else {
+				assert.EqualError(t, err, tc.text, "LoadConfigWithDatabase should say what failed")
+			}
+			for _, want := range tc.errs {
+				assert.ErrorIs(t, err, want, "LoadConfigWithDatabase should return the expected error")
+			}
+			if tc.errs != nil || tc.text == "" { // An unsupported driver turns the database off
+				assert.Equal(t, saved.Database, c.Database, "LoadConfigWithDatabase should leave the database config as saved")
+			}
+		})
+	}
+	t.Run("a missing file", func(t *testing.T) {
+		err := new(Config).LoadConfigWithDatabase("./missing/config.json", "")
+		assert.ErrorIs(t, err, ErrFailureOpeningConfig, "LoadConfigWithDatabase should return the expected error")
+		assert.ErrorIs(t, err, os.ErrNotExist, "LoadConfigWithDatabase should return the reason")
+		assert.ErrorContains(t, err, "(./missing/config.json): open ./missing/config.json: ", "LoadConfigWithDatabase should name the file")
+	})
+}
+
 func TestSave(t *testing.T) {
 	t.Parallel()
 
@@ -2442,18 +2506,6 @@ func TestUpdateConfig(t *testing.T) {
 
 	if isGCTDocker := os.Getenv("GCT_DOCKER_CI"); isGCTDocker != "true" {
 		require.Error(t, c.UpdateConfig("//non-existentpath\\", &newCfg, false), "UpdateConfig must error on non-existent path")
-	}
-}
-
-func BenchmarkUpdateConfig(b *testing.B) {
-	var c Config
-	require.NoError(b, c.LoadConfig(TestFile, true), "LoadConfig must not error")
-
-	newCfg := c
-	for b.Loop() {
-		if err := c.UpdateConfig(TestFile, &newCfg, true); err != nil {
-			b.Fatal(err)
-		}
 	}
 }
 

@@ -16,13 +16,9 @@ var dbConn *database.Instance
 
 func load(c *cli.Context) error {
 	var conf config.Config
-	err := conf.LoadConfig(c.String("config"), true)
+	err := conf.LoadConfigWithDatabase(c.String("config"), "")
 	if err != nil {
 		return err
-	}
-
-	if !conf.Database.Enabled {
-		return database.ErrDatabaseSupportDisabled
 	}
 
 	err = openDBConnection(c, &conf.Database)

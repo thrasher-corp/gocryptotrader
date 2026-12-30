@@ -21,6 +21,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common/file"
+	"github.com/thrasher-corp/gocryptotrader/internal/testing/logtest"
+	"github.com/thrasher-corp/gocryptotrader/internal/testing/standin"
 )
 
 func TestSendHTTPRequest(t *testing.T) {
@@ -93,6 +95,49 @@ func TestSendHTTPRequest(t *testing.T) {
 		t.Error("Common HTTPRequest accepted invalid protocol")
 	}
 
+	t.Cleanup(func() {
+		assert.NoError(t, SetHTTPClientWithTimeout(defaultTimeout), "SetHTTPClientWithTimeout should not error")
+	})
+
+	t.Run("errors hold a URL's origin", func(t *testing.T) {
+		require.NoError(t, SetHTTPClient(standin.Client(standin.HostReplies(nil))), "SetHTTPClient must not error")
+		for _, tc := range []struct {
+			name    string
+			address string
+			exp     string
+		}{
+			{name: "path", address: "https://api.example.com/bot123456:mock-token/getMe", exp: `Get "https://api.example.com": no stand-in reply for host "api.example.com"`},
+			{name: "query", address: "https://example.com/api/rtm.start?token=mock-token", exp: `Get "https://example.com": no stand-in reply for host "example.com"`},
+			{name: "user information", address: "https://user:mock-token@example.com:8443/api", exp: `Get "https://example.com:8443": no stand-in reply for host "example.com:8443"`},
+			{name: "invalid address", address: "https://example.com/bot123456:mock-token\x7f/getMe", exp: `parse "invalid URL": net/url: invalid control character in URL`},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				_, err := SendHTTPRequest(t.Context(), http.MethodGet, tc.address, nil, nil, false)
+				assert.EqualError(t, err, tc.exp, "SendHTTPRequest should return the origin with the cause")
+			})
+		}
+	})
+
+	t.Run("verbose logs name the request's parts", func(t *testing.T) {
+		srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, err := w.Write([]byte("mock reply"))
+			assert.NoError(t, err, "Write should not error")
+		}))
+		require.NoError(t, SetHTTPClient(srv.Client()), "SetHTTPClient must not error")
+		logged := logtest.Capture(t)
+		_, err := SendHTTPRequest(t.Context(), http.MethodPost, srv.URL+"/bot123456:mock-token?token=mock-token",
+			map[string]string{"Authorization": "Bearer mock-token", "Content-Type": "application/x-www-form-urlencoded"},
+			strings.NewReader("user=mock-user&password=mock-password"), true)
+		require.NoError(t, err, "SendHTTPRequest must not error")
+		assert.Equal(t, []logtest.Line{
+			{Header: "[DEBUG]", SubLogger: "LOG", Message: "Request type: POST"},
+			{Header: "[DEBUG]", SubLogger: "LOG", Message: "Request host: " + srv.URL},
+			{Header: "[DEBUG]", SubLogger: "LOG", Message: "Request headers: [Authorization Content-Type]"},
+			{Header: "[DEBUG]", SubLogger: "LOG", Message: "HTTP status: 200 OK, Code: 200"},
+			{Header: "[DEBUG]", SubLogger: "LOG", Message: "Raw response: mock reply"},
+		}, logged(), "each logged line should be correct")
+	})
+
 	mu.Lock()
 	defer mu.Unlock()
 	require.Len(t, requests, 3, "the server must receive the three valid requests")
@@ -100,6 +145,51 @@ func TestSendHTTPRequest(t *testing.T) {
 	assert.Equal(t, http.MethodGet, requests[1].method, "the second request should be a GET")
 	assert.Equal(t, http.MethodDelete, requests[2].method, "the third request should be a DELETE")
 	assert.Equal(t, "GCTbot/1337.69 (+http://www.lol.com/)", requests[2].userAgent, "the request after SetHTTPUserAgent should carry its user agent")
+}
+
+func TestURLErrorWithOrigin(t *testing.T) {
+	t.Parallel()
+	assert.NoError(t, urlErrorWithOrigin(nil), "urlErrorWithOrigin should return no error for none")
+	cause := errors.New("mock transport error")
+	assert.Equal(t, cause, urlErrorWithOrigin(cause), "an error without a URL should be returned as it is")
+
+	err := urlErrorWithOrigin(&url.Error{Op: "Get", URL: "https://user:mock-token@example.com:8443/api?token=mock-token", Err: context.DeadlineExceeded})
+	require.EqualError(t, err, `Get "https://example.com:8443": context deadline exceeded`, "urlErrorWithOrigin must return the origin with the cause")
+	require.ErrorIs(t, err, context.DeadlineExceeded, "the cause must be kept")
+	assert.True(t, os.IsTimeout(err), "a timeout should still be reported as one")
+}
+
+func TestURLOrigin(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ address, exp string }{
+		{address: "", exp: ""},
+		{address: "http://localhost:1337", exp: "http://localhost:1337"},
+		{address: "http://user:password@localhost:1337", exp: "http://localhost:1337"},
+		{address: "http://user:pass@word@localhost:1337", exp: "http://localhost:1337"},
+		{address: "http://m%FCnchen.test:8080/path", exp: "http://m%FCnchen.test:8080"},
+		{address: "http://[fe80::1%25eth0]:8080/path", exp: "http://[fe80::1%25eth0]:8080"},
+		{address: "http://[fe80::1%25eth0]/path", exp: "http://[fe80::1%25eth0]"},
+		{address: "socks5://user@[::1]:1080", exp: "socks5://[::1]:1080"},
+		{address: "wss://example.com/ws/key?listenKey=key#fragment", exp: "wss://example.com"},
+		{address: "http://user:pass/word@localhost:1337", exp: "invalid URL"},
+		{address: "http://localhost:1337/a%40b?c=%40#d%40e", exp: "http://localhost:1337"},
+		{address: "http://user:1234/word@localhost:1337", exp: "invalid URL"},
+		{address: "http://user:1234?word@localhost:1337", exp: "invalid URL"},
+		{address: "http://user:1234?@localhost:1337", exp: "invalid URL"},
+		{address: "http://user:1234#word@localhost:1337", exp: "invalid URL"},
+		{address: "http://user:1234/part?word@localhost:1337", exp: "invalid URL"},
+		{address: "http://user:1234?part#word@localhost:1337", exp: "invalid URL"},
+		{address: "http://user:password@localhost:1337/a@b", exp: "invalid URL"},
+		{address: "user:password@localhost:1337", exp: "invalid URL"},
+		{address: "localhost", exp: "invalid URL"},
+		{address: "localhost:1337", exp: "invalid URL"},
+		{address: "//localhost:1337", exp: "invalid URL"},
+	} {
+		t.Run(fmt.Sprintf("address %q", tc.address), func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.exp, URLOrigin(tc.address), "URLOrigin should return the scheme and host alone")
+		})
+	}
 }
 
 func TestSetHTTPClientWithTimeout(t *testing.T) {
@@ -872,13 +962,6 @@ func TestCounter(t *testing.T) {
 	require.Equal(t, int64(2), c.IncrementAndGet())
 }
 
-func BenchmarkCounter(b *testing.B) {
-	c := Counter{}
-	for b.Loop() {
-		c.IncrementAndGet()
-	}
-}
-
 func TestNilGuard(t *testing.T) {
 	t.Parallel()
 	err := NilGuard((*int)(nil))
@@ -1014,41 +1097,6 @@ func TestFreezeContext(t *testing.T) {
 	})
 }
 
-// The context benchmarks store their results here, so that what they return is allocated as it is for their callers,
-// which pass it on
-var (
-	benchmarkFrozenContextSink FrozenContext
-	benchmarkContextSink       any
-)
-
-// BenchmarkFreezeContext freezes a context without and with a value for the registered key, as relaying each websocket
-// message does
-func BenchmarkFreezeContext(b *testing.B) {
-	keys := contextKeys.Load()
-	b.Cleanup(func() { contextKeys.Store(keys) })
-	type key string
-	k := key("BenchmarkFreezeContext")
-	contextKeys.Store(nil)
-	RegisterContextKey(k)
-	for _, tc := range []struct {
-		name  string
-		value any
-	}{
-		{name: "registered key absent"},
-		{name: "registered key present", value: "value"},
-	} {
-		b.Run(tc.name, func(b *testing.B) {
-			ctx := context.Background()
-			if tc.value != nil {
-				ctx = context.WithValue(ctx, k, tc.value)
-			}
-			for b.Loop() {
-				benchmarkFrozenContextSink = FreezeContext(ctx)
-			}
-		})
-	}
-}
-
 func TestThawContext(t *testing.T) { //nolint:tparallel // The cases run in turn, so the frozen values case catches a thaw that reuses the context it returned for nothing frozen
 	t.Parallel()
 	type key string
@@ -1093,25 +1141,6 @@ func TestMergeContext(t *testing.T) { //nolint:tparallel // The cases run in tur
 		assert.Equal(t, "frozen value", merged.Value(key("frozen")), "MergeContext should expose frozen values")
 		assert.Equal(t, "parent value", merged.Value(key("parent")), "MergeContext should fall back to the parent's values")
 	})
-}
-
-// BenchmarkMergeContext merges nothing and a frozen value into a context, as thawing a buffered orderbook update's
-// context does
-func BenchmarkMergeContext(b *testing.B) {
-	type key string
-	for _, tc := range []struct {
-		name   string
-		frozen FrozenContext
-	}{
-		{name: "nothing frozen"},
-		{name: "frozen value", frozen: FrozenContext{key("k"): "value"}},
-	} {
-		b.Run(tc.name, func(b *testing.B) {
-			for b.Loop() {
-				benchmarkContextSink = MergeContext(context.Background(), tc.frozen)
-			}
-		})
-	}
 }
 
 func TestContextFunctions(t *testing.T) {
