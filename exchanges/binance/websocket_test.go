@@ -1136,6 +1136,12 @@ func TestProcessDepthUpdate(t *testing.T) {
 			LastUpdated:  time.UnixMilli(1791284980712),
 		}
 		assert.Equal(t, exp, got, "the book should be the snapshot with the frames after it applied")
+
+		empty := []byte(`{"stream":"btcusdt@depth@100ms","data":{"e":"depthUpdate","E":1791284980812,"s":"BTCUSDT","U":101096708779,"u":101096708780,"b":[],"a":[]}}`)
+		require.NoError(t, ex.wsHandleData(t.Context(), nil, empty), "wsHandleData must not error for a frame without level changes")
+		last, err := ex.Websocket.Orderbook.LastUpdateID(pair, asset.Spot)
+		require.NoError(t, err, "a frame without level changes must leave the book valid")
+		assert.Equal(t, int64(101096708780), last, "a frame without level changes should move the book's update ID on")
 	})
 
 	t.Run("resyncs after gap", func(t *testing.T) {
@@ -2879,6 +2885,7 @@ func TestSetup(t *testing.T) {
 					conn, err := ex.Websocket.CreateTestConnection(tc.filter)
 					require.NoError(t, err, "CreateTestConnection must not error")
 					require.NoError(t, ex.Websocket.TrackTestConnection(tc.filter, conn), "TrackTestConnection must not error")
+					assert.Equal(t, request.NewWeightedRateLimitByDuration(250*time.Millisecond), reflect.ValueOf(conn).Elem().FieldByName("RateLimit").Interface(), "the connection should be limited to a message every 250 ms")
 					// The limit check runs before the duplicate check, so with a subscription already registered first, a
 					// batch within the limit stops at the duplicate and one past it is refused by the limit, both before
 					// anything is sent

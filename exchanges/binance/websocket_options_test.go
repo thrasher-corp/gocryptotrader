@@ -1202,10 +1202,7 @@ func TestProcessOptionsOrderTradeUpdate(t *testing.T) {
 				}
 				event := fmt.Appendf(nil, `{"e":"ORDER_TRADE_UPDATE","E":1791300000301,"T":1791300000300,"o":{"s":"BTC-261030-85000-C","c":"limit",%s,"o":"LIMIT","q":"0.3","p":"3660","i":4611869636869226550,%s"T":1791300000300,"m":%t,"R":%t,"ot":"LIMIT","rp":"0","V":"EXPIRE_TAKER"}}`, tc.event, commissionAsset, tc.maker, tc.reduceOnly)
 				require.NoError(t, ex.processOptionsOrderTradeUpdate(t.Context(), event), "processOptionsOrderTradeUpdate must not error")
-				payloads := relayedPayloads(ex)
-				require.Len(t, payloads, 1, "processOptionsOrderTradeUpdate must relay the order")
-				d, ok := payloads[0].(*order.Detail)
-				require.True(t, ok, "the payload must be an order detail")
+				d := relayedOrder(t, ex)
 				got := d.Copy()
 				exp := tc.exp.Copy()
 				exp.Price = 3660
@@ -1508,10 +1505,7 @@ func TestProcessOptionsOrderTradeUpdate(t *testing.T) {
 								event := fmt.Appendf(nil, `{"e":"ORDER_TRADE_UPDATE","E":1791300000401,"T":1791300000400,"o":{"s":"BTC-261030-85000-C","c":"gct-order","S":%q,"o":"LIMIT","f":%q,"q":"0.4","p":"3660",%s,"i":4611869636869226551,%s"T":1791300000400,"b":"0.9","a":"1.1","m":%t,"R":%t,"ot":"LIMIT","rp":"0","V":%q}}`,
 									s.wire, k.wire, u.event, commission, u.maker, reduceOnly, k.selfTradePrevention)
 								require.NoError(t, ex.processOptionsOrderTradeUpdate(t.Context(), event), "processOptionsOrderTradeUpdate must not error")
-								payloads := relayedPayloads(ex)
-								require.Len(t, payloads, 1, "processOptionsOrderTradeUpdate must relay the order")
-								d, ok := payloads[0].(*order.Detail)
-								require.True(t, ok, "the payload must be an order detail")
+								d := relayedOrder(t, ex)
 								exp := u.exp.Copy()
 								exp.TimeInForce = k.timeInForce
 								exp.ReduceOnly = reduceOnly

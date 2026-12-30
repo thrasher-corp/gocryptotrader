@@ -425,14 +425,8 @@ func (e *Exchange) optionsOrderIdentityParams(symbol currency.Pair, clientOrderI
 	if err := e.setRequiredSymbolParam(params, symbol, asset.Options); err != nil {
 		return nil, err
 	}
-	if orderID == 0 && clientOrderID == "" {
-		return nil, order.ErrOrderIDNotSet
-	}
-	if orderID != 0 {
-		params.Set("orderId", strconv.FormatUint(orderID, 10))
-	}
-	if clientOrderID != "" {
-		params.Set("clientOrderId", clientOrderID)
+	if err := setOrderIDParams(params, "orderId", orderID, "clientOrderId", clientOrderID); err != nil {
+		return nil, err
 	}
 	return params, nil
 }

@@ -537,10 +537,12 @@ func (b *Base) SetupDefaults(exch *config.Exchange) error {
 
 	if exch.CurrencyPairs == nil {
 		exch.CurrencyPairs = &b.CurrencyPairs
-		a := exch.CurrencyPairs.GetAssetTypes(false)
-		for i := range a {
-			if err := exch.CurrencyPairs.SetAssetEnabled(a[i], true); err != nil {
-				return err
+		// An exchange that turns on only some of its assets by default keeps that choice
+		if len(exch.CurrencyPairs.GetAssetTypes(true)) == 0 {
+			for _, a := range exch.CurrencyPairs.GetAssetTypes(false) {
+				if err := exch.CurrencyPairs.SetAssetEnabled(a, true); err != nil {
+					return err
+				}
 			}
 		}
 	}

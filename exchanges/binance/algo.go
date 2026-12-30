@@ -164,15 +164,9 @@ func (e *Exchange) algoNewOrderParams(symbol currency.Pair, a asset.Item, side s
 
 // cancelAlgoOrder cancels a futures or spot algo order; the API requires the algo ID or the client algo ID
 func (e *Exchange) cancelAlgoOrder(ctx context.Context, path string, algoID uint64, clientAlgoID string) (*CancelAlgoOrderResponse, error) {
-	if algoID == 0 && clientAlgoID == "" {
-		return nil, fmt.Errorf("%w: algoId or clientAlgoId is required", order.ErrOrderIDNotSet)
-	}
 	params := url.Values{}
-	if algoID != 0 {
-		params.Set("algoId", strconv.FormatUint(algoID, 10))
-	}
-	if clientAlgoID != "" {
-		params.Set("clientAlgoId", clientAlgoID)
+	if err := setOrderIDParams(params, "algoId", algoID, "clientAlgoId", clientAlgoID); err != nil {
+		return nil, fmt.Errorf("%w: algoId or clientAlgoId is required", err)
 	}
 	var resp *CancelAlgoOrderResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpotSupplementary, http.MethodDelete, path, params, sapiDefaultRate, &resp)

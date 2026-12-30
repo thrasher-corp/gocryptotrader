@@ -1513,6 +1513,8 @@
         "cancelReplaceAllowed": true,
         "amendAllowed": true,
         "pegInstructionsAllowed": true,
+        "marketQuoteNotionalLimitAllowed": true,
+        "limitQuoteNotionalLimitAllowed": true,
         "isSpotTradingAllowed": true,
         "isMarginTradingAllowed": true,
         "filters": [
@@ -15275,7 +15277,8 @@
         "endTime": 1744150068598,
         "algoStatus": "CANCELLED",
         "algoType": "TWAP",
-        "urgency": "LOW"
+        "urgency": "LOW",
+        "duration": 86400
        }
       ]
      },
@@ -15319,7 +15322,8 @@
         "endTime": 1744236400000,
         "algoStatus": "WORKING",
         "algoType": "TWAP",
-        "urgency": "LOW"
+        "urgency": "LOW",
+        "duration": 86400
        }
       ]
      },
@@ -22347,6 +22351,7 @@
         "liquidationCollateralAmount": "750",
         "returnCollateralAmount": "0.2",
         "liquidationFee": "1.2",
+        "liquidationFeeCoin": "USDT",
         "liquidationStartingPrice": "75012.5",
         "liquidationStartingTime": 1744156800000,
         "status": "Liquidated"

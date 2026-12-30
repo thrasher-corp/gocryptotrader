@@ -1675,13 +1675,16 @@ func (e *Exchange) processFuturesOrderTradeUpdate(ctx context.Context, data []by
 		Date:                 o.OrderTradeTime.Time(),
 		LastUpdated:          o.OrderTradeTime.Time(),
 		CloseTime:            timeIfClosed(status, o.OrderTradeTime.Time()),
+		CostAsset:            futuresCostAsset(a, pair),
 		Pair:                 pair,
 	}
+	// The event leaves out the total the order queries report as the cost
+	price, filled := o.AveragePrice.Decimal(), o.OrderFilledAccumulatedQuantity.Decimal()
 	if a == asset.USDTMarginedFutures {
-		// Matches the quote total the order queries report as the cost; a COIN-M order's cost is in the base asset,
-		// which needs the contract size the event lacks
-		d.Cost = o.AveragePrice.Decimal().Mul(o.OrderFilledAccumulatedQuantity.Decimal()).InexactFloat64()
-		d.CostAsset = futuresCostAsset(a, pair)
+		d.Cost = price.Mul(filled).InexactFloat64()
+	} else if price.IsPositive() {
+		// Cut off at eight decimals, as Binance does with a trade's total, to match the cost that a query gives
+		d.Cost = filled.Mul(coinMarginedFuturesContractSize(d.CostAsset)).Div(price).Truncate(8).InexactFloat64()
 	}
 	if orderType == order.TrailingStop || o.OriginalOrderType == "TRAILING_STOP_MARKET" {
 		// Binance documents the stop price as meaningless for trailing stops, which trigger at their activation price;
@@ -1705,6 +1708,15 @@ func (e *Exchange) processFuturesOrderTradeUpdate(ctx context.Context, data []by
 		}}
 	}
 	return e.Websocket.DataHandler.Send(ctx, d)
+}
+
+// coinMarginedFuturesContractSize returns the value in USD of a COIN-M contract of a coin. An order event leaves it
+// out, and the contract list may not have been read by the time one arrives
+func coinMarginedFuturesContractSize(coin currency.Code) decimal.Decimal {
+	if coin.Equal(currency.BTC) {
+		return decimal.NewFromInt(100)
+	}
+	return decimal.NewFromInt(10)
 }
 
 // processFuturesAlgoUpdate relays an ALGO_UPDATE event, then its algo order as an order detail identified by the algo

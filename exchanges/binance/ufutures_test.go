@@ -2196,11 +2196,14 @@ func TestGetUSDTMarginedFuturesMultiAssetModeAssetIndex(t *testing.T) {
 	assert.NotEmpty(t, result, "GetUSDTMarginedFuturesMultiAssetModeAssetIndex should return asset indexes")
 }
 
-func TestUSDTMarginedFuturesHistoricalTrades(t *testing.T) { //nolint:tparallel // the cases share e, so they run in order while the test runs in parallel
+func TestUSDTMarginedFuturesHistoricalTrades(t *testing.T) {
 	t.Parallel()
 	_, err := e.USDTMarginedFuturesHistoricalTrades(t.Context(), currency.EMPTYPAIR, 0, 5)
 	require.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "USDTMarginedFuturesHistoricalTrades must reject an empty symbol")
 
+	testRequestFields(t, exactRequest{"GET fapi.test/fapi/v1/historicalTrades?fromId=1234&limit=5&symbol=BTCUSDT", "[]"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.USDTMarginedFuturesHistoricalTrades(ctx, currency.NewBTCUSDT(), 1234, 5)
+	})
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	// The cases share e in order, so each also checks that a request keeps nothing from the last
 	for _, fromID := range []uint64{0, 8149534980} {
@@ -3708,26 +3711,9 @@ func TestUSDTMarginedFuturesGetOrderData(t *testing.T) {
 
 func TestUSDTMarginedFuturesGetOrderDataAtRate(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name          string
-		ex            *Exchange
-		symbol        currency.Pair
-		orderID       uint64
-		clientOrderID string
-		err           error
-	}{
-		{"empty symbol", e, currency.EMPTYPAIR, 123, "gct-1", currency.ErrCurrencyPairEmpty},
-		{"neither ID", e, currency.NewBTCUSDT(), 0, "", order.ErrOrderIDNotSet},
-		{"symbol without a pair format", new(Exchange), currency.NewBTCUSDT(), 123, "gct-1", currency.ErrPairManagerNotInitialised},
-		{"neither ID nor a pair format", new(Exchange), currency.NewBTCUSDT(), 0, "", currency.ErrPairManagerNotInitialised},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			result, err := tc.ex.usdtMarginedFuturesGetOrderDataAtRate(t.Context(), tc.symbol, tc.orderID, tc.clientOrderID, usdtMarginedFuturesDefaultRate)
-			require.ErrorIs(t, err, tc.err, "usdtMarginedFuturesGetOrderDataAtRate must return the expected error")
-			assert.Nil(t, result, "usdtMarginedFuturesGetOrderDataAtRate should return no order")
-		})
-	}
+	testOrderQueryRefusals(t, currency.NewBTCUSDT(), 123, func(ctx context.Context, ex *Exchange, symbol currency.Pair, orderID uint64, clientOrderID string) (any, error) {
+		return ex.usdtMarginedFuturesGetOrderDataAtRate(ctx, symbol, orderID, clientOrderID, usdtMarginedFuturesDefaultRate)
+	})
 
 	// USDTMarginedFuturesGetOrderData looks an order up on the IP pool, and an untyped cancellation or modification on the
 	// cancel pool
@@ -3826,44 +3812,6 @@ func TestUSDTMarginedFuturesGetOrderDataAtRate(t *testing.T) {
 		require.ErrorIs(t, err, order.ErrOrderNotFound, "usdtMarginedFuturesGetOrderDataAtRate must report the order as not found")
 		assert.Nil(t, result, "usdtMarginedFuturesGetOrderDataAtRate should return no order")
 	})
-}
-
-func TestUSDTMarginedFuturesOrderIDParams(t *testing.T) {
-	t.Parallel()
-	symbol := currency.NewPairWithDelimiter("btc", "usdt", currency.DashDelimiter)
-	for _, tc := range []struct {
-		name              string
-		ex                *Exchange
-		symbol            currency.Pair
-		orderID           uint64
-		origClientOrderID string
-		exp               url.Values
-		err               error
-	}{
-		{name: "empty symbol", orderID: 123, err: currency.ErrCurrencyPairEmpty},
-		{name: "no ID", symbol: symbol, err: order.ErrOrderIDNotSet},
-		{name: "symbol without a pair format", ex: new(Exchange), symbol: symbol, orderID: 123, err: currency.ErrPairManagerNotInitialised},
-		{name: "order ID", symbol: symbol, orderID: 123, exp: url.Values{"symbol": {"BTCUSDT"}, "orderId": {"123"}}},
-		{name: "order ID wider than 32 bits", symbol: symbol, orderID: 20072994037, exp: url.Values{"symbol": {"BTCUSDT"}, "orderId": {"20072994037"}}},
-		{name: "client order ID", symbol: symbol, origClientOrderID: "myOrder1", exp: url.Values{"symbol": {"BTCUSDT"}, "origClientOrderId": {"myOrder1"}}},
-		{name: "both IDs", symbol: symbol, orderID: 123, origClientOrderID: "myOrder1", exp: url.Values{"symbol": {"BTCUSDT"}, "orderId": {"123"}, "origClientOrderId": {"myOrder1"}}},
-		{name: "client order ID with a slash and a colon", symbol: symbol, origClientOrderID: "Desk/A:B", exp: url.Values{"symbol": {"BTCUSDT"}, "origClientOrderId": {"Desk/A:B"}}},
-		{
-			name: "order ID of a delivery contract", symbol: currency.NewPair(currency.NewCode("BTCUSDT"), currency.NewCode("261225")), orderID: 123,
-			exp: url.Values{"symbol": {"BTCUSDT_261225"}, "orderId": {"123"}},
-		},
-		{
-			name: "client order ID of a delivery contract", symbol: currency.NewPair(currency.NewCode("BTCUSDT"), currency.NewCode("261225")), origClientOrderID: "myOrder1",
-			exp: url.Values{"symbol": {"BTCUSDT_261225"}, "origClientOrderId": {"myOrder1"}},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			params, err := cmp.Or(tc.ex, e).usdtMarginedFuturesOrderIDParams(tc.symbol, tc.orderID, tc.origClientOrderID)
-			require.ErrorIs(t, err, tc.err, "usdtMarginedFuturesOrderIDParams must return the expected error")
-			assert.Equal(t, tc.exp, params, "usdtMarginedFuturesOrderIDParams should identify the order by its symbol and every ID given")
-		})
-	}
 }
 
 func TestUSDTMarginedFuturesModifyOrder(t *testing.T) {

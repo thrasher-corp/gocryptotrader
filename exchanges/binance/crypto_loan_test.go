@@ -354,6 +354,13 @@ func TestGetFlexibleLoanLiquidationHistory(t *testing.T) {
 	_, err = e.GetFlexibleLoanLiquidationHistory(t.Context(), &FlexibleLoanHistoryRequest{LoanCoin: currency.BTC, StartTime: endTime, EndTime: startTime})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetFlexibleLoanLiquidationHistory must reject a start after the end")
 
+	t.Run("fee in another coin than the collateral", func(t *testing.T) {
+		t.Parallel()
+		var coins FlexibleLoanLiquidation
+		require.NoError(t, json.Unmarshal([]byte(`{"collateralCoin":"BNB","liquidationFeeCoin":"USDT"}`), &coins), "Unmarshal must not error")
+		assert.Equal(t, FlexibleLoanLiquidation{CollateralCoin: currency.BNB, LiquidationFeeCoin: currency.USDT}, coins, "the fee should keep its own coin")
+	})
+
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFlexibleLoanLiquidationHistory(t.Context(), &FlexibleLoanHistoryRequest{LoanCoin: currency.BTC, StartTime: startTime, EndTime: endTime, Current: 1, Limit: 100})
 	require.NoError(t, err, "GetFlexibleLoanLiquidationHistory must not error")
@@ -367,6 +374,7 @@ func TestGetFlexibleLoanLiquidationHistory(t *testing.T) {
 					LiquidationCollateralAmount: 750,
 					ReturnCollateralAmount:      0.2,
 					LiquidationFee:              1.2,
+					LiquidationFeeCoin:          currency.USDT,
 					LiquidationStartingPrice:    75012.5,
 					LiquidationStartingTime:     types.Time(time.Unix(1744156800, 0)),
 					Status:                      "Liquidated",

@@ -516,21 +516,15 @@ func (e *Exchange) CancelAllOpenMarginAccountOrdersOnSymbol(ctx context.Context,
 // GetMarginAccountOneCancelsTheOtherOrder returns one of the margin account's order lists by orderListID or
 // originalClientOrderID
 func (e *Exchange) GetMarginAccountOneCancelsTheOtherOrder(ctx context.Context, symbol currency.Pair, isIsolated bool, orderListID uint64, originalClientOrderID string) (*MarginOrderListResponse, error) {
-	if orderListID == 0 && originalClientOrderID == "" {
-		return nil, order.ErrOrderIDNotSet
-	}
 	params := url.Values{}
+	if err := setOrderIDParams(params, "orderListId", orderListID, "origClientOrderId", originalClientOrderID); err != nil {
+		return nil, err
+	}
 	if isIsolated {
 		params.Set("isIsolated", "TRUE")
 	}
 	if err := e.setOptionalSymbolParam(params, symbol, asset.Margin); err != nil {
 		return nil, err
-	}
-	if orderListID != 0 {
-		params.Set("orderListId", strconv.FormatUint(orderListID, 10))
-	}
-	if originalClientOrderID != "" {
-		params.Set("origClientOrderId", originalClientOrderID)
 	}
 	var resp *MarginOrderListResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpotSupplementary, http.MethodGet, "/sapi/v1/margin/orderList", params, getMarginAccountOneCancelsTheOtherOrderRate, &resp)
@@ -546,17 +540,11 @@ func (e *Exchange) CancelMarginAccountOneCancelsTheOtherOrder(ctx context.Contex
 	if err := e.setRequiredSymbolParam(params, req.Symbol, asset.Margin); err != nil {
 		return nil, err
 	}
-	if req.OrderListID == 0 && req.ListClientOrderID == "" {
-		return nil, order.ErrOrderIDNotSet
+	if err := setOrderIDParams(params, "orderListId", req.OrderListID, "listClientOrderId", req.ListClientOrderID); err != nil {
+		return nil, err
 	}
 	if req.IsIsolated {
 		params.Set("isIsolated", "TRUE")
-	}
-	if req.OrderListID != 0 {
-		params.Set("orderListId", strconv.FormatUint(req.OrderListID, 10))
-	}
-	if req.ListClientOrderID != "" {
-		params.Set("listClientOrderId", req.ListClientOrderID)
 	}
 	if req.NewClientOrderID != "" {
 		params.Set("newClientOrderId", req.NewClientOrderID)
@@ -567,21 +555,12 @@ func (e *Exchange) CancelMarginAccountOneCancelsTheOtherOrder(ctx context.Contex
 
 // GetMarginAccountsOrder returns one of the margin account's orders by orderID or originalClientOrderID
 func (e *Exchange) GetMarginAccountsOrder(ctx context.Context, symbol currency.Pair, isIsolated bool, orderID uint64, originalClientOrderID string) (*MarginTradeOrderResponse, error) {
-	params := url.Values{}
-	if err := e.setRequiredSymbolParam(params, symbol, asset.Margin); err != nil {
+	params, err := e.orderIDParams(symbol, asset.Margin, orderID, originalClientOrderID)
+	if err != nil {
 		return nil, err
-	}
-	if orderID == 0 && originalClientOrderID == "" {
-		return nil, order.ErrOrderIDNotSet
 	}
 	if isIsolated {
 		params.Set("isIsolated", "TRUE")
-	}
-	if orderID != 0 {
-		params.Set("orderId", strconv.FormatUint(orderID, 10))
-	}
-	if originalClientOrderID != "" {
-		params.Set("origClientOrderId", originalClientOrderID)
 	}
 	var resp *MarginTradeOrderResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpotSupplementary, http.MethodGet, "/sapi/v1/margin/order", params, getMarginAccountOrderRate, &resp)
@@ -655,21 +634,12 @@ func (e *Exchange) CancelMarginAccountOrder(ctx context.Context, req *MarginOrde
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
 	}
-	params := url.Values{}
-	if err := e.setRequiredSymbolParam(params, req.Symbol, asset.Margin); err != nil {
+	params, err := e.orderIDParams(req.Symbol, asset.Margin, req.OrderID, req.OriginalClientOrderID)
+	if err != nil {
 		return nil, err
-	}
-	if req.OrderID == 0 && req.OriginalClientOrderID == "" {
-		return nil, order.ErrOrderIDNotSet
 	}
 	if req.IsIsolated {
 		params.Set("isIsolated", "TRUE")
-	}
-	if req.OrderID != 0 {
-		params.Set("orderId", strconv.FormatUint(req.OrderID, 10))
-	}
-	if req.OriginalClientOrderID != "" {
-		params.Set("origClientOrderId", req.OriginalClientOrderID)
 	}
 	if req.NewClientOrderID != "" {
 		params.Set("newClientOrderId", req.NewClientOrderID)

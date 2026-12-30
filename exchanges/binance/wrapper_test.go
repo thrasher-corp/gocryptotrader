@@ -1000,9 +1000,9 @@ func TestUSDTMarginedFuturesSymbolPair(t *testing.T) {
 func TestUpdateTradablePairs(t *testing.T) { //nolint:tparallel // the cases capturing the process-wide logger run alone, before the parallel case
 	products := map[asset.Item]struct{ path, reply, pair string }{
 		asset.Spot:                {"/api/v3/exchangeInfo", `{"symbols":[{"symbol":"NEWUSDT","status":"TRADING","baseAsset":"NEW","quoteAsset":"USDT","isSpotTradingAllowed":true,"isMarginTradingAllowed":true}]}`, "NEW-USDT"},
-		asset.USDTMarginedFutures: {"/fapi/v1/exchangeInfo", `{"symbols":[{"symbol":"NEWUSDT","status":"TRADING","baseAsset":"NEW","quoteAsset":"USDT"}]}`, "NEW_USDT"},
-		asset.CoinMarginedFutures: {"/dapi/v1/exchangeInfo", `{"symbols":[{"symbol":"NEWUSD_PERP","contractStatus":"TRADING"}]}`, "NEWUSD_PERP"},
-		asset.Options:             {"/eapi/v1/exchangeInfo", `{"optionSymbols":[{"symbol":"NEW-270101-1-C","status":"TRADING"}]}`, "NEW-270101-1-C"},
+		asset.USDTMarginedFutures: {"/fapi/v1/exchangeInfo", `{"symbols":[{"symbol":"NEWUSDT","status":"TRADING","baseAsset":"NEW","quoteAsset":"USDT"},{"symbol":"ENDUSDT","status":"SETTLING","baseAsset":"END","quoteAsset":"USDT"}]}`, "NEW_USDT"},
+		asset.CoinMarginedFutures: {"/dapi/v1/exchangeInfo", `{"symbols":[{"symbol":"NEWUSD_PERP","contractStatus":"TRADING"},{"symbol":"ENDUSD_270101","contractStatus":"DELIVERING"}]}`, "NEWUSD_PERP"},
+		asset.Options:             {"/eapi/v1/exchangeInfo", `{"optionSymbols":[{"symbol":"NEW-270101-1-C","status":"TRADING"},{"symbol":"END-270101-1-C","status":"SETTLING"}]}`, "NEW-270101-1-C"},
 	}
 	products[asset.Margin] = products[asset.Spot]
 	for _, failing := range []asset.Item{asset.Spot, asset.Margin, asset.USDTMarginedFutures, asset.CoinMarginedFutures, asset.Options} {
@@ -1043,16 +1043,21 @@ func TestUpdateTradablePairs(t *testing.T) { //nolint:tparallel // the cases cap
 						_, err := io.WriteString(w, replies[r.URL.Path])
 						assert.NoError(t, err, "WriteString should not error")
 					})
-					stored := make(map[asset.Item]currency.Pair)
+					stored := make(map[asset.Item]currency.Pairs)
 					for a, product := range products {
-						require.NoErrorf(t, ex.CurrencyPairs.SetAssetEnabled(a, enabled || a != failing), "SetAssetEnabled must not error for %s", a)
 						var err error
-						stored[a], err = currency.NewPairFromString(strings.Replace(product.pair, "NEW", "OLD", 1))
-						require.NoErrorf(t, err, "NewPairFromString must not error for %s", a)
+						stored[a], err = currency.NewPairsFromStrings([]string{strings.Replace(product.pair, "NEW", "OLD", 1), strings.Replace(product.pair, "NEW", "GONE", 1)})
+						require.NoErrorf(t, err, "NewPairsFromStrings must not error for %s", a)
 					}
-					for range updates {
-						for a, pair := range stored {
-							require.NoErrorf(t, ex.CurrencyPairs.StorePairs(a, currency.Pairs{pair}, false), "StorePairs must not error for %s", a)
+					for i := range updates {
+						start := make(map[asset.Item]currency.Pairs)
+						for a, pairs := range stored {
+							require.NoErrorf(t, ex.CurrencyPairs.StorePairs(a, pairs[:1], false), "StorePairs must not error for %s", a)
+							// Updates start by turns with no pair enabled, with the available one and with one that is no longer available
+							start[a] = []currency.Pairs{nil, pairs[:1], pairs[1:]}[i%3]
+							require.NoErrorf(t, ex.CurrencyPairs.StorePairs(a, start[a], true), "StorePairs must not error for the enabled pairs of %s", a)
+							// Set last, as storing an enabled pair turns its asset on
+							require.NoErrorf(t, ex.CurrencyPairs.SetAssetEnabled(a, enabled || a != failing), "SetAssetEnabled must not error for %s", a)
 						}
 						var message string
 						if err := ex.UpdateTradablePairs(t.Context()); requestsPerUpdate > 1 {
@@ -1061,15 +1066,32 @@ func TestUpdateTradablePairs(t *testing.T) { //nolint:tparallel // the cases cap
 						} else {
 							require.NoError(t, err, "UpdateTradablePairs must not return a disabled asset's failure")
 						}
+						var enabledPairs currency.Pairs
 						for a, product := range products {
 							assert.Equalf(t, returned[a], strings.Contains(message, a.String()+": "), "only an enabled asset's failure should be returned, checking %s", a)
 							exp := product.pair
 							if product.path == products[failing].path {
-								exp = stored[a].String()
+								exp = stored[a][0].String()
 							}
 							result, err := ex.GetAvailablePairs(a)
 							require.NoErrorf(t, err, "GetAvailablePairs must not error for %s", a)
 							assert.Equalf(t, []string{exp}, result.Strings(), "an asset should have its new pairs unless its request fails, checking %s", a)
+							store, err := ex.CurrencyPairs.Get(a)
+							require.NoErrorf(t, err, "Get must not error for %s", a)
+							assert.Equalf(t, enabled || a != failing, store.AssetEnabled, "an update should not turn %s on or off", a)
+							if store.AssetEnabled {
+								enabledPairs = append(enabledPairs, store.Enabled...)
+							}
+							if exp == product.pair || len(start[a]) == 0 {
+								_, err = ex.CurrencyPairs.GetPairs(a, true)
+								assert.NoErrorf(t, err, "an enabled pair should be available after an update, checking %s", a)
+							} else {
+								assert.Equalf(t, start[a].Strings(), store.Enabled.Strings(), "an asset should keep its enabled pair when its request fails, checking %s", a)
+							}
+						}
+						assert.NotEmpty(t, enabledPairs, "an enabled asset should have a pair enabled after an update, even if an asset fails")
+						if i%3 == 0 {
+							assert.Len(t, enabledPairs, 1, "an update should enable one pair when none is")
 						}
 					}
 					assert.Equal(t, updates*requestsPerUpdate, requests[products[failing].path], "only an enabled asset's pairs should be asked for again after a failure")
@@ -3096,16 +3118,24 @@ func TestGetOrderHistory(t *testing.T) {
 			assert.Nil(t, history, "GetOrderHistory should return no history for a refused request")
 			assert.Equal(t, 1, sent(), "GetOrderHistory should request the history once")
 		})
+		t.Run(tc.a.String()+" history of an empty pair after another", func(t *testing.T) {
+			t.Parallel()
+			ex, _ := newCancelStepsExchange(t, []cancelStep{{http.MethodGet, tc.path, map[string]string{"symbol": tc.symbol}, "[]"}})
+			_, err := ex.GetOrderHistory(t.Context(), &order.MultiOrderRequest{AssetType: tc.a, Pairs: currency.Pairs{tc.pair, currency.EMPTYPAIR}, Type: order.Limit, Side: order.AnySide, StartTime: time.Now().Add(-time.Hour)})
+			assert.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "GetOrderHistory should refuse an empty pair wherever it is")
+		})
 	}
 
-	for _, a := range []asset.Item{asset.Spot, asset.Margin, asset.CoinMarginedFutures, asset.Options} {
-		t.Run(a.String()+" history of an empty pair", func(t *testing.T) {
-			t.Parallel()
-			ex, sent := newCancelStepsExchange(t, nil)
-			_, err := ex.GetOrderHistory(t.Context(), &order.MultiOrderRequest{AssetType: a, Pairs: currency.Pairs{currency.EMPTYPAIR}, Type: order.AnyType, Side: order.AnySide})
-			assert.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "GetOrderHistory should refuse an empty pair")
-			assert.Zero(t, sent(), "GetOrderHistory should request nothing for an empty pair")
-		})
+	for _, a := range []asset.Item{asset.Spot, asset.Margin, asset.USDTMarginedFutures, asset.CoinMarginedFutures, asset.Options} {
+		for _, orderType := range []order.Type{order.AnyType, order.Limit} {
+			t.Run(a.String()+" "+orderType.String()+" history of an empty pair", func(t *testing.T) {
+				t.Parallel()
+				ex, sent := newCancelStepsExchange(t, nil)
+				_, err := ex.GetOrderHistory(t.Context(), &order.MultiOrderRequest{AssetType: a, Pairs: currency.Pairs{currency.EMPTYPAIR}, Type: orderType, Side: order.AnySide})
+				assert.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "GetOrderHistory should refuse an empty pair")
+				assert.Zero(t, sent(), "GetOrderHistory should request nothing for an empty pair")
+			})
+		}
 	}
 
 	t.Run("orders by asset", func(t *testing.T) {
@@ -20279,6 +20309,10 @@ func TestUSDTMarginedFuturesPositionSummary(t *testing.T) {
 	}
 	singleAsset := func(positions string) exactRequest { return account(false, "400", "250.5", positions) }
 	multiAssets := func(positions string) exactRequest { return account(true, "400", "250.5", positions) }
+	withBNBLast := func(r exactRequest) exactRequest {
+		r.reply = strings.Replace(r.reply, `}],"positions"`, `},{"asset":"BNB","walletBalance":"16","availableBalance":"15.5"}],"positions"`, 1)
+		return r
+	}
 	accountPosition := func(symbol, side, amount, leverage string, isolated bool) string {
 		return fmt.Sprintf(`{"symbol":%q,"positionSide":%q,"positionAmt":%q,"leverage":%q,"isolated":%t,"initialMargin":"41","maintMargin":"42","unrealizedProfit":"43","positionInitialMargin":"44","openOrderInitialMargin":"45","entryPrice":"46","maxNotional":"47","updateTime":1744120800000}`, symbol, side, amount, leverage, isolated)
 	}
@@ -20330,6 +20364,12 @@ func TestUSDTMarginedFuturesPositionSummary(t *testing.T) {
 	flatDeliverySummary.LastUpdated = time.UnixMilli(1744120800000)
 	flatAccountSummary := flatSummary
 	flatAccountSummary.LastUpdated = time.UnixMilli(1744120800000)
+	misplacedSplit, unavailable := currency.NewPair(currency.NewCode("LIN"), currency.NewCode("KUSDT")), currency.NewPair(currency.NewCode("NOPE"), currency.USDT)
+	misplacedSplitSummary, unavailableSummary := flatAccountSummary, flatAccountSummary
+	misplacedSplitSummary.Pair, unavailableSummary.Pair = misplacedSplit, unavailable
+	misplacedUSDCSplit, misplacedUSDCSplitSummary := currency.NewPair(currency.NewCode("LIN"), currency.NewCode("KUSDC")), flatAccountSummary
+	misplacedUSDCSplitSummary.Pair, misplacedUSDCSplitSummary.Currency, misplacedUSDCSplitSummary.CollateralMode = misplacedUSDCSplit, currency.USDC, collateral.MultiMode
+	misplacedUSDCSplitSummary.FreeCollateral, misplacedUSDCSplitSummary.TotalCollateral, misplacedUSDCSplitSummary.FrozenBalance = d(650.25), d(800), d(149.75)
 	zeroUpdatedSummary := longSummary
 	zeroUpdatedSummary.LastUpdated = time.Time{}
 	perpetual := futures.PositionSummaryRequest{Asset: asset.USDTMarginedFutures, Pair: btcusdt}
@@ -20338,6 +20378,7 @@ func TestUSDTMarginedFuturesPositionSummary(t *testing.T) {
 	testPositionSummaries(t, []positionSummaryTest{
 		{name: "one-way position listed after another contract's", request: &perpetual, requests: []exactRequest{singleAsset(oneWay), information("BTCUSDT", short("BTCUSDT_261225", "BOTH"), long("BOTH"))}, exp: &longSummary},
 		{name: "one-way delivery position in Multi-Assets Mode, with a margin asset the account does not list", request: &futures.PositionSummaryRequest{Asset: asset.USDTMarginedFutures, Pair: delivery}, requests: []exactRequest{multiAssets(oneWay), information("BTCUSDT_261225", strings.Replace(short("BTCUSDT_261225", "BOTH"), `"USDT"`, `"BNFCR"`, 1))}, exp: &deliverySummary},
+		{name: "one-way position with another asset after the margin asset", request: &perpetual, requests: []exactRequest{withBNBLast(singleAsset(oneWay)), information("BTCUSDT", long("BOTH"))}, exp: &longSummary},
 		{name: "one-way position without a wallet balance", request: &perpetual, requests: []exactRequest{account(false, "0", "0", oneWay), information("BTCUSDT", long("BOTH"))}, exp: &emptyWalletSummary},
 		{name: "hedge mode's open long side", request: &perpetual, requests: []exactRequest{singleAsset(hedge("0.4", "0")), bothSides}, exp: &longSummary},
 		{name: "hedge mode's open short side in Multi-Assets Mode", request: &perpetual, requests: []exactRequest{multiAssets(hedge("0", "-0.2")), bothSides}, exp: &shortSummary},
@@ -20351,6 +20392,9 @@ func TestUSDTMarginedFuturesPositionSummary(t *testing.T) {
 		{name: "a symbol the account does not list", request: &perpetual, requests: []exactRequest{singleAsset(accountPosition("BTCUSDT_261225", "BOTH", "-0.2", "20", false))}, err: futures.ErrNoPositionsFound},
 		{name: "one-way mode without a position", request: &futures.PositionSummaryRequest{Asset: asset.USDTMarginedFutures, Pair: delivery}, requests: []exactRequest{singleAsset(accountPosition("BTCUSDT_261225", "BOTH", "0", "50", true)), information("BTCUSDT_261225")}, exp: &flatDeliverySummary},
 		{name: "dated contract without a position row that matches no available pair", request: &futures.PositionSummaryRequest{Asset: asset.USDTMarginedFutures, Pair: currency.NewPairWithDelimiter("NOPEUSDT", "261225", currency.UnderscoreDelimiter)}, requests: []exactRequest{singleAsset(accountPosition("NOPEUSDT_261225", "BOTH", "0", "50", true)), information("NOPEUSDT_261225")}, err: currency.ErrPairNotFound},
+		{name: "a pair split in the wrong place, without a position row", request: &futures.PositionSummaryRequest{Asset: asset.USDTMarginedFutures, Pair: misplacedSplit}, requests: []exactRequest{singleAsset(accountPosition("LINKUSDT", "BOTH", "0", "50", true)), information("LINKUSDT")}, exp: &misplacedSplitSummary},
+		{name: "a pair split in the wrong place in Multi-Assets Mode, without a position row", request: &futures.PositionSummaryRequest{Asset: asset.USDTMarginedFutures, Pair: misplacedUSDCSplit}, requests: []exactRequest{multiAssets(accountPosition("LINKUSDC", "BOTH", "0", "50", true)), information("LINKUSDC")}, exp: &misplacedUSDCSplitSummary},
+		{name: "a contract that is not among the available pairs, without a position row", request: &futures.PositionSummaryRequest{Asset: asset.USDTMarginedFutures, Pair: unavailable}, requests: []exactRequest{singleAsset(accountPosition("NOPEUSDT", "BOTH", "0", "50", true)), information("NOPEUSDT")}, exp: &unavailableSummary},
 		{name: "a position closed since the account's reply", request: &perpetual, requests: []exactRequest{singleAsset(oneWay), information("BTCUSDT")}, exp: &flatAccountSummary},
 		{name: "position information of the other side", request: &perpetualLong, requests: []exactRequest{singleAsset(hedge("0.4", "-0.2")), information("BTCUSDT", short("BTCUSDT", "SHORT"))}, exp: &flatAccountSummary},
 		{name: "a margin asset the account does not list in single-asset mode", request: &perpetual, requests: []exactRequest{singleAsset(oneWay), information("BTCUSDT", strings.Replace(long("BOTH"), `"USDT"`, `"BNFCR"`, 1))}, err: currency.ErrCurrencyNotFound},
@@ -21225,6 +21269,22 @@ func TestGetFuturesPositionOrders(t *testing.T) {
 			require.ErrorIsf(t, err, asset.ErrNotSupported, "GetFuturesPositionOrders must reject %s", a)
 		})
 	}
+	for _, a := range []asset.Item{asset.USDTMarginedFutures, asset.CoinMarginedFutures} {
+		t.Run(a.String()+" orders of an empty pair", func(t *testing.T) {
+			t.Parallel()
+			ex, sent := newCancelStepsExchange(t, nil)
+			_, err := ex.GetFuturesPositionOrders(t.Context(), &futures.PositionsRequest{Asset: a, Pairs: currency.Pairs{currency.EMPTYPAIR}, StartDate: time.Now().Add(-time.Hour)})
+			assert.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "GetFuturesPositionOrders should refuse an empty pair")
+			assert.Zero(t, sent(), "GetFuturesPositionOrders should request nothing for an empty pair")
+		})
+	}
+	t.Run("orders of an empty pair after another", func(t *testing.T) {
+		t.Parallel()
+		symbol := map[string]string{"symbol": "BTCUSDT"}
+		ex, _ := newCancelStepsExchange(t, []cancelStep{{http.MethodGet, "/fapi/v2/positionRisk", symbol, "[]"}, {http.MethodGet, "/fapi/v1/allOrders", symbol, "[]"}})
+		_, err := ex.GetFuturesPositionOrders(t.Context(), &futures.PositionsRequest{Asset: asset.USDTMarginedFutures, Pairs: currency.Pairs{currency.NewBTCUSDT(), currency.EMPTYPAIR}, StartDate: time.Now().Add(-time.Hour), EndDate: time.Now()})
+		assert.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "GetFuturesPositionOrders should refuse an empty pair wherever it is")
+	})
 	arg.Asset = asset.USDTMarginedFutures
 	arg.RespectOrderHistoryLimits = false
 	_, err = e.GetFuturesPositionOrders(t.Context(), arg)
@@ -22099,6 +22159,60 @@ func TestGetFuturesContractDetails(t *testing.T) {
 			}
 			assert.Equal(t, tc.exp, result, "GetFuturesContractDetails should return every contract")
 		})
+	}
+	for _, tc := range []struct {
+		a          asset.Item
+		settlement futures.ContractSettlementType
+		quote      currency.Code
+		name       func(coin currency.Code) currency.Pair
+		path       string
+		limits     string // SOL's, which has no contract, and ETH's
+		contract   string
+	}{
+		{
+			a: asset.USDTMarginedFutures, settlement: futures.Linear, quote: currency.USDT,
+			name:     func(coin currency.Code) currency.Pair { return currency.NewPair(coin, currency.USDT) },
+			path:     "/fapi/v1/",
+			limits:   `[{"symbol":"SOLUSDT","adjustedFundingRateCap":"0.04","adjustedFundingRateFloor":"-0.05","updateTime":null},{"symbol":"ETHUSDT","adjustedFundingRateCap":"0.02","adjustedFundingRateFloor":"-0.03"}]`,
+			contract: `{"symbol":"%[1]sUSDT","contractType":"PERPETUAL","baseAsset":"%[1]s","quoteAsset":"USDT"}`,
+		},
+		{
+			a: asset.CoinMarginedFutures, settlement: futures.Inverse, quote: currency.USD,
+			name: func(coin currency.Code) currency.Pair {
+				return currency.NewPair(currency.NewCode(coin.String()+"USD"), currency.PERP)
+			},
+			path:     "/dapi/v1/",
+			limits:   `[{"symbol":"SOLUSD_PERP","adjustedFundingRateCap":"0.04","adjustedFundingRateFloor":"-0.05"},{"symbol":"ETHUSD_PERP","adjustedFundingRateCap":"0.02","adjustedFundingRateFloor":"-0.03"}]`,
+			contract: `{"symbol":"%[1]sUSD_PERP","contractType":"PERPETUAL","baseAsset":"%[1]s","quoteAsset":"USD"}`,
+		},
+	} {
+		// As many contracts as limits, and one more
+		for _, coins := range [][]currency.Code{{currency.ETH, currency.LTC}, {currency.ETH, currency.LTC, currency.DOGE}} {
+			t.Run(fmt.Sprintf("%s funding rate limits, %d contracts", tc.a, len(coins)), func(t *testing.T) {
+				t.Parallel()
+				contracts := make([]string, len(coins))
+				for i, coin := range coins {
+					contracts[i] = fmt.Sprintf(tc.contract, coin)
+				}
+				ex := newRoutedTestExchange(t, map[string]string{tc.path + "fundingInfo": tc.limits, tc.path + "exchangeInfo": `{"symbols":[` + strings.Join(contracts, ",") + "]}"})
+				result, err := ex.GetFuturesContractDetails(t.Context(), tc.a)
+				require.NoError(t, err, "GetFuturesContractDetails must not error")
+				require.Len(t, result, len(coins), "every contract must be returned")
+				for i, coin := range coins {
+					t.Run(coin.String(), func(t *testing.T) {
+						t.Parallel()
+						exp := futures.Contract{
+							Exchange: ex.Name, Name: tc.name(coin).Format(futuresFormat), Underlying: currency.NewPair(coin, tc.quote), Asset: tc.a,
+							Type: futures.Perpetual, SettlementType: tc.settlement,
+						}
+						if coin.Equal(currency.ETH) { // The only one that Binance gives limits
+							exp.FundingRateFloor, exp.FundingRateCeiling = decimal.MustFromFloat(-0.03), decimal.MustFromFloat(0.02)
+						}
+						assert.Equal(t, exp, result[i], "a contract should have its own details, and limits only if Binance gives it some")
+					})
+				}
+			})
+		}
 	}
 }
 
@@ -23647,8 +23761,25 @@ func TestSpotTimeInForce(t *testing.T) {
 
 func TestAveragePrice(t *testing.T) {
 	t.Parallel()
-	assert.Equal(t, 79990.0, averagePrice(39.995, 0.0005), "averagePrice should divide exactly")
-	assert.Zero(t, averagePrice(39.995, 0), "averagePrice should be zero without fills")
+	smallQuantity := 1e20
+	if decimal.MaxFractionalDigits > 0 {
+		smallQuantity = 0 // The udecimal_on build holds the quantity as 0
+	}
+	for _, tc := range []struct {
+		name                      string
+		cumulativeQuote, executed types.Number
+		exp                       float64
+	}{
+		{"exact division", 39.995, 0.0005, 79990},
+		{"no fills", 39.995, 0, 0},
+		{"quantity too small for the udecimal_on build", 1, 1e-20, smallQuantity},
+		{"no quote amount for a quantity that small", 0, 1e-20, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.exp, averagePrice(tc.cumulativeQuote, tc.executed), "averagePrice should divide the quote amount by the quantity, or return 0 if the build holds that as 0")
+		})
+	}
 }
 
 func TestOrderSideString(t *testing.T) {

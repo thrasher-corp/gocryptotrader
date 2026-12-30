@@ -1564,48 +1564,6 @@ func TestGetPortfolioMarginCoinMarginedOrder(t *testing.T) {
 	assert.NotZero(t, result.OrderID, "GetPortfolioMarginCoinMarginedOrder should return the order ID")
 }
 
-func TestPortfolioMarginOrderParams(t *testing.T) {
-	t.Parallel()
-	cmPair := currency.NewPairWithDelimiter("BTCUSD", "PERP", currency.UnderscoreDelimiter)
-	for _, tc := range []struct {
-		name              string
-		symbol            currency.Pair
-		a                 asset.Item
-		orderID           uint64
-		origClientOrderID string
-		exp               url.Values
-		err               error
-	}{
-		{name: "empty symbol", a: asset.CoinMarginedFutures, orderID: 73, err: currency.ErrCurrencyPairEmpty},
-		{name: "neither order ID nor client order ID", symbol: cmPair, a: asset.CoinMarginedFutures, err: order.ErrOrderIDNotSet},
-		{name: "asset without a pair format", symbol: cmPair, a: asset.Futures, orderID: 73, err: currency.ErrAssetNotFound},
-		{name: "COIN-M order by its order ID", symbol: cmPair, a: asset.CoinMarginedFutures, orderID: 73, exp: url.Values{"symbol": {"BTCUSD_PERP"}, "orderId": {"73"}}},
-		{name: "USDⓈ-M order by its client order ID", symbol: currency.NewBTCUSDT(), a: asset.USDTMarginedFutures, origClientOrderID: "gct-um-1", exp: url.Values{"symbol": {"BTCUSDT"}, "origClientOrderId": {"gct-um-1"}}},
-		{
-			name: "margin order by both IDs", symbol: currency.NewBTCUSDT(), a: asset.Margin, orderID: 12434, origClientOrderID: "ZwfQzuDIGpceVhKW5DvCmO",
-			exp: url.Values{"symbol": {"BTCUSDT"}, "orderId": {"12434"}, "origClientOrderId": {"ZwfQzuDIGpceVhKW5DvCmO"}},
-		},
-		{
-			name: "USDⓈ-M delivery contract order by its order ID", symbol: currency.NewPair(currency.NewCode("BTCUSDT"), currency.NewCode("261225")), a: asset.USDTMarginedFutures, orderID: 73,
-			exp: url.Values{"symbol": {"BTCUSDT_261225"}, "orderId": {"73"}},
-		},
-		{name: "largest order ID", symbol: currency.NewBTCUSDT(), a: asset.USDTMarginedFutures, orderID: math.MaxUint64, exp: url.Values{"symbol": {"BTCUSDT"}, "orderId": {"18446744073709551615"}}},
-		{name: "smallest order ID", symbol: currency.NewBTCUSDT(), a: asset.USDTMarginedFutures, orderID: 1, exp: url.Values{"symbol": {"BTCUSDT"}, "orderId": {"1"}}},
-		{name: "margin order by its client order ID", symbol: currency.NewBTCUSDT(), a: asset.Margin, origClientOrderID: "ZwfQzuDIGpceVhKW5DvCmO", exp: url.Values{"symbol": {"BTCUSDT"}, "origClientOrderId": {"ZwfQzuDIGpceVhKW5DvCmO"}}},
-		{
-			name: "COIN-M delivery contract order by its order ID", symbol: currency.NewPair(currency.NewCode("BTCUSD"), currency.NewCode("261225")), a: asset.CoinMarginedFutures, orderID: 73,
-			exp: url.Values{"symbol": {"BTCUSD_261225"}, "orderId": {"73"}},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			params, err := e.portfolioMarginOrderParams(tc.symbol, tc.a, tc.orderID, tc.origClientOrderID)
-			require.ErrorIs(t, err, tc.err, "portfolioMarginOrderParams must return the expected error")
-			assert.Equal(t, tc.exp, params, "portfolioMarginOrderParams should return the expected parameters")
-		})
-	}
-}
-
 func TestNewPortfolioMarginCoinMarginedOrder(t *testing.T) {
 	t.Parallel()
 	_, err := e.NewPortfolioMarginCoinMarginedOrder(t.Context(), nil)

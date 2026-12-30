@@ -1,6 +1,7 @@
 package binance
 
 import (
+	"cmp"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -171,6 +172,17 @@ func TestGetExchangeInfo(t *testing.T) {
 			})
 		}
 	})
+	for flag, exp := range map[string]SymbolInfo{
+		"marketQuoteNotionalLimitAllowed": {MarketQuoteNotionalLimitAllowed: true},
+		"limitQuoteNotionalLimitAllowed":  {LimitQuoteNotionalLimitAllowed: true},
+	} {
+		t.Run("decodes "+flag+" on its own", func(t *testing.T) {
+			t.Parallel()
+			var got SymbolInfo
+			require.NoError(t, json.Unmarshal([]byte(`{"`+flag+`":true}`), &got), "Unmarshal must not error")
+			assert.Equal(t, exp, got, "a flag should set its own field alone")
+		})
+	}
 
 	ensureTradablePairs(t)
 	result, err := e.GetExchangeInfo(t.Context(), &ExchangeInfoRequest{Symbols: currency.Pairs{spotTradablePair}})
@@ -253,6 +265,8 @@ func TestGetExchangeInfo(t *testing.T) {
 					CancelReplaceAllowed:            true,
 					AmendAllowed:                    true,
 					PegInstructionsAllowed:          true,
+					MarketQuoteNotionalLimitAllowed: true,
+					LimitQuoteNotionalLimitAllowed:  true,
 					IsSpotTradingAllowed:            true,
 					IsMarginTradingAllowed:          true,
 					Filters: []SymbolFilter{
@@ -416,6 +430,9 @@ func TestGetAggregatedTrades(t *testing.T) {
 
 	testRequestFields(t, exactRequest{"GET sapi.test/api/v3/aggTrades?fromId=1234&limit=5&symbol=BTCUSDT", "[]"}, func(ctx context.Context, ex *Exchange) (any, error) {
 		return ex.GetAggregatedTrades(ctx, &AggregatedTradeRequest{Symbol: currency.NewBTCUSDT(), FromID: 1234, Limit: 5})
+	})
+	testRequestFields(t, exactRequest{"GET sapi.test/api/v3/aggTrades?endTime=1791284811500&limit=5&startTime=1791284810000&symbol=BTCUSDT", "[]"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.GetAggregatedTrades(ctx, &AggregatedTradeRequest{Symbol: currency.NewBTCUSDT(), StartTime: time.UnixMilli(1791284810000), EndTime: time.UnixMilli(1791284811500), Limit: 5})
 	})
 	ensureTradablePairs(t)
 	result, err := e.GetAggregatedTrades(t.Context(), &AggregatedTradeRequest{Symbol: spotTradablePair, Limit: 5})
@@ -1749,6 +1766,87 @@ func TestSetRequiredSymbolParam(t *testing.T) {
 	assert.Empty(t, params, "setRequiredSymbolParam should set nothing when it fails")
 	require.NoError(t, e.setRequiredSymbolParam(params, currency.NewPairWithDelimiter("BTCUSDT", "261225", currency.DashDelimiter), asset.USDTMarginedFutures), "setRequiredSymbolParam must not error")
 	assert.Equal(t, url.Values{"symbol": {"BTCUSDT_261225"}}, params, "setRequiredSymbolParam should set the symbol as Binance writes it")
+}
+
+func TestSetOrderIDParams(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		id       uint64
+		clientID string
+		exp      url.Values
+		err      error
+	}{
+		"neither ID": {exp: url.Values{}, err: order.ErrOrderIDNotSet},
+		"ID":         {id: 12, exp: url.Values{"orderListId": {"12"}}},
+		"largest ID": {id: math.MaxUint64, exp: url.Values{"orderListId": {"18446744073709551615"}}},
+		"client ID":  {clientID: "Desk/A:B", exp: url.Values{"listClientOrderId": {"Desk/A:B"}}},
+		"both IDs":   {id: 12, clientID: "Desk/A:B", exp: url.Values{"orderListId": {"12"}, "listClientOrderId": {"Desk/A:B"}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			params := url.Values{}
+			require.ErrorIs(t, setOrderIDParams(params, "orderListId", tc.id, "listClientOrderId", tc.clientID), tc.err, "setOrderIDParams must return the expected error")
+			assert.Equal(t, tc.exp, params, "setOrderIDParams should set each ID given under its name")
+		})
+	}
+}
+
+func TestOrderIDParams(t *testing.T) {
+	t.Parallel()
+	var (
+		usdtMargined         = currency.NewPairWithDelimiter("btc", "usdt", currency.DashDelimiter)
+		usdtMarginedDelivery = currency.NewPair(currency.NewCode("BTCUSDT"), currency.NewCode("261225"))
+		coinMarginedDelivery = currency.NewPair(currency.NewCode("BTCUSD"), currency.NewCode("261225"))
+	)
+	for _, tc := range []struct {
+		name              string
+		ex                *Exchange
+		pair              currency.Pair
+		a                 asset.Item
+		orderID           uint64
+		origClientOrderID string
+		exp               url.Values
+		err               error
+	}{
+		{name: "empty pair", a: asset.CoinMarginedFutures, orderID: 73, err: currency.ErrCurrencyPairEmpty},
+		{name: "asset without a pair format", pair: testCoinMarginedFuturesPair, a: asset.Futures, orderID: 73, err: currency.ErrAssetNotFound},
+		{name: "spot order ID", pair: currency.NewBTCUSDT(), a: asset.Spot, orderID: 28, exp: url.Values{"symbol": {"BTCUSDT"}, "orderId": {"28"}}},
+		{name: "margin client order ID", pair: currency.NewBTCUSDT(), a: asset.Margin, origClientOrderID: "ZwfQzuDIGpceVhKW5DvCmO", exp: url.Values{"symbol": {"BTCUSDT"}, "origClientOrderId": {"ZwfQzuDIGpceVhKW5DvCmO"}}},
+		{name: "margin order by both IDs", pair: currency.NewBTCUSDT(), a: asset.Margin, orderID: 12434, origClientOrderID: "ZwfQzuDIGpceVhKW5DvCmO", exp: url.Values{"symbol": {"BTCUSDT"}, "orderId": {"12434"}, "origClientOrderId": {"ZwfQzuDIGpceVhKW5DvCmO"}}},
+		{name: "USDⓈ-M empty pair", a: asset.USDTMarginedFutures, orderID: 123, err: currency.ErrCurrencyPairEmpty},
+		{name: "USDⓈ-M order without an ID", pair: usdtMargined, a: asset.USDTMarginedFutures, err: order.ErrOrderIDNotSet},
+		{name: "USDⓈ-M exchange without pair formats", ex: new(Exchange), pair: usdtMargined, a: asset.USDTMarginedFutures, orderID: 123, err: currency.ErrPairManagerNotInitialised},
+		{name: "USDⓈ-M smallest order ID", pair: currency.NewBTCUSDT(), a: asset.USDTMarginedFutures, orderID: 1, exp: url.Values{"symbol": {"BTCUSDT"}, "orderId": {"1"}}},
+		{name: "USDⓈ-M order ID", pair: usdtMargined, a: asset.USDTMarginedFutures, orderID: 123, exp: url.Values{"symbol": {"BTCUSDT"}, "orderId": {"123"}}},
+		{name: "USDⓈ-M order ID wider than 32 bits", pair: usdtMargined, a: asset.USDTMarginedFutures, orderID: 20072994037, exp: url.Values{"symbol": {"BTCUSDT"}, "orderId": {"20072994037"}}},
+		{name: "USDⓈ-M largest order ID", pair: currency.NewBTCUSDT(), a: asset.USDTMarginedFutures, orderID: math.MaxUint64, exp: url.Values{"symbol": {"BTCUSDT"}, "orderId": {"18446744073709551615"}}},
+		{name: "USDⓈ-M client order ID", pair: usdtMargined, a: asset.USDTMarginedFutures, origClientOrderID: "myOrder1", exp: url.Values{"symbol": {"BTCUSDT"}, "origClientOrderId": {"myOrder1"}}},
+		{name: "USDⓈ-M client order ID with dashes", pair: currency.NewBTCUSDT(), a: asset.USDTMarginedFutures, origClientOrderID: "gct-um-1", exp: url.Values{"symbol": {"BTCUSDT"}, "origClientOrderId": {"gct-um-1"}}},
+		{name: "USDⓈ-M client order ID with a slash and a colon", pair: usdtMargined, a: asset.USDTMarginedFutures, origClientOrderID: "Desk/A:B", exp: url.Values{"symbol": {"BTCUSDT"}, "origClientOrderId": {"Desk/A:B"}}},
+		{name: "USDⓈ-M order by both IDs", pair: usdtMargined, a: asset.USDTMarginedFutures, orderID: 123, origClientOrderID: "myOrder1", exp: url.Values{"symbol": {"BTCUSDT"}, "orderId": {"123"}, "origClientOrderId": {"myOrder1"}}},
+		{name: "USDⓈ-M delivery order ID", pair: usdtMarginedDelivery, a: asset.USDTMarginedFutures, orderID: 73, exp: url.Values{"symbol": {"BTCUSDT_261225"}, "orderId": {"73"}}},
+		{name: "USDⓈ-M delivery order ID of three digits", pair: usdtMarginedDelivery, a: asset.USDTMarginedFutures, orderID: 123, exp: url.Values{"symbol": {"BTCUSDT_261225"}, "orderId": {"123"}}},
+		{name: "USDⓈ-M delivery client order ID", pair: usdtMarginedDelivery, a: asset.USDTMarginedFutures, origClientOrderID: "myOrder1", exp: url.Values{"symbol": {"BTCUSDT_261225"}, "origClientOrderId": {"myOrder1"}}},
+		{name: "COIN-M empty pair", a: asset.CoinMarginedFutures, orderID: 1573346959, err: currency.ErrCurrencyPairEmpty},
+		{name: "COIN-M order without an ID", pair: testCoinMarginedFuturesPair, a: asset.CoinMarginedFutures, err: order.ErrOrderIDNotSet},
+		{name: "COIN-M exchange without pair formats", ex: new(Exchange), pair: testCoinMarginedFuturesPair, a: asset.CoinMarginedFutures, orderID: 1573346959, err: currency.ErrPairManagerNotInitialised},
+		{name: "COIN-M short order ID", pair: testCoinMarginedFuturesPair, a: asset.CoinMarginedFutures, orderID: 73, exp: url.Values{"symbol": {"BTCUSD_PERP"}, "orderId": {"73"}}},
+		{name: "COIN-M order ID", pair: currency.NewPairWithDelimiter("btcusd", "perp", currency.UnderscoreDelimiter), a: asset.CoinMarginedFutures, orderID: 1573346959, exp: url.Values{"symbol": {"BTCUSD_PERP"}, "orderId": {"1573346959"}}},
+		{name: "COIN-M order ID wider than 32 bits", pair: testCoinMarginedFuturesPair, a: asset.CoinMarginedFutures, orderID: 20072994037, exp: url.Values{"symbol": {"BTCUSD_PERP"}, "orderId": {"20072994037"}}},
+		{name: "COIN-M order ID too wide for a float64", pair: testCoinMarginedFuturesPair, a: asset.CoinMarginedFutures, orderID: 4611875134427365377, exp: url.Values{"symbol": {"BTCUSD_PERP"}, "orderId": {"4611875134427365377"}}},
+		{name: "COIN-M client order ID", pair: testCoinMarginedFuturesPair, a: asset.CoinMarginedFutures, origClientOrderID: "myOrder1", exp: url.Values{"symbol": {"BTCUSD_PERP"}, "origClientOrderId": {"myOrder1"}}},
+		{name: "COIN-M order by both IDs", pair: testCoinMarginedFuturesPair, a: asset.CoinMarginedFutures, orderID: 283194212, origClientOrderID: "myOrder1", exp: url.Values{"symbol": {"BTCUSD_PERP"}, "orderId": {"283194212"}, "origClientOrderId": {"myOrder1"}}},
+		{name: "COIN-M delivery short order ID", pair: coinMarginedDelivery, a: asset.CoinMarginedFutures, orderID: 73, exp: url.Values{"symbol": {"BTCUSD_261225"}, "orderId": {"73"}}},
+		{name: "COIN-M delivery order ID", pair: coinMarginedDelivery, a: asset.CoinMarginedFutures, orderID: 1573346959, exp: url.Values{"symbol": {"BTCUSD_261225"}, "orderId": {"1573346959"}}},
+		{name: "COIN-M delivery client order ID", pair: coinMarginedDelivery, a: asset.CoinMarginedFutures, origClientOrderID: "myOrder1", exp: url.Values{"symbol": {"BTCUSD_261225"}, "origClientOrderId": {"myOrder1"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			params, err := cmp.Or(tc.ex, e).orderIDParams(tc.pair, tc.a, tc.orderID, tc.origClientOrderID)
+			require.ErrorIs(t, err, tc.err, "orderIDParams must return the expected error")
+			assert.Equal(t, tc.exp, params, "orderIDParams should return the formatted symbol and each ID given")
+		})
+	}
 }
 
 // TestSymbolParamAssets checks that each REST method names its own endpoint's asset, as most tests use a pair whose symbol
@@ -4235,28 +4333,37 @@ func TestQueryOrder(t *testing.T) { //nolint:tparallel // the cases share e, so 
 	}
 }
 
-func TestQueryOrderAtRate(t *testing.T) {
-	t.Parallel()
+// testOrderQueryRefusals checks that query, one product's order query, refuses a request for pair without its symbol or
+// without an ID, and one from an exchange without pair formats
+func testOrderQueryRefusals(t *testing.T, pair currency.Pair, orderID uint64, query func(ctx context.Context, ex *Exchange, symbol currency.Pair, orderID uint64, clientOrderID string) (any, error)) {
+	t.Helper()
 	for _, tc := range []struct {
 		name          string
 		ex            *Exchange
 		symbol        currency.Pair
-		clientOrderID string
 		orderID       uint64
+		clientOrderID string
 		err           error
 	}{
-		{"empty symbol", e, currency.EMPTYPAIR, "gct-1", 28, currency.ErrCurrencyPairEmpty},
-		{"neither ID", e, currency.NewBTCUSDT(), "", 0, order.ErrOrderIDNotSet},
-		{"symbol without a pair format", new(Exchange), currency.NewBTCUSDT(), "gct-1", 28, currency.ErrPairManagerNotInitialised},
-		{"neither ID nor a pair format", new(Exchange), currency.NewBTCUSDT(), "", 0, currency.ErrPairManagerNotInitialised},
+		{"empty symbol", e, currency.EMPTYPAIR, orderID, "gct-1", currency.ErrCurrencyPairEmpty},
+		{"neither ID", e, pair, 0, "", order.ErrOrderIDNotSet},
+		{"symbol without a pair format", new(Exchange), pair, orderID, "gct-1", currency.ErrPairManagerNotInitialised},
+		{"neither ID nor a pair format", new(Exchange), pair, 0, "", currency.ErrPairManagerNotInitialised},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			result, err := tc.ex.queryOrderAtRate(t.Context(), tc.symbol, tc.clientOrderID, tc.orderID, spotOrderQueryRate)
-			require.ErrorIs(t, err, tc.err, "queryOrderAtRate must return the expected error")
-			assert.Nil(t, result, "queryOrderAtRate should return no order")
+			result, err := query(t.Context(), tc.ex, tc.symbol, tc.orderID, tc.clientOrderID)
+			require.ErrorIs(t, err, tc.err, "the order query must return the expected error")
+			assert.Nil(t, result, "the order query should return no order")
 		})
 	}
+}
+
+func TestQueryOrderAtRate(t *testing.T) {
+	t.Parallel()
+	testOrderQueryRefusals(t, currency.NewBTCUSDT(), 28, func(ctx context.Context, ex *Exchange, symbol currency.Pair, orderID uint64, clientOrderID string) (any, error) {
+		return ex.queryOrderAtRate(ctx, symbol, clientOrderID, orderID, spotOrderQueryRate)
+	})
 
 	// QueryOrder looks an order up on the IP pool, and an untyped cancellation on the cancel pool
 	for _, tc := range []struct {

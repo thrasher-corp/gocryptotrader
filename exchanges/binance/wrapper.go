@@ -1373,7 +1373,12 @@ func averagePrice(cumulativeQuote, executed types.Number) float64 {
 	if executed <= 0 {
 		return 0
 	}
-	return cumulativeQuote.Decimal().Div(executed.Decimal()).InexactFloat64()
+	quantity := executed.Decimal()
+	if quantity.IsZero() {
+		// The udecimal_on build holds a quantity below 1e-19 as 0
+		return 0
+	}
+	return cumulativeQuote.Decimal().Div(quantity).InexactFloat64()
 }
 
 // Order type values that Binance's spot and derivatives products share
@@ -4950,6 +4955,10 @@ func (e *Exchange) marginOrderHistory(ctx context.Context, req *order.MultiOrder
 func (e *Exchange) usdtMarginedFuturesOrderHistory(ctx context.Context, req *order.MultiOrderRequest, fromID, algoFromID uint64) ([]order.Detail, error) {
 	var orders []order.Detail
 	for _, p := range req.Pairs {
+		if p.IsEmpty() {
+			// Without a symbol, All Orders can mix symbols and include COIN-M orders
+			return nil, currency.ErrCurrencyPairEmpty
+		}
 		if !isConditionalOrderType(req.Type) {
 			history, err := pagedOrderHistory(req.StartTime, req.EndTime, fromID, futuresOrderHistorySpan, 1000, func(id uint64, start, end time.Time) ([]USDTMarginedFuturesAllOrdersResponse, error) {
 				return e.USDTMarginedFuturesAllAccountOrders(ctx, &USDTMarginedFuturesAllOrdersRequest{Symbol: p, OrderID: id, StartTime: start, EndTime: end, Limit: 1000})
@@ -6211,19 +6220,22 @@ func (e *Exchange) usdtMarginedFuturesPositionSummary(ctx context.Context, req *
 			break
 		}
 	}
+	isMarginAsset := func(a USDTMarginedFuturesAsset) bool { return a.Asset.Equal(position.MarginAsset) }
 	if position == nil {
 		// Position Information V3 leaves out a symbol without a position or open orders
 		position = &USDTMarginedFuturesPositionInformationV3Response{
 			MarginAsset: req.Pair.Quote.Upper(),
 			UpdateTime:  accountPosition.UpdateTime,
 		}
-		if contract, _, dated := strings.Cut(symbol, currency.UnderscoreDelimiter); dated {
-			// A dated contract's pair has its delivery date as the quote
-			perpetual, err := e.MatchSymbolWithAvailablePairs(contract, asset.USDTMarginedFutures, false)
+		if !slices.ContainsFunc(account.Assets, isMarginAsset) {
+			// A dated contract's quote is its delivery date, and a pair made from a bare symbol can be split in the wrong
+			// place, so the available pair of the symbol before any date gives the quote
+			contract, _, _ := strings.Cut(symbol, currency.UnderscoreDelimiter)
+			available, err := e.MatchSymbolWithAvailablePairs(contract, asset.USDTMarginedFutures, false)
 			if err != nil {
 				return nil, err
 			}
-			position.MarginAsset = perpetual.Quote.Upper()
+			position.MarginAsset = available.Quote.Upper()
 		}
 	}
 	summary := &futures.PositionSummary{
@@ -6254,18 +6266,12 @@ func (e *Exchange) usdtMarginedFuturesPositionSummary(ctx context.Context, req *
 		summary.TotalCollateral = account.TotalWalletBalance.Decimal()
 		summary.FreeCollateral = account.AvailableBalance.Decimal()
 	} else {
-		var collateralAsset *USDTMarginedFuturesAsset
-		for i := range account.Assets {
-			if account.Assets[i].Asset.Equal(position.MarginAsset) {
-				collateralAsset = &account.Assets[i]
-				break
-			}
-		}
-		if collateralAsset == nil {
+		i := slices.IndexFunc(account.Assets, isMarginAsset)
+		if i == -1 {
 			return nil, fmt.Errorf("%w: %s %s %s collateral", currency.ErrCurrencyNotFound, req.Asset, req.Pair, position.MarginAsset)
 		}
-		summary.TotalCollateral = collateralAsset.WalletBalance.Decimal()
-		summary.FreeCollateral = collateralAsset.AvailableBalance.Decimal()
+		summary.TotalCollateral = account.Assets[i].WalletBalance.Decimal()
+		summary.FreeCollateral = account.Assets[i].AvailableBalance.Decimal()
 	}
 	setCollateralFractions(summary)
 	return summary, nil
@@ -6462,6 +6468,9 @@ func (e *Exchange) GetFuturesPositionOrders(ctx context.Context, req *futures.Po
 	}
 	resp := make([]futures.PositionResponse, len(req.Pairs))
 	for i, p := range req.Pairs {
+		if p.IsEmpty() {
+			return nil, currency.ErrCurrencyPairEmpty
+		}
 		var orders []order.Detail
 		var err error
 		if req.Asset == asset.USDTMarginedFutures {

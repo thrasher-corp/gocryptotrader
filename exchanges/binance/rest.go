@@ -431,6 +431,32 @@ func (e *Exchange) setRequiredSymbolParam(params url.Values, pair currency.Pair,
 	return e.setPairParam(params, "symbol", pair, a)
 }
 
+// setOrderIDParams sets each ID given of an order, an algo order or an order list, and refuses a request with neither
+func setOrderIDParams(params url.Values, idName string, id uint64, clientIDName, clientID string) error {
+	if id == 0 && clientID == "" {
+		return order.ErrOrderIDNotSet
+	}
+	if id != 0 {
+		params.Set(idName, strconv.FormatUint(id, 10))
+	}
+	if clientID != "" {
+		params.Set(clientIDName, clientID)
+	}
+	return nil
+}
+
+// orderIDParams returns the parameters of a request that names one of pair's orders by either ID
+func (e *Exchange) orderIDParams(pair currency.Pair, a asset.Item, orderID uint64, origClientOrderID string) (url.Values, error) {
+	params := url.Values{}
+	if err := e.setRequiredSymbolParam(params, pair, a); err != nil {
+		return nil, err
+	}
+	if err := setOrderIDParams(params, "orderId", orderID, "origClientOrderId", origClientOrderID); err != nil {
+		return nil, err
+	}
+	return params, nil
+}
+
 // setSymbolParams sends one pair as symbol and several as symbols, a JSON array, the way the exchange information and
 // ticker endpoints take them; no pairs leaves both unset
 func (e *Exchange) setSymbolParams(params url.Values, pairs currency.Pairs) error {
@@ -548,18 +574,9 @@ func (e *Exchange) CancelExistingOrder(ctx context.Context, req *CancelOrderRequ
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
 	}
-	params := url.Values{}
-	if err := e.setRequiredSymbolParam(params, req.Symbol, asset.Spot); err != nil {
+	params, err := e.orderIDParams(req.Symbol, asset.Spot, req.OrderID, req.OriginalClientOrderID)
+	if err != nil {
 		return nil, err
-	}
-	if req.OrderID == 0 && req.OriginalClientOrderID == "" {
-		return nil, order.ErrOrderIDNotSet
-	}
-	if req.OrderID != 0 {
-		params.Set("orderId", strconv.FormatUint(req.OrderID, 10))
-	}
-	if req.OriginalClientOrderID != "" {
-		params.Set("origClientOrderId", req.OriginalClientOrderID)
 	}
 	if req.NewClientOrderID != "" {
 		params.Set("newClientOrderId", req.NewClientOrderID)
@@ -580,14 +597,8 @@ func (e *Exchange) CancelOneCancelsTheOtherOrder(ctx context.Context, req *Cance
 	if err := e.setRequiredSymbolParam(params, req.Symbol, asset.Spot); err != nil {
 		return nil, err
 	}
-	if req.OrderListID == 0 && req.ListClientOrderID == "" {
-		return nil, order.ErrOrderIDNotSet
-	}
-	if req.OrderListID != 0 {
-		params.Set("orderListId", strconv.FormatUint(req.OrderListID, 10))
-	}
-	if req.ListClientOrderID != "" {
-		params.Set("listClientOrderId", req.ListClientOrderID)
+	if err := setOrderIDParams(params, "orderListId", req.OrderListID, "listClientOrderId", req.ListClientOrderID); err != nil {
+		return nil, err
 	}
 	if req.NewClientOrderID != "" {
 		params.Set("newClientOrderId", req.NewClientOrderID)
@@ -616,8 +627,8 @@ func (e *Exchange) CancelExistingOrderAndSendNewOrder(ctx context.Context, req *
 	if req.CancelReplaceMode == "" {
 		return nil, errCancelReplaceModeRequired
 	}
-	if req.CancelOrderID == 0 && req.CancelOriginalClientOrderID == "" {
-		return nil, order.ErrOrderIDNotSet
+	if err := setOrderIDParams(params, "cancelOrderId", req.CancelOrderID, "cancelOrigClientOrderId", req.CancelOriginalClientOrderID); err != nil {
+		return nil, err
 	}
 	params.Set("side", string(req.Side))
 	params.Set("type", string(req.Type))
@@ -636,12 +647,6 @@ func (e *Exchange) CancelExistingOrderAndSendNewOrder(ctx context.Context, req *
 	}
 	if req.CancelNewClientOrderID != "" {
 		params.Set("cancelNewClientOrderId", req.CancelNewClientOrderID)
-	}
-	if req.CancelOriginalClientOrderID != "" {
-		params.Set("cancelOrigClientOrderId", req.CancelOriginalClientOrderID)
-	}
-	if req.CancelOrderID != 0 {
-		params.Set("cancelOrderId", strconv.FormatUint(req.CancelOrderID, 10))
 	}
 	if req.NewClientOrderID != "" {
 		params.Set("newClientOrderId", req.NewClientOrderID)
@@ -965,18 +970,9 @@ func (e *Exchange) QueryOrder(ctx context.Context, symbol currency.Pair, origCli
 // queryOrderAtRate checks an order's status drawing on f, so the lookup an untyped cancellation makes can draw on the
 // cancel pool
 func (e *Exchange) queryOrderAtRate(ctx context.Context, symbol currency.Pair, origClientOrderID string, orderID uint64, f request.EndpointLimit) (*TradeOrderResponse, error) {
-	params := url.Values{}
-	if err := e.setRequiredSymbolParam(params, symbol, asset.Spot); err != nil {
+	params, err := e.orderIDParams(symbol, asset.Spot, orderID, origClientOrderID)
+	if err != nil {
 		return nil, err
-	}
-	if orderID == 0 && origClientOrderID == "" {
-		return nil, order.ErrOrderIDNotSet
-	}
-	if orderID != 0 {
-		params.Set("orderId", strconv.FormatUint(orderID, 10))
-	}
-	if origClientOrderID != "" {
-		params.Set("origClientOrderId", origClientOrderID)
 	}
 	var resp *TradeOrderResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpotSupplementary, http.MethodGet, "/api/v3/order", params, f, &resp)
@@ -991,15 +987,9 @@ func (e *Exchange) GetOneCancelsTheOtherOrders(ctx context.Context, orderListID 
 // getOneCancelsTheOtherOrdersAtRate queries an order list drawing on f, so the lookup an untyped cancellation makes can
 // draw on the cancel pool
 func (e *Exchange) getOneCancelsTheOtherOrdersAtRate(ctx context.Context, orderListID uint64, origClientOrderID string, f request.EndpointLimit) (*OneCancelsTheOtherOrderResponse, error) {
-	if orderListID == 0 && origClientOrderID == "" {
-		return nil, order.ErrOrderIDNotSet
-	}
 	params := url.Values{}
-	if orderListID != 0 {
-		params.Set("orderListId", strconv.FormatUint(orderListID, 10))
-	}
-	if origClientOrderID != "" {
-		params.Set("origClientOrderId", origClientOrderID)
+	if err := setOrderIDParams(params, "orderListId", orderListID, "origClientOrderId", origClientOrderID); err != nil {
+		return nil, err
 	}
 	var resp *OneCancelsTheOtherOrderResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpotSupplementary, http.MethodGet, "/api/v3/orderList", params, f, &resp)

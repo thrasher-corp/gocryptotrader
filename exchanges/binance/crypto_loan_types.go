@@ -183,6 +183,7 @@ type FlexibleLoanLiquidation struct {
 	LiquidationCollateralAmount types.Number  `json:"liquidationCollateralAmount"`
 	ReturnCollateralAmount      types.Number  `json:"returnCollateralAmount"`
 	LiquidationFee              types.Number  `json:"liquidationFee"`
+	LiquidationFeeCoin          currency.Code `json:"liquidationFeeCoin"`
 	LiquidationStartingPrice    types.Number  `json:"liquidationStartingPrice"`
 	LiquidationStartingTime     types.Time    `json:"liquidationStartingTime"`
 	Status                      string        `json:"status"`

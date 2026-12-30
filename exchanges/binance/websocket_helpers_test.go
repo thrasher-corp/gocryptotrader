@@ -149,6 +149,16 @@ func relayedPayloads(ex *Exchange) []any {
 	}
 }
 
+// relayedOrder drains what has been relayed as relayedPayloads does, and returns the one payload, which must be an order
+func relayedOrder(t *testing.T, ex *Exchange) *order.Detail {
+	t.Helper()
+	payloads := relayedPayloads(ex)
+	require.Len(t, payloads, 1, "one payload must be relayed")
+	d, ok := payloads[0].(*order.Detail)
+	require.True(t, ok, "the payload must be an order")
+	return d
+}
+
 // testConsumerChangesEvent tests that a handler, which process calls, relays an event and then one payload made from it,
 // and is finished with the event by the time it relays it. Otherwise the race detector reports what change writes to the
 // event as its consumer

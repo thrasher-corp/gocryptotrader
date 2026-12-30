@@ -142,6 +142,8 @@ type SpotAlgoOrder struct {
 	AlgoStatus       string       `json:"algoStatus"`
 	AlgoType         string       `json:"algoType"`
 	Urgency          Urgency      `json:"urgency"`
+	// Duration is only given for a TWAP order
+	Duration types.DurationSeconds `json:"duration"`
 }
 
 // SpotTWAPOrderRequest holds the parameters of a spot TWAP order

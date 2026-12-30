@@ -420,11 +420,14 @@ func TestGetFuturesClientIfNewUser(t *testing.T) {
 	assert.Equal(t, "1234", result.BrokerID, "GetFuturesClientIfNewUser should return the broker ID")
 }
 
-func TestGetPortfolioMarginClientIfNewUser(t *testing.T) { //nolint:tparallel // the cases share e, so they run in order while the test runs in parallel
+func TestGetPortfolioMarginClientIfNewUser(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetPortfolioMarginClientIfNewUser(t.Context(), "", false)
 	require.ErrorIs(t, err, errInvalidBrokerID, "GetPortfolioMarginClientIfNewUser must reject an empty broker ID")
 
+	testRequestFields(t, exactRequest{"signed GET papi.test/papi/v1/apiReferral/ifNewUser?brokerId=1234&type=2", "{}"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.GetPortfolioMarginClientIfNewUser(ctx, "1234", true)
+	})
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	// The cases share e in order, so each also checks that a request keeps nothing from the last
 	for _, coinMargined := range []bool{false, true} {

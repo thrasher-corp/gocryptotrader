@@ -577,6 +577,10 @@ type FuturesAlgoUpdateOrder struct {
 	GoodTillDate            types.Time              `json:"gtd"`
 	FailedReason            string                  `json:"rm"`
 	IsActivated             bool                    `json:"ia"` // only meaningful for trailing stop orders
+	// SubPriceType, SubPriceValue and SubPriceLimitValue are only meaningful for CHASE orders
+	SubPriceType       string       `json:"spt"`
+	SubPriceValue      types.Number `json:"spv"`
+	SubPriceLimitValue types.Number `json:"splv"`
 }
 
 // ListenKeyExpired is the listenKeyExpired user data event, or the margin user data stream's eventStreamTerminated, after

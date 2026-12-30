@@ -484,31 +484,12 @@ func (e *Exchange) CancelAllPortfolioMarginUSDTMarginedOrders(ctx context.Contex
 // GetPortfolioMarginCoinMarginedOrder returns a CM order identified by its order ID or client order ID; cancelled or
 // expired orders without fills are not found three days after creation
 func (e *Exchange) GetPortfolioMarginCoinMarginedOrder(ctx context.Context, symbol currency.Pair, orderID uint64, origClientOrderID string) (*PortfolioMarginCoinMarginedOrderDetailResponse, error) {
-	params, err := e.portfolioMarginOrderParams(symbol, asset.CoinMarginedFutures, orderID, origClientOrderID)
+	params, err := e.orderIDParams(symbol, asset.CoinMarginedFutures, orderID, origClientOrderID)
 	if err != nil {
 		return nil, err
 	}
 	var resp *PortfolioMarginCoinMarginedOrderDetailResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestFuturesSupplementary, http.MethodGet, "/papi/v1/cm/order", params, portfolioMarginDefaultRate, &resp)
-}
-
-// portfolioMarginOrderParams builds the parameters identifying a single order by its order ID or original client order
-// ID
-func (e *Exchange) portfolioMarginOrderParams(symbol currency.Pair, a asset.Item, orderID uint64, origClientOrderID string) (url.Values, error) {
-	params := url.Values{}
-	if err := e.setRequiredSymbolParam(params, symbol, a); err != nil {
-		return nil, err
-	}
-	if orderID == 0 && origClientOrderID == "" {
-		return nil, order.ErrOrderIDNotSet
-	}
-	if orderID > 0 {
-		params.Set("orderId", strconv.FormatUint(orderID, 10))
-	}
-	if origClientOrderID != "" {
-		params.Set("origClientOrderId", origClientOrderID)
-	}
-	return params, nil
 }
 
 // NewPortfolioMarginCoinMarginedOrder places a CM order
@@ -571,7 +552,7 @@ func (e *Exchange) portfolioMarginNewFuturesOrderParams(symbol currency.Pair, a 
 
 // CancelPortfolioMarginCoinMarginedOrder cancels an open CM LIMIT order identified by its order ID or client order ID
 func (e *Exchange) CancelPortfolioMarginCoinMarginedOrder(ctx context.Context, symbol currency.Pair, orderID uint64, origClientOrderID string) (*PortfolioMarginCoinMarginedOrderResponse, error) {
-	params, err := e.portfolioMarginOrderParams(symbol, asset.CoinMarginedFutures, orderID, origClientOrderID)
+	params, err := e.orderIDParams(symbol, asset.CoinMarginedFutures, orderID, origClientOrderID)
 	if err != nil {
 		return nil, err
 	}
@@ -592,15 +573,9 @@ func (e *Exchange) CancelAllPortfolioMarginMarginOpenOrdersBySymbol(ctx context.
 // GetPortfolioMarginMarginAccountOneCancelsTheOtherOrder returns a margin OCO order list identified by its order list
 // ID or original client order ID
 func (e *Exchange) GetPortfolioMarginMarginAccountOneCancelsTheOtherOrder(ctx context.Context, orderListID uint64, origClientOrderID string) (*PortfolioMarginMarginOneCancelsTheOtherOrderResponse, error) {
-	if orderListID == 0 && origClientOrderID == "" {
-		return nil, order.ErrOrderIDNotSet
-	}
 	params := url.Values{}
-	if orderListID > 0 {
-		params.Set("orderListId", strconv.FormatUint(orderListID, 10))
-	}
-	if origClientOrderID != "" {
-		params.Set("origClientOrderId", origClientOrderID)
+	if err := setOrderIDParams(params, "orderListId", orderListID, "origClientOrderId", origClientOrderID); err != nil {
+		return nil, err
 	}
 	var resp *PortfolioMarginMarginOneCancelsTheOtherOrderResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestFuturesSupplementary, http.MethodGet, "/papi/v1/margin/orderList", params, portfolioMarginGetMarginAccountOneCancelsTheOtherRate, &resp)
@@ -616,14 +591,8 @@ func (e *Exchange) CancelPortfolioMarginMarginAccountOneCancelsTheOtherOrders(ct
 	if err := e.setRequiredSymbolParam(params, arg.Symbol, asset.Margin); err != nil {
 		return nil, err
 	}
-	if arg.OrderListID == 0 && arg.ListClientOrderID == "" {
-		return nil, order.ErrOrderIDNotSet
-	}
-	if arg.OrderListID > 0 {
-		params.Set("orderListId", strconv.FormatUint(arg.OrderListID, 10))
-	}
-	if arg.ListClientOrderID != "" {
-		params.Set("listClientOrderId", arg.ListClientOrderID)
+	if err := setOrderIDParams(params, "orderListId", arg.OrderListID, "listClientOrderId", arg.ListClientOrderID); err != nil {
+		return nil, err
 	}
 	if arg.NewClientOrderID != "" {
 		params.Set("newClientOrderId", arg.NewClientOrderID)
@@ -634,7 +603,7 @@ func (e *Exchange) CancelPortfolioMarginMarginAccountOneCancelsTheOtherOrders(ct
 
 // GetPortfolioMarginMarginAccountOrder returns a margin order identified by its order ID or client order ID
 func (e *Exchange) GetPortfolioMarginMarginAccountOrder(ctx context.Context, symbol currency.Pair, orderID uint64, origClientOrderID string) (*PortfolioMarginMarginOrderResponse, error) {
-	params, err := e.portfolioMarginOrderParams(symbol, asset.Margin, orderID, origClientOrderID)
+	params, err := e.orderIDParams(symbol, asset.Margin, orderID, origClientOrderID)
 	if err != nil {
 		return nil, err
 	}
@@ -702,7 +671,7 @@ func (e *Exchange) PortfolioMarginCancelMarginAccountOrder(ctx context.Context, 
 	if err := common.NilGuard(arg); err != nil {
 		return nil, err
 	}
-	params, err := e.portfolioMarginOrderParams(arg.Symbol, asset.Margin, arg.OrderID, arg.OriginalClientOrderID)
+	params, err := e.orderIDParams(arg.Symbol, asset.Margin, arg.OrderID, arg.OriginalClientOrderID)
 	if err != nil {
 		return nil, err
 	}
@@ -716,7 +685,7 @@ func (e *Exchange) PortfolioMarginCancelMarginAccountOrder(ctx context.Context, 
 // GetPortfolioMarginUSDTMarginedOrder returns a UM order identified by its order ID or client order ID; cancelled or
 // expired orders without fills are not found three days after creation
 func (e *Exchange) GetPortfolioMarginUSDTMarginedOrder(ctx context.Context, symbol currency.Pair, orderID uint64, origClientOrderID string) (*PortfolioMarginUSDTMarginedOrderDetailResponse, error) {
-	params, err := e.portfolioMarginOrderParams(symbol, asset.USDTMarginedFutures, orderID, origClientOrderID)
+	params, err := e.orderIDParams(symbol, asset.USDTMarginedFutures, orderID, origClientOrderID)
 	if err != nil {
 		return nil, err
 	}
@@ -766,7 +735,7 @@ func (e *Exchange) NewPortfolioMarginUSDTMarginedOrder(ctx context.Context, arg 
 
 // CancelPortfolioMarginUSDTMarginedOrder cancels an open UM LIMIT order identified by its order ID or client order ID
 func (e *Exchange) CancelPortfolioMarginUSDTMarginedOrder(ctx context.Context, symbol currency.Pair, orderID uint64, origClientOrderID string) (*PortfolioMarginUSDTMarginedOrderResponse, error) {
-	params, err := e.portfolioMarginOrderParams(symbol, asset.USDTMarginedFutures, orderID, origClientOrderID)
+	params, err := e.orderIDParams(symbol, asset.USDTMarginedFutures, orderID, origClientOrderID)
 	if err != nil {
 		return nil, err
 	}
@@ -1052,7 +1021,7 @@ func (e *Exchange) GetAllPortfolioMarginUSDTMarginedOrders(ctx context.Context, 
 // GetPortfolioMarginCoinMarginedOpenOrder returns an open CM order identified by its order ID or client order ID;
 // unlike its UM counterpart the endpoint answers with an array
 func (e *Exchange) GetPortfolioMarginCoinMarginedOpenOrder(ctx context.Context, symbol currency.Pair, orderID uint64, origClientOrderID string) ([]PortfolioMarginCoinMarginedOrderDetailResponse, error) {
-	params, err := e.portfolioMarginOrderParams(symbol, asset.CoinMarginedFutures, orderID, origClientOrderID)
+	params, err := e.orderIDParams(symbol, asset.CoinMarginedFutures, orderID, origClientOrderID)
 	if err != nil {
 		return nil, err
 	}
@@ -1073,7 +1042,7 @@ func (e *Exchange) GetPortfolioMarginCurrentMarginOpenOrders(ctx context.Context
 
 // GetPortfolioMarginUSDTMarginedOpenOrder returns an open UM order identified by its order ID or client order ID
 func (e *Exchange) GetPortfolioMarginUSDTMarginedOpenOrder(ctx context.Context, symbol currency.Pair, orderID uint64, origClientOrderID string) (*PortfolioMarginUSDTMarginedOrderDetailResponse, error) {
-	params, err := e.portfolioMarginOrderParams(symbol, asset.USDTMarginedFutures, orderID, origClientOrderID)
+	params, err := e.orderIDParams(symbol, asset.USDTMarginedFutures, orderID, origClientOrderID)
 	if err != nil {
 		return nil, err
 	}
@@ -1290,15 +1259,9 @@ func (e *Exchange) CancelPortfolioMarginUSDTMarginedAlgoOrder(ctx context.Contex
 // portfolioMarginAlgoOrderIDParams returns the parameters identifying a UM or CM algo order by its algo ID or client
 // algo ID
 func portfolioMarginAlgoOrderIDParams(algoID uint64, clientAlgoID string) (url.Values, error) {
-	if algoID == 0 && clientAlgoID == "" {
-		return nil, fmt.Errorf("%w: algoId or clientAlgoId is required", order.ErrOrderIDNotSet)
-	}
 	params := url.Values{}
-	if algoID > 0 {
-		params.Set("algoId", strconv.FormatUint(algoID, 10))
-	}
-	if clientAlgoID != "" {
-		params.Set("clientAlgoId", clientAlgoID)
+	if err := setOrderIDParams(params, "algoId", algoID, "clientAlgoId", clientAlgoID); err != nil {
+		return nil, fmt.Errorf("%w: algoId or clientAlgoId is required", err)
 	}
 	return params, nil
 }

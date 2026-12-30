@@ -1042,31 +1042,12 @@ func (e *Exchange) USDTMarginedFuturesGetOrderData(ctx context.Context, symbol c
 // usdtMarginedFuturesGetOrderDataAtRate queries an order drawing on f, so that the lookup an untyped cancellation or
 // modification makes can draw on the cancel pool, rather than queue behind order book snapshots on the IP pool
 func (e *Exchange) usdtMarginedFuturesGetOrderDataAtRate(ctx context.Context, symbol currency.Pair, orderID uint64, origClientOrderID string, f request.EndpointLimit) (*USDTMarginedFuturesOrderResponse, error) {
-	params, err := e.usdtMarginedFuturesOrderIDParams(symbol, orderID, origClientOrderID)
+	params, err := e.orderIDParams(symbol, asset.USDTMarginedFutures, orderID, origClientOrderID)
 	if err != nil {
 		return nil, err
 	}
 	var resp *USDTMarginedFuturesOrderResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestUSDTMargined, http.MethodGet, "/fapi/v1/order", params, f, &resp)
-}
-
-// usdtMarginedFuturesOrderIDParams returns the parameters identifying one of a symbol's orders, which Binance requires
-// by either ID
-func (e *Exchange) usdtMarginedFuturesOrderIDParams(symbol currency.Pair, orderID uint64, origClientOrderID string) (url.Values, error) {
-	params := url.Values{}
-	if err := e.setRequiredSymbolParam(params, symbol, asset.USDTMarginedFutures); err != nil {
-		return nil, err
-	}
-	if orderID == 0 && origClientOrderID == "" {
-		return nil, order.ErrOrderIDNotSet
-	}
-	if orderID > 0 {
-		params.Set("orderId", strconv.FormatUint(orderID, 10))
-	}
-	if origClientOrderID != "" {
-		params.Set("origClientOrderId", origClientOrderID)
-	}
-	return params, nil
 }
 
 // USDTMarginedFuturesModifyOrder modifies a limit order's price and quantity with Modify Order, which moves the order
@@ -1086,10 +1067,10 @@ func (e *Exchange) usdtMarginedFuturesModifyOrderParams(arg *USDTMarginedFutures
 	if err := common.NilGuard(arg); err != nil {
 		return nil, err
 	}
-	if arg.OrderID == 0 && arg.OrigClientOrderID == "" {
-		return nil, order.ErrOrderIDNotSet
-	}
 	params := url.Values{}
+	if err := setOrderIDParams(params, "orderId", arg.OrderID, "origClientOrderId", arg.OrigClientOrderID); err != nil {
+		return nil, err
+	}
 	if err := e.setRequiredSymbolParam(params, arg.Symbol, asset.USDTMarginedFutures); err != nil {
 		return nil, err
 	}
@@ -1104,12 +1085,6 @@ func (e *Exchange) usdtMarginedFuturesModifyOrderParams(arg *USDTMarginedFutures
 	}
 	if arg.PriceMatch == "" && arg.Price <= 0 {
 		return nil, limits.ErrPriceBelowMin
-	}
-	if arg.OrderID > 0 {
-		params.Set("orderId", strconv.FormatUint(arg.OrderID, 10))
-	}
-	if arg.OrigClientOrderID != "" {
-		params.Set("origClientOrderId", arg.OrigClientOrderID)
 	}
 	params.Set("side", string(arg.Side))
 	params.Set("quantity", strconv.FormatFloat(arg.Quantity, 'f', -1, 64))
@@ -1199,7 +1174,7 @@ func (e *Exchange) usdtMarginedFuturesNewOrderParams(arg *USDTMarginedFuturesNew
 // USDTMarginedFuturesCancelOrder cancels an active order with Cancel Order, by its order ID or, when orderID is 0, its
 // client order ID
 func (e *Exchange) USDTMarginedFuturesCancelOrder(ctx context.Context, symbol currency.Pair, orderID uint64, origClientOrderID string) (*USDTMarginedFuturesCancelOrderResponse, error) {
-	params, err := e.usdtMarginedFuturesOrderIDParams(symbol, orderID, origClientOrderID)
+	params, err := e.orderIDParams(symbol, asset.USDTMarginedFutures, orderID, origClientOrderID)
 	if err != nil {
 		return nil, err
 	}
@@ -1290,7 +1265,7 @@ func (e *Exchange) GetUSDTMarginedFuturesOrderModifyHistory(ctx context.Context,
 	if err := common.NilGuard(arg); err != nil {
 		return nil, err
 	}
-	params, err := e.usdtMarginedFuturesOrderIDParams(arg.Symbol, arg.OrderID, arg.OrigClientOrderID)
+	params, err := e.orderIDParams(arg.Symbol, asset.USDTMarginedFutures, arg.OrderID, arg.OrigClientOrderID)
 	if err != nil {
 		return nil, err
 	}
@@ -1409,7 +1384,7 @@ func (e *Exchange) USDTMarginedFuturesQueryAllAlgoOrders(ctx context.Context, ar
 // USDTMarginedFuturesFetchOpenOrder returns an open order's state from Query Current Open Order, by its order ID or,
 // when orderID is 0, its client order ID
 func (e *Exchange) USDTMarginedFuturesFetchOpenOrder(ctx context.Context, symbol currency.Pair, orderID uint64, origClientOrderID string) (*USDTMarginedFuturesOrderResponse, error) {
-	params, err := e.usdtMarginedFuturesOrderIDParams(symbol, orderID, origClientOrderID)
+	params, err := e.orderIDParams(symbol, asset.USDTMarginedFutures, orderID, origClientOrderID)
 	if err != nil {
 		return nil, err
 	}

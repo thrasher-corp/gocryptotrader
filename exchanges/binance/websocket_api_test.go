@@ -5721,10 +5721,7 @@ func TestProcessExecutionReport(t *testing.T) {
 		ex := newTestExchange(t)
 		event := []byte(`{"e":"executionReport","E":1791285061000,"s":"BTCUSDT","c":"gct-filled","S":"BUY","o":"LIMIT","f":"GTC","q":"0.3","p":"3","P":"0","x":"TRADE","X":"FILLED","r":"NONE","i":2,"l":"0.3","z":"0.3","L":"3","n":"0","N":null,"T":1791285061000,"t":8,"O":1791285059000,"Z":"0.9","Y":"0.9","Q":"0"}`)
 		require.NoError(t, ex.processExecutionReport(t.Context(), asset.Spot, event), "processExecutionReport must not error")
-		payloads := relayedPayloads(ex)
-		require.Len(t, payloads, 1, "processExecutionReport must relay the filled order")
-		d, ok := payloads[0].(*order.Detail)
-		require.True(t, ok, "the payload must be an order detail")
+		d := relayedOrder(t, ex)
 		assert.Equal(t, order.Filled, d.Status, "the order should carry the filled status")
 		assert.Equal(t, time.UnixMilli(1791285061000), d.CloseTime, "the order should close at the transaction time")
 	})
@@ -6473,10 +6470,7 @@ func TestProcessExecutionReport(t *testing.T) {
 					ex := newTestExchange(t)
 					event := []byte(`{"e":"executionReport","E":1791285062001,"s":"BTCUSDT","c":"gct-order",` + tc.event + `,"r":"NONE","i":3,"T":1791285062000,"O":1791285059000}`)
 					require.NoError(t, ex.processExecutionReport(t.Context(), a, event), "processExecutionReport must not error")
-					payloads := relayedPayloads(ex)
-					require.Len(t, payloads, 1, "processExecutionReport must relay the order")
-					d, ok := payloads[0].(*order.Detail)
-					require.True(t, ok, "the payload must be an order detail")
+					d := relayedOrder(t, ex)
 					got := d.Copy()
 					exp := tc.exp.Copy()
 					if typ, ok := marginTypes[exp.Type]; ok && a == asset.Margin {
@@ -7203,10 +7197,7 @@ func TestProcessExecutionReport(t *testing.T) {
 							}
 							frame := []byte(`{"e":"executionReport","E":1791285062001,"s":"BTCUSDT","c":"gct-order","S":"` + s.wire + `","o":"` + k.wire + `","f":"` + k.timeInForce + `","q":"0.4","p":"` + price + `","P":"` + stopPrice + `","Q":"` + quoteQty + `",` + k.extra + `"g":` + cmp.Or(k.list, "-1") + `,"V":"` + k.selfTradePrevention + `",` + event + `,"r":"` + rejection + `","i":3,"T":1791285062000,"O":1791285059000}`)
 							require.NoError(t, ex.processExecutionReport(t.Context(), a, frame), "processExecutionReport must not error")
-							payloads := relayedPayloads(ex)
-							require.Len(t, payloads, 1, "processExecutionReport must relay the order")
-							d, ok := payloads[0].(*order.Detail)
-							require.True(t, ok, "the payload must be an order detail")
+							d := relayedOrder(t, ex)
 							exp.Amount = 0.4
 							exp.Type = k.typ
 							if typ, ok := marginTypes[k.typ]; ok && a == asset.Margin {

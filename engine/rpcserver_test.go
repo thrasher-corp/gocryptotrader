@@ -2797,6 +2797,7 @@ func TestGetDataHistoryJobSummary(t *testing.T) {
 }
 
 func TestGetManagedOrders(t *testing.T) {
+	t.Parallel()
 	exchName := "Binance"
 	engerino := &Engine{}
 	em := NewExchangeManager()
@@ -2906,6 +2907,7 @@ func TestGetManagedOrders(t *testing.T) {
 		{"stored with negative amounts", -4, -1, 0, -3},
 	} {
 		t.Run("open volume of an order "+tc.name, func(t *testing.T) {
+			t.Parallel()
 			require.NoError(t, om.Add(&order.Detail{Exchange: exchName, OrderID: tc.name, AssetType: asset.Spot, Pair: currency.NewBTCUSDT(), Amount: tc.amount, ExecutedAmount: tc.executed, RemainingAmount: tc.remaining}), "Add must not error")
 			resp, err := s.GetManagedOrders(t.Context(), &gctrpc.GetOrdersRequest{Exchange: exchName, AssetType: "spot", Pair: p})
 			require.NoError(t, err, "GetManagedOrders must not error")

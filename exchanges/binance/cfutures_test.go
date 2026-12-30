@@ -2103,26 +2103,9 @@ func TestCoinMarginedFuturesGetOrderData(t *testing.T) {
 
 func TestCoinMarginedFuturesGetOrderDataAtRate(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name          string
-		ex            *Exchange
-		symbol        currency.Pair
-		orderID       uint64
-		clientOrderID string
-		err           error
-	}{
-		{"empty symbol", e, currency.EMPTYPAIR, 1573346959, "gct-1", currency.ErrCurrencyPairEmpty},
-		{"neither ID", e, testCoinMarginedFuturesPair, 0, "", order.ErrOrderIDNotSet},
-		{"symbol without a pair format", new(Exchange), testCoinMarginedFuturesPair, 1573346959, "gct-1", currency.ErrPairManagerNotInitialised},
-		{"neither ID nor a pair format", new(Exchange), testCoinMarginedFuturesPair, 0, "", currency.ErrPairManagerNotInitialised},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			result, err := tc.ex.coinMarginedFuturesGetOrderDataAtRate(t.Context(), tc.symbol, tc.orderID, tc.clientOrderID, coinMarginedFuturesDefaultRate)
-			require.ErrorIs(t, err, tc.err, "coinMarginedFuturesGetOrderDataAtRate must return the expected error")
-			assert.Nil(t, result, "coinMarginedFuturesGetOrderDataAtRate should return no order")
-		})
-	}
+	testOrderQueryRefusals(t, testCoinMarginedFuturesPair, 1573346959, func(ctx context.Context, ex *Exchange, symbol currency.Pair, orderID uint64, clientOrderID string) (any, error) {
+		return ex.coinMarginedFuturesGetOrderDataAtRate(ctx, symbol, orderID, clientOrderID, coinMarginedFuturesDefaultRate)
+	})
 
 	// CoinMarginedFuturesGetOrderData looks an order up on the IP pool, and an untyped cancellation or modification on the
 	// cancel pool
@@ -2224,47 +2207,6 @@ func TestCoinMarginedFuturesGetOrderDataAtRate(t *testing.T) {
 		require.ErrorIs(t, err, order.ErrOrderNotFound, "coinMarginedFuturesGetOrderDataAtRate must report the order as not found")
 		assert.Nil(t, result, "coinMarginedFuturesGetOrderDataAtRate should return no order")
 	})
-}
-
-func TestOrderIdentityParams(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name              string
-		ex                *Exchange
-		symbol            currency.Pair
-		orderID           uint64
-		origClientOrderID string
-		exp               url.Values
-		err               error
-	}{
-		{name: "empty symbol", orderID: 1573346959, err: currency.ErrCurrencyPairEmpty},
-		{name: "neither ID", symbol: testCoinMarginedFuturesPair, err: order.ErrOrderIDNotSet},
-		{name: "symbol without a pair format", ex: new(Exchange), symbol: testCoinMarginedFuturesPair, orderID: 1573346959, err: currency.ErrPairManagerNotInitialised},
-		{name: "order ID", symbol: currency.NewPairWithDelimiter("btcusd", "perp", currency.UnderscoreDelimiter), orderID: 1573346959, exp: url.Values{"symbol": {"BTCUSD_PERP"}, "orderId": {"1573346959"}}},
-		{name: "client order ID", symbol: testCoinMarginedFuturesPair, origClientOrderID: "myOrder1", exp: url.Values{"symbol": {"BTCUSD_PERP"}, "origClientOrderId": {"myOrder1"}}},
-		{name: "both IDs", symbol: testCoinMarginedFuturesPair, orderID: 283194212, origClientOrderID: "myOrder1", exp: url.Values{"symbol": {"BTCUSD_PERP"}, "orderId": {"283194212"}, "origClientOrderId": {"myOrder1"}}},
-		{name: "order ID wider than 32 bits", symbol: testCoinMarginedFuturesPair, orderID: 20072994037, exp: url.Values{"symbol": {"BTCUSD_PERP"}, "orderId": {"20072994037"}}},
-		{name: "order ID too wide for a float64", symbol: testCoinMarginedFuturesPair, orderID: 4611875134427365377, exp: url.Values{"symbol": {"BTCUSD_PERP"}, "orderId": {"4611875134427365377"}}},
-		{
-			name:    "order ID of a delivery contract",
-			symbol:  currency.NewPair(currency.NewCode("BTCUSD"), currency.NewCode("261225")),
-			orderID: 1573346959,
-			exp:     url.Values{"symbol": {"BTCUSD_261225"}, "orderId": {"1573346959"}},
-		},
-		{
-			name:              "client order ID of a delivery contract",
-			symbol:            currency.NewPair(currency.NewCode("BTCUSD"), currency.NewCode("261225")),
-			origClientOrderID: "myOrder1",
-			exp:               url.Values{"symbol": {"BTCUSD_261225"}, "origClientOrderId": {"myOrder1"}},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			params, err := cmp.Or(tc.ex, e).orderIdentityParams(tc.symbol, tc.orderID, tc.origClientOrderID)
-			require.ErrorIs(t, err, tc.err, "orderIdentityParams must return the expected error")
-			assert.Equal(t, tc.exp, params, "orderIdentityParams should return the formatted symbol and the IDs given")
-		})
-	}
 }
 
 func TestCoinMarginedFuturesModifyOrder(t *testing.T) {

@@ -390,6 +390,7 @@ func TestGetCurrentSpotAlgoOpenOrder(t *testing.T) {
 					AlgoStatus:       "WORKING",
 					AlgoType:         "TWAP",
 					Urgency:          "LOW",
+					Duration:         types.DurationSeconds(24 * time.Hour),
 				},
 			},
 		}
@@ -430,6 +431,7 @@ func TestGetSpotHistoricalAlgoOrders(t *testing.T) {
 					AlgoStatus:       "CANCELLED",
 					AlgoType:         "TWAP",
 					Urgency:          "LOW",
+					Duration:         types.DurationSeconds(24 * time.Hour),
 				},
 			},
 		}

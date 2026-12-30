@@ -686,25 +686,6 @@ func (e *Exchange) CoinMarginedFuturesBatchCancelOrders(ctx context.Context, sym
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestCoinMargined, http.MethodDelete, "/dapi/v1/batchOrders", params, coinMarginedFuturesCancelRate, &resp)
 }
 
-// orderIdentityParams builds the symbol and order identity parameters of the single coin margined futures order
-// endpoints, which require an order ID or a client order ID
-func (e *Exchange) orderIdentityParams(symbol currency.Pair, orderID uint64, origClientOrderID string) (url.Values, error) {
-	params := url.Values{}
-	if err := e.setRequiredSymbolParam(params, symbol, asset.CoinMarginedFutures); err != nil {
-		return nil, err
-	}
-	if orderID == 0 && origClientOrderID == "" {
-		return nil, order.ErrOrderIDNotSet
-	}
-	if orderID != 0 {
-		params.Set("orderId", strconv.FormatUint(orderID, 10))
-	}
-	if origClientOrderID != "" {
-		params.Set("origClientOrderId", origClientOrderID)
-	}
-	return params, nil
-}
-
 // CoinMarginedFuturesGetOrderData returns a coin margined futures order through Query Order
 func (e *Exchange) CoinMarginedFuturesGetOrderData(ctx context.Context, symbol currency.Pair, orderID uint64, origClientOrderID string) (*CoinMarginedFuturesOrderDetailResponse, error) {
 	return e.coinMarginedFuturesGetOrderDataAtRate(ctx, symbol, orderID, origClientOrderID, coinMarginedFuturesDefaultRate)
@@ -714,7 +695,7 @@ func (e *Exchange) CoinMarginedFuturesGetOrderData(ctx context.Context, symbol c
 // untyped cancellation or modification makes can draw on the cancel pool, rather than queue behind order book snapshots
 // on the IP pool
 func (e *Exchange) coinMarginedFuturesGetOrderDataAtRate(ctx context.Context, symbol currency.Pair, orderID uint64, origClientOrderID string, f request.EndpointLimit) (*CoinMarginedFuturesOrderDetailResponse, error) {
-	params, err := e.orderIdentityParams(symbol, orderID, origClientOrderID)
+	params, err := e.orderIDParams(symbol, asset.CoinMarginedFutures, orderID, origClientOrderID)
 	if err != nil {
 		return nil, err
 	}
@@ -738,7 +719,7 @@ func (e *Exchange) futuresModifyOrderParams(req *CoinMarginedFuturesModifyOrderR
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
 	}
-	params, err := e.orderIdentityParams(req.Symbol, req.OrderID, req.OrigClientOrderID)
+	params, err := e.orderIDParams(req.Symbol, asset.CoinMarginedFutures, req.OrderID, req.OrigClientOrderID)
 	if err != nil {
 		return nil, err
 	}
@@ -840,7 +821,7 @@ func (e *Exchange) futuresOrderParams(req *CoinMarginedFuturesNewOrderRequest) (
 
 // CoinMarginedFuturesCancelOrder cancels a coin margined futures order through Cancel Order
 func (e *Exchange) CoinMarginedFuturesCancelOrder(ctx context.Context, symbol currency.Pair, orderID uint64, origClientOrderID string) (*CoinMarginedFuturesOrderResponse, error) {
-	params, err := e.orderIdentityParams(symbol, orderID, origClientOrderID)
+	params, err := e.orderIDParams(symbol, asset.CoinMarginedFutures, orderID, origClientOrderID)
 	if err != nil {
 		return nil, err
 	}
@@ -1010,7 +991,7 @@ func (e *Exchange) GetCoinMarginedFuturesOrderModifyHistory(ctx context.Context,
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
 	}
-	params, err := e.orderIdentityParams(req.Symbol, req.OrderID, req.OrigClientOrderID)
+	params, err := e.orderIDParams(req.Symbol, asset.CoinMarginedFutures, req.OrderID, req.OrigClientOrderID)
 	if err != nil {
 		return nil, err
 	}
@@ -1100,7 +1081,7 @@ func (e *Exchange) CoinMarginedFuturesPositionsInfo(ctx context.Context, marginA
 
 // CoinMarginedFuturesOpenOrderData returns an open coin margined futures order through Query Current Open Order
 func (e *Exchange) CoinMarginedFuturesOpenOrderData(ctx context.Context, symbol currency.Pair, orderID uint64, origClientOrderID string) (*CoinMarginedFuturesOrderDetailResponse, error) {
-	params, err := e.orderIdentityParams(symbol, orderID, origClientOrderID)
+	params, err := e.orderIDParams(symbol, asset.CoinMarginedFutures, orderID, origClientOrderID)
 	if err != nil {
 		return nil, err
 	}

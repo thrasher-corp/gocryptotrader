@@ -902,13 +902,13 @@ func TestIsEnabled(t *testing.T) {
 func TestSetupDefaults(t *testing.T) {
 	t.Parallel()
 
-	newRequester, err := request.New("testSetupDefaults", common.NewHTTPClientWithTimeout(0))
-	require.NoError(t, err, "request.New must not error")
-
-	b := Base{
-		Name:      "awesomeTest",
-		Requester: newRequester,
+	newBase := func(t *testing.T) Base {
+		t.Helper()
+		r, err := request.New("testSetupDefaults", common.NewHTTPClientWithTimeout(0))
+		require.NoError(t, err, "request.New must not error")
+		return Base{Name: "awesomeTest", Requester: r}
 	}
+	b := newBase(t)
 	cfg := config.Exchange{
 		HTTPTimeout: time.Duration(-1),
 		API: config.APIConfig{
@@ -927,11 +927,10 @@ func TestSetupDefaults(t *testing.T) {
 
 	cfg.HTTPTimeout = time.Second * 30
 	require.NoError(t, b.SetupDefaults(&cfg))
-	require.NoError(t, err)
 	assert.Equal(t, 30*time.Second, cfg.HTTPTimeout, "config.HTTPTimeout should respect override")
 
 	// Test asset types
-	err = b.CurrencyPairs.Store(asset.Spot, &currency.PairStore{Enabled: currency.Pairs{btcusdPair}})
+	err := b.CurrencyPairs.Store(asset.Spot, &currency.PairStore{Enabled: currency.Pairs{btcusdPair}})
 	require.NoError(t, err, "Store must not error")
 	require.NoError(t, b.SetupDefaults(&cfg))
 
@@ -946,6 +945,33 @@ func TestSetupDefaults(t *testing.T) {
 	a := b.Accounts
 	require.NoError(t, b.SetupDefaults(&cfg))
 	assert.Same(t, a, b.Accounts, "SetDefaults should not overwrite Accounts override")
+
+	for _, tc := range []struct {
+		name  string
+		on    asset.Items
+		expOn asset.Items
+	}{
+		{name: "an asset left off by default stays off", on: asset.Items{asset.Spot}, expOn: asset.Items{asset.Spot}},
+		{name: "every asset is on when none is by default", expOn: asset.Items{asset.Spot, asset.Options}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			b := newBase(t)
+			for _, a := range []asset.Item{asset.Spot, asset.Options} {
+				require.NoError(t, b.CurrencyPairs.Store(a, &currency.PairStore{AssetEnabled: tc.on.Contains(a)}), "Store must not error")
+			}
+			require.NoError(t, b.SetupDefaults(new(config.Exchange)), "SetupDefaults must not error")
+			assert.ElementsMatch(t, tc.expOn, b.CurrencyPairs.GetAssetTypes(true), "SetupDefaults should turn on the expected assets")
+		})
+	}
+
+	t.Run("an asset that cannot be turned on returns an error", func(t *testing.T) {
+		t.Parallel()
+		b := newBase(t)
+		b.CurrencyPairs.Pairs = currency.FullStore{asset.Empty: {}}
+		assert.ErrorIs(t, b.SetupDefaults(&config.Exchange{HTTPDebugging: true}), asset.ErrNotSupported, "SetupDefaults should refuse an invalid asset")
+		assert.False(t, b.HTTPDebugging, "SetupDefaults should go no further than the invalid asset")
+	})
 }
 
 func TestSetPairs(t *testing.T) {

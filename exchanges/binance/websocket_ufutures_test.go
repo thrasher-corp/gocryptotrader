@@ -6473,6 +6473,13 @@ func TestDerivativesOrderbookSync(t *testing.T) {
 			require.NoError(t, err, "a re-delivered event must leave the book valid")
 			assert.Equal(t, tc.exp, got, "a re-delivered event should leave the book as it was")
 			assert.Equal(t, int32(1), fetches.Load(), "a re-delivered event should not take a new snapshot")
+
+			symbol, _, _ := strings.Cut(strings.ToUpper(tc.stream), "@")
+			empty := fmt.Appendf(nil, `{"stream":%q,"data":{"e":"depthUpdate","E":1791283450470,"T":1791283450464,"s":%q,"U":%[3]d,"u":%[3]d,"pu":%[4]d,"b":[],"a":[]}}`, tc.stream, symbol, tc.exp.LastUpdateID+1, tc.exp.LastUpdateID)
+			require.NoError(t, handle(t.Context(), nil, empty), "handling an event without level changes must not error")
+			updateID, err := ex.Websocket.Orderbook.LastUpdateID(tc.pair, tc.a)
+			require.NoError(t, err, "an event without level changes must leave the book valid")
+			assert.Equal(t, tc.exp.LastUpdateID+1, updateID, "an event without level changes should move the book's update ID on")
 		})
 	}
 }
@@ -6492,6 +6499,13 @@ func TestProcessFuturesDepth(t *testing.T) {
 	}
 	assert.Equal(t, exp, got, "partial depth should load the top levels as a snapshot")
 
+	t.Run("zero price", func(t *testing.T) {
+		t.Parallel()
+		ex := newDerivativesTestExchange(t)
+		data := `{"e":"depthUpdate","E":1791283218113,"T":1791283218111,"s":"BTCUSDT","U":1,"u":2,"pu":0,"b":[["0","15.739"]],"a":[["86000.00","4.613"]]}`
+		err := ex.processFuturesDepth(t.Context(), "btcusdt@depth5@100ms", []byte(data), asset.USDTMarginedFutures)
+		assert.ErrorIs(t, err, orderbook.ErrPriceZero, "processFuturesDepth should verify a partial depth snapshot")
+	})
 	t.Run("disabled pair", func(t *testing.T) {
 		t.Parallel()
 		ex := newDerivativesTestExchange(t)
@@ -7792,7 +7806,7 @@ func TestWebsocketHandleUSDTMarginedFuturesUserData(t *testing.T) {
 				AverageFillPrice: 86750, ExecutedQuantity: 0.01, ActualOrderType: "LIMIT", TriggerPrice: 86750, OrderPrice: 86750,
 				SelfTradePreventionMode: "EXPIRE_MAKER", WorkingType: "CONTRACT_PRICE", PriceMatchMode: "NONE", IsCloseAll: true,
 				IsPriceProtected: true, IsReduceOnly: true, TriggerTime: fixtureTime(1750515742290), GoodTillDate: fixtureTime(1750602142297),
-				FailedReason: "Reduce Only reject", IsActivated: true,
+				FailedReason: "Reduce Only reject", IsActivated: true, SubPriceType: "ChaseRatio", SubPriceValue: 0.01, SubPriceLimitValue: 0.02,
 			},
 		},
 		&order.Detail{
@@ -7935,7 +7949,7 @@ func TestUserDataUnknownSymbols(t *testing.T) { //nolint:tparallel // the cases 
 			handle: ex.wsHandleCoinMarginedFuturesUserData,
 			data:   `{"e":"ORDER_TRADE_UPDATE","E":1791300000001,"T":1791300000000,"i":"SfsR","o":{"s":"BTCUSD_261225","c":"quarterly","S":"SELL","o":"LIMIT","f":"GTC","q":"10","p":"88000","ap":"0","sp":"0","x":"NEW","X":"NEW","i":32,"l":"0","z":"0","L":"0","ma":"BTC","N":"BTC","n":"0","T":1791300000000,"t":0,"b":"0","a":"0.01136364","m":false,"R":false,"wt":"CONTRACT_PRICE","ot":"LIMIT","ps":"BOTH","cp":false,"rp":"0","pP":false,"V":"NONE","pm":"NONE"}}`,
 			exp: []any{&order.Detail{
-				TimeInForce: order.GoodTillCancel, Price: 88000, Amount: 10, RemainingAmount: 10, FeeAsset: currency.BTC, Exchange: ex.Name,
+				TimeInForce: order.GoodTillCancel, Price: 88000, Amount: 10, RemainingAmount: 10, CostAsset: currency.BTC, FeeAsset: currency.BTC, Exchange: ex.Name,
 				OrderID: "32", ClientOrderID: "quarterly", Type: order.Limit, Side: order.Sell, Status: order.New, AssetType: asset.CoinMarginedFutures,
 				Date: updated, LastUpdated: updated, Pair: testCoinMarginedFuturesUnlistedPair,
 			}},
@@ -8064,6 +8078,11 @@ func testEventLeavesBalances(t *testing.T, a asset.Item, process func(context.Co
 	})
 }
 
+// bitcoinContractsCost returns the cost of filled BTCUSD contracts of 100 USD, cut off at eight decimals
+func bitcoinContractsCost(contracts, averagePrice float64) float64 {
+	return decimal.MustFromFloat(100 * contracts).Div(decimal.MustFromFloat(averagePrice)).Truncate(8).InexactFloat64()
+}
+
 func TestProcessFuturesOrderTradeUpdate(t *testing.T) {
 	t.Parallel()
 	t.Run("cost in the quote currency of a pair not quoted in USDT", func(t *testing.T) {
@@ -8073,10 +8092,7 @@ func TestProcessFuturesOrderTradeUpdate(t *testing.T) {
 		require.NoError(t, ex.CurrencyPairs.StorePairs(asset.USDTMarginedFutures, currency.Pairs{pair}, false), "StorePairs must not error")
 		event := []byte(`{"e":"ORDER_TRADE_UPDATE","E":1791300000001,"T":1791300000000,"o":{"s":"ETHBTC","S":"BUY","o":"LIMIT","f":"GTC","q":"2","p":"0.04","ap":"0.04","x":"TRADE","X":"FILLED","i":31,"l":"2","z":"2","L":"0.04","N":"BNB","n":"0.0001","T":1791300000000,"t":5001}}`)
 		require.NoError(t, ex.processFuturesOrderTradeUpdate(t.Context(), event, asset.USDTMarginedFutures), "processFuturesOrderTradeUpdate must not error")
-		payloads := relayedPayloads(ex)
-		require.Len(t, payloads, 1, "the order must be relayed")
-		d, ok := payloads[0].(*order.Detail)
-		require.True(t, ok, "the payload must be an order")
+		d := relayedOrder(t, ex)
 		assert.Equal(t, 0.08, d.Cost, "Cost should be what the order traded for")
 		assert.Equal(t, currency.BTC, d.CostAsset, "CostAsset should be the pair's quote currency")
 		assert.Equal(t, currency.BNB, d.FeeAsset, "FeeAsset should be the commission's")
@@ -8086,12 +8102,20 @@ func TestProcessFuturesOrderTradeUpdate(t *testing.T) {
 		ex := newDerivativesTestExchange(t)
 		event := []byte(`{"e":"ORDER_TRADE_UPDATE","E":1791300000001,"T":1791300000000,"o":{"s":"BTCUSDT_261225","S":"BUY","o":"LIMIT","f":"GTC","q":"2","p":"86000","ap":"86000","x":"TRADE","X":"FILLED","i":31,"l":"2","z":"2","L":"86000","T":1791300000000}}`)
 		require.NoError(t, ex.processFuturesOrderTradeUpdate(t.Context(), event, asset.USDTMarginedFutures), "processFuturesOrderTradeUpdate must not error")
-		payloads := relayedPayloads(ex)
-		require.Len(t, payloads, 1, "the order must be relayed")
-		d, ok := payloads[0].(*order.Detail)
-		require.True(t, ok, "the payload must be an order")
+		d := relayedOrder(t, ex)
 		assert.Equal(t, 172000.0, d.Cost, "Cost should be what the order traded for")
 		assert.Equal(t, currency.USDT, d.CostAsset, "CostAsset should be the contract's margin asset")
+	})
+	t.Run("average price too small for the udecimal_on build", func(t *testing.T) {
+		t.Parallel()
+		ex := newDerivativesTestExchange(t)
+		event := []byte(`{"e":"ORDER_TRADE_UPDATE","o":{"s":"BTCUSD_PERP","S":"BUY","o":"LIMIT","f":"GTC","q":"1","p":"1e-20","ap":"1e-20","x":"TRADE","X":"FILLED","i":31,"l":"1","z":"1","L":"1e-20"}}`)
+		require.NoError(t, ex.processFuturesOrderTradeUpdate(t.Context(), event, asset.CoinMarginedFutures), "processFuturesOrderTradeUpdate must not error")
+		exp := 1e22
+		if decimal.MaxFractionalDigits > 0 {
+			exp = 0 // The udecimal_on build holds the price as 0
+		}
+		assert.Equal(t, exp, relayedOrder(t, ex).Cost, "the order should have a cost only if the build holds its price")
 	})
 	t.Run("fills", func(t *testing.T) {
 		t.Parallel()
@@ -8106,7 +8130,7 @@ func TestProcessFuturesOrderTradeUpdate(t *testing.T) {
 			costAsset currency.Code
 		}{
 			{asset.USDTMarginedFutures, "BTCUSDT", testUSDTMarginedFuturesPair, currency.USDT, [2]string{"34.4", "68.8"}, [2]float64{34.4, 68.8}, [2]float64{86000, 258000}, currency.USDT},
-			{asset.CoinMarginedFutures, "BTCUSD_PERP", testCoinMarginedFuturesPair, currency.BTC, [2]string{"0.00000047", "0.00000093"}, [2]float64{0.00000047, 0.00000093}, [2]float64{}, currency.EMPTYCODE},
+			{asset.CoinMarginedFutures, "BTCUSD_PERP", testCoinMarginedFuturesPair, currency.BTC, [2]string{"0.00000047", "0.00000093"}, [2]float64{0.00000047, 0.00000093}, [2]float64{0.00116279, 0.00348837}, currency.BTC},
 		} {
 			t.Run(tc.a.String(), func(t *testing.T) {
 				t.Parallel()
@@ -8179,6 +8203,50 @@ func TestProcessFuturesOrderTradeUpdate(t *testing.T) {
 				require.NoError(t, err, "GetPositionsForExchange must not error")
 				require.Len(t, positions, 1, "the order must open one position")
 				assert.Equal(t, time.UnixMilli(1791300000000), positions[0].OpeningDate, "the position should open when the order was placed")
+			})
+		}
+	})
+
+	t.Run("cost after an order query", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			a                   asset.Item
+			symbol, price, cost string // cost is the query's own, for the 4 filled so far; BTCUSD_PERP's is from a public trade
+			pair                currency.Pair
+			exp                 float64
+		}{
+			{asset.USDTMarginedFutures, "BTCUSDT", "50000", `"cumQuote":"200000"`, testUSDTMarginedFuturesPair, 450000},
+			{asset.CoinMarginedFutures, "BTCUSD_PERP", "48595.2", `"cumBase":"0.00823126"`, testCoinMarginedFuturesPair, 0.01852034},
+			{asset.CoinMarginedFutures, "ETHUSD_270326", "2500", `"cumBase":"0.016"`, currency.NewPairWithDelimiter("ETHUSD", "270326", "_"), 0.036},
+			{asset.CoinMarginedFutures, "DOGEUSD_PERP", "0.16384", `"cumBase":"244.140625"`, currency.NewPairWithDelimiter("DOGEUSD", "PERP", "_"), 549.31640625},
+		} {
+			t.Run(tc.symbol, func(t *testing.T) {
+				t.Parallel()
+				ex := newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+					reply := fmt.Sprintf(`{"orderId":4242,"symbol":%q,"side":"BUY","status":"PARTIALLY_FILLED","type":"LIMIT","timeInForce":"GTC","price":%q,"avgPrice":%q,"origQty":"9","executedQty":"4",%s,"time":1791300000000,"updateTime":1791300000100}`, tc.symbol, tc.price, tc.price, tc.cost)
+					if strings.HasSuffix(r.URL.Path, "/algoOrder") {
+						w.WriteHeader(http.StatusBadRequest)
+						reply = `{"code":-2013,"msg":"Order does not exist."}`
+					}
+					_, err := w.Write([]byte(reply))
+					assert.NoError(t, err, "Write should not error")
+				})
+				stored, err := ex.GetOrderInfo(t.Context(), "4242", tc.pair, tc.a)
+				require.NoError(t, err, "GetOrderInfo must not error")
+				queried := stored.Copy()
+				update := func(fields string, cost float64) {
+					event := fmt.Appendf(nil, `{"e":"ORDER_TRADE_UPDATE","o":{"s":%q,"S":"BUY","o":"LIMIT","f":"GTC","q":"9","p":%q,"ap":%q,"i":4242,%s}}`, tc.symbol, tc.price, tc.price, fields)
+					require.NoError(t, ex.processFuturesOrderTradeUpdate(t.Context(), event, tc.a), "processFuturesOrderTradeUpdate must not error")
+					d := relayedOrder(t, ex)
+					assert.Equal(t, cost, d.Cost, "the event should have the cost of all that has filled")
+					assert.Equal(t, queried.CostAsset, d.CostAsset, "the event's cost should be in the same currency as the query's")
+					require.NoError(t, stored.UpdateOrderFromDetail(d), "UpdateOrderFromDetail must not error")
+				}
+				update(`"x":"AMENDMENT","X":"PARTIALLY_FILLED","l":"0","z":"4","L":"0","T":1791300000100,"t":0`, queried.Cost)
+				assert.Equal(t, queried, stored.Copy(), "an event with nothing new should leave the stored order as the query gave it")
+				update(fmt.Sprintf(`"x":"TRADE","X":"FILLED","l":"5","z":"9","L":%q,"T":1791300000200,"t":2`, tc.price), tc.exp)
+				assert.Equal(t, order.Filled, stored.Status, "the stored order should be filled")
+				assert.Equal(t, tc.exp, stored.Cost, "the stored order should cost what its whole amount traded for")
 			})
 		}
 	})
@@ -8271,10 +8339,7 @@ func TestProcessFuturesOrderTradeUpdate(t *testing.T) {
 		frame := fmt.Appendf(nil, `{"stream":%q,"data":{"e":"ORDER_TRADE_UPDATE","E":1791300000001,"T":1791300000000,"o":{"s":"BTCUSDT","c":"otc-order","S":"BUY","o":"LIMIT","f":"OTC","q":"0.1","p":"84000","ap":"0","sp":"0","x":"NEW","X":"NEW","i":8886790,"l":"0","z":"0","L":"0","N":"USDT","n":"0","T":1791300000000,"t":0,"b":"8400","a":"0","m":false,"R":false,"wt":"CONTRACT_PRICE","ot":"LIMIT","ps":"BOTH","cp":false,"rp":"0","pP":false}}}`,
 			testListenKey)
 		require.NoError(t, ex.handleFuturesUserData(t.Context(), nil, frame, asset.USDTMarginedFutures), "handleFuturesUserData must not error for an OTC order")
-		payloads := relayedPayloads(ex)
-		require.Len(t, payloads, 1, "the update must relay the OTC order")
-		d, ok := payloads[0].(*order.Detail)
-		require.True(t, ok, "the update must relay an order detail")
+		d := relayedOrder(t, ex)
 		assert.Equal(t, "otc-order", d.ClientOrderID, "the order should keep its client order ID")
 		assert.Equal(t, order.New, d.Status, "the order should keep its status")
 		assert.Equal(t, order.UnknownTIF, d.TimeInForce, "an OTC order should carry no time in force")
@@ -8285,10 +8350,7 @@ func TestProcessFuturesOrderTradeUpdate(t *testing.T) {
 		ex := newDerivativesTestExchange(t)
 		event := []byte(`{"e":"ORDER_TRADE_UPDATE","E":1791300000001,"T":1791300000000,"o":{"s":"BTCUSDT","S":"BUY","o":"LIMIT","f":"GTX","q":"2","p":"86000","ap":"86000","x":"TRADE","X":"FILLED","i":31,"l":"2","z":"2","L":"86000","N":"USDT","n":"-8.6","T":1791300000000,"t":5001,"m":true}}`)
 		require.NoError(t, ex.processFuturesOrderTradeUpdate(t.Context(), event, asset.USDTMarginedFutures), "processFuturesOrderTradeUpdate must not error")
-		payloads := relayedPayloads(ex)
-		require.Len(t, payloads, 1, "the order must be relayed")
-		d, ok := payloads[0].(*order.Detail)
-		require.True(t, ok, "the payload must be an order")
+		d := relayedOrder(t, ex)
 		assert.Equal(t, -8.6, d.Fee, "Fee should be negative for a rebate, as the commission is")
 	})
 
@@ -8767,10 +8829,7 @@ func TestProcessFuturesOrderTradeUpdate(t *testing.T) {
 						testListenKey, p.symbol, tc.clientOrderID, cmp.Or(tc.side, "SELL"), orderType, cmp.Or(tc.timeInForce, "IOC"), cmp.Or(tc.quantity, "0.1"), cmp.Or(tc.price, "84000"), cmp.Or(tc.stopPrice, "0"), tc.event, p.feeAsset, cmp.Or(tc.bidNotional, "0"), cmp.Or(tc.askNotional, "0"), tc.maker, tc.reduceOnly,
 						orderType, cmp.Or(tc.positionSide, "BOTH"))
 					require.NoError(t, ex.handleFuturesUserData(t.Context(), nil, frame, p.a), "handleFuturesUserData must not error")
-					payloads := relayedPayloads(ex)
-					require.Len(t, payloads, 1, "the update must relay one order")
-					d, ok := payloads[0].(*order.Detail)
-					require.True(t, ok, "the update must relay an order detail")
+					d := relayedOrder(t, ex)
 					sent := make(map[string]float64, 3)
 					for _, f := range []struct{ name, value string }{
 						{"price", cmp.Or(tc.price, "84000")},
@@ -8807,8 +8866,9 @@ func TestProcessFuturesOrderTradeUpdate(t *testing.T) {
 						LastUpdated:          updated,
 						Pair:                 p.pair,
 					}
-					if p.a == asset.USDTMarginedFutures {
-						exp.Cost, exp.CostAsset = tc.cost, currency.USDT
+					exp.Cost, exp.CostAsset = tc.cost, p.feeAsset
+					if p.a == asset.CoinMarginedFutures && tc.executed > 0 {
+						exp.Cost = bitcoinContractsCost(tc.executed, tc.averagePrice)
 					}
 					if tc.status.IsInactive() {
 						exp.CloseTime = updated
@@ -9201,10 +9261,7 @@ func TestProcessFuturesOrderTradeUpdate(t *testing.T) {
 								cmp.Or(k.workingType, "CONTRACT_PRICE"), k.wire, cmp.Or(k.positionSide, "BOTH"), k.closeAll, k.trailing, k.priceProtected, assetFields,
 								cmp.Or(k.selfTradePrevention, "NONE"), cmp.Or(k.priceMatch, "NONE"), cmp.Or(reason, "0"))
 							require.NoError(t, ex.handleFuturesUserData(t.Context(), nil, frame, p.a), "handleFuturesUserData must not error")
-							payloads := relayedPayloads(ex)
-							require.Len(t, payloads, 1, "the update must relay one order")
-							d, ok := payloads[0].(*order.Detail)
-							require.True(t, ok, "the update must relay an order detail")
+							d := relayedOrder(t, ex)
 							exp := u.exp.Copy()
 							exp.TimeInForce = map[string]order.TimeInForce{
 								"GTC": order.GoodTillCancel, "GTE_GTC": order.GoodTillCancel, "IOC": order.ImmediateOrCancel, "FOK": order.FillOrKill,
@@ -9233,9 +9290,9 @@ func TestProcessFuturesOrderTradeUpdate(t *testing.T) {
 								exp.CloseTime = exp.LastUpdated
 							}
 							exp.Pair = p.pair
-							exp.CostAsset = currency.USDT
-							if p.a == asset.CoinMarginedFutures {
-								exp.Cost, exp.CostAsset = 0, currency.EMPTYCODE
+							exp.CostAsset = p.feeAsset
+							if p.a == asset.CoinMarginedFutures && exp.ExecutedAmount > 0 {
+								exp.Cost = bitcoinContractsCost(exp.ExecutedAmount, exp.AverageExecutedPrice)
 							}
 							for i := range exp.Trades {
 								exp.Trades[i].IsMaker = u.maker
@@ -9286,7 +9343,7 @@ func TestFuturesOrderTradeUpdateTrailingStop(t *testing.T) { //nolint:tparallel 
 			a:    asset.CoinMarginedFutures,
 			data: `{"e":"ORDER_TRADE_UPDATE","E":1791300000001,"T":1791300000000,"i":"SfsR","o":{"s":"BTCUSD_PERP","c":"trail","S":"SELL","o":"TRAILING_STOP_MARKET","f":"GTC","q":"2","p":"0","ap":"0","sp":"86100.1","x":"NEW","X":"NEW","i":778,"l":"0","z":"0","L":"0","ma":"BTC","N":"BTC","n":"0","T":1791300000000,"t":0,"b":"0","a":"0","m":false,"R":true,"wt":"CONTRACT_PRICE","ot":"TRAILING_STOP_MARKET","ps":"BOTH","cp":false,"AP":"86476.8","cr":"5.0","pP":false,"rp":"0","V":"NONE","pm":"NONE"}}`,
 			exp: &order.Detail{
-				TimeInForce: order.GoodTillCancel, ReduceOnly: true, Amount: 2, TriggerPrice: 86476.8, RemainingAmount: 2, FeeAsset: currency.BTC,
+				TimeInForce: order.GoodTillCancel, ReduceOnly: true, Amount: 2, TriggerPrice: 86476.8, CostAsset: currency.BTC, RemainingAmount: 2, FeeAsset: currency.BTC,
 				Exchange: ex.Name, OrderID: "778", ClientOrderID: "trail", Type: order.TrailingStop, Side: order.Sell, Status: order.New,
 				AssetType: asset.CoinMarginedFutures, Date: time.UnixMilli(1791300000000), LastUpdated: time.UnixMilli(1791300000000), Pair: testCoinMarginedFuturesPair,
 			},
@@ -9297,7 +9354,7 @@ func TestFuturesOrderTradeUpdateTrailingStop(t *testing.T) { //nolint:tparallel 
 			data: `{"e":"ORDER_TRADE_UPDATE","E":1791300000501,"T":1791300000500,"i":"SfsR","o":{"s":"BTCUSD_PERP","c":"trail","S":"SELL","o":"MARKET","f":"GTC","q":"2","p":"0","ap":"86400.5","sp":"86100.1","x":"TRADE","X":"PARTIALLY_FILLED","i":778,"l":"1","z":"1","L":"86400.5","ma":"BTC","N":"BTC","n":"0.00000046","T":1791300000500,"t":9001,"b":"0","a":"0","m":false,"R":true,"wt":"CONTRACT_PRICE","ot":"TRAILING_STOP_MARKET","ps":"BOTH","cp":false,"AP":"86476.8","cr":"5.0","pP":false,"rp":"0","V":"NONE","pm":"NONE"}}`,
 			exp: &order.Detail{
 				TimeInForce: order.GoodTillCancel, ReduceOnly: true, Amount: 2, TriggerPrice: 86476.8, AverageExecutedPrice: 86400.5, ExecutedAmount: 1,
-				RemainingAmount: 1, Fee: 0.00000046, FeeAsset: currency.BTC, Exchange: ex.Name, OrderID: "778", ClientOrderID: "trail", Type: order.Market,
+				Cost: 0.0011574, CostAsset: currency.BTC, RemainingAmount: 1, Fee: 0.00000046, FeeAsset: currency.BTC, Exchange: ex.Name, OrderID: "778", ClientOrderID: "trail", Type: order.Market,
 				Side: order.Sell, Status: order.PartiallyFilled, AssetType: asset.CoinMarginedFutures, Date: time.UnixMilli(1791300000500),
 				LastUpdated: time.UnixMilli(1791300000500), Pair: testCoinMarginedFuturesPair,
 				Trades: []order.TradeHistory{{
@@ -9325,6 +9382,26 @@ func TestFuturesOrderTradeUpdateTrailingStop(t *testing.T) { //nolint:tparallel 
 		t.Run(tc.name, func(t *testing.T) {
 			require.NoErrorf(t, ex.handleFuturesUserData(t.Context(), nil, []byte(`{"stream":"`+testListenKey+`","data":`+tc.data+`}`), tc.a), "handleFuturesUserData must not error for the %s", tc.name)
 			assert.Equalf(t, []any{tc.exp}, relayedPayloads(ex), "the %s should trigger at its activation price", tc.name)
+		})
+	}
+}
+
+func TestCoinMarginedFuturesContractSize(t *testing.T) {
+	t.Parallel()
+	info, err := e.CoinMarginedFuturesExchangeInfo(t.Context())
+	require.NoError(t, err, "CoinMarginedFuturesExchangeInfo must not error")
+	require.NotEmpty(t, info.Symbols, "the contract list must not be empty")
+	for i := range info.Symbols {
+		s := &info.Symbols[i]
+		t.Run(s.Symbol, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, strconv.FormatUint(s.ContractSize, 10), coinMarginedFuturesContractSize(s.BaseAsset).String(), "a contract should have its size in Binance's list")
+		})
+	}
+	for _, coin := range []currency.Code{currency.ETH, currency.SOL} {
+		t.Run(coin.String(), func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, "10", coinMarginedFuturesContractSize(coin).String(), "a contract of any coin but Bitcoin should be 10 USD")
 		})
 	}
 }
