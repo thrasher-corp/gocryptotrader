@@ -4,7 +4,7 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
+	"github.com/thrasher-corp/gocryptotrader/exchange/asset"
 )
 
 // BenchmarkStorePairs stores each asset's available pairs in turn, as updating tradable pairs does

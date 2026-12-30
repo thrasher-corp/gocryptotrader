@@ -3,7 +3,7 @@ package cryptodotcom
 import (
 	"time"
 
-	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
+	"github.com/thrasher-corp/gocryptotrader/exchange/request"
 )
 
 // Endpoint rate limits. Crypto.com limits each method separately, public methods per IP and private methods per API
