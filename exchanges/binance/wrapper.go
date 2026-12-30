@@ -6205,19 +6205,17 @@ func (e *Exchange) usdtMarginedFuturesPositionSummary(ctx context.Context, req *
 	}
 	if position == nil {
 		// Position Information V3 leaves out a symbol without a position or open orders
-		info, err := e.USDTMarginedFuturesExchangeInfo(ctx)
-		if err != nil {
-			return nil, err
+		position = &USDTMarginedFuturesPositionInformationV3Response{
+			MarginAsset: req.Pair.Quote.Upper(),
+			UpdateTime:  accountPosition.UpdateTime,
 		}
-		position = new(USDTMarginedFuturesPositionInformationV3Response)
-		for i := range info.Symbols {
-			if info.Symbols[i].Symbol == symbol {
-				position.MarginAsset = info.Symbols[i].MarginAsset
-				break
+		if contract, _, dated := strings.Cut(symbol, currency.UnderscoreDelimiter); dated {
+			// A dated contract's pair has its delivery date as the quote
+			perpetual, err := e.MatchSymbolWithAvailablePairs(contract, asset.USDTMarginedFutures, false)
+			if err != nil {
+				return nil, err
 			}
-		}
-		if position.MarginAsset.IsEmpty() {
-			return nil, fmt.Errorf("%w: %s margin asset", currency.ErrCurrencyNotFound, symbol)
+			position.MarginAsset = perpetual.Quote.Upper()
 		}
 	}
 	summary := &futures.PositionSummary{
@@ -6237,6 +6235,7 @@ func (e *Exchange) usdtMarginedFuturesPositionSummary(ctx context.Context, req *
 		ContractSettlementType:       futures.Linear,
 		AverageOpenPrice:             position.EntryPrice.Decimal(),
 		UnrealisedPNL:                position.UnrealisedProfit.Decimal(),
+		LastUpdated:                  position.UpdateTime.Time(),
 	}
 	if accountPosition.Isolated {
 		summary.IsolatedMargin = position.IsolatedWallet.Decimal()
@@ -6355,6 +6354,7 @@ func (e *Exchange) coinMarginedFuturesPositionSummary(ctx context.Context, req *
 		UnrealisedPNL:                position.UnrealisedProfit.Decimal(),
 		FreeCollateral:               accountAsset.AvailableBalance.Decimal(),
 		TotalCollateral:              accountAsset.WalletBalance.Decimal(),
+		LastUpdated:                  position.UpdateTime.Time(),
 	}
 	if accountPosition.Isolated {
 		summary.IsolatedMargin = position.IsolatedWallet.Decimal()

@@ -353,6 +353,8 @@ type PositionSummary struct {
 	// eg BTC-USDC-230929's quote in GCT is 230929, but the currency should be USDC
 	Currency  currency.Code
 	StartDate time.Time
+	// LastUpdated is the exchange's time for the position's last change, or zero when the exchange doesn't report one.
+	LastUpdated time.Time
 
 	AvailableEquity     decimal.Decimal
 	CashBalance         decimal.Decimal

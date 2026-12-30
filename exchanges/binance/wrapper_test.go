@@ -19737,6 +19737,7 @@ func TestGetFuturesPositionSummary(t *testing.T) {
 		usdtm := &futures.PositionSummary{
 			Pair:                         currency.NewBTCUSDT(),
 			Asset:                        asset.USDTMarginedFutures,
+			LastUpdated:                  time.UnixMilli(1720736417660),
 			MarginType:                   margin.Isolated,
 			CollateralMode:               collateral.MultiMode,
 			Currency:                     currency.USDT,
@@ -19761,6 +19762,7 @@ func TestGetFuturesPositionSummary(t *testing.T) {
 		coinm := &futures.PositionSummary{
 			Pair:                         currency.NewPairWithDelimiter("BTCUSD", "PERP", currency.UnderscoreDelimiter),
 			Asset:                        asset.CoinMarginedFutures,
+			LastUpdated:                  time.UnixMilli(1744120800000),
 			MarginType:                   margin.Isolated,
 			CollateralMode:               collateral.SingleMode,
 			Currency:                     currency.BTC,
@@ -20117,7 +20119,7 @@ func TestUSDTMarginedFuturesPositionSummary(t *testing.T) {
 	singleAsset := func(positions string) exactRequest { return account(false, "400", "250.5", positions) }
 	multiAssets := func(positions string) exactRequest { return account(true, "400", "250.5", positions) }
 	accountPosition := func(symbol, side, amount, leverage string, isolated bool) string {
-		return fmt.Sprintf(`{"symbol":%q,"positionSide":%q,"positionAmt":%q,"leverage":%q,"isolated":%t,"initialMargin":"41","maintMargin":"42","unrealizedProfit":"43","positionInitialMargin":"44","openOrderInitialMargin":"45","entryPrice":"46","maxNotional":"47"}`, symbol, side, amount, leverage, isolated)
+		return fmt.Sprintf(`{"symbol":%q,"positionSide":%q,"positionAmt":%q,"leverage":%q,"isolated":%t,"initialMargin":"41","maintMargin":"42","unrealizedProfit":"43","positionInitialMargin":"44","openOrderInitialMargin":"45","entryPrice":"46","maxNotional":"47","updateTime":1744120800000}`, symbol, side, amount, leverage, isolated)
 	}
 	information := func(symbol string, positions ...string) exactRequest {
 		return exactRequest{"signed GET fapi.test/fapi/v3/positionRisk?symbol=" + symbol, "[" + strings.Join(positions, ",") + "]"}
@@ -20125,10 +20127,10 @@ func TestUSDTMarginedFuturesPositionSummary(t *testing.T) {
 	// long is of BTCUSDT and short of the symbol given; the position information follows the account's, so its amounts can
 	// differ
 	long := func(side string) string {
-		return fmt.Sprintf(`{"symbol":"BTCUSDT","positionSide":%q,"positionAmt":"0.5","entryPrice":"85000.1","breakEvenPrice":"85001.2","markPrice":"86000.3","unRealizedProfit":"500.1","liquidationPrice":"70000.4","isolatedMargin":"1360.5","notional":"43000.15","marginAsset":"USDT","isolatedWallet":"860.4","initialMargin":"861.5","maintMargin":"4.5","positionInitialMargin":"862.6","openOrderInitialMargin":"863.7"}`, side)
+		return fmt.Sprintf(`{"symbol":"BTCUSDT","positionSide":%q,"positionAmt":"0.5","entryPrice":"85000.1","breakEvenPrice":"85001.2","markPrice":"86000.3","unRealizedProfit":"500.1","liquidationPrice":"70000.4","isolatedMargin":"1360.5","notional":"43000.15","marginAsset":"USDT","isolatedWallet":"860.4","initialMargin":"861.5","maintMargin":"4.5","positionInitialMargin":"862.6","openOrderInitialMargin":"863.7","updateTime":1720736417660}`, side)
 	}
 	short := func(symbol, side string) string {
-		return fmt.Sprintf(`{"symbol":%q,"positionSide":%q,"positionAmt":"-0.25","entryPrice":"87000.5","breakEvenPrice":"87001.6","markPrice":"86000.7","unRealizedProfit":"-250.8","liquidationPrice":"99000.9","isolatedMargin":"860.1","notional":"-21500.175","marginAsset":"USDT","isolatedWallet":"1110.2","initialMargin":"1075.3","maintMargin":"2.5","positionInitialMargin":"1076.4","openOrderInitialMargin":"1077.5"}`, symbol, side)
+		return fmt.Sprintf(`{"symbol":%q,"positionSide":%q,"positionAmt":"-0.25","entryPrice":"87000.5","breakEvenPrice":"87001.6","markPrice":"86000.7","unRealizedProfit":"-250.8","liquidationPrice":"99000.9","isolatedMargin":"860.1","notional":"-21500.175","marginAsset":"USDT","isolatedWallet":"1110.2","initialMargin":"1075.3","maintMargin":"2.5","positionInitialMargin":"1076.4","openOrderInitialMargin":"1077.5","updateTime":1720736420000}`, symbol, side)
 	}
 	oneWay := accountPosition("BTCUSDT_261225", "BOTH", "-0.2", "20", false) + "," + accountPosition("ETHUSDT", "BOTH", "3", "5", false) + "," + accountPosition("BTCUSDT", "BOTH", "0.4", "50", true)
 	hedge := func(longAmount, shortAmount string) string {
@@ -20139,18 +20141,16 @@ func TestUSDTMarginedFuturesPositionSummary(t *testing.T) {
 		}, ",")
 	}
 	bothSides := information("BTCUSDT", long("LONG"), short("BTCUSDT", "SHORT"))
-	exchangeInfo := func(symbols string) exactRequest {
-		return exactRequest{"GET fapi.test/fapi/v1/exchangeInfo", `{"symbols":[` + symbols + `]}`}
-	}
-	marginAssets := exchangeInfo(`{"symbol":"BTCUSDT_261225","marginAsset":"USDC"},{"symbol":"BTCUSDT","marginAsset":"USDT"}`)
 	longSummary := futures.PositionSummary{
 		Pair: btcusdt, Asset: asset.USDTMarginedFutures, MarginType: margin.Isolated, CollateralMode: collateral.SingleMode, Currency: currency.USDT,
+		LastUpdated:    time.UnixMilli(1720736417660),
 		IsolatedMargin: d(860.4), NotionalSize: d(43000.15), Leverage: d(50), MaintenanceMarginRequirement: d(4.5), InitialMarginRequirement: d(862.6),
 		EstimatedLiquidationPrice: d(70000.4), CollateralUsed: d(860.4), MarkPrice: d(86000.3), CurrentSize: d(0.5), ContractSettlementType: futures.Linear,
 		AverageOpenPrice: d(85000.1), UnrealisedPNL: d(500.1), MaintenanceMarginFraction: d(1.125), FreeCollateral: d(250.5), TotalCollateral: d(400), FrozenBalance: d(149.5),
 	}
 	shortSummary := futures.PositionSummary{
 		Pair: btcusdt, Asset: asset.USDTMarginedFutures, MarginType: margin.Multi, CollateralMode: collateral.MultiMode, Currency: currency.USDT,
+		LastUpdated:  time.UnixMilli(1720736420000),
 		NotionalSize: d(-21500.175), Leverage: d(20), MaintenanceMarginRequirement: d(2.5), InitialMarginRequirement: d(1076.4),
 		EstimatedLiquidationPrice: d(99000.9), CollateralUsed: d(1076.4), MarkPrice: d(86000.7), CurrentSize: d(-0.25), ContractSettlementType: futures.Linear,
 		AverageOpenPrice: d(87000.5), UnrealisedPNL: d(-250.8), MaintenanceMarginFraction: d(0.3125), FreeCollateral: d(650.25), TotalCollateral: d(800), FrozenBalance: d(149.75),
@@ -20165,8 +20165,12 @@ func TestUSDTMarginedFuturesPositionSummary(t *testing.T) {
 		AverageOpenPrice: d(0), UnrealisedPNL: d(0), MaintenanceMarginFraction: d(0), FreeCollateral: d(250.5), TotalCollateral: d(400), FrozenBalance: d(149.5),
 	}
 	flatDeliverySummary := flatSummary
-	flatDeliverySummary.Pair, flatDeliverySummary.Currency = delivery, currency.USDC
-	flatDeliverySummary.FreeCollateral, flatDeliverySummary.TotalCollateral, flatDeliverySummary.FrozenBalance = d(1500.5), d(1600), d(99.5)
+	flatDeliverySummary.Pair = delivery
+	flatDeliverySummary.LastUpdated = time.UnixMilli(1744120800000)
+	flatAccountSummary := flatSummary
+	flatAccountSummary.LastUpdated = time.UnixMilli(1744120800000)
+	zeroUpdatedSummary := longSummary
+	zeroUpdatedSummary.LastUpdated = time.Time{}
 	perpetual := futures.PositionSummaryRequest{Asset: asset.USDTMarginedFutures, Pair: btcusdt}
 	perpetualLong, perpetualShort := perpetual, perpetual
 	perpetualLong.Direction, perpetualShort.Direction = order.Long, order.Short
@@ -20179,18 +20183,18 @@ func TestUSDTMarginedFuturesPositionSummary(t *testing.T) {
 		{name: "hedge mode's long side of two", request: &perpetualLong, requests: []exactRequest{singleAsset(hedge("0.4", "-0.2")), bothSides}, exp: &longSummary},
 		{name: "hedge mode's short side of two in Multi-Assets Mode", request: &perpetualShort, requests: []exactRequest{multiAssets(hedge("0.4", "-0.2")), bothSides}, exp: &shortSummary},
 		{name: "hedge mode's two sides without a direction", request: &perpetual, requests: []exactRequest{singleAsset(hedge("0.4", "-0.2"))}, err: errPositionDirectionRequired},
-		{name: "hedge mode without an open side", request: &perpetual, requests: []exactRequest{singleAsset(hedge("0", "0")), information("BTCUSDT"), marginAssets}, exp: &flatSummary},
+		{name: "hedge mode without an open side", request: &perpetual, requests: []exactRequest{singleAsset(hedge("0", "0")), information("BTCUSDT")}, exp: &flatAccountSummary},
+		{name: "missing position information row for a flat account position uses the account update time", request: &perpetual, requests: []exactRequest{singleAsset(accountPosition("BTCUSDT", "BOTH", "0", "50", true)), information("BTCUSDT")}, exp: &flatAccountSummary},
+		{name: "position update time of zero", request: &perpetual, requests: []exactRequest{singleAsset(oneWay), information("BTCUSDT", strings.Replace(long("BOTH"), `"updateTime":1720736417660`, `"updateTime":0`, 1))}, exp: &zeroUpdatedSummary},
 		{name: "a direction in one-way mode", request: &perpetualLong, requests: []exactRequest{singleAsset(oneWay), information("BTCUSDT", long("BOTH"))}, exp: &longSummary},
 		{name: "a symbol the account does not list", request: &perpetual, requests: []exactRequest{singleAsset(accountPosition("BTCUSDT_261225", "BOTH", "-0.2", "20", false))}, err: futures.ErrNoPositionsFound},
-		{name: "one-way mode without a position", request: &futures.PositionSummaryRequest{Asset: asset.USDTMarginedFutures, Pair: delivery}, requests: []exactRequest{singleAsset(accountPosition("BTCUSDT_261225", "BOTH", "0", "50", true)), information("BTCUSDT_261225"), marginAssets}, exp: &flatDeliverySummary},
-		{name: "a position closed since the account's reply", request: &perpetual, requests: []exactRequest{singleAsset(oneWay), information("BTCUSDT"), marginAssets}, exp: &flatSummary},
-		{name: "position information of the other side", request: &perpetualLong, requests: []exactRequest{singleAsset(hedge("0.4", "-0.2")), information("BTCUSDT", short("BTCUSDT", "SHORT")), marginAssets}, exp: &flatSummary},
-		{name: "no position in a symbol exchange information does not list, in Multi-Assets Mode", request: &perpetual, requests: []exactRequest{multiAssets(oneWay), information("BTCUSDT"), exchangeInfo("")}, err: currency.ErrCurrencyNotFound},
-		{name: "no position in a symbol without a margin asset, in Multi-Assets Mode", request: &perpetual, requests: []exactRequest{multiAssets(oneWay), information("BTCUSDT"), exchangeInfo(`{"symbol":"BTCUSDT"}`)}, err: currency.ErrCurrencyNotFound},
+		{name: "one-way mode without a position", request: &futures.PositionSummaryRequest{Asset: asset.USDTMarginedFutures, Pair: delivery}, requests: []exactRequest{singleAsset(accountPosition("BTCUSDT_261225", "BOTH", "0", "50", true)), information("BTCUSDT_261225")}, exp: &flatDeliverySummary},
+		{name: "dated contract without a position row that matches no available pair", request: &futures.PositionSummaryRequest{Asset: asset.USDTMarginedFutures, Pair: currency.NewPairWithDelimiter("NOPEUSDT", "261225", currency.UnderscoreDelimiter)}, requests: []exactRequest{singleAsset(accountPosition("NOPEUSDT_261225", "BOTH", "0", "50", true)), information("NOPEUSDT_261225")}, err: currency.ErrPairNotFound},
+		{name: "a position closed since the account's reply", request: &perpetual, requests: []exactRequest{singleAsset(oneWay), information("BTCUSDT")}, exp: &flatAccountSummary},
+		{name: "position information of the other side", request: &perpetualLong, requests: []exactRequest{singleAsset(hedge("0.4", "-0.2")), information("BTCUSDT", short("BTCUSDT", "SHORT"))}, exp: &flatAccountSummary},
 		{name: "a margin asset the account does not list in single-asset mode", request: &perpetual, requests: []exactRequest{singleAsset(oneWay), information("BTCUSDT", strings.Replace(long("BOTH"), `"USDT"`, `"BNFCR"`, 1))}, err: currency.ErrCurrencyNotFound},
 		{name: "account refused", request: &perpetual, requests: []exactRequest{{singleAsset("").request, refusal}}, err: request.ErrBadStatus},
 		{name: "position information refused", request: &perpetual, requests: []exactRequest{singleAsset(oneWay), {bothSides.request, refusal}}, err: request.ErrBadStatus},
-		{name: "exchange information refused", request: &perpetual, requests: []exactRequest{singleAsset(oneWay), information("BTCUSDT"), {marginAssets.request, refusal}}, err: request.ErrBadStatus},
 	}, (*Exchange).usdtMarginedFuturesPositionSummary)
 	t.Run("a pair without a format", func(t *testing.T) {
 		t.Parallel()
@@ -20206,6 +20210,7 @@ func TestUSDTMarginedFuturesPositionSummary(t *testing.T) {
 		if mockTests && !e.HTTPRecording {
 			assertPositionSummary(t, &futures.PositionSummary{
 				Pair: currency.NewBTCUSDT(), Asset: asset.USDTMarginedFutures, MarginType: margin.Isolated, CollateralMode: collateral.MultiMode, Currency: currency.USDT,
+				LastUpdated:    time.UnixMilli(1720736417660),
 				IsolatedMargin: d(8), NotionalSize: d(81), Leverage: d(100), MaintenanceMarginRequirement: d(0.405), InitialMarginRequirement: d(8.1),
 				EstimatedLiquidationPrice: d(72400.5), CollateralUsed: d(8), MarkPrice: d(81000), CurrentSize: d(0.001), ContractSettlementType: futures.Linear,
 				AverageOpenPrice: d(80000), UnrealisedPNL: d(1), MaintenanceMarginFraction: d(0.405).Div(d(126.72469206)).Mul(d(100)), FreeCollateral: d(126.26497206),
@@ -20242,10 +20247,10 @@ func TestCoinMarginedFuturesPositionSummary(t *testing.T) {
 		return exactRequest{"signed GET dapi.test/dapi/v1/positionRisk?pair=BTCUSD", "[" + strings.Join(positions, ",") + "]"}
 	}
 	long := func(side string) string {
-		return fmt.Sprintf(`{"symbol":"BTCUSD_PERP","positionSide":%q,"positionAmt":"50","entryPrice":"85000.1","breakEvenPrice":"85001.2","markPrice":"86000.3","unRealizedProfit":"0.0006846","liquidationPrice":"70000.4","leverage":"10","maxQty":"1000","marginType":"isolated","isolatedMargin":"0.0591","isAutoAddMargin":"false","notionalValue":"0.05813933","isolatedWallet":"0.0584"}`, side)
+		return fmt.Sprintf(`{"symbol":"BTCUSD_PERP","positionSide":%q,"positionAmt":"50","entryPrice":"85000.1","breakEvenPrice":"85001.2","markPrice":"86000.3","unRealizedProfit":"0.0006846","liquidationPrice":"70000.4","leverage":"10","maxQty":"1000","marginType":"isolated","isolatedMargin":"0.0591","isAutoAddMargin":"false","notionalValue":"0.05813933","isolatedWallet":"0.0584","updateTime":1720736417660}`, side)
 	}
 	short := func(symbol, side string) string {
-		return fmt.Sprintf(`{"symbol":%q,"positionSide":%q,"positionAmt":"-25","entryPrice":"87000.5","breakEvenPrice":"87001.6","markPrice":"86000.7","unRealizedProfit":"-0.0003341","liquidationPrice":"99000.9","leverage":"20","maxQty":"2000","marginType":"cross","isolatedMargin":"0.0271","isAutoAddMargin":"false","notionalValue":"-0.02906953","isolatedWallet":"0.0272"}`, symbol, side)
+		return fmt.Sprintf(`{"symbol":%q,"positionSide":%q,"positionAmt":"-25","entryPrice":"87000.5","breakEvenPrice":"87001.6","markPrice":"86000.7","unRealizedProfit":"-0.0003341","liquidationPrice":"99000.9","leverage":"20","maxQty":"2000","marginType":"cross","isolatedMargin":"0.0271","isAutoAddMargin":"false","notionalValue":"-0.02906953","isolatedWallet":"0.0272","updateTime":1720736420000}`, symbol, side)
 	}
 	oneWay := account("0.8", "0.65", accountOther("ETHUSD_PERP", "BOTH", "3")+","+accountShort("BTCUSD_261225", "BOTH", "-20")+","+accountLong("BOTH", "40"))
 	oneWayInformation := information(short("BTCUSD_261225", "BOTH"), long("BOTH"))
@@ -20259,12 +20264,14 @@ func TestCoinMarginedFuturesPositionSummary(t *testing.T) {
 	bothSides := information(long("LONG"), short("BTCUSD_PERP", "SHORT"))
 	longSummary := futures.PositionSummary{
 		Pair: btcusd, Asset: asset.CoinMarginedFutures, MarginType: margin.Isolated, CollateralMode: collateral.SingleMode, Currency: currency.BTC,
+		LastUpdated:    time.UnixMilli(1720736417660),
 		IsolatedMargin: d(0.0584), NotionalSize: d(0.05813933), Leverage: d(10), MaintenanceMarginRequirement: d(0.0045), InitialMarginRequirement: d(0.0432),
 		EstimatedLiquidationPrice: d(70000.4), CollateralUsed: d(0.0584), MarkPrice: d(86000.3), CurrentSize: d(50), ContractSettlementType: futures.Inverse,
 		AverageOpenPrice: d(85000.1), UnrealisedPNL: d(0.0006846), MaintenanceMarginFraction: d(0.5625), FreeCollateral: d(0.65), TotalCollateral: d(0.8), FrozenBalance: d(0.15),
 	}
 	shortSummary := futures.PositionSummary{
 		Pair: btcusd, Asset: asset.CoinMarginedFutures, MarginType: margin.Multi, CollateralMode: collateral.SingleMode, Currency: currency.BTC,
+		LastUpdated:  time.UnixMilli(1720736420000),
 		NotionalSize: d(-0.02906953), Leverage: d(20), MaintenanceMarginRequirement: d(0.0025), InitialMarginRequirement: d(0.0212),
 		EstimatedLiquidationPrice: d(99000.9), CollateralUsed: d(0.0212), MarkPrice: d(86000.7), CurrentSize: d(-25), ContractSettlementType: futures.Inverse,
 		AverageOpenPrice: d(87000.5), UnrealisedPNL: d(-0.0003341), MaintenanceMarginFraction: d(0.3125), FreeCollateral: d(0.65), TotalCollateral: d(0.8), FrozenBalance: d(0.15),
@@ -20272,6 +20279,8 @@ func TestCoinMarginedFuturesPositionSummary(t *testing.T) {
 	deliverySummary, emptyWalletSummary := shortSummary, longSummary
 	deliverySummary.Pair = delivery
 	emptyWalletSummary.MaintenanceMarginFraction, emptyWalletSummary.FreeCollateral, emptyWalletSummary.TotalCollateral, emptyWalletSummary.FrozenBalance = d(0), d(0), d(0), d(0)
+	zeroUpdatedSummary := longSummary
+	zeroUpdatedSummary.LastUpdated = time.Time{}
 	perpetual := futures.PositionSummaryRequest{Asset: asset.CoinMarginedFutures, Pair: btcusd}
 	underlying := perpetual
 	underlying.UnderlyingPair = currency.NewBTCUSD()
@@ -20295,6 +20304,7 @@ func TestCoinMarginedFuturesPositionSummary(t *testing.T) {
 		{name: "a contract exchange information does not list", request: &futures.PositionSummaryRequest{Asset: asset.CoinMarginedFutures, Pair: delivery}, requests: []exactRequest{info}, err: currency.ErrCurrencyNotFound},
 		{name: "a contract listed without a margin asset", request: &futures.PositionSummaryRequest{Asset: asset.CoinMarginedFutures, Pair: currency.NewPairWithDelimiter("SOLUSD", "PERP", currency.UnderscoreDelimiter)}, requests: []exactRequest{info}, err: currency.ErrCurrencyNotFound},
 		{name: "a margin asset the account does not list", request: &underlyingUnheld, requests: []exactRequest{oneWay}, err: currency.ErrCurrencyNotFound},
+		{name: "position update time of zero", request: &underlying, requests: []exactRequest{oneWay, information(strings.Replace(long("BOTH"), `"updateTime":1720736417660`, `"updateTime":0`, 1))}, exp: &zeroUpdatedSummary},
 		{name: "exchange information refused", request: &perpetual, requests: []exactRequest{{info.request, refusal}}, err: request.ErrBadStatus},
 		{name: "account refused", request: &perpetual, requests: []exactRequest{info, {oneWay.request, refusal}}, err: request.ErrBadStatus},
 		{name: "position information refused", request: &perpetual, requests: []exactRequest{info, oneWay, {oneWayInformation.request, refusal}}, err: request.ErrBadStatus},
@@ -20313,6 +20323,7 @@ func TestCoinMarginedFuturesPositionSummary(t *testing.T) {
 			require.NoError(t, err, "coinMarginedFuturesPositionSummary must not error")
 			assertPositionSummary(t, &futures.PositionSummary{
 				Pair: testCoinMarginedFuturesPair, Asset: asset.CoinMarginedFutures, MarginType: margin.Isolated, CollateralMode: collateral.SingleMode, Currency: currency.BTC,
+				LastUpdated:    time.UnixMilli(1744120800000),
 				IsolatedMargin: d(0.0000453), NotionalSize: d(0.00348561), Leverage: d(8), MaintenanceMarginRequirement: d(0.00001102), InitialMarginRequirement: d(0.0000441),
 				EstimatedLiquidationPrice: d(74502.8), CollateralUsed: d(0.0000453), MarkPrice: d(86068.2), CurrentSize: d(3), ContractSettlementType: futures.Inverse,
 				AverageOpenPrice: d(85642.5), UnrealisedPNL: d(-0.00000081), MaintenanceMarginFraction: d(0.00001102).Div(d(0.00241969)).Mul(d(100)), FreeCollateral: d(0.00237355),
