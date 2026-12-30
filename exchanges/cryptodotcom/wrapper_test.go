@@ -5514,7 +5514,7 @@ func TestCancelBatchOrders(t *testing.T) {
 		t.Parallel()
 		ex, received := newRoutesServerExchange(t, map[string]testRoute{"private/cancel-order-list": testResult(`[]`)})
 		advertised := ex.GetSupportedFeatures().CancelBatchLimits
-		require.Equal(t, map[asset.Item]uint64{asset.Spot: 10, asset.Margin: 10, asset.PerpetualSwap: 10, asset.Futures: 10}, advertised, "SetDefaults must advertise the batch cancel limit of every asset")
+		require.Equal(t, map[asset.Item]uint64{asset.Spot: 10, asset.Margin: 10, asset.PerpetualSwap: 10, asset.Futures: 10, asset.All: 10}, advertised, "SetDefaults must advertise the batch cancel limit of every asset")
 		for a, limit := range advertised {
 			orders := make([]order.Cancel, limit+1)
 			for i := range orders {
@@ -8522,7 +8522,7 @@ func TestSetDefaults(t *testing.T) {
 		Supports: exchange.FeaturesSupported{
 			REST:                true,
 			Websocket:           true,
-			CancelBatchLimits:   map[asset.Item]uint64{asset.Spot: 10, asset.Margin: 10, asset.PerpetualSwap: 10, asset.Futures: 10},
+			CancelBatchLimits:   map[asset.Item]uint64{asset.Spot: 10, asset.Margin: 10, asset.PerpetualSwap: 10, asset.Futures: 10, asset.All: 10},
 			MaximumOrderHistory: kline.OneDay.Duration() * 180,
 			RESTCapabilities: protocol.Features{
 				TickerBatching:                    true,

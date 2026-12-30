@@ -378,9 +378,14 @@ var orderCommandTests = []commandTest{
 		want:   &gctrpc.CancelBatchOrdersRequest{Exchange: "Binance", AccountId: "account", OrdersId: "7,8", Pair: btcUSD, AssetType: "spot", Side: "buy"},
 	},
 	{
-		args:   "cancelbatchorders --exchange=Binance --asset=spot --pair=BTC-USD --account_id=account --order_ids=7,8 --side=buy --split_batch --single_fallback",
+		args:   "cancelbatchorders --exchange=Binance --asset=spot --pair=BTC-USD --account_id=account --order_ids=7,8 --side=buy --split_batch",
 		method: "CancelBatchOrders",
-		want:   &gctrpc.CancelBatchOrdersRequest{Exchange: "Binance", AccountId: "account", OrdersId: "7,8", Pair: btcUSD, AssetType: "spot", Side: "buy", SplitBatch: true, SingleFallback: true},
+		want:   &gctrpc.CancelBatchOrdersRequest{Exchange: "Binance", AccountId: "account", OrdersId: "7,8", Pair: btcUSD, AssetType: "spot", Side: "buy", SplitBatch: true},
+	},
+	{
+		args:   "cancelbatchorders --exchange=Binance --asset=spot --pair=BTC-USD --account_id=account --order_ids=7,8 --side=buy --single_fallback",
+		method: "CancelBatchOrders",
+		want:   &gctrpc.CancelBatchOrdersRequest{Exchange: "Binance", AccountId: "account", OrdersId: "7,8", Pair: btcUSD, AssetType: "spot", Side: "buy", SingleFallback: true},
 	},
 	{
 		args:   "cancelallorders --exchange=Binance",

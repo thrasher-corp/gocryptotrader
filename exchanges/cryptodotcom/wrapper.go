@@ -135,6 +135,7 @@ func (e *Exchange) SetDefaults() {
 				asset.Margin:        maxBatchCancels,
 				asset.PerpetualSwap: maxBatchCancels,
 				asset.Futures:       maxBatchCancels,
+				asset.All:           maxBatchCancels, // CancelBatchOrders takes orders of any asset
 			},
 			REST:      true,
 			Websocket: true,

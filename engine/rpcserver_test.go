@@ -5933,7 +5933,7 @@ func TestCancelBatchOrders(t *testing.T) {
 	t.Run("split and fallback", func(t *testing.T) {
 		t.Parallel()
 
-		cancelled, unknown := order.Cancelled.String(), order.UnknownStatus.String()
+		cancelled, pending, unknown := order.Cancelled.String(), order.PendingCancel.String(), order.UnknownStatus.String()
 		unsupported := fmt.Errorf("%w: no batch endpoint", common.ErrFunctionNotSupported)
 		errDown := errors.New("exchange unavailable")
 		limits := map[asset.Item]uint64{asset.Spot: 2}
@@ -6009,7 +6009,7 @@ func TestCancelBatchOrders(t *testing.T) {
 			status, err := send(t.Context(), t, fake, "1,2,3", false, true)
 			require.NoError(t, err)
 			assert.Equal(t, cancels("1", "2", "3"), fake.singles, "each order should be cancelled once with all its fields")
-			assert.Equal(t, map[string]string{"1": cancelled, "2": errDown.Error(), "3": cancelled}, status)
+			assert.Equal(t, map[string]string{"1": pending, "2": errDown.Error(), "3": pending}, status, "an accepted single cancel should be reported as pending")
 		})
 
 		t.Run("fallback over the limit", func(t *testing.T) {
@@ -6019,7 +6019,7 @@ func TestCancelBatchOrders(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, [][]order.Cancel{cancels("1", "2")}, fake.batches, "one batch should be tried before falling back")
 			assert.Equal(t, cancels("1", "2", "3"), fake.singles, "every order should be cancelled once, in order")
-			assert.Equal(t, map[string]string{"1": cancelled, "2": cancelled, "3": cancelled}, status)
+			assert.Equal(t, map[string]string{"1": pending, "2": pending, "3": pending}, status)
 		})
 
 		for _, tc := range []struct {
@@ -6120,7 +6120,7 @@ func TestCancelBatchOrders(t *testing.T) {
 			status, err := send(ctx, t, fake, "1,2,3", false, true)
 			require.NoError(t, err)
 			assert.Equal(t, cancels("1"), fake.singles, "nothing should be sent once the context has ended")
-			assert.Equal(t, map[string]string{"1": cancelled, "2": notSent, "3": notSent}, status)
+			assert.Equal(t, map[string]string{"1": pending, "2": notSent, "3": notSent}, status)
 		})
 
 		t.Run("all assets with single_fallback", func(t *testing.T) {

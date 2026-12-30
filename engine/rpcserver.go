@@ -1401,7 +1401,8 @@ func (s *RPCServer) CancelBatchOrders(ctx context.Context, r *gctrpc.CancelBatch
 			} else if cancelErr := exch.CancelOrder(ctx, &req[i]); cancelErr != nil {
 				status[id] = cancelErr.Error()
 			} else {
-				status[id] = order.Cancelled.String()
+				// Some exchanges, such as OKX, only acknowledge the request here, so the order may still be live
+				status[id] = order.PendingCancel.String()
 			}
 		}
 	case err != nil && size == len(req):
