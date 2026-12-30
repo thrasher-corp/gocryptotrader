@@ -65,14 +65,14 @@ func (c *CurrencyPairStatistic) CalculateResults(riskFreeRate decimal.Decimal) e
 	benchmarkRates := make([]decimal.Decimal, len(c.Events))
 
 	allDataEvents := make([]data.Event, len(c.Events))
-	var previousTotal decimal.Decimal
+	var previousTotal, previousClose decimal.Decimal
 	for i := range c.Events {
 		switch total := c.Events[i].Holdings.TotalValue; {
 		case c.Asset.IsFutures():
 			// a futures holding's total counts its contracts at full price, so it can't give a return
 			returnsPerCandle[i] = c.Events[i].Holdings.ChangeInTotalValuePercent
-		case total.IsZero(), c.Events[i].ClosePrice.IsZero():
-			// the next candle with both holdings and a price includes this one's move
+		case total.IsZero(), !c.Events[i].ClosePrice.IsPositive():
+			// the next candle with both holdings and a price above zero includes this one's move
 		default:
 			if !previousTotal.IsZero() {
 				returnsPerCandle[i] = total.Sub(previousTotal).Div(previousTotal)
@@ -80,22 +80,18 @@ func (c *CurrencyPairStatistic) CalculateResults(riskFreeRate decimal.Decimal) e
 			previousTotal = total
 		}
 		allDataEvents[i] = c.Events[i].DataEvent
-		if i == 0 {
-			continue
-		}
-		if c.Events[i].SignalEvent != nil && c.Events[i].SignalEvent.GetDirection() == gctorder.MissingData {
+		if i > 0 && c.Events[i].SignalEvent != nil && c.Events[i].SignalEvent.GetDirection() == gctorder.MissingData {
 			c.ShowMissingDataWarning = true
 		}
-		if c.Events[i].ClosePrice.IsZero() || c.Events[i-1].ClosePrice.IsZero() {
-			// closing price for the current candle or previous candle is zero, use the previous
-			// benchmark rate to allow some consistency
+		if !c.Events[i].ClosePrice.IsPositive() {
+			// the next candle with a price above zero includes this one's move
 			c.ShowMissingDataWarning = true
-			benchmarkRates[i] = benchmarkRates[i-1]
 			continue
 		}
-		benchmarkRates[i] = c.Events[i].ClosePrice.Sub(
-			c.Events[i-1].ClosePrice).Div(
-			c.Events[i-1].ClosePrice)
+		if !previousClose.IsZero() {
+			benchmarkRates[i] = c.Events[i].ClosePrice.Sub(previousClose).Div(previousClose)
+		}
+		previousClose = c.Events[i].ClosePrice
 	}
 
 	// remove the first entry as its zero and impacts
@@ -122,7 +118,7 @@ func (c *CurrencyPairStatistic) CalculateResults(riskFreeRate decimal.Decimal) e
 			last.Holdings.TotalInitialValue,
 			last.Holdings.TotalValue,
 			decimal.MustFromFloat(intervalsPerYear),
-			decimal.NewFromInt(int64(len(c.Events)-1)), // both values are at a candle's close
+			elapsedIntervals(len(c.Events), first.Time, last.Time, interval),
 		)
 		if err != nil && !errors.Is(err, gctmath.ErrPowerDifferenceTooSmall) {
 			errs = gctcommon.AppendError(errs, err)

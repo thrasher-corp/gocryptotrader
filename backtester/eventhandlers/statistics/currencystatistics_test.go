@@ -1,6 +1,7 @@
 package statistics
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -126,6 +127,7 @@ func TestCalculateResults(t *testing.T) {
 	cs.Events = append(cs.Events, ev, ev2)
 	err := cs.CalculateResults(decimal.MustFromFloat(0.03))
 	assert.NoError(t, err)
+	assert.True(t, cs.ShowMissingDataWarning, "a signal that reports missing data should set the warning")
 
 	if !cs.MarketMovement.Equal(decimal.MustFromFloat(-33.15)) {
 		t.Errorf("expected -33.15 received '%v'", cs.MarketMovement)
@@ -157,8 +159,11 @@ func TestCalculateResults(t *testing.T) {
 		asset           asset.Item
 		closes          []int64
 		totals          []int64
+		days            []int      // since the first candle, if the candles are weekly rather than yearly
+		signal          order.Side // the second candle's, if it has one
 		sharpe          float64
 		geometricSharpe float64
+		information     float64
 		growth          float64
 	}{
 		{
@@ -177,7 +182,48 @@ func TestCalculateResults(t *testing.T) {
 			totals:          []int64{160, 60, 200, 100},
 			sharpe:          -0.267261,
 			geometricSharpe: -0.465073,
+			information:     0.143346,
 			growth:          -14.501203,
+		},
+		{
+			name:            "a move over two candles without a price counts once",
+			asset:           asset.Spot,
+			closes:          []int64{100, 118, 0, 0, 101, 127},
+			totals:          []int64{300, 318, 200, 200, 301, 327},
+			sharpe:          0.376339,
+			geometricSharpe: 0.352058,
+			information:     -0.428155,
+			growth:          1.738493,
+		},
+		{
+			name:            "a move over two closes below zero counts once",
+			asset:           asset.Spot,
+			closes:          []int64{100, 110, -10, -1, 121},
+			totals:          []int64{205, 225, -15, 3, 247},
+			sharpe:          0.999999,
+			geometricSharpe: 0.976706,
+			information:     -0.997844,
+			growth:          4.769718,
+		},
+		{
+			name:            "the first price above zero starts the returns and the benchmark",
+			asset:           asset.Spot,
+			closes:          []int64{-10, 110, 121, 100},
+			totals:          []int64{90, 210, 221, 200},
+			sharpe:          -0.232973,
+			geometricSharpe: -0.264410,
+			information:     0.198103,
+			growth:          30.495588,
+		},
+		{
+			name:            "a last candle without a price shows no move",
+			asset:           asset.Spot,
+			closes:          []int64{100, 110, 121, 0},
+			totals:          []int64{200, 220, 231, 231},
+			sharpe:          1.224745,
+			geometricSharpe: 1.205290,
+			information:     -0.707107,
+			growth:          4.920575,
 		},
 		{
 			name:            "a move over a candle without holdings counts once",
@@ -186,6 +232,7 @@ func TestCalculateResults(t *testing.T) {
 			totals:          []int64{100, 0, 125, 150},
 			sharpe:          1.388730,
 			geometricSharpe: 1.339794,
+			information:     0.052081,
 			growth:          14.471424,
 		},
 		{
@@ -197,15 +244,59 @@ func TestCalculateResults(t *testing.T) {
 			geometricSharpe: 2.415390,
 			growth:          17.446029,
 		},
+		{
+			name:            "a futures candle without a price keeps its stored return",
+			asset:           asset.USDTMarginedFutures,
+			closes:          []int64{100, 120, 0, -5, 162},
+			totals:          []int64{100, 120, 108, 108, 162},
+			sharpe:          2.236068,
+			geometricSharpe: 2.191141,
+			information:     0.742307,
+			growth:          12.818093,
+		},
+		{
+			name:            "growth counts a candle that a live run skips",
+			asset:           asset.Spot,
+			closes:          []int64{100, 120, 108, 162},
+			totals:          []int64{100, 120, 108, 162},
+			days:            []int{0, 7, 14, 28},
+			sharpe:          0.816497,
+			geometricSharpe: 0.712231,
+			growth:          53749.027958,
+		},
+		{
+			name:            "growth counts two candles within one week",
+			asset:           asset.Spot,
+			closes:          []int64{100, 120, 108, 162},
+			totals:          []int64{100, 120, 108, 162},
+			days:            []int{0, 7, 14, 17},
+			sharpe:          0.816497,
+			geometricSharpe: 0.712231,
+			growth:          437997.213486,
+		},
+		{
+			name:            "a signal that reports nothing missing sets no warning",
+			asset:           asset.Spot,
+			closes:          []int64{100, 120, 108, 162},
+			totals:          []int64{100, 120, 108, 162},
+			signal:          order.Buy,
+			sharpe:          0.816497,
+			geometricSharpe: 0.712231,
+			growth:          17.446029,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			cs := CurrencyPairStatistic{Asset: tc.asset, Events: make([]DataAtOffset, len(tc.closes))}
 			for i := range cs.Events {
+				date, interval := time.Date(2020+i, 1, 1, 0, 0, 0, 0, time.UTC), gctkline.OneYear
+				if tc.days != nil {
+					date, interval = time.Date(2020, 1, 1+tc.days[i], 0, 0, 0, 0, time.UTC), gctkline.OneWeek
+				}
 				base := &event.Base{
 					Exchange:     testExchange,
-					Time:         time.Date(2020+i, 1, 1, 0, 0, 0, 0, time.UTC),
-					Interval:     gctkline.OneYear,
+					Time:         date,
+					Interval:     interval,
 					CurrencyPair: p,
 					AssetType:    tc.asset,
 					Offset:       int64(i + 1),
@@ -217,6 +308,9 @@ func TestCalculateResults(t *testing.T) {
 					ClosePrice:         price,
 					ComplianceSnapshot: &compliance.Snapshot{},
 					DataEvent:          &kline.Kline{Base: base, Open: price, Close: price, Low: price, High: price},
+				}
+				if i == 1 && tc.signal != order.UnknownSide {
+					cs.Events[i].SignalEvent = &signal.Signal{Base: base, Direction: tc.signal}
 				}
 				if tc.totals[i] == 0 {
 					continue
@@ -232,6 +326,8 @@ func TestCalculateResults(t *testing.T) {
 			require.NoError(t, cs.CalculateResults(decimal.Zero), "CalculateResults must not error")
 			assert.InDelta(t, tc.sharpe, cs.ArithmeticRatios.SharpeRatio.InexactFloat64(), 1e-6, "arithmetic Sharpe ratio should be correct")
 			assert.InDelta(t, tc.geometricSharpe, cs.GeometricRatios.SharpeRatio.InexactFloat64(), 1e-6, "geometric Sharpe ratio should be correct")
+			assert.InDelta(t, tc.information, cs.ArithmeticRatios.InformationRatio.InexactFloat64(), 1e-6, "arithmetic information ratio should be correct")
+			assert.Equal(t, slices.Min(tc.closes) <= 0, cs.ShowMissingDataWarning, "only a candle without a price should set the missing data warning")
 			assert.InDelta(t, tc.growth, cs.CompoundAnnualGrowthRate.InexactFloat64(), 1e-6, "growth should run from everything held at the start, over the time between the first close and the last")
 		})
 	}

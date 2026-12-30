@@ -11,6 +11,29 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/types/decimal"
 )
 
+func TestElapsedIntervals(t *testing.T) {
+	t.Parallel()
+	first := time.Date(2023, 2, 1, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name     string
+		interval gctkline.Interval
+		candles  int
+		last     time.Time
+		want     int64
+	}{
+		{name: "no candle skipped", interval: gctkline.OneMin, candles: 3, last: first.Add(2 * time.Minute), want: 2},
+		{name: "every other candle skipped", interval: gctkline.OneMin, candles: 3, last: first.Add(4 * time.Minute), want: 4},
+		{name: "two months skipped", interval: gctkline.OneMonth, candles: 2, last: first.AddDate(0, 3, 0), want: 3},
+		{name: "three candles in one minute", interval: gctkline.OneMin, candles: 3, last: first.Add(30 * time.Second), want: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := elapsedIntervals(tc.candles, first, tc.last, tc.interval)
+			assert.Truef(t, got.Equal(decimal.NewFromInt(tc.want)), "elapsed intervals should be %d, got %s", tc.want, got)
+		})
+	}
+}
+
 func TestNewSwing(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)

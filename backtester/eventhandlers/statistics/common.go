@@ -19,6 +19,11 @@ func fSIL(str string, limit int) string {
 	return common.FitStringToLimit(str, spacer, limit, true)
 }
 
+// elapsedIntervals counts intervals for annual growth. Dates account for skipped candles in live runs, and a minimum of candles-1 covers closely spaced CSV rows.
+func elapsedIntervals(candles int, first, last time.Time, interval gctkline.Interval) decimal.Decimal {
+	return decimal.MustFromFloat(max(float64(candles-1), float64(gctkline.TotalCandlesPerInterval(first, last, interval))))
+}
+
 // newSwing returns the drawdown from a high to a low
 func newSwing(highest, lowest ValueAtTime, interval gctkline.Interval) (Swing, error) {
 	end := lowest.Time

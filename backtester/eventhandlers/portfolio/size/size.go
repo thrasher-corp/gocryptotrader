@@ -144,9 +144,9 @@ func (s *Size) calculateBuySize(price, availableFunds, feeRate, buyLimit decimal
 	if price.IsZero() {
 		return decimal.Zero, decimal.Zero, nil
 	}
-	spendable := availableFunds.Mul(decimal.NewFromInt(1).Sub(feeRate))
-	amount = spendable.Div(price)
-	if amount.Mul(price).GreaterThan(spendable) {
+	amount = availableFunds.Mul(decimal.NewFromInt(1).Sub(feeRate)).Div(price)
+	// The quotient can be rounded up, which only matters when the funds don't cover the buy and its fee
+	if cost := amount.Mul(price); cost.Add(cost.Mul(feeRate)).GreaterThan(availableFunds) {
 		amount = amount.Sub(divisionRoundingUnit)
 	}
 	if !buyLimit.IsZero() &&

@@ -119,8 +119,8 @@ func CalculateFundingStatistics(funds funding.IFundingManager, currStats map[key
 	}
 
 	var cagr decimal.Decimal
-	// every value is at a candle's close, so there is one interval fewer than there are values
-	growthIntervals := decimal.NewFromInt(int64(len(usdStats.HoldingValues) - 1))
+	values := usdStats.HoldingValues
+	growthIntervals := elapsedIntervals(len(values), values[0].Time, values[len(values)-1].Time, interval)
 	for i := range response.Items {
 		if response.Items[i].ReportItem.InitialFunds.IsZero() {
 			continue

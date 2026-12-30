@@ -878,7 +878,7 @@ func TestRemoveBuiltLongCandlesMigration(t *testing.T) {
 	require.NoError(t, seedDB(false), "seedDB must not error for SQLite")
 
 	// ConnectToDatabase has already migrated the empty database. Save the candles a version back, so that only up can remove them
-	require.NoError(t, goose.Run("down-to", dbConn.SQL, database.DBSQLite3, testhelpers.MigrationDir, "20261023000000"), "down-to must not error")
+	require.NoError(t, goose.Run("down-to", dbConn.SQL, database.DBSQLite3, testhelpers.MigrationDir, "20261228000000"), "down-to must not error")
 
 	start := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
 	// Months were 31 days until January 2023
