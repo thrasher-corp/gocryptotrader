@@ -1382,7 +1382,7 @@ func TestGetHistoricCandlesExtended(t *testing.T) {
 				assert.NoError(t, err, "from should parse")
 				to, err := strconv.ParseInt(r.URL.Query().Get("to"), 10, 64)
 				assert.NoError(t, err, "to should parse")
-				assert.Equalf(t, int64(59), to%60, "exclusive range ends should become inclusive seconds")
+				assert.Equal(t, int64(59), to%60, "exclusive range ends should become inclusive seconds")
 				assert.Less(t, to-from, int64(2000*60), "inclusive requests should stay within the candle limit")
 				candles := make([]map[string]any, 0, 2000)
 				for at := from; at <= to; at += 60 {
