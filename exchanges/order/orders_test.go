@@ -510,25 +510,6 @@ func TestFilterOrdersByType(t *testing.T) {
 	assert.Len(t, orders, 1, "Orders should be filtered correctly")
 }
 
-var filterOrdersByTypeBenchmark = &[]Detail{
-	{Type: Limit},
-	{Type: Limit},
-	{Type: Limit},
-	{Type: Limit},
-	{Type: Limit},
-	{Type: Limit},
-	{Type: Limit},
-	{Type: Limit},
-	{Type: Limit},
-	{Type: Limit},
-}
-
-func BenchmarkFilterOrdersByType(b *testing.B) {
-	for b.Loop() {
-		FilterOrdersByType(filterOrdersByTypeBenchmark, Limit)
-	}
-}
-
 func TestFilterOrdersBySide(t *testing.T) {
 	t.Parallel()
 
@@ -550,25 +531,6 @@ func TestFilterOrdersBySide(t *testing.T) {
 
 	FilterOrdersBySide(&orders, Sell)
 	assert.Len(t, orders, 1, "Orders should be filtered correctly")
-}
-
-var filterOrdersBySideBenchmark = &[]Detail{
-	{Side: Ask},
-	{Side: Ask},
-	{Side: Ask},
-	{Side: Ask},
-	{Side: Ask},
-	{Side: Ask},
-	{Side: Ask},
-	{Side: Ask},
-	{Side: Ask},
-	{Side: Ask},
-}
-
-func BenchmarkFilterOrdersBySide(b *testing.B) {
-	for b.Loop() {
-		FilterOrdersBySide(filterOrdersBySideBenchmark, Ask)
-	}
 }
 
 func TestFilterOrdersByTimeRange(t *testing.T) {
@@ -612,26 +574,6 @@ func TestFilterOrdersByTimeRange(t *testing.T) {
 
 	err = FilterOrdersByTimeRange(&orders, time.Unix(300, 0), time.Unix(50, 0))
 	require.ErrorIs(t, err, common.ErrStartAfterEnd)
-}
-
-var filterOrdersByTimeRangeBenchmark = &[]Detail{
-	{Date: time.Unix(100, 0)},
-	{Date: time.Unix(100, 0)},
-	{Date: time.Unix(100, 0)},
-	{Date: time.Unix(100, 0)},
-	{Date: time.Unix(100, 0)},
-	{Date: time.Unix(100, 0)},
-	{Date: time.Unix(100, 0)},
-	{Date: time.Unix(100, 0)},
-	{Date: time.Unix(100, 0)},
-	{Date: time.Unix(100, 0)},
-}
-
-func BenchmarkFilterOrdersByTimeRange(b *testing.B) {
-	for b.Loop() {
-		err := FilterOrdersByTimeRange(filterOrdersByTimeRangeBenchmark, time.Unix(50, 0), time.Unix(150, 0))
-		require.NoError(b, err)
-	}
 }
 
 func TestFilterOrdersByPairs(t *testing.T) {
@@ -680,26 +622,6 @@ func TestFilterOrdersByPairs(t *testing.T) {
 	currencies = append(currencies, currency.EMPTYPAIR)
 	FilterOrdersByPairs(&orders, currencies)
 	assert.Len(t, orders, 2, "Orders should be filtered correctly")
-}
-
-var filterOrdersByPairsBenchmark = &[]Detail{
-	{Pair: currency.NewBTCUSD()},
-	{Pair: currency.NewBTCUSD()},
-	{Pair: currency.NewBTCUSD()},
-	{Pair: currency.NewBTCUSD()},
-	{Pair: currency.NewBTCUSD()},
-	{Pair: currency.NewBTCUSD()},
-	{Pair: currency.NewBTCUSD()},
-	{Pair: currency.NewBTCUSD()},
-	{Pair: currency.NewBTCUSD()},
-	{Pair: currency.NewBTCUSD()},
-}
-
-func BenchmarkFilterOrdersByPairs(b *testing.B) {
-	pairs := []currency.Pair{currency.NewBTCUSD()}
-	for b.Loop() {
-		FilterOrdersByPairs(filterOrdersByPairsBenchmark, pairs)
-	}
 }
 
 func TestSortOrdersByPrice(t *testing.T) {
@@ -853,14 +775,6 @@ func TestStringToOrderSide(t *testing.T) {
 	}
 }
 
-var sideBenchmark Side
-
-func BenchmarkStringToOrderSide(b *testing.B) {
-	for b.Loop() {
-		sideBenchmark, _ = StringToOrderSide("any")
-	}
-}
-
 func TestStringToOrderType(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -929,14 +843,6 @@ func TestStringToOrderType(t *testing.T) {
 	}
 }
 
-var typeBenchmark Type
-
-func BenchmarkStringToOrderType(b *testing.B) {
-	for b.Loop() {
-		typeBenchmark, _ = StringToOrderType("trigger")
-	}
-}
-
 var stringsToOrderStatus = []struct {
 	in  string
 	out Status
@@ -1000,14 +906,6 @@ func TestStringToOrderStatus(t *testing.T) {
 			require.ErrorIs(t, err, testData.err)
 			assert.Equal(t, testData.out, out)
 		})
-	}
-}
-
-var statusBenchmark Status
-
-func BenchmarkStringToOrderStatus(b *testing.B) {
-	for b.Loop() {
-		statusBenchmark, _ = StringToOrderStatus("market_unavailable")
 	}
 }
 
@@ -1630,16 +1528,6 @@ func TestDetail_IsActive(t *testing.T) {
 	}
 }
 
-var activeBenchmark = Detail{Status: Pending, Amount: 1}
-
-func BenchmarkIsActive(b *testing.B) {
-	for b.Loop() {
-		if !activeBenchmark.IsActive() {
-			b.Fatal("expected true")
-		}
-	}
-}
-
 // TestDetail_IsInactive tests the integration of Status.IsInactive with amount checks
 // See also TestStatus_IsInactive
 func TestDetail_IsInactive(t *testing.T) {
@@ -1675,14 +1563,6 @@ func TestStatus_IsInactive(t *testing.T) {
 		PartiallyCancelled, Filled, Cancelled, InsufficientBalance, MarketUnavailable, Rejected, Expired, AnyStatus, Closed, Cancelling, Liquidated,
 	} {
 		assert.Truef(t, s.IsInactive(), "%s should be inactive", s)
-	}
-}
-
-var inactiveBenchmark = Detail{Status: Closed, Amount: 1}
-
-func BenchmarkIsInactive(b *testing.B) {
-	for b.Loop() {
-		require.True(b, inactiveBenchmark.IsInactive())
 	}
 }
 

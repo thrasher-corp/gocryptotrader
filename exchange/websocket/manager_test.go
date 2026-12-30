@@ -7444,7 +7444,7 @@ func TestManager(t *testing.T) {
 	t.Cleanup(func() { cleanupManagerMonitors(t, ws) })
 
 	err := ws.SetProxyAddress(t.Context(), "garbagio")
-	assert.ErrorContains(t, err, "invalid URI for request", "SetProxyAddress should error correctly")
+	assert.ErrorIs(t, err, errInvalidProxyAddress, "SetProxyAddress should error correctly")
 
 	ws.setEnabled(true)
 	defaultSetup := newDefaultSetup()
@@ -7541,33 +7541,347 @@ func TestManager(t *testing.T) {
 	require.NoError(t, err)
 }
 
-func TestSetProxyAddress(t *testing.T) {
+func TestGetProxyAddress(t *testing.T) {
 	t.Parallel()
+	const proxy = "http://127.0.0.1:1337"
+	m := NewManager()
+	assert.Empty(t, m.GetProxyAddress(), "GetProxyAddress should return no address before one is set")
+	var reader sync.WaitGroup
+	reader.Go(func() { m.GetProxyAddress() }) // Read during the change, for the race detector to check
+	require.NoError(t, m.SetProxyAddress(t.Context(), proxy), "SetProxyAddress must not error")
+	reader.Wait()
+	assert.Equal(t, proxy, m.GetProxyAddress(), "GetProxyAddress should return the address set")
+}
+
+// TestSetCanUseAuthenticatedEndpoints logic test
+func TestSetCanUseAuthenticatedEndpoints(t *testing.T) {
+	t.Parallel()
+	ws := NewManager()
+	assert.False(t, ws.CanUseAuthenticatedEndpoints(), "CanUseAuthenticatedEndpoints should return false")
+	ws.SetCanUseAuthenticatedEndpoints(true)
+	assert.True(t, ws.CanUseAuthenticatedEndpoints(), "CanUseAuthenticatedEndpoints should return true")
+}
+
+// TestDial logic test
+func TestDial(t *testing.T) {
+	t.Parallel()
+
+	t.Run("invalid proxy address", func(t *testing.T) {
+		t.Parallel()
+		wc := connection{ExchangeName: "test", ProxyURL: "http://user:pass/word@localhost:1337"}
+		err := wc.Dial(t.Context(), new(gws.Dialer), http.Header{}, nil)
+		require.ErrorIs(t, err, errInvalidProxyAddress, "Dial must refuse an invalid proxy address")
+		assert.ErrorIs(t, err, common.ErrInvalidURL, "the error should wrap ErrInvalidURL")
+		assert.EqualError(t, err, "test websocket connection: "+errInvalidProxyAddress.Error(), "the error should say what an address needs")
+	})
+
+	mock, dialer := mockws.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { mockws.WsMockUpgrader(t, w, r, mockws.EchoHandler) }))
+
+	testCases := []struct {
+		name string
+		testStruct
+	}{
+		{
+			name: "connection with a rate limit",
+			WC: connection{
+				ExchangeName:     "test1",
+				Verbose:          true,
+				URL:              "ws" + mock.URL[len("http"):] + "/ws",
+				RateLimit:        request.NewWeightedRateLimitByDuration(10 * time.Millisecond),
+				ResponseMaxLimit: 7000000000,
+			},
+		},
+		{
+			name:  "no URL",
+			Error: errors.New(" Error: malformed ws or wss URL"),
+			WC: connection{
+				ExchangeName:     "test2",
+				Verbose:          true,
+				URL:              "",
+				ResponseMaxLimit: 7000000000,
+			},
+		},
+		{
+			name: "connection through a proxy",
+			WC: connection{
+				ExchangeName:     "test3",
+				Verbose:          true,
+				URL:              "ws" + mock.URL[len("http"):] + "/ws",
+				ProxyURL:         proxyURL,
+				ResponseMaxLimit: 7000000000,
+			},
+		},
+	}
+	for i := range testCases {
+		// Not parallel: the mock server rejects parallel connections
+		t.Run(testCases[i].name, func(t *testing.T) {
+			tc := &testCases[i]
+			if tc.WC.ProxyURL != "" && !useProxyTests {
+				t.Skip("Proxy testing not enabled, skipping")
+			}
+			err := tc.WC.Dial(t.Context(), dialer, http.Header{}, nil)
+			if tc.Error != nil {
+				require.ErrorContains(t, err, tc.Error.Error(), "Dial must return the expected error")
+				return
+			}
+			require.NoError(t, err, "Dial must not error")
+			shutdownOnCleanup(t, &tc.WC)
+		})
+	}
+
+	t.Run("sends the query and headers given", func(t *testing.T) {
+		t.Parallel()
+		requests := make(chan *http.Request, 1)
+		server, dialer := mockws.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			requests <- r
+			mockws.WsMockUpgrader(t, w, r, mockws.EchoHandler)
+		}))
+		conn := &connection{URL: "ws" + server.URL[len("http"):] + "/ws"}
+		require.NoError(t, conn.Dial(t.Context(), dialer, http.Header{"Caller": {"dial"}}, url.Values{"key": {"value"}}), "Dial must not error")
+		shutdownOnCleanup(t, conn)
+		require.Len(t, requests, 1, "Dial must send one request")
+		r := <-requests
+		assert.Equal(t, "/ws?key=value", r.URL.RequestURI(), "Dial should send the query given")
+		assert.Equal(t, []string{"dial"}, r.Header["Caller"], "Dial should send the headers given")
+	})
+
+	t.Run("a dialer without a dial function uses the network", func(t *testing.T) {
+		t.Parallel()
+		server := httptest.NewServer(mockws.CurryWsMockUpgrader(t, mockws.EchoHandler))
+		t.Cleanup(server.Close)
+		conn := &connection{URL: "ws" + server.URL[len("http"):]}
+		require.NoError(t, conn.Dial(t.Context(), new(gws.Dialer), nil, nil), "Dial must not error")
+		assert.True(t, conn.IsConnected(), "the connection should be up")
+		require.NoError(t, conn.Shutdown(), "Shutdown must not error")
+	})
+
+	t.Run("a dialer's NetDialContext is given the context, and preferred to its NetDial", func(t *testing.T) {
+		t.Parallel()
+		wsURL, dialer, _ := newConnectionCountingServer(t)
+		ctx, inherits := callerContext(t)
+		dial := dialer.NetDialContext
+		dialer.NetDialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			assert.True(t, inherits(ctx), "the network connection should be dialled under the caller's context")
+			return dial(ctx, network, addr)
+		}
+		dialer.NetDial = func(string, string) (net.Conn, error) { return nil, errDastardlyReason }
+		conn := &connection{URL: wsURL}
+		require.NoError(t, conn.Dial(ctx, dialer, nil, nil), "Dial must not error")
+		require.NoError(t, conn.Shutdown(), "Shutdown must not error")
+	})
+
+	for _, cancelled := range []bool{false, true} {
+		t.Run("a refused network connection, its context cancelled "+strconv.FormatBool(cancelled), func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				conn := &connection{URL: "ws://server.invalid"}
+				err := conn.Dial(ctx, &gws.Dialer{NetDialContext: func(context.Context, string, string) (net.Conn, error) {
+					if cancelled {
+						cancel()
+					}
+					return nil, errDastardlyReason
+				}}, nil, nil)
+				require.ErrorIs(t, err, errDastardlyReason, "Dial must return why the network connection was refused")
+				assert.False(t, conn.IsConnected(), "the connection should be down")
+				synctest.Wait() // Anything left running would close a connection that was never made
+			})
+		})
+	}
+
+	unanswered := http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
+	for _, tc := range []struct {
+		name     string
+		proxyURL string
+		// netDial has the dialer set NetDial, which takes no context, in place of NetDialContext
+		netDial bool
+		// netDialTLS has the dialer set NetDialTLSContext, which makes the TLS handshake itself, in place of NetDialContext
+		netDialTLS bool
+	}{
+		{name: "server"},
+		{name: "server dialled without a context", netDial: true},
+		{name: "server whose TLS handshake the dialer made", netDialTLS: true},
+		{name: "proxy", proxyURL: "http://proxy.invalid"},
+	} {
+		t.Run("a cancelled context ends the wait for the answer of a "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				server, dialer := mockws.NewTestServer(t, unanswered)
+				dial, scheme := dialer.NetDialContext, "ws"
+				if tc.netDial {
+					dialer = &gws.Dialer{NetDial: func(network, addr string) (net.Conn, error) { return dial(t.Context(), network, addr) }}
+				}
+				if tc.netDialTLS {
+					dialer, scheme = &gws.Dialer{NetDialTLSContext: dial}, "wss"
+				}
+				conn := &connection{URL: scheme + server.URL[len("http"):], ProxyURL: tc.proxyURL}
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				result := make(chan error, 1)
+				go func() { result <- conn.Dial(ctx, dialer, nil, nil) }()
+				synctest.Wait()
+				require.Empty(t, result, "Dial must be waiting for the answer")
+				started := time.Now()
+				cancel()
+				require.ErrorIs(t, <-result, context.Canceled, "Dial must return that its context was cancelled")
+				assert.Zero(t, time.Since(started), "Dial should return as soon as its context is cancelled")
+				assert.False(t, conn.IsConnected(), "the connection should be down")
+			})
+		})
+	}
+
+	t.Run("a context's deadline ends the wait for an answer", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			server, dialer := mockws.NewTestServer(t, unanswered)
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			started := time.Now()
+			err := (&connection{URL: "ws" + server.URL[len("http"):]}).Dial(ctx, dialer, nil, nil)
+			assert.Equal(t, time.Second, time.Since(started), "Dial should return at its context's deadline")
+			var netErr net.Error
+			require.ErrorAs(t, err, &netErr, "Dial must return a timeout")
+			assert.True(t, netErr.Timeout(), "Dial should return a timeout")
+		})
+	})
+
+	t.Run("a context cancelled as the server answers leaves no connection", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			wsURL, dialer, open := newConnectionCountingServer(t)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			dial := dialer.NetDialContext
+			dialer.NetDialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+				netConn, err := dial(ctx, network, addr)
+				return &readHookConn{Conn: netConn, read: cancel}, err
+			}
+			conn := &connection{URL: wsURL}
+			require.ErrorIs(t, conn.Dial(ctx, dialer, nil, nil), context.Canceled, "Dial must return that its context was cancelled")
+			assert.False(t, conn.IsConnected(), "the connection should be down")
+			synctest.Wait()
+			assert.Zero(t, open.Load(), "the network connection should be closed")
+		})
+	})
+
+	t.Run("a context cancelled after the dial leaves the connection up", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			wsURL, dialer, _ := newConnectionCountingServer(t)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			conn := &connection{URL: wsURL}
+			require.NoError(t, conn.Dial(ctx, dialer, nil, nil), "Dial must not error")
+			cancel()
+			synctest.Wait()
+			assert.True(t, conn.IsConnected(), "the connection should stay up")
+			require.NoError(t, conn.SendRawMessage(t.Context(), request.Unset, gws.TextMessage, []byte("echo")), "SendRawMessage must not error")
+			assert.Equal(t, "echo", string(conn.ReadMessage().Raw), "the connection should be read")
+			require.NoError(t, conn.Shutdown(), "Shutdown must not error")
+		})
+	})
+}
+
+// readHookConn calls read each time the connection it wraps has been read
+type readHookConn struct {
+	net.Conn
+	read func()
+}
+
+func (c *readHookConn) Read(b []byte) (int, error) {
+	n, err := c.Conn.Read(b)
+	c.read()
+	return n, err
+}
+
+func TestSetProxyAddress(t *testing.T) { //nolint:tparallel // the cases that capture the log run one at a time
+	// Not parallel: the log hook and log config are process-wide; cleanup removes the hook and disables logging.
+	conns := []*connection{{}, {}, {}}
+	ws := NewManager()
+	ws.exchangeName, ws.Conn, ws.AuthConn = "proxied", conns[0], conns[1]
+	ws.connectionManager = []*websocket{{connections: []Connection{conns[2]}}}
+	const (
+		set     = "proxied websocket: setting websocket proxy: http://localhost:1337"
+		same    = "proxied websocket: cannot set proxy address to the same address 'http://localhost:1337'"
+		invalid = "proxied websocket: cannot set proxy address: it must be a URL with a scheme and host; special characters such as /, ? and # in its user and password must be escaped, and so must any @ after its host"
+	)
+	var inUse string
+	for _, tc := range []struct {
+		address string
+		logged  string // empty for an address that must be refused
+	}{
+		{address: "", logged: "proxied websocket: removing websocket proxy"},
+		{address: "http://user:pass/word@localhost:1337"},
+		{address: "http://user:password@localhost:1337", logged: set},
+		{address: "http://user:pass@word@localhost:1337", logged: set},
+		{address: "http://localhost:1337/", logged: set},
+		{address: "http://localhost:1337#fragment", logged: set},
+		{address: "http://user:pass%2Fword@localhost:1337/a%40b?c=%40#d%40e", logged: set},
+		{address: ":invalid"},
+		{address: "localhost"},
+		{address: "localhost:1337"},
+		{address: "//localhost:1337"},
+		{address: "http://localhost:1337 "},
+		{address: "http://user:pass%word@localhost:1337"},
+		{address: "http://user:pass/word@localhost:1337"},
+		{address: "http://user:1234/word@localhost:1337"},
+		{address: "http://user:1234?word@localhost:1337"},
+		{address: "http://user:1234#word@localhost:1337"},
+		{address: "http://user:password@localhost:1337/a@b"},
+		{address: "", logged: "proxied websocket: removing websocket proxy"},
+	} {
+		t.Run(fmt.Sprintf("address %q", tc.address), func(t *testing.T) {
+			logged := logtest.Capture(t)
+			var lines []logtest.Line
+			err := ws.SetProxyAddress(t.Context(), tc.address)
+			if tc.logged == "" {
+				require.ErrorIs(t, err, errInvalidProxyAddress, "SetProxyAddress must refuse an invalid URL")
+				assert.ErrorIs(t, err, common.ErrInvalidURL, "the error should wrap ErrInvalidURL")
+				assert.EqualError(t, err, invalid, "the error should say what an address needs")
+			} else {
+				require.NoError(t, err, "SetProxyAddress must accept the address")
+				lines = []logtest.Line{{Header: "[DEBUG]", SubLogger: "EXCHANGE", Message: tc.logged}}
+				inUse = tc.address
+			}
+			if inUse != "" {
+				err = ws.SetProxyAddress(t.Context(), inUse)
+				require.ErrorIs(t, err, errSameProxyAddress, "SetProxyAddress must refuse the address in use")
+				assert.EqualError(t, err, same, "the error should name the proxy's origin")
+			}
+			assert.Equal(t, lines, logged(), "only an accepted address should be logged, by its origin")
+			assert.Equal(t, inUse, ws.GetProxyAddress(), "the manager should keep the whole address in use")
+			for _, conn := range conns {
+				assert.Equal(t, inUse, conn.ProxyURL, "each connection should use the whole address")
+			}
+		})
+	}
+
+	t.Run("removal from a connected manager", func(t *testing.T) {
+		ws := NewManager()
+		ws.proxyAddr = "http://localhost:1337"
+		ws.setEnabled(true)
+		ws.setState(connectedState)
+		assert.ErrorIs(t, ws.SetProxyAddress(t.Context(), ""), errNoConnectFunc, "SetProxyAddress should shut down and try to reconnect, which fails without a connector")
+	})
+
 	const proxy = "http://127.0.0.1:1337"
 
 	for _, tc := range []struct {
 		name    string
 		address string
-		check   func(*testing.T, error)
+		err     error
 	}{
-		{name: "invalid address", address: "garbagio", check: func(t *testing.T, err error) {
-			t.Helper()
-			var urlErr *url.Error
-			require.ErrorAs(t, err, &urlErr, "SetProxyAddress must return why the address is invalid")
-			assert.Equal(t, "garbagio", urlErr.URL, "SetProxyAddress should name the invalid address")
-		}},
-		{name: "address already set", address: proxy, check: func(t *testing.T, err error) {
-			t.Helper()
-			assert.ErrorIs(t, err, errSameProxyAddress, "SetProxyAddress should refuse the address already set")
-		}},
+		{name: "an invalid address", address: "garbagio", err: errInvalidProxyAddress},
+		{name: "the address already set", address: proxy, err: errSameProxyAddress},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run("connected websocket given "+tc.name, func(t *testing.T) {
 			t.Parallel()
 			m := NewManager()
 			conn := &connection{ProxyURL: proxy}
 			m.proxyAddr, m.Conn = proxy, conn
 			m.setState(connectedState)
-			tc.check(t, m.SetProxyAddress(t.Context(), tc.address))
+			assert.ErrorIs(t, m.SetProxyAddress(t.Context(), tc.address), tc.err, "SetProxyAddress should refuse the address")
 			assert.Equal(t, proxy, m.GetProxyAddress(), "the websocket's proxy should be left alone")
 			assert.Equal(t, proxy, conn.ProxyURL, "the connection's proxy should be left alone")
 			assert.True(t, m.IsConnected(), "the websocket should not reconnect")
@@ -7751,259 +8065,6 @@ func TestSetProxyAddress(t *testing.T) {
 			assert.True(t, requireManagedConnection(t, m, "optional").IsConnected(), "the optional connection should be made again")
 		})
 	})
-}
-
-func TestGetProxyAddress(t *testing.T) {
-	t.Parallel()
-	const proxy = "http://127.0.0.1:1337"
-	m := NewManager()
-	assert.Empty(t, m.GetProxyAddress(), "GetProxyAddress should return no address before one is set")
-	var reader sync.WaitGroup
-	reader.Go(func() { m.GetProxyAddress() }) // Read during the change, for the race detector to check
-	require.NoError(t, m.SetProxyAddress(t.Context(), proxy), "SetProxyAddress must not error")
-	reader.Wait()
-	assert.Equal(t, proxy, m.GetProxyAddress(), "GetProxyAddress should return the address set")
-}
-
-// TestSetCanUseAuthenticatedEndpoints logic test
-func TestSetCanUseAuthenticatedEndpoints(t *testing.T) {
-	t.Parallel()
-	ws := NewManager()
-	assert.False(t, ws.CanUseAuthenticatedEndpoints(), "CanUseAuthenticatedEndpoints should return false")
-	ws.SetCanUseAuthenticatedEndpoints(true)
-	assert.True(t, ws.CanUseAuthenticatedEndpoints(), "CanUseAuthenticatedEndpoints should return true")
-}
-
-// TestDial logic test
-func TestDial(t *testing.T) {
-	t.Parallel()
-
-	mock, dialer := mockws.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { mockws.WsMockUpgrader(t, w, r, mockws.EchoHandler) }))
-
-	testCases := []struct {
-		name string
-		testStruct
-	}{
-		{
-			name: "connection with a rate limit",
-			WC: connection{
-				ExchangeName:     "test1",
-				Verbose:          true,
-				URL:              "ws" + mock.URL[len("http"):] + "/ws",
-				RateLimit:        request.NewWeightedRateLimitByDuration(10 * time.Millisecond),
-				ResponseMaxLimit: 7000000000,
-			},
-		},
-		{
-			name:  "no URL",
-			Error: errors.New(" Error: malformed ws or wss URL"),
-			WC: connection{
-				ExchangeName:     "test2",
-				Verbose:          true,
-				URL:              "",
-				ResponseMaxLimit: 7000000000,
-			},
-		},
-		{
-			name: "connection through a proxy",
-			WC: connection{
-				ExchangeName:     "test3",
-				Verbose:          true,
-				URL:              "ws" + mock.URL[len("http"):] + "/ws",
-				ProxyURL:         proxyURL,
-				ResponseMaxLimit: 7000000000,
-			},
-		},
-	}
-	for i := range testCases {
-		// Not parallel: the mock server rejects parallel connections
-		t.Run(testCases[i].name, func(t *testing.T) {
-			tc := &testCases[i]
-			if tc.WC.ProxyURL != "" && !useProxyTests {
-				t.Skip("Proxy testing not enabled, skipping")
-			}
-			err := tc.WC.Dial(t.Context(), dialer, http.Header{}, nil)
-			if tc.Error != nil {
-				require.ErrorContains(t, err, tc.Error.Error(), "Dial must return the expected error")
-				return
-			}
-			require.NoError(t, err, "Dial must not error")
-			shutdownOnCleanup(t, &tc.WC)
-		})
-	}
-
-	t.Run("sends the query and headers given", func(t *testing.T) {
-		t.Parallel()
-		requests := make(chan *http.Request, 1)
-		server, dialer := mockws.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			requests <- r
-			mockws.WsMockUpgrader(t, w, r, mockws.EchoHandler)
-		}))
-		conn := &connection{URL: "ws" + server.URL[len("http"):] + "/ws"}
-		require.NoError(t, conn.Dial(t.Context(), dialer, http.Header{"Caller": {"dial"}}, url.Values{"key": {"value"}}), "Dial must not error")
-		shutdownOnCleanup(t, conn)
-		require.Len(t, requests, 1, "Dial must send one request")
-		r := <-requests
-		assert.Equal(t, "/ws?key=value", r.URL.RequestURI(), "Dial should send the query given")
-		assert.Equal(t, []string{"dial"}, r.Header["Caller"], "Dial should send the headers given")
-	})
-
-	t.Run("a proxy that is not a URL", func(t *testing.T) {
-		t.Parallel()
-		var parseErr *url.Error
-		err := (&connection{URL: "ws://localhost", ProxyURL: "http://proxy:port"}).Dial(t.Context(), new(gws.Dialer), nil, nil)
-		require.ErrorAs(t, err, &parseErr, "Dial must return why the proxy cannot be used")
-		assert.Equal(t, "http://proxy:port", parseErr.URL, "Dial should name the proxy")
-	})
-
-	t.Run("a dialer without a dial function uses the network", func(t *testing.T) {
-		t.Parallel()
-		server := httptest.NewServer(mockws.CurryWsMockUpgrader(t, mockws.EchoHandler))
-		t.Cleanup(server.Close)
-		conn := &connection{URL: "ws" + server.URL[len("http"):]}
-		require.NoError(t, conn.Dial(t.Context(), new(gws.Dialer), nil, nil), "Dial must not error")
-		assert.True(t, conn.IsConnected(), "the connection should be up")
-		require.NoError(t, conn.Shutdown(), "Shutdown must not error")
-	})
-
-	t.Run("a dialer's NetDialContext is given the context, and preferred to its NetDial", func(t *testing.T) {
-		t.Parallel()
-		wsURL, dialer, _ := newConnectionCountingServer(t)
-		ctx, inherits := callerContext(t)
-		dial := dialer.NetDialContext
-		dialer.NetDialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-			assert.True(t, inherits(ctx), "the network connection should be dialled under the caller's context")
-			return dial(ctx, network, addr)
-		}
-		dialer.NetDial = func(string, string) (net.Conn, error) { return nil, errDastardlyReason }
-		conn := &connection{URL: wsURL}
-		require.NoError(t, conn.Dial(ctx, dialer, nil, nil), "Dial must not error")
-		require.NoError(t, conn.Shutdown(), "Shutdown must not error")
-	})
-
-	for _, cancelled := range []bool{false, true} {
-		t.Run("a refused network connection, its context cancelled "+strconv.FormatBool(cancelled), func(t *testing.T) {
-			t.Parallel()
-			synctest.Test(t, func(t *testing.T) {
-				ctx, cancel := context.WithCancel(t.Context())
-				defer cancel()
-				conn := &connection{URL: "ws://server.invalid"}
-				err := conn.Dial(ctx, &gws.Dialer{NetDialContext: func(context.Context, string, string) (net.Conn, error) {
-					if cancelled {
-						cancel()
-					}
-					return nil, errDastardlyReason
-				}}, nil, nil)
-				require.ErrorIs(t, err, errDastardlyReason, "Dial must return why the network connection was refused")
-				assert.False(t, conn.IsConnected(), "the connection should be down")
-				synctest.Wait() // Anything left running would close a connection that was never made
-			})
-		})
-	}
-
-	unanswered := http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
-	for _, tc := range []struct {
-		name     string
-		proxyURL string
-		// netDial has the dialer set NetDial, which takes no context, in place of NetDialContext
-		netDial bool
-		// netDialTLS has the dialer set NetDialTLSContext, which makes the TLS handshake itself, in place of NetDialContext
-		netDialTLS bool
-	}{
-		{name: "server"},
-		{name: "server dialled without a context", netDial: true},
-		{name: "server whose TLS handshake the dialer made", netDialTLS: true},
-		{name: "proxy", proxyURL: "http://proxy.invalid"},
-	} {
-		t.Run("a cancelled context ends the wait for the answer of a "+tc.name, func(t *testing.T) {
-			t.Parallel()
-			synctest.Test(t, func(t *testing.T) {
-				server, dialer := mockws.NewTestServer(t, unanswered)
-				dial, scheme := dialer.NetDialContext, "ws"
-				if tc.netDial {
-					dialer = &gws.Dialer{NetDial: func(network, addr string) (net.Conn, error) { return dial(t.Context(), network, addr) }}
-				}
-				if tc.netDialTLS {
-					dialer, scheme = &gws.Dialer{NetDialTLSContext: dial}, "wss"
-				}
-				conn := &connection{URL: scheme + server.URL[len("http"):], ProxyURL: tc.proxyURL}
-				ctx, cancel := context.WithCancel(t.Context())
-				defer cancel()
-				result := make(chan error, 1)
-				go func() { result <- conn.Dial(ctx, dialer, nil, nil) }()
-				synctest.Wait()
-				require.Empty(t, result, "Dial must be waiting for the answer")
-				started := time.Now()
-				cancel()
-				require.ErrorIs(t, <-result, context.Canceled, "Dial must return that its context was cancelled")
-				assert.Zero(t, time.Since(started), "Dial should return as soon as its context is cancelled")
-				assert.False(t, conn.IsConnected(), "the connection should be down")
-			})
-		})
-	}
-
-	t.Run("a context's deadline ends the wait for an answer", func(t *testing.T) {
-		t.Parallel()
-		synctest.Test(t, func(t *testing.T) {
-			server, dialer := mockws.NewTestServer(t, unanswered)
-			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
-			defer cancel()
-			started := time.Now()
-			err := (&connection{URL: "ws" + server.URL[len("http"):]}).Dial(ctx, dialer, nil, nil)
-			assert.Equal(t, time.Second, time.Since(started), "Dial should return at its context's deadline")
-			var netErr net.Error
-			require.ErrorAs(t, err, &netErr, "Dial must return a timeout")
-			assert.True(t, netErr.Timeout(), "Dial should return a timeout")
-		})
-	})
-
-	t.Run("a context cancelled as the server answers leaves no connection", func(t *testing.T) {
-		t.Parallel()
-		synctest.Test(t, func(t *testing.T) {
-			wsURL, dialer, open := newConnectionCountingServer(t)
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			dial := dialer.NetDialContext
-			dialer.NetDialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-				netConn, err := dial(ctx, network, addr)
-				return &readHookConn{Conn: netConn, read: cancel}, err
-			}
-			conn := &connection{URL: wsURL}
-			require.ErrorIs(t, conn.Dial(ctx, dialer, nil, nil), context.Canceled, "Dial must return that its context was cancelled")
-			assert.False(t, conn.IsConnected(), "the connection should be down")
-			synctest.Wait()
-			assert.Zero(t, open.Load(), "the network connection should be closed")
-		})
-	})
-
-	t.Run("a context cancelled after the dial leaves the connection up", func(t *testing.T) {
-		t.Parallel()
-		synctest.Test(t, func(t *testing.T) {
-			wsURL, dialer, _ := newConnectionCountingServer(t)
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			conn := &connection{URL: wsURL}
-			require.NoError(t, conn.Dial(ctx, dialer, nil, nil), "Dial must not error")
-			cancel()
-			synctest.Wait()
-			assert.True(t, conn.IsConnected(), "the connection should stay up")
-			require.NoError(t, conn.SendRawMessage(t.Context(), request.Unset, gws.TextMessage, []byte("echo")), "SendRawMessage must not error")
-			assert.Equal(t, "echo", string(conn.ReadMessage().Raw), "the connection should be read")
-			require.NoError(t, conn.Shutdown(), "Shutdown must not error")
-		})
-	})
-}
-
-// readHookConn calls read each time the connection it wraps has been read
-type readHookConn struct {
-	net.Conn
-	read func()
-}
-
-func (c *readHookConn) Read(b []byte) (int, error) {
-	n, err := c.Conn.Read(b)
-	c.read()
-	return n, err
 }
 
 // TestSendMessage logic test

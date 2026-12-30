@@ -1,8 +1,14 @@
 package main
 
 import (
+	"context"
+	"encoding/pem"
 	"io"
+	"io/fs"
+	"net/http/httptest"
 	"os"
+	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -10,60 +16,100 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/backtester/btrpc"
 	"github.com/thrasher-corp/gocryptotrader/common"
+	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/urfave/cli/v2"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
+var (
+	testTask    = &btrpc.TaskSummary{Id: "task-1", StrategyName: "dollarcostaverage"}
+	errRejected = status.Error(codes.InvalidArgument, "rejected by the server")
+)
+
+func TestMain(m *testing.M) {
+	// On a machine set to UTC, as CI is, a date read in UTC is the same as one read in local time. The date flags already
+	// hold time.Local, so change the zone it points to.
+	*time.Local = *time.FixedZone("AEDT", 11*60*60)
+	os.Exit(m.Run())
+}
+
+// testCommand checks that command sends want to a fake server and prints reply, the server's answer. It also checks that
+// command returns an error if it can't print reply, the server rejects want or the server's certificate is missing.
+func testCommand(t *testing.T, command *cli.Command, want, reply proto.Message, flags ...string) {
+	t.Helper()
+	var reject atomic.Bool
+	rpc := grpc.NewServer(grpc.UnaryInterceptor(func(_ context.Context, request any, _ *grpc.UnaryServerInfo, _ grpc.UnaryHandler) (any, error) {
+		got, ok := request.(proto.Message)
+		assert.Truef(t, ok && proto.Equal(want, got), "command should send %v, not %v", want, request)
+		if reject.Load() {
+			return nil, errRejected
+		}
+		return reply, nil
+	}))
+	btrpc.RegisterBacktesterServiceServer(rpc, btrpc.UnimplementedBacktesterServiceServer{})
+	server := httptest.NewUnstartedServer(rpc)
+	server.EnableHTTP2 = true
+	server.StartTLS()
+	defer server.Close()
+	certFile := filepath.Join(t.TempDir(), "cert.pem")
+	require.NoError(t, os.WriteFile(certFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0o600), "WriteFile must not error")
+	output, err := os.Create(filepath.Join(t.TempDir(), "stdout"))
+	require.NoError(t, err, "Create must not error")
+
+	// Commands read package-level settings and print to os.Stdout, so these tests run in order
+	previousHost, previousCert, previousTimeout, stdout := host, certPath, timeout, os.Stdout
+	defer func() { host, certPath, timeout, os.Stdout = previousHost, previousCert, previousTimeout, stdout }()
+	host, certPath, timeout, os.Stdout = server.Listener.Addr().String(), certFile, 10*time.Second, output
+	run := *command // cli changes the command it runs
+	run.HideHelp = true
+	app := &cli.App{HideHelp: true, Writer: io.Discard, ErrWriter: io.Discard, Commands: []*cli.Command{&run}}
+	args := append([]string{"btcli", command.Name}, flags...)
+
+	t.Run("prints the reply", func(t *testing.T) {
+		require.NoError(t, app.RunContext(t.Context(), args), "command must not error")
+		printed, err := os.ReadFile(output.Name())
+		require.NoError(t, err, "ReadFile must not error")
+		expected, err := json.MarshalIndent(reply, "", " ")
+		require.NoError(t, err, "MarshalIndent must not error")
+		assert.Equal(t, string(expected), string(printed), "command should print the reply")
+	})
+	require.NoError(t, output.Close(), "Close must not error")
+	t.Run("returns an error if it can't print the reply", func(t *testing.T) {
+		assert.ErrorIs(t, app.RunContext(t.Context(), args), errPrintResponse, "command should return the printing error")
+	})
+	t.Run("returns a rejection from the server", func(t *testing.T) {
+		reject.Store(true)
+		assert.ErrorIs(t, app.RunContext(t.Context(), args), errRejected, "command should return the server's error")
+	})
+	t.Run("needs the server's certificate", func(t *testing.T) {
+		certPath = filepath.Join(t.TempDir(), "cert.pem")
+		assert.ErrorIs(t, app.RunContext(t.Context(), args), fs.ErrNotExist, "command should return the certificate error")
+	})
+}
+
 func TestExecuteStrategyFromFile(t *testing.T) {
-	t.Parallel()
+	testCommand(t, executeStrategyFromFileCommand,
+		&btrpc.ExecuteStrategyFromFileRequest{
+			StrategyFilePath:  "strategy.json",
+			DoNotStore:        true,
+			StartTimeOverride: timestamppb.New(time.Time{}),
+			EndTimeOverride:   timestamppb.New(time.Time{}),
+			IntervalOverride:  durationpb.New(time.Hour),
+		},
+		&btrpc.ExecuteStrategyResponse{Task: testTask}, "--path=strategy.json", "--donotstore", "--intervaloverride=1h")
 
-	for _, tc := range []struct {
-		name       string
-		args       []string
-		wantErr    error
-		parseValue string
-	}{
-		{name: "empty path", args: []string{"--path="}, wantErr: errStrategyPathRequired},
-		{name: "omitted overrides", wantErr: os.ErrNotExist},
-		{name: "empty overrides", args: []string{"--starttimeoverride=", "--endtimeoverride="}, wantErr: os.ErrNotExist},
-		{name: "start only", args: []string{"--starttimeoverride=2020-01-01 00:00:00"}, wantErr: os.ErrNotExist},
-		{name: "end only", args: []string{"--endtimeoverride=2020-01-02 00:00:00"}, wantErr: os.ErrNotExist},
-		{name: "valid range aliases", args: []string{"-s=2020-01-01 00:00:00", "-e=2020-01-02 00:00:00"}, wantErr: os.ErrNotExist},
-		{name: "reversed range", args: []string{"--starttimeoverride=2020-01-02 00:00:00", "--endtimeoverride=2020-01-01 00:00:00"}, wantErr: common.ErrStartAfterEnd},
-		{name: "equal dates", args: []string{"--starttimeoverride=2020-01-01 00:00:00", "--endtimeoverride=2020-01-01 00:00:00"}, wantErr: common.ErrStartEqualsEnd},
-		{name: "invalid start", args: []string{"--starttimeoverride=invalid-start"}, parseValue: "invalid-start"},
-		{name: "invalid end", args: []string{"--endtimeoverride=invalid-end"}, parseValue: "invalid-end"},
-		{name: "negative interval", args: []string{"--intervaloverride=-1s"}, wantErr: errNegativeIntervalOverride},
-		{name: "negative interval alias", args: []string{"-i=-1s"}, wantErr: errNegativeIntervalOverride},
-		{name: "zero interval", args: []string{"--intervaloverride=0s"}, wantErr: os.ErrNotExist},
-		{name: "positive interval", args: []string{"--intervaloverride=1m"}, wantErr: os.ErrNotExist},
-		{name: "true boolean aliases", args: []string{"--dnr=true", "--dns=true"}, wantErr: os.ErrNotExist},
-		{name: "explicit false booleans", args: []string{"--donotrunimmediately=false", "--donotstore=false"}, wantErr: os.ErrNotExist},
-		{name: "do not run alias", args: []string{"--dnr"}, wantErr: os.ErrNotExist},
-		{name: "do not store alias", args: []string{"--dns"}, wantErr: os.ErrNotExist},
-		{name: "future range", args: []string{"--starttimeoverride=2999-01-01 00:00:00", "--endtimeoverride=3000-01-01 00:00:00"}, wantErr: common.ErrStartAfterTimeNow},
-		{name: "smallest negative interval", args: []string{"--intervaloverride=-1ns"}, wantErr: errNegativeIntervalOverride},
-		{name: "fractional minute interval alias", args: []string{"-i=90s"}, wantErr: os.ErrNotExist},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			flags := strategyFlags(t)
-			command := &cli.Command{Name: executeStrategyFromFileCommand.Name, HideHelp: true, Flags: flags, Action: executeStrategyFromFile}
-			app := &cli.App{HideHelp: true, Writer: io.Discard, ErrWriter: io.Discard, Commands: []*cli.Command{command}}
-			args := append([]string{"btcli", command.Name, "--path=strategy.json"}, tc.args...)
-			err := app.Run(args)
-			if tc.parseValue != "" {
-				var parseErr *time.ParseError
-				require.ErrorAs(t, err, &parseErr, "date errors must preserve the underlying parse error")
-				assert.Equal(t, tc.parseValue, parseErr.Value, "parse error should identify the invalid date")
-				return
-			}
-			assert.ErrorIs(t, err, tc.wantErr, "command should validate overrides before attempting client setup")
-		})
-	}
+	t.Run("refuses invalid overrides before it connects", func(t *testing.T) {
+		command := *executeStrategyFromFileCommand
+		command.HideHelp, command.Flags = true, strategyFlags(t)
+		app := &cli.App{HideHelp: true, Writer: io.Discard, ErrWriter: io.Discard, Commands: []*cli.Command{&command}}
+		err := app.Run([]string{"btcli", command.Name, "--path=strategy.json", "--starttimeoverride=2020-01-02 00:00:00", "--endtimeoverride=2020-01-01 00:00:00"})
+		assert.ErrorIs(t, err, common.ErrStartAfterEnd, "command should return the dates' error, not that of the missing certificate")
+	})
 }
 
 func TestExecuteStrategyFromFileRequest(t *testing.T) {
@@ -72,28 +118,29 @@ func TestExecuteStrategyFromFileRequest(t *testing.T) {
 	start := time.Date(2020, 1, 1, 0, 0, 0, 0, time.Local)
 	end := time.Date(2020, 1, 2, 0, 0, 0, 0, time.Local)
 	for _, tc := range []struct {
-		name       string
-		args       []string
-		wantErr    error
-		parseValue string
-		wantPath   string
-		doNotRun   bool
-		doNotStore bool
-		start      time.Time
-		end        time.Time
-		interval   time.Duration
+		name        string
+		args        []string
+		wantErr     error
+		wantRefusal string
+		wantPath    string
+		doNotRun    bool
+		doNotStore  bool
+		start       time.Time
+		end         time.Time
+		interval    time.Duration
 	}{
 		{name: "empty path", args: []string{"--path="}, wantErr: errStrategyPathRequired},
 		{name: "custom path", args: []string{"--path=another-strategy.json"}, wantPath: "another-strategy.json"},
 		{name: "omitted overrides"},
-		{name: "empty overrides", args: []string{"--starttimeoverride=", "--endtimeoverride="}},
+		{name: "empty start", args: []string{"--starttimeoverride="}, wantRefusal: `invalid value "" for flag -starttimeoverride`},
+		{name: "empty end", args: []string{"--endtimeoverride="}, wantRefusal: `invalid value "" for flag -endtimeoverride`},
 		{name: "start only", args: []string{"--starttimeoverride=2020-01-01 00:00:00"}, start: start},
 		{name: "end only", args: []string{"--endtimeoverride=2020-01-02 00:00:00"}, end: end},
 		{name: "valid range aliases", args: []string{"-s=2020-01-01 00:00:00", "-e=2020-01-02 00:00:00"}, start: start, end: end},
 		{name: "reversed range", args: []string{"--starttimeoverride=2020-01-02 00:00:00", "--endtimeoverride=2020-01-01 00:00:00"}, wantErr: common.ErrStartAfterEnd},
 		{name: "equal dates", args: []string{"--starttimeoverride=2020-01-01 00:00:00", "--endtimeoverride=2020-01-01 00:00:00"}, wantErr: common.ErrStartEqualsEnd},
-		{name: "invalid start", args: []string{"--starttimeoverride=invalid-start"}, parseValue: "invalid-start"},
-		{name: "invalid end", args: []string{"--endtimeoverride=invalid-end"}, parseValue: "invalid-end"},
+		{name: "invalid start", args: []string{"--starttimeoverride=invalid-start"}, wantRefusal: `invalid value "invalid-start" for flag -starttimeoverride`},
+		{name: "invalid end", args: []string{"--endtimeoverride=invalid-end"}, wantRefusal: `invalid value "invalid-end" for flag -endtimeoverride`},
 		{name: "negative interval", args: []string{"--intervaloverride=-1s"}, wantErr: errNegativeIntervalOverride},
 		{name: "negative interval alias", args: []string{"-i=-1s"}, wantErr: errNegativeIntervalOverride},
 		{name: "zero interval", args: []string{"--intervaloverride=0s"}},
@@ -118,10 +165,8 @@ func TestExecuteStrategyFromFileRequest(t *testing.T) {
 			}}
 			app := &cli.App{HideHelp: true, Writer: io.Discard, ErrWriter: io.Discard, Commands: []*cli.Command{command}}
 			err := app.Run(append([]string{"btcli", command.Name, "--path=strategy.json"}, tc.args...))
-			if tc.parseValue != "" {
-				var parseErr *time.ParseError
-				require.ErrorAs(t, err, &parseErr, "date errors must preserve the underlying parse error")
-				assert.Equal(t, tc.parseValue, parseErr.Value, "parse error should identify the invalid date")
+			if tc.wantRefusal != "" {
+				require.ErrorContains(t, err, tc.wantRefusal, "error must identify the invalid date")
 				assert.Nil(t, got, "invalid dates should not produce a request")
 				return
 			}
@@ -157,6 +202,13 @@ func strategyFlags(t *testing.T) []cli.Flag {
 		case *cli.StringFlag:
 			copyFlag := *f
 			flags = append(flags, &copyFlag)
+		case *cli.TimestampFlag:
+			copyFlag := *f
+			if f.Value != nil {
+				value := *f.Value
+				copyFlag.Value = &value
+			}
+			flags = append(flags, &copyFlag)
 		case *cli.BoolFlag:
 			copyFlag := *f
 			flags = append(flags, &copyFlag)
@@ -190,9 +242,18 @@ func TestStrategyFlags(t *testing.T) {
 	}
 }
 
+func TestListAllTasks(t *testing.T) {
+	testCommand(t, listAllTasksCommand, &btrpc.ListAllTasksRequest{}, &btrpc.ListAllTasksResponse{Tasks: []*btrpc.TaskSummary{testTask}})
+}
+
 func TestStartTask(t *testing.T) {
 	app := &cli.App{Commands: []*cli.Command{startTaskCommand}}
 	require.ErrorIs(t, app.Run([]string{"btcli", "starttask", "--id", ""}), errTaskIDRequired)
+	testCommand(t, startTaskCommand, &btrpc.StartTaskRequest{Id: "task-1"}, &btrpc.StartTaskResponse{Started: true}, "--id=task-1")
+}
+
+func TestStartAllTasks(t *testing.T) {
+	testCommand(t, startAllTasksCommand, &btrpc.StartAllTasksRequest{}, &btrpc.StartAllTasksResponse{TasksStarted: []string{"task-1"}})
 }
 
 func TestTaskIDFlag(t *testing.T) {
@@ -237,9 +298,75 @@ func TestTaskIDFlag(t *testing.T) {
 func TestStopTask(t *testing.T) {
 	app := &cli.App{Commands: []*cli.Command{stopTaskCommand}}
 	require.ErrorIs(t, app.Run([]string{"btcli", "stoptask", "--id", ""}), errTaskIDRequired)
+	testCommand(t, stopTaskCommand, &btrpc.StopTaskRequest{Id: "task-1"}, &btrpc.StopTaskResponse{StoppedTask: testTask}, "--id=task-1")
+}
+
+func TestStopAllTasks(t *testing.T) {
+	testCommand(t, stopAllTasksCommand, &btrpc.StopAllTasksRequest{}, &btrpc.StopAllTasksResponse{TasksStopped: []*btrpc.TaskSummary{testTask}})
 }
 
 func TestClearTask(t *testing.T) {
 	app := &cli.App{Commands: []*cli.Command{clearTaskCommand}}
 	require.ErrorIs(t, app.Run([]string{"btcli", "cleartask", "--id", ""}), errTaskIDRequired)
+	testCommand(t, clearTaskCommand, &btrpc.ClearTaskRequest{Id: "task-1"}, &btrpc.ClearTaskResponse{ClearedTask: testTask}, "--id=task-1")
+}
+
+func TestClearAllTasks(t *testing.T) {
+	testCommand(t, clearAllTasksCommand, &btrpc.ClearAllTasksRequest{},
+		&btrpc.ClearAllTasksResponse{ClearedTasks: []*btrpc.TaskSummary{testTask}, RemainingTasks: []*btrpc.TaskSummary{{Id: "task-2"}}})
+}
+
+func TestExecuteStrategyFromConfig(t *testing.T) {
+	leverage := &btrpc.Leverage{MaximumOrdersWithLeverageRatio: "0", MaximumLeverageRate: "0", MaximumCollateralLeverageRate: "0"}
+	side := &btrpc.PurchaseSide{MinimumSize: "0.005", MaximumSize: "2", MaximumTotal: "40000"}
+	config := &btrpc.Config{
+		Nickname:         "ExampleStrategyDCAAPICandles",
+		Goal:             "To demonstrate DCA strategy using API candles",
+		StrategySettings: &btrpc.StrategySettings{Name: "dollarcostaverage"},
+		FundingSettings:  &btrpc.FundingSettings{},
+		CurrencySettings: []*btrpc.CurrencySettings{{
+			ExchangeName:         "okx",
+			Asset:                "spot",
+			Base:                 "BTC",
+			Quote:                "USDT",
+			SpotDetails:          &btrpc.SpotDetails{InitialQuoteFunds: "100000"},
+			BuySide:              side,
+			SellSide:             side,
+			MinSlippagePercent:   "0",
+			MaxSlippagePercent:   "0",
+			MakerFeeOverride:     "0.0002",
+			TakerFeeOverride:     "0.0007",
+			MaximumHoldingsRatio: "0",
+		}},
+		DataSettings: &btrpc.DataSettings{
+			Interval: durationpb.New(24 * time.Hour),
+			Datatype: "candle",
+			ApiData: &btrpc.ApiData{
+				StartDate: timestamppb.New(time.Date(2022, 7, 31, 14, 0, 0, 0, time.UTC)),
+				EndDate:   timestamppb.New(time.Date(2022, 11, 30, 13, 0, 0, 0, time.UTC)),
+			},
+		},
+		PortfolioSettings: &btrpc.PortfolioSettings{Leverage: leverage, BuySide: side, SellSide: side},
+		StatisticSettings: &btrpc.StatisticSettings{RiskFreeRate: "0.03"},
+	}
+
+	// testCommand changes package-level settings, so these cases run in order
+	for _, tc := range []struct {
+		name       string
+		args       []string
+		doNotRun   bool
+		doNotStore bool
+	}{
+		{name: "neither"},
+		{name: "do not run immediately", args: []string{"--donotrunimmediately"}, doNotRun: true},
+		{name: "do not store", args: []string{"--donotstore"}, doNotStore: true},
+		{name: "both, for the server to refuse", args: []string{"--donotrunimmediately", "--donotstore"}, doNotRun: true, doNotStore: true},
+		{name: "do not run alias, with the other false", args: []string{"--dnr", "--dns=false"}, doNotRun: true},
+		{name: "do not store alias, with the other false", args: []string{"--dnr=false", "--dns"}, doNotStore: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			want := &btrpc.ExecuteStrategyFromConfigRequest{Config: config, DoNotRunImmediately: tc.doNotRun, DoNotStore: tc.doNotStore}
+			testCommand(t, executeStrategyFromConfigCommand, want, &btrpc.ExecuteStrategyResponse{Task: testTask}, tc.args...)
+		})
+	}
 }

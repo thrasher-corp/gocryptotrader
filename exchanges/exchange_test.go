@@ -3,7 +3,10 @@ package exchange
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
+	"net/http"
+	"net/url"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -164,45 +167,68 @@ func TestSetDefaultEndpoints(t *testing.T) {
 
 func TestSetClientProxyAddress(t *testing.T) {
 	t.Parallel()
-
-	requester, err := request.New("rawr",
-		common.NewHTTPClientWithTimeout(time.Second*15))
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	newBase := Base{
-		Name:      "rawr",
-		Requester: requester,
-
-		Websocket: websocket.NewManager(),
-	}
-	err = newBase.SetClientProxyAddress("")
-	if err != nil {
-		t.Error(err)
-	}
-	err = newBase.SetClientProxyAddress(":invalid")
-	if err == nil {
-		t.Error("SetClientProxyAddress parsed invalid URL")
-	}
-
-	if newBase.Websocket.GetProxyAddress() != "" {
-		t.Error("SetClientProxyAddress error", err)
-	}
-
-	err = newBase.SetClientProxyAddress("http://www.valid.com")
-	if err != nil {
-		t.Error("SetClientProxyAddress error", err)
-	}
-
-	// calling this again will cause the ws check to fail
-	err = newBase.SetClientProxyAddress("http://www.valid.com")
-	if err == nil {
-		t.Error("trying to set the same proxy addr should thrown an err for ws")
-	}
-
-	if newBase.Websocket.GetProxyAddress() != "http://www.valid.com" {
-		t.Error("SetClientProxyAddress error", err)
+	const invalid = "error setting proxy address: it must be a URL with a scheme and host; special characters such as /, ? and # in its user and password must be escaped, and so must any @ after its host"
+	for name, ws := range map[string]*websocket.Manager{"REST alone": nil, "REST and websocket": websocket.NewManager()} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			transport := &http.Transport{Proxy: http.ProxyURL(nil)}
+			requester, err := request.New("rawr", &http.Client{Transport: transport})
+			require.NoError(t, err, "New must not error")
+			newBase := Base{Name: "rawr", Requester: requester, Websocket: ws}
+			var inUse string
+			for _, tc := range []struct {
+				address string
+				refused bool
+			}{
+				{address: ""},
+				{address: ":invalid", refused: true},
+				{address: "http://user:pass/word@localhost:1337", refused: true},
+				{address: "http://www.valid.com#office"},
+				{address: "http://www.valid.com/a%40b?c=%40#d%40e"},
+				{address: "http://user:password@www.valid.com"},
+				{address: "http://user:pass@word@www.valid.com"},
+				{address: ":invalid", refused: true},
+				{address: "localhost", refused: true},
+				{address: "localhost:1337", refused: true},
+				{address: "//localhost:1337", refused: true},
+				{address: "http://localhost:1337 ", refused: true},
+				{address: "http://user:pass%word@localhost:1337", refused: true},
+				{address: "http://user:pass/word@localhost:1337", refused: true},
+				{address: "http://user:1234/word@localhost:1337", refused: true},
+				{address: "http://user:1234?word@localhost:1337", refused: true},
+				{address: "http://user:1234#word@localhost:1337", refused: true},
+				{address: "http://user:password@localhost:1337/a@b", refused: true},
+				{address: "http://www.valid.com"},
+			} {
+				// Not parallel: a refused address must leave the one an earlier case set in use
+				t.Run(fmt.Sprintf("address %q", tc.address), func(t *testing.T) {
+					err := newBase.SetClientProxyAddress(tc.address)
+					if tc.refused {
+						require.ErrorIs(t, err, ErrSettingProxyAddress, "SetClientProxyAddress must refuse an invalid URL")
+						assert.ErrorIs(t, err, common.ErrInvalidURL, "the error should wrap ErrInvalidURL")
+						assert.EqualError(t, err, invalid, "the error should say what an address needs")
+					} else {
+						require.NoError(t, err, "SetClientProxyAddress must accept the address")
+						inUse = tc.address
+					}
+					proxy, err := transport.Proxy(nil)
+					require.NoError(t, err, "the transport's Proxy must not error")
+					if inUse == "" {
+						assert.Nil(t, proxy, "REST should have no proxy")
+					} else {
+						exp, err := url.Parse(inUse)
+						require.NoError(t, err, "Parse must not error")
+						assert.Equal(t, exp, proxy, "REST should use the whole address")
+					}
+					if ws != nil && inUse != "" {
+						assert.ErrorContains(t, newBase.SetClientProxyAddress(inUse), "cannot set proxy address to the same address", "the websocket should refuse the address in use")
+					}
+					if ws != nil {
+						assert.Equal(t, inUse, ws.GetProxyAddress(), "the websocket should use the whole address")
+					}
+				})
+			}
+		})
 	}
 }
 
