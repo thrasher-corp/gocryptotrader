@@ -90,8 +90,8 @@ func (e *Exchange) WSCancelMultipleOrders(ctx context.Context, args []CancelOrde
 	if len(args) == 0 {
 		return nil, fmt.Errorf("%T: %w", args, order.ErrSubmissionIsNil)
 	}
-	if len(args) > 20 {
-		return nil, fmt.Errorf("%w, cannot cancel more than 20 orders", errExceedLimit)
+	if len(args) > maxCancelOrdersPerRequest {
+		return nil, fmt.Errorf("%w, cannot cancel more than %d orders", errExceedLimit, maxCancelOrdersPerRequest)
 	}
 
 	for i := range args {

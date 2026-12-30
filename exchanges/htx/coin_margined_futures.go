@@ -702,8 +702,8 @@ func (e *Exchange) CancelSwapOrder(ctx context.Context, orderID, clientOrderID s
 	if identifiers == "" {
 		identifiers = clientOrderID
 	}
-	if count := strings.Count(identifiers, ",") + 1; count > 10 {
-		return nil, fmt.Errorf("%w: maximum 10, received %d", errCancelOrderLimitExceeded, count)
+	if count := strings.Count(identifiers, ",") + 1; count > maxFuturesBatchCancels {
+		return nil, fmt.Errorf("%w: maximum %d, received %d", errCancelOrderLimitExceeded, maxFuturesBatchCancels, count)
 	}
 	req := make(map[string]any)
 	codeValue, err := e.FormatSymbol(contractCode, asset.CoinMarginedFutures)

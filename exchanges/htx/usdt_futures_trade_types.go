@@ -151,8 +151,8 @@ func (r *V5CancelBatchOrdersRequest) Validate() error {
 	if len(r.OrderIDs)+len(r.ClientOrderIDs) == 0 {
 		return order.ErrOrderIDNotSet
 	}
-	if len(r.OrderIDs)+len(r.ClientOrderIDs) > 10 {
-		return fmt.Errorf("%w: maximum 10 orders", errCancelOrderLimitExceeded)
+	if len(r.OrderIDs)+len(r.ClientOrderIDs) > maxFuturesBatchCancels {
+		return fmt.Errorf("%w: maximum %d orders", errCancelOrderLimitExceeded, maxFuturesBatchCancels)
 	}
 	if slices.Contains(r.OrderIDs, "") || slices.Contains(r.ClientOrderIDs, "") {
 		return order.ErrOrderIDNotSet

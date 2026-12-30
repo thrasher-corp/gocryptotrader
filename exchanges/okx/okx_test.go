@@ -5540,6 +5540,39 @@ func TestCancelBatchOrders(t *testing.T) {
 		}
 	})
 
+	t.Run("advertised limits", func(t *testing.T) {
+		t.Parallel()
+		var requests atomic.Int32
+		ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			requests.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"code":"0","msg":"","data":[]}`))
+		}))
+		advertised := ex.GetSupportedFeatures().CancelBatchLimits
+		require.Equal(t, map[asset.Item]uint64{asset.Spot: 20, asset.Margin: 20, asset.Futures: 20, asset.PerpetualSwap: 20, asset.Options: 20}, advertised, "SetDefaults must advertise the batch cancel limits")
+		for a, limit := range advertised {
+			cancels := make([]order.Cancel, limit+1)
+			for i := range cancels {
+				cancels[i] = order.Cancel{OrderID: strconv.Itoa(i + 1), Pair: mainPair, AssetType: a}
+			}
+			sent := requests.Load()
+			_, err := ex.CancelBatchOrders(t.Context(), cancels)
+			require.ErrorIsf(t, err, errExceedLimit, "CancelBatchOrders must refuse more %s orders than advertised", a)
+			require.Equalf(t, sent, requests.Load(), "CancelBatchOrders must send no request for a %s batch it refuses", a)
+			_, err = ex.CancelBatchOrders(t.Context(), cancels[:limit])
+			assert.NotErrorIsf(t, err, errExceedLimit, "CancelBatchOrders should take the advertised number of %s orders", a)
+			assert.Equalf(t, sent+1, requests.Load(), "CancelBatchOrders should send the advertised number of %s orders", a)
+		}
+		spread := make([]order.Cancel, maxCancelOrdersPerRequest+1)
+		for i := range spread {
+			spread[i] = order.Cancel{OrderID: strconv.Itoa(i + 1), Pair: spreadPair, AssetType: asset.Spread}
+		}
+		sent := requests.Load()
+		_, err := ex.CancelBatchOrders(t.Context(), spread)
+		assert.ErrorIs(t, err, common.ErrFunctionNotSupported, "a long spread batch should be refused as unsupported")
+		assert.Equal(t, sent, requests.Load(), "a refused spread batch should send no request")
+	})
+
 	t.Run("spread guards", func(t *testing.T) {
 		t.Parallel()
 		// Guards the batch cancel validation: a

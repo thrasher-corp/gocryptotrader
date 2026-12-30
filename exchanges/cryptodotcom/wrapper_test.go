@@ -5510,6 +5510,25 @@ func TestCancelBatchOrders(t *testing.T) {
 			twoPairs[i].Pair = currency.NewPairWithDelimiter("CRO", "USD", currency.UnderscoreDelimiter)
 		}
 	}
+	t.Run("advertised limits", func(t *testing.T) {
+		t.Parallel()
+		ex, received := newRoutesServerExchange(t, map[string]testRoute{"private/cancel-order-list": testResult(`[]`)})
+		advertised := ex.GetSupportedFeatures().CancelBatchLimits
+		require.Equal(t, map[asset.Item]uint64{asset.Spot: 10, asset.Margin: 10, asset.PerpetualSwap: 10, asset.Futures: 10}, advertised, "SetDefaults must advertise the batch cancel limit of every asset")
+		for a, limit := range advertised {
+			orders := make([]order.Cancel, limit+1)
+			for i := range orders {
+				orders[i] = order.Cancel{OrderID: strconv.Itoa(i + 1), AssetType: a}
+			}
+			sent := len(received())
+			_, err := ex.CancelBatchOrders(t.Context(), orders)
+			require.ErrorIsf(t, err, errOrderListTooLong, "CancelBatchOrders must refuse more %s orders than advertised", a)
+			require.Lenf(t, received(), sent, "CancelBatchOrders must send no request for a %s batch it refuses", a)
+			_, err = ex.CancelBatchOrders(t.Context(), orders[:limit])
+			assert.NotErrorIsf(t, err, errOrderListTooLong, "CancelBatchOrders should take the advertised number of %s orders", a)
+			assert.Lenf(t, received(), sent+1, "CancelBatchOrders should send the advertised number of %s orders", a)
+		}
+	})
 	// Each list takes 10, and the orders the trading methods refuse to cancel for the order named join the trigger orders
 	// in the advanced order methods' list, so a batch of more than 10 orders is refused before any request, whatever it
 	// holds
@@ -8503,6 +8522,7 @@ func TestSetDefaults(t *testing.T) {
 		Supports: exchange.FeaturesSupported{
 			REST:                true,
 			Websocket:           true,
+			CancelBatchLimits:   map[asset.Item]uint64{asset.Spot: 10, asset.Margin: 10, asset.PerpetualSwap: 10, asset.Futures: 10},
 			MaximumOrderHistory: kline.OneDay.Duration() * 180,
 			RESTCapabilities: protocol.Features{
 				TickerBatching:                    true,

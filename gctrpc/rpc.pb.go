@@ -4256,15 +4256,17 @@ func (x *CancelOrderRequest) GetSide() string {
 }
 
 type CancelBatchOrdersRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Exchange      string                 `protobuf:"bytes,1,opt,name=exchange,proto3" json:"exchange,omitempty"`
-	AccountId     string                 `protobuf:"bytes,2,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
-	OrdersId      string                 `protobuf:"bytes,3,opt,name=orders_id,json=ordersId,proto3" json:"orders_id,omitempty"`
-	Pair          *CurrencyPair          `protobuf:"bytes,4,opt,name=pair,proto3" json:"pair,omitempty"`
-	AssetType     string                 `protobuf:"bytes,5,opt,name=asset_type,json=assetType,proto3" json:"asset_type,omitempty"`
-	Side          string                 `protobuf:"bytes,6,opt,name=side,proto3" json:"side,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	Exchange       string                 `protobuf:"bytes,1,opt,name=exchange,proto3" json:"exchange,omitempty"`
+	AccountId      string                 `protobuf:"bytes,2,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
+	OrdersId       string                 `protobuf:"bytes,3,opt,name=orders_id,json=ordersId,proto3" json:"orders_id,omitempty"`
+	Pair           *CurrencyPair          `protobuf:"bytes,4,opt,name=pair,proto3" json:"pair,omitempty"`
+	AssetType      string                 `protobuf:"bytes,5,opt,name=asset_type,json=assetType,proto3" json:"asset_type,omitempty"`
+	Side           string                 `protobuf:"bytes,6,opt,name=side,proto3" json:"side,omitempty"`
+	SplitBatch     bool                   `protobuf:"varint,7,opt,name=split_batch,json=splitBatch,proto3" json:"split_batch,omitempty"`
+	SingleFallback bool                   `protobuf:"varint,8,opt,name=single_fallback,json=singleFallback,proto3" json:"single_fallback,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *CancelBatchOrdersRequest) Reset() {
@@ -4337,6 +4339,20 @@ func (x *CancelBatchOrdersRequest) GetSide() string {
 		return x.Side
 	}
 	return ""
+}
+
+func (x *CancelBatchOrdersRequest) GetSplitBatch() bool {
+	if x != nil {
+		return x.SplitBatch
+	}
+	return false
+}
+
+func (x *CancelBatchOrdersRequest) GetSingleFallback() bool {
+	if x != nil {
+		return x.SingleFallback
+	}
+	return false
 }
 
 type Orders struct {
@@ -15064,7 +15080,7 @@ const file_rpc_proto_rawDesc = "" +
 	"\x04pair\x18\x04 \x01(\v2\x14.gctrpc.CurrencyPairR\x04pair\x12\x1d\n" +
 	"\n" +
 	"asset_type\x18\x05 \x01(\tR\tassetType\x12\x12\n" +
-	"\x04side\x18\x06 \x01(\tR\x04side\"\xcf\x01\n" +
+	"\x04side\x18\x06 \x01(\tR\x04side\"\x99\x02\n" +
 	"\x18CancelBatchOrdersRequest\x12\x1a\n" +
 	"\bexchange\x18\x01 \x01(\tR\bexchange\x12\x1d\n" +
 	"\n" +
@@ -15073,7 +15089,10 @@ const file_rpc_proto_rawDesc = "" +
 	"\x04pair\x18\x04 \x01(\v2\x14.gctrpc.CurrencyPairR\x04pair\x12\x1d\n" +
 	"\n" +
 	"asset_type\x18\x05 \x01(\tR\tassetType\x12\x12\n" +
-	"\x04side\x18\x06 \x01(\tR\x04side\"\xa8\x01\n" +
+	"\x04side\x18\x06 \x01(\tR\x04side\x12\x1f\n" +
+	"\vsplit_batch\x18\a \x01(\bR\n" +
+	"splitBatch\x12'\n" +
+	"\x0fsingle_fallback\x18\b \x01(\bR\x0esingleFallback\"\xa8\x01\n" +
 	"\x06Orders\x12\x1a\n" +
 	"\bexchange\x18\x01 \x01(\tR\bexchange\x12B\n" +
 	"\forder_status\x18\x02 \x03(\v2\x1f.gctrpc.Orders.OrderStatusEntryR\vorderStatus\x1a>\n" +

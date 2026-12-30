@@ -136,8 +136,8 @@ func (e *Exchange) CancelMultipleOrders(ctx context.Context, args []CancelOrderR
 	if len(args) == 0 {
 		return nil, common.ErrEmptyParams
 	}
-	if len(args) > 20 {
-		return nil, fmt.Errorf("%w, cannot cancel more than 20 orders", errExceedLimit)
+	if len(args) > maxCancelOrdersPerRequest {
+		return nil, fmt.Errorf("%w, cannot cancel more than %d orders", errExceedLimit, maxCancelOrdersPerRequest)
 	}
 	for x := range args {
 		arg := args[x]
