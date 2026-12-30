@@ -84,9 +84,10 @@ func (e *Exchange) SendWebsocketRequest[T hasError](ctx context.Context,
 	}
 
 	// Locks due to the endpoint not returning identifying packets so outbound subs and inbound responses can be matched.
-	e.spotSubMtx.Lock()
+	requests := e.requestsOn(conn)
+	requests.sendMtx.Lock()
 	result, err := conn.SendMessageReturnResponse(ctx, sWebsocketPrivateEPL, input.ID, input)
-	e.spotSubMtx.Unlock()
+	requests.sendMtx.Unlock()
 	if err != nil {
 		return nil, err
 	}

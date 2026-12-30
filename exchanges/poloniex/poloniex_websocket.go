@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"text/template"
 	"time"
 
@@ -145,7 +144,7 @@ func (e *Exchange) wsHandleData(ctx context.Context, conn websocket.Connection, 
 		case "pong":
 			return nil
 		case "subscribe", "unsubscribe", "error":
-			return conn.RequireMatchWithData("subscription", respRaw)
+			return conn.RequireMatchWithData(e.requestsOn(conn).answeredBy(&result), respRaw)
 		default:
 			return fmt.Errorf("%s %s %s", e.Name, websocket.UnhandledMessage, string(respRaw))
 		}
@@ -167,7 +166,7 @@ func (e *Exchange) wsHandleData(ctx context.Context, conn websocket.Connection, 
 	case channelTicker:
 		return e.processTicker(ctx, &result)
 	case channelBookLevel2:
-		return e.processBooksLevel2(ctx, &result)
+		return e.processBooksLevel2(ctx, conn, &result)
 	case channelBooks:
 		return e.processBooks(ctx, &result)
 	case channelOrders:
@@ -278,15 +277,16 @@ func (e *Exchange) processBooks(ctx context.Context, result *SubscriptionRespons
 		return err
 	}
 	for _, r := range resp {
-		if err := e.Websocket.Orderbook.LoadSnapshot(ctx, &orderbook.Book{
-			Pair:         r.Symbol,
-			Exchange:     e.Name,
-			LastUpdateID: r.ID,
-			Asset:        asset.Spot,
-			LastUpdated:  r.CreateTime.Time(),
-			LastPushed:   r.Timestamp.Time(),
-			Asks:         r.Asks.Levels(),
-			Bids:         r.Bids.Levels(),
+		if err := e.loadBook(ctx, &orderbook.Book{
+			Pair:              r.Symbol,
+			Exchange:          e.Name,
+			LastUpdateID:      r.ID,
+			Asset:             asset.Spot,
+			LastUpdated:       r.CreateTime.Time(),
+			LastPushed:        r.Timestamp.Time(),
+			Asks:              r.Asks.Levels(),
+			Bids:              r.Bids.Levels(),
+			ValidateOrderbook: e.ValidateOrderbook,
 		}); err != nil {
 			return err
 		}
@@ -294,7 +294,7 @@ func (e *Exchange) processBooks(ctx context.Context, result *SubscriptionRespons
 	return nil
 }
 
-func (e *Exchange) processBooksLevel2(ctx context.Context, result *SubscriptionResponse) error {
+func (e *Exchange) processBooksLevel2(ctx context.Context, conn websocket.Connection, result *SubscriptionResponse) error {
 	var resp []WsBook
 	if err := json.Unmarshal(result.Data, &resp); err != nil {
 		return err
@@ -306,17 +306,18 @@ func (e *Exchange) processBooksLevel2(ctx context.Context, result *SubscriptionR
 	r := resp[0]
 	if result.Action == "snapshot" {
 		return e.Websocket.Orderbook.LoadSnapshot(ctx, &orderbook.Book{
-			Exchange:     e.Name,
-			Pair:         r.Symbol,
-			Asset:        asset.Spot,
-			Asks:         r.Asks.Levels(),
-			Bids:         r.Bids.Levels(),
-			LastUpdateID: r.LastID,
-			LastUpdated:  r.Timestamp.Time(),
+			Exchange:          e.Name,
+			Pair:              r.Symbol,
+			Asset:             asset.Spot,
+			Asks:              r.Asks.Levels(),
+			Bids:              r.Bids.Levels(),
+			LastUpdateID:      r.ID,
+			LastUpdated:       r.Timestamp.Time(),
+			ValidateOrderbook: e.ValidateOrderbook,
 		})
 	}
 
-	return e.Websocket.Orderbook.Update(ctx, &orderbook.Update{
+	return e.applyLevel2Update(ctx, conn, r.LastID, &orderbook.Update{
 		Pair:       r.Symbol,
 		UpdateTime: r.Timestamp.Time(),
 		UpdateID:   r.ID,
@@ -481,7 +482,7 @@ func (e *Exchange) Subscribe(ctx context.Context, conn websocket.Connection, sub
 	if err != nil {
 		return err
 	}
-	return e.manageSubs(ctx, "subscribe", conn, subs, &e.spotSubMtx)
+	return e.manageSubs(ctx, "subscribe", conn, subs)
 }
 
 // Unsubscribe sends a websocket message to stop receiving data from the channel
@@ -490,51 +491,7 @@ func (e *Exchange) Unsubscribe(ctx context.Context, conn websocket.Connection, s
 	if err != nil {
 		return err
 	}
-	return e.manageSubs(ctx, "unsubscribe", conn, subs, &e.spotSubMtx)
-}
-
-func (e *Exchange) manageSubs(ctx context.Context, operation string, conn websocket.Connection, subscs subscription.List, sendMsgLock *sync.Mutex) error {
-	var errs error
-	for _, s := range subscs {
-		payload, err := e.handleSubscription(operation, s)
-		if err != nil {
-			errs = common.AppendError(errs, err)
-			continue
-		}
-		epl := sWebsocketPublicEPL
-		switch {
-		case s.Asset == asset.Futures && s.Authenticated:
-			epl = fWebsocketPrivateEPL
-		case s.Asset == asset.Futures:
-			epl = fWebsocketPublicEPL
-		case s.Authenticated:
-			epl = sWebsocketPrivateEPL
-		}
-
-		sendMsgLock.Lock()
-		result, err := conn.SendMessageReturnResponse(ctx, epl, "subscription", &payload)
-		sendMsgLock.Unlock()
-		if err != nil {
-			errs = common.AppendError(errs, fmt.Errorf("%w %s channel %q: %w", websocket.ErrSubscriptionFailure, operation, payload.Channel[0], err))
-			continue
-		}
-		var subscriptionResponse *SubscriptionResponse
-		if err := json.Unmarshal(result, &subscriptionResponse); err != nil {
-			errs = common.AppendError(errs, err)
-			continue
-		}
-		if subscriptionResponse.Event == "error" {
-			errs = common.AppendError(errs, fmt.Errorf("%w %s channel %q", websocket.ErrSubscriptionFailure, operation, payload.Channel[0]))
-			continue
-		}
-		if operation == "subscribe" {
-			err = e.Websocket.AddSuccessfulSubscriptions(conn, s)
-		} else {
-			err = e.Websocket.RemoveSubscriptions(conn, s)
-		}
-		errs = common.AppendError(errs, err)
-	}
-	return errs
+	return e.manageSubs(ctx, "unsubscribe", conn, subs)
 }
 
 const subTplText = `

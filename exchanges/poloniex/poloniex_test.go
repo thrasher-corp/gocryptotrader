@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -17,6 +18,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	"github.com/thrasher-corp/gocryptotrader/exchange/order/limits"
+	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/fundingrate"
@@ -2184,6 +2186,61 @@ var pushMessages = []*struct {
 	{label: "Pong Event", payload: `{"event": "pong"}`},
 }
 
+// testSubscriptions checks that Poloniex accepts a public connection's default subscriptions, and their removal when
+// unsubscribe is set. A mock venue accepts them unless tests run live.
+func testSubscriptions(t *testing.T, messageFilter string, generate func(*Exchange, context.Context) (subscription.List, error), subscribe, unsubscribe func(*Exchange, context.Context, websocket.Connection, subscription.List) error) {
+	t.Helper()
+	check := func(t *testing.T) {
+		t.Helper()
+		ex := newTestExchange(t)
+		subs, err := generate(ex, t.Context())
+		require.NoError(t, err, "generating subscriptions must not error")
+		require.NotEmpty(t, subs, "generated subscriptions must not be empty")
+		var conn websocket.Connection
+		if mockTests {
+			conn, _ = connectMockVenue(t, ex, messageFilter, func(request *mockRequest) []string {
+				return []string{fmt.Sprintf(`{"event":%q,"channel":%q}`, request.Event, request.Channel[0])}
+			})
+		} else {
+			testexch.SetupWebsocket(t, ex)
+			t.Cleanup(func() { assert.NoError(t, ex.Websocket.Shutdown(), "Shutdown should not error") })
+			conn, err = ex.Websocket.GetConnection(messageFilter)
+			require.NoError(t, err, "GetConnection must not error")
+		}
+		require.NoError(t, subscribe(ex, t.Context(), conn, subs), "subscribing must not error")
+		assert.ElementsMatch(t, subs, ex.Websocket.GetSubscriptions(), "every subscription should be recorded")
+		if unsubscribe != nil {
+			require.NoError(t, unsubscribe(ex, t.Context(), conn, subs), "unsubscribing must not error")
+			assert.Empty(t, ex.Websocket.GetSubscriptions(), "every subscription should be removed")
+		}
+	}
+	if mockTests {
+		synctest.Test(t, check)
+	} else {
+		check(t)
+	}
+}
+
+func TestSubscribe(t *testing.T) {
+	t.Parallel()
+	testSubscriptions(t, connSpotPublic, (*Exchange).generateSubscriptions, (*Exchange).Subscribe, nil)
+}
+
+func TestUnsubscribe(t *testing.T) {
+	t.Parallel()
+	testSubscriptions(t, connSpotPublic, (*Exchange).generateSubscriptions, (*Exchange).Subscribe, (*Exchange).Unsubscribe)
+}
+
+func TestSubscribeFutures(t *testing.T) {
+	t.Parallel()
+	testSubscriptions(t, connFuturesPublic, (*Exchange).generateFuturesSubscriptions, (*Exchange).SubscribeFutures, nil)
+}
+
+func TestUnsubscribeFutures(t *testing.T) {
+	t.Parallel()
+	testSubscriptions(t, connFuturesPublic, (*Exchange).generateFuturesSubscriptions, (*Exchange).SubscribeFutures, (*Exchange).UnsubscribeFutures)
+}
+
 func TestWsHandleData(t *testing.T) {
 	t.Parallel()
 	for _, p := range pushMessages {
@@ -2203,10 +2260,92 @@ func TestWsHandleData(t *testing.T) {
 	}
 	// Since running test in parallel shuffles the order of execution
 	// We run book_lv2 data handling, ensuring the snapshot is processed before the update as follows
-	err := e.wsHandleData(generateContext(t), e.Websocket.Conn, []byte(`{"channel":"book_lv2","data":[{"symbol":"BTC_USDC","createTime":1694469187745,"asks":[],"bids":[["25148.81","0.02158"],["25088.11","0"]],"lastId":598273385,"id":598273386,"ts":1694469187760}],"action":"snapshot"}`))
+	err := e.wsHandleData(generateContext(t), e.Websocket.Conn, []byte(`{"channel":"book_lv2","data":[{"symbol":"BTC_USDC","createTime":1694469187745,"asks":[],"bids":[["25148.81","0.02158"],["25088.11","0.01"]],"lastId":598273385,"id":598273386,"ts":1694469187760}],"action":"snapshot"}`))
 	require.NoError(t, err, "book_lv2 snapshot must not error")
-	err = e.wsHandleData(generateContext(t), e.Websocket.Conn, []byte(`{"channel":"book_lv2","data":[{"symbol":"BTC_USDC","createTime":1694469187745,"asks":[],"bids":[["25148.81","0.02158"],["25088.11","0"]],"lastId":598273385,"id":598273386,"ts":1694469187760}],"action":"update"}`))
+	err = e.wsHandleData(generateContext(t), e.Websocket.Conn, []byte(`{"channel":"book_lv2","data":[{"symbol":"BTC_USDC","createTime":1694469187745,"asks":[],"bids":[["25148.81","0.02158"],["25088.11","0"]],"lastId":598273386,"id":598273387,"ts":1694469187760}],"action":"update"}`))
 	assert.NoError(t, err, "book_lv2 update should not error")
+
+	t.Run("orderbook validation", func(t *testing.T) {
+		t.Parallel()
+		testOrderbookValidation(t, (*Exchange).wsHandleData, asset.Spot, currency.NewPairWithDelimiter("BTC", "USDC", "_"), map[string][]string{
+			"book": {
+				`{"channel":"book","data":[{"symbol":"BTC_USDC","createTime":1694469187686,"asks":[["0","1"],["103","1"]],"bids":[["102","4"]],"id":2,"ts":1694469187733}]}`,
+			},
+			"book_lv2": {
+				`{"channel":"book_lv2","data":[{"symbol":"BTC_USDC","createTime":1694469187745,"asks":[["103","1"]],"bids":[["102","4"]],"lastId":1,"id":2,"ts":1694469187760}],"action":"snapshot"}`,
+				`{"channel":"book_lv2","data":[{"symbol":"BTC_USDC","createTime":1694469187745,"asks":[["0","1"]],"bids":[],"lastId":2,"id":3,"ts":1694469187760}],"action":"update"}`,
+			},
+		})
+	})
+
+	t.Run("book_lv2 sequence", func(t *testing.T) {
+		t.Parallel()
+		testOrderbookSequence(t, (*Exchange).wsHandleData, asset.Spot, currency.NewPairWithDelimiter("BTC", "USDC", "_"),
+			`{"channel":"book_lv2","data":[{"symbol":"BTC_USDC","createTime":1694469187745,"asks":[["103","1"]],"bids":[["102","4"]],"lastId":%d,"id":%d,"ts":1694469187760}],"action":%q}`)
+	})
+}
+
+// testOrderbookSequence checks that book_lv2 updates only apply to the book they follow. push is formatted with the IDs of
+// the previous push and its own, and its action.
+func testOrderbookSequence(t *testing.T, handle func(*Exchange, context.Context, websocket.Connection, []byte) error, a asset.Item, pair currency.Pair, push string) {
+	t.Helper()
+	synctest.Test(t, func(t *testing.T) {
+		defer synctest.Sleep(orderbookRefreshDelay) // A refresh still waiting when the fake clock stops would abort the package
+		ex := newTestExchange(t)
+		conn := &statusConnection{connected: true}
+		for _, step := range []struct {
+			action     string
+			previousID int64
+			id         int64
+			err        error
+			usable     bool
+		}{
+			{action: "snapshot", previousID: 99, id: 100, usable: true},
+			{action: "update", previousID: 100, id: 102, usable: true},
+			{action: "update", previousID: 103, id: 104, err: errOrderbookOutOfSequence},
+			{action: "update", previousID: 104, id: 105},
+			{action: "snapshot", previousID: 105, id: 106, usable: true},
+			{action: "update", previousID: 106, id: 107, usable: true},
+		} {
+			require.ErrorIsf(t, handle(ex, t.Context(), conn, fmt.Appendf(nil, push, step.previousID, step.id, step.action)), step.err, "%s %d must return the expected error", step.action, step.id)
+			lastID, err := ex.Websocket.Orderbook.LastUpdateID(pair, a)
+			if !step.usable {
+				require.ErrorIsf(t, err, orderbook.ErrOrderbookInvalid, "%s %d must leave the book unusable", step.action, step.id)
+				require.Truef(t, ex.requestsOn(conn).refreshing.Load(), "%s %d must refresh the book over its own connection", step.action, step.id)
+				continue
+			}
+			require.NoErrorf(t, err, "%s %d must leave the book usable", step.action, step.id)
+			require.Equalf(t, step.id, lastID, "%s %d must set the book's update ID", step.action, step.id)
+		}
+	})
+}
+
+// testOrderbookValidation checks that each channel's last push, which has an ask priced at zero, is refused only while
+// the exchange validates orderbooks
+func testOrderbookValidation(t *testing.T, handle func(*Exchange, context.Context, websocket.Connection, []byte) error, a asset.Item, pair currency.Pair, channels map[string][]string) {
+	t.Helper()
+	for channel, pushes := range channels {
+		for _, validate := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s validated %t", channel, validate), func(t *testing.T) {
+				t.Parallel()
+				ex := newTestExchange(t)
+				ex.ValidateOrderbook = validate
+				last := len(pushes) - 1
+				for _, push := range pushes[:last] {
+					require.NoError(t, handle(ex, t.Context(), ex.Websocket.Conn, []byte(push)), "a valid push must not error")
+				}
+				err := handle(ex, t.Context(), ex.Websocket.Conn, []byte(pushes[last]))
+				_, bookErr := ex.Websocket.Orderbook.GetOrderbook(pair, a)
+				if !validate {
+					require.NoError(t, err, "an invalid push must not error while validation is bypassed")
+					assert.NoError(t, bookErr, "GetOrderbook should not error while validation is bypassed")
+					return
+				}
+				require.ErrorIs(t, err, orderbook.ErrPriceZero, "an ask priced at zero must be refused")
+				assert.Error(t, bookErr, "GetOrderbook should not return a refused orderbook")
+			})
+		}
+	}
 }
 
 func TestProcessOrders(t *testing.T) {
@@ -2384,12 +2523,12 @@ var spotPrivatePushDataMap = []struct {
 	v         string
 	signature string
 }{
-	{k: "Error", v: `{ "event": "error", "message": "Error Message" }`, signature: "subscription"},
-	{k: "Subscribe", v: `{"event": "subscribe", "channel": "exchange"}`, signature: "subscription"},
-	{k: "Unsubscription Response", v: `{ "channel": "orders", "event": "unsubscribe", "symbols": ["all"] }`, signature: "subscription"},
+	{k: "Error", v: `{ "event": "error", "message": "Error Message" }`, signature: "error "},
+	{k: "Subscribe", v: `{"event": "subscribe", "channel": "exchange"}`, signature: "subscribe exchange"},
+	{k: "Unsubscription Response", v: `{ "channel": "orders", "event": "unsubscribe", "symbols": ["all"] }`, signature: "unsubscribe orders"},
 	{k: "Auth Successful", v: `{ "data":  { "success": true, "ts": 1645597033915 }, "channel": "auth" }`, signature: "auth"},
 	{k: "Auth Failed", v: `{"data": { "success": false, "message": "Authentication failed!", "ts": 1646276295075 }, "channel": "auth"}`, signature: "auth"},
-	{k: "Order Subscription", v: `{ "channel": "orders", "event": "subscribe" }`, signature: "subscription"},
+	{k: "Order Subscription", v: `{ "channel": "orders", "event": "subscribe" }`, signature: "subscribe orders"},
 	{k: "Create Order Successful", v: `{ "id": "1234567", "data": [{ "orderId": 205343650954092544, "clientOrderId": "", "message": "", "code": 200 }] }`, signature: "1234567"},
 	{k: "Create Order Failure", v: `{ "id": "123457", "data": [{ "orderId": 0, "clientOrderId": null, "message": "Currency trade disabled", "code": 21352 }] }`, signature: "123457"},
 	{k: "Cancel Multiple Order Successful", v: `{ "id": "1234567", "data": [{ "orderId": 170903943331844096, "clientOrderId": "45662xyz", "message": "", "code": 200 }, { "orderId": 170904091512410112, "clientOrderId": "xasd2343", "message": "", "code": 200 }] }`, signature: "1234567"},
@@ -2428,6 +2567,25 @@ func TestWsSpotPrivateHandleData(t *testing.T) {
 			t.Fatalf("timeout waiting for websocket stream data with signature %s", data.signature)
 		}
 	}
+}
+
+func TestSendWebsocketRequest(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		ex := newTestExchange(t)
+		// Without subscriptions the manager connects without dialling Poloniex
+		ex.Features.Subscriptions = nil
+		require.NoError(t, ex.CurrencyPairs.SetAssetEnabled(asset.Futures, false), "SetAssetEnabled must not error")
+		require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
+		conn, _ := connectMockVenue(t, ex, connSpotPrivate, func(request *mockRequest) []string {
+			return []string{fmt.Sprintf(`{"id":%q,"data":[{"orderId":205343650954092544,"clientOrderId":"","message":"","code":200}]}`, request.ID)}
+		})
+		t.Cleanup(func() { assert.NoError(t, ex.Websocket.Disable(), "Disable should not error") })
+		resp, err := ex.SendWebsocketRequest[*WsOrderIDResponse](t.Context(), "createOrder", &PlaceOrderRequest{})
+		require.NoError(t, err, "SendWebsocketRequest must not error")
+		assert.Equal(t, []*WsOrderIDResponse{{OrderID: 205343650954092544, Code: 200}}, resp, "SendWebsocketRequest should return the reply to its own request")
+		assert.True(t, ex.requestsOn(conn).sendMtx.TryLock(), "SendWebsocketRequest should release its connection's send lock")
+	})
 }
 
 func TestWsCreateOrder(t *testing.T) {
@@ -2683,6 +2841,25 @@ func TestWsFuturesHandleData(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("orderbook validation", func(t *testing.T) {
+		t.Parallel()
+		testOrderbookValidation(t, (*Exchange).wsFuturesHandleData, asset.Futures, currency.NewPairWithDelimiter("BTC", "USDT_PERP", "_"), map[string][]string{
+			"book": {
+				`{"channel":"book","data":[{"asks":[["0","1"],["103","1"]],"bids":[["102","4"]],"id":2,"ts":1765921828543,"s":"BTC_USDT_PERP","cT":1765921827839}]}`,
+			},
+			"book_lv2": {
+				`{"channel":"book_lv2","data":[{"asks":[["103","1"]],"bids":[["102","4"]],"lid":1,"id":2,"ts":1765921828543,"s":"BTC_USDT_PERP","cT":1765921827839}],"action":"snapshot"}`,
+				`{"channel":"book_lv2","data":[{"asks":[["0","1"]],"bids":[],"lid":2,"id":3,"ts":1765921828626,"s":"BTC_USDT_PERP","cT":1765921828619}],"action":"update"}`,
+			},
+		})
+	})
+
+	t.Run("book_lv2 sequence", func(t *testing.T) {
+		t.Parallel()
+		testOrderbookSequence(t, (*Exchange).wsFuturesHandleData, asset.Futures, currency.NewPairWithDelimiter("BTC", "USDT_PERP", "_"),
+			`{"channel":"book_lv2","data":[{"asks":[["103","1"]],"bids":[["102","4"]],"lid":%d,"id":%d,"ts":1765921828626,"s":"BTC_USDT_PERP","cT":1765921828619}],"action":%q}`)
+	})
 }
 
 var futuresPrivatePushDataMap = []struct {
@@ -2690,10 +2867,37 @@ var futuresPrivatePushDataMap = []struct {
 	v         string
 	signature string
 }{
-	{k: "Error", v: `{ "event": "error", "message": "Error Message" }`, signature: "subscription"},
-	{k: "Subscription Response", v: `{ "channel": "orders", "event": "subscribe", "symbols": ["all"] }`, signature: "subscription"},
-	{k: "Unsubscription Response", v: `{ "channel": "orders", "event": "unsubscribe", "symbols": ["all"] }`, signature: "subscription"},
+	{k: "Error", v: `{ "event": "error", "message": "Error Message" }`, signature: "error "},
+	{k: "Subscription Response", v: `{ "channel": "orders", "event": "subscribe", "symbols": ["all"] }`, signature: "subscribe orders"},
+	{k: "Unsubscription Response", v: `{ "channel": "orders", "event": "unsubscribe", "symbols": ["all"] }`, signature: "unsubscribe orders"},
 	{k: "Auth", v: `{"data": { "success": true, "ts": 1645597033915 }, "channel": "auth"}`, signature: "auth"},
+}
+
+func TestAuthenticateFuturesAuthConn(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		reply string
+		err   string
+	}{
+		{name: "accepted", reply: `{"data":{"success":true,"ts":1645597033915},"channel":"auth"}`},
+		{name: "refused", reply: `{"data":{"success":false,"message":"Authentication failed!","ts":1646276295075},"channel":"auth"}`, err: "Authentication failed!"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				ex := newTestExchange(t)
+				conn, _ := connectMockVenue(t, ex, connFuturesPrivate, func(*mockRequest) []string { return []string{tc.reply} })
+				err := ex.authenticateFuturesAuthConn(accounts.DeployCredentialsToContext(t.Context(), &accounts.Credentials{Key: "abcde", Secret: "fghij"}), conn)
+				if tc.err == "" {
+					assert.NoError(t, err, "authenticateFuturesAuthConn should not error")
+				} else {
+					assert.ErrorContains(t, err, tc.err, "authenticateFuturesAuthConn should return the refusal")
+				}
+				assert.True(t, ex.requestsOn(conn).sendMtx.TryLock(), "authenticateFuturesAuthConn should release its connection's send lock")
+			})
+		})
+	}
 }
 
 func TestWsFuturesPrivateHandleData(t *testing.T) {
