@@ -24,6 +24,7 @@ func TestElapsedIntervals(t *testing.T) {
 		{name: "no candle skipped", interval: gctkline.OneMin, candles: 3, last: first.Add(2 * time.Minute), want: 2},
 		{name: "every other candle skipped", interval: gctkline.OneMin, candles: 3, last: first.Add(4 * time.Minute), want: 4},
 		{name: "two months skipped", interval: gctkline.OneMonth, candles: 2, last: first.AddDate(0, 3, 0), want: 3},
+		{name: "three years of months", interval: gctkline.OneMonth, candles: 37, last: first.AddDate(3, 0, 0), want: 36},
 		{name: "three candles in one minute", interval: gctkline.OneMin, candles: 3, last: first.Add(30 * time.Second), want: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

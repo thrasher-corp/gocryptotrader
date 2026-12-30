@@ -513,11 +513,34 @@ func TestPrintAllEventsChronologically(t *testing.T) {
 	s.PrintAllEventsChronologically()
 }
 
-func TestCalculateTheResults(t *testing.T) {
+func TestCalculateAllResults(t *testing.T) {
 	t.Parallel()
 	s := Statistic{}
 	err := s.CalculateAllResults()
 	assert.ErrorIs(t, err, gctcommon.ErrNilPointer)
+
+	for _, tc := range []struct {
+		name           string
+		closes, totals []int64
+	}{
+		{"coins held before the first price", []int64{0, 110}, []int64{100, 210}},
+		{"one candle, too few for the pair's results", []int64{110}, []int64{210}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			funds, err := funding.SetupFundingManager(&engine.ExchangeManager{}, false, true, false)
+			require.NoError(t, err, "SetupFundingManager must not error")
+			pair := yearlyCandles(asset.Spot, 100, 1, tc.closes, tc.totals)
+			first, last := pair.Events[0].Holdings, pair.Events[len(pair.Events)-1].Holdings
+			first.TotalInitialValue, last.TotalInitialValue = decimal.NewFromInt(210), decimal.NewFromInt(210)
+			stats := Statistic{FundManager: funds, ExchangeAssetPairStatistics: map[key.ExchangeAssetPair]*CurrencyPairStatistic{
+				key.NewExchangeAssetPair(testExchange, asset.Spot, currency.NewBTCUSDT()): pair,
+			}}
+			require.NoError(t, stats.CalculateAllResults(), "CalculateAllResults must not error")
+			assert.Equal(t, first, pair.InitialHoldings, "initial holdings should be the first candle's, with the coin at the first price")
+			assert.Equal(t, last, pair.FinalHoldings, "final holdings should be the last candle's, with the coin at the first price")
+		})
+	}
 
 	tt := time.Now().Add(-gctkline.OneDay.Duration() * 7)
 	tt2 := time.Now().Add(-gctkline.OneDay.Duration() * 6)

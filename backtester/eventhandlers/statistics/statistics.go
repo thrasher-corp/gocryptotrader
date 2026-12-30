@@ -210,12 +210,11 @@ func (s *Statistic) CalculateAllResults() error {
 		if last.PNL != nil {
 			s.HasCollateral = true
 		}
+		stats.InitialHoldings, stats.FinalHoldings = stats.Events[0].Holdings, last.Holdings // CalculateResults can change their initial total
 		err = stats.CalculateResults(s.RiskFreeRate)
 		if err != nil {
 			log.Errorln(common.Statistics, err)
 		}
-		stats.FinalHoldings = last.Holdings
-		stats.InitialHoldings = stats.Events[0].Holdings
 		if last.ComplianceSnapshot == nil {
 			return errMissingSnapshots
 		}

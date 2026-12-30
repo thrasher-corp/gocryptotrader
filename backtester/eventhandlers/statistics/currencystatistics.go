@@ -3,6 +3,7 @@ package statistics
 import (
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/thrasher-corp/gocryptotrader/backtester/data"
 	gctcommon "github.com/thrasher-corp/gocryptotrader/common"
@@ -22,10 +23,17 @@ func (c *CurrencyPairStatistic) CalculateResults(riskFreeRate decimal.Decimal) e
 	}
 	sep := fmt.Sprintf("%v %v %v |\t", first.DataEvent.GetExchange(), first.DataEvent.GetAssetType(), first.DataEvent.Pair())
 
-	firstPrice := first.ClosePrice
 	last := c.Events[len(c.Events)-1]
 	if last.ComplianceSnapshot == nil {
 		return errMissingSnapshots
+	}
+	firstPrice, openingValue := first.ClosePrice, first.Holdings.TotalValue
+	if i := slices.IndexFunc(c.Events, func(d DataAtOffset) bool { return d.ClosePrice.IsPositive() }); i > 0 && last.ClosePrice.IsPositive() {
+		// the pair starts without a price, so the coins held at the start are valued at its first one
+		firstPrice = c.Events[i].ClosePrice
+		openingValue = last.Holdings.QuoteInitialFunds.Add(last.Holdings.BaseInitialFunds.Mul(firstPrice))
+		last.Holdings.TotalInitialValue = openingValue
+		c.InitialHoldings.TotalInitialValue, c.FinalHoldings.TotalInitialValue = openingValue, openingValue
 	}
 	lastPrice := last.ClosePrice
 	for i := range last.ComplianceSnapshot.Orders {
@@ -53,8 +61,8 @@ func (c *CurrencyPairStatistic) CalculateResults(riskFreeRate decimal.Decimal) e
 	if !firstPrice.IsZero() {
 		c.MarketMovement = lastPrice.Sub(firstPrice).Div(firstPrice).Mul(oneHundred)
 	}
-	if !first.Holdings.TotalValue.IsZero() {
-		c.StrategyMovement = last.Holdings.TotalValue.Sub(first.Holdings.TotalValue).Div(first.Holdings.TotalValue).Mul(oneHundred)
+	if !openingValue.IsZero() {
+		c.StrategyMovement = last.Holdings.TotalValue.Sub(openingValue).Div(openingValue).Mul(oneHundred)
 	}
 	c.analysePNLGrowth()
 	err := c.calculateHighestCommittedFunds()
@@ -125,7 +133,7 @@ func (c *CurrencyPairStatistic) CalculateResults(riskFreeRate decimal.Decimal) e
 		}
 		c.CompoundAnnualGrowthRate = cagr
 	}
-	c.IsStrategyProfitable = last.Holdings.TotalValue.GreaterThan(first.Holdings.TotalValue)
+	c.IsStrategyProfitable = last.Holdings.TotalValue.GreaterThan(openingValue)
 	c.DoesPerformanceBeatTheMarket = c.StrategyMovement.GreaterThan(c.MarketMovement)
 	c.TotalFees = last.Holdings.TotalFees.Round(8)
 	c.TotalValueLostToVolumeSizing = last.Holdings.TotalValueLostToVolumeSizing.Round(2)

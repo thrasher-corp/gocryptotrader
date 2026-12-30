@@ -21,6 +21,42 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/types/decimal"
 )
 
+// yearlyCandles returns a pair that starts with cash and coins and has a candle a year. A priced candle's open, high and low differ from its close,
+// and a candle with a total of zero got no fill, so it has no holdings or snapshot
+func yearlyCandles(a asset.Item, cash, coins int64, closes, totals []int64) *CurrencyPairStatistic {
+	cs := &CurrencyPairStatistic{Asset: a, Events: make([]DataAtOffset, len(closes))}
+	for i := range cs.Events {
+		base := &event.Base{
+			Exchange:     testExchange,
+			Time:         time.Date(2020+i, 1, 1, 0, 0, 0, 0, time.UTC),
+			Interval:     gctkline.OneYear,
+			CurrencyPair: currency.NewBTCUSDT(),
+			AssetType:    a,
+			Offset:       int64(i + 1),
+		}
+		price, high := decimal.NewFromInt(closes[i]), decimal.NewFromInt(2*closes[i])
+		cs.Events[i] = DataAtOffset{
+			Offset:     base.Offset,
+			Time:       base.Time,
+			ClosePrice: price,
+			DataEvent:  &kline.Kline{Base: base, Open: high, Close: price, Low: decimal.NewFromInt(closes[i] / 2), High: high},
+		}
+		if totals[i] == 0 {
+			continue
+		}
+		cs.Events[i].ComplianceSnapshot = &compliance.Snapshot{}
+		cs.Events[i].Holdings = holdings.Holding{
+			Timestamp:                 base.Time,
+			BaseInitialFunds:          decimal.NewFromInt(coins),
+			QuoteInitialFunds:         decimal.NewFromInt(cash),
+			TotalInitialValue:         decimal.NewFromInt(cash + coins*closes[0]),
+			TotalValue:                decimal.NewFromInt(totals[i]),
+			ChangeInTotalValuePercent: decimal.MustFromFloat(float64(i) / 10),
+		}
+	}
+	return cs
+}
+
 func TestCalculateResults(t *testing.T) {
 	t.Parallel()
 	a := asset.Spot
@@ -159,6 +195,7 @@ func TestCalculateResults(t *testing.T) {
 		asset           asset.Item
 		closes          []int64
 		totals          []int64
+		coins           int64      // held at the start, with the rest of the first total in cash
 		days            []int      // since the first candle, if the candles are weekly rather than yearly
 		signal          order.Side // the second candle's, if it has one
 		sharpe          float64
@@ -210,10 +247,11 @@ func TestCalculateResults(t *testing.T) {
 			asset:           asset.Spot,
 			closes:          []int64{-10, 110, 121, 100},
 			totals:          []int64{90, 210, 221, 200},
+			coins:           1,
 			sharpe:          -0.232973,
 			geometricSharpe: -0.264410,
 			information:     0.198103,
-			growth:          30.495588,
+			growth:          -1.613185,
 		},
 		{
 			name:            "a last candle without a price shows no move",
@@ -287,41 +325,14 @@ func TestCalculateResults(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			cs := CurrencyPairStatistic{Asset: tc.asset, Events: make([]DataAtOffset, len(tc.closes))}
-			for i := range cs.Events {
-				date, interval := time.Date(2020+i, 1, 1, 0, 0, 0, 0, time.UTC), gctkline.OneYear
-				if tc.days != nil {
-					date, interval = time.Date(2020, 1, 1+tc.days[i], 0, 0, 0, 0, time.UTC), gctkline.OneWeek
-				}
-				base := &event.Base{
-					Exchange:     testExchange,
-					Time:         date,
-					Interval:     interval,
-					CurrencyPair: p,
-					AssetType:    tc.asset,
-					Offset:       int64(i + 1),
-				}
-				price := decimal.NewFromInt(tc.closes[i])
-				cs.Events[i] = DataAtOffset{
-					Offset:             base.Offset,
-					Time:               base.Time,
-					ClosePrice:         price,
-					ComplianceSnapshot: &compliance.Snapshot{},
-					DataEvent:          &kline.Kline{Base: base, Open: price, Close: price, Low: price, High: price},
-				}
-				if i == 1 && tc.signal != order.UnknownSide {
-					cs.Events[i].SignalEvent = &signal.Signal{Base: base, Direction: tc.signal}
-				}
-				if tc.totals[i] == 0 {
-					continue
-				}
-				cs.Events[i].Holdings = holdings.Holding{
-					Timestamp:                 base.Time,
-					QuoteInitialFunds:         decimal.NewFromInt(20),
-					TotalInitialValue:         decimal.NewFromInt(tc.totals[0]),
-					TotalValue:                decimal.NewFromInt(tc.totals[i]),
-					ChangeInTotalValuePercent: decimal.MustFromFloat(float64(i) / 10),
-				}
+			cs := yearlyCandles(tc.asset, tc.totals[0]-tc.coins*tc.closes[0], tc.coins, tc.closes, tc.totals)
+			for i, day := range tc.days {
+				base := cs.Events[i].DataEvent.GetBase()
+				base.Time, base.Interval = time.Date(2020, 1, 1+day, 0, 0, 0, 0, time.UTC), gctkline.OneWeek
+				cs.Events[i].Time, cs.Events[i].Holdings.Timestamp = base.Time, base.Time
+			}
+			if tc.signal != order.UnknownSide {
+				cs.Events[1].SignalEvent = &signal.Signal{Base: cs.Events[1].DataEvent.GetBase(), Direction: tc.signal}
 			}
 			require.NoError(t, cs.CalculateResults(decimal.Zero), "CalculateResults must not error")
 			assert.InDelta(t, tc.sharpe, cs.ArithmeticRatios.SharpeRatio.InexactFloat64(), 1e-6, "arithmetic Sharpe ratio should be correct")
@@ -329,6 +340,44 @@ func TestCalculateResults(t *testing.T) {
 			assert.InDelta(t, tc.information, cs.ArithmeticRatios.InformationRatio.InexactFloat64(), 1e-6, "arithmetic information ratio should be correct")
 			assert.Equal(t, slices.Min(tc.closes) <= 0, cs.ShowMissingDataWarning, "only a candle without a price should set the missing data warning")
 			assert.InDelta(t, tc.growth, cs.CompoundAnnualGrowthRate.InexactFloat64(), 1e-6, "growth should run from everything held at the start, over the time between the first close and the last")
+		})
+	}
+
+	for _, tc := range []struct {
+		name        string
+		asset       asset.Item
+		cash, coins int64
+		closes      []int64
+		totals      []int64
+		initial     int64
+		growth      float64
+		strategy    float64
+		market      float64
+	}{
+		{name: "coins and cash from before the first price", asset: asset.Spot, cash: 100, coins: 2, closes: []int64{0, 0, 110, 100}, totals: []int64{100, 100, 315, 295}, initial: 320, growth: -2.675090, strategy: -7.812500, market: -9.090909},
+		{name: "coins alone from before the first price", asset: asset.Spot, coins: 1, closes: []int64{0, 110, 0, 121}, totals: []int64{0, 0, 0, 121}, initial: 110, growth: 3.228012, strategy: 10, market: 10},
+		{name: "cash alone from before the first price", asset: asset.Spot, cash: 100, closes: []int64{0, 0, 110, 100}, totals: []int64{0, 100, 0, 99}, initial: 100, growth: -0.334451, strategy: -1, market: -9.090909},
+		{name: "coins and cash from a first close below zero", asset: asset.Spot, cash: 100, coins: 1, closes: []int64{-10, -5, 110, 121}, totals: []int64{90, 95, 210, 221}, initial: 210, growth: 1.716403, strategy: 5.238095, market: 10},
+		{name: "coins and cash with a price on the last candle alone", asset: asset.Spot, cash: 100, coins: 1, closes: []int64{0, 0, 0, 110}, totals: []int64{100, 100, 100, 210}, initial: 210},
+		{name: "coins and cash from the first price", asset: asset.Spot, cash: 100, coins: 1, closes: []int64{110, 0, 120, 115}, totals: []int64{200, 90, 210, 205}, initial: 210, growth: -0.800034, strategy: 2.5, market: 4.545455},
+		{name: "coins and cash without a price at either end", asset: asset.Spot, cash: 100, coins: 1, closes: []int64{0, 110, 110, 0}, totals: []int64{100, 210, 210, 100}, initial: 100},
+		{name: "coins and cash with a last close below zero", asset: asset.Spot, cash: 100, coins: 1, closes: []int64{0, 110, 110, -10}, totals: []int64{100, 210, 210, 90}, initial: 100, growth: -3.451062, strategy: -10},
+		{name: "a futures pair from before the first price", asset: asset.USDTMarginedFutures, cash: 100, closes: []int64{0, 110, 120, 121}, totals: []int64{100, 100, 104, 105}, initial: 100, growth: 1.639636, strategy: 5, market: 10},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cs := yearlyCandles(tc.asset, tc.cash, tc.coins, tc.closes, tc.totals)
+			events := slices.Clone(cs.Events)
+			cs.InitialHoldings, cs.FinalHoldings = events[0].Holdings, events[len(events)-1].Holdings
+			require.NoError(t, cs.CalculateResults(decimal.Zero), "CalculateResults must not error")
+			assert.Equal(t, events, cs.Events, "the recorded candles should stay as they were")
+			assert.InDelta(t, tc.initial, cs.InitialHoldings.TotalInitialValue.InexactFloat64(), 1e-6, "initial holdings should have the correct initial total")
+			assert.InDelta(t, tc.initial, cs.FinalHoldings.TotalInitialValue.InexactFloat64(), 1e-6, "final holdings should have the correct initial total")
+			assert.InDelta(t, tc.growth, cs.CompoundAnnualGrowthRate.InexactFloat64(), 1e-6, "growth should be correct")
+			assert.InDelta(t, tc.strategy, cs.StrategyMovement.InexactFloat64(), 1e-6, "strategy movement should be correct")
+			assert.InDelta(t, tc.market, cs.MarketMovement.InexactFloat64(), 1e-6, "market movement should be correct")
+			assert.Equal(t, tc.strategy > 0, cs.IsStrategyProfitable, "only a strategy that gains should be profitable")
+			assert.Equal(t, tc.strategy > tc.market, cs.DoesPerformanceBeatTheMarket, "only a strategy that does better than the market should beat it")
 		})
 	}
 }
