@@ -3,6 +3,7 @@ package exchangerates
 import (
 	"errors"
 	"log"
+	"net/http"
 	"os"
 	"testing"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/currency/forexprovider/base"
+	"github.com/thrasher-corp/gocryptotrader/internal/testing/standin"
 )
 
 var e ExchangeRates
@@ -35,6 +37,22 @@ func TestMain(t *testing.M) {
 
 func isAPIKeySet() bool {
 	return e.APIKey != ""
+}
+
+func TestSendHTTPRequest(t *testing.T) {
+	t.Parallel()
+	var provider ExchangeRates
+	require.NoError(t, provider.Setup(base.Settings{Name: "ExchangeRates", APIKey: "mock-key-0123456789abcdef0123456", APIKeyLvl: apiKeyBasic}), "Setup must not error")
+	require.NoError(t, provider.Requester.DisableRateLimiter(), "DisableRateLimiter must not error")
+	replyErr := errors.New("mock transport error")
+	require.NoError(t, provider.Requester.SetHTTPClient(standin.Client(func(r *http.Request) (standin.Reply, error) {
+		assert.Equal(t, http.MethodGet, r.Method, "the request should be a GET")
+		assert.Equal(t, "https://api.exchangeratesapi.io/v1/symbols?access_key=mock-key-0123456789abcdef0123456", r.URL.String(), "the key should be sent in the query")
+		return standin.Reply{}, replyErr
+	})), "SetHTTPClient must not error")
+	_, err := provider.GetSymbols()
+	assert.ErrorIs(t, err, replyErr, "GetSymbols should wrap the cause")
+	assert.EqualError(t, err, `exchangeRatesAPI: symbols request error: Get "https://api.exchangeratesapi.io/v1/symbols?access_key=[REDACTED]": mock transport error, authenticated request failed`, "GetSymbols should name its endpoint with the cause")
 }
 
 func TestGetSymbols(t *testing.T) {

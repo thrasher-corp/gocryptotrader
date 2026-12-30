@@ -162,11 +162,3 @@ func TestMarshalJSON(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "IOC", target.TimeInForce.String())
 }
-
-func BenchmarkStringToTimeInForce(b *testing.B) {
-	for b.Loop() {
-		for k := range timeInForceStringToValueMap {
-			_, _ = StringToTimeInForce(k)
-		}
-	}
-}

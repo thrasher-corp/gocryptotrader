@@ -54,17 +54,6 @@ func TestHeaderValuesForLog(t *testing.T) {
 	}
 }
 
-func BenchmarkHeaderValuesForLog(b *testing.B) {
-	values := []string{"sensitive-value"}
-	for _, header := range append(sensitiveLogKeys, "Content-Type") {
-		b.Run(header, func(b *testing.B) {
-			for b.Loop() {
-				_ = headerValuesForLog(header, values)
-			}
-		})
-	}
-}
-
 func TestIsSensitiveLogKey(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

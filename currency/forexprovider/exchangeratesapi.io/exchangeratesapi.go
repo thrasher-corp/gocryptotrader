@@ -273,9 +273,7 @@ func (e *ExchangeRates) SendHTTPRequest(endPoint string, values url.Values, resu
 		return item, nil
 	}, request.AuthenticatedRequest)
 	if err != nil {
-		return fmt.Errorf("exchangeRatesAPI: SendHTTPRequest error %s with path %s",
-			err,
-			path)
+		return fmt.Errorf("exchangeRatesAPI: %s request error: %w", endPoint, err)
 	}
 	return nil
 }

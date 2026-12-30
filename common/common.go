@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"math"
 	"math/big"
 	"net"
@@ -266,7 +267,7 @@ func SendHTTPRequest(ctx context.Context, method, urlPath string, headers map[st
 
 	req, err := http.NewRequestWithContext(ctx, method, urlPath, body)
 	if err != nil {
-		return nil, err
+		return nil, urlErrorWithOrigin(err)
 	}
 
 	for k, v := range headers {
@@ -274,14 +275,10 @@ func SendHTTPRequest(ctx context.Context, method, urlPath string, headers map[st
 	}
 
 	if verbose {
-		log.Debugf(log.Global, "Request path: %s", urlPath)
-		for k, d := range req.Header {
-			log.Debugf(log.Global, "Request header [%s]: %s", k, d)
-		}
+		// Callers authenticate in the path, query, headers or body, so none of their values are logged
 		log.Debugf(log.Global, "Request type: %s", method)
-		if body != nil {
-			log.Debugf(log.Global, "Request body: %v", body)
-		}
+		log.Debugf(log.Global, "Request host: %s", URLOrigin(urlPath))
+		log.Debugf(log.Global, "Request headers: %s", slices.Sorted(maps.Keys(req.Header)))
 	}
 
 	m.RLock()
@@ -301,7 +298,7 @@ func SendHTTPRequest(ctx context.Context, method, urlPath string, headers map[st
 	resp, err := _HTTPClient.Do(req)
 	m.RUnlock()
 	if err != nil {
-		return nil, err
+		return nil, urlErrorWithOrigin(err)
 	}
 	defer resp.Body.Close()
 
@@ -315,6 +312,35 @@ func SendHTTPRequest(ctx context.Context, method, urlPath string, headers map[st
 	}
 
 	return contents, err
+}
+
+// urlErrorWithOrigin returns an HTTP client's error with its request URL cut down to its origin
+func urlErrorWithOrigin(err error) error {
+	var urlErr *url.Error
+	if !errors.As(err, &urlErr) {
+		return err
+	}
+	return &url.Error{Op: urlErr.Op, URL: URLOrigin(urlErr.URL), Err: urlErr.Err}
+}
+
+// InvalidURL is what URLOrigin returns for an address whose origin it cannot tell
+const InvalidURL = "invalid URL"
+
+// ErrInvalidURL says what an address needs for URLOrigin to tell its origin
+var ErrInvalidURL = errors.New("it must be a URL with a scheme and host; special characters such as /, ? and # in its user and password must be escaped, and so must any @ after its host")
+
+// URLOrigin returns the scheme and host of a URL, for logs, errors and replies that must not carry the credentials its
+// other parts can hold, and nothing for an empty address. It returns InvalidURL for one without a scheme and host, or
+// with an unescaped @ after its host, as an unescaped /, ? or # in a user or password ends the host early.
+func URLOrigin(address string) string {
+	if address == "" {
+		return ""
+	}
+	u, err := url.Parse(address)
+	if err != nil || u.Scheme == "" || u.Host == "" || strings.Contains(u.EscapedPath()+u.RawQuery+u.EscapedFragment(), "@") {
+		return InvalidURL
+	}
+	return (&url.URL{Scheme: u.Scheme, Host: u.Host}).String()
 }
 
 // EncodeURLValues concatenates url values onto a url string and returns a

@@ -332,6 +332,44 @@ func TestConvertTradesToCandles(t *testing.T) {
 			assert.Truef(t, candles.Candles[i].Time.Equal(trades[i].Timestamp), "candle %d should be for %s", i, trades[i].Timestamp)
 		}
 	})
+
+	t.Run("sub-second intervals keep a candle per interval", func(t *testing.T) {
+		t.Parallel()
+		trades := []Data{
+			{Timestamp: startDate.Add(120 * time.Millisecond), Exchange: "test!", CurrencyPair: cp, AssetType: asset.Spot, Price: 100, Amount: 1, Side: order.Buy},
+			{Timestamp: startDate.Add(640 * time.Millisecond), Exchange: "test!", CurrencyPair: cp, AssetType: asset.Spot, Price: 110, Amount: 2, Side: order.Buy},
+			{Timestamp: startDate.Add(690 * time.Millisecond), Exchange: "test!", CurrencyPair: cp, AssetType: asset.Spot, Price: 105, Amount: 3, Side: order.Sell},
+		}
+		candles, err := ConvertTradesToCandles(kline.HundredMilliseconds, trades...)
+		require.NoError(t, err, "ConvertTradesToCandles must not error")
+		expected := []kline.Candle{
+			{Time: startDate.Add(100 * time.Millisecond), Open: 100, High: 100, Low: 100, Close: 100, Volume: 1},
+			{Time: startDate.Add(600 * time.Millisecond), Open: 110, High: 110, Low: 105, Close: 105, Volume: 5},
+		}
+		require.Len(t, candles.Candles, len(expected), "ConvertTradesToCandles must return a candle per traded interval")
+		for i := range candles.Candles {
+			c := candles.Candles[i]
+			c.Time = c.Time.UTC()
+			assert.Equalf(t, expected[i], c, "candle %d should open at its own interval and hold only its trades", i)
+		}
+	})
+
+	t.Run("undated and dated trades in two time zones", func(t *testing.T) {
+		t.Parallel()
+		aest := time.FixedZone("AEST", 10*60*60)
+		trades := []Data{
+			{Timestamp: startDate, Price: 100, Amount: 1},
+			{Price: 50, Amount: 4},
+			{Timestamp: startDate.In(aest), Price: 110, Amount: 2},
+			{Timestamp: time.Time{}.In(aest), Price: 60, Amount: 5},
+		}
+		candles, err := ConvertTradesToCandles(kline.OneMin, trades...)
+		require.NoError(t, err, "ConvertTradesToCandles must not error")
+		assert.Equal(t, []kline.Candle{
+			{Open: 50, High: 60, Low: 50, Close: 60, Volume: 9},
+			{Time: startDate, Open: 100, High: 110, Low: 100, Close: 110, Volume: 3},
+		}, candles.Candles, "each instant should have one candle, in UTC, and undated trades should stay undated")
+	})
 }
 
 func TestClassifyOHLCV(t *testing.T) {
