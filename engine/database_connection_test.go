@@ -101,8 +101,8 @@ func TestStartPostgresCancelledContext(t *testing.T) {
 	}()
 
 	m, err := SetupDatabaseConnectionManager(&database.Config{
-		Enabled: true,
-		Driver:  database.DBPostgreSQL,
+		Enabled:  true,
+		Driver:   database.DBPostgreSQL,
 		Host:     "127.0.0.1",
 		Port:     uint32(addrPort.Port()),
 		Database: "gct",
