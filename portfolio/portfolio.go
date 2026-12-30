@@ -325,14 +325,14 @@ func (b *Base) UpdatePortfolio(ctx context.Context, addresses []string, coinType
 	return errs
 }
 
-// GetPortfolioByExchange returns currency portfolio amount by exchange
+// GetPortfolioByExchange returns balances for exchange addresses matching the exact exchange name.
 func (b *Base) GetPortfolioByExchange(exchangeName string) map[currency.Code]float64 {
 	b.mtx.RLock()
 	defer b.mtx.RUnlock()
 
 	result := make(map[currency.Code]float64)
 	for x := range b.Addresses {
-		if strings.Contains(b.Addresses[x].Address, exchangeName) {
+		if b.Addresses[x].Address == exchangeName && b.Addresses[x].Description == ExchangeAddress {
 			result[b.Addresses[x].CoinType] = b.Addresses[x].Balance
 		}
 	}

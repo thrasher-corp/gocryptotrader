@@ -51,12 +51,6 @@ func TestPercentageDifference(t *testing.T) {
 	require.True(t, math.IsNaN(PercentageDifference(0.0, 0.0)))
 }
 
-func BenchmarkPercentageDifference(b *testing.B) {
-	for b.Loop() {
-		PercentageDifference(1.469, 1.471)
-	}
-}
-
 func TestPercentageDifferenceDecimal(t *testing.T) {
 	t.Parallel()
 	assert.Equal(t, expectedDecimalPercentageDifferenceLarge, PercentageDifferenceDecimal(decimal.MustFromFloat(1), decimal.MustFromFloat(100)).String(),
@@ -71,13 +65,6 @@ func TestPercentageDifferenceDecimal(t *testing.T) {
 		"PercentageDifferenceDecimal should return zero for equal non-zero values")
 	assert.Equal(t, "0", PercentageDifferenceDecimal(decimal.Zero, decimal.Zero).String(),
 		"PercentageDifferenceDecimal should return zero for two zero values")
-}
-
-func BenchmarkDecimalPercentageDifference(b *testing.B) {
-	d1, d2 := decimal.MustFromFloat(1.469), decimal.MustFromFloat(1.471)
-	for b.Loop() {
-		PercentageDifferenceDecimal(d1, d2)
-	}
 }
 
 func TestPercentageChangeDecimal(t *testing.T) {
@@ -180,26 +167,6 @@ func TestCompareSignedPercentageDifferenceDecimal(t *testing.T) {
 			assert.Equal(t, tests[i].expected, result,
 				"CompareSignedPercentageDifferenceDecimal should use standard comparison semantics")
 		})
-	}
-}
-
-func BenchmarkCompareSignedPercentageDifferenceDecimal(b *testing.B) {
-	x := decimal.MustFromFloat(1.471)
-	y := decimal.MustFromFloat(1.469)
-	target := decimal.MustFromFloat(0.1)
-	b.ReportAllocs()
-	for b.Loop() {
-		CompareSignedPercentageDifferenceDecimal(x, y, target)
-	}
-}
-
-func BenchmarkCompareSignedPercentageDifferenceDecimalPrecisionFallback(b *testing.B) {
-	x := decimal.MustFromString("1.0000000000000000001")
-	y := decimal.NewFromInt(1)
-	target := decimal.MustFromString("0.00000000000000001")
-	b.ReportAllocs()
-	for b.Loop() {
-		CompareSignedPercentageDifferenceDecimal(x, y, target)
 	}
 }
 

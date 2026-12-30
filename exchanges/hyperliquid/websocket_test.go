@@ -5439,8 +5439,8 @@ func TestExpandWebsocketSubscriptions(t *testing.T) {
 		require.NoError(t, err, "expandWebsocketSubscriptions must not error for the public feeds")
 		accountFeeds, err := split.expandWebsocketSubscriptions(true)
 		require.NoError(t, err, "expandWebsocketSubscriptions must not error for the account feeds")
-		assert.Equal(t, subscription.List{public}, publicFeeds, "expandWebsocketSubscriptions should leave a qualified account feed out of the public feeds")
-		assert.Equal(t, subscription.List{account}, accountFeeds, "expandWebsocketSubscriptions should leave a qualified public feed out of the account feeds")
+		testsubs.EqualLists(t, subscription.List{public}, publicFeeds)
+		testsubs.EqualLists(t, subscription.List{account}, accountFeeds)
 	})
 
 	t.Run("a qualified subscription before a template", func(t *testing.T) {
@@ -5451,10 +5451,8 @@ func TestExpandWebsocketSubscriptions(t *testing.T) {
 		book.Enabled = true
 		mixed.Features.Subscriptions = subscription.List{qualified, book}
 		generated, err := mixed.expandWebsocketSubscriptions(false)
-		require.NoError(t, err, "expandWebsocketSubscriptions must not error for a qualified subscription before a template")
-		require.Len(t, generated, 2, "expandWebsocketSubscriptions must return both subscriptions")
-		assert.Equal(t, subscription.OrderbookChannel, generated[1].Channel, "expandWebsocketSubscriptions should return the template's l2Book after the qualified subscription")
-		assert.NotEmpty(t, generated[1].QualifiedChannel, "expandWebsocketSubscriptions should expand a template that follows a qualified subscription")
+		assert.ErrorIs(t, err, subscription.ErrMixedExpansion, "expandWebsocketSubscriptions should refuse a qualified subscription before a template")
+		assert.Empty(t, generated, "expandWebsocketSubscriptions should generate nothing of a refused configuration")
 	})
 }
 
@@ -5865,6 +5863,15 @@ func TestSubscribeToWebsocketChannels(t *testing.T) {
 		`{"method":"subscribe","subscription":{"type":"allMids","dex":"xyz"}}`,
 	}
 	assert.Equal(t, exp, venue.received(), "SubscribeToWebsocketChannels should send each feed's subscribe")
+
+	// Serial, as the checks after it read the requests ex's local server records in order
+	t.Run("a feed already expanded", func(t *testing.T) {
+		sub := &subscription.Subscription{Channel: wsChannelBestBidOffer, Asset: asset.Spot, Pairs: currency.Pairs{spotPair}, QualifiedChannel: "bbo:spot:HYPE-USDC"}
+		require.NoError(t, ex.SubscribeToWebsocketChannels(subscription.List{sub}), "SubscribeToWebsocketChannels must not error")
+		assert.Same(t, sub, ex.Websocket.GetSubscription(sub), "SubscribeToWebsocketChannels should hold the caller's own subscription")
+		assert.Equal(t, subscription.SubscribedState, sub.State(), "SubscribeToWebsocketChannels should mark the caller's own subscription as subscribed")
+		exp = append(exp, `{"method":"subscribe","subscription":{"type":"bbo","coin":"@107"}}`)
+	})
 
 	fast, slow := testBookSubscription(5, nil), testBookSubscription(20, nil)
 	fast.QualifiedChannel, slow.QualifiedChannel = "l2Book:fast", "l2Book:slow"

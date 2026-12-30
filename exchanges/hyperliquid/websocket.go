@@ -1916,7 +1916,7 @@ func (e *Exchange) SubscribeToWebsocketChannels(channels subscription.List) erro
 			return s.Authenticated
 		})
 	}
-	expanded, err := channels.ExpandTemplates(websocketTemplateExpander{e})
+	expanded, err := channels.ExpandTemplatesIfNeeded(websocketTemplateExpander{e})
 	errs = common.AppendError(errs, err)
 	held := e.Websocket.GetSubscriptions()
 	// Expansion passes subscriptions already expanded through without validating them, so all are validated here

@@ -71,3 +71,14 @@ func BenchmarkBodyForLog(b *testing.B) {
 		})
 	}
 }
+
+func BenchmarkHeaderValuesForLog(b *testing.B) {
+	values := []string{"sensitive-value"}
+	for _, header := range append(sensitiveLogKeys, "Content-Type") {
+		b.Run(header, func(b *testing.B) {
+			for b.Loop() {
+				_ = headerValuesForLog(header, values)
+			}
+		})
+	}
+}

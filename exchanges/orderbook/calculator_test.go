@@ -203,6 +203,7 @@ func TestSimulateOrder(t *testing.T) {
 	// Exceed full liquidity used
 	result, err = b.SimulateOrder(21003, true)
 	require.NoError(t, err)
+	assert.Contains(t, result.Status, "Buying using 21002.000000 USD", "status should exclude the unspent quote when liquidity runs out")
 
 	if result.Amount != 3 {
 		t.Fatalf("received: '%v' but expected: '%v'", result.Amount, 3)
@@ -251,6 +252,7 @@ func TestSimulateOrder(t *testing.T) {
 	// Half of first tranch
 	result, err = b.SimulateOrder(3500, true)
 	require.NoError(t, err)
+	assert.Contains(t, result.Status, "Buying using 3500.000000 USD", "status should report the cost of the partial first ask")
 
 	if result.Amount != .5 {
 		t.Fatalf("received: '%v' but expected: '%v'", result.Amount, .5)
@@ -276,9 +278,27 @@ func TestSimulateOrder(t *testing.T) {
 		t.Fatalf("received: '%v' but expected: '%v'", result.Orders[0].Amount, 0.5)
 	}
 
+	for _, tc := range []struct {
+		name   string
+		budget float64
+		spent  string
+	}{
+		{"exactly the first ask", 7000, "7000.000000"},
+		{"one dollar short of both asks", 21001, "21001.000000"},
+		{"exactly both asks", 21002, "21002.000000"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := b.SimulateOrder(tc.budget, true)
+			require.NoError(t, err, "SimulateOrder must not error")
+			assert.Contains(t, got.Status, "Buying using "+tc.spent+" USD", "status should report the whole budget as spent")
+		})
+	}
+
 	// Half of second level
 	result, err = b.SimulateOrder(14001, true)
 	require.NoError(t, err)
+	assert.Contains(t, result.Status, "Buying using 14001.000000 USD", "status should include the full first ask and only the filled part of the second")
 
 	if result.Amount != 2 {
 		t.Fatalf("received: '%v' but expected: '%v'", result.Amount, 2)
@@ -799,19 +819,5 @@ func TestLevelDecimalNonFinite(t *testing.T) {
 			assert.ErrorContains(t, err, errNonFiniteValue.Error(), "CalculateExecution should identify the non-finite value")
 			assert.Equal(t, 1, strings.Count(err.Error(), ErrOrderbookInvalid.Error()), "CalculateExecution should report the orderbook sentinel only once")
 		})
-	}
-}
-
-func BenchmarkLevelsCalculateExecution(b *testing.B) {
-	levels := Levels{
-		{Price: 100, Amount: 2},
-		{Price: 110, Amount: 3},
-		{Price: 120, Amount: 5},
-	}
-	amount := decimal.NewFromInt(4)
-	multiplier := decimal.MustFromFloat(0.5)
-	b.ReportAllocs()
-	for b.Loop() {
-		_, _ = levels.CalculateExecution(amount, multiplier)
 	}
 }
