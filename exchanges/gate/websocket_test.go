@@ -1382,6 +1382,29 @@ func TestManageSubReq(t *testing.T) {
 		assert.Equal(t, exp, req, "manageSubReq should send Gate's channel name with the qualified channel's parts and no signature")
 	})
 
+	t.Run("derivative tickers and trades", func(t *testing.T) {
+		t.Parallel()
+		ex := new(Exchange)
+		require.NoError(t, testexch.Setup(ex), "Setup must not error")
+		futures, err := ex.GenerateFuturesDefaultSubscriptions(t.Context(), asset.USDTMarginedFutures)
+		require.NoError(t, err, "GenerateFuturesDefaultSubscriptions must not error")
+		delivery, err := ex.GenerateDeliveryFuturesDefaultSubscriptions(t.Context(), asset.DeliveryFutures)
+		require.NoError(t, err, "GenerateDeliveryFuturesDefaultSubscriptions must not error")
+		options, err := ex.GenerateOptionsDefaultSubscriptions(t.Context())
+		require.NoError(t, err, "GenerateOptionsDefaultSubscriptions must not error")
+		checked := map[string]bool{}
+		for _, s := range slices.Concat(futures, delivery, options) {
+			if !slices.Contains([]string{futuresTickersChannel, futuresTradesChannel, optionsContractTickersChannel, optionsTradesChannel}, s.Channel) {
+				continue
+			}
+			req, err := ex.manageSubReq(t.Context(), unsubscribeEvent, s)
+			require.NoErrorf(t, err, "manageSubReq must not error for %s", s)
+			assert.Equalf(t, []string{s.Pairs[0].String()}, req.Payload, "manageSubReq should send only the contract for %s", s)
+			checked[s.Asset.String()+" "+s.Channel] = true
+		}
+		assert.Len(t, checked, 6, "each generator should return tickers and trades")
+	})
+
 	t.Run("authenticated channel", func(t *testing.T) {
 		t.Parallel()
 		ex := new(Exchange)

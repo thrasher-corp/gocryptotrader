@@ -176,6 +176,32 @@ func TestSetup(t *testing.T) {
 		_, err := h.Websocket.GetConnection(exchange.WebsocketTrade)
 		require.Error(t, err, "trade connection must be skipped while authenticated endpoints are disabled")
 	})
+	t.Run("trade connection stores its entry unexpanded", func(t *testing.T) {
+		t.Parallel()
+		h := newV5TradeWebsocketTestExchange(t, wsFixture)
+		trade, err := h.Websocket.GetConnection(exchange.WebsocketTrade)
+		require.NoError(t, err, "GetConnection must return the trade connection")
+		entry := trade.Subscriptions().List()
+		require.Len(t, entry, 1, "the trade connection must hold its own entry")
+		assert.Empty(t, entry[0].QualifiedChannel, "the entry should not name HTX's private topic")
+
+		h.Features.Subscriptions = subscription.List{{Enabled: true, Asset: asset.USDTMarginedFutures, Channel: wsTradeUpdatesChannel, Authenticated: true}}
+		require.NoError(t, h.Websocket.FlushChannels(t.Context()), "FlushChannels must add the private fills feed")
+		private, err := h.Websocket.GetConnection(exchange.WebsocketUSDTMarginedPrivate)
+		require.NoError(t, err, "GetConnection must return the connection of the private fills feed")
+		assert.ErrorIs(t, h.Subscribe(entry), subscription.ErrUseConstChannelName, "Subscribe should refuse the entry")
+		assert.ErrorIs(t, h.Unsubscribe(entry), subscription.ErrUseConstChannelName, "Unsubscribe should refuse the entry")
+		assert.ErrorIs(t, h.Websocket.SubscribeToChannels(t.Context(), private, entry), subscription.ErrUseConstChannelName, "SubscribeToChannels should refuse the entry")
+		assert.Empty(t, private.Subscriptions().Contained(entry), "the refused entry should not match the private fills feed")
+
+		read := make(chan string, 1)
+		go func() { read <- entry[0].QualifiedChannel }() // Lets the race detector find a write to the stored entry
+		require.NoError(t, h.Websocket.ResubscribeToChannel(t.Context(), trade, entry[0]), "ResubscribeToChannel must accept the entry on its own connection")
+		assert.Empty(t, <-read, "the entry should stay unexpanded while it is resubscribed")
+		assert.Same(t, entry[0], h.Websocket.GetSubscription(entry[0]), "the manager and the trade connection should hold the same entry")
+		require.NoError(t, h.Websocket.FlushChannels(t.Context()), "FlushChannels must keep both subscriptions")
+		assert.Len(t, h.Websocket.GetSubscriptions(), 2, "the entry and the private fills feed should remain")
+	})
 	h := new(Exchange)
 	require.NoError(t, testexch.Setup(h), "Setup must not error")
 	assert.NotNil(t, h.Websocket, "websocket manager should be configured")

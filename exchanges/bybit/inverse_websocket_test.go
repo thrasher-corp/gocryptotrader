@@ -6,6 +6,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 )
 
@@ -19,6 +20,8 @@ func TestGenerateInverseDefaultSubscriptions(t *testing.T) {
 	for i := range subs {
 		assert.Equal(t, asset.CoinMarginedFutures, subs[i].Asset, "Asset type should be CoinMarginedFutures")
 	}
+	_, err = subscription.NewExpandedList(subs)
+	assert.NoError(t, err, "GenerateInverseDefaultSubscriptions should return subscriptions the websocket manager accepts")
 
 	err = e.CurrencyPairs.SetAssetEnabled(asset.CoinMarginedFutures, false)
 	require.NoError(t, err, "SetAssetEnabled must not error")
