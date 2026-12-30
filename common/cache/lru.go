@@ -20,13 +20,18 @@ func NewLRUCache(capacity uint64) *LRU {
 	}
 }
 
-// Add adds a value to the cache
+// Add adds a value to the cache. Keys must be comparable. Keys that are
+// unequal to themselves, such as NaN or a struct containing NaN, are ignored.
 func (l *LRU) Add(key, value any) {
 	if f, o := l.items[key]; o {
 		l.l.MoveToFront(f)
 		if v, ok := f.Value.(*item); ok {
 			v.value = value
 		}
+		return
+	}
+
+	if key != key { //nolint:gocritic // Self-comparison detects NaN even in composite keys that delete cannot evict.
 		return
 	}
 

@@ -1,6 +1,7 @@
 package cache
 
 import (
+	"math"
 	"sync"
 	"testing"
 	"time"
@@ -109,6 +110,22 @@ func TestAdd(t *testing.T) {
 	assert.Equal(t, 2, k, "getNewest should return the re-added key")
 	k, _ = lruCache.getOldest()
 	assert.Equal(t, 3, k, "getOldest should return the displaced key")
+
+	t.Run("keys containing NaN cannot displace retrievable entries", func(t *testing.T) {
+		t.Parallel()
+		c := New(2)
+		c.Add(nil, "oldest")
+		c.Add(1.5, "newest")
+		for _, key := range []any{math.NaN(), [1]float64{math.NaN()}, complex(1, math.NaN())} {
+			c.Add(key, "unreachable")
+			assert.False(t, c.ContainsOrAdd(key, "unreachable"), "a NaN key should never be a cache hit")
+		}
+		assert.Len(t, c.lru.items, 2, "the backing map should stay within capacity")
+		assert.Equal(t, "oldest", c.Peek(nil), "nil should remain a valid key")
+		c.Add("next", 3)
+		assert.False(t, c.Contains(nil), "the next insertion should evict the original oldest key")
+		assert.Equal(t, "newest", c.Get(1.5), "a finite float key should still be retrievable")
+	})
 }
 
 func TestRemove(t *testing.T) {

@@ -7,7 +7,8 @@ func New(capacity uint64) *LRUCache {
 	}
 }
 
-// Add adds a new entry to the Cache.
+// Add adds a new entry to the cache. It ignores keys that are unequal to
+// themselves, such as NaN, as documented by [LRU.Add].
 func (l *LRUCache) Add(k, v any) {
 	l.m.Lock()
 	defer l.m.Unlock()
@@ -42,7 +43,8 @@ func (l *LRUCache) getNewest() (key, value any) {
 	return l.lru.getNewest()
 }
 
-// ContainsOrAdd checks if cache contains key if not adds to cache
+// ContainsOrAdd returns true for an existing key. Otherwise it calls [LRU.Add]
+// and returns false, including for ignored keys.
 func (l *LRUCache) ContainsOrAdd(key, value any) bool {
 	l.m.Lock()
 	defer l.m.Unlock()
