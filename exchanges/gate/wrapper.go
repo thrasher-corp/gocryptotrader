@@ -2014,7 +2014,8 @@ func (e *Exchange) GetHistoricCandles(ctx context.Context, pair currency.Pair, a
 	var listCandlesticks []kline.Candle
 	switch a {
 	case asset.Spot, asset.Margin, asset.CrossMargin:
-		candles, err := e.GetCandlesticks(ctx, req.RequestFormatted, 0, req.Start, req.End, req.ExchangeInterval)
+		// Gate counts the candle opening at the requested end towards its limit of 1000 spot candles a request
+		candles, err := e.GetCandlesticks(ctx, req.RequestFormatted, 0, req.Start, req.End.Add(-time.Second), req.ExchangeInterval)
 		if err != nil {
 			return nil, err
 		}
@@ -2070,7 +2071,8 @@ func (e *Exchange) GetHistoricCandlesExtended(ctx context.Context, pair currency
 	for _, r := range req.RangeHolder.Ranges {
 		switch a {
 		case asset.Spot, asset.Margin, asset.CrossMargin:
-			candles, err := e.GetCandlesticks(ctx, req.RequestFormatted, 0, r.Start.Time, r.End.Time, req.ExchangeInterval)
+			// Gate counts the candle opening at the requested end towards its limit of 1000 spot candles a request
+			candles, err := e.GetCandlesticks(ctx, req.RequestFormatted, 0, r.Start.Time, r.End.Time.Add(-time.Second), req.ExchangeInterval)
 			if err != nil {
 				return nil, err
 			}
@@ -2099,6 +2101,11 @@ func (e *Exchange) GetHistoricCandlesExtended(ctx context.Context, pair currency
 				return nil, err
 			}
 			for _, fCandle := range candles {
+				// The futures endpoints also return the candle opening at the end of a request, without its trades. The next
+				// request has it with them, or can leave it out if there were none
+				if n := len(candlestickItems); n > 0 && candlestickItems[n-1].Time.Equal(fCandle.Timestamp.Time()) {
+					candlestickItems = candlestickItems[:n-1]
+				}
 				candlestickItems = append(candlestickItems, kline.Candle{
 					Time:   fCandle.Timestamp.Time(),
 					Open:   fCandle.OpenPrice.Float64(),

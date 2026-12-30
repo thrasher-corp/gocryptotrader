@@ -345,7 +345,7 @@ func (s *RPCServer) GetExchangeInfo(_ context.Context, r *gctrpc.GenericExchange
 		UsingSandbox:   exchCfg.UseSandbox,
 		HttpTimeout:    exchCfg.HTTPTimeout.String(),
 		HttpUseragent:  exchCfg.HTTPUserAgent,
-		HttpProxy:      exchCfg.ProxyAddress,
+		HttpProxy:      common.URLOrigin(exchCfg.ProxyAddress),
 		BaseCurrencies: strings.Join(exchCfg.BaseCurrencies.Strings(), ","),
 	}
 
@@ -2525,13 +2525,15 @@ func (s *RPCServer) WebsocketGetInfo(_ context.Context, r *gctrpc.WebsocketGetIn
 		return nil, err
 	}
 
+	// Listen keys and tokens are sent in the query
+	runningURL, _, _ := strings.Cut(w.GetWebsocketURL(), "?")
 	return &gctrpc.WebsocketGetInfoResponse{
 		Exchange:      exch.GetName(),
 		Supported:     exch.SupportsWebsocket(),
 		Enabled:       exch.IsWebsocketEnabled(),
 		Authenticated: w.CanUseAuthenticatedEndpoints(),
-		RunningUrl:    w.GetWebsocketURL(),
-		ProxyAddress:  w.GetProxyAddress(),
+		RunningUrl:    runningURL,
+		ProxyAddress:  common.URLOrigin(w.GetProxyAddress()),
 	}, nil
 }
 
@@ -2616,7 +2618,7 @@ func (s *RPCServer) WebsocketSetProxy(_ context.Context, r *gctrpc.WebsocketSetP
 	}
 	return &gctrpc.GenericResponse{
 		Status: MsgStatusSuccess,
-		Data:   fmt.Sprintf("new proxy has been set [%s] for %s websocket connection", r.Proxy, r.Exchange),
+		Data:   fmt.Sprintf("new proxy has been set [%s] for %s websocket connection", common.URLOrigin(r.Proxy), r.Exchange),
 	}, nil
 }
 
@@ -2635,11 +2637,10 @@ func (s *RPCServer) WebsocketSetURL(_ context.Context, r *gctrpc.WebsocketSetURL
 	if err := w.SetWebsocketURL(r.Url, false, true); err != nil {
 		return nil, err
 	}
+	newURL, _, _ := strings.Cut(r.Url, "?")
 	return &gctrpc.GenericResponse{
 		Status: MsgStatusSuccess,
-		Data: fmt.Sprintf("new URL has been set [%s] for %s websocket connection",
-			r.Url,
-			r.Exchange),
+		Data:   fmt.Sprintf("new URL has been set [%s] for %s websocket connection", newURL, r.Exchange),
 	}, nil
 }
 
