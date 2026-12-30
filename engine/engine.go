@@ -273,6 +273,9 @@ func (s *Settings) PrintLoadedSettings() {
 		for y := range field.NumField() {
 			indvSetting := field.Field(y)
 			indvName := field.Type().Field(y).Name
+			if strings.HasSuffix(indvName, "HTTPProxy") {
+				indvSetting = reflect.ValueOf(common.URLOrigin(indvSetting.String()))
+			}
 			if indvSetting.Kind() == reflect.String && indvSetting.IsZero() {
 				indvSetting = reflect.ValueOf("Undefined")
 			}

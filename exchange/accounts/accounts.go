@@ -261,7 +261,7 @@ func (a *Accounts) UpdateBalance(ctx context.Context, subAccount string, aType a
 		subAcct := NewSubAccount(aType, subAccount)
 		subAcct.Balances.Set(c, balance)
 		if err := a.mux.Publish(subAcct, a.routingID); err != nil {
-			return Balance{}, fmt.Errorf("%w for %s %w", errPublish, a.Exchange, err)
+			return Balance{}, fmt.Errorf("%w for %s %w", errPublish, a.Exchange.GetName(), err)
 		}
 	}
 	return balance, nil
@@ -325,7 +325,7 @@ func (a *Accounts) Save(ctx context.Context, subAccts SubAccounts, isSnapshot bo
 		}
 		if updated {
 			if err := a.mux.Publish(s, a.routingID); err != nil {
-				errs = common.AppendError(errs, fmt.Errorf("%w for %s %w", errPublish, a.Exchange, err))
+				errs = common.AppendError(errs, fmt.Errorf("%w for %s %w", errPublish, a.Exchange.GetName(), err))
 			}
 		}
 	}
