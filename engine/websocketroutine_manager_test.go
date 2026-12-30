@@ -409,6 +409,27 @@ func TestWebsocketDataHandler(t *testing.T) {
 		t.Error("Expected order to be modified to Active")
 	}
 
+	// Serial like the rest of this test, which shares one routine manager across its calls
+	for name, send := range map[string]func(*order.Detail) any{
+		"order update":       func(d *order.Detail) any { return d },
+		"order update batch": func(d *order.Detail) any { return []order.Detail{*origOrder, *d} },
+	} {
+		t.Run(name+" keeps a quote total reported without its base fill", func(t *testing.T) {
+			for _, d := range []*order.Detail{
+				{Type: order.Market, Amount: 0.002, QuoteAmount: 100, Status: order.New},
+				{ExecutedQuoteAmount: 60, QuoteAmount: 100, Status: order.PartiallyFilled},
+				{ExecutedQuoteAmount: 100, QuoteAmount: 100, Status: order.Filled},
+			} {
+				d.Exchange, d.OrderID = exchName, name
+				require.NoError(t, m.websocketDataHandler(exchName, send(d)), "websocketDataHandler must not error")
+				got, err := om.GetByExchangeAndID(exchName, name)
+				require.NoError(t, err, "GetByExchangeAndID must not error")
+				assert.Equal(t, d.Status, got.Status, "Status should follow the update")
+				assert.Equal(t, d.ExecutedQuoteAmount, got.ExecutedQuoteAmount, "ExecutedQuoteAmount should follow the update")
+			}
+		})
+	}
+
 	// Send some gibberish
 	err = m.websocketDataHandler(exchName, order.Stop)
 	if err != nil {

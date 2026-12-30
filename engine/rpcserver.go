@@ -901,48 +901,7 @@ func (s *RPCServer) GetOrders(ctx context.Context, r *gctrpc.GetOrdersRequest) (
 
 	orders := make([]*gctrpc.OrderDetails, len(resp))
 	for x := range resp {
-		trades := make([]*gctrpc.TradeHistory, len(resp[x].Trades))
-		for i := range resp[x].Trades {
-			t := &gctrpc.TradeHistory{
-				Id:        resp[x].Trades[i].TID,
-				Price:     resp[x].Trades[i].Price,
-				Amount:    resp[x].Trades[i].Amount,
-				Exchange:  r.Exchange,
-				AssetType: a.String(),
-				OrderSide: resp[x].Trades[i].Side.String(),
-				Fee:       resp[x].Trades[i].Fee,
-				Total:     resp[x].Trades[i].Total,
-			}
-			if !resp[x].Trades[i].Timestamp.IsZero() {
-				t.CreationTime = timestamppb.New(resp[x].Trades[i].Timestamp)
-			}
-			trades[i] = t
-		}
-		o := &gctrpc.OrderDetails{
-			Exchange:      r.Exchange,
-			Id:            resp[x].OrderID,
-			ClientOrderId: resp[x].ClientOrderID,
-			BaseCurrency:  resp[x].Pair.Base.String(),
-			QuoteCurrency: resp[x].Pair.Quote.String(),
-			AssetType:     resp[x].AssetType.String(),
-			OrderSide:     resp[x].Side.String(),
-			OrderType:     resp[x].Type.String(),
-			Status:        resp[x].Status.String(),
-			Price:         resp[x].Price,
-			Amount:        resp[x].Amount,
-			OpenVolume:    resp[x].Amount - resp[x].ExecutedAmount,
-			Fee:           resp[x].Fee,
-			FeeCurrency:   resp[x].FeeAsset.String(),
-			Cost:          resp[x].Cost,
-			Trades:        trades,
-		}
-		if !resp[x].Date.IsZero() {
-			o.CreationTime = resp[x].Date.Format(common.SimpleTimeFormatWithTimezone)
-		}
-		if !resp[x].LastUpdated.IsZero() {
-			o.UpdateTime = resp[x].LastUpdated.Format(common.SimpleTimeFormatWithTimezone)
-		}
-		orders[x] = o
+		orders[x] = orderResponse(r.Exchange, a, &resp[x])
 	}
 
 	return &gctrpc.GetOrdersResponse{Orders: orders}, nil
@@ -992,51 +951,56 @@ func (s *RPCServer) GetManagedOrders(_ context.Context, r *gctrpc.GetOrdersReque
 
 	orders := make([]*gctrpc.OrderDetails, len(resp))
 	for x := range resp {
-		trades := make([]*gctrpc.TradeHistory, len(resp[x].Trades))
-		for i := range resp[x].Trades {
-			t := &gctrpc.TradeHistory{
-				Id:        resp[x].Trades[i].TID,
-				Price:     resp[x].Trades[i].Price,
-				Amount:    resp[x].Trades[i].Amount,
-				Exchange:  r.Exchange,
-				AssetType: a.String(),
-				OrderSide: resp[x].Trades[i].Side.String(),
-				Fee:       resp[x].Trades[i].Fee,
-				Total:     resp[x].Trades[i].Total,
-			}
-			if !resp[x].Trades[i].Timestamp.IsZero() {
-				t.CreationTime = timestamppb.New(resp[x].Trades[i].Timestamp)
-			}
-			trades[i] = t
-		}
-		o := &gctrpc.OrderDetails{
-			Exchange:      r.Exchange,
-			Id:            resp[x].OrderID,
-			ClientOrderId: resp[x].ClientOrderID,
-			BaseCurrency:  resp[x].Pair.Base.String(),
-			QuoteCurrency: resp[x].Pair.Quote.String(),
-			AssetType:     resp[x].AssetType.String(),
-			OrderSide:     resp[x].Side.String(),
-			OrderType:     resp[x].Type.String(),
-			Status:        resp[x].Status.String(),
-			Price:         resp[x].Price,
-			Amount:        resp[x].Amount,
-			OpenVolume:    resp[x].Amount - resp[x].ExecutedAmount,
-			Fee:           resp[x].Fee,
-			FeeCurrency:   resp[x].FeeAsset.String(),
-			Cost:          resp[x].Cost,
-			Trades:        trades,
-		}
-		if !resp[x].Date.IsZero() {
-			o.CreationTime = resp[x].Date.Format(common.SimpleTimeFormatWithTimezone)
-		}
-		if !resp[x].LastUpdated.IsZero() {
-			o.UpdateTime = resp[x].LastUpdated.Format(common.SimpleTimeFormatWithTimezone)
-		}
-		orders[x] = o
+		orders[x] = orderResponse(r.Exchange, a, &resp[x])
 	}
 
 	return &gctrpc.GetOrdersResponse{Orders: orders}, nil
+}
+
+// orderResponse returns the RPC reply for a listed order, giving it the request's exchange name and its fills the request's asset.
+func orderResponse(exchName string, a asset.Item, o *order.Detail) *gctrpc.OrderDetails {
+	resp := &gctrpc.OrderDetails{
+		Exchange:             exchName,
+		Id:                   o.OrderID,
+		ClientOrderId:        o.ClientOrderID,
+		BaseCurrency:         o.Pair.Base.String(),
+		QuoteCurrency:        o.Pair.Quote.String(),
+		AssetType:            o.AssetType.String(),
+		OrderSide:            o.Side.String(),
+		OrderType:            o.Type.String(),
+		Status:               o.Status.String(),
+		Price:                o.Price,
+		Amount:               o.Amount,
+		OpenVolume:           o.Amount - o.ExecutedAmount, // TODO: Use the authoritative RemainingAmount once all active-order adapters populate it consistently. See #2386.
+		Fee:                  o.Fee,
+		ExecutedAmount:       o.ExecutedAmount,
+		ExecutedQuoteAmount:  o.ExecutedQuoteAmount,
+		AverageExecutedPrice: o.AverageExecutedPrice,
+		Trades:               make([]*gctrpc.TradeHistory, len(o.Trades)),
+		FeeCurrency:          o.FeeAsset.String(),
+	}
+	if !o.Date.IsZero() {
+		resp.CreationTime = o.Date.Format(common.SimpleTimeFormatWithTimezone)
+	}
+	if !o.LastUpdated.IsZero() {
+		resp.UpdateTime = o.LastUpdated.Format(common.SimpleTimeFormatWithTimezone)
+	}
+	for i := range o.Trades {
+		resp.Trades[i] = &gctrpc.TradeHistory{
+			Id:        o.Trades[i].TID,
+			Price:     o.Trades[i].Price,
+			Amount:    o.Trades[i].Amount,
+			Exchange:  exchName,
+			AssetType: a.String(),
+			OrderSide: o.Trades[i].Side.String(),
+			Fee:       o.Trades[i].Fee,
+			Total:     o.Trades[i].Total,
+		}
+		if !o.Trades[i].Timestamp.IsZero() {
+			resp.Trades[i].CreationTime = timestamppb.New(o.Trades[i].Timestamp)
+		}
+	}
+	return resp
 }
 
 // GetOrder returns order information based on exchange and order ID
@@ -1088,24 +1052,26 @@ func (s *RPCServer) GetOrder(ctx context.Context, r *gctrpc.GetOrderRequest) (*g
 	}
 
 	return &gctrpc.OrderDetails{
-		Exchange:      result.Exchange,
-		Id:            result.OrderID,
-		ClientOrderId: result.ClientOrderID,
-		BaseCurrency:  result.Pair.Base.String(),
-		QuoteCurrency: result.Pair.Quote.String(),
-		AssetType:     result.AssetType.String(),
-		OrderSide:     result.Side.String(),
-		OrderType:     result.Type.String(),
-		CreationTime:  creationTime,
-		Status:        result.Status.String(),
-		Price:         result.Price,
-		Amount:        result.Amount,
-		OpenVolume:    result.RemainingAmount,
-		Fee:           result.Fee,
-		FeeCurrency:   result.FeeAsset.String(),
-		Trades:        trades,
-		Cost:          result.Cost,
-		UpdateTime:    updateTime,
+		Exchange:             result.Exchange,
+		Id:                   result.OrderID,
+		ClientOrderId:        result.ClientOrderID,
+		BaseCurrency:         result.Pair.Base.String(),
+		QuoteCurrency:        result.Pair.Quote.String(),
+		AssetType:            result.AssetType.String(),
+		OrderSide:            result.Side.String(),
+		OrderType:            result.Type.String(),
+		CreationTime:         creationTime,
+		Status:               result.Status.String(),
+		Price:                result.Price,
+		Amount:               result.Amount,
+		OpenVolume:           result.RemainingAmount,
+		Fee:                  result.Fee,
+		Trades:               trades,
+		ExecutedAmount:       result.ExecutedAmount,
+		ExecutedQuoteAmount:  result.ExecutedQuoteAmount,
+		AverageExecutedPrice: result.AverageExecutedPrice,
+		UpdateTime:           updateTime,
+		FeeCurrency:          result.FeeAsset.String(),
 	}, err
 }
 
@@ -1332,7 +1298,7 @@ func (s *RPCServer) CancelOrder(ctx context.Context, r *gctrpc.CancelOrderReques
 	}
 	return &gctrpc.GenericResponse{
 		Status: MsgStatusSuccess,
-		Data:   fmt.Sprintf("order %s cancelled", r.OrderId),
+		Data:   "cancellation request accepted for order " + r.OrderId,
 	}, nil
 }
 
@@ -3714,22 +3680,24 @@ func (s *RPCServer) buildFuturePosition(position *futures.Position, getFundingPa
 	if includeOrders {
 		for i := range position.Orders {
 			od := &gctrpc.OrderDetails{
-				Exchange:      position.Orders[i].Exchange,
-				Id:            position.Orders[i].OrderID,
-				ClientOrderId: position.Orders[i].ClientOrderID,
-				BaseCurrency:  position.Orders[i].Pair.Base.String(),
-				QuoteCurrency: position.Orders[i].Pair.Quote.String(),
-				AssetType:     position.Orders[i].AssetType.String(),
-				OrderSide:     position.Orders[i].Side.String(),
-				OrderType:     position.Orders[i].Type.String(),
-				CreationTime:  position.Orders[i].Date.Format(common.SimpleTimeFormatWithTimezone),
-				Status:        position.Orders[i].Status.String(),
-				Price:         position.Orders[i].Price,
-				Amount:        position.Orders[i].Amount,
-				OpenVolume:    position.Orders[i].RemainingAmount,
-				Fee:           position.Orders[i].Fee,
-				FeeCurrency:   position.Orders[i].FeeAsset.String(),
-				Cost:          position.Orders[i].Cost,
+				Exchange:             position.Orders[i].Exchange,
+				Id:                   position.Orders[i].OrderID,
+				ClientOrderId:        position.Orders[i].ClientOrderID,
+				BaseCurrency:         position.Orders[i].Pair.Base.String(),
+				QuoteCurrency:        position.Orders[i].Pair.Quote.String(),
+				AssetType:            position.Orders[i].AssetType.String(),
+				OrderSide:            position.Orders[i].Side.String(),
+				OrderType:            position.Orders[i].Type.String(),
+				CreationTime:         position.Orders[i].Date.Format(common.SimpleTimeFormatWithTimezone),
+				Status:               position.Orders[i].Status.String(),
+				Price:                position.Orders[i].Price,
+				Amount:               position.Orders[i].Amount,
+				OpenVolume:           position.Orders[i].RemainingAmount,
+				Fee:                  position.Orders[i].Fee,
+				ExecutedAmount:       position.Orders[i].ExecutedAmount,
+				ExecutedQuoteAmount:  position.Orders[i].ExecutedQuoteAmount,
+				AverageExecutedPrice: position.Orders[i].AverageExecutedPrice,
+				FeeCurrency:          position.Orders[i].FeeAsset.String(),
 			}
 			if !position.Orders[i].LastUpdated.IsZero() {
 				od.UpdateTime = position.Orders[i].LastUpdated.Format(common.SimpleTimeFormatWithTimezone)
@@ -4057,24 +4025,26 @@ func (s *RPCServer) GetFuturesPositionsOrders(ctx context.Context, r *gctrpc.Get
 		for j := range positionDetails[i].Orders {
 			anyOrders = true
 			details.Orders[j] = &gctrpc.OrderDetails{
-				Exchange:       exch.GetName(),
-				Id:             positionDetails[i].Orders[j].OrderID,
-				ClientOrderId:  positionDetails[i].Orders[j].ClientOrderID,
-				BaseCurrency:   positionDetails[i].Orders[j].Pair.Base.String(),
-				QuoteCurrency:  positionDetails[i].Orders[j].Pair.Quote.String(),
-				AssetType:      positionDetails[i].Orders[j].AssetType.String(),
-				OrderSide:      positionDetails[i].Orders[j].Side.String(),
-				OrderType:      positionDetails[i].Orders[j].Type.String(),
-				CreationTime:   positionDetails[i].Orders[j].Date.Format(common.SimpleTimeFormatWithTimezone),
-				UpdateTime:     positionDetails[i].Orders[j].LastUpdated.Format(common.SimpleTimeFormatWithTimezone),
-				Status:         positionDetails[i].Orders[j].Status.String(),
-				Price:          positionDetails[i].Orders[j].Price,
-				Amount:         positionDetails[i].Orders[j].Amount,
-				OpenVolume:     positionDetails[i].Orders[j].RemainingAmount,
-				Fee:            positionDetails[i].Orders[j].Fee,
-				FeeCurrency:    positionDetails[i].Orders[j].FeeAsset.String(),
-				Cost:           positionDetails[i].Orders[j].Cost,
-				ContractAmount: positionDetails[i].Orders[j].ContractAmount,
+				Exchange:             exch.GetName(),
+				Id:                   positionDetails[i].Orders[j].OrderID,
+				ClientOrderId:        positionDetails[i].Orders[j].ClientOrderID,
+				BaseCurrency:         positionDetails[i].Orders[j].Pair.Base.String(),
+				QuoteCurrency:        positionDetails[i].Orders[j].Pair.Quote.String(),
+				AssetType:            positionDetails[i].Orders[j].AssetType.String(),
+				OrderSide:            positionDetails[i].Orders[j].Side.String(),
+				OrderType:            positionDetails[i].Orders[j].Type.String(),
+				CreationTime:         positionDetails[i].Orders[j].Date.Format(common.SimpleTimeFormatWithTimezone),
+				UpdateTime:           positionDetails[i].Orders[j].LastUpdated.Format(common.SimpleTimeFormatWithTimezone),
+				Status:               positionDetails[i].Orders[j].Status.String(),
+				Price:                positionDetails[i].Orders[j].Price,
+				Amount:               positionDetails[i].Orders[j].Amount,
+				OpenVolume:           positionDetails[i].Orders[j].RemainingAmount,
+				Fee:                  positionDetails[i].Orders[j].Fee,
+				ExecutedAmount:       positionDetails[i].Orders[j].ExecutedAmount,
+				ExecutedQuoteAmount:  positionDetails[i].Orders[j].ExecutedQuoteAmount,
+				AverageExecutedPrice: positionDetails[i].Orders[j].AverageExecutedPrice,
+				ContractAmount:       positionDetails[i].Orders[j].ContractAmount,
+				FeeCurrency:          positionDetails[i].Orders[j].FeeAsset.String(),
 			}
 		}
 		positions[i] = details

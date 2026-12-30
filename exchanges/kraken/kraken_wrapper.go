@@ -700,7 +700,6 @@ func (e *Exchange) SubmitOrder(ctx context.Context, s *order.Submit) (*order.Sub
 	}
 
 	var orderID string
-	status := order.New
 	switch s.AssetType {
 	case asset.Spot:
 		var timeInForce string
@@ -742,12 +741,10 @@ func (e *Exchange) SubmitOrder(ctx context.Context, s *order.Submit) (*order.Sub
 				orderID = strings.Join(response.TransactionIDs, ", ")
 			}
 		}
-		if s.Type == order.Market {
-			status = order.Filled
-		}
 	case asset.Futures:
 		var fOrder FuturesSendOrderData
-		fOrder, err = e.FuturesSendOrder(ctx,
+		fOrder, err = e.FuturesSendOrder(
+			ctx,
 			s.Type,
 			s.Pair,
 			s.Side.Lower(),
@@ -771,12 +768,7 @@ func (e *Exchange) SubmitOrder(ctx context.Context, s *order.Submit) (*order.Sub
 	default:
 		return nil, fmt.Errorf("%w %v", asset.ErrNotSupported, s.AssetType)
 	}
-	resp, err := s.DeriveSubmitResponse(orderID)
-	if err != nil {
-		return nil, err
-	}
-	resp.Status = status
-	return resp, nil
+	return s.DeriveSubmitResponse(orderID)
 }
 
 // ModifyOrder modifies an existing order
@@ -940,55 +932,56 @@ func (e *Exchange) GetOrderInfo(ctx context.Context, orderID string, _ currency.
 		}
 
 		orderDetail = order.Detail{
-			Exchange:        e.Name,
-			OrderID:         orderID,
-			Pair:            p,
-			Side:            side,
-			Type:            oType,
-			Date:            orderInfo.OpenTime.Time(),
-			CloseTime:       orderInfo.CloseTime.Time(),
-			Status:          status,
-			Price:           price,
-			Amount:          orderInfo.Volume,
-			ExecutedAmount:  orderInfo.VolumeExecuted,
-			RemainingAmount: orderInfo.Volume - orderInfo.VolumeExecuted,
-			Fee:             orderInfo.Fee,
-			Trades:          trades,
-			Cost:            orderInfo.Cost,
-			AssetType:       asset.Spot,
+			Exchange:            e.Name,
+			OrderID:             orderID,
+			Pair:                p,
+			Side:                side,
+			Type:                oType,
+			Date:                orderInfo.OpenTime.Time(),
+			CloseTime:           orderInfo.CloseTime.Time(),
+			Status:              status,
+			Price:               price,
+			Amount:              orderInfo.Volume,
+			ExecutedAmount:      orderInfo.VolumeExecuted,
+			RemainingAmount:     orderInfo.Volume - orderInfo.VolumeExecuted,
+			Fee:                 orderInfo.Fee,
+			Trades:              trades,
+			ExecutedQuoteAmount: orderInfo.Cost,
+			AssetType:           asset.Spot,
 		}
 	case asset.Futures:
 		orderInfo, err := e.FuturesGetFills(ctx, time.Time{})
 		if err != nil {
 			return nil, err
 		}
+		// A recent fills page can omit earlier executions and does not report order state.
 		for y := range orderInfo.Fills {
-			if orderInfo.Fills[y].OrderID != orderID {
+			fill := &orderInfo.Fills[y]
+			if fill.OrderID != orderID {
 				continue
 			}
-			pair, err := currency.NewPairFromString(orderInfo.Fills[y].Symbol)
+			pair, err := currency.NewPairFromString(fill.Symbol)
 			if err != nil {
 				return nil, err
 			}
-			oSide, err := compatibleOrderSide(orderInfo.Fills[y].Side)
+			oSide, err := compatibleOrderSide(fill.Side)
 			if err != nil {
 				return nil, err
 			}
-			fillOrderType, err := compatibleFillOrderType(orderInfo.Fills[y].FillType)
+			fillOrderType, err := compatibleFillOrderType(fill.FillType)
 			if err != nil {
 				return nil, err
 			}
-			orderDetail = order.Detail{
-				OrderID:   orderID,
-				Price:     orderInfo.Fills[y].Price,
-				Amount:    orderInfo.Fills[y].Size,
-				Side:      oSide,
-				Type:      fillOrderType,
-				Date:      orderInfo.Fills[y].FillTime,
-				Pair:      pair,
-				Exchange:  e.Name,
-				AssetType: asset.Futures,
+			if orderDetail.OrderID == "" {
+				orderDetail = order.Detail{OrderID: orderID, Side: oSide, Pair: pair, Exchange: e.Name, AssetType: asset.Futures}
 			}
+			orderDetail.Trades = append(orderDetail.Trades, order.TradeHistory{
+				TID: fill.FillID, Price: fill.Price, Amount: fill.Size, Side: oSide,
+				Type: fillOrderType, Timestamp: fill.FillTime, Exchange: e.Name, IsMaker: fill.FillType == "maker",
+			})
+		}
+		if orderDetail.OrderID == "" {
+			return nil, fmt.Errorf("%w: %s", order.ErrOrderNotFound, orderID)
 		}
 	default:
 		return nil, fmt.Errorf("%w %v", asset.ErrNotSupported, assetType)
@@ -1138,18 +1131,20 @@ func (e *Exchange) GetActiveOrders(ctx context.Context, req *order.MultiOrderReq
 				log.Errorf(log.ExchangeSys, "%s %v", e.Name, err)
 			}
 			orders = append(orders, order.Detail{
-				OrderID:         i,
-				Amount:          resp.Open[i].Volume,
-				RemainingAmount: resp.Open[i].Volume - resp.Open[i].VolumeExecuted,
-				ExecutedAmount:  resp.Open[i].VolumeExecuted,
-				Exchange:        e.Name,
-				Date:            resp.Open[i].OpenTime.Time(),
-				Price:           resp.Open[i].Description.Price,
-				Side:            side,
-				Type:            orderType,
-				Pair:            p,
-				AssetType:       asset.Spot,
-				Status:          order.Open,
+				OrderID:              i,
+				Amount:               resp.Open[i].Volume,
+				RemainingAmount:      resp.Open[i].Volume - resp.Open[i].VolumeExecuted,
+				ExecutedAmount:       resp.Open[i].VolumeExecuted,
+				ExecutedQuoteAmount:  resp.Open[i].Cost,
+				AverageExecutedPrice: resp.Open[i].Price,
+				Exchange:             e.Name,
+				Date:                 resp.Open[i].OpenTime.Time(),
+				Price:                resp.Open[i].Description.Price,
+				Side:                 side,
+				Type:                 orderType,
+				Pair:                 p,
+				AssetType:            asset.Spot,
+				Status:               order.Open,
 			})
 		}
 	case asset.Futures:
@@ -1265,22 +1260,21 @@ func (e *Exchange) GetOrderHistory(ctx context.Context, getOrdersRequest *order.
 				log.Errorf(log.ExchangeSys, "%s %v", e.Name, err)
 			}
 			detail := order.Detail{
-				OrderID:         i,
-				Amount:          resp.Closed[i].Volume,
-				ExecutedAmount:  resp.Closed[i].VolumeExecuted,
-				RemainingAmount: resp.Closed[i].Volume - resp.Closed[i].VolumeExecuted,
-				Cost:            resp.Closed[i].Cost,
-				CostAsset:       p.Quote,
-				Exchange:        e.Name,
-				Date:            resp.Closed[i].OpenTime.Time(),
-				CloseTime:       resp.Closed[i].CloseTime.Time(),
-				Price:           resp.Closed[i].Description.Price,
-				Side:            side,
-				Status:          status,
-				Type:            orderType,
-				Pair:            p,
+				OrderID:             i,
+				Amount:              resp.Closed[i].Volume,
+				ExecutedAmount:      resp.Closed[i].VolumeExecuted,
+				RemainingAmount:     resp.Closed[i].Volume - resp.Closed[i].VolumeExecuted,
+				ExecutedQuoteAmount: resp.Closed[i].Cost,
+				Exchange:            e.Name,
+				Date:                resp.Closed[i].OpenTime.Time(),
+				CloseTime:           resp.Closed[i].CloseTime.Time(),
+				Price:               resp.Closed[i].Description.Price,
+				Side:                side,
+				Status:              status,
+				Type:                orderType,
+				Pair:                p,
 			}
-			detail.InferCostsAndTimes()
+			detail.InferExecutionAndTimes()
 			orders = append(orders, detail)
 		}
 	case asset.Futures:

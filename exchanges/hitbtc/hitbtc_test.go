@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,6 +24,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
@@ -281,10 +284,190 @@ func TestGetOrderHistory(t *testing.T) {
 	}
 }
 
+func TestGetOrderHistoryExecutionMappings(t *testing.T) {
+	t.Parallel()
+	pair := currency.NewPairWithDelimiter("ETH", "BTC", "-")
+	ex := testexch.MockHTTPHandler[Exchange](t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/api/2/history/order", r.URL.Path, "request path should be the order history endpoint")
+		_, err := w.Write([]byte(`[{"id":"order-123","clientOrderId":"client-123","symbol":"ETH-BTC","side":"sell","status":"filled","type":"limit","timeInForce":"GTC","price":"61","avgPrice":"60","quantity":"2","cumQuantity":"1.5","createdAt":"2023-11-14T22:13:20Z","updatedAt":"2023-11-14T22:14:20Z"}]`))
+		assert.NoError(t, err, "writing the order history response should not error")
+	}))
+	sharedtestvalues.SetupCurrencyPairsForExchangeAsset(t, ex, asset.Spot, pair)
+
+	got, err := ex.GetOrderHistory(t.Context(), &order.MultiOrderRequest{
+		Type:      order.AnyType,
+		AssetType: asset.Spot,
+		Pairs:     currency.Pairs{currency.NewPair(currency.ETH, currency.BTC)},
+		Side:      order.AnySide,
+	})
+	require.NoError(t, err, "GetOrderHistory must not error")
+	require.Len(t, got, 1, "GetOrderHistory must return the fixture order")
+
+	exp := order.Detail{
+		Price:                61,
+		Amount:               2,
+		AverageExecutedPrice: 60,
+		ExecutedAmount:       1.5,
+		RemainingAmount:      0.5,
+		Exchange:             ex.Name,
+		OrderID:              "order-123",
+		ClientOrderID:        "client-123",
+		AssetType:            asset.Spot,
+		Side:                 order.Sell,
+		Status:               order.Filled,
+		Date:                 time.Unix(1700000000, 0).UTC(),
+		LastUpdated:          time.Unix(1700000060, 0).UTC(),
+		Pair:                 pair,
+	}
+	assert.Equal(t, exp, got[0], "GetOrderHistory should map all order fields")
+}
+
+func TestListOrders(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, path, averagePrice string
+		want                     float64
+	}{
+		{"active", "/api/2/order", "", 0},
+		{"history", "/api/2/history/order", `"avgPrice":"0.051",`, 0.051}, // HitBTC gives avgPrice for history orders only
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var requests atomic.Int32
+			symbols := []string{"ETHBTC", "XRPBTC"}
+			ex := testexch.MockHTTPHandler[Exchange](t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				n := int(requests.Add(1))
+				if n > len(symbols) {
+					t.Errorf("unexpected order request %s", r.RequestURI)
+					http.Error(w, "unexpected request", http.StatusBadRequest)
+					return
+				}
+				assert.Equal(t, http.MethodGet, r.Method, "orders should be requested with GET")
+				assert.Equal(t, tc.path+"?symbol="+symbols[n-1], r.RequestURI, "the query should use HitBTC's symbol")
+				body := `[]`
+				if n == 1 {
+					body = `[{"id":124,"symbol":"LTCBTC","side":"sell","status":"new","quantity":"2","cumQuantity":"0"},{"id":123,"symbol":"ETHBTC","side":"sell","status":"partiallyFilled","quantity":"2","cumQuantity":"1"},
+						{"id":125,"clientOrderId":"client-125","symbol":"ETHBTC","side":"buy","status":"partiallyFilled","price":"0.05",` + tc.averagePrice + `"quantity":"2","cumQuantity":"0.5","createdAt":"2023-11-14T22:13:20Z"},
+						{"id":126,"symbol":"ETHBTC","side":"hold","status":"paused","quantity":"2","cumQuantity":"0"}]`
+				}
+				_, err := w.Write([]byte(body))
+				assert.NoError(t, err, "writing the orders should succeed")
+			}))
+			pair := currency.NewPairWithDelimiter("ETH", "BTC", "-")
+			xrpPair := currency.NewPairWithDelimiter("xrp", "btc", "_")
+			sharedtestvalues.SetupCurrencyPairsForExchangeAsset(t, ex, asset.Spot, pair, xrpPair, currency.NewPairWithDelimiter("LTC", "BTC", "-"))
+			getOrders := ex.GetActiveOrders
+			if tc.name == "history" {
+				getOrders = ex.GetOrderHistory
+			}
+			got, err := getOrders(t.Context(), &order.MultiOrderRequest{Type: order.AnyType, AssetType: asset.Spot, Pairs: currency.Pairs{pair, xrpPair}, Side: order.AnySide})
+			require.NoError(t, err, "orders must decode")
+			assert.Equal(t, len(symbols), int(requests.Load()), "each pair should be requested once")
+			assert.Equal(t, order.FilteredOrders{
+				{OrderID: "123", Exchange: ex.Name, Pair: pair, AssetType: asset.Spot, Side: order.Sell, Status: order.PartiallyFilled, Amount: 2, ExecutedAmount: 1, RemainingAmount: 1},
+				{
+					OrderID: "125", ClientOrderID: "client-125", Exchange: ex.Name, Pair: pair, AssetType: asset.Spot, Side: order.Buy, Status: order.PartiallyFilled,
+					Price: 0.05, Amount: 2, ExecutedAmount: 0.5, RemainingAmount: 1.5, AverageExecutedPrice: tc.want,
+					Date: time.Unix(1700000000, 0).UTC(), LastUpdated: time.Unix(1700000000, 0).UTC(),
+				},
+				{OrderID: "126", Exchange: ex.Name, Pair: pair, AssetType: asset.Spot, Status: order.UnknownStatus, Amount: 2, RemainingAmount: 2},
+			}, got, "each order on a requested pair should keep its reported state")
+		})
+	}
+}
+
+func TestGetOrderHistoryByFilter(t *testing.T) {
+	t.Parallel()
+	t.Run("live API", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
+		_, err := e.GetOrderHistoryByFilter(t.Context(), url.Values{"symbol": {"ETHBTC"}, "limit": {"10"}})
+		require.NoError(t, err, "GetOrderHistoryByFilter must not error")
+	})
+
+	const twoOrders = `[{"id":2,"clientOrderId":"second"},{"id":1,"clientOrderId":"first"}]`
+	history := []OrderHistoryResponse{{ID: "2", ClientOrderID: "second"}, {ID: "1", ClientOrderID: "first"}}
+	for _, tc := range []struct {
+		name, uri, response string
+		filter              url.Values
+		exp                 []OrderHistoryResponse
+	}{
+		{"no filter", "/api/2/history/order", twoOrders, nil, history},
+		{
+			"symbol, time bounds and page", "/api/2/history/order?from=2023-11-14T22%3A13%3A20Z&limit=1000&offset=2000&symbol=ETHBTC&till=2023-11-15T00%3A00%3A00Z", twoOrders,
+			url.Values{"symbol": {"ETHBTC"}, "from": {"2023-11-14T22:13:20Z"}, "till": {"2023-11-15T00:00:00Z"}, "limit": {"1000"}, "offset": {"2000"}},
+			history,
+		},
+		{"client order ID", "/api/2/history/order?clientOrderId=a%26b", `[{"id":1,"clientOrderId":"a&b"}]`, url.Values{"clientOrderId": {"a&b"}}, []OrderHistoryResponse{{ID: "1", ClientOrderID: "a&b"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := testexch.MockHTTPHandler[Exchange](t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, http.MethodGet, r.Method, "order history should be read with GET")
+				assert.Equal(t, tc.uri, r.RequestURI, "every filter should be sent in the order history endpoint's query")
+				_, err := w.Write([]byte(tc.response))
+				assert.NoError(t, err, "writing the order history response should not error")
+			}))
+			got, err := ex.GetOrderHistoryByFilter(t.Context(), tc.filter)
+			require.NoError(t, err, "GetOrderHistoryByFilter must not error")
+			assert.Equal(t, tc.exp, got, "GetOrderHistoryByFilter should return the venue's orders in the order sent")
+		})
+	}
+}
+
+func TestGetOpenOrders(t *testing.T) {
+	t.Parallel()
+	sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
+	orders, err := e.GetOpenOrders(t.Context(), "ETHBTC")
+	require.NoError(t, err, "GetOpenOrders must not error")
+	for i := range orders {
+		assert.Equal(t, "ETHBTC", orders[i].Symbol, "GetOpenOrders should return only the symbol's orders")
+	}
+}
+
+func TestOrderHistoryResponseUnmarshalJSON(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, id, exp string }{
+		{"number float64 can't hold", `"id":9007199254740993,`, "9007199254740993"},
+		{"string", `"id":"9007199254740993",`, "9007199254740993"},
+		{"escaped string", `"id":"order\u002d123",`, "order-123"},
+		{"null", `"id":null,`, ""},
+		{"missing", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var got OrderHistoryResponse
+			require.NoError(t, got.UnmarshalJSON([]byte(`{`+tc.id+`"clientOrderId":"client-123","price":"61","cumQuantity":"1.5","createdAt":"2023-11-14T22:13:20Z"}`)), "UnmarshalJSON must not error")
+			assert.Equal(t, OrderHistoryResponse{
+				ID: tc.exp, ClientOrderID: "client-123", Price: 61, CumQuantity: 1.5, CreatedAt: time.Unix(1700000000, 0).UTC(),
+			}, got, "UnmarshalJSON should keep the ID's digits and every other field")
+		})
+	}
+	t.Run("invalid price", func(t *testing.T) {
+		t.Parallel()
+		assert.Error(t, new(OrderHistoryResponse).UnmarshalJSON([]byte(`{"id":1,"price":"sixty"}`)), "UnmarshalJSON should return a field's decoding error")
+	})
+}
+
 // TestSubmitOrder and below can impact your orders on the exchange. Enable canManipulateRealOrders to run them
 func TestSubmitOrder(t *testing.T) {
 	t.Parallel()
-
+	t.Run("market acknowledgement", func(t *testing.T) {
+		t.Parallel()
+		ex := testexch.MockHTTPHandler[Exchange](t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			assert.Equal(t, http.MethodPost, r.Method, "order submission should use POST")
+			assert.Equal(t, "/"+apiOrder, r.URL.Path, "request should use the placement endpoint")
+			_, err := w.Write([]byte(`{"orderNumber":"123"}`))
+			assert.NoError(t, err, "the acknowledgement should be written")
+		}))
+		got, err := ex.SubmitOrder(t.Context(), &order.Submit{
+			Exchange: ex.Name, Pair: spotPair, AssetType: asset.Spot, Side: order.Buy, Type: order.Market, Amount: 1,
+		})
+		require.NoError(t, err, "the market order must be accepted")
+		assert.Equal(t, "123", got.OrderID, "the response should retain the venue order ID")
+		assert.Equal(t, order.New, got.Status, "an acknowledgement should keep the market order active")
+		assert.Zero(t, got.ExecutedAmount, "an acknowledgement should leave execution unknown")
+	})
 	t.Run("live API", func(t *testing.T) {
 		t.Parallel()
 		sharedtestvalues.SkipTestIfCannotManipulateOrders(t, e, canManipulateRealOrders)
@@ -1252,6 +1435,163 @@ func TestGetOrderInfo(t *testing.T) {
 	if err != nil {
 		t.Error(err)
 	}
+}
+
+func TestOrderDetail(t *testing.T) {
+	t.Parallel()
+	got, err := e.orderDetail(&OrderHistoryResponse{ID: "123", Side: "hold", Status: "paused", Quantity: 2, CumQuantity: 2.5}, spotPair)
+	assert.ErrorIs(t, err, order.ErrSideIsInvalid, "orderDetail should report an unknown side")
+	assert.ErrorContains(t, err, `"PAUSED" unrecognised order status`, "orderDetail should report an unknown status")
+	assert.Equal(t, &order.Detail{
+		OrderID: "123", Exchange: e.Name, Pair: spotPair, AssetType: asset.Spot, Status: order.UnknownStatus, Amount: 2, ExecutedAmount: 2.5,
+	}, got, "orderDetail should return the order's other fields with the error")
+}
+
+func TestGetOrderInfoFilledHistory(t *testing.T) {
+	t.Parallel()
+	pair := currency.NewBTCUSD()
+	formatted, err := e.FormatExchangeCurrency(pair, asset.Spot)
+	require.NoError(t, err, "FormatExchangeCurrency must not error")
+	ex := testexch.MockHTTPHandler[Exchange](t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/api/2/history/order", r.URL.Path, "lookup should use order history for exchange IDs")
+		assert.Equal(t, formatted.String(), r.URL.Query().Get("symbol"), "lookup should filter by trading pair")
+		_, err := w.Write([]byte(`[{"id":9007199254740994,"symbol":"` + formatted.String() + `","status":"new"},{"id":9007199254740993,"clientOrderId":"client-123","symbol":"` + formatted.String() + `","side":"sell","status":"filled","price":"61","avgPrice":"60.25","quantity":"2","cumQuantity":"2","createdAt":"2023-11-14T22:13:20Z","updatedAt":"2023-11-14T22:14:20Z"}]`))
+		assert.NoError(t, err, "writing the order history response should not error")
+	}))
+
+	got, err := ex.GetOrderInfo(t.Context(), "9007199254740993", pair, asset.Spot)
+	require.NoError(t, err, "GetOrderInfo must not error")
+	assert.Equal(t, &order.Detail{
+		OrderID: "9007199254740993", ClientOrderID: "client-123", Pair: formatted, Exchange: ex.Name, AssetType: asset.Spot,
+		Status: order.Filled, Side: order.Sell, Price: 61, Amount: 2, ExecutedAmount: 2, AverageExecutedPrice: 60.25,
+		Date: time.Unix(1700000000, 0).UTC(), LastUpdated: time.Unix(1700000060, 0).UTC(),
+	}, got, "GetOrderInfo should return the matching filled order")
+
+	lookupExchange := func(t *testing.T, handler http.HandlerFunc) *Exchange {
+		t.Helper()
+		return testexch.MockHTTPHandler[Exchange](t, handler)
+	}
+
+	t.Run("history statuses", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			status            string
+			want              order.Status
+			executed, average float64
+		}{
+			{"canceled", order.Cancelled, 0, 0},
+			{"expired", order.Expired, 0, 0},
+			{"partiallyFilled", order.PartiallyFilled, 0.5, 60.25},
+			{"suspended", order.Pending, 0, 0},
+			{"new", order.New, 0, 0},
+			{"paused", order.UnknownStatus, 0, 0},
+		} {
+			t.Run(tc.status, func(t *testing.T) {
+				t.Parallel()
+				lookup := lookupExchange(t, func(w http.ResponseWriter, r *http.Request) {
+					assert.Equal(t, "/api/2/history/order", r.URL.Path, "lookup should use order history for exchange IDs")
+					assert.Equal(t, formatted.String(), r.URL.Query().Get("symbol"), "lookup should filter by trading pair")
+					assert.Equal(t, "1000", r.URL.Query().Get("limit"), "exchange-ID lookup should request 1000 history entries")
+					_, err := fmt.Fprintf(w, `[{"id":9007199254740992,"clientOrderId":"client-other","symbol":%[1]q,"side":"buy","status":"new","price":"62","quantity":"1","cumQuantity":"0","createdAt":"2023-11-14T22:20:00Z","updatedAt":"2023-11-14T22:20:00Z"},{"id":9007199254740993,"clientOrderId":"client-123","symbol":%[1]q,"side":"sell","status":%[2]q,"price":"61","avgPrice":"%[3]v","quantity":"2","cumQuantity":"%[4]v","createdAt":"2023-11-14T22:13:20Z","updatedAt":"2023-11-14T22:14:20Z"}]`, formatted.String(), tc.status, tc.average, tc.executed)
+					assert.NoError(t, err, "writing the order history response should not error")
+				})
+				got, err := lookup.GetOrderInfo(t.Context(), "9007199254740993", pair, asset.Spot)
+				if tc.want == order.UnknownStatus {
+					require.ErrorContains(t, err, "unrecognised order status", "GetOrderInfo must report a status it doesn't know")
+					return
+				}
+				require.NoError(t, err, "GetOrderInfo must not error")
+				assert.Equal(t, &order.Detail{
+					OrderID: "9007199254740993", ClientOrderID: "client-123", Pair: formatted, Exchange: lookup.Name, AssetType: asset.Spot,
+					Status: tc.want, Side: order.Sell, Price: 61, Amount: 2, ExecutedAmount: tc.executed, RemainingAmount: 2 - tc.executed, AverageExecutedPrice: tc.average,
+					Date: time.Unix(1700000000, 0).UTC(), LastUpdated: time.Unix(1700000060, 0).UTC(),
+				}, got, "GetOrderInfo should map the history status")
+			})
+		}
+	})
+
+	t.Run("client order ID", func(t *testing.T) {
+		t.Parallel()
+		t.Run("open order", func(t *testing.T) {
+			t.Parallel()
+			lookup := lookupExchange(t, func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, "/"+apiv2OpenOrders, r.URL.Path, "lookup should read the open orders")
+				assert.Equal(t, formatted.String(), r.URL.Query().Get("symbol"), "lookup should list open orders on the trading pair only")
+				_, err := fmt.Fprintf(w, `[{"id":444,"clientOrderId":"client-other","symbol":%[1]q,"side":"sell","status":"new"},{"id":555,"clientOrderId":"client-open","symbol":"ETHBTC","side":"sell","status":"new"},{"id":9007199254740996,"clientOrderId":"client-open","symbol":%[1]q,"side":"buy","status":"partiallyFilled","type":"limit","timeInForce":"GTC","price":"60","quantity":"1","cumQuantity":"0.25","createdAt":"2023-11-14T22:13:20Z","updatedAt":"2023-11-14T22:13:50Z"}]`, formatted.String())
+				assert.NoError(t, err, "writing the open order response should not error")
+			})
+			got, err := lookup.GetOrderInfo(t.Context(), "client-open", pair, asset.Spot)
+			require.NoError(t, err, "GetOrderInfo must not error")
+			assert.Equal(t, &order.Detail{
+				OrderID: "9007199254740996", ClientOrderID: "client-open", Pair: formatted, Exchange: lookup.Name, AssetType: asset.Spot,
+				Status: order.PartiallyFilled, Side: order.Buy, Price: 60, Amount: 1, ExecutedAmount: 0.25, RemainingAmount: 0.75,
+				Date: time.Unix(1700000000, 0).UTC(), LastUpdated: time.Unix(1700000030, 0).UTC(),
+			}, got, "GetOrderInfo should return the open order and leave its unreported average unknown")
+		})
+		older := `{"id":111,"clientOrderId":"client-done","symbol":%[1]q,"side":"buy","status":"canceled","price":"60","avgPrice":"59.9","quantity":"1","cumQuantity":"0.4","createdAt":"2023-11-12T10:00:00Z","updatedAt":"2023-11-12T10:05:00Z"}`
+		otherPair := `{"id":333,"clientOrderId":"client-done","symbol":"ETHBTC","side":"sell","status":"filled","price":"0.05","avgPrice":"0.05","quantity":"3","cumQuantity":"3","createdAt":"2023-11-15T09:00:00Z","updatedAt":"2023-11-15T09:01:00Z"}`
+		latest := `{"id":222,"clientOrderId":"client-done","symbol":%[1]q,"side":"buy","status":"filled","price":"60","avgPrice":"59.5","quantity":"1","cumQuantity":"1","createdAt":"2023-11-14T22:13:20Z","updatedAt":"2023-11-14T22:15:00Z"}`
+		for _, tc := range []struct {
+			name, open, history string
+		}{
+			{"finished order with a client order ID reused on other days, oldest first", fmt.Sprintf(`[{"id":444,"clientOrderId":"CLIENT-DONE","symbol":%q,"side":"sell","status":"new"}]`, formatted.String()), "[" + older + "," + latest + "," + otherPair + "]"},
+			{"finished order with a client order ID reused on other days, newest first, and none open", "[]", "[" + otherPair + "," + latest + "," + older + "]"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				var openLookups atomic.Int32
+				lookup := lookupExchange(t, func(w http.ResponseWriter, r *http.Request) {
+					switch r.URL.Path {
+					case "/" + apiv2OpenOrders:
+						openLookups.Add(1)
+						assert.Equal(t, formatted.String(), r.URL.Query().Get("symbol"), "lookup should list open orders on the trading pair only")
+						_, err := w.Write([]byte(tc.open))
+						assert.NoError(t, err, "writing the open orders response should not error")
+					case "/api/2/history/order":
+						assert.Equal(t, "client-done", r.URL.Query().Get("clientOrderId"), "lookup should search history by client order ID")
+						_, err := fmt.Fprintf(w, tc.history, formatted.String())
+						assert.NoError(t, err, "writing the order history response should not error")
+					default:
+						assert.Failf(t, "lookup should read only the open order and order history", "path: %s", r.URL.Path)
+					}
+				})
+				got, err := lookup.GetOrderInfo(t.Context(), "client-done", pair, asset.Spot)
+				require.NoError(t, err, "GetOrderInfo must not error")
+				assert.Equal(t, int32(1), openLookups.Load(), "lookup should check for an open order before falling back to history")
+				assert.Equal(t, &order.Detail{
+					OrderID: "222", ClientOrderID: "client-done", Pair: formatted, Exchange: lookup.Name, AssetType: asset.Spot,
+					Status: order.Filled, Side: order.Buy, Price: 60, Amount: 1, ExecutedAmount: 1, AverageExecutedPrice: 59.5,
+					Date: time.Unix(1700000000, 0).UTC(), LastUpdated: time.Unix(1700000100, 0).UTC(),
+				}, got, "GetOrderInfo should return the latest order on the pair with that client order ID")
+			})
+		}
+		for _, tc := range []struct {
+			name, unavailable, history string
+			want                       error
+		}{
+			{"open orders unavailable", "/" + apiv2OpenOrders, fmt.Sprintf("["+latest+"]", formatted.String()), request.ErrBadStatus},
+			{"order history unavailable", "/api/2/history/order", "", request.ErrBadStatus},
+			{"no order with that client order ID", "", "[]", order.ErrOrderNotFound},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				lookup := lookupExchange(t, func(w http.ResponseWriter, r *http.Request) {
+					body := tc.history
+					if r.URL.Path == "/"+apiv2OpenOrders {
+						body = "[]"
+					}
+					if r.URL.Path == tc.unavailable {
+						body = ""
+						w.WriteHeader(http.StatusServiceUnavailable)
+					}
+					_, err := w.Write([]byte(body))
+					assert.NoError(t, err, "writing the lookup response should not error")
+				})
+				_, err := lookup.GetOrderInfo(t.Context(), "client-done", pair, asset.Spot)
+				require.ErrorIs(t, err, tc.want, "GetOrderInfo must not say an order is missing or finished while it can be open")
+			})
+		}
+	})
 }
 
 func TestFetchTradablePairs(t *testing.T) {

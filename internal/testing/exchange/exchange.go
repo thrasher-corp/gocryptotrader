@@ -256,6 +256,28 @@ func RequestsWhileRecording(t *testing.T, e exchange.IBotExchange, tests map[str
 	return slices.Clone(refuse.sent)
 }
 
+// MockHTTPHandler creates a new Exchange instance whose REST requests are all answered by h, without needing credentials
+// and without request throttling
+func MockHTTPHandler[T any, PT interface {
+	*T
+	exchange.IBotExchange
+}](tb testing.TB, h http.Handler) *T {
+	tb.Helper()
+
+	e := PT(new(T))
+	require.NoError(tb, Setup(e), "Test exchange Setup must not error")
+
+	b := e.GetBase()
+	b.SkipAuthCheck = true
+	require.NoError(tb, b.DisableRateLimiter(), "DisableRateLimiter must not error")
+	s := httptest.NewTestServer(tb, h)
+	require.NoError(tb, b.SetHTTPClient(s.Client()), "SetHTTPClient must not error")
+	for k := range b.API.Endpoints.GetURLMap() {
+		require.NoErrorf(tb, b.API.Endpoints.SetRunningURL(k, s.URL), "SetRunningURL must not error for %s", k)
+	}
+	return e
+}
+
 // MockWebsocketInstance creates a new Exchange instance with a mock websocket instance and HTTP server
 // It accepts an exchange package type argument and a http.HandlerFunc
 // See CurryWsMockUpgrader for a convenient way to curry t and a ws mock function

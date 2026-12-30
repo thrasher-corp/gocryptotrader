@@ -396,16 +396,12 @@ func (m *WebsocketRoutineManager) websocketDataHandler(exchName string, data any
 			}
 			m.printOrderSummary(d, false)
 		} else {
-			od, err := m.orderManager.GetByExchangeAndID(d.Exchange, d.OrderID)
-			if err != nil {
-				return err
-			}
-			err = od.UpdateOrderFromDetail(d)
+			err := m.orderManager.UpdateExistingOrder(d)
 			if err != nil {
 				return err
 			}
 
-			err = m.orderManager.UpdateExistingOrder(od)
+			od, err := m.orderManager.GetByExchangeAndID(d.Exchange, d.OrderID)
 			if err != nil {
 				return err
 			}
@@ -423,15 +419,11 @@ func (m *WebsocketRoutineManager) websocketDataHandler(exchName string, data any
 				}
 				m.printOrderSummary(&d[x], false)
 			} else {
+				err := m.orderManager.UpdateExistingOrder(&d[x])
+				if err != nil {
+					return err
+				}
 				od, err := m.orderManager.GetByExchangeAndID(d[x].Exchange, d[x].OrderID)
-				if err != nil {
-					return err
-				}
-				err = od.UpdateOrderFromDetail(&d[x])
-				if err != nil {
-					return err
-				}
-				err = m.orderManager.UpdateExistingOrder(od)
 				if err != nil {
 					return err
 				}

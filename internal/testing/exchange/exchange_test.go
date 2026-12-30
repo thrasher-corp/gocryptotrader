@@ -659,6 +659,27 @@ func TestRequestsWhileRecording(t *testing.T) {
 	})
 }
 
+func TestMockHTTPHandler(t *testing.T) {
+	t.Parallel()
+	b := MockHTTPHandler[binance.Exchange](t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, err := w.Write([]byte(`{"answered":true}`))
+		assert.NoError(t, err, "writing the reply should not error")
+	}))
+	urls := b.API.Endpoints.GetURLMap()
+	require.NotEmpty(t, urls, "the exchange must have endpoints")
+	for k, u := range urls {
+		assert.Equalf(t, urls[exchange.RestSpot.String()], u, "MockHTTPHandler should point %s at the server", k)
+	}
+	var got struct {
+		Answered bool `json:"answered"`
+	}
+	require.NoError(t, b.SendHTTPRequest(t.Context(), exchange.RestSpot, "/", request.Unset, &got), "a request must reach the handler")
+	assert.True(t, got.Answered, "MockHTTPHandler should answer with the handler's reply")
+	_, err := b.GetCredentials(t.Context())
+	assert.NoError(t, err, "MockHTTPHandler should let authenticated requests through without credentials")
+	assert.ErrorIs(t, b.DisableRateLimiter(), request.ErrRateLimiterAlreadyDisabled, "MockHTTPHandler should turn request throttling off")
+}
+
 // TestMockWebsocketInstance exercises MockWebsocketInstance
 func TestMockWebsocketInstance(t *testing.T) {
 	newInstance := func(tb testing.TB) *binance.Exchange {

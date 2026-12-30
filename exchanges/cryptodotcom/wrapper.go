@@ -1399,14 +1399,12 @@ func referencePriceType(t order.PriceType) (string, error) {
 }
 
 // submitResponse returns a placed order's submit response, with the client order ID it was sent with, or the one
-// Crypto.com gave an order sent without one. Crypto.com answers before its matching engine takes the order, so the
-// order is new whatever its type, rather than the filled DeriveSubmitResponse assumes of a market order
+// Crypto.com gave an order sent without one
 func submitResponse(s *order.Submit, clientOrderID string, resp *OrderIDResponse) (*order.SubmitResponse, error) {
 	sr, err := s.DeriveSubmitResponse(resp.OrderID)
 	if err != nil {
 		return nil, err
 	}
-	sr.Status = order.New
 	sr.ClientOrderID = cmp.Or(clientOrderID, resp.ClientOrderID)
 	return sr, nil
 }
@@ -2472,8 +2470,7 @@ func (e *Exchange) orderDetail(o *OrderResponse, a asset.Item, p currency.Pair) 
 		TriggerPrice:         o.ReferencePrice.Float64(),
 		AverageExecutedPrice: o.AveragePrice.Float64(),
 		ExecutedAmount:       o.CumulativeQuantity.Float64(),
-		Cost:                 o.CumulativeValue.Float64(),
-		CostAsset:            p.Quote,
+		ExecutedQuoteAmount:  o.CumulativeValue.Float64(),
 		Fee:                  o.CumulativeFee.Float64(),
 		FeeAsset:             o.FeeInstrumentName,
 		Leverage:             o.Leverage.Float64(),
@@ -2486,7 +2483,6 @@ func (e *Exchange) orderDetail(o *OrderResponse, a asset.Item, p currency.Pair) 
 	}
 	switch {
 	case a.IsFutures():
-		d.CostAsset = currency.USD
 		d.SettlementCurrency = currency.USD
 		d.MarginType = margin.Multi
 		if isIsolated(o.IsolationID) {
