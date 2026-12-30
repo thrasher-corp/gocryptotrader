@@ -5674,11 +5674,10 @@ func TestGetCurrencyTradeURL(t *testing.T) {
 
 type batchCancelRPCFake struct {
 	fExchange
-	cancelsReceived []order.Cancel
-	batches         [][]order.Cancel
-	singles         []order.Cancel
-	resp            *order.CancelBatchResponse
-	err             error
+	batches [][]order.Cancel
+	singles []order.Cancel
+	resp    *order.CancelBatchResponse
+	err     error
 	// script holds the reply to each batch call in turn; calls past its end get resp and err
 	script     []batchCancelReply
 	singleErrs map[string]error
@@ -5693,7 +5692,6 @@ type batchCancelReply struct {
 }
 
 func (f *batchCancelRPCFake) CancelBatchOrders(_ context.Context, o []order.Cancel) (*order.CancelBatchResponse, error) {
-	f.cancelsReceived = append(f.cancelsReceived, o...)
 	f.batches = append(f.batches, slices.Clone(o))
 	if f.afterBatch != nil {
 		defer f.afterBatch()
@@ -5872,7 +5870,7 @@ func TestCancelBatchOrders(t *testing.T) {
 				for i, id := range tc.sent {
 					sent[i] = order.Cancel{OrderID: id, Side: order.Buy, Pair: pair, AssetType: asset.Spot}
 				}
-				assert.Equal(t, sent, fake.cancelsReceived, "each order ID should reach the exchange once, trimmed and in the order given")
+				assert.Equal(t, [][]order.Cancel{sent}, fake.batches, "each order ID should reach the exchange once, trimmed and in the order given")
 			})
 		}
 	})
@@ -5907,7 +5905,7 @@ func TestCancelBatchOrders(t *testing.T) {
 					OrdersId:  tc.ordersID,
 				})
 				assert.ErrorIs(t, err, tc.wantErr)
-				assert.Empty(t, fake.cancelsReceived, "a refused batch should send nothing to the exchange")
+				assert.Empty(t, fake.batches, "a refused batch should send nothing to the exchange")
 			})
 		}
 	})
@@ -6024,28 +6022,22 @@ func TestCancelBatchOrders(t *testing.T) {
 
 		for _, tc := range []struct {
 			name     string
+			resp     *order.CancelBatchResponse
 			err      error
 			fallback bool
 		}{
 			{name: "unsupported without single_fallback", err: unsupported},
 			{name: "unrelated error with single_fallback", err: errDown, fallback: true},
+			{name: "unsupported with a response", resp: &order.CancelBatchResponse{}, err: unsupported, fallback: true},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
-				fake := &batchCancelRPCFake{err: tc.err}
+				fake := &batchCancelRPCFake{resp: tc.resp, err: tc.err}
 				_, err := send(t.Context(), t, fake, "1,2", false, tc.fallback)
 				require.ErrorIs(t, err, tc.err, "the wrapper error must be the RPC error")
 				assert.Empty(t, fake.singles, "no single cancels should be sent")
 			})
 		}
-
-		t.Run("unsupported with a response does not fall back", func(t *testing.T) {
-			t.Parallel()
-			fake := &batchCancelRPCFake{resp: &order.CancelBatchResponse{}, err: unsupported}
-			_, err := send(t.Context(), t, fake, "1,2", false, true)
-			require.ErrorIs(t, err, unsupported, "the wrapper error must be the RPC error")
-			assert.Empty(t, fake.singles, "no single cancels should be sent")
-		})
 
 		t.Run("unsupported from a later batch", func(t *testing.T) {
 			t.Parallel()
@@ -6121,6 +6113,26 @@ func TestCancelBatchOrders(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, cancels("1"), fake.singles, "nothing should be sent once the context has ended")
 			assert.Equal(t, map[string]string{"1": pending, "2": notSent, "3": notSent}, status)
+		})
+
+		t.Run("all assets over the limit", func(t *testing.T) {
+			t.Parallel()
+			fake := &batchCancelRPCFake{limits: map[asset.Item]uint64{asset.All: 2}}
+			res, err := setupBatchCancelServer(t, fake).CancelBatchOrders(t.Context(), &gctrpc.CancelBatchOrdersRequest{
+				Exchange:   fakeExchangeName,
+				AssetType:  "all",
+				Pair:       &gctrpc.CurrencyPair{},
+				Side:       "buy",
+				OrdersId:   "1,2,3",
+				SplitBatch: true,
+			})
+			require.NoError(t, err)
+			require.Len(t, res.Orders, 1)
+			assert.Equal(t, [][]order.Cancel{
+				{{OrderID: "1", Side: order.Buy, AssetType: asset.All}, {OrderID: "2", Side: order.Buy, AssetType: asset.All}},
+				{{OrderID: "3", Side: order.Buy, AssetType: asset.All}},
+			}, fake.batches, "batches should be sent in order and within the limit")
+			assert.Equal(t, map[string]string{"1": cancelled, "2": cancelled, "3": cancelled}, res.Orders[0].OrderStatus)
 		})
 
 		t.Run("all assets with single_fallback", func(t *testing.T) {

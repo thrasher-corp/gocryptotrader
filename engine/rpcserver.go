@@ -1412,14 +1412,17 @@ func (s *RPCServer) CancelBatchOrders(ctx context.Context, r *gctrpc.CancelBatch
 		// A failed batch does not stop the later ones, whose orders would otherwise stay open
 		for batch := range slices.Chunk(req[size:], size) {
 			if ctxErr := ctx.Err(); ctxErr != nil {
-				for i := range batch {
-					status[batch[i].OrderID] = "not sent: " + ctxErr.Error()
-				}
+				recordBatchCancel(exch.GetName(), status, batch, nil, fmt.Errorf("not sent: %w", ctxErr))
 				continue
 			}
 			resp, err = exch.CancelBatchOrders(ctx, batch)
 			recordBatchCancel(exch.GetName(), status, batch, resp, err)
 		}
+	}
+
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		// gRPC drops the reply when the client has cancelled or timed out, which leaves the log as the only record
+		log.Errorf(log.GRPCSys, "%s CancelBatchOrders: %s, order statuses: %q", exch.GetName(), ctxErr, status)
 	}
 
 	return &gctrpc.CancelBatchOrdersResponse{
