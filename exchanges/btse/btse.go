@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -54,7 +55,6 @@ const (
 	btseExchangeHistory  = "user/trade_history"
 	btseUserFee          = "user/fees"
 	btseOrder            = "order"
-	btsePegOrder         = "order/peg"
 	btsePendingOrders    = "user/open_orders"
 	btseCancelAllAfter   = "order/cancelAllAfter"
 )
@@ -254,52 +254,29 @@ func (e *Exchange) WalletWithdrawal(ctx context.Context, ccy, address, tag, amou
 
 // CreateOrder creates an order
 func (e *Exchange) CreateOrder(ctx context.Context, clOrderID string, deviation float64, postOnly bool, price float64, side string, size, stealth, stopPrice float64, symbol, timeInForce string, trailValue, triggerPrice float64, txType, orderType string) ([]Order, error) {
-	req := make(map[string]any)
-	if clOrderID != "" {
-		req["clOrderID"] = clOrderID
+	req := map[string]any{
+		"clOrderID":     clOrderID,
+		"deviation":     deviation,
+		"postOnly":      postOnly,
+		"price":         price,
+		"side":          side,
+		"size":          size,
+		"stealth":       stealth,
+		"stopPrice":     stopPrice,
+		"symbol":        symbol,
+		"time_in_force": timeInForce,
+		"trailValue":    trailValue,
+		"triggerPrice":  triggerPrice,
+		"txType":        txType,
+		"type":          orderType,
 	}
-	if deviation > 0.0 {
-		req["deviation"] = deviation
-	}
-	if postOnly {
-		req["postOnly"] = postOnly
-	}
-	if price > 0.0 {
-		req["price"] = price
-	}
-	if side != "" {
-		req["side"] = side
-	}
-	if size > 0.0 {
-		req["size"] = size
-	}
-	if stealth > 0.0 {
-		req["stealth"] = stealth
-	}
-	if stopPrice > 0.0 {
-		req["stopPrice"] = stopPrice
-	}
-	if symbol != "" {
-		req["symbol"] = symbol
-	}
-	if timeInForce != "" {
-		req["time_in_force"] = timeInForce
-	}
-	if trailValue > 0.0 {
-		req["trailValue"] = trailValue
-	}
-	if triggerPrice > 0.0 {
-		req["triggerPrice"] = triggerPrice
-	}
-	if txType != "" {
-		req["txType"] = txType
-	}
-	if orderType != "" {
-		req["type"] = orderType
-	}
+	// Only unset values are left out, as an order without an invalid one would be a different order
+	maps.DeleteFunc(req, func(_ string, value any) bool {
+		return value == "" || value == false || value == float64(0)
+	})
 
 	var r []Order
-	return r, e.SendAuthenticatedHTTPRequest(ctx, exchange.RestSpot, http.MethodPost, btseOrder, true, url.Values{}, req, &r, orderFunc)
+	return r, e.SendAuthenticatedHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, http.MethodPost, btseOrder, true, url.Values{}, req, &r, orderFunc)
 }
 
 // GetOrders returns all pending orders
@@ -338,54 +315,10 @@ func (e *Exchange) CancelAllAfter(ctx context.Context, timeout uint64) error {
 	return e.SendAuthenticatedHTTPRequest(ctx, exchange.RestSpot, http.MethodPost, btseCancelAllAfter, true, url.Values{}, req, nil, orderFunc)
 }
 
-// IndexOrderPeg create peg order that will track a certain percentage above/below the index price
+// IndexOrderPeg creates a peg order that will track a certain percentage above/below the index price. BTSE's two order
+// endpoints work identically
 func (e *Exchange) IndexOrderPeg(ctx context.Context, clOrderID string, deviation float64, postOnly bool, price float64, side string, size, stealth, stopPrice float64, symbol, timeInForce string, trailValue, triggerPrice float64, txType, orderType string) ([]Order, error) {
-	var o []Order
-	req := make(map[string]any)
-	if clOrderID != "" {
-		req["clOrderID"] = clOrderID
-	}
-	if deviation > 0.0 {
-		req["deviation"] = deviation
-	}
-	if postOnly {
-		req["postOnly"] = postOnly
-	}
-	if price > 0.0 {
-		req["price"] = price
-	}
-	if side != "" {
-		req["side"] = side
-	}
-	if size > 0.0 {
-		req["size"] = size
-	}
-	if stealth > 0.0 {
-		req["stealth"] = stealth
-	}
-	if stopPrice > 0.0 {
-		req["stopPrice"] = stopPrice
-	}
-	if symbol != "" {
-		req["symbol"] = symbol
-	}
-	if timeInForce != "" {
-		req["time_in_force"] = timeInForce
-	}
-	if trailValue > 0.0 {
-		req["trailValue"] = trailValue
-	}
-	if triggerPrice > 0.0 {
-		req["triggerPrice"] = triggerPrice
-	}
-	if txType != "" {
-		req["txType"] = txType
-	}
-	if orderType != "" {
-		req["type"] = orderType
-	}
-
-	return o, e.SendAuthenticatedHTTPRequest(ctx, exchange.RestSpot, http.MethodPost, btsePegOrder, true, url.Values{}, req, nil, orderFunc)
+	return e.CreateOrder(ctx, clOrderID, deviation, postOnly, price, side, size, stealth, stopPrice, symbol, timeInForce, trailValue, triggerPrice, txType, orderType)
 }
 
 // TradeHistory returns previous trades on exchange

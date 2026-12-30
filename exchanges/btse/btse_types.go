@@ -1,6 +1,7 @@
 package btse
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/thrasher-corp/gocryptotrader/currency"
@@ -223,6 +224,14 @@ type Order struct {
 	Timestamp        types.Time `json:"timestamp"`
 	Trigger          bool       `json:"trigger"`
 	TriggerPrice     float64    `json:"triggerPrice"`
+}
+
+// cancelError returns an error with the order's status and message, unless BTSE's reply says that it cancelled the order
+func (o *Order) cancelError() error {
+	if o.Status == orderCancelled {
+		return nil
+	}
+	return fmt.Errorf("%w: order ID %s has status %d, message %q", order.ErrCancelFailed, o.OrderID, o.Status, o.Message)
 }
 
 type wsSub struct {

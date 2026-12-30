@@ -251,6 +251,90 @@ func TestSubmitValidate(t *testing.T) {
 	}
 }
 
+func TestSubmit_StandardSpot(t *testing.T) {
+	t.Parallel()
+
+	type testCase struct {
+		name   string
+		submit Submit
+		err    error
+	}
+	var tests []testCase
+	timesInForce := map[Type]TimeInForce{Limit: GoodTillCancel, Market: ImmediateOrCancel}
+	for orderType, timeInForce := range timesInForce {
+		for side, err := range map[Side]error{Buy: nil, Bid: nil, Long: nil, Sell: nil, Ask: nil, Short: nil, UnknownSide: ErrSideIsInvalid, AnySide: ErrSideIsInvalid, ClosePosition: ErrSideIsInvalid, Buy | Sell: ErrSideIsInvalid} {
+			for _, submit := range []Submit{{}, {TimeInForce: timeInForce}, {MarginType: margin.NoMargin}, {Leverage: 1}, {TimeInForce: timeInForce, MarginType: margin.NoMargin, Leverage: 1}} {
+				submit.AssetType, submit.Type, submit.Side = asset.Spot, orderType, side
+				tests = append(tests, testCase{name: fmt.Sprintf("%s %s %d with time in force %q, margin type %q and leverage %v", orderType, side, side, submit.TimeInForce, submit.MarginType, submit.Leverage), submit: submit, err: err})
+			}
+		}
+	}
+	for _, standard := range []Submit{
+		{AssetType: asset.Spot, Type: Limit, Side: Buy},
+		{AssetType: asset.Spot, Type: Limit, Side: Sell, TimeInForce: GoodTillCancel, MarginType: margin.NoMargin, Leverage: 1},
+		{AssetType: asset.Spot, Type: Market, Side: Buy, TimeInForce: ImmediateOrCancel, MarginType: margin.NoMargin, Leverage: 1},
+		{AssetType: asset.Spot, Type: Market, Side: Sell},
+	} {
+		refuse := func(name string, err error, set func(*Submit)) {
+			submit := standard
+			set(&submit)
+			tests = append(tests, testCase{name: standard.Type.String() + " " + standard.Side.String() + " with " + name, submit: submit, err: err})
+		}
+		timeInForce := timesInForce[standard.Type]
+		for tif := TimeInForce(1); tif != 0; tif <<= 1 {
+			if tif != timeInForce {
+				refuse(fmt.Sprintf("time in force %s %d", tif, tif), ErrUnsupportedTimeInForce, func(s *Submit) { s.TimeInForce = tif })
+			}
+		}
+		refuse("its time in force and post only", ErrUnsupportedTimeInForce, func(s *Submit) { s.TimeInForce = timeInForce | PostOnly })
+		for _, a := range append(asset.Supported(), asset.Empty, asset.All) {
+			if a != asset.Spot {
+				refuse(fmt.Sprintf("asset %q", a), asset.ErrNotSupported, func(s *Submit) { s.AssetType = a })
+			}
+		}
+		for marginType := margin.Type(1); marginType != 0; marginType <<= 1 {
+			if marginType != margin.NoMargin {
+				refuse(fmt.Sprintf("margin type %s %d", marginType, marginType), margin.ErrMarginTypeUnsupported, func(s *Submit) { s.MarginType = marginType })
+			}
+		}
+		for _, leverage := range []float64{-1, 0.5, 2} {
+			refuse(fmt.Sprintf("leverage %v", leverage), ErrSubmitLeverageNotSupported, func(s *Submit) { s.Leverage = leverage })
+		}
+		for _, value := range []float64{-1, 0.001, 0.01, 1} {
+			refuse(fmt.Sprintf("trigger price %v", value), ErrUnsupportedOrderType, func(s *Submit) { s.TriggerPrice = value })
+			refuse(fmt.Sprintf("slippage tolerance %v", value), ErrUnsupportedOrderType, func(s *Submit) { s.SlippageTolerance = value })
+		}
+		refuse("reduce only", ErrUnsupportedOrderType, func(s *Submit) { s.ReduceOnly = true })
+		refuse("auto borrow", ErrUnsupportedOrderType, func(s *Submit) { s.AutoBorrow = true })
+		refuse("auto repay", ErrUnsupportedOrderType, func(s *Submit) { s.AutoRepay = true })
+		refuse("auto borrow and auto repay", ErrUnsupportedOrderType, func(s *Submit) { s.AutoBorrow, s.AutoRepay = true, true })
+		refuse("a risk management mode", ErrUnsupportedOrderType, func(s *Submit) { s.RiskManagementModes.Mode = "Full" })
+		for _, risk := range []RiskManagement{{Enabled: true}, {TriggerPriceType: MarkPrice}, {Price: 1}, {LimitPrice: 1}, {OrderType: Limit}} {
+			refuse(fmt.Sprintf("take profit %+v", risk), ErrUnsupportedOrderType, func(s *Submit) { s.RiskManagementModes.TakeProfit = risk })
+			refuse(fmt.Sprintf("stop loss %+v", risk), ErrUnsupportedOrderType, func(s *Submit) { s.RiskManagementModes.StopLoss = risk })
+			refuse(fmt.Sprintf("stop entry %+v", risk), ErrUnsupportedOrderType, func(s *Submit) { s.RiskManagementModes.StopEntry = risk })
+		}
+	}
+	types := []Type{UnknownType, StopLimit, StopMarket, TakeProfitLimit, TakeProfitMarket, TrailingStopLimit, Bracket, Limit | Market}
+	for orderType := Type(1); orderType != 0; orderType <<= 1 {
+		if orderType != Limit && orderType != Market {
+			types = append(types, orderType)
+		}
+	}
+	for _, orderType := range types {
+		for _, side := range []Side{Buy, Sell} {
+			tests = append(tests, testCase{name: fmt.Sprintf("type %s %d and side %s", orderType, orderType, side), submit: Submit{AssetType: asset.Spot, Side: side, Type: orderType}, err: ErrUnsupportedOrderType})
+		}
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.ErrorIs(t, tc.submit.StandardSpot().Check(), tc.err, "StandardSpot should refuse only what a standard spot order does not have")
+		})
+	}
+}
+
 func TestSubmit_DeriveSubmitResponse(t *testing.T) {
 	t.Parallel()
 	var s *Submit
@@ -822,6 +906,10 @@ var stringsToOrderStatus = []struct {
 	{"PLAcED", New, nil},
 	{"ACCePTED", New, nil},
 	{"FAILeD", Rejected, nil},
+	{"SUBMITTeD", New, nil},
+	{"ORDER_INSERTeD", New, nil},
+	{"ORDER_PARTIALLY_TRANSACTeD", PartiallyFilled, nil},
+	{"PARTIAL-CANCELeD", PartiallyCancelled, nil},
 }
 
 func TestStringToOrderStatus(t *testing.T) {
@@ -1563,6 +1651,35 @@ func TestGetOrdersRequest_Filter(t *testing.T) {
 
 	for x := range shinyAndClean {
 		require.Equal(t, strconv.FormatInt(int64(x)+8, 10), shinyAndClean[x].OrderID)
+	}
+}
+
+func TestCancelCoveredSide(t *testing.T) {
+	t.Parallel()
+	for side, exp := range map[Side]Side{
+		UnknownSide: AnySide,
+		AnySide:     AnySide,
+		Buy:         Buy,
+		Bid:         Buy,
+		Long:        Buy,
+		Sell:        Sell,
+		Ask:         Sell,
+		Short:       Sell,
+	} {
+		t.Run(side.String(), func(t *testing.T) {
+			t.Parallel()
+			covered, err := (&Cancel{Side: side}).CoveredSide()
+			require.NoError(t, err, "CoveredSide must not error")
+			assert.Equal(t, exp, covered, "CoveredSide should return the side of the orders covered")
+		})
+	}
+	for name, side := range map[string]Side{"close position": ClosePosition, "both sides": Buy | Sell, "any side and a buy": AnySide | Buy} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			covered, err := (&Cancel{Side: side}).CoveredSide()
+			assert.ErrorIs(t, err, ErrSideIsInvalid, "CoveredSide should refuse a side that is neither a buy nor a sell")
+			assert.Equal(t, UnknownSide, covered, "CoveredSide should return no side with an error")
+		})
 	}
 }
 

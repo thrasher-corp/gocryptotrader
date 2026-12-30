@@ -9,6 +9,10 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
 )
 
 // ErrNoReply is returned for a request that no canned reply covers
@@ -62,6 +66,19 @@ func HostReplies(replies map[string]Reply) Transport {
 			return reply, nil
 		}
 		return Reply{}, fmt.Errorf("%w for host %q", ErrNoReply, r.URL.Host)
+	}
+}
+
+// TimeoutOnce returns a transport that times out the first request and fails the test on any after it, for a request that
+// must not be sent again
+func TimeoutOnce(tb testing.TB) Transport {
+	tb.Helper()
+	var sent atomic.Bool
+	return func(r *http.Request) (Reply, error) {
+		if !assert.Falsef(tb, sent.Swap(true), "%s %s should not be sent after a request timed out", r.Method, r.URL.Path) {
+			return Reply{}, ErrNoReply
+		}
+		return Reply{}, context.DeadlineExceeded
 	}
 }
 

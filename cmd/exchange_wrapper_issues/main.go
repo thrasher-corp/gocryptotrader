@@ -330,6 +330,7 @@ func testWrappers(e exchange.IBotExchange, base *exchange.Base, cfg *Config) []E
 		p, err = disruptFormatting(p)
 		if err != nil {
 			log.Println("failed to disrupt currency pair formatting:", err)
+			continue
 		}
 
 		responseContainer := ExchangeAssetPairResponses{

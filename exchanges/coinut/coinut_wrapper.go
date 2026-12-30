@@ -7,7 +7,6 @@ import (
 	"maps"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/thrasher-corp/gocryptotrader/common"
@@ -167,7 +166,7 @@ func (e *Exchange) FetchTradablePairs(ctx context.Context, _ asset.Item) (curren
 	var pair currency.Pair
 	for _, instrument := range resp.Instruments {
 		if len(instrument) == 0 {
-			return nil, errors.New("invalid data received")
+			continue
 		}
 		e.instrumentMap.Seed(instrument[0].Base+instrument[0].Quote, instrument[0].InstrumentID)
 		pair, err = currency.NewPairFromStrings(instrument[0].Base, instrument[0].Quote)
@@ -207,20 +206,23 @@ func (e *Exchange) UpdateAccountBalances(ctx context.Context, assetType asset.It
 	subAccts = accounts.SubAccounts{&accounts.SubAccount{
 		AssetType: assetType,
 		Balances: accounts.CurrencyBalances{
-			currency.BCH:  {Currency: currency.BCH, Total: bal.BCH},
-			currency.BTC:  {Currency: currency.BTC, Total: bal.BTC},
-			currency.BTG:  {Currency: currency.BTG, Total: bal.BTG},
-			currency.CAD:  {Currency: currency.CAD, Total: bal.CAD},
-			currency.ETC:  {Currency: currency.ETC, Total: bal.ETC},
-			currency.ETH:  {Currency: currency.ETH, Total: bal.ETH},
-			currency.LCH:  {Currency: currency.LCH, Total: bal.LCH},
-			currency.LTC:  {Currency: currency.LTC, Total: bal.LTC},
-			currency.MYR:  {Currency: currency.MYR, Total: bal.MYR},
-			currency.SGD:  {Currency: currency.SGD, Total: bal.SGD},
-			currency.USD:  {Currency: currency.USD, Total: bal.USD},
-			currency.XMR:  {Currency: currency.XMR, Total: bal.XMR},
-			currency.ZEC:  {Currency: currency.ZEC, Total: bal.ZEC},
-			currency.USDT: {Currency: currency.USDT, Total: bal.USDT},
+			currency.BCH:  {Currency: currency.BCH, Total: bal.BCH.Float64()},
+			currency.BTC:  {Currency: currency.BTC, Total: bal.BTC.Float64()},
+			currency.BTG:  {Currency: currency.BTG, Total: bal.BTG.Float64()},
+			currency.CAD:  {Currency: currency.CAD, Total: bal.CAD.Float64()},
+			currency.DAI:  {Currency: currency.DAI, Total: bal.DAI.Float64()},
+			currency.ETC:  {Currency: currency.ETC, Total: bal.ETC.Float64()},
+			currency.ETH:  {Currency: currency.ETH, Total: bal.ETH.Float64()},
+			currency.LCH:  {Currency: currency.LCH, Total: bal.LCH.Float64()},
+			currency.LTC:  {Currency: currency.LTC, Total: bal.LTC.Float64()},
+			currency.MYR:  {Currency: currency.MYR, Total: bal.MYR.Float64()},
+			currency.SGD:  {Currency: currency.SGD, Total: bal.SGD.Float64()},
+			currency.USD:  {Currency: currency.USD, Total: bal.USD.Float64()},
+			currency.USDT: {Currency: currency.USDT, Total: bal.USDT.Float64()},
+			currency.XIDR: {Currency: currency.XIDR, Total: bal.XIDR.Float64()},
+			currency.XMR:  {Currency: currency.XMR, Total: bal.XMR.Float64()},
+			currency.XSGD: {Currency: currency.XSGD, Total: bal.XSGD.Float64()},
+			currency.ZEC:  {Currency: currency.ZEC, Total: bal.ZEC.Float64()},
 		},
 	}}
 	return subAccts, e.Accounts.Save(ctx, subAccts, true)
@@ -396,7 +398,7 @@ func (e *Exchange) GetHistoricTrades(_ context.Context, _ currency.Pair, _ asset
 
 // SubmitOrder submits a new order
 func (e *Exchange) SubmitOrder(ctx context.Context, o *order.Submit) (*order.SubmitResponse, error) {
-	if err := o.Validate(e.GetTradingRequirements()); err != nil {
+	if err := o.Validate(e.GetTradingRequirements(), o.StandardSpot()); err != nil {
 		return nil, err
 	}
 
@@ -405,74 +407,55 @@ func (e *Exchange) SubmitOrder(ctx context.Context, o *order.Submit) (*order.Sub
 		return nil, fmt.Errorf("%w: %w", errInvalidClientOrderID, err)
 	}
 
-	var orderID string
-	status := order.New
+	side := order.Sell
+	if o.Side.IsLong() {
+		side = order.Buy
+	}
+
+	instrumentID, err := e.instrumentID(ctx, o.Pair)
+	if err != nil {
+		return nil, err
+	}
+
+	price := o.Price
+	if o.Type == order.Market {
+		price = 0 // COINUT's orders name no type, and only a limit order has a price
+	}
+
+	var response *NewOrderResponse
 	if e.Websocket.CanUseAuthenticatedWebsocketForWrapper() {
-		var response *order.Detail
 		response, err = e.wsSubmitOrder(ctx, &WsSubmitOrderParameters{
 			Currency: o.Pair,
 			OrderID:  int64(clientOrderID),
-			Side:     o.Side,
+			Side:     side,
 			Amount:   o.Amount,
-			Price:    o.Price,
+			Price:    price,
 		})
-		if err != nil {
-			return nil, err
-		}
-		orderID = response.OrderID
 	} else {
-		if err := e.loadInstrumentsIfNotLoaded(ctx); err != nil {
-			return nil, err
-		}
+		response, err = e.NewOrder(ctx, instrumentID, o.Amount, price, side == order.Buy, uint32(clientOrderID))
+	}
+	if err != nil {
+		return nil, err
+	}
 
-		var fPair currency.Pair
-		fPair, err = e.FormatExchangeCurrency(o.Pair, asset.Spot)
-		if err != nil {
-			return nil, err
-		}
-
-		currencyID := e.instrumentMap.LookupID(fPair.String())
-		if currencyID == 0 {
-			return nil, errLookupInstrumentID
-		}
-
-		var APIResponse any
-		APIResponse, err = e.NewOrder(ctx,
-			currencyID,
-			o.Amount,
-			o.Price,
-			o.Side.IsLong(),
-			uint32(clientOrderID))
-		if err != nil {
-			return nil, err
-		}
-		responseMap, ok := APIResponse.(map[string]any)
-		if !ok {
-			return nil, errors.New("unable to type assert responseMap")
-		}
-		orderType, ok := responseMap["reply"].(string)
-		if !ok {
-			return nil, errors.New("unable to type assert orderType")
-		}
-		switch orderType {
-		case "order_rejected":
-			return nil, fmt.Errorf("%w: client order ID %s rejected: %s", request.ErrAuthRequestFailed, o.ClientOrderID, fmt.Sprint(responseMap["reasons"]))
-		case "order_filled":
-			orderIDResp, ok := responseMap["order_id"].(float64)
-			if !ok {
-				return nil, errors.New("unable to type assert orderID")
-			}
-			orderID = strconv.FormatFloat(orderIDResp, 'f', -1, 64)
+	var orderID int64
+	status := order.New
+	switch response.Reply {
+	case "order_rejected":
+		return nil, fmt.Errorf("%w: client order ID %s rejected: %s", request.ErrAuthRequestFailed, o.ClientOrderID, response.Reasons)
+	case "order_accepted":
+		orderID = response.OrderID
+	case "order_filled":
+		orderID = response.Order.OrderID
+		status = order.PartiallyFilled
+		if response.Order.OpenQuantity == 0 {
 			status = order.Filled
-		case "order_accepted":
-			orderIDResp, ok := responseMap["order_id"].(float64)
-			if !ok {
-				return nil, errors.New("unable to type assert orderID")
-			}
-			orderID = strconv.FormatFloat(orderIDResp, 'f', -1, 64)
 		}
 	}
-	resp, err := o.DeriveSubmitResponse(orderID)
+	if orderID == 0 {
+		return nil, fmt.Errorf("%w: the reply to client order ID %s has none", order.ErrOrderIDNotSet, o.ClientOrderID)
+	}
+	resp, err := o.DeriveSubmitResponse(strconv.FormatInt(orderID, 10))
 	if err != nil {
 		return nil, err
 	}
@@ -491,48 +474,30 @@ func (e *Exchange) CancelOrder(ctx context.Context, o *order.Cancel) error {
 		return err
 	}
 
-	err := e.loadInstrumentsIfNotLoaded(ctx)
-	if err != nil {
-		return err
-	}
 	orderIDInt, err := strconv.ParseInt(o.OrderID, 10, 64)
 	if err != nil {
 		return err
 	}
-
-	fPair, err := e.FormatExchangeCurrency(o.Pair, asset.Spot)
+	instrumentID, err := e.instrumentID(ctx, o.Pair)
 	if err != nil {
 		return err
 	}
 
-	currencyID := e.instrumentMap.LookupID(fPair.String())
-
 	if e.Websocket.CanUseAuthenticatedWebsocketForWrapper() {
-		var resp *CancelOrdersResponse
-		resp, err = e.wsCancelOrder(ctx, &WsCancelOrderParameters{Currency: o.Pair, OrderID: orderIDInt})
-		if err != nil {
-			return err
-		}
-		if len(resp.Status) >= 1 && resp.Status[0] != "OK" {
-			return errors.New(e.Name + " - Failed to cancel order " + o.OrderID)
-		}
+		_, err = e.wsCancelOrder(ctx, &WsCancelOrderParameters{Currency: o.Pair, OrderID: orderIDInt})
 	} else {
-		if currencyID == 0 {
-			return errLookupInstrumentID
-		}
-		_, err = e.CancelExistingOrder(ctx, currencyID, orderIDInt)
-		if err != nil {
-			return err
-		}
+		_, err = e.CancelExistingOrder(ctx, instrumentID, orderIDInt)
 	}
-
-	return nil
+	return err
 }
 
-// CancelBatchOrders cancels an orders by their corresponding ID numbers
+// CancelBatchOrders cancels up to 1,000 orders by their corresponding ID numbers
 func (e *Exchange) CancelBatchOrders(ctx context.Context, o []order.Cancel) (*order.CancelBatchResponse, error) {
 	if len(o) == 0 {
 		return nil, order.ErrCancelOrderIsNil
+	}
+	if len(o) > coinutMaxCancelBatch {
+		return nil, fmt.Errorf("%w: %d orders, at most %d", errBatchTooLong, len(o), coinutMaxCancelBatch)
 	}
 	req := make([]CancelOrders, 0, len(o))
 	for i := range o {
@@ -540,13 +505,16 @@ func (e *Exchange) CancelBatchOrders(ctx context.Context, o []order.Cancel) (*or
 		case o[i].ClientOrderID != "":
 			return nil, order.ErrClientOrderIDNotSupported
 		case o[i].OrderID != "":
-			currencyID := e.instrumentMap.LookupID(o[i].Pair.String())
 			oid, err := strconv.ParseInt(o[i].OrderID, 10, 64)
 			if err != nil {
 				return nil, err
 			}
+			instrumentID, err := e.instrumentID(ctx, o[i].Pair)
+			if err != nil {
+				return nil, err
+			}
 			req = append(req, CancelOrders{
-				InstrumentID: currencyID,
+				InstrumentID: instrumentID,
 				OrderID:      oid,
 			})
 		default:
@@ -569,86 +537,78 @@ func (e *Exchange) GetServerTime(_ context.Context, _ asset.Item) (time.Time, er
 	return time.Time{}, common.ErrFunctionNotSupported
 }
 
-// CancelAllOrders cancels all orders associated with a currency pair
+// CancelAllOrders cancels all orders associated with a currency pair, and only those on the side given, if any. A batch
+// that fails stops those after it. The response holds every order COINUT did not say it cancelled, with or without an error
 func (e *Exchange) CancelAllOrders(ctx context.Context, details *order.Cancel) (order.CancelAllResponse, error) {
 	if err := details.Validate(); err != nil {
 		return order.CancelAllResponse{}, err
 	}
 
-	var cancelAllOrdersResponse order.CancelAllResponse
-	err := e.loadInstrumentsIfNotLoaded(ctx)
+	side, err := details.CoveredSide()
 	if err != nil {
-		return cancelAllOrdersResponse, err
+		return order.CancelAllResponse{}, err
 	}
-	cancelAllOrdersResponse.Status = make(map[string]string)
+
+	instrumentID, err := e.instrumentID(ctx, details.Pair)
+	if err != nil {
+		return order.CancelAllResponse{}, err
+	}
+
+	cancelAllOrdersResponse := order.CancelAllResponse{Status: make(map[string]string)}
+	selectOrder := func(orderID, orderInstrumentID int64, orderSide string) bool {
+		if orderInstrumentID != instrumentID || (side != order.AnySide && orderSide != side.String()) {
+			return false
+		}
+		cancelAllOrdersResponse.Add(strconv.FormatInt(orderID, 10), "not confirmed as cancelled")
+		return true
+	}
+	addResults := func(resp *CancelOrdersResponse) {
+		for i := range resp.Results {
+			orderID := strconv.FormatInt(resp.Results[i].OrderID, 10)
+			if resp.Results[i].Status == coinutStatusOK {
+				delete(cancelAllOrdersResponse.Status, orderID)
+				continue
+			}
+			cancelAllOrdersResponse.Add(orderID, resp.Results[i].Status)
+		}
+	}
 	if e.Websocket.CanUseAuthenticatedWebsocketForWrapper() {
-		openOrders, err := e.wsGetOpenOrders(ctx, details.Pair.String())
+		openOrders, err := e.wsGetOpenOrders(ctx, e.instrumentMap.LookupInstrument(instrumentID))
 		if err != nil {
 			return cancelAllOrdersResponse, err
 		}
 		var ordersToCancel []WsCancelOrderParameters
 		for i := range openOrders.Orders {
-			var fPair currency.Pair
-			fPair, err = e.FormatExchangeCurrency(details.Pair, asset.Spot)
+			if selectOrder(openOrders.Orders[i].OrderID, openOrders.Orders[i].InstrumentID, openOrders.Orders[i].Side) {
+				ordersToCancel = append(ordersToCancel, WsCancelOrderParameters{Currency: details.Pair, OrderID: openOrders.Orders[i].OrderID})
+			}
+		}
+		for batch := range slices.Chunk(ordersToCancel, coinutMaxCancelBatch) {
+			resp, err := e.wsCancelOrders(ctx, batch)
 			if err != nil {
 				return cancelAllOrdersResponse, err
 			}
-			if openOrders.Orders[i].InstrumentID == e.instrumentMap.LookupID(fPair.String()) {
-				ordersToCancel = append(ordersToCancel, WsCancelOrderParameters{
-					Currency: details.Pair,
-					OrderID:  openOrders.Orders[i].OrderID,
-				})
-			}
+			addResults(resp)
 		}
-		resp, err := e.wsCancelOrders(ctx, ordersToCancel)
+	} else {
+		openOrders, err := e.GetOpenOrders(ctx, instrumentID)
 		if err != nil {
 			return cancelAllOrdersResponse, err
 		}
-		for i := range resp.Results {
-			if openOrders.Orders[i].Status[0] != "OK" {
-				cancelAllOrdersResponse.Status[strconv.FormatInt(openOrders.Orders[i].OrderID, 10)] = strings.Join(openOrders.Orders[i].Status, ",")
+		var ordersToCancel []CancelOrders
+		for i := range openOrders.Orders {
+			if selectOrder(openOrders.Orders[i].OrderID, openOrders.Orders[i].InstrumentID, openOrders.Orders[i].Side) {
+				ordersToCancel = append(ordersToCancel, CancelOrders{InstrumentID: instrumentID, OrderID: openOrders.Orders[i].OrderID})
 			}
 		}
-	} else {
-		var allTheOrders []OrderResponse
-		ids := e.instrumentMap.GetInstrumentIDs()
-		for x := range ids {
-			fPair, err := e.FormatExchangeCurrency(details.Pair, asset.Spot)
+		for batch := range slices.Chunk(ordersToCancel, coinutMaxCancelBatch) {
+			resp, err := e.CancelOrders(ctx, batch)
 			if err != nil {
 				return cancelAllOrdersResponse, err
 			}
-			if ids[x] == e.instrumentMap.LookupID(fPair.String()) {
-				openOrders, err := e.GetOpenOrders(ctx, ids[x])
-				if err != nil {
-					return cancelAllOrdersResponse, err
-				}
-				allTheOrders = append(allTheOrders, openOrders.Orders...)
-			}
-		}
-
-		var allTheOrdersToCancel []CancelOrders
-		for i := range allTheOrders {
-			cancelOrder := CancelOrders{
-				InstrumentID: allTheOrders[i].InstrumentID,
-				OrderID:      allTheOrders[i].OrderID,
-			}
-			allTheOrdersToCancel = append(allTheOrdersToCancel, cancelOrder)
-		}
-
-		if len(allTheOrdersToCancel) > 0 {
-			resp, err := e.CancelOrders(ctx, allTheOrdersToCancel)
-			if err != nil {
-				return cancelAllOrdersResponse, err
-			}
-
-			for i := range resp.Results {
-				if resp.Results[i].Status != "OK" {
-					cancelAllOrdersResponse.Status[strconv.FormatInt(resp.Results[i].OrderID, 10)] = resp.Results[i].Status
-				}
-			}
+			addResults(&resp)
 		}
 	}
-
 	return cancelAllOrdersResponse, nil
 }
 
@@ -959,6 +919,22 @@ func (e *Exchange) loadInstrumentsIfNotLoaded(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// instrumentID returns COINUT's ID for a pair, however the pair is formatted
+func (e *Exchange) instrumentID(ctx context.Context, p currency.Pair) (int64, error) {
+	if err := e.loadInstrumentsIfNotLoaded(ctx); err != nil {
+		return 0, err
+	}
+	fPair, err := e.FormatExchangeCurrency(p, asset.Spot)
+	if err != nil {
+		return 0, err
+	}
+	id := e.instrumentMap.LookupID(fPair.String())
+	if id == 0 {
+		return 0, fmt.Errorf("%w: %s", errLookupInstrumentID, fPair)
+	}
+	return id, nil
 }
 
 // ValidateAPICredentials validates current credentials used for wrapper functionality

@@ -82,24 +82,27 @@ type Trades struct {
 
 // UserBalance holds user balances on the exchange
 type UserBalance struct {
-	BCH     float64  `json:"BCH,string"`
-	BTC     float64  `json:"BTC,string"`
-	BTG     float64  `json:"BTG,string"`
-	CAD     float64  `json:"CAD,string"`
-	ETC     float64  `json:"ETC,string"`
-	ETH     float64  `json:"ETH,string"`
-	LCH     float64  `json:"LCH,string"`
-	LTC     float64  `json:"LTC,string"`
-	MYR     float64  `json:"MYR,string"`
-	SGD     float64  `json:"SGD,string"`
-	USD     float64  `json:"USD,string"`
-	USDT    float64  `json:"USDT,string"`
-	XMR     float64  `json:"XMR,string"`
-	ZEC     float64  `json:"ZEC,string"`
-	Nonce   int64    `json:"nonce"`
-	Reply   string   `json:"reply"`
-	Status  []string `json:"status"`
-	TransID int64    `json:"trans_id"`
+	BCH     types.Number `json:"BCH"`
+	BTC     types.Number `json:"BTC"`
+	BTG     types.Number `json:"BTG"`
+	CAD     types.Number `json:"CAD"`
+	DAI     types.Number `json:"DAI"`
+	ETC     types.Number `json:"ETC"`
+	ETH     types.Number `json:"ETH"`
+	LCH     types.Number `json:"LCH"`
+	LTC     types.Number `json:"LTC"`
+	MYR     types.Number `json:"MYR"`
+	SGD     types.Number `json:"SGD"`
+	USD     types.Number `json:"USD"`
+	USDT    types.Number `json:"USDT"`
+	XIDR    types.Number `json:"XIDR"`
+	XMR     types.Number `json:"XMR"`
+	XSGD    types.Number `json:"XSGD"`
+	ZEC     types.Number `json:"ZEC"`
+	Nonce   int64        `json:"nonce"`
+	Reply   string       `json:"reply"`
+	Status  []string     `json:"status"`
+	TransID int64        `json:"trans_id"`
 }
 
 // Order holds order information
@@ -145,6 +148,17 @@ type OrdersBase struct {
 	OrderResponse
 }
 
+// NewOrderResponse is the reply to a new order: one accepted, one rejected with its reasons, or a fill, which holds the
+// order
+type NewOrderResponse struct {
+	OrdersBase
+	Reasons      []string      `json:"reasons"`
+	Commission   Commission    `json:"commission"`
+	FillPrice    types.Number  `json:"fill_price"`
+	FillQuantity types.Number  `json:"fill_qty"`
+	Order        OrderResponse `json:"order"`
+}
+
 // GetOpenOrdersResponse holds all order data from GetOpenOrders request
 type GetOpenOrdersResponse struct {
 	Nonce         uint64          `json:"nonce"`
@@ -152,11 +166,6 @@ type GetOpenOrdersResponse struct {
 	Reply         string          `json:"reply"`
 	Status        []string        `json:"status"`
 	TransactionID uint64          `json:"trans_id"`
-}
-
-// OrdersResponse holds the full data range on orders
-type OrdersResponse struct {
-	Data []OrdersBase
 }
 
 // CancelOrders holds information about a cancelled order
@@ -439,7 +448,7 @@ type WsSubmitOrdersRequestData struct {
 // WsSubmitOrderRequest ws request
 type WsSubmitOrderRequest struct {
 	InstrumentID int64   `json:"inst_id"`
-	Price        float64 `json:"price,string"`
+	Price        float64 `json:"price,string,omitempty"`
 	Quantity     float64 `json:"qty,string"`
 	OrderID      int64   `json:"client_ord_id"`
 	Side         string  `json:"side"`

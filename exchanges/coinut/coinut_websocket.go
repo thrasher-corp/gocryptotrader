@@ -1,6 +1,7 @@
 package coinut
 
 import (
+	"cmp"
 	"context"
 	"encoding/hex"
 	"errors"
@@ -170,30 +171,21 @@ func (e *Exchange) wsHandleData(ctx context.Context, respRaw []byte) error {
 		if err != nil {
 			return err
 		}
-		return e.Websocket.DataHandler.Send(ctx, &order.Detail{
-			Exchange:    e.Name,
-			OrderID:     strconv.FormatInt(cancel.OrderID, 10),
-			Status:      order.Cancelled,
-			LastUpdated: time.Now(),
-			AssetType:   asset.Spot,
-		})
+		return e.wsProcessCancellation(ctx, cancel.OrderID, cancel.Status)
 	case "cancel_orders":
 		var cancels WsCancelOrdersResponse
 		err := json.Unmarshal(respRaw, &cancels)
 		if err != nil {
 			return err
 		}
-		for i := range cancels.Results {
-			if err := e.Websocket.DataHandler.Send(ctx, &order.Detail{
-				Exchange:    e.Name,
-				OrderID:     strconv.FormatInt(cancels.Results[i].OrderID, 10),
-				Status:      order.Cancelled,
-				LastUpdated: time.Now(),
-				AssetType:   asset.Spot,
-			}); err != nil {
-				return err
-			}
+		if err := checkStatus(cancels.Status); err != nil {
+			return fmt.Errorf("%w: %s batch: %w", order.ErrCancelFailed, e.Name, err)
 		}
+		var errs error
+		for i := range cancels.Results {
+			errs = common.AppendError(errs, e.wsProcessCancellation(ctx, cancels.Results[i].OrderID, []string{cancels.Results[i].Status}))
+		}
+		return errs
 	case "trade_history":
 		var trades WsTradeHistoryResponse
 		err := json.Unmarshal(respRaw, &trades)
@@ -354,6 +346,20 @@ func (e *Exchange) wsHandleData(ctx context.Context, respRaw []byte) error {
 	return nil
 }
 
+// wsProcessCancellation relays an order as cancelled, or returns an error when COINUT did not cancel it
+func (e *Exchange) wsProcessCancellation(ctx context.Context, orderID int64, status []string) error {
+	if err := checkStatus(status); err != nil {
+		return fmt.Errorf("%w: %s order ID %d: %w", order.ErrCancelFailed, e.Name, orderID, err)
+	}
+	return e.Websocket.DataHandler.Send(ctx, &order.Detail{
+		Exchange:    e.Name,
+		OrderID:     strconv.FormatInt(orderID, 10),
+		Status:      order.Cancelled,
+		LastUpdated: time.Now(),
+		AssetType:   asset.Spot,
+	})
+}
+
 func stringToOrderStatus(status string, quantity float64) (order.Status, error) {
 	switch status {
 	case "order_accepted":
@@ -371,6 +377,13 @@ func stringToOrderStatus(status string, quantity float64) (order.Status, error) 
 }
 
 func (e *Exchange) parseOrderContainer(oContainer *wsOrderContainer) (*order.Detail, error) {
+	if err := checkStatus(oContainer.Status); err != nil {
+		return nil, fmt.Errorf("%s - Order rejected: %w", e.Name, err)
+	}
+	if len(oContainer.Reasons) > 0 {
+		return nil, fmt.Errorf("%s - Order rejected: %v", e.Name, oContainer.Reasons)
+	}
+
 	var oSide order.Side
 	var oStatus order.Status
 	var err error
@@ -391,15 +404,9 @@ func (e *Exchange) parseOrderContainer(oContainer *wsOrderContainer) (*order.Det
 	if err != nil {
 		return nil, err
 	}
-	if oContainer.Status[0] != "OK" {
-		return nil, fmt.Errorf("%s - Order rejected: %v", e.Name, oContainer.Status)
-	}
-	if len(oContainer.Reasons) > 0 {
-		return nil, fmt.Errorf("%s - Order rejected: %v", e.Name, oContainer.Reasons)
-	}
 
 	o := &order.Detail{
-		Price:           oContainer.Price,
+		Price:           cmp.Or(oContainer.Order.Price, oContainer.Price, oContainer.OrderPrice),
 		Amount:          oContainer.Quantity,
 		ExecutedAmount:  oContainer.FillQuantity,
 		RemainingAmount: oContainer.OpenQuantity,
@@ -459,7 +466,9 @@ func (e *Exchange) WsGetInstruments(ctx context.Context) (Instruments, error) {
 		return list, err
 	}
 	for curr, data := range list.Instruments {
-		e.instrumentMap.Seed(curr, data[0].InstrumentID)
+		if len(data) != 0 {
+			e.instrumentMap.Seed(curr, data[0].InstrumentID)
+		}
 	}
 	if len(e.instrumentMap.GetInstrumentIDs()) == 0 {
 		return list, errors.New("instrument list failed to populate")
@@ -695,13 +704,13 @@ func (e *Exchange) wsGetAccountBalance(ctx context.Context) (*UserBalance, error
 	if err != nil {
 		return nil, err
 	}
-	if response.Status[0] != "OK" {
-		return &response, fmt.Errorf("%v get account balance failed", e.Name)
+	if err := checkStatus(response.Status); err != nil {
+		return &response, fmt.Errorf("%v get account balance failed: %w", e.Name, err)
 	}
 	return &response, nil
 }
 
-func (e *Exchange) wsSubmitOrder(ctx context.Context, o *WsSubmitOrderParameters) (*order.Detail, error) {
+func (e *Exchange) wsSubmitOrder(ctx context.Context, o *WsSubmitOrderParameters) (*NewOrderResponse, error) {
 	if !e.Websocket.CanUseAuthenticatedEndpoints() {
 		return nil, fmt.Errorf("%v not authorised to submit order", e.Name)
 	}
@@ -726,17 +735,14 @@ func (e *Exchange) wsSubmitOrder(ctx context.Context, o *WsSubmitOrderParameters
 	if err != nil {
 		return nil, err
 	}
-	var incoming wsOrderContainer
-	err = json.Unmarshal(resp, &incoming)
-	if err != nil {
+	var response *NewOrderResponse
+	if err := json.Unmarshal(resp, &response); err != nil {
 		return nil, err
 	}
-	var ord *order.Detail
-	ord, err = e.parseOrderContainer(&incoming)
-	if err != nil {
-		return nil, err
+	if err := checkStatus(response.Status); err != nil {
+		return nil, fmt.Errorf("%s order refused: %w", e.Name, err)
 	}
-	return ord, nil
+	return response, nil
 }
 
 func (e *Exchange) wsSubmitOrders(ctx context.Context, orders []WsSubmitOrderParameters) ([]order.Detail, []error) {
@@ -809,10 +815,8 @@ func (e *Exchange) wsGetOpenOrders(ctx context.Context, curr string) (*WsUserOpe
 	if err != nil {
 		return response, err
 	}
-	if response.Status[0] != "OK" {
-		return response, fmt.Errorf("%v get open orders failed for currency %v",
-			e.Name,
-			curr)
+	if err := checkStatus(response.Status); err != nil {
+		return response, fmt.Errorf("%v get open orders failed for currency %v: %w", e.Name, curr, err)
 	}
 	return response, nil
 }
@@ -842,22 +846,22 @@ func (e *Exchange) wsCancelOrder(ctx context.Context, cancellation *WsCancelOrde
 	if err != nil {
 		return response, err
 	}
-	if response.Status[0] != "OK" {
-		return response, fmt.Errorf("%v order cancellation failed for currency %v and orderID %v, message %v",
+	if err := checkStatus(response.Status); err != nil {
+		return response, fmt.Errorf("%v order cancellation failed for currency %v and orderID %v, message %w",
 			e.Name,
 			cancellation.Currency,
 			cancellation.OrderID,
-			response.Status[0])
+			err)
 	}
 	return response, nil
 }
 
 func (e *Exchange) wsCancelOrders(ctx context.Context, cancellations []WsCancelOrderParameters) (*CancelOrdersResponse, error) {
+	if !e.Websocket.CanUseAuthenticatedEndpoints() {
+		return nil, fmt.Errorf("%v not authorised to cancel orders", e.Name)
+	}
 	var err error
 	var response *CancelOrdersResponse
-	if !e.Websocket.CanUseAuthenticatedEndpoints() {
-		return nil, err
-	}
 	var cancelOrderRequest WsCancelOrdersRequest
 	for i := range cancellations {
 		var curr currency.Pair
@@ -883,7 +887,10 @@ func (e *Exchange) wsCancelOrders(ctx context.Context, cancellations []WsCancelO
 	if err != nil {
 		return response, err
 	}
-	return response, err
+	if err := checkStatus(response.Status); err != nil {
+		return response, fmt.Errorf("%v order cancellations failed: %w", e.Name, err)
+	}
+	return response, nil
 }
 
 func (e *Exchange) wsGetTradeHistory(ctx context.Context, p currency.Pair, start, limit int64) (*WsTradeHistoryResponse, error) {
@@ -913,8 +920,8 @@ func (e *Exchange) wsGetTradeHistory(ctx context.Context, p currency.Pair, start
 	if err != nil {
 		return response, err
 	}
-	if response.Status[0] != "OK" {
-		return response, fmt.Errorf("%v get trade history failed for %v", e.Name, req)
+	if err := checkStatus(response.Status); err != nil {
+		return response, fmt.Errorf("%v get trade history failed for %v: %w", e.Name, req, err)
 	}
 	return response, nil
 }

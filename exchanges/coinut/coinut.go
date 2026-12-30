@@ -42,14 +42,17 @@ const (
 	coinutPositionHistory = "position_history"
 	coinutPositionOpen    = "user_open_positions"
 
-	coinutStatusOK = "OK"
-	coinutMaxNonce = 16777215 // See https://github.com/coinut/api/wiki/Websocket-API#nonce
-
+	coinutStatusOK       = "OK"
+	coinutMaxNonce       = 16777215 // See https://github.com/coinut/api/wiki/Websocket-API#nonce
+	coinutMaxCancelBatch = 1000     // See https://github.com/coinut/api/wiki#cancel-orders-in-batch-mode
 )
 
 var (
 	errLookupInstrumentID   = errors.New("unable to lookup instrument ID")
 	errInvalidClientOrderID = errors.New("client order ID must be an unsigned 32-bit number")
+	errStatusMissing        = errors.New("reply has no status")
+	errStatusNotOK          = errors.New("status is not OK")
+	errBatchTooLong         = errors.New("batch too long")
 )
 
 // Exchange implements exchange.IBotExchange and contains additional specific api methods for interacting with COINUT
@@ -66,7 +69,9 @@ func (e *Exchange) SeedInstruments(ctx context.Context) error {
 	}
 
 	for _, y := range i.Instruments {
-		e.instrumentMap.Seed(y[0].Base+y[0].Quote, y[0].InstrumentID)
+		if len(y) != 0 {
+			e.instrumentMap.Seed(y[0].Base+y[0].Quote, y[0].InstrumentID)
+		}
 	}
 	return nil
 }
@@ -115,11 +120,10 @@ func (e *Exchange) GetUserBalance(ctx context.Context) (*UserBalance, error) {
 }
 
 // NewOrder places a new order on the exchange
-func (e *Exchange) NewOrder(ctx context.Context, instrumentID int64, quantity, price float64, buy bool, orderID uint32) (any, error) {
-	var result any
+func (e *Exchange) NewOrder(ctx context.Context, instrumentID int64, quantity, price float64, buy bool, orderID uint32) (*NewOrderResponse, error) {
 	params := make(map[string]any)
 	params["inst_id"] = instrumentID
-	if price > 0 {
+	if price != 0 {
 		params["price"] = strconv.FormatFloat(price, 'f', -1, 64)
 	}
 	params["qty"] = strconv.FormatFloat(quantity, 'f', -1, 64)
@@ -129,19 +133,17 @@ func (e *Exchange) NewOrder(ctx context.Context, instrumentID int64, quantity, p
 	}
 	params["client_ord_id"] = orderID
 
-	if err := e.SendHTTPRequest(ctx, exchange.RestSpot, coinutOrder, params, true, &result); err != nil {
-		return nil, err
-	}
-	return result, nil
+	var result *NewOrderResponse
+	return result, e.SendHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, coinutOrder, params, true, &result)
 }
 
-// NewOrders places multiple orders on the exchange
-func (e *Exchange) NewOrders(ctx context.Context, orders []Order) ([]OrdersBase, error) {
-	var result OrdersResponse
+// NewOrders places multiple orders on the exchange, and returns COINUT's reply to each, with its own status
+func (e *Exchange) NewOrders(ctx context.Context, orders []Order) ([]NewOrderResponse, error) {
+	var result []NewOrderResponse
 	params := make(map[string]any)
 	params["orders"] = orders
 
-	return result.Data, e.SendHTTPRequest(ctx, exchange.RestSpot, coinutOrders, params, true, &result.Data)
+	return result, e.SendHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpot, coinutOrders, params, true, &result)
 }
 
 // GetOpenOrders returns a list of open order and relevant information
@@ -154,24 +156,19 @@ func (e *Exchange) GetOpenOrders(ctx context.Context, instrumentID int64) (GetOp
 
 // CancelExistingOrder cancels a specific order and returns if it was actioned
 func (e *Exchange) CancelExistingOrder(ctx context.Context, instrumentID, orderID int64) (bool, error) {
-	var result GenericResponse
-	params := make(map[string]any)
-	type Request struct {
-		InstrumentID int64 `json:"inst_id"`
-		OrderID      int64 `json:"order_id"`
-	}
-
-	entry := Request{
-		InstrumentID: instrumentID,
-		OrderID:      orderID,
-	}
-
-	entries := []Request{entry}
-	params["entries"] = entries
-
-	err := e.SendHTTPRequest(ctx, exchange.RestSpot, coinutOrdersCancel, params, true, &result)
+	resp, err := e.CancelOrders(ctx, []CancelOrders{{InstrumentID: instrumentID, OrderID: orderID}})
 	if err != nil {
 		return false, err
+	}
+	// COINUT accepts the batch whether or not it cancels the order, which has its own result
+	var status []string
+	for i := range resp.Results {
+		if resp.Results[i].OrderID == orderID {
+			status = append(status, resp.Results[i].Status)
+		}
+	}
+	if err := checkStatus(status); err != nil {
+		return false, fmt.Errorf("%w: %s order ID %d: %w", order.ErrCancelFailed, e.Name, orderID, err)
 	}
 	return true, nil
 }
@@ -313,20 +310,36 @@ func (e *Exchange) SendHTTPRequest(ctx context.Context, ep exchange.URL, apiRequ
 		return err
 	}
 
+	// COINUT answers a batch of orders with a list, in which each order has its own status
+	if apiRequest == coinutOrders && bytes.HasPrefix(rawMsg, []byte("[")) {
+		return json.Unmarshal(rawMsg, result)
+	}
+
 	var genResp GenericResponse
 	err = json.Unmarshal(rawMsg, &genResp)
 	if err != nil {
 		return err
 	}
 
-	if genResp.Status[0] != coinutStatusOK {
+	if err := checkStatus(genResp.Status); err != nil {
 		if authenticated {
-			return fmt.Errorf("%w %v", request.ErrAuthRequestFailed, genResp.Status[0])
+			return fmt.Errorf("%w %w", request.ErrAuthRequestFailed, err)
 		}
-		return fmt.Errorf("%s SendHTTPRequest error: %s", e.Name, genResp.Status[0])
+		return fmt.Errorf("%s SendHTTPRequest error: %w", e.Name, err)
 	}
 
 	return json.Unmarshal(rawMsg, result)
+}
+
+// checkStatus returns an error unless the first of a reply's statuses is OK
+func checkStatus(status []string) error {
+	if len(status) == 0 {
+		return errStatusMissing
+	}
+	if status[0] != coinutStatusOK {
+		return fmt.Errorf("%w: %s", errStatusNotOK, strings.Join(status, ", "))
+	}
+	return nil
 }
 
 // GetFee returns an estimate of fee based on type of transaction
