@@ -144,7 +144,11 @@ func (s *Size) calculateBuySize(price, availableFunds, feeRate, buyLimit decimal
 	if price.IsZero() {
 		return decimal.Zero, decimal.Zero, nil
 	}
-	amount = availableFunds.Mul(decimal.NewFromInt(1).Sub(feeRate)).Div(price)
+	spendable := availableFunds.Mul(decimal.NewFromInt(1).Sub(feeRate))
+	amount = spendable.Div(price)
+	if amount.Mul(price).GreaterThan(spendable) {
+		amount = amount.Sub(divisionRoundingUnit)
+	}
 	if !buyLimit.IsZero() &&
 		buyLimit.GreaterThanOrEqual(minMaxSettings.MinimumSize) &&
 		(buyLimit.LessThanOrEqual(minMaxSettings.MaximumSize) || minMaxSettings.MaximumSize.IsZero()) &&
@@ -160,8 +164,12 @@ func (s *Size) calculateBuySize(price, availableFunds, feeRate, buyLimit decimal
 	if amount.LessThan(minMaxSettings.MinimumSize) && minMaxSettings.MinimumSize.GreaterThan(decimal.Zero) {
 		return decimal.Zero, decimal.Zero, fmt.Errorf("%w. Sized: '%v' Minimum: '%v'", errLessThanMinimum, amount, minMaxSettings.MinimumSize)
 	}
-	fee = amount.Mul(price).Mul(feeRate)
-	return amount, fee, nil
+	total := amount.Mul(price)
+	if total.IsZero() {
+		// udecimal cuts the total of a small enough amount to zero, and no funds can be reserved for that
+		return decimal.Zero, decimal.Zero, nil
+	}
+	return amount, total.Mul(feeRate), nil
 }
 
 // calculateSellSize respects config rules and calculates the amount of money

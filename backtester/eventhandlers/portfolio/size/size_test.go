@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/backtester/eventhandlers/exchange"
 	"github.com/thrasher-corp/gocryptotrader/backtester/eventtypes/event"
 	"github.com/thrasher-corp/gocryptotrader/backtester/eventtypes/order"
@@ -138,6 +139,33 @@ func TestSizingErrors(t *testing.T) {
 	buyLimit := decimal.NewFromInt(1)
 	_, _, err := sizer.calculateBuySize(price, availableFunds, feeRate, buyLimit, &globalMinMax)
 	assert.ErrorIs(t, err, errNoFunds)
+}
+
+func TestCalculateBuySize(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		price   string
+		funds   string
+		feeRate string
+	}{
+		{name: "a quotient rounded up", price: "6", funds: "10", feeRate: "0"},
+		{name: "a quotient rounded down", price: "3", funds: "10", feeRate: "0"},
+		{name: "an exact quotient", price: "4", funds: "10", feeRate: "0"},
+		{name: "a quotient rounded up with a fee", price: "13", funds: "10", feeRate: "0.001"},
+		{name: "funds below the price of the smallest amount", price: "6", funds: "0.0000000000000004", feeRate: "0.001"},
+		{name: "funds for an amount with a total that is cut to zero", price: "0.9", funds: "0.0000000000000000001", feeRate: "0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			price, funds, feeRate := decimal.MustFromString(tc.price), decimal.MustFromString(tc.funds), decimal.MustFromString(tc.feeRate)
+			amount, fee, err := new(Size).calculateBuySize(price, funds, feeRate, decimal.Zero, &exchange.MinMax{})
+			require.NoError(t, err, "calculateBuySize must not error")
+			assert.Truef(t, amount.Mul(price).Add(fee).LessThanOrEqual(funds), "%s at %s with a fee of %s should cost no more than %s", amount, price, fee, funds)
+			assert.Equalf(t, amount.IsZero(), amount.Mul(price).IsZero(), "%s at %s should cost something", amount, price)
+			assert.Truef(t, amount.Add(divisionRoundingUnit).Mul(price).GreaterThan(funds.Mul(decimal.NewFromInt(1).Sub(feeRate))), "%s should be the most that %s buys at %s", amount, funds, price)
+		})
+	}
 }
 
 func TestCalculateSellSize(t *testing.T) {

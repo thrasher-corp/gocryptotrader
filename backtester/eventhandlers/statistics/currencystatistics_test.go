@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/backtester/eventhandlers/portfolio"
 	"github.com/thrasher-corp/gocryptotrader/backtester/eventhandlers/portfolio/compliance"
 	"github.com/thrasher-corp/gocryptotrader/backtester/eventhandlers/portfolio/holdings"
@@ -150,6 +151,90 @@ func TestCalculateResults(t *testing.T) {
 	}
 	err = cs.CalculateResults(decimal.MustFromFloat(0.03))
 	assert.NoError(t, err)
+
+	for _, tc := range []struct {
+		name            string
+		asset           asset.Item
+		closes          []int64
+		totals          []int64
+		sharpe          float64
+		geometricSharpe float64
+		growth          float64
+	}{
+		{
+			name:            "a spot candle's return is the change in total value",
+			asset:           asset.Spot,
+			closes:          []int64{100, 120, 108, 162},
+			totals:          []int64{100, 120, 108, 162},
+			sharpe:          0.816497,
+			geometricSharpe: 0.712231,
+			growth:          17.446029,
+		},
+		{
+			name:            "a move over a candle without a price counts once",
+			asset:           asset.Spot,
+			closes:          []int64{100, 0, 140, 40},
+			totals:          []int64{160, 60, 200, 100},
+			sharpe:          -0.267261,
+			geometricSharpe: -0.465073,
+			growth:          -14.501203,
+		},
+		{
+			name:            "a move over a candle without holdings counts once",
+			asset:           asset.Spot,
+			closes:          []int64{100, 110, 125, 150},
+			totals:          []int64{100, 0, 125, 150},
+			sharpe:          1.388730,
+			geometricSharpe: 1.339794,
+			growth:          14.471424,
+		},
+		{
+			name:            "a futures candle's return is its stored change",
+			asset:           asset.USDTMarginedFutures,
+			closes:          []int64{100, 120, 108, 162},
+			totals:          []int64{100, 120, 108, 162},
+			sharpe:          2.449490,
+			geometricSharpe: 2.415390,
+			growth:          17.446029,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cs := CurrencyPairStatistic{Asset: tc.asset, Events: make([]DataAtOffset, len(tc.closes))}
+			for i := range cs.Events {
+				base := &event.Base{
+					Exchange:     testExchange,
+					Time:         time.Date(2020+i, 1, 1, 0, 0, 0, 0, time.UTC),
+					Interval:     gctkline.OneYear,
+					CurrencyPair: p,
+					AssetType:    tc.asset,
+					Offset:       int64(i + 1),
+				}
+				price := decimal.NewFromInt(tc.closes[i])
+				cs.Events[i] = DataAtOffset{
+					Offset:             base.Offset,
+					Time:               base.Time,
+					ClosePrice:         price,
+					ComplianceSnapshot: &compliance.Snapshot{},
+					DataEvent:          &kline.Kline{Base: base, Open: price, Close: price, Low: price, High: price},
+				}
+				if tc.totals[i] == 0 {
+					continue
+				}
+				cs.Events[i].Holdings = holdings.Holding{
+					Timestamp:                 base.Time,
+					QuoteInitialFunds:         decimal.NewFromInt(20),
+					TotalInitialValue:         decimal.NewFromInt(tc.totals[0]),
+					TotalValue:                decimal.NewFromInt(tc.totals[i]),
+					ChangeInTotalValuePercent: decimal.MustFromFloat(float64(i) / 10),
+				}
+			}
+			require.NoError(t, cs.CalculateResults(decimal.Zero), "CalculateResults must not error")
+			assert.InDelta(t, tc.sharpe, cs.ArithmeticRatios.SharpeRatio.InexactFloat64(), 1e-6, "arithmetic Sharpe ratio should be correct")
+			assert.InDelta(t, tc.geometricSharpe, cs.GeometricRatios.SharpeRatio.InexactFloat64(), 1e-6, "geometric Sharpe ratio should be correct")
+			assert.InDelta(t, tc.growth, cs.CompoundAnnualGrowthRate.InexactFloat64(), 1e-6, "growth should run from everything held at the start, over the time between the first close and the last")
+		})
+	}
 }
 
 func TestPrintResults(t *testing.T) {

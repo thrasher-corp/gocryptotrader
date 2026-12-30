@@ -2211,6 +2211,86 @@ func TestExecuteStrategy(t *testing.T) {
 	assert.ErrorIs(t, err, gctcommon.ErrNilPointer)
 }
 
+func TestRunStatistics(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name            string
+		closes          []string
+		configure       func(*config.Config)
+		buys            int64
+		sharpe          float64
+		geometricSharpe float64
+		growth          float64
+	}{
+		{
+			name:            "the CSV example",
+			configure:       func(*config.Config) {},
+			buys:            14,
+			sharpe:          0.065093,
+			geometricSharpe: 0.047491,
+			growth:          90.782650,
+		},
+		{
+			name: "coins held without an order",
+			configure: func(c *config.Config) {
+				c.CurrencySettings[0].SpotDetails.InitialBaseFunds = new(decimal.NewFromInt(1))
+				c.CurrencySettings[0].SpotDetails.InitialQuoteFunds = new(decimal.NewFromInt(2000))
+				c.CurrencySettings[0].BuySide.MinimumSize = decimal.NewFromInt(1)
+			},
+			sharpe:          0.055780,
+			geometricSharpe: 0.041589,
+			growth:          58.817815,
+		},
+		{
+			name:   "all funds spent and too little left for another order",
+			closes: []string{"0.6", "0.9", "0.6", "0.606"},
+			configure: func(c *config.Config) {
+				c.CurrencySettings[0].SpotDetails.InitialQuoteFunds = new(decimal.NewFromInt(10))
+				c.CurrencySettings[0].TakerFee = new(decimal.Zero)
+				c.CurrencySettings[0].BuySide = config.MinMax{}
+				c.PortfolioSettings.BuySide = config.MinMax{}
+			},
+			buys:            1,
+			sharpe:          0.171970,
+			geometricSharpe: 0.009475,
+			growth:          235.557649,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cfg, err := config.ReadStrategyConfigFromFile(filepath.Join("..", "config", "strategyexamples", "dca-csv-candles.strat"))
+			require.NoError(t, err, "ReadStrategyConfigFromFile must not error")
+			cfg.StrategySettings.DisableUSDTracking = false
+			cfg.CurrencySettings[0].ExchangeName = testExchange
+			tc.configure(cfg)
+			cfg.DataSettings.CSVData.FullPath = filepath.Join("..", "..", "testdata", "binance_BTCUSDT_24h_2019_01_01_2020_01_01.csv")
+			if tc.closes != nil {
+				var candles []byte
+				for i, c := range tc.closes {
+					candles = fmt.Appendf(candles, "%d,1000,%s,%s,%s,%s\n", time.Date(2025, 1, 1+i, 0, 0, 0, 0, time.UTC).Unix(), c, c, c, c)
+				}
+				cfg.DataSettings.CSVData.FullPath = filepath.Join(t.TempDir(), "candles.csv")
+				require.NoError(t, os.WriteFile(cfg.DataSettings.CSVData.FullPath, candles, 0o600), "WriteFile must not error")
+			}
+
+			bt, err := NewBacktesterFromConfigs(t.Context(), cfg, &config.BacktesterConfig{})
+			require.NoError(t, err, "NewBacktesterFromConfigs must not error")
+			require.NoError(t, bt.ExecuteStrategy(true), "ExecuteStrategy must not error")
+			stats, ok := bt.Statistic.(*statistics.Statistic)
+			require.True(t, ok, "Statistic must be a *statistics.Statistic")
+			pair := stats.ExchangeAssetPairStatistics[key.NewExchangeAssetPair(testExchange, asset.Spot, currency.NewBTCUSDT())]
+			require.NotNil(t, pair, "the pair's statistics must be set")
+			usd := stats.FundingStatistics.TotalUSDStatistics
+
+			assert.Equal(t, tc.buys, pair.BuyOrders, "the run should place the expected orders")
+			assert.InDelta(t, tc.sharpe, pair.ArithmeticRatios.SharpeRatio.InexactFloat64(), 1e-6, "arithmetic Sharpe ratio should be correct")
+			assert.InDelta(t, tc.geometricSharpe, pair.GeometricRatios.SharpeRatio.InexactFloat64(), 1e-6, "geometric Sharpe ratio should be correct")
+			assert.InDelta(t, usd.ArithmeticRatios.SharpeRatio.InexactFloat64(), pair.ArithmeticRatios.SharpeRatio.InexactFloat64(), 1e-6, "Sharpe ratio should match the USD totals'")
+			assert.InDelta(t, tc.growth, pair.CompoundAnnualGrowthRate.InexactFloat64(), 1e-6, "yearly growth should be correct")
+		})
+	}
+}
+
 func TestNewBacktesterFromConfigs(t *testing.T) {
 	t.Parallel()
 	_, err := NewBacktesterFromConfigs(t.Context(), nil, nil)

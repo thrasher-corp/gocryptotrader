@@ -65,8 +65,20 @@ func (c *CurrencyPairStatistic) CalculateResults(riskFreeRate decimal.Decimal) e
 	benchmarkRates := make([]decimal.Decimal, len(c.Events))
 
 	allDataEvents := make([]data.Event, len(c.Events))
+	var previousTotal decimal.Decimal
 	for i := range c.Events {
-		returnsPerCandle[i] = c.Events[i].Holdings.ChangeInTotalValuePercent
+		switch total := c.Events[i].Holdings.TotalValue; {
+		case c.Asset.IsFutures():
+			// a futures holding's total counts its contracts at full price, so it can't give a return
+			returnsPerCandle[i] = c.Events[i].Holdings.ChangeInTotalValuePercent
+		case total.IsZero(), c.Events[i].ClosePrice.IsZero():
+			// the next candle with both holdings and a price includes this one's move
+		default:
+			if !previousTotal.IsZero() {
+				returnsPerCandle[i] = total.Sub(previousTotal).Div(previousTotal)
+			}
+			previousTotal = total
+		}
 		allDataEvents[i] = c.Events[i].DataEvent
 		if i == 0 {
 			continue
@@ -104,13 +116,13 @@ func (c *CurrencyPairStatistic) CalculateResults(riskFreeRate decimal.Decimal) e
 		return err
 	}
 
-	if !last.Holdings.QuoteInitialFunds.IsZero() {
+	if !last.Holdings.TotalInitialValue.IsZero() {
 		var cagr decimal.Decimal
 		cagr, err = gctmath.DecimalCompoundAnnualGrowthRate(
-			last.Holdings.QuoteInitialFunds,
+			last.Holdings.TotalInitialValue,
 			last.Holdings.TotalValue,
 			decimal.MustFromFloat(intervalsPerYear),
-			decimal.NewFromInt(int64(len(c.Events))),
+			decimal.NewFromInt(int64(len(c.Events)-1)), // both values are at a candle's close
 		)
 		if err != nil && !errors.Is(err, gctmath.ErrPowerDifferenceTooSmall) {
 			errs = gctcommon.AppendError(errs, err)
