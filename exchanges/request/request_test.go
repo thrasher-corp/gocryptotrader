@@ -1224,15 +1224,6 @@ func TestGetNonce(t *testing.T) {
 	assert.NotEqual(t, n2, n4)
 }
 
-func BenchmarkGetNonce(b *testing.B) {
-	r, err := New("test", new(http.Client), WithLimiter(globalshell))
-	require.NoError(b, err)
-	for b.Loop() {
-		r.GetNonce(nonce.UnixNano)
-		r.timedLock.UnlockIfLocked()
-	}
-}
-
 func TestSetProxy(t *testing.T) {
 	t.Parallel()
 	var r *Requester
