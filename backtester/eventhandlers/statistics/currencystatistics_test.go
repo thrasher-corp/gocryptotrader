@@ -254,6 +254,25 @@ func TestCalculateResults(t *testing.T) {
 			growth:          -1.613185,
 		},
 		{
+			name:            "a pair with coins alone returns from its first price",
+			asset:           asset.Spot,
+			closes:          []int64{0, 110, 121, 100},
+			totals:          []int64{0, 110, 121, 100},
+			coins:           1,
+			sharpe:          -0.216943,
+			geometricSharpe: -0.276694,
+			growth:          -3.127069,
+		},
+		{
+			name:            "a pair without starting funds returns from its first total",
+			asset:           asset.Spot,
+			closes:          []int64{100, 110, 121, 100},
+			totals:          []int64{0, 110, 121, 100},
+			sharpe:          -0.216943,
+			geometricSharpe: -0.276694,
+			information:     -0.707107,
+		},
+		{
 			name:            "a last candle without a price shows no move",
 			asset:           asset.Spot,
 			closes:          []int64{100, 110, 121, 0},
@@ -339,7 +358,7 @@ func TestCalculateResults(t *testing.T) {
 			assert.InDelta(t, tc.geometricSharpe, cs.GeometricRatios.SharpeRatio.InexactFloat64(), 1e-6, "geometric Sharpe ratio should be correct")
 			assert.InDelta(t, tc.information, cs.ArithmeticRatios.InformationRatio.InexactFloat64(), 1e-6, "arithmetic information ratio should be correct")
 			assert.Equal(t, slices.Min(tc.closes) <= 0, cs.ShowMissingDataWarning, "only a candle without a price should set the missing data warning")
-			assert.InDelta(t, tc.growth, cs.CompoundAnnualGrowthRate.InexactFloat64(), 1e-6, "growth should run from everything held at the start, over the time between the first close and the last")
+			assert.InDelta(t, tc.growth, cs.CompoundAnnualGrowthRate.InexactFloat64(), 1e-6, "growth should run from everything held at the start, over every interval from the first close to the last")
 		})
 	}
 

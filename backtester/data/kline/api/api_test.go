@@ -76,7 +76,7 @@ func TestLoadData(t *testing.T) {
 			first := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
 			second := interval.End(first)
 			third := interval.End(second)
-			e := &tradeExchange{IBotExchange: exch, times: []time.Time{first.Add(-1), first, second.Add(-1), second, third.Add(-1), third}}
+			e := &tradeExchange{IBotExchange: exch, times: []time.Time{first.Add(-1), first, second.Add(-1), second, third.Add(-1), third, third.Add(1)}}
 			data, err := LoadData(t.Context(), common.DataTrade, first, third, interval.Duration(), e, cp, asset.Spot)
 			require.NoError(t, err, "LoadData must not error")
 			assert.Equal(t, first, e.start, "LoadData should ask for trades from the start date")
