@@ -244,7 +244,7 @@ func TestRenameGateIOMigration(t *testing.T) {
 		assert.Equal(t, tc.up, exchanges(), "up should leave the expected exchange rows")
 		assert.Equal(t, before, children(), "up should leave every exchange's history unchanged")
 		exec(tc.beforeDown)
-		require.NoError(t, goose.Run("down", db, database.DBSQLite3, testhelpers.MigrationDir), "down must not error")
+		require.NoError(t, goose.Run("down-to", db, database.DBSQLite3, testhelpers.MigrationDir, "20210709133512"), "down-to must not error")
 		assert.Equal(t, tc.down, exchanges(), "down should leave the expected exchange rows")
 		assert.Equal(t, before, children(), "down should leave every exchange's history unchanged")
 	}
