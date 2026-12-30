@@ -4,9 +4,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"runtime"
 
-	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/config"
 	"github.com/thrasher-corp/gocryptotrader/core"
 	"github.com/thrasher-corp/gocryptotrader/database"
@@ -17,12 +15,12 @@ import (
 )
 
 var (
-	dbConn         *database.Instance
-	configFile     string
-	defaultDataDir string
-	migrationDir   string
-	command        string
-	args           string
+	dbConn       *database.Instance
+	configFile   string
+	dataDir      string
+	migrationDir string
+	command      string
+	args         string
 )
 
 func openDBConnection(cfg *database.Config) (err error) {
@@ -50,27 +48,25 @@ func main() {
 	flag.StringVar(&command, "command", "", "command to run status|up|up-by-one|up-to|down|create")
 	flag.StringVar(&args, "args", "", "arguments to pass to goose")
 	flag.StringVar(&configFile, "config", config.DefaultFilePath(), "config file to load")
-	flag.StringVar(&defaultDataDir, "datadir", common.GetDefaultDataDir(runtime.GOOS), "default data directory for GoCryptoTrader files")
+	flag.StringVar(&dataDir, "datadir", "", "data directory for GoCryptoTrader files, in place of the config file's")
 	flag.StringVar(&migrationDir, "migrationdir", database.MigrationDir, "override migration folder")
 
 	flag.Parse()
 
+	if err := run(); err != nil {
+		fmt.Println(err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
 	var conf config.Config
-	err := conf.LoadConfig(configFile, true)
-	if err != nil {
-		fmt.Println(err)
-		os.Exit(1)
+	if err := conf.LoadConfigWithDatabase(configFile, dataDir); err != nil {
+		return err
 	}
 
-	if !conf.Database.Enabled {
-		fmt.Println("Database support is disabled")
-		os.Exit(1)
-	}
-
-	err = openDBConnection(&conf.Database)
-	if err != nil {
-		fmt.Println(err)
-		os.Exit(1)
+	if err := openDBConnection(&conf.Database); err != nil {
+		return err
 	}
 
 	drv := repository.GetSQLDialect()
@@ -81,13 +77,11 @@ func main() {
 	}
 
 	if command == "" {
-		_ = goose.Run("status", dbConn.SQL, drv, migrationDir, "")
+		err := goose.Run("status", dbConn.SQL, drv, migrationDir, "")
 		fmt.Println()
 		flag.Usage()
-		return
+		return err
 	}
 
-	if err = goose.Run(command, dbConn.SQL, drv, migrationDir, args); err != nil {
-		fmt.Println(err)
-	}
+	return goose.Run(command, dbConn.SQL, drv, migrationDir, args)
 }
