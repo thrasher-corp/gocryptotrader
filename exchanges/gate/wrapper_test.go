@@ -4046,7 +4046,9 @@ func TestGetHistoricCandlesExtended(t *testing.T) {
 						require.Lenf(t, result.Candles, hours, "GetHistoricCandlesExtended must return every %s candle", a)
 						for i := range result.Candles {
 							exp := kline.Candle{Time: start.Add(time.Duration(i) * time.Hour), Open: 100, High: 120, Low: 90, Close: 110, Volume: 5}
-							if a != asset.Spot && i == 2000 { // no contract was traded in the first hour of the third request
+							// No contract was traded in the first hour of the third request. The delivery contract was not traded in the
+							// whole second request and the first three hours of the third
+							if (a != asset.Spot && i == 2000) || (a == asset.DeliveryFutures && i >= 1000 && i < 2003) {
 								exp.Open, exp.High, exp.Low, exp.Volume = 110, 110, 110, 0
 							}
 							require.Equalf(t, exp, result.Candles[i], "GetHistoricCandlesExtended must return the %s candle %d", a, i)
@@ -4064,11 +4066,11 @@ func TestGetHistoricCandlesExtended(t *testing.T) {
 
 // newCandleLimitExchange returns an exchange whose hourly candle requests reach a server treating the end of a request
 // the way Gate does: spot requests count the candle opening at it towards their limit of 1000 candles and are rejected
-// above it, and futures requests return it without the trades that followed. Futures requests leave out an hour without
-// trades if they begin with it
+// above it, and futures requests return it without the trades that followed. Futures requests leave out the hours without
+// trades they begin with
 func newCandleLimitExchange(t *testing.T) *Exchange {
 	t.Helper()
-	const quietHour = 1744099200 + 2000*3600
+	const start = 1744099200
 	ex := newServedExchange(t, func(w http.ResponseWriter, r *http.Request) {
 		from, err := strconv.ParseInt(r.URL.Query().Get("from"), 10, 64)
 		assert.NoError(t, err, "from should be a Unix timestamp")
@@ -4081,15 +4083,19 @@ func newCandleLimitExchange(t *testing.T) *Exchange {
 			assert.NoError(t, err, "writing the rejection should not error")
 			return
 		}
-		if !isSpot && from == quietHour {
-			from += 3600
+		quietFrom, quietTo := int64(start+2000*3600), int64(start+2001*3600)
+		if strings.HasPrefix(r.URL.Path, "/api/v4/delivery/") {
+			quietFrom, quietTo = start+1000*3600, start+2003*3600
+		}
+		if !isSpot && from >= quietFrom && from < quietTo {
+			from = quietTo
 		}
 		var candles []string
 		for ts := from; ts <= to; ts += 3600 {
 			switch {
 			case isSpot:
 				candles = append(candles, fmt.Sprintf(`["%d","1","110","120","90","100","5","true"]`, ts))
-			case ts == quietHour || ts == to:
+			case ts == to || (ts >= quietFrom && ts < quietTo):
 				candles = append(candles, fmt.Sprintf(`{"t":%d,"o":"110","h":"110","l":"110","c":"110","v":0}`, ts))
 			default:
 				candles = append(candles, fmt.Sprintf(`{"t":%d,"o":"100","h":"120","l":"90","c":"110","v":5}`, ts))
