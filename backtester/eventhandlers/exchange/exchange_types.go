@@ -23,6 +23,9 @@ var (
 	errNilCurrencySettings     = errors.New("received nil currency settings")
 	errInvalidDirection        = errors.New("received invalid order direction")
 	errNoCurrencySettingsFound = errors.New("no currency settings found")
+
+	// divisionRoundingUnit is the last decimal place of a quotient, which the default decimal implementation rounds
+	divisionRoundingUnit = decimal.MustFromString("0.0000000000000001")
 )
 
 // ExecutionHandler interface dictates what functions are required to submit an order
