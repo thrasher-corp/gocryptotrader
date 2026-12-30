@@ -1857,6 +1857,36 @@ func TestRunJobSkipsPersistenceOnCancelledContext(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 	assert.Equal(t, 0, jobService.upsertCalls)
 	assert.Equal(t, 0, resultService.upsertCalls)
+
+	for _, dataType := range []dataHistoryDataType{dataHistoryConvertTradesDataType, dataHistoryConvertCandlesDataType} {
+		t.Run(dataType.String(), func(t *testing.T) {
+			t.Parallel()
+			m, _ := createDHM(t)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			cancelLoads(t, m, cancel)
+			start := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+			job := &DataHistoryJob{
+				Exchange:           testExchange,
+				Asset:              asset.Spot,
+				Pair:               currency.NewBTCUSD(),
+				StartDate:          start,
+				EndDate:            start.Add(kline.OneHour.Duration()),
+				Interval:           kline.FifteenMin,
+				ConversionInterval: kline.OneHour,
+				DataType:           dataType,
+				Status:             dataHistoryStatusActive,
+				RunBatchLimit:      1,
+				MaxRetryAttempts:   1,
+				Results:            make(map[int64][]DataHistoryJobResult),
+			}
+			var err error
+			job.rangeHolder, err = kline.CalculateCandleDateRanges(start, job.EndDate, job.rangeInterval(), 4)
+			require.NoError(t, err, "CalculateCandleDateRanges must not error")
+			require.ErrorIs(t, m.runJob(ctx, job), context.Canceled, "runJob must stop when its load is cancelled")
+			assert.Empty(t, job.Results, "runJob should record no failed attempt for a cancelled load")
+		})
+	}
 }
 
 func TestRunJobsReturnsNilOnCancelledContext(t *testing.T) {
@@ -3381,6 +3411,17 @@ func TestValidateCandles(t *testing.T) {
 	if r.Status != dataHistoryStatusFailed {
 		t.Errorf("received %v expected %v", r.Status, dataHistoryStatusFailed)
 	}
+
+	t.Run("cancelled request", func(t *testing.T) {
+		t.Parallel()
+		mgr, _ := createDHM(t)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		cancelLoads(t, mgr, cancel)
+		r, err := mgr.validateCandles(ctx, j, fakeExchange, j.StartDate, j.EndDate)
+		assert.ErrorIs(t, err, context.Canceled, "validateCandles should return the cancellation")
+		assert.Nil(t, r, "validateCandles should record no failed attempt for a cancelled load")
+	})
 }
 
 func TestSetJobRelationship(t *testing.T) {
@@ -3828,6 +3869,22 @@ func dataHistoryCandleLoader(_ context.Context, exch string, cp currency.Pair, a
 		Interval: interval,
 		Candles:  candles,
 	}, nil
+}
+
+// cancelLoads makes m's loads call cancel as they run, then fail with an error that doesn't wrap the context's, as lib/pq's can
+func cancelLoads(t *testing.T, m *DataHistoryManager, cancel context.CancelFunc) {
+	t.Helper()
+	load := func(ctx context.Context) error {
+		cancel()
+		assert.ErrorIs(t, ctx.Err(), context.Canceled, "the load should have its caller's context")
+		return errors.New("pq: canceling statement due to user request (57014)")
+	}
+	m.tradeLoader = func(ctx context.Context, _, _, _, _ string, _, _ time.Time) ([]trade.Data, error) {
+		return nil, load(ctx)
+	}
+	m.candleLoader = func(ctx context.Context, _ string, _ currency.Pair, _ asset.Item, _ kline.Interval, _, _ time.Time) (*kline.Item, error) {
+		return nil, load(ctx)
+	}
 }
 
 func dataHistoryTradeSaver(...trade.Data) error {

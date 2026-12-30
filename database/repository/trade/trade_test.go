@@ -122,6 +122,28 @@ func TestTrades(t *testing.T) {
 	}
 }
 
+// TestGetInRange runs serially, as it switches the package's database dialect
+func TestGetInRange(t *testing.T) {
+	dbConn, err := testhelpers.ConnectToDatabase(&database.Config{Driver: database.DBSQLite3, Database: "./testdb"})
+	require.NoError(t, err, "ConnectToDatabase must not error")
+	t.Cleanup(func() { assert.NoError(t, testhelpers.CloseDatabase(dbConn), "CloseDatabase should not error") })
+	require.NoError(t, seedDB(), "seedDB must not error")
+	t.Cleanup(exchange.ResetExchangeCache)
+	_, err = exchange.UUIDByName(t.Context(), "one")
+	require.NoError(t, err, "UUIDByName must not error")
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	for _, driver := range []string{database.DBPostgreSQL, database.DBSQLite3} {
+		for query, name := range map[string]string{"exchange lookup": "unsaved exchange", "trade query": "one"} {
+			t.Run("cancelled "+driver+" "+query, func(t *testing.T) {
+				require.NoError(t, database.DB.SetConfig(&database.Config{Driver: driver}), "SetConfig must not error")
+				_, err := GetInRange(ctx, name, asset.Spot.String(), "BTC", "USD", time.Unix(0, 0), time.Unix(1, 0))
+				assert.ErrorIs(t, err, context.Canceled, "GetInRange should stop when the request is cancelled")
+			})
+		}
+	}
+}
+
 func tradeSQLTester(t *testing.T) {
 	t.Helper()
 	trades := make([]Data, 20)
@@ -185,16 +207,18 @@ func tradeSQLTester(t *testing.T) {
 
 	cancelled, cancel := context.WithCancel(t.Context())
 	cancel()
-	_, err = GetInRange(
-		cancelled,
-		testExchanges[0].Name,
-		asset.Spot.String(),
-		currency.BTC.String(),
-		currency.USD.String(),
-		firstTime.Add(-time.Hour),
-		firstTime.Add(time.Hour),
-	)
-	require.ErrorIs(t, err, context.Canceled, "GetInRange must give up when the request is cancelled")
+	t.Run("cancelled query", func(t *testing.T) {
+		_, err = GetInRange(
+			cancelled,
+			testExchanges[0].Name,
+			asset.Spot.String(),
+			currency.BTC.String(),
+			currency.USD.String(),
+			firstTime.Add(-time.Hour),
+			firstTime.Add(time.Hour),
+		)
+		require.ErrorIs(t, err, context.Canceled, "GetInRange must give up when the request is cancelled")
+	})
 
 	v, err := GetInRange(
 		t.Context(),
@@ -289,7 +313,7 @@ func tradeSQLTester(t *testing.T) {
 			require.NoError(t, Insert(again...), "Insert must not error when only the last trade is new")
 			for i := range similar {
 				d := &similar[i]
-				stored, err := GetInRange(d.Exchange, d.AssetType, d.Base, d.Quote, d.Timestamp.Add(-time.Minute), d.Timestamp.Add(time.Minute))
+				stored, err := GetInRange(t.Context(), d.Exchange, d.AssetType, d.Base, d.Quote, d.Timestamp.Add(-time.Minute), d.Timestamp.Add(time.Minute))
 				require.NoError(t, err, "GetInRange must not error")
 				require.Lenf(t, stored, 1, "Insert must store the trade once for %s %s %s-%s at %s", d.Exchange, d.AssetType, d.Base, d.Quote, d.Timestamp)
 				assert.Equal(t, d.Price, stored[0].Price, "Insert should store the price")

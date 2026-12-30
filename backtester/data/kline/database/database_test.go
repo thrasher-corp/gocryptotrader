@@ -1,6 +1,7 @@
 package database
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -173,6 +174,13 @@ func TestLoadDataTrades(t *testing.T) {
 
 	_, err = LoadData(t.Context(), dStart, dEnd, gctkline.FifteenMin.Duration(), exch, common.DataTrade, p, a, false)
 	assert.NoError(t, err)
+
+	t.Run("cancelled request", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		_, err := LoadData(ctx, dStart, dEnd, gctkline.FifteenMin.Duration(), exch, common.DataTrade, p, a, false)
+		assert.ErrorIs(t, err, context.Canceled, "LoadData should give up when the request is cancelled")
+	})
 
 	if err = conn.SQL.Close(); err != nil {
 		t.Error(err)

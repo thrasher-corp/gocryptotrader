@@ -948,9 +948,12 @@ func (m *DataHistoryManager) convertTradesToCandles(ctx context.Context, job *Da
 	}
 	trades, err := m.tradeLoader(ctx, job.Exchange, job.Asset.String(), job.Pair.Base.String(), job.Pair.Quote.String(), startRange, endRange)
 	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
 		r.Result = "could not get trades in range: " + err.Error()
 		r.Status = dataHistoryStatusFailed
-		return r, nil //nolint:nilerr // error is returned in the job result
+		return r, nil
 	}
 	candles, err := trade.ConvertTradesToCandles(job.Interval, trades...)
 	if err != nil {
@@ -990,9 +993,12 @@ func (m *DataHistoryManager) convertCandleData(ctx context.Context, job *DataHis
 	}
 	candles, err := m.candleLoader(ctx, job.Exchange, job.Pair, job.Asset, job.Interval, intervals.Start.Time, intervals.End.Time)
 	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
 		r.Result = "could not get candles in range: " + err.Error()
 		r.Status = dataHistoryStatusFailed
-		return r, nil //nolint:nilerr // error is returned in the job result
+		return r, nil
 	}
 	var present []bool
 	if candles != nil {
@@ -1080,9 +1086,12 @@ func (m *DataHistoryManager) validateCandles(ctx context.Context, job *DataHisto
 	apiCandles.ValidationJobID = job.ID
 	dbCandles, err := m.candleLoader(ctx, job.Exchange, job.Pair, job.Asset, job.Interval, startRange, endRange)
 	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
 		r.Result = "could not get database candles: " + err.Error()
 		r.Status = dataHistoryStatusFailed
-		return r, nil //nolint:nilerr // error is returned in the job result
+		return r, nil
 	}
 	if len(dbCandles.Candles) == 0 {
 		r.Result = fmt.Sprintf("missing database candles for period %v-%v", startRange, endRange)

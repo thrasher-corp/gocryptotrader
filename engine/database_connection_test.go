@@ -84,37 +84,37 @@ func TestStartPostgres(t *testing.T) {
 	m.cfg.Driver = database.DBPostgreSQL
 	err = m.Start(t.Context(), &wg)
 	assert.ErrorIs(t, err, database.ErrFailedToConnect)
-}
 
-func TestStartPostgresCancelledContext(t *testing.T) {
-	var lc net.ListenConfig
-	listener, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
-	require.NoError(t, err, "Listen must not error")
-	t.Cleanup(func() { assert.NoError(t, listener.Close(), "listener Close should not error") })
-	addrPort, err := netip.ParseAddrPort(listener.Addr().String())
-	require.NoError(t, err, "ParseAddrPort must not error")
-	go func() {
-		conn, err := listener.Accept()
-		if err == nil {
-			_ = conn.Close()
-		}
-	}()
+	t.Run("cancelled context", func(t *testing.T) {
+		var lc net.ListenConfig
+		listener, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
+		require.NoError(t, err, "Listen must not error")
+		t.Cleanup(func() { assert.NoError(t, listener.Close(), "listener Close should not error") })
+		addrPort, err := netip.ParseAddrPort(listener.Addr().String())
+		require.NoError(t, err, "ParseAddrPort must not error")
+		go func() {
+			conn, err := listener.Accept()
+			if err == nil {
+				_ = conn.Close()
+			}
+		}()
 
-	m, err := SetupDatabaseConnectionManager(&database.Config{
-		Enabled:  true,
-		Driver:   database.DBPostgreSQL,
-		Host:     "127.0.0.1",
-		Port:     uint32(addrPort.Port()),
-		Database: "gct",
+		m, err := SetupDatabaseConnectionManager(&database.Config{
+			Enabled:  true,
+			Driver:   database.DBPostgreSQL,
+			Host:     "127.0.0.1",
+			Port:     uint32(addrPort.Port()),
+			Database: "gct",
+		})
+		require.NoError(t, err, "SetupDatabaseConnectionManager must not error")
+
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		var wg sync.WaitGroup
+		err = m.Start(ctx, &wg)
+		assert.ErrorIs(t, err, database.ErrFailedToConnect, "Start should report a failed connection")
+		assert.ErrorIs(t, err, context.Canceled, "Start should keep the context's cancellation as the cause")
 	})
-	require.NoError(t, err, "SetupDatabaseConnectionManager must not error")
-
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	var wg sync.WaitGroup
-	err = m.Start(ctx, &wg)
-	assert.ErrorIs(t, err, database.ErrFailedToConnect, "Start should report a failed connection")
-	assert.ErrorIs(t, err, context.Canceled, "Start should keep the context's cancellation as the cause")
 }
 
 func TestDatabaseConnectionManagerIsRunning(t *testing.T) {

@@ -22,23 +22,23 @@ import (
 
 // One returns one exchange by Name
 func One(in string) (Details, error) {
-	return one(in, "name")
+	return one(context.TODO(), in, "name")
 }
 
 // OneByUUID returns one exchange by UUID
 func OneByUUID(in uuid.UUID) (Details, error) {
-	return one(in.String(), "id")
+	return one(context.TODO(), in.String(), "id")
 }
 
 // one returns one exchange by clause
-func one(in, clause string) (out Details, err error) {
+func one(ctx context.Context, in, clause string) (out Details, err error) {
 	if database.DB.SQL == nil {
 		return out, database.ErrDatabaseSupportDisabled
 	}
 
 	whereQM := qm.Where(clause+"= ?", in)
 	if repository.GetSQLDialect() == database.DBSQLite3 {
-		ret, errS := modelSQLite.Exchanges(whereQM).One(context.TODO(), database.DB.SQL)
+		ret, errS := modelSQLite.Exchanges(whereQM).One(ctx, database.DB.SQL)
 		if errS != nil {
 			return out, errS
 		}
@@ -48,7 +48,7 @@ func one(in, clause string) (out Details, err error) {
 			return out, errS
 		}
 	} else {
-		ret, errS := modelPSQL.Exchanges(whereQM).One(context.TODO(), database.DB.SQL)
+		ret, errS := modelPSQL.Exchanges(whereQM).One(ctx, database.DB.SQL)
 		if errS != nil {
 			return out, errS
 		}
@@ -171,7 +171,7 @@ func insertPostgresql(ctx context.Context, tx *sql.Tx, in []Details) (err error)
 }
 
 // UUIDByName returns UUID of exchange
-func UUIDByName(exchange string) (uuid.UUID, error) {
+func UUIDByName(ctx context.Context, exchange string) (uuid.UUID, error) {
 	exchange = strings.ToLower(exchange)
 	v := exchangeCache.Get(exchange)
 	if v != nil {
@@ -181,7 +181,7 @@ func UUIDByName(exchange string) (uuid.UUID, error) {
 		}
 		return u, nil
 	}
-	ret, err := One(exchange)
+	ret, err := one(ctx, exchange, "name")
 	if err != nil {
 		if err != sql.ErrNoRows {
 			return uuid.UUID{}, err

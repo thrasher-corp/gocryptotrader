@@ -100,7 +100,8 @@ func (bt *BackTest) SetupFromConfig(ctx context.Context, cfg *config.Config, tem
 		return fmt.Errorf("%w %v min interval size of %v", gctkline.ErrInvalidInterval, cfg.DataSettings.Interval, gctkline.FifteenSecond)
 	}
 	if cfg.DataSettings.DatabaseData != nil {
-		if err := lockDatabaseLoad(ctx); err != nil {
+		err = lockDatabaseLoad(ctx)
+		if err != nil {
 			return err
 		}
 		bt.databaseManager, err = engine.SetupDatabaseConnectionManager(&cfg.DataSettings.DatabaseData.Config)
@@ -833,7 +834,7 @@ func (bt *BackTest) loadData(ctx context.Context, cfg *config.Config, exch gctex
 		}
 		err = bt.databaseManager.Start(ctx, &sync.WaitGroup{})
 		if err != nil {
-			return nil, err
+			return nil, gctcommon.AppendError(err, ctx.Err())
 		}
 		defer func() {
 			stopErr := bt.databaseManager.Stop()
@@ -843,7 +844,8 @@ func (bt *BackTest) loadData(ctx context.Context, cfg *config.Config, exch gctex
 		}()
 		resp, err = loadDatabaseData(ctx, cfg, exch.GetName(), fPair, a, dataType, isUSDTrackingPair)
 		if err != nil {
-			return nil, fmt.Errorf("unable to retrieve data from GoCryptoTrader database. Error: %w. Please ensure the database is setup correctly and has data before use", err)
+			// Errors from LoadData and lib/pq can leave out that ctx ended
+			return nil, fmt.Errorf("unable to retrieve data from GoCryptoTrader database. Error: %w. Please ensure the database is setup correctly and has data before use", gctcommon.AppendError(err, ctx.Err()))
 		}
 
 		resp.Item.RemoveDuplicates()

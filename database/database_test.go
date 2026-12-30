@@ -82,6 +82,15 @@ func TestSetPostgresConnection(t *testing.T) {
 
 	err = os.Remove(databaseFullLocation)
 	assert.NoError(t, err)
+
+	t.Run("cancelled context", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		err := new(Instance).SetPostgresConnection(ctx, openMemoryDatabase(t))
+		assert.ErrorIs(t, err, errFailedPing, "SetPostgresConnection should report the failed ping")
+		assert.ErrorIs(t, err, context.Canceled, "SetPostgresConnection should keep the cancellation as the cause")
+	})
 }
 
 func TestSetConnected(t *testing.T) {

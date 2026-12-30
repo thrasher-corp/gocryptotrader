@@ -67,7 +67,7 @@ func StoreInDatabase(in *Item, force bool) (uint64, error) {
 		return 0, errors.New("candle data is empty")
 	}
 
-	exchangeUUID, err := exchange.UUIDByName(in.Exchange)
+	exchangeUUID, err := exchange.UUIDByName(context.TODO(), in.Exchange)
 	if err != nil {
 		return 0, err
 	}

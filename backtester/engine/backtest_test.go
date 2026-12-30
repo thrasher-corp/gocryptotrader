@@ -2,8 +2,10 @@ package engine
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -319,14 +321,15 @@ func TestSetupFromConfig(t *testing.T) {
 				assert.False(t, task.orderManager.IsRunning(), "SetupFromConfig should leave no order manager running after it fails")
 			}
 		}()
-		t.Cleanup(func() {
+		// Deferred, as setups still running when the test's context ends could fail with its cancellation
+		defer func() {
 			close(loadsDone)
 			select {
 			case <-setupsDone:
 			case <-time.After(time.Minute):
 				assert.Fail(t, "PostgreSQL task setups should stop")
 			}
-		})
+		}()
 
 		loadErrs := make(chan []error, 1)
 		go func() {
@@ -537,8 +540,22 @@ func TestLoadDataCSV(t *testing.T) {
 	}
 }
 
+// cancelNameExchange cancels its backtest's load when asked for its name with the database connected, just before the query
+type cancelNameExchange struct {
+	gctexchange.IBotExchange
+	bt     *BackTest
+	cancel context.CancelFunc
+}
+
+func (c *cancelNameExchange) GetName() string {
+	if c.bt.databaseManager.IsConnected() {
+		c.cancel()
+	}
+	return c.IBotExchange.GetName()
+}
+
+// TestLoadDataDatabase runs serially, as its PostgreSQL case switches the package's database driver
 func TestLoadDataDatabase(t *testing.T) {
-	t.Parallel()
 	bt := BackTest{
 		Reports:  &report.Data{},
 		shutdown: make(chan struct{}),
@@ -604,6 +621,48 @@ func TestLoadDataDatabase(t *testing.T) {
 	if err != nil && !strings.Contains(err.Error(), "unable to retrieve data from GoCryptoTrader database") {
 		t.Error(err)
 	}
+
+	start := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	setup := func(t *testing.T, dbConfig *database.Config) (*BackTest, *config.Config) {
+		t.Helper()
+		m, err := engine.SetupDatabaseConnectionManager(dbConfig)
+		require.NoError(t, err, "SetupDatabaseConnectionManager must not error")
+		return &BackTest{Reports: &report.Data{}, shutdown: make(chan struct{}), databaseManager: m}, &config.Config{DataSettings: config.DataSettings{
+			DataType:     common.CandleStr,
+			Interval:     gctkline.OneHour,
+			DatabaseData: &config.DatabaseData{Config: *dbConfig, StartDate: start, EndDate: start.Add(time.Hour), Path: t.TempDir()},
+		}}
+	}
+	t.Run("request cancelled before the candle query", func(t *testing.T) {
+		bt, cfg := setup(t, &database.Config{Enabled: true, Driver: database.DBSQLite3, Database: "cancelled.db"})
+		seedCandleDatabase(t, cfg.DataSettings.DatabaseData.Path, &cfg.DataSettings.DatabaseData.Config, cp, start)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		_, err := bt.loadData(ctx, cfg, &cancelNameExchange{exch, bt, cancel}, cp, asset.Spot, false)
+		assert.ErrorIs(t, err, context.Canceled, "loadData should return the cancellation")
+		assert.ErrorContains(t, err, "could not retrieve database candle data", "loadData should also say what failed")
+	})
+	t.Run("request cancelled while PostgreSQL connects", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var lc net.ListenConfig
+		listener, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
+		require.NoError(t, err, "Listen must not error")
+		defer listener.Close()
+		addrPort, err := netip.ParseAddrPort(listener.Addr().String())
+		require.NoError(t, err, "ParseAddrPort must not error")
+		go func() {
+			if conn, err := listener.Accept(); err == nil {
+				_, _ = conn.Read(make([]byte, 1))
+				cancel()
+				conn.Close()
+			}
+		}()
+		bt, cfg := setup(t, &database.Config{Enabled: true, Driver: database.DBPostgreSQL, Host: "127.0.0.1", Port: uint32(addrPort.Port()), Database: "gct"})
+		_, err = bt.loadData(ctx, cfg, exch, cp, asset.Spot, false)
+		assert.ErrorIs(t, err, context.Canceled, "loadData should return the cancellation")
+		assert.ErrorContains(t, err, "failed ping", "loadData should also say what failed")
+	})
 }
 
 func TestLoadDataDatabaseConcurrently(t *testing.T) {
@@ -665,9 +724,12 @@ func TestLoadDataDatabaseConcurrently(t *testing.T) {
 	}
 }
 
-func TestLoadDataDatabaseCancelledContext(t *testing.T) {
+// TestLockDatabaseLoad runs serially, as it holds the lock that other tests' loads wait for
+func TestLockDatabaseLoad(t *testing.T) {
 	require.NoError(t, lockDatabaseLoad(t.Context()), "lockDatabaseLoad must not error")
-	defer unlockDatabaseLoad()
+	release := sync.OnceFunc(unlockDatabaseLoad)
+	time.AfterFunc(time.Minute, release)
+	defer release()
 
 	em := newExchangeManager()
 	exch, err := em.NewExchangeByName(testExchange)
@@ -692,6 +754,26 @@ func TestLoadDataDatabaseCancelledContext(t *testing.T) {
 	bt := &BackTest{Reports: &report.Data{}, shutdown: make(chan struct{})}
 	_, err = bt.loadData(ctx, cfg, exch, currency.NewBTCUSDT(), asset.Spot, false)
 	assert.ErrorIs(t, err, context.Canceled, "loadData should give up waiting for another task's load when the request is cancelled")
+	assert.NotErrorIs(t, err, engine.ErrNilSubsystem, "loadData should not go on to connect")
+
+	t.Run("SetupFromConfig", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+		defer cancel()
+		bt, err := NewBacktester()
+		require.NoError(t, err, "NewBacktester must not error")
+		err = bt.SetupFromConfig(ctx, cfg, "", "", false)
+		assert.ErrorIs(t, err, context.DeadlineExceeded, "SetupFromConfig should give up waiting for another task's load when the request ends")
+	})
+}
+
+// TestUnlockDatabaseLoad runs serially, so that no other test's load holds the lock
+func TestUnlockDatabaseLoad(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	for range 2 {
+		require.NoError(t, lockDatabaseLoad(ctx), "lockDatabaseLoad must not error once the lock is released")
+		unlockDatabaseLoad()
+	}
 }
 
 // seedCandleDatabase migrates the SQLite database cfg names in dataPath and stores one hourly candle at start

@@ -34,7 +34,7 @@ func Insert(trades ...Data) error {
 			}
 		}
 		if trades[i].ExchangeNameID == "" && trades[i].Exchange != "" {
-			exchangeUUID, err := exchange.UUIDByName(trades[i].Exchange)
+			exchangeUUID, err := exchange.UUIDByName(context.TODO(), trades[i].Exchange)
 			if err != nil {
 				return err
 			}
@@ -304,7 +304,7 @@ func GetInRange(ctx context.Context, exchangeName, assetType, base, quote string
 
 func getInRangeSQLite(ctx context.Context, exchangeName, assetType, base, quote string, startDate, endDate time.Time) (td []Data, err error) {
 	var exchangeUUID uuid.UUID
-	exchangeUUID, err = exchange.UUIDByName(exchangeName)
+	exchangeUUID, err = exchange.UUIDByName(ctx, exchangeName)
 	if err != nil {
 		return nil, err
 	}
@@ -346,7 +346,7 @@ func getInRangeSQLite(ctx context.Context, exchangeName, assetType, base, quote 
 
 func getInRangePostgres(ctx context.Context, exchangeName, assetType, base, quote string, startDate, endDate time.Time) (td []Data, err error) {
 	var exchangeUUID uuid.UUID
-	exchangeUUID, err = exchange.UUIDByName(exchangeName)
+	exchangeUUID, err = exchange.UUIDByName(ctx, exchangeName)
 	if err != nil {
 		return nil, err
 	}

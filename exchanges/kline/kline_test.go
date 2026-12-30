@@ -1,6 +1,7 @@
 package kline
 
 import (
+	"context"
 	"math"
 	"math/rand/v2"
 	"os"
@@ -891,7 +892,7 @@ func seedDB(includeOHLCVData bool) error {
 }
 
 func genOHCLVData() (out candle.Item, outItem Item, err error) {
-	exchangeUUID, err := exchange.UUIDByName(testExchanges[0].Name)
+	exchangeUUID, err := exchange.UUIDByName(context.TODO(), testExchanges[0].Name)
 	if err != nil {
 		return out, outItem, err
 	}

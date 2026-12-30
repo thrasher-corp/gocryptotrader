@@ -38,7 +38,7 @@ func Series(ctx context.Context, exchangeName, base, quote string, interval int6
 		qm.OrderBy("timestamp"),
 	}
 
-	exchangeUUID, errS := exchange.UUIDByName(exchangeName)
+	exchangeUUID, errS := exchange.UUIDByName(ctx, exchangeName)
 	if errS != nil {
 		return out, errS
 	}
@@ -294,7 +294,7 @@ func InsertFromCSV(exchangeName, base, quote string, interval int64, asset, file
 	csvData := csv.NewReader(csvFile)
 	csvData.FieldsPerRecord = 6
 
-	exchangeUUID, err := exchange.UUIDByName(exchangeName)
+	exchangeUUID, err := exchange.UUIDByName(context.TODO(), exchangeName)
 	if err != nil {
 		return 0, err
 	}
