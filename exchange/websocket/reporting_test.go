@@ -216,23 +216,19 @@ func TestDefaultProcessReporterManagerNew(t *testing.T) {
 	t.Parallel()
 
 	reporterManager := &defaultProcessReporterManager{period: time.Millisecond * 10}
-	first := reporterManager.New(&DummyConnection{u: "ws://same"})
-	second := reporterManager.New(&DummyConnection{u: "ws://same"})
-	third := reporterManager.New(&DummyConnection{u: "ws://other"})
-
-	firstReporter, ok := first.(*defaultProcessReporter)
-	require.True(t, ok, "first reporter must be a *defaultProcessReporter")
-	secondReporter, ok := second.(*defaultProcessReporter)
-	require.True(t, ok, "second reporter must be a *defaultProcessReporter")
-	thirdReporter, ok := third.(*defaultProcessReporter)
-	require.True(t, ok, "third reporter must be a *defaultProcessReporter")
-	assert.Equal(t, int64(1), firstReporter.connectionID, "first reporter should have connection ID 1")
-	assert.Equal(t, int64(2), secondReporter.connectionID, "second reporter should have connection ID 2")
-	assert.Equal(t, int64(3), thirdReporter.connectionID, "third reporter should have connection ID 3")
-
-	requireCloseReturns(t, first.Close)
-	requireCloseReturns(t, second.Close)
-	requireCloseReturns(t, third.Close)
+	reporters := []ProcessReporter{
+		reporterManager.New(&DummyConnection{u: "ws://same"}),
+		reporterManager.New(&DummyConnection{u: "ws://same"}),
+		reporterManager.New(&DummyConnection{u: "ws://other"}),
+	}
+	for i, r := range reporters {
+		reporter, ok := r.(*defaultProcessReporter)
+		require.Truef(t, ok, "reporter %d must be a *defaultProcessReporter", i+1)
+		assert.Equalf(t, int64(i+1), reporter.connectionID, "reporter %d should have the next connection ID", i+1)
+	}
+	for _, r := range reporters {
+		requireCloseReturns(t, r.Close)
+	}
 }
 
 // requireCloseReturns runs closeReporter on another goroutine and fails if it has not returned within 5 s on the test's
