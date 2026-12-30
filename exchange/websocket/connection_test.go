@@ -143,15 +143,3 @@ func TestReadAll(t *testing.T) {
 		assert.Nil(t, got, "readAll should not return part of a message")
 	})
 }
-
-func BenchmarkReadAll(b *testing.B) {
-	message := bytes.Repeat([]byte("x"), 4096)
-	r := bytes.NewReader(nil)
-	b.ReportAllocs()
-	for b.Loop() {
-		r.Reset(message)
-		if got, err := readAll(r); err != nil || len(got) != len(message) {
-			b.Fatal("readAll must return the whole message", err)
-		}
-	}
-}

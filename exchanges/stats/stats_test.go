@@ -2,7 +2,6 @@ package stats
 
 import (
 	"cmp"
-	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -82,24 +81,6 @@ func TestAdd(t *testing.T) {
 		require.Len(t, items, held+2, "Add must add one item for each")
 		assert.Equal(t, first, items[0], "Add should leave the first item as it was")
 	})
-}
-
-func BenchmarkAdd(b *testing.B) {
-	b.Cleanup(func() {
-		items = nil
-		clear(itemIndex)
-	})
-	pairs := make(currency.Pairs, 1000)
-	for i := range pairs {
-		pairs[i] = currency.NewPair(currency.NewCode("BENCH"+strconv.Itoa(i)), currency.USDT)
-		require.NoError(b, Add(testExchange, pairs[i], asset.Spot, 1, 1), "Add must not error")
-	}
-	b.ReportAllocs()
-	for i := 0; b.Loop(); i++ {
-		if err := Add(testExchange, pairs[i%len(pairs)], asset.Spot, 2, 2); err != nil {
-			b.Fatal(err)
-		}
-	}
 }
 
 func TestAppend(t *testing.T) {

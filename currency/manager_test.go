@@ -1241,29 +1241,6 @@ func TestEnabledContains(t *testing.T) {
 	})
 }
 
-func BenchmarkIsPairEnabled(b *testing.B) {
-	pairs := make(Pairs, 2000)
-	for i := range pairs {
-		pairs[i] = NewPair(testCode("BENCH"+strconv.Itoa(i)), USDT)
-	}
-	for _, enabled := range []Pairs{pairs[:enabledLinearMax], pairs} {
-		b.Run(strconv.Itoa(len(enabled))+" enabled", func(b *testing.B) {
-			p := new(PairsManager)
-			require.NoError(b, p.StorePairs(asset.Options, enabled, true), "StorePairs must not error")
-			last := enabled[len(enabled)-1]
-			ok, err := p.IsPairEnabled(last, asset.Options) // Indexes the pairs before checks are timed
-			require.NoError(b, err, "IsPairEnabled must not error")
-			require.True(b, ok, "IsPairEnabled must find an enabled pair")
-			b.ReportAllocs()
-			for b.Loop() {
-				if _, err := p.IsPairEnabled(last, asset.Options); err != nil {
-					b.Fatal(err)
-				}
-			}
-		})
-	}
-}
-
 func TestEnsureOnePairEnabled(t *testing.T) {
 	t.Parallel()
 	p := NewBTCUSDT()
