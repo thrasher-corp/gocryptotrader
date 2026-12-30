@@ -295,11 +295,9 @@ func (e *Exchange) Setup(exch *config.Exchange) error {
 	for _, urlType := range []exchange.URL{exchange.WebsocketUSDTMargined, exchange.WebsocketCoinMargined, exchange.WebsocketOptions} {
 		host := strings.TrimSuffix(urlConf[urlType], "/")
 		u, err := url.ParseRequestURI(host)
-		if err != nil {
-			return fmt.Errorf("%w: %s is %q: %w", errStreamEndpointNotHost, urlType, urlConf[urlType], err)
-		}
-		if u.Hostname() == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.ForceQuery {
-			return fmt.Errorf("%w: %s is %q", errStreamEndpointNotHost, urlType, urlConf[urlType])
+		if err != nil || u.Hostname() == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.ForceQuery {
+			// The address can hold credentials, so the error only names the endpoint
+			return fmt.Errorf("%w: %s", errStreamEndpointNotHost, urlType)
 		}
 		urlConf[urlType] = host
 	}
@@ -537,22 +535,32 @@ func usdtMarginedFuturesSymbolPair(symbol string, baseAsset, quoteAsset currency
 	return currency.NewPair(baseAsset, quoteAsset)
 }
 
-// UpdateTradablePairs updates the exchanges available pairs and stores
-// them in the exchanges config
+// UpdateTradablePairs updates the exchange's available pairs and stores them in its config. An asset whose pairs can't be
+// fetched keeps the ones it has and does not stop the others from updating. An enabled asset's failure is returned and a
+// disabled one's logged, as options, which have a host of their own, can be down or out of reach while the enabled
+// assets work
 func (e *Exchange) UpdateTradablePairs(ctx context.Context) error {
-	// A failing asset does not stop the others from updating
 	var errs error
 	for _, a := range e.GetAssetTypes(false) {
-		pairs, err := e.FetchTradablePairs(ctx, a)
+		enabled, assetCtx := e.CurrencyPairs.IsAssetEnabled(a) == nil, ctx
+		if !enabled {
+			// Not retried, so that a host that doesn't answer holds up the enabled assets for one request, not four
+			assetCtx = request.WithRetryNotAllowed(ctx)
+		}
+		pairs, err := e.FetchTradablePairs(assetCtx, a)
 		if err == nil {
 			err = e.UpdatePairs(pairs, a, false)
 		}
-		if err != nil {
+		switch {
+		case err == nil:
+		case enabled:
 			errs = common.AppendError(errs, fmt.Errorf("%s: %w", a, err))
+		default:
+			log.Warnf(log.ExchangeSys, "%s could not update the pairs of disabled asset %s: %v", e.Name, a, err)
 		}
 	}
-	// A pair is still enabled from whatever did update, but once an asset has failed its error is the one returned: with
-	// nothing fetched there may be no pair to enable at all
+	// This enables a pair when none is. An enabled asset's failure is returned before its error, as it can be why there is
+	// no pair to enable
 	if err := e.EnsureOnePairEnabled(); err != nil && errs == nil {
 		return err
 	}
@@ -6418,7 +6426,8 @@ func futuresOrdersInWindow[T any](start, end time.Time, limit int, fetch func(st
 
 // GetFuturesPositionOrders returns the orders of each pair's position from the request's start, at most the
 // exchange's maximum order history ago, to its end, now when unset. Every order of the window is collected (see
-// futuresOrdersInWindow), each with the position's leverage and margin type
+// futuresOrdersInWindow), each with the leverage and margin type of the pair's position, where Binance returns one, and
+// with what it executed as its amount, since a position tracker adds up the amounts of its orders
 func (e *Exchange) GetFuturesPositionOrders(ctx context.Context, req *futures.PositionsRequest) ([]futures.PositionResponse, error) {
 	ctx = e.signingContext(ctx)
 	if err := common.NilGuard(req); err != nil {
@@ -6509,6 +6518,7 @@ func (e *Exchange) usdtMarginedFuturesPositionOrders(ctx context.Context, pair c
 		o := &history[i]
 		orders = e.appendListedOrder(orders, asset.USDTMarginedFutures, strconv.FormatUint(o.OrderID, 10), pair, o.Symbol, func(p currency.Pair) (order.Detail, error) {
 			d, convertErr := e.usdtMarginedFuturesOrderDetail(&o.USDTMarginedFuturesOrderResponse, p)
+			d.Amount = d.ExecutedAmount
 			d.Leverage = leverage
 			d.MarginType = marginType
 			return d, convertErr
@@ -6551,6 +6561,7 @@ func (e *Exchange) coinMarginedFuturesPositionOrders(ctx context.Context, pair c
 		o := &history[i]
 		orders = e.appendListedOrder(orders, asset.CoinMarginedFutures, strconv.FormatUint(o.OrderID, 10), pair, o.Symbol, func(p currency.Pair) (order.Detail, error) {
 			d, convertErr := e.coinMarginedFuturesOrderDetail(&o.CoinMarginedFuturesOrderDetailResponse, p)
+			d.Amount = d.ExecutedAmount
 			d.Leverage = leverage
 			d.MarginType = marginType
 			return d, convertErr

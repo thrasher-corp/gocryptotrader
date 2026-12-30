@@ -124,19 +124,28 @@ func TestGetSpotOthersRebateRecentRecord(t *testing.T) {
 	_, err := e.GetSpotOthersRebateRecentRecord(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetSpotOthersRebateRecentRecord must reject a nil request")
 	startTime, endTime := getTime()
-	arg := &PartnerRebateRecordRequest{CustomerID: "123123", EndTime: endTime, Limit: 10}
-	_, err = e.GetSpotOthersRebateRecentRecord(t.Context(), arg)
-	require.ErrorIs(t, err, common.ErrDateUnset, "GetSpotOthersRebateRecentRecord must reject a window with one bound")
-	arg.StartTime, arg.EndTime = endTime, startTime
-	_, err = e.GetSpotOthersRebateRecentRecord(t.Context(), arg)
-	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetSpotOthersRebateRecentRecord must reject a reversed window")
-	arg.StartTime, arg.EndTime, arg.Limit = startTime, endTime, 0
-	_, err = e.GetSpotOthersRebateRecentRecord(t.Context(), arg)
-	require.ErrorIs(t, err, errLimitNumberRequired, "GetSpotOthersRebateRecentRecord must reject an empty limit")
+	for name, tc := range map[string]struct {
+		start, end time.Time
+		limit      uint64
+		err        error
+	}{
+		"window without a start": {end: endTime, limit: 10, err: common.ErrDateUnset},
+		"window without an end":  {start: startTime, limit: 10, err: common.ErrDateUnset},
+		"reversed window":        {endTime, startTime, 10, common.ErrStartAfterEnd},
+		"empty limit":            {startTime, endTime, 0, errLimitNumberRequired},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, err := e.GetSpotOthersRebateRecentRecord(t.Context(), &PartnerRebateRecordRequest{CustomerID: "123123", StartTime: tc.start, EndTime: tc.end, Limit: tc.limit})
+			assert.ErrorIs(t, err, tc.err, "GetSpotOthersRebateRecentRecord should reject the request")
+		})
+	}
+	testRequestFields(t, exactRequest{"signed GET sapi.test/sapi/v1/apiReferral/rebate/recentRecord?limit=10", "[]"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.GetSpotOthersRebateRecentRecord(ctx, &PartnerRebateRecordRequest{Limit: 10})
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
-	arg.Limit = 10
-	result, err := e.GetSpotOthersRebateRecentRecord(t.Context(), arg)
+	result, err := e.GetSpotOthersRebateRecentRecord(t.Context(), &PartnerRebateRecordRequest{CustomerID: "123123", StartTime: startTime, EndTime: endTime, Limit: 10})
 	require.NoError(t, err, "GetSpotOthersRebateRecentRecord must not error")
 	if mockTests && !e.HTTPRecording {
 		exp := []PartnerRebateRecordResponse{

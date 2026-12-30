@@ -1842,6 +1842,9 @@ func TestGetMaxTransferOutAmount(t *testing.T) {
 	testRequestFields(t, exactRequest{"signed GET sapi.test/sapi/v1/margin/maxTransferable?asset=ETH&isolatedSymbol=ETHUSDT", "{}"}, func(ctx context.Context, ex *Exchange) (any, error) {
 		return ex.GetMaxTransferOutAmount(ctx, currency.ETH, currency.NewPair(currency.ETH, currency.USDT))
 	})
+	testRequestFields(t, exactRequest{"signed GET sapi.test/sapi/v1/margin/maxTransferable?asset=USDT&isolatedSymbol=BTCUSDT", "{}"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.GetMaxTransferOutAmount(ctx, currency.USDT, currency.NewBTCUSDT())
+	})
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetMaxTransferOutAmount(t.Context(), currency.ETH, currency.EMPTYPAIR)
 	require.NoError(t, err, "GetMaxTransferOutAmount must not error")

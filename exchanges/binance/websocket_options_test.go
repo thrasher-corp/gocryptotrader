@@ -456,6 +456,15 @@ func TestProcessOptionsTicker(t *testing.T) {
 			}, got, "the stored ticker should take its best bid and ask from a usable order book")
 		})
 	}
+
+	t.Run("disabled pair", func(t *testing.T) {
+		t.Parallel()
+		ex := newDerivativesTestExchange(t)
+		other := strings.NewReplacer("btc-261030-85000-c", "eth-261009-2700-c", "BTC-261030-85000-C", "ETH-261009-2700-C").Replace(frame)
+		require.NoError(t, ex.wsHandleOptionsData(t.Context(), nil, []byte(other)), "wsHandleOptionsData must not error")
+		_, err := ticker.GetTicker(ex.Name, testOptionsDisabledPair, asset.Options)
+		assert.ErrorIs(t, err, ticker.ErrTickerNotFound, "processOptionsTicker should store no ticker of a disabled pair")
+	})
 }
 
 func TestProcessOptionsTrade(t *testing.T) {

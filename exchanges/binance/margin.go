@@ -57,15 +57,10 @@ func (e *Exchange) GetIsolatedMarginAccountInfo(ctx context.Context, symbols cur
 // EnableIsolatedMarginAccount enables the isolated margin account of a symbol; only accounts disabled earlier can be
 // enabled again
 func (e *Exchange) EnableIsolatedMarginAccount(ctx context.Context, symbol currency.Pair) (*IsolatedMarginAccountToggleResponse, error) {
-	if symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
-	}
-	symbolValue, err := e.FormatSymbol(symbol, asset.Margin)
-	if err != nil {
+	params := url.Values{}
+	if err := e.setRequiredSymbolParam(params, symbol, asset.Margin); err != nil {
 		return nil, err
 	}
-	params := url.Values{}
-	params.Set("symbol", symbolValue)
 	var resp *IsolatedMarginAccountToggleResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpotSupplementary, http.MethodPost, "/sapi/v1/margin/isolated/account", params, enableIsolatedMarginAccountRate, &resp)
 }
@@ -73,15 +68,10 @@ func (e *Exchange) EnableIsolatedMarginAccount(ctx context.Context, symbol curre
 // DisableIsolatedMarginAccount disables the isolated margin account of a symbol; each symbol can be disabled once
 // every 24 hours
 func (e *Exchange) DisableIsolatedMarginAccount(ctx context.Context, symbol currency.Pair) (*IsolatedMarginAccountToggleResponse, error) {
-	if symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
-	}
-	symbolValue, err := e.FormatSymbol(symbol, asset.Margin)
-	if err != nil {
+	params := url.Values{}
+	if err := e.setRequiredSymbolParam(params, symbol, asset.Margin); err != nil {
 		return nil, err
 	}
-	params := url.Values{}
-	params.Set("symbol", symbolValue)
 	var resp *IsolatedMarginAccountToggleResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpotSupplementary, http.MethodDelete, "/sapi/v1/margin/isolated/account", params, disableIsolatedMarginAccountRate, &resp)
 }
@@ -112,22 +102,13 @@ func (e *Exchange) GetCrossOrIsolatedMarginCapitalFlow(ctx context.Context, req 
 	if !req.Asset.IsEmpty() {
 		params.Set("asset", req.Asset.Upper().String())
 	}
-	if !req.Symbol.IsEmpty() {
-		symbolValue, err := e.FormatSymbol(req.Symbol, asset.Margin)
-		if err != nil {
-			return nil, err
-		}
-		params.Set("symbol", symbolValue)
+	if err := e.setOptionalSymbolParam(params, req.Symbol, asset.Margin); err != nil {
+		return nil, err
 	}
 	if req.Type != "" {
 		params.Set("type", string(req.Type))
 	}
-	if !req.StartTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(req.StartTime.UnixMilli(), 10))
-	}
-	if !req.EndTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(req.EndTime.UnixMilli(), 10))
-	}
+	setTimeBounds(params, req.StartTime, req.EndTime)
 	if req.FromID != 0 {
 		params.Set("fromId", strconv.FormatUint(req.FromID, 10))
 	}
@@ -174,14 +155,12 @@ func (e *Exchange) GetIsolatedMarginFeeData(ctx context.Context, vipLevel *uint6
 	if vipLevel != nil {
 		params.Set("vipLevel", strconv.FormatUint(*vipLevel, 10))
 	}
+	if err := e.setOptionalSymbolParam(params, symbol, asset.Margin); err != nil {
+		return nil, err
+	}
 	// Binance weighs a request for every symbol at 10 and one for a single symbol at 1
 	rateLimit := allIsolatedMarginFeeDataRate
 	if !symbol.IsEmpty() {
-		symbolValue, err := e.FormatSymbol(symbol, asset.Margin)
-		if err != nil {
-			return nil, err
-		}
-		params.Set("symbol", symbolValue)
 		rateLimit = sapiDefaultRate
 	}
 	var resp []IsolatedMarginFeeResponse
@@ -221,19 +200,10 @@ func (e *Exchange) GetUserMarginInterestHistory(ctx context.Context, req *UserMa
 	if !req.Asset.IsEmpty() {
 		params.Set("asset", req.Asset.Upper().String())
 	}
-	if !req.IsolatedSymbol.IsEmpty() {
-		symbolValue, err := e.FormatSymbol(req.IsolatedSymbol, asset.Margin)
-		if err != nil {
-			return nil, err
-		}
-		params.Set("isolatedSymbol", symbolValue)
+	if err := e.setPairParam(params, "isolatedSymbol", req.IsolatedSymbol, asset.Margin); err != nil {
+		return nil, err
 	}
-	if !req.StartTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(req.StartTime.UnixMilli(), 10))
-	}
-	if !req.EndTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(req.EndTime.UnixMilli(), 10))
-	}
+	setTimeBounds(params, req.StartTime, req.EndTime)
 	if req.Current != 0 {
 		params.Set("current", strconv.FormatUint(req.Current, 10))
 	}
@@ -261,22 +231,13 @@ func (e *Exchange) GetBorrowOrRepayRecordsInMarginAccount(ctx context.Context, r
 	if !req.Asset.IsEmpty() {
 		params.Set("asset", req.Asset.Upper().String())
 	}
-	if !req.IsolatedSymbol.IsEmpty() {
-		symbolValue, err := e.FormatSymbol(req.IsolatedSymbol, asset.Margin)
-		if err != nil {
-			return nil, err
-		}
-		params.Set("isolatedSymbol", symbolValue)
+	if err := e.setPairParam(params, "isolatedSymbol", req.IsolatedSymbol, asset.Margin); err != nil {
+		return nil, err
 	}
 	if req.TransactionID != 0 {
 		params.Set("txId", strconv.FormatUint(req.TransactionID, 10))
 	}
-	if !req.StartTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(req.StartTime.UnixMilli(), 10))
-	}
-	if !req.EndTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(req.EndTime.UnixMilli(), 10))
-	}
+	setTimeBounds(params, req.StartTime, req.EndTime)
 	if req.Current != 0 {
 		params.Set("current", strconv.FormatUint(req.Current, 10))
 	}
@@ -297,8 +258,12 @@ func (e *Exchange) MarginAccountBorrowRepay(ctx context.Context, req *MarginAcco
 	if req.Asset.IsEmpty() {
 		return nil, currency.ErrCurrencyCodeEmpty
 	}
-	if req.IsIsolated && req.Symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
+	params := url.Values{}
+	// Binance documents symbol for isolated margin only
+	if req.IsIsolated {
+		if err := e.setRequiredSymbolParam(params, req.Symbol, asset.Margin); err != nil {
+			return nil, err
+		}
 	}
 	if req.Amount <= 0 {
 		return nil, limits.ErrAmountBelowMin
@@ -306,17 +271,8 @@ func (e *Exchange) MarginAccountBorrowRepay(ctx context.Context, req *MarginAcco
 	if req.Type == "" {
 		return nil, errLendingTypeRequired
 	}
-	params := url.Values{}
 	params.Set("asset", req.Asset.Upper().String())
 	params.Set("isIsolated", strings.ToUpper(strconv.FormatBool(req.IsIsolated)))
-	// Binance documents symbol for isolated margin only
-	if req.IsIsolated {
-		symbolValue, err := e.FormatSymbol(req.Symbol, asset.Margin)
-		if err != nil {
-			return nil, err
-		}
-		params.Set("symbol", symbolValue)
-	}
 	params.Set("amount", strconv.FormatFloat(req.Amount, 'f', -1, 64))
 	params.Set("type", string(req.Type))
 	var resp *MarginAccountBorrowRepayResponse
@@ -340,12 +296,7 @@ func (e *Exchange) GetMarginInterestRateHistory(ctx context.Context, req *Margin
 	if req.VIPLevel != nil {
 		params.Set("vipLevel", strconv.FormatUint(*req.VIPLevel, 10))
 	}
-	if !req.StartTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(req.StartTime.UnixMilli(), 10))
-	}
-	if !req.EndTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(req.EndTime.UnixMilli(), 10))
-	}
+	setTimeBounds(params, req.StartTime, req.EndTime)
 	var resp []MarginInterestRateResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpotSupplementary, http.MethodGet, "/sapi/v1/margin/interestRateHistory", params, sapiDefaultRate, &resp)
 }
@@ -358,12 +309,8 @@ func (e *Exchange) GetMaxBorrow(ctx context.Context, assetName currency.Code, is
 	}
 	params := url.Values{}
 	params.Set("asset", assetName.Upper().String())
-	if !isolatedSymbol.IsEmpty() {
-		symbolValue, err := e.FormatSymbol(isolatedSymbol, asset.Margin)
-		if err != nil {
-			return nil, err
-		}
-		params.Set("isolatedSymbol", symbolValue)
+	if err := e.setPairParam(params, "isolatedSymbol", isolatedSymbol, asset.Margin); err != nil {
+		return nil, err
 	}
 	var resp *MarginMaxBorrowableResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpotSupplementary, http.MethodGet, "/sapi/v1/margin/maxBorrowable", params, marginMaxBorrowRate, &resp)
@@ -378,12 +325,8 @@ func (e *Exchange) GetCrossMarginCollateralRatio(ctx context.Context) ([]CrossMa
 // GetAllCrossMarginPairs returns every cross margin pair, or one when symbol is set
 func (e *Exchange) GetAllCrossMarginPairs(ctx context.Context, symbol currency.Pair) ([]CrossMarginPairResponse, error) {
 	params := url.Values{}
-	if !symbol.IsEmpty() {
-		symbolValue, err := e.FormatSymbol(symbol, asset.Margin)
-		if err != nil {
-			return nil, err
-		}
-		params.Set("symbol", symbolValue)
+	if err := e.setOptionalSymbolParam(params, symbol, asset.Margin); err != nil {
+		return nil, err
 	}
 	var resp []CrossMarginPairResponse
 	return resp, e.SendAPIKeyHTTPRequest(ctx, exchange.RestSpotSupplementary, http.MethodGet, common.EncodeURLValues("/sapi/v1/margin/allPairs", params), sapiDefaultRate, &resp)
@@ -392,12 +335,8 @@ func (e *Exchange) GetAllCrossMarginPairs(ctx context.Context, symbol currency.P
 // GetAllIsolatedMarginSymbols returns every isolated margin symbol, or one when symbol is set
 func (e *Exchange) GetAllIsolatedMarginSymbols(ctx context.Context, symbol currency.Pair) ([]IsolatedMarginSymbolResponse, error) {
 	params := url.Values{}
-	if !symbol.IsEmpty() {
-		symbolValue, err := e.FormatSymbol(symbol, asset.Margin)
-		if err != nil {
-			return nil, err
-		}
-		params.Set("symbol", symbolValue)
+	if err := e.setOptionalSymbolParam(params, symbol, asset.Margin); err != nil {
+		return nil, err
 	}
 	var resp []IsolatedMarginSymbolResponse
 	return resp, e.SendAPIKeyHTTPRequest(ctx, exchange.RestSpotSupplementary, http.MethodGet, common.EncodeURLValues("/sapi/v1/margin/isolated/allPairs", params), allIsolatedMarginSymbolsRate, &resp)
@@ -422,15 +361,10 @@ func (e *Exchange) GetTokensOrSymbolsDelistSchedule(ctx context.Context) ([]Marg
 // GetIsolatedMarginTierData returns the isolated margin tier data of a symbol, for one tier or for every tier when
 // tier is 0
 func (e *Exchange) GetIsolatedMarginTierData(ctx context.Context, symbol currency.Pair, tier uint64) ([]IsolatedMarginTierResponse, error) {
-	if symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
-	}
-	symbolValue, err := e.FormatSymbol(symbol, asset.Margin)
-	if err != nil {
+	params := url.Values{}
+	if err := e.setRequiredSymbolParam(params, symbol, asset.Margin); err != nil {
 		return nil, err
 	}
-	params := url.Values{}
-	params.Set("symbol", symbolValue)
 	if tier != 0 {
 		params.Set("tier", strconv.FormatUint(tier, 10))
 	}
@@ -451,15 +385,10 @@ func (e *Exchange) GetMarginAvailableInventory(ctx context.Context, marginType M
 
 // GetMarginPriceIndex returns the margin price index of a symbol
 func (e *Exchange) GetMarginPriceIndex(ctx context.Context, symbol currency.Pair) (*MarginPriceIndexResponse, error) {
-	if symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
-	}
-	symbolValue, err := e.FormatSymbol(symbol, asset.Margin)
-	if err != nil {
+	params := url.Values{}
+	if err := e.setRequiredSymbolParam(params, symbol, asset.Margin); err != nil {
 		return nil, err
 	}
-	params := url.Values{}
-	params.Set("symbol", symbolValue)
 	var resp *MarginPriceIndexResponse
 	return resp, e.SendAPIKeyHTTPRequest(ctx, exchange.RestSpotSupplementary, http.MethodGet, common.EncodeURLValues("/sapi/v1/margin/priceIndex", params), getPriceMarginIndexRate, &resp)
 }
@@ -493,18 +422,9 @@ func (e *Exchange) GetForceLiquidationRecord(ctx context.Context, req *ForceLiqu
 		return nil, err
 	}
 	params := url.Values{}
-	if !req.StartTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(req.StartTime.UnixMilli(), 10))
-	}
-	if !req.EndTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(req.EndTime.UnixMilli(), 10))
-	}
-	if !req.IsolatedSymbol.IsEmpty() {
-		symbolValue, err := e.FormatSymbol(req.IsolatedSymbol, asset.Margin)
-		if err != nil {
-			return nil, err
-		}
-		params.Set("isolatedSymbol", symbolValue)
+	setTimeBounds(params, req.StartTime, req.EndTime)
+	if err := e.setPairParam(params, "isolatedSymbol", req.IsolatedSymbol, asset.Margin); err != nil {
+		return nil, err
 	}
 	if req.Current != 0 {
 		params.Set("current", strconv.FormatUint(req.Current, 10))
@@ -557,12 +477,7 @@ func (e *Exchange) GetSmallLiabilityExchangeHistory(ctx context.Context, req *Sm
 	params := url.Values{}
 	params.Set("current", strconv.FormatUint(req.Current, 10))
 	params.Set("size", strconv.FormatUint(req.Size, 10))
-	if !req.StartTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(req.StartTime.UnixMilli(), 10))
-	}
-	if !req.EndTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(req.EndTime.UnixMilli(), 10))
-	}
+	setTimeBounds(params, req.StartTime, req.EndTime)
 	var resp *SmallLiabilityExchangeHistoryResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpotSupplementary, http.MethodGet, "/sapi/v1/margin/exchange-small-liability-history", params, smallLiabilityExchangeHistoryRate, &resp)
 }
@@ -574,12 +489,8 @@ func (e *Exchange) GetMarginAccountsOpenOrders(ctx context.Context, symbol curre
 		return nil, currency.ErrCurrencyPairEmpty
 	}
 	params := url.Values{}
-	if !symbol.IsEmpty() {
-		symbolValue, err := e.FormatSymbol(symbol, asset.Margin)
-		if err != nil {
-			return nil, err
-		}
-		params.Set("symbol", symbolValue)
+	if err := e.setOptionalSymbolParam(params, symbol, asset.Margin); err != nil {
+		return nil, err
 	}
 	if isIsolated {
 		params.Set("isIsolated", "TRUE")
@@ -591,15 +502,10 @@ func (e *Exchange) GetMarginAccountsOpenOrders(ctx context.Context, symbol curre
 // CancelAllOpenMarginAccountOrdersOnSymbol cancels every open order on a symbol in the margin account, order lists
 // such as OCO included
 func (e *Exchange) CancelAllOpenMarginAccountOrdersOnSymbol(ctx context.Context, symbol currency.Pair, isIsolated bool) ([]MarginCancelledOrderResponse, error) {
-	if symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
-	}
-	symbolValue, err := e.FormatSymbol(symbol, asset.Margin)
-	if err != nil {
+	params := url.Values{}
+	if err := e.setRequiredSymbolParam(params, symbol, asset.Margin); err != nil {
 		return nil, err
 	}
-	params := url.Values{}
-	params.Set("symbol", symbolValue)
 	if isIsolated {
 		params.Set("isIsolated", "TRUE")
 	}
@@ -617,12 +523,8 @@ func (e *Exchange) GetMarginAccountOneCancelsTheOtherOrder(ctx context.Context, 
 	if isIsolated {
 		params.Set("isIsolated", "TRUE")
 	}
-	if !symbol.IsEmpty() {
-		symbolValue, err := e.FormatSymbol(symbol, asset.Margin)
-		if err != nil {
-			return nil, err
-		}
-		params.Set("symbol", symbolValue)
+	if err := e.setOptionalSymbolParam(params, symbol, asset.Margin); err != nil {
+		return nil, err
 	}
 	if orderListID != 0 {
 		params.Set("orderListId", strconv.FormatUint(orderListID, 10))
@@ -640,18 +542,13 @@ func (e *Exchange) CancelMarginAccountOneCancelsTheOtherOrder(ctx context.Contex
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
 	}
-	if req.Symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
+	params := url.Values{}
+	if err := e.setRequiredSymbolParam(params, req.Symbol, asset.Margin); err != nil {
+		return nil, err
 	}
 	if req.OrderListID == 0 && req.ListClientOrderID == "" {
 		return nil, order.ErrOrderIDNotSet
 	}
-	symbolValue, err := e.FormatSymbol(req.Symbol, asset.Margin)
-	if err != nil {
-		return nil, err
-	}
-	params := url.Values{}
-	params.Set("symbol", symbolValue)
 	if req.IsIsolated {
 		params.Set("isIsolated", "TRUE")
 	}
@@ -670,18 +567,13 @@ func (e *Exchange) CancelMarginAccountOneCancelsTheOtherOrder(ctx context.Contex
 
 // GetMarginAccountsOrder returns one of the margin account's orders by orderID or originalClientOrderID
 func (e *Exchange) GetMarginAccountsOrder(ctx context.Context, symbol currency.Pair, isIsolated bool, orderID uint64, originalClientOrderID string) (*MarginTradeOrderResponse, error) {
-	if symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
+	params := url.Values{}
+	if err := e.setRequiredSymbolParam(params, symbol, asset.Margin); err != nil {
+		return nil, err
 	}
 	if orderID == 0 && originalClientOrderID == "" {
 		return nil, order.ErrOrderIDNotSet
 	}
-	symbolValue, err := e.FormatSymbol(symbol, asset.Margin)
-	if err != nil {
-		return nil, err
-	}
-	params := url.Values{}
-	params.Set("symbol", symbolValue)
 	if isIsolated {
 		params.Set("isIsolated", "TRUE")
 	}
@@ -703,8 +595,9 @@ func (e *Exchange) PostMarginAccountOrder(ctx context.Context, req *MarginAccoun
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
 	}
-	if req.Symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
+	params := url.Values{}
+	if err := e.setRequiredSymbolParam(params, req.Symbol, asset.Margin); err != nil {
+		return nil, err
 	}
 	if req.Side == "" {
 		return nil, order.ErrSideIsInvalid
@@ -712,12 +605,6 @@ func (e *Exchange) PostMarginAccountOrder(ctx context.Context, req *MarginAccoun
 	if req.OrderType == "" {
 		return nil, order.ErrTypeIsInvalid
 	}
-	symbolValue, err := e.FormatSymbol(req.Symbol, asset.Margin)
-	if err != nil {
-		return nil, err
-	}
-	params := url.Values{}
-	params.Set("symbol", symbolValue)
 	if req.IsIsolated {
 		params.Set("isIsolated", "TRUE")
 	}
@@ -768,18 +655,13 @@ func (e *Exchange) CancelMarginAccountOrder(ctx context.Context, req *MarginOrde
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
 	}
-	if req.Symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
+	params := url.Values{}
+	if err := e.setRequiredSymbolParam(params, req.Symbol, asset.Margin); err != nil {
+		return nil, err
 	}
 	if req.OrderID == 0 && req.OriginalClientOrderID == "" {
 		return nil, order.ErrOrderIDNotSet
 	}
-	symbolValue, err := e.FormatSymbol(req.Symbol, asset.Margin)
-	if err != nil {
-		return nil, err
-	}
-	params := url.Values{}
-	params.Set("symbol", symbolValue)
 	if req.IsIsolated {
 		params.Set("isIsolated", "TRUE")
 	}
@@ -805,8 +687,9 @@ func (e *Exchange) NewMarginAccountOneCancelsTheOtherOrder(ctx context.Context, 
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
 	}
-	if req.Symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
+	params := url.Values{}
+	if err := e.setRequiredSymbolParam(params, req.Symbol, asset.Margin); err != nil {
+		return nil, err
 	}
 	if req.Side == "" {
 		return nil, order.ErrSideIsInvalid
@@ -823,12 +706,6 @@ func (e *Exchange) NewMarginAccountOneCancelsTheOtherOrder(ctx context.Context, 
 	if req.StopLimitPrice != 0 && req.StopLimitTimeInForce == "" {
 		return nil, fmt.Errorf("%w: stop limit time in force is required with a stop limit price", order.ErrInvalidTimeInForce)
 	}
-	symbolValue, err := e.FormatSymbol(req.Symbol, asset.Margin)
-	if err != nil {
-		return nil, err
-	}
-	params := url.Values{}
-	params.Set("symbol", symbolValue)
 	if req.IsIsolated {
 		params.Set("isIsolated", "TRUE")
 	}
@@ -884,12 +761,8 @@ func (e *Exchange) MarginManualLiquidation(ctx context.Context, marginType Margi
 	}
 	params := url.Values{}
 	params.Set("type", string(marginType))
-	if !symbol.IsEmpty() {
-		symbolValue, err := e.FormatSymbol(symbol, asset.Margin)
-		if err != nil {
-			return nil, err
-		}
-		params.Set("symbol", symbolValue)
+	if err := e.setOptionalSymbolParam(params, symbol, asset.Margin); err != nil {
+		return nil, err
 	}
 	var resp *MarginManualLiquidationResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpotSupplementary, http.MethodPost, "/sapi/v1/margin/manual-liquidation", params, marginManualLiquidationRate, &resp)
@@ -902,12 +775,8 @@ func (e *Exchange) GetCurrentMarginOrderCountUsage(ctx context.Context, symbol c
 	if isIsolated {
 		params.Set("isIsolated", "TRUE")
 	}
-	if !symbol.IsEmpty() {
-		symbolValue, err := e.FormatSymbol(symbol, asset.Margin)
-		if err != nil {
-			return nil, err
-		}
-		params.Set("symbol", symbolValue)
+	if err := e.setOptionalSymbolParam(params, symbol, asset.Margin); err != nil {
+		return nil, err
 	}
 	var resp []MarginOrderCountUsageResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpotSupplementary, http.MethodGet, "/sapi/v1/margin/rateLimit/order", params, marginCurrentOrderCountUsageRate, &resp)
@@ -925,22 +794,13 @@ func (e *Exchange) GetMarginAccountAllOneCancelsTheOtherOrders(ctx context.Conte
 	if req.IsIsolated {
 		params.Set("isIsolated", "TRUE")
 	}
-	if !req.Symbol.IsEmpty() {
-		symbolValue, err := e.FormatSymbol(req.Symbol, asset.Margin)
-		if err != nil {
-			return nil, err
-		}
-		params.Set("symbol", symbolValue)
+	if err := e.setOptionalSymbolParam(params, req.Symbol, asset.Margin); err != nil {
+		return nil, err
 	}
 	if req.FromID != 0 {
 		params.Set("fromId", strconv.FormatUint(req.FromID, 10))
 	}
-	if !req.StartTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(req.StartTime.UnixMilli(), 10))
-	}
-	if !req.EndTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(req.EndTime.UnixMilli(), 10))
-	}
+	setTimeBounds(params, req.StartTime, req.EndTime)
 	if req.Limit != 0 {
 		params.Set("limit", strconv.FormatUint(req.Limit, 10))
 	}
@@ -954,30 +814,20 @@ func (e *Exchange) GetMarginAccountAllOrders(ctx context.Context, req *MarginAcc
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
 	}
-	if req.Symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
+	params := url.Values{}
+	if err := e.setRequiredSymbolParam(params, req.Symbol, asset.Margin); err != nil {
+		return nil, err
 	}
 	if err := common.StartEndTimeCheckSkipZero(req.StartTime, req.EndTime); err != nil {
 		return nil, err
 	}
-	symbolValue, err := e.FormatSymbol(req.Symbol, asset.Margin)
-	if err != nil {
-		return nil, err
-	}
-	params := url.Values{}
-	params.Set("symbol", symbolValue)
 	if req.IsIsolated {
 		params.Set("isIsolated", "TRUE")
 	}
 	if req.OrderID != 0 {
 		params.Set("orderId", strconv.FormatUint(req.OrderID, 10))
 	}
-	if !req.StartTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(req.StartTime.UnixMilli(), 10))
-	}
-	if !req.EndTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(req.EndTime.UnixMilli(), 10))
-	}
+	setTimeBounds(params, req.StartTime, req.EndTime)
 	if req.Limit != 0 {
 		params.Set("limit", strconv.FormatUint(req.Limit, 10))
 	}
@@ -991,12 +841,8 @@ func (e *Exchange) GetMarginAccountsOpenOneCancelsTheOtherOrder(ctx context.Cont
 	if isIsolated {
 		params.Set("isIsolated", "TRUE")
 	}
-	if !symbol.IsEmpty() {
-		symbolValue, err := e.FormatSymbol(symbol, asset.Margin)
-		if err != nil {
-			return nil, err
-		}
-		params.Set("symbol", symbolValue)
+	if err := e.setOptionalSymbolParam(params, symbol, asset.Margin); err != nil {
+		return nil, err
 	}
 	var resp []MarginOrderListResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpotSupplementary, http.MethodGet, "/sapi/v1/margin/openOrderList", params, marginAccountOpenOneCancelsTheOtherOrdersRate, &resp)
@@ -1008,30 +854,20 @@ func (e *Exchange) GetMarginAccountTradeList(ctx context.Context, req *MarginAcc
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
 	}
-	if req.Symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
+	params := url.Values{}
+	if err := e.setRequiredSymbolParam(params, req.Symbol, asset.Margin); err != nil {
+		return nil, err
 	}
 	if err := common.StartEndTimeCheckSkipZero(req.StartTime, req.EndTime); err != nil {
 		return nil, err
 	}
-	symbolValue, err := e.FormatSymbol(req.Symbol, asset.Margin)
-	if err != nil {
-		return nil, err
-	}
-	params := url.Values{}
-	params.Set("symbol", symbolValue)
 	if req.IsIsolated {
 		params.Set("isIsolated", "TRUE")
 	}
 	if req.OrderID != 0 {
 		params.Set("orderId", strconv.FormatUint(req.OrderID, 10))
 	}
-	if !req.StartTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(req.StartTime.UnixMilli(), 10))
-	}
-	if !req.EndTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(req.EndTime.UnixMilli(), 10))
-	}
+	setTimeBounds(params, req.StartTime, req.EndTime)
 	if req.FromID != 0 {
 		params.Set("fromId", strconv.FormatUint(req.FromID, 10))
 	}
@@ -1058,24 +894,15 @@ func (e *Exchange) GetCrossMarginTransferHistory(ctx context.Context, req *Cross
 	if req.Type != "" {
 		params.Set("type", string(req.Type))
 	}
-	if !req.StartTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(req.StartTime.UnixMilli(), 10))
-	}
-	if !req.EndTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(req.EndTime.UnixMilli(), 10))
-	}
+	setTimeBounds(params, req.StartTime, req.EndTime)
 	if req.Current != 0 {
 		params.Set("current", strconv.FormatUint(req.Current, 10))
 	}
 	if req.Size != 0 {
 		params.Set("size", strconv.FormatUint(req.Size, 10))
 	}
-	if !req.IsolatedSymbol.IsEmpty() {
-		symbolValue, err := e.FormatSymbol(req.IsolatedSymbol, asset.Margin)
-		if err != nil {
-			return nil, err
-		}
-		params.Set("isolatedSymbol", symbolValue)
+	if err := e.setPairParam(params, "isolatedSymbol", req.IsolatedSymbol, asset.Margin); err != nil {
+		return nil, err
 	}
 	var resp *CrossMarginTransferHistoryResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpotSupplementary, http.MethodGet, "/sapi/v1/margin/transfer", params, sapiDefaultRate, &resp)
@@ -1089,12 +916,8 @@ func (e *Exchange) GetMaxTransferOutAmount(ctx context.Context, assetName curren
 	}
 	params := url.Values{}
 	params.Set("asset", assetName.Upper().String())
-	if !isolatedSymbol.IsEmpty() {
-		symbolValue, err := e.FormatSymbol(isolatedSymbol, asset.Margin)
-		if err != nil {
-			return nil, err
-		}
-		params.Set("isolatedSymbol", symbolValue)
+	if err := e.setPairParam(params, "isolatedSymbol", isolatedSymbol, asset.Margin); err != nil {
+		return nil, err
 	}
 	var resp *MaxTransferOutAmountResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpotSupplementary, http.MethodGet, "/sapi/v1/margin/maxTransferable", params, maxTransferOutRate, &resp)

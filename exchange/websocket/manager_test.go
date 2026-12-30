@@ -6272,7 +6272,11 @@ func TestCreateConnectAndSubscribe(t *testing.T) {
 				assert.ElementsMatch(t, others, other.subscriptions.List(), "the other connection should still list its own")
 				if tc.during == "subscription" {
 					assert.Equal(t, before, states(slices.Concat(left, others)), "the setup's other subscriptions should stay as they were")
-					assert.Equal(t, tc.again && !tc.taken, errors.Is(err, subscription.ErrInStateAlready), "one that was unsubscribed already should be reported")
+					if tc.again && !tc.taken {
+						assert.ErrorIs(t, err, subscription.ErrInStateAlready, "one that was unsubscribed already should be reported")
+					} else {
+						assert.NotErrorIs(t, err, subscription.ErrInStateAlready, "one still subscribed should not be reported as unsubscribed already")
+					}
 					for _, s := range released {
 						assert.Equalf(t, subscription.UnsubscribedState, s.State(), "the connection closed should not stay subscribed to %s", s.Channel)
 					}

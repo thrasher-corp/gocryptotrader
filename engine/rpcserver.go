@@ -1009,6 +1009,11 @@ func (s *RPCServer) GetManagedOrders(_ context.Context, r *gctrpc.GetOrdersReque
 			}
 			trades[i] = t
 		}
+		openVolume := resp[x].Amount - resp[x].ExecutedAmount
+		if resp[x].Amount == 0 {
+			// A stop that closes a whole position executes without an amount of its own
+			openVolume = resp[x].RemainingAmount
+		}
 		o := &gctrpc.OrderDetails{
 			Exchange:      r.Exchange,
 			Id:            resp[x].OrderID,
@@ -1021,7 +1026,7 @@ func (s *RPCServer) GetManagedOrders(_ context.Context, r *gctrpc.GetOrdersReque
 			Status:        resp[x].Status.String(),
 			Price:         resp[x].Price,
 			Amount:        resp[x].Amount,
-			OpenVolume:    resp[x].Amount - resp[x].ExecutedAmount,
+			OpenVolume:    openVolume,
 			Fee:           resp[x].Fee,
 			FeeCurrency:   resp[x].FeeAsset.String(),
 			Cost:          resp[x].Cost,

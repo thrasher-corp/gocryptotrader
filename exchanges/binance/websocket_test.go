@@ -19,6 +19,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/buger/jsonparser"
@@ -2683,6 +2684,20 @@ func TestSetup(t *testing.T) {
 	})
 	t.Parallel()
 
+	t.Run("loads a streamed spot order book from its snapshot", func(t *testing.T) {
+		t.Parallel()
+		// A fake clock takes no time over the wait before the snapshot's request
+		synctest.Test(t, func(t *testing.T) {
+			ex, sent := newExactRequestsExchange(t, exactRequest{"GET sapi.test/api/v3/depth?limit=1000&symbol=BTCUSDT", `{"lastUpdateId":100,"bids":[["2","1"]],"asks":[["3","1"]]}`})
+			require.NoError(t, ex.processDepthUpdate(t.Context(), []byte(`{"E":1764547200000,"s":"BTCUSDT","U":101,"u":101,"b":[["1","1"]]}`)), "processDepthUpdate must not error")
+			time.Sleep(orderbookmanager.DefaultWSOrderbookUpdateTimeDelay)
+			synctest.Wait()
+			require.Equal(t, 1, sent(), "the snapshot must be requested once")
+			last, err := ex.Websocket.Orderbook.LastUpdateID(currency.NewBTCUSDT(), asset.Spot)
+			require.NoError(t, err, "the order book must be loaded")
+			assert.Equal(t, int64(101), last, "the order book should hold the update that follows its snapshot")
+		})
+	})
 	t.Run("sets up the stream connections", func(t *testing.T) {
 		t.Parallel()
 		setup := func(t *testing.T, configure func(*testing.T, *config.Exchange)) *Exchange {
@@ -2720,6 +2735,10 @@ func TestSetup(t *testing.T) {
 			{"margin enabled without spot", func(t *testing.T, c *config.Exchange) {
 				t.Helper()
 				require.NoError(t, c.CurrencyPairs.SetAssetEnabled(asset.Spot, false), "SetAssetEnabled must not error")
+			}, true},
+			{"spot enabled without margin", func(t *testing.T, c *config.Exchange) {
+				t.Helper()
+				require.NoError(t, c.CurrencyPairs.SetAssetEnabled(asset.Margin, false), "SetAssetEnabled must not error")
 			}, true},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -2947,6 +2966,7 @@ func TestSetup(t *testing.T) {
 				require.ErrorIsf(t, err, tc.err, "Setup must return the expected error for %s", tc.name)
 				if tc.err != nil {
 					assert.ErrorContainsf(t, err, tc.endpoint.String(), "Setup should name the endpoint for %s", tc.name)
+					assert.NotContainsf(t, err.Error(), tc.configured, "Setup should leave the address out of its error for %s", tc.name)
 					return
 				}
 				conn, err := ex.Websocket.CreateTestConnection(tc.filter)
@@ -3491,67 +3511,96 @@ func TestSetup(t *testing.T) {
 		}
 		assert.Equal(t, exp, ex.Features.Subscriptions, "Setup should add the derivatives defaults, which a later enabled asset or websocket streams")
 	})
-	t.Run("streams the margin account over the margin private connection", func(t *testing.T) {
-		t.Parallel()
-		ex := newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
-			if !assert.Equal(t, "/sapi/v2/margin/listen-key", r.URL.Path, "only the margin listen key should be requested") {
-				return
+	for _, tc := range []struct {
+		name, filter, listenKeyPath, fixture, frame string
+		channel                                     *subscription.Subscription
+		pair                                        currency.Pair
+		asset                                       asset.Item
+	}{
+		{"USD-M order books", usdtmPublicFilter, "", "testdata/wsUFuturesPublic.jsonl", "btcusdt@depth5@100ms", &subscription.Subscription{Channel: subscription.OrderbookChannel, Levels: 5, Interval: kline.HundredMilliseconds}, testUSDTMarginedFuturesPair, asset.USDTMarginedFutures},
+		{"USD-M candles", usdtmMarketFilter, "", "testdata/wsUFuturesMarket.jsonl", "btcusdt@kline_1m", &subscription.Subscription{Channel: subscription.CandlesChannel, Interval: kline.OneMin}, testUSDTMarginedFuturesPair, asset.USDTMarginedFutures},
+		{"the USD-M account", usdtmPrivateFilter, "/fapi/v1/listenKey", "testdata/wsUFuturesUserData.jsonl", "ORDER_TRADE_UPDATE", nil, testUSDTMarginedFuturesPair, asset.USDTMarginedFutures},
+		{"COIN-M candles", coinmFilter, "", "testdata/wsCFutures.jsonl", "btcusd_perp@kline_1m", &subscription.Subscription{Channel: subscription.CandlesChannel, Interval: kline.OneMin}, testCoinMarginedFuturesPair, asset.CoinMarginedFutures},
+		{"the COIN-M account", coinmPrivateFilter, "/dapi/v1/listenKey", "testdata/wsCFuturesUserData.jsonl", "ORDER_TRADE_UPDATE", nil, testCoinMarginedFuturesPair, asset.CoinMarginedFutures},
+		{"options order books", optionsPublicFilter, "", "testdata/wsOptions.jsonl", "btc-261030-85000-c@depth10@100ms", &subscription.Subscription{Channel: subscription.OrderbookChannel, Levels: 10, Interval: kline.HundredMilliseconds}, testOptionsPair, asset.Options},
+		{"options candles", optionsMarketFilter, "", "testdata/wsOptions.jsonl", "btc-261030-85000-c@kline_1m", &subscription.Subscription{Channel: subscription.CandlesChannel, Interval: kline.OneMin}, testOptionsPair, asset.Options},
+		{"the options account", optionsPrivateFilter, "/eapi/v1/listenKey", "testdata/wsOptionsUserData.jsonl", "ORDER_TRADE_UPDATE", nil, testOptionsPair, asset.Options},
+		{"the margin account's orders", marginPrivateFilter, "/sapi/v2/margin/listen-key", "testdata/wsMarginUserData.jsonl", "executionReport", nil, currency.NewBTCUSDT(), asset.Margin},
+		{"the margin account's level", marginPrivateFilter, "/sapi/v2/margin/listen-key", "testdata/wsMarginUserData.jsonl", "marginLevelChange", nil, currency.NewBTCUSDT(), asset.Margin},
+	} {
+		t.Run("streams "+tc.name+" over the "+tc.filter+" connection", func(t *testing.T) {
+			t.Parallel()
+			frame := fixtureFrame(t, tc.fixture, tc.frame)
+			// An account's stream is its listen key
+			stream, err := jsonparser.GetString(frame, "stream")
+			require.NoError(t, err, "the frame must name its stream")
+			ex := newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, tc.listenKeyPath, r.URL.Path, "only the account's listen key should be requested")
+				_, err := fmt.Fprintf(w, `{"listenKey":%q}`, stream)
+				assert.NoError(t, err, "Fprintf should not error")
+			})
+			for _, a := range ex.GetAssetTypes(false) {
+				require.NoErrorf(t, ex.CurrencyPairs.SetAssetEnabled(a, a == tc.asset), "SetAssetEnabled must not error for %s", a)
 			}
-			_, err := fmt.Fprintf(w, `{"listenKey":%q}`, testMarginListenKey)
-			assert.NoError(t, err, "Write should not error")
-		})
-		for _, a := range ex.GetAssetTypes(false) {
-			require.NoErrorf(t, ex.CurrencyPairs.SetAssetEnabled(a, a == asset.Margin), "SetAssetEnabled must not error for %s", a)
-		}
-		ex.Features.Subscriptions = subscription.List{}
-		ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
-		marginLevel := fixtureFrame(t, "testdata/wsMarginUserData.jsonl", "marginLevelChange")
-		var mu sync.Mutex
-		var requests []DerivativesStreamRequest
-		s := httptest.NewTestServer(t, mockws.CurryWsMockUpgrader(t, func(_ testing.TB, msg []byte, w *gws.Conn) error {
-			var req DerivativesStreamRequest
-			if err := json.Unmarshal(msg, &req); err != nil {
-				return err
+			for _, enabled := range []bool{false, true} {
+				require.NoError(t, ex.CurrencyPairs.StorePairs(tc.asset, currency.Pairs{tc.pair}, enabled), "StorePairs must not error")
 			}
-			mu.Lock()
-			requests = append(requests, req)
-			mu.Unlock()
-			if err := w.WriteMessage(gws.TextMessage, fmt.Appendf(nil, `{"result":null,"id":%d}`, req.ID)); err != nil {
-				return err
+			ex.Features.Subscriptions = subscription.List{}
+			if tc.channel != nil {
+				tc.channel.Enabled, tc.channel.Asset = true, tc.asset
+				ex.Features.Subscriptions = subscription.List{tc.channel}
 			}
-			if req.Method != "SUBSCRIBE" {
-				return nil
-			}
-			return w.WriteMessage(gws.TextMessage, marginLevel)
-		}))
-		s.Start()
-		recorded := func() []DerivativesStreamRequest {
-			mu.Lock()
-			defer mu.Unlock()
-			return slices.Clone(requests)
-		}
-		require.NoError(t, ex.Websocket.SetAllConnectionURLs("ws"+strings.TrimPrefix(s.URL, "http")), "SetAllConnectionURLs must not error")
-		t.Cleanup(func() { disableWebsocket(t, ex) })
-		require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
-		_, err := ex.Websocket.GetConnection(marginPrivateFilter)
-		require.NoError(t, err, "the margin private connection must be connected")
-		got := recorded()
-		require.Len(t, got, 1, "the margin private connection must subscribe once")
-		assert.Equal(t, DerivativesStreamRequest{Method: "SUBSCRIBE", Params: []any{testMarginListenKey}, ID: got[0].ID}, got[0], "the margin private connection should subscribe the margin listen key")
-		var relayed []any
-		require.Eventually(t, func() bool {
-			relayed = append(relayed, relayedPayloads(ex)...)
-			return len(relayed) > 0
-		}, 30*time.Second, 10*time.Millisecond, "the margin level change must be relayed")
-		exp := &MarginLevelChange{EventType: "marginLevelChange", EventTime: fixtureTime(1789055758837), MarginLevel: 1.2, MarginLevelStatus: "MARGIN_CALL"}
-		assert.Equal(t, []any{exp}, relayed, "the margin private connection should hand its frames to the margin handler")
+			ex.Websocket.SetCanUseAuthenticatedEndpoints(tc.listenKeyPath != "")
+			recorder := new(streamRequestRecorder)
+			s := httptest.NewTestServer(t, mockws.CurryWsMockUpgrader(t, func(tb testing.TB, msg []byte, w *gws.Conn) error {
+				tb.Helper()
+				subscribing := bytes.Contains(msg, []byte(`"SUBSCRIBE"`))
+				if subscribing {
+					// The WebSocket API's own connection is only made once a stream is up
+					assert.Nil(tb, ex.wsAPI.get(), "the stream's connection should not be kept to send spot orders on")
+				}
+				if err := recorder.handle(tb, msg, w); err != nil || !subscribing {
+					return err
+				}
+				return w.WriteMessage(gws.TextMessage, frame)
+			}))
+			s.Start()
+			require.NoError(t, ex.Websocket.SetAllConnectionURLs("ws"+strings.TrimPrefix(s.URL, "http")), "SetAllConnectionURLs must not error")
+			t.Cleanup(func() { disableWebsocket(t, ex) })
+			require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
+			_, err = ex.Websocket.GetConnection(tc.filter)
+			require.NoError(t, err, "the connection must be connected")
 
-		require.NoError(t, ex.CurrencyPairs.SetAssetEnabled(asset.Margin, false), "SetAssetEnabled must not error")
-		require.NoError(t, ex.Websocket.FlushChannels(t.Context()), "FlushChannels must not error")
-		got = recorded()
-		require.Len(t, got, 2, "the flush must unsubscribe the margin stream")
-		assert.Equal(t, DerivativesStreamRequest{Method: "UNSUBSCRIBE", Params: []any{testMarginListenKey}, ID: got[1].ID}, got[1], "the flush should unsubscribe the margin listen key")
-	})
+			var got asset.Item
+			select {
+			case relayed := <-ex.Websocket.DataHandler.C:
+				switch d := relayed.Data.(type) {
+				case *order.Detail:
+					got = d.AssetType
+				case *orderbook.Depth:
+					got = d.Asset()
+				case kline.Item:
+					got = d.Asset
+				case *MarginLevelChange:
+					assert.Equal(t, "marginLevelChange", tc.frame, "only a margin level should be relayed as one")
+					got = asset.Margin
+				default:
+					require.Failf(t, "the frame must be relayed as an order, order book, candle or margin level", "got %T", d)
+				}
+			case <-time.After(30 * time.Second):
+				require.Fail(t, "the frame must be relayed")
+			}
+			assert.Equal(t, tc.asset, got, "the connection should relay its frames for its own asset")
+
+			require.NoError(t, ex.CurrencyPairs.SetAssetEnabled(tc.asset, false), "SetAssetEnabled must not error")
+			require.NoError(t, ex.Websocket.FlushChannels(t.Context()), "FlushChannels must not error")
+			sent := recorder.recorded()
+			require.Len(t, sent, 2, "the connection must subscribe once, and the flush must unsubscribe it")
+			for i, method := range []string{"SUBSCRIBE", "UNSUBSCRIBE"} {
+				assert.Equalf(t, DerivativesStreamRequest{Method: method, Params: []any{stream}, ID: sent[i].ID}, sent[i], "request %d should name the stream", i+1)
+			}
+		})
+	}
 }
 
 // mockStreamHost is a stream host that refuses connections while it is down. It sends tickers to those subscribed to them

@@ -191,8 +191,7 @@ func (e *Exchange) GetUserDelegationHistory(ctx context.Context, req *UserDelega
 	}
 	params := url.Values{}
 	params.Set("email", req.Email)
-	params.Set("startTime", strconv.FormatInt(req.StartTime.UnixMilli(), 10))
-	params.Set("endTime", strconv.FormatInt(req.EndTime.UnixMilli(), 10))
+	setTimeBounds(params, req.StartTime, req.EndTime)
 	if req.Type != "" {
 		params.Set("type", string(req.Type))
 	}
@@ -264,21 +263,10 @@ func (e *Exchange) UserUniversalTransfer(ctx context.Context, req *UserUniversal
 
 // setIsolatedSymbols adds the isolated margin symbols of a universal transfer to params
 func (e *Exchange) setIsolatedSymbols(params url.Values, fromSymbol, toSymbol currency.Pair) error {
-	if !fromSymbol.IsEmpty() {
-		symbol, err := e.FormatSymbol(fromSymbol, asset.Margin)
-		if err != nil {
-			return err
-		}
-		params.Set("fromSymbol", symbol)
+	if err := e.setPairParam(params, "fromSymbol", fromSymbol, asset.Margin); err != nil {
+		return err
 	}
-	if !toSymbol.IsEmpty() {
-		symbol, err := e.FormatSymbol(toSymbol, asset.Margin)
-		if err != nil {
-			return err
-		}
-		params.Set("toSymbol", symbol)
-	}
-	return nil
+	return e.setPairParam(params, "toSymbol", toSymbol, asset.Margin)
 }
 
 // GetUserWalletBalance returns the User Wallet Balance of each wallet, valued in quoteAsset (BTC when unset), with each
@@ -315,12 +303,8 @@ func (e *Exchange) ToggleBNBBurn(ctx context.Context, spotBNBBurn, interestBNBBu
 // GetTradeFees returns the Trade Fee of every spot symbol, or of symbol when it is set
 func (e *Exchange) GetTradeFees(ctx context.Context, symbol currency.Pair) ([]TradeFeeResponse, error) {
 	params := url.Values{}
-	if !symbol.IsEmpty() {
-		symbolValue, err := e.FormatSymbol(symbol, asset.Spot)
-		if err != nil {
-			return nil, err
-		}
-		params.Set("symbol", symbolValue)
+	if err := e.setOptionalSymbolParam(params, symbol, asset.Spot); err != nil {
+		return nil, err
 	}
 	var resp []TradeFeeResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpotSupplementary, http.MethodGet, "/sapi/v1/asset/tradeFee", params, sapiDefaultRate, &resp)
@@ -657,18 +641,13 @@ func (e *Exchange) GetFutureTickLevelOrderbookHistoricalDataDownloadLink(ctx con
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
 	}
-	if req.Symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
+	params := url.Values{}
+	if err := e.setRequiredSymbolParam(params, req.Symbol, asset.USDTMarginedFutures); err != nil {
+		return nil, err
 	}
 	if req.DataType == "" {
 		return nil, errHistoricalDataTypeRequired
 	}
-	symbol, err := e.FormatSymbol(req.Symbol, asset.USDTMarginedFutures)
-	if err != nil {
-		return nil, err
-	}
-	params := url.Values{}
-	params.Set("symbol", symbol)
 	params.Set("dataType", string(req.DataType))
 	if err := setTimeRangeParams(params, req.StartTime, req.EndTime); err != nil {
 		return nil, err

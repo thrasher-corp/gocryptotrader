@@ -69,8 +69,7 @@ func (e *Exchange) GetConvertTradeHistory(ctx context.Context, startTime, endTim
 		return nil, err
 	}
 	params := url.Values{}
-	params.Set("startTime", strconv.FormatInt(startTime.UnixMilli(), 10))
-	params.Set("endTime", strconv.FormatInt(endTime.UnixMilli(), 10))
+	setTimeBounds(params, startTime, endTime)
 	if limit > 0 {
 		params.Set("limit", strconv.FormatUint(limit, 10))
 	}

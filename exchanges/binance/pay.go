@@ -18,12 +18,7 @@ func (e *Exchange) GetPayTradeHistory(ctx context.Context, startTime, endTime ti
 		return nil, err
 	}
 	params := url.Values{}
-	if !startTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(startTime.UnixMilli(), 10))
-	}
-	if !endTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(endTime.UnixMilli(), 10))
-	}
+	setTimeBounds(params, startTime, endTime)
 	if limit > 0 {
 		params.Set("limit", strconv.FormatUint(limit, 10))
 	}

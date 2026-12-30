@@ -2475,7 +2475,7 @@ func TestUserDataStreamsOfConfiguredAccount(t *testing.T) {
 				ex.userDataRetry.keepalive = 10 * time.Millisecond
 				ex.SetCredentials(tc.configured)
 				err := ex.Websocket.Connect(clientContexts["another account's credentials"](t.Context()))
-				require.Equal(t, tc.refused, errors.Is(err, websocket.ErrSubscriptionFailure), "Connect must report a subscription failure exactly when the first request is refused")
+				assertErrorIsOnlyIf(t, tc.refused, err, websocket.ErrSubscriptionFailure, "Connect should report a subscription failure exactly when the first request is refused")
 				require.Eventually(t, func() bool { return v.streams.Load() == 1 && v.keepalives.Load() > 0 }, 30*time.Second, time.Millisecond, "the stream must be subscribed and kept alive")
 				require.NoError(t, shutdownWithin(ex), "Shutdown must not error")
 				assert.Equal(t, []string{tc.apiKey}, v.sentAPIKeys(), "every request should use the stream account's API key")
@@ -6491,6 +6491,15 @@ func TestProcessFuturesDepth(t *testing.T) {
 		LastPushed:   time.UnixMilli(1791283218113),
 	}
 	assert.Equal(t, exp, got, "partial depth should load the top levels as a snapshot")
+
+	t.Run("disabled pair", func(t *testing.T) {
+		t.Parallel()
+		ex := newDerivativesTestExchange(t)
+		data := strings.ReplaceAll(string(fixtureFrameData(t, "testdata/wsUFuturesPublic.jsonl", "btcusdt@depth5@100ms")), "BTCUSDT", "ETHUSDT")
+		require.NoError(t, ex.processFuturesDepth(t.Context(), "ethusdt@depth5@100ms", []byte(data), asset.USDTMarginedFutures), "processFuturesDepth must not error")
+		_, err := ex.Websocket.Orderbook.GetOrderbook(testUSDTMarginedFuturesDisabledPair, asset.USDTMarginedFutures)
+		assert.ErrorIs(t, err, orderbook.ErrDepthNotFound, "processFuturesDepth should store no book of a disabled pair")
+	})
 }
 
 func TestIsPartialDepthStream(t *testing.T) {

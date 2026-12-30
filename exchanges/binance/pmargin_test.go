@@ -24,117 +24,6 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
-func TestPortfolioMarginSymbolParam(t *testing.T) {
-	t.Parallel()
-	delivery := currency.NewPair(currency.NewCode("BTCUSDT"), currency.NewCode("261225"))
-	for _, tc := range []struct {
-		name string
-		pair currency.Pair
-		a    asset.Item
-		exp  url.Values
-	}{
-		{name: "no symbol", a: asset.USDTMarginedFutures, exp: url.Values{}},
-		{name: "USDⓈ-M perpetual", pair: currency.NewBTCUSDT(), a: asset.USDTMarginedFutures, exp: url.Values{"symbol": {"BTCUSDT"}}},
-		{name: "USDⓈ-M perpetual with an underscore", pair: currency.NewPairWithDelimiter("BTC", "USDT", currency.UnderscoreDelimiter), a: asset.USDTMarginedFutures, exp: url.Values{"symbol": {"BTCUSDT"}}},
-		{name: "USDⓈ-M delivery contract", pair: delivery, a: asset.USDTMarginedFutures, exp: url.Values{"symbol": {"BTCUSDT_261225"}}},
-		{name: "USDⓈ-M delivery contract with a dash", pair: currency.NewPairWithDelimiter("BTCUSDT", "261225", currency.DashDelimiter), a: asset.USDTMarginedFutures, exp: url.Values{"symbol": {"BTCUSDT_261225"}}},
-		{name: "COIN-M perpetual", pair: currency.NewPairWithDelimiter("BTCUSD", "PERP", currency.UnderscoreDelimiter), a: asset.CoinMarginedFutures, exp: url.Values{"symbol": {"BTCUSD_PERP"}}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			params := url.Values{}
-			require.NoError(t, e.portfolioMarginSymbolParam(params, tc.pair, tc.a), "portfolioMarginSymbolParam must not error")
-			assert.Equal(t, tc.exp, params, "portfolioMarginSymbolParam should set the symbol as Binance writes it")
-		})
-	}
-
-	// A USDⓈ-M perpetual's symbol is the same formatted as spot, so only a delivery contract shows a method passing the
-	// wrong asset
-	t.Run("USDⓈ-M methods send a delivery contract's symbol", func(t *testing.T) {
-		t.Parallel()
-		for _, tc := range []struct {
-			name  string
-			reply string
-			call  func(context.Context, *Exchange) (any, error)
-		}{
-			{"ChangePortfolioMarginUSDTMarginedInitialLeverage", `{}`, func(ctx context.Context, ex *Exchange) (any, error) {
-				return ex.ChangePortfolioMarginUSDTMarginedInitialLeverage(ctx, delivery, 2)
-			}},
-			{"GetPortfolioMarginUSDTMarginedIncomeHistory", `[]`, func(ctx context.Context, ex *Exchange) (any, error) {
-				return ex.GetPortfolioMarginUSDTMarginedIncomeHistory(ctx, &PortfolioMarginIncomeHistoryRequest{Symbol: delivery})
-			}},
-			{"GetPortfolioMarginUSDTMarginedUserCommissionRate", `{}`, func(ctx context.Context, ex *Exchange) (any, error) {
-				return ex.GetPortfolioMarginUSDTMarginedUserCommissionRate(ctx, delivery)
-			}},
-			{"GetPortfolioMarginUSDTMarginedTradingQuantitativeRulesIndicator", `{}`, func(ctx context.Context, ex *Exchange) (any, error) {
-				return ex.GetPortfolioMarginUSDTMarginedTradingQuantitativeRulesIndicator(ctx, delivery)
-			}},
-			{"GetPortfolioMarginUSDTMarginedPositionInformation", `[]`, func(ctx context.Context, ex *Exchange) (any, error) {
-				return ex.GetPortfolioMarginUSDTMarginedPositionInformation(ctx, delivery)
-			}},
-			{"GetPortfolioMarginUSDTMarginedNotionalAndLeverageBrackets", `[]`, func(ctx context.Context, ex *Exchange) (any, error) {
-				return ex.GetPortfolioMarginUSDTMarginedNotionalAndLeverageBrackets(ctx, delivery)
-			}},
-			{"CancelAllPortfolioMarginUSDTMarginedOrders", `{"code":200,"msg":"success"}`, func(ctx context.Context, ex *Exchange) (any, error) {
-				return ex.CancelAllPortfolioMarginUSDTMarginedOrders(ctx, delivery)
-			}},
-			{"GetPortfolioMarginUSDTMarginedOrder", `{}`, func(ctx context.Context, ex *Exchange) (any, error) {
-				return ex.GetPortfolioMarginUSDTMarginedOrder(ctx, delivery, 73, "")
-			}},
-			{"NewPortfolioMarginUSDTMarginedOrder", `{}`, func(ctx context.Context, ex *Exchange) (any, error) {
-				return ex.NewPortfolioMarginUSDTMarginedOrder(ctx, &PortfolioMarginUSDTMarginedOrderRequest{Symbol: delivery, Side: order.Buy, OrderType: "LIMIT", TimeInForce: "GTC", Price: 100, Quantity: 1})
-			}},
-			{"CancelPortfolioMarginUSDTMarginedOrder", `{}`, func(ctx context.Context, ex *Exchange) (any, error) {
-				return ex.CancelPortfolioMarginUSDTMarginedOrder(ctx, delivery, 73, "")
-			}},
-			{"GetAllPortfolioMarginUSDTMarginedOpenOrders", `[]`, func(ctx context.Context, ex *Exchange) (any, error) {
-				return ex.GetAllPortfolioMarginUSDTMarginedOpenOrders(ctx, delivery)
-			}},
-			{"GetAllPortfolioMarginUSDTMarginedOrders", `[]`, func(ctx context.Context, ex *Exchange) (any, error) {
-				return ex.GetAllPortfolioMarginUSDTMarginedOrders(ctx, &PortfolioMarginUSDTMarginedOrdersRequest{Symbol: delivery})
-			}},
-			{"GetPortfolioMarginUSDTMarginedOpenOrder", `{}`, func(ctx context.Context, ex *Exchange) (any, error) {
-				return ex.GetPortfolioMarginUSDTMarginedOpenOrder(ctx, delivery, 73, "")
-			}},
-			{"GetUsersPortfolioMarginUSDTMarginedForceOrders", `[]`, func(ctx context.Context, ex *Exchange) (any, error) {
-				return ex.GetUsersPortfolioMarginUSDTMarginedForceOrders(ctx, &PortfolioMarginForceOrdersRequest{Symbol: delivery})
-			}},
-			{"GetPortfolioMarginUSDTMarginedAccountTradeList", `[]`, func(ctx context.Context, ex *Exchange) (any, error) {
-				return ex.GetPortfolioMarginUSDTMarginedAccountTradeList(ctx, &PortfolioMarginUSDTMarginedAccountTradeListRequest{Symbol: delivery})
-			}},
-			{"GetPortfolioMarginUSDTMarginedPositionAutoDeleveragingQuantileEstimation", `[]`, func(ctx context.Context, ex *Exchange) (any, error) {
-				return ex.GetPortfolioMarginUSDTMarginedPositionAutoDeleveragingQuantileEstimation(ctx, delivery)
-			}},
-			{"NewPortfolioMarginUSDTMarginedAlgoOrder", `{}`, func(ctx context.Context, ex *Exchange) (any, error) {
-				return ex.NewPortfolioMarginUSDTMarginedAlgoOrder(ctx, &PortfolioMarginUSDTMarginedAlgoOrderRequest{Symbol: delivery, Side: order.Buy, AlgoType: "CONDITIONAL", OrderType: "STOP_MARKET", TriggerPrice: 100, Quantity: 1})
-			}},
-			{"CancelAllPortfolioMarginUSDTMarginedAlgoOpenOrders", `{"code":200,"msg":"success"}`, func(ctx context.Context, ex *Exchange) (any, error) {
-				return ex.CancelAllPortfolioMarginUSDTMarginedAlgoOpenOrders(ctx, delivery)
-			}},
-			{"GetPortfolioMarginUSDTMarginedOpenAlgoOrders", `[]`, func(ctx context.Context, ex *Exchange) (any, error) {
-				return ex.GetPortfolioMarginUSDTMarginedOpenAlgoOrders(ctx, delivery, "", 0)
-			}},
-			{"GetPortfolioMarginUSDTMarginedAlgoOrderHistory", `[]`, func(ctx context.Context, ex *Exchange) (any, error) {
-				return ex.GetPortfolioMarginUSDTMarginedAlgoOrderHistory(ctx, &PortfolioMarginAlgoOrderHistoryRequest{Symbol: delivery})
-			}},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				t.Parallel()
-				var requests atomic.Int32
-				ex := newPortfolioMarginTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
-					requests.Add(1)
-					assert.Equal(t, "BTCUSDT_261225", r.URL.Query().Get("symbol"), "the request should send the delivery contract's symbol")
-					_, err := w.Write([]byte(tc.reply))
-					assert.NoError(t, err, "Write should not error")
-				})
-				_, err := tc.call(t.Context(), ex)
-				require.NoError(t, err, "the method must not error")
-				assert.Equal(t, int32(1), requests.Load(), "the method should send one request")
-			})
-		}
-	})
-}
-
 func TestGetPortfolioMarginAccountBalance(t *testing.T) {
 	t.Parallel()
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
@@ -2058,6 +1947,12 @@ func TestCancelPortfolioMarginMarginAccountOneCancelsTheOtherOrders(t *testing.T
 	_, err = e.CancelPortfolioMarginMarginAccountOneCancelsTheOtherOrders(t.Context(), &PortfolioMarginCancelMarginOneCancelsTheOtherOrderRequest{Symbol: currency.NewBTCUSDT()})
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "CancelPortfolioMarginMarginAccountOneCancelsTheOtherOrders must reject a request without an order list ID")
 
+	testRequestFields(t, exactRequest{"signed DELETE papi.test/papi/v1/margin/orderList?orderListId=1929&symbol=BTCUSDT", "{}"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.CancelPortfolioMarginMarginAccountOneCancelsTheOtherOrders(ctx, &PortfolioMarginCancelMarginOneCancelsTheOtherOrderRequest{Symbol: currency.NewBTCUSDT(), OrderListID: 1929})
+	})
+	testRequestFields(t, exactRequest{"signed DELETE papi.test/papi/v1/margin/orderList?listClientOrderId=list-1&symbol=BTCUSDT", "{}"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.CancelPortfolioMarginMarginAccountOneCancelsTheOtherOrders(ctx, &PortfolioMarginCancelMarginOneCancelsTheOtherOrderRequest{Symbol: currency.NewBTCUSDT(), ListClientOrderID: "list-1"})
+	})
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	ensureTradablePairs(t)
 	result, err := e.CancelPortfolioMarginMarginAccountOneCancelsTheOtherOrders(t.Context(), &PortfolioMarginCancelMarginOneCancelsTheOtherOrderRequest{Symbol: marginTradablePair, OrderListID: 1929, ListClientOrderID: "C3wyj4WVEktd7u9aVBRXcN", NewClientOrderID: "cancelMyList"})

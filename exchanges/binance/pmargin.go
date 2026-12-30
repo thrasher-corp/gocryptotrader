@@ -40,19 +40,6 @@ func portfolioMarginOrderSide(side order.Side) (string, error) {
 	}
 }
 
-// portfolioMarginSymbolParam sets the symbol parameter when a pair is given
-func (e *Exchange) portfolioMarginSymbolParam(params url.Values, pair currency.Pair, a asset.Item) error {
-	if pair.IsEmpty() {
-		return nil
-	}
-	symbol, err := e.FormatSymbol(pair, a)
-	if err != nil {
-		return err
-	}
-	params.Set("symbol", symbol)
-	return nil
-}
-
 // GetPortfolioMarginAccountBalance returns the portfolio margin account balance of one asset, or of every asset when
 // asset is empty
 func (e *Exchange) GetPortfolioMarginAccountBalance(ctx context.Context, ccy currency.Code) ([]AccountBalanceResponse, error) {
@@ -120,15 +107,12 @@ func (e *Exchange) ChangePortfolioMarginCoinMarginedInitialLeverage(ctx context.
 }
 
 func (e *Exchange) portfolioMarginLeverageParams(symbol currency.Pair, a asset.Item, leverage uint64) (url.Values, error) {
-	if symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
+	params := url.Values{}
+	if err := e.setRequiredSymbolParam(params, symbol, a); err != nil {
+		return nil, err
 	}
 	if leverage == 0 {
 		return nil, errLeverageRequired
-	}
-	params := url.Values{}
-	if err := e.portfolioMarginSymbolParam(params, symbol, a); err != nil {
-		return nil, err
 	}
 	params.Set("leverage", strconv.FormatUint(leverage, 10))
 	return params, nil
@@ -179,7 +163,7 @@ func (e *Exchange) ChangePortfolioMarginUSDTMarginedPositionMode(ctx context.Con
 // symbol, or of every CM symbol when symbol is empty
 func (e *Exchange) GetPortfolioMarginCoinMarginedNotionalAndLeverageBrackets(ctx context.Context, symbol currency.Pair) ([]PortfolioMarginCoinMarginedNotionalAndLeverageResponse, error) {
 	params := url.Values{}
-	if err := e.portfolioMarginSymbolParam(params, symbol, asset.CoinMarginedFutures); err != nil {
+	if err := e.setOptionalSymbolParam(params, symbol, asset.CoinMarginedFutures); err != nil {
 		return nil, err
 	}
 	var resp []PortfolioMarginCoinMarginedNotionalAndLeverageResponse
@@ -227,7 +211,7 @@ func (e *Exchange) portfolioMarginIncomeHistory(ctx context.Context, path string
 		return nil, err
 	}
 	params := url.Values{}
-	if err := e.portfolioMarginSymbolParam(params, arg.Symbol, a); err != nil {
+	if err := e.setOptionalSymbolParam(params, arg.Symbol, a); err != nil {
 		return nil, err
 	}
 	if arg.IncomeType != "" {
@@ -287,11 +271,8 @@ func (e *Exchange) GetPortfolioMarginCoinMarginedUserCommissionRate(ctx context.
 }
 
 func (e *Exchange) portfolioMarginUserCommissionRate(ctx context.Context, path string, symbol currency.Pair, a asset.Item, f request.EndpointLimit) (*PortfolioMarginCommissionRateResponse, error) {
-	if symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
-	}
 	params := url.Values{}
-	if err := e.portfolioMarginSymbolParam(params, symbol, a); err != nil {
+	if err := e.setRequiredSymbolParam(params, symbol, a); err != nil {
 		return nil, err
 	}
 	var resp *PortfolioMarginCommissionRateResponse
@@ -320,7 +301,7 @@ func (e *Exchange) GetPortfolioMarginUSDTMarginedTradingQuantitativeRulesIndicat
 	params := url.Values{}
 	f := portfolioMarginUSDTMarginedTradingQuantitativeRulesIndicatorsRate
 	if !symbol.IsEmpty() {
-		if err := e.portfolioMarginSymbolParam(params, symbol, asset.USDTMarginedFutures); err != nil {
+		if err := e.setOptionalSymbolParam(params, symbol, asset.USDTMarginedFutures); err != nil {
 			return nil, err
 		}
 		f = portfolioMarginDefaultRate
@@ -439,7 +420,7 @@ func portfolioMarginNegativeBalanceInterestHistoryParams(arg *PortfolioMarginNeg
 // symbol is empty; one-way mode accounts only have BOTH positions and hedge mode accounts LONG and SHORT positions
 func (e *Exchange) GetPortfolioMarginUSDTMarginedPositionInformation(ctx context.Context, symbol currency.Pair) ([]PortfolioMarginUSDTMarginedPositionInformationResponse, error) {
 	params := url.Values{}
-	if err := e.portfolioMarginSymbolParam(params, symbol, asset.USDTMarginedFutures); err != nil {
+	if err := e.setOptionalSymbolParam(params, symbol, asset.USDTMarginedFutures); err != nil {
 		return nil, err
 	}
 	var resp []PortfolioMarginUSDTMarginedPositionInformationResponse
@@ -453,8 +434,7 @@ func (e *Exchange) GetPortfolioMarginUserNegativeBalanceAutoExchangeRecord(ctx c
 		return nil, err
 	}
 	params := url.Values{}
-	params.Set("startTime", strconv.FormatInt(startTime.UnixMilli(), 10))
-	params.Set("endTime", strconv.FormatInt(endTime.UnixMilli(), 10))
+	setTimeBounds(params, startTime, endTime)
 	var resp *PortfolioMarginNegativeBalanceExchangeRecordResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestFuturesSupplementary, http.MethodGet, "/papi/v1/portfolio/negative-balance-exchange-record", params, portfolioMarginNegativeBalanceExchangeRecordRate, &resp)
 }
@@ -475,7 +455,7 @@ func (e *Exchange) PortfolioMarginRepayFuturesNegativeBalance(ctx context.Contex
 // symbol, or of every UM symbol when symbol is empty
 func (e *Exchange) GetPortfolioMarginUSDTMarginedNotionalAndLeverageBrackets(ctx context.Context, symbol currency.Pair) ([]PortfolioMarginUSDTMarginedNotionalAndLeverageResponse, error) {
 	params := url.Values{}
-	if err := e.portfolioMarginSymbolParam(params, symbol, asset.USDTMarginedFutures); err != nil {
+	if err := e.setOptionalSymbolParam(params, symbol, asset.USDTMarginedFutures); err != nil {
 		return nil, err
 	}
 	var resp []PortfolioMarginUSDTMarginedNotionalAndLeverageResponse
@@ -483,11 +463,8 @@ func (e *Exchange) GetPortfolioMarginUSDTMarginedNotionalAndLeverageBrackets(ctx
 }
 
 func (e *Exchange) portfolioMarginCancelAllOpenOrders(ctx context.Context, path string, symbol currency.Pair, a asset.Item) (*SuccessResponse, error) {
-	if symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
-	}
 	params := url.Values{}
-	if err := e.portfolioMarginSymbolParam(params, symbol, a); err != nil {
+	if err := e.setRequiredSymbolParam(params, symbol, a); err != nil {
 		return nil, err
 	}
 	var resp *SuccessResponse
@@ -518,15 +495,12 @@ func (e *Exchange) GetPortfolioMarginCoinMarginedOrder(ctx context.Context, symb
 // portfolioMarginOrderParams builds the parameters identifying a single order by its order ID or original client order
 // ID
 func (e *Exchange) portfolioMarginOrderParams(symbol currency.Pair, a asset.Item, orderID uint64, origClientOrderID string) (url.Values, error) {
-	if symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
+	params := url.Values{}
+	if err := e.setRequiredSymbolParam(params, symbol, a); err != nil {
+		return nil, err
 	}
 	if orderID == 0 && origClientOrderID == "" {
 		return nil, order.ErrOrderIDNotSet
-	}
-	params := url.Values{}
-	if err := e.portfolioMarginSymbolParam(params, symbol, a); err != nil {
-		return nil, err
 	}
 	if orderID > 0 {
 		params.Set("orderId", strconv.FormatUint(orderID, 10))
@@ -570,8 +544,9 @@ func (e *Exchange) NewPortfolioMarginCoinMarginedOrder(ctx context.Context, arg 
 
 // portfolioMarginNewFuturesOrderParams validates and sets the parameters shared by new UM and CM orders
 func (e *Exchange) portfolioMarginNewFuturesOrderParams(symbol currency.Pair, a asset.Item, orderSide order.Side, orderType string, price float64, priceMatch string) (url.Values, error) {
-	if symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
+	params := url.Values{}
+	if err := e.setRequiredSymbolParam(params, symbol, a); err != nil {
+		return nil, err
 	}
 	side, err := portfolioMarginOrderSide(orderSide)
 	if err != nil {
@@ -582,10 +557,6 @@ func (e *Exchange) portfolioMarginNewFuturesOrderParams(symbol currency.Pair, a 
 	}
 	if price != 0 && priceMatch != "" {
 		return nil, errPriceMatchWithPrice
-	}
-	params := url.Values{}
-	if err := e.portfolioMarginSymbolParam(params, symbol, a); err != nil {
-		return nil, err
 	}
 	params.Set("side", side)
 	params.Set("type", orderType)
@@ -610,11 +581,8 @@ func (e *Exchange) CancelPortfolioMarginCoinMarginedOrder(ctx context.Context, s
 
 // CancelAllPortfolioMarginMarginOpenOrdersBySymbol cancels every open margin order and OCO order list of a symbol
 func (e *Exchange) CancelAllPortfolioMarginMarginOpenOrdersBySymbol(ctx context.Context, symbol currency.Pair) ([]PortfolioMarginCancelledMarginOrderResponse, error) {
-	if symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
-	}
 	params := url.Values{}
-	if err := e.portfolioMarginSymbolParam(params, symbol, asset.Margin); err != nil {
+	if err := e.setRequiredSymbolParam(params, symbol, asset.Margin); err != nil {
 		return nil, err
 	}
 	var resp []PortfolioMarginCancelledMarginOrderResponse
@@ -644,15 +612,12 @@ func (e *Exchange) CancelPortfolioMarginMarginAccountOneCancelsTheOtherOrders(ct
 	if err := common.NilGuard(arg); err != nil {
 		return nil, err
 	}
-	if arg.Symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
+	params := url.Values{}
+	if err := e.setRequiredSymbolParam(params, arg.Symbol, asset.Margin); err != nil {
+		return nil, err
 	}
 	if arg.OrderListID == 0 && arg.ListClientOrderID == "" {
 		return nil, order.ErrOrderIDNotSet
-	}
-	params := url.Values{}
-	if err := e.portfolioMarginSymbolParam(params, arg.Symbol, asset.Margin); err != nil {
-		return nil, err
 	}
 	if arg.OrderListID > 0 {
 		params.Set("orderListId", strconv.FormatUint(arg.OrderListID, 10))
@@ -682,8 +647,9 @@ func (e *Exchange) NewPortfolioMarginMarginOrder(ctx context.Context, arg *Portf
 	if err := common.NilGuard(arg); err != nil {
 		return nil, err
 	}
-	if arg.Symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
+	params := url.Values{}
+	if err := e.setRequiredSymbolParam(params, arg.Symbol, asset.Margin); err != nil {
+		return nil, err
 	}
 	side, err := portfolioMarginOrderSide(arg.Side)
 	if err != nil {
@@ -691,10 +657,6 @@ func (e *Exchange) NewPortfolioMarginMarginOrder(ctx context.Context, arg *Portf
 	}
 	if arg.OrderType == "" {
 		return nil, order.ErrTypeIsInvalid
-	}
-	params := url.Values{}
-	if err := e.portfolioMarginSymbolParam(params, arg.Symbol, asset.Margin); err != nil {
-		return nil, err
 	}
 	params.Set("side", side)
 	params.Set("type", string(arg.OrderType))
@@ -833,7 +795,7 @@ func (e *Exchange) GetPortfolioMarginCoinMarginedAccountTradeList(ctx context.Co
 	params := url.Values{}
 	f := portfolioMarginGetCoinMarginedAccountTradeListWithPairRate
 	if !arg.Symbol.IsEmpty() {
-		if err := e.portfolioMarginSymbolParam(params, arg.Symbol, asset.CoinMarginedFutures); err != nil {
+		if err := e.setOptionalSymbolParam(params, arg.Symbol, asset.CoinMarginedFutures); err != nil {
 			return nil, err
 		}
 		f = portfolioMarginGetCoinMarginedAccountTradeListWithSymbolRate
@@ -858,7 +820,7 @@ func (e *Exchange) GetPortfolioMarginCoinMarginedAccountTradeList(ctx context.Co
 // one CM symbol's positions, or of every CM symbol when symbol is empty; values update every 30 seconds
 func (e *Exchange) GetPortfolioMarginCoinMarginedPositionAutoDeleveragingQuantileEstimation(ctx context.Context, symbol currency.Pair) ([]PortfolioMarginCoinMarginedAutoDeleveragingQuantileEstimationResponse, error) {
 	params := url.Values{}
-	if err := e.portfolioMarginSymbolParam(params, symbol, asset.CoinMarginedFutures); err != nil {
+	if err := e.setOptionalSymbolParam(params, symbol, asset.CoinMarginedFutures); err != nil {
 		return nil, err
 	}
 	var resp []PortfolioMarginCoinMarginedAutoDeleveragingQuantileEstimationResponse
@@ -890,8 +852,9 @@ func (e *Exchange) PortfolioMarginMarginAccountNewOneCancelsTheOtherOrder(ctx co
 	if err := common.NilGuard(arg); err != nil {
 		return nil, err
 	}
-	if arg.Symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
+	params := url.Values{}
+	if err := e.setRequiredSymbolParam(params, arg.Symbol, asset.Margin); err != nil {
+		return nil, err
 	}
 	side, err := portfolioMarginOrderSide(arg.Side)
 	if err != nil {
@@ -908,10 +871,6 @@ func (e *Exchange) PortfolioMarginMarginAccountNewOneCancelsTheOtherOrder(ctx co
 	}
 	if arg.StopLimitPrice != 0 && arg.StopLimitTimeInForce == "" {
 		return nil, errStopLimitTimeInForceRequired
-	}
-	params := url.Values{}
-	if err := e.portfolioMarginSymbolParam(params, arg.Symbol, asset.Margin); err != nil {
-		return nil, err
 	}
 	if arg.ListClientOrderID != "" {
 		params.Set("listClientOrderId", arg.ListClientOrderID)
@@ -959,11 +918,8 @@ func (e *Exchange) GetPortfolioMarginMarginAccountTradeList(ctx context.Context,
 	if err := common.NilGuard(arg); err != nil {
 		return nil, err
 	}
-	if arg.Symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
-	}
 	params := url.Values{}
-	if err := e.portfolioMarginSymbolParam(params, arg.Symbol, asset.Margin); err != nil {
+	if err := e.setRequiredSymbolParam(params, arg.Symbol, asset.Margin); err != nil {
 		return nil, err
 	}
 	if arg.OrderID > 0 {
@@ -994,7 +950,7 @@ func (e *Exchange) GetAllPortfolioMarginCoinMarginedOrders(ctx context.Context, 
 	params := url.Values{}
 	f := portfolioMarginAllCoinMarginedOrderWithPairRate
 	if !arg.Symbol.IsEmpty() {
-		if err := e.portfolioMarginSymbolParam(params, arg.Symbol, asset.CoinMarginedFutures); err != nil {
+		if err := e.setOptionalSymbolParam(params, arg.Symbol, asset.CoinMarginedFutures); err != nil {
 			return nil, err
 		}
 		f = portfolioMarginAllCoinMarginedOrderWithSymbolRate
@@ -1021,7 +977,7 @@ func (e *Exchange) GetAllPortfolioMarginCoinMarginedOpenOrders(ctx context.Conte
 	params := url.Values{}
 	f := portfolioMarginRetrieveAllCoinMarginedOpenOrdersForAllSymbolRate
 	if !symbol.IsEmpty() {
-		if err := e.portfolioMarginSymbolParam(params, symbol, asset.CoinMarginedFutures); err != nil {
+		if err := e.setOptionalSymbolParam(params, symbol, asset.CoinMarginedFutures); err != nil {
 			return nil, err
 		}
 		f = portfolioMarginDefaultRate
@@ -1039,7 +995,7 @@ func (e *Exchange) GetAllPortfolioMarginUSDTMarginedOpenOrders(ctx context.Conte
 	params := url.Values{}
 	f := portfolioMarginRetrieveAllUSDTMarginedOpenOrdersForAllSymbolRate
 	if !symbol.IsEmpty() {
-		if err := e.portfolioMarginSymbolParam(params, symbol, asset.USDTMarginedFutures); err != nil {
+		if err := e.setOptionalSymbolParam(params, symbol, asset.USDTMarginedFutures); err != nil {
 			return nil, err
 		}
 		f = portfolioMarginDefaultRate
@@ -1063,11 +1019,8 @@ func (e *Exchange) GetAllPortfolioMarginMarginAccountOrders(ctx context.Context,
 
 // portfolioMarginOrdersParams builds the parameters of the order history queries that require a symbol
 func (e *Exchange) portfolioMarginOrdersParams(symbol currency.Pair, a asset.Item, orderID uint64, startTime, endTime time.Time, limit uint64) (url.Values, error) {
-	if symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
-	}
 	params := url.Values{}
-	if err := e.portfolioMarginSymbolParam(params, symbol, a); err != nil {
+	if err := e.setRequiredSymbolParam(params, symbol, a); err != nil {
 		return nil, err
 	}
 	if orderID > 0 {
@@ -1111,7 +1064,7 @@ func (e *Exchange) GetPortfolioMarginCoinMarginedOpenOrder(ctx context.Context, 
 // symbol is empty, which costs a request per trading symbol against the rate limiter
 func (e *Exchange) GetPortfolioMarginCurrentMarginOpenOrders(ctx context.Context, symbol currency.Pair) ([]PortfolioMarginMarginOrderResponse, error) {
 	params := url.Values{}
-	if err := e.portfolioMarginSymbolParam(params, symbol, asset.Margin); err != nil {
+	if err := e.setOptionalSymbolParam(params, symbol, asset.Margin); err != nil {
 		return nil, err
 	}
 	var resp []PortfolioMarginMarginOrderResponse
@@ -1173,7 +1126,7 @@ func (e *Exchange) portfolioMarginForceOrdersParams(arg *PortfolioMarginForceOrd
 	params := url.Values{}
 	f := withoutSymbol
 	if !arg.Symbol.IsEmpty() {
-		if err := e.portfolioMarginSymbolParam(params, arg.Symbol, a); err != nil {
+		if err := e.setOptionalSymbolParam(params, arg.Symbol, a); err != nil {
 			return nil, 0, err
 		}
 		f = withSymbol
@@ -1227,15 +1180,12 @@ func (e *Exchange) GetPortfolioMarginUSDTMarginedAccountTradeList(ctx context.Co
 	if err := common.NilGuard(arg); err != nil {
 		return nil, err
 	}
-	if arg.Symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
+	params := url.Values{}
+	if err := e.setRequiredSymbolParam(params, arg.Symbol, asset.USDTMarginedFutures); err != nil {
+		return nil, err
 	}
 	if arg.FromID > 0 && (!arg.StartTime.IsZero() || !arg.EndTime.IsZero()) {
 		return nil, errFromIDWithTimeRange
-	}
-	params := url.Values{}
-	if err := e.portfolioMarginSymbolParam(params, arg.Symbol, asset.USDTMarginedFutures); err != nil {
-		return nil, err
 	}
 	if err := setTimeRangeParams(params, arg.StartTime, arg.EndTime); err != nil {
 		return nil, err
@@ -1254,7 +1204,7 @@ func (e *Exchange) GetPortfolioMarginUSDTMarginedAccountTradeList(ctx context.Co
 // one UM symbol's positions, or of every UM symbol when symbol is empty; values update every 30 seconds
 func (e *Exchange) GetPortfolioMarginUSDTMarginedPositionAutoDeleveragingQuantileEstimation(ctx context.Context, symbol currency.Pair) ([]PortfolioMarginUSDTMarginedAutoDeleveragingQuantileEstimationResponse, error) {
 	params := url.Values{}
-	if err := e.portfolioMarginSymbolParam(params, symbol, asset.USDTMarginedFutures); err != nil {
+	if err := e.setOptionalSymbolParam(params, symbol, asset.USDTMarginedFutures); err != nil {
 		return nil, err
 	}
 	var resp []PortfolioMarginUSDTMarginedAutoDeleveragingQuantileEstimationResponse
@@ -1373,7 +1323,7 @@ func (e *Exchange) GetPortfolioMarginUSDTMarginedAlgoOrder(ctx context.Context, 
 // symbol is empty; algoType and algoID narrow them when set
 func (e *Exchange) GetPortfolioMarginUSDTMarginedOpenAlgoOrders(ctx context.Context, symbol currency.Pair, algoType AlgoType, algoID uint64) ([]PortfolioMarginAlgoOrderResponse, error) {
 	params := url.Values{}
-	if err := e.portfolioMarginSymbolParam(params, symbol, asset.USDTMarginedFutures); err != nil {
+	if err := e.setOptionalSymbolParam(params, symbol, asset.USDTMarginedFutures); err != nil {
 		return nil, err
 	}
 	if algoType != "" {
@@ -1406,25 +1356,17 @@ func (e *Exchange) portfolioMarginAlgoOrderHistoryParams(arg *PortfolioMarginAlg
 	if err := common.NilGuard(arg); err != nil {
 		return nil, err
 	}
-	if arg.Symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
-	}
-	if err := common.StartEndTimeCheckSkipZero(arg.StartTime, arg.EndTime); err != nil {
+	params := url.Values{}
+	if err := e.setRequiredSymbolParam(params, arg.Symbol, a); err != nil {
 		return nil, err
 	}
-	params := url.Values{}
-	if err := e.portfolioMarginSymbolParam(params, arg.Symbol, a); err != nil {
+	if err := common.StartEndTimeCheckSkipZero(arg.StartTime, arg.EndTime); err != nil {
 		return nil, err
 	}
 	if arg.AlgoID > 0 {
 		params.Set("algoId", strconv.FormatUint(arg.AlgoID, 10))
 	}
-	if !arg.StartTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(arg.StartTime.UnixMilli(), 10))
-	}
-	if !arg.EndTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(arg.EndTime.UnixMilli(), 10))
-	}
+	setTimeBounds(params, arg.StartTime, arg.EndTime)
 	if arg.Limit > 0 {
 		params.Set("limit", strconv.FormatUint(arg.Limit, 10))
 	}
@@ -1523,7 +1465,7 @@ func (e *Exchange) GetPortfolioMarginCoinMarginedOpenAlgoOrders(ctx context.Cont
 	params := url.Values{}
 	f := portfolioMarginAllCoinMarginedOpenAlgoOrdersWithoutSymbolRate
 	if !symbol.IsEmpty() {
-		if err := e.portfolioMarginSymbolParam(params, symbol, asset.CoinMarginedFutures); err != nil {
+		if err := e.setOptionalSymbolParam(params, symbol, asset.CoinMarginedFutures); err != nil {
 			return nil, err
 		}
 		f = portfolioMarginDefaultRate

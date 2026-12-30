@@ -22,6 +22,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"golang.org/x/time/rate"
@@ -562,6 +563,22 @@ func TestEndpointCosts(t *testing.T) { //nolint:tparallel // Each case marks see
 		})
 	}
 	assert.Equal(t, len(rows), len(endpointCosts), "endpointCosts should hold exactly the documented endpoint limits")
+}
+
+// packageFiles parses the package's files, its tests apart, and returns them by name with the set of their positions
+func packageFiles(t *testing.T) (fset *token.FileSet, files map[string]*ast.File) {
+	t.Helper()
+	names, err := filepath.Glob("*.go")
+	require.NoError(t, err, "the package's files must be listed")
+	fset, files = token.NewFileSet(), make(map[string]*ast.File, len(names))
+	for _, name := range names {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		files[name], err = parser.ParseFile(fset, name, nil, 0)
+		require.NoErrorf(t, err, "%s must parse", name)
+	}
+	return fset, files
 }
 
 // endpointLimitNames returns the names of the endpoint limit constants in declaration order
@@ -1303,15 +1320,9 @@ func TestEndpointLimitArguments(t *testing.T) {
 	}
 	// A sender renamed without this list would otherwise go unchecked
 	called := make(map[string]bool, len(senders))
-	files, err := filepath.Glob("*.go")
-	require.NoError(t, err, "the package's files must be listed")
-	fset := token.NewFileSet()
-	for _, file := range files {
-		if strings.HasSuffix(file, "_test.go") || file == "ratelimit.go" {
-			continue
-		}
-		f, err := parser.ParseFile(fset, file, nil, 0)
-		require.NoErrorf(t, err, "%s must parse", file)
+	fset, files := packageFiles(t)
+	delete(files, "ratelimit.go")
+	for _, f := range files {
 		ast.Inspect(f, func(n ast.Node) bool {
 			switch n := n.(type) {
 			case *ast.SelectorExpr:
@@ -1370,21 +1381,14 @@ func TestCancelEndpointLimits(t *testing.T) {
 		"/eapi/v1/allOpenOrdersByUnderlying": "optionsCancelAllByUnderlyingRate",
 	}
 	found := make(map[string]bool, len(want))
-	files, err := filepath.Glob("*.go")
-	require.NoError(t, err, "the package's files must be listed")
-	fset := token.NewFileSet()
+	fset, files := packageFiles(t)
 	literal := func(e ast.Expr) string {
 		if lit, ok := e.(*ast.BasicLit); ok && lit.Kind == token.STRING {
 			return strings.Trim(lit.Value, `"`)
 		}
 		return ""
 	}
-	for _, file := range files {
-		if strings.HasSuffix(file, "_test.go") {
-			continue
-		}
-		f, err := parser.ParseFile(fset, file, nil, 0)
-		require.NoErrorf(t, err, "%s must parse", file)
+	for _, f := range files {
 		ast.Inspect(f, func(n ast.Node) bool {
 			call, ok := n.(*ast.CallExpr)
 			if !ok {
@@ -1427,18 +1431,383 @@ func TestCancelEndpointLimits(t *testing.T) {
 	}
 }
 
+// requestLimitCase is a request and the endpoint limit it must draw on
+type requestLimitCase struct {
+	name  string
+	limit request.EndpointLimit
+	reply string
+	send  func(*Exchange) (any, error)
+}
+
+// testRequestLimits checks that each case's request draws on its limit, one that depends on what the request asks for,
+// such as one symbol or every symbol
+func testRequestLimits(t *testing.T, websocketAPI bool, cases []requestLimitCase) {
+	t.Helper()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var sent atomic.Int32
+			ex := newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+				sent.Add(1)
+				assert.Falsef(t, websocketAPI, "%s should be requested over the websocket", r.URL.Path)
+				_, err := w.Write([]byte(tc.reply))
+				assert.NoError(t, err, "Write should not error")
+			})
+			if websocketAPI {
+				useMockWebsocket(t, ex, ex.spotWebsocketAPIConnectionSetup(ex.Config), wsAPIMock)
+				require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
+				ex.wsAPI.set(&answeredConnection{answer: func(_ context.Context, epl request.EndpointLimit, _, payload any) ([]byte, error) {
+					sent.Add(1)
+					limit := tc.limit
+					if req, ok := payload.(*WebsocketAPIRequest); ok && req.Params["signature"] != nil {
+						limit = wsConnectionMessageRate // A signed request draws on its own limit before it is signed
+					}
+					assert.Equal(t, limit, epl, "the connection should be given the request's limit")
+					return []byte(`{"status":200,"result":` + tc.reply + `}`), nil
+				}}, time.Minute)
+			}
+			limitRequestsTo(t, ex, tc.limit)
+			_, err := tc.send(ex)
+			require.NoError(t, err, "the request must draw on its limit")
+			assert.Equal(t, int32(1), sent.Load(), "one request should be sent")
+		})
+	}
+}
+
+func TestSpotRequestLimits(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	btc := currency.NewBTCUSDT()
+	one, two := currency.Pairs{btc}, currency.Pairs{btc, currency.NewPair(currency.ETH, currency.USDT)}
+	testRequestLimits(t, false, []requestLimitCase{
+		{"GetOrderBook of 100 levels", spotOrderbookDepth100Rate, "{}", func(ex *Exchange) (any, error) {
+			return ex.GetOrderBook(ctx, &OrderBookRequest{Symbol: btc, Limit: 100})
+		}},
+		{"GetOrderBook of 500 levels", spotOrderbookDepth500Rate, "{}", func(ex *Exchange) (any, error) {
+			return ex.GetOrderBook(ctx, &OrderBookRequest{Symbol: btc, Limit: 500})
+		}},
+		{"GetOrderBook of 5000 levels", spotOrderbookDepth5000Rate, "{}", func(ex *Exchange) (any, error) {
+			return ex.GetOrderBook(ctx, &OrderBookRequest{Symbol: btc, Limit: 5000})
+		}},
+		{"GetTickerData of one symbol", spotTickerSymbols1Rate, "{}", func(ex *Exchange) (any, error) {
+			return ex.GetTickerData(ctx, &RollingWindowTickerRequest{Symbols: one})
+		}},
+		{"GetTickerData of two symbols", spotTickerSymbols5Rate, "[]", func(ex *Exchange) (any, error) {
+			return ex.GetTickerData(ctx, &RollingWindowTickerRequest{Symbols: two})
+		}},
+		{"GetPriceChangeStats of one symbol", getTickers20Rate, "{}", func(ex *Exchange) (any, error) {
+			return ex.GetPriceChangeStats(ctx, &PriceChangeStatsRequest{Symbols: one})
+		}},
+		{"GetPriceChangeStats of every symbol", spotPriceChangeAllRate, "[]", func(ex *Exchange) (any, error) { return ex.GetPriceChangeStats(ctx, &PriceChangeStatsRequest{}) }},
+		{"GetTradingDayTicker of one symbol", spotTickerSymbols1Rate, "{}", func(ex *Exchange) (any, error) {
+			return ex.GetTradingDayTicker(ctx, &TradingDayTickerRequest{Symbols: one})
+		}},
+		{"GetTradingDayTicker of two symbols", spotTickerSymbols5Rate, "[]", func(ex *Exchange) (any, error) {
+			return ex.GetTradingDayTicker(ctx, &TradingDayTickerRequest{Symbols: two})
+		}},
+		{"GetBestPrice of one symbol", spotBookTickerRate, "{}", func(ex *Exchange) (any, error) { return ex.GetBestPrice(ctx, one, "") }},
+		{"GetBestPrice of two symbols", spotOrderbookTickerAllRate, "[]", func(ex *Exchange) (any, error) { return ex.GetBestPrice(ctx, two, "") }},
+		{"GetBestPrice of every symbol", spotOrderbookTickerAllRate, "[]", func(ex *Exchange) (any, error) { return ex.GetBestPrice(ctx, nil, "") }},
+		{"GetLatestSpotPrice of one symbol", spotSymbolPriceRate, "{}", func(ex *Exchange) (any, error) { return ex.GetLatestSpotPrice(ctx, one, "") }},
+		{"GetLatestSpotPrice of two symbols", spotSymbolPriceAllRate, "[]", func(ex *Exchange) (any, error) { return ex.GetLatestSpotPrice(ctx, two, "") }},
+		{"GetLatestSpotPrice of every symbol", spotSymbolPriceAllRate, "[]", func(ex *Exchange) (any, error) { return ex.GetLatestSpotPrice(ctx, nil, "") }},
+		{"NewOrderTest", spotDefaultRate, "{}", func(ex *Exchange) (any, error) {
+			return ex.NewOrderTest(ctx, &NewOrderRequest{Symbol: btc, Side: SideBuy, Type: OrderTypeMarket, Quantity: 1}, false)
+		}},
+		{"NewOrderTest with commission rates", testNewOrderWithCommissionRate, "{}", func(ex *Exchange) (any, error) {
+			return ex.NewOrderTest(ctx, &NewOrderRequest{Symbol: btc, Side: SideBuy, Type: OrderTypeMarket, Quantity: 1}, true)
+		}},
+		{"NewOrderUsingSORTest", spotDefaultRate, "{}", func(ex *Exchange) (any, error) {
+			return ex.NewOrderUsingSORTest(ctx, &SOROrderRequest{Symbol: btc, Side: SideBuy, Type: OrderTypeMarket, Quantity: 1}, false)
+		}},
+		{"NewOrderUsingSORTest with commission rates", testNewOrderWithCommissionRate, "{}", func(ex *Exchange) (any, error) {
+			return ex.NewOrderUsingSORTest(ctx, &SOROrderRequest{Symbol: btc, Side: SideBuy, Type: OrderTypeMarket, Quantity: 1}, true)
+		}},
+		{"GetPreventedMatches by match", preventedMatchesRate, "[]", func(ex *Exchange) (any, error) {
+			return ex.GetPreventedMatches(ctx, &PreventedMatchesRequest{Symbol: btc, PreventedMatchID: 1})
+		}},
+		{"GetPreventedMatches by order", preventedMatchesByOrderIDRate, "[]", func(ex *Exchange) (any, error) {
+			return ex.GetPreventedMatches(ctx, &PreventedMatchesRequest{Symbol: btc, OrderID: 28})
+		}},
+		{"GetAccountTradeList of a symbol", accountTradeListRate, "[]", func(ex *Exchange) (any, error) {
+			return ex.GetAccountTradeList(ctx, &AccountTradeListRequest{Symbol: btc})
+		}},
+		{"GetAccountTradeList of an order", accountTradeListByOrderIDRate, "[]", func(ex *Exchange) (any, error) {
+			return ex.GetAccountTradeList(ctx, &AccountTradeListRequest{Symbol: btc, OrderID: 28})
+		}},
+	})
+}
+
+func TestWebsocketAPIRequestLimits(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	btc := currency.NewBTCUSDT()
+	one, two := currency.Pairs{btc}, currency.Pairs{btc, currency.NewPair(currency.ETH, currency.USDT)}
+	testRequestLimits(t, true, []requestLimitCase{
+		{"GetWebsocketOrderbook of 100 levels", spotOrderbookDepth100Rate, "{}", func(ex *Exchange) (any, error) { return ex.GetWebsocketOrderbook(ctx, btc, 100, "") }},
+		{"GetWebsocketOrderbook of 500 levels", spotOrderbookDepth500Rate, "{}", func(ex *Exchange) (any, error) { return ex.GetWebsocketOrderbook(ctx, btc, 500, "") }},
+		{"GetWebsocketOrderbook of 5000 levels", spotOrderbookDepth5000Rate, "{}", func(ex *Exchange) (any, error) { return ex.GetWebsocketOrderbook(ctx, btc, 5000, "") }},
+		{"GetWebsocketRollingWindowPriceChanges of one symbol", spotTickerSymbols1Rate, "{}", func(ex *Exchange) (any, error) {
+			return ex.GetWebsocketRollingWindowPriceChanges(ctx, &WebsocketRollingWindowTickerRequest{Symbols: one})
+		}},
+		{"GetWebsocketRollingWindowPriceChanges of two symbols", spotTickerSymbols5Rate, "[]", func(ex *Exchange) (any, error) {
+			return ex.GetWebsocketRollingWindowPriceChanges(ctx, &WebsocketRollingWindowTickerRequest{Symbols: two})
+		}},
+		{"GetWebsocket24HourPriceChanges of one symbol", getTickers20Rate, "{}", func(ex *Exchange) (any, error) {
+			return ex.GetWebsocket24HourPriceChanges(ctx, &WebsocketTickerRequest{Symbols: one})
+		}},
+		{"GetWebsocket24HourPriceChanges of every symbol", spotPriceChangeAllRate, "[]", func(ex *Exchange) (any, error) {
+			return ex.GetWebsocket24HourPriceChanges(ctx, &WebsocketTickerRequest{})
+		}},
+		{"GetWebsocketTradingDayTickers of one symbol", spotTickerSymbols1Rate, "{}", func(ex *Exchange) (any, error) {
+			return ex.GetWebsocketTradingDayTickers(ctx, &WebsocketTradingDayTickerRequest{Symbols: one})
+		}},
+		{"GetWebsocketTradingDayTickers of two symbols", spotTickerSymbols5Rate, "[]", func(ex *Exchange) (any, error) {
+			return ex.GetWebsocketTradingDayTickers(ctx, &WebsocketTradingDayTickerRequest{Symbols: two})
+		}},
+		{"GetWebsocketSymbolOrderbookTicker of one symbol", spotBookTickerRate, "{}", func(ex *Exchange) (any, error) { return ex.GetWebsocketSymbolOrderbookTicker(ctx, one, "") }},
+		{"GetWebsocketSymbolOrderbookTicker of two symbols", spotOrderbookTickerAllRate, "[]", func(ex *Exchange) (any, error) { return ex.GetWebsocketSymbolOrderbookTicker(ctx, two, "") }},
+		{"GetWebsocketSymbolOrderbookTicker of every symbol", spotOrderbookTickerAllRate, "[]", func(ex *Exchange) (any, error) { return ex.GetWebsocketSymbolOrderbookTicker(ctx, nil, "") }},
+		{"GetWebsocketSymbolPriceTicker of one symbol", spotSymbolPriceRate, "{}", func(ex *Exchange) (any, error) { return ex.GetWebsocketSymbolPriceTicker(ctx, one, "") }},
+		{"GetWebsocketSymbolPriceTicker of two symbols", spotSymbolPriceAllRate, "[]", func(ex *Exchange) (any, error) { return ex.GetWebsocketSymbolPriceTicker(ctx, two, "") }},
+		{"GetWebsocketSymbolPriceTicker of every symbol", spotSymbolPriceAllRate, "[]", func(ex *Exchange) (any, error) { return ex.GetWebsocketSymbolPriceTicker(ctx, nil, "") }},
+		{"WebsocketTestNewOrder", spotDefaultRate, "{}", func(ex *Exchange) (any, error) {
+			return ex.WebsocketTestNewOrder(ctx, &WebsocketPlaceOrderRequest{Symbol: btc, Side: SideBuy, Type: OrderTypeMarket, Quantity: 1}, false)
+		}},
+		{"WebsocketTestNewOrder with commission rates", testNewOrderWithCommissionRate, "{}", func(ex *Exchange) (any, error) {
+			return ex.WebsocketTestNewOrder(ctx, &WebsocketPlaceOrderRequest{Symbol: btc, Side: SideBuy, Type: OrderTypeMarket, Quantity: 1}, true)
+		}},
+		{"WebsocketTestNewOrderUsingSOR", spotDefaultRate, "{}", func(ex *Exchange) (any, error) {
+			return ex.WebsocketTestNewOrderUsingSOR(ctx, &WebsocketSOROrderRequest{Symbol: btc, Side: SideBuy, Type: OrderTypeMarket, Quantity: 1}, false)
+		}},
+		{"WebsocketTestNewOrderUsingSOR with commission rates", testNewOrderWithCommissionRate, "{}", func(ex *Exchange) (any, error) {
+			return ex.WebsocketTestNewOrderUsingSOR(ctx, &WebsocketSOROrderRequest{Symbol: btc, Side: SideBuy, Type: OrderTypeMarket, Quantity: 1}, true)
+		}},
+		{"WebsocketAccountPreventedMatches by match", preventedMatchesRate, "[]", func(ex *Exchange) (any, error) {
+			return ex.WebsocketAccountPreventedMatches(ctx, &WebsocketPreventedMatchesRequest{Symbol: btc, PreventedMatchID: 1})
+		}},
+		{"WebsocketAccountPreventedMatches by order", preventedMatchesByOrderIDRate, "[]", func(ex *Exchange) (any, error) {
+			return ex.WebsocketAccountPreventedMatches(ctx, &WebsocketPreventedMatchesRequest{Symbol: btc, OrderID: 28})
+		}},
+		{"WebsocketAccountTradeHistory of a symbol", accountTradeListRate, "[]", func(ex *Exchange) (any, error) {
+			return ex.WebsocketAccountTradeHistory(ctx, &WebsocketAccountTradesRequest{Symbol: btc})
+		}},
+		{"WebsocketAccountTradeHistory of an order", accountTradeListByOrderIDRate, "[]", func(ex *Exchange) (any, error) {
+			return ex.WebsocketAccountTradeHistory(ctx, &WebsocketAccountTradesRequest{Symbol: btc, OrderID: 28})
+		}},
+	})
+}
+
+func TestMarginRequestLimits(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	btc := currency.NewBTCUSDT()
+	testRequestLimits(t, false, []requestLimitCase{
+		{"PostMarginAccountOrder", marginAccountNewOrderRate, "{}", func(ex *Exchange) (any, error) {
+			return ex.PostMarginAccountOrder(ctx, &MarginAccountOrderRequest{Symbol: btc, Side: SideBuy, OrderType: OrderTypeMarket, Quantity: 1})
+		}},
+		{"PostMarginAccountOrder with borrowing", marginAccountNewOrderBorrowRate, "{}", func(ex *Exchange) (any, error) {
+			return ex.PostMarginAccountOrder(ctx, &MarginAccountOrderRequest{Symbol: btc, Side: SideBuy, OrderType: OrderTypeMarket, Quantity: 1, SideEffectType: SideEffectTypeMarginBuy})
+		}},
+		{"NewMarginAccountOneCancelsTheOtherOrder", marginAccountNewOrderRate, "{}", func(ex *Exchange) (any, error) {
+			return ex.NewMarginAccountOneCancelsTheOtherOrder(ctx, &MarginOneCancelsTheOtherOrderRequest{Symbol: btc, Side: SideBuy, Quantity: 1, Price: 1, StopPrice: 2})
+		}},
+		{"NewMarginAccountOneCancelsTheOtherOrder with borrowing", marginAccountNewOrderBorrowRate, "{}", func(ex *Exchange) (any, error) {
+			return ex.NewMarginAccountOneCancelsTheOtherOrder(ctx, &MarginOneCancelsTheOtherOrderRequest{Symbol: btc, Side: SideBuy, Quantity: 1, Price: 1, StopPrice: 2, SideEffectType: SideEffectTypeMarginBuy})
+		}},
+		{"GetCrossMarginFeeData of an asset", sapiDefaultRate, "[]", func(ex *Exchange) (any, error) { return ex.GetCrossMarginFeeData(ctx, nil, currency.BTC) }},
+		{"GetCrossMarginFeeData of every asset", allCrossMarginFeeDataRate, "[]", func(ex *Exchange) (any, error) { return ex.GetCrossMarginFeeData(ctx, nil, currency.EMPTYCODE) }},
+		{"GetIsolatedMarginFeeData of a symbol", sapiDefaultRate, "[]", func(ex *Exchange) (any, error) { return ex.GetIsolatedMarginFeeData(ctx, nil, btc) }},
+		{"GetIsolatedMarginFeeData of every symbol", allIsolatedMarginFeeDataRate, "[]", func(ex *Exchange) (any, error) { return ex.GetIsolatedMarginFeeData(ctx, nil, currency.EMPTYPAIR) }},
+	})
+}
+
+func TestUSDTMarginedFuturesRequestLimits(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	btc := currency.NewBTCUSDT()
+	testRequestLimits(t, false, []requestLimitCase{
+		{"USDTMarginedFuturesOrderbook of 50 levels", usdtMarginedFuturesOrderbook50Rate, "{}", func(ex *Exchange) (any, error) { return ex.USDTMarginedFuturesOrderbook(ctx, btc, 50) }},
+		{"USDTMarginedFuturesOrderbook of 1000 levels", usdtMarginedFuturesOrderbook1000Rate, "{}", func(ex *Exchange) (any, error) { return ex.USDTMarginedFuturesOrderbook(ctx, btc, 1000) }},
+		{"USDTMarginedFuturesGetMarkPrice of a symbol", usdtMarginedFuturesDefaultRate, "{}", func(ex *Exchange) (any, error) { return ex.USDTMarginedFuturesGetMarkPrice(ctx, btc) }},
+		{"USDTMarginedFuturesGetMarkPrice of every symbol", usdtMarginedFuturesMarkPriceAllRate, "[]", func(ex *Exchange) (any, error) { return ex.USDTMarginedFuturesGetMarkPrice(ctx, currency.EMPTYPAIR) }},
+		{"USDTMarginedFuturesSymbolPriceTickerV2 of a symbol", usdtMarginedFuturesDefaultRate, "{}", func(ex *Exchange) (any, error) { return ex.USDTMarginedFuturesSymbolPriceTickerV2(ctx, btc) }},
+		{"USDTMarginedFuturesSymbolPriceTickerV2 of every symbol", usdtMarginedFuturesSymbolPriceAllRate, "[]", func(ex *Exchange) (any, error) {
+			return ex.USDTMarginedFuturesSymbolPriceTickerV2(ctx, currency.EMPTYPAIR)
+		}},
+		{"USDTMarginedFuturesSymbolOrderbookTicker of a symbol", usdtMarginedFuturesBookTickerRate, "{}", func(ex *Exchange) (any, error) { return ex.USDTMarginedFuturesSymbolOrderbookTicker(ctx, btc) }},
+		{"USDTMarginedFuturesSymbolOrderbookTicker of every symbol", usdtMarginedFuturesOrderbookTickerAllRate, "[]", func(ex *Exchange) (any, error) {
+			return ex.USDTMarginedFuturesSymbolOrderbookTicker(ctx, currency.EMPTYPAIR)
+		}},
+		{"USDTMarginedFutures24HourTickerPriceChangeStats of a symbol", usdtMarginedFuturesDefaultRate, "{}", func(ex *Exchange) (any, error) { return ex.USDTMarginedFutures24HourTickerPriceChangeStats(ctx, btc) }},
+		{"USDTMarginedFutures24HourTickerPriceChangeStats of every symbol", usdtMarginedFuturesTicker24HourAllRate, "[]", func(ex *Exchange) (any, error) {
+			return ex.USDTMarginedFutures24HourTickerPriceChangeStats(ctx, currency.EMPTYPAIR)
+		}},
+		{"GetUSDTMarginedFuturesMultiAssetModeAssetIndex of a symbol", usdtMarginedFuturesDefaultRate, "{}", func(ex *Exchange) (any, error) { return ex.GetUSDTMarginedFuturesMultiAssetModeAssetIndex(ctx, btc) }},
+		{"GetUSDTMarginedFuturesMultiAssetModeAssetIndex of every symbol", usdtMarginedFuturesAssetIndexAllRate, "[]", func(ex *Exchange) (any, error) {
+			return ex.GetUSDTMarginedFuturesMultiAssetModeAssetIndex(ctx, currency.EMPTYPAIR)
+		}},
+		{"USDTMarginedFuturesTradingQuantitativeRulesIndicators of a symbol", usdtMarginedFuturesDefaultRate, "{}", func(ex *Exchange) (any, error) {
+			return ex.USDTMarginedFuturesTradingQuantitativeRulesIndicators(ctx, btc)
+		}},
+		{"USDTMarginedFuturesTradingQuantitativeRulesIndicators of every symbol", usdtMarginedFuturesTradingStatusAllRate, "{}", func(ex *Exchange) (any, error) {
+			return ex.USDTMarginedFuturesTradingQuantitativeRulesIndicators(ctx, currency.EMPTYPAIR)
+		}},
+		{"USDTMarginedFuturesAccountForcedOrders of a symbol", usdtMarginedFuturesSymbolForceOrdersRate, "[]", func(ex *Exchange) (any, error) {
+			return ex.USDTMarginedFuturesAccountForcedOrders(ctx, &USDTMarginedFuturesForceOrdersRequest{Symbol: btc})
+		}},
+		{"USDTMarginedFuturesAccountForcedOrders of every symbol", usdtMarginedFuturesAllForceOrdersRate, "[]", func(ex *Exchange) (any, error) {
+			return ex.USDTMarginedFuturesAccountForcedOrders(ctx, &USDTMarginedFuturesForceOrdersRequest{})
+		}},
+	})
+}
+
+func TestCoinMarginedFuturesRequestLimits(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	perp := testCoinMarginedFuturesPair
+	testRequestLimits(t, false, []requestLimitCase{
+		{"GetCoinMarginedFuturesKlineData of 99 klines", coinMarginedFuturesKline100Rate, "[]", func(ex *Exchange) (any, error) {
+			return ex.GetCoinMarginedFuturesKlineData(ctx, &CoinMarginedFuturesKlineRequest{Symbol: perp, Interval: kline.OneMin, Limit: 99})
+		}},
+		{"GetCoinMarginedFuturesKlineData of 1000 klines", coinMarginedFuturesKline1000Rate, "[]", func(ex *Exchange) (any, error) {
+			return ex.GetCoinMarginedFuturesKlineData(ctx, &CoinMarginedFuturesKlineRequest{Symbol: perp, Interval: kline.OneMin, Limit: 1000})
+		}},
+		{"GetCoinMarginedFuturesContinuousKlineData of 99 klines", coinMarginedFuturesKline100Rate, "[]", func(ex *Exchange) (any, error) {
+			return ex.GetCoinMarginedFuturesContinuousKlineData(ctx, &CoinMarginedFuturesContinuousKlineRequest{Pair: perp.Base, ContractType: "PERPETUAL", Interval: kline.OneMin, Limit: 99})
+		}},
+		{"GetCoinMarginedFuturesContinuousKlineData of 1000 klines", coinMarginedFuturesKline1000Rate, "[]", func(ex *Exchange) (any, error) {
+			return ex.GetCoinMarginedFuturesContinuousKlineData(ctx, &CoinMarginedFuturesContinuousKlineRequest{Pair: perp.Base, ContractType: "PERPETUAL", Interval: kline.OneMin, Limit: 1000})
+		}},
+		{"GetCoinMarginedFuturesIndexPriceKlines of 99 klines", coinMarginedFuturesKline100Rate, "[]", func(ex *Exchange) (any, error) {
+			return ex.GetCoinMarginedFuturesIndexPriceKlines(ctx, &CoinMarginedFuturesIndexPriceKlineRequest{Pair: perp.Base, Interval: kline.OneMin, Limit: 99})
+		}},
+		{"GetCoinMarginedFuturesIndexPriceKlines of 1000 klines", coinMarginedFuturesKline1000Rate, "[]", func(ex *Exchange) (any, error) {
+			return ex.GetCoinMarginedFuturesIndexPriceKlines(ctx, &CoinMarginedFuturesIndexPriceKlineRequest{Pair: perp.Base, Interval: kline.OneMin, Limit: 1000})
+		}},
+		{"GetCoinMarginedFuturesMarkPriceKline of 99 klines", coinMarginedFuturesKline100Rate, "[]", func(ex *Exchange) (any, error) {
+			return ex.GetCoinMarginedFuturesMarkPriceKline(ctx, &CoinMarginedFuturesKlineRequest{Symbol: perp, Interval: kline.OneMin, Limit: 99})
+		}},
+		{"GetCoinMarginedFuturesMarkPriceKline of 1000 klines", coinMarginedFuturesKline1000Rate, "[]", func(ex *Exchange) (any, error) {
+			return ex.GetCoinMarginedFuturesMarkPriceKline(ctx, &CoinMarginedFuturesKlineRequest{Symbol: perp, Interval: kline.OneMin, Limit: 1000})
+		}},
+		{"GetCoinMarginedFuturesPremiumIndexKlineData of 99 klines", coinMarginedFuturesKline100Rate, "[]", func(ex *Exchange) (any, error) {
+			return ex.GetCoinMarginedFuturesPremiumIndexKlineData(ctx, &CoinMarginedFuturesKlineRequest{Symbol: perp, Interval: kline.OneMin, Limit: 99})
+		}},
+		{"GetCoinMarginedFuturesPremiumIndexKlineData of 1000 klines", coinMarginedFuturesKline1000Rate, "[]", func(ex *Exchange) (any, error) {
+			return ex.GetCoinMarginedFuturesPremiumIndexKlineData(ctx, &CoinMarginedFuturesKlineRequest{Symbol: perp, Interval: kline.OneMin, Limit: 1000})
+		}},
+		{"GetCoinMarginedFuturesOrderbook of 50 levels", coinMarginedFuturesOrderbook50Rate, "{}", func(ex *Exchange) (any, error) { return ex.GetCoinMarginedFuturesOrderbook(ctx, perp, 50) }},
+		{"GetCoinMarginedFuturesOrderbook of 1000 levels", coinMarginedFuturesOrderbook1000Rate, "{}", func(ex *Exchange) (any, error) { return ex.GetCoinMarginedFuturesOrderbook(ctx, perp, 1000) }},
+		{"GetCoinMarginedFuturesOrderbookTicker of a symbol", coinMarginedFuturesBookTickerRate, "[]", func(ex *Exchange) (any, error) {
+			return ex.GetCoinMarginedFuturesOrderbookTicker(ctx, perp, currency.EMPTYCODE)
+		}},
+		{"GetCoinMarginedFuturesOrderbookTicker of a pair", coinMarginedFuturesOrderbookTickerAllRate, "[]", func(ex *Exchange) (any, error) {
+			return ex.GetCoinMarginedFuturesOrderbookTicker(ctx, currency.EMPTYPAIR, perp.Base)
+		}},
+		{"GetCoinMarginedFuturesOrderbookTicker of every symbol", coinMarginedFuturesOrderbookTickerAllRate, "[]", func(ex *Exchange) (any, error) {
+			return ex.GetCoinMarginedFuturesOrderbookTicker(ctx, currency.EMPTYPAIR, currency.EMPTYCODE)
+		}},
+		{"GetCoinMarginedFuturesSymbolPriceTicker of a symbol", coinMarginedFuturesDefaultRate, "[]", func(ex *Exchange) (any, error) {
+			return ex.GetCoinMarginedFuturesSymbolPriceTicker(ctx, perp, currency.EMPTYCODE)
+		}},
+		{"GetCoinMarginedFuturesSymbolPriceTicker of a pair", coinMarginedFuturesSymbolPriceAllRate, "[]", func(ex *Exchange) (any, error) {
+			return ex.GetCoinMarginedFuturesSymbolPriceTicker(ctx, currency.EMPTYPAIR, perp.Base)
+		}},
+		{"GetCoinMarginedFuturesSymbolPriceTicker of every symbol", coinMarginedFuturesSymbolPriceAllRate, "[]", func(ex *Exchange) (any, error) {
+			return ex.GetCoinMarginedFuturesSymbolPriceTicker(ctx, currency.EMPTYPAIR, currency.EMPTYCODE)
+		}},
+		{"GetCoinMarginedFuturesSwapTickerChangeStats of a symbol", coinMarginedFuturesDefaultRate, "[]", func(ex *Exchange) (any, error) {
+			return ex.GetCoinMarginedFuturesSwapTickerChangeStats(ctx, perp, currency.EMPTYCODE)
+		}},
+		{"GetCoinMarginedFuturesSwapTickerChangeStats of a pair", coinMarginedFuturesTicker24HourAllRate, "[]", func(ex *Exchange) (any, error) {
+			return ex.GetCoinMarginedFuturesSwapTickerChangeStats(ctx, currency.EMPTYPAIR, perp.Base)
+		}},
+		{"GetCoinMarginedFuturesSwapTickerChangeStats of every symbol", coinMarginedFuturesTicker24HourAllRate, "[]", func(ex *Exchange) (any, error) {
+			return ex.GetCoinMarginedFuturesSwapTickerChangeStats(ctx, currency.EMPTYPAIR, currency.EMPTYCODE)
+		}},
+		{"CoinMarginedFuturesForceOrders of a symbol", coinMarginedFuturesSymbolForceOrdersRate, "[]", func(ex *Exchange) (any, error) {
+			return ex.CoinMarginedFuturesForceOrders(ctx, &CoinMarginedFuturesForceOrdersRequest{Symbol: perp})
+		}},
+		{"CoinMarginedFuturesForceOrders of every symbol", coinMarginedFuturesAllForceOrdersRate, "[]", func(ex *Exchange) (any, error) {
+			return ex.CoinMarginedFuturesForceOrders(ctx, &CoinMarginedFuturesForceOrdersRequest{})
+		}},
+	})
+}
+
+func TestOptionsRequestLimits(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	testRequestLimits(t, false, []requestLimitCase{
+		{"GetEOptionsOrderbook of 50 levels", optionsOrderbook50Rate, "{}", func(ex *Exchange) (any, error) { return ex.GetEOptionsOrderbook(ctx, testOptionsPair, 50) }},
+		{"GetEOptionsOrderbook of 1000 levels", optionsOrderbook1000Rate, "{}", func(ex *Exchange) (any, error) { return ex.GetEOptionsOrderbook(ctx, testOptionsPair, 1000) }},
+		{"GetEOptions24HourTickerPriceChangeStatistics of a symbol", optionsDefaultRate, "[]", func(ex *Exchange) (any, error) {
+			return ex.GetEOptions24HourTickerPriceChangeStatistics(ctx, testOptionsPair)
+		}},
+		{"GetEOptions24HourTickerPriceChangeStatistics of every symbol", optionsAllTickerPriceStatisticsRate, "[]", func(ex *Exchange) (any, error) {
+			return ex.GetEOptions24HourTickerPriceChangeStatistics(ctx, currency.EMPTYPAIR)
+		}},
+	})
+}
+
+func TestPortfolioMarginRequestLimits(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	btc, perp := currency.NewBTCUSDT(), testCoinMarginedFuturesPair
+	testRequestLimits(t, false, []requestLimitCase{
+		{"GetPortfolioMarginUSDTMarginedTradingQuantitativeRulesIndicator of a symbol", portfolioMarginDefaultRate, "{}", func(ex *Exchange) (any, error) {
+			return ex.GetPortfolioMarginUSDTMarginedTradingQuantitativeRulesIndicator(ctx, btc)
+		}},
+		{"GetPortfolioMarginUSDTMarginedTradingQuantitativeRulesIndicator of every symbol", portfolioMarginUSDTMarginedTradingQuantitativeRulesIndicatorsRate, "{}", func(ex *Exchange) (any, error) {
+			return ex.GetPortfolioMarginUSDTMarginedTradingQuantitativeRulesIndicator(ctx, currency.EMPTYPAIR)
+		}},
+		{"GetPortfolioMarginCoinMarginedAccountTradeList of a symbol", portfolioMarginGetCoinMarginedAccountTradeListWithSymbolRate, "[]", func(ex *Exchange) (any, error) {
+			return ex.GetPortfolioMarginCoinMarginedAccountTradeList(ctx, &PortfolioMarginCoinMarginedAccountTradeListRequest{Symbol: perp})
+		}},
+		{"GetPortfolioMarginCoinMarginedAccountTradeList of a pair", portfolioMarginGetCoinMarginedAccountTradeListWithPairRate, "[]", func(ex *Exchange) (any, error) {
+			return ex.GetPortfolioMarginCoinMarginedAccountTradeList(ctx, &PortfolioMarginCoinMarginedAccountTradeListRequest{Pair: perp.Base})
+		}},
+		{"GetAllPortfolioMarginCoinMarginedOrders of a symbol", portfolioMarginAllCoinMarginedOrderWithSymbolRate, "[]", func(ex *Exchange) (any, error) {
+			return ex.GetAllPortfolioMarginCoinMarginedOrders(ctx, &PortfolioMarginCoinMarginedOrdersRequest{Symbol: perp})
+		}},
+		{"GetAllPortfolioMarginCoinMarginedOrders of a pair", portfolioMarginAllCoinMarginedOrderWithPairRate, "[]", func(ex *Exchange) (any, error) {
+			return ex.GetAllPortfolioMarginCoinMarginedOrders(ctx, &PortfolioMarginCoinMarginedOrdersRequest{Pair: perp.Base})
+		}},
+		{"GetAllPortfolioMarginCoinMarginedOpenOrders of a symbol", portfolioMarginDefaultRate, "[]", func(ex *Exchange) (any, error) {
+			return ex.GetAllPortfolioMarginCoinMarginedOpenOrders(ctx, perp, currency.EMPTYCODE)
+		}},
+		{"GetAllPortfolioMarginCoinMarginedOpenOrders of a pair", portfolioMarginRetrieveAllCoinMarginedOpenOrdersForAllSymbolRate, "[]", func(ex *Exchange) (any, error) {
+			return ex.GetAllPortfolioMarginCoinMarginedOpenOrders(ctx, currency.EMPTYPAIR, perp.Base)
+		}},
+		{"GetAllPortfolioMarginCoinMarginedOpenOrders of every symbol", portfolioMarginRetrieveAllCoinMarginedOpenOrdersForAllSymbolRate, "[]", func(ex *Exchange) (any, error) {
+			return ex.GetAllPortfolioMarginCoinMarginedOpenOrders(ctx, currency.EMPTYPAIR, currency.EMPTYCODE)
+		}},
+		{"GetAllPortfolioMarginUSDTMarginedOpenOrders of a symbol", portfolioMarginDefaultRate, "[]", func(ex *Exchange) (any, error) { return ex.GetAllPortfolioMarginUSDTMarginedOpenOrders(ctx, btc) }},
+		{"GetAllPortfolioMarginUSDTMarginedOpenOrders of every symbol", portfolioMarginRetrieveAllUSDTMarginedOpenOrdersForAllSymbolRate, "[]", func(ex *Exchange) (any, error) {
+			return ex.GetAllPortfolioMarginUSDTMarginedOpenOrders(ctx, currency.EMPTYPAIR)
+		}},
+		{"GetUsersPortfolioMarginCoinMarginedForceOrders of a symbol", portfolioMarginGetUserCoinMarginedForceOrdersWithSymbolRate, "[]", func(ex *Exchange) (any, error) {
+			return ex.GetUsersPortfolioMarginCoinMarginedForceOrders(ctx, &PortfolioMarginForceOrdersRequest{Symbol: perp})
+		}},
+		{"GetUsersPortfolioMarginCoinMarginedForceOrders of every symbol", portfolioMarginGetUserCoinMarginedForceOrdersWithoutSymbolRate, "[]", func(ex *Exchange) (any, error) {
+			return ex.GetUsersPortfolioMarginCoinMarginedForceOrders(ctx, &PortfolioMarginForceOrdersRequest{})
+		}},
+		{"GetUsersPortfolioMarginUSDTMarginedForceOrders of a symbol", portfolioMarginGetUserUSDTMarginedForceOrdersWithSymbolRate, "[]", func(ex *Exchange) (any, error) {
+			return ex.GetUsersPortfolioMarginUSDTMarginedForceOrders(ctx, &PortfolioMarginForceOrdersRequest{Symbol: btc})
+		}},
+		{"GetUsersPortfolioMarginUSDTMarginedForceOrders of every symbol", portfolioMarginGetUserUSDTMarginedForceOrdersWithoutSymbolRate, "[]", func(ex *Exchange) (any, error) {
+			return ex.GetUsersPortfolioMarginUSDTMarginedForceOrders(ctx, &PortfolioMarginForceOrdersRequest{})
+		}},
+		{"GetPortfolioMarginAssetIndexPrice of an asset", sapiDefaultRate, "[]", func(ex *Exchange) (any, error) { return ex.GetPortfolioMarginAssetIndexPrice(ctx, currency.BTC) }},
+		{"GetPortfolioMarginAssetIndexPrice of every asset", portfolioMarginAssetIndexPriceRate, "[]", func(ex *Exchange) (any, error) { return ex.GetPortfolioMarginAssetIndexPrice(ctx, currency.EMPTYCODE) }},
+	})
+}
+
 func TestEndpointLimitsUsed(t *testing.T) {
 	t.Parallel()
-	files, err := filepath.Glob("*.go")
-	require.NoError(t, err, "the package's files must be listed")
 	used := make(map[string]bool)
-	fset := token.NewFileSet()
-	for _, file := range files {
-		if strings.HasSuffix(file, "_test.go") {
-			continue
-		}
-		f, err := parser.ParseFile(fset, file, nil, 0)
-		require.NoErrorf(t, err, "%s must parse", file)
+	_, files := packageFiles(t)
+	for file, f := range files {
 		for _, decl := range f.Decls {
 			if _, isFunc := decl.(*ast.FuncDecl); !isFunc && file == "ratelimit.go" {
 				// ratelimit.go declares and prices every endpoint limit, so only its helpers count as uses

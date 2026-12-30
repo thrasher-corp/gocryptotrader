@@ -141,8 +141,9 @@ func (e *Exchange) SpotTWAPNewOrder(ctx context.Context, arg *SpotTWAPOrderReque
 
 // algoNewOrderParams validates and builds the parameters every algo new order shares
 func (e *Exchange) algoNewOrderParams(symbol currency.Pair, a asset.Item, side string, quantity float64, clientAlgoID string, limitPrice float64) (url.Values, error) {
-	if symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
+	params := url.Values{}
+	if err := e.setRequiredSymbolParam(params, symbol, a); err != nil {
+		return nil, err
 	}
 	if side == "" {
 		return nil, order.ErrSideIsInvalid
@@ -150,12 +151,6 @@ func (e *Exchange) algoNewOrderParams(symbol currency.Pair, a asset.Item, side s
 	if quantity <= 0 {
 		return nil, limits.ErrAmountBelowMin
 	}
-	symbolValue, err := e.FormatSymbol(symbol, a)
-	if err != nil {
-		return nil, err
-	}
-	params := url.Values{}
-	params.Set("symbol", symbolValue)
 	params.Set("side", side)
 	params.Set("quantity", strconv.FormatFloat(quantity, 'f', -1, 64))
 	if clientAlgoID != "" {
@@ -192,22 +187,13 @@ func (e *Exchange) algoHistoricalOrdersParams(arg *AlgoHistoricalOrdersRequest, 
 		return nil, err
 	}
 	params := url.Values{}
-	if !arg.Symbol.IsEmpty() {
-		symbolValue, err := e.FormatSymbol(arg.Symbol, a)
-		if err != nil {
-			return nil, err
-		}
-		params.Set("symbol", symbolValue)
+	if err := e.setOptionalSymbolParam(params, arg.Symbol, a); err != nil {
+		return nil, err
 	}
 	if arg.Side != "" {
 		params.Set("side", string(arg.Side))
 	}
-	if !arg.StartTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(arg.StartTime.UnixMilli(), 10))
-	}
-	if !arg.EndTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(arg.EndTime.UnixMilli(), 10))
-	}
+	setTimeBounds(params, arg.StartTime, arg.EndTime)
 	if arg.Page > 0 {
 		params.Set("page", strconv.FormatUint(arg.Page, 10))
 	}

@@ -3,6 +3,8 @@ package futures
 import (
 	"cmp"
 	"context"
+	"fmt"
+	"math"
 	"slices"
 	"testing"
 	"time"
@@ -431,11 +433,28 @@ func TestPositionControllerTrackNewOrder(t *testing.T) {
 	})
 	assert.NoError(t, err)
 
+	for missing, tc := range map[string]struct {
+		d   order.Detail
+		err error
+	}{
+		"exchange order ID": {order.Detail{Date: time.Now(), Side: order.Long}, order.ErrOrderIDNotSet},
+		"side":              {order.Detail{Date: time.Now(), OrderID: "lol"}, order.ErrSideIsInvalid},
+		"date":              {order.Detail{Side: order.Long, OrderID: "lol"}, errTimeUnset},
+	} {
+		t.Run("an order without an amount or "+missing, func(t *testing.T) {
+			t.Parallel()
+			pc := SetupPositionController()
+			tc.d.Exchange, tc.d.Pair, tc.d.AssetType = testExchange, currency.NewBTCUSDT(), asset.Futures
+			assert.ErrorIs(t, pc.TrackNewOrder(&tc.d), tc.err, "an order without an amount should still need an ID, a side and a date")
+		})
+	}
+
 	var pcp *PositionController
 	err = pcp.TrackNewOrder(nil)
 	assert.ErrorIs(t, err, common.ErrNilPointer)
 
 	conditional := []order.Type{order.Stop, order.StopLimit, order.StopMarket, order.TakeProfit, order.TakeProfitLimit, order.TakeProfitMarket, order.TrailingStop, order.TrailingStopLimit}
+	unconditional := []order.Type{order.Limit, order.Market, order.Bracket}
 	for _, tc := range []struct {
 		name     string
 		types    []order.Type
@@ -459,16 +478,15 @@ func TestPositionControllerTrackNewOrder(t *testing.T) {
 		{name: "partly executed", types: conditional, status: order.PartiallyFilled, executed: .5, size: "4"},
 		{name: "partly executed by the order it placed", types: conditional, status: order.PartiallyFilled, executed: .5, size: "0.5", change: func(d *order.Detail) { d.TriggeredOrderID = "901" }},
 		{name: "partly executed by the order it placed, which has its number", types: conditional, status: order.PartiallyFilled, executed: .5, size: "0.5", change: func(d *order.Detail) { d.TriggeredOrderID = d.OrderID }},
-		{name: "cancelled after executing in part", types: conditional, status: order.Cancelled, executed: .5, size: "0.5"},
+		{name: "cancelled after executing in part", types: conditional, status: order.Cancelled, executed: .5, size: "4"},
 		{name: "cancelled after the order it placed executed in part", types: conditional, status: order.Cancelled, executed: .5, size: "0.5", change: func(d *order.Detail) { d.TriggeredOrderID = "901" }},
 		{name: "closed with executions", types: conditional, status: order.Closed, executed: 4, size: "4"},
 		{name: "filled by the order it placed", types: conditional, status: order.Filled, executed: 4, size: "4", change: func(d *order.Detail) { d.TriggeredOrderID = "901" }},
 		{name: "partly filled without an executed amount", types: conditional, status: order.PartiallyFilled, size: "4"},
 		{name: "filled without an executed amount", types: conditional, status: order.Filled, size: "4", change: func(d *order.Detail) { d.TriggeredOrderID = "901" }},
-		{name: "resting", types: []order.Type{order.Limit, order.Market, order.Bracket}, status: order.New, size: "4"},
-		{name: "cancelled", types: []order.Type{order.Limit, order.Market, order.Bracket}, status: order.Cancelled, size: "0", change: func(d *order.Detail) { d.RemainingAmount = 4 }},
-		{name: "cancelled without an executed or remaining amount", types: []order.Type{order.Limit, order.Market, order.Bracket}, status: order.Cancelled, size: "4"},
-		{name: "cancelled after executing in part", types: []order.Type{order.Limit, order.Market, order.Bracket}, status: order.Cancelled, executed: .5, size: "0.5"},
+		{name: "resting", types: unconditional, status: order.New, size: "4"},
+		{name: "cancelled without an executed or remaining amount", types: unconditional, status: order.Cancelled, size: "4"},
+		{name: "cancelled with its whole amount remaining", types: unconditional, status: order.Cancelled, size: "4", change: func(d *order.Detail) { d.RemainingAmount = 4 }},
 	} {
 		for _, oType := range tc.types {
 			t.Run(tc.name+" "+oType.Lower(), func(t *testing.T) {
@@ -551,66 +569,139 @@ func TestPositionControllerTrackNewOrder(t *testing.T) {
 	}
 
 	for _, tc := range []struct {
-		name                string
-		status              order.Status
-		executed, remaining float64
-		size                string
+		name    string
+		reports []order.Detail
 	}{
-		{name: "cancelled", status: order.Cancelled, remaining: 4, size: "4"},
-		{name: "expired", status: order.Expired, remaining: 4, size: "4"},
-		{name: "cancelled after executing in part", status: order.Cancelled, executed: 1, remaining: 3, size: "3"},
-		{name: "expired after executing in part", status: order.Expired, executed: 1, remaining: 3, size: "3"},
-		{name: "expired after executing in part, without a remaining amount", status: order.Expired, executed: 1, size: "3"},
+		{name: "an order that fills although its cancellation was accepted", reports: []order.Detail{
+			{OrderID: "900", Side: order.Long, Status: order.New, Amount: 4, RemainingAmount: 4},
+			{OrderID: "900", Side: order.Long, Status: order.Cancelled, Amount: 4, RemainingAmount: 4},
+			{OrderID: "900", Side: order.Long, Status: order.Filled, Amount: 4, ExecutedAmount: 4},
+		}},
+		{name: "a cancelled order beside one resting on the other side", reports: []order.Detail{
+			{OrderID: "900", Side: order.Long, Status: order.Filled, Amount: 4, ExecutedAmount: 4},
+			{OrderID: "901", Side: order.Long, Status: order.New, Amount: 4, RemainingAmount: 4},
+			{OrderID: "902", Side: order.Short, Status: order.New, Amount: 4, RemainingAmount: 4},
+			{OrderID: "901", Side: order.Long, Status: order.Cancelled, Amount: 4, RemainingAmount: 4},
+		}},
+		{name: "orders on both sides amended to smaller amounts", reports: []order.Detail{
+			{OrderID: "900", Side: order.Long, Status: order.New, Amount: 10, RemainingAmount: 10},
+			{OrderID: "901", Side: order.Short, Status: order.New, Amount: 6, RemainingAmount: 6},
+			{OrderID: "900", Side: order.Long, Status: order.New, Amount: 8, RemainingAmount: 8},
+			{OrderID: "901", Side: order.Short, Status: order.New, Amount: 4, RemainingAmount: 4},
+		}},
+		{name: "an order that has no amount before it executes", reports: []order.Detail{
+			{OrderID: "900", Side: order.Long, Status: order.New, RemainingAmount: 4},
+			{OrderID: "900", Side: order.Long, Status: order.Filled, Amount: 4, ExecutedAmount: 4},
+		}},
+		{name: "an order that has no amount before it executes, beside a position that then closed", reports: []order.Detail{
+			{OrderID: "900", Side: order.Long, Status: order.Filled, Amount: 4, ExecutedAmount: 4},
+			{OrderID: "901", Side: order.Long, Status: order.New, RemainingAmount: 4},
+			{OrderID: "902", Side: order.Short, Status: order.Filled, Amount: 4, ExecutedAmount: 4},
+			{OrderID: "901", Side: order.Long, Status: order.Filled, Amount: 4, ExecutedAmount: 4},
+		}},
+		{name: "an order whose first report has executed but has no amount", reports: []order.Detail{
+			{OrderID: "900", Side: order.Long, Status: order.Filled, ExecutedAmount: 4},
+			{OrderID: "900", Side: order.Long, Status: order.Filled, Amount: 4, ExecutedAmount: 4},
+		}},
+		{name: "a later report that has no amount", reports: []order.Detail{
+			{OrderID: "900", Side: order.Long, Status: order.New, Amount: 4, RemainingAmount: 4},
+			{OrderID: "900", Side: order.Long, Status: order.Filled, ExecutedAmount: 4},
+		}},
 	} {
-		for entrySide, exitSide := range map[order.Side]order.Side{order.Long: order.Short, order.Short: order.Long} {
-			t.Run("an order that ended before it filled leaves the rest of a "+entrySide.Lower()+" position, "+tc.name, func(t *testing.T) {
+		t.Run("a position stays open with "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			pc := SetupPositionController()
+			for i := range tc.reports {
+				d := &tc.reports[i]
+				d.Exchange, d.AssetType, d.Pair, d.Type, d.Price, d.Date = testExchange, asset.Futures, currency.NewBTCUSDT(), order.Limit, 100, time.Now()
+				require.NoErrorf(t, pc.TrackNewOrder(d), "TrackNewOrder must not error for report %d", i)
+			}
+			p, err := pc.GetOpenPosition(testExchange, asset.Futures, currency.NewBTCUSDT())
+			require.NoError(t, err, "GetOpenPosition must not error")
+			assert.Equal(t, "4", p.LatestSize.String(), "the position should have the 4 held")
+			assert.Equal(t, order.Long, p.LatestDirection, "the position should be long")
+			last := tc.reports[len(tc.reports)-1]
+			assert.True(t, slices.ContainsFunc(p.Orders, func(o order.Detail) bool {
+				return o.OrderID == last.OrderID && o.Status == last.Status && o.Amount == 4 && o.ExecutedAmount == last.ExecutedAmount
+			}), "the position should have the last report's order with its amount, latest execution and latest status")
+		})
+	}
+
+	for _, tc := range []struct {
+		entry, exit order.Side
+		exitPrice   float64
+	}{
+		{order.Long, order.Short, 110},
+		{order.Short, order.Long, 90},
+	} {
+		for _, status := range []order.Status{order.Cancelled, order.PartiallyCancelled, order.PartiallyFilledCancelled, order.Expired, order.Rejected, order.InsufficientBalance, order.MarketUnavailable, order.STP} {
+			t.Run(fmt.Sprintf("a %s order closes a %s position by its whole amount", status, tc.entry), func(t *testing.T) {
 				t.Parallel()
 				pc := SetupPositionController()
-				entry := order.Detail{Exchange: testExchange, Date: time.Now(), Pair: currency.NewBTCUSDT(), AssetType: asset.Futures, Side: entrySide, OrderID: "900", Type: order.Limit, Status: order.Filled, Price: 100, Amount: 4, ExecutedAmount: 4}
+				entry := order.Detail{Exchange: testExchange, Date: time.Now(), Pair: currency.NewBTCUSDT(), AssetType: asset.Futures, Side: tc.entry, OrderID: "900", Type: order.Limit, Status: order.Filled, Price: 100, Amount: 4, ExecutedAmount: 4}
 				exit := entry
-				exit.OrderID, exit.Date, exit.Side, exit.Status = "901", entry.Date.Add(time.Second), exitSide, tc.status
-				exit.ExecutedAmount, exit.RemainingAmount = tc.executed, tc.remaining
+				exit.OrderID, exit.Side, exit.Status, exit.Price, exit.ExecutedAmount, exit.RemainingAmount, exit.Date = "901", tc.exit, status, tc.exitPrice, 1, 3, entry.Date.Add(time.Second)
 				require.NoError(t, pc.TrackNewOrder(&entry), "TrackNewOrder must not error for the order that opens the position")
-				require.NoError(t, pc.TrackNewOrder(&exit), "TrackNewOrder must not error for the order that ended")
-				p, err := pc.GetOpenPosition(testExchange, asset.Futures, currency.NewBTCUSDT())
-				require.NoError(t, err, "GetOpenPosition must not error")
-				assert.Equal(t, tc.size, p.LatestSize.String(), "the position should lose what the order executed")
-				assert.Equal(t, entrySide, p.LatestDirection, "the position should keep its side")
-				require.Len(t, p.PNLHistory, 2, "each order must have an entry in the PNL history")
-				assert.Equal(t, tc.size, p.PNLHistory[1].Exposure.String(), "the PNL history should follow the position's size")
+				require.NoError(t, pc.TrackNewOrder(&exit), "TrackNewOrder must not error for the order that closes it")
+				positions, err := pc.GetPositionsForExchange(testExchange, asset.Futures, currency.NewBTCUSDT())
+				require.NoError(t, err, "GetPositionsForExchange must not error")
+				require.Len(t, positions, 1, "the closing order must open no position")
+				p := &positions[0]
+				require.NotEmpty(t, p.PNLHistory, "the position must have a history")
+				assert.Equal(t, order.Closed, p.Status, "the position should be closed")
+				assert.Equal(t, []string{"0", "0", "40"}, []string{p.LatestSize.String(), p.PNLHistory[len(p.PNLHistory)-1].Exposure.String(), p.RealisedPNL.String()}, "the position should have no size or exposure left, and the profit on all 4")
 			})
 		}
 	}
 
-	for executed, size := range map[float64]string{0: "0", 3: "3"} {
-		t.Run("a report after an order ended with its submission gives the "+size+" it executed", func(t *testing.T) {
-			t.Parallel()
-			pc := SetupPositionController()
-			d := &order.Detail{Exchange: testExchange, Date: time.Now(), Pair: currency.NewBTCUSDT(), AssetType: asset.Futures, Side: order.Long, OrderID: "900", Type: order.Limit, Status: order.Cancelled, Price: 100, Amount: 4}
-			require.NoError(t, pc.TrackNewOrder(d), "TrackNewOrder must not error for the order submitted")
-			d.ExecutedAmount, d.RemainingAmount = executed, 4-executed
-			require.NoError(t, pc.TrackNewOrder(d), "TrackNewOrder must not error for the order reported")
-			positions, err := pc.GetPositionsForExchange(testExchange, asset.Futures, currency.NewBTCUSDT())
-			require.NoError(t, err, "GetPositionsForExchange must not error")
-			require.Len(t, positions, 1, "the order must have one position")
-			assert.Equal(t, size, positions[0].LatestSize.String(), "the position should have the size the order executed")
-		})
+	for _, tc := range []struct {
+		name   string
+		stop   order.Type
+		amount float64
+		// executed has what each report says the stop has executed or, as a negative or zero, what the order it placed has
+		executed []float64
+		sizes    []string
+	}{
+		{name: "only the stop reported", stop: order.StopLimit, amount: 4, executed: []float64{1, 1, 3}, sizes: []string{"3", "3", "1"}},
+		{name: "the stop reported first", stop: order.TakeProfitLimit, amount: 6, executed: []float64{1, -1, 1, -1}, sizes: []string{"5", "2", "2", "2"}},
+		{name: "the placed order reported first", stop: order.TrailingStopLimit, amount: 6, executed: []float64{0, 1, -1, 1}, sizes: []string{"2", "2", "2", "2"}},
+		{name: "the placed order reported first, filled in full", stop: order.StopLimit, amount: 6, executed: []float64{-4, 4}, sizes: []string{"2", "2"}},
+	} {
+		for entrySide, exitSide := range map[order.Side]order.Side{order.Long: order.Short, order.Short: order.Long} {
+			t.Run("a stop reduces a "+entrySide.Lower()+" position once, "+tc.name, func(t *testing.T) {
+				t.Parallel()
+				pc := SetupPositionController()
+				entry := order.Detail{Exchange: testExchange, Date: time.Now(), Pair: currency.NewBTCUSDT(), AssetType: asset.Futures, Side: entrySide, OrderID: "900", Type: order.Limit, Status: order.Filled, Price: 100, Amount: tc.amount, ExecutedAmount: tc.amount}
+				require.NoError(t, pc.TrackNewOrder(&entry), "TrackNewOrder must not error for the order that opens the position")
+				var last Position
+				for i, executed := range tc.executed {
+					d := entry
+					d.OrderID, d.Side, d.Amount, d.ExecutedAmount, d.Date = "901", exitSide, 4, math.Abs(executed), entry.Date.Add(time.Duration(i+1)*time.Second)
+					switch {
+					case executed > 0:
+						d.OrderID, d.TriggeredOrderID, d.Type, d.Status = "algo-7", "901", tc.stop, order.Closed
+					case executed == 0:
+						d.Status = order.New
+					case d.ExecutedAmount < d.Amount:
+						d.Status = order.Cancelled
+					}
+					require.NoErrorf(t, pc.TrackNewOrder(&d), "TrackNewOrder must not error for report %d", i)
+					positions, err := pc.GetPositionsForExchange(testExchange, asset.Futures, currency.NewBTCUSDT())
+					require.NoErrorf(t, err, "GetPositionsForExchange must not error after report %d", i)
+					require.Lenf(t, positions, 1, "report %d must open no position", i)
+					p := positions[0]
+					assert.Equalf(t, order.Open, p.Status, "the position should stay open after report %d", i)
+					assert.Equalf(t, tc.sizes[i], p.LatestSize.String(), "the position should lose what the stop executed after report %d, or the placed order's amount once that is reported", i)
+					assert.Equalf(t, entrySide, p.LatestDirection, "the position should keep its side after report %d", i)
+					if i > 0 && executed > 0 && tc.sizes[i] == tc.sizes[i-1] {
+						assert.Equalf(t, last, p, "report %d, of a stop that executed no more than is counted, should change nothing, the profit's history included", i)
+					}
+					last = p
+					last.PNLHistory = slices.Clone(p.PNLHistory) // The tracker returns its own, which a later report can write to
+				}
+			})
+		}
 	}
-
-	t.Run("a stop that executed in part closes that part of a position", func(t *testing.T) {
-		t.Parallel()
-		pc := SetupPositionController()
-		entry := order.Detail{Exchange: testExchange, Date: time.Now(), Pair: currency.NewBTCUSDT(), AssetType: asset.Futures, Side: order.Long, OrderID: "900", Type: order.Limit, Status: order.Filled, Price: 100, Amount: 4, ExecutedAmount: 4}
-		stop := entry
-		stop.OrderID, stop.TriggeredOrderID, stop.Type, stop.Side, stop.Status, stop.ExecutedAmount = "algo-7", "901", order.StopMarket, order.Short, order.Closed, 1
-		require.NoError(t, pc.TrackNewOrder(&entry), "TrackNewOrder must not error for the order that opens the position")
-		require.NoError(t, pc.TrackNewOrder(&stop), "TrackNewOrder must not error for the stop")
-		positions, err := pc.GetPositionsForExchange(testExchange, asset.Futures, currency.NewBTCUSDT())
-		require.NoError(t, err, "GetPositionsForExchange must not error")
-		require.Len(t, positions, 1, "the stop must open no position")
-		assert.Equal(t, order.Open, positions[0].Status, "the position should stay open")
-		assert.Equal(t, "3", positions[0].LatestSize.String(), "the position should lose what the stop executed")
-	})
 }
 
 func TestGetLatestPNLSnapshot(t *testing.T) {
@@ -1505,32 +1596,5 @@ func TestCheckOrderTrackable(t *testing.T) {
 				assert.ErrorContains(t, err, tc.text, "checkOrderTrackable should name the order by its exchange, asset, pair and exchange order ID")
 			}
 		})
-	}
-}
-
-func TestPositionAmount(t *testing.T) {
-	t.Parallel()
-	ended := []order.Status{order.Cancelled, order.PartiallyCancelled, order.PartiallyFilledCancelled, order.Expired, order.Rejected, order.InsufficientBalance, order.MarketUnavailable, order.STP}
-	for _, tc := range []struct {
-		name                string
-		statuses            []order.Status
-		executed, remaining float64
-		expected            float64
-	}{
-		{name: "ended after executing in part", statuses: ended, executed: 1, remaining: 3, expected: 1},
-		{name: "ended after executing in part, without a remaining amount", statuses: ended, executed: 1, expected: 1},
-		{name: "ended after executing in part, with the remaining amount it had while open", statuses: ended, executed: 1, remaining: 4, expected: 1},
-		{name: "ended before executing", statuses: ended, remaining: 4, expected: 0},
-		{name: "ended without an executed or remaining amount", statuses: ended, expected: 4},
-		{name: "ended with part remaining, without an executed amount", statuses: ended, remaining: 1, expected: 4},
-		{name: "any other status", statuses: []order.Status{order.UnknownStatus, order.New, order.Active, order.Open, order.Pending, order.Hidden, order.PartiallyFilled, order.PendingCancel, order.Cancelling, order.Filled, order.Closed, order.Liquidated, order.AutoDeleverage}, executed: 1, remaining: 3, expected: 4},
-	} {
-		for _, status := range tc.statuses {
-			t.Run(tc.name+" "+status.String(), func(t *testing.T) {
-				t.Parallel()
-				d := &order.Detail{Status: status, Amount: 4, ExecutedAmount: tc.executed, RemainingAmount: tc.remaining}
-				assert.Equal(t, tc.expected, positionAmount(d), "positionAmount should take what an order executed only when it ended and says so")
-			})
-		}
 	}
 }

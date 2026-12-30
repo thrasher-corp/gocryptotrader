@@ -560,12 +560,8 @@ func (e *Exchange) UniversalTransferForMasterAccount(ctx context.Context, req *S
 	if req.ClientTransactionID != "" {
 		params.Set("clientTranId", req.ClientTransactionID)
 	}
-	if !req.Symbol.IsEmpty() {
-		symbol, err := e.FormatSymbol(req.Symbol, asset.Margin)
-		if err != nil {
-			return nil, err
-		}
-		params.Set("symbol", symbol)
+	if err := e.setOptionalSymbolParam(params, req.Symbol, asset.Margin); err != nil {
+		return nil, err
 	}
 	params.Set("asset", req.Asset.Upper().String())
 	params.Set("amount", strconv.FormatFloat(req.Amount, 'f', -1, 64))
@@ -767,8 +763,7 @@ func managedSubAccountTransferLogParams(req *ManagedSubAccountTransferLogRequest
 		return nil, errLimitNumberRequired
 	}
 	params := url.Values{}
-	params.Set("startTime", strconv.FormatInt(req.StartTime.UnixMilli(), 10))
-	params.Set("endTime", strconv.FormatInt(req.EndTime.UnixMilli(), 10))
+	setTimeBounds(params, req.StartTime, req.EndTime)
 	params.Set("page", strconv.FormatUint(req.Page, 10))
 	params.Set("limit", strconv.FormatUint(req.Limit, 10))
 	if req.Transfers != "" {

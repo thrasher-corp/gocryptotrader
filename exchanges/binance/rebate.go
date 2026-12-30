@@ -18,12 +18,7 @@ func (e *Exchange) GetSpotRebateHistoryRecords(ctx context.Context, startTime, e
 		return nil, err
 	}
 	params := url.Values{}
-	if !startTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(startTime.UnixMilli(), 10))
-	}
-	if !endTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(endTime.UnixMilli(), 10))
-	}
+	setTimeBounds(params, startTime, endTime)
 	if page > 0 {
 		params.Set("page", strconv.FormatUint(page, 10))
 	}

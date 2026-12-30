@@ -109,8 +109,7 @@ func (e *Exchange) GetSpotOthersRebateRecentRecord(ctx context.Context, arg *Par
 	if err := common.NilGuard(arg); err != nil {
 		return nil, err
 	}
-	withWindow := !arg.StartTime.IsZero() || !arg.EndTime.IsZero()
-	if withWindow {
+	if !arg.StartTime.IsZero() || !arg.EndTime.IsZero() {
 		if err := common.StartEndTimeCheck(arg.StartTime, arg.EndTime); err != nil {
 			return nil, err
 		}
@@ -122,10 +121,7 @@ func (e *Exchange) GetSpotOthersRebateRecentRecord(ctx context.Context, arg *Par
 	if arg.CustomerID != "" {
 		params.Set("customerId", arg.CustomerID)
 	}
-	if withWindow {
-		params.Set("startTime", strconv.FormatInt(arg.StartTime.UnixMilli(), 10))
-		params.Set("endTime", strconv.FormatInt(arg.EndTime.UnixMilli(), 10))
-	}
+	setTimeBounds(params, arg.StartTime, arg.EndTime)
 	params.Set("limit", strconv.FormatUint(arg.Limit, 10))
 	var resp []PartnerRebateRecordResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpotSupplementary, http.MethodGet, "/sapi/v1/apiReferral/rebate/recentRecord", params, sapiDefaultRate, &resp)

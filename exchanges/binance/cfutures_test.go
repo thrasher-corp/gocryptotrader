@@ -2105,18 +2105,20 @@ func TestCoinMarginedFuturesGetOrderDataAtRate(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name          string
+		ex            *Exchange
 		symbol        currency.Pair
 		orderID       uint64
 		clientOrderID string
 		err           error
 	}{
-		{"empty symbol", currency.EMPTYPAIR, 1573346959, "gct-1", currency.ErrCurrencyPairEmpty},
-		{"neither ID", testCoinMarginedFuturesPair, 0, "", order.ErrOrderIDNotSet},
-		{"symbol without a pair format", testCoinMarginedFuturesPair, 1573346959, "gct-1", currency.ErrPairManagerNotInitialised},
+		{"empty symbol", e, currency.EMPTYPAIR, 1573346959, "gct-1", currency.ErrCurrencyPairEmpty},
+		{"neither ID", e, testCoinMarginedFuturesPair, 0, "", order.ErrOrderIDNotSet},
+		{"symbol without a pair format", new(Exchange), testCoinMarginedFuturesPair, 1573346959, "gct-1", currency.ErrPairManagerNotInitialised},
+		{"neither ID nor a pair format", new(Exchange), testCoinMarginedFuturesPair, 0, "", currency.ErrPairManagerNotInitialised},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			result, err := new(Exchange).coinMarginedFuturesGetOrderDataAtRate(t.Context(), tc.symbol, tc.orderID, tc.clientOrderID, coinMarginedFuturesDefaultRate)
+			result, err := tc.ex.coinMarginedFuturesGetOrderDataAtRate(t.Context(), tc.symbol, tc.orderID, tc.clientOrderID, coinMarginedFuturesDefaultRate)
 			require.ErrorIs(t, err, tc.err, "coinMarginedFuturesGetOrderDataAtRate must return the expected error")
 			assert.Nil(t, result, "coinMarginedFuturesGetOrderDataAtRate should return no order")
 		})

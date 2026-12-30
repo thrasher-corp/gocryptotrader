@@ -427,8 +427,7 @@ func (e *Exchange) GetFuturesBrokerCommissionRebateRecentRecord(ctx context.Cont
 	}
 	params := url.Values{}
 	params.Set("futuresType", brokerFuturesType(arg.CoinMargined))
-	params.Set("startTime", strconv.FormatInt(arg.StartTime.UnixMilli(), 10))
-	params.Set("endTime", strconv.FormatInt(arg.EndTime.UnixMilli(), 10))
+	setTimeBounds(params, arg.StartTime, arg.EndTime)
 	if arg.Page > 0 {
 		params.Set("page", strconv.FormatUint(arg.Page, 10))
 	}

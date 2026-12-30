@@ -68,8 +68,12 @@ var loadWsAPIFixtures = sync.OnceValues(func() (map[string][]wsAPIFixture, error
 	return fixtures, json.Unmarshal(raw, &fixtures)
 })
 
+// wsAPIRequestIDs holds the ID of every request sent to wsAPIMock, which the tests' exchanges take from one source
+var wsAPIRequestIDs sync.Map
+
 // wsAPIMock answers each WebSocket API request with the fixture whose parameters equal the request's, after checking
-// that a SIGNED request carries the placeholder API key, a timestamp and a valid signature over its other parameters
+// that it carries an ID no other request has, and that a SIGNED request carries the placeholder API key, a timestamp and
+// a valid signature over its other parameters
 func wsAPIMock(tb testing.TB, msg []byte, w *gws.Conn) error {
 	tb.Helper()
 	fixtures, err := loadWsAPIFixtures()
@@ -81,6 +85,8 @@ func wsAPIMock(tb testing.TB, msg []byte, w *gws.Conn) error {
 	}
 	require.NoError(tb, json.Unmarshal(msg, &req), "request must decode")
 	assert.NotEmptyf(tb, req.ID, "%s should carry an ID to match its reply by", req.Method)
+	_, used := wsAPIRequestIDs.LoadOrStore(req.ID, true)
+	assert.Falsef(tb, used, "%s should carry an ID no other request has", req.Method)
 	params := maps.Clone(req.Params)
 	if params == nil {
 		params = map[string]any{}
@@ -1927,6 +1933,13 @@ func TestWebsocketCancelAndReplaceTradeOrder(t *testing.T) {
 	_, err = e.WebsocketCancelAndReplaceTradeOrder(t.Context(), arg)
 	require.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "WebsocketCancelAndReplaceTradeOrder must reject an empty pair")
 
+	t.Run("sends one order", func(t *testing.T) {
+		t.Parallel()
+		ctx, ex := newVenueStepsExchange(t, true, venueStep{`order.cancelReplace {"cancelOrderId":1,"cancelReplaceMode":"STOP_ON_FAILURE","quantity":"0.5","side":"BUY","symbol":"BTCUSDT","type":"MARKET"}`, spotOrderRate, `{"cancelResult":"SUCCESS","newOrderResult":"SUCCESS"}`})
+		_, err := ex.WebsocketCancelAndReplaceTradeOrder(ctx, &WebsocketCancelReplaceOrderRequest{Symbol: currency.NewBTCUSDT(), CancelReplaceMode: "STOP_ON_FAILURE", CancelOrderID: 1, Side: "BUY", Type: "MARKET", Quantity: 0.5})
+		assert.NoError(t, err, "WebsocketCancelAndReplaceTradeOrder should not error")
+	})
+
 	ex := newWsAPITestExchange(t, true, canManipulateRealOrders)
 	got, err := ex.WebsocketCancelAndReplaceTradeOrder(t.Context(), &WebsocketCancelReplaceOrderRequest{
 		Symbol:                      currency.NewBTCUSDT(),
@@ -2714,6 +2727,13 @@ func TestWebsocketPlaceNewSOROrder(t *testing.T) {
 	arg.Quantity = 0.5
 	_, err = e.WebsocketPlaceNewSOROrder(t.Context(), arg)
 	require.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "WebsocketPlaceNewSOROrder must reject an empty pair")
+
+	t.Run("sends one order", func(t *testing.T) {
+		t.Parallel()
+		ctx, ex := newVenueStepsExchange(t, true, venueStep{`sor.order.place {"quantity":"0.5","side":"BUY","symbol":"BTCUSDT","type":"MARKET"}`, spotOrderRate, `[{"orderId":2}]`})
+		_, err := ex.WebsocketPlaceNewSOROrder(ctx, &WebsocketSOROrderRequest{Symbol: currency.NewBTCUSDT(), Side: "BUY", Type: "MARKET", Quantity: 0.5})
+		assert.NoError(t, err, "WebsocketPlaceNewSOROrder should not error")
+	})
 
 	ex := newWsAPITestExchange(t, true, canManipulateRealOrders)
 	got, err := ex.WebsocketPlaceNewSOROrder(t.Context(), &WebsocketSOROrderRequest{

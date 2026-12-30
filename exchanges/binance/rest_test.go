@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"flag"
+	"go/ast"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -1392,6 +1393,407 @@ func TestGetKlines(t *testing.T) {
 			require.NoError(t, err, "getKlines must not error")
 		})
 	}
+}
+
+func TestSetPairParam(t *testing.T) {
+	t.Parallel()
+	params := url.Values{}
+	require.NoError(t, e.setPairParam(params, "isolatedSymbol", currency.EMPTYPAIR, asset.Margin), "setPairParam must not error for an empty pair")
+	require.ErrorIs(t, e.setPairParam(params, "isolatedSymbol", currency.NewBTCUSDT(), asset.Empty), asset.ErrNotSupported, "setPairParam must return the error of an asset without a symbol format")
+	assert.Empty(t, params, "setPairParam should set nothing for an empty pair or when it fails")
+	require.NoError(t, e.setPairParam(params, "isolatedSymbol", currency.NewBTCUSDT(), asset.Margin), "setPairParam must not error")
+	assert.Equal(t, url.Values{"isolatedSymbol": {"BTCUSDT"}}, params, "setPairParam should set the parameter named to the symbol as Binance writes it")
+
+	t.Run("methods return the error formatting the pair", func(t *testing.T) {
+		t.Parallel()
+		ex, pair := new(Exchange), currency.NewBTCUSDT()
+		for name, call := range map[string]func(context.Context) (any, error){
+			"CoinMarginedFuturesForceOrders": func(ctx context.Context) (any, error) {
+				return ex.CoinMarginedFuturesForceOrders(ctx, &CoinMarginedFuturesForceOrdersRequest{Symbol: pair})
+			},
+			"CoinMarginedFuturesIncomeHistory": func(ctx context.Context) (any, error) {
+				return ex.CoinMarginedFuturesIncomeHistory(ctx, &CoinMarginedFuturesIncomeHistoryRequest{Symbol: pair})
+			},
+			"CoinMarginedFuturesPositionsAutoDeleveragingEstimate": func(ctx context.Context) (any, error) {
+				return ex.CoinMarginedFuturesPositionsAutoDeleveragingEstimate(ctx, pair)
+			},
+			"GetAllCrossMarginPairs":      func(ctx context.Context) (any, error) { return ex.GetAllCrossMarginPairs(ctx, pair) },
+			"GetAllIsolatedMarginSymbols": func(ctx context.Context) (any, error) { return ex.GetAllIsolatedMarginSymbols(ctx, pair) },
+			"GetAllPortfolioMarginCoinMarginedOpenOrders": func(ctx context.Context) (any, error) {
+				return ex.GetAllPortfolioMarginCoinMarginedOpenOrders(ctx, pair, currency.EMPTYCODE)
+			},
+			"GetAllPortfolioMarginCoinMarginedOrders": func(ctx context.Context) (any, error) {
+				return ex.GetAllPortfolioMarginCoinMarginedOrders(ctx, &PortfolioMarginCoinMarginedOrdersRequest{Symbol: pair})
+			},
+			"GetBorrowOrRepayRecordsInMarginAccount": func(ctx context.Context) (any, error) {
+				return ex.GetBorrowOrRepayRecordsInMarginAccount(ctx, &MarginBorrowRepayRecordsRequest{Type: "REPAY", IsolatedSymbol: pair})
+			},
+			"GetCoinMarginedFuturesIndexAndMarkPrice": func(ctx context.Context) (any, error) {
+				return ex.GetCoinMarginedFuturesIndexAndMarkPrice(ctx, pair, currency.EMPTYCODE)
+			},
+			"GetCrossMarginTransferHistory": func(ctx context.Context) (any, error) {
+				return ex.GetCrossMarginTransferHistory(ctx, &CrossMarginTransferHistoryRequest{IsolatedSymbol: pair})
+			},
+			"GetCrossOrIsolatedMarginCapitalFlow": func(ctx context.Context) (any, error) {
+				return ex.GetCrossOrIsolatedMarginCapitalFlow(ctx, &MarginCapitalFlowRequest{Symbol: pair})
+			},
+			"GetCurrentMarginOrderCountUsage": func(ctx context.Context) (any, error) { return ex.GetCurrentMarginOrderCountUsage(ctx, pair, false) },
+			"GetEOptions24HourTickerPriceChangeStatistics": func(ctx context.Context) (any, error) {
+				return ex.GetEOptions24HourTickerPriceChangeStatistics(ctx, pair)
+			},
+			"GetForceLiquidationRecord": func(ctx context.Context) (any, error) {
+				return ex.GetForceLiquidationRecord(ctx, &ForceLiquidationRecordRequest{IsolatedSymbol: pair})
+			},
+			"GetIsolatedMarginFeeData": func(ctx context.Context) (any, error) { return ex.GetIsolatedMarginFeeData(ctx, nil, pair) },
+			"GetMarginAccountAllOneCancelsTheOtherOrders": func(ctx context.Context) (any, error) {
+				return ex.GetMarginAccountAllOneCancelsTheOtherOrders(ctx, &MarginAccountAllOneCancelsTheOtherOrdersRequest{Symbol: pair})
+			},
+			"GetMarginAccountOneCancelsTheOtherOrder": func(ctx context.Context) (any, error) {
+				return ex.GetMarginAccountOneCancelsTheOtherOrder(ctx, pair, false, 28, "")
+			},
+			"GetMarginAccountsOpenOneCancelsTheOtherOrder": func(ctx context.Context) (any, error) {
+				return ex.GetMarginAccountsOpenOneCancelsTheOtherOrder(ctx, pair, false)
+			},
+			"GetMarginAccountsOpenOrders": func(ctx context.Context) (any, error) { return ex.GetMarginAccountsOpenOrders(ctx, pair, false) },
+			"GetMaxBorrow": func(ctx context.Context) (any, error) {
+				return ex.GetMaxBorrow(ctx, currency.BTC, pair)
+			},
+			"GetMaxTransferOutAmount": func(ctx context.Context) (any, error) {
+				return ex.GetMaxTransferOutAmount(ctx, currency.BTC, pair)
+			},
+			"GetOptionMarkPrice":           func(ctx context.Context) (any, error) { return ex.GetOptionMarkPrice(ctx, pair) },
+			"GetOptionPositionInformation": func(ctx context.Context) (any, error) { return ex.GetOptionPositionInformation(ctx, pair) },
+			"GetPortfolioMarginCoinMarginedAccountTradeList": func(ctx context.Context) (any, error) {
+				return ex.GetPortfolioMarginCoinMarginedAccountTradeList(ctx, &PortfolioMarginCoinMarginedAccountTradeListRequest{Symbol: pair})
+			},
+			"GetPortfolioMarginCoinMarginedNotionalAndLeverageBrackets": func(ctx context.Context) (any, error) {
+				return ex.GetPortfolioMarginCoinMarginedNotionalAndLeverageBrackets(ctx, pair)
+			},
+			"GetPortfolioMarginCoinMarginedOpenAlgoOrders": func(ctx context.Context) (any, error) {
+				return ex.GetPortfolioMarginCoinMarginedOpenAlgoOrders(ctx, pair, "", 0)
+			},
+			"GetPortfolioMarginCoinMarginedPositionAutoDeleveragingQuantileEstimation": func(ctx context.Context) (any, error) {
+				return ex.GetPortfolioMarginCoinMarginedPositionAutoDeleveragingQuantileEstimation(ctx, pair)
+			},
+			"GetPortfolioMarginCurrentMarginOpenOrders": func(ctx context.Context) (any, error) {
+				return ex.GetPortfolioMarginCurrentMarginOpenOrders(ctx, pair)
+			},
+			"GetTradeFees": func(ctx context.Context) (any, error) { return ex.GetTradeFees(ctx, pair) },
+			"GetUSDTMarginedFuturesContinuousKlineData": func(ctx context.Context) (any, error) {
+				return ex.GetUSDTMarginedFuturesContinuousKlineData(ctx, &USDTMarginedFuturesContinuousKlineRequest{Pair: pair, ContractType: "PERPETUAL", Interval: kline.OneDay})
+			},
+			"GetUSDTMarginedFuturesIndexPriceKlineCandlesticks": func(ctx context.Context) (any, error) {
+				return ex.GetUSDTMarginedFuturesIndexPriceKlineCandlesticks(ctx, &USDTMarginedFuturesIndexPriceKlineRequest{Pair: pair, Interval: kline.OneDay})
+			},
+			"GetUSDTMarginedFuturesMultiAssetModeAssetIndex": func(ctx context.Context) (any, error) {
+				return ex.GetUSDTMarginedFuturesMultiAssetModeAssetIndex(ctx, pair)
+			},
+			"GetUSDTMarginedFuturesQuarterlyContractSettlementPrice": func(ctx context.Context) (any, error) {
+				return ex.GetUSDTMarginedFuturesQuarterlyContractSettlementPrice(ctx, pair)
+			},
+			"GetUserMarginInterestHistory": func(ctx context.Context) (any, error) {
+				return ex.GetUserMarginInterestHistory(ctx, &UserMarginInterestHistoryRequest{IsolatedSymbol: pair})
+			},
+			"GetUserOptionsExerciseRecord": func(ctx context.Context) (any, error) {
+				return ex.GetUserOptionsExerciseRecord(ctx, &OptionsUserExerciseRecordRequest{Symbol: pair})
+			},
+			"MarginAccountBorrowRepay": func(ctx context.Context) (any, error) {
+				return ex.MarginAccountBorrowRepay(ctx, &MarginAccountBorrowRepayRequest{Asset: currency.BTC, IsIsolated: true, Symbol: pair, Amount: 1, Type: BorrowRepayTypeBorrow})
+			},
+			"MarginManualLiquidation": func(ctx context.Context) (any, error) {
+				return ex.MarginManualLiquidation(ctx, MarginAccountTypeMargin, pair)
+			},
+			"USDTMarginedFutures24HourTickerPriceChangeStats": func(ctx context.Context) (any, error) {
+				return ex.USDTMarginedFutures24HourTickerPriceChangeStats(ctx, pair)
+			},
+			"USDTMarginedFuturesAccountForcedOrders": func(ctx context.Context) (any, error) {
+				return ex.USDTMarginedFuturesAccountForcedOrders(ctx, &USDTMarginedFuturesForceOrdersRequest{Symbol: pair})
+			},
+			"USDTMarginedFuturesAccountIncomeHistory": func(ctx context.Context) (any, error) {
+				return ex.USDTMarginedFuturesAccountIncomeHistory(ctx, &USDTMarginedFuturesIncomeHistoryRequest{Symbol: pair})
+			},
+			"USDTMarginedFuturesAllAccountOrders": func(ctx context.Context) (any, error) {
+				return ex.USDTMarginedFuturesAllAccountOrders(ctx, &USDTMarginedFuturesAllOrdersRequest{Symbol: pair})
+			},
+			"USDTMarginedFuturesCompositeIndexInfo": func(ctx context.Context) (any, error) { return ex.USDTMarginedFuturesCompositeIndexInfo(ctx, pair) },
+			"USDTMarginedFuturesGetFundingHistory": func(ctx context.Context) (any, error) {
+				return ex.USDTMarginedFuturesGetFundingHistory(ctx, pair, time.Time{}, time.Time{}, 0)
+			},
+			"USDTMarginedFuturesGetMarkPrice": func(ctx context.Context) (any, error) { return ex.USDTMarginedFuturesGetMarkPrice(ctx, pair) },
+			"USDTMarginedFuturesGetNotionalAndLeverageBrackets": func(ctx context.Context) (any, error) {
+				return ex.USDTMarginedFuturesGetNotionalAndLeverageBrackets(ctx, pair)
+			},
+			"USDTMarginedFuturesPositionsAutoDeleveragingEstimate": func(ctx context.Context) (any, error) {
+				return ex.USDTMarginedFuturesPositionsAutoDeleveragingEstimate(ctx, pair)
+			},
+			"USDTMarginedFuturesPositionsInfoV2": func(ctx context.Context) (any, error) { return ex.USDTMarginedFuturesPositionsInfoV2(ctx, pair) },
+			"USDTMarginedFuturesPositionsInfoV3": func(ctx context.Context) (any, error) { return ex.USDTMarginedFuturesPositionsInfoV3(ctx, pair) },
+			"USDTMarginedFuturesSymbolOrderbookTicker": func(ctx context.Context) (any, error) {
+				return ex.USDTMarginedFuturesSymbolOrderbookTicker(ctx, pair)
+			},
+			"USDTMarginedFuturesSymbolPriceTickerV2": func(ctx context.Context) (any, error) {
+				return ex.USDTMarginedFuturesSymbolPriceTickerV2(ctx, pair)
+			},
+			"USDTMarginedFuturesTradingQuantitativeRulesIndicators": func(ctx context.Context) (any, error) {
+				return ex.USDTMarginedFuturesTradingQuantitativeRulesIndicators(ctx, pair)
+			},
+			"UniversalTransferForMasterAccount": func(ctx context.Context) (any, error) {
+				return ex.UniversalTransferForMasterAccount(ctx, &SubAccountUniversalTransferRequest{FromAccountType: "SPOT", ToAccountType: "ISOLATED_MARGIN", Symbol: pair, Asset: currency.USDT, Amount: 1})
+			},
+		} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				_, err := call(t.Context())
+				assert.ErrorIs(t, err, currency.ErrPairManagerNotInitialised, "the method should return the error of an exchange without a pair format")
+			})
+		}
+	})
+}
+
+func TestSetOptionalSymbolParam(t *testing.T) {
+	t.Parallel()
+	delivery := currency.NewPair(currency.NewCode("BTCUSDT"), currency.NewCode("261225"))
+	for _, tc := range []struct {
+		name string
+		pair currency.Pair
+		a    asset.Item
+		exp  url.Values
+	}{
+		{name: "no symbol", a: asset.USDTMarginedFutures, exp: url.Values{}},
+		{name: "USDⓈ-M perpetual", pair: currency.NewBTCUSDT(), a: asset.USDTMarginedFutures, exp: url.Values{"symbol": {"BTCUSDT"}}},
+		{name: "USDⓈ-M perpetual with an underscore", pair: currency.NewPairWithDelimiter("BTC", "USDT", currency.UnderscoreDelimiter), a: asset.USDTMarginedFutures, exp: url.Values{"symbol": {"BTCUSDT"}}},
+		{name: "USDⓈ-M delivery contract", pair: delivery, a: asset.USDTMarginedFutures, exp: url.Values{"symbol": {"BTCUSDT_261225"}}},
+		{name: "USDⓈ-M delivery contract with a dash", pair: currency.NewPairWithDelimiter("BTCUSDT", "261225", currency.DashDelimiter), a: asset.USDTMarginedFutures, exp: url.Values{"symbol": {"BTCUSDT_261225"}}},
+		{name: "COIN-M perpetual", pair: currency.NewPairWithDelimiter("BTCUSD", "PERP", currency.UnderscoreDelimiter), a: asset.CoinMarginedFutures, exp: url.Values{"symbol": {"BTCUSD_PERP"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			params := url.Values{}
+			require.NoError(t, e.setOptionalSymbolParam(params, tc.pair, tc.a), "setOptionalSymbolParam must not error")
+			assert.Equal(t, tc.exp, params, "setOptionalSymbolParam should set the symbol as Binance writes it")
+		})
+	}
+
+	// A USDⓈ-M perpetual's symbol is the same formatted as spot, so only a delivery contract shows a method passing the
+	// wrong asset
+	t.Run("USDⓈ-M methods send a delivery contract's symbol", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name  string
+			reply string
+			call  func(context.Context, *Exchange) (any, error)
+		}{
+			{"ChangePortfolioMarginUSDTMarginedInitialLeverage", `{}`, func(ctx context.Context, ex *Exchange) (any, error) {
+				return ex.ChangePortfolioMarginUSDTMarginedInitialLeverage(ctx, delivery, 2)
+			}},
+			{"GetPortfolioMarginUSDTMarginedIncomeHistory", `[]`, func(ctx context.Context, ex *Exchange) (any, error) {
+				return ex.GetPortfolioMarginUSDTMarginedIncomeHistory(ctx, &PortfolioMarginIncomeHistoryRequest{Symbol: delivery})
+			}},
+			{"GetPortfolioMarginUSDTMarginedUserCommissionRate", `{}`, func(ctx context.Context, ex *Exchange) (any, error) {
+				return ex.GetPortfolioMarginUSDTMarginedUserCommissionRate(ctx, delivery)
+			}},
+			{"GetPortfolioMarginUSDTMarginedTradingQuantitativeRulesIndicator", `{}`, func(ctx context.Context, ex *Exchange) (any, error) {
+				return ex.GetPortfolioMarginUSDTMarginedTradingQuantitativeRulesIndicator(ctx, delivery)
+			}},
+			{"GetPortfolioMarginUSDTMarginedPositionInformation", `[]`, func(ctx context.Context, ex *Exchange) (any, error) {
+				return ex.GetPortfolioMarginUSDTMarginedPositionInformation(ctx, delivery)
+			}},
+			{"GetPortfolioMarginUSDTMarginedNotionalAndLeverageBrackets", `[]`, func(ctx context.Context, ex *Exchange) (any, error) {
+				return ex.GetPortfolioMarginUSDTMarginedNotionalAndLeverageBrackets(ctx, delivery)
+			}},
+			{"CancelAllPortfolioMarginUSDTMarginedOrders", `{"code":200,"msg":"success"}`, func(ctx context.Context, ex *Exchange) (any, error) {
+				return ex.CancelAllPortfolioMarginUSDTMarginedOrders(ctx, delivery)
+			}},
+			{"GetPortfolioMarginUSDTMarginedOrder", `{}`, func(ctx context.Context, ex *Exchange) (any, error) {
+				return ex.GetPortfolioMarginUSDTMarginedOrder(ctx, delivery, 73, "")
+			}},
+			{"NewPortfolioMarginUSDTMarginedOrder", `{}`, func(ctx context.Context, ex *Exchange) (any, error) {
+				return ex.NewPortfolioMarginUSDTMarginedOrder(ctx, &PortfolioMarginUSDTMarginedOrderRequest{Symbol: delivery, Side: order.Buy, OrderType: "LIMIT", TimeInForce: "GTC", Price: 100, Quantity: 1})
+			}},
+			{"CancelPortfolioMarginUSDTMarginedOrder", `{}`, func(ctx context.Context, ex *Exchange) (any, error) {
+				return ex.CancelPortfolioMarginUSDTMarginedOrder(ctx, delivery, 73, "")
+			}},
+			{"GetAllPortfolioMarginUSDTMarginedOpenOrders", `[]`, func(ctx context.Context, ex *Exchange) (any, error) {
+				return ex.GetAllPortfolioMarginUSDTMarginedOpenOrders(ctx, delivery)
+			}},
+			{"GetAllPortfolioMarginUSDTMarginedOrders", `[]`, func(ctx context.Context, ex *Exchange) (any, error) {
+				return ex.GetAllPortfolioMarginUSDTMarginedOrders(ctx, &PortfolioMarginUSDTMarginedOrdersRequest{Symbol: delivery})
+			}},
+			{"GetPortfolioMarginUSDTMarginedOpenOrder", `{}`, func(ctx context.Context, ex *Exchange) (any, error) {
+				return ex.GetPortfolioMarginUSDTMarginedOpenOrder(ctx, delivery, 73, "")
+			}},
+			{"GetUsersPortfolioMarginUSDTMarginedForceOrders", `[]`, func(ctx context.Context, ex *Exchange) (any, error) {
+				return ex.GetUsersPortfolioMarginUSDTMarginedForceOrders(ctx, &PortfolioMarginForceOrdersRequest{Symbol: delivery})
+			}},
+			{"GetPortfolioMarginUSDTMarginedAccountTradeList", `[]`, func(ctx context.Context, ex *Exchange) (any, error) {
+				return ex.GetPortfolioMarginUSDTMarginedAccountTradeList(ctx, &PortfolioMarginUSDTMarginedAccountTradeListRequest{Symbol: delivery})
+			}},
+			{"GetPortfolioMarginUSDTMarginedPositionAutoDeleveragingQuantileEstimation", `[]`, func(ctx context.Context, ex *Exchange) (any, error) {
+				return ex.GetPortfolioMarginUSDTMarginedPositionAutoDeleveragingQuantileEstimation(ctx, delivery)
+			}},
+			{"NewPortfolioMarginUSDTMarginedAlgoOrder", `{}`, func(ctx context.Context, ex *Exchange) (any, error) {
+				return ex.NewPortfolioMarginUSDTMarginedAlgoOrder(ctx, &PortfolioMarginUSDTMarginedAlgoOrderRequest{Symbol: delivery, Side: order.Buy, AlgoType: "CONDITIONAL", OrderType: "STOP_MARKET", TriggerPrice: 100, Quantity: 1})
+			}},
+			{"CancelAllPortfolioMarginUSDTMarginedAlgoOpenOrders", `{"code":200,"msg":"success"}`, func(ctx context.Context, ex *Exchange) (any, error) {
+				return ex.CancelAllPortfolioMarginUSDTMarginedAlgoOpenOrders(ctx, delivery)
+			}},
+			{"GetPortfolioMarginUSDTMarginedOpenAlgoOrders", `[]`, func(ctx context.Context, ex *Exchange) (any, error) {
+				return ex.GetPortfolioMarginUSDTMarginedOpenAlgoOrders(ctx, delivery, "", 0)
+			}},
+			{"GetPortfolioMarginUSDTMarginedAlgoOrderHistory", `[]`, func(ctx context.Context, ex *Exchange) (any, error) {
+				return ex.GetPortfolioMarginUSDTMarginedAlgoOrderHistory(ctx, &PortfolioMarginAlgoOrderHistoryRequest{Symbol: delivery})
+			}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				var requests atomic.Int32
+				ex := newPortfolioMarginTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+					requests.Add(1)
+					assert.Equal(t, "BTCUSDT_261225", r.URL.Query().Get("symbol"), "the request should send the delivery contract's symbol")
+					_, err := w.Write([]byte(tc.reply))
+					assert.NoError(t, err, "Write should not error")
+				})
+				_, err := tc.call(t.Context(), ex)
+				require.NoError(t, err, "the method must not error")
+				assert.Equal(t, int32(1), requests.Load(), "the method should send one request")
+				_, err = tc.call(t.Context(), new(Exchange))
+				assert.ErrorIs(t, err, currency.ErrPairManagerNotInitialised, "the method should return the error of an exchange without a pair format")
+			})
+		}
+	})
+
+	t.Run("methods send no symbol when none is given", func(t *testing.T) {
+		t.Parallel()
+		none := currency.EMPTYPAIR
+		for name, tc := range map[string]struct {
+			request, reply string
+			call           func(context.Context, *Exchange) (any, error)
+		}{
+			"CoinMarginedFuturesIncomeHistory": {"signed GET dapi.test/dapi/v1/income", "[]", func(ctx context.Context, ex *Exchange) (any, error) {
+				return ex.CoinMarginedFuturesIncomeHistory(ctx, &CoinMarginedFuturesIncomeHistoryRequest{})
+			}},
+			"GetCrossOrIsolatedMarginCapitalFlow": {"signed GET sapi.test/sapi/v1/margin/capital-flow", "[]", func(ctx context.Context, ex *Exchange) (any, error) {
+				return ex.GetCrossOrIsolatedMarginCapitalFlow(ctx, &MarginCapitalFlowRequest{})
+			}},
+			"GetMaxBorrow": {"signed GET sapi.test/sapi/v1/margin/maxBorrowable?asset=BTC", "{}", func(ctx context.Context, ex *Exchange) (any, error) {
+				return ex.GetMaxBorrow(ctx, currency.BTC, none)
+			}},
+			"GetAllCrossMarginPairs": {"GET sapi.test/sapi/v1/margin/allPairs", "[]", func(ctx context.Context, ex *Exchange) (any, error) {
+				return ex.GetAllCrossMarginPairs(ctx, none)
+			}},
+			"GetForceLiquidationRecord": {"signed GET sapi.test/sapi/v1/margin/forceLiquidationRec", "{}", func(ctx context.Context, ex *Exchange) (any, error) {
+				return ex.GetForceLiquidationRecord(ctx, &ForceLiquidationRecordRequest{})
+			}},
+			"GetCurrentMarginOrderCountUsage": {"signed GET sapi.test/sapi/v1/margin/rateLimit/order", "[]", func(ctx context.Context, ex *Exchange) (any, error) {
+				return ex.GetCurrentMarginOrderCountUsage(ctx, none, false)
+			}},
+			"GetCrossMarginTransferHistory": {"signed GET sapi.test/sapi/v1/margin/transfer", "{}", func(ctx context.Context, ex *Exchange) (any, error) {
+				return ex.GetCrossMarginTransferHistory(ctx, &CrossMarginTransferHistoryRequest{})
+			}},
+			"GetOptionPositionInformation": {"signed GET eapi.test/eapi/v1/position", "[]", func(ctx context.Context, ex *Exchange) (any, error) {
+				return ex.GetOptionPositionInformation(ctx, none)
+			}},
+			"GetUserOptionsExerciseRecord": {"signed GET eapi.test/eapi/v1/exerciseRecord", "[]", func(ctx context.Context, ex *Exchange) (any, error) {
+				return ex.GetUserOptionsExerciseRecord(ctx, &OptionsUserExerciseRecordRequest{})
+			}},
+			"GetPortfolioMarginCoinMarginedNotionalAndLeverageBrackets": {"signed GET papi.test/papi/v1/cm/leverageBracket", "[]", func(ctx context.Context, ex *Exchange) (any, error) {
+				return ex.GetPortfolioMarginCoinMarginedNotionalAndLeverageBrackets(ctx, none)
+			}},
+			"GetPortfolioMarginCoinMarginedPositionAutoDeleveragingQuantileEstimation": {"signed GET papi.test/papi/v1/cm/adlQuantile", "[]", func(ctx context.Context, ex *Exchange) (any, error) {
+				return ex.GetPortfolioMarginCoinMarginedPositionAutoDeleveragingQuantileEstimation(ctx, none)
+			}},
+			"GetPortfolioMarginUSDTMarginedNotionalAndLeverageBrackets": {"signed GET papi.test/papi/v1/um/leverageBracket", "[]", func(ctx context.Context, ex *Exchange) (any, error) {
+				return ex.GetPortfolioMarginUSDTMarginedNotionalAndLeverageBrackets(ctx, none)
+			}},
+			"GetPortfolioMarginUSDTMarginedPositionAutoDeleveragingQuantileEstimation": {"signed GET papi.test/papi/v1/um/adlQuantile", "[]", func(ctx context.Context, ex *Exchange) (any, error) {
+				return ex.GetPortfolioMarginUSDTMarginedPositionAutoDeleveragingQuantileEstimation(ctx, none)
+			}},
+			"GetPortfolioMarginUSDTMarginedPositionInformation": {"signed GET papi.test/papi/v1/um/positionRisk", "[]", func(ctx context.Context, ex *Exchange) (any, error) {
+				return ex.GetPortfolioMarginUSDTMarginedPositionInformation(ctx, none)
+			}},
+			"GetPortfolioMarginCurrentMarginOpenOrders": {"signed GET papi.test/papi/v1/margin/openOrders", "[]", func(ctx context.Context, ex *Exchange) (any, error) {
+				return ex.GetPortfolioMarginCurrentMarginOpenOrders(ctx, none)
+			}},
+			"USDTMarginedFuturesAccountIncomeHistory": {"signed GET fapi.test/fapi/v1/income", "[]", func(ctx context.Context, ex *Exchange) (any, error) {
+				return ex.USDTMarginedFuturesAccountIncomeHistory(ctx, &USDTMarginedFuturesIncomeHistoryRequest{})
+			}},
+			"USDTMarginedFuturesGetFundingHistory": {"GET fapi.test/fapi/v1/fundingRate", "[]", func(ctx context.Context, ex *Exchange) (any, error) {
+				return ex.USDTMarginedFuturesGetFundingHistory(ctx, none, time.Time{}, time.Time{}, 0)
+			}},
+			"USDTMarginedFuturesPositionsAutoDeleveragingEstimate": {"signed GET fapi.test/fapi/v1/adlQuantile", "[]", func(ctx context.Context, ex *Exchange) (any, error) {
+				return ex.USDTMarginedFuturesPositionsAutoDeleveragingEstimate(ctx, none)
+			}},
+			"USDTMarginedFuturesPositionsInfoV2": {"signed GET fapi.test/fapi/v2/positionRisk", "[]", func(ctx context.Context, ex *Exchange) (any, error) {
+				return ex.USDTMarginedFuturesPositionsInfoV2(ctx, none)
+			}},
+			"USDTMarginedFuturesPositionsInfoV3": {"signed GET fapi.test/fapi/v3/positionRisk", "[]", func(ctx context.Context, ex *Exchange) (any, error) {
+				return ex.USDTMarginedFuturesPositionsInfoV3(ctx, none)
+			}},
+		} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				ex, sent := newExactRequestsExchange(t, exactRequest{tc.request, tc.reply})
+				_, err := tc.call(t.Context(), ex)
+				require.NoError(t, err, "the method must not need a symbol")
+				assert.Equal(t, 1, sent(), "the method should send one request")
+			})
+		}
+	})
+}
+
+func TestSetRequiredSymbolParam(t *testing.T) {
+	t.Parallel()
+	params := url.Values{}
+	require.ErrorIs(t, e.setRequiredSymbolParam(params, currency.EMPTYPAIR, asset.Spot), currency.ErrCurrencyPairEmpty, "setRequiredSymbolParam must refuse an empty pair")
+	require.ErrorIs(t, e.setRequiredSymbolParam(params, currency.NewBTCUSDT(), asset.Empty), asset.ErrNotSupported, "setRequiredSymbolParam must return the error of an asset without a symbol format")
+	assert.Empty(t, params, "setRequiredSymbolParam should set nothing when it fails")
+	require.NoError(t, e.setRequiredSymbolParam(params, currency.NewPairWithDelimiter("BTCUSDT", "261225", currency.DashDelimiter), asset.USDTMarginedFutures), "setRequiredSymbolParam must not error")
+	assert.Equal(t, url.Values{"symbol": {"BTCUSDT_261225"}}, params, "setRequiredSymbolParam should set the symbol as Binance writes it")
+}
+
+// TestSymbolParamAssets checks that each REST method names its own endpoint's asset, as most tests use a pair whose symbol
+// is the same for several assets
+func TestSymbolParamAssets(t *testing.T) {
+	t.Parallel()
+	assetOf := func(file, method string) string {
+		switch {
+		case file == "cfutures.go", strings.Contains(method, "CoinMargined"):
+			return "CoinMarginedFutures"
+		case file == "ufutures.go", strings.Contains(method, "USDTMargined"), method == "GetFutureTickLevelOrderbookHistoricalDataDownloadLink", file == "algo.go" && !strings.Contains(method, "Spot"):
+			return "USDTMarginedFutures"
+		case file == "options.go":
+			return "Options"
+		case file == "rest.go", file == "algo.go", method == "GetTradeFees":
+			return "Spot"
+		default:
+			return "Margin"
+		}
+	}
+	var checked int
+	fset, files := packageFiles(t)
+	for file, f := range files {
+		if strings.HasPrefix(file, "websocket") || file == "wrapper.go" { // The streams and the wrapper serve several assets
+			continue
+		}
+		for _, decl := range f.Decls {
+			method, ok := decl.(*ast.FuncDecl)
+			if !ok {
+				continue
+			}
+			ast.Inspect(method, func(n ast.Node) bool {
+				named, ok := n.(*ast.SelectorExpr)
+				if !ok || slices.Contains([]string{"Item", "IsEmpty", "Upper"}, named.Sel.Name) { // The asset type, and the methods of a currency named asset
+					return true
+				}
+				if pkg, ok := named.X.(*ast.Ident); ok && pkg.Name == "asset" {
+					checked++
+					assert.Equalf(t, assetOf(file, method.Name.Name), named.Sel.Name, "%s at %s should name its endpoint's asset", method.Name.Name, fset.Position(named.Pos()))
+				}
+				return true
+			})
+		}
+	}
+	assert.Positive(t, checked, "the REST methods should name assets")
 }
 
 func TestSetSymbolParams(t *testing.T) {
@@ -2960,6 +3362,12 @@ func TestNewOrderUsingSOR(t *testing.T) {
 			assert.True(t, result.UsedSOR, "NewOrderUsingSOR should use smart order routing")
 		})
 	}
+	t.Run("sends one order", func(t *testing.T) {
+		t.Parallel()
+		ctx, ex := newVenueStepsExchange(t, false, venueStep{"POST api.test/api/v3/sor/order?quantity=0.5&side=BUY&symbol=BTCUSDT&type=MARKET", spotOrderRate, `{"orderId":2}`})
+		_, err := ex.NewOrderUsingSOR(ctx, &SOROrderRequest{Symbol: currency.NewBTCUSDT(), Side: "BUY", Type: "MARKET", Quantity: 0.5})
+		assert.NoError(t, err, "NewOrderUsingSOR should not error")
+	})
 }
 
 func TestNewOrderUsingSORTest(t *testing.T) {
@@ -3831,18 +4239,20 @@ func TestQueryOrderAtRate(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name          string
+		ex            *Exchange
 		symbol        currency.Pair
 		clientOrderID string
 		orderID       uint64
 		err           error
 	}{
-		{"empty symbol", currency.EMPTYPAIR, "gct-1", 28, currency.ErrCurrencyPairEmpty},
-		{"neither ID", currency.NewBTCUSDT(), "", 0, order.ErrOrderIDNotSet},
-		{"symbol without a pair format", currency.NewBTCUSDT(), "gct-1", 28, currency.ErrPairManagerNotInitialised},
+		{"empty symbol", e, currency.EMPTYPAIR, "gct-1", 28, currency.ErrCurrencyPairEmpty},
+		{"neither ID", e, currency.NewBTCUSDT(), "", 0, order.ErrOrderIDNotSet},
+		{"symbol without a pair format", new(Exchange), currency.NewBTCUSDT(), "gct-1", 28, currency.ErrPairManagerNotInitialised},
+		{"neither ID nor a pair format", new(Exchange), currency.NewBTCUSDT(), "", 0, currency.ErrPairManagerNotInitialised},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			result, err := new(Exchange).queryOrderAtRate(t.Context(), tc.symbol, tc.clientOrderID, tc.orderID, spotOrderQueryRate)
+			result, err := tc.ex.queryOrderAtRate(t.Context(), tc.symbol, tc.clientOrderID, tc.orderID, spotOrderQueryRate)
 			require.ErrorIs(t, err, tc.err, "queryOrderAtRate must return the expected error")
 			assert.Nil(t, result, "queryOrderAtRate should return no order")
 		})
@@ -4238,6 +4648,14 @@ func TestGetAccountTradeList(t *testing.T) {
 	startTime, endTime := getTime()
 	_, err = e.GetAccountTradeList(t.Context(), &AccountTradeListRequest{Symbol: currency.NewBTCUSDT(), StartTime: endTime, EndTime: startTime, Limit: 10})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetAccountTradeList must reject a start after the end")
+	for bound, req := range map[string]*AccountTradeListRequest{
+		"startTime": {Symbol: currency.NewBTCUSDT(), StartTime: time.UnixMilli(1744103854944)},
+		"endTime":   {Symbol: currency.NewBTCUSDT(), EndTime: time.UnixMilli(1744103854944)},
+	} {
+		testRequestFields(t, exactRequest{"signed GET sapi.test/api/v3/myTrades?" + bound + "=1744103854944&symbol=BTCUSDT", "[]"}, func(ctx context.Context, ex *Exchange) (any, error) {
+			return ex.GetAccountTradeList(ctx, req)
+		})
+	}
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	ensureTradablePairs(t)
@@ -5036,6 +5454,29 @@ func TestSetTimeRangeParams(t *testing.T) {
 			params := url.Values{}
 			require.NoError(t, setTimeRangeParams(params, tc.start, tc.end), "setTimeRangeParams must not error")
 			assert.Equal(t, tc.exp, params, "setTimeRangeParams should set only the given bounds")
+		})
+	}
+}
+
+func TestSetTimeBounds(t *testing.T) {
+	t.Parallel()
+	start, end := time.UnixMilli(1744103854944), time.UnixMilli(1744190254944)
+	for name, tc := range map[string]struct {
+		start, end time.Time
+		exp        string
+	}{
+		"neither":         {},
+		"start only":      {start: start, exp: "startTime=1744103854944"},
+		"end only":        {end: end, exp: "endTime=1744190254944"},
+		"both bounds":     {start, end, "endTime=1744190254944&startTime=1744103854944"},
+		"reversed bounds": {end, start, "endTime=1744103854944&startTime=1744190254944"},
+		"the epoch":       {time.Unix(0, 999_000), time.Unix(0, 999_000), "endTime=0&startTime=0"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			params := url.Values{}
+			setTimeBounds(params, tc.start, tc.end)
+			assert.Equal(t, tc.exp, params.Encode(), "setTimeBounds should set the given bounds alone, in milliseconds and whatever their order")
 		})
 	}
 }

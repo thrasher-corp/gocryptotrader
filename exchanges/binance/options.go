@@ -41,12 +41,7 @@ func (e *Exchange) GetAccountFundingFlow(ctx context.Context, req *OptionsAccoun
 	if req.RecordID != 0 {
 		params.Set("recordId", strconv.FormatUint(req.RecordID, 10))
 	}
-	if !req.StartTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(req.StartTime.UnixMilli(), 10))
-	}
-	if !req.EndTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(req.EndTime.UnixMilli(), 10))
-	}
+	setTimeBounds(params, req.StartTime, req.EndTime)
 	if req.Limit != 0 {
 		params.Set("limit", strconv.FormatUint(req.Limit, 10))
 	}
@@ -67,8 +62,7 @@ func (e *Exchange) GetDownloadIDForOptionTransactionHistory(ctx context.Context,
 		return nil, err
 	}
 	params := url.Values{}
-	params.Set("startTime", strconv.FormatInt(startTime.UnixMilli(), 10))
-	params.Set("endTime", strconv.FormatInt(endTime.UnixMilli(), 10))
+	setTimeBounds(params, startTime, endTime)
 	var resp *OptionsTransactionHistoryDownloadIDResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestOptions, http.MethodGet, "/eapi/v1/income/asyn", params, optionsDownloadIDForOptionTransactionHistoryRate, &resp)
 }
@@ -109,12 +103,7 @@ func (e *Exchange) GetEOptionsHistoricalExerciseRecords(ctx context.Context, req
 	if req.Underlying != "" {
 		params.Set("underlying", req.Underlying)
 	}
-	if !req.StartTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(req.StartTime.UnixMilli(), 10))
-	}
-	if !req.EndTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(req.EndTime.UnixMilli(), 10))
-	}
+	setTimeBounds(params, req.StartTime, req.EndTime)
 	if req.Limit != 0 {
 		params.Set("limit", strconv.FormatUint(req.Limit, 10))
 	}
@@ -138,8 +127,9 @@ func (e *Exchange) GetEOptionsCandlesticks(ctx context.Context, req *OptionsKlin
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
 	}
-	if req.Symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
+	params := url.Values{}
+	if err := e.setRequiredSymbolParam(params, req.Symbol, asset.Options); err != nil {
+		return nil, err
 	}
 	if req.Interval == 0 {
 		return nil, kline.ErrInvalidInterval
@@ -147,19 +137,8 @@ func (e *Exchange) GetEOptionsCandlesticks(ctx context.Context, req *OptionsKlin
 	if err := common.StartEndTimeCheckSkipZero(req.StartTime, req.EndTime); err != nil {
 		return nil, err
 	}
-	symbol, err := e.FormatSymbol(req.Symbol, asset.Options)
-	if err != nil {
-		return nil, err
-	}
-	params := url.Values{}
-	params.Set("symbol", symbol)
 	params.Set("interval", e.FormatExchangeKlineInterval(req.Interval))
-	if !req.StartTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(req.StartTime.UnixMilli(), 10))
-	}
-	if !req.EndTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(req.EndTime.UnixMilli(), 10))
-	}
+	setTimeBounds(params, req.StartTime, req.EndTime)
 	if req.Limit != 0 {
 		params.Set("limit", strconv.FormatUint(req.Limit, 10))
 	}
@@ -186,12 +165,8 @@ func (e *Exchange) GetEOptionsOpenInterests(ctx context.Context, underlyingAsset
 // GetOptionMarkPrice returns the Option Mark Price and greeks of a symbol, or of every symbol when it is empty
 func (e *Exchange) GetOptionMarkPrice(ctx context.Context, symbol currency.Pair) ([]OptionMarkPriceResponse, error) {
 	params := url.Values{}
-	if !symbol.IsEmpty() {
-		s, err := e.FormatSymbol(symbol, asset.Options)
-		if err != nil {
-			return nil, err
-		}
-		params.Set("symbol", s)
+	if err := e.setOptionalSymbolParam(params, symbol, asset.Options); err != nil {
+		return nil, err
 	}
 	var resp []OptionMarkPriceResponse
 	return resp, e.SendHTTPRequest(ctx, exchange.RestOptions, common.EncodeURLValues("/eapi/v1/mark", params), optionsMarkPriceRate, &resp)
@@ -201,15 +176,10 @@ func (e *Exchange) GetOptionMarkPrice(ctx context.Context, symbol currency.Pair)
 //
 // Binance documents limits of 10, 20, 50, 100, 500 and 1000, 100 when zero, but rejects 500 with -4021
 func (e *Exchange) GetEOptionsOrderbook(ctx context.Context, symbol currency.Pair, limit uint64) (*OptionsOrderBookResponse, error) {
-	if symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
-	}
-	s, err := e.FormatSymbol(symbol, asset.Options)
-	if err != nil {
+	params := url.Values{}
+	if err := e.setRequiredSymbolParam(params, symbol, asset.Options); err != nil {
 		return nil, err
 	}
-	params := url.Values{}
-	params.Set("symbol", s)
 	if limit != 0 {
 		params.Set("limit", strconv.FormatUint(limit, 10))
 	}
@@ -219,15 +189,10 @@ func (e *Exchange) GetEOptionsOrderbook(ctx context.Context, symbol currency.Pai
 
 // GetEOptionsRecentTrades returns the options Recent Trades List of a symbol
 func (e *Exchange) GetEOptionsRecentTrades(ctx context.Context, symbol currency.Pair, limit uint64) ([]OptionsTradeResponse, error) {
-	if symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
-	}
-	s, err := e.FormatSymbol(symbol, asset.Options)
-	if err != nil {
+	params := url.Values{}
+	if err := e.setRequiredSymbolParam(params, symbol, asset.Options); err != nil {
 		return nil, err
 	}
-	params := url.Values{}
-	params.Set("symbol", s)
 	if limit != 0 {
 		params.Set("limit", strconv.FormatUint(limit, 10))
 	}
@@ -239,14 +204,12 @@ func (e *Exchange) GetEOptionsRecentTrades(ctx context.Context, symbol currency.
 // of every symbol when it is empty
 func (e *Exchange) GetEOptions24HourTickerPriceChangeStatistics(ctx context.Context, symbol currency.Pair) ([]EOptionTickerResponse, error) {
 	params := url.Values{}
+	if err := e.setOptionalSymbolParam(params, symbol, asset.Options); err != nil {
+		return nil, err
+	}
 	rateLimit := optionsAllTickerPriceStatisticsRate
 	if !symbol.IsEmpty() {
 		rateLimit = optionsDefaultRate
-		s, err := e.FormatSymbol(symbol, asset.Options)
-		if err != nil {
-			return nil, err
-		}
-		params.Set("symbol", s)
 	}
 	var resp []EOptionTickerResponse
 	return resp, e.SendHTTPRequest(ctx, exchange.RestOptions, common.EncodeURLValues("/eapi/v1/ticker", params), rateLimit, &resp)
@@ -356,27 +319,17 @@ func (e *Exchange) GetEOptionsAccountTradeList(ctx context.Context, req *Options
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
 	}
-	if req.Symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
+	params := url.Values{}
+	if err := e.setRequiredSymbolParam(params, req.Symbol, asset.Options); err != nil {
+		return nil, err
 	}
 	if err := common.StartEndTimeCheckSkipZero(req.StartTime, req.EndTime); err != nil {
 		return nil, err
 	}
-	symbol, err := e.FormatSymbol(req.Symbol, asset.Options)
-	if err != nil {
-		return nil, err
-	}
-	params := url.Values{}
-	params.Set("symbol", symbol)
 	if req.FromID != 0 {
 		params.Set("fromId", strconv.FormatUint(req.FromID, 10))
 	}
-	if !req.StartTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(req.StartTime.UnixMilli(), 10))
-	}
-	if !req.EndTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(req.EndTime.UnixMilli(), 10))
-	}
+	setTimeBounds(params, req.StartTime, req.EndTime)
 	if req.Limit != 0 {
 		params.Set("limit", strconv.FormatUint(req.Limit, 10))
 	}
@@ -398,15 +351,10 @@ func (e *Exchange) CancelAllOptionsOrdersByUnderlying(ctx context.Context, under
 // CancelAllOptionOrdersOnSpecificSymbol cancels every active options order of a symbol through Cancel all Option
 // orders on specific symbol. The success reply carries no data, so only an error is returned
 func (e *Exchange) CancelAllOptionOrdersOnSpecificSymbol(ctx context.Context, symbol currency.Pair) error {
-	if symbol.IsEmpty() {
-		return currency.ErrCurrencyPairEmpty
-	}
-	s, err := e.FormatSymbol(symbol, asset.Options)
-	if err != nil {
+	params := url.Values{}
+	if err := e.setRequiredSymbolParam(params, symbol, asset.Options); err != nil {
 		return err
 	}
-	params := url.Values{}
-	params.Set("symbol", s)
 	return e.SendAuthHTTPRequest(ctx, exchange.RestOptions, http.MethodDelete, "/eapi/v1/allOpenOrders", params, optionsCancelRate, nil)
 }
 
@@ -442,8 +390,9 @@ func (e *Exchange) PlaceBatchEOptionsOrder(ctx context.Context, orders []Options
 // CancelBatchOptionsOrders cancels up to ten options orders of a symbol, named by order ID or client order ID, through
 // Cancel Multiple Option Orders
 func (e *Exchange) CancelBatchOptionsOrders(ctx context.Context, symbol currency.Pair, orderIDs []uint64, clientOrderIDs []string) ([]OptionsCancelledOrderResponse, error) {
-	if symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
+	params := url.Values{}
+	if err := e.setRequiredSymbolParam(params, symbol, asset.Options); err != nil {
+		return nil, err
 	}
 	if len(orderIDs) == 0 && len(clientOrderIDs) == 0 {
 		return nil, order.ErrOrderIDNotSet
@@ -451,12 +400,6 @@ func (e *Exchange) CancelBatchOptionsOrders(ctx context.Context, symbol currency
 	if err := checkListLength("order IDs and client order IDs", len(orderIDs)+len(clientOrderIDs), batchCancelLimit); err != nil {
 		return nil, err
 	}
-	s, err := e.FormatSymbol(symbol, asset.Options)
-	if err != nil {
-		return nil, err
-	}
-	params := url.Values{}
-	params.Set("symbol", s)
 	if len(orderIDs) != 0 {
 		ids, err := json.Marshal(orderIDs)
 		if err != nil {
@@ -478,18 +421,13 @@ func (e *Exchange) CancelBatchOptionsOrders(ctx context.Context, symbol currency
 // optionsOrderIdentityParams builds the symbol and order identity parameters of the single options order endpoints,
 // which require an order ID or a client order ID
 func (e *Exchange) optionsOrderIdentityParams(symbol currency.Pair, clientOrderID string, orderID uint64) (url.Values, error) {
-	if symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
+	params := url.Values{}
+	if err := e.setRequiredSymbolParam(params, symbol, asset.Options); err != nil {
+		return nil, err
 	}
 	if orderID == 0 && clientOrderID == "" {
 		return nil, order.ErrOrderIDNotSet
 	}
-	s, err := e.FormatSymbol(symbol, asset.Options)
-	if err != nil {
-		return nil, err
-	}
-	params := url.Values{}
-	params.Set("symbol", s)
 	if orderID != 0 {
 		params.Set("orderId", strconv.FormatUint(orderID, 10))
 	}
@@ -525,8 +463,9 @@ func (e *Exchange) optionsOrderParams(req *OptionsOrderRequest) (url.Values, err
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
 	}
-	if req.Symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
+	params := url.Values{}
+	if err := e.setRequiredSymbolParam(params, req.Symbol, asset.Options); err != nil {
+		return nil, err
 	}
 	if req.Side == "" {
 		return nil, order.ErrSideIsInvalid
@@ -540,12 +479,6 @@ func (e *Exchange) optionsOrderParams(req *OptionsOrderRequest) (url.Values, err
 	if strings.EqualFold(string(req.OrderType), order.Limit.String()) && req.Price <= 0 {
 		return nil, order.ErrPriceMustBeSetIfLimitOrder
 	}
-	symbol, err := e.FormatSymbol(req.Symbol, asset.Options)
-	if err != nil {
-		return nil, err
-	}
-	params := url.Values{}
-	params.Set("symbol", symbol)
 	params.Set("side", string(req.Side))
 	params.Set("type", string(req.OrderType))
 	params.Set("quantity", strconv.FormatFloat(req.Quantity, 'f', -1, 64))
@@ -590,12 +523,8 @@ func (e *Exchange) CancelOptionsOrder(ctx context.Context, symbol currency.Pair,
 // empty
 func (e *Exchange) GetOptionPositionInformation(ctx context.Context, symbol currency.Pair) ([]OptionPositionResponse, error) {
 	params := url.Values{}
-	if !symbol.IsEmpty() {
-		s, err := e.FormatSymbol(symbol, asset.Options)
-		if err != nil {
-			return nil, err
-		}
-		params.Set("symbol", s)
+	if err := e.setOptionalSymbolParam(params, symbol, asset.Options); err != nil {
+		return nil, err
 	}
 	var resp []OptionPositionResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestOptions, http.MethodGet, "/eapi/v1/position", params, optionsPositionInformationRate, &resp)
@@ -616,24 +545,17 @@ func (e *Exchange) getCurrentOpenOptionsOrdersAtRate(ctx context.Context, req *O
 		return nil, err
 	}
 	params := url.Values{}
+	if err := e.setOptionalSymbolParam(params, req.Symbol, asset.Options); err != nil {
+		return nil, err
+	}
 	rateLimit := allSymbols
 	if !req.Symbol.IsEmpty() {
 		rateLimit = optionsDefaultRate
-		symbol, err := e.FormatSymbol(req.Symbol, asset.Options)
-		if err != nil {
-			return nil, err
-		}
-		params.Set("symbol", symbol)
 	}
 	if req.OrderID != 0 {
 		params.Set("orderId", strconv.FormatUint(req.OrderID, 10))
 	}
-	if !req.StartTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(req.StartTime.UnixMilli(), 10))
-	}
-	if !req.EndTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(req.EndTime.UnixMilli(), 10))
-	}
+	setTimeBounds(params, req.StartTime, req.EndTime)
 	var resp []OptionsOpenOrderResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestOptions, http.MethodGet, "/eapi/v1/openOrders", params, rateLimit, &resp)
 }
@@ -644,27 +566,17 @@ func (e *Exchange) GetOptionsOrdersHistory(ctx context.Context, req *OptionsOrde
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
 	}
-	if req.Symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
+	params := url.Values{}
+	if err := e.setRequiredSymbolParam(params, req.Symbol, asset.Options); err != nil {
+		return nil, err
 	}
 	if err := common.StartEndTimeCheckSkipZero(req.StartTime, req.EndTime); err != nil {
 		return nil, err
 	}
-	symbol, err := e.FormatSymbol(req.Symbol, asset.Options)
-	if err != nil {
-		return nil, err
-	}
-	params := url.Values{}
-	params.Set("symbol", symbol)
 	if req.OrderID != 0 {
 		params.Set("orderId", strconv.FormatUint(req.OrderID, 10))
 	}
-	if !req.StartTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(req.StartTime.UnixMilli(), 10))
-	}
-	if !req.EndTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(req.EndTime.UnixMilli(), 10))
-	}
+	setTimeBounds(params, req.StartTime, req.EndTime)
 	if req.Limit != 0 {
 		params.Set("limit", strconv.FormatUint(req.Limit, 10))
 	}
@@ -681,19 +593,10 @@ func (e *Exchange) GetUserOptionsExerciseRecord(ctx context.Context, req *Option
 		return nil, err
 	}
 	params := url.Values{}
-	if !req.Symbol.IsEmpty() {
-		symbol, err := e.FormatSymbol(req.Symbol, asset.Options)
-		if err != nil {
-			return nil, err
-		}
-		params.Set("symbol", symbol)
+	if err := e.setOptionalSymbolParam(params, req.Symbol, asset.Options); err != nil {
+		return nil, err
 	}
-	if !req.StartTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(req.StartTime.UnixMilli(), 10))
-	}
-	if !req.EndTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(req.EndTime.UnixMilli(), 10))
-	}
+	setTimeBounds(params, req.StartTime, req.EndTime)
 	if req.Limit != 0 {
 		params.Set("limit", strconv.FormatUint(req.Limit, 10))
 	}

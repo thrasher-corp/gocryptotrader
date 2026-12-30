@@ -107,8 +107,9 @@ func (e *Exchange) GetAggregatedTrades(ctx context.Context, req *AggregatedTrade
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
 	}
-	if req.Symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
+	params := url.Values{}
+	if err := e.setRequiredSymbolParam(params, req.Symbol, asset.Spot); err != nil {
+		return nil, err
 	}
 	if req.FromID != 0 && (!req.StartTime.IsZero() || !req.EndTime.IsZero()) {
 		return nil, fmt.Errorf("%w: fromId cannot be sent with startTime or endTime", errInvalidParameterCombination)
@@ -116,21 +117,10 @@ func (e *Exchange) GetAggregatedTrades(ctx context.Context, req *AggregatedTrade
 	if err := common.StartEndTimeCheckSkipZero(req.StartTime, req.EndTime); err != nil {
 		return nil, err
 	}
-	symbol, err := e.FormatSymbol(req.Symbol, asset.Spot)
-	if err != nil {
-		return nil, err
-	}
-	params := url.Values{}
-	params.Set("symbol", symbol)
 	if req.FromID != 0 {
 		params.Set("fromId", strconv.FormatUint(req.FromID, 10))
 	}
-	if !req.StartTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(req.StartTime.UnixMilli(), 10))
-	}
-	if !req.EndTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(req.EndTime.UnixMilli(), 10))
-	}
+	setTimeBounds(params, req.StartTime, req.EndTime)
 	if req.Limit > 1000 {
 		if req.FromID == 0 && req.StartTime.IsZero() {
 			return nil, errAggregatedTradesStartRequired
@@ -182,15 +172,10 @@ func (e *Exchange) batchAggregateTrades(ctx context.Context, req *AggregatedTrad
 
 // GetAveragePrice returns the current average price for a symbol
 func (e *Exchange) GetAveragePrice(ctx context.Context, symbol currency.Pair) (*AveragePriceResponse, error) {
-	if symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
-	}
-	symbolValue, err := e.FormatSymbol(symbol, asset.Spot)
-	if err != nil {
+	params := url.Values{}
+	if err := e.setRequiredSymbolParam(params, symbol, asset.Spot); err != nil {
 		return nil, err
 	}
-	params := url.Values{}
-	params.Set("symbol", symbolValue)
 	var resp *AveragePriceResponse
 	return resp, e.SendHTTPRequest(ctx, exchange.RestSpotSupplementary, common.EncodeURLValues("/api/v3/avgPrice", params), getCurrentAveragePriceRate, &resp)
 }
@@ -201,15 +186,10 @@ func (e *Exchange) GetOrderBook(ctx context.Context, req *OrderBookRequest) (*Or
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
 	}
-	if req.Symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
-	}
-	symbol, err := e.FormatSymbol(req.Symbol, asset.Spot)
-	if err != nil {
+	params := url.Values{}
+	if err := e.setRequiredSymbolParam(params, req.Symbol, asset.Spot); err != nil {
 		return nil, err
 	}
-	params := url.Values{}
-	params.Set("symbol", symbol)
 	if req.Limit > 0 {
 		params.Set("limit", strconv.FormatUint(req.Limit, 10))
 	}
@@ -225,15 +205,10 @@ func (e *Exchange) GetMostRecentTrades(ctx context.Context, req *RecentTradeRequ
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
 	}
-	if req.Symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
-	}
-	symbol, err := e.FormatSymbol(req.Symbol, asset.Spot)
-	if err != nil {
+	params := url.Values{}
+	if err := e.setRequiredSymbolParam(params, req.Symbol, asset.Spot); err != nil {
 		return nil, err
 	}
-	params := url.Values{}
-	params.Set("symbol", symbol)
 	if req.Limit > 0 {
 		params.Set("limit", strconv.FormatUint(req.Limit, 10))
 	}
@@ -244,15 +219,10 @@ func (e *Exchange) GetMostRecentTrades(ctx context.Context, req *RecentTradeRequ
 // GetHistoricalTrades looks up older trades of a symbol, starting from fromID when it is set and otherwise returning the
 // most recent trades
 func (e *Exchange) GetHistoricalTrades(ctx context.Context, symbol currency.Pair, limit, fromID uint64) ([]RecentTradeResponse, error) {
-	if symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
-	}
-	symbolValue, err := e.FormatSymbol(symbol, asset.Spot)
-	if err != nil {
+	params := url.Values{}
+	if err := e.setRequiredSymbolParam(params, symbol, asset.Spot); err != nil {
 		return nil, err
 	}
-	params := url.Values{}
-	params.Set("symbol", symbolValue)
 	if limit > 0 {
 		params.Set("limit", strconv.FormatUint(limit, 10))
 	}
@@ -396,8 +366,9 @@ func (e *Exchange) getKlines(ctx context.Context, req *KlinesRequest, path strin
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
 	}
-	if req.Symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
+	params := url.Values{}
+	if err := e.setRequiredSymbolParam(params, req.Symbol, asset.Spot); err != nil {
+		return nil, err
 	}
 	if req.Interval == 0 {
 		return nil, kline.ErrInvalidInterval
@@ -405,19 +376,8 @@ func (e *Exchange) getKlines(ctx context.Context, req *KlinesRequest, path strin
 	if err := common.StartEndTimeCheckSkipZero(req.StartTime, req.EndTime); err != nil {
 		return nil, err
 	}
-	symbol, err := e.FormatSymbol(req.Symbol, asset.Spot)
-	if err != nil {
-		return nil, err
-	}
-	params := url.Values{}
-	params.Set("symbol", symbol)
 	params.Set("interval", e.FormatExchangeKlineInterval(req.Interval))
-	if !req.StartTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(req.StartTime.UnixMilli(), 10))
-	}
-	if !req.EndTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(req.EndTime.UnixMilli(), 10))
-	}
+	setTimeBounds(params, req.StartTime, req.EndTime)
 	if req.TimeZone != "" {
 		params.Set("timeZone", req.TimeZone)
 	}
@@ -445,6 +405,30 @@ func checkListLength(items string, length, maximum int) error {
 		return fmt.Errorf("%w: %d %s, at most %d", errTooManyItems, length, items, maximum)
 	}
 	return nil
+}
+
+// setPairParam sets the parameter called name to a pair's symbol, leaving it out when the pair is empty
+func (e *Exchange) setPairParam(params url.Values, name string, pair currency.Pair, a asset.Item) error {
+	if pair.IsEmpty() {
+		return nil
+	}
+	symbol, err := e.FormatSymbol(pair, a)
+	if err != nil {
+		return err
+	}
+	params.Set(name, symbol)
+	return nil
+}
+
+func (e *Exchange) setOptionalSymbolParam(params url.Values, pair currency.Pair, a asset.Item) error {
+	return e.setPairParam(params, "symbol", pair, a)
+}
+
+func (e *Exchange) setRequiredSymbolParam(params url.Values, pair currency.Pair, a asset.Item) error {
+	if pair.IsEmpty() {
+		return currency.ErrCurrencyPairEmpty
+	}
+	return e.setPairParam(params, "symbol", pair, a)
 }
 
 // setSymbolParams sends one pair as symbol and several as symbols, a JSON array, the way the exchange information and
@@ -476,15 +460,10 @@ func (e *Exchange) setSymbolParams(params url.Values, pairs currency.Pairs) erro
 
 // CancelAllOpenOrderOnSymbol cancels all open orders on a symbol, including orders that are part of an order list
 func (e *Exchange) CancelAllOpenOrderOnSymbol(ctx context.Context, symbol currency.Pair) ([]CancelledOpenOrderResponse, error) {
-	if symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
-	}
-	symbolValue, err := e.FormatSymbol(symbol, asset.Spot)
-	if err != nil {
+	params := url.Values{}
+	if err := e.setRequiredSymbolParam(params, symbol, asset.Spot); err != nil {
 		return nil, err
 	}
-	params := url.Values{}
-	params.Set("symbol", symbolValue)
 	var resp []CancelledOpenOrderResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpotSupplementary, http.MethodDelete, "/api/v3/openOrders", params, spotCancelRate, &resp)
 }
@@ -504,8 +483,9 @@ func (e *Exchange) newOrderParams(req *NewOrderRequest) (url.Values, error) {
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
 	}
-	if req.Symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
+	params := url.Values{}
+	if err := e.setRequiredSymbolParam(params, req.Symbol, asset.Spot); err != nil {
+		return nil, err
 	}
 	if req.Side == "" {
 		return nil, order.ErrSideIsInvalid
@@ -513,12 +493,6 @@ func (e *Exchange) newOrderParams(req *NewOrderRequest) (url.Values, error) {
 	if req.Type == "" {
 		return nil, order.ErrTypeIsInvalid
 	}
-	symbol, err := e.FormatSymbol(req.Symbol, asset.Spot)
-	if err != nil {
-		return nil, err
-	}
-	params := url.Values{}
-	params.Set("symbol", symbol)
 	params.Set("side", string(req.Side))
 	params.Set("type", string(req.Type))
 	if req.TimeInForce != "" {
@@ -574,18 +548,13 @@ func (e *Exchange) CancelExistingOrder(ctx context.Context, req *CancelOrderRequ
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
 	}
-	if req.Symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
+	params := url.Values{}
+	if err := e.setRequiredSymbolParam(params, req.Symbol, asset.Spot); err != nil {
+		return nil, err
 	}
 	if req.OrderID == 0 && req.OriginalClientOrderID == "" {
 		return nil, order.ErrOrderIDNotSet
 	}
-	symbol, err := e.FormatSymbol(req.Symbol, asset.Spot)
-	if err != nil {
-		return nil, err
-	}
-	params := url.Values{}
-	params.Set("symbol", symbol)
 	if req.OrderID != 0 {
 		params.Set("orderId", strconv.FormatUint(req.OrderID, 10))
 	}
@@ -607,18 +576,13 @@ func (e *Exchange) CancelOneCancelsTheOtherOrder(ctx context.Context, req *Cance
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
 	}
-	if req.Symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
+	params := url.Values{}
+	if err := e.setRequiredSymbolParam(params, req.Symbol, asset.Spot); err != nil {
+		return nil, err
 	}
 	if req.OrderListID == 0 && req.ListClientOrderID == "" {
 		return nil, order.ErrOrderIDNotSet
 	}
-	symbol, err := e.FormatSymbol(req.Symbol, asset.Spot)
-	if err != nil {
-		return nil, err
-	}
-	params := url.Values{}
-	params.Set("symbol", symbol)
 	if req.OrderListID != 0 {
 		params.Set("orderListId", strconv.FormatUint(req.OrderListID, 10))
 	}
@@ -639,8 +603,9 @@ func (e *Exchange) CancelExistingOrderAndSendNewOrder(ctx context.Context, req *
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
 	}
-	if req.Symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
+	params := url.Values{}
+	if err := e.setRequiredSymbolParam(params, req.Symbol, asset.Spot); err != nil {
+		return nil, err
 	}
 	if req.Side == "" {
 		return nil, order.ErrSideIsInvalid
@@ -654,12 +619,6 @@ func (e *Exchange) CancelExistingOrderAndSendNewOrder(ctx context.Context, req *
 	if req.CancelOrderID == 0 && req.CancelOriginalClientOrderID == "" {
 		return nil, order.ErrOrderIDNotSet
 	}
-	symbol, err := e.FormatSymbol(req.Symbol, asset.Spot)
-	if err != nil {
-		return nil, err
-	}
-	params := url.Values{}
-	params.Set("symbol", symbol)
 	params.Set("side", string(req.Side))
 	params.Set("type", string(req.Type))
 	params.Set("cancelReplaceMode", string(req.CancelReplaceMode))
@@ -725,7 +684,7 @@ func (e *Exchange) CancelExistingOrderAndSendNewOrder(ctx context.Context, req *
 	}
 	var resp *CancelAndReplaceResponse
 	// Past the unfilled order limit, Binance reports the outcome of both halves with a 429, which a retry would lose
-	err = e.SendAuthHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpotSupplementary, http.MethodPost, "/api/v3/order/cancelReplace", params, spotOrderRate, &resp)
+	err := e.SendAuthHTTPRequest(request.WithRetryNotAllowed(ctx), exchange.RestSpotSupplementary, http.MethodPost, "/api/v3/order/cancelReplace", params, spotOrderRate, &resp)
 	return cancelReplaceOutcome(resp, err)
 }
 
@@ -750,8 +709,9 @@ func (e *Exchange) NewOneCancelsTheOtherOrderList(ctx context.Context, req *OneC
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
 	}
-	if req.Symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
+	params := url.Values{}
+	if err := e.setRequiredSymbolParam(params, req.Symbol, asset.Spot); err != nil {
+		return nil, err
 	}
 	if req.Side == "" {
 		return nil, order.ErrSideIsInvalid
@@ -765,12 +725,6 @@ func (e *Exchange) NewOneCancelsTheOtherOrderList(ctx context.Context, req *OneC
 	if req.Below.Type == "" {
 		return nil, fmt.Errorf("%w: belowType is required", order.ErrTypeIsInvalid)
 	}
-	symbol, err := e.FormatSymbol(req.Symbol, asset.Spot)
-	if err != nil {
-		return nil, err
-	}
-	params := url.Values{}
-	params.Set("symbol", symbol)
 	params.Set("side", string(req.Side))
 	params.Set("quantity", strconv.FormatFloat(req.Quantity, 'f', -1, 64))
 	if req.ListClientOrderID != "" {
@@ -875,8 +829,9 @@ func (e *Exchange) sorOrderParams(req *SOROrderRequest) (url.Values, error) {
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
 	}
-	if req.Symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
+	params := url.Values{}
+	if err := e.setRequiredSymbolParam(params, req.Symbol, asset.Spot); err != nil {
+		return nil, err
 	}
 	if req.Side == "" {
 		return nil, order.ErrSideIsInvalid
@@ -887,12 +842,6 @@ func (e *Exchange) sorOrderParams(req *SOROrderRequest) (url.Values, error) {
 	if req.Quantity <= 0 {
 		return nil, order.ErrAmountIsInvalid
 	}
-	symbol, err := e.FormatSymbol(req.Symbol, asset.Spot)
-	if err != nil {
-		return nil, err
-	}
-	params := url.Values{}
-	params.Set("symbol", symbol)
 	params.Set("side", string(req.Side))
 	params.Set("type", string(req.Type))
 	params.Set("quantity", strconv.FormatFloat(req.Quantity, 'f', -1, 64))
@@ -925,15 +874,10 @@ func (e *Exchange) sorOrderParams(req *SOROrderRequest) (url.Values, error) {
 
 // GetCommissionRates queries the account's current commission rates for a symbol
 func (e *Exchange) GetCommissionRates(ctx context.Context, symbol currency.Pair) (*AccountCommissionResponse, error) {
-	if symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
-	}
-	symbolValue, err := e.FormatSymbol(symbol, asset.Spot)
-	if err != nil {
+	params := url.Values{}
+	if err := e.setRequiredSymbolParam(params, symbol, asset.Spot); err != nil {
 		return nil, err
 	}
-	params := url.Values{}
-	params.Set("symbol", symbolValue)
 	var resp *AccountCommissionResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestSpotSupplementary, http.MethodGet, "/api/v3/account/commission", params, getCommissionRate, &resp)
 }
@@ -951,12 +895,7 @@ func (e *Exchange) GetAllOneCancelsTheOtherOrders(ctx context.Context, req *AllO
 		if req.FromID != 0 {
 			params.Set("fromId", strconv.FormatUint(req.FromID, 10))
 		}
-		if !req.StartTime.IsZero() {
-			params.Set("startTime", strconv.FormatInt(req.StartTime.UnixMilli(), 10))
-		}
-		if !req.EndTime.IsZero() {
-			params.Set("endTime", strconv.FormatInt(req.EndTime.UnixMilli(), 10))
-		}
+		setTimeBounds(params, req.StartTime, req.EndTime)
 		if req.Limit > 0 {
 			params.Set("limit", strconv.FormatUint(req.Limit, 10))
 		}
@@ -970,27 +909,17 @@ func (e *Exchange) AllOrders(ctx context.Context, req *AllOrdersRequest) ([]Trad
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
 	}
-	if req.Symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
+	params := url.Values{}
+	if err := e.setRequiredSymbolParam(params, req.Symbol, asset.Spot); err != nil {
+		return nil, err
 	}
 	if err := common.StartEndTimeCheckSkipZero(req.StartTime, req.EndTime); err != nil {
 		return nil, err
 	}
-	symbol, err := e.FormatSymbol(req.Symbol, asset.Spot)
-	if err != nil {
-		return nil, err
-	}
-	params := url.Values{}
-	params.Set("symbol", symbol)
 	if req.OrderID != 0 {
 		params.Set("orderId", strconv.FormatUint(req.OrderID, 10))
 	}
-	if !req.StartTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(req.StartTime.UnixMilli(), 10))
-	}
-	if !req.EndTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(req.EndTime.UnixMilli(), 10))
-	}
+	setTimeBounds(params, req.StartTime, req.EndTime)
 	if req.Limit > 0 {
 		params.Set("limit", strconv.FormatUint(req.Limit, 10))
 	}
@@ -1017,13 +946,11 @@ func (e *Exchange) OpenOrders(ctx context.Context, pair currency.Pair) ([]TradeO
 // cancellation of every symbol's orders makes can draw on the cancel pool
 func (e *Exchange) openOrdersAtRate(ctx context.Context, pair currency.Pair, allSymbols request.EndpointLimit) ([]TradeOrderResponse, error) {
 	params := url.Values{}
+	if err := e.setOptionalSymbolParam(params, pair, asset.Spot); err != nil {
+		return nil, err
+	}
 	rateLimit := allSymbols
 	if !pair.IsEmpty() {
-		symbol, err := e.FormatSymbol(pair, asset.Spot)
-		if err != nil {
-			return nil, err
-		}
-		params.Set("symbol", symbol)
 		rateLimit = spotOpenOrdersSpecificRate
 	}
 	var resp []TradeOrderResponse
@@ -1038,18 +965,13 @@ func (e *Exchange) QueryOrder(ctx context.Context, symbol currency.Pair, origCli
 // queryOrderAtRate checks an order's status drawing on f, so the lookup an untyped cancellation makes can draw on the
 // cancel pool
 func (e *Exchange) queryOrderAtRate(ctx context.Context, symbol currency.Pair, origClientOrderID string, orderID uint64, f request.EndpointLimit) (*TradeOrderResponse, error) {
-	if symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
+	params := url.Values{}
+	if err := e.setRequiredSymbolParam(params, symbol, asset.Spot); err != nil {
+		return nil, err
 	}
 	if orderID == 0 && origClientOrderID == "" {
 		return nil, order.ErrOrderIDNotSet
 	}
-	symbolValue, err := e.FormatSymbol(symbol, asset.Spot)
-	if err != nil {
-		return nil, err
-	}
-	params := url.Values{}
-	params.Set("symbol", symbolValue)
 	if orderID != 0 {
 		params.Set("orderId", strconv.FormatUint(orderID, 10))
 	}
@@ -1088,24 +1010,14 @@ func (e *Exchange) GetAllocations(ctx context.Context, req *AllocationsRequest) 
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
 	}
-	if req.Symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
+	params := url.Values{}
+	if err := e.setRequiredSymbolParam(params, req.Symbol, asset.Spot); err != nil {
+		return nil, err
 	}
 	if err := common.StartEndTimeCheckSkipZero(req.StartTime, req.EndTime); err != nil {
 		return nil, err
 	}
-	symbol, err := e.FormatSymbol(req.Symbol, asset.Spot)
-	if err != nil {
-		return nil, err
-	}
-	params := url.Values{}
-	params.Set("symbol", symbol)
-	if !req.StartTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(req.StartTime.UnixMilli(), 10))
-	}
-	if !req.EndTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(req.EndTime.UnixMilli(), 10))
-	}
+	setTimeBounds(params, req.StartTime, req.EndTime)
 	if req.FromAllocationID != 0 {
 		params.Set("fromAllocationId", strconv.FormatUint(req.FromAllocationID, 10))
 	}
@@ -1125,18 +1037,13 @@ func (e *Exchange) GetPreventedMatches(ctx context.Context, req *PreventedMatche
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
 	}
-	if req.Symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
+	params := url.Values{}
+	if err := e.setRequiredSymbolParam(params, req.Symbol, asset.Spot); err != nil {
+		return nil, err
 	}
 	if req.PreventedMatchID == 0 && req.OrderID == 0 {
 		return nil, fmt.Errorf("%w: preventedMatchId or orderId is required", order.ErrOrderIDNotSet)
 	}
-	symbol, err := e.FormatSymbol(req.Symbol, asset.Spot)
-	if err != nil {
-		return nil, err
-	}
-	params := url.Values{}
-	params.Set("symbol", symbol)
 	rateLimit := preventedMatchesRate
 	if req.PreventedMatchID != 0 {
 		params.Set("preventedMatchId", strconv.FormatUint(req.PreventedMatchID, 10))
@@ -1160,27 +1067,17 @@ func (e *Exchange) GetAccountTradeList(ctx context.Context, req *AccountTradeLis
 	if err := common.NilGuard(req); err != nil {
 		return nil, err
 	}
-	if req.Symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
+	params := url.Values{}
+	if err := e.setRequiredSymbolParam(params, req.Symbol, asset.Spot); err != nil {
+		return nil, err
 	}
 	if err := common.StartEndTimeCheckSkipZero(req.StartTime, req.EndTime); err != nil {
 		return nil, err
 	}
-	symbol, err := e.FormatSymbol(req.Symbol, asset.Spot)
-	if err != nil {
-		return nil, err
-	}
-	params := url.Values{}
-	params.Set("symbol", symbol)
 	if req.OrderID != 0 {
 		params.Set("orderId", strconv.FormatUint(req.OrderID, 10))
 	}
-	if !req.StartTime.IsZero() {
-		params.Set("startTime", strconv.FormatInt(req.StartTime.UnixMilli(), 10))
-	}
-	if !req.EndTime.IsZero() {
-		params.Set("endTime", strconv.FormatInt(req.EndTime.UnixMilli(), 10))
-	}
+	setTimeBounds(params, req.StartTime, req.EndTime)
 	if req.FromID != 0 {
 		params.Set("fromId", strconv.FormatUint(req.FromID, 10))
 	}
@@ -1321,13 +1218,18 @@ func setTimeRangeParams(params url.Values, startTime, endTime time.Time) error {
 	if !startTime.IsZero() && !endTime.IsZero() && startTime.After(endTime) {
 		return common.ErrStartAfterEnd
 	}
+	setTimeBounds(params, startTime, endTime)
+	return nil
+}
+
+// setTimeBounds sets the bounds of a time range in milliseconds, leaving out one that is unset
+func setTimeBounds(params url.Values, startTime, endTime time.Time) {
 	if !startTime.IsZero() {
 		params.Set("startTime", strconv.FormatInt(startTime.UnixMilli(), 10))
 	}
 	if !endTime.IsZero() {
 		params.Set("endTime", strconv.FormatInt(endTime.UnixMilli(), 10))
 	}
-	return nil
 }
 
 // setMillisecondsParam sets a parameter to a duration in milliseconds. It refuses one short enough to be sent as 0,

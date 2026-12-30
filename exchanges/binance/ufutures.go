@@ -55,13 +55,11 @@ func (e *Exchange) USDTMarginedFuturesAccountBalanceV3(ctx context.Context) ([]U
 // indicators from Futures Trading Quantitative Rules Indicators, for one symbol or, with an empty symbol, every symbol
 func (e *Exchange) USDTMarginedFuturesTradingQuantitativeRulesIndicators(ctx context.Context, symbol currency.Pair) (*TradingQuantitativeRulesIndicatorsResponse, error) {
 	params := url.Values{}
+	if err := e.setOptionalSymbolParam(params, symbol, asset.USDTMarginedFutures); err != nil {
+		return nil, err
+	}
 	rateLimit := usdtMarginedFuturesTradingStatusAllRate
 	if !symbol.IsEmpty() {
-		symbolValue, err := e.FormatSymbol(symbol, asset.USDTMarginedFutures)
-		if err != nil {
-			return nil, err
-		}
-		params.Set("symbol", symbolValue)
 		rateLimit = usdtMarginedFuturesDefaultRate
 	}
 	var resp *TradingQuantitativeRulesIndicatorsResponse
@@ -187,8 +185,7 @@ func (e *Exchange) usdtMarginedFuturesDownloadID(ctx context.Context, path strin
 		return nil, err
 	}
 	params := url.Values{}
-	params.Set("startTime", strconv.FormatInt(startTime.UnixMilli(), 10))
-	params.Set("endTime", strconv.FormatInt(endTime.UnixMilli(), 10))
+	setTimeBounds(params, startTime, endTime)
 	var resp *USDTMarginedFuturesDownloadIDResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestUSDTMargined, http.MethodGet, path, params, usdtMarginedFuturesDownloadIDRate, &resp)
 }
@@ -233,12 +230,8 @@ func (e *Exchange) USDTMarginedFuturesAccountIncomeHistory(ctx context.Context, 
 	if err := setTimeRangeParams(params, arg.StartTime, arg.EndTime); err != nil {
 		return nil, err
 	}
-	if !arg.Symbol.IsEmpty() {
-		symbol, err := e.FormatSymbol(arg.Symbol, asset.USDTMarginedFutures)
-		if err != nil {
-			return nil, err
-		}
-		params.Set("symbol", symbol)
+	if err := e.setOptionalSymbolParam(params, arg.Symbol, asset.USDTMarginedFutures); err != nil {
+		return nil, err
 	}
 	if arg.IncomeType != "" {
 		params.Set("incomeType", string(arg.IncomeType))
@@ -254,12 +247,8 @@ func (e *Exchange) USDTMarginedFuturesAccountIncomeHistory(ctx context.Context, 
 // an empty symbol, every symbol, from Notional and Leverage Brackets
 func (e *Exchange) USDTMarginedFuturesGetNotionalAndLeverageBrackets(ctx context.Context, symbol currency.Pair) ([]USDTMarginedFuturesNotionalLeverageAndBracketsResponse, error) {
 	params := url.Values{}
-	if !symbol.IsEmpty() {
-		symbolValue, err := e.FormatSymbol(symbol, asset.USDTMarginedFutures)
-		if err != nil {
-			return nil, err
-		}
-		params.Set("symbol", symbolValue)
+	if err := e.setOptionalSymbolParam(params, symbol, asset.USDTMarginedFutures); err != nil {
+		return nil, err
 	}
 	var resp objectOrArray[USDTMarginedFuturesNotionalLeverageAndBracketsResponse]
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestUSDTMargined, http.MethodGet, "/fapi/v1/leverageBracket", params, usdtMarginedFuturesDefaultRate, &resp)
@@ -273,15 +262,10 @@ func (e *Exchange) GetUSDTMarginedFuturesUserRateLimits(ctx context.Context) ([]
 
 // USDTMarginedFuturesGetCommissionRates returns the account's commission rates for a symbol from User Commission Rate
 func (e *Exchange) USDTMarginedFuturesGetCommissionRates(ctx context.Context, symbol currency.Pair) (*USDTMarginedFuturesCommissionRateResponse, error) {
-	if symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
-	}
-	symbolValue, err := e.FormatSymbol(symbol, asset.USDTMarginedFutures)
-	if err != nil {
+	params := url.Values{}
+	if err := e.setRequiredSymbolParam(params, symbol, asset.USDTMarginedFutures); err != nil {
 		return nil, err
 	}
-	params := url.Values{}
-	params.Set("symbol", symbolValue)
 	var resp *USDTMarginedFuturesCommissionRateResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestUSDTMargined, http.MethodGet, "/fapi/v1/commissionRate", params, usdtMarginedFuturesUserCommissionRate, &resp)
 }
@@ -305,11 +289,9 @@ func (e *Exchange) GetUSDTMarginedFuturesBasis(ctx context.Context, arg *USDTMar
 	if err := setTimeRangeParams(params, arg.StartTime, arg.EndTime); err != nil {
 		return nil, err
 	}
-	pair, err := e.FormatSymbol(arg.Pair, asset.USDTMarginedFutures)
-	if err != nil {
+	if err := e.setPairParam(params, "pair", arg.Pair, asset.USDTMarginedFutures); err != nil {
 		return nil, err
 	}
-	params.Set("pair", pair)
 	params.Set("contractType", string(arg.ContractType))
 	params.Set("period", e.FormatExchangeKlineInterval(arg.Period))
 	if arg.Limit > 0 {
@@ -332,12 +314,8 @@ func (e *Exchange) USDTMarginedFuturesServerTime(ctx context.Context) (time.Time
 // every one, from Composite Index Symbol Information
 func (e *Exchange) USDTMarginedFuturesCompositeIndexInfo(ctx context.Context, symbol currency.Pair) ([]USDTMarginedFuturesCompositeIndexResponse, error) {
 	params := url.Values{}
-	if !symbol.IsEmpty() {
-		symbolValue, err := e.FormatSymbol(symbol, asset.USDTMarginedFutures)
-		if err != nil {
-			return nil, err
-		}
-		params.Set("symbol", symbolValue)
+	if err := e.setOptionalSymbolParam(params, symbol, asset.USDTMarginedFutures); err != nil {
+		return nil, err
 	}
 	var resp objectOrArray[USDTMarginedFuturesCompositeIndexResponse]
 	return resp, e.SendHTTPRequest(ctx, exchange.RestUSDTMargined, common.EncodeURLValues("/fapi/v1/indexInfo", params), usdtMarginedFuturesDefaultRate, &resp)
@@ -349,18 +327,13 @@ func (e *Exchange) USDTMarginedFuturesCompressedTrades(ctx context.Context, arg 
 	if err := common.NilGuard(arg); err != nil {
 		return nil, err
 	}
-	if arg.Symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
-	}
 	params := url.Values{}
+	if err := e.setRequiredSymbolParam(params, arg.Symbol, asset.USDTMarginedFutures); err != nil {
+		return nil, err
+	}
 	if err := setTimeRangeParams(params, arg.StartTime, arg.EndTime); err != nil {
 		return nil, err
 	}
-	symbol, err := e.FormatSymbol(arg.Symbol, asset.USDTMarginedFutures)
-	if err != nil {
-		return nil, err
-	}
-	params.Set("symbol", symbol)
 	if arg.FromID > 0 {
 		params.Set("fromId", strconv.FormatUint(arg.FromID, 10))
 	}
@@ -383,12 +356,10 @@ func (e *Exchange) GetUSDTMarginedFuturesContinuousKlineData(ctx context.Context
 	if arg.ContractType == "" {
 		return nil, errContractTypeIsRequired
 	}
-	pair, err := e.FormatSymbol(arg.Pair, asset.USDTMarginedFutures)
-	if err != nil {
+	params := url.Values{}
+	if err := e.setPairParam(params, "pair", arg.Pair, asset.USDTMarginedFutures); err != nil {
 		return nil, err
 	}
-	params := url.Values{}
-	params.Set("pair", pair)
 	params.Set("contractType", string(arg.ContractType))
 	var resp []USDTMarginedFuturesKlineResponse
 	return resp, e.sendUSDTMarginedFuturesKlineRequest(ctx, "/fapi/v1/continuousKlines", params, arg.Interval, arg.StartTime, arg.EndTime, arg.Limit, &resp)
@@ -407,12 +378,8 @@ func (e *Exchange) USDTMarginedFuturesGetFundingHistory(ctx context.Context, sym
 	if err := setTimeRangeParams(params, startTime, endTime); err != nil {
 		return nil, err
 	}
-	if !symbol.IsEmpty() {
-		symbolValue, err := e.FormatSymbol(symbol, asset.USDTMarginedFutures)
-		if err != nil {
-			return nil, err
-		}
-		params.Set("symbol", symbolValue)
+	if err := e.setOptionalSymbolParam(params, symbol, asset.USDTMarginedFutures); err != nil {
+		return nil, err
 	}
 	if limit > 0 {
 		params.Set("limit", strconv.FormatUint(limit, 10))
@@ -437,12 +404,10 @@ func (e *Exchange) GetUSDTMarginedFuturesIndexPriceKlineCandlesticks(ctx context
 	if arg.Pair.IsEmpty() {
 		return nil, currency.ErrCurrencyPairEmpty
 	}
-	pair, err := e.FormatSymbol(arg.Pair, asset.USDTMarginedFutures)
-	if err != nil {
+	params := url.Values{}
+	if err := e.setPairParam(params, "pair", arg.Pair, asset.USDTMarginedFutures); err != nil {
 		return nil, err
 	}
-	params := url.Values{}
-	params.Set("pair", pair)
 	var resp []USDTMarginedFuturesPriceKlineResponse
 	return resp, e.sendUSDTMarginedFuturesKlineRequest(ctx, "/fapi/v1/indexPriceKlines", params, arg.Interval, arg.StartTime, arg.EndTime, arg.Limit, &resp)
 }
@@ -458,15 +423,10 @@ func (e *Exchange) usdtMarginedFuturesSymbolKlineData(ctx context.Context, path 
 	if err := common.NilGuard(arg); err != nil {
 		return err
 	}
-	if arg.Symbol.IsEmpty() {
-		return currency.ErrCurrencyPairEmpty
-	}
-	symbol, err := e.FormatSymbol(arg.Symbol, asset.USDTMarginedFutures)
-	if err != nil {
+	params := url.Values{}
+	if err := e.setRequiredSymbolParam(params, arg.Symbol, asset.USDTMarginedFutures); err != nil {
 		return err
 	}
-	params := url.Values{}
-	params.Set("symbol", symbol)
 	return e.sendUSDTMarginedFuturesKlineRequest(ctx, path, params, arg.Interval, arg.StartTime, arg.EndTime, arg.Limit, result)
 }
 
@@ -496,13 +456,11 @@ func (e *Exchange) USDTMarginedFuturesGlobalLongShortRatio(ctx context.Context, 
 // symbol, from Mark Price
 func (e *Exchange) USDTMarginedFuturesGetMarkPrice(ctx context.Context, symbol currency.Pair) ([]USDTMarginedFuturesMarkPriceResponse, error) {
 	params := url.Values{}
+	if err := e.setOptionalSymbolParam(params, symbol, asset.USDTMarginedFutures); err != nil {
+		return nil, err
+	}
 	rateLimit := usdtMarginedFuturesMarkPriceAllRate
 	if !symbol.IsEmpty() {
-		symbolValue, err := e.FormatSymbol(symbol, asset.USDTMarginedFutures)
-		if err != nil {
-			return nil, err
-		}
-		params.Set("symbol", symbolValue)
 		rateLimit = usdtMarginedFuturesDefaultRate
 	}
 	var resp objectOrArray[USDTMarginedFuturesMarkPriceResponse]
@@ -521,13 +479,11 @@ func (e *Exchange) GetUSDTMarginedFuturesMarkPriceKlineCandlesticks(ctx context.
 // COIN-M settlement assets
 func (e *Exchange) GetUSDTMarginedFuturesMultiAssetModeAssetIndex(ctx context.Context, symbol currency.Pair) ([]AssetIndexResponse, error) {
 	params := url.Values{}
+	if err := e.setOptionalSymbolParam(params, symbol, asset.USDTMarginedFutures); err != nil {
+		return nil, err
+	}
 	rateLimit := usdtMarginedFuturesAssetIndexAllRate
 	if !symbol.IsEmpty() {
-		symbolValue, err := e.FormatSymbol(symbol, asset.USDTMarginedFutures)
-		if err != nil {
-			return nil, err
-		}
-		params.Set("symbol", symbolValue)
 		rateLimit = usdtMarginedFuturesDefaultRate
 	}
 	var resp objectOrArray[AssetIndexResponse]
@@ -537,15 +493,10 @@ func (e *Exchange) GetUSDTMarginedFuturesMultiAssetModeAssetIndex(ctx context.Co
 // USDTMarginedFuturesHistoricalTrades returns older market trades from Old Trades Lookup, starting at a trade ID or,
 // when fromID is 0, with the most recent; only the last month is kept
 func (e *Exchange) USDTMarginedFuturesHistoricalTrades(ctx context.Context, symbol currency.Pair, fromID, limit uint64) ([]USDTMarginedFuturesPublicTradesResponse, error) {
-	if symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
-	}
-	symbolValue, err := e.FormatSymbol(symbol, asset.USDTMarginedFutures)
-	if err != nil {
+	params := url.Values{}
+	if err := e.setRequiredSymbolParam(params, symbol, asset.USDTMarginedFutures); err != nil {
 		return nil, err
 	}
-	params := url.Values{}
-	params.Set("symbol", symbolValue)
 	if fromID > 0 {
 		params.Set("fromId", strconv.FormatUint(fromID, 10))
 	}
@@ -558,15 +509,10 @@ func (e *Exchange) USDTMarginedFuturesHistoricalTrades(ctx context.Context, symb
 
 // USDTMarginedFuturesOpenInterest returns a symbol's present open interest from Open Interest
 func (e *Exchange) USDTMarginedFuturesOpenInterest(ctx context.Context, symbol currency.Pair) (*USDTMarginedFuturesOpenInterestResponse, error) {
-	if symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
-	}
-	symbolValue, err := e.FormatSymbol(symbol, asset.USDTMarginedFutures)
-	if err != nil {
+	params := url.Values{}
+	if err := e.setRequiredSymbolParam(params, symbol, asset.USDTMarginedFutures); err != nil {
 		return nil, err
 	}
-	params := url.Values{}
-	params.Set("symbol", symbolValue)
 	var resp *USDTMarginedFuturesOpenInterestResponse
 	return resp, e.SendHTTPRequest(ctx, exchange.RestUSDTMargined, common.EncodeURLValues("/fapi/v1/openInterest", params), usdtMarginedFuturesDefaultRate, &resp)
 }
@@ -581,15 +527,10 @@ func (e *Exchange) USDTMarginedFuturesOpenInterestStats(ctx context.Context, arg
 // USDTMarginedFuturesOrderbook returns a symbol's order book, which excludes retail price improvement orders, from
 // Order Book. Valid limits are 5, 10, 20, 50, 100, 500 and 1000; 0 means the default of 500
 func (e *Exchange) USDTMarginedFuturesOrderbook(ctx context.Context, symbol currency.Pair, limit uint64) (*USDTMarginedFuturesOrderBookResponse, error) {
-	if symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
-	}
-	symbolValue, err := e.FormatSymbol(symbol, asset.USDTMarginedFutures)
-	if err != nil {
+	params := url.Values{}
+	if err := e.setRequiredSymbolParam(params, symbol, asset.USDTMarginedFutures); err != nil {
 		return nil, err
 	}
-	params := url.Values{}
-	params.Set("symbol", symbolValue)
 	if limit > 0 {
 		params.Set("limit", strconv.FormatUint(limit, 10))
 	}
@@ -610,12 +551,10 @@ func (e *Exchange) GetUSDTMarginedFuturesQuarterlyContractSettlementPrice(ctx co
 	if pair.IsEmpty() {
 		return nil, currency.ErrCurrencyPairEmpty
 	}
-	pairValue, err := e.FormatSymbol(pair, asset.USDTMarginedFutures)
-	if err != nil {
+	params := url.Values{}
+	if err := e.setPairParam(params, "pair", pair, asset.USDTMarginedFutures); err != nil {
 		return nil, err
 	}
-	params := url.Values{}
-	params.Set("pair", pairValue)
 	var resp []SettlementPriceResponse
 	return resp, e.SendHTTPRequest(ctx, exchange.RestUSDTMargined, common.EncodeURLValues("/futures/data/delivery-price", params), futuresDataRate, &resp)
 }
@@ -623,30 +562,20 @@ func (e *Exchange) GetUSDTMarginedFuturesQuarterlyContractSettlementPrice(ctx co
 // GetUSDTMarginedFuturesIndexPriceConstituents returns the constituents of a symbol's index price from Query Index
 // Price Constituents
 func (e *Exchange) GetUSDTMarginedFuturesIndexPriceConstituents(ctx context.Context, symbol currency.Pair) (*USDTMarginedFuturesIndexPriceConstituentsResponse, error) {
-	if symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
-	}
-	symbolValue, err := e.FormatSymbol(symbol, asset.USDTMarginedFutures)
-	if err != nil {
+	params := url.Values{}
+	if err := e.setRequiredSymbolParam(params, symbol, asset.USDTMarginedFutures); err != nil {
 		return nil, err
 	}
-	params := url.Values{}
-	params.Set("symbol", symbolValue)
 	var resp *USDTMarginedFuturesIndexPriceConstituentsResponse
 	return resp, e.SendHTTPRequest(ctx, exchange.RestUSDTMargined, common.EncodeURLValues("/fapi/v1/constituents", params), usdtMarginedFuturesIndexConstituentsRate, &resp)
 }
 
 // USDTMarginedFuturesRecentTrades returns a symbol's recent market trades from Recent Trades List
 func (e *Exchange) USDTMarginedFuturesRecentTrades(ctx context.Context, symbol currency.Pair, limit uint64) ([]USDTMarginedFuturesPublicTradesResponse, error) {
-	if symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
-	}
-	symbolValue, err := e.FormatSymbol(symbol, asset.USDTMarginedFutures)
-	if err != nil {
+	params := url.Values{}
+	if err := e.setRequiredSymbolParam(params, symbol, asset.USDTMarginedFutures); err != nil {
 		return nil, err
 	}
-	params := url.Values{}
-	params.Set("symbol", symbolValue)
 	if limit > 0 {
 		params.Set("limit", strconv.FormatUint(limit, 10))
 	}
@@ -657,15 +586,10 @@ func (e *Exchange) USDTMarginedFuturesRecentTrades(ctx context.Context, symbol c
 // GetUSDTMarginedFuturesRetailPriceImprovementOrderbook returns a symbol's order book including retail price
 // improvement orders, from RPI Order Book. The only valid limit is 1000, which 0 also means
 func (e *Exchange) GetUSDTMarginedFuturesRetailPriceImprovementOrderbook(ctx context.Context, symbol currency.Pair, limit uint64) (*USDTMarginedFuturesOrderBookResponse, error) {
-	if symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
-	}
-	symbolValue, err := e.FormatSymbol(symbol, asset.USDTMarginedFutures)
-	if err != nil {
+	params := url.Values{}
+	if err := e.setRequiredSymbolParam(params, symbol, asset.USDTMarginedFutures); err != nil {
 		return nil, err
 	}
-	params := url.Values{}
-	params.Set("symbol", symbolValue)
 	if limit > 0 {
 		params.Set("limit", strconv.FormatUint(limit, 10))
 	}
@@ -677,13 +601,11 @@ func (e *Exchange) GetUSDTMarginedFuturesRetailPriceImprovementOrderbook(ctx con
 // symbol, from Symbol Order Book Ticker
 func (e *Exchange) USDTMarginedFuturesSymbolOrderbookTicker(ctx context.Context, symbol currency.Pair) ([]USDTMarginedFuturesSymbolOrderbookTickerResponse, error) {
 	params := url.Values{}
+	if err := e.setOptionalSymbolParam(params, symbol, asset.USDTMarginedFutures); err != nil {
+		return nil, err
+	}
 	rateLimit := usdtMarginedFuturesOrderbookTickerAllRate
 	if !symbol.IsEmpty() {
-		symbolValue, err := e.FormatSymbol(symbol, asset.USDTMarginedFutures)
-		if err != nil {
-			return nil, err
-		}
-		params.Set("symbol", symbolValue)
 		rateLimit = usdtMarginedFuturesBookTickerRate
 	}
 	var resp objectOrArray[USDTMarginedFuturesSymbolOrderbookTickerResponse]
@@ -694,13 +616,11 @@ func (e *Exchange) USDTMarginedFuturesSymbolOrderbookTicker(ctx context.Context,
 // from Symbol Price Ticker V2
 func (e *Exchange) USDTMarginedFuturesSymbolPriceTickerV2(ctx context.Context, symbol currency.Pair) ([]USDTMarginedFuturesSymbolPriceTickerResponse, error) {
 	params := url.Values{}
+	if err := e.setOptionalSymbolParam(params, symbol, asset.USDTMarginedFutures); err != nil {
+		return nil, err
+	}
 	rateLimit := usdtMarginedFuturesSymbolPriceAllRate
 	if !symbol.IsEmpty() {
-		symbolValue, err := e.FormatSymbol(symbol, asset.USDTMarginedFutures)
-		if err != nil {
-			return nil, err
-		}
-		params.Set("symbol", symbolValue)
 		rateLimit = usdtMarginedFuturesDefaultRate
 	}
 	var resp objectOrArray[USDTMarginedFuturesSymbolPriceTickerResponse]
@@ -718,13 +638,11 @@ func (e *Exchange) USDTMarginedFuturesTakerBuySellVolume(ctx context.Context, ar
 // empty symbol, every symbol, from 24hr Ticker Price Change Statistics
 func (e *Exchange) USDTMarginedFutures24HourTickerPriceChangeStats(ctx context.Context, symbol currency.Pair) ([]USDTMarginedFutures24HourPriceChangeStatsResponse, error) {
 	params := url.Values{}
+	if err := e.setOptionalSymbolParam(params, symbol, asset.USDTMarginedFutures); err != nil {
+		return nil, err
+	}
 	rateLimit := usdtMarginedFuturesTicker24HourAllRate
 	if !symbol.IsEmpty() {
-		symbolValue, err := e.FormatSymbol(symbol, asset.USDTMarginedFutures)
-		if err != nil {
-			return nil, err
-		}
-		params.Set("symbol", symbolValue)
 		rateLimit = usdtMarginedFuturesDefaultRate
 	}
 	var resp objectOrArray[USDTMarginedFutures24HourPriceChangeStatsResponse]
@@ -751,21 +669,16 @@ func (e *Exchange) usdtMarginedFuturesData(ctx context.Context, path string, arg
 	if err := common.NilGuard(arg); err != nil {
 		return err
 	}
-	if arg.Symbol.IsEmpty() {
-		return currency.ErrCurrencyPairEmpty
+	params := url.Values{}
+	if err := e.setRequiredSymbolParam(params, arg.Symbol, asset.USDTMarginedFutures); err != nil {
+		return err
 	}
 	if arg.Period == 0 {
 		return errPeriodRequired
 	}
-	params := url.Values{}
 	if err := setTimeRangeParams(params, arg.StartTime, arg.EndTime); err != nil {
 		return err
 	}
-	symbol, err := e.FormatSymbol(arg.Symbol, asset.USDTMarginedFutures)
-	if err != nil {
-		return err
-	}
-	params.Set("symbol", symbol)
 	params.Set("period", e.FormatExchangeKlineInterval(arg.Period))
 	if arg.Limit > 0 {
 		params.Set("limit", strconv.FormatUint(arg.Limit, 10))
@@ -799,21 +712,16 @@ func (e *Exchange) USDTMarginedFuturesAccountTradesHistory(ctx context.Context, 
 	if err := common.NilGuard(arg); err != nil {
 		return nil, err
 	}
-	if arg.Symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
+	params := url.Values{}
+	if err := e.setRequiredSymbolParam(params, arg.Symbol, asset.USDTMarginedFutures); err != nil {
+		return nil, err
 	}
 	if arg.FromID > 0 && (!arg.StartTime.IsZero() || !arg.EndTime.IsZero()) {
 		return nil, errFromIDWithTimeWindow
 	}
-	params := url.Values{}
 	if err := setTimeRangeParams(params, arg.StartTime, arg.EndTime); err != nil {
 		return nil, err
 	}
-	symbol, err := e.FormatSymbol(arg.Symbol, asset.USDTMarginedFutures)
-	if err != nil {
-		return nil, err
-	}
-	params.Set("symbol", symbol)
 	if arg.OrderID > 0 {
 		params.Set("orderId", strconv.FormatUint(arg.OrderID, 10))
 	}
@@ -838,12 +746,8 @@ func (e *Exchange) USDTMarginedFuturesAllAccountOrders(ctx context.Context, arg 
 	if err := setTimeRangeParams(params, arg.StartTime, arg.EndTime); err != nil {
 		return nil, err
 	}
-	if !arg.Symbol.IsEmpty() {
-		symbol, err := e.FormatSymbol(arg.Symbol, asset.USDTMarginedFutures)
-		if err != nil {
-			return nil, err
-		}
-		params.Set("symbol", symbol)
+	if err := e.setOptionalSymbolParam(params, arg.Symbol, asset.USDTMarginedFutures); err != nil {
+		return nil, err
 	}
 	if arg.OrderID > 0 {
 		params.Set("orderId", strconv.FormatUint(arg.OrderID, 10))
@@ -860,15 +764,10 @@ func (e *Exchange) USDTMarginedFuturesAllAccountOrders(ctx context.Context, arg 
 // countdown stops it. Heartbeats draw on a rate limit share of their own, which COIN-M heartbeats share, while it can
 // take them at once
 func (e *Exchange) USDTMarginedFuturesAutoCancelAllOpenOrders(ctx context.Context, symbol currency.Pair, countdownTime time.Duration) (*USDTMarginedFuturesAutoCancelAllOpenOrdersResponse, error) {
-	if symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
-	}
-	symbolValue, err := e.FormatSymbol(symbol, asset.USDTMarginedFutures)
-	if err != nil {
+	params := url.Values{}
+	if err := e.setRequiredSymbolParam(params, symbol, asset.USDTMarginedFutures); err != nil {
 		return nil, err
 	}
-	params := url.Values{}
-	params.Set("symbol", symbolValue)
 	if err := setMillisecondsParam(params, "countdownTime", countdownTime); err != nil {
 		return nil, err
 	}
@@ -915,8 +814,9 @@ func (e *Exchange) newAlgoOrderParams(arg *USDTMarginedFuturesNewAlgoOrderReques
 	if arg.AlgoType == "" {
 		return nil, errAlgoTypeRequired
 	}
-	if arg.Symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
+	params := url.Values{}
+	if err := e.setRequiredSymbolParam(params, arg.Symbol, a); err != nil {
+		return nil, err
 	}
 	if arg.Side == "" {
 		return nil, order.ErrSideIsInvalid
@@ -933,13 +833,7 @@ func (e *Exchange) newAlgoOrderParams(arg *USDTMarginedFuturesNewAlgoOrderReques
 	if arg.ClosePosition && (arg.Quantity != 0 || arg.ReduceOnly) {
 		return nil, errClosePositionWithQuantity
 	}
-	symbol, err := e.FormatSymbol(arg.Symbol, a)
-	if err != nil {
-		return nil, err
-	}
-	params := url.Values{}
 	params.Set("algoType", string(arg.AlgoType))
-	params.Set("symbol", symbol)
 	params.Set("side", string(arg.Side))
 	params.Set("type", string(arg.OrderType))
 	if arg.PositionSide != "" {
@@ -1021,29 +915,19 @@ func algoOrderIDParams(algoID uint64, clientAlgoID string) (url.Values, error) {
 // USDTMarginedFuturesCancelAllAlgoOpenOrders cancels a symbol's open algo (conditional) orders with Cancel All Algo
 // Open Orders
 func (e *Exchange) USDTMarginedFuturesCancelAllAlgoOpenOrders(ctx context.Context, symbol currency.Pair) error {
-	if symbol.IsEmpty() {
-		return currency.ErrCurrencyPairEmpty
-	}
-	symbolValue, err := e.FormatSymbol(symbol, asset.USDTMarginedFutures)
-	if err != nil {
+	params := url.Values{}
+	if err := e.setRequiredSymbolParam(params, symbol, asset.USDTMarginedFutures); err != nil {
 		return err
 	}
-	params := url.Values{}
-	params.Set("symbol", symbolValue)
 	return e.SendAuthHTTPRequest(ctx, exchange.RestUSDTMargined, http.MethodDelete, "/fapi/v1/algoOpenOrders", params, usdtMarginedFuturesCancelRate, nil)
 }
 
 // USDTMarginedFuturesCancelAllOpenOrders cancels a symbol's open orders with Cancel All Open Orders
 func (e *Exchange) USDTMarginedFuturesCancelAllOpenOrders(ctx context.Context, symbol currency.Pair) error {
-	if symbol.IsEmpty() {
-		return currency.ErrCurrencyPairEmpty
-	}
-	symbolValue, err := e.FormatSymbol(symbol, asset.USDTMarginedFutures)
-	if err != nil {
+	params := url.Values{}
+	if err := e.setRequiredSymbolParam(params, symbol, asset.USDTMarginedFutures); err != nil {
 		return err
 	}
-	params := url.Values{}
-	params.Set("symbol", symbolValue)
 	return e.SendAuthHTTPRequest(ctx, exchange.RestUSDTMargined, http.MethodDelete, "/fapi/v1/allOpenOrders", params, usdtMarginedFuturesCancelRate, nil)
 }
 
@@ -1118,8 +1002,9 @@ func usdtMarginedFuturesBatchItem(params url.Values) map[string]string {
 // USDTMarginedFuturesCancelBatchOrders cancels up to ten of a symbol's orders by order ID or client order ID with
 // Cancel Multiple Orders, each reply element holding the cancelled order or the error that rejected it
 func (e *Exchange) USDTMarginedFuturesCancelBatchOrders(ctx context.Context, symbol currency.Pair, orderIDs []uint64, origClientOrderIDs []string) ([]USDTMarginedFuturesCancelBatchOrderResponse, error) {
-	if symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
+	params := url.Values{}
+	if err := e.setRequiredSymbolParam(params, symbol, asset.USDTMarginedFutures); err != nil {
+		return nil, err
 	}
 	if len(orderIDs) == 0 && len(origClientOrderIDs) == 0 {
 		return nil, order.ErrOrderIDNotSet
@@ -1130,12 +1015,6 @@ func (e *Exchange) USDTMarginedFuturesCancelBatchOrders(ctx context.Context, sym
 	if err := checkListLength("client order IDs", len(origClientOrderIDs), batchCancelLimit); err != nil {
 		return nil, err
 	}
-	symbolValue, err := e.FormatSymbol(symbol, asset.USDTMarginedFutures)
-	if err != nil {
-		return nil, err
-	}
-	params := url.Values{}
-	params.Set("symbol", symbolValue)
 	if len(orderIDs) != 0 {
 		ids, err := json.Marshal(orderIDs)
 		if err != nil {
@@ -1174,18 +1053,13 @@ func (e *Exchange) usdtMarginedFuturesGetOrderDataAtRate(ctx context.Context, sy
 // usdtMarginedFuturesOrderIDParams returns the parameters identifying one of a symbol's orders, which Binance requires
 // by either ID
 func (e *Exchange) usdtMarginedFuturesOrderIDParams(symbol currency.Pair, orderID uint64, origClientOrderID string) (url.Values, error) {
-	if symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
+	params := url.Values{}
+	if err := e.setRequiredSymbolParam(params, symbol, asset.USDTMarginedFutures); err != nil {
+		return nil, err
 	}
 	if orderID == 0 && origClientOrderID == "" {
 		return nil, order.ErrOrderIDNotSet
 	}
-	symbolValue, err := e.FormatSymbol(symbol, asset.USDTMarginedFutures)
-	if err != nil {
-		return nil, err
-	}
-	params := url.Values{}
-	params.Set("symbol", symbolValue)
 	if orderID > 0 {
 		params.Set("orderId", strconv.FormatUint(orderID, 10))
 	}
@@ -1215,8 +1089,9 @@ func (e *Exchange) usdtMarginedFuturesModifyOrderParams(arg *USDTMarginedFutures
 	if arg.OrderID == 0 && arg.OrigClientOrderID == "" {
 		return nil, order.ErrOrderIDNotSet
 	}
-	if arg.Symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
+	params := url.Values{}
+	if err := e.setRequiredSymbolParam(params, arg.Symbol, asset.USDTMarginedFutures); err != nil {
+		return nil, err
 	}
 	if arg.Side == "" {
 		return nil, order.ErrSideIsInvalid
@@ -1230,18 +1105,12 @@ func (e *Exchange) usdtMarginedFuturesModifyOrderParams(arg *USDTMarginedFutures
 	if arg.PriceMatch == "" && arg.Price <= 0 {
 		return nil, limits.ErrPriceBelowMin
 	}
-	symbol, err := e.FormatSymbol(arg.Symbol, asset.USDTMarginedFutures)
-	if err != nil {
-		return nil, err
-	}
-	params := url.Values{}
 	if arg.OrderID > 0 {
 		params.Set("orderId", strconv.FormatUint(arg.OrderID, 10))
 	}
 	if arg.OrigClientOrderID != "" {
 		params.Set("origClientOrderId", arg.OrigClientOrderID)
 	}
-	params.Set("symbol", symbol)
 	params.Set("side", string(arg.Side))
 	params.Set("quantity", strconv.FormatFloat(arg.Quantity, 'f', -1, 64))
 	if arg.Price != 0 {
@@ -1276,8 +1145,9 @@ func (e *Exchange) usdtMarginedFuturesNewOrderParams(arg *USDTMarginedFuturesNew
 	if err := common.NilGuard(arg); err != nil {
 		return nil, err
 	}
-	if arg.Symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
+	params := url.Values{}
+	if err := e.setRequiredSymbolParam(params, arg.Symbol, asset.USDTMarginedFutures); err != nil {
+		return nil, err
 	}
 	if arg.Side == "" {
 		return nil, order.ErrSideIsInvalid
@@ -1291,12 +1161,6 @@ func (e *Exchange) usdtMarginedFuturesNewOrderParams(arg *USDTMarginedFuturesNew
 	if arg.TimeInForce == TimeInForceGoodTillDate && arg.GoodTillDate.IsZero() {
 		return nil, errGoodTillDateRequired
 	}
-	symbol, err := e.FormatSymbol(arg.Symbol, asset.USDTMarginedFutures)
-	if err != nil {
-		return nil, err
-	}
-	params := url.Values{}
-	params.Set("symbol", symbol)
 	params.Set("side", string(arg.Side))
 	params.Set("type", string(arg.OrderType))
 	if arg.PositionSide != "" {
@@ -1346,18 +1210,13 @@ func (e *Exchange) USDTMarginedFuturesCancelOrder(ctx context.Context, symbol cu
 // USDTMarginedFuturesChangeInitialLeverageRequest changes a symbol's initial leverage, 1 to 125, with Change Initial
 // Leverage
 func (e *Exchange) USDTMarginedFuturesChangeInitialLeverageRequest(ctx context.Context, symbol currency.Pair, leverage uint64) (*USDTMarginedFuturesChangeInitialLeverageResponse, error) {
-	if symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
+	params := url.Values{}
+	if err := e.setRequiredSymbolParam(params, symbol, asset.USDTMarginedFutures); err != nil {
+		return nil, err
 	}
 	if leverage == 0 {
 		return nil, errInvalidLeverage
 	}
-	symbolValue, err := e.FormatSymbol(symbol, asset.USDTMarginedFutures)
-	if err != nil {
-		return nil, err
-	}
-	params := url.Values{}
-	params.Set("symbol", symbolValue)
 	params.Set("leverage", strconv.FormatUint(leverage, 10))
 	var resp *USDTMarginedFuturesChangeInitialLeverageResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestUSDTMargined, http.MethodPost, "/fapi/v1/leverage", params, usdtMarginedFuturesDefaultRate, &resp)
@@ -1366,18 +1225,13 @@ func (e *Exchange) USDTMarginedFuturesChangeInitialLeverageRequest(ctx context.C
 // USDTMarginedFuturesChangeInitialMarginType changes a symbol's margin type to ISOLATED or CROSSED with Change Margin
 // Type
 func (e *Exchange) USDTMarginedFuturesChangeInitialMarginType(ctx context.Context, symbol currency.Pair, marginType MarginType) error {
-	if symbol.IsEmpty() {
-		return currency.ErrCurrencyPairEmpty
+	params := url.Values{}
+	if err := e.setRequiredSymbolParam(params, symbol, asset.USDTMarginedFutures); err != nil {
+		return err
 	}
 	if marginType == "" {
 		return margin.ErrInvalidMarginType
 	}
-	symbolValue, err := e.FormatSymbol(symbol, asset.USDTMarginedFutures)
-	if err != nil {
-		return err
-	}
-	params := url.Values{}
-	params.Set("symbol", symbolValue)
 	params.Set("marginType", string(marginType))
 	return e.SendAuthHTTPRequest(ctx, exchange.RestUSDTMargined, http.MethodPost, "/fapi/v1/marginType", params, usdtMarginedFuturesDefaultRate, nil)
 }
@@ -1392,16 +1246,14 @@ func (e *Exchange) USDTMarginedFuturesCurrentAllAlgoOpenOrders(ctx context.Conte
 // every symbol's, so the listing a cancellation of every symbol's orders makes can draw on the cancel pool
 func (e *Exchange) usdtMarginedFuturesCurrentAllAlgoOpenOrdersAtRate(ctx context.Context, algoType AlgoType, symbol currency.Pair, algoID uint64, allSymbols request.EndpointLimit) ([]USDTMarginedFuturesAlgoOrderResponse, error) {
 	params := url.Values{}
-	rateLimit := allSymbols
 	if algoType != "" {
 		params.Set("algoType", string(algoType))
 	}
+	if err := e.setOptionalSymbolParam(params, symbol, asset.USDTMarginedFutures); err != nil {
+		return nil, err
+	}
+	rateLimit := allSymbols
 	if !symbol.IsEmpty() {
-		symbolValue, err := e.FormatSymbol(symbol, asset.USDTMarginedFutures)
-		if err != nil {
-			return nil, err
-		}
-		params.Set("symbol", symbolValue)
 		rateLimit = usdtMarginedFuturesDefaultRate
 	}
 	if algoID > 0 {
@@ -1421,13 +1273,11 @@ func (e *Exchange) USDTMarginedFuturesAllAccountOpenOrders(ctx context.Context, 
 // symbol's, so the listing a cancellation of every symbol's orders makes can draw on the cancel pool
 func (e *Exchange) usdtMarginedFuturesAllAccountOpenOrdersAtRate(ctx context.Context, symbol currency.Pair, allSymbols request.EndpointLimit) ([]USDTMarginedFuturesOrderResponse, error) {
 	params := url.Values{}
+	if err := e.setOptionalSymbolParam(params, symbol, asset.USDTMarginedFutures); err != nil {
+		return nil, err
+	}
 	rateLimit := allSymbols
 	if !symbol.IsEmpty() {
-		symbolValue, err := e.FormatSymbol(symbol, asset.USDTMarginedFutures)
-		if err != nil {
-			return nil, err
-		}
-		params.Set("symbol", symbolValue)
 		rateLimit = usdtMarginedFuturesDefaultRate
 	}
 	var resp []USDTMarginedFuturesOrderResponse
@@ -1460,21 +1310,16 @@ func (e *Exchange) USDTMarginedFuturesPositionMarginChangeHistory(ctx context.Co
 	if err := common.NilGuard(arg); err != nil {
 		return nil, err
 	}
-	if arg.Symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
-	}
 	params := url.Values{}
+	if err := e.setRequiredSymbolParam(params, arg.Symbol, asset.USDTMarginedFutures); err != nil {
+		return nil, err
+	}
 	if arg.Type != 0 {
 		params.Set("type", strconv.FormatUint(arg.Type, 10))
 	}
 	if err := setTimeRangeParams(params, arg.StartTime, arg.EndTime); err != nil {
 		return nil, err
 	}
-	symbol, err := e.FormatSymbol(arg.Symbol, asset.USDTMarginedFutures)
-	if err != nil {
-		return nil, err
-	}
-	params.Set("symbol", symbol)
 	if arg.Limit > 0 {
 		params.Set("limit", strconv.FormatUint(arg.Limit, 10))
 	}
@@ -1486,8 +1331,9 @@ func (e *Exchange) USDTMarginedFuturesPositionMarginChangeHistory(ctx context.Co
 // with Modify Isolated Position Margin; changeType is 1 to add margin or 2 to reduce it, and positionSide is required in
 // Hedge Mode
 func (e *Exchange) USDTMarginedFuturesModifyIsolatedPositionMarginRequest(ctx context.Context, symbol currency.Pair, positionSide PositionSide, changeType uint64, amount float64) (*USDTMarginedFuturesModifyIsolatedPositionMarginResponse, error) {
-	if symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
+	params := url.Values{}
+	if err := e.setRequiredSymbolParam(params, symbol, asset.USDTMarginedFutures); err != nil {
+		return nil, err
 	}
 	if changeType == 0 {
 		return nil, errMarginChangeTypeInvalid
@@ -1495,12 +1341,6 @@ func (e *Exchange) USDTMarginedFuturesModifyIsolatedPositionMarginRequest(ctx co
 	if amount <= 0 {
 		return nil, errMarginAmountRequired
 	}
-	symbolValue, err := e.FormatSymbol(symbol, asset.USDTMarginedFutures)
-	if err != nil {
-		return nil, err
-	}
-	params := url.Values{}
-	params.Set("symbol", symbolValue)
 	if positionSide != "" {
 		params.Set("positionSide", string(positionSide))
 	}
@@ -1514,12 +1354,8 @@ func (e *Exchange) USDTMarginedFuturesModifyIsolatedPositionMarginRequest(ctx co
 // positions or, with an empty symbol, every symbol's, from Position ADL Quantile Estimation
 func (e *Exchange) USDTMarginedFuturesPositionsAutoDeleveragingEstimate(ctx context.Context, symbol currency.Pair) ([]USDTMarginedFuturesPositionAutoDeleveragingQuantileResponse, error) {
 	params := url.Values{}
-	if !symbol.IsEmpty() {
-		symbolValue, err := e.FormatSymbol(symbol, asset.USDTMarginedFutures)
-		if err != nil {
-			return nil, err
-		}
-		params.Set("symbol", symbolValue)
+	if err := e.setOptionalSymbolParam(params, symbol, asset.USDTMarginedFutures); err != nil {
+		return nil, err
 	}
 	var resp []USDTMarginedFuturesPositionAutoDeleveragingQuantileResponse
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestUSDTMargined, http.MethodGet, "/fapi/v1/adlQuantile", params, usdtMarginedFuturesAutoDeleveragingQuantileRate, &resp)
@@ -1529,12 +1365,8 @@ func (e *Exchange) USDTMarginedFuturesPositionsAutoDeleveragingEstimate(ctx cont
 // Position Information V2
 func (e *Exchange) USDTMarginedFuturesPositionsInfoV2(ctx context.Context, symbol currency.Pair) ([]USDTMarginedFuturesPositionInformationV2Response, error) {
 	params := url.Values{}
-	if !symbol.IsEmpty() {
-		symbolValue, err := e.FormatSymbol(symbol, asset.USDTMarginedFutures)
-		if err != nil {
-			return nil, err
-		}
-		params.Set("symbol", symbolValue)
+	if err := e.setOptionalSymbolParam(params, symbol, asset.USDTMarginedFutures); err != nil {
+		return nil, err
 	}
 	var resp []USDTMarginedFuturesPositionInformationV2Response
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestUSDTMargined, http.MethodGet, "/fapi/v2/positionRisk", params, usdtMarginedFuturesPositionRiskRate, &resp)
@@ -1544,12 +1376,8 @@ func (e *Exchange) USDTMarginedFuturesPositionsInfoV2(ctx context.Context, symbo
 // position or open orders, from Position Information V3
 func (e *Exchange) USDTMarginedFuturesPositionsInfoV3(ctx context.Context, symbol currency.Pair) ([]USDTMarginedFuturesPositionInformationV3Response, error) {
 	params := url.Values{}
-	if !symbol.IsEmpty() {
-		symbolValue, err := e.FormatSymbol(symbol, asset.USDTMarginedFutures)
-		if err != nil {
-			return nil, err
-		}
-		params.Set("symbol", symbolValue)
+	if err := e.setOptionalSymbolParam(params, symbol, asset.USDTMarginedFutures); err != nil {
+		return nil, err
 	}
 	var resp []USDTMarginedFuturesPositionInformationV3Response
 	return resp, e.SendAuthHTTPRequest(ctx, exchange.RestUSDTMargined, http.MethodGet, "/fapi/v3/positionRisk", params, usdtMarginedFuturesPositionRiskRate, &resp)
@@ -1561,18 +1389,13 @@ func (e *Exchange) USDTMarginedFuturesQueryAllAlgoOrders(ctx context.Context, ar
 	if err := common.NilGuard(arg); err != nil {
 		return nil, err
 	}
-	if arg.Symbol.IsEmpty() {
-		return nil, currency.ErrCurrencyPairEmpty
-	}
 	params := url.Values{}
+	if err := e.setRequiredSymbolParam(params, arg.Symbol, asset.USDTMarginedFutures); err != nil {
+		return nil, err
+	}
 	if err := setTimeRangeParams(params, arg.StartTime, arg.EndTime); err != nil {
 		return nil, err
 	}
-	symbol, err := e.FormatSymbol(arg.Symbol, asset.USDTMarginedFutures)
-	if err != nil {
-		return nil, err
-	}
-	params.Set("symbol", symbol)
 	if arg.AlgoID > 0 {
 		params.Set("algoId", strconv.FormatUint(arg.AlgoID, 10))
 	}
@@ -1604,13 +1427,11 @@ func (e *Exchange) USDTMarginedFuturesAccountForcedOrders(ctx context.Context, a
 	if err := setTimeRangeParams(params, arg.StartTime, arg.EndTime); err != nil {
 		return nil, err
 	}
+	if err := e.setOptionalSymbolParam(params, arg.Symbol, asset.USDTMarginedFutures); err != nil {
+		return nil, err
+	}
 	rateLimit := usdtMarginedFuturesAllForceOrdersRate
 	if !arg.Symbol.IsEmpty() {
-		symbol, err := e.FormatSymbol(arg.Symbol, asset.USDTMarginedFutures)
-		if err != nil {
-			return nil, err
-		}
-		params.Set("symbol", symbol)
 		rateLimit = usdtMarginedFuturesSymbolForceOrdersRate
 	}
 	if arg.AutoCloseType != "" {
