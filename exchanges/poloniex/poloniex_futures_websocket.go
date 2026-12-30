@@ -96,7 +96,8 @@ func (e *Exchange) authenticateFuturesAuthConn(ctx context.Context, conn websock
 	if err != nil {
 		return err
 	}
-	e.futuresSubMtx.Lock()
+	requests := e.requestsOn(conn)
+	requests.sendMtx.Lock()
 	data, err := conn.SendMessageReturnResponse(ctx, fWebsocketPrivateEPL, "auth", &SubscriptionPayload{
 		Event:   "subscribe",
 		Channel: []string{"auth"},
@@ -106,7 +107,7 @@ func (e *Exchange) authenticateFuturesAuthConn(ctx context.Context, conn websock
 			"signature":     base64.StdEncoding.EncodeToString(hmac),
 		},
 	})
-	e.futuresSubMtx.Unlock()
+	requests.sendMtx.Unlock()
 	if err != nil {
 		return err
 	}
@@ -138,7 +139,7 @@ func (e *Exchange) wsFuturesHandleData(ctx context.Context, conn websocket.Conne
 		case "pong":
 			return nil
 		case "subscribe", "unsubscribe", "error":
-			return conn.RequireMatchWithData("subscription", respRaw)
+			return conn.RequireMatchWithData(e.requestsOn(conn).answeredBy(result), respRaw)
 		default:
 			return fmt.Errorf("%s %s %s", e.Name, websocket.UnhandledMessage, string(respRaw))
 		}
@@ -153,7 +154,7 @@ func (e *Exchange) wsFuturesHandleData(ctx context.Context, conn websocket.Conne
 		}
 		return e.Websocket.DataHandler.Send(ctx, resp)
 	case channelFuturesOrderbookLvl2:
-		return e.processFuturesOrderbookLevel2(ctx, result.Data, result.Action)
+		return e.processFuturesOrderbookLevel2(ctx, conn, result.Data, result.Action)
 	case channelFuturesOrderbook:
 		return e.processFuturesOrderbook(ctx, result.Data)
 	case channelFuturesTickers:
@@ -381,14 +382,15 @@ func (e *Exchange) processFuturesOrderbook(ctx context.Context, data []byte) err
 		return err
 	}
 	for _, r := range resp {
-		if err := e.Websocket.Orderbook.LoadSnapshot(ctx, &orderbook.Book{
-			Bids:         r.Bids.Levels(),
-			Asks:         r.Asks.Levels(),
-			Exchange:     e.Name,
-			LastUpdateID: r.ID,
-			Asset:        asset.Futures,
-			Pair:         r.Symbol,
-			LastUpdated:  r.CreationTime.Time(),
+		if err := e.loadBook(ctx, &orderbook.Book{
+			Bids:              r.Bids.Levels(),
+			Asks:              r.Asks.Levels(),
+			Exchange:          e.Name,
+			LastUpdateID:      r.ID,
+			Asset:             asset.Futures,
+			Pair:              r.Symbol,
+			LastUpdated:       r.CreationTime.Time(),
+			ValidateOrderbook: e.ValidateOrderbook,
 		}); err != nil {
 			return err
 		}
@@ -396,7 +398,7 @@ func (e *Exchange) processFuturesOrderbook(ctx context.Context, data []byte) err
 	return nil
 }
 
-func (e *Exchange) processFuturesOrderbookLevel2(ctx context.Context, data []byte, action string) error {
+func (e *Exchange) processFuturesOrderbookLevel2(ctx context.Context, conn websocket.Connection, data []byte, action string) error {
 	var resp []*WSFuturesOrderbook
 	if err := json.Unmarshal(data, &resp); err != nil {
 		return err
@@ -404,19 +406,20 @@ func (e *Exchange) processFuturesOrderbookLevel2(ctx context.Context, data []byt
 	for _, r := range resp {
 		if action == "snapshot" {
 			if err := e.Websocket.Orderbook.LoadSnapshot(ctx, &orderbook.Book{
-				Bids:         r.Bids.Levels(),
-				Asks:         r.Asks.Levels(),
-				Exchange:     e.Name,
-				Asset:        asset.Futures,
-				Pair:         r.Symbol,
-				LastUpdated:  r.CreationTime.Time(),
-				LastUpdateID: r.LastVersionID,
+				Bids:              r.Bids.Levels(),
+				Asks:              r.Asks.Levels(),
+				Exchange:          e.Name,
+				Asset:             asset.Futures,
+				Pair:              r.Symbol,
+				LastUpdated:       r.CreationTime.Time(),
+				LastUpdateID:      r.ID,
+				ValidateOrderbook: e.ValidateOrderbook,
 			}); err != nil {
 				return err
 			}
 			continue
 		}
-		if err := e.Websocket.Orderbook.Update(ctx, &orderbook.Update{
+		if err := e.applyLevel2Update(ctx, conn, r.LastVersionID, &orderbook.Update{
 			UpdateID:   r.ID,
 			UpdateTime: r.CreationTime.Time(),
 			LastPushed: r.Timestamp.Time(),
@@ -501,10 +504,10 @@ func (e *Exchange) processFuturesCandlesticks(ctx context.Context, data []byte, 
 
 // SubscribeFutures sends a websocket message to receive data from the channel
 func (e *Exchange) SubscribeFutures(ctx context.Context, conn websocket.Connection, subs subscription.List) error {
-	return e.manageSubs(ctx, "subscribe", conn, subs, &e.futuresSubMtx)
+	return e.manageSubs(ctx, "subscribe", conn, subs)
 }
 
 // UnsubscribeFutures sends a websocket message to stop receiving data from the channel
 func (e *Exchange) UnsubscribeFutures(ctx context.Context, conn websocket.Connection, unsub subscription.List) error {
-	return e.manageSubs(ctx, "unsubscribe", conn, unsub, &e.futuresSubMtx)
+	return e.manageSubs(ctx, "unsubscribe", conn, unsub)
 }

@@ -18,6 +18,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/order/limits"
+	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
@@ -47,13 +48,8 @@ var (
 type Exchange struct {
 	exchange.Base
 
-	// The following mutexes exists to prevent concurrent `subscribe` and `unsubscribe` calls.
-	// When both run asynchronously and fail, the server may return identical error
-	// responses (e.g., `{ "event": "error", "message": "invalid symbol" }`), where
-	// the exact message may vary. Such responses do not indicate which operation
-	// failed, making synchronization necessary.
-	spotSubMtx    sync.Mutex
-	futuresSubMtx sync.Mutex
+	requests    map[websocket.Connection]*connectionRequests
+	requestsMtx sync.Mutex
 }
 
 // GetSymbol returns symbol and trade limit info
