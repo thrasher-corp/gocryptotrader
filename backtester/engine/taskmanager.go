@@ -186,7 +186,7 @@ func (r *TaskManager) ClearTask(id uuid.UUID) error {
 		if !r.tasks[i].MatchesID(id) {
 			continue
 		}
-		if r.tasks[i].IsRunning() {
+		if !r.tasks[i].discard() {
 			return fmt.Errorf("%w %v, currently running. Stop it first", errCannotClear, r.tasks[i].MetaData.ID)
 		}
 		r.tasks = slices.Delete(r.tasks, i, i+1)
@@ -208,12 +208,12 @@ func (r *TaskManager) ClearAllTasks() (clearedRuns, remainingRuns []*TaskSummary
 		if err != nil {
 			return nil, nil, err
 		}
-		if r.tasks[i].IsRunning() {
-			remainingRuns = append(remainingRuns, run)
-		} else {
+		if r.tasks[i].discard() {
 			clearedRuns = append(clearedRuns, run)
 			r.tasks = slices.Delete(r.tasks, i, i+1)
 			i--
+		} else {
+			remainingRuns = append(remainingRuns, run)
 		}
 	}
 	return clearedRuns, remainingRuns, nil

@@ -471,11 +471,13 @@ func (bt *BackTest) SetupFromConfig(ctx context.Context, cfg *config.Config, tem
 	bt.orderManager, err = engine.SetupOrderManager(bt.exchangeManager, &engine.CommunicationManager{}, &sync.WaitGroup{}, &gctconfig.OrderManager{
 		Verbose:                       verbose,
 		ActivelyTrackFuturesPositions: trackFuturesPositions,
+		FuturesTrackingSeekDuration:   gctkline.OneYear.Duration(),
 		RespectOrderHistoryLimits:     true,
 	})
 	if err != nil {
 		return err
 	}
+	// The order manager outlives ctx, which ends with the request that sets up the task; the task stops it.
 	err = bt.orderManager.Start(context.Background())
 	if err != nil {
 		return err

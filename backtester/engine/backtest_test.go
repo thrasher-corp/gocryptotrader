@@ -38,6 +38,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/backtester/report"
 	gctcommon "github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/common/key"
+	gctconfig "github.com/thrasher-corp/gocryptotrader/config"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/database"
 	"github.com/thrasher-corp/gocryptotrader/database/drivers"
@@ -49,6 +50,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/binance"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/binanceus"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/futures"
 	gctkline "github.com/thrasher-corp/gocryptotrader/exchanges/kline"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/okx"
 	gctorder "github.com/thrasher-corp/gocryptotrader/exchanges/order"
@@ -278,6 +280,36 @@ func TestSetupFromConfig(t *testing.T) {
 		cancel()
 		assert.ErrorIs(t, task.SetupFromConfig(ctx, cfg, "", "", false), context.Canceled, "SetupFromConfig should propagate cancelled context from API data loading")
 		assert.False(t, task.orderManager.IsRunning(), "SetupFromConfig should leave no order manager running after cancellation")
+	})
+
+	t.Run("real orders", func(t *testing.T) {
+		t.Parallel()
+		_, cfg := newCSVTask(t, asset.Spot, currency.NewBTCUSDT())
+		cfg.DataSettings.CSVData = nil
+		cfg.DataSettings.LiveData = &config.LiveData{
+			RealOrders: true,
+			ExchangeCredentials: []config.Credentials{{
+				Exchange: testExchange,
+				Keys:     accounts.Credentials{Key: "test", Secret: "test", ClientID: "test"},
+			}},
+		}
+		exch := &trackedExchange{Exchange: newMockOKX(t), positionsSince: make(chan time.Time, 1)}
+		exch.Features.Supports.FuturesCapabilities.OrderManagerPositionTracking = true
+		swaps := currency.Pairs{currency.NewPairWithDelimiter("BTC", "USDT-SWAP", currency.DashDelimiter)}
+		require.NoError(t, exch.CurrencyPairs.StorePairs(asset.PerpetualSwap, swaps, false), "StorePairs must not error for available pairs")
+		require.NoError(t, exch.CurrencyPairs.StorePairs(asset.PerpetualSwap, swaps, true), "StorePairs must not error for enabled pairs")
+		task, err := NewBacktester()
+		require.NoError(t, err, "NewBacktester must not error")
+		require.NoError(t, task.exchangeManager.Add(exch), "adding the mock OKX exchange must not error")
+		require.NoError(t, task.SetupFromConfig(t.Context(), cfg, "", "", false), "SetupFromConfig must not error")
+		t.Cleanup(func() { assert.NoError(t, task.Stop(), "Stop should not error") })
+		assert.True(t, task.orderManager.IsRunning(), "SetupFromConfig should start the order manager")
+		select {
+		case since := <-exch.positionsSince:
+			assert.WithinDuration(t, time.Now().Add(-gctkline.OneYear.Duration()), since, time.Minute, "the order manager should look for futures positions from the last year")
+		case <-time.After(10 * time.Second):
+			require.FailNow(t, "the order manager must ask for futures positions")
+		}
 	})
 
 	t.Run("a PostgreSQL task's setup does not switch the driver under a SQLite load", func(t *testing.T) {
@@ -805,6 +837,15 @@ func TestReset(t *testing.T) {
 		t.Error("expected false")
 	}
 
+	startOrderManager(t, bt)
+	om := bt.orderManager
+	require.NoError(t, bt.Reset(), "Reset must not error with a running order manager")
+	assert.False(t, om.IsRunning(), "Reset should stop the order manager")
+
+	startOrderManager(t, bt)
+	require.NoError(t, bt.Stop(), "Stop must not error")
+	require.NoError(t, bt.Reset(), "Reset must not error after Stop")
+
 	bt = nil
 	err = bt.Reset()
 	assert.ErrorIs(t, err, gctcommon.ErrNilPointer)
@@ -924,6 +965,77 @@ func TestStop(t *testing.T) {
 	bt = nil
 	err = bt.Stop()
 	assert.ErrorIs(t, err, gctcommon.ErrNilPointer)
+
+	t.Run("order manager stops before any event is processed", func(t *testing.T) {
+		t.Parallel()
+		bt := &BackTest{shutdown: make(chan struct{})}
+		startOrderManager(t, bt)
+		require.NoError(t, bt.Stop(), "Stop must not error")
+		assert.False(t, bt.orderManager.IsRunning(), "Stop should stop the order manager")
+	})
+
+	t.Run("order manager stops when the report fails", func(t *testing.T) {
+		t.Parallel()
+		bt := &BackTest{
+			shutdown:            make(chan struct{}),
+			Statistic:           &fakeStats{},
+			Reports:             failingReport{},
+			hasProcessedAnEvent: true,
+		}
+		startOrderManager(t, bt)
+		require.ErrorIs(t, bt.Stop(), errGenerateReport, "Stop must return the report's error")
+		assert.False(t, bt.orderManager.IsRunning(), "Stop should stop the order manager")
+	})
+
+	t.Run("order manager runs until positions are closed", func(t *testing.T) {
+		t.Parallel()
+		closer := &closingStrat{}
+		bt := &BackTest{
+			shutdown:        make(chan struct{}),
+			Strategy:        closer,
+			Portfolio:       &fakeFolio{},
+			DataHolder:      &fakeDataHolder{},
+			LiveDataHandler: &dataChecker{funding: &fakeFunding{}},
+		}
+		bt.MetaData.ClosePositionsOnStop = true
+		startOrderManager(t, bt)
+		var running bool
+		closer.closing = func() { running = bt.orderManager.IsRunning() }
+		require.NoError(t, bt.Stop(), "Stop must not error")
+		assert.True(t, running, "the order manager should run while Stop closes positions")
+		assert.False(t, bt.orderManager.IsRunning(), "Stop should stop the order manager")
+	})
+}
+
+func TestRun(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		live    bool
+		stopped bool
+		err     error
+	}{
+		{name: "offline task reads data", err: errNilData},
+		{name: "stopped offline task reads no more data", stopped: true},
+		{name: "stopped live task still reads data to close its positions", live: true, stopped: true, err: errNilData},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			bt := &BackTest{
+				EventQueue: &eventholder.Holder{},
+				DataHolder: &failingDataHolder{},
+				shutdown:   make(chan struct{}),
+			}
+			if tc.live {
+				bt.LiveDataHandler = &dataChecker{}
+			}
+			require.NoError(t, bt.SetupMetaData(), "SetupMetaData must not error")
+			if tc.stopped {
+				require.NoError(t, bt.Stop(), "Stop must not error")
+			}
+			assert.ErrorIs(t, bt.Run(), tc.err, "Run should return the expected error")
+		})
+	}
 }
 
 func TestFullCycleMulti(t *testing.T) {
@@ -1557,6 +1669,20 @@ func TestProcessFuturesFillEvent(t *testing.T) {
 	assert.NoError(t, err, "processFuturesFillEvent should not error")
 }
 
+// startOrderManager gives a task a running order manager, as SetupFromConfig does
+func startOrderManager(t *testing.T, bt *BackTest) {
+	t.Helper()
+	om, err := engine.SetupOrderManager(newExchangeManager(), &engine.CommunicationManager{}, &sync.WaitGroup{}, &gctconfig.OrderManager{})
+	require.NoError(t, err, "SetupOrderManager must not error")
+	require.NoError(t, om.Start(t.Context()), "Start must not error")
+	t.Cleanup(func() {
+		if om.IsRunning() {
+			assert.NoError(t, om.Stop(), "order manager Stop should not error")
+		}
+	})
+	bt.orderManager = om
+}
+
 func TestCloseAllPositions(t *testing.T) {
 	t.Parallel()
 	bt, err := NewBacktester()
@@ -2067,6 +2193,41 @@ func TestExecuteStrategy(t *testing.T) {
 	bt = nil
 	err = bt.ExecuteStrategy(false)
 	assert.ErrorIs(t, err, gctcommon.ErrNilPointer)
+
+	for _, tc := range []struct {
+		name string
+		wait bool
+		live bool
+		err  error
+	}{
+		{name: "order manager stops when an awaited run finishes", wait: true},
+		{name: "order manager stops when a background run finishes"},
+		{name: "order manager stops when a live run fails to start", live: true, err: errLiveOnly},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			bt := &BackTest{
+				DataHolder: &fakeDataHolder{},
+				EventQueue: &eventholder.Holder{},
+				shutdown:   make(chan struct{}),
+			}
+			require.NoError(t, bt.SetupMetaData(), "SetupMetaData must not error")
+			bt.MetaData.LiveTesting = tc.live
+			startOrderManager(t, bt)
+			require.ErrorIs(t, bt.ExecuteStrategy(tc.wait), tc.err, "ExecuteStrategy must return the expected error")
+			if tc.err == nil {
+				select {
+				case <-bt.shutdown:
+				case <-time.After(10 * time.Second):
+					require.FailNow(t, "the run must finish")
+				}
+			}
+			// HasRan waits for the task's lock, which Stop holds until it returns
+			require.True(t, bt.HasRan(), "the task must be closed")
+			assert.False(t, bt.MetaData.DateEnded.IsZero(), "the task should have an end date")
+			assert.False(t, bt.orderManager.IsRunning(), "the order manager should have stopped")
+		})
+	}
 }
 
 func TestNewBacktesterFromConfigs(t *testing.T) {
@@ -2090,6 +2251,24 @@ func TestNewBacktesterFromConfigs(t *testing.T) {
 	if assert.NoError(t, err, "NewBacktesterFromConfigs should not error") {
 		assert.False(t, bt.MetaData.DateLoaded.IsZero(), "DateLoaded should have a non-zero date")
 	}
+}
+
+// trackedExchange answers an order manager's polls without a request
+type trackedExchange struct {
+	*okx.Exchange
+	positionsSince chan time.Time
+}
+
+func (e *trackedExchange) GetActiveOrders(context.Context, *gctorder.MultiOrderRequest) (gctorder.FilteredOrders, error) {
+	return nil, nil
+}
+
+func (e *trackedExchange) GetFuturesPositionOrders(_ context.Context, req *futures.PositionsRequest) ([]futures.PositionResponse, error) {
+	select {
+	case e.positionsSince <- req.StartDate:
+	default:
+	}
+	return nil, nil
 }
 
 type cancelFeeExchange struct {

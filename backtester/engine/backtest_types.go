@@ -34,7 +34,6 @@ type BackTest struct {
 	wg                       sync.WaitGroup
 	verbose                  bool
 	hasProcessedAnEvent      bool
-	hasShutdown              bool
 	shutdown                 chan struct{}
 	MetaData                 TaskMetaData
 	DataHolder               data.Holder

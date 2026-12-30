@@ -214,6 +214,15 @@ func (f fakeDataHolder) Reset() error {
 	return nil
 }
 
+// failingDataHolder fails every read of a task's data
+type failingDataHolder struct {
+	fakeDataHolder
+}
+
+func (f failingDataHolder) GetAllData() ([]data.Handler, error) {
+	return nil, errNilData
+}
+
 type fakeFunding struct {
 	hasFutures bool
 }
@@ -347,4 +356,15 @@ func (f fakeStrat) CloseAllPositions([]holdings.Holding, []data.Event) ([]signal
 			Direction:  gctorder.Buy,
 		},
 	}, nil
+}
+
+// closingStrat calls closing when a task closes its positions
+type closingStrat struct {
+	fakeStrat
+	closing func()
+}
+
+func (c *closingStrat) CloseAllPositions([]holdings.Holding, []data.Event) ([]signal.Event, error) {
+	c.closing()
+	return nil, nil
 }
