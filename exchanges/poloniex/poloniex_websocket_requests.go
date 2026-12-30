@@ -100,6 +100,17 @@ func (e *Exchange) manageSubs(ctx context.Context, operation string, conn websoc
 	record := e.Websocket.AddSuccessfulSubscriptions
 	if operation == "unsubscribe" {
 		record = e.Websocket.RemoveSubscriptions
+	} else {
+		// The book channel goes last, or its pushes could stand in for level 2 snapshots that Poloniex leaves out
+		var others, books subscription.List
+		for _, s := range subscs {
+			if strings.EqualFold(s.QualifiedChannel, channelBooks) {
+				books = append(books, s)
+			} else {
+				others = append(others, s)
+			}
+		}
+		subscs = slices.Concat(others, books)
 	}
 	requests := e.requestsOn(conn)
 	var errs error

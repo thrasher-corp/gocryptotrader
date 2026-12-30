@@ -21,7 +21,8 @@ const (
 	tickerSubscribed   = `{"event":"subscribe","channel":"ticker","symbols":["BTC_USDT"]}`
 	tradesSubscribed   = `{"event":"subscribe","channel":"trades","symbols":["BTC_USDT"]}`
 	tickerUnsubscribed = `{"event":"unsubscribe","channel":"ticker","symbols":["BTC_USDT"]}`
-	bookSubscribed     = `{"event":"subscribe","channel":"book_lv2","symbols":["BTC_USDT"]}`
+	bookSubscribed     = `{"event":"subscribe","channel":"book","symbols":["BTC_USDT"]}`
+	level2Subscribed   = `{"event":"subscribe","channel":"book_lv2","symbols":["BTC_USDT"]}`
 	bookSnapshot       = `{"channel":"book_lv2","data":[{"symbol":"BTC_USDT","createTime":1694469187745,"asks":[["103","1"]],"bids":[["102","4"]],"lastId":99,"id":100,"ts":1694469187760}],"action":"snapshot"}`
 	requestRefused     = `{"message":"no valid symbols","event":"error"}`
 )
@@ -138,14 +139,15 @@ func TestManageSubs(t *testing.T) {
 		requests   []string         // Channel and symbols of each request
 		answers    map[int][]string // Frames sent back for each request, by its number
 		subscribed []string         // Channel and symbols of each subscription then recorded
-		errs       []string
+		err        error
+		errs       []string // Text that the error must contain
 	}{
 		{
 			name:       "accepted",
 			operation:  "subscribe",
-			requests:   []string{"ticker BTC_USDT", "trades BTC_USDT"},
-			answers:    map[int][]string{0: {tickerSubscribed}, 1: {tradesSubscribed}},
-			subscribed: []string{"ticker BTC_USDT", "trades BTC_USDT"},
+			requests:   []string{"ticker BTC_USDT", "trades BTC_USDT", "book BTC_USDT"},
+			answers:    map[int][]string{0: {tickerSubscribed}, 1: {tradesSubscribed}, 2: {bookSubscribed}},
+			subscribed: []string{"ticker BTC_USDT", "trades BTC_USDT", "book BTC_USDT"},
 		},
 		{
 			name:       "refusal arriving after the next request",
@@ -153,6 +155,7 @@ func TestManageSubs(t *testing.T) {
 			requests:   []string{"ticker BTC_USDT", "trades BTC_USDT"},
 			answers:    map[int][]string{1: {requestRefused, tradesSubscribed}},
 			subscribed: []string{"trades BTC_USDT"},
+			err:        websocket.ErrSubscriptionFailure,
 			errs:       []string{`subscribe channel "ticker": Poloniex websocket timeout`},
 		},
 		{
@@ -160,6 +163,7 @@ func TestManageSubs(t *testing.T) {
 			operation: "subscribe",
 			requests:  []string{"ticker BTC_USDT", "trades BTC_USDT"},
 			answers:   map[int][]string{1: {tickerSubscribed, requestRefused}},
+			err:       websocket.ErrSubscriptionFailure,
 			errs:      []string{`subscribe channel "ticker": Poloniex websocket timeout`, `subscribe channel "trades": no valid symbols`},
 		},
 		{
@@ -167,6 +171,7 @@ func TestManageSubs(t *testing.T) {
 			operation: "subscribe",
 			requests:  []string{"ticker BTC_USDT", "ticker ETH_USDT"},
 			answers:   map[int][]string{1: {tickerSubscribed, requestRefused}},
+			err:       websocket.ErrSubscriptionFailure,
 			errs:      []string{`subscribe channel "ticker": Poloniex websocket timeout`, `subscribe channel "ticker": no valid symbols`},
 		},
 		{
@@ -174,6 +179,7 @@ func TestManageSubs(t *testing.T) {
 			operation: "subscribe",
 			requests:  []string{"ticker BTC_USDT", "ticker BTC_USDT,ETH_USDT", "ticker NOPE_USDT"},
 			answers:   map[int][]string{2: {tickerSubscribed, acceptance("subscribe", "ticker", "ETH_USDT", "BTC_USDT"), requestRefused}},
+			err:       websocket.ErrSubscriptionFailure,
 			errs:      []string{`subscribe channel "ticker": Poloniex websocket timeout`, `subscribe channel "ticker": no valid symbols`},
 		},
 		{
@@ -182,6 +188,7 @@ func TestManageSubs(t *testing.T) {
 			requests:   []string{"ticker NOPE_USDT", "ticker NOPE_USDT", "ticker BTC_USDT"},
 			answers:    map[int][]string{2: {requestRefused, requestRefused, tickerSubscribed}},
 			subscribed: []string{"ticker BTC_USDT"},
+			err:        websocket.ErrSubscriptionFailure,
 			errs:       []string{`subscribe channel "ticker": Poloniex websocket timeout`},
 		},
 		{
@@ -190,6 +197,7 @@ func TestManageSubs(t *testing.T) {
 			requests:   []string{"ticker BTC_USDT", "ticker NOPE_USDT", "ticker BTC_USDT"},
 			answers:    map[int][]string{2: {requestRefused, tickerSubscribed}},
 			subscribed: []string{"ticker BTC_USDT"},
+			err:        websocket.ErrSubscriptionFailure,
 			errs:       []string{`subscribe channel "ticker": Poloniex websocket timeout`},
 		},
 		{
@@ -198,6 +206,7 @@ func TestManageSubs(t *testing.T) {
 			requests:   []string{"ticker BTC_USDT,NOPE_USDT", "ticker BTC_USDT", "ticker BTC_USDT,NOPE_USDT"},
 			answers:    map[int][]string{2: {tickerSubscribed}},
 			subscribed: []string{"ticker BTC_USDT,NOPE_USDT"},
+			err:        websocket.ErrSubscriptionFailure,
 			errs:       []string{`subscribe channel "ticker": Poloniex websocket timeout`},
 		},
 		{
@@ -206,7 +215,15 @@ func TestManageSubs(t *testing.T) {
 			requests:   []string{"ticker BTC_USDT", "ticker BTC_USDT"},
 			answers:    map[int][]string{0: {tickerSubscribed}, 1: {tickerSubscribed}},
 			subscribed: []string{"ticker BTC_USDT"},
+			err:        subscription.ErrDuplicate,
 			errs:       []string{subscription.ErrDuplicate.Error()},
+		},
+		{
+			name:       "book channel listed before level 2",
+			operation:  "subscribe",
+			requests:   []string{"book BTC_USDT", "BOOK BTC_USDT", "ticker BTC_USDT", "book_lv2 ETH_USDT", "book_lv2 BTC_USDT"},
+			answers:    map[int][]string{0: {tickerSubscribed}, 1: {acceptance("subscribe", "book_lv2", "ETH_USDT")}, 2: {level2Subscribed}, 3: {bookSubscribed}, 4: {bookSubscribed}},
+			subscribed: []string{"book BTC_USDT", "BOOK BTC_USDT", "ticker BTC_USDT", "book_lv2 ETH_USDT", "book_lv2 BTC_USDT"},
 		},
 		{
 			name:       "one unsubscription refused",
@@ -214,10 +231,11 @@ func TestManageSubs(t *testing.T) {
 			requests:   []string{"ticker BTC_USDT", "trades BTC_USDT"},
 			answers:    map[int][]string{0: {tickerUnsubscribed}, 1: {requestRefused}},
 			subscribed: []string{"trades BTC_USDT"},
+			err:        websocket.ErrSubscriptionFailure,
 			errs:       []string{`unsubscribe channel "trades": no valid symbols`},
 		},
 	} {
-		for _, messageFilter := range []string{connSpotPublic, connFuturesPublic} {
+		for messageFilter, a := range map[string]asset.Item{connSpotPublic: asset.Spot, connFuturesPublic: asset.Futures} {
 			t.Run(tc.name+" "+messageFilter, func(t *testing.T) {
 				t.Parallel()
 				synctest.Test(t, func(t *testing.T) {
@@ -225,6 +243,9 @@ func TestManageSubs(t *testing.T) {
 					ex := newTestExchange(t)
 					conn, _ := connectMockVenue(t, ex, messageFilter, func(*mockRequest) []string {
 						sent++
+						if !assert.LessOrEqual(t, sent, len(tc.requests), "manageSubs should send at most one request for each subscription") {
+							return []string{requestRefused}
+						}
 						return tc.answers[sent-1]
 					})
 					subs := make(subscription.List, len(tc.requests))
@@ -232,15 +253,15 @@ func TestManageSubs(t *testing.T) {
 						channel, symbols, _ := strings.Cut(r, " ")
 						pairs, err := currency.NewPairsFromString(symbols, ",")
 						require.NoError(t, err, "NewPairsFromString must not error")
-						subs[i] = &subscription.Subscription{Asset: asset.Spot, Channel: channel, QualifiedChannel: channel, Pairs: pairs}
+						subs[i] = &subscription.Subscription{Asset: a, Channel: channel, QualifiedChannel: channel, Pairs: pairs}
 					}
 					if tc.operation == "unsubscribe" {
 						require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, subs...), "AddSuccessfulSubscriptions must not error")
 					}
+					listed := slices.Clone(subs)
 					err := ex.manageSubs(t.Context(), tc.operation, conn, subs)
-					if len(tc.errs) == 0 {
-						require.NoError(t, err, "manageSubs must not error")
-					}
+					assert.True(t, slices.Equal(listed, subs), "manageSubs should leave its caller's list as it was")
+					require.ErrorIs(t, err, tc.err, "manageSubs must return the expected error")
 					for _, exp := range tc.errs {
 						require.ErrorContains(t, err, exp, "manageSubs must report each request that failed")
 					}
@@ -250,7 +271,7 @@ func TestManageSubs(t *testing.T) {
 						subscribed[i] = s.QualifiedChannel + " " + s.Pairs.Join()
 					}
 					assert.ElementsMatch(t, tc.subscribed, subscribed, "manageSubs should only change the subscriptions Poloniex accepted")
-					assert.False(t, ex.requestsOn(conn).refreshing.Load(), "manageSubs should only check the books of a level 2 subscription")
+					assert.Equal(t, slices.Contains(tc.subscribed, "book_lv2 BTC_USDT"), ex.requestsOn(conn).refreshing.Load(), "manageSubs should only check the books of a level 2 subscription")
 				})
 			})
 		}
@@ -276,8 +297,8 @@ func TestRequestSubscription(t *testing.T) {
 		{name: "unsupported asset", asset: asset.Options, channel: channelTicker, err: asset.ErrNotSupported},
 		{name: "ended context", asset: asset.Spot, channel: channelBookLevel2, ended: true, err: context.Canceled},
 		{name: "closed connection", asset: asset.Spot, channel: channelBookLevel2, closed: true, err: websocket.ErrNotConnected},
-		{name: "level 2 acceptance without a snapshot", asset: asset.Spot, channel: channelBookLevel2, answer: []string{bookSubscribed}, unusable: true},
-		{name: "level 2 snapshot before the acceptance", asset: asset.Spot, channel: channelBookLevel2, answer: []string{bookSnapshot, bookSubscribed}},
+		{name: "level 2 acceptance without a snapshot", asset: asset.Spot, channel: channelBookLevel2, answer: []string{level2Subscribed}, unusable: true},
+		{name: "level 2 snapshot before the acceptance", asset: asset.Spot, channel: channelBookLevel2, answer: []string{bookSnapshot, level2Subscribed}},
 		{name: "level 2 refusal for a book that another subscription keeps", asset: asset.Spot, channel: channelBookLevel2, kept: true, answer: []string{requestRefused}, err: websocket.ErrSubscriptionFailure},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -307,6 +328,9 @@ func TestRequestSubscription(t *testing.T) {
 				}
 				err := ex.requestSubscription(ctx, conn, "subscribe", &subscription.Subscription{Asset: tc.asset, QualifiedChannel: tc.channel, Pairs: currency.Pairs{currency.NewBTCUSDT()}})
 				assert.ErrorIs(t, err, tc.err, "requestSubscription should return the expected error")
+				if tc.err != nil && tc.asset == asset.Spot {
+					assert.ErrorIs(t, err, websocket.ErrSubscriptionFailure, "requestSubscription should report a subscription failure")
+				}
 				synctest.Wait()
 				assert.Equal(t, len(sent) != 0 && tc.answer == nil, len(requests.unanswered) != 0, "requestSubscription should only leave a request listed if it was sent and got no reply")
 				_, err = ex.Websocket.Orderbook.LastUpdateID(currency.NewBTCUSDT(), asset.Spot)

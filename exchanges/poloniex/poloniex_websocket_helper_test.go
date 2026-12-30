@@ -97,12 +97,8 @@ func TestSetupWebsocketSupportsMultiConnectionManagement(t *testing.T) {
 	err := e.Websocket.SetAllConnectionURLs(wsURL)
 	require.NoError(t, err, "SetAllConnectionURLs must not error for Poloniex")
 
+	t.Cleanup(func() { assert.NoError(t, e.Shutdown(), "Shutdown should not error") })
 	testexch.SetupWebsocket(t, e)
-	t.Cleanup(func() {
-		if e.Websocket.IsConnected() {
-			assert.NoError(t, e.Websocket.Shutdown(), "Websocket shutdown should not error")
-		}
-	})
 
 	assert.Empty(t, e.Features.Subscriptions, "Features.Subscriptions should be cleared by SetupWebsocket")
 	assert.True(t, e.Websocket.IsConnected(), "Websocket manager should be connected after SetupWebsocket")

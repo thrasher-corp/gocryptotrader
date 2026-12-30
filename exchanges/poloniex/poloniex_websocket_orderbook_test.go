@@ -298,12 +298,13 @@ func testRefreshOrderbooks(t *testing.T, a asset.Item, messageFilter, suffix, pu
 func TestLevel2Pairs(t *testing.T) {
 	t.Parallel()
 	ex := newTestExchange(t)
-	btc, eth := currency.NewBTCUSDT(), currency.NewPair(currency.ETH, currency.USDT)
+	btc, eth, ltc := currency.NewBTCUSDT(), currency.NewPair(currency.ETH, currency.USDT), currency.NewPair(currency.LTC, currency.USDT)
 	require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(nil,
 		&subscription.Subscription{Asset: asset.Spot, QualifiedChannel: "BOOK_LV2", Pairs: currency.Pairs{btc}},
+		&subscription.Subscription{Asset: asset.Spot, QualifiedChannel: "book_lv2", Pairs: currency.Pairs{ltc}},
 		&subscription.Subscription{Asset: asset.Spot, QualifiedChannel: "book", Pairs: currency.Pairs{eth}},
 		&subscription.Subscription{Asset: asset.Futures, QualifiedChannel: "book_lv2", Pairs: currency.Pairs{eth}},
 	), "AddSuccessfulSubscriptions must not error")
-	assert.Equal(t, currency.Pairs{btc}, ex.level2Pairs(asset.Spot), "level2Pairs should return the spot level 2 pairs")
+	assert.ElementsMatch(t, currency.Pairs{btc, ltc}, ex.level2Pairs(asset.Spot), "level2Pairs should return the spot level 2 pairs")
 	assert.Equal(t, currency.Pairs{eth}, ex.level2Pairs(asset.Futures), "level2Pairs should return the futures level 2 pairs")
 }

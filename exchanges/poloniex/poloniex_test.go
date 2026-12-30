@@ -2202,13 +2202,16 @@ func testSubscriptions(t *testing.T, messageFilter string, generate func(*Exchan
 				return []string{acceptance(request.Event, request.Channel[0], request.Symbols...)}
 			})
 		} else {
+			t.Cleanup(func() { assert.NoError(t, ex.Shutdown(), "Shutdown should not error") })
 			testexch.SetupWebsocket(t, ex)
-			t.Cleanup(func() { assert.NoError(t, ex.Websocket.Shutdown(), "Shutdown should not error") })
 			conn, err = ex.Websocket.GetConnection(messageFilter)
 			require.NoError(t, err, "GetConnection must not error")
 		}
 		require.NoError(t, subscribe(ex, t.Context(), conn, subs), "subscribing must not error")
 		assert.ElementsMatch(t, subs, ex.Websocket.GetSubscriptions(), "every subscription should be recorded")
+		if mockTests { // Live, the check can start before this
+			assert.True(t, ex.requestsOn(conn).refreshing.Load(), "the default level 2 subscription should have its books checked")
+		}
 		if unsubscribe != nil {
 			require.NoError(t, unsubscribe(ex, t.Context(), conn, subs), "unsubscribing must not error")
 			assert.Empty(t, ex.Websocket.GetSubscriptions(), "every subscription should be removed")
