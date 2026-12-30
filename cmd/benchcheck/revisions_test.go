@@ -26,6 +26,44 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// gitCommand runs git in dir without the GIT_ variables a git hook exports, which would point it at the
+// hook's repository
+func gitCommand(t *testing.T, dir string, args ...string) *exec.Cmd {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), "git", args...)
+	cmd.Dir = dir
+	cmd.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "GIT_") })
+	return cmd
+}
+
+func TestGitCommandIgnoresHookEnvironment(t *testing.T) {
+	// No t.Parallel, since t.Setenv changes the process's environment
+	hook := t.TempDir()
+	require.NoError(t, gitCommand(t, hook, "init", "-q").Run(), "git init must not error for the hook's repository")
+	t.Setenv("GIT_DIR", filepath.Join(hook, ".git"))
+	t.Setenv("GIT_INDEX_FILE", filepath.Join(hook, ".git", "index"))
+	t.Setenv("GIT_WORK_TREE", hook)
+
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{"a.go": "package a\n"})
+	for _, args := range [][]string{{"init", "-q"}, {"add", "a.go"}} {
+		require.NoErrorf(t, gitCommand(t, dir, args...).Run(), "git %s must not error", args[0])
+	}
+	for _, tc := range []struct {
+		dir  string
+		args []string
+		exp  string
+	}{
+		{dir, []string{"ls-files"}, "a.go\n"},
+		{hook, []string{"ls-files"}, ""},
+		{hook, []string{"config", "core.bare"}, "false\n"},
+	} {
+		out, err := gitCommand(t, tc.dir, tc.args...).Output()
+		require.NoErrorf(t, err, "git %s must not error", tc.args[0])
+		assert.Equalf(t, tc.exp, string(out), "git %s in %s should show that only the new repository changed", tc.args[0], tc.dir)
+	}
+}
+
 // newRepo commits files to a new repository and returns its directory
 func newRepo(t *testing.T, files map[string]string) string {
 	t.Helper()

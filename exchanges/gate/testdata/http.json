@@ -16078,7 +16078,7 @@
        "true"
       ]
      ],
-     "queryString": "currency_pair=BTC_USDT\u0026from=1744099200\u0026interval=4h\u0026to=1744200000",
+     "queryString": "currency_pair=BTC_USDT\u0026from=1744099200\u0026interval=4h\u0026to=1744199999",
      "bodyParams": "",
      "headers": {}
     },
@@ -16103,19 +16103,9 @@
        "76325.7",
        "9707.25837000",
        "true"
-      ],
-      [
-       "1744243200",
-       "275202499.37732700",
-       "79604.9",
-       "82737.1",
-       "78468.2",
-       "82613.6",
-       "3421.36609000",
-       "true"
       ]
      ],
-     "queryString": "currency_pair=BTC_USDT\u0026from=1744070400\u0026interval=1d\u0026to=1744243200",
+     "queryString": "currency_pair=BTC_USDT\u0026from=1744070400\u0026interval=1d\u0026to=1744243199",
      "bodyParams": "",
      "headers": {}
     },
@@ -16160,19 +16150,9 @@
        "76857.8",
        "448.57618000",
        "true"
-      ],
-      [
-       "1744156800",
-       "92425231.55543900",
-       "75089.6",
-       "76870.7",
-       "74633.5",
-       "76325.7",
-       "1221.24348000",
-       "true"
       ]
      ],
-     "queryString": "currency_pair=BTC_USDT\u0026from=1744099200\u0026interval=4h\u0026to=1744156800",
+     "queryString": "currency_pair=BTC_USDT\u0026from=1744099200\u0026interval=4h\u0026to=1744156799",
      "bodyParams": "",
      "headers": {}
     },
@@ -16189,7 +16169,7 @@
        "true"
       ]
      ],
-     "queryString": "currency_pair=BTC_USDT\u0026from=1744156800\u0026interval=4h\u0026to=1744200000",
+     "queryString": "currency_pair=BTC_USDT\u0026from=1744156800\u0026interval=4h\u0026to=1744199999",
      "bodyParams": "",
      "headers": {}
     }

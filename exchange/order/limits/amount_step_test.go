@@ -404,14 +404,3 @@ func TestAmountStepCommonBaseIncrementUnparsable(t *testing.T) {
 	_, err = parseable.CommonBaseIncrement(unparsable)
 	assert.ErrorIs(t, err, errCannotParseBaseIncrement, "CommonBaseIncrement should reject a second increment big.Rat cannot parse")
 }
-
-func BenchmarkAmountStepCommonBaseIncrement(b *testing.B) {
-	first := AmountStep{Increment: decimal.MustFromString("0.2"), ContractMultiplier: decimal.NewFromInt(1)}
-	second := AmountStep{Increment: decimal.MustFromString("0.03"), ContractMultiplier: decimal.NewFromInt(1)}
-	b.ReportAllocs()
-	for b.Loop() {
-		if _, err := first.CommonBaseIncrement(second); err != nil {
-			b.Fatal(err)
-		}
-	}
-}
