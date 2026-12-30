@@ -220,10 +220,36 @@ func TestPlaceOrder(t *testing.T) {
 	f.CurrencyPair = currency.NewBTCUSDT()
 	f.AssetType = asset.Spot
 	f.Direction = gctorder.Buy
-	_, err = e.placeOrder(t.Context(), decimal.NewFromInt(1), decimal.NewFromInt(1), decimal.Zero, false, true, f, bot.OrderManager)
-	assert.NoError(t, err, "placeOrder should not error")
+	id, err := e.placeOrder(t.Context(), decimal.NewFromInt(1), decimal.NewFromInt(1), decimal.Zero, false, true, f, bot.OrderManager)
+	require.NoError(t, err, "placeOrder must not error")
+	placed, err := bot.OrderManager.GetByExchangeAndID(testExchange, id)
+	require.NoError(t, err, "GetByExchangeAndID must not error")
+	assert.Equal(t, 1.0, placed.QuoteAmount, "quote amount should be the order's value")
+	assert.Equal(t, id, placed.ClientOrderID, "client order ID should be the order's ID")
 	_, err = e.placeOrder(t.Context(), decimal.NewFromInt(1), decimal.NewFromInt(1), decimal.Zero, true, true, f, bot.OrderManager)
 	assert.ErrorIs(t, err, exchange.ErrCredentialsAreEmpty)
+
+	// the exchanges that need a quote amount or a client order ID
+	for _, name := range []string{"bybit", "gate", "htx", "kucoin", "lbank"} {
+		exch, err := em.NewExchangeByName(name)
+		require.NoErrorf(t, err, "NewExchangeByName must not error for %s", name)
+		exch.SetDefaults()
+		require.NoErrorf(t, em.Add(exch), "Add must not error for %s", name)
+		for a, sides := range map[asset.Item][]gctorder.Side{asset.Spot: {gctorder.Buy, gctorder.Sell}, asset.Futures: {gctorder.Long, gctorder.Short}} {
+			for _, side := range sides {
+				t.Run("simulated "+a.String()+" "+side.Lower()+" on "+name, func(t *testing.T) {
+					t.Parallel()
+					f := &fill.Fill{Base: &event.Base{Exchange: name, Time: time.Now(), CurrencyPair: currency.NewBTCUSDT(), AssetType: a}, Direction: side}
+					id, err := e.placeOrder(t.Context(), decimal.MustFromFloat(1.005), decimal.MustFromFloat(0.012345678), decimal.NewFromInt(1), false, false, f, bot.OrderManager)
+					require.NoError(t, err, "placeOrder must not error")
+					placed, err := bot.OrderManager.GetByExchangeAndID(name, id)
+					require.NoError(t, err, "GetByExchangeAndID must not error")
+					assert.Equal(t, 0.01240740639, placed.QuoteAmount, "quote amount should be the order's value without its fee")
+					assert.Equal(t, id, placed.ClientOrderID, "client order ID should be the order's ID")
+				})
+			}
+		}
+	}
 }
 
 func TestExecuteOrder(t *testing.T) {

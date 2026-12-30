@@ -337,7 +337,8 @@ func (b *Base) UpdatePortfolio(ctx context.Context, addresses []string, coinType
 }
 
 // GetPortfolioByExchange returns an exchange's balances by coin, matching its whole name in any case. A later entry for
-// a coin replaces an earlier one
+// a coin replaces an earlier one. Each key is what currency.NewCode returns for the coin's upper-case symbol, as Upper
+// returns another code for a symbol without case, such as 42
 func (b *Base) GetPortfolioByExchange(exchangeName string) map[currency.Code]float64 {
 	b.mtx.RLock()
 	defer b.mtx.RUnlock()
@@ -345,7 +346,7 @@ func (b *Base) GetPortfolioByExchange(exchangeName string) map[currency.Code]flo
 	result := make(map[currency.Code]float64)
 	for x := range b.Addresses {
 		if b.Addresses[x].matches(exchangeName, ExchangeAddress) {
-			result[b.Addresses[x].CoinType.Upper()] = b.Addresses[x].Balance
+			result[b.Addresses[x].CoinType.Item.Currency()] = b.Addresses[x].Balance
 		}
 	}
 	return result
@@ -385,7 +386,7 @@ func (b *Base) GetPersonalPortfolio() map[currency.Code]float64 {
 	result := make(map[currency.Code]float64)
 	for i := range b.Addresses {
 		if !isExchange(b.Addresses[i].Description) {
-			result[b.Addresses[i].CoinType.Upper()] += b.Addresses[i].Balance
+			result[b.Addresses[i].CoinType.Item.Currency()] += b.Addresses[i].Balance
 		}
 	}
 	return result
@@ -447,7 +448,7 @@ func (b *Base) GetPortfolioSummary() Summary {
 	offlineSummary := make(map[currency.Code][]OfflineCoinSummary)
 	for i := range b.Addresses {
 		if !isExchange(b.Addresses[i].Description) {
-			coin := b.Addresses[i].CoinType.Upper()
+			coin := b.Addresses[i].CoinType.Item.Currency()
 			offlineSummary[coin] = append(offlineSummary[coin], OfflineCoinSummary{
 				Address:    b.Addresses[i].Address,
 				Balance:    b.Addresses[i].Balance,
@@ -467,7 +468,7 @@ func (b *Base) GetPortfolioAddressesGroupedByCoin() map[currency.Code][]string {
 	result := make(map[currency.Code][]string)
 	for i := range b.Addresses {
 		if !isExchange(b.Addresses[i].Description) {
-			coin := b.Addresses[i].CoinType.Upper()
+			coin := b.Addresses[i].CoinType.Item.Currency()
 			result[coin] = append(result[coin], b.Addresses[i].Address)
 		}
 	}

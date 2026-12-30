@@ -346,6 +346,9 @@ func (e *Exchange) placeOrder(ctx context.Context, price, amount, fee decimal.De
 	if useRealOrders {
 		resp, err = orderManager.Submit(ctx, submit)
 	} else {
+		// SubmitFakeOrder refuses an order without a quote amount or client order ID when its exchange needs one
+		submit.QuoteAmount = price.Mul(amount).InexactFloat64()
+		submit.ClientOrderID = orderID.String()
 		var submitResponse *gctorder.SubmitResponse
 		submitResponse, err = submit.DeriveSubmitResponse(orderID.String())
 		if err != nil {
