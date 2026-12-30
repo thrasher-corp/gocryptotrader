@@ -78,16 +78,21 @@ func (c *Credentials) GetMetaData() (flag, values string) {
 }
 
 // String prints out basic credential info (obfuscated) to track key instances
-// associated with exchanges.
+// associated with exchanges. It only shows whether a client ID is set, as some
+// exchanges keep a passphrase in it.
 func (c *Credentials) String() string {
 	obfuscated := c.Key
 	if len(obfuscated) > apiKeyDisplaySize {
 		obfuscated = obfuscated[:apiKeyDisplaySize]
 	}
+	var clientID string
+	if c.ClientID != "" {
+		clientID = "REDACTED"
+	}
 	return fmt.Sprintf("Key:[%s...] SubAccount:[%s] ClientID:[%s]",
 		obfuscated,
 		c.SubAccount,
-		c.ClientID)
+		clientID)
 }
 
 // getInternal returns the values for assignment to an internal context
@@ -167,10 +172,7 @@ func ParseCredentialsMetadata(ctx context.Context, md metadata.MD) (context.Cont
 	for x := range segregatedCreds {
 		keyVals := strings.Split(segregatedCreds[x], ":")
 		if len(keyVals) != 2 {
-			return ctx, fmt.Errorf("%w received %v fields, expected 2 contains: %s",
-				errMissingInfo,
-				len(keyVals),
-				keyVals)
+			return ctx, fmt.Errorf("%w received %v fields, expected 2; a pair is name:value, with no colon or comma in the value", errMissingInfo, len(keyVals))
 		}
 		switch keyVals[0] {
 		case Key:

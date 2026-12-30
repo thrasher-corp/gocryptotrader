@@ -276,6 +276,16 @@ func TestGetPortfolioByExchange(t *testing.T) {
 	assert.NoError(t, b.AddAddress("someaddress", "LTC", currency.NewCode(PersonalAddress), 0.03))
 	assert.Equal(t, 0.07, b.GetPortfolioByExchange("Okx")[currency.LTC], "GetPortfolioByExchange should return the correct balance")
 	assert.Equal(t, 0.05, b.GetPortfolioByExchange("Bitfinex")[currency.LTC], "GetPortfolioByExchange should return the correct balance")
+
+	t.Run("exact exchange name and address type", func(t *testing.T) {
+		t.Parallel()
+		b := Base{}
+		require.NoError(t, b.AddAddress("Binance", PersonalAddress, currency.LTC, 4), "personal address must be added")
+		b.AddExchangeAddress("Binanceus", currency.ETH, 2)
+		b.AddExchangeAddress("Binance", currency.BTC, 1)
+
+		assert.Equal(t, map[currency.Code]float64{currency.BTC: 1}, b.GetPortfolioByExchange("Binance"), "only Binance exchange holdings should be returned")
+	})
 }
 
 func TestGetExchangePortfolio(t *testing.T) {
@@ -326,6 +336,29 @@ func TestGetPortfolioSummary(t *testing.T) {
 	assert.Equal(t, 23.0, getTotalsVal(currency.LTC).Balance, "LTC balance should be correct")
 	assert.Equal(t, 200.0, getTotalsVal(currency.BTC).Balance, "BTC balance should be correct")
 	assert.Equal(t, 69.0+420.0+42, getTotalsVal(currency.ETH).Balance, "ETH balance should be correct")
+
+	t.Run("overlapping exchange names", func(t *testing.T) {
+		t.Parallel()
+		b := Base{}
+		b.AddExchangeAddress("Binance", currency.BTC, 1)
+		b.AddExchangeAddress("Binanceus", currency.BTC, 3)
+		b.AddExchangeAddress("Binanceus", currency.ETH, 2)
+
+		summary := b.GetPortfolioSummary()
+		assert.ElementsMatch(t, []Coin{
+			{Coin: currency.BTC, Balance: 4},
+			{Coin: currency.ETH, Balance: 2},
+		}, summary.Totals, "totals should include each holding once")
+		assert.Equal(t, map[string]map[currency.Code]OnlineCoinSummary{
+			"Binance": {
+				currency.BTC: {Balance: 1, Percentage: 25},
+			},
+			"Binanceus": {
+				currency.BTC: {Balance: 3, Percentage: 75},
+				currency.ETH: {Balance: 2, Percentage: 100},
+			},
+		}, summary.OnlineSummary, "each exchange should report only its own balances and percentages")
+	})
 }
 
 func TestGetPortfolioAddressesGroupedByCoin(t *testing.T) {
