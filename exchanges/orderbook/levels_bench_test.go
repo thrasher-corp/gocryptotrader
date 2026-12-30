@@ -9,26 +9,6 @@ func BenchmarkLoad(b *testing.B) {
 	}
 }
 
-func BenchmarkUpdateByID(b *testing.B) {
-	asks := Levels{}
-	asksSnapshot := Levels{
-		{Price: 1, Amount: 1, ID: 1},
-		{Price: 3, Amount: 1, ID: 3},
-		{Price: 5, Amount: 1, ID: 5},
-		{Price: 7, Amount: 1, ID: 7},
-		{Price: 9, Amount: 1, ID: 9},
-		{Price: 11, Amount: 1, ID: 11},
-	}
-	asks.load(asksSnapshot)
-
-	for b.Loop() {
-		err := asks.updateByID(asksSnapshot)
-		if err != nil {
-			b.Fatal(err)
-		}
-	}
-}
-
 func BenchmarkDeleteByID(b *testing.B) {
 	asks := Levels{}
 	asksSnapshot := Levels{

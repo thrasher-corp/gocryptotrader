@@ -227,14 +227,8 @@ func TestUpdate(t *testing.T) {
 	err = d.update(&Update{Action: ActionType(1)})
 	assert.ErrorIs(t, err, errInvalidAction, "Depth.update should reject the retired insert action value")
 
-	err = d.update(&Update{Action: UpdateAction, UpdateTime: time.Now(), Asks: Levels{{Price: 1338, Amount: 69420, ID: 69420}}})
-	assert.ErrorIs(t, err, errUpdateFailed, "update should error correctly")
-	assert.ErrorContains(t, err, "Update")
-	err = d.update(&Update{Action: UpdateAction, UpdateTime: time.Now(), Asks: Levels{{Price: 1338, Amount: 69420, ID: 21}}})
-	assert.NoError(t, err, "update should not error")
-	ob, err := d.Retrieve()
-	require.NoError(t, err)
-	assert.Equal(t, 69420.0, ob.Asks[0].Amount, "First ask amount should be correct")
+	err = d.update(&Update{Action: ActionType(3)})
+	assert.ErrorIs(t, err, errInvalidAction, "Depth.update should reject the retired update action value")
 
 	require.NoError(t, d.LoadSnapshot(newSnapshot(20)))
 	err = d.update(&Update{Action: DeleteAction, UpdateTime: time.Now(), Asks: Levels{{Price: 1338, Amount: 1, ID: 69420}}})
@@ -242,7 +236,7 @@ func TestUpdate(t *testing.T) {
 	assert.ErrorContains(t, err, "Delete")
 	err = d.update(&Update{Action: DeleteAction, UpdateTime: time.Now(), Asks: Levels{{ID: 21}}})
 	assert.NoError(t, err, "update should not error")
-	ob, err = d.Retrieve()
+	ob, err := d.Retrieve()
 	require.NoError(t, err)
 	assert.NotEqual(t, 21, ob.Asks[0].ID, "Ask element should be deleted")
 	assert.Len(t, ob.Asks, 19, "Asks length should be correct")
@@ -256,45 +250,6 @@ func TestUpdate(t *testing.T) {
 	ob, err = d.Retrieve()
 	require.NoError(t, err)
 	assert.Equal(t, int64(69420), ob.Asks[0].ID, "First ask ID should be correct")
-}
-
-func TestUpdateBidAskByID(t *testing.T) {
-	t.Parallel()
-	d := NewDepth(id)
-	err := d.LoadSnapshot(&Book{Bids: Levels{{Price: 1337, Amount: 1, ID: 1}}, Asks: Levels{{Price: 1337, Amount: 10, ID: 2}}, LastUpdated: time.Now(), LastPushed: time.Now()})
-	assert.NoError(t, err, "LoadSnapshot should not error")
-
-	updates := &Update{
-		Bids: Levels{{Price: 1337, Amount: 2, ID: 1}},
-		Asks: Levels{{Price: 1337, Amount: 2, ID: 2}},
-	}
-
-	err = d.updateBidAskByID(updates)
-	assert.ErrorIs(t, err, ErrLastUpdatedNotSet, "UpdateBidAskByID should error correctly")
-
-	updates.UpdateTime = time.Now()
-	err = d.updateBidAskByID(updates)
-	assert.NoError(t, err, "UpdateBidAskByID should not error")
-
-	ob, err := d.Retrieve()
-	assert.NoError(t, err, "Retrieve should not error")
-	assert.Equal(t, 2.0, ob.Asks[0].Amount, "First ask amount should be correct")
-	assert.Equal(t, 2.0, ob.Bids[0].Amount, "First bid amount should be correct")
-
-	updates = &Update{
-		Bids:       Levels{{Price: 1337, Amount: 2, ID: 666}},
-		UpdateTime: time.Now(),
-	}
-	// random unmatching IDs
-	err = d.updateBidAskByID(updates)
-	assert.ErrorIs(t, err, errIDCannotBeMatched, "UpdateBidAskByID should error correctly")
-
-	updates = &Update{
-		Asks:       Levels{{Price: 1337, Amount: 2, ID: 69}},
-		UpdateTime: time.Now(),
-	}
-	err = d.updateBidAskByID(updates)
-	assert.ErrorIs(t, err, errIDCannotBeMatched, "UpdateBidAskByID should error correctly")
 }
 
 func TestDelete(t *testing.T) {
@@ -437,11 +392,11 @@ func TestString(t *testing.T) {
 		action   ActionType
 		expected string
 	}{
-		{action: UpdateAction, expected: "Update"},
 		{action: UpdateOrInsertAction, expected: "UpdateOrInsert"},
 		{action: DeleteAction, expected: "Delete"},
 		{action: UnknownAction, expected: "Unknown"},
 		{action: ActionType(1), expected: "Unknown(1)"},
+		{action: ActionType(3), expected: "Unknown(3)"},
 		{action: ActionType(69), expected: "Unknown(69)"},
 	} {
 		t.Run(tc.expected, func(t *testing.T) {
@@ -454,6 +409,5 @@ func TestString(t *testing.T) {
 func TestActionTypeValues(t *testing.T) {
 	t.Parallel()
 	assert.Equal(t, UpdateOrInsertAction, ActionType(2), "UpdateOrInsertAction should preserve its numeric value")
-	assert.Equal(t, UpdateAction, ActionType(3), "UpdateAction should preserve its numeric value")
 	assert.Equal(t, DeleteAction, ActionType(4), "DeleteAction should preserve its numeric value")
 }

@@ -397,16 +397,6 @@ func TestCopyExchangeConfig(t *testing.T) {
 	})
 }
 
-func BenchmarkSetup(b *testing.B) {
-	b.ReportAllocs()
-	// Loaded first, so that the one-off load is not shared out over however many calls the run makes
-	_, err := testConfig()
-	require.NoError(b, err, "testConfig must not error")
-	for b.Loop() {
-		require.NoError(b, Setup(new(binance.Exchange)), "Setup must not error")
-	}
-}
-
 func TestSetupWithConfig(t *testing.T) {
 	b := new(binance.Exchange)
 	require.NoError(t, SetupWithConfig(b, func(c *config.Exchange) { c.Verbose = true }), "SetupWithConfig must not error")

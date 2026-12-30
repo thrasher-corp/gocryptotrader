@@ -41,28 +41,6 @@ func (l *Levels) load(incoming Levels) {
 	*l = append((*l)[:0], incoming...)
 }
 
-// updateByID amends price by corresponding ID and returns an error if not found
-func (l Levels) updateByID(updts []Level) error {
-updates:
-	for x := range updts {
-		for y := range l {
-			if updts[x].ID != l[y].ID { // Filter IDs that don't match
-				continue
-			}
-			// Preserve the existing price when an amount-only update supplies a zero price.
-			if updts[x].Price > 0 {
-				l[y].Price = updts[x].Price
-				l[y].StrPrice = updts[x].StrPrice
-			}
-			l[y].Amount = updts[x].Amount
-			l[y].StrAmount = updts[x].StrAmount
-			continue updates
-		}
-		return fmt.Errorf("update error: %w; ID: %d not found", errIDCannotBeMatched, updts[x].ID)
-	}
-	return nil
-}
-
 // deleteByID deletes reference by ID
 func (l *Levels) deleteByID(updts Levels, bypassErr bool) error {
 updates:

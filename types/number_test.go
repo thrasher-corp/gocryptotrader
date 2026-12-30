@@ -204,18 +204,3 @@ func TestNumberInt64(t *testing.T) {
 	assert.Equal(t, int64(42), Number(42.00000064).Int64(), "Int64() should return the correct truncated value")
 	assert.Equal(t, int64(43), Number(43.99999964).Int64(), "Int64() should not round the number")
 }
-
-// BenchmarkNumberUnmarshalJSON provides a barebones benchmark of Unmarshaling a string value
-func BenchmarkNumberUnmarshalJSON(b *testing.B) {
-	var n Number
-	for b.Loop() {
-		_ = n.UnmarshalJSON([]byte(`"0.04200074"`))
-	}
-}
-
-// BenchmarkNumberMarshalJSON provides a barebones benchmark of Marshaling a string value
-func BenchmarkNumberMarshalJSON(b *testing.B) {
-	for b.Loop() {
-		_, _ = Number(1337.1337).MarshalJSON()
-	}
-}

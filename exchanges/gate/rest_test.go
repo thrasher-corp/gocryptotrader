@@ -1021,15 +1021,6 @@ func getPair(tb testing.TB, a asset.Item) currency.Pair {
 	return enabledAssetPair[a]
 }
 
-func BenchmarkTimeInForceFromString(b *testing.B) {
-	for b.Loop() {
-		for _, tifString := range []string{gtcTIF, iocTIF, pocTIF, fokTIF} {
-			_, err := timeInForceFromString(tifString)
-			require.NoError(b, err)
-		}
-	}
-}
-
 func TestTimeInForceFromString(t *testing.T) {
 	t.Parallel()
 	_, err := timeInForceFromString("abcdef")

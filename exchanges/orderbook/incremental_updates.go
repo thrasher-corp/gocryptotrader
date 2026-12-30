@@ -15,11 +15,11 @@ type ActionType uint8
 // ActionType constants for use with ProcessUpdate
 const (
 	UnknownAction ActionType = iota
-	// The former insertion-only action value remains reserved so the surviving
-	// action values stay stable.
+	// The values of the former insertion-only and update-only actions remain
+	// reserved so the surviving action values stay stable.
 	_
 	UpdateOrInsertAction
-	UpdateAction
+	_
 	DeleteAction
 )
 
@@ -54,7 +54,7 @@ type Update struct {
 	GenerateChecksum func(snapshot *Book) uint32
 	// AllowEmpty, when true, permits loading an empty order book update to set an UpdateID without including actual data
 	AllowEmpty bool
-	// Action defines the action to be performed on the orderbook e.g. amend, delete, or update/insert
+	// Action defines the action to be performed on the orderbook e.g. delete or update/insert
 	// Orderbook IDs are used to identify the orderbook level to be updated, deleted or inserted
 	Action ActionType
 
@@ -155,10 +155,6 @@ func (d *Depth) snapshot() *Book {
 // price to perform the action
 func (d *Depth) update(u *Update) error {
 	switch u.Action {
-	case UpdateAction:
-		if err := d.updateBidAskByID(u); err != nil {
-			return fmt.Errorf("%w for %q: %w", errUpdateFailed, u.Action, err)
-		}
 	case DeleteAction:
 		// edge case for Bitfinex as their streaming endpoint duplicates deletes
 		bypassErr := d.options.exchange == "Bitfinex" && d.options.isFundingRate // TODO: Confirm this is still correct
@@ -182,21 +178,6 @@ func (d *Depth) updateBidAskByPrice(update *Update) error {
 	}
 	d.bidLevels.updateInsertByPrice(update.Bids, d.options.maxDepth)
 	d.askLevels.updateInsertByPrice(update.Asks, d.options.maxDepth)
-	d.updateAndAlert(update)
-	return nil
-}
-
-// updateBidAskByID amends details by ID
-func (d *Depth) updateBidAskByID(update *Update) error {
-	if update.UpdateTime.IsZero() {
-		return fmt.Errorf("%s %s %s %w", d.exchange, d.pair, d.asset, ErrLastUpdatedNotSet)
-	}
-	if err := d.bidLevels.updateByID(update.Bids); err != nil {
-		return err
-	}
-	if err := d.askLevels.updateByID(update.Asks); err != nil {
-		return err
-	}
 	d.updateAndAlert(update)
 	return nil
 }
@@ -238,8 +219,6 @@ func (a ActionType) String() string {
 		return "Unknown"
 	case UpdateOrInsertAction:
 		return "UpdateOrInsert"
-	case UpdateAction:
-		return "Update"
 	case DeleteAction:
 		return "Delete"
 	default:
