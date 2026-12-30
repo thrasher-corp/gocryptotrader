@@ -25,4 +25,11 @@ func TestBooleanUnmarshal(t *testing.T) {
 	data = []byte(`{"value": "3"}`)
 	err = json.Unmarshal(data, &result)
 	require.ErrorIs(t, err, errInvalidBooleanValue)
+
+	t.Run("empty string", func(t *testing.T) {
+		t.Parallel()
+		b := Boolean(true)
+		require.NoError(t, json.Unmarshal([]byte(`""`), &b), "Unmarshal must not error on an empty string")
+		assert.False(t, b.Bool(), "an empty string should decode as false")
+	})
 }

@@ -21,7 +21,6 @@ var (
 	errEmptyBase          = errors.New("base currency must not be empty")
 	errNoRatesReturn      = errors.New("no AllRatesToday rates returned")
 	errNoSupportedTargets = errors.New("no supported AllRatesToday target currencies requested")
-	errInvalidTimestamp   = errors.New("invalid AllRatesToday timestamp")
 )
 
 // Setup sets appropriate values for the AllRatesToday provider

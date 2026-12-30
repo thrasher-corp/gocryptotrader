@@ -187,3 +187,40 @@ func (d *DateTime) UnmarshalJSON(data []byte) error {
 func (d DateTime) Time() time.Time {
 	return time.Time(d)
 }
+
+// ISO8601Time is a time sent as an ISO 8601 string whose offset may be written without a colon
+// (2026-10-22T23:07:01+0000), which time.Time cannot decode, or as RFC 3339, so both forms are accepted
+type ISO8601Time time.Time
+
+// UnmarshalJSON deserialises an ISO 8601 time
+func (t *ISO8601Time) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		return nil
+	}
+
+	var value string
+	if err := json.Unmarshal(data, &value); err != nil {
+		return fmt.Errorf("%w %s: %w", ErrInvalidTimestampFormat, data, err)
+	}
+	if value == "" {
+		return nil
+	}
+
+	for _, layout := range []string{"2006-01-02T15:04:05Z0700", time.RFC3339Nano} {
+		if parsed, err := time.Parse(layout, value); err == nil {
+			*t = ISO8601Time(parsed)
+			return nil
+		}
+	}
+	return fmt.Errorf("%w: %q", ErrInvalidTimestampFormat, value)
+}
+
+// MarshalJSON serialises the time in RFC 3339 format
+func (t ISO8601Time) MarshalJSON() ([]byte, error) {
+	return t.Time().MarshalJSON()
+}
+
+// Time converts ISO8601Time to time.Time
+func (t ISO8601Time) Time() time.Time {
+	return time.Time(t)
+}

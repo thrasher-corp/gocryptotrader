@@ -3,6 +3,8 @@ package types
 import (
 	"errors"
 	"fmt"
+	"math/bits"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -70,6 +72,64 @@ func (d DurationMilliseconds) String() string {
 	return time.Duration(d).String()
 }
 
+// DurationHours is a time.Duration that JSON carries as a number of hours, quoted or bare, such as 8 or "0.5". It
+// marshals as a bare number of hours that reads back as the same duration
+type DurationHours time.Duration
+
+// UnmarshalJSON implements json.Unmarshaler
+func (d *DurationHours) UnmarshalJSON(data []byte) error {
+	v, err := unmarshalDuration(data, time.Hour)
+	if err != nil {
+		return err
+	}
+	*d = DurationHours(v)
+	return nil
+}
+
+// MarshalJSON implements json.Marshaler
+func (d DurationHours) MarshalJSON() ([]byte, error) {
+	return formatDuration(time.Duration(d), time.Hour), nil
+}
+
+// Duration returns the underlying time.Duration
+func (d DurationHours) Duration() time.Duration {
+	return time.Duration(d)
+}
+
+// String returns the duration in time.Duration's format, such as 8h0m0s
+func (d DurationHours) String() string {
+	return time.Duration(d).String()
+}
+
+// DurationDays is a time.Duration that JSON carries as a number of days, quoted or bare, such as 7 or "0.5". It
+// marshals as a bare number of days that reads back as the same duration
+type DurationDays time.Duration
+
+// UnmarshalJSON implements json.Unmarshaler
+func (d *DurationDays) UnmarshalJSON(data []byte) error {
+	v, err := unmarshalDuration(data, day)
+	if err != nil {
+		return err
+	}
+	*d = DurationDays(v)
+	return nil
+}
+
+// MarshalJSON implements json.Marshaler
+func (d DurationDays) MarshalJSON() ([]byte, error) {
+	return formatDuration(time.Duration(d), day), nil
+}
+
+// Duration returns the underlying time.Duration
+func (d DurationDays) Duration() time.Duration {
+	return time.Duration(d)
+}
+
+// String returns the duration in time.Duration's format, such as 168h0m0s
+func (d DurationDays) String() string {
+	return time.Duration(d).String()
+}
+
 // unmarshalDuration reads a JSON number of units, quoted or bare, as a time.Duration, exactly and dropping any fraction
 // of a nanosecond as time.ParseDuration does. null and an empty string read as zero, as they do for Number
 func unmarshalDuration(data []byte, unit time.Duration) (time.Duration, error) {
@@ -98,7 +158,9 @@ func unmarshalDuration(data []byte, unit time.Duration) (time.Duration, error) {
 
 // parseDuration reads s, a decimal number with an optional sign, decimal point and exponent, as a number of units.
 // It shifts the digits rather than computing a power of ten, so the result is exact and an exponent of any size is
-// cheap. The unit must be a power of ten nanoseconds
+// cheap. A unit that is not a power of ten nanoseconds, such as an hour, multiplies the digits by what is left of it
+// once its trailing zeros go, 36 for an hour. The unit must be positive and what is left of it below 9e17, as
+// multiplyDigits needs
 func parseDuration(s string, unit time.Duration) (time.Duration, error) {
 	rest := s
 	negative := rest[0] == '-'
@@ -106,7 +168,11 @@ func parseDuration(s string, unit time.Duration) (time.Duration, error) {
 		rest = rest[1:]
 	}
 	var digits []byte // Significant digits, without leading zeros
-	exponent := int64(len(strconv.FormatInt(int64(unit), 10)) - 1)
+	multiplier, exponent := int64(unit), int64(0)
+	for multiplier%10 == 0 {
+		multiplier /= 10
+		exponent++
+	}
 	seenDigit, seenPoint := false, false
 	i := 0
 	for ; i < len(rest); i++ {
@@ -154,6 +220,9 @@ func parseDuration(s string, unit time.Duration) (time.Duration, error) {
 		}
 		exponent += e
 	}
+	if multiplier != 1 && len(digits) != 0 {
+		digits = multiplyDigits(digits, multiplier)
+	}
 	// The digits that end up before the decimal point once in nanoseconds; the rest are the fraction dropped
 	whole := int64(len(digits)) + exponent
 	if len(digits) == 0 || whole <= 0 {
@@ -177,7 +246,26 @@ func parseDuration(s string, unit time.Duration) (time.Duration, error) {
 	return time.Duration(ns), nil
 }
 
-// formatDuration writes d as a bare JSON number of units, exactly to the nanosecond
+// multiplyDigits returns the decimal digits of digits times multiplier, which must be positive and below 9e17
+func multiplyDigits(digits []byte, multiplier int64) []byte {
+	product := make([]byte, len(digits)+19)
+	var carry int64
+	i := len(product)
+	for _, digit := range slices.Backward(digits) {
+		carry += int64(digit-'0') * multiplier
+		i--
+		product[i] = byte('0' + carry%10)
+		carry /= 10
+	}
+	for ; carry != 0; carry /= 10 {
+		i--
+		product[i] = byte('0' + carry%10)
+	}
+	return product[i:]
+}
+
+// formatDuration writes d as a bare JSON number of units. A unit that is a power of ten nanoseconds writes d exactly;
+// another rounds the fraction up at as many decimal places as the unit has digits, which parseDuration reads back as d
 func formatDuration(d, unit time.Duration) []byte {
 	whole, fraction := d/unit, d%unit
 	if fraction == 0 {
@@ -190,8 +278,22 @@ func formatDuration(d, unit time.Duration) []byte {
 		whole, fraction = -whole, -fraction
 	}
 	b = strconv.AppendInt(b, int64(whole), 10)
-	digits := len(strconv.FormatInt(int64(unit), 10)) - 1
-	padded := strconv.FormatInt(int64(fraction), 10)
-	padded = strings.Repeat("0", digits-len(padded)) + padded
+	// Rounding up where 10^places is at least the unit overshoots the fraction by under a nanosecond, which reading it
+	// back drops
+	places := len(strconv.FormatInt(int64(unit-1), 10))
+	scale := uint64(1)
+	for range places {
+		scale *= 10
+	}
+	high, low := bits.Mul64(uint64(max(fraction, 0)), scale)
+	scaled, remainder := bits.Div64(high, low, uint64(max(unit, 1)))
+	if remainder != 0 {
+		scaled++
+	}
+	padded := strconv.FormatUint(scaled, 10)
+	padded = strings.Repeat("0", places-len(padded)) + padded
 	return append(append(b, '.'), strings.TrimRight(padded, "0")...)
 }
+
+// day is the unit of DurationDays
+const day = 24 * time.Hour
