@@ -115,6 +115,7 @@ func TestAccountsCurrencyBalances(t *testing.T) {
 			require.Equal(t, len(tc.exp), len(b), "must get correct number of balances")
 			for c, expBal := range tc.exp {
 				assert.Contains(t, b, c)
+				assert.Equal(t, c, b[c].Currency, "the aggregated currency should match the map key")
 				assert.Equalf(t, expBal, b[c].Total, "should get correct total for %s", c)
 			}
 		})
@@ -529,6 +530,7 @@ func TestMerge(t *testing.T) {
 
 	for _, acct := range s {
 		if acct.ID == "1a" && acct.AssetType == asset.Spot {
+			assert.Equal(t, currency.BTC, acct.Balances[currency.BTC].Currency, "merging duplicate balances should preserve the currency")
 			assert.Equal(t, 2.0, acct.Balances[currency.BTC].Total)
 		}
 	}
@@ -540,6 +542,17 @@ func TestMerge(t *testing.T) {
 	}
 	s = s.Merge(a)
 	assert.Contains(t, s, a, "Should contain the new subaccount")
+
+	t.Run("new currency in an existing subaccount", func(t *testing.T) {
+		t.Parallel()
+		existing := SubAccounts{NewSubAccount(asset.Spot, "1a")}
+		incoming := NewSubAccount(asset.Spot, "1a")
+		incoming.Balances.Set(currency.ETH, Balance{Total: 3})
+
+		merged := existing.Merge(incoming)
+		require.Len(t, merged, 1, "matching subaccounts must merge")
+		assert.Equal(t, incoming.Balances[currency.ETH], merged[0].Balances[currency.ETH], "a new balance should retain its currency and amount")
+	})
 }
 
 func TestSubAccountsClone(t *testing.T) {

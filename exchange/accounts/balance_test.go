@@ -41,6 +41,7 @@ func TestCurrencyBalancesAdd(t *testing.T) {
 
 	err = c.Add(currency.BTC, Balance{Total: 1.3, Hold: 2.4})
 	require.NoError(t, err)
+	assert.Equal(t, currency.BTC, c[currency.BTC].Currency, "adding to an existing balance should preserve its currency")
 	assert.Equal(t, 5.5, c[currency.BTC].Total, "should add to existing Total")
 	assert.Equal(t, 2.4, c[currency.BTC].Hold, "should initialise Hold")
 
