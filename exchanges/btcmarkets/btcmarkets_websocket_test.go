@@ -2,6 +2,8 @@ package btcmarkets
 
 import (
 	"context"
+	"encoding/base64"
+	"fmt"
 	"net/http/httptest"
 	"slices"
 	"strings"
@@ -16,6 +18,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/ticker"
@@ -336,6 +339,51 @@ func TestResubscribeOrderbookOnConnection(t *testing.T) {
 		assert.Same(t, sub, e.Websocket.GetSubscription(sub), "subscription callback should retain the original manager entry")
 		assert.Empty(t, conn.Subscriptions().List(), "recovery should not create premature connection ownership")
 		require.NoError(t, conn.Subscriptions().Add(sub), "manager must still be able to copy ownership without duplicates")
+	})
+}
+
+func TestWebsocketHandleData(t *testing.T) {
+	t.Parallel()
+	ctx := accounts.DeployCredentialsToContext(t.Context(), &accounts.Credentials{Key: "testkey", Secret: base64.StdEncoding.EncodeToString([]byte("testsecret"))})
+	for _, tc := range []struct {
+		name, message string
+		side          order.Side
+		orderType     order.Type
+		status        order.Status
+	}{
+		{"placed", `{"orderId":79003,"marketId":"BTC-AUD","side":"Bid","type":"Limit","openVolume":"1","status":"Placed","triggerStatus":"","trades":[],"timestamp":"2019-04-08T20:41:19.339Z","messageType":"orderChange"}`, order.Bid, order.Limit, order.New},
+		{"filled", `{"orderId":79033,"marketId":"BTC-AUD","side":"Bid","type":"Limit","openVolume":"0","status":"Fully Matched","triggerStatus":"","trades":[{"tradeId":31727,"price":"0.1634","volume":"10","fee":"0.001","liquidityType":"Taker"}],"timestamp":"2019-04-08T20:50:39.658Z","messageType":"orderChange"}`, order.Bid, order.Limit, order.Filled},
+		{"cancelled", `{"orderId":79003,"marketId":"BTC-AUD","side":"Bid","type":"Limit","openVolume":"1","status":"Cancelled","triggerStatus":"","trades":[],"timestamp":"2019-04-08T20:41:41.857Z","messageType":"orderChange"}`, order.Bid, order.Limit, order.Cancelled},
+		{"partly filled", `{"orderId":79003,"marketId":"BTC-AUD","side":"Bid","type":"Limit","openVolume":"1","status":"Partially Matched","triggerStatus":"","trades":[{"tradeId":31927,"price":"0.1634","volume":"5","fee":"0.001","liquidityType":"Taker"}],"timestamp":"2019-04-08T20:41:41.857Z","messageType":"orderChange"}`, order.Bid, order.Limit, order.PartiallyFilled},
+		{"triggered", `{"orderId":7903,"marketId":"BTC-AUD","side":"Bid","type":"Limit","openVolume":"1.2","status":"Placed","triggerStatus":"Triggered","trades":[],"timestamp":"2019-04-08T20:41:41.857Z","messageType":"orderChange"}`, order.Bid, order.Limit, order.New},
+		{"stop", `{"orderId":79003,"marketId":"BTC-AUD","side":"Ask","type":"Stop","openVolume":"1","status":"Placed","triggerStatus":"","trades":[],"timestamp":"2019-04-08T20:41:19.339Z","messageType":"orderChange"}`, order.Ask, order.StopMarket, order.New},
+		{"take profit", `{"orderId":79003,"marketId":"BTC-AUD","side":"Ask","type":"Take Profit","openVolume":"1","status":"Placed","triggerStatus":"","trades":[],"timestamp":"2019-04-08T20:41:19.339Z","messageType":"orderChange"}`, order.Ask, order.TakeProfitMarket, order.New},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := new(Exchange)
+			require.NoError(t, testexch.Setup(ex), "Setup must not error")
+			require.NoError(t, ex.wsHandleData(ctx, nil, []byte(tc.message)), "wsHandleData must not error")
+			require.Len(t, ex.Websocket.DataHandler.C, 1, "wsHandleData must relay the order")
+			got, ok := (<-ex.Websocket.DataHandler.C).Data.(*order.Detail)
+			require.True(t, ok, "wsHandleData must relay an order")
+			assert.Equal(t, tc.side, got.Side, "wsHandleData should give the order's side")
+			assert.Equal(t, tc.orderType, got.Type, "wsHandleData should give the type the lists give")
+			assert.Equal(t, tc.status, got.Status, "wsHandleData should give the order's status")
+		})
+	}
+	t.Run("unknown type, then a stop", func(t *testing.T) {
+		t.Parallel()
+		ex := new(Exchange)
+		require.NoError(t, testexch.Setup(ex), "Setup must not error")
+		message := `{"orderId":79003,"marketId":"BTC-AUD","side":"Ask","type":"%s","openVolume":"1","status":"Placed","triggerStatus":"","trades":[],"timestamp":"2019-04-08T20:41:19.339Z","messageType":"orderChange"}`
+		require.ErrorIs(t, ex.wsHandleData(ctx, nil, fmt.Appendf(nil, message, "Iceberg")), order.ErrUnrecognisedOrderType, "wsHandleData must return the error for a type it does not know")
+		assert.Empty(t, ex.Websocket.DataHandler.C, "wsHandleData should not relay the order")
+		require.NoError(t, ex.wsHandleData(ctx, nil, fmt.Appendf(nil, message, "Stop")), "wsHandleData must not error")
+		require.Len(t, ex.Websocket.DataHandler.C, 1, "wsHandleData must relay the next order")
+		got, ok := (<-ex.Websocket.DataHandler.C).Data.(*order.Detail)
+		require.True(t, ok, "wsHandleData must relay an order")
+		assert.Equal(t, order.StopMarket, got.Type, "wsHandleData should give the next order's own type")
 	})
 }
 

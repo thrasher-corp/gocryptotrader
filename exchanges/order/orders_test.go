@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -435,6 +436,36 @@ func TestFilterOrdersByType(t *testing.T) {
 
 	FilterOrdersByType(&orders, Stop)
 	assert.Len(t, orders, 1, "Orders should be filtered correctly")
+
+	t.Run("a bare stop", func(t *testing.T) {
+		t.Parallel()
+		listed := []Detail{{Type: StopLimit}, {Type: Limit}, {Type: Stop}, {Type: Bracket}}
+		FilterOrdersByType(&listed, Stop)
+		assert.Equal(t, []Detail{{Type: StopLimit}, {Type: Stop}}, listed, "FilterOrdersByType should keep the stops and leave the bracket out")
+	})
+}
+
+func TestTypeMatches(t *testing.T) {
+	t.Parallel()
+	for filter, exp := range map[Type][]Type{
+		Stop:         {Stop, StopLimit, StopMarket},
+		TakeProfit:   {TakeProfit, TakeProfitLimit, TakeProfitMarket},
+		TrailingStop: {TrailingStop, TrailingStopLimit, TrailingStop | Market},
+		Limit:        {Limit},
+		Market:       {Market},
+		StopLimit:    {StopLimit},
+		Bracket:      {Bracket},
+		UnknownType:  {UnknownType},
+	} {
+		t.Run(filter.String(), func(t *testing.T) {
+			t.Parallel()
+			got := slices.DeleteFunc([]Type{
+				UnknownType, Limit, Market, LimitMaker, Stop, StopLimit, StopMarket, ConditionalStop, TakeProfit, TakeProfitLimit,
+				TakeProfitMarket, TrailingStop, TrailingStopLimit, TrailingStop | Market, Bracket, OCO, Trigger,
+			}, func(orderType Type) bool { return !orderType.matches(filter) })
+			assert.Equal(t, exp, got, "matches should take the filter's type, and the limit and market forms of a bare stop, take profit or trailing stop")
+		})
+	}
 }
 
 func TestFilterOrdersBySide(t *testing.T) {
@@ -458,6 +489,28 @@ func TestFilterOrdersBySide(t *testing.T) {
 
 	FilterOrdersBySide(&orders, Sell)
 	assert.Len(t, orders, 1, "Orders should be filtered correctly")
+
+	t.Run("a side by another of its names", func(t *testing.T) {
+		t.Parallel()
+		listed := []Detail{{Side: Buy}, {Side: Sell}, {Side: Long}}
+		FilterOrdersBySide(&listed, Bid)
+		assert.Equal(t, []Detail{{Side: Buy}, {Side: Long}}, listed, "FilterOrdersBySide should keep the orders on the side Bid names")
+	})
+}
+
+func TestSideMatches(t *testing.T) {
+	t.Parallel()
+	for filter, exp := range map[Side][]Side{
+		Buy: {Buy, Bid, Long}, Bid: {Buy, Bid, Long}, Long: {Buy, Bid, Long},
+		Sell: {Sell, Ask, Short}, Ask: {Sell, Ask, Short}, Short: {Sell, Ask, Short},
+		ClosePosition: {ClosePosition}, UnknownSide: {UnknownSide},
+	} {
+		t.Run(filter.String(), func(t *testing.T) {
+			t.Parallel()
+			got := slices.DeleteFunc([]Side{UnknownSide, Buy, Sell, Bid, Ask, AnySide, Long, Short, ClosePosition}, func(s Side) bool { return !s.matches(filter) })
+			assert.Equal(t, exp, got, "matches should take every name of the filter's side and no other")
+		})
+	}
 }
 
 func TestFilterOrdersByTimeRange(t *testing.T) {
@@ -1212,6 +1265,15 @@ func TestMatchFilter(t *testing.T) {
 		{"Side ✓", Filter{Side: Buy}, Detail{Side: Buy}, true},
 		{"Side 𐄂", Filter{Side: Buy}, Detail{Side: Sell}, false},
 		{"Side Empty", Filter{Side: Buy}, Detail{}, false},
+		{"Side by another name ✓", Filter{Side: Bid}, Detail{Side: Buy}, true},
+		{"Side by another name 𐄂", Filter{Side: Ask}, Detail{Side: Buy}, false},
+		{"AnyType Limit", Filter{Type: AnyType}, Detail{Type: Limit}, true},
+		{"AnyType Empty", Filter{Type: AnyType}, Detail{}, true},
+		{"AnyType Side 𐄂", Filter{Side: Sell, Type: AnyType}, Detail{Side: Buy, Type: Limit}, false},
+		{"Type ✓", Filter{Type: Limit}, Detail{Type: Limit}, true},
+		{"Type 𐄂", Filter{Type: Limit}, Detail{Type: StopLimit}, false},
+		{"Type Empty", Filter{Type: Limit}, Detail{}, false},
+		{"Type in its limit form ✓", Filter{Type: Stop}, Detail{Type: StopLimit}, true},
 		{"Status ✓", Filter{Status: Open}, Detail{Status: Open}, true},
 		{"Status 𐄂", Filter{Status: Open}, Detail{Status: New}, false},
 		{"Status Empty", Filter{Status: Open}, Detail{}, false},

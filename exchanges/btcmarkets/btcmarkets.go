@@ -27,6 +27,7 @@ var (
 	errConflictingPaginationCursors = errors.New("BTCMarkets only supports either before or after, not both")
 	errInvalidAmount                = errors.New("cannot be less than or equal to zero")
 	errIDRequired                   = errors.New("id is required")
+	errTooManyBatchOrders           = errors.New("BTCMarkets can only handle 4 orders at a time")
 )
 
 const (
@@ -67,8 +68,6 @@ const (
 	orderPartiallyMatched   = "Partially Matched"
 	orderPlaced             = "Placed"
 	orderAccepted           = "Accepted"
-
-	ask = "ask"
 
 	// order types
 	limit      = "Limit"
@@ -297,13 +296,23 @@ func (e *Exchange) formatOrderType(o order.Type) (string, error) {
 		return market, nil
 	case order.StopLimit:
 		return stopLimit, nil
-	case order.Stop:
+	case order.Stop, order.StopMarket:
 		return stop, nil
-	case order.TakeProfit:
+	case order.TakeProfit, order.TakeProfitMarket:
 		return takeProfit, nil
 	default:
 		return "", fmt.Errorf("%s %s %w", e.Name, o, order.ErrTypeIsInvalid)
 	}
+}
+
+// orderTypeFromString returns the type of a BTC Markets order. Its Stop and Take Profit orders become market orders once
+// triggered
+func orderTypeFromString(s string) (order.Type, error) {
+	t, err := order.StringToOrderType(s)
+	if t == order.Stop || t == order.TakeProfit {
+		t |= order.Market
+	}
+	return t, err
 }
 
 // formatOrderSide conforms order side to the exchange acceptable order side
@@ -699,7 +708,7 @@ func (e *Exchange) RequestWithdraw(ctx context.Context, assetName string, amount
 func (e *Exchange) BatchPlaceCancelOrders(ctx context.Context, cancelOrders []CancelBatch, placeOrders []PlaceBatch) (*BatchPlaceCancelResponse, error) {
 	numActions := len(cancelOrders) + len(placeOrders)
 	if numActions > 4 {
-		return nil, errors.New("BTCMarkets can only handle 4 orders at a time")
+		return nil, errTooManyBatchOrders
 	}
 
 	orderRequests := make([]any, numActions)
@@ -708,9 +717,9 @@ func (e *Exchange) BatchPlaceCancelOrders(ctx context.Context, cancelOrders []Ca
 	}
 	for y := range placeOrders {
 		if placeOrders[y].ClientOrderID == "" {
-			return nil, errors.New("placeorders must have ClientOrderID filled")
+			return nil, order.ErrClientOrderIDMustBeSet
 		}
-		orderRequests[y] = PlaceOrderMethod{PlaceOrder: placeOrders[y]}
+		orderRequests[len(cancelOrders)+y] = PlaceOrderMethod{PlaceOrder: placeOrders[y]}
 	}
 	var resp BatchPlaceCancelResponse
 	return &resp, e.SendAuthenticatedRequest(ctx, http.MethodPost,

@@ -396,9 +396,9 @@ func (d *Detail) MatchFilter(f *Filter) bool {
 		return false
 	case f.OrderID != "" && d.OrderID != f.OrderID:
 		return false
-	case f.Type != UnknownType && f.Type != AnyType && d.Type != f.Type:
+	case f.Type != UnknownType && f.Type != AnyType && !d.Type.matches(f.Type):
 		return false
-	case f.Side != UnknownSide && f.Side != AnySide && d.Side != f.Side:
+	case f.Side != UnknownSide && f.Side != AnySide && !d.Side.matches(f.Side):
 		return false
 	case f.Status != UnknownStatus && f.Status != AnyStatus && d.Status != f.Status:
 		return false
@@ -801,6 +801,12 @@ func (s Side) IsLong() bool {
 	return s != UnknownSide && longSide&s == s
 }
 
+// matches returns whether an order on side s is on the side a filter names. Bid and Long name the same side as Buy, and
+// Ask and Short the same as Sell
+func (s Side) matches(filter Side) bool {
+	return s == filter || s.IsLong() && filter.IsLong() || s.IsShort() && filter.IsShort()
+}
+
 // Position converts a spot side to a futures position; eg BUY => LONG
 // Returns UnknownSide with an ErrPositionSideUnsupported error unless s.IsLong or s.IsShort
 func (s Side) Position() (Side, error) {
@@ -894,8 +900,19 @@ func (d *Detail) InferCostsAndTimes() {
 	}
 }
 
-// FilterOrdersBySide removes any order details that don't match the order
-// status provided
+// matches returns whether an order of type t is of the type a filter names. A bare Stop, TakeProfit or TrailingStop also
+// covers its limit and market forms, but not a Bracket, which is as much a take profit as a stop
+func (t Type) matches(filter Type) bool {
+	switch filter {
+	case Stop, TakeProfit, TrailingStop:
+		return t == filter || t == filter|Limit || t == filter|Market
+	default:
+		return t == filter
+	}
+}
+
+// FilterOrdersBySide removes any order details that are on another side than
+// the one provided, whichever of its names they give
 func FilterOrdersBySide(orders *[]Detail, side Side) {
 	if AnySide == side || len(*orders) == 0 {
 		return
@@ -903,7 +920,7 @@ func FilterOrdersBySide(orders *[]Detail, side Side) {
 
 	target := 0
 	for i := range *orders {
-		if (*orders)[i].Side == UnknownSide || (*orders)[i].Side == side {
+		if (*orders)[i].Side == UnknownSide || (*orders)[i].Side.matches(side) {
 			(*orders)[target] = (*orders)[i]
 			target++
 		}
@@ -920,7 +937,7 @@ func FilterOrdersByType(orders *[]Detail, orderType Type) {
 
 	target := 0
 	for i := range *orders {
-		if (*orders)[i].Type == UnknownType || (*orders)[i].Type == orderType {
+		if (*orders)[i].Type == UnknownType || (*orders)[i].Type.matches(orderType) {
 			(*orders)[target] = (*orders)[i]
 			target++
 		}

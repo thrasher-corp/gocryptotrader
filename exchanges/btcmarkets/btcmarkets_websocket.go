@@ -222,7 +222,7 @@ func (e *Exchange) wsHandleData(ctx context.Context, conn websocket.Connection, 
 			price = orderData.Trades[x].Price
 			originalAmount += orderData.Trades[x].Volume
 		}
-		oType, err := order.StringToOrderType(orderData.OrderType)
+		oType, err := orderTypeFromString(orderData.OrderType)
 		if err != nil {
 			return err
 		}

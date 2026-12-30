@@ -2,11 +2,15 @@ package btcmarkets
 
 import (
 	"context"
-	"encoding/base64"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
 	"os"
+	"path"
+	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -17,7 +21,6 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
-	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
@@ -27,6 +30,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/ticker"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/trade"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
+	"github.com/thrasher-corp/gocryptotrader/internal/testing/standin"
 	testsubs "github.com/thrasher-corp/gocryptotrader/internal/testing/subscriptions"
 )
 
@@ -55,6 +59,17 @@ func TestMain(m *testing.M) {
 	}
 
 	os.Exit(m.Run())
+}
+
+// newTestExchange returns an exchange whose HTTP requests are answered by reply
+func newTestExchange(t *testing.T, reply standin.Transport) *Exchange {
+	t.Helper()
+	ex := new(Exchange)
+	require.NoError(t, testexch.Setup(ex), "Setup must not error")
+	ex.SkipAuthCheck = true
+	require.NoError(t, ex.DisableRateLimiter(), "DisableRateLimiter must not error")
+	require.NoError(t, ex.SetHTTPClient(standin.Client(reply)), "SetHTTPClient must not error")
+	return ex
 }
 
 func TestGetMarkets(t *testing.T) {
@@ -192,21 +207,25 @@ func TestSubmitOrder(t *testing.T) {
 	t.Parallel()
 	t.Run("client order identifier on the wire", func(t *testing.T) {
 		t.Parallel()
-		client := &http.Client{Transport: clientOrderIDTransport{t: t}}
-
-		h := new(Exchange)
-		require.NoError(t, testexch.Setup(h), "exchange must initialise")
-		h.SkipAuthCheck = true
-		h.SetCredentials(&accounts.Credentials{Key: "key", Secret: "c2VjcmV0", ClientID: "account"})
-		require.NoError(t, h.SetHTTPClient(client), "mock HTTP client must install")
-		require.NoError(t, h.API.Endpoints.SetRunningURL(exchange.RestSpot.String(), "http://unused.invalid"), "mock endpoint must install")
-
+		h := newTestExchange(t, clientOrderIDReply(t))
 		submission := &order.Submit{Exchange: h.Name, Pair: currency.NewPair(currency.BTC, currency.AUD), AssetType: asset.Spot, Side: order.Buy, Type: order.Limit, Price: 100, Amount: 1, ClientID: "account", ClientOrderID: "4242"}
 		response, err := h.SubmitOrder(t.Context(), submission)
 		require.NoError(t, err, "order must accept the dedicated client order ID")
 		assert.Equal(t, "4242", response.ClientOrderID, "response should retain the client order ID")
 		assert.Equal(t, "account", submission.ClientID, "submission should retain its account identifier")
 	})
+	for orderType, exp := range map[order.Type]string{order.StopMarket: "Stop", order.TakeProfitMarket: "Take Profit"} {
+		t.Run(orderType.String(), func(t *testing.T) {
+			t.Parallel()
+			var sent map[string]any
+			ex := newTestExchange(t, func(r *http.Request) (standin.Reply, error) {
+				return standin.Reply{Status: http.StatusOK, Body: `{"orderId":"1"}`}, json.NewDecoder(r.Body).Decode(&sent)
+			})
+			_, err := ex.SubmitOrder(t.Context(), &order.Submit{Exchange: ex.Name, Pair: spotTestPair, AssetType: asset.Spot, Side: order.Sell, Type: orderType, Price: 90, TriggerPrice: 95, Amount: 1.034})
+			require.NoError(t, err, "SubmitOrder must not error")
+			assert.Equal(t, map[string]any{"marketId": "BTC-AUD", "side": "Ask", "type": exp, "price": "90", "amount": "1.034", "triggerPrice": "95"}, sent, "SubmitOrder should send the type by BTC Markets' name for it, with its trigger price")
+		})
+	}
 
 	_, err := e.SubmitOrder(t.Context(), &order.Submit{
 		Exchange:    e.Name,
@@ -232,40 +251,39 @@ func TestSubmitOrder(t *testing.T) {
 	})
 	require.ErrorIs(t, err, order.ErrSideIsInvalid)
 
-	sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-
-	_, err = e.SubmitOrder(t.Context(), &order.Submit{
-		Exchange:    e.Name,
-		Price:       100,
-		Amount:      1,
-		Type:        order.Limit,
-		AssetType:   asset.Spot,
-		Side:        order.Bid,
-		Pair:        currency.NewPair(currency.BTC, currency.AUD),
-		TimeInForce: order.PostOnly,
+	t.Run("live", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
+		_, err := e.SubmitOrder(t.Context(), &order.Submit{
+			Exchange:    e.Name,
+			Price:       100,
+			Amount:      1,
+			Type:        order.Limit,
+			AssetType:   asset.Spot,
+			Side:        order.Bid,
+			Pair:        currency.NewPair(currency.BTC, currency.AUD),
+			TimeInForce: order.PostOnly,
+		})
+		assert.NoError(t, err, "SubmitOrder should not error")
 	})
-	if err != nil {
-		t.Error(err)
-	}
 }
 
 func TestNewOrder(t *testing.T) {
 	t.Parallel()
 	t.Run("decoded response", func(t *testing.T) {
 		t.Parallel()
-		h := new(Exchange)
-		require.NoError(t, testexch.Setup(h), "exchange must initialise")
-		h.SkipAuthCheck = true
-		h.SetCredentials(&accounts.Credentials{Key: "key", Secret: "secret"})
-		require.NoError(t, h.SetHTTPClient(&http.Client{Transport: clientOrderIDTransport{t: t}}), "mock client must install")
+		h := newTestExchange(t, clientOrderIDReply(t))
 		response, err := h.NewOrder(t.Context(), 100, 1, 0, 0, "BTC-AUD", limit, bidSide, "", "", "4242", false)
 		require.NoError(t, err, "successful order must decode")
 		assert.Equal(t, "server-order", response.OrderID, "decoded order ID should be returned after the request finishes")
 	})
 
-	sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-	_, err := e.NewOrder(t.Context(), 100, 1, 0, 0, spotTestPair.String(), limit, bidSide, "", "", "", true)
-	assert.NoError(t, err, "NewOrder should not error")
+	t.Run("live", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
+		_, err := e.NewOrder(t.Context(), 100, 1, 0, 0, spotTestPair.String(), limit, bidSide, "", "", "", true)
+		assert.NoError(t, err, "NewOrder should not error")
+	})
 }
 
 func TestGetOrders(t *testing.T) {
@@ -446,31 +464,101 @@ func TestRequestWithdraw(t *testing.T) {
 
 func TestBatchPlaceCancelOrders(t *testing.T) {
 	t.Parallel()
-	sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-
-	var temp []PlaceBatch
-	o := PlaceBatch{
-		MarketID:  spotTestPair.String(),
-		Amount:    11000,
-		Price:     1,
-		OrderType: order.Limit.String(),
-		Side:      order.Bid.String(),
+	type batchItem struct {
+		CancelOrder map[string]string `json:"cancelOrder"`
+		PlaceOrder  *PlaceBatch       `json:"placeOrder"`
 	}
-	_, err := e.BatchPlaceCancelOrders(t.Context(), nil, append(temp, o))
-	if err != nil {
-		t.Error(err)
+	cancels := []CancelBatch{{ClientOrderID: "mine-1"}, {OrderID: "2"}}
+	placements := []PlaceBatch{
+		{MarketID: "BTC-AUD", Price: 100.12, Amount: 1.034, OrderType: "Limit", Side: "Bid", ClientOrderID: "mine-3"},
+		{MarketID: "BTC-AUD", Price: 112, Amount: 1.03, OrderType: "Limit", Side: "Ask", ClientOrderID: "mine-4"},
 	}
+	items := []batchItem{{CancelOrder: map[string]string{"clientOrderId": "mine-1"}}, {CancelOrder: map[string]string{"orderId": "2"}}, {PlaceOrder: &placements[0]}, {PlaceOrder: &placements[1]}}
+	for _, tc := range []struct {
+		name       string
+		cancels    []CancelBatch
+		placements []PlaceBatch
+		sent       []batchItem
+		err        error
+	}{
+		{"nothing", nil, nil, []batchItem{}, nil},
+		{"a cancel by client order ID", cancels[:1], nil, items[:1], nil},
+		{"a cancel by order ID", cancels[1:], nil, items[1:2], nil},
+		{"a placement", nil, placements[:1], items[2:3], nil},
+		{"a cancel by client order ID and a placement", cancels[:1], placements[:1], []batchItem{items[0], items[2]}, nil},
+		{"a cancel by order ID and a placement", cancels[1:], placements[:1], items[1:3], nil},
+		{"more cancels", []CancelBatch{cancels[1], cancels[0]}, placements[:1], []batchItem{items[1], items[0], items[2]}, nil},
+		{"more placements", cancels[:1], placements, []batchItem{items[0], items[2], items[3]}, nil},
+		{"a full batch", cancels, placements, items, nil},
+		{"one too many", slices.Repeat(cancels, 2), placements[:1], nil, errTooManyBatchOrders},
+		{"a placement without a client order ID", cancels[:1], []PlaceBatch{placements[0], {MarketID: "BTC-AUD", Price: 112, Amount: 1.03, OrderType: "Limit", Side: "Ask"}}, nil, order.ErrClientOrderIDMustBeSet},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var sent []batchItem
+			ex := newTestExchange(t, func(r *http.Request) (standin.Reply, error) {
+				return standin.Reply{Status: http.StatusOK, Body: `{"placeOrders":[],"cancelOrders":[],"unprocessedRequests":[]}`}, json.NewDecoder(r.Body).Decode(&sent)
+			})
+			got, err := ex.BatchPlaceCancelOrders(t.Context(), tc.cancels, tc.placements)
+			require.ErrorIs(t, err, tc.err, "BatchPlaceCancelOrders must return the expected error")
+			assert.Equal(t, tc.sent, sent, "BatchPlaceCancelOrders should send every cancel and then every placement")
+			if tc.err == nil {
+				assert.Equal(t, &BatchPlaceCancelResponse{PlacedOrders: []BatchPlaceData{}, CancelledOrders: []CancelOrderResp{}, UnprocessedOrders: []UnprocessedBatchResp{}}, got, "BatchPlaceCancelOrders should return the reply")
+			}
+		})
+	}
+	reply := orderReply("3", "Bid", "Limit", "100.12", "1.034", "Accepted")
+	placed := []BatchPlaceData{{OrderID: "3", ClientOrderID: "mine-3", MarketID: spotTestPair, Side: "Bid", Type: "Limit", CreationTime: orderCreated(3), Price: 100.12, Amount: 1.034, OpenAmount: 1.034, Status: "Accepted"}}
+	for _, tc := range []struct {
+		name    string
+		cancels []CancelBatch
+		reply   string
+		exp     *BatchPlaceCancelResponse
+	}{
+		{"gives the order placed", nil, `{"placeOrders":[` + reply + `],"cancelOrders":[],"unprocessedRequests":[]}`, &BatchPlaceCancelResponse{PlacedOrders: placed, CancelledOrders: []CancelOrderResp{}, UnprocessedOrders: []UnprocessedBatchResp{}}},
+		{"gives the orders placed, cancelled and refused", cancels, `{"placeOrders":[` + reply + `],"cancelOrders":[{"orderId":"1","clientOrderId":"mine-1"}],"unprocessedRequests":[{"code":"OrderNotFound","message":"order was not found","requestId":"2"}]}`, &BatchPlaceCancelResponse{
+			PlacedOrders:      placed,
+			CancelledOrders:   []CancelOrderResp{{OrderID: "1", ClientOrderID: "mine-1"}},
+			UnprocessedOrders: []UnprocessedBatchResp{{Code: "OrderNotFound", Message: "order was not found", RequestID: "2"}},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newTestExchange(t, func(*http.Request) (standin.Reply, error) {
+				return standin.Reply{Status: http.StatusOK, Body: tc.reply}, nil
+			})
+			got, err := ex.BatchPlaceCancelOrders(t.Context(), tc.cancels, placements[:1])
+			require.NoError(t, err, "BatchPlaceCancelOrders must not error")
+			assert.Equal(t, tc.exp, got, "BatchPlaceCancelOrders should decode the outcome of each item")
+		})
+	}
+	t.Run("live", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
+		got, err := e.BatchPlaceCancelOrders(t.Context(), nil, []PlaceBatch{{MarketID: spotTestPair.String(), Amount: 11000, Price: 1, OrderType: limit, Side: bidSide, ClientOrderID: strconv.FormatInt(time.Now().UnixNano(), 10)}})
+		require.NoError(t, err, "BatchPlaceCancelOrders must not error")
+		assert.Empty(t, got.UnprocessedOrders, "BTC Markets should not refuse the order")
+		assert.Len(t, got.PlacedOrders, 1, "BatchPlaceCancelOrders should return the order placed")
+	})
 }
 
 func TestGetBatchTrades(t *testing.T) {
 	t.Parallel()
-	sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-
-	temp := []string{"4477045999", "4477381751", "4476769607"}
-	_, err := e.GetBatchTrades(t.Context(), temp)
-	if err != nil {
-		t.Error(err)
-	}
+	t.Run("returns the orders asked for with their client order IDs", func(t *testing.T) {
+		t.Parallel()
+		ex := orderExchange(t, orderReply("1", "Bid", "Limit", "100.12", "1.034", "Placed"), orderReply("2", "Ask", "Stop Limit", "90", "0.517", "Partially Matched"))
+		got, err := ex.GetBatchTrades(t.Context(), []string{"2"})
+		require.NoError(t, err, "GetBatchTrades must not error")
+		assert.Equal(t, BatchTradeResponse{Orders: []BatchPlaceData{{
+			OrderID: "2", ClientOrderID: "mine-2", MarketID: spotTestPair, Side: "Ask", Type: "Stop Limit", CreationTime: orderCreated(2), Price: 90, Amount: 1.034, OpenAmount: 0.517, Status: "Partially Matched",
+		}}}, got, "GetBatchTrades should decode the order")
+	})
+	t.Run("live", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
+		_, err := e.GetBatchTrades(t.Context(), []string{"4477045999", "4477381751", "4476769607"})
+		assert.NoError(t, err, "GetBatchTrades should not error")
+	})
 }
 
 func TestCancelBatch(t *testing.T) {
@@ -484,18 +572,116 @@ func TestCancelBatch(t *testing.T) {
 	}
 }
 
+// orderReply returns an order for 1.034 BTC as BTC Markets sends it, created on the day of August 2019 its ID gives
+func orderReply(id, side, orderType, price, open, status string) string {
+	return fmt.Sprintf(`{"orderId":%q,"marketId":"BTC-AUD","side":%q,"type":%q,"creationTime":"2019-08-%sT11:08:21.956000Z","price":%q,"amount":"1.034","openAmount":%q,"status":%q,"clientOrderId":"mine-%s"}`, id, side, orderType, ("0" + id)[len(id)-1:], price, open, status, id)
+}
+
+func orderCreated(id int) time.Time {
+	return time.Date(2019, time.August, id, 11, 8, 21, 956000000, time.UTC)
+}
+
+// orderExchange returns an exchange whose account holds orders, each from orderReply. A lookup by either of its IDs sends an order as
+// it is now, and a list sends a closed one as it was placed, as BTC Markets lists open orders only
+func orderExchange(t *testing.T, orders ...string) *Exchange {
+	t.Helper()
+	closed := regexp.MustCompile(`"openAmount":"[^"]+","status":"(Fully Matched|Cancelled|Partially Cancelled|Failed|Lost)"`)
+	return newTestExchange(t, func(r *http.Request) (standin.Reply, error) {
+		endpoint, ids := path.Split(r.URL.Path)
+		if endpoint == btcMarketsAPIVersion+"/" {
+			list := closed.ReplaceAllString(strings.Join(orders, ","), `"openAmount":"1.034","status":"Placed"`)
+			return standin.Reply{Status: http.StatusOK, Body: "[" + list + "]"}, nil
+		}
+		found := strings.Join(slices.DeleteFunc(slices.Clone(orders), func(o string) bool {
+			return !slices.ContainsFunc(strings.Split(ids, ","), func(id string) bool {
+				return strings.Contains(o, `"orderId":`+strconv.Quote(id)) || strings.Contains(o, `"clientOrderId":`+strconv.Quote(id))
+			})
+		}), ",")
+		if endpoint == btcMarketsAPIVersion+btcMarketsBatchOrders+"/" {
+			found = `{"orders":[` + found + "]}"
+		}
+		return standin.Reply{Status: http.StatusOK, Body: found}, nil
+	})
+}
+
 func TestGetOrderHistory(t *testing.T) {
 	t.Parallel()
-	sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-
-	_, err := e.GetOrderHistory(t.Context(), &order.MultiOrderRequest{
-		Side:      order.Buy,
-		AssetType: asset.Spot,
-		Type:      order.AnyType,
+	t.Run("gives each closed order its own details", func(t *testing.T) {
+		t.Parallel()
+		ex := orderExchange(t,
+			orderReply("1", "Bid", "Limit", "100.12", "0", "Fully Matched"),
+			orderReply("2", "Ask", "Stop", "0", "0", "Fully Matched"),
+			strings.Replace(orderReply("3", "Ask", "Stop Limit", "0.05", "1.034", "Cancelled"), "BTC-AUD", "ETH-BTC", 1),
+			orderReply("4", "Ask", "Take Profit", "0", "0", "Fully Matched"),
+		)
+		orders, err := ex.GetOrderHistory(t.Context(), &order.MultiOrderRequest{AssetType: asset.Spot, Side: order.AnySide, Type: order.AnyType})
+		require.NoError(t, err, "GetOrderHistory must not error")
+		price, amount := 100.12, 1.034
+		assert.Equal(t, order.FilteredOrders{
+			{
+				Exchange: ex.Name, OrderID: "1", Pair: spotTestPair, AssetType: asset.Spot, Side: order.Bid, Type: order.Limit, Status: order.Filled,
+				Price: price, Amount: amount, ExecutedAmount: amount, AverageExecutedPrice: price, Cost: price * amount, CostAsset: currency.AUD, Date: orderCreated(1), LastUpdated: orderCreated(1),
+			},
+			{
+				Exchange: ex.Name, OrderID: "2", Pair: spotTestPair, AssetType: asset.Spot, Side: order.Ask, Type: order.StopMarket, Status: order.Filled,
+				Amount: amount, ExecutedAmount: amount, CostAsset: currency.AUD, Date: orderCreated(2), LastUpdated: orderCreated(2),
+			},
+			{
+				Exchange: ex.Name, OrderID: "3", Pair: currency.NewPairWithDelimiter("ETH", "BTC", currency.DashDelimiter), AssetType: asset.Spot, Side: order.Ask, Type: order.StopLimit, Status: order.Cancelled,
+				Price: 0.05, Amount: amount, RemainingAmount: amount, CostAsset: currency.BTC, Date: orderCreated(3), LastUpdated: orderCreated(3),
+			},
+			{
+				Exchange: ex.Name, OrderID: "4", Pair: spotTestPair, AssetType: asset.Spot, Side: order.Ask, Type: order.TakeProfitMarket, Status: order.Filled,
+				Amount: amount, ExecutedAmount: amount, CostAsset: currency.AUD, Date: orderCreated(4), LastUpdated: orderCreated(4),
+			},
+		}, orders, "GetOrderHistory should list no order with another's price, cost or time")
 	})
-	if err != nil {
-		t.Error(err)
+	ex := orderExchange(t,
+		orderReply("1", "Ask", "Limit", "100.12", "1.034", "Accepted"),
+		orderReply("2", "Ask", "Limit", "100.12", "1.034", "Placed"),
+		orderReply("3", "Ask", "Limit", "100.12", "0.517", "Partially Matched"),
+		orderReply("4", "Ask", "Limit", "100.12", "0", "Fully Matched"),
+		orderReply("5", "Ask", "Stop Limit", "90", "1.034", "Cancelled"),
+		orderReply("6", "Ask", "Limit", "100.12", "0.517", "Partially Cancelled"),
+		orderReply("7", "Bid", "Limit", "100.12", "1.034", "Failed"),
+		orderReply("8", "Bid", "Limit", "100.12", "1.034", "Lost"),
+		orderReply("9", "Ask", "Stop", "0", "1.034", "Cancelled"),
+		orderReply("10", "Bid", "Take Profit", "0", "1.034", "Cancelled"),
+	)
+	for _, tc := range []struct {
+		name      string
+		side      order.Side
+		orderType order.Type
+		exp       []string
+	}{
+		{"every closed order", order.AnySide, order.AnyType, []string{"4", "5", "6", "7", "8", "9", "10"}},
+		{"limit sells", order.Sell, order.Limit, []string{"4", "6"}},
+		{"stops", order.AnySide, order.Stop, []string{"5", "9"}},
+		{"market stops", order.AnySide, order.StopMarket, []string{"9"}},
+		{"take profits", order.AnySide, order.TakeProfit, []string{"10"}},
+		{"market take profits", order.AnySide, order.TakeProfitMarket, []string{"10"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			orders, err := ex.GetOrderHistory(t.Context(), &order.MultiOrderRequest{AssetType: asset.Spot, Side: tc.side, Type: tc.orderType})
+			require.NoError(t, err, "GetOrderHistory must not error")
+			ids := make([]string, len(orders))
+			for i := range orders {
+				ids[i] = orders[i].OrderID
+			}
+			assert.Equal(t, tc.exp, ids, "GetOrderHistory should list the closed orders of the side and type asked for")
+		})
 	}
+	t.Run("live", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
+		_, err := e.GetOrderHistory(t.Context(), &order.MultiOrderRequest{
+			Side:      order.Buy,
+			AssetType: asset.Spot,
+			Type:      order.AnyType,
+		})
+		assert.NoError(t, err, "GetOrderHistory should not error")
+	})
 }
 
 func TestUpdateOrderbook(t *testing.T) {
@@ -527,15 +713,119 @@ func TestUpdateTickers(t *testing.T) {
 	}
 }
 
+func TestGetOrderInfo(t *testing.T) {
+	t.Parallel()
+	ex := orderExchange(t, orderReply("1", "Bid", "Limit", "100.12", "1.034", "Placed"), orderReply("2", "Ask", "Stop Limit", "90", "0.517", "Partially Matched"))
+	buy := order.Detail{
+		Exchange: ex.Name, OrderID: "1", Pair: spotTestPair, AssetType: asset.Spot, Side: order.Bid, Type: order.Limit, Status: order.Active,
+		Price: 100.12, Amount: 1.034, RemainingAmount: 1.034, Date: orderCreated(1),
+	}
+	sell := order.Detail{
+		Exchange: ex.Name, OrderID: "2", Pair: spotTestPair, AssetType: asset.Spot, Side: order.Ask, Type: order.StopLimit, Status: order.PartiallyFilled,
+		Price: 90, Amount: 1.034, ExecutedAmount: 0.517, RemainingAmount: 0.517, Date: orderCreated(2),
+	}
+	for _, tc := range []struct {
+		name, id  string
+		pair      currency.Pair
+		assetType asset.Item
+		exp       order.Detail
+	}{
+		{"a buy by its order ID", "1", spotTestPair, asset.Spot, buy},
+		{"a buy by its order ID, with another pair and asset", "1", currency.NewBTCUSD(), asset.Margin, buy},
+		{"a sell by its order ID", "2", spotTestPair, asset.Spot, sell},
+		{"a sell by its client order ID, with another pair and asset", "mine-2", currency.NewBTCUSD(), asset.Margin, sell},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			detail, err := ex.GetOrderInfo(t.Context(), tc.id, tc.pair, tc.assetType)
+			require.NoError(t, err, "GetOrderInfo must not error")
+			assert.Equal(t, &tc.exp, detail, "GetOrderInfo should return the order as BTC Markets sends it, not as it was asked for")
+		})
+	}
+	t.Run("live", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
+		_, err := e.GetOrderInfo(t.Context(), "4477045999", spotTestPair, asset.Spot)
+		assert.NoError(t, err, "GetOrderInfo should not error")
+	})
+}
+
+func TestOrderDetail(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		side, orderType, status string
+		exp                     order.Detail
+	}{
+		{"Bid", "Limit", "Accepted", order.Detail{Side: order.Bid, Type: order.Limit, Status: order.Active}},
+		{"Ask", "Stop Limit", "Placed", order.Detail{Side: order.Ask, Type: order.StopLimit, Status: order.Active}},
+		{"Bid", "Stop", "Partially Matched", order.Detail{Side: order.Bid, Type: order.StopMarket, Status: order.PartiallyFilled}},
+		{"Ask", "Market", "Fully Matched", order.Detail{Side: order.Ask, Type: order.Market, Status: order.Filled}},
+		{"Bid", "Take Profit", "Cancelled", order.Detail{Side: order.Bid, Type: order.TakeProfitMarket, Status: order.Cancelled}},
+		{"Ask", "Limit", "Partially Cancelled", order.Detail{Side: order.Ask, Type: order.Limit, Status: order.PartiallyCancelled}},
+		{"Bid", "Market", "Failed", order.Detail{Side: order.Bid, Type: order.Market, Status: order.Rejected}},
+		{"Middle", "Stop Limit", "Placed", order.Detail{Type: order.StopLimit, Status: order.Active}},
+		{"Ask", "Iceberg", "Placed", order.Detail{Side: order.Ask, Status: order.Active}},
+		{"Ask", "Limit", "Lost", order.Detail{Side: order.Ask, Type: order.Limit}},
+		{"Middle", "Iceberg", "Lost", order.Detail{}},
+	} {
+		t.Run(tc.side+" "+tc.orderType+" "+tc.status, func(t *testing.T) {
+			t.Parallel()
+			exp := tc.exp
+			exp.Exchange, exp.OrderID, exp.Pair, exp.AssetType, exp.Date = e.Name, "1", spotTestPair, asset.Spot, orderCreated(1)
+			exp.Price, exp.Amount, exp.ExecutedAmount, exp.RemainingAmount = 100, 1.5, 1, 0.5
+			got := e.orderDetail(&OrderData{
+				OrderID: "1", MarketID: spotTestPair, Side: tc.side, Type: tc.orderType, CreationTime: orderCreated(1), Price: 100, Amount: 1.5, OpenAmount: 0.5, Status: tc.status,
+			})
+			assert.Equal(t, &exp, got, "orderDetail should name the order's side, type and status, or leave one it does not know unset")
+		})
+	}
+}
+
 func TestGetActiveOrders(t *testing.T) {
 	t.Parallel()
-	sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
-
-	_, err := e.GetActiveOrders(t.Context(),
-		&order.MultiOrderRequest{AssetType: asset.Spot, Side: order.AnySide, Type: order.AnyType})
-	if err != nil {
-		t.Fatal(err)
+	ex := orderExchange(t,
+		orderReply("1", "Bid", "Limit", "100.12", "1.034", "Placed"),
+		orderReply("2", "Ask", "Limit", "100.12", "1.034", "Placed"),
+		orderReply("3", "Ask", "Stop Limit", "90", "1.034", "Accepted"),
+		orderReply("4", "Ask", "Stop", "0", "1.034", "Accepted"),
+		orderReply("5", "Ask", "Take Profit", "0", "1.034", "Accepted"),
+		orderReply("6", "Bid", "Market", "0", "0.517", "Partially Matched"),
+	)
+	for _, tc := range []struct {
+		name      string
+		side      order.Side
+		orderType order.Type
+		exp       []string
+	}{
+		{"every order", order.AnySide, order.AnyType, []string{"1", "2", "3", "4", "5", "6"}},
+		{"buys", order.Buy, order.AnyType, []string{"1", "6"}},
+		{"limit sells", order.Sell, order.Limit, []string{"2"}},
+		{"market orders", order.AnySide, order.Market, []string{"6"}},
+		{"stop sells", order.Sell, order.Stop, []string{"3", "4"}},
+		{"market stops", order.AnySide, order.StopMarket, []string{"4"}},
+		{"take profits", order.AnySide, order.TakeProfit, []string{"5"}},
+		{"market take profits", order.AnySide, order.TakeProfitMarket, []string{"5"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			orders, err := ex.GetActiveOrders(t.Context(), &order.MultiOrderRequest{Pairs: currency.Pairs{spotTestPair}, AssetType: asset.Spot, Side: tc.side, Type: tc.orderType})
+			require.NoError(t, err, "GetActiveOrders must not error")
+			ids := make([]string, len(orders))
+			for i := range orders {
+				ids[i] = orders[i].OrderID
+				detail, err := ex.GetOrderInfo(t.Context(), ids[i], spotTestPair, asset.Spot)
+				require.NoError(t, err, "GetOrderInfo must not error")
+				assert.Equalf(t, *detail, orders[i], "order %s should be listed as a lookup gives it", ids[i])
+			}
+			assert.Equal(t, tc.exp, ids, "GetActiveOrders should list the orders of the side and type asked for")
+		})
 	}
+	t.Run("live", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipTestIfCredentialsUnset(t, e)
+		_, err := e.GetActiveOrders(t.Context(), &order.MultiOrderRequest{AssetType: asset.Spot, Side: order.AnySide, Type: order.AnyType})
+		assert.NoError(t, err, "GetActiveOrders should not error")
+	})
 }
 
 func TestWsTicker(t *testing.T) {
@@ -784,109 +1074,6 @@ func TestWsHeartbeats(t *testing.T) {
 	}
 }
 
-func TestWsOrders(t *testing.T) {
-	ctx := accounts.DeployCredentialsToContext(t.Context(), &accounts.Credentials{
-		Key:    "testkey",
-		Secret: base64.StdEncoding.EncodeToString([]byte("testsecret")),
-	})
-	pressXToJSON := []byte(`{ 
-	"orderId": 79003,
-    "marketId": "BTC-AUD",
-    "side": "Bid",
-    "type": "Limit",
-    "openVolume": "1",
-    "status": "Placed",
-    "triggerStatus": "",
-    "trades": [],
-    "timestamp": "2019-04-08T20:41:19.339Z",
-    "messageType": "orderChange"
-  }`)
-	err := e.wsHandleData(ctx, nil, pressXToJSON)
-	if err != nil {
-		t.Error(err)
-	}
-
-	pressXToJSON = []byte(` { 
-	"orderId": 79033,
-    "marketId": "BTC-AUD",
-    "side": "Bid",
-    "type": "Limit",
-    "openVolume": "0",
-    "status": "Fully Matched",
-    "triggerStatus": "",
-    "trades": [{
-               "tradeId":31727,
-               "price":"0.1634",
-               "volume":"10",
-               "fee":"0.001",
-               "liquidityType":"Taker"
-             }],
-    "timestamp": "2019-04-08T20:50:39.658Z",
-    "messageType": "orderChange"
-  }`)
-	err = e.wsHandleData(ctx, nil, pressXToJSON)
-	if err != nil {
-		t.Error(err)
-	}
-
-	pressXToJSON = []byte(` { 
-	"orderId": 79003,
-    "marketId": "BTC-AUD",
-    "side": "Bid",
-    "type": "Limit",
-    "openVolume": "1",
-    "status": "Cancelled",
-    "triggerStatus": "",
-    "trades": [],
-    "timestamp": "2019-04-08T20:41:41.857Z",
-    "messageType": "orderChange"
-  }`)
-	err = e.wsHandleData(ctx, nil, pressXToJSON)
-	if err != nil {
-		t.Error(err)
-	}
-
-	pressXToJSON = []byte(`  { 
-	"orderId": 79003,
-    "marketId": "BTC-AUD",
-    "side": "Bid",
-    "type": "Limit",
-    "openVolume": "1",
-    "status": "Partially Matched",
-    "triggerStatus": "",
-    "trades": [{
-               "tradeId":31927,
-               "price":"0.1634",
-               "volume":"5",
-               "fee":"0.001",
-               "liquidityType":"Taker"
-             }],
-	"timestamp": "2019-04-08T20:41:41.857Z",
-    "messageType": "orderChange"
-  }`)
-	err = e.wsHandleData(ctx, nil, pressXToJSON)
-	if err != nil {
-		t.Error(err)
-	}
-
-	pressXToJSON = []byte(` { 
-	"orderId": 7903,
-    "marketId": "BTC-AUD",
-    "side": "Bid",
-    "type": "Limit",
-    "openVolume": "1.2",
-    "status": "Placed",
-    "triggerStatus": "Triggered",
-    "trades": [],
-    "timestamp": "2019-04-08T20:41:41.857Z",
-    "messageType": "orderChange"
-  }`)
-	err = e.wsHandleData(ctx, nil, pressXToJSON)
-	if err != nil {
-		t.Error(err)
-	}
-}
-
 func TestGetHistoricCandles(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetHistoricCandles(t.Context(), spotTestPair, asset.Spot, kline.OneHour, time.Now().Add(-time.Hour*24), time.Now())
@@ -977,43 +1164,47 @@ func TestTrim(t *testing.T) {
 
 func TestFormatOrderType(t *testing.T) {
 	t.Parallel()
-	_, err := e.formatOrderType(0)
-	require.ErrorIs(t, err, order.ErrTypeIsInvalid)
-
-	r, err := e.formatOrderType(order.Limit)
-	require.NoError(t, err)
-
-	if r != limit {
-		t.Fatal("unexpected value")
+	for orderType, exp := range map[order.Type]string{
+		order.Limit: "Limit", order.Market: "Market", order.StopLimit: "Stop Limit",
+		order.Stop: "Stop", order.StopMarket: "Stop", order.TakeProfit: "Take Profit", order.TakeProfitMarket: "Take Profit",
+	} {
+		t.Run(orderType.String(), func(t *testing.T) {
+			t.Parallel()
+			got, err := e.formatOrderType(orderType)
+			require.NoError(t, err, "formatOrderType must not error")
+			assert.Equal(t, exp, got, "formatOrderType should give the name BTC Markets documents")
+		})
 	}
-
-	r, err = e.formatOrderType(order.Market)
-	require.NoError(t, err)
-
-	if r != market {
-		t.Fatal("unexpected value")
+	for _, orderType := range []order.Type{order.UnknownType, order.TakeProfitLimit} {
+		t.Run("refuses "+orderType.String(), func(t *testing.T) {
+			t.Parallel()
+			_, err := e.formatOrderType(orderType)
+			assert.ErrorIs(t, err, order.ErrTypeIsInvalid, "formatOrderType should refuse a type BTC Markets does not have")
+		})
 	}
+}
 
-	r, err = e.formatOrderType(order.StopLimit)
-	require.NoError(t, err)
-
-	if r != stopLimit {
-		t.Fatal("unexpected value")
+func TestOrderTypeFromString(t *testing.T) {
+	t.Parallel()
+	for s, exp := range map[string]order.Type{
+		"Limit": order.Limit, "Market": order.Market, "Stop Limit": order.StopLimit, "Stop": order.StopMarket, "Take Profit": order.TakeProfitMarket,
+		"STOP": order.StopMarket, "STOP LOSS": order.StopMarket, "STOP_LOSS": order.StopMarket, "EXCHANGE STOP": order.StopMarket,
+		"take profit": order.TakeProfitMarket, "TAKE_PROFIT": order.TakeProfitMarket,
+	} {
+		// t.Run writes a space as an underscore, which would name STOP LOSS and STOP_LOSS alike
+		t.Run(strings.ReplaceAll(s, " ", "-"), func(t *testing.T) {
+			t.Parallel()
+			got, err := orderTypeFromString(s)
+			require.NoError(t, err, "orderTypeFromString must not error")
+			assert.Equal(t, exp, got, "orderTypeFromString should name the type and what it becomes once triggered")
+		})
 	}
-
-	r, err = e.formatOrderType(order.Stop)
-	require.NoError(t, err)
-
-	if r != stop {
-		t.Fatal("unexpected value")
-	}
-
-	r, err = e.formatOrderType(order.TakeProfit)
-	require.NoError(t, err)
-
-	if r != takeProfit {
-		t.Fatal("unexpected value")
-	}
+	t.Run("unknown", func(t *testing.T) {
+		t.Parallel()
+		got, err := orderTypeFromString("Iceberg")
+		assert.ErrorIs(t, err, order.ErrUnrecognisedOrderType, "orderTypeFromString should refuse a type it does not know")
+		assert.Equal(t, order.UnknownType, got, "orderTypeFromString should leave a type it does not know unset")
+	})
 }
 
 func TestFormatOrderSide(t *testing.T) {
@@ -1065,26 +1256,63 @@ func TestReplaceOrder(t *testing.T) {
 	require.NoError(t, err)
 }
 
-func TestWrapperModifyOrder(t *testing.T) {
+func TestModifyOrder(t *testing.T) {
 	t.Parallel()
 	_, err := e.ModifyOrder(t.Context(), &order.Modify{})
 	require.ErrorIs(t, err, order.ErrPairIsEmpty)
 
-	sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
-
-	mo, err := e.ModifyOrder(t.Context(), &order.Modify{
-		Pair:          currency.NewPair(currency.BTC, currency.AUD),
-		AssetType:     asset.Spot,
-		Price:         100000,
-		Amount:        0.001,
-		OrderID:       "8207123461",
-		ClientOrderID: "bruh3",
-	})
-	require.NoError(t, err)
-
-	if mo == nil {
-		t.Fatal("expected data return")
+	for _, tc := range []struct {
+		orderType string
+		exp       order.Type
+		err       error
+	}{
+		{"Stop", order.StopMarket, nil},
+		{"Take Profit", order.TakeProfitMarket, nil},
+		{"Iceberg", order.UnknownType, order.ErrUnrecognisedOrderType},
+	} {
+		for _, clientOrderID := range []string{"", "mine-2"} {
+			t.Run(fmt.Sprintf("%s with client order ID %q", tc.orderType, clientOrderID), func(t *testing.T) {
+				t.Parallel()
+				expSent := map[string]any{"price": "90", "amount": "1.034"}
+				reply := orderReply("2", "Ask", tc.orderType, "90", "1.034", "Placed")
+				if clientOrderID == "" {
+					reply = strings.Replace(reply, `,"clientOrderId":"mine-2"`, "", 1)
+				} else {
+					expSent["clientOrderId"] = clientOrderID
+				}
+				var sent map[string]any
+				ex := newTestExchange(t, func(r *http.Request) (standin.Reply, error) {
+					assert.Equal(t, "PUT /v3/orders/1", r.Method+" "+r.URL.Path, "ModifyOrder should amend the order it is given")
+					return standin.Reply{Status: http.StatusOK, Body: reply}, json.NewDecoder(r.Body).Decode(&sent)
+				})
+				got, err := ex.ModifyOrder(t.Context(), &order.Modify{Exchange: ex.Name, OrderID: "1", ClientOrderID: clientOrderID, Pair: spotTestPair, AssetType: asset.Spot, Price: 90, Amount: 1.034})
+				assert.Equal(t, expSent, sent, "ModifyOrder should send the new price and amount, and a client order ID when it has one")
+				if tc.err != nil {
+					assert.ErrorIs(t, err, tc.err, "ModifyOrder should return the expected error")
+					return
+				}
+				require.NoError(t, err, "ModifyOrder must not error")
+				assert.Equal(t, "2", got.OrderID, "ModifyOrder should give the ID of the new order")
+				assert.Equal(t, tc.exp, got.Type, "ModifyOrder should give the type the lists give")
+			})
+		}
 	}
+
+	t.Run("live", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
+
+		mo, err := e.ModifyOrder(t.Context(), &order.Modify{
+			Pair:          currency.NewPair(currency.BTC, currency.AUD),
+			AssetType:     asset.Spot,
+			Price:         100000,
+			Amount:        0.001,
+			OrderID:       "8207123461",
+			ClientOrderID: "bruh3",
+		})
+		require.NoError(t, err, "ModifyOrder must not error")
+		assert.NotNil(t, mo, "ModifyOrder should return the order placed")
+	})
 }
 
 func TestUpdateOrderExecutionLimits(t *testing.T) {
@@ -1177,13 +1405,13 @@ func TestGenerateSubscriptions(t *testing.T) {
 	)
 }
 
-// clientOrderIDTransport captures requests in-process because the legacy sender hardcodes its URL.
-type clientOrderIDTransport struct{ t *testing.T }
-
-func (c clientOrderIDTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	c.t.Helper()
-	var payload map[string]any
-	require.NoError(c.t, json.NewDecoder(r.Body).Decode(&payload), "order payload must decode")
-	assert.Equal(c.t, "4242", payload["clientOrderID"], "dedicated client order ID should reach BTC Markets")
-	return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"orderId":"server-order"}`)), Request: r}, nil
+// clientOrderIDReply answers an order that must carry the client order ID 4242
+func clientOrderIDReply(t *testing.T) standin.Transport {
+	t.Helper()
+	return func(r *http.Request) (standin.Reply, error) {
+		var payload map[string]any
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&payload), "order payload must decode")
+		assert.Equal(t, "4242", payload["clientOrderID"], "dedicated client order ID should reach BTC Markets")
+		return standin.Reply{Status: http.StatusOK, Body: `{"orderId":"server-order"}`}, nil
+	}
 }
