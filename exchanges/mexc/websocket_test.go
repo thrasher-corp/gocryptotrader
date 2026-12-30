@@ -22,6 +22,7 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/config"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
@@ -531,14 +532,14 @@ func TestWebsocketDial(t *testing.T) { //nolint:tparallel // Other tests running
 		})
 	}
 
-	// The parse error is wrapped, where it has a type of its own
+	// The cause is wrapped, where it is one a caller can name
 	for _, tc := range []struct {
 		name, url string
-		cause     any
+		cause     error
 	}{
-		{"a handed-over listen key is released when the URL can't be parsed", "wss://private/%zz", new(*url.Error)},
+		{"a handed-over listen key is released when the URL can't be parsed", "wss://private/%zz", common.ErrInvalidURL},
 		{"a handed-over listen key is released when the URL's query can't be parsed", "wss://private/ws?route=spot;margin", nil},
-		{"a handed-over listen key is released when the URL's query can't be unescaped", "wss://private/ws?route=%zz", new(url.EscapeError)},
+		{"a handed-over listen key is released when the URL's query can't be unescaped", "wss://private/ws?route=%zz", url.EscapeError("%zz")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -548,9 +549,10 @@ func TestWebsocketDial(t *testing.T) { //nolint:tparallel // Other tests running
 			ex.pendingListenKey.Store(&handedOver)
 			conn := &listenKeyTestConn{url: tc.url}
 			err := ex.wsDial(t.Context(), conn, true)
-			assert.ErrorContains(t, err, "error parsing the private websocket URL", "wsDial should refuse a URL it can't add the key to")
+			require.ErrorContains(t, err, "error parsing the private websocket URL", "wsDial must refuse a URL it can't add the key to")
+			assert.NotContains(t, err.Error(), tc.url, "the error should not quote the URL")
 			if tc.cause != nil {
-				assert.ErrorAs(t, err, tc.cause, "wsDial should wrap the parse error")
+				assert.ErrorIs(t, err, tc.cause, "wsDial should wrap the cause")
 			}
 			assert.Zero(t, conn.dials.Load(), "the private connection should not be dialled")
 			assert.Equal(t, tc.url, conn.url, "the private connection's URL should be left as it was")

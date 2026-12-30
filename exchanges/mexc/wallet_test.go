@@ -139,6 +139,21 @@ func TestWithdrawCapital(t *testing.T) {
 				want: url.Values{"amount": {"0.12345678"}, "coin": {"USDT"}, "address": {"a1"}, "remark": {"r1"}},
 			},
 			{
+				name: "a withdrawal ID alone",
+				req:  &WithdrawCapitalRequest{Amount: 0.12345678, Coin: currency.USDT, Address: "a1", WithdrawOrderID: "w1"},
+				want: url.Values{"amount": {"0.12345678"}, "coin": {"USDT"}, "address": {"a1"}, "withdrawOrderId": {"w1"}},
+			},
+			{
+				name: "a network alone",
+				req:  &WithdrawCapitalRequest{Amount: 0.12345678, Coin: currency.USDT, Address: "a1", Network: "TRC20"},
+				want: url.Values{"amount": {"0.12345678"}, "coin": {"USDT"}, "address": {"a1"}, "netWork": {"TRC20"}},
+			},
+			{
+				name: "a contract address alone",
+				req:  &WithdrawCapitalRequest{Amount: 0.12345678, Coin: currency.USDT, Address: "a1", ContractAddress: "c1"},
+				want: url.Values{"amount": {"0.12345678"}, "coin": {"USDT"}, "address": {"a1"}, "contractAddress": {"c1"}},
+			},
+			{
 				name: "a memo without a network",
 				req:  &WithdrawCapitalRequest{Amount: 0.12345678, Coin: currency.USDT, Address: "a1", Memo: "m1"},
 				want: url.Values{"amount": {"0.12345678"}, "coin": {"USDT"}, "address": {"a1"}, "memo": {"m1"}},
@@ -256,6 +271,8 @@ func TestGetFundDepositHistory(t *testing.T) {
 				req:  &FundDepositHistoryRequest{EndTime: requestFieldsEnd},
 				want: url.Values{"endTime": {"1793577600456"}},
 			},
+			{name: "a coin alone", req: &FundDepositHistoryRequest{Coin: currency.USDT}, want: url.Values{"coin": {"USDT"}}},
+			{name: "a status alone", req: &FundDepositHistoryRequest{Status: "5"}, want: url.Values{"status": {"5"}}},
 			{name: "a limit alone", req: &FundDepositHistoryRequest{Limit: 1}, want: url.Values{"limit": {"1"}}},
 			{
 				name: "a limit at or above 2^63",
@@ -351,6 +368,7 @@ func TestGetWithdrawalHistory(t *testing.T) {
 				req:  &WithdrawalHistoryRequest{EndTime: requestFieldsEnd},
 				want: url.Values{"endTime": {"1793577600456"}},
 			},
+			{name: "a status alone", req: &WithdrawalHistoryRequest{Status: 7}, want: url.Values{"status": {"7"}}},
 			{name: "a limit alone", req: &WithdrawalHistoryRequest{Limit: 1}, want: url.Values{"limit": {"1"}}},
 			{
 				name: "a limit at or above 2^63",
@@ -534,6 +552,7 @@ func TestGetWithdrawalAddress(t *testing.T) {
 			want        url.Values
 		}{
 			{name: "every field", coin: currency.USDT, page: 2, limit: 20, want: url.Values{"coin": {"USDT"}, "page": {"2"}, "limit": {"20"}}},
+			{name: "a coin alone", coin: currency.USDT, want: url.Values{"coin": {"USDT"}}},
 			{name: "a page alone", page: 1, want: url.Values{"page": {"1"}}},
 			{name: "a limit alone", limit: 1, want: url.Values{"limit": {"1"}}},
 			{name: "no field", want: url.Values{}},
@@ -737,6 +756,11 @@ func TestGetUniversalTransferHistory(t *testing.T) {
 				name: "futures to OTC",
 				req:  &UniversalTransferHistoryRequest{FromAccountType: TransferAccountFutures, ToAccountType: TransferAccountOTC},
 				want: url.Values{"fromAccountType": {"FUTURES"}, "toAccountType": {"OTC"}},
+			},
+			{
+				name: "a page alone",
+				req:  &UniversalTransferHistoryRequest{FromAccountType: TransferAccountSpot, ToAccountType: TransferAccountFutures, Page: 1},
+				want: url.Values{"fromAccountType": {"SPOT"}, "toAccountType": {"FUTURES"}, "page": {"1"}},
 			},
 			{
 				name: "a size alone",
@@ -982,6 +1006,7 @@ func TestDustConvert(t *testing.T) {
 	}{
 		{"no asset", []currency.Code{}, currency.ErrCurrencyCodeEmpty},
 		{"an empty asset", []currency.Code{currency.EMPTYCODE, currency.ETH}, currency.ErrCurrencyCodeEmpty},
+		{"an empty asset after another", []currency.Code{currency.BTC, currency.EMPTYCODE}, currency.ErrCurrencyCodeEmpty},
 		{"a 16th asset", make([]currency.Code, 16), errTooManyDustAssets},
 	} {
 		t.Run(tc.name+" is refused", func(t *testing.T) {
@@ -1271,6 +1296,7 @@ func TestGetInternalTransferHistory(t *testing.T) {
 				req:  &InternalTransferHistoryRequest{EndTime: requestFieldsEnd},
 				want: url.Values{"endTime": {"1793577600456"}},
 			},
+			{name: "a transfer ID alone", req: &InternalTransferHistoryRequest{TransferID: "t1"}, want: url.Values{"tranId": {"t1"}}},
 			{name: "a page alone", req: &InternalTransferHistoryRequest{Page: 1}, want: url.Values{"page": {"1"}}},
 			{name: "a limit alone", req: &InternalTransferHistoryRequest{Limit: 1}, want: url.Values{"limit": {"1"}}},
 			{

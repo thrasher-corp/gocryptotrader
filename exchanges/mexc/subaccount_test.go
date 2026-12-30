@@ -80,6 +80,8 @@ func TestGetSubAccountList(t *testing.T) {
 				want: url.Values{"subAccount": {"mexc666"}, "isFreeze": {"true"}, "page": {"2"}, "limit": {"200"}},
 			},
 			{name: "no field", want: url.Values{}},
+			{name: "a sub-account alone", subAccount: "mexc666", want: url.Values{"subAccount": {"mexc666"}}},
+			{name: "frozen sub-accounts alone", isFreeze: true, want: url.Values{"isFreeze": {"true"}}},
 			{name: "a page alone", page: 1, want: url.Values{"page": {"1"}}},
 			{name: "a limit alone", limit: 1, want: url.Values{"limit": {"1"}}},
 			{
@@ -362,6 +364,16 @@ func TestSubAccountUniversalTransfer(t *testing.T) {
 				name: "a source account alone",
 				req:  &SubAccountUniversalTransferRequest{FromAccount: "sub1", FromAccountType: asset.Spot, ToAccountType: asset.Futures, Currency: currency.USDT, Amount: 0.12345678},
 				want: url.Values{"fromAccount": {"sub1"}, "fromAccountType": {"SPOT"}, "toAccountType": {"FUTURES"}, "asset": {"USDT"}, "amount": {"0.12345678"}},
+			},
+			{
+				name: "a destination account alone",
+				req:  &SubAccountUniversalTransferRequest{ToAccount: "sub2", FromAccountType: asset.Spot, ToAccountType: asset.Futures, Currency: currency.USDT, Amount: 0.12345678},
+				want: url.Values{"toAccount": {"sub2"}, "fromAccountType": {"SPOT"}, "toAccountType": {"FUTURES"}, "asset": {"USDT"}, "amount": {"0.12345678"}},
+			},
+			{
+				name: "a client transaction ID alone",
+				req:  &SubAccountUniversalTransferRequest{ClientTransactionID: "c0ffee42", FromAccountType: asset.Spot, ToAccountType: asset.Futures, Currency: currency.USDT, Amount: 0.12345678},
+				want: url.Values{"clientTranId": {"c0ffee42"}, "fromAccountType": {"SPOT"}, "toAccountType": {"FUTURES"}, "asset": {"USDT"}, "amount": {"0.12345678"}},
 			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {

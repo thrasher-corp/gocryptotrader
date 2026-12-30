@@ -92,7 +92,10 @@ func (e *Exchange) wsDial(ctx context.Context, conn websocket.Connection, privat
 		// is parsed strictly, as a lenient parse drops what it can't read, which the URL would then lose
 		u, err := url.Parse(conn.GetURL())
 		var query url.Values
-		if err == nil {
+		if err != nil {
+			// The parse error and its cause can quote credentials in the address, so neither is returned
+			err = common.ErrInvalidURL
+		} else {
 			query, err = url.ParseQuery(u.RawQuery)
 		}
 		if err != nil {

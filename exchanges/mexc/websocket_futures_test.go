@@ -234,6 +234,26 @@ func relayed(t *testing.T, ex *Exchange) any {
 	}
 }
 
+// testFuturesPushPairFormats checks that a private push on a contract outside the available pairs is relayed with its pair
+// in the format configured, whether that is MEXC's own or another
+func testFuturesPushPairFormats[T any](t *testing.T, channel, frame string, pairOf func(T) currency.Pair) {
+	t.Helper()
+	for name, delimiter := range map[string]string{"MEXC's own": currency.UnderscoreDelimiter, "another": currency.ForwardSlashDelimiter} {
+		t.Run("a contract not held as an available pair, in "+name+" format", func(t *testing.T) {
+			t.Parallel()
+			ex := newFuturesWebsocketTestExchange(t)
+			require.NoError(t, ex.CurrencyPairs.StoreFormat(asset.Futures, &currency.PairFormat{Uppercase: true, Delimiter: delimiter}, true), "StoreFormat must not error")
+			ex.storeFuturesContracts([]*FuturesContractResponse{{Symbol: "ETH_USDT", BaseCoin: currency.ETH, QuoteCoin: currency.USDT, SettleCoin: currency.USDT, ContractSize: 0.01}})
+			subscribeFuturesPrivate(t, ex, channel)
+			push := strings.Replace(frame, `"symbol":"BTC_USDT"`, `"symbol":"ETH_USDT"`, 1)
+			require.NoError(t, ex.WebsocketFuturesHandleData(t.Context(), nil, []byte(push)), "WebsocketFuturesHandleData must not error")
+			data, ok := relayed(t, ex).(T)
+			require.True(t, ok, "the push must be relayed as the type expected")
+			assert.Equal(t, currency.NewPairWithDelimiter("ETH", "USDT", delimiter), pairOf(data), "the pair should be the contract's, in the format configured")
+		})
+	}
+}
+
 // requireNothingRelayed checks an exchange's websocket has relayed nothing
 func requireNothingRelayed(t *testing.T, ex *Exchange) {
 	t.Helper()
@@ -619,11 +639,13 @@ func TestProcessFuturesOrder(t *testing.T) {
 		exp.ReduceOnly = true
 		assert.Equal(t, exp, relayed(t, ex), "the order should be mapped")
 	})
+
+	testFuturesPushPairFormats(t, subscription.MyOrdersChannel, futuresOrderFrame, func(d *order.Detail) currency.Pair { return d.Pair })
 }
 
 func TestProcessFuturesAsset(t *testing.T) {
 	t.Parallel()
-	testReplyNames(t, `{"currency":"USDT","bonus":1}`, WebsocketFuturesAsset{Currency: currency.USDT, Bonus: 1})
+	testReplyNames(t, `{"currency":"USDT","positionMargin":2,"bonus":1}`, WebsocketFuturesAsset{Currency: currency.USDT, PositionMargin: 2, Bonus: 1})
 	ex := newFuturesWebsocketTestExchange(t)
 	// Balances are stored by the account's credentials
 	sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: "test-key", Secret: "test-secret"})
@@ -1051,13 +1073,15 @@ func TestProcessFuturesFill(t *testing.T) {
 	for name, tc := range map[string]struct {
 		field, changed string
 		side           order.Side
+		pair           currency.Pair
 	}{
 		// futuresFillFrame gives the counterparty the fill's own number
-		"a counterparty numbered apart from the fill": {`"opponentUid":987654321`, `"opponentUid":123987654`, order.Sell},
-		"a push sent after the fill":                  {`"ts":1760942212000`, `"ts":1760942212750`, order.Sell},
-		"a long opened":                               {`"side":4`, `"side":1`, order.Buy},
-		"a short closed":                              {`"side":4`, `"side":2`, order.Buy},
-		"a short opened":                              {`"side":4`, `"side":3`, order.Sell},
+		"a counterparty numbered apart from the fill": {`"opponentUid":987654321`, `"opponentUid":123987654`, order.Sell, futuresTradablePair},
+		"a push sent after the fill":                  {`"ts":1760942212000`, `"ts":1760942212750`, order.Sell, futuresTradablePair},
+		"a long opened":                               {`"side":4`, `"side":1`, order.Buy, futuresTradablePair},
+		"a short closed":                              {`"side":4`, `"side":2`, order.Buy, futuresTradablePair},
+		"a short opened":                              {`"side":4`, `"side":3`, order.Sell, futuresTradablePair},
+		"a contract not held as an available pair":    {`"symbol":"BTC_USDT"`, `"symbol":"ETH_USDT"`, order.Sell, currency.NewPairWithDelimiter("ETH", "USDT", currency.UnderscoreDelimiter)},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -1066,10 +1090,12 @@ func TestProcessFuturesFill(t *testing.T) {
 			push := strings.Replace(futuresFillFrame, tc.field, tc.changed, 1)
 			require.NoError(t, ex.WebsocketFuturesHandleData(t.Context(), nil, []byte(push)), "WebsocketFuturesHandleData must not error")
 			want := slices.Clone(exp)
-			want[0].Exchange, want[0].Side = ex.Name, tc.side
-			assert.Equal(t, want, relayed(t, ex), "the fill should be relayed under its own number, side and time")
+			want[0].Exchange, want[0].Side, want[0].CurrencyPair = ex.Name, tc.side, tc.pair
+			assert.Equal(t, want, relayed(t, ex), "the fill should be relayed under its own number, contract, side and time")
 		})
 	}
+
+	testFuturesPushPairFormats(t, subscription.MyTradesChannel, futuresFillFrame, func(fills []fill.Data) currency.Pair { return fills[0].CurrencyPair })
 }
 
 func TestProcessFuturesPosition(t *testing.T) {
@@ -1249,6 +1275,7 @@ func TestProcessFuturesPosition(t *testing.T) {
 			assert.Equal(t, []futures.Position{want}, positions, "the position should be collateralised in the contract's settlement currency")
 		})
 	}
+	testFuturesPushPairFormats(t, FuturesPositionsChannel, futuresPositionFrame, func(positions []futures.Position) currency.Pair { return positions[0].Pair })
 
 	// Every number the position type decodes is distinct, so that a field read in place of another is relayed wrong
 	t.Run("a push carrying every field the position decodes", func(t *testing.T) {
@@ -1442,32 +1469,34 @@ func TestParseFuturesPushNumbers(t *testing.T) {
 		values []string
 		exp    []float64
 		err    error
-		field  string
+		// refused is the index of the number refused, which can have another after it
+		refused int
 	}{
 		{name: "no fields", exp: []float64{}},
 		{name: "numbers", values: []string{"56358.1", "91"}, exp: []float64{56358.1, 91}},
 		{name: "an omitted number is zero", values: []string{"56358.1", ""}, exp: []float64{56358.1, 0}},
-		{name: "a malformed number", values: []string{"56358.1", "91 contracts"}, err: strconv.ErrSyntax, field: "field1"},
-		{name: "a number out of range", values: []string{"1e400"}, err: strconv.ErrRange, field: "field0"},
-		{name: "not a number", values: []string{"NaN"}, err: errNumberNotFinite, field: "field0"},
-		{name: "an infinity", values: []string{"56358.1", "+Inf"}, err: errNumberNotFinite, field: "field1"},
-		{name: "a negative infinity", values: []string{"-Infinity"}, err: errNumberNotFinite, field: "field0"},
+		{name: "a malformed number", values: []string{"56358.1", "91 contracts"}, err: strconv.ErrSyntax, refused: 1},
+		{name: "a number out of range", values: []string{"1e400"}, err: strconv.ErrRange},
+		{name: "not a number", values: []string{"NaN"}, err: errNumberNotFinite},
+		{name: "not a number ahead of one", values: []string{"NaN", "91"}, err: errNumberNotFinite},
+		{name: "an infinity", values: []string{"56358.1", "+Inf"}, err: errNumberNotFinite, refused: 1},
+		{name: "a negative infinity", values: []string{"-Infinity"}, err: errNumberNotFinite},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			fieldName := func(i int) string { return "field" + strconv.Itoa(i) }
 			got := make([]float64, len(tc.values))
 			fields := make([]futuresPushNumber, len(tc.values))
 			for i, v := range tc.values {
 				// A destination starting non-zero shows an omitted number is written as zero rather than skipped
 				got[i] = -1
-				fields[i] = futuresPushNumber{"field" + strconv.Itoa(i), v, &got[i]}
+				fields[i] = futuresPushNumber{fieldName(i), v, &got[i]}
 			}
 			err := parseFuturesPushNumbers(fields...)
 			if tc.err != nil {
 				require.ErrorIs(t, err, tc.err, "parseFuturesPushNumbers must refuse the number")
-				assert.ErrorContains(t, err, "futures push field "+tc.field+":", "the refusal should name the field")
-				// Each row's refused number is its last
-				assert.ErrorContains(t, err, strconv.Quote(tc.values[len(tc.values)-1]), "the refusal should quote the number")
+				assert.ErrorContains(t, err, "futures push field "+fieldName(tc.refused)+":", "the refusal should name the field")
+				assert.ErrorContains(t, err, strconv.Quote(tc.values[tc.refused]), "the refusal should quote the number")
 				return
 			}
 			require.NoError(t, err, "parseFuturesPushNumbers must not error")
@@ -5468,7 +5497,9 @@ func TestWebsocketFuturesSubscribePrivate(t *testing.T) { //nolint:tparallel // 
 			again := &subscription.Subscription{Asset: asset.Futures, Channel: subscription.MyOrdersChannel}
 			require.NoError(t, ex.Websocket.AddSubscriptions(conn, again), "the orders must be recorded again while the login waits")
 			close(conn.hold)
-			assert.EqualError(t, <-result, "subscription failure: futures websocket request rejected: login: Apikey doesn't exist!", "only the refused login should be reported")
+			err := <-result
+			assert.ErrorIs(t, err, websocket.ErrSubscriptionFailure, "a refused login should be reported as a failed subscription")
+			assert.EqualError(t, err, "subscription failure: futures websocket request rejected: login: Apikey doesn't exist!", "only the refused login should be reported")
 			subs := ex.Websocket.GetSubscriptions()
 			require.Len(t, subs, 1, "the fills must be removed, and the orders recorded again kept")
 			assert.Same(t, again, subs[0], "the orders recorded again should be kept")

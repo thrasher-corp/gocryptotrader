@@ -43,6 +43,7 @@ func TestRebateParams(t *testing.T) {
 			},
 		},
 		{name: "a page of one record", req: &AffiliateCommissionRecordRequest{Page: 1, PageSize: 1}, exp: url.Values{"page": {"1"}, "pageSize": {"1"}}},
+		{name: "a page size alone", req: &AffiliateCommissionRecordRequest{PageSize: 1}, exp: url.Values{"pageSize": {"1"}}},
 		{name: "start after the end", req: &AffiliateCommissionRecordRequest{StartTime: end, EndTime: start}, err: common.ErrStartAfterEnd},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

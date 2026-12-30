@@ -92,6 +92,8 @@ func TestGetBrokerAccountSubAccountList(t *testing.T) {
 		}{
 			{name: "every field", subAccount: "my-subaccount-name", page: 10, limit: 100, want: url.Values{"subAccount": {"my-subaccount-name"}, "page": {"10"}, "limit": {"100"}}},
 			{name: "no field", want: url.Values{}},
+			{name: "a sub-account alone", subAccount: "my-subaccount-name", want: url.Values{"subAccount": {"my-subaccount-name"}}},
+			{name: "a page alone", page: 1, want: url.Values{"page": {"1"}}},
 			{name: "a limit alone", limit: 1, want: url.Values{"limit": {"1"}}},
 			{
 				name: "a page and limit beyond the largest int64",
@@ -685,15 +687,28 @@ func TestGetSubAccountDepositList(t *testing.T) {
 		_, err := ex.getSubAccountDepositList(ctx, &SubAccountDepositHistoryRequest{StartTime: start, EndTime: end}, "broker/capital/deposit/subHisrec")
 		return err
 	})
-	for _, path := range []string{"broker/capital/deposit/subHisrec", "broker/capital/deposit/subHisrec/getall"} {
-		t.Run(path, func(t *testing.T) {
-			t.Parallel()
-			startTime := time.UnixMilli(1779361732000)
-			testSentRequest(t, `[]`, func(ex *Exchange) error {
-				_, err := ex.getSubAccountDepositList(t.Context(), &SubAccountDepositHistoryRequest{Coin: currency.USDT, Status: "5", StartTime: startTime, EndTime: startTime.Add(time.Hour), Limit: 50, Page: 2}, path)
-				return err
-			}, http.MethodGet, "/api/v3/"+path, url.Values{"coin": {"USDT"}, "status": {"5"}, "startTime": {"1779361732000"}, "endTime": {"1779365332000"}, "limit": {"50"}, "page": {"2"}})
-		})
+	startTime := time.UnixMilli(1779361732000)
+	for name, tc := range map[string]struct {
+		req  *SubAccountDepositHistoryRequest
+		want url.Values
+	}{
+		"every field": {
+			&SubAccountDepositHistoryRequest{Coin: currency.USDT, Status: "5", StartTime: startTime, EndTime: startTime.Add(time.Hour), Limit: 50, Page: 2},
+			url.Values{"coin": {"USDT"}, "status": {"5"}, "startTime": {"1779361732000"}, "endTime": {"1779365332000"}, "limit": {"50"}, "page": {"2"}},
+		},
+		"a coin alone":   {&SubAccountDepositHistoryRequest{Coin: currency.USDT}, url.Values{"coin": {"USDT"}}},
+		"a status alone": {&SubAccountDepositHistoryRequest{Status: "5"}, url.Values{"status": {"5"}}},
+		"a page alone":   {&SubAccountDepositHistoryRequest{Page: 2}, url.Values{"page": {"2"}}},
+	} {
+		for _, path := range []string{"broker/capital/deposit/subHisrec", "broker/capital/deposit/subHisrec/getall"} {
+			t.Run(name+" sent to "+path, func(t *testing.T) {
+				t.Parallel()
+				testSentRequest(t, `[]`, func(ex *Exchange) error {
+					_, err := ex.getSubAccountDepositList(t.Context(), tc.req, path)
+					return err
+				}, http.MethodGet, "/api/v3/"+path, tc.want)
+			})
+		}
 	}
 }
 
@@ -735,6 +750,21 @@ func TestGetBrokerUniversalTransferHistory(t *testing.T) {
 				name: "an end without a start",
 				req:  &BrokerUniversalTransferHistoryRequest{FromAccountType: asset.Spot, ToAccountType: asset.Futures, EndTime: requestFieldsEnd},
 				want: url.Values{"fromAccountType": {"SPOT"}, "toAccountType": {"FUTURES"}, "endTime": {"1793577600456"}},
+			},
+			{
+				name: "a source account alone",
+				req:  &BrokerUniversalTransferHistoryRequest{FromAccountType: asset.Spot, ToAccountType: asset.Futures, FromAccount: "sub1"},
+				want: url.Values{"fromAccountType": {"SPOT"}, "toAccountType": {"FUTURES"}, "fromAccount": {"sub1"}},
+			},
+			{
+				name: "a destination account alone",
+				req:  &BrokerUniversalTransferHistoryRequest{FromAccountType: asset.Spot, ToAccountType: asset.Futures, ToAccount: "sub2"},
+				want: url.Values{"fromAccountType": {"SPOT"}, "toAccountType": {"FUTURES"}, "toAccount": {"sub2"}},
+			},
+			{
+				name: "a page alone",
+				req:  &BrokerUniversalTransferHistoryRequest{FromAccountType: asset.Spot, ToAccountType: asset.Futures, Page: 2},
+				want: url.Values{"fromAccountType": {"SPOT"}, "toAccountType": {"FUTURES"}, "page": {"2"}},
 			},
 			{
 				name: "a destination account and a limit",

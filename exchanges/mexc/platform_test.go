@@ -84,6 +84,7 @@ func TestGetAnnouncements(t *testing.T) {
 			want        url.Values
 		}{
 			{name: "every field", language: "en-US", page: 2, limit: 5, want: url.Values{"language": {"en-US"}, "page": {"2"}, "limit": {"5"}}},
+			{name: "a language alone", language: "en-US", want: url.Values{"language": {"en-US"}}},
 			{name: "no field", want: url.Values{}},
 			{name: "a page at or above 2^63", page: math.MaxUint64, want: url.Values{"page": {"18446744073709551615"}}},
 		} {

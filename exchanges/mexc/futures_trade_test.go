@@ -508,8 +508,9 @@ func TestValidateExternalOrders(t *testing.T) {
 		orders []FuturesExternalOrderRequest
 		err    error
 	}{
-		"a second order without a symbol":     {[]FuturesExternalOrderRequest{named, {ExternalOrderID: "gct-2"}, named}, currency.ErrSymbolStringEmpty},
-		"a 50th order without an external ID": {append(slices.Repeat([]FuturesExternalOrderRequest{named}, futuresBatchLimit-1), FuturesExternalOrderRequest{Symbol: "BTC_USDT"}), errExternalOrderIDRequired},
+		"a second order without a symbol":       {[]FuturesExternalOrderRequest{named, {ExternalOrderID: "gct-2"}, named}, currency.ErrSymbolStringEmpty},
+		"a second order without an external ID": {[]FuturesExternalOrderRequest{named, {Symbol: "BTC_USDT"}, named}, errExternalOrderIDRequired},
+		"a 50th order without an external ID":   {append(slices.Repeat([]FuturesExternalOrderRequest{named}, futuresBatchLimit-1), FuturesExternalOrderRequest{Symbol: "BTC_USDT"}), errExternalOrderIDRequired},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -1096,16 +1097,27 @@ func TestGetFuturesOrderHistory(t *testing.T) {
 	require.ErrorIs(t, err, currency.ErrSymbolStringEmpty, "GetFuturesOrderHistory must refuse a request without a symbol")
 	_, err = e.GetFuturesOrderHistory(t.Context(), &FuturesOrderHistoryRequest{Symbol: futuresTradablePair})
 	require.ErrorIs(t, err, errOrderStatesRequired, "GetFuturesOrderHistory must refuse a request without order states")
-	_, err = e.GetFuturesOrderHistory(t.Context(), &FuturesOrderHistoryRequest{Symbol: futuresTradablePair, States: []uint8{FuturesOrderStateFilled}, StartTime: start, EndTime: start.Add(futuresHistoryWindow + time.Second)})
-	require.ErrorIs(t, err, errHistoryWindowTooWide, "GetFuturesOrderHistory must refuse a window wider than 90 days")
 	testPageSizeRefused(t, 100, func(ctx context.Context, ex *Exchange, size uint64) error {
 		_, err := ex.GetFuturesOrderHistory(ctx, &FuturesOrderHistoryRequest{Symbol: futuresTradablePair, States: []uint8{FuturesOrderStateFilled}, PageSize: size})
 		return err
 	})
-	testTimeOutOfRangeRefused(t, func(ctx context.Context, ex *Exchange, start, end time.Time) error {
+	testFuturesWindowRefused(t, func(ctx context.Context, ex *Exchange, start, end time.Time) error {
 		_, err := ex.GetFuturesOrderHistory(ctx, &FuturesOrderHistoryRequest{Symbol: futuresTradablePair, States: []uint8{FuturesOrderStateFilled}, StartTime: start, EndTime: end})
 		return err
 	})
+	for name, tc := range map[string]struct {
+		req   FuturesOrderHistoryRequest
+		query string
+	}{
+		"an order ID without a category": {FuturesOrderHistoryRequest{OrderID: "739106551624717312"}, "orderId=739106551624717312&page_num=1&states=3&symbol=BTC_USDT"},
+		"a category without an order ID": {FuturesOrderHistoryRequest{Category: FuturesOrderCategoryLimit}, "category=1&page_num=1&states=3&symbol=BTC_USDT"},
+	} {
+		tc.req.Symbol, tc.req.States = futuresTradablePair, []uint8{FuturesOrderStateFilled}
+		testFuturesRequest(t, name, &futuresRoute{method: http.MethodGet, path: "private/order/list/history_orders", query: tc.query, data: "[]"}, func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.GetFuturesOrderHistory(ctx, &tc.req)
+			return err
+		})
+	}
 
 	t.Run("a page number above 2^63 sent exactly", func(t *testing.T) {
 		t.Parallel()
@@ -1200,7 +1212,7 @@ func TestGetFuturesOrderDeals(t *testing.T) {
 		{Category: FuturesOrderCategoryCustodyClose},
 		{Category: FuturesOrderCategoryLiquidationReduction},
 	})
-	testTimeOutOfRangeRefused(t, func(ctx context.Context, ex *Exchange, start, end time.Time) error {
+	testFuturesWindowRefused(t, func(ctx context.Context, ex *Exchange, start, end time.Time) error {
 		_, err := ex.GetFuturesOrderDeals(ctx, &FuturesOrderDealsRequest{Symbol: futuresTradablePair, StartTime: start, EndTime: end})
 		return err
 	})
@@ -1339,7 +1351,7 @@ func TestGetFuturesClosedOrders(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetFuturesClosedOrders(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetFuturesClosedOrders must refuse a nil request")
-	testTimeOutOfRangeRefused(t, func(ctx context.Context, ex *Exchange, start, end time.Time) error {
+	testFuturesWindowRefused(t, func(ctx context.Context, ex *Exchange, start, end time.Time) error {
 		_, err := ex.GetFuturesClosedOrders(ctx, &FuturesOrderDealsRequest{Symbol: futuresTradablePair, StartTime: start, EndTime: end})
 		return err
 	})
@@ -1413,6 +1425,10 @@ func TestGetFuturesPlanOrders(t *testing.T) {
 	})
 	testFuturesRequest(t, "a full page of closes of longs", &futuresRoute{method: http.MethodGet, path: "private/planorder/list/orders", query: "end_time=1761803600000&page_num=1&page_size=100&side=4&start_time=1761800000000", data: "[]"}, func(ctx context.Context, ex *Exchange) error {
 		_, err := ex.GetFuturesPlanOrders(ctx, &FuturesPlanOrdersRequest{Side: FuturesSideCloseLong, StartTime: start, EndTime: start.Add(time.Hour), PageSize: futuresDefaultPageSizeLimit})
+		return err
+	})
+	testFuturesRequest(t, "a contract without states or a side", &futuresRoute{method: http.MethodGet, path: "private/planorder/list/orders", query: "end_time=1761803600000&page_num=1&start_time=1761800000000&symbol=BTC_USDT", data: "[]"}, func(ctx context.Context, ex *Exchange) error {
+		_, err := ex.GetFuturesPlanOrders(ctx, &FuturesPlanOrdersRequest{Symbol: futuresTradablePair, StartTime: start, EndTime: start.Add(time.Hour)})
 		return err
 	})
 	for name, tc := range map[string]struct {
@@ -1824,8 +1840,9 @@ func TestCancelFuturesPlanOrders(t *testing.T) {
 		orders []FuturesCancelPlanOrderRequest
 		err    error
 	}{
-		"a second plan order without a symbol":  {[]FuturesCancelPlanOrderRequest{named, {OrderID: "2"}, named}, currency.ErrSymbolStringEmpty},
-		"a 50th plan order without an order ID": {append(slices.Repeat([]FuturesCancelPlanOrderRequest{named}, futuresBatchLimit-1), FuturesCancelPlanOrderRequest{Symbol: "BTC_USDT"}), order.ErrOrderIDNotSet},
+		"a second plan order without a symbol":    {[]FuturesCancelPlanOrderRequest{named, {OrderID: "2"}, named}, currency.ErrSymbolStringEmpty},
+		"a second plan order without an order ID": {[]FuturesCancelPlanOrderRequest{named, {Symbol: "BTC_USDT"}, named}, order.ErrOrderIDNotSet},
+		"a 50th plan order without an order ID":   {append(slices.Repeat([]FuturesCancelPlanOrderRequest{named}, futuresBatchLimit-1), FuturesCancelPlanOrderRequest{Symbol: "BTC_USDT"}), order.ErrOrderIDNotSet},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -2354,7 +2371,7 @@ func TestGetFuturesTakeProfitStopLossOrders(t *testing.T) {
 		_, err := ex.GetFuturesTakeProfitStopLossOrders(ctx, &FuturesTakeProfitStopLossOrdersRequest{PageSize: size})
 		return err
 	})
-	testTimeOutOfRangeRefused(t, func(ctx context.Context, ex *Exchange, start, end time.Time) error {
+	testFuturesWindowRefused(t, func(ctx context.Context, ex *Exchange, start, end time.Time) error {
 		_, err := ex.GetFuturesTakeProfitStopLossOrders(ctx, &FuturesTakeProfitStopLossOrdersRequest{StartTime: start, EndTime: end})
 		return err
 	})
@@ -2366,6 +2383,8 @@ func TestGetFuturesTakeProfitStopLossOrders(t *testing.T) {
 		query string
 	}{
 		"a full page":           {&FuturesTakeProfitStopLossOrdersRequest{PageSize: futuresDefaultPageSizeLimit}, "page_num=1&page_size=100"},
+		"a contract alone":      {&FuturesTakeProfitStopLossOrdersRequest{Symbol: futuresTradablePair}, "page_num=1&symbol=BTC_USDT"},
+		"unfinished alone":      {&FuturesTakeProfitStopLossOrdersRequest{IsFinished: new(false)}, "is_finished=0&page_num=1"},
 		"a state alone":         {&FuturesTakeProfitStopLossOrdersRequest{State: 4}, "page_num=1&state=4"},
 		"a position type alone": {&FuturesTakeProfitStopLossOrdersRequest{PositionType: FuturesPositionTypeShort}, "page_num=1&type=2"},
 		"longs alone":           {&FuturesTakeProfitStopLossOrdersRequest{PositionType: FuturesPositionTypeLong}, "page_num=1&type=1"},
@@ -2721,7 +2740,7 @@ func TestGetFuturesTrailingOrders(t *testing.T) {
 	require.ErrorIs(t, err, errOrderStatesRequired, "GetFuturesTrailingOrders must refuse a request without order states")
 	_, err = e.GetFuturesTrailingOrders(t.Context(), &FuturesTrailingOrdersRequest{States: []uint8{0}, Side: 7})
 	require.ErrorIs(t, err, errInvalidOrderSide, "GetFuturesTrailingOrders must refuse an unknown side")
-	testTimeOutOfRangeRefused(t, func(ctx context.Context, ex *Exchange, start, end time.Time) error {
+	testFuturesWindowRefused(t, func(ctx context.Context, ex *Exchange, start, end time.Time) error {
 		_, err := ex.GetFuturesTrailingOrders(ctx, &FuturesTrailingOrdersRequest{States: []uint8{0}, StartTime: start, EndTime: end})
 		return err
 	})
@@ -2747,6 +2766,7 @@ func TestGetFuturesTrailingOrders(t *testing.T) {
 		query string
 	}{
 		"without a page index or size": {FuturesTrailingOrdersRequest{}, "states=0"},
+		"of a contract":                {FuturesTrailingOrdersRequest{Symbol: futuresTradablePair}, "states=0&symbol=BTC_USDT"},
 		"closes of longs":              {FuturesTrailingOrdersRequest{Side: FuturesSideCloseLong}, "side=4&states=0"},
 		"opens of longs":               {FuturesTrailingOrdersRequest{Side: FuturesSideOpenLong}, "side=1&states=0"},
 		"with a page index alone":      {FuturesTrailingOrdersRequest{PageIndex: 2}, "pageIndex=2&states=0"},

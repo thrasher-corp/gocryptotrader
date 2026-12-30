@@ -82,6 +82,7 @@ func TestWebsocketHandleAggregatedDeals(t *testing.T) {
 		{name: "refuses a malformed deal after a valid one while only saving is on", deals: []*mexc_proto_types.PublicAggreDealsV3ApiItem{valid, malformed}},
 		{name: "refuses a malformed deal before a valid one while only saving is on", deals: []*mexc_proto_types.PublicAggreDealsV3ApiItem{malformed, valid}},
 		{name: "refuses a malformed quantity while only saving is on", deals: []*mexc_proto_types.PublicAggreDealsV3ApiItem{malformedQuantity}},
+		{name: "refuses a malformed quantity between valid deals while only saving is on", deals: []*mexc_proto_types.PublicAggreDealsV3ApiItem{valid, malformedQuantity, valid}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -180,6 +181,13 @@ func TestWebsocketHandleLimitDepth(t *testing.T) {
 	t.Parallel()
 	// The send time is years before any test run, so a book stamped with the local time fails the comparisons
 	const sendTime = 1736411838730
+	newDepth := func(asks, bids int, version string) *mexc_proto_types.PublicLimitDepthsV3Api {
+		return &mexc_proto_types.PublicLimitDepthsV3Api{
+			Asks:    []*mexc_proto_types.PublicLimitDepthV3ApiItem{{Price: "93180.18", Quantity: "0.21976424"}, {Price: "93180.19", Quantity: "0.5"}}[:asks],
+			Bids:    []*mexc_proto_types.PublicLimitDepthV3ApiItem{{Price: "93179.98", Quantity: "2.82651000"}, {Price: "93179.97", Quantity: "0.4"}}[:bids],
+			Version: version,
+		}
+	}
 	// loadedBook requires the push to have stored one book under the exchange's name and relayed it, and returns it
 	loadedBook := func(t *testing.T, ex *Exchange, loadStart time.Time) *orderbook.Book {
 		t.Helper()
@@ -206,12 +214,7 @@ func TestWebsocketHandleLimitDepth(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			ex := newSpotWebsocketTestExchange(t)
-			raw := wsPushFrame(t, "spot@"+channelLimitDepthV3+"@BTCUSDT@5", sendTime,
-				&mexc_proto_types.PublicLimitDepthsV3Api{
-					Asks:    []*mexc_proto_types.PublicLimitDepthV3ApiItem{{Price: "93180.18", Quantity: "0.21976424"}, {Price: "93180.19", Quantity: "0.5"}}[:tc.asks],
-					Bids:    []*mexc_proto_types.PublicLimitDepthV3ApiItem{{Price: "93179.98", Quantity: "2.82651000"}, {Price: "93179.97", Quantity: "0.4"}}[:tc.bids],
-					Version: tc.version,
-				})
+			raw := wsPushFrame(t, "spot@"+channelLimitDepthV3+"@BTCUSDT@5", sendTime, newDepth(tc.asks, tc.bids, tc.version))
 			loadStart := time.Now()
 			require.NoError(t, ex.WebsocketHandleData(t.Context(), nil, raw), "WebsocketHandleData must not error")
 			book := loadedBook(t, ex, loadStart)
@@ -230,28 +233,33 @@ func TestWebsocketHandleLimitDepth(t *testing.T) {
 		})
 	}
 
-	for name, malform := range map[string]func(*mexc_proto_types.PublicLimitDepthsV3Api){
-		"an ask price that is not a number is refused":    func(d *mexc_proto_types.PublicLimitDepthsV3Api) { d.Asks[0].Price = "93180,18" },
-		"an ask quantity that is not a number is refused": func(d *mexc_proto_types.PublicLimitDepthsV3Api) { d.Asks[0].Quantity = "0,21976424" },
-		"a bid price that is not a number is refused":     func(d *mexc_proto_types.PublicLimitDepthsV3Api) { d.Bids[0].Price = "93179,98" },
-		"a bid quantity that is not a number is refused":  func(d *mexc_proto_types.PublicLimitDepthsV3Api) { d.Bids[0].Quantity = "2,82651000" },
-		"a version that is not a number is refused":       func(d *mexc_proto_types.PublicLimitDepthsV3Api) { d.Version = "v1" },
+	for name, tc := range map[string]struct {
+		minDepth int
+		malform  func(*mexc_proto_types.PublicLimitDepthsV3Api)
+	}{
+		"an ask price":          {1, func(d *mexc_proto_types.PublicLimitDepthsV3Api) { d.Asks[0].Price = "93180,18" }},
+		"a second ask price":    {2, func(d *mexc_proto_types.PublicLimitDepthsV3Api) { d.Asks[1].Price = "93180,19" }},
+		"an ask quantity":       {1, func(d *mexc_proto_types.PublicLimitDepthsV3Api) { d.Asks[0].Quantity = "0,21976424" }},
+		"a second ask quantity": {2, func(d *mexc_proto_types.PublicLimitDepthsV3Api) { d.Asks[1].Quantity = "0,5" }},
+		"a bid price":           {1, func(d *mexc_proto_types.PublicLimitDepthsV3Api) { d.Bids[0].Price = "93179,98" }},
+		"a second bid price":    {2, func(d *mexc_proto_types.PublicLimitDepthsV3Api) { d.Bids[1].Price = "93179,97" }},
+		"a bid quantity":        {1, func(d *mexc_proto_types.PublicLimitDepthsV3Api) { d.Bids[0].Quantity = "2,82651000" }},
+		"a second bid quantity": {2, func(d *mexc_proto_types.PublicLimitDepthsV3Api) { d.Bids[1].Quantity = "0,4" }},
+		"a version":             {1, func(d *mexc_proto_types.PublicLimitDepthsV3Api) { d.Version = "v1" }},
 	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			ex := newSpotWebsocketTestExchange(t)
-			body := &mexc_proto_types.PublicLimitDepthsV3Api{
-				Asks:    []*mexc_proto_types.PublicLimitDepthV3ApiItem{{Price: "93180.18", Quantity: "0.21976424"}},
-				Bids:    []*mexc_proto_types.PublicLimitDepthV3ApiItem{{Price: "93179.98", Quantity: "2.82651000"}},
-				Version: "36913293511",
-			}
-			malform(body)
-			raw := wsPushFrame(t, "spot@"+channelLimitDepthV3+"@BTCUSDT@5", sendTime, body)
-			assert.ErrorIs(t, ex.WebsocketHandleData(t.Context(), nil, raw), strconv.ErrSyntax, "WebsocketHandleData should refuse a figure that is not a number")
-			_, err := orderbook.Get(ex.Name, spotTradablePair, asset.Spot)
-			assert.ErrorIs(t, err, orderbook.ErrOrderbookNotFound, "no book should be stored with a made-up figure")
-			assert.Empty(t, drainData(t, ex), "no book should be relayed")
-		})
+		for depth := tc.minDepth; depth <= 2; depth++ {
+			t.Run(name+" that is not a number is refused in a book of depth "+strconv.Itoa(depth), func(t *testing.T) {
+				t.Parallel()
+				ex := newSpotWebsocketTestExchange(t)
+				body := newDepth(depth, depth, "36913293511")
+				tc.malform(body)
+				raw := wsPushFrame(t, "spot@"+channelLimitDepthV3+"@BTCUSDT@5", sendTime, body)
+				assert.ErrorIs(t, ex.WebsocketHandleData(t.Context(), nil, raw), strconv.ErrSyntax, "WebsocketHandleData should refuse a figure that is not a number")
+				_, err := orderbook.Get(ex.Name, spotTradablePair, asset.Spot)
+				assert.ErrorIs(t, err, orderbook.ErrOrderbookNotFound, "no book should be stored with a made-up figure")
+				assert.Empty(t, drainData(t, ex), "no book should be relayed")
+			})
+		}
 	}
 
 	// The configured verification applies to the push as it does to the REST snapshot
@@ -617,26 +625,29 @@ func TestWebsocketHandleMiniTicker(t *testing.T) {
 func TestWebsocketHandleMiniTickers(t *testing.T) {
 	t.Parallel()
 	// The push covers every symbol whose price moved, and one the exchange doesn't hold must not fail the frame
-	t.Run("an untracked symbol is skipped", func(t *testing.T) {
-		t.Parallel()
-		ex := newSpotWebsocketTestExchange(t)
-		raw := wsPushFrameForSymbol(t, "", "spot@"+channelMiniTickersV3+"@"+miniTickerTimezone, 1736412093000,
-			&mexc_proto_types.PublicMiniTickersV3Api{Items: []*mexc_proto_types.PublicMiniTickerV3Api{
-				{Symbol: "NOTTRACKEDUSDT", Price: "1", High: "1", Low: "1", Volume: "1", Quantity: "1"},
-				{Symbol: wsTestSymbol, Price: "93391.5", High: "94001", Low: "92001", Volume: "0", Quantity: "0"},
-			}})
-		require.NoError(t, ex.WebsocketHandleData(t.Context(), nil, raw), "WebsocketHandleData must not error on an untracked symbol")
-		exp := &ticker.Price{
-			Last:         93391.5,
-			High:         94001,
-			Low:          92001,
-			Pair:         spotTradablePair,
-			ExchangeName: ex.Name,
-			AssetType:    asset.Spot,
-			LastUpdated:  time.UnixMilli(1736412093000),
-		}
-		assert.Equal(t, []any{exp}, drainData(t, ex), "only the tracked symbol should be relayed, with its explicit zero volumes")
-	})
+	for name, tickers := range map[string]int{"an untracked symbol before a tracked one": 2, "untracked symbols either side of a tracked one": 3} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ex := newSpotWebsocketTestExchange(t)
+			raw := wsPushFrameForSymbol(t, "", "spot@"+channelMiniTickersV3+"@"+miniTickerTimezone, 1736412093000,
+				&mexc_proto_types.PublicMiniTickersV3Api{Items: []*mexc_proto_types.PublicMiniTickerV3Api{
+					{Symbol: "NOTTRACKEDUSDT", Price: "1", High: "1", Low: "1", Volume: "1", Quantity: "1"},
+					{Symbol: wsTestSymbol, Price: "93391.5", High: "94001", Low: "92001", Volume: "0", Quantity: "0"},
+					{Symbol: "UNTRACKEDUSDT", Price: "1", High: "1", Low: "1", Volume: "1", Quantity: "1"},
+				}[:tickers]})
+			require.NoError(t, ex.WebsocketHandleData(t.Context(), nil, raw), "WebsocketHandleData must not error on an untracked symbol")
+			exp := &ticker.Price{
+				Last:         93391.5,
+				High:         94001,
+				Low:          92001,
+				Pair:         spotTradablePair,
+				ExchangeName: ex.Name,
+				AssetType:    asset.Spot,
+				LastUpdated:  time.UnixMilli(1736412093000),
+			}
+			assert.Equal(t, []any{exp}, drainData(t, ex), "only the tracked symbol should be relayed, with its explicit zero volumes")
+		})
+	}
 
 	// The engine's sync manager refuses a ticker for a pair it does not track
 	t.Run("only enabled pairs are published", func(t *testing.T) {

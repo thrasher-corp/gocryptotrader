@@ -1107,8 +1107,18 @@ func TestUpdateOrderFromDetail(t *testing.T) {
 				stored := &Detail{OrderID: "1", Amount: 5, ExecutedAmount: 2, RemainingAmount: 3, Status: PartiallyFilled}
 				require.NoError(t, stored.UpdateOrderFromDetail(&tc.incoming), "UpdateOrderFromDetail must not error")
 				assert.Equal(t, tc.exp, stored.RemainingAmount, "the remainder should follow the update")
+				assert.NotZero(t, stored.LastUpdated, "an update that changes the order should set its time")
+				stored.LastUpdated = time.Time{}
+				require.NoError(t, stored.UpdateOrderFromDetail(&tc.incoming), "UpdateOrderFromDetail must not error")
+				assert.Zero(t, stored.LastUpdated, "an update that changes nothing should leave the order's time alone")
 			})
 		}
+		t.Run("filled at once", func(t *testing.T) {
+			t.Parallel()
+			stored := &Detail{OrderID: "1", Amount: 5, RemainingAmount: 5, Status: New}
+			require.NoError(t, stored.UpdateOrderFromDetail(&Detail{Amount: 5, ExecutedAmount: 5, Status: Filled}), "UpdateOrderFromDetail must not error")
+			assert.Zero(t, stored.RemainingAmount, "an order that fills at once should have nothing left to fill")
+		})
 		t.Run("no status reported for a filled order", func(t *testing.T) {
 			t.Parallel()
 			stored := &Detail{OrderID: "1", Amount: 5, RemainingAmount: 3, Status: Filled}
@@ -1117,11 +1127,37 @@ func TestUpdateOrderFromDetail(t *testing.T) {
 		})
 	})
 
+	t.Run("each field from its own", func(t *testing.T) {
+		t.Parallel()
+		// No two copied fields of a type hold the same value, so one read in place of another shows
+		incoming := &Detail{
+			TimeInForce: PostOnly, HiddenOrder: true, Leverage: 1, Price: 2, Amount: 3, ContractAmount: 4, LimitPriceUpper: 5, LimitPriceLower: 6,
+			TriggerPrice: 7, QuoteAmount: 8, ExecutedAmount: 9, RemainingAmount: 10, AverageExecutedPrice: 11, Cost: 12, Fee: 13, FeeAsset: currency.USDT,
+			Exchange: "exchange", InternalOrderID: uuid.NewV4(), OrderID: "order", ClientOrderID: "client order", AccountID: "account", ClientID: "client",
+			Type: Limit, Side: Sell, Status: PartiallyFilled, AssetType: asset.Futures, CloseTime: time.Unix(14, 0), LastUpdated: time.Unix(15, 0),
+			Pair: currency.NewBTCUSDT(),
+		}
+		stored := new(Detail)
+		require.NoError(t, stored.UpdateOrderFromDetail(incoming), "UpdateOrderFromDetail must not error")
+		assert.Equal(t, incoming, stored, "each field should take the incoming one")
+		require.NoError(t, stored.UpdateOrderFromDetail(&Detail{HiddenOrder: true}), "UpdateOrderFromDetail must not error")
+		assert.Equal(t, incoming, stored, "a field the update leaves out should stay as it is")
+	})
+
 	t.Run("a trade's side and type", func(t *testing.T) {
 		t.Parallel()
 		stored := &Detail{OrderID: "1", Trades: []TradeHistory{{TID: "1", Side: Buy, Type: Limit}}}
 		require.NoError(t, stored.UpdateOrderFromDetail(&Detail{Trades: []TradeHistory{{TID: "1", Side: Sell, Type: Market}}}), "UpdateOrderFromDetail must not error")
 		assert.Equal(t, []TradeHistory{{TID: "1", Side: Sell, Type: Market}}, stored.Trades, "a trade's side and type should take the incoming ones")
+	})
+
+	t.Run("each trade from the one with its ID", func(t *testing.T) {
+		t.Parallel()
+		first := TradeHistory{TID: "1", Price: 1, Amount: 2, Fee: 3, Side: Sell, Type: Market, Description: "first", Timestamp: time.Unix(4, 0), IsMaker: true}
+		second := TradeHistory{TID: "2", Price: 5, Amount: 6, Fee: 7, Side: Buy, Type: Limit, Description: "second", Timestamp: time.Unix(8, 0)}
+		stored := &Detail{OrderID: "1", Trades: []TradeHistory{{TID: "1", Side: Buy, Type: Limit}, {TID: "2", Side: Sell, Type: Market, IsMaker: true}}}
+		require.NoError(t, stored.UpdateOrderFromDetail(&Detail{Trades: []TradeHistory{second, first}}), "UpdateOrderFromDetail must not error")
+		assert.Equal(t, []TradeHistory{first, second}, stored.Trades, "each trade should take the fields of the incoming one with its ID")
 	})
 }
 

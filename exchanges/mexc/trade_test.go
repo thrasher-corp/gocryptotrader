@@ -19,6 +19,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
+	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	"github.com/thrasher-corp/gocryptotrader/exchange/order/limits"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
@@ -185,70 +186,123 @@ func tradePreciseNumber(t *testing.T, s string) types.PreciseNumber {
 	return n
 }
 
-func TestNewTestOrder(t *testing.T) {
-	t.Parallel()
-	t.Run("nil request is refused", func(t *testing.T) {
-		t.Parallel()
-		_, err := e.NewTestOrder(t.Context(), nil)
-		assert.ErrorIs(t, err, common.ErrNilPointer, "NewTestOrder should refuse a nil request")
-	})
-
-	t.Run("request fields", func(t *testing.T) {
-		t.Parallel()
-		for _, tc := range []struct {
-			name string
-			req  *NewOrderRequest
-			want url.Values
-		}{
-			{
-				name: "every field a limit order takes",
-				req:  &NewOrderRequest{Symbol: currency.NewBTCUSDT(), NewClientOrderID: "123123", Side: "BUY", OrderType: "limit", Quantity: 1, Price: 25000, SelfTradePreventionMode: "CANCEL_MAKER"},
-				want: url.Values{"symbol": {"BTCUSDT"}, "newClientOrderId": {"123123"}, "side": {"BUY"}, "type": {"LIMIT"}, "quantity": {"1"}, "price": {"25000"}, "stpMode": {"CANCEL_MAKER"}},
-			},
-			{
-				name: "the required fields",
-				req:  &NewOrderRequest{Symbol: currency.NewBTCUSDT(), Side: "BUY", OrderType: "limit", Quantity: 1, Price: 25000},
-				want: url.Values{"symbol": {"BTCUSDT"}, "side": {"BUY"}, "type": {"LIMIT"}, "quantity": {"1"}, "price": {"25000"}},
-			},
-			{
-				name: "a market order by quote quantity",
-				req:  &NewOrderRequest{Symbol: currency.NewBTCUSDT(), Side: "BUY", OrderType: "market", QuoteOrderQuantity: 50},
-				want: url.Values{"symbol": {"BTCUSDT"}, "side": {"BUY"}, "type": {"MARKET"}, "quoteOrderQty": {"50"}},
-			},
-			{
-				name: "a market sell by base quantity",
-				req:  &NewOrderRequest{Symbol: currency.NewBTCUSDT(), Side: "SELL", OrderType: "market", Quantity: 0.5},
-				want: url.Values{"symbol": {"BTCUSDT"}, "side": {"SELL"}, "type": {"MARKET"}, "quantity": {"0.5"}},
-			},
-			{
-				name: "a market sell with a self-trade prevention mode",
-				req:  &NewOrderRequest{Symbol: currency.NewBTCUSDT(), Side: "SELL", OrderType: "market", Quantity: 0.5, SelfTradePreventionMode: "CANCEL_BOTH"},
-				want: url.Values{"symbol": {"BTCUSDT"}, "side": {"SELL"}, "type": {"MARKET"}, "quantity": {"0.5"}, "stpMode": {"CANCEL_BOTH"}},
-			},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				t.Parallel()
-				sent := *tc.req
-				testSentRequest(t, `{}`, func(ex *Exchange) error {
-					result, err := ex.NewTestOrder(t.Context(), tc.req)
-					assert.Equal(t, &OrderDetail{}, result, "NewTestOrder should return the venue's empty reply")
-					return err
-				}, http.MethodPost, "/api/v3/order/test", tc.want)
-				assert.Equal(t, sent, *tc.req, "NewTestOrder should leave the request as it was")
-			})
-		}
-	})
-
-	testOrder := spotRoute{
-		method: http.MethodPost,
-		path:   "order/test",
-		params: url.Values{"symbol": {"BTCUSDT"}, "newClientOrderId": {"123123"}, "side": {"SELL"}, "type": {"LIMIT"}, "quantity": {"1"}, "price": {"123456.78"}},
-		reply:  `{}`,
+// testSpotOrderRequests keeps the field and validation checks of the two spot order endpoints the same. call sends an
+// order to path, and exp is what reply decodes to
+func testSpotOrderRequests(t *testing.T, call func(*Exchange, context.Context, *NewOrderRequest) (*OrderDetail, error), path, reply string, exp *OrderDetail) {
+	t.Helper()
+	// The venue takes one of quantity or quoteOrderQty for a MARKET order and has no price for it
+	for _, tc := range []struct {
+		name string
+		req  *NewOrderRequest
+		want url.Values
+	}{
+		{
+			name: "a limit order cancelling the maker of a self-trade",
+			req:  &NewOrderRequest{Symbol: currency.NewBTCUSDT(), NewClientOrderID: "123123", Side: "BUY", OrderType: "limit", Quantity: 1, Price: 25000, SelfTradePreventionMode: "CANCEL_MAKER"},
+			want: url.Values{"symbol": {"BTCUSDT"}, "newClientOrderId": {"123123"}, "side": {"BUY"}, "type": {"LIMIT"}, "quantity": {"1"}, "price": {"25000"}, "stpMode": {"CANCEL_MAKER"}},
+		},
+		{
+			name: "a limit order cancelling the taker of a self-trade",
+			req:  &NewOrderRequest{Symbol: currency.NewBTCUSDT(), NewClientOrderID: "123123", Side: "BUY", OrderType: "limit", Quantity: 1, Price: 25000, SelfTradePreventionMode: "CANCEL_TAKER"},
+			want: url.Values{"symbol": {"BTCUSDT"}, "newClientOrderId": {"123123"}, "side": {"BUY"}, "type": {"LIMIT"}, "quantity": {"1"}, "price": {"25000"}, "stpMode": {"CANCEL_TAKER"}},
+		},
+		{
+			name: "a limit order cancelling both sides of a self-trade",
+			req:  &NewOrderRequest{Symbol: currency.NewBTCUSDT(), NewClientOrderID: "123123", Side: "BUY", OrderType: "limit", Quantity: 1, Price: 25000, SelfTradePreventionMode: "CANCEL_BOTH"},
+			want: url.Values{"symbol": {"BTCUSDT"}, "newClientOrderId": {"123123"}, "side": {"BUY"}, "type": {"LIMIT"}, "quantity": {"1"}, "price": {"25000"}, "stpMode": {"CANCEL_BOTH"}},
+		},
+		{
+			name: "a limit order with a quote quantity",
+			req:  &NewOrderRequest{Symbol: currency.NewBTCUSDT(), Side: "BUY", OrderType: "limit", Quantity: 1, QuoteOrderQuantity: 50, Price: 25000},
+			want: url.Values{"symbol": {"BTCUSDT"}, "side": {"BUY"}, "type": {"LIMIT"}, "quantity": {"1"}, "quoteOrderQty": {"50"}, "price": {"25000"}},
+		},
+		{
+			name: "a limit order with a client order ID alone",
+			req:  &NewOrderRequest{Symbol: currency.NewBTCUSDT(), NewClientOrderID: "123123", Side: "BUY", OrderType: "limit", Quantity: 1, Price: 25000},
+			want: url.Values{"symbol": {"BTCUSDT"}, "newClientOrderId": {"123123"}, "side": {"BUY"}, "type": {"LIMIT"}, "quantity": {"1"}, "price": {"25000"}},
+		},
+		{
+			name: "the required fields",
+			req:  &NewOrderRequest{Symbol: currency.NewBTCUSDT(), Side: "BUY", OrderType: "limit", Quantity: 1, Price: 25000},
+			want: url.Values{"symbol": {"BTCUSDT"}, "side": {"BUY"}, "type": {"LIMIT"}, "quantity": {"1"}, "price": {"25000"}},
+		},
+		{
+			name: "the required fields with the type in capitals",
+			req:  &NewOrderRequest{Symbol: currency.NewBTCUSDT(), Side: "BUY", OrderType: "LIMIT", Quantity: 1, Price: 25000},
+			want: url.Values{"symbol": {"BTCUSDT"}, "side": {"BUY"}, "type": {"LIMIT"}, "quantity": {"1"}, "price": {"25000"}},
+		},
+		{
+			name: "a market order by quote quantity",
+			req:  &NewOrderRequest{Symbol: currency.NewBTCUSDT(), Side: "BUY", OrderType: "market", QuoteOrderQuantity: 50},
+			want: url.Values{"symbol": {"BTCUSDT"}, "side": {"BUY"}, "type": {"MARKET"}, "quoteOrderQty": {"50"}},
+		},
+		{
+			name: "a market order by quote quantity with the optional fields",
+			req:  &NewOrderRequest{Symbol: currency.NewBTCUSDT(), NewClientOrderID: "123123", Side: "BUY", OrderType: "market", QuoteOrderQuantity: 50, SelfTradePreventionMode: "CANCEL_MAKER"},
+			want: url.Values{"symbol": {"BTCUSDT"}, "newClientOrderId": {"123123"}, "side": {"BUY"}, "type": {"MARKET"}, "quoteOrderQty": {"50"}, "stpMode": {"CANCEL_MAKER"}},
+		},
+		{
+			name: "a market order by a quote quantity below one",
+			req:  &NewOrderRequest{Symbol: currency.NewBTCUSDT(), Side: "BUY", OrderType: "market", QuoteOrderQuantity: 0.5},
+			want: url.Values{"symbol": {"BTCUSDT"}, "side": {"BUY"}, "type": {"MARKET"}, "quoteOrderQty": {"0.5"}},
+		},
+		{
+			name: "a market order by quote quantity with a price",
+			req:  &NewOrderRequest{Symbol: currency.NewBTCUSDT(), Side: "BUY", OrderType: "MARKET", QuoteOrderQuantity: 50, Price: 25000},
+			want: url.Values{"symbol": {"BTCUSDT"}, "side": {"BUY"}, "type": {"MARKET"}, "quoteOrderQty": {"50"}},
+		},
+		{
+			name: "a market order with both quantities",
+			req:  &NewOrderRequest{Symbol: currency.NewBTCUSDT(), Side: "BUY", OrderType: "MARKET", Quantity: 1, QuoteOrderQuantity: 50},
+			want: url.Values{"symbol": {"BTCUSDT"}, "side": {"BUY"}, "type": {"MARKET"}, "quoteOrderQty": {"50"}},
+		},
+		{
+			name: "a market order in lower case with both quantities and a price",
+			req:  &NewOrderRequest{Symbol: currency.NewBTCUSDT(), Side: "BUY", OrderType: "market", Quantity: 1, QuoteOrderQuantity: 50, Price: 25000},
+			want: url.Values{"symbol": {"BTCUSDT"}, "side": {"BUY"}, "type": {"MARKET"}, "quoteOrderQty": {"50"}},
+		},
+		{
+			name: "a market order by base quantity with a price",
+			req:  &NewOrderRequest{Symbol: currency.NewBTCUSDT(), Side: "BUY", OrderType: "MARKET", Quantity: 1, Price: 25000},
+			want: url.Values{"symbol": {"BTCUSDT"}, "side": {"BUY"}, "type": {"MARKET"}, "quantity": {"1"}},
+		},
+		{
+			name: "a market sell by base quantity",
+			req:  &NewOrderRequest{Symbol: currency.NewBTCUSDT(), Side: "SELL", OrderType: "market", Quantity: 0.5},
+			want: url.Values{"symbol": {"BTCUSDT"}, "side": {"SELL"}, "type": {"MARKET"}, "quantity": {"0.5"}},
+		},
+		{
+			name: "a market sell cancelling the taker of a self-trade",
+			req:  &NewOrderRequest{Symbol: currency.NewBTCUSDT(), Side: "SELL", OrderType: "market", Quantity: 0.5, SelfTradePreventionMode: "CANCEL_TAKER"},
+			want: url.Values{"symbol": {"BTCUSDT"}, "side": {"SELL"}, "type": {"MARKET"}, "quantity": {"0.5"}, "stpMode": {"CANCEL_TAKER"}},
+		},
+		{
+			name: "a market sell cancelling both sides of a self-trade",
+			req:  &NewOrderRequest{Symbol: currency.NewBTCUSDT(), Side: "SELL", OrderType: "market", Quantity: 0.5, SelfTradePreventionMode: "CANCEL_BOTH"},
+			want: url.Values{"symbol": {"BTCUSDT"}, "side": {"SELL"}, "type": {"MARKET"}, "quantity": {"0.5"}, "stpMode": {"CANCEL_BOTH"}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			sent := *tc.req
+			testSentRequest(t, reply, func(ex *Exchange) error {
+				result, err := call(ex, t.Context(), tc.req)
+				assert.Equal(t, exp, result, "the venue's reply should be decoded")
+				return err
+			}, http.MethodPost, path, tc.want)
+			assert.Equal(t, sent, *tc.req, "the request should be left as it was")
+		})
 	}
-	testOrderRequest := func() *NewOrderRequest {
-		return &NewOrderRequest{Symbol: spotTradablePair, NewClientOrderID: "123123", Side: "SELL", OrderType: typeLimit, Quantity: 1, Price: 123456.78}
+	for name, creds := range map[string]*accounts.Credentials{"with": venueCredentials, "without": nil} {
+		t.Run("a nil request "+name+" credentials is refused", func(t *testing.T) {
+			t.Parallel()
+			ex := newUnsentTestExchange(t)
+			ex.SetCredentials(creds)
+			ex.SkipAuthCheck, ex.API.AuthenticatedSupport = false, true
+			_, err := call(ex, t.Context(), nil)
+			assert.ErrorIs(t, err, common.ErrNilPointer, "a nil request should be refused as one, credentials or not")
+		})
 	}
-
 	for _, tc := range []struct {
 		name string
 		req  *NewOrderRequest
@@ -259,13 +313,35 @@ func TestNewTestOrder(t *testing.T) {
 		{"no order type", &NewOrderRequest{Symbol: spotTradablePair, NewClientOrderID: "123123", Side: "SELL", Quantity: 1, Price: 123456.78}, order.ErrTypeIsInvalid},
 		{"a limit order without a quantity", &NewOrderRequest{Symbol: spotTradablePair, NewClientOrderID: "123123", Side: "SELL", OrderType: typeLimit, Price: 123456.78}, limits.ErrAmountBelowMin},
 		{"a limit order without a price", &NewOrderRequest{Symbol: spotTradablePair, NewClientOrderID: "123123", Side: "SELL", OrderType: typeLimit, Quantity: 1}, limits.ErrPriceBelowMin},
+		{"a limit order with a negative quantity", &NewOrderRequest{Symbol: spotTradablePair, NewClientOrderID: "123123", Side: "SELL", OrderType: typeLimit, Quantity: -1, Price: 123456.78}, limits.ErrAmountBelowMin},
+		{"a limit order with a negative price", &NewOrderRequest{Symbol: spotTradablePair, NewClientOrderID: "123123", Side: "SELL", OrderType: typeLimit, Quantity: 1, Price: -123456.78}, limits.ErrPriceBelowMin},
 		{"a market order without an amount", &NewOrderRequest{Symbol: spotTradablePair, NewClientOrderID: "123123", Side: "SELL", OrderType: typeMarket, Price: 123456.78}, limits.ErrAmountBelowMin},
+		{"a market order with negative amounts", &NewOrderRequest{Symbol: spotTradablePair, NewClientOrderID: "123123", Side: "SELL", OrderType: typeMarket, Quantity: -1, QuoteOrderQuantity: -1}, limits.ErrAmountBelowMin},
+		// IMMEDIATE_OR_CANCEL and FILL_OR_KILL are limit order types on MEXC, so both require a price
+		{"an IOC order without a price", &NewOrderRequest{Symbol: spotTradablePair, NewClientOrderID: "123123", Side: "SELL", OrderType: typeImmediateOrCancel, Quantity: 1}, limits.ErrPriceBelowMin},
+		{"an FOK order without a price", &NewOrderRequest{Symbol: spotTradablePair, NewClientOrderID: "123123", Side: "SELL", OrderType: typeFillOrKill, Quantity: 1}, limits.ErrPriceBelowMin},
+		{"an FOK order without a quantity", &NewOrderRequest{Symbol: spotTradablePair, NewClientOrderID: "123123", Side: "SELL", OrderType: typeFillOrKill, Price: 123456.78}, limits.ErrAmountBelowMin},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run(tc.name+" is refused", func(t *testing.T) {
 			t.Parallel()
-			_, err := newUnsentTestExchange(t).NewTestOrder(t.Context(), tc.req)
-			assert.ErrorIsf(t, err, tc.err, "NewTestOrder should refuse %s before sending it", tc.name)
+			_, err := call(newUnsentTestExchange(t), t.Context(), tc.req)
+			assert.ErrorIsf(t, err, tc.err, "%s should be refused before it is sent", tc.name)
 		})
+	}
+}
+
+func TestNewTestOrder(t *testing.T) {
+	t.Parallel()
+	testSpotOrderRequests(t, (*Exchange).NewTestOrder, "/api/v3/order/test", `{}`, &OrderDetail{})
+
+	testOrder := spotRoute{
+		method: http.MethodPost,
+		path:   "order/test",
+		params: url.Values{"symbol": {"BTCUSDT"}, "newClientOrderId": {"123123"}, "side": {"SELL"}, "type": {"LIMIT"}, "quantity": {"1"}, "price": {"123456.78"}},
+		reply:  `{}`,
+	}
+	testOrderRequest := func() *NewOrderRequest {
+		return &NewOrderRequest{Symbol: spotTradablePair, NewClientOrderID: "123123", Side: "SELL", OrderType: typeLimit, Quantity: 1, Price: 123456.78}
 	}
 
 	handler, requests := countRequests(spotHandler(t, testOrder))
@@ -281,93 +357,7 @@ func TestNewTestOrder(t *testing.T) {
 
 func TestNewOrder(t *testing.T) {
 	t.Parallel()
-	t.Run("nil request is refused", func(t *testing.T) {
-		t.Parallel()
-		_, err := e.NewOrder(t.Context(), nil)
-		assert.ErrorIs(t, err, common.ErrNilPointer, "NewOrder should refuse a nil request")
-	})
-
-	t.Run("request fields", func(t *testing.T) {
-		t.Parallel()
-		for _, tc := range []struct {
-			name string
-			req  *NewOrderRequest
-			want url.Values
-		}{
-			{
-				name: "every field a limit order takes",
-				req:  &NewOrderRequest{Symbol: currency.NewBTCUSDT(), NewClientOrderID: "123123", Side: "BUY", OrderType: "limit", Quantity: 1, Price: 25000, SelfTradePreventionMode: "CANCEL_MAKER"},
-				want: url.Values{"symbol": {"BTCUSDT"}, "newClientOrderId": {"123123"}, "side": {"BUY"}, "type": {"LIMIT"}, "quantity": {"1"}, "price": {"25000"}, "stpMode": {"CANCEL_MAKER"}},
-			},
-			{
-				name: "the required fields",
-				req:  &NewOrderRequest{Symbol: currency.NewBTCUSDT(), Side: "BUY", OrderType: "limit", Quantity: 1, Price: 25000},
-				want: url.Values{"symbol": {"BTCUSDT"}, "side": {"BUY"}, "type": {"LIMIT"}, "quantity": {"1"}, "price": {"25000"}},
-			},
-			{
-				name: "a market order by quote quantity",
-				req:  &NewOrderRequest{Symbol: currency.NewBTCUSDT(), Side: "BUY", OrderType: "market", QuoteOrderQuantity: 50},
-				want: url.Values{"symbol": {"BTCUSDT"}, "side": {"BUY"}, "type": {"MARKET"}, "quoteOrderQty": {"50"}},
-			},
-			{
-				name: "a market sell by base quantity",
-				req:  &NewOrderRequest{Symbol: currency.NewBTCUSDT(), Side: "SELL", OrderType: "market", Quantity: 0.5},
-				want: url.Values{"symbol": {"BTCUSDT"}, "side": {"SELL"}, "type": {"MARKET"}, "quantity": {"0.5"}},
-			},
-			{
-				name: "a market sell with a self-trade prevention mode",
-				req:  &NewOrderRequest{Symbol: currency.NewBTCUSDT(), Side: "SELL", OrderType: "market", Quantity: 0.5, SelfTradePreventionMode: "CANCEL_TAKER"},
-				want: url.Values{"symbol": {"BTCUSDT"}, "side": {"SELL"}, "type": {"MARKET"}, "quantity": {"0.5"}, "stpMode": {"CANCEL_TAKER"}},
-			},
-			{
-				name: "a market order by a quote quantity below one",
-				req:  &NewOrderRequest{Symbol: currency.NewBTCUSDT(), Side: "BUY", OrderType: "market", QuoteOrderQuantity: 0.5},
-				want: url.Values{"symbol": {"BTCUSDT"}, "side": {"BUY"}, "type": {"MARKET"}, "quoteOrderQty": {"0.5"}},
-			},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				t.Parallel()
-				sent := *tc.req
-				testSentRequest(t, `{"symbol":"BTCUSDT","orderId":"1"}`, func(ex *Exchange) error {
-					result, err := ex.NewOrder(t.Context(), tc.req)
-					assert.Equal(t, &OrderDetail{Symbol: "BTCUSDT", OrderID: "1"}, result, "NewOrder should decode the venue's reply")
-					return err
-				}, http.MethodPost, "/api/v3/order", tc.want)
-				assert.Equal(t, sent, *tc.req, "NewOrder should leave the request as it was")
-			})
-		}
-	})
-
-	// The venue takes one of quantity or quoteOrderQty for a MARKET order and has no price for it
-	t.Run("market order parameters", func(t *testing.T) {
-		t.Parallel()
-		for _, tc := range []struct {
-			name                                string
-			orderType                           string
-			quantity, quoteOrderQuantity, price float64
-			expected                            url.Values
-		}{
-			{"market with both amounts", "MARKET", 1, 50, 0, url.Values{"quoteOrderQty": {"50"}}},
-			{"market with a price", "MARKET", 1, 0, 25000, url.Values{"quantity": {"1"}}},
-			{"market by quote", "MARKET", 0, 50, 25000, url.Values{"quoteOrderQty": {"50"}}},
-			{"limit", "LIMIT", 1, 0, 25000, url.Values{"quantity": {"1"}, "price": {"25000"}}},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				t.Parallel()
-				var got url.Values
-				e := newSignedTestExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					got = r.URL.Query()
-					_, _ = w.Write([]byte(`{"symbol":"BTCUSDT","orderId":"1"}`))
-				}))
-				result, err := e.NewOrder(t.Context(), &NewOrderRequest{Symbol: currency.NewBTCUSDT(), Side: "BUY", OrderType: tc.orderType, Quantity: tc.quantity, QuoteOrderQuantity: tc.quoteOrderQuantity, Price: tc.price})
-				require.NoError(t, err, "NewOrder must not error")
-				assert.Equal(t, &OrderDetail{Symbol: "BTCUSDT", OrderID: "1"}, result, "NewOrder should decode the venue's reply")
-				for _, field := range []string{"quantity", "quoteOrderQty", "price"} {
-					assert.Equalf(t, tc.expected.Get(field), got.Get(field), "%s should be sent only when the order type takes it", field)
-				}
-			})
-		}
-	})
+	testSpotOrderRequests(t, (*Exchange).NewOrder, "/api/v3/order", `{"symbol":"BTCUSDT","orderId":"1"}`, &OrderDetail{Symbol: "BTCUSDT", OrderID: "1"})
 
 	placement := spotRoute{
 		method: http.MethodPost,
@@ -409,29 +399,6 @@ func TestNewOrder(t *testing.T) {
 		tradeAssertLiveOrder(t, ex, result.OrderID, req, "NEW")
 	})
 
-	for _, tc := range []struct {
-		name string
-		req  *NewOrderRequest
-		err  error
-	}{
-		{"no symbol", &NewOrderRequest{NewClientOrderID: "123123", Side: "SELL", OrderType: typeLimit, Quantity: 1, Price: 123456.78}, currency.ErrSymbolStringEmpty},
-		{"no side", &NewOrderRequest{Symbol: spotTradablePair, NewClientOrderID: "123123", OrderType: typeLimit, Quantity: 1, Price: 123456.78}, order.ErrSideIsInvalid},
-		{"no order type", &NewOrderRequest{Symbol: spotTradablePair, NewClientOrderID: "123123", Side: "SELL", Quantity: 1, Price: 123456.78}, order.ErrTypeIsInvalid},
-		{"a limit order without a quantity", &NewOrderRequest{Symbol: spotTradablePair, NewClientOrderID: "123123", Side: "SELL", OrderType: typeLimit, Price: 123456.78}, limits.ErrAmountBelowMin},
-		{"a limit order without a price", &NewOrderRequest{Symbol: spotTradablePair, NewClientOrderID: "123123", Side: "SELL", OrderType: typeLimit, Quantity: 1}, limits.ErrPriceBelowMin},
-		{"a market order without an amount", &NewOrderRequest{Symbol: spotTradablePair, NewClientOrderID: "123123", Side: "SELL", OrderType: typeMarket, Price: 123456.78}, limits.ErrAmountBelowMin},
-		// IMMEDIATE_OR_CANCEL and FILL_OR_KILL are limit order types on MEXC, so both require a price
-		{"an IOC order without a price", &NewOrderRequest{Symbol: spotTradablePair, NewClientOrderID: "123123", Side: "SELL", OrderType: typeImmediateOrCancel, Quantity: 1}, limits.ErrPriceBelowMin},
-		{"an FOK order without a price", &NewOrderRequest{Symbol: spotTradablePair, NewClientOrderID: "123123", Side: "SELL", OrderType: typeFillOrKill, Quantity: 1}, limits.ErrPriceBelowMin},
-		{"an FOK order without a quantity", &NewOrderRequest{Symbol: spotTradablePair, NewClientOrderID: "123123", Side: "SELL", OrderType: typeFillOrKill, Price: 123456.78}, limits.ErrAmountBelowMin},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			_, err := newUnsentTestExchange(t).NewOrder(t.Context(), tc.req)
-			assert.ErrorIsf(t, err, tc.err, "NewOrder should refuse %s before sending it", tc.name)
-		})
-	}
-
 	ex := testExchangeFor(t, spotHandler(t, placement), liveUnavailable)
 	result, err := ex.NewOrder(t.Context(), placementRequest())
 	require.NoError(t, err, "NewOrder must not error")
@@ -440,51 +407,12 @@ func TestNewOrder(t *testing.T) {
 
 func TestSendSpotOrder(t *testing.T) {
 	t.Parallel()
-	t.Run("nil request is refused", func(t *testing.T) {
-		t.Parallel()
-		_, err := e.sendSpotOrder(t.Context(), nil, "order", newOrderEPL)
-		assert.ErrorIs(t, err, common.ErrNilPointer, "sendSpotOrder should refuse a nil request")
-	})
-	for _, tc := range []struct {
-		name, path, selfTradePreventionMode string
-		limit                               request.EndpointLimit
-		want                                url.Values
-	}{
-		{
-			name:  "order",
-			path:  "order",
-			limit: newOrderEPL,
-			want:  url.Values{"symbol": {"BTCUSDT"}, "newClientOrderId": {"123123"}, "side": {"BUY"}, "type": {"LIMIT"}, "quantity": {"1"}, "price": {"25000"}},
-		},
-		{
-			name:                    "order with a self-trade prevention mode",
-			path:                    "order",
-			selfTradePreventionMode: "CANCEL_BOTH",
-			limit:                   newOrderEPL,
-			want:                    url.Values{"symbol": {"BTCUSDT"}, "newClientOrderId": {"123123"}, "side": {"BUY"}, "type": {"LIMIT"}, "quantity": {"1"}, "price": {"25000"}, "stpMode": {"CANCEL_BOTH"}},
-		},
-		{
-			name:  "order/test",
-			path:  "order/test",
-			limit: testNewOrderEPL,
-			want:  url.Values{"symbol": {"BTCUSDT"}, "newClientOrderId": {"123123"}, "side": {"BUY"}, "type": {"LIMIT"}, "quantity": {"1"}, "price": {"25000"}},
-		},
-		{
-			name:                    "order/test with a self-trade prevention mode",
-			path:                    "order/test",
-			selfTradePreventionMode: "CANCEL_TAKER",
-			limit:                   testNewOrderEPL,
-			want:                    url.Values{"symbol": {"BTCUSDT"}, "newClientOrderId": {"123123"}, "side": {"BUY"}, "type": {"LIMIT"}, "quantity": {"1"}, "price": {"25000"}, "stpMode": {"CANCEL_TAKER"}},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+	for path, limit := range map[string]request.EndpointLimit{"order": newOrderEPL, "order/test": testNewOrderEPL} {
+		t.Run(path, func(t *testing.T) {
 			t.Parallel()
-			testSentRequest(t, `{"symbol":"BTCUSDT","orderId":"1"}`, func(ex *Exchange) error {
-				req := &NewOrderRequest{Symbol: currency.NewBTCUSDT(), NewClientOrderID: "123123", Side: "BUY", OrderType: "limit", Quantity: 1, Price: 25000, SelfTradePreventionMode: tc.selfTradePreventionMode}
-				result, err := ex.sendSpotOrder(t.Context(), req, tc.path, tc.limit)
-				assert.Equal(t, &OrderDetail{Symbol: "BTCUSDT", OrderID: "1"}, result, "sendSpotOrder should decode the venue's reply")
-				return err
-			}, http.MethodPost, "/api/v3/"+tc.path, tc.want)
+			testSpotOrderRequests(t, func(ex *Exchange, ctx context.Context, req *NewOrderRequest) (*OrderDetail, error) {
+				return ex.sendSpotOrder(ctx, req, path, limit)
+			}, "/api/v3/"+path, `{"symbol":"BTCUSDT","orderId":"1"}`, &OrderDetail{Symbol: "BTCUSDT", OrderID: "1"})
 		})
 	}
 }
@@ -878,10 +806,15 @@ func TestCreateBatchOrder(t *testing.T) {
 	for i := range batch {
 		batch[i] = BatchOrderCreationRequest{Symbol: currency.NewBTCUSDT(), Side: order.Buy.String(), OrderType: typeLimit, Quantity: 1, Price: 20000 + types.Number(i)}
 	}
-	symbolAt := func(i int, symbol currency.Pair) []BatchOrderCreationRequest {
+	orderAt := func(i int, o BatchOrderCreationRequest) []BatchOrderCreationRequest {
 		orders := slices.Clone(batch[:20])
-		orders[i].Symbol = symbol
+		orders[i] = o
 		return orders
+	}
+	symbolAt := func(i int, symbol currency.Pair) []BatchOrderCreationRequest {
+		o := batch[i]
+		o.Symbol = symbol
+		return orderAt(i, o)
 	}
 	for _, tc := range []struct {
 		name   string
@@ -938,11 +871,15 @@ func TestCreateBatchOrder(t *testing.T) {
 		{"no orders", nil, common.ErrEmptyParams},
 		{"an empty list", make([]BatchOrderCreationRequest, 0, 1), common.ErrEmptyParams},
 		{"an empty order", []BatchOrderCreationRequest{{}}, common.ErrEmptyParams},
+		{"a second order that is empty", orderAt(1, BatchOrderCreationRequest{}), common.ErrEmptyParams},
 		{"no symbol", []BatchOrderCreationRequest{{NewClientOrderID: "1234"}}, currency.ErrSymbolStringEmpty},
+		{"a second order without a symbol", symbolAt(1, currency.EMPTYPAIR), currency.ErrSymbolStringEmpty},
 		{"no side", []BatchOrderCreationRequest{{NewClientOrderID: "1234", Symbol: spotTradablePair}}, order.ErrSideIsInvalid},
+		{"a second order without a side", orderAt(1, BatchOrderCreationRequest{Symbol: currency.NewBTCUSDT(), OrderType: typeLimit, Quantity: 1, Price: 20000}), order.ErrSideIsInvalid},
 		{"no order type", []BatchOrderCreationRequest{{NewClientOrderID: "1234", Symbol: spotTradablePair, Side: order.Sell.String()}}, order.ErrUnsupportedOrderType},
 		{"a limit order without a quantity", []BatchOrderCreationRequest{{NewClientOrderID: "1234", Symbol: spotTradablePair, Side: order.Sell.String(), OrderType: typeLimit}}, limits.ErrAmountBelowMin},
 		{"a limit order without a price", []BatchOrderCreationRequest{{NewClientOrderID: "1234", Symbol: spotTradablePair, Side: order.Sell.String(), OrderType: typeLimit, Quantity: 123478.5}}, limits.ErrPriceBelowMin},
+		{"a second limit order without a price", orderAt(1, BatchOrderCreationRequest{Symbol: currency.NewBTCUSDT(), Side: order.Buy.String(), OrderType: typeLimit, Quantity: 1}), limits.ErrPriceBelowMin},
 		{"a market order without an amount", []BatchOrderCreationRequest{{NewClientOrderID: "1234", Symbol: spotTradablePair, Side: order.Sell.String(), OrderType: typeMarket}}, limits.ErrAmountBelowMin},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -963,6 +900,7 @@ func TestCancelTradeOrder(t *testing.T) {
 			want                                   url.Values
 		}{
 			{name: "by order ID", orderID: "4", want: url.Values{"symbol": {"BTCUSDT"}, "orderId": {"4"}}},
+			{name: "by order ID, with an ID for the cancel", orderID: "4", newClientOrder: "cancelMyOrder1", want: url.Values{"symbol": {"BTCUSDT"}, "orderId": {"4"}, "newClientOrderId": {"cancelMyOrder1"}}},
 			{name: "by client order ID", clientOrderID: "myOrder1", want: url.Values{"symbol": {"BTCUSDT"}, "origClientOrderId": {"myOrder1"}}},
 			{
 				name:    "every field",
@@ -1411,6 +1349,11 @@ func TestGetAccountTradeList(t *testing.T) {
 				name: "every field but the window",
 				req:  &AccountTradeListRequest{Symbol: currency.NewBTCUSDT(), OrderID: "1", Limit: 100},
 				want: url.Values{"symbol": {"BTCUSDT"}, "orderId": {"1"}, "limit": {"100"}},
+			},
+			{
+				name: "an order ID alone",
+				req:  &AccountTradeListRequest{Symbol: currency.NewBTCUSDT(), OrderID: "1"},
+				want: url.Values{"symbol": {"BTCUSDT"}, "orderId": {"1"}},
 			},
 			{
 				name: "a start without an end",

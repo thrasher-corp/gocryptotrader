@@ -405,13 +405,11 @@ func TestGetFuturesFeeDeductionDetails(t *testing.T) {
 	require.ErrorIs(t, err, currency.ErrSymbolStringEmpty, "GetFuturesFeeDeductionDetails must refuse a request without a symbol")
 	_, err = e.GetFuturesFeeDeductionDetails(t.Context(), &FuturesFeeDeductionDetailsRequest{Symbol: futuresTradablePair, DealIDs: make([]string, futuresFeeDeductionDealsLimit+1)})
 	require.ErrorIs(t, err, errTooManyOrders, "GetFuturesFeeDeductionDetails must refuse more than 20 deals")
-	_, err = e.GetFuturesFeeDeductionDetails(t.Context(), &FuturesFeeDeductionDetailsRequest{Symbol: futuresTradablePair, StartTime: start, EndTime: start.Add(futuresHistoryWindow + time.Hour)})
-	require.ErrorIs(t, err, errHistoryWindowTooWide, "GetFuturesFeeDeductionDetails must refuse a window wider than 90 days")
 	testPageSizeRefused(t, 100, func(ctx context.Context, ex *Exchange, size uint64) error {
 		_, err := ex.GetFuturesFeeDeductionDetails(ctx, &FuturesFeeDeductionDetailsRequest{Symbol: futuresTradablePair, PageSize: size})
 		return err
 	})
-	testTimeOutOfRangeRefused(t, func(ctx context.Context, ex *Exchange, start, end time.Time) error {
+	testFuturesWindowRefused(t, func(ctx context.Context, ex *Exchange, start, end time.Time) error {
 		_, err := ex.GetFuturesFeeDeductionDetails(ctx, &FuturesFeeDeductionDetailsRequest{Symbol: futuresTradablePair, StartTime: start, EndTime: end})
 		return err
 	})
@@ -552,19 +550,22 @@ func TestFuturesPositionsParams(t *testing.T) {
 		})
 	}
 
-	t.Run("a full page", func(t *testing.T) {
-		t.Parallel()
-		params, err := futuresPositionsParams(&FuturesPositionsRequest{PageSize: futuresDefaultPageSizeLimit})
-		require.NoError(t, err, "futuresPositionsParams must not error")
-		assert.Equal(t, "page_num=1&page_size=100", params.Encode(), "the page size should be sent")
-	})
-
-	t.Run("a page number above 2^63 sent exactly", func(t *testing.T) {
-		t.Parallel()
-		params, err := futuresPositionsParams(&FuturesPositionsRequest{PageNumber: math.MaxUint64})
-		require.NoError(t, err, "futuresPositionsParams must not error")
-		assert.Equal(t, "page_num=18446744073709551615", params.Encode(), "the page number should be sent exactly")
-	})
+	for name, tc := range map[string]struct {
+		req   *FuturesPositionsRequest
+		query string
+	}{
+		"a full page":                           {&FuturesPositionsRequest{PageSize: futuresDefaultPageSizeLimit}, "page_num=1&page_size=100"},
+		"a page number above 2^63 sent exactly": {&FuturesPositionsRequest{PageNumber: math.MaxUint64}, "page_num=18446744073709551615"},
+		"a position ID alone":                   {&FuturesPositionsRequest{PositionID: "1027177055"}, "page_num=1&position_id=1027177055"},
+		"a position type alone":                 {&FuturesPositionsRequest{PositionType: FuturesPositionTypeShort}, "page_num=1&position_type=2"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			params, err := futuresPositionsParams(tc.req)
+			require.NoError(t, err, "futuresPositionsParams must not error")
+			assert.Equal(t, tc.query, params.Encode(), "only what the request sets should be sent, beside the page")
+		})
+	}
 
 	params, err := futuresPositionsParams(&FuturesPositionsRequest{
 		Symbol:       futuresTradablePair,
@@ -583,7 +584,7 @@ func TestGetFuturesHistoricalPositions(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetFuturesHistoricalPositions(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetFuturesHistoricalPositions must refuse a nil request")
-	testTimeOutOfRangeRefused(t, func(ctx context.Context, ex *Exchange, start, end time.Time) error {
+	testFuturesWindowRefused(t, func(ctx context.Context, ex *Exchange, start, end time.Time) error {
 		_, err := ex.GetFuturesHistoricalPositions(ctx, &FuturesPositionsRequest{StartTime: start, EndTime: end})
 		return err
 	})
@@ -749,7 +750,7 @@ func TestGetFuturesFundingFees(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetFuturesFundingFees(t.Context(), &FuturesPositionsRequest{PositionType: 9})
 	require.ErrorIs(t, err, errInvalidPositionType, "GetFuturesFundingFees must refuse an unknown position type")
-	testTimeOutOfRangeRefused(t, func(ctx context.Context, ex *Exchange, start, end time.Time) error {
+	testFuturesWindowRefused(t, func(ctx context.Context, ex *Exchange, start, end time.Time) error {
 		_, err := ex.GetFuturesFundingFees(ctx, &FuturesPositionsRequest{StartTime: start, EndTime: end})
 		return err
 	})

@@ -2295,6 +2295,18 @@ func testTimeOutOfRangeRefused(t *testing.T, call func(ctx context.Context, ex *
 	}
 }
 
+// testFuturesWindowRefused checks that call, given a time testTimeOutOfRangeRefused tries or a window wider than 90 days,
+// is refused before it is sent
+func testFuturesWindowRefused(t *testing.T, call func(ctx context.Context, ex *Exchange, start, end time.Time) error) {
+	t.Helper()
+	testTimeOutOfRangeRefused(t, call)
+	t.Run("a window wider than 90 days is refused", func(t *testing.T) {
+		t.Parallel()
+		err := call(t.Context(), newUnsentTestExchange(t), requestFieldsStart, requestFieldsStart.Add(futuresHistoryWindow+time.Second))
+		assert.ErrorIs(t, err, errHistoryWindowTooWide, "the window should be refused before it is sent")
+	})
+}
+
 // testPageSizeRefused checks that call, given a page size over limit, is refused before it is sent
 func testPageSizeRefused(t *testing.T, limit uint64, call func(ctx context.Context, ex *Exchange, size uint64) error) {
 	t.Helper()
