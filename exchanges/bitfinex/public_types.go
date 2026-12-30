@@ -59,7 +59,8 @@ type FundingTickerResponse struct {
 	AskSize   float64 `tuple:"6"`
 	// DailyChange is how far the last rate has moved
 	DailyChange float64 `tuple:"7"`
-	// DailyChangeRelative is DailyChange relative to the rate it moved from; 0.01 is one percent
+	// DailyChangeRelative is DailyChange relative to the rate it moved from, which Bitfinex seems to take as at least
+	// 0.0001; 0.01 is one percent
 	DailyChangeRelative float64 `tuple:"8"`
 	LastRate            float64 `tuple:"9"`
 	Volume              float64 `tuple:"10"`

@@ -1,6 +1,7 @@
 package bitfinex
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"io"
@@ -429,11 +430,12 @@ func TestTransferBetweenWallets(t *testing.T) {
 		{name: "currencies in lower case", req: TransferBetweenWalletsRequest{To: WalletTypeMargin, Currency: currency.NewCode("ust"), CurrencyTo: currency.NewCode("ustf0")}, body: `"to":"margin","currency":"UST","currency_to":"USTF0","amount":"200"}`},
 		{name: "another account's email and no token", req: TransferBetweenWalletsRequest{To: WalletTypeExchange, Currency: currency.UST, DestinationEmail: "sub@example.com"}, body: `"to":"exchange","currency":"UST","amount":"200","email_dst":"sub@example.com"}`},
 		{name: "another account's user ID and no token", req: TransferBetweenWalletsRequest{To: WalletTypeExchange, Currency: currency.UST, DestinationUserID: 1234}, body: `"to":"exchange","currency":"UST","amount":"200","user_id_dst":1234}`},
+		{name: "every digit of an amount", req: TransferBetweenWalletsRequest{To: WalletTypeMargin, Currency: currency.UST, Amount: 1234567.1234567892}, body: `"to":"margin","currency":"UST","amount":"1234567.1234567892"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			ex, bodies := newRequestBodyExchange(t, "/v2/auth/w/transfer", `[1574173088379,"acc_tf",null,null,[1574173088379,"exchange","margin",null,"UST","USTF0",null,200],null,"SUCCESS","200.0 Tether USDt transferred from Exchange to Margin"]`)
-			tc.req.From, tc.req.Amount = WalletTypeExchange, 200
+			tc.req.From, tc.req.Amount = WalletTypeExchange, cmp.Or(tc.req.Amount, 200)
 			_, err := ex.TransferBetweenWallets(t.Context(), &tc.req)
 			require.NoError(t, err, "TransferBetweenWallets must not error")
 			assert.JSONEq(t, `{"from":"exchange",`+tc.body, requestBody(t, bodies), "TransferBetweenWallets should send the transfer given, its currencies in upper case")
@@ -583,8 +585,15 @@ func TestGetDepositAddressList(t *testing.T) {
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetDepositAddressList should return the request failure")
 }
 
-func TestGenerateInvoice(t *testing.T) { //nolint:tparallel // The subtests share e in order, and the local cases reuse the input the account case selects
+func TestGenerateInvoice(t *testing.T) {
 	t.Parallel()
+	t.Run("every digit of an amount", func(t *testing.T) {
+		t.Parallel()
+		_, err := newRequestCheckExchange(t, http.StatusOK, `["error",10001,"refused"]`, `POST /v2/auth/w/deposit/invoice {"wallet":"exchange","currency":"LNX","amount":"0.000012345678912345678"}`).
+			GenerateInvoice(t.Context(), 0.000012345678912345678)
+		var apiErr *APIError
+		assert.ErrorAs(t, err, &apiErr, "GenerateInvoice should send the amount exactly, and return the error Bitfinex reports")
+	})
 	// The cases share e in order, so each also checks that a call keeps nothing from the last
 	for _, amount := range []float64{0, -0.01} {
 		t.Run(strconv.FormatFloat(amount, 'f', -1, 64), func(t *testing.T) {
@@ -803,6 +812,13 @@ func TestRequestWithdrawal(t *testing.T) {
 			assert.JSONEq(t, `{"wallet":"funding","method":"ripple","amount":"25.5","address":"rAddress",`+sent+`}`, requestBody(t, bodies), "RequestWithdrawal should send each optional field whether or not it has another")
 		})
 	}
+	t.Run("every digit of an amount", func(t *testing.T) {
+		t.Parallel()
+		_, err := newRequestCheckExchange(t, http.StatusOK, `["error",10001,"refused"]`, `POST /v2/auth/w/withdraw {"wallet":"funding","method":"ripple","amount":"1234567.1234567892","address":"rAddress"}`).
+			RequestWithdrawal(t.Context(), &WithdrawalRequest{Wallet: WalletTypeFunding, Method: "ripple", Amount: 1234567.1234567892, Address: "rAddress"})
+		var apiErr *APIError
+		assert.ErrorAs(t, err, &apiErr, "RequestWithdrawal should send the amount exactly, and return the error Bitfinex reports")
+	})
 	_, err = newResponseServerExchange(t, `null`).RequestWithdrawal(t.Context(), testWithdrawalRequest())
 	assert.ErrorIs(t, err, common.ErrNoResponse, "RequestWithdrawal should error for a null response")
 	_, err = newUnavailableServerExchange(t).RequestWithdrawal(t.Context(), testWithdrawalRequest())
@@ -984,8 +1000,15 @@ func TestGetAlertList(t *testing.T) {
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetAlertList should return the request failure")
 }
 
-func TestSetAlert(t *testing.T) { //nolint:tparallel // The subtests share e in order, and the local cases reuse the input the account case selects
+func TestSetAlert(t *testing.T) {
 	t.Parallel()
+	t.Run("every digit of a price", func(t *testing.T) {
+		t.Parallel()
+		_, err := newRequestCheckExchange(t, http.StatusOK, `["error",10001,"refused"]`, `POST /v2/auth/w/alert/set {"type":"price","symbol":"tBTCUSD","price":"1234567.1234567892"}`).
+			SetAlert(t.Context(), &SetAlertRequest{Symbol: "tBTCUSD", Price: 1234567.1234567892})
+		var apiErr *APIError
+		assert.ErrorAs(t, err, &apiErr, "SetAlert should send the price exactly, and return the error Bitfinex reports")
+	})
 	_, err := e.SetAlert(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "SetAlert must reject a nil request")
 	// The cases share e in order, so each also checks that a call keeps nothing from the last
@@ -1059,6 +1082,12 @@ func TestDeleteAlert(t *testing.T) {
 		assert.Equal(t, &DeleteAlertResponse{Deleted: true}, result, "DeleteAlert should report the alert deleted")
 	})
 
+	t.Run("every digit of a price", func(t *testing.T) {
+		t.Parallel()
+		_, err := newRequestCheckExchange(t, http.StatusOK, `[true]`, "POST /v2/auth/w/alert/price:tBTCUSD:1234567.1234567892/del {}").
+			DeleteAlert(t.Context(), &DeleteAlertRequest{Symbol: "tBTCUSD", Price: 1234567.1234567892})
+		assert.NoError(t, err, "DeleteAlert should not error, naming the alert by its exact price")
+	})
 	_, err = newResponseServerExchange(t, `null`).DeleteAlert(t.Context(), req)
 	assert.ErrorIs(t, err, common.ErrNoResponse, "DeleteAlert should error for a null response")
 	_, err = newUnavailableServerExchange(t).DeleteAlert(t.Context(), req)
@@ -1112,6 +1141,7 @@ func TestGetBalanceAvailable(t *testing.T) {
 		{&BalanceAvailableRequest{Symbol: "tBTCF0:USTF0", Type: BalanceAvailableTypeDerivative}, `{"symbol":"tBTCF0:USTF0","type":"DERIV"}`},
 		{&BalanceAvailableRequest{Symbol: "tBTCF0:USTF0", Type: BalanceAvailableTypeDerivative, Leverage: 10}, `{"symbol":"tBTCF0:USTF0","type":"DERIV","lev":"10"}`},
 		{&BalanceAvailableRequest{Symbol: "fUSD", Type: BalanceAvailableTypeFunding}, `{"symbol":"fUSD","type":"FUNDING"}`},
+		{&BalanceAvailableRequest{Symbol: "tBTCF0:USTF0", Type: BalanceAvailableTypeDerivative, Rate: 1234567.1234567892, Leverage: 0.000012345678912345678}, `{"symbol":"tBTCF0:USTF0","rate":"1234567.1234567892","type":"DERIV","lev":"0.000012345678912345678"}`},
 	} {
 		t.Run(tc.body, func(t *testing.T) {
 			t.Parallel()

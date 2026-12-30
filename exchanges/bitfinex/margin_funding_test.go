@@ -311,6 +311,11 @@ func TestSubmitFundingOfferRequestBody(t *testing.T) {
 			req:  SubmitFundingOfferRequest{Type: FundingOfferTypeLimit, Symbol: "fUSD", Amount: 50.70511182, Rate: 0.00024799, Period: 2},
 			exp:  submitFundingOfferBody{Type: "LIMIT", Symbol: "fUSD", Amount: "50.70511182", Rate: "0.00024799", Period: 2},
 		},
+		{
+			name: "every digit of an amount and a rate",
+			req:  SubmitFundingOfferRequest{Type: FundingOfferTypeLimit, Symbol: "fUSD", Amount: 1234567.1234567892, Rate: 0.000012345678912345678, Period: 2},
+			exp:  submitFundingOfferBody{Type: "LIMIT", Symbol: "fUSD", Amount: "1234567.1234567892", Rate: "0.000012345678912345678", Period: 2},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -506,6 +511,8 @@ func TestFundingAutoRenew(t *testing.T) {
 		`{"status":0,"currency":"USD","amount":"100"}`:                             {Currency: currency.USD, Amount: 100},
 		`{"status":1,"currency":"USD","rate":"0.0002"}`:                            {Activate: true, Currency: currency.USD, Rate: 0.0002},
 		`{"status":1,"currency":"USD","period":30}`:                                {Activate: true, Currency: currency.USD, Period: 30},
+		`{"status":0,"currency":"USD","amount":"1234567.1234567892"}`:              {Currency: currency.USD, Amount: 1234567.1234567892},
+		`{"status":0,"currency":"USD","rate":"0.000012345678912345678"}`:           {Currency: currency.USD, Rate: 0.000012345678912345678},
 	} {
 		t.Run(body, func(t *testing.T) {
 			t.Parallel()

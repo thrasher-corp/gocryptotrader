@@ -833,6 +833,7 @@ func TestNewElementDecoder(t *testing.T) {
 	testElementDecoder(t, "type with its own method", `"usd"`, upperCode(""), upperCode("USD"))
 	testElementDecoder(t, "slice of tuples with its own method", `[1,2,3]`, tupleProbeLevels(nil), tupleProbeLevels{{Price: 1, Amount: 3}})
 	testElementDecoder(t, "float64", `-1.5e3`, 0, -1500.0)
+	testElementDecoder(t, "float64 a float32 cannot hold", `1234567.1234567892`, 0, 1234567.1234567892)
 	testElementDecoder(t, "quoted float64", `"0.25"`, 0, 0.25)
 	testElementDecoder(t, "empty float64", `""`, 7.5, 7.5)
 	testElementDecoder(t, "int64", `-9223372036854775808`, int64(0), math.MinInt64)

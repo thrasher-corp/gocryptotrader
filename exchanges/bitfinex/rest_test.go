@@ -337,6 +337,24 @@ func TestSendHTTPRequest(t *testing.T) {
 	testSender(t, "SendHTTPRequest", func(ctx context.Context, ex *Exchange, result any) error {
 		return ex.SendHTTPRequest(ctx, tickerEPL, http.MethodGet, "ticker/tBTCUSD", nil, result)
 	})
+	for name, tc := range map[string]struct{ loaded, authenticated bool }{
+		"on an exchange no config has loaded": {},
+		"with authenticated support off":      {loaded: true},
+		"with authenticated support on":       {loaded: true, authenticated: true},
+	} {
+		t.Run("without keys, "+name, func(t *testing.T) {
+			t.Parallel()
+			ex := newResponseServerExchange(t, `[1.5]`)
+			ex.SetCredentials(&accounts.Credentials{})
+			ex.SkipAuthCheck, ex.LoadedByConfig = false, tc.loaded
+			ex.API.AuthenticatedSupport, ex.API.AuthenticatedWebsocketSupport = tc.authenticated, tc.authenticated
+			var list []float64
+			require.NoError(t, ex.SendHTTPRequest(t.Context(), tickerEPL, http.MethodGet, "ticker/tBTCUSD", nil, &list), "SendHTTPRequest must not need keys")
+			assert.Equal(t, []float64{1.5}, list, "SendHTTPRequest should decode the response to a request without keys")
+			ex.API.Endpoints = ex.NewEndpoints()
+			assert.ErrorIs(t, ex.SendHTTPRequest(t.Context(), tickerEPL, http.MethodGet, "ticker/tBTCUSD", nil, &list), exchange.ErrEndpointPathNotFound, "SendHTTPRequest should error for its missing endpoint without keys too")
+		})
+	}
 }
 
 func TestSendAuthenticatedHTTPRequest(t *testing.T) {
@@ -471,7 +489,10 @@ func TestDecodeResponse(t *testing.T) {
 	t.Parallel()
 	var result []int64
 	assert.ErrorIs(t, decodeResponse(json.RawMessage(`[1]`), common.ErrNoResponse, &result), common.ErrNoResponse, "decodeResponse should return the request error without a reported one")
-	assert.ErrorIs(t, decodeResponse(nil, common.ErrNoResponse, nil), common.ErrNoResponse, "decodeResponse should return the request error without a result")
+	// Serial, so the calls after it also check that it leaves nothing behind
+	t.Run("a request error without a result", func(t *testing.T) {
+		assert.ErrorIs(t, decodeResponse(nil, common.ErrNoResponse, nil), common.ErrNoResponse, "decodeResponse should return the request error without a result")
+	})
 	var apiErr *APIError
 	assert.ErrorAs(t, decodeResponse(json.RawMessage(`["error",1,"x"]`), common.ErrNoResponse, &result), &apiErr, "decodeResponse should return the reported error over the request's")
 	err := decodeResponse(json.RawMessage(`["error",10100,"apikey: digest invalid"]`), fmt.Errorf("%w: status 500", request.ErrAuthRequestFailed), &result)

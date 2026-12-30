@@ -995,7 +995,11 @@ func TestExecuteRequest(t *testing.T) {
 			_, err = r.executeRequest(t.Context(), item, req, 1, false)
 			assert.ErrorContains(t, err, tc.unmarked, "an unmarked context's error should say what was wrong with the response, logged or not")
 			assert.NotErrorIs(t, err, errConfidentialResponse, "an unmarked context's error should not be a marked one's")
-			assert.Equal(t, errors.Is(tc.err, ErrBadStatus), errors.Is(err, ErrBadStatus), "an unmarked context's error should be ErrBadStatus only for a failing status")
+			if tc.status == http.StatusOK {
+				assert.NotErrorIs(t, err, ErrBadStatus, "an unmarked context's error should be ErrBadStatus only for a failing status")
+			} else {
+				assert.ErrorIs(t, err, ErrBadStatus, "an unmarked context's error should be ErrBadStatus for a failing status")
+			}
 		})
 	}
 }

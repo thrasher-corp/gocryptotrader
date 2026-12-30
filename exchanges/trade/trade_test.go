@@ -212,11 +212,12 @@ func TestAddTradesToBuffer(t *testing.T) {
 			Data{Timestamp: now, Exchange: "test!", AssetType: asset.Spot, Price: 1, Amount: 1},
 			Data{Timestamp: now, CurrencyPair: btcusd, AssetType: asset.Spot, Price: 1, Amount: 1},
 			Data{Exchange: "test!", CurrencyPair: btcusd, AssetType: asset.Spot, Price: 1, Amount: 1},
+			Data{Timestamp: now, Exchange: "test!", CurrencyPair: btcusd, AssetType: asset.Margin, Price: 1, Amount: 1},
 		)
 		assert.ErrorContains(t, err, "received invalid trade data", "AddTradesToBuffer should report the trades that lack a value")
 		saved := emptyBuffer()
-		require.Len(t, saved, 2, "AddTradesToBuffer must save the good trades alone, each checked by its own values")
-		assert.Equal(t, [2]asset.Item{asset.MarginFunding, asset.Spot}, [2]asset.Item{saved[0].AssetType, saved[1].AssetType}, "AddTradesToBuffer should save the good trades in order")
+		require.Len(t, saved, 3, "AddTradesToBuffer must save the good trades alone, each checked by its own values")
+		assert.Equal(t, [3]asset.Item{asset.MarginFunding, asset.Spot, asset.Margin}, [3]asset.Item{saved[0].AssetType, saved[1].AssetType, saved[2].AssetType}, "AddTradesToBuffer should save the good trades in order")
 	})
 }
 

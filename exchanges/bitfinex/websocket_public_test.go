@@ -3,7 +3,6 @@ package bitfinex
 import (
 	"bytes"
 	"context"
-	"errors"
 	"hash/crc32"
 	"math"
 	"slices"
@@ -429,6 +428,7 @@ func TestWebsocketHandleTicker(t *testing.T) {
 		Last: 0.00013466, High: 0.0002, Low: 0.000001, Bid: 0.0001712, BidSize: 17680416.90222361, Ask: 0.0001292255, AskSize: 73981.58877564,
 		BaseVolume: 96352522.29982284, Pair: testFundingUSD, ExchangeName: ex.Name, AssetType: asset.MarginFunding, LastUpdated: time.UnixMilli(1792128955839),
 		FlashReturnRate: 0.0003007013698630137, BidPeriod: 120, AskPeriod: 2, FlashReturnRateAmount: 220889680.31768298,
+		Open24Hour: 0.00019999999999999998, PercentChange24Hour: -32.67,
 	}, *got, "the stored funding ticker should hold its flash return rate and periods, its best bid rate above its best offer's")
 
 	// first is the ticker the first event recorded for the trading pair holds
@@ -454,6 +454,7 @@ func TestWebsocketHandleTicker(t *testing.T) {
 			Last: 0.00013466, High: 0.0002, Low: 0.000001, Bid: 0.0001712, BidSize: 17680416.90222361, Ask: 0.0001292255, AskSize: 73981.58877564,
 			BaseVolume: 96352522.29982284, Pair: testFundingUSD, ExchangeName: ex.Name, AssetType: asset.MarginFunding, LastUpdated: time.UnixMilli(1792128955839),
 			FlashReturnRate: 0.0003007013698630137, BidPeriod: 120, AskPeriod: 2, FlashReturnRateAmount: 220889680.31768298,
+			Open24Hour: 0.00019999999999999998, PercentChange24Hour: -32.67,
 		}, *got, "wsHandleTicker should store the funding currency's ticker as of the time Bitfinex sent it")
 		assert.Len(t, relayedPayloads(ex), 2, "wsHandleTicker should relay each ticker it stores")
 		// The cases share ex, so each also checks that a call keeps nothing from the other
@@ -1230,8 +1231,10 @@ func TestWebsocketProcessBook(t *testing.T) { //nolint:tparallel // Other tests 
 			t.Parallel()
 			ex, conn := newChannelTestExchange(t)
 			s := subscribeFixtureChannel(t, ex, conn, "book:tBTCUSD:R0")
+			var exp error
 			if shared {
 				ex.wsSharedChannels.set(map[string]*subscription.Subscription{s.QualifiedChannel: s})
+				exp = orderbook.ErrOrderbookInvalid
 			}
 			for _, a := range []asset.Item{asset.Spot, asset.Margin} {
 				loadTestBook(t, ex, a, false)
@@ -1242,7 +1245,7 @@ func TestWebsocketProcessBook(t *testing.T) { //nolint:tparallel // Other tests 
 			assert.ErrorIs(t, wsProcessBook[RawBookLevelResponse](t.Context(), ex, conn, s, wsFrameData(frame), frame), orderbook.ErrOrderbookInvalid, "wsProcessBook should report an update spot's book cannot take")
 			waitForRenewals(t, ex)
 			_, err := ex.Websocket.Orderbook.GetOrderbook(currency.NewBTCUSD(), asset.Margin)
-			assert.Equal(t, shared, errors.Is(err, orderbook.ErrOrderbookInvalid), "wsProcessBook should invalidate margin's book with spot's only while they share the channel, whose fresh snapshot both await")
+			assert.ErrorIs(t, err, exp, "wsProcessBook should invalidate margin's book with spot's only while they share the channel, whose fresh snapshot both await")
 			assert.Len(t, ex.Websocket.DataHandler.C, relayed, "wsProcessBook should not apply to margin's book an update spot's cannot take")
 		})
 	}

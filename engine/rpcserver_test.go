@@ -2950,6 +2950,7 @@ func TestGetManagedOrders(t *testing.T) {
 	assert.Equal(t, "USDT", got.GetFeeCurrency(), "the managed order should carry its fee currency from the stored order")
 	assert.Equal(t, []float64{99000, 98000}, []float64{got.GetTriggerPrice(), oo.GetOrders()[1].GetTriggerPrice()}, "each managed order should carry its own trigger price")
 
+	// Serial, as it adds a third order to those stored above
 	t.Run("an order without a trigger price", func(t *testing.T) {
 		untriggered := o
 		untriggered.OrderID, untriggered.TriggerPrice = "3", 0

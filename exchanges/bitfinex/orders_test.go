@@ -98,6 +98,7 @@ func assertBodyJSON(t *testing.T, exp string, body any) {
 var openOrderFilters = map[string]OpenOrdersRequest{
 	`{"id":[1,2]}`:                      {IDs: []uint64{1, 2}},
 	`{"gid":3}`:                         {GroupID: 3},
+	`{"gid":4294967297}`:                {GroupID: 4294967297},
 	`{"cid":4,"cid_date":"2023-03-16"}`: {ClientOrderID: 4, ClientOrderIDDate: testClientOrderIDDate},
 	`{"id":[1,2],"gid":3,"cid":4,"cid_date":"2023-03-16"}`: {IDs: []uint64{1, 2}, GroupID: 3, ClientOrderID: 4, ClientOrderIDDate: testClientOrderIDDate},
 }
@@ -1006,13 +1007,29 @@ func TestPlaceOrderRequestBody(t *testing.T) {
 			})
 		}
 	}
-	body, err := (&PlaceOrderRequest{Type: ExchangeOrderTypePrefix + OrderTypeMarket, Symbol: "tBTCUSD", Amount: 1}).body()
-	require.NoError(t, err, "body must not error for a market order without a price")
-	assertBodyJSON(t, `{"type":"EXCHANGE MARKET","symbol":"tBTCUSD","amount":"1","price":"0"}`, body)
 	expiry := time.Date(2020, time.January, 15, 10, 45, 23, 0, time.UTC)
-	body, err = (&PlaceOrderRequest{Type: OrderTypeStop, Symbol: "tBTCUSD", Amount: 1, Price: 0.0000051234, TimeInForce: expiry}).body()
-	require.NoError(t, err, "body must not error for a stop at a small price with an expiry")
-	assertBodyJSON(t, `{"type":"STOP","symbol":"tBTCUSD","amount":"1","price":"0.0000051234","tif":"2020-01-15 10:45:23"}`, body)
+	// The cases run in order, so each also checks that a call keeps nothing from the last
+	for _, tc := range []struct {
+		name string
+		r    PlaceOrderRequest
+		exp  string
+	}{
+		{name: "a stop at a small price with an expiry", r: PlaceOrderRequest{Type: OrderTypeStop, Amount: 1, Price: 0.0000051234, TimeInForce: expiry}, exp: `{"type":"STOP","symbol":"tBTCUSD","amount":"1","price":"0.0000051234","tif":"2020-01-15 10:45:23"}`},
+		{name: "a market order without a price", r: PlaceOrderRequest{Type: ExchangeOrderTypePrefix + OrderTypeMarket, Amount: 1}, exp: `{"type":"EXCHANGE MARKET","symbol":"tBTCUSD","amount":"1","price":"0"}`},
+		{name: "every digit of an amount and a price", r: PlaceOrderRequest{Type: OrderTypeLimit, Amount: 1234567.1234567892, Price: 0.000012345678912345678}, exp: `{"type":"LIMIT","symbol":"tBTCUSD","amount":"1234567.1234567892","price":"0.000012345678912345678"}`},
+		{
+			name: "every digit of an amount and each price",
+			r:    PlaceOrderRequest{Type: OrderTypeLimit, Amount: 1234567.1234567892, Price: 0.000012345678912345678, TrailingPrice: 1234567.1234567892, AuxiliaryLimitPrice: 1234567.1234567892, OneCancelsOtherStopPrice: 1234567.1234567892},
+			exp:  `{"type":"LIMIT","symbol":"tBTCUSD","amount":"1234567.1234567892","price":"0.000012345678912345678","price_trailing":"1234567.1234567892","price_aux_limit":"1234567.1234567892","price_oco_stop":"1234567.1234567892"}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.r.Symbol = "tBTCUSD"
+			body, err := tc.r.body()
+			require.NoError(t, err, "body must not error")
+			assertBodyJSON(t, tc.exp, body)
+		})
+	}
 	for exp, r := range map[string]PlaceOrderRequest{
 		`"flags":64`:                  {Flags: OrderFlagHidden},
 		`"flags":512`:                 {Flags: OrderFlagClose},
@@ -1025,6 +1042,7 @@ func TestPlaceOrderRequestBody(t *testing.T) {
 		`"price_aux_limit":"24999"`:   {AuxiliaryLimitPrice: 24999},
 		`"price_oco_stop":"26000"`:    {OneCancelsOtherStopPrice: 26000},
 		`"gid":7`:                     {GroupID: 7},
+		`"gid":4294967297`:            {GroupID: 4294967297},
 		`"cid":8`:                     {ClientOrderID: 8},
 		`"tif":"2020-01-15 10:45:23"`: {TimeInForce: expiry},
 		`"meta":{"aff_code":"abc"}`:   {Meta: &OrderMeta{AffiliateCode: "abc"}},
@@ -1068,18 +1086,27 @@ func TestUpdateOrderRequestBody(t *testing.T) {
 	body, err = (&UpdateOrderRequest{ID: 1}).body()
 	require.NoError(t, err, "body must not error for an update of nothing")
 	assertBodyJSON(t, `{"id":1}`, body)
+	t.Run("every digit of each amount and price", func(t *testing.T) {
+		t.Parallel()
+		body, err := (&UpdateOrderRequest{ID: 1, Amount: 1234567.1234567892, Price: 0.000012345678912345678, Delta: -1234567.1234567892, TrailingPrice: 1234567.1234567892, AuxiliaryLimitPrice: 1234567.1234567892}).body()
+		require.NoError(t, err, "body must not error")
+		assertBodyJSON(t, `{"id":1,"amount":"1234567.1234567892","price":"0.000012345678912345678","delta":"-1234567.1234567892","price_trailing":"1234567.1234567892","price_aux_limit":"1234567.1234567892"}`, body)
+	})
 	for exp, r := range map[string]UpdateOrderRequest{
-		`"amount":"-0.5"`:                 {Amount: -0.5},
-		`"price":"0.0000051234"`:          {Price: 0.0000051234},
-		`"delta":"-0.1"`:                  {Delta: -0.1},
-		`"cid":2,"cid_date":"2023-03-16"`: {ClientOrderID: 2, ClientOrderIDDate: testClientOrderIDDate},
-		`"gid":3`:                         {GroupID: 3},
-		`"flags":4160`:                    {Flags: new(OrderFlagHidden | OrderFlagPostOnly)},
-		`"lev":5`:                         {Leverage: 5},
-		`"price_trailing":"1.5"`:          {TrailingPrice: 1.5},
-		`"price_aux_limit":"99"`:          {AuxiliaryLimitPrice: 99},
-		`"tif":"2020-06-30 12:00:00"`:     {TimeInForce: time.Date(2020, time.June, 30, 12, 0, 0, 0, time.UTC)},
-		`"meta":{"make_visible":1}`:       {Meta: &OrderMeta{MakeVisible: true}},
+		`"amount":"-0.5"`:                          {Amount: -0.5},
+		`"price":"0.0000051234"`:                   {Price: 0.0000051234},
+		`"delta":"-0.1"`:                           {Delta: -0.1},
+		`"cid":2,"cid_date":"2023-03-16"`:          {ClientOrderID: 2, ClientOrderIDDate: testClientOrderIDDate},
+		`"cid":4294967297,"cid_date":"2023-03-16"`: {ClientOrderID: 4294967297, ClientOrderIDDate: testClientOrderIDDate},
+		`"gid":3`:                                 {GroupID: 3},
+		`"gid":4294967297`:                        {GroupID: 4294967297},
+		`"flags":4160`:                            {Flags: new(OrderFlagHidden | OrderFlagPostOnly)},
+		`"lev":5`:                                 {Leverage: 5},
+		`"price_trailing":"1.5"`:                  {TrailingPrice: 1.5},
+		`"price_aux_limit":"99"`:                  {AuxiliaryLimitPrice: 99},
+		`"tif":"2020-06-30 12:00:00"`:             {TimeInForce: time.Date(2020, time.June, 30, 12, 0, 0, 0, time.UTC)},
+		`"meta":{"make_visible":1}`:               {Meta: &OrderMeta{MakeVisible: true}},
+		`"delta":"0.1","meta":{"make_visible":1}`: {Delta: 0.1, Meta: &OrderMeta{MakeVisible: true}},
 	} {
 		t.Run(exp+" alone", func(t *testing.T) {
 			t.Parallel()
@@ -1162,6 +1189,7 @@ func TestCancelOrdersRequestBody(t *testing.T) {
 		`{"id":[1]}`:                 {IDs: []uint64{1}},
 		`{"gid":[2]}`:                {GroupIDs: []uint64{2}},
 		`{"gid":[2,3]}`:              {GroupIDs: []uint64{2, 3}},
+		`{"gid":[4294967297]}`:       {GroupIDs: []uint64{4294967297}},
 		`{"cid":[[3,"2023-03-16"]]}`: {ClientOrderIDs: []DatedClientOrderID{{ID: 3, Date: testClientOrderIDDate}}},
 	} {
 		t.Run(exp, func(t *testing.T) {
@@ -1365,7 +1393,7 @@ func TestIsLedgerCategory(t *testing.T) {
 
 func TestOrderDecimalParam(t *testing.T) {
 	t.Parallel()
-	for v, want := range map[float64]string{0: "", 0.1: "0.1", -2.5: "-2.5", 1e-8: "0.00000001", 0.0000051234: "0.0000051234", 1e21: "1000000000000000000000", 25000: "25000"} {
+	for v, want := range map[float64]string{0: "", 0.1: "0.1", -2.5: "-2.5", 1e-8: "0.00000001", 0.0000051234: "0.0000051234", 1e21: "1000000000000000000000", 25000: "25000", 1234567.1234567892: "1234567.1234567892"} {
 		t.Run(strconv.FormatFloat(v, 'g', -1, 64), func(t *testing.T) {
 			t.Parallel()
 			assert.Equalf(t, want, orderDecimalParam(v), "orderDecimalParam should format %v", v)

@@ -246,9 +246,10 @@ func TestClaimPosition(t *testing.T) {
 	}
 
 	for amount, body := range map[float64]string{
-		0:           `{"id":142031891}`,
-		1.12345678:  `{"id":142031891,"amount":"1.12345678"}`,
-		-1.12345678: `{"id":142031891,"amount":"-1.12345678"}`,
+		0:                  `{"id":142031891}`,
+		1.12345678:         `{"id":142031891,"amount":"1.12345678"}`,
+		-1.12345678:        `{"id":142031891,"amount":"-1.12345678"}`,
+		1234567.1234567892: `{"id":142031891,"amount":"1234567.1234567892"}`,
 	} {
 		t.Run("an amount of "+strconv.FormatFloat(amount, 'f', -1, 64), func(t *testing.T) {
 			t.Parallel()
@@ -303,13 +304,21 @@ func TestIncreasePosition(t *testing.T) {
 		assert.Equal(t, exp, result, "IncreasePosition should decode every field")
 	}
 
-	t.Run("a short position", func(t *testing.T) {
-		t.Parallel()
-		_, err := newRequestCheckExchange(t, http.StatusOK, `["error",10001,"increase refused"]`, `POST /v2/auth/w/position/increase {"symbol":"tBTCUSD","amount":"-1.5"}`).
-			IncreasePosition(t.Context(), &IncreasePositionRequest{Symbol: "tBTCUSD", Amount: -1.5})
-		var apiErr *APIError
-		assert.ErrorAs(t, err, &apiErr, "IncreasePosition should send a short position's amount, and return the error Bitfinex reports")
-	})
+	for name, tc := range map[string]struct {
+		amount float64
+		sent   string
+	}{
+		"a short position":         {amount: -1.5, sent: "-1.5"},
+		"every digit of an amount": {amount: 1234567.1234567892, sent: "1234567.1234567892"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, err := newRequestCheckExchange(t, http.StatusOK, `["error",10001,"increase refused"]`, `POST /v2/auth/w/position/increase {"symbol":"tBTCUSD","amount":"`+tc.sent+`"}`).
+				IncreasePosition(t.Context(), &IncreasePositionRequest{Symbol: "tBTCUSD", Amount: tc.amount})
+			var apiErr *APIError
+			assert.ErrorAs(t, err, &apiErr, "IncreasePosition should send the amount exactly, and return the error Bitfinex reports")
+		})
+	}
 
 	_, err = newResponseServerExchange(t, `null`).IncreasePosition(t.Context(), &IncreasePositionRequest{Symbol: "tBTCUSD", Amount: 1})
 	assert.ErrorIs(t, err, common.ErrNoResponse, "IncreasePosition should error for a null response")
@@ -360,7 +369,7 @@ func TestGetIncreasePositionInfo(t *testing.T) {
 		}
 	})
 
-	for amount, body := range map[float64]string{0: `{"symbol":"tBTCUSD"}`, -1.5: `{"symbol":"tBTCUSD","amount":"-1.5"}`} {
+	for amount, body := range map[float64]string{0: `{"symbol":"tBTCUSD"}`, -1.5: `{"symbol":"tBTCUSD","amount":"-1.5"}`, 1234567.1234567892: `{"symbol":"tBTCUSD","amount":"1234567.1234567892"}`} {
 		t.Run("an amount of "+strconv.FormatFloat(amount, 'f', -1, 64), func(t *testing.T) {
 			t.Parallel()
 			_, err := newRequestCheckExchange(t, http.StatusOK, `[[10,0.1],[1.09,[516734.6,518415.6,11.5,11.7,null,null,null,null],6843080.04],null,null,[1.5,63345],["BTC","USD"]]`, "POST /v2/auth/r/position/increase/info "+body).
@@ -557,7 +566,7 @@ func TestUpdatePositionFundingType(t *testing.T) { //nolint:tparallel // The sub
 	assert.ErrorIs(t, err, request.ErrBadStatus, "UpdatePositionFundingType should return the request failure")
 }
 
-func TestSetDerivativePositionCollateral(t *testing.T) { //nolint:tparallel // The subtests share e and req in order, and the local cases reuse the input the account case selects
+func TestSetDerivativePositionCollateral(t *testing.T) {
 	t.Parallel()
 	_, err := e.SetDerivativePositionCollateral(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "SetDerivativePositionCollateral must reject a nil request")
@@ -576,11 +585,15 @@ func TestSetDerivativePositionCollateral(t *testing.T) { //nolint:tparallel // T
 		})
 	}
 
-	// The docs take the collateral as a number, which encoding a float would send in exponent notation
-	_, err = newRequestCheckExchange(t, http.StatusOK, `[[1]]`,
-		`POST /v2/auth/w/deriv/collateral/set {"symbol":"tBTCF0:USTF0","collateral":0.0000001}`,
-	).SetDerivativePositionCollateral(t.Context(), &DerivativePositionCollateralRequest{Symbol: "tBTCF0:USTF0", Collateral: 1e-7})
-	require.NoError(t, err, "SetDerivativePositionCollateral must not error for a small collateral")
+	// The docs take the collateral as a number, and encoding a float would send a small one in exponent notation
+	for collateral, sent := range map[float64]string{1e-7: "0.0000001", 1234567.1234567892: "1234567.1234567892"} {
+		t.Run("collateral "+sent, func(t *testing.T) {
+			t.Parallel()
+			_, err := newRequestCheckExchange(t, http.StatusOK, `[[1]]`, `POST /v2/auth/w/deriv/collateral/set {"symbol":"tBTCF0:USTF0","collateral":`+sent+`}`).
+				SetDerivativePositionCollateral(t.Context(), &DerivativePositionCollateralRequest{Symbol: "tBTCF0:USTF0", Collateral: collateral})
+			assert.NoError(t, err, "SetDerivativePositionCollateral should not error, sending the collateral exactly")
+		})
+	}
 
 	req := &DerivativePositionCollateralRequest{Symbol: "tBTCF0:USTF0", Collateral: 1150.61}
 	// Serial, as the local cases after it reuse the request it selects

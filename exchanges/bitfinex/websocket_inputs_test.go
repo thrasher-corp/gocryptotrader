@@ -164,15 +164,29 @@ func TestWebsocketPlaceOrder(t *testing.T) {
 		slices.Sort(returned)
 		assert.Len(t, slices.Compact(returned), len(inputs), "orders placed at once should not share a client order ID")
 	})
-	// Serial, as another order is placed after it
-	t.Run("every field", func(t *testing.T) {
-		before := len(venue.inputs(wsOrderNew))
-		_, err := ex.WebsocketPlaceOrder(t.Context(), &testFullOrder)
-		require.NoError(t, err, "WebsocketPlaceOrder must not error")
-		inputs := venue.inputs(wsOrderNew)[before:]
-		require.Len(t, inputs, 1, "WebsocketPlaceOrder must send the order once")
-		assert.JSONEq(t, testFullOrderBody, string(inputs[0]), "WebsocketPlaceOrder should send every field of an order")
-	})
+	// Serial, as each counts the orders sent before it, and another is placed after them
+	for _, tc := range []struct {
+		name string
+		req  PlaceOrderRequest
+		body string
+	}{
+		{name: "every field", req: testFullOrder, body: testFullOrderBody},
+		{
+			name: "every digit of an amount and a price",
+			req:  PlaceOrderRequest{Type: OrderTypeLimit, Symbol: "tBTCUSD", Amount: 1234567.1234567892, Price: 0.000012345678912345678, ClientOrderID: 9},
+			body: `{"type":"LIMIT","symbol":"tBTCUSD","amount":"1234567.1234567892","price":"0.000012345678912345678","cid":9}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before, given := len(venue.inputs(wsOrderNew)), tc.req
+			_, err := ex.WebsocketPlaceOrder(t.Context(), &tc.req)
+			require.NoError(t, err, "WebsocketPlaceOrder must not error")
+			assert.Equal(t, given, tc.req, "WebsocketPlaceOrder should leave the order it is given unchanged")
+			inputs := venue.inputs(wsOrderNew)[before:]
+			require.Len(t, inputs, 1, "WebsocketPlaceOrder must send the order once")
+			assert.JSONEq(t, tc.body, string(inputs[0]), "WebsocketPlaceOrder should send every field of an order")
+		})
+	}
 
 	_, err = ex.WebsocketPlaceOrder(t.Context(), &PlaceOrderRequest{Type: OrderTypeLimit, Symbol: "tNOPEUSD", Amount: 1, Price: 1, ClientOrderID: 77})
 	assert.ErrorIs(t, err, errNotificationFailed, "WebsocketPlaceOrder should return a refused order's notification as an error")

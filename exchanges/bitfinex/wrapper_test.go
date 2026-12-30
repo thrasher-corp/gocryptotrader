@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/base64"
-	"encoding/hex"
 	"errors"
 	"io"
 	"maps"
@@ -23,7 +22,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common"
-	"github.com/thrasher-corp/gocryptotrader/common/crypto"
 	"github.com/thrasher-corp/gocryptotrader/common/key"
 	"github.com/thrasher-corp/gocryptotrader/config"
 	"github.com/thrasher-corp/gocryptotrader/currency"
@@ -628,7 +626,18 @@ func TestFundingTickerPrice(t *testing.T) {
 	assert.Equal(t, &ticker.Price{
 		ExchangeName: e.Name, Pair: testFundingUSD, AssetType: asset.MarginFunding, FlashReturnRate: 0.0002, Bid: 0.0001, BidPeriod: 30, BidSize: 1000,
 		Ask: 0.0003, AskPeriod: 2, AskSize: 500, Last: 0.00025, BaseVolume: 9, High: 0.0004, Low: 0.00005, FlashReturnRateAmount: 7,
+		Open24Hour: 0.00024, PercentChange24Hour: 4.166666666666666,
 	}, got, "fundingTickerPrice should convert the funding ticker, its rates as prices")
+	for name, tc := range map[string]struct{ last, change, relative, exp float64 }{
+		"a rate that halved from under 0.0001": {last: 1e-8, change: -1e-8, relative: -0.0001, exp: -50},
+		"a rate that opened at 0":              {last: 0.0002, change: 0.0002, relative: 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			got := e.fundingTickerPrice(&FundingTickerResponse{LastRate: tc.last, DailyChange: tc.change, DailyChangeRelative: tc.relative}, testFundingUSD, asset.MarginFunding)
+			assert.Equal(t, tc.exp, got.PercentChange24Hour, "fundingTickerPrice should give the percentage change from the opening rate, or 0 if that was 0")
+		})
+	}
 }
 
 func TestUpdateOrderbook(t *testing.T) {
@@ -2566,6 +2575,11 @@ func TestPlaceOrderRequest(t *testing.T) {
 			exp:  &PlaceOrderRequest{Type: "EXCHANGE TRAILING STOP", Symbol: "tBTCUSD", Amount: -1, TrailingPrice: 12.3456},
 		},
 		{
+			name: "every digit of a trailing stop's distance",
+			s:    &order.Submit{AssetType: asset.Spot, Pair: currency.NewBTCUSD(), Type: order.TrailingStop, Side: order.Sell, Amount: 1, TrackingValue: 1234567.1234567892},
+			exp:  &PlaceOrderRequest{Type: "EXCHANGE TRAILING STOP", Symbol: "tBTCUSD", Amount: -1, TrailingPrice: 1234567.1234567892},
+		},
+		{
 			name: "USDT margined derivative limit buy with leverage",
 			s:    &order.Submit{AssetType: asset.USDTMarginedFutures, Pair: testDerivativePair, Type: order.Limit, Side: order.Buy, Amount: 0.001, Price: 70000, Leverage: 20},
 			exp:  &PlaceOrderRequest{Type: "LIMIT", Symbol: "tBTCF0:USTF0", Amount: 0.001, Price: 70000, Leverage: 20},
@@ -3099,15 +3113,20 @@ func TestSubmitOrder(t *testing.T) { //nolint:tparallel // Other tests sharing t
 		{s: order.Submit{Type: order.StopLimit, Price: 89, TriggerPrice: 90}, price: 89, triggerPrice: 90},
 		{s: order.Submit{Type: order.TrailingStop, Price: 89, TrackingMode: order.Distance, TrackingValue: 5}, triggerPrice: 90},
 	} {
-		t.Run(tc.s.Type.String(), func(t *testing.T) {
-			tc.s.Exchange, tc.s.AssetType, tc.s.Pair, tc.s.Side, tc.s.Amount, tc.s.ClientID = placed.Name, asset.Spot, currency.NewBTCUSD(), order.Sell, 1, "desk"
-			resp, err := placed.SubmitOrder(t.Context(), &tc.s)
-			require.NoErrorf(t, err, "SubmitOrder must not error for a %s order", tc.s.Type)
-			assert.Equalf(t, &order.SubmitResponse{
-				Exchange: placed.Name, Type: tc.s.Type, Side: order.Sell, Pair: currency.NewBTCUSD(), AssetType: asset.Spot, Price: tc.price, Amount: 1, TriggerPrice: tc.triggerPrice,
-				ClientID: "desk", LastUpdated: resp.LastUpdated, Date: resp.Date, Status: order.Active, OrderID: "1747566431",
-			}, resp, "SubmitOrder should report a %s order as asked for, with a limit price only for a stop limit, and a trailing stop's trigger price as Bitfinex placed it", tc.s.Type)
-		})
+		for _, clientID := range []string{"", "desk"} {
+			t.Run(tc.s.Type.String()+" with client ID "+strconv.Quote(clientID), func(t *testing.T) {
+				s := tc.s
+				s.Exchange, s.AssetType, s.Pair, s.Side, s.Amount, s.ClientID = placed.Name, asset.Spot, currency.NewBTCUSD(), order.Sell, 1, clientID
+				given := s
+				resp, err := placed.SubmitOrder(t.Context(), &s)
+				require.NoErrorf(t, err, "SubmitOrder must not error for a %s order", tc.s.Type)
+				assert.Equal(t, given, s, "SubmitOrder should leave the order it is given unchanged")
+				assert.Equalf(t, &order.SubmitResponse{
+					Exchange: placed.Name, Type: tc.s.Type, Side: order.Sell, Pair: currency.NewBTCUSD(), AssetType: asset.Spot, Price: tc.price, Amount: 1, TriggerPrice: tc.triggerPrice,
+					ClientID: clientID, LastUpdated: resp.LastUpdated, Date: resp.Date, Status: order.Active, OrderID: "1747566431",
+				}, resp, "SubmitOrder should report a %s order as asked for, with a limit price only for a stop limit, and a trailing stop's trigger price as Bitfinex placed it", tc.s.Type)
+			})
+		}
 	}
 	for _, tc := range []struct {
 		orderType                  order.Type
@@ -4012,7 +4031,11 @@ func TestModifyOrder(t *testing.T) { //nolint:tparallel // Other tests sharing t
 						} else {
 							var apiErr *APIError
 							assert.ErrorAs(t, err, &apiErr, "ModifyOrder should return the error Bitfinex reports reading the trades")
-							assert.Equal(t, tc.status != http.StatusOK, errors.Is(err, request.ErrAuthRequestFailed), "ModifyOrder should return a failed request as one, and no other")
+							if tc.status == http.StatusOK {
+								assert.NotErrorIs(t, err, request.ErrAuthRequestFailed, "ModifyOrder should not return a request that succeeded as a failed one")
+							} else {
+								assert.ErrorIs(t, err, request.ErrAuthRequestFailed, "ModifyOrder should return a failed request as one")
+							}
 						}
 						assert.ErrorContains(t, err, tc.refusal, "ModifyOrder should say what Bitfinex refused, or name the order")
 						assert.Empty(t, updates, "ModifyOrder should send no update it cannot work out the amount of")
@@ -4120,10 +4143,11 @@ func TestModifyOrder(t *testing.T) { //nolint:tparallel // Other tests sharing t
 				testOrderRecord{id: 18, symbol: "tBTCF0:USTF0", orderType: "LIMIT", status: "ACTIVE", amount: -1, original: -1, price: 100, meta: `{"$F7":1,"$F33":10}`},
 			)
 			own := func(id string, a asset.Item, p currency.Pair, side order.Side) order.ModifyResponse {
-				return order.ModifyResponse{Exchange: ex.Name, OrderID: id, AssetType: a, Pair: p, Side: side, Type: order.Limit, TimeInForce: order.PostOnly, Price: 101}
+				return order.ModifyResponse{OrderID: id, AssetType: a, Pair: p, Side: side, Type: order.Limit, TimeInForce: order.PostOnly, Price: 101}
 			}
 			// Each modification gives either side, a time in force other than the order's, and the order's own asset and pair,
-			// another asset, another pair or both. The cases run in turn, as each counts the updates ex sends
+			// another asset, another pair or both, with the exchange's name, which the response gives back, and without it. The
+			// cases run in turn, as each counts the updates ex sends
 			for _, orderType := range []order.Type{order.UnknownType, order.AnyType, order.Limit} {
 				for _, side := range []order.Side{order.Buy, order.Sell} {
 					for _, tc := range []struct {
@@ -4139,13 +4163,16 @@ func TestModifyOrder(t *testing.T) { //nolint:tparallel // Other tests sharing t
 						{name: "a margin buy given another pair", asset: asset.Margin, pair: currency.NewBTCUSDT(), exp: own("17", asset.Margin, currency.NewBTCUSD(), order.Buy), sent: map[string]any{"id": 17.0, "price": "101"}},
 						{name: "a derivative sell given spot", asset: asset.Spot, pair: currency.NewBTCUSD(), exp: own("18", asset.USDTMarginedFutures, testDerivativePair, order.Sell), sent: map[string]any{"id": 18.0, "price": "101", "lev": 10.0}},
 					} {
-						t.Run(tc.name+", side "+side.String()+" and type "+orderType.String(), func(t *testing.T) {
-							sent := len(updates())
-							resp, err := ex.ModifyOrder(t.Context(), &order.Modify{Exchange: ex.Name, OrderID: tc.exp.OrderID, AssetType: tc.asset, Pair: tc.pair, Side: side, Type: orderType, TimeInForce: order.GoodTillCancel, Price: 101})
-							require.NoErrorf(t, err, "ModifyOrder must not error for a modification of side %s and type %s", side, orderType)
-							assert.Equalf(t, &tc.exp, resp, "ModifyOrder should report the order's own asset, pair, side, type and time in force for a modification of side %s and type %s", side, orderType)
-							assert.Equal(t, []map[string]any{tc.sent}, updates()[sent:], "ModifyOrder should send the price alone, and a derivative order's leverage, leaving the order's expiry and flags, post only among them, as they are")
-						})
+						for _, exchangeName := range []string{ex.Name, ""} {
+							t.Run(tc.name+", side "+side.String()+", type "+orderType.String()+" and exchange named "+strconv.FormatBool(exchangeName != ""), func(t *testing.T) {
+								sent, exp := len(updates()), tc.exp
+								exp.Exchange = exchangeName
+								resp, err := ex.ModifyOrder(t.Context(), &order.Modify{Exchange: exchangeName, OrderID: exp.OrderID, AssetType: tc.asset, Pair: tc.pair, Side: side, Type: orderType, TimeInForce: order.GoodTillCancel, Price: 101})
+								require.NoErrorf(t, err, "ModifyOrder must not error for a modification of side %s and type %s", side, orderType)
+								assert.Equalf(t, &exp, resp, "ModifyOrder should report the order's own asset, pair, side, type and time in force for a modification of side %s and type %s", side, orderType)
+								assert.Equal(t, []map[string]any{tc.sent}, updates()[sent:], "ModifyOrder should send the price alone, and a derivative order's leverage, leaving the order's expiry and flags, post only among them, as they are")
+							})
+						}
 					}
 				}
 			}
@@ -7266,14 +7293,20 @@ func TestWithdrawCryptocurrencyFunds(t *testing.T) { //nolint:tparallel // the f
 			assert.Equal(t, "13080092", resp.ID, "WithdrawCryptocurrencyFunds should return the withdrawal's ID")
 			require.Len(t, sent, 1, "WithdrawCryptocurrencyFunds must send one withdrawal")
 			assert.JSONEq(t, `{"wallet":"exchange","method":"tetherusx","amount":"1","address":"TQ1"}`, sent[0], "a withdrawal should go over the chain named, as Bitfinex names it")
-			// The cases share the withdrawals sent, so they run in order
-			for _, tc := range []struct{ name, wallet, tag, body string }{
+			// The cases share the withdrawals sent, so they run in order. Only the last gives an amount, so the others also
+			// check that a call leaves req's as it was
+			for _, tc := range []struct {
+				name, wallet, tag string
+				amount            float64
+				body              string
+			}{
 				{name: "wallet and address tag", wallet: WalletTypeMargin, tag: "12345", body: `{"wallet":"margin","method":"tetherusx","amount":"1","address":"TQ1","payment_id":"12345"}`},
 				{name: "wallet", wallet: WalletTypeMargin, body: `{"wallet":"margin","method":"tetherusx","amount":"1","address":"TQ1"}`},
 				{name: "address tag", tag: "12345", body: `{"wallet":"exchange","method":"tetherusx","amount":"1","address":"TQ1","payment_id":"12345"}`},
+				{name: "every digit of an amount", amount: 1234567.1234567892, body: `{"wallet":"exchange","method":"tetherusx","amount":"1234567.1234567892","address":"TQ1"}`},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
-					sent, req.WalletID, req.Crypto.AddressTag = nil, tc.wallet, tc.tag
+					sent, req.WalletID, req.Crypto.AddressTag, req.Amount = nil, tc.wallet, tc.tag, cmp.Or(tc.amount, req.Amount)
 					_, err := ex.WithdrawCryptocurrencyFunds(t.Context(), req)
 					require.NoError(t, err, "WithdrawCryptocurrencyFunds must not error")
 					require.Len(t, sent, 1, "WithdrawCryptocurrencyFunds must send one withdrawal")
@@ -7416,263 +7449,21 @@ func TestLightningInvoiceAmount(t *testing.T) {
 	}
 }
 
-func TestRequestFiatWithdrawal(t *testing.T) {
-	t.Parallel()
-	_, err := e.RequestFiatWithdrawal(t.Context(), nil)
-	require.ErrorIs(t, err, common.ErrNilPointer, "RequestFiatWithdrawal must reject a nil request")
-	_, err = e.RequestFiatWithdrawal(t.Context(), &FiatWithdrawalRequest{Wallet: "novel", Withdrawal: &withdraw.Request{}})
-	require.ErrorIs(t, err, errInvalidAccountWallet, "RequestFiatWithdrawal must need a wallet")
-	_, err = e.RequestFiatWithdrawal(t.Context(), &FiatWithdrawalRequest{Wallet: WalletTypeExchange, Withdrawal: &withdraw.Request{}})
-	require.ErrorIs(t, err, errInvalidAmount, "RequestFiatWithdrawal must need an amount")
-	t.Run("a negative amount", func(t *testing.T) {
-		t.Parallel()
-		_, err := newRefusingTestExchange(t).RequestFiatWithdrawal(t.Context(), &FiatWithdrawalRequest{Wallet: WalletTypeExchange, Withdrawal: &withdraw.Request{Amount: -1}})
-		assert.ErrorIs(t, err, errInvalidAmount, "RequestFiatWithdrawal should refuse a negative amount")
-	})
-	for name, id := range map[string]string{"an ID of 0": `,"withdrawal_id":0`, "a null ID": `,"withdrawal_id":null`, "no ID": ""} {
-		t.Run("a refusal sent as success with "+name, func(t *testing.T) {
-			t.Parallel()
-			ex := newResponseServerExchange(t, `[{"status":"success","message":"Settlement / Transfer in progress, please try again in few seconds"`+id+`}]`)
-			resp, err := ex.RequestFiatWithdrawal(t.Context(), &FiatWithdrawalRequest{Wallet: WalletTypeExchange, Withdrawal: testWireWithdrawal()})
-			require.ErrorIs(t, err, errFiatWithdrawalFailed, "RequestFiatWithdrawal must error for a withdrawal without an ID")
-			assert.EqualError(t, err, errFiatWithdrawalFailed.Error()+": success without a withdrawal ID: Settlement / Transfer in progress, please try again in few seconds", "RequestFiatWithdrawal should return the reply's status and Bitfinex's reason")
-			assert.Nil(t, resp, "RequestFiatWithdrawal should return no withdrawal")
-		})
-	}
-
-	var payload map[string]any
-	ex := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, "/v1/withdraw", r.URL.Path, "a wire should be sent to v1's withdraw endpoint")
-		assert.Equal(t, testAPIKey, r.Header.Get("X-BFX-APIKEY"), "a v1 request should send the API key")
-		encoded := r.Header.Get("X-BFX-PAYLOAD")
-		signature, err := crypto.GetHMAC(crypto.HashSHA512_384, []byte(encoded), []byte(testAPISecret))
-		if assert.NoError(t, err, "GetHMAC should not error") {
-			assert.Equal(t, hex.EncodeToString(signature), r.Header.Get("X-BFX-SIGNATURE"), "a v1 request should sign its base64 encoded payload")
-		}
-		decoded, err := base64.StdEncoding.DecodeString(encoded)
-		assert.NoError(t, err, "a v1 request's payload should be base64 encoded")
-		payload = nil
-		assert.NoError(t, json.Unmarshal(decoded, &payload), "a v1 request's payload should be JSON")
-		assert.Equal(t, "/v1/withdraw", payload["request"], "a v1 request's payload should name its path")
-		nonceText, _ := payload["nonce"].(string)
-		nonce, err := strconv.ParseInt(nonceText, 10, 64)
-		// v1 and v2 requests take their nonces from one counter, started at the time in nanoseconds
-		if assert.NoError(t, err, "a v1 request's nonce should be an integer") {
-			assert.Greater(t, nonce, time.Now().Add(-time.Hour).UnixNano(), "a v1 request should send a nanosecond nonce")
-		}
-		_, err = w.Write([]byte(testWireReply))
-		assert.NoError(t, err, "Writing the response should not error")
-	}))
-	newWithdrawal := func() *withdraw.Request {
-		return &withdraw.Request{
-			Exchange: ex.Name, Currency: currency.USD, Amount: 1000, Type: withdraw.Fiat,
-			Fiat: withdraw.FiatRequest{
-				Bank: banking.Account{
-					Enabled: true, AccountName: "Satoshi Nakamoto", AccountNumber: "12345", BankName: "Federal Reserve Bank", BankAddress: "33 Liberty Street",
-					BankPostalCity: "New York", BankCountry: "United States", SWIFTCode: "FRNYUS33", SupportedCurrencies: "USD", SupportedExchanges: ex.Name,
-				},
-				IsExpressWire:            true,
-				RequiresIntermediaryBank: true, IntermediaryBankName: "Intermediary Bank", IntermediaryBankAccountNumber: 123456789,
-			},
-		}
-	}
-	w := newWithdrawal()
-	_, err = ex.RequestFiatWithdrawal(t.Context(), &FiatWithdrawalRequest{Wallet: WalletTypeExchange, Withdrawal: w})
-	require.NoError(t, err, "RequestFiatWithdrawal must not error")
-	assert.NotContains(t, payload, "account_address", "a wire should send no account holder's address, which GCT does not hold")
-	assert.Equal(t, "33 Liberty Street", payload["bank_address"], "a wire should send the bank's address")
-	assert.Equal(t, 1.0, payload["expressWire"], "an express wire should be flagged 1, as the docs ask")
-	assert.Equal(t, "123456789", payload["intermediary_bank_account"], "a wire should send its intermediary bank's account number exactly")
-	assert.Equal(t, WalletTypeExchange, payload["walletselected"], "a wire should name the exchange wallet as v1 does")
-	// The cases share ex and the payload it records, so each also checks that a call keeps nothing from the last
-	for wallet, exp := range map[string]string{WalletTypeMargin: "trading", WalletTypeFunding: "deposit"} {
-		t.Run(wallet, func(t *testing.T) {
-			_, err = ex.RequestFiatWithdrawal(t.Context(), &FiatWithdrawalRequest{Wallet: wallet, Withdrawal: newWithdrawal()})
-			require.NoErrorf(t, err, "RequestFiatWithdrawal must not error for the %s wallet", wallet)
-			assert.Equalf(t, exp, payload["walletselected"], "a wire should name the %s wallet as v1 does", wallet)
-		})
-	}
-
-	for name, express := range map[string]bool{"an express wire without an intermediary bank": true, "a wire of its bank's details and a description alone": false} {
-		t.Run(name, func(t *testing.T) {
-			direct := newWithdrawal()
-			direct.Fiat.RequiresIntermediaryBank = false
-			if !express {
-				direct.Description, direct.Fiat = "test", withdraw.FiatRequest{Bank: direct.Fiat.Bank}
-			}
-			_, err := ex.RequestFiatWithdrawal(t.Context(), &FiatWithdrawalRequest{Wallet: WalletTypeExchange, Withdrawal: direct})
-			require.NoError(t, err, "RequestFiatWithdrawal must not error")
-			_, exp := newTestWire(false)
-			exp["nonce"] = payload["nonce"]
-			if express {
-				exp["expressWire"] = 1.0
-				delete(exp, "detail_payment")
-			}
-			assert.Equal(t, exp, payload, "a wire should send its bank's details without an intermediary bank, and name one or flag itself express only when it needs to")
-		})
-	}
-
-	w = newWithdrawal()
-	w.Fiat.IsExpressWire = false
-	w.Fiat.IntermediaryIBAN = "DE89370400440532013000"
-	_, err = ex.RequestFiatWithdrawal(t.Context(), &FiatWithdrawalRequest{Wallet: WalletTypeExchange, Withdrawal: w})
-	require.NoError(t, err, "RequestFiatWithdrawal must not error")
-	assert.NotContains(t, payload, "expressWire", "a normal wire should leave the express flag out")
-	assert.Equal(t, "DE89370400440532013000", payload["intermediary_bank_account"], "a wire should send its intermediary bank's IBAN as its account")
-
-	// The cases share ex in order, so each also checks that a call keeps nothing from the last
-	for _, tc := range []struct {
-		account float64
-		err     error
-	}{
-		{account: 0, err: errIntermediaryBankAccountRequired},
-		{account: 123456789012345678, err: errIntermediaryBankAccountInexact},
-		{account: 1 << 53, err: errIntermediaryBankAccountInexact},
-		{account: 1.5, err: errIntermediaryBankAccountInexact},
-		{account: -1, err: errIntermediaryBankAccountInexact},
-	} {
-		t.Run(strconv.FormatFloat(tc.account, 'f', -1, 64), func(t *testing.T) {
-			w = newWithdrawal()
-			w.Fiat.IntermediaryBankAccountNumber = tc.account
-			_, err = ex.RequestFiatWithdrawal(t.Context(), &FiatWithdrawalRequest{Wallet: WalletTypeExchange, Withdrawal: w})
-			assert.ErrorIsf(t, err, tc.err, "RequestFiatWithdrawal should refuse intermediary account number %v", tc.account)
-		})
-	}
-
-	for _, tc := range []struct {
-		c             currency.Code
-		iban, account string
-	}{
-		{c: currency.USD, account: "123456789"},
-		{c: currency.USD.Lower(), account: "123456789"},
-		{c: currency.USD, iban: "DE89370400440532013000", account: "DE89370400440532013000"},
-	} {
-		t.Run("all wire details of "+tc.c.String()+" to account "+tc.account, func(t *testing.T) {
-			w, exp := newTestWire(true)
-			w.Currency, w.Amount, w.Fiat.IntermediaryIBAN = tc.c, 1000.5, tc.iban
-			payload = nil // Otherwise a call that sends nothing would pass on the last case's payload
-			_, err := ex.RequestFiatWithdrawal(t.Context(), &FiatWithdrawalRequest{Wallet: WalletTypeExchange, Withdrawal: w})
-			require.NoError(t, err, "RequestFiatWithdrawal must not error")
-			exp["nonce"], exp["amount"], exp["intermediary_bank_account"] = payload["nonce"], "1000.5", tc.account
-			assert.Equal(t, exp, payload, "a wire should send each detail in the field v1 takes it in, its currency in upper case")
-		})
-	}
-
-	// A withdrawal cannot be undone, so the live case asks for more than any account holds
-	t.Run("live", func(t *testing.T) {
-		if mockTests {
-			t.Skip("The mock records no reply to a request built to be refused")
-		}
-		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-		_, err := e.RequestFiatWithdrawal(t.Context(), &FiatWithdrawalRequest{Wallet: WalletTypeExchange, Withdrawal: liveWireWithdrawal()})
-		requireRefusedOnMerits(t, err, "RequestFiatWithdrawal")
-	})
-}
-
-func TestLegacyWallet(t *testing.T) {
-	t.Parallel()
-	for wallet, exp := range map[string]string{WalletTypeExchange: "exchange", WalletTypeMargin: "trading", WalletTypeFunding: "deposit"} {
-		t.Run(wallet, func(t *testing.T) {
-			t.Parallel()
-			assert.Equalf(t, exp, legacyWallet(wallet), "legacyWallet should name the %s wallet as v1 does", wallet)
-		})
-	}
-}
-
-func TestIntermediaryBankAccount(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name string
-		f    withdraw.FiatRequest
-		exp  string
-		err  error
-	}{
-		{name: "an IBAN and an account number", f: withdraw.FiatRequest{IntermediaryIBAN: "DE89370400440532013000", IntermediaryBankAccountNumber: 123456789}, exp: "DE89370400440532013000"},
-		{name: "an account number", f: withdraw.FiatRequest{IntermediaryBankAccountNumber: 123456789}, exp: "123456789"},
-		{name: "2 to the 53 less 1", f: withdraw.FiatRequest{IntermediaryBankAccountNumber: 1<<53 - 1}, exp: "9007199254740991"},
-		// 2^53 is held exactly, but so is the 2^53+1 that rounds to it
-		{name: "2 to the 53", f: withdraw.FiatRequest{IntermediaryBankAccountNumber: 1 << 53}, err: errIntermediaryBankAccountInexact},
-		{name: "2 to the 53 plus 1", f: withdraw.FiatRequest{IntermediaryBankAccountNumber: 9007199254740993}, err: errIntermediaryBankAccountInexact},
-		{name: "a fraction", f: withdraw.FiatRequest{IntermediaryBankAccountNumber: 1.5}, err: errIntermediaryBankAccountInexact},
-		{name: "a negative number", f: withdraw.FiatRequest{IntermediaryBankAccountNumber: -1}, err: errIntermediaryBankAccountInexact},
-		{name: "none", f: withdraw.FiatRequest{}, err: errIntermediaryBankAccountRequired},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			got, err := intermediaryBankAccount(&tc.f)
-			require.ErrorIsf(t, err, tc.err, "intermediaryBankAccount must return the expected error for %+v", tc.f)
-			assert.Equalf(t, tc.exp, got, "intermediaryBankAccount should return the account a wire goes through for %+v", tc.f)
-		})
-	}
-}
-
-func TestSendLegacyAuthenticatedRequest(t *testing.T) {
-	t.Parallel()
-	testSender(t, "sendLegacyAuthenticatedRequest", func(ctx context.Context, ex *Exchange, result any) error {
-		return ex.sendLegacyAuthenticatedRequest(ctx, fiatWithdrawalEPL, "withdraw", new(fiatWithdrawalBody), result)
-	})
-}
-
-// testWireReply is Bitfinex's reply to a wire withdrawal it takes
-const testWireReply = `[{"status":"success","message":"Your withdrawal request has been successfully submitted.","withdrawal_id":586829}]`
-
-// testWireWithdrawal returns the wire withdrawal the recorded replies answer
-func testWireWithdrawal() *withdraw.Request {
-	return &withdraw.Request{
-		Exchange: e.Name, Currency: currency.USD, Amount: 1000, Description: "test", Type: withdraw.Fiat,
-		Fiat: withdraw.FiatRequest{Bank: banking.Account{
-			Enabled: true, AccountName: "Satoshi Nakamoto", AccountNumber: "12345", BankName: "Federal Reserve Bank", BankAddress: "33 Liberty Street",
-			BankPostalCity: "New York", BankCountry: "United States", SWIFTCode: "FRNYUS33", SupportedCurrencies: "USD", SupportedExchanges: e.Name,
-		}},
-	}
-}
-
-// newTestWire returns testWireWithdrawal, with every detail v1 takes when full, and the payload it is sent as but for its
-// nonce
-func newTestWire(full bool) (w *withdraw.Request, payload map[string]any) {
-	w = testWireWithdrawal()
-	payload = map[string]any{
-		"request": "/v1/withdraw", "withdraw_type": "wire", "walletselected": "exchange", "amount": "1000", "currency": "USD",
-		"account_name": "Satoshi Nakamoto", "account_number": "12345", "swift": "FRNYUS33", "detail_payment": "test",
-		"bank_name": "Federal Reserve Bank", "bank_address": "33 Liberty Street", "bank_city": "New York", "bank_country": "United States",
-	}
-	if full {
-		w.Fiat.IsExpressWire, w.Fiat.RequiresIntermediaryBank, payload["expressWire"] = true, true, 1.0
-		w.Fiat.IntermediaryBankName, payload["intermediary_bank_name"] = "Intermediary Bank", "Intermediary Bank"
-		w.Fiat.IntermediaryBankAddress, payload["intermediary_bank_address"] = "1 Bank Street", "1 Bank Street"
-		w.Fiat.IntermediaryBankCity, payload["intermediary_bank_city"] = "London", "London"
-		w.Fiat.IntermediaryBankCountry, payload["intermediary_bank_country"] = "United Kingdom", "United Kingdom"
-		w.Fiat.IntermediaryBankAccountNumber, payload["intermediary_bank_account"] = 123456789, "123456789"
-		w.Fiat.IntermediarySwiftCode, payload["intermediary_bank_swift"] = "INTRGB2L", "INTRGB2L"
-	}
-	return w, payload
-}
-
-// liveWireWithdrawal returns a wire withdrawal of more dollars than any account holds, to a placeholder bank account, for
-// live cases built to be refused
-func liveWireWithdrawal() *withdraw.Request {
-	return &withdraw.Request{
-		Exchange: e.Name, Currency: currency.USD, Amount: liveUnaffordableDollars, Description: "GCT live test", Type: withdraw.Fiat,
-		Fiat: withdraw.FiatRequest{Bank: banking.Account{
-			Enabled: true, AccountName: "GCT live test", AccountNumber: "0", BankName: "GCT live test", BankAddress: "GCT live test",
-			BankPostalCity: "GCT live test", BankCountry: "GCT live test", SWIFTCode: "GCTTESTXXXX", SupportedCurrencies: "USD", SupportedExchanges: e.Name,
-		}},
-	}
-}
-
 // testWire checks that a wrapper asks for a wire once, with each detail it is given, from the wallet named or else the
 // exchange wallet
 func testWire(t *testing.T, wrapper string, withdrawWire func(*Exchange, context.Context, *withdraw.Request) (*withdraw.ExchangeResponse, error)) {
 	t.Helper()
 	for wallet, sent := range map[string]string{"": "exchange", WalletTypeMargin: "trading"} {
 		for _, tc := range []struct {
-			name string
-			full bool
-			iban string
+			name   string
+			full   bool
+			iban   string
+			digits bool
 		}{
 			{name: "its bank's details alone"},
 			{name: "every detail", full: true},
 			{name: "every detail and its intermediary bank's IBAN", full: true, iban: "DE89370400440532013000"},
+			{name: "every digit of its amount", digits: true},
 		} {
 			t.Run("from wallet "+strconv.Quote(wallet)+", with "+tc.name, func(t *testing.T) {
 				t.Parallel()
@@ -7680,6 +7471,9 @@ func testWire(t *testing.T, wrapper string, withdrawWire func(*Exchange, context
 				wire.WalletID, exp["walletselected"] = wallet, sent
 				if tc.iban != "" {
 					wire.Fiat.IntermediaryIBAN, exp["intermediary_bank_account"] = tc.iban, tc.iban
+				}
+				if tc.digits {
+					wire.Amount, exp["amount"] = 1234567.1234567892, "1234567.1234567892"
 				}
 				var requests atomic.Int32
 				ex := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -7861,8 +7655,12 @@ func TestGetFeeByType(t *testing.T) {
 	}
 	offline := newTestExchange(t)
 	offline.SetCredentials(&accounts.Credentials{})
-	_, err = offline.GetFeeByType(t.Context(), nil)
-	require.ErrorIs(t, err, common.ErrNilPointer, "GetFeeByType must reject a nil fee builder without credentials too")
+	ctx := t.Context()
+	// Serial, so the calls after it also check that it leaves nothing behind
+	t.Run("a nil fee builder without credentials", func(t *testing.T) {
+		_, err := offline.GetFeeByType(ctx, nil)
+		assert.ErrorIs(t, err, common.ErrNilPointer, "GetFeeByType should reject a nil fee builder without credentials too")
+	})
 	fee, err := offline.GetFeeByType(t.Context(), &exchange.FeeBuilder{FeeType: exchange.CryptocurrencyTradeFee, PurchasePrice: 100, Amount: 1})
 	require.NoError(t, err, "GetFeeByType must not error without credentials")
 	assert.Zero(t, fee, "a trade without credentials should be estimated free, as Bitfinex charges no trading fees")
@@ -7955,7 +7753,9 @@ func TestCryptocurrencyWithdrawalFee(t *testing.T) {
 			}
 			if tc.errs != nil {
 				assert.ErrorContainsf(t, err, tc.c.String(), "cryptocurrencyWithdrawalFee should name %s as it was asked for", tc.c)
-				assert.Equalf(t, slices.Contains(tc.errs, currency.ErrCurrencyNotSupported), errors.Is(err, currency.ErrCurrencyNotSupported), "cryptocurrencyWithdrawalFee should take %s as unsupported only when Bitfinex withdraws it over no chain, or sets it no fee", tc.c)
+				if !slices.Contains(tc.errs, currency.ErrCurrencyNotSupported) {
+					assert.NotErrorIsf(t, err, currency.ErrCurrencyNotSupported, "cryptocurrencyWithdrawalFee should take %s as unsupported only when Bitfinex withdraws it over no chain, or sets it no fee", tc.c)
+				}
 				return
 			}
 			require.NoErrorf(t, err, "cryptocurrencyWithdrawalFee must not error for %s", tc.c)
@@ -8036,6 +7836,7 @@ func TestWireFeeMinimum(t *testing.T) {
 	t.Parallel()
 	for c, exp := range map[currency.Code]float64{
 		currency.USD:            60,
+		currency.USD.Lower():    60,
 		currency.EUR:            60,
 		currency.NewCode("eur"): 60,
 		currency.GBP:            0,
@@ -9801,15 +9602,17 @@ func TestChangePositionMargin(t *testing.T) {
 
 	for a, symbol := range map[asset.Item]string{asset.USDTMarginedFutures: "tBTCF0:USTF0", asset.CoinMarginedFutures: "tETHF0:BTCF0"} {
 		for name, marginType := range map[string]margin.Type{"no margin type": margin.Unset, "isolated margin": margin.Isolated} {
-			t.Run(a.String()+" with "+name, func(t *testing.T) {
-				t.Parallel()
-				ex := newRequestCheckExchange(t, http.StatusOK, `[[1]]`, `POST /v2/auth/w/deriv/collateral/set {"symbol":"`+symbol+`","collateral":1150.61}`)
-				resp, err := ex.ChangePositionMargin(t.Context(), &margin.PositionChangeRequest{Exchange: ex.Name, Asset: a, Pair: testOrderAssetPairs[a], MarginType: marginType, NewAllocatedMargin: 1150.61})
-				require.NoErrorf(t, err, "ChangePositionMargin must take %s, as a contract has only isolated margin", name)
-				assert.Equal(t, &margin.PositionChangeResponse{
-					Exchange: ex.Name, Asset: a, Pair: testOrderAssetPairs[a], MarginType: margin.Isolated, AllocatedMargin: 1150.61,
-				}, resp, "ChangePositionMargin should return the position's new collateral and its margin type")
-			})
+			for sent, collateral := range map[string]float64{"1150.61": 1150.61, "1234567.1234567892": 1234567.1234567892} {
+				t.Run(a.String()+" with "+name+" and collateral of "+sent, func(t *testing.T) {
+					t.Parallel()
+					ex := newRequestCheckExchange(t, http.StatusOK, `[[1]]`, `POST /v2/auth/w/deriv/collateral/set {"symbol":"`+symbol+`","collateral":`+sent+`}`)
+					resp, err := ex.ChangePositionMargin(t.Context(), &margin.PositionChangeRequest{Exchange: ex.Name, Asset: a, Pair: testOrderAssetPairs[a], MarginType: marginType, NewAllocatedMargin: collateral})
+					require.NoErrorf(t, err, "ChangePositionMargin must take %s, as a contract has only isolated margin", name)
+					assert.Equal(t, &margin.PositionChangeResponse{
+						Exchange: ex.Name, Asset: a, Pair: testOrderAssetPairs[a], MarginType: margin.Isolated, AllocatedMargin: collateral,
+					}, resp, "ChangePositionMargin should return the position's new collateral and its margin type")
+				})
+			}
 		}
 	}
 }

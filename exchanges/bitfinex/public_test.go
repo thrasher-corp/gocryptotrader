@@ -1200,8 +1200,14 @@ func TestGetVirtualAssetServiceProviders(t *testing.T) {
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetVirtualAssetServiceProviders should return the request failure")
 }
 
-func TestGetMarketAveragePrice(t *testing.T) { //nolint:tparallel // the cases share e with the GetMarketAveragePrice calls after them
+func TestGetMarketAveragePrice(t *testing.T) {
 	t.Parallel()
+	t.Run("every digit of an amount and a price limit", func(t *testing.T) {
+		t.Parallel()
+		_, err := newRequestCheckExchange(t, http.StatusOK, `[1.5,1]`, "POST /v2/calc/trade/avg?amount=1234567.1234567892&rate_limit=0.000012345678912345678&symbol=tBTCUSD ").
+			GetMarketAveragePrice(t.Context(), &MarketAveragePriceRequest{Symbol: "tBTCUSD", Amount: 1234567.1234567892, PriceLimit: 0.000012345678912345678})
+		assert.NoError(t, err, "GetMarketAveragePrice should not error, sending the amount and price limit exactly")
+	})
 	_, err := e.GetMarketAveragePrice(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetMarketAveragePrice must reject a nil request")
 	// Serial, as the cases share e and GetMarketAveragePrice is called on it again after them
@@ -1238,8 +1244,14 @@ func TestGetMarketAveragePrice(t *testing.T) { //nolint:tparallel // the cases s
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetMarketAveragePrice should return the request failure")
 }
 
-func TestGetFundingMarketAveragePrice(t *testing.T) { //nolint:tparallel // the cases share e with the GetFundingMarketAveragePrice calls after them
+func TestGetFundingMarketAveragePrice(t *testing.T) {
 	t.Parallel()
+	t.Run("every digit of an amount and a rate limit", func(t *testing.T) {
+		t.Parallel()
+		_, err := newRequestCheckExchange(t, http.StatusOK, `[0.0001,500]`, "POST /v2/calc/trade/avg?amount=1234567.1234567892&period=30&rate_limit=0.000012345678912345678&symbol=fUSD ").
+			GetFundingMarketAveragePrice(t.Context(), &FundingMarketAveragePriceRequest{Symbol: "fUSD", Amount: 1234567.1234567892, Period: 30, RateLimit: 0.000012345678912345678})
+		assert.NoError(t, err, "GetFundingMarketAveragePrice should not error, sending the amount and rate limit exactly")
+	})
 	_, err := e.GetFundingMarketAveragePrice(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetFundingMarketAveragePrice must reject a nil request")
 	// Serial, as the cases share e and GetFundingMarketAveragePrice is called on it again after them

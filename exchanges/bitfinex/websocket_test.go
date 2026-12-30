@@ -3439,6 +3439,7 @@ func TestInvalidateUnfedBooks(t *testing.T) {
 		{name: "margin's own channel beside another of margin's", s: own, carried: own},
 		{name: "books REST has loaded since", s: spot, shared: spot, rest: true},
 		{name: "books another channel carries", s: spot, shared: spot, carried: spot},
+		{name: "books another channel carries, its pair given in lower case", s: spot, shared: spot, carried: withPairs(currency.Pairs{btc.Lower()})},
 		{name: "books another channel carried until its connection closed", s: spot, shared: spot, carried: spot, closed: true, invalid: []asset.Item{asset.Spot, asset.Margin}},
 		{name: "a margin book its own channel carries", s: spot, shared: spot, carried: own, invalid: []asset.Item{asset.Spot}},
 		{name: "a margin book its own channel carried until its connection closed", s: spot, shared: spot, carried: own, closed: true, invalid: []asset.Item{asset.Spot, asset.Margin}},

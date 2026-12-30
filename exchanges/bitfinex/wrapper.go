@@ -462,7 +462,7 @@ func (e *Exchange) tickerPrice(t *TickerResponse, p currency.Pair, a asset.Item)
 
 // fundingTickerPrice returns a funding currency's ticker as GCT records it, its rates as prices
 func (e *Exchange) fundingTickerPrice(t *FundingTickerResponse, p currency.Pair, a asset.Item) *ticker.Price {
-	return &ticker.Price{
+	price := &ticker.Price{
 		ExchangeName:          e.Name,
 		Pair:                  p,
 		AssetType:             a,
@@ -477,8 +477,14 @@ func (e *Exchange) fundingTickerPrice(t *FundingTickerResponse, p currency.Pair,
 		BaseVolume:            t.Volume,
 		High:                  t.High,
 		Low:                   t.Low,
+		Open24Hour:            t.LastRate - t.DailyChange,
 		FlashReturnRateAmount: t.FlashReturnRateAmountAvailable,
 	}
+	// Bitfinex's own percentage seems to divide by at least 0.0001, which understates a move from a lower rate
+	if price.Open24Hour != 0 {
+		price.PercentChange24Hour = gctmath.PercentageChange(price.Open24Hour, price.Last)
+	}
+	return price
 }
 
 // UpdateOrderbook updates and returns a pair's book of orders, or a funding currency's of offers, as the default
@@ -1864,17 +1870,16 @@ func tradingFeeRate(rates *SummaryFeeRates, p currency.Pair, maker bool) float64
 		}
 		return rates.Taker.Derivative
 	}
-	quote := exchangeCurrency(p.Quote)
 	switch {
-	case maker && quote.IsFiatCurrency():
+	case maker && p.Quote.IsFiatCurrency():
 		return rates.Maker.ToFiat
-	case maker && (quote.IsStableCurrency() || quote.Equal(currency.UST)):
+	case maker && p.Quote.IsStableCurrency():
 		return rates.Maker.ToStable
 	case maker:
 		return rates.Maker.ToCrypto
-	case quote.IsFiatCurrency():
+	case p.Quote.IsFiatCurrency():
 		return rates.Taker.ToFiat
-	case quote.IsStableCurrency() || quote.Equal(currency.UST):
+	case p.Quote.IsStableCurrency():
 		return rates.Taker.ToStable
 	}
 	return rates.Taker.ToCrypto

@@ -238,8 +238,14 @@ func TestGetThalexFreeTransferCount(t *testing.T) {
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetThalexFreeTransferCount should return the request failure")
 }
 
-func TestNewThalexTransferBody(t *testing.T) { //nolint:tparallel // newThalexTransferBody is called again after the cases
+func TestNewThalexTransferBody(t *testing.T) {
 	t.Parallel()
+	t.Run("every digit of an amount", func(t *testing.T) {
+		t.Parallel()
+		body, err := newThalexTransferBody(&ThalexTransferRequest{Currency: currency.BTC, Amount: 1234567.1234567892, TwoFactorToken: testThalexTwoFactorToken()})
+		require.NoError(t, err, "newThalexTransferBody must not error")
+		assert.Equal(t, "1234567.1234567892", body.Amount, "newThalexTransferBody should send the amount exactly")
+	})
 
 	// Serial, as newThalexTransferBody is called again after these cases
 	for _, tc := range []struct {
