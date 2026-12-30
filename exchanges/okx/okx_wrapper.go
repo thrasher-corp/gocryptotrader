@@ -878,8 +878,7 @@ allTrades:
 			break
 		}
 		for i := range trades {
-			if timestampStart.Equal(trades[i].Timestamp.Time()) ||
-				trades[i].Timestamp.Time().Before(timestampStart) ||
+			if trades[i].Timestamp.Time().Before(timestampStart) ||
 				tradeIDEnd == trades[len(trades)-1].TradeID {
 				// reached end of trades to crawl
 				break allTrades

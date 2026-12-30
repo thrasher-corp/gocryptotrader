@@ -347,20 +347,47 @@ func TestShutdown(t *testing.T) {
 
 func TestFilterTradesByTime(t *testing.T) {
 	t.Parallel()
-	trades := []Data{
-		{
-			Exchange:  "test",
-			Timestamp: time.Now().Add(-time.Second),
-		},
+	start := time.Date(2024, 6, 1, 12, 0, 0, 0, time.UTC)
+	end := time.Date(2024, 6, 1, 13, 0, 0, 0, time.UTC)
+	atStart := Data{Exchange: "test", Timestamp: start}
+	atEnd := Data{Exchange: "test", Timestamp: end}
+	inside := Data{Exchange: "test", Timestamp: start.Add(30 * time.Minute)}
+	before := Data{Exchange: "test", Timestamp: start.Add(-time.Second)}
+	after := Data{Exchange: "test", Timestamp: end.Add(time.Second)}
+
+	all := []Data{before, atStart, inside, atEnd, after}
+	// Each bound with the nanosecond before and after it
+	near := make([]Data, 0, 6)
+	for _, bound := range []time.Time{start, end} {
+		for _, offset := range []time.Duration{-1, 0, 1} {
+			near = append(near, Data{Exchange: "test", Timestamp: bound.Add(offset)})
+		}
 	}
-	trades = FilterTradesByTime(trades, time.Now().Add(-time.Minute), time.Now())
-	if len(trades) != 1 {
-		t.Error("failed to filter")
+
+	for _, tc := range []struct {
+		name       string
+		trades     []Data
+		start, end time.Time
+		exp        []Data
+	}{
+		{"start is included and end excluded", all, start, end, []Data{atStart, inside}},
+		{"trades a nanosecond from the bounds", near, start, end, near[1:4]},
+		{"bounds a nanosecond past the hour", near, near[2].Timestamp, near[5].Timestamp, near[2:5]},
+		{"unset start returns every trade", all, time.Time{}, end, all},
+		{"unset end returns every trade", all, start, time.Time{}, all},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			// The cases share their trades, and a filter may reuse the slice it is given
+			trades := append([]Data(nil), tc.trades...)
+			assert.Equal(t, tc.exp, FilterTradesByTime(trades, tc.start, tc.end), "FilterTradesByTime should return the expected trades")
+		})
 	}
-	trades = FilterTradesByTime(trades, time.Now().Add(-time.Millisecond), time.Now())
-	if len(trades) != 0 {
-		t.Error("failed to filter")
-	}
+
+	t.Run("no trades in range", func(t *testing.T) {
+		t.Parallel()
+		assert.Empty(t, FilterTradesByTime([]Data{before}, start, end), "a trade from before the range should be left out")
+	})
 }
 
 func TestSaveTradesToDatabase(t *testing.T) {

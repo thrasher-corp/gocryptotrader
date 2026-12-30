@@ -282,8 +282,8 @@ func classifyOHLCV(t time.Time, datas ...Data) (c kline.Candle) {
 	return c
 }
 
-// FilterTradesByTime removes any trades that are not between the start
-// and end times
+// FilterTradesByTime removes any trades outside the range from the start time, inclusive, to the end time, exclusive.
+// If either time is unset, every trade is returned
 func FilterTradesByTime(trades []Data, startTime, endTime time.Time) []Data {
 	if startTime.IsZero() || endTime.IsZero() {
 		// can't filter without boundaries
@@ -291,7 +291,7 @@ func FilterTradesByTime(trades []Data, startTime, endTime time.Time) []Data {
 	}
 	var filteredTrades []Data
 	for i := range trades {
-		if trades[i].Timestamp.After(startTime) && trades[i].Timestamp.Before(endTime) {
+		if !trades[i].Timestamp.Before(startTime) && trades[i].Timestamp.Before(endTime) {
 			filteredTrades = append(filteredTrades, trades[i])
 		}
 	}

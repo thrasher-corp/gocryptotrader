@@ -7967,6 +7967,48 @@ func TestGetHistoricTrades(t *testing.T) {
 	_, err := e.GetHistoricTrades(contextGenerate(), mainPair, asset.Spread, time.Now(), time.Now())
 	require.ErrorIs(t, err, asset.ErrNotSupported)
 
+	t.Run("start is included and end excluded", func(t *testing.T) {
+		t.Parallel()
+		start := time.Now().Add(-time.Hour).Truncate(time.Millisecond)
+		end := start.Add(time.Minute)
+		row := func(id int, at time.Time) map[string]string {
+			return map[string]string{"instId": "BTC-USDT", "tradeId": strconv.Itoa(id), "px": "47020.2", "sz": "0.0197", "side": "buy", "ts": strconv.FormatInt(at.UnixMilli(), 10), "source": "0"}
+		}
+		// OKX sends 100 trades to a page, newest first, so the first page ends between the two trades at the start
+		first := []map[string]string{row(102, end)}
+		exp := []string{"2", "3"}
+		for id := 101; id > 3; id-- {
+			first = append(first, row(id, start.Add(time.Millisecond)))
+			exp = append(exp, strconv.Itoa(id))
+		}
+		first = append(first, row(3, start))
+
+		for _, tc := range []struct {
+			name  string
+			pages map[string][]map[string]string
+		}{
+			{"history ends at the start", map[string][]map[string]string{"": first, "3": {row(2, start)}, "2": {}}},
+			{"history goes back past the start", map[string][]map[string]string{"": first, "3": {row(2, start), row(1, start.Add(-time.Millisecond))}}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					assert.Equal(t, "/market/history-trades", r.URL.Path, "request should use the trade history endpoint")
+					page, ok := tc.pages[r.URL.Query().Get("after")]
+					assert.True(t, ok, "crawl should ask for no other page")
+					writeOKXData(t, w, page)
+				}))
+				result, err := ex.GetHistoricTrades(t.Context(), mainPair, asset.Spot, start, end)
+				require.NoError(t, err, "GetHistoricTrades must not error")
+				ids := make([]string, len(result))
+				for i := range result {
+					ids[i] = result[i].TID
+				}
+				assert.ElementsMatch(t, exp, ids, "every trade from the start until the end should be returned once")
+			})
+		}
+	})
+
 	start, end := time.Now().Add(-time.Minute*4), time.Now().Add(-time.Minute*2)
 	result, err := e.GetHistoricTrades(contextGenerate(), mainPair, asset.Spot, start, end)
 	require.NoError(t, err, "GetHistoricTrades must not error")
