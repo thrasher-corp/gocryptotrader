@@ -335,10 +335,8 @@ Use `require` and `assert` appropriately:
 
 - Maintain original test inputs unless they are incorrect.
 - Derive expected outcomes from intended behaviour and downstream requirements, not solely from the current implementation. Passing tests can preserve an incorrect policy.
-- Keep base quantities and quote budgets in their own units. When a base quantity
-    is unknown, do not infer it from a quote budget and average fill price or
-    compare the budget with base fills. Test downstream order tracking through
-    the final status, including orders whose quote budget is already spent.
+- Test that order tracking continues until the exchange reports a final
+    status, even when the order has already spent its entire quote budget.
 - Keep failure diagnostics bounded for large collections: check lengths, then
     compare entries individually and stop at the first mismatch when a whole
     collection diff would be excessively large. Use distinct per-entry metadata

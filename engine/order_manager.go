@@ -1039,9 +1039,8 @@ func (s *store) modifyExisting(id string, mod *order.ModifyResponse) error {
 			continue
 		}
 		if mod.OrderID != "" && mod.OrderID != id {
-			// A websocket update or a sweep can create the replacement before the amend
-			// reply arrives. Keep the original ID so each order retains its own fills, and
-			// take the terms of the replacement, which the update can lack or misstate.
+			// A websocket update or polling may have already added the replacement.
+			// In that case, update it in place so the original order keeps its ID and fills.
 			if i := slices.IndexFunc(r, func(o *order.Detail) bool { return o.OrderID == mod.OrderID }); i >= 0 {
 				r[i].TimeInForce = cmp.Or(r[i].TimeInForce, mod.TimeInForce)
 				r[i].AssetType = cmp.Or(r[i].AssetType, mod.AssetType)
@@ -1051,8 +1050,9 @@ func (s *store) modifyExisting(id string, mod *order.ModifyResponse) error {
 				if r[i].Type != order.Limit { // a stop limit order becomes a limit order once triggered
 					r[i].TriggerPrice = cmp.Or(r[i].TriggerPrice, mod.TriggerPrice, r[x].TriggerPrice)
 				}
-				// A reply with a status describes the order. Others can repeat the
-				// request, whose amount can be in the quote currency.
+				// Without an order status, the exchange may simply echo the requested
+				// price and amount. Overwriting the stored terms could then replace
+				// a base quantity with a quote budget.
 				if mod.Status != order.UnknownStatus {
 					if mod.Price > 0 {
 						r[i].Price = mod.Price
