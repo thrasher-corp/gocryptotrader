@@ -7,12 +7,14 @@ import (
 	"testing/synctest"
 	"time"
 
+	gws "github.com/gorilla/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/orderbook"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 )
 
@@ -118,15 +120,27 @@ func TestApplyLevel2Update(t *testing.T) {
 
 func TestRefreshOrderbooks(t *testing.T) {
 	t.Parallel()
-	const btc, eth, ltc = "BTC_USDT", "ETH_USDT", "LTC_USDT"
+	testRefreshOrderbooks(t, asset.Spot, connSpotPublic, "",
+		`{"channel":"book_lv2","data":[{"symbol":%q,"createTime":1694469187745,"asks":[[%q,"1"]],"bids":[["102","4"]],"lastId":%d,"id":%d,"ts":1694469187760}],"action":%q}`)
+	testRefreshOrderbooks(t, asset.Futures, connFuturesPublic, "_PERP",
+		`{"channel":"book_lv2","data":[{"s":%q,"cT":1765921828619,"asks":[[%q,"1"]],"bids":[["102","4"]],"lid":%d,"id":%d,"ts":1765921828626}],"action":%q}`)
+}
+
+// testRefreshOrderbooks checks which of an asset's books are asked for again and when. push is formatted with a symbol, an
+// ask price, the IDs of the previous push and its own, and its action.
+func testRefreshOrderbooks(t *testing.T, a asset.Item, messageFilter, suffix, push string) {
+	t.Helper()
+	btc, eth, ltc := "BTC_USDT"+suffix, "ETH_USDT"+suffix, "LTC_USDT"+suffix
 	frame := func(action, symbol, ask string, lastID, id int64) string {
-		return fmt.Sprintf(`{"channel":"book_lv2","data":[{"symbol":%q,"createTime":1694469187745,"asks":[[%q,"1"]],"bids":[["102","4"]],"lastId":%d,"id":%d,"ts":1694469187760}],"action":%q}`, symbol, ask, lastID, id, action)
+		return fmt.Sprintf(push, symbol, ask, lastID, id, action)
 	}
 	missed := func(symbol string) string { return frame("update", symbol, "104", 101, 102) }
-	accepted := `{"event":"subscribe","channel":"book_lv2","symbols":[]}`
 	type round struct {
+		subscribe   bool
+		err         error    // What subscribing returns
 		pushed      []string // Frames that the venue pushes
 		unsubscribe bool
+		closes      bool     // Whether the venue is told to close the connection
 		requested   []string // Symbols then asked for again
 		unusable    []string // Symbols left without a usable book
 	}
@@ -136,73 +150,131 @@ func TestRefreshOrderbooks(t *testing.T) {
 		rounds  []round
 	}{
 		{
-			name:    "one request for every book without a snapshot",
-			answers: map[int][]string{0: {accepted, frame("snapshot", btc, "103", 99, 100), frame("snapshot", eth, "103", 99, 100)}},
-			rounds:  []round{{pushed: []string{missed(btc), missed(eth), missed(btc), missed(ltc)}, requested: []string{btc, eth, ltc}}},
+			name: "one request for every book without a snapshot",
+			answers: map[int][]string{
+				0: {acceptance("subscribe", channelBookLevel2, btc, eth, ltc), frame("snapshot", btc, "103", 99, 100), frame("snapshot", eth, "103", 99, 100)},
+				1: {acceptance("subscribe", channelBookLevel2, ltc)},
+			},
+			rounds: []round{
+				{subscribe: true, requested: []string{ltc}, unusable: []string{ltc}},
+				{unusable: []string{ltc}},
+				{pushed: []string{missed(btc), missed(eth), missed(btc), missed(ltc)}, requested: []string{btc, eth, ltc}},
+			},
 		},
 		{
-			name:   "other books are left alone",
-			rounds: []round{{pushed: []string{missed(eth)}, requested: []string{eth}}},
+			name: "other books are left alone",
+			rounds: []round{
+				{subscribe: true},
+				{pushed: []string{missed(eth)}, requested: []string{eth}},
+			},
 		},
 		{
-			name:   "snapshot arrived meanwhile",
-			rounds: []round{{pushed: []string{missed(btc), frame("snapshot", btc, "103", 102, 103)}}},
+			name: "snapshot arrived meanwhile",
+			rounds: []round{
+				{subscribe: true},
+				{pushed: []string{missed(btc), frame("snapshot", btc, "103", 102, 103)}},
+			},
 		},
 		{
-			name:   "unsubscribed meanwhile",
-			rounds: []round{{pushed: []string{missed(btc)}, unsubscribe: true, unusable: []string{btc}}},
+			name: "unsubscribed meanwhile",
+			rounds: []round{
+				{subscribe: true},
+				{pushed: []string{missed(btc)}, unsubscribe: true, unusable: []string{btc}},
+			},
+		},
+		{
+			name: "connection closed meanwhile",
+			rounds: []round{
+				{subscribe: true},
+				{pushed: []string{missed(btc)}, closes: true, unusable: []string{btc}},
+			},
+		},
+		{
+			name:    "book from an earlier subscription",
+			answers: map[int][]string{1: {acceptance("subscribe", channelBookLevel2, btc, eth, ltc), frame("snapshot", btc, "103", 99, 100), frame("snapshot", eth, "103", 99, 100)}},
+			rounds: []round{
+				{subscribe: true},
+				{unsubscribe: true},
+				{subscribe: true, requested: []string{ltc}},
+			},
+		},
+		{
+			name:    "refused subscription to books that another keeps",
+			answers: map[int][]string{1: {requestRefused}},
+			rounds: []round{
+				{subscribe: true},
+				{subscribe: true, err: websocket.ErrSubscriptionFailure},
+			},
+		},
+		{
+			name:    "update missed during a request",
+			answers: map[int][]string{1: {missed(eth), acceptance("subscribe", channelBookLevel2, btc), frame("snapshot", btc, "103", 99, 100)}},
+			rounds: []round{
+				{subscribe: true},
+				{pushed: []string{missed(btc)}, requested: []string{btc}, unusable: []string{eth}},
+				{requested: []string{eth}},
+			},
 		},
 		{
 			name:    "refused request",
 			answers: map[int][]string{1: {requestRefused}},
 			rounds: []round{
+				{subscribe: true},
 				{pushed: []string{missed(btc)}, requested: []string{btc}, unusable: []string{btc}},
 				{pushed: []string{missed(btc)}, requested: []string{btc}},
 			},
 		},
 		{
 			name:    "refused snapshot",
-			answers: map[int][]string{1: {accepted, frame("snapshot", btc, "0", 99, 100)}},
+			answers: map[int][]string{1: {acceptance("subscribe", channelBookLevel2, btc), frame("snapshot", btc, "0", 99, 100)}},
 			rounds: []round{
+				{subscribe: true},
 				{pushed: []string{missed(btc)}, requested: []string{btc}, unusable: []string{btc}},
 				{pushed: []string{missed(btc)}, requested: []string{btc}},
 			},
 		},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run(a.String()+" "+tc.name, func(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				var requests [][]string
 				ex := newTestExchange(t)
 				ex.ValidateOrderbook = true
-				conn, push := connectMockVenue(t, ex, connSpotPublic, func(request *mockRequest) []string {
+				conn, push := connectMockVenue(t, ex, messageFilter, func(request *mockRequest) []string {
+					frames := []string{acceptance(request.Event, request.Channel[0], request.Symbols...)}
 					if request.Event == "unsubscribe" {
-						return []string{`{"event":"unsubscribe","channel":"book_lv2","symbols":[]}`}
+						return frames
 					}
 					requests = append(requests, request.Symbols)
 					if answer, ok := tc.answers[len(requests)-1]; ok {
 						return answer
 					}
-					answer := []string{accepted}
 					for _, symbol := range request.Symbols {
-						answer = append(answer, frame("snapshot", symbol, "103", 99, 100))
+						frames = append(frames, frame("snapshot", symbol, "103", 99, 100))
 					}
-					return answer
+					return frames
 				})
 				pairs, err := currency.NewPairsFromStrings([]string{btc, eth, ltc})
 				require.NoError(t, err, "NewPairsFromStrings must not error")
-				subs := subscription.List{{Asset: asset.Spot, QualifiedChannel: channelBookLevel2, Pairs: pairs}}
-				require.NoError(t, ex.Subscribe(t.Context(), conn, subs), "Subscribe must not error")
-				synctest.Wait()
+				subs := subscription.List{{Asset: a, QualifiedChannel: "BOOK_LV2", Pairs: pairs}} // Requested in lower case
 				for i, r := range tc.rounds {
+					if r.subscribe {
+						require.ErrorIsf(t, ex.Subscribe(t.Context(), conn, subs), r.err, "Subscribe must return the expected error in round %d", i)
+						synctest.Wait()
+					}
 					sent := len(requests)
 					push(r.pushed...)
 					synctest.Wait()
 					if r.unsubscribe {
-						require.NoError(t, ex.Unsubscribe(t.Context(), conn, subs), "Unsubscribe must not error")
+						require.NoErrorf(t, ex.Unsubscribe(t.Context(), conn, subs), "Unsubscribe must not error in round %d", i)
 					}
+					if r.closes {
+						require.NoErrorf(t, conn.SendRawMessage(t.Context(), request.Unset, gws.CloseMessage, nil), "SendRawMessage must not error in round %d", i)
+					}
+					require.Equalf(t, r.subscribe && r.err == nil || len(r.pushed) != 0 || len(r.requested) != 0, ex.requestsOn(conn).refreshing.Load(), "round %d must only have a refresh waiting after a subscription or an unusable update", i)
+					synctest.Sleep(time.Second - time.Nanosecond)
 					require.Lenf(t, requests, sent, "round %d must not ask for a snapshot before the delay", i)
-					synctest.Sleep(orderbookRefreshDelay)
+					synctest.Sleep(time.Nanosecond)
 					if len(r.requested) == 0 {
 						assert.Lenf(t, requests, sent, "round %d should ask for no snapshot", i)
 					} else {
@@ -211,11 +283,12 @@ func TestRefreshOrderbooks(t *testing.T) {
 					}
 					var unusable []string
 					for _, pair := range pairs {
-						if _, err := ex.Websocket.Orderbook.LastUpdateID(pair, asset.Spot); err != nil {
+						if _, err := ex.Websocket.Orderbook.LastUpdateID(pair, a); err != nil {
 							unusable = append(unusable, pair.String())
 						}
 					}
 					assert.Equalf(t, r.unusable, unusable, "round %d should leave the other books usable", i)
+					assert.Emptyf(t, ex.requestsOn(conn).unanswered, "round %d should leave no request without a reply", i)
 				}
 			})
 		})

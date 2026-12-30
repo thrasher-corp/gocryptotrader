@@ -2,14 +2,17 @@ package poloniex
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	gws "github.com/gorilla/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/thrasher-corp/gocryptotrader/config"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
@@ -29,6 +32,11 @@ func newTestExchange(t *testing.T) *Exchange {
 type mockRequest struct {
 	ID string `json:"id"`
 	SubscriptionPayload
+}
+
+// acceptance returns Poloniex's reply to a request for symbols that it knows
+func acceptance(operation, channel string, symbols ...string) string {
+	return fmt.Sprintf(`{"event":%q,"channel":%q,"symbols":[%s]}`, operation, channel, `"`+strings.Join(symbols, `","`)+`"`)
 }
 
 // connectMockVenue connects the websocket that messageFilter names to an in-memory venue, which sends back the frames that
@@ -70,6 +78,8 @@ func connectMockVenue(t *testing.T, ex *Exchange, messageFilter string, answer f
 	t.Cleanup(func() {
 		assert.NoError(t, conn.Shutdown(), "Shutdown should not error")
 		ex.Websocket.Wg.Wait()
+		// An orderbook refresh or a manager's monitor still waiting when the fake clock stops would abort the package
+		synctest.Sleep(orderbookRefreshDelay + config.DefaultConnectionMonitorDelay)
 	})
 	return conn, push
 }

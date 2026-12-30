@@ -148,6 +148,7 @@ var WithdrawalFees = map[currency.Code]float64{
 type SubscriptionResponse struct {
 	ID      string          `json:"id"`
 	Channel string          `json:"channel"`
+	Symbols []string        `json:"symbols"`
 	Data    json.RawMessage `json:"data"`
 	Action  string          `json:"action"`
 	Event   string          `json:"event"`

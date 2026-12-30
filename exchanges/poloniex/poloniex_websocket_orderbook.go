@@ -55,7 +55,8 @@ func (e *Exchange) applyLevel2Update(ctx context.Context, conn websocket.Connect
 
 // refreshOrderbooks subscribes again to the level 2 books without a usable snapshot, which brings each a new one. That
 // covers books out of sequence or refused, and those whose snapshot never came: Poloniex leaves some out of a large
-// subscription.
+// subscription. All of an asset's books are on conn, as Setup sets no limit of subscriptions per connection. If conn has
+// closed, nothing is asked for or logged, as a connection that replaced it checks its own books.
 func (e *Exchange) refreshOrderbooks(ctx context.Context, conn websocket.Connection, a asset.Item) {
 	requests := e.requestsOn(conn)
 	if !requests.refreshing.CompareAndSwap(false, true) {
@@ -74,7 +75,7 @@ func (e *Exchange) refreshOrderbooks(ctx context.Context, conn websocket.Connect
 		if len(pairs) == 0 {
 			return
 		}
-		if err := e.requestSubscription(ctx, conn, "subscribe", &subscription.Subscription{Asset: a, QualifiedChannel: channelBookLevel2, Pairs: pairs}); err != nil {
+		if err := e.requestSubscription(ctx, conn, "subscribe", &subscription.Subscription{Asset: a, QualifiedChannel: channelBookLevel2, Pairs: pairs}); err != nil && !hasClosed(conn) {
 			log.Errorf(log.WebsocketMgr, "%s websocket: refreshing %s orderbooks: %v", e.Name, a, err)
 		}
 	}()

@@ -2199,7 +2199,7 @@ func testSubscriptions(t *testing.T, messageFilter string, generate func(*Exchan
 		var conn websocket.Connection
 		if mockTests {
 			conn, _ = connectMockVenue(t, ex, messageFilter, func(request *mockRequest) []string {
-				return []string{fmt.Sprintf(`{"event":%q,"channel":%q}`, request.Event, request.Channel[0])}
+				return []string{acceptance(request.Event, request.Channel[0], request.Symbols...)}
 			})
 		} else {
 			testexch.SetupWebsocket(t, ex)
@@ -2521,14 +2521,14 @@ func TestProcessCandlestickDataIntervalMapping(t *testing.T) {
 var spotPrivatePushDataMap = []struct {
 	k         string
 	v         string
-	signature string
+	signature any
 }{
-	{k: "Error", v: `{ "event": "error", "message": "Error Message" }`, signature: "error "},
-	{k: "Subscribe", v: `{"event": "subscribe", "channel": "exchange"}`, signature: "subscribe exchange"},
-	{k: "Unsubscription Response", v: `{ "channel": "orders", "event": "unsubscribe", "symbols": ["all"] }`, signature: "unsubscribe orders"},
+	{k: "Error", v: `{ "event": "error", "message": "Error Message" }`, signature: &SubscriptionPayload{Event: "subscribe", Channel: []string{"exchange"}}},
+	{k: "Subscribe", v: `{"event": "subscribe", "channel": "exchange"}`, signature: &SubscriptionPayload{Event: "subscribe", Channel: []string{"exchange"}}},
+	{k: "Unsubscription Response", v: `{ "channel": "orders", "event": "unsubscribe", "symbols": ["all"] }`, signature: &SubscriptionPayload{Event: "unsubscribe", Channel: []string{"orders"}, Symbols: []string{"all"}}},
 	{k: "Auth Successful", v: `{ "data":  { "success": true, "ts": 1645597033915 }, "channel": "auth" }`, signature: "auth"},
 	{k: "Auth Failed", v: `{"data": { "success": false, "message": "Authentication failed!", "ts": 1646276295075 }, "channel": "auth"}`, signature: "auth"},
-	{k: "Order Subscription", v: `{ "channel": "orders", "event": "subscribe" }`, signature: "subscribe orders"},
+	{k: "Order Subscription", v: `{ "channel": "orders", "event": "subscribe" }`, signature: &SubscriptionPayload{Event: "subscribe", Channel: []string{"orders"}, Symbols: []string{"all"}}},
 	{k: "Create Order Successful", v: `{ "id": "1234567", "data": [{ "orderId": 205343650954092544, "clientOrderId": "", "message": "", "code": 200 }] }`, signature: "1234567"},
 	{k: "Create Order Failure", v: `{ "id": "123457", "data": [{ "orderId": 0, "clientOrderId": null, "message": "Currency trade disabled", "code": 21352 }] }`, signature: "123457"},
 	{k: "Cancel Multiple Order Successful", v: `{ "id": "1234567", "data": [{ "orderId": 170903943331844096, "clientOrderId": "45662xyz", "message": "", "code": 200 }, { "orderId": 170904091512410112, "clientOrderId": "xasd2343", "message": "", "code": 200 }] }`, signature: "1234567"},
@@ -2554,6 +2554,9 @@ func TestWsSpotPrivateHandleData(t *testing.T) {
 	require.NotNil(t, conn)
 
 	for _, data := range spotPrivatePushDataMap {
+		if request, ok := data.signature.(*SubscriptionPayload); ok {
+			e.requestsOn(conn).expect(request)
+		}
 		buf, err := conn.MatchReturnResponses(t.Context(), data.signature, 1)
 		require.NoError(t, err)
 
@@ -2865,11 +2868,11 @@ func TestWsFuturesHandleData(t *testing.T) {
 var futuresPrivatePushDataMap = []struct {
 	k         string
 	v         string
-	signature string
+	signature any
 }{
-	{k: "Error", v: `{ "event": "error", "message": "Error Message" }`, signature: "error "},
-	{k: "Subscription Response", v: `{ "channel": "orders", "event": "subscribe", "symbols": ["all"] }`, signature: "subscribe orders"},
-	{k: "Unsubscription Response", v: `{ "channel": "orders", "event": "unsubscribe", "symbols": ["all"] }`, signature: "unsubscribe orders"},
+	{k: "Error", v: `{ "event": "error", "message": "Error Message" }`, signature: &SubscriptionPayload{Event: "subscribe", Channel: []string{"orders"}}},
+	{k: "Subscription Response", v: `{ "channel": "orders", "event": "subscribe", "symbols": ["all"] }`, signature: &SubscriptionPayload{Event: "subscribe", Channel: []string{"orders"}}},
+	{k: "Unsubscription Response", v: `{ "channel": "orders", "event": "unsubscribe", "symbols": ["all"] }`, signature: &SubscriptionPayload{Event: "unsubscribe", Channel: []string{"orders"}}},
 	{k: "Auth", v: `{"data": { "success": true, "ts": 1645597033915 }, "channel": "auth"}`, signature: "auth"},
 }
 
@@ -2924,6 +2927,9 @@ func TestWsFuturesPrivateHandleData(t *testing.T) {
 	}()
 
 	for _, data := range futuresPrivatePushDataMap {
+		if request, ok := data.signature.(*SubscriptionPayload); ok {
+			e.requestsOn(conn).expect(request)
+		}
 		buf, err := conn.MatchReturnResponses(t.Context(), data.signature, 1)
 		require.NoError(t, err)
 
