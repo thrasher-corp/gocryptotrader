@@ -452,6 +452,7 @@ func TestCancelOrders(t *testing.T) {
 
 func TestOrderMultiOp(t *testing.T) {
 	t.Parallel()
+	const accepted = `[1569347312984,"ox_multi-req",null,null,[],null,"SUCCESS","Submitting order operations."]`
 	_, err := e.OrderMultiOp(t.Context(), nil)
 	require.ErrorIs(t, err, errOrderOperationsRequired, "OrderMultiOp must refuse no operations")
 	ops := make([]OrderOperation, maxOrderOperations+1)
@@ -490,7 +491,7 @@ func TestOrderMultiOp(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			ex, bodies := newRequestBodyExchange(t, "/v2/auth/w/order/multi", `[1569347312984,"ox_multi-req",null,null,[],null,"SUCCESS","Submitting order operations."]`)
+			ex, bodies := newRequestBodyExchange(t, "/v2/auth/w/order/multi", accepted)
 			batch, sent := newOperations(tc.operations)
 			_, err := ex.OrderMultiOp(t.Context(), batch)
 			require.NoErrorf(t, err, "OrderMultiOp must send %d operations", tc.operations)
@@ -502,7 +503,7 @@ func TestOrderMultiOp(t *testing.T) {
 	for _, operations := range []int{76, 150} {
 		t.Run(strconv.Itoa(operations)+" operations are refused without a request", func(t *testing.T) {
 			t.Parallel()
-			ex, bodies := newRequestBodyExchange(t, "/v2/auth/w/order/multi", `[1569347312984,"ox_multi-req",null,null,[],null,"SUCCESS","Submitting order operations."]`)
+			ex, bodies := newRequestBodyExchange(t, "/v2/auth/w/order/multi", accepted)
 			batch, _ := newOperations(operations)
 			_, err := ex.OrderMultiOp(t.Context(), batch)
 			assert.ErrorIsf(t, err, errTooManyOrderOperations, "OrderMultiOp should refuse %d operations", operations)
@@ -511,7 +512,7 @@ func TestOrderMultiOp(t *testing.T) {
 	}
 	t.Run("76 operations are refused for their number before any is checked", func(t *testing.T) {
 		t.Parallel()
-		ex, bodies := newRequestBodyExchange(t, "/v2/auth/w/order/multi", `[1569347312984,"ox_multi-req",null,null,[],null,"SUCCESS","Submitting order operations."]`)
+		ex, bodies := newRequestBodyExchange(t, "/v2/auth/w/order/multi", accepted)
 		batch, _ := newOperations(76)
 		batch[0] = nil
 		_, err := ex.OrderMultiOp(t.Context(), batch)
@@ -556,10 +557,20 @@ func TestOrderMultiOp(t *testing.T) {
 
 	t.Run("every field of each operation", func(t *testing.T) {
 		t.Parallel()
-		ex := newRequestCheckExchange(t, http.StatusOK, `[1569347312984,"ox_multi-req",null,null,[],null,"SUCCESS","Submitting order operations."]`,
+		ex := newRequestCheckExchange(t, http.StatusOK, accepted,
 			`POST /v2/auth/w/order/multi {"ops":[["on",`+testFullOrderBody+`],["ou",`+testFullUpdateBody+`],["oc",{"id":1,"cid":2,"cid_date":"2023-03-16"}],["oc_multi",`+testFullCancellationBody+`]]}`)
 		_, err := ex.OrderMultiOp(t.Context(), []OrderOperation{&testFullOrder, &testFullUpdate, &CancelExistingOrderRequest{ID: 1, ClientOrderID: 2, ClientOrderIDDate: testClientOrderIDDate}, &testFullCancellation})
 		assert.NoError(t, err, "OrderMultiOp should send every field of each operation")
+	})
+	t.Run("orders on two markets, each in a group of its own", func(t *testing.T) {
+		t.Parallel()
+		ex := newRequestCheckExchange(t, http.StatusOK, accepted,
+			`POST /v2/auth/w/order/multi {"ops":[["on",{"type":"LIMIT","symbol":"tBTCUSD","amount":"0.1","price":"65000","gid":12}],["on",{"type":"STOP","symbol":"tETHUSD","amount":"-1","price":"3000","gid":43}]]}`)
+		_, err := ex.OrderMultiOp(t.Context(), []OrderOperation{
+			&PlaceOrderRequest{Type: OrderTypeLimit, Symbol: "tBTCUSD", Amount: 0.1, Price: 65000, GroupID: 12},
+			&PlaceOrderRequest{Type: OrderTypeStop, Symbol: "tETHUSD", Amount: -1, Price: 3000, GroupID: 43},
+		})
+		assert.NoError(t, err, "OrderMultiOp should send each order with its own type, market and group")
 	})
 	t.Run("operations carried out", func(t *testing.T) {
 		t.Parallel()

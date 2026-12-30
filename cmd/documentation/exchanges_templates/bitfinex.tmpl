@@ -128,7 +128,7 @@ where it picks the market, but an order's ID finds the order whichever are given
 ### Balances
 
 `UpdateAccountBalances` stores every wallet from one read, whichever asset it is given, so the engine's portfolio
-manager, which updates spot alone, holds them all. It returns the wallet the asset trades from: the exchange wallet for
+manager, which updates spot alone, counts them all. It returns the wallet the asset trades from: the exchange wallet for
 spot, the margin wallet for margin and the funding wallet for margin funding. The perpetual contracts trade from the
 derivatives wallet, which Bitfinex keeps in the margin wallet as derivative currencies, such as `USTF0`. A wallet of a
 type GCT doesn't know is left out, and a read holding one of a known type but without a currency reports it and removes
@@ -144,12 +144,14 @@ Bitfinex deposits and withdraws each currency over methods, its chains, such as 
 `tetherusx` for Tether on Ethereum and Tron. `GetAvailableTransferChains` returns a currency's, and a currency with
 several needs its chain given. Bitfinex names Tether's USDT `UST`, which the wrapper translates.
 
-+ `GetDepositAddress` deposits into the funding wallet unless the account ID names `exchange` or `margin`. A currency
++ `GetDepositAddress` returns the funding wallet's deposit address unless the account ID names another. A currency
   needing a tag, memo or payment ID returns it as the address's tag.
 + `WithdrawCryptocurrencyFunds` and `WithdrawFiatFunds` withdraw from the exchange wallet unless the request's wallet ID
   names another.
-+ A wire sends no account holder's address, which GCT's bank accounts do not hold, and gives its intermediary bank's
-  IBAN, or else its account number, refusing one too long for GCT to hold exactly.
++ The account ID and the wallet ID can each name only `exchange`, `margin` or `funding`. Any other wallet is refused.
++ A wire sends no account holder's address, which GCT's bank accounts do not hold. It includes an intermediary bank
+  only when the request sets `RequiresIntermediaryBank`, and gives that bank's IBAN, or else its account number, which
+  must be a positive whole number below 2^53, as GCT may not hold a larger one exactly.
 + A cryptocurrency withdrawal's travel rule beneficiary is the account itself, or the person its beneficiary name gives,
   as first names and a last name split at the name's last space, which is how Bitfinex takes a name; its financial
   institution names the provider the withdrawal goes to.
@@ -157,8 +159,8 @@ several needs its chain given. Bitfinex names Tether's USDT `UST`, which the wra
   amount, which Bitfinex does not use for one. The invoice states the amount requested, so an invoice without one, or
   for another amount than the request's, read as the shortest decimal of its float, is refused.
 + `GetFeeByType` gives a cryptocurrency withdrawal the fee Bitfinex sets for its currency, or for a Tether token, which
-  Bitfinex prices by chain, the fee of the token's chain. A fee request names no chain, so a token withdrawn over
-  several, such as USDT, is refused.
+  Bitfinex prices by chain, the fee of the token's chain. A fee request names no chain, so a currency with several and
+  no fee of its own, such as USDT, is refused.
 
 ### Market data
 

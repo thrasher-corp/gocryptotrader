@@ -626,6 +626,24 @@ func TestWebsocketWalletCalcs(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(sent[0][len(`[0,"calc",null,`):len(sent[0])-1]), &requests), "the first calc request's calculations must decode")
 	assert.Len(t, requests, wsMaxCalcRequests, "a calc request should ask for as many calculations as Bitfinex takes")
 	assert.Equal(t, `[0,"calc",null,[["wallet_funding_C30"]]]`, sent[1], "the calculations left over should be asked for in the next request")
+
+	t.Run("UST in every wallet and USTF0", func(t *testing.T) {
+		t.Parallel()
+		ex, conn := newAccountTestExchange(t)
+		// On the bubble's clock, as a run stalled for wsWalletCalcWait would rightly ask for every wallet again
+		synctest.Test(t, func(t *testing.T) {
+			snapshot := []byte(`[0,"ws",[["exchange","UST",100,0,null,null,null],["margin","UST",200,0,null,null,null],["margin","USTF0",300,0,null,null,null],["funding","UST",400,0,null,null,null]]]`)
+			require.NoError(t, ex.wsHandleData(t.Context(), conn, snapshot), "a wallet snapshot must be handled")
+			assert.Equal(t, []string{`[0,"calc",null,[["wallet_exchange_UST"],["wallet_margin_UST"],["wallet_margin_USTF0"],["wallet_funding_UST"]]]`}, conn.messages(), "each wallet's available balance should be asked for")
+			for _, w := range [][2]string{{"exchange", "UST"}, {"margin", "UST"}, {"margin", "USTF0"}, {"funding", "UST"}} {
+				calculated := []byte(`[0,"wu",["` + w[0] + `","` + w[1] + `",500,0,500,null,null]]`)
+				require.NoError(t, ex.wsHandleData(t.Context(), conn, calculated), "a wallet update must be handled")
+				assert.Empty(t, conn.messages(), "a calculated available balance should not be asked for")
+				require.NoError(t, ex.wsHandleData(t.Context(), conn, snapshot), "a wallet snapshot must be handled")
+				assert.Equal(t, []string{`[0,"calc",null,[["wallet_` + w[0] + `_` + w[1] + `"]]]`}, conn.messages(), "only the wallet whose available balance has arrived should be asked for again")
+			}
+		})
+	})
 }
 
 func TestWebsocketWalletCalcsRequest(t *testing.T) {
@@ -675,7 +693,7 @@ func TestWebsocketWalletCalcsDone(t *testing.T) {
 	// On the bubble's clock, as a run stalled for wsWalletCalcWait would rightly ask for every wallet again
 	synctest.Test(t, func(t *testing.T) {
 		w := newWebsocketWalletCalcs()
-		wallets := []string{"wallet_exchange_BTC", "wallet_exchange_ETH", "wallet_margin_UST"}
+		wallets := []string{"wallet_exchange_BTC", "wallet_exchange_ETH", "wallet_margin_UST", "wallet_margin_BTC", "wallet_margin_USTF0", "wallet_funding_BTC"}
 		require.Equal(t, wallets, w.request(wallets), "request must mark every wallet asked")
 		w.done(wallets[0], wallets[2], "wallet_exchange_SOL")
 		assert.Equal(t, []string{wallets[0], wallets[2]}, w.request(wallets), "done should forget the wallets it names, and only them")
