@@ -62,7 +62,7 @@ const (
 	wsPostTypeAction    = "action"
 	wsPostTypeError     = "error"
 
-	// Subscription types, which name their data channels except userEvents
+	// Subscription types, which name their data channels except userEvents and a spot market's activeAssetCtx
 	wsChannelAllMids                     = "allMids"
 	wsChannelNotification                = "notification"
 	wsChannelWebData3                    = "webData3"
@@ -1283,8 +1283,8 @@ func (o *websocketOrders) unlink(record *websocketOrder) {
 	record.older, record.newer = nil, nil
 }
 
-// wsHandleUserEvent relays a user event: fills and TWAP slice fills as trades of their orders and as fills, and the
-// other events as themselves
+// wsHandleUserEvent relays a user event: fills as trades of their orders and as fills, TWAP slice fills as fills alone,
+// and the other events as themselves
 func (e *Exchange) wsHandleUserEvent(ctx context.Context, raw []byte) error {
 	var event WebsocketUserEvent
 	if err := json.Unmarshal(raw, &event); err != nil {
@@ -1529,8 +1529,8 @@ func (e *Exchange) wsHandleSpotTicker(ctx context.Context, raw []byte) error {
 	return e.Websocket.DataHandler.Send(ctx, price)
 }
 
-// wsHandleUserTWAPSliceFills relays TWAP slice fills as trades of their orders and as fills; of the snapshot sent on
-// each subscription, it relays only the slice fills a reconnect missed
+// wsHandleUserTWAPSliceFills relays TWAP slice fills as fills; of the snapshot sent on each subscription, it relays only
+// the slice fills a reconnect missed
 func (e *Exchange) wsHandleUserTWAPSliceFills(ctx context.Context, raw []byte) error {
 	var update WebsocketUserTWAPSliceFills
 	if err := json.Unmarshal(raw, &update); err != nil {
@@ -1936,7 +1936,7 @@ func (e *Exchange) UnsubscribeToWebsocketChannels(channels subscription.List) er
 	if slices.Contains(channels, nil) {
 		return common.ErrNilPointer
 	}
-	expanded, errs := channels.ExpandTemplates(websocketTemplateExpander{e})
+	expanded, errs := channels.ExpandTemplatesIfNeeded(websocketTemplateExpander{e})
 	held := make(subscription.List, 0, len(expanded))
 	for _, sub := range expanded {
 		feed := newWebsocketSubscriptionKey(sub)

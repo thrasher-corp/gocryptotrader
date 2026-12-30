@@ -33,7 +33,7 @@ type WebsocketSubscription struct {
 	DEX string `json:"dex,omitempty"`
 	// NumberOfSignificantFigures aggregates an l2Book to 2 to 5 significant figures; zero is full precision
 	NumberOfSignificantFigures uint64 `json:"nSigFigs,omitempty"`
-	// Mantissa further aggregates a 5 significant figure l2Book by 1, 2 or 5; zero is unaggregated
+	// Mantissa further aggregates a 5 significant figure l2Book by 2 or 5; zero aggregates it no further
 	Mantissa uint64 `json:"mantissa,omitempty"`
 	// Fast selects the 5 level l2Book pushed about every half second, rather than 20 levels about every 5 seconds
 	Fast bool `json:"fast,omitempty"`
@@ -204,7 +204,7 @@ type websocketFillsFeed struct {
 
 // websocketWatermarks holds how far the websocket has relayed feeds that repeat entries: the newest entry of each coin's
 // trades and of each account fills feed, which replay recent entries on subscribing, and each recent order's fills,
-// which userEvents, userFills and userTwapSliceFills can each deliver
+// which userEvents and userFills can both deliver
 type websocketWatermarks struct {
 	trades map[string]websocketPosition
 	fills  map[websocketFillsFeed]websocketPosition
@@ -599,7 +599,7 @@ type WebsocketPostResponse struct {
 }
 
 // WebsocketPostResponseBody contains a post response's type, info, action or error, and its payload: a
-// WebsocketPostInfoPayload for info, an exchange action response for action and an HTTP status for error
+// WebsocketPostInfoResponse for info, an exchange action response for action and an error message for error
 type WebsocketPostResponseBody struct {
 	Type    string          `json:"type"`
 	Payload json.RawMessage `json:"payload"`

@@ -1652,12 +1652,15 @@ func TestGetUserAbstraction(t *testing.T) {
 	require.NoError(t, err, "GetUserAbstraction must not error")
 	assert.Equal(t, AccountAbstractionDefault, result, "GetUserAbstraction should return the vault's mode")
 
-	// The requests after the loop call GetUserAbstraction too, so the cases run in order before them
-	for _, mode := range []AccountAbstraction{AccountAbstractionDefault, AccountAbstractionDisabled, AccountAbstractionDEXAbstraction, AccountAbstractionUnifiedAccount, AccountAbstractionPortfolioMargin} {
-		t.Run(subtestName(string(mode)), func(t *testing.T) {
-			result, err := newResponseServerExchange(t, `"`+string(mode)+`"`).GetUserAbstraction(t.Context(), testVaultAddress)
-			require.NoErrorf(t, err, "GetUserAbstraction must not error for %s", mode)
-			assert.Equalf(t, mode, result, "GetUserAbstraction should return %s", mode)
+	// The requests after the loop call GetUserAbstraction too, so the cases run before them
+	for name, mode := range map[string]AccountAbstraction{
+		"default": AccountAbstractionDefault, "disabled": AccountAbstractionDisabled, "dexAbstraction": AccountAbstractionDEXAbstraction,
+		"unifiedAccount": AccountAbstractionUnifiedAccount, "portfolioMargin": AccountAbstractionPortfolioMargin,
+	} {
+		t.Run(name, func(t *testing.T) {
+			result, err := newResponseServerExchange(t, `"`+name+`"`).GetUserAbstraction(t.Context(), testVaultAddress)
+			require.NoErrorf(t, err, "GetUserAbstraction must not error for %s", name)
+			assert.Equalf(t, mode, result, "GetUserAbstraction should return %s", name)
 		})
 	}
 	t.Run("null response", func(t *testing.T) {

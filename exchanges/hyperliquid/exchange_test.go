@@ -77,9 +77,22 @@ func unknownOrderReplacement(t *testing.T) OrderRequest {
 	return replacement
 }
 
+// testUserRole returns the user role Hyperliquid answers address with: the account's subaccount for
+// testSubAccountAddress, its API wallet for testAgentAddress and a user otherwise
+func testUserRole(address string) string {
+	switch address {
+	case testSubAccountAddress:
+		return `{"role":"subAccount","data":{"master":"` + testAccountAddress + `"}}`
+	case testAgentAddress:
+		return `{"role":"agent","data":{"user":"` + testAccountAddress + `"}}`
+	default:
+		return `{"role":"user"}`
+	}
+}
+
 // newActionServerExchange returns an exchange with the given credentials whose exchange requests are decoded into
-// captured and answered with response; info requests receive a user role, or an owned subaccount role for
-// testSubAccountAddress, the xyz DEX registry, USDC collateral metadata and the USDC and HYPE spot tokens
+// captured and answered with response; info requests receive testUserRole's role, the xyz DEX registry, USDC collateral
+// metadata and the USDC and HYPE spot tokens
 func newActionServerExchange(t *testing.T, credentials *accounts.Credentials, captured *SignedActionRequest, response string) *Exchange {
 	t.Helper()
 	ex := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -92,10 +105,7 @@ func newActionServerExchange(t *testing.T, credentials *accounts.Credentials, ca
 			}
 			switch infoRequest.Type {
 			case "userRole":
-				body = `{"role":"user"}`
-				if infoRequest.User == testSubAccountAddress {
-					body = `{"role":"subAccount","data":{"master":"` + testAccountAddress + `"}}`
-				}
+				body = testUserRole(infoRequest.User)
 			case "perpDexs":
 				body = `[null,{"name":"xyz"}]`
 			case "meta":
@@ -133,6 +143,14 @@ func signingCredentials() *accounts.Credentials {
 // subAccountCredentials returns signing credentials that act for testSubAccountAddress
 func subAccountCredentials() *accounts.Credentials {
 	return &accounts.Credentials{Key: testAccountAddress, Secret: testPrivateKey, SubAccount: testSubAccountAddress}
+}
+
+// capitalisedSubAccountCredentials returns subAccountCredentials with the subaccount configured in capital letters, which
+// an action must not send
+func capitalisedSubAccountCredentials() *accounts.Credentials {
+	credentials := subAccountCredentials()
+	credentials.SubAccount = strings.ToUpper(credentials.SubAccount)
+	return credentials
 }
 
 // unownedSubAccountCredentials returns signing credentials that act for a subaccount the account does not own, which
@@ -243,6 +261,17 @@ func testAccountSignedAction[T any](t *testing.T, send func(*Exchange, context.C
 	nonce, err := send(newActionServerExchange(t, signingCredentials(), &captured, defaultActionResponse), t.Context(), accepted)
 	require.NoError(t, err, "The action must not error")
 	assert.JSONEq(t, strings.Replace(action, "NONCE", strconv.FormatUint(nonce, 10), 1), capturedAction(t, &captured), "The request should send the action with its nonce")
+	testUserSignedActionRefused(t, send, accepted)
+}
+
+// testUserSignedActionRefused checks that send returns Hyperliquid's refusal of the action it signs for arg
+func testUserSignedActionRefused[T any](t *testing.T, send func(*Exchange, context.Context, T) (uint64, error), arg T) {
+	t.Helper()
+	t.Run("the action refused", func(t *testing.T) {
+		t.Parallel()
+		_, err := send(newActionServerExchange(t, signingCredentials(), new(SignedActionRequest), rejectedActionResponse), t.Context(), arg)
+		assert.ErrorIs(t, err, errActionResponse, "The action should return Hyperliquid's refusal")
+	})
 }
 
 // testUSDCAmounts checks that send sends a USDC amount of up to eight decimals as written, with suffix after it, and
@@ -536,6 +565,8 @@ func TestPlaceOrders(t *testing.T) {
 	limit := OrderRequest{Asset: 0, IsBuy: true, Price: 85000, Size: 0.001, Limit: &LimitOrderType{TimeInForce: TimeInForceGTC}, ClientOrderID: testClientOrderID}
 	immediate := OrderRequest{Asset: 0, IsBuy: true, Price: 86000, Size: 0.002, Limit: &LimitOrderType{TimeInForce: TimeInForceIOC}}
 	addLiquidity := OrderRequest{Asset: 0, IsBuy: true, Price: 84000, Size: 0.002, Limit: &LimitOrderType{TimeInForce: TimeInForceALO}}
+	positionStop := OrderRequest{Price: 79000, ReduceOnly: true, Trigger: &TriggerOrderType{TriggerPrice: 80000, TakeProfitStopLoss: TriggerStopLoss}}
+	unsized := OrderRequest{Price: 84000, IsBuy: true, ReduceOnly: true, Limit: &LimitOrderType{TimeInForce: TimeInForceGTC}}
 	// Serial, as parallel cases would start only after the PlaceOrders calls below
 	for _, tc := range []struct {
 		name string
@@ -546,6 +577,8 @@ func TestPlaceOrders(t *testing.T) {
 		{name: "no orders", arg: &PlaceOrdersRequest{}, err: errNoActionItems},
 		{name: "unknown grouping", arg: &PlaceOrdersRequest{Orders: []OrderRequest{limit}, Grouping: "other"}, err: errInvalidGrouping},
 		{name: "invalid order", arg: &PlaceOrdersRequest{Orders: []OrderRequest{{Price: 1}}}, err: order.ErrAmountIsInvalid},
+		{name: "a limit order without a size after a position stop loss", arg: &PlaceOrdersRequest{Orders: []OrderRequest{positionStop, unsized}, Grouping: GroupingPositionTPSL}, err: order.ErrAmountIsInvalid},
+		{name: "a limit order without a size before a position stop loss", arg: &PlaceOrdersRequest{Orders: []OrderRequest{unsized, positionStop}, Grouping: GroupingPositionTPSL}, err: order.ErrAmountIsInvalid},
 		{name: "priority rate above the maximum", arg: &PlaceOrdersRequest{Orders: []OrderRequest{immediate}, PriorityRate: maximumPriorityRate + 1}, err: errPriorityRateInvalid},
 		{name: "priority with TP/SL grouping", arg: &PlaceOrdersRequest{Orders: []OrderRequest{immediate}, Grouping: GroupingNormalTPSL, PriorityRate: 1}, err: errPriorityGroupingInvalid},
 		{name: "priority on an outcome", arg: &PlaceOrdersRequest{Orders: []OrderRequest{{Asset: outcomeAssetIDBase, Price: 0.5, Size: 1, Limit: &LimitOrderType{TimeInForce: TimeInForceIOC}}}, PriorityRate: 1}, err: errPriorityGroupingInvalid},
@@ -647,6 +680,7 @@ func TestCancelOrders(t *testing.T) {
 		{name: "nil request", err: common.ErrNilPointer},
 		{name: "no cancels", arg: &CancelOrdersRequest{}, err: errNoActionItems},
 		{name: "a zero order ID", arg: &CancelOrdersRequest{Cancels: []CancelRequest{{Asset: 1}}}, err: order.ErrOrderIDNotSet},
+		{name: "a zero order ID before a valid one", arg: &CancelOrdersRequest{Cancels: []CancelRequest{{Asset: 1}, {Asset: 1, OrderID: 2}}}, err: order.ErrOrderIDNotSet},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := e.CancelOrders(t.Context(), tc.arg)
@@ -710,6 +744,7 @@ func TestCancelOrdersByClientOrderID(t *testing.T) {
 		{name: "nil request", err: common.ErrNilPointer},
 		{name: "no cancels", arg: &CancelOrdersByClientOrderIDRequest{}, err: errNoActionItems},
 		{name: "an invalid client order ID", arg: &CancelOrdersByClientOrderIDRequest{Cancels: []CancelByClientOrderIDRequest{{ClientOrderID: "0x1"}}}, err: errClientOrderIDInvalid},
+		{name: "no client order ID before a valid one", arg: &CancelOrdersByClientOrderIDRequest{Cancels: []CancelByClientOrderIDRequest{{}, {ClientOrderID: testClientOrderID}}}, err: errClientOrderIDInvalid},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := e.CancelOrdersByClientOrderID(t.Context(), tc.arg)
@@ -970,6 +1005,17 @@ func TestModifyOrders(t *testing.T) {
 			replacementWire := `{"a":0,"b":true,"p":"42000","s":"0.001","r":false,"t":{"limit":{"tif":"Alo"}}}`
 			assert.JSONEq(t, `{"type":"batchModify","modifies":[{"oid":1,"order":`+replacementWire+`},{"oid":"`+unusedClientOrderID+`","order":`+replacementWire+`}]}`, capturedAction(t, captured), "ModifyOrders should send each identifier and replacement without always place")
 		}
+	})
+	t.Run("a whole position's trigger before a limit order", func(t *testing.T) {
+		t.Parallel()
+		captured := new(SignedActionRequest)
+		ex := newActionServerExchange(t, signingCredentials(), captured, statusesResponse("order", `{"resting":{"oid":3}}`, `{"resting":{"oid":4}}`))
+		wholePosition := replacement
+		wholePosition.Size = 0
+		statuses, err := ex.ModifyOrders(t.Context(), &ModifyOrdersRequest{AlwaysPlace: true, Modifies: []OrderModification{{OrderID: 1, Order: wholePosition}, {OrderID: 2, Order: OrderRequest{Price: 90000, Size: 0.001, Limit: &LimitOrderType{TimeInForce: TimeInForceALO}}}}})
+		require.NoError(t, err, "ModifyOrders must not error")
+		assert.Equal(t, []OrderActionStatusResponse{{Resting: &RestingOrderStatus{OrderID: 3}}, {Resting: &RestingOrderStatus{OrderID: 4}}}, statuses, "ModifyOrders should return each replacement's status")
+		assert.JSONEq(t, `{"type":"batchModify","a":true,"modifies":[{"oid":1,"order":{"a":0,"b":false,"p":"79500","s":"0","r":true,"t":{"trigger":{"isMarket":true,"triggerPx":"80500","tpsl":"sl"}}}},{"oid":2,"order":{"a":0,"b":false,"p":"90000","s":"0.001","r":false,"t":{"limit":{"tif":"Alo"}}}}]}`, capturedAction(t, captured), "ModifyOrders should send each replacement's own size")
 	})
 	t.Run("two orders of each kind of ID refused alike", func(t *testing.T) {
 		t.Parallel()
@@ -1351,6 +1397,13 @@ func TestTopUpIsolatedOnlyMargin(t *testing.T) {
 	}
 	testActionSent(t, `{"type":"topUpIsolatedOnlyMargin","asset":3,"leverage":"0.5"}`, testSubAccountAddress, send)
 	testRefusedAction(t, send)
+	t.Run("a leverage with a rounding error", func(t *testing.T) {
+		t.Parallel()
+		var captured SignedActionRequest
+		ex := newActionServerExchange(t, signingCredentials(), &captured, defaultActionResponse)
+		require.NoError(t, ex.TopUpIsolatedOnlyMargin(t.Context(), &TopUpIsolatedOnlyMarginRequest{Asset: 3, Leverage: 0.30000000000000004}), "TopUpIsolatedOnlyMargin must not refuse a leverage for its rounding error")
+		assert.JSONEq(t, `{"type":"topUpIsolatedOnlyMargin","asset":3,"leverage":"0.3"}`, capturedAction(t, &captured), "TopUpIsolatedOnlyMargin should send the leverage without its rounding error")
+	})
 
 	arg := &TopUpIsolatedOnlyMarginRequest{Asset: 3, Leverage: 1.5}
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
@@ -1361,7 +1414,6 @@ func TestTopUpIsolatedOnlyMargin(t *testing.T) {
 	assert.NoError(t, e.TopUpIsolatedOnlyMargin(t.Context(), arg), "TopUpIsolatedOnlyMargin should not error")
 }
 
-//nolint:tparallel // The cases must run in order, before the later SendAsset calls
 func TestSendAsset(t *testing.T) {
 	t.Parallel()
 	// Serial, as parallel cases would start only after the SendAsset calls below
@@ -1386,6 +1438,15 @@ func TestSendAsset(t *testing.T) {
 	assert.ErrorIs(t, err, errUserSignedMasterRequired, "SendAsset should require the account's own key")
 	_, err = newActionServerExchange(t, unownedSubAccountCredentials(), new(SignedActionRequest), defaultActionResponse).SendAsset(t.Context(), valid)
 	assert.ErrorIs(t, err, errOwnedSubAccountRequired, "SendAsset should reject a configured subaccount the account does not own")
+	testUserSignedActionRefused(t, (*Exchange).SendAsset, valid)
+	t.Run("a subaccount in capital letters, and spot and a token in another case", func(t *testing.T) {
+		t.Parallel()
+		captured := new(SignedActionRequest)
+		nonce, err := newActionServerExchange(t, capitalisedSubAccountCredentials(), captured, defaultActionResponse).SendAsset(t.Context(), &SendAssetRequest{Destination: testWithdrawalAddress, SourceDEX: "Spot", DestinationDEX: " spot ", Token: currency.NewCode("hype"), Amount: 1.5})
+		require.NoError(t, err, "SendAsset must not error for a token sent within spot")
+		exp := `{"type":"sendAsset","signatureChainId":"0x66eee","hyperliquidChain":"Mainnet","destination":"` + testWithdrawalAddress + `","sourceDex":"spot","destinationDex":"spot","token":"HYPE:0x0d01dc56dcaaca66ad901c959b4011ec","amount":"1.5","fromSubAccount":"` + testSubAccountAddress + `","nonce":` + strconv.FormatUint(nonce, 10) + `}`
+		assert.JSONEq(t, exp, capturedAction(t, captured), "SendAsset should send each name as Hyperliquid writes it")
+	})
 
 	var captured SignedActionRequest
 	ex := newActionServerExchange(t, subAccountCredentials(), &captured, defaultActionResponse)
@@ -1421,7 +1482,6 @@ func TestSendAsset(t *testing.T) {
 	assertUserSignedNonce(t, userSigned, nonce)
 }
 
-//nolint:tparallel // The cases must run in order, before the later AgentSendAsset calls
 func TestAgentSendAsset(t *testing.T) {
 	t.Parallel()
 	// Serial, as parallel cases would start only after the AgentSendAsset calls below
@@ -1449,6 +1509,15 @@ func TestAgentSendAsset(t *testing.T) {
 	assert.ErrorIs(t, err, errOwnedSubAccountRequired, "AgentSendAsset should reject a configured subaccount the account does not own")
 	_, err = newActionServerExchange(t, signingCredentials(), new(SignedActionRequest), rejectedActionResponse).AgentSendAsset(t.Context(), valid)
 	assert.ErrorIs(t, err, errActionResponse, "AgentSendAsset should return a rejected action")
+	t.Run("an API wallet's key and a subaccount in capital letters", func(t *testing.T) {
+		t.Parallel()
+		credentials, captured := capitalisedSubAccountCredentials(), new(SignedActionRequest)
+		credentials.Secret = testAgentPrivateKey
+		nonce, err := newActionServerExchange(t, credentials, captured, defaultActionResponse).AgentSendAsset(t.Context(), &AgentSendAssetRequest{Destination: testSubAccountAddress, SourceDEX: "xyz", Token: currency.USDC, Amount: 2})
+		require.NoError(t, err, "AgentSendAsset must accept an approved API wallet's key")
+		exp := `{"type":"agentSendAsset","destination":"` + testSubAccountAddress + `","sourceDex":"xyz","destinationDex":"","token":"USDC","amount":"2","fromSubAccount":"` + testSubAccountAddress + `","nonce":` + strconv.FormatUint(nonce, 10) + `}`
+		assert.JSONEq(t, exp, capturedAction(t, captured), "AgentSendAsset should send the subaccount's address in lower case")
+	})
 
 	var captured SignedActionRequest
 	ex := newActionServerExchange(t, subAccountCredentials(), &captured, defaultActionResponse)
@@ -1522,6 +1591,7 @@ func TestSendToEVMWithData(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrNilPointer, "SendToEVMWithData must reject a nil request")
 	_, err = newActionServerExchange(t, subAccountCredentials(), new(SignedActionRequest), defaultActionResponse).SendToEVMWithData(t.Context(), &valid)
 	require.ErrorIs(t, err, errSubAccountUnsupported, "SendToEVMWithData must reject a configured subaccount")
+	testUserSignedActionRefused(t, (*Exchange).SendToEVMWithData, &valid)
 
 	var captured SignedActionRequest
 	ex := newActionServerExchange(t, signingCredentials(), &captured, defaultActionResponse)
@@ -1685,11 +1755,13 @@ func TestTransferUSDCBetweenSpotAndPerp(t *testing.T) {
 	}
 	testUSDCAmounts(t, signingCredentials(), "", "", transfer)
 	testUSDCAmounts(t, subAccountCredentials(), "subaccount ", " subaccount:"+testSubAccountAddress, transfer)
+	testUSDCAmounts(t, capitalisedSubAccountCredentials(), "subaccount in capital letters ", " subaccount:"+testSubAccountAddress, transfer)
 	valid := &TransferUSDCBetweenSpotAndPerpRequest{Amount: 1}
 	_, err := newActionServerExchange(t, agentCredentials(), new(SignedActionRequest), defaultActionResponse).TransferUSDCBetweenSpotAndPerp(t.Context(), valid)
 	assert.ErrorIs(t, err, errUserSignedMasterRequired, "TransferUSDCBetweenSpotAndPerp should require the account's own key")
 	_, err = newActionServerExchange(t, unownedSubAccountCredentials(), new(SignedActionRequest), defaultActionResponse).TransferUSDCBetweenSpotAndPerp(t.Context(), valid)
 	assert.ErrorIs(t, err, errOwnedSubAccountRequired, "TransferUSDCBetweenSpotAndPerp should reject a configured subaccount the account does not own")
+	testUserSignedActionRefused(t, (*Exchange).TransferUSDCBetweenSpotAndPerp, valid)
 
 	var captured SignedActionRequest
 	ex := newActionServerExchange(t, subAccountCredentials(), &captured, defaultActionResponse)
@@ -1729,6 +1801,7 @@ func TestWithdrawFromStaking(t *testing.T) {
 	t.Parallel()
 	_, err := e.WithdrawFromStaking(t.Context(), 0)
 	require.ErrorIs(t, err, errStakeAmountInvalid, "WithdrawFromStaking must reject a zero amount")
+	testAccountSignedAction(t, (*Exchange).WithdrawFromStaking, 1, 1, `{"type":"cWithdraw","signatureChainId":"0x66eee","hyperliquidChain":"Mainnet","wei":1,"nonce":NONCE}`)
 
 	wei := uint64(50000000)
 	userSigned, live := newUserSignedActionTestExchange(t)
@@ -1828,6 +1901,7 @@ func TestTransferHIP3BackstopLiquidator(t *testing.T) {
 	}{
 		{name: "nil request", err: common.ErrNilPointer},
 		{name: "no amount", arg: &HIP3LiquidatorTransferRequest{DEX: "xyz"}, err: errLiquidatorTransferInvalid},
+		{name: "100 quote tokens", arg: &HIP3LiquidatorTransferRequest{DEX: "xyz", NotionalInMicroQuoteTokens: 100000000}, err: errLiquidatorTransferInvalid},
 		{name: "a part of 1000 quote tokens", arg: &HIP3LiquidatorTransferRequest{DEX: "xyz", NotionalInMicroQuoteTokens: liquidatorTransferStep + 1}, err: errLiquidatorTransferInvalid},
 		{name: "the default DEX", arg: &HIP3LiquidatorTransferRequest{NotionalInMicroQuoteTokens: liquidatorTransferStep}, err: errTransferDEXInvalid},
 		{name: "a blank DEX", arg: &HIP3LiquidatorTransferRequest{DEX: " ", NotionalInMicroQuoteTokens: liquidatorTransferStep}, err: errTransferDEXInvalid},
@@ -1869,7 +1943,6 @@ func TestTransferHIP3BackstopLiquidator(t *testing.T) {
 	}
 }
 
-//nolint:tparallel // The cases must run in order, before the later ApproveAgent calls
 func TestApproveAgent(t *testing.T) {
 	t.Parallel()
 	// Serial, as parallel cases would start only after the ApproveAgent calls below
@@ -1881,21 +1954,27 @@ func TestApproveAgent(t *testing.T) {
 		{name: "nil request", err: common.ErrNilPointer},
 		{name: "an invalid agent", arg: &ApproveAgentRequest{AgentAddress: "invalid"}, err: errInvalidAddress},
 		{name: "the zero address as agent", arg: &ApproveAgentRequest{AgentAddress: testZeroAddress}, err: errInvalidAddress},
-		{name: "a long name", arg: &ApproveAgentRequest{AgentAddress: testAgentAddress, AgentName: strings.Repeat("a", maximumAgentNameLength+1)}, err: errAgentNameInvalid},
+		{name: "a long name", arg: &ApproveAgentRequest{AgentAddress: testAgentAddress, AgentName: strings.Repeat("a", 17)}, err: errAgentNameInvalid},
 		{name: "an expiry without a name", arg: &ApproveAgentRequest{AgentAddress: testAgentAddress, ValidUntil: time.Now().Add(time.Hour)}, err: errAgentNameInvalid},
 		{name: "a passed expiry", arg: &ApproveAgentRequest{AgentAddress: testAgentAddress, AgentName: "gct", ValidUntil: time.Now().Add(-time.Hour)}, err: errAgentValidUntilInvalid},
 		{name: "an expiry beyond 180 days", arg: &ApproveAgentRequest{AgentAddress: testAgentAddress, AgentName: "gct", ValidUntil: time.Now().Add(maximumAgentValidity + time.Hour)}, err: errAgentValidUntilInvalid},
+		{name: "an expiry 181 days on", arg: &ApproveAgentRequest{AgentAddress: testAgentAddress, AgentName: "gct", ValidUntil: time.Now().Add(181 * 24 * time.Hour)}, err: errAgentValidUntilInvalid},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := e.ApproveAgent(t.Context(), tc.arg)
 			assert.ErrorIsf(t, err, tc.err, "ApproveAgent should reject a request with %s", tc.name)
 		})
 	}
-	validUntil := time.Now().Add(time.Hour)
-	testAccountSignedAction(t, (*Exchange).ApproveAgent,
-		&ApproveAgentRequest{AgentAddress: testAgentAddress},
-		&ApproveAgentRequest{AgentAddress: testAgentAddress, AgentName: strings.Repeat("é", maximumAgentNameLength), ValidUntil: validUntil},
-		`{"type":"approveAgent","signatureChainId":"0x66eee","hyperliquidChain":"Mainnet","agentAddress":"`+testAgentAddress+`","agentName":"`+strings.Repeat("é", maximumAgentNameLength)+` valid_until `+strconv.FormatInt(validUntil.UnixMilli(), 10)+`","nonce":NONCE}`)
+	for _, validity := range []time.Duration{time.Hour, 180*24*time.Hour - time.Hour} {
+		t.Run("a 16 character name valid for "+validity.String(), func(t *testing.T) {
+			t.Parallel()
+			validUntil := time.Now().Add(validity)
+			testAccountSignedAction(t, (*Exchange).ApproveAgent,
+				&ApproveAgentRequest{AgentAddress: testAgentAddress},
+				&ApproveAgentRequest{AgentAddress: testAgentAddress, AgentName: strings.Repeat("é", 16), ValidUntil: validUntil},
+				`{"type":"approveAgent","signatureChainId":"0x66eee","hyperliquidChain":"Mainnet","agentAddress":"`+testAgentAddress+`","agentName":"`+strings.Repeat("é", 16)+` valid_until `+strconv.FormatInt(validUntil.UnixMilli(), 10)+`","nonce":NONCE}`)
+		})
+	}
 
 	arg := &ApproveAgentRequest{AgentAddress: testAgentAddress, AgentName: "gct"}
 	userSigned, live := newUserSignedActionTestExchange(t)
@@ -2133,6 +2212,24 @@ func TestPlaceTrailingStopOrder(t *testing.T) {
 		exp := `{"type":"trailingStop","asset":1,"isBuy":false,"sz":"2","reduceOnly":false,"retracement":{"pct":"0.5%"},"activationPx":null}`
 		assert.JSONEq(t, exp, capturedAction(t, &captured), "PlaceTrailingStopOrder should send a retracement percentage without an activation price")
 	})
+	const inexact = 0.30000000000000004 // The float64 sum of 0.1 and 0.2
+	for _, tc := range []struct {
+		name, retracement string
+		arg               *TrailingStopRequest
+	}{
+		{name: "a percentage with a rounding error", retracement: `{"pct":"0.3%"}`, arg: &TrailingStopRequest{Asset: 1, Size: 2, RetracementPercent: inexact, ActivationPrice: 0.3}},
+		{name: "a price with a rounding error", retracement: `{"px":"0.3"}`, arg: &TrailingStopRequest{Asset: 1, Size: 2, RetracementPrice: inexact, ActivationPrice: 0.3}},
+		{name: "an activation price with a rounding error", retracement: `{"px":"0.3"}`, arg: &TrailingStopRequest{Asset: 1, Size: 2, RetracementPrice: 0.3, ActivationPrice: inexact}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var captured SignedActionRequest
+			ex := newActionServerExchange(t, signingCredentials(), &captured, `{"status":"ok","response":{"type":"trailingStop","data":{"oid":1}}}`)
+			_, err := ex.PlaceTrailingStopOrder(t.Context(), tc.arg)
+			require.NoErrorf(t, err, "PlaceTrailingStopOrder must not refuse %s", tc.name)
+			assert.JSONEqf(t, `{"type":"trailingStop","asset":1,"isBuy":false,"sz":"2","reduceOnly":false,"retracement":`+tc.retracement+`,"activationPx":"0.3"}`, capturedAction(t, &captured), "PlaceTrailingStopOrder should send %s without the error", tc.name)
+		})
+	}
 
 	arg := &TrailingStopRequest{Asset: 0, Size: 0.001, ReduceOnly: true, RetracementPercent: 1.5, ActivationPrice: 90000}
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
@@ -2251,6 +2348,7 @@ func TestSetUserAbstraction(t *testing.T) {
 	}
 	_, err = newActionServerExchange(t, agentCredentials(), new(SignedActionRequest), defaultActionResponse).SetUserAbstraction(t.Context(), &SetUserAbstractionRequest{Abstraction: AccountAbstractionDisabled})
 	require.ErrorIs(t, err, errUserSignedMasterRequired, "SetUserAbstraction must require the account's own key")
+	testUserSignedActionRefused(t, (*Exchange).SetUserAbstraction, &SetUserAbstractionRequest{Abstraction: AccountAbstractionDisabled})
 
 	// Serial, as parallel cases would start only after the SetUserAbstraction calls below
 	for _, tc := range []struct{ name, subAccount string }{
@@ -2609,6 +2707,7 @@ func TestBuilderFeeWire(t *testing.T) {
 		{name: "spot and outcome orders at the spot maximum", orders: []OrderRequest{spot, outcome}, fee: 1000},
 		{name: "outcome and spot orders at the spot maximum", orders: []OrderRequest{outcome, spot}, fee: 1000},
 		{name: "the first outcome asset at the spot maximum", orders: []OrderRequest{{Asset: 100000000}}, fee: 1000},
+		{name: "the last asset of the default DEX above the perpetual maximum", orders: []OrderRequest{{Asset: 9999}}, fee: 101, err: errBuilderFeeInvalid},
 		{name: "the last builder DEX asset above the perpetual maximum", orders: []OrderRequest{{Asset: 99999999}}, fee: 101, err: errBuilderFeeInvalid},
 		{name: "an outcome and a perpetual order above the perpetual maximum", orders: []OrderRequest{outcome, perpetual}, fee: 101, err: errBuilderFeeInvalid},
 		{name: "a spot and a builder DEX order above the perpetual maximum", orders: []OrderRequest{spot, builder}, fee: 101, err: errBuilderFeeInvalid},
@@ -2645,6 +2744,23 @@ func TestModifyOrderID(t *testing.T) {
 	assert.ErrorIs(t, err, order.ErrOrderIDNotSet, "modifyOrderID should require an identifier")
 	_, err = modifyOrderID(0, "0x1")
 	assert.ErrorIs(t, err, errClientOrderIDInvalid, "modifyOrderID should reject an invalid client order ID")
+}
+
+// TestSharedErrors checks that the package's errors match those other exchanges return for the same mistake
+func TestSharedErrors(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ err, shared error }{
+		{errActionStatusCount, common.ErrInvalidResponse},
+		{errCoinRequired, currency.ErrSymbolStringEmpty},
+		{errNoActionItems, common.ErrEmptyParams},
+		{errOrderPriceInvalid, limits.ErrPriceBelowMin},
+		{errTriggerPriceRequired, limits.ErrPriceBelowMin},
+	} {
+		t.Run(tc.err.Error(), func(t *testing.T) {
+			t.Parallel()
+			assert.ErrorIs(t, tc.err, tc.shared, "The error should match the shared one")
+		})
+	}
 }
 
 func TestParseActionStatuses(t *testing.T) {
@@ -2767,7 +2883,7 @@ func TestValidateClientOrderID(t *testing.T) {
 
 func TestFormatOutcomeAmount(t *testing.T) {
 	t.Parallel()
-	for exp, value := range map[string]float64{"10": 10, "1": 1} {
+	for exp, value := range map[string]float64{"10": 10, "1": 1, "0.3": 0.30000000000000004} {
 		t.Run(exp, func(t *testing.T) {
 			t.Parallel()
 			amount, err := formatOutcomeAmount(value)

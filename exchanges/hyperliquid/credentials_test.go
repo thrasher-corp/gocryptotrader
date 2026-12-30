@@ -182,6 +182,7 @@ func TestContextWithCredentials(t *testing.T) {
 		"clearinghouseState":     `{"marginSummary":{"accountValue":"100"},"withdrawable":"100"}`,
 		"frontendOpenOrders":     `[` + openOrder + `]`,
 		"frontendOpenOrders:xyz": `[]`,
+		"historicalOrders":       `[{"order":` + openOrder + `,"status":"open","statusTimestamp":1791281008463}]`,
 		"meta":                   metadata,
 		"meta:xyz":               builderMetadata,
 		"openOrders":             `[` + openOrder + `]`,
@@ -192,6 +193,8 @@ func TestContextWithCredentials(t *testing.T) {
 		"spotMeta":               `{"universe":[],"tokens":[{"name":"USDC","index":0,"weiDecimals":8,"szDecimals":8,"tokenId":"0x6d1e7cde53ba9467b783cb7c530ce054"}]}`,
 		"userAbstraction":        `"disabled"`,
 		"userFees":               `{"userCrossRate":"0.00045","userAddRate":"0.00015"}`,
+
+		"userNonFundingLedgerUpdates": `[]`,
 
 		"agentSendAsset":         `{"status":"ok","response":{"type":"default"}}`,
 		"batchModify":            statusesResponse("order", `{"resting":{"oid":88}}`),
@@ -301,6 +304,22 @@ func TestContextWithCredentials(t *testing.T) {
 			_, err := ex.GetOrderInfo(ctx, "87", perpetualPair, asset.PerpetualContract)
 			return err
 		}},
+		{name: "GetActiveOrders", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.GetActiveOrders(ctx, &order.MultiOrderRequest{AssetType: asset.PerpetualContract, Side: order.AnySide, Type: order.AnyType})
+			return err
+		}},
+		{name: "GetOrderHistory", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.GetOrderHistory(ctx, &order.MultiOrderRequest{AssetType: asset.PerpetualContract, Side: order.AnySide, Type: order.AnyType})
+			return err
+		}},
+		{name: "GetAccountFundingHistory", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.GetAccountFundingHistory(ctx)
+			return err
+		}},
+		{name: "GetWithdrawalsHistory", call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.GetWithdrawalsHistory(ctx, currency.USDC, asset.Spot)
+			return err
+		}},
 		{name: "spot UpdateAccountBalances", stored: true, call: func(ctx context.Context, ex *Exchange) error {
 			_, err := ex.UpdateAccountBalances(ctx, asset.Spot)
 			return err
@@ -335,6 +354,11 @@ func TestContextWithCredentials(t *testing.T) {
 				t.Parallel()
 				exp, _, err := send(t, "", tc.replies, tc.call)
 				require.NoError(t, err, "the call must not error")
+				for _, request := range exp {
+					if user := request["user"]; user != nil && request["type"] != "userRole" {
+						assert.Equalf(t, first.SubAccount, user, "the %s request should be for the subaccount", request["type"])
+					}
+				}
 				got, ex, err := send(t, way, tc.replies, tc.call)
 				require.NoError(t, err, "the call must not error once the account has changed")
 				assert.Equal(t, exp, got, "every request should be for, and signed by, the account the call began with")
@@ -840,16 +864,22 @@ func TestNextNonce(t *testing.T) {
 	ex.lastNonce.Store(1 << 62)
 	assert.Equal(t, uint64(1<<62+1), ex.nextNonce(), "nextNonce should step past a nonce ahead of the clock")
 
-	const goroutines = 32
+	// Each goroutine takes many nonces, to make it likely that two ask at the same moment
+	const goroutines, each = 32, 10000
 	var mu sync.Mutex
-	seen := make(map[uint64]struct{}, goroutines)
+	seen := make(map[uint64]struct{}, goroutines*each)
 	var wg sync.WaitGroup
 	for range goroutines {
 		wg.Go(func() {
-			nonce := ex.nextNonce()
+			nonces := make([]uint64, each)
+			for i := range nonces {
+				nonces[i] = ex.nextNonce()
+			}
 			mu.Lock()
-			seen[nonce] = struct{}{}
-			mu.Unlock()
+			defer mu.Unlock()
+			for _, nonce := range nonces {
+				seen[nonce] = struct{}{}
+			}
 		})
 	}
 	// Bounded, so a nextNonce that never returns under contention fails the test rather than hanging it
@@ -863,5 +893,5 @@ func TestNextNonce(t *testing.T) {
 	case <-time.After(30 * time.Second):
 		require.FailNow(t, "nextNonce must return to every concurrent caller")
 	}
-	assert.Len(t, seen, goroutines, "nextNonce should return a unique nonce to every concurrent caller")
+	assert.Len(t, seen, goroutines*each, "nextNonce should return a unique nonce to every concurrent caller")
 }

@@ -50,7 +50,7 @@ const (
 const userSignedAmountField = "amount"
 
 var (
-	errActionStatusCount           = errors.New("unexpected exchange action status count")
+	errActionStatusCount           = fmt.Errorf("%w: unexpected exchange action status count", common.ErrInvalidResponse)
 	errActivationPriceInvalid      = errors.New("trailing stop activation price must not be negative")
 	errAddressEncodingInvalid      = errors.New("address encoding must be hex or base58")
 	errAgentNameInvalid            = errors.New("agent name must be at most 16 characters, and is required for an expiring agent")
@@ -67,9 +67,9 @@ var (
 	errLiquidatorTransferInvalid   = errors.New("liquidator transfer must be a positive multiple of 1000 quote tokens")
 	errMarginChangeInvalid         = errors.New("isolated margin change must not be zero")
 	errMaxGasInvalid               = errors.New("maximum gas in wei must be greater than zero")
-	errNoActionItems               = errors.New("at least one item is required")
+	errNoActionItems               = fmt.Errorf("%w: at least one item is required", common.ErrEmptyParams)
 	errNonceRequired               = errors.New("nonce is required")
-	errOrderPriceInvalid           = errors.New("order price must be greater than zero")
+	errOrderPriceInvalid           = fmt.Errorf("%w: order price must be greater than zero", limits.ErrPriceBelowMin)
 	errOrderTypeRequired           = errors.New("an order must set exactly one of a limit or a trigger type")
 	errOutcomeAmountInvalid        = errors.New("outcome amount must be greater than zero")
 	errOwnedSubAccountRequired     = errors.New("action requires a subaccount owned by the configured account")
@@ -84,7 +84,7 @@ var (
 	errTransferAmountInvalid       = errors.New("invalid transfer amount")
 	errTransferDEXInvalid          = errors.New("invalid transfer DEX")
 	errTransferTokenInvalid        = errors.New("invalid transfer token")
-	errTriggerPriceRequired        = errors.New("trigger price must be set")
+	errTriggerPriceRequired        = fmt.Errorf("%w: trigger price must be set", limits.ErrPriceBelowMin)
 	errTWAPIDRequired              = errors.New("TWAP order ID is required")
 	errTWAPMinutesInvalid          = errors.New("TWAP duration must be 5 minutes to 7 days")
 )
@@ -363,7 +363,7 @@ func (e *Exchange) SendAsset(ctx context.Context, arg *SendAssetRequest) (uint64
 }
 
 // AgentSendAsset transfers a token as SendAsset does, but as an L1 action that an approved API wallet can sign, and
-// returns the action's nonce; the destination must be the account or one of its subaccounts
+// returns the action's nonce; Hyperliquid requires the destination to be the address the token is sent from
 func (e *Exchange) AgentSendAsset(ctx context.Context, arg *AgentSendAssetRequest) (uint64, error) {
 	if err := common.NilGuard(arg); err != nil {
 		return 0, err

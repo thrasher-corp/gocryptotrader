@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/thrasher-corp/gocryptotrader/common"
+	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
@@ -35,7 +36,7 @@ const (
 var (
 	errAccountAbstractionInvalid = errors.New("invalid account abstraction mode")
 	errActionResponse            = errors.New("exchange action failed")
-	errCoinRequired              = errors.New("coin is required")
+	errCoinRequired              = fmt.Errorf("%w: coin is required", currency.ErrSymbolStringEmpty)
 	errInvalidBookLevelCount     = errors.New("invalid orderbook level side count")
 	errInvalidMantissa           = errors.New("mantissa must be 2 or 5 and requires 5 significant figures")
 	errInvalidSignificantFigures = errors.New("significant figures must be 2, 3, 4 or 5")
@@ -242,7 +243,7 @@ func (e *Exchange) GetFrontendOpenOrders(ctx context.Context, user, dex string) 
 
 // GetUserFills returns an account's 2000 most recent fills across every perpetual DEX and spot, newest first; with
 // aggregateByTime the partial fills of an order matched within one block are combined. TWAP slice fills are only
-// returned by GetUserTWAPSliceFills
+// returned by GetUserTWAPSliceFills and GetUserTWAPSliceFillsByTime
 func (e *Exchange) GetUserFills(ctx context.Context, user string, aggregateByTime bool) ([]FillResponse, error) {
 	var resp []FillResponse
 	return resp, e.sendUserInfoRequest(ctx, infoUserFillsEPL, &InfoRequest{Type: "userFills", User: user, AggregateByTime: aggregateByTime}, &resp)

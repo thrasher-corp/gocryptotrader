@@ -151,13 +151,14 @@ type PlaceOrdersRequest struct {
 	// notional from the undelegated staking balance; every order must then be IOC, or every order a non-reduce-only ALO,
 	// on a market other than an outcome
 	PriorityRate uint64
-	// Builder pays a builder an additional fee on each order, which the account must have approved
+	// Builder pays a builder an extra fee on the orders' fills, up to the maximum the account has approved
 	Builder *BuilderFee
 	// ExpiresAfter, when set, makes Hyperliquid reject the action after this time
 	ExpiresAfter time.Time
 }
 
-// BuilderFee pays a builder an additional fee on each order of an order action
+// BuilderFee pays a builder an extra fee on the fills of an action's orders. Hyperliquid charges it only when a fill's own
+// fee is in the quote or collateral asset, which excludes spot buys
 type BuilderFee struct {
 	// Builder is the address that receives the fee
 	Builder string
@@ -520,7 +521,7 @@ func (a *SendAssetAction) signingFields() (primaryType string, fields []eip712Fi
 }
 
 // AgentSendAssetRequest transfers a token as SendAssetRequest does, through an L1 action that an approved API wallet can
-// sign; the destination must be the account or one of its subaccounts
+// sign; Hyperliquid requires the destination to be the address the token is sent from
 type AgentSendAssetRequest struct {
 	Destination string
 	// SourceDEX and DestinationDEX are perpetual DEX names, empty for the default DEX or spot for the spot balance

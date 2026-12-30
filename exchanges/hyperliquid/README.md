@@ -74,6 +74,9 @@ custom endpoints are kept, so `useSandbox` must match the environment behind a c
 + Market orders are sent as IOC limit orders priced `SlippageTolerance` away from the mid price, so they accept only IOC
   or no time in force. `SlippageTolerance` must be above zero and below one, and defaults to 5%, as in Hyperliquid's
   Python SDK. The price is rounded towards the mid price, so the order never executes beyond its tolerance.
++ `SubmitOrder` refuses `AutoBorrow`, `AutoRepay` and the tracking modes and values. It refuses a `SlippageTolerance` on
+  an order with a limit price, unless an attached take profit or stop loss without one uses it, and `ModifyOrder`
+  refuses any. `PlaceTrailingStopOrder` places a trailing stop, whose trigger follows the mark price.
 + Trigger orders are supported on perpetual markets only, accept only GTC or no time in force, as Hyperliquid places a
   triggered order as GTC, and need not be reduce-only. Hyperliquid triggers on the mark price, so trigger orders and
   take-profit or stop-loss children must set `TriggerPriceType` to `order.MarkPrice`. A market trigger order or child
@@ -102,6 +105,8 @@ custom endpoints are kept, so `useSandbox` must match the environment behind a c
   sizes come from `openOrders`, which is read after it and lists every open order, but without the order type, time in
   force and trigger price: those stay unset on an order that `frontendOpenOrders` did not return. Position TP/SL orders
   that Hyperliquid lists without a size take the size of the position they close.
++ `GetActiveOrders` and `GetOrderHistory` return the orders placed from the second of a `StartTime` on, up to the second
+  of an `EndTime`, or between the two, and refuse two times that are equal, reversed or start in the future.
 + HIP-4 outcome orders, which the first perpetual DEX lists beside spot and perpetual orders, are skipped by
   `GetActiveOrders` and `GetOrderHistory` and left open by `CancelAllOrders`, as no supported asset type covers them.
 + Hyperliquid prioritises a cancel in its mempool only when it is sent with the fast flag, and only for an account in
@@ -145,6 +150,14 @@ of the account address and DEX name. Its hold is the margin in use, up to the ac
 can be withdrawn. Portfolio margin accounts report a spot hold beside a hold that can be negative, so a spot balance's
 hold is the larger of the two, from zero up to its total, and the rest of the total is free. A negative total is all
 held.
+
+### Market data
+
++ Hyperliquid's 3-day, weekly and 30-day `1M` candles open on other days than GCT's, so `GetHistoricCandles` builds those
+  intervals, and others of whole days or calendar months, from daily candles, while `GetCandleSnapshot` returns
+  Hyperliquid's own.
++ A ticker's `Last` is the mid price, or the mark price of a market without one, as the asset contexts that tickers are
+  read from carry no last trade price.
 
 ### Websocket
 
@@ -232,10 +245,6 @@ bridge's 5 USDC minimum is not credited and is lost.
 ### Not supported
 
 Token, market and outcome deployment, validator actions and the other platform administration actions are not wrapped.
-`GetHistoricCandles` refuses the intervals GCT aligns to calendar months, one, three, six and nine months and a year, as
-Hyperliquid's `1M` candle spans 30 days from its own start dates. Its 3-day and weekly candles open on other days than
-GCT's too, so those are built from daily candles, as are other intervals of whole days, while `GetCandleSnapshot` returns
-Hyperliquid's own.
 `SendSignedAction` signs and sends any L1 action, including one the package does not wrap, and its
 `L1ActionOptionsRequest` sets the batch length that weighs the action against the rate limit, whether it acts for the
 configured subaccount or vault, its expiry and nonce, and whether it is sent over the websocket instead of REST. The

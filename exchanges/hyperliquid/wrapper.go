@@ -43,7 +43,8 @@ const (
 	// spotAssetIDBase offsets spot universe indices into the asset ID space
 	spotAssetIDBase              = 10000
 	pairMappingMissCacheDuration = time.Minute
-	// Prices allow five significant figures and at most this many decimals less the market's size decimals
+	// Prices that aren't whole numbers can have up to five significant figures. Their decimal limit is the asset's base
+	// below minus the market's size decimals
 	marketPriceSignificantFigures = 5
 	perpetualPriceDecimalBase     = 6
 	spotPriceDecimalBase          = 8
@@ -71,6 +72,7 @@ const (
 var (
 	errAmbiguousCoinMapping       = errors.New("ambiguous coin mapping")
 	errAssetContextNotFound       = errors.New("asset context not found")
+	errAutoBorrowUnsupported      = errors.New("automatic borrowing and repayment unsupported")
 	errCoinMappingNotFound        = errors.New("coin not found among the mapped markets")
 	errCrossMarginUnavailable     = errors.New("cross margin is unavailable for an isolated-only market")
 	errEndpointEnvironment        = errors.New("endpoint does not match the configured sandbox environment")
@@ -91,11 +93,12 @@ var (
 	errRiskManagementUnsupported  = errors.New("unsupported risk management configuration")
 	errSizePrecision              = errors.New("size exceeds market precision")
 	errSlippageTolerance          = errors.New("market order slippage tolerance must be greater than 0 and less than 1")
+	errSlippageUnsupported        = errors.New("slippage tolerance unsupported")
 	errSpotTokenNotFound          = errors.New("spot token metadata not found")
 	errStopDirectionUnsupported   = errors.New("stop direction unsupported")
+	errTrackingUnsupported        = errors.New("tracking the market price unsupported")
 	errTransferCurrencyInvalid    = errors.New("hyperliquid transfers only support USDC")
 	errTriggerOrderPerpetualOnly  = errors.New("trigger orders are only supported for perpetual markets")
-	errUnsupportedOrderStatus     = errors.New("unsupported order status")
 	errWithdrawalAddressTag       = errors.New("hyperliquid transfers do not support an address tag")
 	errWithdrawalFeeInput         = errors.New("hyperliquid calculates the transfer fee")
 )
@@ -212,10 +215,11 @@ func (e *Exchange) SetDefaults() {
 					kline.IntervalCapacity{Interval: kline.TwelveHour},
 					// Hyperliquid's 3d, 1w and 1M candles open on its own days, which GCT's candle alignment refuses: 3d
 					// on epoch days divisible by three, 1w on Thursdays and 1M, a 30-day candle, on epoch days divisible
-					// by 30. Leaving them out builds 3d and 1w from daily candles; GetHistoricCandles refuses 1M
+					// by 30. Leaving them out builds all three from daily candles
 					kline.IntervalCapacity{Interval: kline.OneDay},
 				),
-				GlobalResultLimit: maximumCandleCount,
+				// The current candle is one of those that Hyperliquid keeps, and GetKlineRequest doesn't count it
+				GlobalResultLimit: maximumCandleCount - 1,
 			},
 		},
 		Subscriptions: defaultSubscriptions.Clone(),
@@ -719,11 +723,6 @@ func (e *Exchange) GetHistoricTrades(context.Context, currency.Pair, asset.Item,
 
 // GetHistoricCandles returns candles within the requested time range
 func (e *Exchange) GetHistoricCandles(ctx context.Context, p currency.Pair, a asset.Item, interval kline.Interval, start, end time.Time) (*kline.Item, error) {
-	// GCT aligns a calendar interval to calendar months, which neither Hyperliquid's 1M candle follows nor GCT's
-	// conversion from daily candles, as it groups a fixed number of days
-	if interval.IsCalendar() {
-		return nil, fmt.Errorf("%w: %s", kline.ErrUnsupportedInterval, interval.Word())
-	}
 	req, err := e.GetKlineRequest(p, a, interval, start, end, true)
 	if err != nil {
 		return nil, err
@@ -741,6 +740,11 @@ func (e *Exchange) GetHistoricCandles(ctx context.Context, p currency.Pair, a as
 	})
 	if err != nil {
 		return nil, err
+	}
+	// A candle that opened since GetKlineRequest's check may have pushed the start out of Hyperliquid's reach, which
+	// ProcessResponse would pad with zeros
+	if kline.TotalCandlesPerInterval(req.Start, time.Now(), req.ExchangeInterval) >= maximumCandleCount {
+		return nil, fmt.Errorf("%w: Hyperliquid's latest %d candles no longer go back to %s", kline.ErrRequestExceedsExchangeLimits, maximumCandleCount, req.Start.Format(common.SimpleTimeFormatWithTimezone))
 	}
 	candles := make([]kline.Candle, len(resp))
 	for i := range resp {
@@ -1009,6 +1013,12 @@ func (e *Exchange) SubmitOrder(ctx context.Context, submit *order.Submit) (*orde
 	if !submit.EndTime.IsZero() && !neverRests {
 		return nil, fmt.Errorf("%w: Hyperliquid orders rest until they are filled or cancelled", errEndTimeUnsupported)
 	}
+	if submit.AutoBorrow || submit.AutoRepay {
+		return nil, errAutoBorrowUnsupported
+	}
+	if submit.TrackingMode != order.UnknownTrackingMode || submit.TrackingValue != 0 || submit.LimitTrackingMode != order.UnknownTrackingMode || submit.LimitTrackingValue != 0 {
+		return nil, fmt.Errorf("%w: %s order", errTrackingUnsupported, submit.Type)
+	}
 	orders, mapping, grouping, err := e.buildOrderRequests(ctx, submit)
 	if err != nil {
 		return nil, err
@@ -1090,6 +1100,9 @@ func (e *Exchange) ModifyOrder(ctx context.Context, modify *order.Modify) (*orde
 	if modify.TriggerPrice != 0 {
 		return nil, fmt.Errorf("%w: trigger price requires a trigger order type", errRiskManagementUnsupported)
 	}
+	if modify.SlippageTolerance != 0 {
+		return nil, fmt.Errorf("%w: a replacement rests at its limit price", errSlippageUnsupported)
+	}
 	if risk := &modify.RiskManagementModes; risk.TakeProfit.Enabled || risk.StopLoss.Enabled || risk.StopEntry.Enabled {
 		return nil, fmt.Errorf("%w: take profit and stop loss cannot be amended", errRiskManagementUnsupported)
 	}
@@ -1166,6 +1179,7 @@ func (e *Exchange) ModifyOrder(ctx context.Context, modify *order.Modify) (*orde
 			return nil, err
 		}
 	}
+	placed := time.Now().UTC() // The replacement is an order of its own, with its own order ID
 	return &order.ModifyResponse{
 		Exchange:        e.Name,
 		OrderID:         strconv.FormatUint(orderID, 10),
@@ -1179,8 +1193,8 @@ func (e *Exchange) ModifyOrder(ctx context.Context, modify *order.Modify) (*orde
 		Price:           replacement.Price,
 		Amount:          amount,
 		RemainingAmount: remainingAmount,
-		Date:            existing.Date,
-		LastUpdated:     time.Now().UTC(),
+		Date:            placed,
+		LastUpdated:     placed,
 	}, nil
 }
 
@@ -1211,6 +1225,9 @@ func (e *Exchange) CancelOrder(ctx context.Context, cancel *order.Cancel) error 
 // The order IDs are cancelled in one action and the client order IDs in another, and each action is sent with the fast
 // flag CancelOrder describes only when the Type of every order in it is Limit or Market
 func (e *Exchange) CancelBatchOrders(ctx context.Context, cancels []order.Cancel) (*order.CancelBatchResponse, error) {
+	if len(cancels) == 0 {
+		return nil, fmt.Errorf("%w: a batch needs at least one cancel", order.ErrCancelOrderIsNil)
+	}
 	statuses, err := e.cancelOrderBatch(ctx, cancels)
 	return &order.CancelBatchResponse{Status: statuses}, err
 }
@@ -1575,6 +1592,9 @@ func (e *Exchange) GetActiveOrders(ctx context.Context, filter *order.MultiOrder
 	if !e.SupportsAsset(filter.AssetType) {
 		return nil, fmt.Errorf("%w: %s", asset.ErrNotSupported, filter.AssetType)
 	}
+	if err := common.StartEndTimeCheckSkipZero(filter.StartTime, filter.EndTime); err != nil {
+		return nil, err
+	}
 	address, err := e.getWatchAddress(ctx)
 	if err != nil {
 		return nil, err
@@ -1644,7 +1664,8 @@ func (e *Exchange) GetActiveOrders(ctx context.Context, filter *order.MultiOrder
 
 // filterOrders applies a request's filters to orders. Hyperliquid lists orders as buys and sells, so every name of the
 // long side, such as order.Bid, takes the buys and every name of the short side the sells. A bare Stop or TakeProfit type
-// takes its market and limit forms, as SubmitOrder places a bare type as one of them
+// takes its market and limit forms, as SubmitOrder places a bare type as one of them. The shared filter leaves out a time
+// range without both ends, so a start or an end alone is applied here, by whole seconds as it applies both
 func (e *Exchange) filterOrders(req *order.MultiOrderRequest, orders []order.Detail) order.FilteredOrders {
 	filter := *req
 	switch {
@@ -1657,6 +1678,9 @@ func (e *Exchange) filterOrders(req *order.MultiOrderRequest, orders []order.Det
 		filter.Type = order.AnyType
 		orders = slices.DeleteFunc(orders, func(d order.Detail) bool { return d.Type != order.UnknownType && !d.Type.Is(req.Type) })
 	}
+	orders = slices.DeleteFunc(orders, func(d order.Detail) bool {
+		return !d.Date.IsZero() && (d.Date.Unix() < req.StartTime.Unix() || !req.EndTime.IsZero() && d.Date.Unix() > req.EndTime.Unix())
+	})
 	return filter.Filter(e.Name, orders)
 }
 
@@ -1723,6 +1747,9 @@ func (e *Exchange) GetOrderHistory(ctx context.Context, filter *order.MultiOrder
 	}
 	if !e.SupportsAsset(filter.AssetType) {
 		return nil, fmt.Errorf("%w: %s", asset.ErrNotSupported, filter.AssetType)
+	}
+	if err := common.StartEndTimeCheckSkipZero(filter.StartTime, filter.EndTime); err != nil {
+		return nil, err
 	}
 	address, err := e.getWatchAddress(ctx)
 	if err != nil {
@@ -2714,8 +2741,11 @@ func validateOrderParameters(a asset.Item, orderType order.Type, timeInForce ord
 		if triggerPrice <= 0 {
 			return errTriggerPriceRequired
 		}
-		if !isMarketTriggerOrder(orderType) || price != 0 {
+		if price != 0 {
 			return nil
+		}
+		if !isMarketTriggerOrder(orderType) {
+			return fmt.Errorf("%w: %s", errOrderPriceInvalid, orderType)
 		}
 	}
 	// Market orders, and market trigger orders without a limit price, are priced by the slippage tolerance
@@ -2760,6 +2790,11 @@ func (e *Exchange) buildOrderRequests(ctx context.Context, submit *order.Submit)
 	children, err := riskManagementChildren(submit)
 	if err != nil {
 		return nil, pairMapping{}, "", err
+	}
+	// orderSlippage has a default for every order that a slippage tolerance prices, and for no other
+	if submit.SlippageTolerance != 0 && orderSlippage(submit.Type, submit.Price, 0) == 0 &&
+		!slices.ContainsFunc(children, func(c riskManagementChild) bool { return orderSlippage(c.orderType, c.settings.LimitPrice, 0) != 0 }) {
+		return nil, pairMapping{}, "", fmt.Errorf("%w: it prices only market orders, and stops and take profits that execute at market without a limit price", errSlippageUnsupported)
 	}
 	slippage := orderSlippage(submit.Type, submit.Price, submit.SlippageTolerance)
 	parent, mapping, err := e.buildOrderRequest(ctx, submit.Pair, submit.AssetType, submit.Type, submit.Side, submit.TimeInForce, submit.Amount, submit.Price, submit.TriggerPrice, slippage, submit.ReduceOnly, submit.ClientOrderID)
@@ -3170,7 +3205,7 @@ func parseOrderStatus(status string) (order.Status, error) {
 	case "rejected", "tickRejected", "minTradeNtlRejected", "perpMarginRejected", "reduceOnlyRejected", "badAloPxRejected", "iocCancelRejected", "badTriggerPxRejected", "marketOrderNoLiquidityRejected", "positionIncreaseAtOpenInterestCapRejected", "positionFlipAtOpenInterestCapRejected", "tooAggressiveAtOpenInterestCapRejected", "openInterestIncreaseRejected", "insufficientSpotBalanceRejected", "oracleRejected", "perpMaxPositionRejected":
 		return order.Rejected, nil
 	default:
-		return order.UnknownStatus, fmt.Errorf("%w: %s", errUnsupportedOrderStatus, status)
+		return order.UnknownStatus, fmt.Errorf("%w: %s", order.ErrUnsupportedStatusType, status)
 	}
 }
 
@@ -3286,7 +3321,8 @@ func priceDecimalBase(a asset.Item, sizeDecimals uint64) (uint64, error) {
 	return decimalBase, nil
 }
 
-// validateLimitPrice checks a price has at most five significant figures and fits the market's price decimals
+// validateLimitPrice checks a price is a whole number, or has at most five significant figures and fits the market's
+// price decimals
 func validateLimitPrice(price float64, a asset.Item, sizeDecimals uint64) error {
 	if price <= 0 || math.IsNaN(price) || math.IsInf(price, 0) {
 		return errInvalidMarketPrice

@@ -182,7 +182,8 @@ const (
 	AccountAbstractionPortfolioMargin AccountAbstraction = "portfolioMargin"
 )
 
-// InfoRequest is the body of every info endpoint request; its type field selects the response schema
+// InfoRequest is the body of info endpoint requests, apart from those that DEXInfoRequest serves; its type field selects
+// the response schema
 type InfoRequest struct {
 	Type string `json:"type"`
 	DEX  string `json:"dex,omitempty"`
@@ -234,8 +235,8 @@ type BasicOrderResponse struct {
 	Timestamp     types.Time   `json:"timestamp"`
 	OriginalSize  types.Number `json:"origSz"`
 	ClientOrderID string       `json:"cloid"`
-	// ReduceOnly is sent by openOrders, and by orderUpdates on a reduce-only order's rows; FrontendOpenOrder's own
-	// ReduceOnly takes the frontendOpenOrders value
+	// ReduceOnly is sent by openOrders, and by orderUpdates on a reduce-only order's rows; FrontendOpenOrderResponse's
+	// own ReduceOnly takes the frontendOpenOrders value
 	ReduceOnly bool `json:"reduceOnly"`
 }
 
@@ -319,7 +320,8 @@ type OrderStatusResponse struct {
 	Order  *HistoricalOrderResponse `json:"order"`
 }
 
-// HistoricalOrderResponse contains an order and its latest status
+// HistoricalOrderResponse contains an order and one of its statuses: the latest in an OrderStatusResponse, while a
+// history has a row for each status change
 type HistoricalOrderResponse struct {
 	Order           FrontendOpenOrderResponse `json:"order"`
 	Status          string                    `json:"status"`
@@ -332,7 +334,7 @@ type L2BookRequest struct {
 	Coin string
 	// NumberOfSignificantFigures aggregates levels to 2, 3, 4 or 5 significant figures; zero requests full precision
 	NumberOfSignificantFigures uint64
-	// Mantissa further aggregates five significant figure books by 2 or 5; zero leaves them unaggregated. The
+	// Mantissa further aggregates five significant figure books by 2 or 5; zero aggregates them no further. The
 	// documentation also lists 1, which Hyperliquid rejects
 	Mantissa uint64
 }

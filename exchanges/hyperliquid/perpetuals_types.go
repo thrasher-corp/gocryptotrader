@@ -361,7 +361,7 @@ type ActiveAssetDataResponse struct {
 
 // PerpetualDEXLimitsResponse contains a builder-deployed perpetual DEX's open interest and transfer limits
 type PerpetualDEXLimitsResponse struct {
-	// TotalOpenInterestCap is the notional open interest cap summed over every market of the DEX
+	// TotalOpenInterestCap caps the notional open interest summed over every market of the DEX
 	TotalOpenInterestCap types.Number `json:"totalOiCap"`
 	// OpenInterestSizeCapPerPerpetual is each market's size-denominated open interest cap
 	OpenInterestSizeCapPerPerpetual types.Number `json:"oiSzCapPerPerp"`
