@@ -2142,6 +2142,14 @@ func (e *Exchange) GetHistoricCandlesExtended(ctx context.Context, pair currency
 				if n := len(candlestickItems); n > 0 && candlestickItems[n-1].Time.Equal(fCandle.Timestamp.Time()) {
 					candlestickItems = candlestickItems[:n-1]
 				}
+				// The delivery endpoint can leave out the candles without trades a request begins with, all of them if it has no
+				// others. Within a request it returns them at the last close
+				if n := len(candlestickItems); n > 0 && a == asset.DeliveryFutures {
+					last, step := candlestickItems[n-1], req.ExchangeInterval.Duration()
+					for t := last.Time.Add(step); t.Before(fCandle.Timestamp.Time()); t = t.Add(step) {
+						candlestickItems = append(candlestickItems, kline.Candle{Time: t, Open: last.Close, High: last.Close, Low: last.Close, Close: last.Close})
+					}
+				}
 				candlestickItems = append(candlestickItems, kline.Candle{
 					Time:   fCandle.Timestamp.Time(),
 					Open:   fCandle.OpenPrice.Float64(),
