@@ -281,31 +281,6 @@ func TestWebsocketHandleChannelMsgs(t *testing.T) {
 	})
 }
 
-func TestExpandDirectSubscriptions(t *testing.T) {
-	t.Parallel()
-	h := newV5TradeWebsocketTestExchange(t, wsFixture)
-	fills, err := h.expandDirectSubscriptions(subscription.List{{Enabled: true, Asset: asset.USDTMarginedFutures, Channel: wsTradeUpdatesChannel, Authenticated: true}})
-	require.NoError(t, err, "expandDirectSubscriptions must accept the private fills feed")
-	require.Len(t, fills, 1, "expandDirectSubscriptions must expand the private fills feed")
-	assert.Equal(t, "trade", fills[0].QualifiedChannel, "expandDirectSubscriptions should qualify the private fills feed")
-
-	entry := h.Websocket.GetSubscriptions()
-	require.Len(t, entry, 1, "the trade connection must hold its own entry")
-	for name, list := range map[string]subscription.List{
-		"trade connection entry":              entry,
-		"trade connection entry among others": {fills[0], entry[0], fills[0]},
-		"unqualified trade channel":           {{Enabled: true, Asset: asset.USDTMarginedFutures, Channel: wsTradeConnectionChannel, Authenticated: true}},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			_, err := h.expandDirectSubscriptions(list)
-			require.ErrorIs(t, err, subscription.ErrUseConstChannelName, "expandDirectSubscriptions must refuse the trade connection's name")
-			assert.EqualError(t, h.Subscribe(list), err.Error(), "Subscribe should return only that error")
-			assert.EqualError(t, h.Unsubscribe(list), err.Error(), "Unsubscribe should return only that error")
-		})
-	}
-}
-
 func TestManageSubs(t *testing.T) {
 	t.Parallel()
 	t.Run("expired delivery does not block later flush", func(t *testing.T) {

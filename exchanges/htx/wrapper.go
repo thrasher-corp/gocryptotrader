@@ -288,6 +288,12 @@ func (e *Exchange) Setup(exch *config.Exchange) error {
 				return subscription.List{{Enabled: true, Asset: asset.USDTMarginedFutures, Channel: wsTradeConnectionChannel, QualifiedChannel: wsTradeConnectionChannel, Authenticated: true}}, nil
 			}
 			setup.Subscriber = func(_ context.Context, conn websocket.Connection, subs subscription.List) error {
+				for _, s := range subs {
+					// HTX has a private topic of the same name, so the entry is stored without it. Only a new entry is changed, as a stored one can have readers.
+					if s.Channel == wsTradeConnectionChannel && s.State() == subscription.InactiveState {
+						s.QualifiedChannel = ""
+					}
+				}
 				return e.Websocket.AddSuccessfulSubscriptions(conn, subs...)
 			}
 			setup.Unsubscriber = func(_ context.Context, conn websocket.Connection, subs subscription.List) error {
