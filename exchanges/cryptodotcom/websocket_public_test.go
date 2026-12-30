@@ -1379,9 +1379,16 @@ func TestWebsocketMarketDataConnect(t *testing.T) {
 			t.Skip("separate endpoints are tested against mock servers")
 		}
 		venue := newMarketDataVenue(t)
-		var privateCalls atomic.Int32
-		private := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			privateCalls.Add(1)
+		var userDialled, tradeDialled atomic.Bool
+		private := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/user":
+				userDialled.Store(true)
+			case "/trade":
+				tradeDialled.Store(true)
+			default:
+				t.Errorf("unexpected private path %q", r.URL.Path)
+			}
 			w.WriteHeader(http.StatusServiceUnavailable)
 		}))
 		private.Start()
@@ -1390,11 +1397,11 @@ func TestWebsocketMarketDataConnect(t *testing.T) {
 		ex.Config.API.AuthenticatedWebsocketSupport = false
 		ex.Features.Subscriptions = subscription.List{
 			{Enabled: true, Asset: asset.Spot, Channel: subscription.TickerChannel, Pairs: currency.Pairs{spotBTCUSD}},
+			{Enabled: true, Channel: subscription.MyOrdersChannel, Authenticated: true},
 		}
 		require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.WebsocketSpot.String(), venue.url), "the public endpoint must be configured")
-		for _, endpoint := range []exchange.URL{exchange.WebsocketPrivate, exchange.WebsocketTrade} {
-			require.NoError(t, ex.API.Endpoints.SetRunningURL(endpoint.String(), privateURL), "the private endpoint must be configured")
-		}
+		require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.WebsocketPrivate.String(), privateURL+"/user"), "the user endpoint must be configured")
+		require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.WebsocketTrade.String(), privateURL+"/trade"), "the trade endpoint must be configured")
 		ex.Websocket = websocket.NewManager()
 		require.NoError(t, ex.setupWebsocket(ex.Config), "websocket setup must succeed")
 		t.Cleanup(func() {
@@ -1405,15 +1412,26 @@ func TestWebsocketMarketDataConnect(t *testing.T) {
 		})
 		t.Cleanup(venue.closing)
 		err := ex.Websocket.Connect(t.Context())
-		assert.Zero(t, privateCalls.Load(), "public-only mode should leave the private endpoint unused")
+		assert.False(t, userDialled.Load() || tradeDialled.Load(), "public-only mode should leave the private endpoints unused")
 		require.NoError(t, err, "public market data must connect")
 		require.Len(t, ex.Websocket.GetSubscriptions(), 1, "the ticker subscription must survive")
 		err = ex.SendWebsocketRequest(t.Context(), "private/get-cancel-on-disconnect", nil, nil)
 		assert.ErrorIs(t, err, errWebsocketNotAuthenticated, "SendWebsocketRequest should report the missing authentication, not the missing trade connection")
-		ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+		ex.Websocket.SetAuthenticatedWebsocketSupport(true)
 		err = ex.SendWebsocketRequest(t.Context(), "private/get-cancel-on-disconnect", nil, nil)
 		assert.ErrorIs(t, err, websocket.ErrNotConnected, "SendWebsocketRequest should report the trade connection a public-only connect left out")
-		assert.Zero(t, privateCalls.Load(), "SendWebsocketRequest should not dial the private endpoint")
+		assert.False(t, userDialled.Load() || tradeDialled.Load(), "SendWebsocketRequest should not dial a private endpoint")
+
+		public, err := ex.Websocket.GetConnection(websocketMarketDataConnection)
+		require.NoError(t, err, "the market data socket must still be connected")
+		err = ex.Websocket.FlushChannels(t.Context())
+		require.ErrorIs(t, err, websocket.ErrNotConnected, "the refresh must report the refused private dials")
+		assert.True(t, userDialled.Load(), "the refresh should try the user connection")
+		assert.True(t, tradeDialled.Load(), "the refresh should try the trade connection after the user dial fails")
+		assert.False(t, ex.Websocket.CanUseAuthenticatedEndpoints(), "failed private dials should withhold authenticated access")
+		current, err := ex.Websocket.GetConnection(websocketMarketDataConnection)
+		require.NoError(t, err, "the public ticker must remain connected")
+		assert.Same(t, public, current, "failed private dials should preserve the public socket")
 	})
 	subs := subscription.List{
 		{Enabled: true, Asset: asset.Spot, Channel: subscription.TickerChannel, Pairs: currency.Pairs{spotBTCUSD}},
@@ -2177,7 +2195,7 @@ func TestIsConfiguredMarketDataChannel(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			ex := newTestExchange(t)
-			ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+			ex.Websocket.SetAuthenticatedWebsocketSupport(true)
 			ex.Features.Subscriptions = tc.subs
 			assert.Equal(t, tc.exp, ex.isConfiguredMarketDataChannel(t.Context(), tc.channel), "isConfiguredMarketDataChannel should report whether the configured market data subscriptions name the channel")
 		})

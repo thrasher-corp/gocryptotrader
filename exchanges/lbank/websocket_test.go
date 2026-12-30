@@ -120,7 +120,7 @@ func newChannelTestExchange(t *testing.T) *Exchange {
 	ex.Name = t.Name()
 	ex.SkipAuthCheck = true
 	setTestCredentials(ex, &accounts.Credentials{Key: testAPIKey, Secret: testAPISecret})
-	ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+	ex.Websocket.SetAuthenticatedWebsocketSupport(true)
 	ex.Websocket.Trade.Setup(true, ex.Websocket.DataHandler)
 	ex.Websocket.Fills.Setup(true, ex.Websocket.DataHandler)
 	return ex
@@ -140,7 +140,7 @@ func TestGeneratePublicSubscriptions(t *testing.T) { //nolint:tparallel // Cases
 		testsubs.EqualLists(t, publicTestSubscriptions(pair), public)
 	})
 	t.Run("without authentication", func(t *testing.T) {
-		ex.Websocket.SetCanUseAuthenticatedEndpoints(false)
+		ex.Websocket.SetAuthenticatedWebsocketSupport(false)
 		public, err := ex.generatePublicSubscriptions(t.Context())
 		require.NoError(t, err, "generatePublicSubscriptions must not error without authentication")
 		assert.Len(t, public, 4, "generatePublicSubscriptions should not depend on authentication")
@@ -164,6 +164,7 @@ func TestGenerateAccountSubscriptions(t *testing.T) { //nolint:tparallel // Case
 	require.NoError(t, err, "GetEnabledPairs must not error")
 	require.Len(t, pairs, 1, "the test exchange must enable one spot pair")
 	t.Run("with authentication", func(t *testing.T) {
+		ex.Websocket.SetCanUseAuthenticatedEndpoints(false) // The manager plans subscriptions before the private connection is ready.
 		account, err := ex.generateAccountSubscriptions(t.Context())
 		require.NoError(t, err, "generateAccountSubscriptions must not error")
 		exp := subscription.List{
@@ -173,7 +174,7 @@ func TestGenerateAccountSubscriptions(t *testing.T) { //nolint:tparallel // Case
 		testsubs.EqualLists(t, exp, account)
 	})
 	t.Run("without authentication", func(t *testing.T) {
-		ex.Websocket.SetCanUseAuthenticatedEndpoints(false)
+		ex.Websocket.SetAuthenticatedWebsocketSupport(false)
 		account, err := ex.generateAccountSubscriptions(t.Context())
 		require.NoError(t, err, "generateAccountSubscriptions must not error without authentication")
 		assert.Empty(t, account, "generateAccountSubscriptions should generate nothing without authentication")
@@ -200,7 +201,7 @@ func TestGenerateAccountSubscriptions(t *testing.T) { //nolint:tparallel // Case
 			testsubs.EqualLists(t, accountSubscriptions(), account)
 		})
 		t.Run("account without authentication", func(t *testing.T) {
-			seq.Websocket.SetCanUseAuthenticatedEndpoints(false)
+			seq.Websocket.SetAuthenticatedWebsocketSupport(false)
 			account, err := seq.generateAccountSubscriptions(t.Context())
 			require.NoError(t, err, "generateAccountSubscriptions must not error without authentication")
 			assert.Empty(t, account, "generateAccountSubscriptions should generate nothing without authentication")

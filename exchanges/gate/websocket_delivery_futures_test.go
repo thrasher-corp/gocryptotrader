@@ -77,13 +77,13 @@ func TestGenerateDeliveryFuturesDefaultSubscriptions(t *testing.T) {
 		t.Parallel()
 		ex := new(Exchange)
 		ex.SetDefaults()
-		ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+		ex.Websocket.SetAuthenticatedWebsocketSupport(true)
 
 		_, err := ex.GenerateDeliveryFuturesDefaultSubscriptions(t.Context(), asset.DeliveryFutures)
 		require.NoError(t, err, "GenerateDeliveryFuturesDefaultSubscriptions must not error without credentials")
 		require.False(t, ex.Websocket.CanUseAuthenticatedEndpoints(), "GenerateDeliveryFuturesDefaultSubscriptions must disable authenticated endpoints without credentials")
 
-		ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+		ex.Websocket.SetAuthenticatedWebsocketSupport(true)
 		ctx := accounts.DeployCredentialsToContext(t.Context(), &accounts.Credentials{Key: "test", Secret: "test"})
 		_, err = ex.GenerateDeliveryFuturesDefaultSubscriptions(ctx, asset.DeliveryFutures)
 		require.NoError(t, err, "GenerateDeliveryFuturesDefaultSubscriptions must not error with context credentials")
@@ -169,7 +169,7 @@ func TestGenerateDeliveryFuturesPayload(t *testing.T) {
 		ex := new(Exchange)
 		ex.SetDefaults()
 		ex.API.AuthenticatedWebsocketSupport = true
-		ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+		ex.Websocket.SetAuthenticatedWebsocketSupport(true)
 		ex.SetCredentials(&accounts.Credentials{Key: "key", Secret: "secret"})
 		got, err := ex.generateDeliveryFuturesPayload(t.Context(), subscribeEvent, subscription.List{
 			{Channel: futuresOrdersChannel, Pairs: currency.Pairs{contract}, Params: map[string]any{"user": "20011"}},
@@ -190,7 +190,7 @@ func TestGenerateDeliveryFuturesPayload(t *testing.T) {
 		ex := new(Exchange)
 		ex.SetDefaults()
 		ex.API.AuthenticatedWebsocketSupport = true
-		ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+		ex.Websocket.SetAuthenticatedWebsocketSupport(true)
 		got, err := ex.generateDeliveryFuturesPayload(t.Context(), subscribeEvent, subscription.List{{Channel: futuresOrdersChannel, Pairs: currency.Pairs{contract}, Params: map[string]any{"user": "20011"}}})
 		require.NoError(t, err, "generateDeliveryFuturesPayload must not error")
 		require.Len(t, got, 1, "generateDeliveryFuturesPayload must return a request for the subscription")

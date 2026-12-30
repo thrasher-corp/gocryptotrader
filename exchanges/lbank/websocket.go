@@ -162,7 +162,7 @@ func (e *Exchange) generatePublicSubscriptions(_ context.Context) (subscription.
 // generateAccountSubscriptions returns the configured subscriptions to the account channels, none unless authenticated
 // websocket use is available
 func (e *Exchange) generateAccountSubscriptions(_ context.Context) (subscription.List, error) {
-	if !e.Websocket.CanUseAuthenticatedEndpoints() {
+	if !e.Websocket.CanGenerateAuthenticatedSubscriptions() {
 		return nil, nil
 	}
 	subs, err := normaliseSubscriptions(e.Features.Subscriptions).ExpandTemplates(e)

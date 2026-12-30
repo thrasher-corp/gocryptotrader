@@ -63,7 +63,7 @@ func TestSubscribe(t *testing.T) {
 		require.NoError(t, testexch.Setup(ex), "exchange setup must succeed")
 		ex.SkipAuthCheck = true
 		ex.SetCredentials(&accounts.Credentials{Key: "test-key", Secret: "test-secret"})
-		ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+		ex.Websocket.SetAuthenticatedWebsocketSupport(true)
 		require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Spot, currency.Pairs{spotTestPair}, true), "public pair must be enabled")
 		ex.Features.Subscriptions = subscription.List{{Enabled: true, Channel: subscription.TickerChannel, Asset: asset.Spot}}
 		server := httptest.NewTestServer(t, mockws.CurryWsMockUpgrader(t, func(_ testing.TB, payload []byte, socket *gws.Conn) error {

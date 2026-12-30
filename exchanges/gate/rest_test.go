@@ -498,6 +498,36 @@ func TestSendAuthenticatedHTTPRequest(t *testing.T) {
 	err = noContent.SendAuthenticatedHTTPRequest(t.Context(), exchange.RestSpot, spotAccountsEPL, http.MethodDelete, "stray-body", nil, nil, nil)
 	assert.ErrorIs(t, err, request.ErrAuthRequestFailed, "SendAuthenticatedHTTPRequest should fail a reply marked empty that carries a body")
 
+	for _, tc := range []struct {
+		name, body  string
+		limit       request.EndpointLimit
+		status      int
+		unavailable bool
+	}{
+		{"account not funded", `{"label":"USER_NOT_FOUND"}`, perpetualAccountEPL, http.StatusBadRequest, true},
+		{"key cannot read futures accounts", `{"label":"FORBIDDEN"}`, perpetualAccountEPL, http.StatusForbidden, true},
+		{"other private endpoint forbidden", `{"label":"FORBIDDEN"}`, spotAccountsEPL, http.StatusForbidden, false},
+		{"upstream failure", `{"label":"SERVER_ERROR"}`, perpetualAccountEPL, http.StatusInternalServerError, false},
+		{"unlabelled failure", `null`, perpetualAccountEPL, http.StatusBadRequest, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newServedExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.status)
+				_, err := w.Write([]byte(tc.body))
+				assert.NoError(t, err, "writing the reply should succeed")
+			})
+			var account *FuturesAccountResponse
+			err := ex.SendAuthenticatedHTTPRequest(t.Context(), exchange.RestSpot, tc.limit, http.MethodGet, "futures/btc/accounts", nil, nil, &account)
+			require.ErrorIs(t, err, request.ErrBadStatus, "SendAuthenticatedHTTPRequest must retain the HTTP status error")
+			if tc.unavailable {
+				assert.ErrorIs(t, err, errFuturesAccountUnavailable, "the monitor should recognise an unavailable futures account")
+			} else {
+				assert.NotErrorIs(t, err, errFuturesAccountUnavailable, "unrelated failures should keep their usual classification")
+			}
+		})
+	}
+
 	t.Run("endpoint with a path", func(t *testing.T) {
 		t.Parallel()
 		routed := newServedExchange(t, func(w http.ResponseWriter, r *http.Request) {

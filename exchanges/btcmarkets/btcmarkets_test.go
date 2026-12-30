@@ -1153,7 +1153,7 @@ func TestGenerateSubscriptions(t *testing.T) {
 	p := currency.Pairs{currency.NewPairWithDelimiter("BTC", "USD", "_"), currency.NewPairWithDelimiter("ETH", "BTC", "_")}
 	require.NoError(t, e.CurrencyPairs.StorePairs(asset.Spot, p, false))
 	require.NoError(t, e.CurrencyPairs.StorePairs(asset.Spot, p, true))
-	e.Websocket.SetCanUseAuthenticatedEndpoints(true)
+	e.Websocket.SetAuthenticatedWebsocketSupport(true)
 	require.True(t, e.Websocket.CanUseAuthenticatedEndpoints(), "CanUseAuthenticatedEndpoints must return true")
 	subs, err := e.generateSubscriptions(t.Context())
 	require.NoError(t, err, "generateSubscriptions must not error")

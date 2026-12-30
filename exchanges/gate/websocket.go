@@ -972,7 +972,12 @@ func (e *Exchange) handleSubscription(ctx context.Context, conn websocket.Connec
 					return common.ErrNoResponse
 				}
 				if resp.Error != nil && resp.Error.Code != 0 {
-					return fmt.Errorf("error while %s to channel %s error code: %d message: %s", payloads[k].Event, payloads[k].Channel, resp.Error.Code, resp.Error.Message)
+					refusal := fmt.Errorf("error while %s to channel %s error code: %d message: %s", payloads[k].Event, payloads[k].Channel, resp.Error.Code, resp.Error.Message)
+					// Gate futures error 4 specifically rejects authentication of the signed request.
+					if resp.Error.Code == 4 && payloads[k].Auth != nil && (s.Asset == asset.USDTMarginedFutures || s.Asset == asset.CoinMarginedFutures) {
+						return fmt.Errorf("%w: %w", request.ErrAuthRequestFailed, refusal)
+					}
+					return refusal
 				}
 				if event == subscribeEvent {
 					return e.Websocket.AddSuccessfulSubscriptions(conn, s)
@@ -1000,6 +1005,10 @@ func (e *Exchange) SendWebsocketRequest(ctx context.Context, epl request.Endpoin
 	conn, err := e.Websocket.GetConnection(connSignature)
 	if err != nil {
 		return err
+	}
+	// A mixed public/API socket may remain connected while its login is pending.
+	if !e.Websocket.CanUseAuthenticatedEndpoints() {
+		return request.ErrAuthRequestFailed
 	}
 
 	tn := unixSeconds(time.Now())

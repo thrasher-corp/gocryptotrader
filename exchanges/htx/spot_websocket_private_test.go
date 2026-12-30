@@ -174,6 +174,10 @@ func TestWebsocketLogin(t *testing.T) {
 	h.SetCredentials(&accounts.Credentials{Key: "key", Secret: "secret"})
 	conn, err := h.Websocket.GetConnection(exchange.WebsocketPrivate)
 	require.NoError(t, err, "private spot websocket connection must be available")
+	h.Websocket.SetAuthenticatedWebsocketSupport(true)
+	// The mock opens sockets with login disabled. Complete all deferred logins before testing one callback's runtime status.
+	require.NoError(t, h.Websocket.FlushChannels(t.Context()), "deferred mock logins must complete")
+	require.True(t, h.Websocket.CanUseAuthenticatedEndpoints(), "all mock logins must be ready")
 	h.Websocket.SetCanUseAuthenticatedEndpoints(false)
 	require.NoError(t, h.wsLogin(t.Context(), conn), "spot websocket login must not error")
 	assert.True(t, h.Websocket.CanUseAuthenticatedEndpoints(), "successful login should enable authenticated endpoints")

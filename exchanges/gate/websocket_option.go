@@ -79,36 +79,50 @@ func (e *Exchange) WebsocketOptionsConnect(ctx context.Context, conn websocket.C
 	return nil
 }
 
-// GenerateOptionsDefaultSubscriptions generates list of channel subscriptions for options asset type.
+// GenerateOptionsDefaultSubscriptions generates the public options subscriptions.
 // TODO: Update to use the new subscription template system
-func (e *Exchange) GenerateOptionsDefaultSubscriptions(ctx context.Context) (subscription.List, error) {
-	channelsToSubscribe := defaultOptionsSubscriptions
+func (e *Exchange) GenerateOptionsDefaultSubscriptions(_ context.Context) (subscription.List, error) {
+	return e.generateOptionsSubscriptions(defaultOptionsSubscriptions, 0)
+}
+
+// optionsAccountFilter distinguishes the private options socket from the public asset socket.
+type optionsAccountFilter struct{}
+
+// generateOptionsAccountSubscriptions obtains the account ID only for the private options setup.
+// Account failures defer this setup without preventing public subscriptions from connecting.
+func (e *Exchange) generateOptionsAccountSubscriptions(ctx context.Context) (subscription.List, error) {
+	if !e.Websocket.CanGenerateAuthenticatedSubscriptions() {
+		return nil, nil
+	}
 	pairs, err := e.GetEnabledPairs(asset.Options)
+	if errors.Is(err, asset.ErrNotEnabled) || (err == nil && len(pairs) == 0) {
+		return nil, nil
+	}
 	if err != nil {
-		if errors.Is(err, asset.ErrNotEnabled) {
-			return nil, nil // no enabled pairs, subscriptions require an associated pair.
-		}
 		return nil, err
 	}
-	var userID uint64
-	if e.Websocket.CanUseAuthenticatedEndpoints() {
-		if _, err = e.GetCredentials(ctx); err != nil {
-			e.Websocket.SetCanUseAuthenticatedEndpoints(false)
-			goto buildSubscriptions
+	account, err := e.GetOptionAccount(ctx)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
 		}
-		response, err := e.GetOptionAccount(ctx)
-		if err != nil {
-			return nil, err
-		}
-		channelsToSubscribe = append(
-			channelsToSubscribe,
-			optionsUserTradesChannel,
-			optionsBalancesChannel,
-		)
-		userID = response.UserID
+		return nil, fmt.Errorf("%w: %w", websocket.ErrSubscriptionDeferred, err)
 	}
+	if account == nil || account.UserID == 0 {
+		return nil, fmt.Errorf("%w: %w", websocket.ErrSubscriptionDeferred, errUserIDRequired)
+	}
+	return e.generateOptionsSubscriptions([]string{optionsUserTradesChannel, optionsBalancesChannel}, account.UserID)
+}
 
-buildSubscriptions:
+// generateOptionsSubscriptions builds the subscriptions for a public or private options setup.
+func (e *Exchange) generateOptionsSubscriptions(channelsToSubscribe []string, userID uint64) (subscription.List, error) {
+	pairs, err := e.GetEnabledPairs(asset.Options)
+	if errors.Is(err, asset.ErrNotEnabled) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
 
 	var subscriptions subscription.List
 	for i := range channelsToSubscribe {
@@ -140,10 +154,11 @@ buildSubscriptions:
 				return nil, err
 			}
 			subscriptions = append(subscriptions, &subscription.Subscription{
-				Channel: channelsToSubscribe[i],
-				Pairs:   currency.Pairs{fPair.Upper()},
-				Params:  params,
-				Asset:   asset.Options,
+				Channel:       channelsToSubscribe[i],
+				Authenticated: userID != 0,
+				Pairs:         currency.Pairs{fPair.Upper()},
+				Params:        params,
+				Asset:         asset.Options,
 			})
 		}
 	}

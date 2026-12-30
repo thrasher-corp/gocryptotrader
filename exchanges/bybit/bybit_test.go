@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 	"uuid"
@@ -20,6 +21,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/common/key"
+	"github.com/thrasher-corp/gocryptotrader/config"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
@@ -39,6 +41,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/ticker"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 	testsubs "github.com/thrasher-corp/gocryptotrader/internal/testing/subscriptions"
+	mockws "github.com/thrasher-corp/gocryptotrader/internal/testing/websocket"
 	"github.com/thrasher-corp/gocryptotrader/portfolio/withdraw"
 	"github.com/thrasher-corp/gocryptotrader/types"
 	"github.com/thrasher-corp/gocryptotrader/types/decimal"
@@ -3111,6 +3114,93 @@ func (d *FixtureConnection) IncomingWithData(signature any, data []byte) bool {
 	return d.match.IncomingWithData(signature, data)
 }
 
+func TestSetup(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		refuse bool
+	}{
+		{name: "public connection without authenticated support"},
+		{name: "support withdrawn after a refused trade login", refuse: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var allowTrade, loggedIn atomic.Bool
+			server := httptest.NewServer(mockws.CurryWsMockUpgrader(t, func(_ testing.TB, msg []byte, conn *gws.Conn) error {
+				var req WebsocketResponse
+				if err := json.Unmarshal(msg, &req); err != nil {
+					return err
+				}
+				if req.Operation == "auth" && req.RequestID == "auth" {
+					if !allowTrade.Load() {
+						return conn.WriteMessage(gws.TextMessage, []byte(`{"op":"auth","retCode":10004,"retMsg":"Invalid sign"}`))
+					}
+					loggedIn.Store(true)
+					return conn.WriteMessage(gws.TextMessage, []byte(`{"op":"auth","retCode":0,"retMsg":"OK"}`))
+				}
+				return conn.WriteJSON(SubscriptionResponse{RequestID: req.RequestID, Operation: req.Operation, Success: true})
+			}))
+			t.Cleanup(server.Close)
+			ex := new(Exchange)
+			require.NoError(t, testexch.SetupWithConfig(ex, func(cfg *config.Exchange) {
+				cfg.ConnectionMonitorDelay = 100 * time.Millisecond
+				for a, pairs := range cfg.CurrencyPairs.Pairs {
+					pairs.AssetEnabled = a == asset.USDTMarginedFutures
+				}
+			}), "Bybit must register its websocket routes")
+			ex.API.AuthenticatedWebsocketSupport = true
+			ex.SetCredentials(&accounts.Credentials{Key: "mock-key", Secret: "mock-secret"})
+			ex.Websocket.SetAuthenticatedWebsocketSupport(tc.refuse)
+			require.NoError(t, ex.Websocket.SetAllConnectionURLs("ws"+strings.TrimPrefix(server.URL, "http")), "all endpoints must use the mock venue")
+			t.Cleanup(func() {
+				assert.NoError(t, ex.Websocket.Disable(), "reconnects should be disabled")
+				done := make(chan error, 1)
+				go func() { done <- ex.Websocket.Shutdown() }()
+				select {
+				case err := <-done:
+					if err != nil {
+						assert.ErrorIs(t, err, websocket.ErrNotConnected, "only an already closed websocket should fail shutdown")
+					}
+				case <-time.After(3 * time.Second):
+					t.Error("websocket shutdown timed out")
+				}
+			})
+
+			connectErr := ex.Websocket.Connect(t.Context())
+			public, err := ex.Websocket.GetConnection(asset.USDTMarginedFutures)
+			require.NoError(t, err, "the public route must remain available")
+			if tc.refuse {
+				require.ErrorContains(t, connectErr, "Invalid sign", "Connect must report the refused trade login")
+				require.False(t, ex.Websocket.CanUseAuthenticatedEndpoints(), "a refused login must withhold authenticated requests")
+				ex.Websocket.SetAuthenticatedWebsocketSupport(false)
+				require.NoError(t, ex.Websocket.FlushChannels(t.Context()), "disabling support must release private routes")
+			} else {
+				require.NoError(t, connectErr, "public feeds must connect without a login")
+			}
+			_, err = ex.Websocket.GetConnection(OutboundTradeConnection)
+			require.ErrorIs(t, err, websocket.ErrNotConnected, "the trade socket must be absent while support is disabled")
+
+			allowTrade.Store(true)
+			ex.Websocket.SetAuthenticatedWebsocketSupport(true)
+			require.NoError(t, ex.Websocket.FlushChannels(t.Context()), "enabling support must restore private routes")
+			assert.True(t, ex.Websocket.CanUseAuthenticatedEndpoints(), "the recovered login should allow authenticated requests")
+			for _, route := range []string{OutboundTradeConnection, InboundPrivateConnection} {
+				_, err := ex.Websocket.GetConnection(route)
+				assert.NoErrorf(t, err, "%s should be available for trading", route)
+			}
+			assert.True(t, loggedIn.Load(), "the new trade socket should have logged in")
+
+			ex.Websocket.SetAuthenticatedWebsocketSupport(false)
+			require.NoError(t, ex.Websocket.FlushChannels(t.Context()), "disabling support must close the recovered trade socket")
+			_, err = ex.Websocket.GetConnection(OutboundTradeConnection)
+			assert.ErrorIs(t, err, websocket.ErrNotConnected, "the trade route should be released")
+			current, err := ex.Websocket.GetConnection(asset.USDTMarginedFutures)
+			require.NoError(t, err, "the public route must still be connected")
+			assert.Same(t, public, current, "the public socket should be unaffected")
+		})
+	}
+}
+
 func TestWsConnect(t *testing.T) {
 	t.Parallel()
 	err := e.WsConnect(t.Context(), &FixtureConnection{dialError: nil})
@@ -4008,7 +4098,7 @@ func TestGenerateSubscriptions(t *testing.T) {
 	e := new(Exchange)
 	require.NoError(t, testexch.Setup(e), "Test instance Setup must not error")
 
-	e.Websocket.SetCanUseAuthenticatedEndpoints(true)
+	e.Websocket.SetAuthenticatedWebsocketSupport(true)
 	subs, err := e.generateSubscriptions(t.Context())
 	require.NoError(t, err, "generateSubscriptions must not error")
 	require.NotEmpty(t, subs, "generateSubscriptions must return subscriptions")
@@ -4076,7 +4166,7 @@ func TestAuthSubscribe(t *testing.T) {
 	require.NoError(t, err, "generateAuthSubscriptions must not error")
 	require.Empty(t, authsubs, "generateAuthSubscriptions must not return subs")
 
-	e.Websocket.SetCanUseAuthenticatedEndpoints(true)
+	e.Websocket.SetAuthenticatedWebsocketSupport(true)
 	authsubs, err = e.generateAuthSubscriptions(t.Context())
 	require.NoError(t, err, "generateAuthSubscriptions must not error")
 	require.NotEmpty(t, authsubs, "generateAuthSubscriptions must return subs")
@@ -4097,7 +4187,7 @@ func TestDirectSubscriptionPayloadPrivateChannels(t *testing.T) {
 	t.Parallel()
 	e := new(Exchange)
 	require.NoError(t, testexch.Setup(e), "Test instance Setup must not error")
-	e.Websocket.SetCanUseAuthenticatedEndpoints(true)
+	e.Websocket.SetAuthenticatedWebsocketSupport(true)
 	subs, err := e.generateAuthSubscriptions(t.Context())
 	require.NoError(t, err, "generateAuthSubscriptions must not error")
 	repeated := &subscription.Subscription{Channel: chanOrder, Asset: asset.Spot}
@@ -4374,4 +4464,25 @@ func TestUpdateTickersInverseVolumesReachTheStore(t *testing.T) {
 	require.NoError(t, err, "GetTicker must not error")
 	assert.Equal(t, 1873.7925, tick.BaseVolume, "the inverse ticker's turnover24h should reach the store as base volume")
 	assert.Equal(t, 147122986.0, tick.QuoteVolume, "the inverse ticker's volume24h should reach the store as quote volume")
+}
+
+func TestGenerateAuthSubscriptions(t *testing.T) {
+	t.Parallel()
+	for _, enabled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("configured=%t", enabled), func(t *testing.T) {
+			t.Parallel()
+			ex := new(Exchange)
+			require.NoError(t, testexch.Setup(ex), "exchange must initialise")
+			ex.Websocket.SetAuthenticatedWebsocketSupport(enabled)
+			ex.Websocket.SetCanUseAuthenticatedEndpoints(false)
+			subs, err := ex.generateAuthSubscriptions(t.Context())
+			require.NoError(t, err, "subscriptions must generate before login completes")
+			if enabled {
+				assert.Len(t, subs, 4, "configured authentication should generate account channels")
+			} else {
+				assert.Empty(t, subs, "disabled authentication should omit account channels")
+			}
+			assert.False(t, ex.Websocket.CanUseAuthenticatedEndpoints(), "generation should not mark authentication ready")
+		})
+	}
 }

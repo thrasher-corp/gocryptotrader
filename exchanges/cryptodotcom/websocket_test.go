@@ -287,7 +287,7 @@ func TestSendWebsocketRequest(t *testing.T) {
 		require.NoError(t, err, "Connect must not error")
 		require.True(t, ex.Websocket.IsConnected(), "the market data connection must connect the websocket")
 		// The trade connection is dialled only while authenticated endpoints can be used, which they now can
-		ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+		ex.Websocket.SetAuthenticatedWebsocketSupport(true)
 		err = ex.SendWebsocketRequest(t.Context(), "private/get-cancel-on-disconnect", nil, nil)
 		assert.ErrorIs(t, err, websocket.ErrNotConnected, "SendWebsocketRequest should report the trade connection not connected")
 		assert.ErrorContains(t, err, websocketTradeConnection, "SendWebsocketRequest should report the trade connection, not the websocket, not connected")
@@ -299,7 +299,7 @@ func TestSendWebsocketRequest(t *testing.T) {
 		// The cases share ex, setting its authentication in turn, so the second also checks the first leaves nothing behind
 		for _, authenticated := range []bool{false, true} {
 			t.Run(strconv.FormatBool(authenticated), func(t *testing.T) {
-				ex.Websocket.SetCanUseAuthenticatedEndpoints(authenticated)
+				ex.Websocket.SetAuthenticatedWebsocketSupport(authenticated)
 				err := ex.SendWebsocketRequest(t.Context(), "private/test-method", nil, nil)
 				assert.ErrorIsf(t, err, websocket.ErrNotConnected, "SendWebsocketRequest should report a websocket not connected as such, whether or not it can authenticate (%t)", authenticated)
 			})
@@ -377,7 +377,7 @@ func TestWebsocketAuthenticate(t *testing.T) {
 	ex.SetCredentials(&accounts.Credentials{Key: testAPIKey, Secret: "wrong-secret"})
 	require.NoError(t, ex.Websocket.SetAllConnectionURLs(venue.url), "SetAllConnectionURLs must not error")
 	ex.Features.Subscriptions = subscription.List{}
-	ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+	ex.Websocket.SetAuthenticatedWebsocketSupport(true)
 	// Disabling stops the connection monitor, which retries a refused connection until then
 	t.Cleanup(func() { assert.NoError(t, ex.Websocket.Disable(), "Disable should not error") })
 	t.Cleanup(venue.closing)
@@ -1286,7 +1286,7 @@ func TestGenerateMarketDataSubscriptions(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			ex := newTestExchange(t)
-			ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+			ex.Websocket.SetAuthenticatedWebsocketSupport(true)
 			ex.Features.Subscriptions = tc.subs
 			got, err := ex.generateMarketDataSubscriptions(t.Context())
 			require.NoError(t, err, "generateMarketDataSubscriptions must not error")
@@ -1748,7 +1748,7 @@ func TestSetupWebsocket(t *testing.T) {
 			{Enabled: true, Asset: asset.Spot, Channel: subscription.OrderbookChannel, Levels: 10, Pairs: currency.Pairs{spotBTCUSD}},
 		}
 		setUpAgain(t, venue)(ex)
-		ex.Websocket.SetCanUseAuthenticatedEndpoints(false)
+		ex.Websocket.SetAuthenticatedWebsocketSupport(false)
 		t.Cleanup(func() {
 			// The test disables and shuts the websocket down itself, unless it stops first
 			if ex.Websocket.IsEnabled() {
@@ -2341,7 +2341,7 @@ func TestGenerateSubscriptions(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			ex := newTestExchange(t)
-			ex.Websocket.SetCanUseAuthenticatedEndpoints(tc.canAuthorise)
+			ex.Websocket.SetAuthenticatedWebsocketSupport(tc.canAuthorise)
 			ex.Features.Subscriptions = tc.subs.Clone()
 			got, err := ex.generateSubscriptions(tc.authenticated)
 			if tc.err != nil {
