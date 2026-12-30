@@ -1,19 +1,25 @@
 package postgres
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"strconv"
+	"time"
 
-	// import go libpq driver package
-	_ "github.com/lib/pq"
+	"github.com/lib/pq"
 	"github.com/thrasher-corp/gocryptotrader/database"
 )
 
+// connectTimeout bounds the connection handshake, as lib/pq only watches the
+// context while dialling. PGCONNECT_TIMEOUT sets another limit, or none with 0
+var connectTimeout = 10 * time.Second
+
 // Connect opens a connection to Postgres database and returns a pointer to database.DB
-func Connect(cfg *database.Config) (*database.Instance, error) {
+func Connect(ctx context.Context, cfg *database.Config) (*database.Instance, error) {
 	if cfg == nil {
 		return nil, database.ErrNilConfig
 	}
@@ -31,12 +37,16 @@ func Connect(cfg *database.Config) (*database.Instance, error) {
 		host,
 		cfg.Database,
 		cfg.SSLMode)
+	if os.Getenv("PGCONNECT_TIMEOUT") == "" {
+		configDSN += "&connect_timeout=" + strconv.Itoa(max(int(connectTimeout.Seconds()), 1))
+	}
 
-	db, err := sql.Open(database.DBPostgreSQL, configDSN)
+	connector, err := pq.NewConnector(configDSN)
 	if err != nil {
 		return nil, err
 	}
-	err = database.DB.SetPostgresConnection(db)
+	db := sql.OpenDB(connector)
+	err = database.DB.SetPostgresConnection(ctx, db)
 	if err != nil {
 		return nil, errors.Join(err, db.Close())
 	}

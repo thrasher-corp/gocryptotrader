@@ -1,6 +1,7 @@
 package database
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -18,11 +19,12 @@ import (
 var errNoUSDData = errors.New("could not retrieve USD database candle data")
 
 // LoadData retrieves data from an existing database using GoCryptoTrader's database handling implementation
-func LoadData(startDate, endDate time.Time, interval time.Duration, exchangeName string, dataType int64, fPair currency.Pair, a asset.Item, isUSDTrackingPair bool) (*kline.DataFromKline, error) {
+func LoadData(ctx context.Context, startDate, endDate time.Time, interval time.Duration, exchangeName string, dataType int64, fPair currency.Pair, a asset.Item, isUSDTrackingPair bool) (*kline.DataFromKline, error) {
 	resp := kline.NewDataFromKline()
 	switch dataType {
 	case common.DataCandle:
 		klineItem, err := getCandleDatabaseData(
+			ctx,
 			startDate,
 			endDate,
 			interval,
@@ -43,6 +45,7 @@ func LoadData(startDate, endDate time.Time, interval time.Duration, exchangeName
 		}
 	case common.DataTrade:
 		trades, err := trade.GetTradesInRange(
+			ctx,
 			exchangeName,
 			a.String(),
 			fPair.Base.String(),
@@ -73,8 +76,9 @@ func LoadData(startDate, endDate time.Time, interval time.Duration, exchangeName
 	return resp, nil
 }
 
-func getCandleDatabaseData(startDate, endDate time.Time, interval time.Duration, exchangeName string, fPair currency.Pair, a asset.Item) (*gctkline.Item, error) {
+func getCandleDatabaseData(ctx context.Context, startDate, endDate time.Time, interval time.Duration, exchangeName string, fPair currency.Pair, a asset.Item) (*gctkline.Item, error) {
 	return gctkline.LoadFromDatabase(
+		ctx,
 		exchangeName,
 		fPair,
 		a,

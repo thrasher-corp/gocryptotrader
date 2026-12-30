@@ -34,7 +34,7 @@ func Insert(trades ...Data) error {
 			}
 		}
 		if trades[i].ExchangeNameID == "" && trades[i].Exchange != "" {
-			exchangeUUID, err := exchange.UUIDByName(trades[i].Exchange)
+			exchangeUUID, err := exchange.UUIDByName(context.TODO(), trades[i].Exchange)
 			if err != nil {
 				return err
 			}
@@ -286,14 +286,14 @@ func getByUUIDPostgres(u string) (td Data, err error) {
 }
 
 // GetInRange returns all trades by an exchange in a date range
-func GetInRange(exchangeName, assetType, base, quote string, startDate, endDate time.Time) (td []Data, err error) {
+func GetInRange(ctx context.Context, exchangeName, assetType, base, quote string, startDate, endDate time.Time) (td []Data, err error) {
 	if repository.GetSQLDialect() == database.DBSQLite3 || repository.GetSQLDialect() == database.DBSQLite {
-		td, err = getInRangeSQLite(exchangeName, assetType, base, quote, startDate, endDate)
+		td, err = getInRangeSQLite(ctx, exchangeName, assetType, base, quote, startDate, endDate)
 		if err != nil {
 			return td, fmt.Errorf("trade.GetByExchangeInRange getInRangeSQLite %w", err)
 		}
 	} else {
-		td, err = getInRangePostgres(exchangeName, assetType, base, quote, startDate, endDate)
+		td, err = getInRangePostgres(ctx, exchangeName, assetType, base, quote, startDate, endDate)
 		if err != nil {
 			return td, fmt.Errorf("trade.GetByExchangeInRange getInRangePostgres %w", err)
 		}
@@ -302,9 +302,9 @@ func GetInRange(exchangeName, assetType, base, quote string, startDate, endDate 
 	return td, nil
 }
 
-func getInRangeSQLite(exchangeName, assetType, base, quote string, startDate, endDate time.Time) (td []Data, err error) {
+func getInRangeSQLite(ctx context.Context, exchangeName, assetType, base, quote string, startDate, endDate time.Time) (td []Data, err error) {
 	var exchangeUUID uuid.UUID
-	exchangeUUID, err = exchange.UUIDByName(exchangeName)
+	exchangeUUID, err = exchange.UUIDByName(ctx, exchangeName)
 	if err != nil {
 		return nil, err
 	}
@@ -317,7 +317,7 @@ func getInRangeSQLite(exchangeName, assetType, base, quote string, startDate, en
 	q := generateQuery(wheres, startDate, endDate, true)
 	query := sqlite3.Trades(q...)
 	var result []*sqlite3.Trade
-	result, err = query.All(context.TODO(), database.DB.SQL)
+	result, err = query.All(ctx, database.DB.SQL)
 	if err != nil {
 		return td, err
 	}
@@ -344,9 +344,9 @@ func getInRangeSQLite(exchangeName, assetType, base, quote string, startDate, en
 	return td, nil
 }
 
-func getInRangePostgres(exchangeName, assetType, base, quote string, startDate, endDate time.Time) (td []Data, err error) {
+func getInRangePostgres(ctx context.Context, exchangeName, assetType, base, quote string, startDate, endDate time.Time) (td []Data, err error) {
 	var exchangeUUID uuid.UUID
-	exchangeUUID, err = exchange.UUIDByName(exchangeName)
+	exchangeUUID, err = exchange.UUIDByName(ctx, exchangeName)
 	if err != nil {
 		return nil, err
 	}
@@ -360,7 +360,7 @@ func getInRangePostgres(exchangeName, assetType, base, quote string, startDate, 
 	q := generateQuery(wheres, startDate, endDate, false)
 	query := postgres.Trades(q...)
 	var result []*postgres.Trade
-	result, err = query.All(context.TODO(), database.DB.SQL)
+	result, err = query.All(ctx, database.DB.SQL)
 	if err != nil {
 		return td, err
 	}

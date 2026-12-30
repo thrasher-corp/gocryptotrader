@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -68,7 +69,7 @@ func (m *DatabaseConnectionManager) IsConnected() bool {
 }
 
 // Start sets up the database connection manager to maintain a SQL connection
-func (m *DatabaseConnectionManager) Start(wg *sync.WaitGroup) (err error) {
+func (m *DatabaseConnectionManager) Start(ctx context.Context, wg *sync.WaitGroup) (err error) {
 	if wg == nil {
 		return fmt.Errorf("%T %w", wg, common.ErrNilPointer)
 	}
@@ -95,7 +96,7 @@ func (m *DatabaseConnectionManager) Start(wg *sync.WaitGroup) (err error) {
 				m.cfg.Host,
 				m.cfg.Database,
 				m.cfg.Driver)
-			m.dbConn, err = dbpsql.Connect(&m.cfg)
+			m.dbConn, err = dbpsql.Connect(ctx, &m.cfg)
 		case database.DBSQLite,
 			database.DBSQLite3:
 			log.Debugf(log.DatabaseMgr,
@@ -107,7 +108,7 @@ func (m *DatabaseConnectionManager) Start(wg *sync.WaitGroup) (err error) {
 			return database.ErrNoDatabaseProvided
 		}
 		if err != nil {
-			return fmt.Errorf("%w: %v Some features that utilise a database will be unavailable", database.ErrFailedToConnect, err)
+			return fmt.Errorf("%w: %w Some features that utilise a database will be unavailable", database.ErrFailedToConnect, err)
 		}
 		m.dbConn.SetConnected(true)
 		wg.Add(1)

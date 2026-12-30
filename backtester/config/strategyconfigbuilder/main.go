@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"log"
@@ -442,7 +443,7 @@ func parseDatabase(reader *bufio.Reader, cfg *config.Config) error {
 
 	switch cfg.DataSettings.DatabaseData.Config.Driver {
 	case database.DBPostgreSQL:
-		_, err = dbPSQL.Connect(&cfg.DataSettings.DatabaseData.Config)
+		_, err = dbPSQL.Connect(context.Background(), &cfg.DataSettings.DatabaseData.Config)
 	case database.DBSQLite, database.DBSQLite3:
 		_, err = dbsqlite3.Connect(cfg.DataSettings.DatabaseData.Config.Database)
 	default:

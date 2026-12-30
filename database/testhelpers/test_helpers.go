@@ -1,6 +1,7 @@
 package testhelpers
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"path/filepath"
@@ -48,7 +49,7 @@ func ConnectToDatabase(conn *database.Config) (dbConn *database.Instance, err er
 
 	switch conn.Driver {
 	case database.DBPostgreSQL:
-		dbConn, err = psqlConn.Connect(conn)
+		dbConn, err = psqlConn.Connect(context.Background(), conn)
 	case database.DBSQLite3, database.DBSQLite:
 		database.DB.DataPath = TempDir
 		dbConn, err = sqliteConn.Connect(conn.Database)

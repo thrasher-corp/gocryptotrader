@@ -74,7 +74,7 @@ func TestSetPostgresConnection(t *testing.T) {
 	con, err := sql.Open("sqlite3", databaseFullLocation)
 	assert.NoError(t, err)
 
-	err = inst.SetPostgresConnection(con)
+	err = inst.SetPostgresConnection(t.Context(), con)
 	assert.NoError(t, err)
 
 	err = con.Close()
@@ -82,6 +82,15 @@ func TestSetPostgresConnection(t *testing.T) {
 
 	err = os.Remove(databaseFullLocation)
 	assert.NoError(t, err)
+
+	t.Run("cancelled context", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		err := new(Instance).SetPostgresConnection(ctx, openMemoryDatabase(t))
+		assert.ErrorIs(t, err, errFailedPing, "SetPostgresConnection should report the failed ping")
+		assert.ErrorIs(t, err, context.Canceled, "SetPostgresConnection should keep the cancellation as the cause")
+	})
 }
 
 func TestSetConnected(t *testing.T) {
@@ -204,7 +213,7 @@ func TestConnectionReplacement(t *testing.T) {
 	t.Parallel()
 	for name, set := range map[string]func(*Instance, *sql.DB) error{
 		"sqlite":   (*Instance).SetSQLiteConnection,
-		"postgres": (*Instance).SetPostgresConnection,
+		"postgres": func(i *Instance, con *sql.DB) error { return i.SetPostgresConnection(t.Context(), con) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

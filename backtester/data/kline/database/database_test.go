@@ -1,6 +1,7 @@
 package database
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -112,7 +113,7 @@ func TestLoadDataCandles(t *testing.T) {
 	_, err = gctkline.StoreInDatabase(data, true)
 	assert.NoError(t, err)
 
-	_, err = LoadData(dStart, dEnd, gctkline.FifteenMin.Duration(), exch, common.DataCandle, p, a, false)
+	_, err = LoadData(t.Context(), dStart, dEnd, gctkline.FifteenMin.Duration(), exch, common.DataCandle, p, a, false)
 	assert.NoError(t, err)
 
 	if err = conn.SQL.Close(); err != nil {
@@ -171,8 +172,15 @@ func TestLoadDataTrades(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, err = LoadData(dStart, dEnd, gctkline.FifteenMin.Duration(), exch, common.DataTrade, p, a, false)
+	_, err = LoadData(t.Context(), dStart, dEnd, gctkline.FifteenMin.Duration(), exch, common.DataTrade, p, a, false)
 	assert.NoError(t, err)
+
+	t.Run("cancelled request", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		_, err := LoadData(ctx, dStart, dEnd, gctkline.FifteenMin.Duration(), exch, common.DataTrade, p, a, false)
+		assert.ErrorIs(t, err, context.Canceled, "LoadData should give up when the request is cancelled")
+	})
 
 	if err = conn.SQL.Close(); err != nil {
 		t.Error(err)
@@ -185,9 +193,9 @@ func TestLoadDataInvalid(t *testing.T) {
 	p := currency.NewBTCUSDT()
 	dStart := time.Date(2020, 1, 0, 0, 0, 0, 0, time.UTC)
 	dEnd := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
-	_, err := LoadData(dStart, dEnd, gctkline.FifteenMin.Duration(), exch, -1, p, a, false)
+	_, err := LoadData(t.Context(), dStart, dEnd, gctkline.FifteenMin.Duration(), exch, -1, p, a, false)
 	assert.ErrorIs(t, err, common.ErrInvalidDataType)
 
-	_, err = LoadData(dStart, dEnd, gctkline.FifteenMin.Duration(), exch, -1, p, a, true)
+	_, err = LoadData(t.Context(), dStart, dEnd, gctkline.FifteenMin.Duration(), exch, -1, p, a, true)
 	assert.ErrorIs(t, err, errNoUSDData)
 }

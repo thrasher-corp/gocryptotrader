@@ -1,6 +1,7 @@
 package candle
 
 import (
+	"context"
 	"encoding/csv"
 	"fmt"
 	"os"
@@ -193,15 +194,31 @@ func TestSeries(t *testing.T) {
 
 			start := time.Date(2019, 1, 1, 0, 0, 0, 0, time.UTC)
 			end := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
-			ret, err := Series(testExchanges[0].Name, "BTC", "USDT", 86400, "spot", start, end)
+			ret, err := Series(t.Context(), testExchanges[0].Name, "BTC", "USDT", 86400, "spot", start, end)
 			require.NoError(t, err)
 			assert.Equal(t, 365, len(ret.Candles))
 
-			_, err = Series("", "", "", 0, "", start, end)
+			_, err = Series(t.Context(), "", "", "", 0, "", start, end)
 			require.ErrorIs(t, err, errInvalidInput)
 
-			_, err = Series(testExchanges[0].Name, "BTC", "MOON", 864000, "spot", start, end)
+			_, err = Series(t.Context(), testExchanges[0].Name, "BTC", "MOON", 864000, "spot", start, end)
 			assert.ErrorIs(t, err, ErrNoCandleDataFound)
+
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			t.Run("cancelled query", func(t *testing.T) {
+				_, err = Series(ctx, testExchanges[0].Name, "BTC", "USDT", 86400, "spot", start, end)
+				require.ErrorIs(t, err, context.Canceled, "Series must give up when the request is cancelled")
+			})
+			t.Run("cancelled exchange lookup", func(t *testing.T) {
+				_, err := Series(ctx, "unsaved exchange", "BTC", "USDT", 86400, "spot", start, end)
+				assert.ErrorIs(t, err, context.Canceled, "Series should not look up an exchange for a cancelled request")
+			})
+			t.Run("cancelled postgres query", func(t *testing.T) {
+				require.NoError(t, database.DB.SetConfig(&database.Config{Driver: database.DBPostgreSQL}), "SetConfig must not error")
+				_, err := Series(ctx, testExchanges[0].Name, "BTC", "USDT", 86400, "spot", start, end)
+				assert.ErrorIs(t, err, context.Canceled, "Series should give up when the request is cancelled")
+			})
 			assert.NoError(t, testhelpers.CloseDatabase(dbConn))
 		})
 	}
@@ -226,7 +243,7 @@ func seedDB(includeOHLCVData bool) error {
 }
 
 func genOHCLVData() (out Item, err error) {
-	exchangeUUID, err := exchange.UUIDByName(testExchanges[0].Name)
+	exchangeUUID, err := exchange.UUIDByName(context.TODO(), testExchanges[0].Name)
 	if err != nil {
 		return out, err
 	}

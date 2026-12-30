@@ -30,7 +30,7 @@ func Event(res *withdraw.Response) {
 	ctx := context.Background()
 	ctx = boil.SkipTimestamps(ctx)
 
-	exchangeUUID, err := exchangeDB.UUIDByName(res.Exchange.Name)
+	exchangeUUID, err := exchangeDB.UUIDByName(ctx, res.Exchange.Name)
 	if err != nil {
 		log.Errorln(log.DatabaseMgr, err)
 		return
@@ -186,7 +186,7 @@ func GetEventByUUID(id string) (*withdraw.Response, error) {
 
 // GetEventsByExchange returns all withdrawal requests by exchange
 func GetEventsByExchange(exchange string, limit int) ([]*withdraw.Response, error) {
-	exch, err := exchangeDB.UUIDByName(exchange)
+	exch, err := exchangeDB.UUIDByName(context.TODO(), exchange)
 	if err != nil {
 		log.Errorln(log.DatabaseMgr, err)
 		return nil, err
@@ -196,7 +196,7 @@ func GetEventsByExchange(exchange string, limit int) ([]*withdraw.Response, erro
 
 // GetEventByExchangeID return requested withdraw information by Exchange ID
 func GetEventByExchangeID(exchange, id string) (*withdraw.Response, error) {
-	exch, err := exchangeDB.UUIDByName(exchange)
+	exch, err := exchangeDB.UUIDByName(context.TODO(), exchange)
 	if err != nil {
 		log.Errorln(log.DatabaseMgr, err)
 		return nil, err
@@ -214,7 +214,7 @@ func GetEventsByDate(exchange string, start, end time.Time, limit int) ([]*withd
 	if exchange == "" {
 		return getByColumns(betweenQuery)
 	}
-	exch, err := exchangeDB.UUIDByName(exchange)
+	exch, err := exchangeDB.UUIDByName(context.TODO(), exchange)
 	if err != nil {
 		log.Errorln(log.DatabaseMgr, err)
 		return nil, err

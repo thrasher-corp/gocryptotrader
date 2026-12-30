@@ -2269,7 +2269,7 @@ func (s *RPCServer) GetHistoricCandles(ctx context.Context, r *gctrpc.GetHistori
 
 	var klineItem *kline.Item
 	if r.UseDb {
-		klineItem, err = kline.LoadFromDatabase(r.Exchange,
+		klineItem, err = kline.LoadFromDatabase(ctx, r.Exchange,
 			pair,
 			a,
 			interval,
@@ -2288,7 +2288,7 @@ func (s *RPCServer) GetHistoricCandles(ctx context.Context, r *gctrpc.GetHistori
 
 	if r.FillMissingWithTrades {
 		var tradeDataKline *kline.Item
-		tradeDataKline, err = fillMissingCandlesWithStoredTrades(start, end, klineItem)
+		tradeDataKline, err = fillMissingCandlesWithStoredTrades(ctx, start, end, klineItem)
 		if err != nil {
 			return nil, err
 		}
@@ -2321,7 +2321,7 @@ func (s *RPCServer) GetHistoricCandles(ctx context.Context, r *gctrpc.GetHistori
 	return &resp, nil
 }
 
-func fillMissingCandlesWithStoredTrades(startTime, endTime time.Time, klineItem *kline.Item) (*kline.Item, error) {
+func fillMissingCandlesWithStoredTrades(ctx context.Context, startTime, endTime time.Time, klineItem *kline.Item) (*kline.Item, error) {
 	candleTimes := make([]time.Time, len(klineItem.Candles))
 	for i := range klineItem.Candles {
 		candleTimes[i] = klineItem.Candles[i].Time
@@ -2338,6 +2338,7 @@ func fillMissingCandlesWithStoredTrades(startTime, endTime time.Time, klineItem 
 		}
 		var tradeCandles *kline.Item
 		trades, err := trade.GetTradesInRange(
+			ctx,
 			klineItem.Exchange,
 			klineItem.Asset.String(),
 			klineItem.Pair.Base.String(),
@@ -2644,7 +2645,7 @@ func (s *RPCServer) WebsocketSetURL(_ context.Context, r *gctrpc.WebsocketSetURL
 }
 
 // GetSavedTrades returns trades from the database
-func (s *RPCServer) GetSavedTrades(_ context.Context, r *gctrpc.GetSavedTradesRequest) (*gctrpc.SavedTradesResponse, error) {
+func (s *RPCServer) GetSavedTrades(ctx context.Context, r *gctrpc.GetSavedTradesRequest) (*gctrpc.SavedTradesResponse, error) {
 	if r.End == "" || r.Start == "" || r.Exchange == "" || r.Pair == nil || r.AssetType == "" || r.Pair.String() == "" {
 		return nil, errInvalidArguments
 	}
@@ -2678,7 +2679,7 @@ func (s *RPCServer) GetSavedTrades(_ context.Context, r *gctrpc.GetSavedTradesRe
 		return nil, err
 	}
 	var trades []trade.Data
-	trades, err = trade.GetTradesInRange(r.Exchange, r.AssetType, r.Pair.Base, r.Pair.Quote, start, end)
+	trades, err = trade.GetTradesInRange(ctx, r.Exchange, r.AssetType, r.Pair.Base, r.Pair.Quote, start, end)
 	if err != nil {
 		return nil, err
 	}
@@ -2704,7 +2705,7 @@ func (s *RPCServer) GetSavedTrades(_ context.Context, r *gctrpc.GetSavedTradesRe
 
 // ConvertTradesToCandles converts trades to candles using the interval requested
 // returns the data too for extra fun scrutiny
-func (s *RPCServer) ConvertTradesToCandles(_ context.Context, r *gctrpc.ConvertTradesToCandlesRequest) (*gctrpc.GetHistoricCandlesResponse, error) {
+func (s *RPCServer) ConvertTradesToCandles(ctx context.Context, r *gctrpc.ConvertTradesToCandlesRequest) (*gctrpc.GetHistoricCandlesResponse, error) {
 	if r.End == "" || r.Start == "" || r.Exchange == "" || r.Pair == nil || r.AssetType == "" || r.Pair.String() == "" || r.TimeInterval == 0 {
 		return nil, errInvalidArguments
 	}
@@ -2737,7 +2738,7 @@ func (s *RPCServer) ConvertTradesToCandles(_ context.Context, r *gctrpc.ConvertT
 		return nil, err
 	}
 
-	trades, err := trade.GetTradesInRange(r.Exchange, r.AssetType, r.Pair.Base, r.Pair.Quote, start, end)
+	trades, err := trade.GetTradesInRange(ctx, r.Exchange, r.AssetType, r.Pair.Base, r.Pair.Quote, start, end)
 	if err != nil {
 		return nil, err
 	}
@@ -2784,7 +2785,7 @@ func (s *RPCServer) ConvertTradesToCandles(_ context.Context, r *gctrpc.ConvertT
 }
 
 // FindMissingSavedCandleIntervals is used to help determine what candle data is missing
-func (s *RPCServer) FindMissingSavedCandleIntervals(_ context.Context, r *gctrpc.FindMissingCandlePeriodsRequest) (*gctrpc.FindMissingIntervalsResponse, error) {
+func (s *RPCServer) FindMissingSavedCandleIntervals(ctx context.Context, r *gctrpc.FindMissingCandlePeriodsRequest) (*gctrpc.FindMissingIntervalsResponse, error) {
 	if r.End == "" || r.Start == "" || r.ExchangeName == "" || r.Pair == nil || r.AssetType == "" || r.Pair.String() == "" || r.Interval <= 0 {
 		return nil, errInvalidArguments
 	}
@@ -2809,6 +2810,7 @@ func (s *RPCServer) FindMissingSavedCandleIntervals(_ context.Context, r *gctrpc
 		return nil, err
 	}
 	klineItem, err := kline.LoadFromDatabase(
+		ctx,
 		r.ExchangeName,
 		p,
 		a,
@@ -2864,7 +2866,7 @@ func (s *RPCServer) FindMissingSavedCandleIntervals(_ context.Context, r *gctrpc
 }
 
 // FindMissingSavedTradeIntervals is used to help determine what trade data is missing
-func (s *RPCServer) FindMissingSavedTradeIntervals(_ context.Context, r *gctrpc.FindMissingTradePeriodsRequest) (*gctrpc.FindMissingIntervalsResponse, error) {
+func (s *RPCServer) FindMissingSavedTradeIntervals(ctx context.Context, r *gctrpc.FindMissingTradePeriodsRequest) (*gctrpc.FindMissingIntervalsResponse, error) {
 	if r.End == "" || r.Start == "" || r.ExchangeName == "" || r.Pair == nil || r.AssetType == "" || r.Pair.String() == "" {
 		return nil, errInvalidArguments
 	}
@@ -2904,6 +2906,7 @@ func (s *RPCServer) FindMissingSavedTradeIntervals(_ context.Context, r *gctrpc.
 
 	var trades []trade.Data
 	trades, err = trade.GetTradesInRange(
+		ctx,
 		r.ExchangeName,
 		r.AssetType,
 		r.Pair.Base,
@@ -3525,14 +3528,14 @@ func (s *RPCServer) GetDataHistoryJobsBetween(_ context.Context, r *gctrpc.GetDa
 }
 
 // GetDataHistoryJobSummary provides a general look at how a data history job is going with the "resultSummaries" property
-func (s *RPCServer) GetDataHistoryJobSummary(_ context.Context, r *gctrpc.GetDataHistoryJobDetailsRequest) (*gctrpc.DataHistoryJob, error) {
+func (s *RPCServer) GetDataHistoryJobSummary(ctx context.Context, r *gctrpc.GetDataHistoryJobDetailsRequest) (*gctrpc.DataHistoryJob, error) {
 	if r == nil {
 		return nil, errNilRequestData
 	}
 	if r.Nickname == "" {
 		return nil, fmt.Errorf("get job summary %w", errNicknameUnset)
 	}
-	job, err := s.dataHistoryManager.GenerateJobSummary(r.Nickname)
+	job, err := s.dataHistoryManager.GenerateJobSummary(ctx, r.Nickname)
 	if err != nil {
 		return nil, err
 	}

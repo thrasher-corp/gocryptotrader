@@ -528,7 +528,7 @@ func RPCTestSetup(t *testing.T) *Engine {
 	dbm.dbConn.DataPath = t.TempDir()
 	engerino.DatabaseManager = dbm
 	var wg sync.WaitGroup
-	err = dbm.Start(&wg)
+	err = dbm.Start(t.Context(), &wg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -584,7 +584,7 @@ func RPCTestSetup(t *testing.T) *Engine {
 	if err != nil {
 		log.Fatal(err)
 	}
-	err = engerino.DatabaseManager.Start(&engerino.ServicesWG)
+	err = engerino.DatabaseManager.Start(t.Context(), &engerino.ServicesWG)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -641,9 +641,59 @@ func TestRPCTestSetup(t *testing.T) {
 			require.NoError(t, err, "One must not error")
 			assert.NotEqual(t, previous, stored.UUID, "each setup's database should give the exchange a new ID")
 			previous = stored.UUID
-			cached, err := dbexchange.UUIDByName(testExchange)
+			cached, err := dbexchange.UUIDByName(t.Context(), testExchange)
 			require.NoError(t, err, "UUIDByName must not error")
 			assert.Equal(t, stored.UUID, cached, "UUIDByName should return the exchange ID from this setup's database")
+		})
+	}
+}
+
+// TestDatabaseLoadsCancelled checks that a request's context reaches the loads of saved candles and trades. It runs
+// serially, as its cases share one engine and its database
+func TestDatabaseLoadsCancelled(t *testing.T) {
+	engerino := RPCTestSetup(t)
+	defer CleanRPCTest(t, engerino)
+	engerino.dataHistoryManager, _ = createDHM(t)
+	engerino.dataHistoryManager.candleLoader = kline.LoadFromDatabase
+	s := RPCServer{Engine: engerino}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	start := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	end := start.Add(time.Hour)
+	from, to := start.Format(common.SimpleTimeFormatWithTimezone), end.Format(common.SimpleTimeFormatWithTimezone)
+	a, pair := asset.Spot.String(), &gctrpc.CurrencyPair{Base: currency.BTC.String(), Quote: currency.USD.String()}
+	for name, load := range map[string]func() (any, error){
+		"GetHistoricCandles": func() (any, error) {
+			return s.GetHistoricCandles(ctx, &gctrpc.GetHistoricCandlesRequest{Exchange: testExchange, Pair: pair, AssetType: a, Start: from, End: to, TimeInterval: int64(kline.OneHour), UseDb: true})
+		},
+		"fillMissingCandlesWithStoredTrades": func() (any, error) {
+			return fillMissingCandlesWithStoredTrades(ctx, start, end, &kline.Item{Exchange: testExchange, Pair: currency.NewBTCUSD(), Asset: asset.Spot, Interval: kline.OneHour})
+		},
+		"GetSavedTrades": func() (any, error) {
+			return s.GetSavedTrades(ctx, &gctrpc.GetSavedTradesRequest{Exchange: testExchange, Pair: pair, AssetType: a, Start: from, End: to})
+		},
+		"ConvertTradesToCandles": func() (any, error) {
+			return s.ConvertTradesToCandles(ctx, &gctrpc.ConvertTradesToCandlesRequest{Exchange: testExchange, Pair: pair, AssetType: a, Start: from, End: to, TimeInterval: int64(kline.OneHour)})
+		},
+		"FindMissingSavedCandleIntervals": func() (any, error) {
+			return s.FindMissingSavedCandleIntervals(ctx, &gctrpc.FindMissingCandlePeriodsRequest{ExchangeName: testExchange, Pair: pair, AssetType: a, Start: from, End: to, Interval: int64(kline.OneHour)})
+		},
+		"FindMissingSavedTradeIntervals": func() (any, error) {
+			return s.FindMissingSavedTradeIntervals(ctx, &gctrpc.FindMissingTradePeriodsRequest{ExchangeName: testExchange, Pair: pair, AssetType: a, Start: from, End: to})
+		},
+		"GetDataHistoryJobSummary": func() (any, error) {
+			return s.GetDataHistoryJobSummary(ctx, &gctrpc.GetDataHistoryJobDetailsRequest{Nickname: "datahistoryjob"})
+		},
+		"runJobs preparing its jobs": func() (any, error) { return nil, engerino.dataHistoryManager.runJobs(ctx) },
+		"compareJobsToData for converted candles": func() (any, error) {
+			job := &DataHistoryJob{Exchange: testExchange, Pair: currency.NewBTCUSD(), Asset: asset.Spot, StartDate: start, EndDate: end, Interval: kline.FifteenMin, ConversionInterval: kline.OneHour, DataType: dataHistoryConvertCandlesDataType}
+			return nil, engerino.dataHistoryManager.compareJobsToData(ctx, job)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := load()
+			assert.ErrorIs(t, err, context.Canceled, "a cancelled load should return the cancellation")
 		})
 	}
 }

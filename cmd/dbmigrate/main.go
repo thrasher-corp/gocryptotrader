@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"os"
@@ -26,7 +27,7 @@ var (
 func openDBConnection(cfg *database.Config) (err error) {
 	switch cfg.Driver {
 	case database.DBPostgreSQL:
-		dbConn, err = dbPSQL.Connect(cfg)
+		dbConn, err = dbPSQL.Connect(context.Background(), cfg)
 	case database.DBSQLite, database.DBSQLite3:
 		dbConn, err = dbsqlite3.Connect(cfg.Database)
 	default:

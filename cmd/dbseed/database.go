@@ -43,7 +43,7 @@ func openDBConnection(c *cli.Context, cfg *database.Config) (err error) {
 
 	switch cfg.Driver {
 	case database.DBPostgreSQL:
-		dbConn, err = dbPSQL.Connect(cfg)
+		dbConn, err = dbPSQL.Connect(c.Context, cfg)
 	case database.DBSQLite, database.DBSQLite3:
 		dbConn, err = dbsqlite3.Connect(cfg.Database)
 	default:

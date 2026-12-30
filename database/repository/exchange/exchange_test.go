@@ -1,6 +1,7 @@
 package exchange
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"os"
@@ -146,6 +147,33 @@ func TestOneAndOneByUUID(t *testing.T) {
 			assert.NoError(t, testhelpers.CloseDatabase(dbConn))
 		})
 	}
+}
+
+// TestUUIDByName runs serially, as it switches the package's database dialect and clears the exchange cache
+func TestUUIDByName(t *testing.T) {
+	dbConn, err := testhelpers.ConnectToDatabase(&database.Config{Driver: database.DBSQLite3, Database: "./testdb"})
+	require.NoError(t, err, "ConnectToDatabase must not error")
+	t.Cleanup(func() { assert.NoError(t, testhelpers.CloseDatabase(dbConn), "CloseDatabase should not error") })
+	require.NoError(t, seed(), "seed must not error")
+	t.Cleanup(ResetExchangeCache)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	for _, driver := range []string{database.DBPostgreSQL, database.DBSQLite3} {
+		t.Run("cancelled "+driver+" query", func(t *testing.T) {
+			ResetExchangeCache()
+			require.NoError(t, database.DB.SetConfig(&database.Config{Driver: driver}), "SetConfig must not error")
+			_, err := UUIDByName(ctx, "one")
+			assert.ErrorIs(t, err, context.Canceled, "UUIDByName should stop its query when the request is cancelled")
+		})
+	}
+	t.Run("stored exchange", func(t *testing.T) {
+		stored, err := One("one")
+		require.NoError(t, err, "One must not error")
+		got, err := UUIDByName(t.Context(), "one")
+		require.NoError(t, err, "UUIDByName must not error")
+		assert.Equal(t, stored.UUID, got, "UUIDByName should return the stored ID")
+	})
 }
 
 func seed() error {

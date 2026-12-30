@@ -42,15 +42,15 @@ func (i *Instance) SetSQLiteConnection(con *sql.DB) error {
 // SetPostgresConnection safely sets the global database instance's connection
 // to use Postgres, closing the connection it replaces. On error con is not set
 // and stays the caller's to close
-func (i *Instance) SetPostgresConnection(con *sql.DB) error {
+func (i *Instance) SetPostgresConnection(ctx context.Context, con *sql.DB) error {
 	if i == nil {
 		return ErrNilInstance
 	}
 	if con == nil {
 		return errNilSQL
 	}
-	if err := con.PingContext(context.TODO()); err != nil {
-		return fmt.Errorf("%w %s", errFailedPing, err)
+	if err := con.PingContext(ctx); err != nil {
+		return fmt.Errorf("%w: %w", errFailedPing, err)
 	}
 	con.SetMaxOpenConns(2)
 	con.SetMaxIdleConns(1)

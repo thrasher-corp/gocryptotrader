@@ -411,7 +411,7 @@ func TestSaveTradesToDatabase(t *testing.T) {
 
 func TestGetTradesInRange(t *testing.T) {
 	t.Parallel()
-	_, err := GetTradesInRange("", "", "", "", time.Time{}, time.Time{})
+	_, err := GetTradesInRange(t.Context(), "", "", "", "", time.Time{}, time.Time{})
 	if err != nil && err.Error() != "invalid arguments received" {
 		t.Error(err)
 	}

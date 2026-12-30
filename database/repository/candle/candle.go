@@ -25,7 +25,7 @@ import (
 )
 
 // Series returns candle data
-func Series(exchangeName, base, quote string, interval int64, asset string, start, end time.Time) (out Item, err error) {
+func Series(ctx context.Context, exchangeName, base, quote string, interval int64, asset string, start, end time.Time) (out Item, err error) {
 	if exchangeName == "" || base == "" || quote == "" || asset == "" || interval <= 0 {
 		return out, errInvalidInput
 	}
@@ -38,14 +38,14 @@ func Series(exchangeName, base, quote string, interval int64, asset string, star
 		qm.OrderBy("timestamp"),
 	}
 
-	exchangeUUID, errS := exchange.UUIDByName(exchangeName)
+	exchangeUUID, errS := exchange.UUIDByName(ctx, exchangeName)
 	if errS != nil {
 		return out, errS
 	}
 	queries = append(queries, qm.Where("exchange_name_id = ?", exchangeUUID.String()))
 	if repository.GetSQLDialect() == database.DBSQLite3 {
 		queries = append(queries, qm.Where("timestamp between ? and ?", start.UTC().Format(time.RFC3339), end.UTC().Format(time.RFC3339)))
-		retCandle, errC := modelSQLite.Candles(queries...).All(context.TODO(), database.DB.SQL)
+		retCandle, errC := modelSQLite.Candles(queries...).All(ctx, database.DB.SQL)
 		if errC != nil {
 			return out, errC
 		}
@@ -68,7 +68,7 @@ func Series(exchangeName, base, quote string, interval int64, asset string, star
 		}
 	} else {
 		queries = append(queries, qm.Where("timestamp between ? and ?", start.UTC(), end.UTC()))
-		retCandle, errC := modelPSQL.Candles(queries...).All(context.TODO(), database.DB.SQL)
+		retCandle, errC := modelPSQL.Candles(queries...).All(ctx, database.DB.SQL)
 		if errC != nil {
 			return out, errC
 		}
@@ -294,7 +294,7 @@ func InsertFromCSV(exchangeName, base, quote string, interval int64, asset, file
 	csvData := csv.NewReader(csvFile)
 	csvData.FieldsPerRecord = 6
 
-	exchangeUUID, err := exchange.UUIDByName(exchangeName)
+	exchangeUUID, err := exchange.UUIDByName(context.TODO(), exchangeName)
 	if err != nil {
 		return 0, err
 	}

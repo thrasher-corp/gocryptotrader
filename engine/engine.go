@@ -319,7 +319,7 @@ func (bot *Engine) Start() error {
 			gctlog.Errorf(gctlog.Global, "Database manager unable to setup: %v", err)
 		} else {
 			bot.DatabaseManager = d
-			if err := bot.DatabaseManager.Start(&bot.ServicesWG); err != nil && !errors.Is(err, database.ErrDatabaseSupportDisabled) {
+			if err := bot.DatabaseManager.Start(runtimeCtx, &bot.ServicesWG); err != nil && !errors.Is(err, database.ErrDatabaseSupportDisabled) {
 				gctlog.Errorf(gctlog.Global, "Database manager unable to start: %v", err)
 			}
 		}
