@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
@@ -38,12 +39,13 @@ func setupWebsocketRoutineManager(exchangeManager iExchangeManager, orderManager
 		return nil, errNilCurrencyPairFormat
 	}
 	man := &WebsocketRoutineManager{
-		verbose:         verbose,
-		exchangeManager: exchangeManager,
-		orderManager:    orderManager,
-		syncer:          syncer,
-		currencyConfig:  cfg,
-		dataReceivers:   make(map[string]context.CancelFunc),
+		verbose:          verbose,
+		exchangeManager:  exchangeManager,
+		orderManager:     orderManager,
+		syncer:           syncer,
+		currencyConfig:   cfg,
+		dataReceivers:    make(map[string]context.CancelFunc),
+		dataReceiverDone: make(map[string]chan struct{}),
 	}
 	return man, man.registerWebsocketDataHandler(man.websocketDataHandler, false)
 }
@@ -282,6 +284,8 @@ func (m *WebsocketRoutineManager) websocketDataReceiver(ctx context.Context, ws 
 		previousCancel()
 	}
 	m.dataReceivers[name] = stop
+	previousDone, done := m.dataReceiverDone[name], make(chan struct{})
+	m.dataReceiverDone[name] = done
 
 	deliver := func(data any) {
 		if data == nil {
@@ -299,6 +303,16 @@ func (m *WebsocketRoutineManager) websocketDataReceiver(ctx context.Context, ws 
 	// The receiver is counted in m.wg before releasing receiversMu so Stop
 	// cannot reach wg.Wait ahead of it.
 	m.wg.Go(func() {
+		defer close(done)
+		if previousDone != nil {
+			// The receiver waits rather than its caller, which can be one of the old receiver's data handlers. Its
+			// websocket connects meanwhile, so what the exchange sends is queued rather than missed. The wait goes on
+			// once the receiver is cancelled, as the one after it waits for this receiver alone.
+			select {
+			case <-previousDone:
+			case <-time.After(dataReceiverWaitLimit):
+			}
+		}
 		for receiverCtx.Err() == nil {
 			select {
 			case <-receiverCtx.Done():

@@ -6,6 +6,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -566,7 +567,7 @@ func TestRegisterWebsocketDataHandlerWithFunctionality(t *testing.T) {
 	err := m.registerWebsocketDataHandler(nil, false)
 	require.ErrorIs(t, err, ErrNilSubsystem)
 
-	m = &WebsocketRoutineManager{dataReceivers: make(map[string]context.CancelFunc)}
+	m = &WebsocketRoutineManager{dataReceivers: make(map[string]context.CancelFunc), dataReceiverDone: make(map[string]chan struct{})}
 
 	err = m.registerWebsocketDataHandler(nil, false)
 	require.ErrorIs(t, err, errNilWebsocketDataHandlerFunction)
@@ -885,6 +886,66 @@ func TestWebsocketRoutineManagerRegisterExchange(t *testing.T) {
 			case <-time.After(time.Second):
 				require.FailNow(t, "receiver must stay registered after a connect error")
 			}
+		})
+	}
+}
+
+func TestWebsocketDataReceiver(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		handling time.Duration // of each update
+		handled  []string
+	}{
+		{name: "old receiver ends within the limit", handling: 2 * time.Second, handled: []string{"old 1 at 0s", "other at 0s", "old 2 at 2s", "old 3 at 4s", "new at 6s", "newest at 8s"}},
+		{name: "old receiver busy past the limit", handling: 8 * time.Second, handled: []string{"old 1 at 0s", "other at 0s", "old 2 at 8s", "new at 10s", "old 3 at 16s", "newest at 17s"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				m, err := setupWebsocketRoutineManager(NewExchangeManager(), &OrderManager{}, &SyncManager{}, &currency.Config{CurrencyPairFormat: &currency.PairFormat{}}, false)
+				require.NoError(t, err)
+				require.NoError(t, m.Start(t.Context()))
+				var mu sync.Mutex
+				var handled []string
+				start := time.Now()
+				require.NoError(t, m.setWebsocketDataHandler(func(_ string, data any) error {
+					update, _ := data.(string)
+					mu.Lock()
+					handled = append(handled, update+" at "+time.Since(start).String())
+					mu.Unlock()
+					time.Sleep(tc.handling)
+					return nil
+				}))
+				ctx, cancel := context.WithCancel(t.Context())
+				receive := func(ws *websocket.Manager, updates ...string) {
+					t.Helper()
+					require.NoError(t, m.websocketDataReceiver(ctx, ws), "websocketDataReceiver must not error")
+					for _, update := range updates {
+						require.NoError(t, ws.DataHandler.Send(t.Context(), update), "Send must not error")
+					}
+					synctest.Wait()
+				}
+				reload := func(updates ...string) {
+					t.Helper()
+					ws, err := testWebsocketManager(new(atomic.Int32))
+					require.NoError(t, err)
+					receive(ws, updates...)
+				}
+
+				reload("old 1", "old 2", "old 3")
+				require.NoError(t, m.unregisterExchange(websocketTestExchangeName), "unregisterExchange must not error")
+				receive(websocket.NewManager(), "other") // another exchange has nothing to wait for
+				reload()                                 // replaced while it waits, with nothing queued
+				reload("new")
+				assert.Zero(t, time.Since(start), "no call should wait for a busy data handler")
+				time.Sleep(7 * time.Second)
+				reload("newest")
+				cancel() // the engine cancels its runtime context before it stops the order manager, so receivers outlive it
+				time.Sleep(time.Minute)
+				require.NoError(t, m.Stop(), "Stop must not error")
+				assert.Equal(t, tc.handled, handled, "a receiver should start once the one before it has ended, or at the limit")
+			})
 		})
 	}
 }
