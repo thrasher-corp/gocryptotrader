@@ -118,9 +118,10 @@ func (e *Exchange) WebsocketConnect(ctx context.Context, conn websocket.Connecti
 		return err
 	}
 	conn.SetupPingHandler(request.Unset, websocket.PingHandler{
-		MessageType: gws.TextMessage,
-		Message:     hbMsg,
-		Delay:       hbInterval,
+		ExpectsResponse: true,
+		MessageType:     gws.TextMessage,
+		Message:         hbMsg,
+		Delay:           hbInterval,
 	})
 	return nil
 }

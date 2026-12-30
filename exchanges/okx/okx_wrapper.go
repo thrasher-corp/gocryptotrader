@@ -216,6 +216,16 @@ func (e *Exchange) Setup(exch *config.Exchange) error {
 		MaxWebsocketSubscriptionsPerConnection: 30, // see: https://www.okx.com/docs-v5/en/#overview-websocket-connection-count-limit
 		RateLimitDefinitions:                   rateLimits,
 		UseMultiConnectionManagement:           true,
+		OrderbookChannels: map[string]asset.Items{
+			subscription.OrderbookChannel: {asset.Spot, asset.Margin},
+			channelOrderBooks:             {asset.Spot, asset.Margin},
+			channelOrderBooks5:            {asset.Spot, asset.Margin},
+			channelOrderBooks50TBT:        {asset.Spot, asset.Margin},
+			channelOrderBooksTBT:          {asset.Spot, asset.Margin},
+			channelBBOTBT:                 {asset.Spot, asset.Margin},
+			okxSpreadOrderbookLevel1:      nil,
+			okxSpreadOrderbook:            nil,
+		},
 	}); err != nil {
 		return err
 	}

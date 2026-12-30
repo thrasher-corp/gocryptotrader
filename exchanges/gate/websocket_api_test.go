@@ -145,8 +145,9 @@ func newWsAPITestExchange(tb testing.TB, a asset.Item, canManipulateOrders ...bo
 	ex.SetCredentials(&accounts.Credentials{Key: "mock-api-key", Secret: "mock-api-secret"})
 	ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
 	// Cached futures account IDs keep connecting from looking them up over REST
-	for _, settle := range []currency.Code{currency.USDT, currency.BTC} {
-		ex.setFuturesUserID("mock-api-key", settle, "20011")
+	ex.futuresUserIDs = map[futuresAccountKey]futuresUserIDEntry{
+		{"mock-api-key", currency.USDT}: {id: "20011"},
+		{"mock-api-key", currency.BTC}:  {id: "20011"},
 	}
 	// Only the asset under test keeps its subscriptions, so only its connection dials; the mock accepts them all
 	for _, enabled := range ex.GetAssetTypes(true) {

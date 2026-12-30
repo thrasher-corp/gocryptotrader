@@ -32,7 +32,10 @@ type Exchange struct {
 	exchange.Base
 	// wsTickerMu serialises the read-merge-write of the cached spot ticker: bookTicker and miniTicker
 	// for one pair can arrive on different connections once subscriptions span more than one.
-	wsTickerMu sync.Mutex
+	wsTickerMu         sync.Mutex
+	listenKeyMu        sync.Mutex
+	listenKeyRetryAt   time.Time
+	listenKeyRetryWait time.Duration
 }
 
 const (

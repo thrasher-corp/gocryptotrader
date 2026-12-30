@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/thrasher-corp/gocryptotrader/common"
@@ -32,6 +33,8 @@ import (
 type Exchange struct {
 	exchange.Base
 	wsOBUpdateMgr *orderbookmanager.UpdateManager
+	spotDepthMu   sync.Mutex
+	spotDepth     map[spotDepthFeed]<-chan struct{}
 }
 
 const (

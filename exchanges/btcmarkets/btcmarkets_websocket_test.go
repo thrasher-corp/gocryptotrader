@@ -2,7 +2,9 @@ package btcmarkets
 
 import (
 	"context"
+	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -11,6 +13,7 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/thrasher-corp/gocryptotrader/config"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
@@ -125,7 +128,7 @@ func TestSubscribe(t *testing.T) {
 		first, second := newSubscriptionConnection(t, e), newSubscriptionConnection(t, e)
 		firstSub := &subscription.Subscription{Channel: subscription.TickerChannel, QualifiedChannel: tick, Asset: asset.Spot, Pairs: currency.Pairs{spotTestPair}}
 		require.NoError(t, e.Subscribe(t.Context(), first, subscription.List{firstSub}), "first subscription must succeed")
-		require.NoError(t, first.Subscriptions().Add(firstSub), "manager-owned connection store must record subscription")
+		require.Same(t, firstSub, first.Subscriptions().Get(firstSub), "Subscribe must record the subscription on its connection")
 		secondSubs := subscription.List{
 			{Channel: subscription.OrderbookChannel, QualifiedChannel: wsOrderbookUpdate, Asset: asset.Spot, Pairs: currency.Pairs{spotTestPair}},
 			{Channel: subscription.HeartbeatChannel, QualifiedChannel: heartbeat},
@@ -307,7 +310,7 @@ func TestResubscribeOrderbookOnConnection(t *testing.T) {
 	other, owner := newSubscriptionConnection(t, e), newSubscriptionConnection(t, e)
 	sub := &subscription.Subscription{Channel: subscription.OrderbookChannel, QualifiedChannel: wsOrderbookUpdate, Asset: asset.Spot, Pairs: currency.Pairs{spotTestPair, currency.NewPair(currency.ETH, currency.AUD)}}
 	require.NoError(t, e.Websocket.AddSuccessfulSubscriptions(owner, sub), "grouped subscription must register")
-	require.NoError(t, owner.Subscriptions().Add(sub), "connection must own its grouped subscription")
+	require.Same(t, sub, owner.Subscriptions().Get(sub), "the connection must own its grouped subscription")
 	require.NoError(t, e.resubscribeOrderbookOnConnection(t.Context(), owner, spotTestPair), "owning connection must refresh the book")
 	require.Len(t, owner.messages, 2, "refresh must remove then add the affected pair")
 	assert.Equal(t, removeSubscription, owner.messages[0].MessageType, "refresh should unsubscribe first")
@@ -319,14 +322,14 @@ func TestResubscribeOrderbookOnConnection(t *testing.T) {
 	assert.Empty(t, other.messages, "other connection should receive no refresh traffic")
 	assert.Same(t, sub, owner.Subscriptions().Get(sub), "connection should retain the original grouped subscription")
 	assert.Same(t, sub, e.Websocket.GetSubscription(sub), "manager should retain the original grouped subscription")
-	t.Run("response before ownership is copied", func(t *testing.T) {
+	t.Run("response before the subscription is recorded", func(t *testing.T) {
 		t.Parallel()
 		e := new(Exchange)
 		require.NoError(t, testexch.Setup(e), "exchange must initialise")
 		conn := newSubscriptionConnection(t, e)
 		sub := &subscription.Subscription{Channel: subscription.OrderbookChannel, QualifiedChannel: wsOrderbookUpdate, Asset: asset.Spot, Pairs: currency.Pairs{spotTestPair}}
 		conn.onFirstSend = func() error {
-			assert.Empty(t, conn.Subscriptions().List(), "response should arrive before ownership is copied")
+			assert.Empty(t, conn.Subscriptions().List(), "the connection should still be empty during the first send")
 			return e.resubscribeOrderbookOnConnection(t.Context(), conn, spotTestPair)
 		}
 		require.NoError(t, e.Subscribe(t.Context(), conn, subscription.List{sub}), "early orderbook recovery must not depend on ownership bookkeeping")
@@ -334,14 +337,43 @@ func TestResubscribeOrderbookOnConnection(t *testing.T) {
 		assert.Equal(t, removeSubscription, conn.messages[1].MessageType, "early recovery should remove the affected pair")
 		assert.Equal(t, addSubscription, conn.messages[2].MessageType, "early recovery should add the affected pair")
 		assert.Same(t, sub, e.Websocket.GetSubscription(sub), "subscription callback should retain the original manager entry")
-		assert.Empty(t, conn.Subscriptions().List(), "recovery should not create premature connection ownership")
-		require.NoError(t, conn.Subscriptions().Add(sub), "manager must still be able to copy ownership without duplicates")
+		assert.Equal(t, subscription.List{sub}, conn.Subscriptions().List(), "Subscribe should record the subscription exactly once")
 	})
+}
+
+type dialConnection struct {
+	websocket.Connection
+	err  error
+	ping websocket.PingHandler
+}
+
+func (c *dialConnection) Dial(context.Context, *gws.Dialer, http.Header, url.Values) error {
+	return c.err
+}
+
+func (c *dialConnection) SetupPingHandler(_ request.EndpointLimit, handler websocket.PingHandler) {
+	c.ping = handler
 }
 
 func TestDialWebsocket(t *testing.T) {
 	t.Parallel()
-	ex := new(Exchange)
-	require.NoError(t, testexch.Setup(ex), "exchange setup must succeed")
-	assert.ErrorIs(t, ex.dialWebsocket(t.Context(), nil), websocket.ErrWebsocketNotEnabled, "disabled manager should reject the dial before opening a socket")
+	for _, tc := range []struct {
+		name             string
+		enabled          bool
+		dialErr, wantErr error
+		wantPing         websocket.PingHandler
+	}{
+		{name: "disabled", wantErr: websocket.ErrWebsocketNotEnabled},
+		{name: "dial failed", enabled: true, dialErr: context.DeadlineExceeded, wantErr: context.DeadlineExceeded},
+		{name: "connected", enabled: true, wantPing: websocket.PingHandler{MessageType: gws.PingMessage, Delay: 10 * time.Second}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := new(Exchange)
+			require.NoError(t, testexch.SetupWithConfig(ex, func(cfg *config.Exchange) { cfg.Features.Enabled.Websocket = tc.enabled }), "exchange setup must succeed")
+			conn := &dialConnection{err: tc.dialErr}
+			assert.ErrorIs(t, ex.dialWebsocket(t.Context(), conn), tc.wantErr, "dial should honour the websocket configuration and propagate failures")
+			assert.Equal(t, tc.wantPing, conn.ping, "only a successful dial should start protocol pings")
+		})
+	}
 }

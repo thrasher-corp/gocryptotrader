@@ -77,9 +77,10 @@ var subscriptionNames = map[string]string{
 
 func setupPingHandler(conn websocket.Connection) {
 	conn.SetupPingHandler(request.Unset, websocket.PingHandler{
-		MessageType: gws.TextMessage,
-		Message:     []byte(`{"event": "ping"}`),
-		Delay:       time.Second * 15,
+		ExpectsResponse: true,
+		MessageType:     gws.TextMessage,
+		Message:         []byte(`{"event": "ping"}`),
+		Delay:           time.Second * 15,
 	})
 }
 

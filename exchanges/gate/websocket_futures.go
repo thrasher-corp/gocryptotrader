@@ -78,7 +78,6 @@ const (
 	contractPayloadOverrideParam = "contractPayloadOverride"
 	omitContractParam            = "omitContract"
 	requiresUserPlaceholderParam = "requiresUserPlaceholder"
-	invalidUserID                = "invalidUserID"
 )
 
 // WebsocketFuturesConnect initiates a websocket connection for a perpetual futures asset
@@ -111,6 +110,7 @@ func (e *Exchange) prepareFuturesUserIDs(ctx context.Context) {
 		e.Websocket.SetCanUseAuthenticatedEndpoints(false)
 		return
 	}
+	ctx = accounts.DeployCredentialsToContext(ctx, creds)
 
 	for _, a := range []asset.Item{asset.USDTMarginedFutures, asset.CoinMarginedFutures} {
 		pairs, err := e.GetEnabledPairs(a)
@@ -118,10 +118,10 @@ func (e *Exchange) prepareFuturesUserIDs(ctx context.Context) {
 			continue
 		}
 		settlementCurrency, err := getSettlementCurrency(currency.EMPTYPAIR, a)
-		if err != nil || e.getFuturesUserID(creds.Key, settlementCurrency) != "" {
+		if err != nil {
 			continue
 		}
-		if err := e.cacheFuturesUserID(ctx, creds.Key, settlementCurrency); err != nil {
+		if err := e.cacheFuturesUserID(ctx, creds.Key, settlementCurrency); err != nil && !errors.Is(err, websocket.ErrSubscriptionDeferred) {
 			log.Errorf(log.ExchangeSys, "%s: error preparing futures account user ID: %v", e.Name, err)
 		}
 	}
@@ -161,9 +161,7 @@ func (e *Exchange) GenerateFuturesDefaultSubscriptions(ctx context.Context, a as
 			if err != nil {
 				return nil, err
 			}
-			if userID = e.getFuturesUserID(creds.Key, settlementCurrency); userID == "" {
-				userID = invalidUserID
-			}
+			userID = e.getFuturesUserID(creds.Key, settlementCurrency)
 		}
 	}
 
@@ -220,8 +218,7 @@ func (e *Exchange) GenerateFuturesDefaultSubscriptions(ctx context.Context, a as
 				// Gate deprecated the user ID value but still requires its positional placeholder.
 				params[requiresUserPlaceholderParam] = true
 			case futuresBalancesChannel:
-				if userID == invalidUserID {
-					log.Errorf(log.WebsocketMgr, "%s: skipping authenticated channel subscription: invalid user ID for %s channel", e.Name, channel)
+				if userID == "" {
 					continue channels
 				}
 				delete(params, contractPayloadOverrideParam)
@@ -229,8 +226,7 @@ func (e *Exchange) GenerateFuturesDefaultSubscriptions(ctx context.Context, a as
 				params["user"] = userID
 			case futuresAutoOrdersChannel:
 			default:
-				if userID == invalidUserID {
-					log.Errorf(log.WebsocketMgr, "%s: skipping authenticated channel subscription: invalid user ID for %s channel", e.Name, channel)
+				if userID == "" {
 					continue channels
 				}
 				params["user"] = userID
@@ -242,41 +238,71 @@ func (e *Exchange) GenerateFuturesDefaultSubscriptions(ctx context.Context, a as
 				Asset:   a,
 			})
 		}
+		if userID == "" {
+			return subscriptions, fmt.Errorf("%w: %s futures account user ID", websocket.ErrSubscriptionDeferred, a)
+		}
 	}
 	return subscriptions, nil
 }
 
-// futuresUserIDKey scopes a cached account ID to one credential and settlement account;
 // Gate treats each settlement currency as a separate futures account.
-func futuresUserIDKey(credentialKey string, settlementCurrency currency.Code) string {
-	return credentialKey + "/" + settlementCurrency.Upper().String()
+type futuresAccountKey struct {
+	apiKey string
+	settle currency.Code
 }
 
-func (e *Exchange) setFuturesUserID(credentialKey string, settlementCurrency currency.Code, userID string) {
-	e.futuresUserIDMu.Lock()
-	defer e.futuresUserIDMu.Unlock()
-	if e.futuresUserIDs == nil {
-		e.futuresUserIDs = make(map[string]string)
-	}
-	e.futuresUserIDs[futuresUserIDKey(credentialKey, settlementCurrency)] = userID
+type futuresUserIDEntry struct {
+	id         string
+	fetching   bool
+	retryAt    time.Time
+	retryDelay time.Duration
 }
 
 func (e *Exchange) getFuturesUserID(credentialKey string, settlementCurrency currency.Code) string {
 	e.futuresUserIDMu.RLock()
 	defer e.futuresUserIDMu.RUnlock()
-	return e.futuresUserIDs[futuresUserIDKey(credentialKey, settlementCurrency)]
+	return e.futuresUserIDs[futuresAccountKey{credentialKey, settlementCurrency.Upper()}].id
 }
 
 func (e *Exchange) cacheFuturesUserID(ctx context.Context, credentialKey string, settlementCurrency currency.Code) error {
+	if settlementCurrency.IsEmpty() {
+		return currency.ErrCurrencyCodeEmpty
+	}
+	key := futuresAccountKey{credentialKey, settlementCurrency.Upper()}
+	e.futuresUserIDMu.Lock()
+	entry := e.futuresUserIDs[key]
+	switch {
+	case entry.id != "":
+		e.futuresUserIDMu.Unlock()
+		return nil
+	case entry.fetching || time.Now().Before(entry.retryAt):
+		e.futuresUserIDMu.Unlock()
+		return websocket.ErrSubscriptionDeferred
+	}
+	entry.fetching = true
+	if e.futuresUserIDs == nil {
+		e.futuresUserIDs = make(map[futuresAccountKey]futuresUserIDEntry)
+	}
+	e.futuresUserIDs[key] = entry
+	e.futuresUserIDMu.Unlock()
+
 	account, err := e.QueryFuturesAccount(ctx, settlementCurrency)
-	if err != nil {
-		return err
+	e.futuresUserIDMu.Lock()
+	defer e.futuresUserIDMu.Unlock()
+	if err == nil && account != nil && account.User != 0 {
+		e.futuresUserIDs[key] = futuresUserIDEntry{id: strconv.FormatUint(account.User, 10)}
+		return nil
 	}
-	if account == nil || account.User == 0 {
-		return fmt.Errorf("futures account user ID missing for %s", settlementCurrency)
+	if err == nil {
+		err = fmt.Errorf("futures account user ID missing for %s: %w", settlementCurrency, errUserIDRequired)
 	}
-	e.setFuturesUserID(credentialKey, settlementCurrency, strconv.FormatUint(account.User, 10))
-	return nil
+	entry.fetching = false
+	if ctx.Err() == nil {
+		entry.retryDelay = min(time.Minute, max(2*time.Second, 2*entry.retryDelay))
+		entry.retryAt = time.Now().Add(entry.retryDelay)
+	}
+	e.futuresUserIDs[key] = entry
+	return err
 }
 
 // FuturesSubscribe sends a websocket message to stop receiving data from the channel

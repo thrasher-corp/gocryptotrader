@@ -7533,7 +7533,7 @@ func TestWsProcessOrderBooks(t *testing.T) {
 		}
 		require.NoError(t, tracked.Websocket.AddSuccessfulSubscriptions(conn, subs...), "AddSuccessfulSubscriptions must not error")
 		for _, sub := range subs {
-			require.NoError(t, conn.Subscriptions().Add(sub), "Connection subscription tracking must not error")
+			require.Same(t, sub, conn.Subscriptions().Get(sub), "the socket must own each order book subscription")
 		}
 
 		snapshot := []byte("{\"arg\":{\"channel\":\"books\",\"instId\":\"BTC-USDT\"},\"action\":\"snapshot\",\"data\":[{\"asks\":[[\"101\",\"1\",\"0\",\"1\"]],\"bids\":[[\"100\",\"1\",\"0\",\"1\"]],\"ts\":\"1659792392540\",\"checksum\":0,\"prevSeqId\":-1,\"seqId\":10}]}")
@@ -7593,7 +7593,7 @@ func TestWsProcessOrderBooks(t *testing.T) {
 			QualifiedChannel: "{\"channel\":\"books-l2-tbt\",\"instId\":\"BTC-USDT\"}",
 		}
 		require.NoError(t, tracked.Websocket.AddSuccessfulSubscriptions(conn, sub), "AddSuccessfulSubscriptions must not error")
-		require.NoError(t, conn.Subscriptions().Add(sub), "Connection subscription tracking must not error")
+		require.Same(t, sub, conn.Subscriptions().Get(sub), "the socket must own the exchange-specific subscription")
 
 		snapshot := []byte("{\"arg\":{\"channel\":\"books-l2-tbt\",\"instId\":\"BTC-USDT\"},\"action\":\"snapshot\",\"data\":[{\"asks\":[[\"101\",\"1\",\"0\",\"1\"]],\"bids\":[[\"100\",\"1\",\"0\",\"1\"]],\"ts\":\"1659792392540\",\"prevSeqId\":-1,\"seqId\":10}]}")
 		require.NoError(t, tracked.wsProcessOrderBooks(t.Context(), conn, snapshot), "wsProcessOrderBooks must load the exchange-specific channel snapshot")

@@ -178,7 +178,7 @@ type Exchange struct {
 	wsOBUpdateMgr *orderbookmanager.UpdateManager
 
 	futuresUserIDMu sync.RWMutex
-	futuresUserIDs  map[string]string
+	futuresUserIDs  map[futuresAccountKey]futuresUserIDEntry
 }
 
 var intervalAndStringRepresentations = []struct {

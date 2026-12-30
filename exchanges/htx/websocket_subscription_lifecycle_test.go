@@ -18,6 +18,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/ticker"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
@@ -26,6 +27,58 @@ import (
 
 func TestWebsocketSubscriptionLifecycle(t *testing.T) {
 	t.Parallel()
+
+	t.Run("quiet account and trade routes stay connected between events", func(t *testing.T) {
+		t.Parallel()
+		server := httptest.NewServer(mockws.CurryWsMockUpgrader(t, wsFixture))
+		t.Cleanup(server.Close)
+
+		h := new(Exchange)
+		require.NoError(t, testexch.Setup(h), "exchange defaults must load")
+		cfg := h.Config
+		cfg.API.AuthenticatedWebsocketSupport = true
+		cfg.API.AuthenticatedSupport = true
+		cfg.WebsocketTrafficTimeout = time.Second
+		h.SetDefaults()
+		require.NoError(t, h.Setup(cfg), "authenticated websocket setup must succeed")
+		h.Name = t.Name()
+		h.SetCredentials(&accounts.Credentials{Key: "key", Secret: "secret"})
+		h.Features.Subscriptions = subscription.List{
+			{Enabled: true, Asset: asset.Spot, Channel: subscription.TickerChannel},
+			{Enabled: true, Asset: asset.Spot, Channel: subscription.MyAccountChannel, Authenticated: true},
+		}
+		require.NoError(t, h.CurrencyPairs.SetAssetEnabled(asset.USDTMarginedFutures, true), "the request-only trade route must be enabled")
+		require.NoError(t, h.Websocket.SetAllConnectionURLs("ws"+strings.TrimPrefix(server.URL, "http")), "all routes must use the test server")
+		t.Cleanup(func() {
+			if err := h.Websocket.Disable(); err != nil {
+				assert.ErrorIs(t, err, websocket.ErrAlreadyDisabled, "cleanup should disable reconnection")
+			}
+			if err := h.Websocket.Shutdown(); err != nil {
+				assert.ErrorIs(t, err, websocket.ErrNotConnected, "cleanup should close every route")
+			}
+		})
+		require.NoError(t, h.Websocket.Connect(t.Context()), "all three routes must connect")
+		public, err := h.Websocket.GetConnection(exchange.WebsocketSpot)
+		require.NoError(t, err, "the public route must be available")
+		private, err := h.Websocket.GetConnection(exchange.WebsocketPrivate)
+		require.NoError(t, err, "the account route must be available")
+		trade, err := h.Websocket.GetConnection(exchange.WebsocketTrade)
+		require.NoError(t, err, "the trade route must be available")
+
+		// HTX sends the private spot heartbeat every 20 seconds. An account with
+		// no activity can be silent throughout these first two seconds.
+		for range 8 {
+			require.NoError(t, public.SendRawMessage(t.Context(), request.Unset, gws.PingMessage, nil), "the public peer must be prompted to send a pong")
+			time.Sleep(250 * time.Millisecond)
+		}
+		current, err := h.Websocket.GetConnection(exchange.WebsocketPrivate)
+		require.NoError(t, err, "the account route must remain available")
+		assert.Same(t, private, current, "the original account socket should survive until its first server heartbeat")
+		current, err = h.Websocket.GetConnection(exchange.WebsocketTrade)
+		require.NoError(t, err, "the trade route must remain available")
+		assert.Same(t, trade, current, "an idle trade socket should remain available for the next request")
+	})
+
 	h := new(Exchange)
 	require.NoError(t, testexch.Setup(h), "exchange setup must succeed")
 	h.Name = t.Name()

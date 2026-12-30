@@ -27,6 +27,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/orderbook"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/protocol"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/ticker"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/trade"
 	"github.com/thrasher-corp/gocryptotrader/log"
@@ -167,13 +168,6 @@ func (e *Exchange) SetDefaults() {
 	e.Websocket = websocket.NewManager()
 	e.WebsocketResponseMaxLimit = exchange.DefaultWebsocketResponseMaxLimit
 	e.WebsocketResponseCheckTimeout = exchange.DefaultWebsocketResponseCheckTimeout
-	e.wsOBUpdateMgr = orderbookmanager.NewUpdateManager(&orderbookmanager.UpdateManagerParams{
-		FetchDelay:         orderbookmanager.DefaultWSOrderbookUpdateTimeDelay,
-		FetchDeadline:      orderbookmanager.DefaultWSOrderbookUpdateDeadline,
-		FetchOrderbook:     e.fetchWSOrderbookSnapshot,
-		CheckPendingUpdate: checkPendingUpdate,
-		Orderbook:          &e.Websocket.Orderbook,
-	})
 }
 
 // Setup takes in the supplied exchange configuration details and sets params
@@ -194,15 +188,35 @@ func (e *Exchange) Setup(exch *config.Exchange) error {
 	}
 
 	if err := e.Websocket.Setup(&websocket.ManagerSetup{
-		ExchangeConfig:                         exch,
-		Features:                               &e.Features.Supports.WebsocketCapabilities,
-		TradeFeed:                              e.Features.Enabled.TradeFeed,
-		UseMultiConnectionManagement:           true,
+		ExchangeConfig:               exch,
+		Features:                     &e.Features.Supports.WebsocketCapabilities,
+		TradeFeed:                    e.Features.Enabled.TradeFeed,
+		UseMultiConnectionManagement: true,
+		OrderbookChannels: map[string]asset.Items{
+			subscription.OrderbookChannel:  {asset.Spot, asset.Margin},
+			marketOrderbookChannel:         {asset.Spot, asset.Margin},
+			marketOrderbookDepth1Channel:   {asset.Spot, asset.Margin},
+			marketOrderbookDepth5Channel:   {asset.Spot, asset.Margin},
+			marketOrderbookDepth50Channel:  {asset.Spot, asset.Margin},
+			futuresOrderbookChannel:        nil,
+			futuresOrderbookDepth5Channel:  nil,
+			futuresOrderbookDepth50Channel: nil,
+		},
 		MaxWebsocketSubscriptionsPerConnection: 400,
 	}); err != nil {
 		return err
 	}
 
+	// The websocket can be replaced between SetDefaults and Setup. All feeds
+	// must publish to the order book owned by the configured manager.
+	e.spotDepth = make(map[spotDepthFeed]<-chan struct{})
+	e.wsOBUpdateMgr = orderbookmanager.NewUpdateManager(&orderbookmanager.UpdateManagerParams{
+		FetchDelay:         orderbookmanager.DefaultWSOrderbookUpdateTimeDelay,
+		FetchDeadline:      orderbookmanager.DefaultWSOrderbookUpdateDeadline,
+		FetchOrderbook:     e.fetchWSOrderbookSnapshot,
+		CheckPendingUpdate: checkPendingUpdate,
+		Orderbook:          &e.Websocket.Orderbook,
+	})
 	wsRunningEndpoint, err := e.API.Endpoints.GetURL(exchange.WebsocketSpot)
 	if err != nil {
 		return err

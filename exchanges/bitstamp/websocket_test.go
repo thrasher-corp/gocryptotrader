@@ -251,7 +251,7 @@ func TestWebsocketConnect(t *testing.T) {
 	conn := &fixtureConnection{}
 	require.NoError(t, e.WebsocketConnect(t.Context(), conn), "WebsocketConnect must not error")
 	assert.True(t, conn.dialled, "WebsocketConnect should dial the connection")
-	assert.Equal(t, websocket.PingHandler{MessageType: gws.TextMessage, Message: hbMsg, Delay: hbInterval}, conn.pingHandler, "WebsocketConnect should send heartbeats on the connection")
+	assert.Equal(t, websocket.PingHandler{ExpectsResponse: true, MessageType: gws.TextMessage, Message: hbMsg, Delay: hbInterval}, conn.pingHandler, "WebsocketConnect should send heartbeats on the connection")
 
 	errDial := errors.New("dial failed")
 	conn = &fixtureConnection{dialErr: errDial}
@@ -961,6 +961,8 @@ func TestSubscribe(t *testing.T) {
 		require.NoError(t, err, "ExpandTemplates must not error")
 		conn := websocketTestConnection(t, ex)
 		require.NoError(t, ex.Subscribe(t.Context(), conn, subs), "Subscribe must not error when a market's orderbook cannot be loaded")
+		assert.True(t, ex.Websocket.IsOrderbookConnected(wsPerpetualPair, asset.PerpetualContract), "the detail order book acknowledgement should cover the perpetual market")
+		assert.True(t, ex.Websocket.IsOrderbookConnected(wsSpotPair, asset.Spot), "the grouped book acknowledgement should cover its spot pair")
 		assert.Equal(t, map[string]string{
 			"order_book_btcusd":             "",
 			"order_book_btceur":             "",
@@ -1011,6 +1013,7 @@ func TestSubscribe(t *testing.T) {
 		assert.ErrorIs(t, seedErr, errOrderbookSeed, "the data handler should receive the error of an orderbook which could not be loaded")
 
 		require.NoError(t, ex.Unsubscribe(t.Context(), conn, subs), "Unsubscribe must not error")
+		assert.False(t, ex.Websocket.IsOrderbookConnected(wsPerpetualPair, asset.PerpetualContract), "the quiet socket should cease covering the detail book once unsubscribed")
 		mu.Lock()
 		defer mu.Unlock()
 		assert.Len(t, sequence, len(seeded)+len(subs), "unsubscribing should not load any orderbook")
