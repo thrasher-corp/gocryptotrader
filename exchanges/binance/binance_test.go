@@ -2210,6 +2210,7 @@ func TestWsDepthUpdate(t *testing.T) {
 	t.Parallel()
 	e := new(Exchange)
 	require.NoError(t, testexch.Setup(e), "Test instance Setup must not error")
+	e.Name = t.Name() // Order books are stored by exchange name, and TestSeedLocalCache and TestUpdateOrderbook load this pair's over REST
 	e.setupOrderbookManager(t.Context())
 	seedLastUpdateID := int64(161)
 	book := OrderBookResponse{

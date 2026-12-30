@@ -12,7 +12,7 @@ func BenchmarkTimedMutexTime(b *testing.B) {
 func BenchmarkTimedMutexTimeUnlockNotPrimed(b *testing.B) {
 	tm := NewTimedMutex(0)
 	for b.Loop() {
-		tm.UnlockIfLocked()
+		tm.UnlockHold(tm.Hold())
 	}
 }
 
@@ -20,7 +20,7 @@ func BenchmarkTimedMutexTimeUnlockPrimed(b *testing.B) {
 	tm := NewTimedMutex(0)
 	tm.LockForDuration()
 	for b.Loop() {
-		tm.UnlockIfLocked()
+		tm.UnlockHold(tm.Hold())
 	}
 }
 
@@ -28,6 +28,6 @@ func BenchmarkTimedMutexTimeLinearInteraction(b *testing.B) {
 	tm := NewTimedMutex(0)
 	for b.Loop() {
 		tm.LockForDuration()
-		tm.UnlockIfLocked()
+		tm.UnlockHold(tm.Hold())
 	}
 }

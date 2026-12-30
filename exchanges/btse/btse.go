@@ -18,6 +18,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/nonce"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 )
 
@@ -501,6 +502,8 @@ func (e *Exchange) SendAuthenticatedHTTPRequest(ctx context.Context, ep exchange
 
 		var hmac []byte
 		var body io.Reader
+		// BTSE wants the current time as the nonce, rising with each request, so this uses GetNonce's lock but not its number
+		e.Requester.GetNonce(nonce.UnixNano)
 		nonce := strconv.FormatInt(time.Now().UnixMilli(), 10)
 		headers := map[string]string{
 			"btse-api":   creds.Key,
@@ -543,6 +546,7 @@ func (e *Exchange) SendAuthenticatedHTTPRequest(ctx context.Context, ep exchange
 			Headers:                headers,
 			Body:                   body,
 			Result:                 resultTarget,
+			NonceEnabled:           true,
 			Verbose:                e.Verbose,
 			HTTPDebugging:          e.HTTPDebugging,
 			HTTPRecording:          e.HTTPRecording,

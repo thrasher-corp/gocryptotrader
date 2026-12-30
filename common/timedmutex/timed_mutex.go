@@ -2,7 +2,6 @@ package timedmutex
 
 import (
 	"sync"
-	"sync/atomic"
 	"time"
 )
 
@@ -10,13 +9,11 @@ import (
 type TimedMutex struct {
 	// primary mutex is the main lock that will be unlocked after the duration
 	primary sync.Mutex
-	// secondary mutex is used to protect the timer
+	// secondary mutex is used to protect the timer and hold
 	secondary sync.Mutex
 	timer     *time.Timer
-	// primed is used to determine if the timer has been started this is
-	// slightly more performant than checking the timer directly and interacting
-	// with a RW mutex.
-	primed   atomic.Bool
+	// hold counts the locks, so that only the one holding the mutex can be unlocked early
+	hold     uint64
 	duration time.Duration
 }
 
@@ -25,36 +22,37 @@ func NewTimedMutex(length time.Duration) *TimedMutex {
 	return &TimedMutex{duration: length}
 }
 
-// LockForDuration will start a timer, lock the mutex, then allow the caller to continue
-// After the duration, the mutex will be unlocked
+// LockForDuration locks the mutex, then allows the caller to continue. The mutex unlocks itself after its duration, unless
+// UnlockHold does so first
 func (t *TimedMutex) LockForDuration() {
 	t.primary.Lock()
-	if !t.primed.Swap(true) {
-		t.secondary.Lock()
-		t.timer = time.AfterFunc(t.duration, func() { t.primary.Unlock() })
-		t.secondary.Unlock()
-	} else {
-		// Timer C channel is not used with AfterFunc, so no need to drain.
-		t.secondary.Lock()
-		t.timer.Reset(t.duration)
-		t.secondary.Unlock()
+	t.secondary.Lock()
+	defer t.secondary.Unlock()
+	t.hold++
+	if t.timer == nil {
+		t.timer = time.AfterFunc(t.duration, t.primary.Unlock)
+		return
 	}
+	// Timer C channel is not used with AfterFunc, so no need to drain.
+	t.timer.Reset(t.duration)
 }
 
-// UnlockIfLocked will unlock the mutex if its currently locked Will return true
-// if successfully unlocked
-func (t *TimedMutex) UnlockIfLocked() bool {
-	if !t.primed.Load() {
+// Hold returns the number of the mutex's latest lock, for UnlockHold
+func (t *TimedMutex) Hold() uint64 {
+	t.secondary.Lock()
+	defer t.secondary.Unlock()
+	return t.hold
+}
+
+// UnlockHold unlocks the mutex if the given lock still holds it, and returns whether it did. Zero is no lock
+func (t *TimedMutex) UnlockHold(hold uint64) bool {
+	if hold == 0 {
 		return false
 	}
-
 	t.secondary.Lock()
-	wasStoppedByCall := t.timer.Stop()
-	t.secondary.Unlock()
-
-	if !wasStoppedByCall {
-		// Timer has already fired and the mutex has been unlocked.
-		// Timer C channel is not used with AfterFunc, so no need to drain.
+	defer t.secondary.Unlock()
+	if hold != t.hold || !t.timer.Stop() {
+		// A later lock has the mutex, or the timer has fired and unlocks it
 		return false
 	}
 	t.primary.Unlock()

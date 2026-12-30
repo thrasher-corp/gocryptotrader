@@ -2607,10 +2607,14 @@ var futuresPushDataMap = []struct {
 
 func TestWsFuturesHandleData(t *testing.T) {
 	t.Parallel()
+	ex := new(Exchange)
+	require.NoError(t, testexch.Setup(ex), "Setup must not error")
+	t.Cleanup(func() { assert.NoError(t, ex.Shutdown(), "Shutdown should not error") })
+	ex.Name = t.Name() // Order books are stored by exchange name, and TestUpdateOrderbook loads this pair's over REST
 	for _, data := range futuresPushDataMap {
 		t.Run(data.label, func(t *testing.T) {
 			t.Parallel()
-			err := e.wsFuturesHandleData(t.Context(), e.Websocket.Conn, []byte(data.payload))
+			err := ex.wsFuturesHandleData(t.Context(), ex.Websocket.Conn, []byte(data.payload))
 			if data.errExplanation == "" {
 				assert.ErrorIs(t, err, data.err)
 			} else {
@@ -2620,9 +2624,9 @@ func TestWsFuturesHandleData(t *testing.T) {
 	}
 	// Since running test in parallel shuffles the order of execution
 	// We run book_lv2 data handling, ensuring the snapshot is processed before the update as follows
-	err := e.wsFuturesHandleData(generateContext(t), e.Websocket.Conn, []byte(`{"channel":"book_lv2","data":[{"asks":[["87845.63","1"],["87850.4","1"],["87859.98","9"],["87866.84","21"],["87888.32","33"],["87891.40","106"],["87894.48","705"],["87897.56","238"],["87900.64","762"],["87905.16","8"],["87911.17","34"],["87913.95","4040"],["87915.13","470"],["87919.09","199"],["87922.74","2141"],["87923.05","758"],["87931.52","1568"],["87937.09","10"],["87940.31","1392"],["87940.61","64"]],"bids":[["87842.42","1"],["87842.41","1"],["87835.72","1138"],["87834.64","226"],["87833.61","446"],["87833.56","26"],["87832.48","13"],["87831.40","130"],["87807.27","69"],["87798.48","935"],["87794.18","1932"],["87791.10","296"],["87789.69","1596"],["87788.02","320"],["87784.94","131"],["87781.86","242"],["87780.90","768"],["87772.11","1737"],["87771.33","910"],["87767.37","261"]],"lid":3206980818,"id":3206980819,"ts":1765921828543,"s":"BTC_USDT_PERP","cT":1765921827839}],"action":"snapshot"}`))
+	err := ex.wsFuturesHandleData(generateContext(t), ex.Websocket.Conn, []byte(`{"channel":"book_lv2","data":[{"asks":[["87845.63","1"],["87850.4","1"],["87859.98","9"],["87866.84","21"],["87888.32","33"],["87891.40","106"],["87894.48","705"],["87897.56","238"],["87900.64","762"],["87905.16","8"],["87911.17","34"],["87913.95","4040"],["87915.13","470"],["87919.09","199"],["87922.74","2141"],["87923.05","758"],["87931.52","1568"],["87937.09","10"],["87940.31","1392"],["87940.61","64"]],"bids":[["87842.42","1"],["87842.41","1"],["87835.72","1138"],["87834.64","226"],["87833.61","446"],["87833.56","26"],["87832.48","13"],["87831.40","130"],["87807.27","69"],["87798.48","935"],["87794.18","1932"],["87791.10","296"],["87789.69","1596"],["87788.02","320"],["87784.94","131"],["87781.86","242"],["87780.90","768"],["87772.11","1737"],["87771.33","910"],["87767.37","261"]],"lid":3206980818,"id":3206980819,"ts":1765921828543,"s":"BTC_USDT_PERP","cT":1765921827839}],"action":"snapshot"}`))
 	require.NoError(t, err, "Futures Orderbook Level-2 Snapshot must not error")
-	err = e.wsFuturesHandleData(t.Context(), e.Websocket.Conn, []byte(`{"channel":"book_lv2","data":[{"asks":[],"bids":[["87807.27","4"]],"lid":3206980819,"id":3206980843,"ts":1765921828626,"s":"BTC_USDT_PERP","cT":1765921828619}],"action":"update"}`))
+	err = ex.wsFuturesHandleData(t.Context(), ex.Websocket.Conn, []byte(`{"channel":"book_lv2","data":[{"asks":[],"bids":[["87807.27","4"]],"lid":3206980819,"id":3206980843,"ts":1765921828626,"s":"BTC_USDT_PERP","cT":1765921828619}],"action":"update"}`))
 	assert.NoError(t, err, "Futures Orderbook Level-2 Update should not error")
 
 	t.Run("book_lv2 updates match levels by price", func(t *testing.T) {

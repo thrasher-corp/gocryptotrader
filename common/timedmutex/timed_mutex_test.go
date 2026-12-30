@@ -1,11 +1,13 @@
 package timedmutex
 
 import (
+	"slices"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestConsistencyOfPanicFreeUnlock(t *testing.T) {
@@ -18,7 +20,7 @@ func TestConsistencyOfPanicFreeUnlock(t *testing.T) {
 			tm.LockForDuration()
 			// sweeps either side of duration, so both the timer and the call get to unlock
 			synctest.Sleep(testUnlockTime)
-			tm.UnlockIfLocked()
+			tm.UnlockHold(tm.Hold())
 		}
 	})
 }
@@ -29,18 +31,8 @@ func TestUnlockAfterTimeout(t *testing.T) {
 		tm := NewTimedMutex(time.Nanosecond)
 		tm.LockForDuration()
 		synctest.Sleep(time.Millisecond)
-		assert.False(t, tm.UnlockIfLocked(), "UnlockIfLocked should report the timeout unlocked the mutex, not the call")
+		assert.False(t, tm.UnlockHold(tm.Hold()), "UnlockHold should report the timeout unlocked the mutex, not the call")
 	})
-}
-
-func TestUnlockBeforeTimeout(t *testing.T) {
-	t.Parallel()
-	tm := NewTimedMutex(20 * time.Millisecond)
-	tm.LockForDuration()
-	wasUnlocked := tm.UnlockIfLocked()
-	if !wasUnlocked {
-		t.Error("Mutex should have been unlocked by command, not timeout")
-	}
 }
 
 // TestUnlockAtSameTimeAsTimeout this test ensures
@@ -55,33 +47,82 @@ func TestUnlockAtSameTimeAsTimeout(t *testing.T) {
 		tm := NewTimedMutex(duration)
 		tm.LockForDuration()
 		synctest.Sleep(duration)
-		tm.UnlockIfLocked()
+		tm.UnlockHold(tm.Hold())
 	})
-}
-
-func TestMultipleUnlocks(t *testing.T) {
-	t.Parallel()
-	tm := NewTimedMutex(10 * time.Second)
-	tm.LockForDuration()
-	wasUnlocked := tm.UnlockIfLocked()
-	if !wasUnlocked {
-		t.Error("Mutex should have been unlocked by command, not timeout")
-	}
-	wasUnlocked = tm.UnlockIfLocked()
-	if wasUnlocked {
-		t.Error("Mutex should have been already unlocked by command")
-	}
-	wasUnlocked = tm.UnlockIfLocked()
-	if wasUnlocked {
-		t.Error("Mutex should have been already unlocked by command")
-	}
 }
 
 func TestJustWaitItOut(t *testing.T) {
 	t.Parallel()
-	synctest.Test(t, func(*testing.T) {
-		tm := NewTimedMutex(1 * time.Millisecond)
+	synctest.Test(t, func(t *testing.T) {
+		tm := NewTimedMutex(time.Millisecond)
+		for range 2 {
+			tm.LockForDuration()
+			synctest.Sleep(time.Millisecond - time.Nanosecond)
+			require.False(t, tm.primary.TryLock(), "the mutex must stay locked for its duration")
+			synctest.Sleep(time.Nanosecond)
+			require.True(t, tm.primary.TryLock(), "the mutex must unlock once its duration ends")
+			tm.primary.Unlock()
+		}
+	})
+}
+
+func TestLockForDuration(t *testing.T) {
+	t.Parallel()
+	t.Run("leaves the current lock alone while it waits", func(t *testing.T) {
+		t.Parallel()
+		tm := NewTimedMutex(0)
+		tm.primary.Lock()
+		defer tm.primary.Unlock()
+		go tm.LockForDuration()
+		time.Sleep(20 * time.Millisecond) // A synctest bubble can't wait for a goroutine that a mutex blocks
+		require.True(t, tm.secondary.TryLock(), "a waiting lock must leave secondary free")
+		defer tm.secondary.Unlock()
+		assert.Zero(t, tm.hold, "a waiting lock should take no number")
+	})
+	tm := NewTimedMutex(time.Minute)
+	for range 2 {
 		tm.LockForDuration()
-		synctest.Sleep(2 * time.Millisecond)
+		assert.False(t, tm.primary.TryLock(), "LockForDuration should leave the mutex locked")
+		require.True(t, tm.UnlockHold(tm.Hold()), "UnlockHold must unlock the mutex")
+		require.True(t, tm.primary.TryLock(), "UnlockHold must leave the mutex unlocked")
+		tm.primary.Unlock()
+	}
+	tm.duration = time.Nanosecond
+	tm.LockForDuration()
+	assert.Eventually(t, tm.primary.TryLock, 10*time.Second, time.Millisecond, "LockForDuration should unlock the mutex after its duration, however often it was locked before")
+}
+
+func TestHold(t *testing.T) {
+	t.Parallel()
+	tm := NewTimedMutex(time.Nanosecond)
+	for locks := range uint64(3) {
+		assert.Equal(t, locks, tm.Hold(), "Hold should return the number of the latest lock")
+		tm.LockForDuration()
+	}
+}
+
+func TestUnlockHold(t *testing.T) {
+	t.Parallel()
+	t.Run("only for the lock that holds the mutex", func(t *testing.T) {
+		t.Parallel()
+		tm := NewTimedMutex(time.Nanosecond)
+		assert.False(t, tm.UnlockHold(tm.Hold()), "UnlockHold should do nothing before the first lock")
+		tm.LockForDuration()
+		tm.LockForDuration()
+		tm.duration = time.Minute
+		tm.LockForDuration()
+		assert.False(t, slices.ContainsFunc([]uint64{0, 1, 2, 4}, tm.UnlockHold), "UnlockHold should leave the mutex to the third lock")
+		assert.True(t, tm.UnlockHold(tm.Hold()), "UnlockHold should unlock the mutex for the lock that holds it")
+		assert.False(t, tm.UnlockHold(tm.Hold()), "UnlockHold should unlock the mutex once")
+		assert.True(t, tm.primary.TryLock(), "UnlockHold should leave the mutex unlocked")
+	})
+	t.Run("while another goroutine takes the first lock", func(t *testing.T) {
+		t.Parallel()
+		// On one CPU the checks can hold up the goroutine that locks, which makes 2,000 rounds too slow
+		for start, round := time.Now(), 0; round < 2000 && time.Since(start) < time.Second; round++ {
+			tm := NewTimedMutex(time.Minute)
+			go tm.LockForDuration()
+			require.Eventually(t, func() bool { return tm.UnlockHold(tm.Hold()) }, 10*time.Second, time.Nanosecond, "UnlockHold must unlock the mutex once it is locked")
+		}
 	})
 }

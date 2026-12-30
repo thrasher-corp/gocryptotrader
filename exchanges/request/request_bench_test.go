@@ -13,6 +13,6 @@ func BenchmarkGetNonce(b *testing.B) {
 	require.NoError(b, err)
 	for b.Loop() {
 		r.GetNonce(nonce.UnixNano)
-		r.timedLock.UnlockIfLocked()
+		r.timedLock.UnlockHold(r.timedLock.Hold())
 	}
 }

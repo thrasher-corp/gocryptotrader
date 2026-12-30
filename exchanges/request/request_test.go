@@ -24,6 +24,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common"
+	"github.com/thrasher-corp/gocryptotrader/common/timedmutex"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/nonce"
 )
 
@@ -211,7 +212,7 @@ func TestMain(m *testing.M) {
 	os.Exit(issues)
 }
 
-func TestCheckRequest(t *testing.T) {
+func TestValidateRequest(t *testing.T) {
 	t.Parallel()
 
 	r, err := New("TestRequest",
@@ -296,6 +297,7 @@ func TestCheckRequest(t *testing.T) {
 	assert.Equal(t, "context agent", req.UserAgent(), "context header should override requester user agent")
 	assert.Equal(t, []string{"one", "two"}, req.Header.Values("X-Values"), "context header values should be preserved")
 	assert.Equal(t, "true", req.Header.Get("preserved"), "item header should be preserved when not overridden by context")
+	assert.Zero(t, r.timedLock.Hold(), "validateRequest should not take the lock, which is for nonces")
 }
 
 var globalshell = RateLimitDefinitions{
@@ -1214,10 +1216,15 @@ func TestGetNonce(t *testing.T) {
 
 	r2, err := New("test", new(http.Client), WithLimiter(globalshell))
 	require.NoError(t, err)
-	n3 := r2.GetNonce(nonce.UnixNano)
+	start := time.Now()
+	n3 := r2.GetNonce(func() int64 {
+		assert.EqualValues(t, 1, r2.timedLock.Hold(), "GetNonce should lock before it takes a number")
+		return nonce.UnixNano()
+	})
 	assert.NotZero(t, n3)
 	n4 := r2.GetNonce(nonce.UnixNano)
 	assert.NotZero(t, n4)
+	assert.GreaterOrEqual(t, time.Since(start), DefaultMutexLockTimeout, "GetNonce should hold back the next nonce")
 	assert.NotEqual(t, n3, n4)
 
 	assert.NotEqual(t, n1, n3)
@@ -1280,6 +1287,155 @@ func TestBasicLimiter(t *testing.T) {
 	defer cancel()
 	err = r.SendPayload(ctx, Unset, func() (*Item, error) { return &i, nil }, UnauthenticatedRequest)
 	require.ErrorIs(t, err, context.DeadlineExceeded)
+}
+
+func TestSendPayload(t *testing.T) {
+	t.Parallel()
+
+	const path, inFlight = "https://example.com", "https://example.com/in-flight"
+	newRequester := func(t *testing.T, transport roundTripFunc, opts ...RequesterOption) *Requester {
+		t.Helper()
+		r, err := New("lock", &http.Client{Transport: transport}, opts...)
+		require.NoError(t, err, "New must not error")
+		t.Cleanup(func() { assert.NoError(t, r.Shutdown(), "Shutdown should not error") })
+		// Outlasts the test, so that only a request can end a lock
+		r.timedLock = timedmutex.NewTimedMutex(time.Minute)
+		return r
+	}
+	numbered := func(r *Requester, path string) (*Item, error) {
+		// GetNonce takes no context, so the wait for a lock that is never left free has its limit here
+		locked := make(chan nonce.Value, 1)
+		go func() { locked <- r.GetNonce(nonce.UnixNano) }()
+		select {
+		case <-locked:
+			return &Item{Method: http.MethodGet, Path: path, NonceEnabled: true}, nil
+		case <-time.After(10 * time.Second):
+			return nil, errors.New("the lock was not left free")
+		}
+	}
+	reply := func(req *http.Request, status int) *http.Response {
+		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader("{}")), Request: req}
+	}
+
+	t.Run("a request without a nonce leaves the lock alone", func(t *testing.T) {
+		t.Parallel()
+		errBuild := errors.New("cannot build the request")
+		plain := func() (*Item, error) { return &Item{Method: http.MethodGet, Path: path}, nil }
+		unwanted := func() (*Item, error) {
+			assert.Fail(t, "SendPayload should not build a request that it refuses first")
+			return nil, errBuild
+		}
+		for _, tc := range []struct {
+			name      string
+			auth      AuthType
+			build     Generate
+			cancelled bool
+			limits    RateLimitDefinitions
+			err       error
+		}{
+			{name: "public", auth: UnauthenticatedRequest, build: plain},
+			{name: "signed", auth: AuthenticatedRequest, build: plain},
+			{name: "without a builder", auth: AuthenticatedRequest, err: errRequestFunctionIsNil},
+			{name: "cancelled before it is built", auth: AuthenticatedRequest, build: unwanted, cancelled: true, err: context.Canceled},
+			{name: "refused by the rate limiter", auth: AuthenticatedRequest, build: unwanted, limits: RateLimitDefinitions{Auth: NewWeightedRateLimitByDuration(time.Nanosecond)}, err: common.ErrNilPointer},
+			{name: "not built", auth: AuthenticatedRequest, build: func() (*Item, error) { return nil, errBuild }, err: errBuild},
+			{name: "without a path", auth: AuthenticatedRequest, build: func() (*Item, error) { return new(Item), nil }, err: errInvalidPath},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				if tc.cancelled {
+					cancel()
+				}
+				var r *Requester
+				send := func() error { return r.SendPayload(ctx, Unset, tc.build, tc.auth) }
+				r = newRequester(t, func(req *http.Request) (*http.Response, error) {
+					if req.URL.String() == inFlight {
+						hold, result := r.timedLock.Hold(), make(chan error, 1)
+						go func() { result <- send() }()
+						if assert.Eventually(t, func() bool { return len(result) == 1 }, 10*time.Second, time.Millisecond, "SendPayload should not wait for the lock") {
+							assert.ErrorIs(t, <-result, tc.err, "SendPayload should return the right error")
+						}
+						assert.True(t, r.timedLock.UnlockHold(hold), "SendPayload should leave the lock to the request that holds it")
+					}
+					return reply(req, http.StatusOK), nil
+				}, WithLimiter(tc.limits))
+				require.ErrorIs(t, send(), tc.err, "SendPayload must return the right error")
+				require.Zero(t, r.timedLock.Hold(), "SendPayload must not take the lock")
+				err := r.SendPayload(t.Context(), Auth, func() (*Item, error) { return numbered(r, inFlight) }, AuthenticatedRequest)
+				assert.NoError(t, err, "SendPayload should not error for the request in flight")
+			})
+		}
+	})
+
+	t.Run("a request with a nonce ends only its own lock", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name    string
+			auth    AuthType
+			path    string
+			replies []int // A request sent once they run out is cancelled in flight
+			late    bool  // A newer request has the lock by the time each reply comes
+			err     error
+		}{
+			{name: "public", auth: UnauthenticatedRequest, path: path, replies: []int{http.StatusOK}},
+			{name: "accepted", auth: AuthenticatedRequest, path: path, replies: []int{http.StatusOK}},
+			{name: "accepted late", auth: AuthenticatedRequest, path: path, replies: []int{http.StatusOK}, late: true},
+			{name: "rejected", auth: AuthenticatedRequest, path: path, replies: []int{http.StatusBadRequest}, err: ErrBadStatus},
+			{name: "rejected late", auth: AuthenticatedRequest, path: path, replies: []int{http.StatusBadRequest}, late: true, err: ErrBadStatus},
+			{name: "retried", auth: AuthenticatedRequest, path: path, replies: []int{http.StatusTooManyRequests, http.StatusOK}},
+			{name: "retried late", auth: AuthenticatedRequest, path: path, replies: []int{http.StatusTooManyRequests, http.StatusOK}, late: true},
+			{name: "cancelled", auth: AuthenticatedRequest, path: path, err: context.Canceled},
+			{name: "cancelled late", auth: AuthenticatedRequest, path: path, late: true, err: context.Canceled},
+			{name: "not sent", auth: AuthenticatedRequest, err: errInvalidPath},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				arrived, answer := make(chan struct{}, 2), make(chan struct{})
+				var newer common.ErrorCollector
+				defer func() {
+					close(answer)
+					assert.NoError(t, newer.Collect(), "SendPayload should not error for a newer request whose lock has ended")
+				}()
+				var r *Requester
+				var sent int
+				r = newRequester(t, func(req *http.Request) (*http.Response, error) {
+					if req.URL.String() == inFlight {
+						arrived <- struct{}{}
+						<-answer
+						return reply(req, http.StatusOK), nil
+					}
+					// End the hold as the lock's timer would, for a newer request to take the lock before the reply
+					if tc.late && assert.True(t, r.timedLock.UnlockHold(r.timedLock.Hold()), "a request should hold the lock until it is answered") {
+						newer.Go(func() error {
+							return r.SendPayload(t.Context(), Unset, func() (*Item, error) { return numbered(r, inFlight) }, AuthenticatedRequest)
+						})
+						if assert.Eventually(t, func() bool { return len(arrived) == 1 }, 10*time.Second, time.Millisecond, "the newer request should not wait for this one's answer") {
+							<-arrived
+						}
+					}
+					sent++
+					if sent > len(tc.replies) {
+						cancel()
+						return nil, ctx.Err()
+					}
+					return reply(req, tc.replies[sent-1]), nil
+				}, WithBackoff(func(int) time.Duration { return 0 }))
+				err := r.SendPayload(ctx, Unset, func() (*Item, error) {
+					if sent > 0 {
+						require.Equal(t, tc.late, r.timedLock.UnlockHold(r.timedLock.Hold()), "only a newer request must hold the lock before a retry")
+					}
+					return numbered(r, tc.path)
+				}, tc.auth)
+				require.ErrorIs(t, err, tc.err, "SendPayload must return the right error")
+				assert.GreaterOrEqual(t, sent, len(tc.replies), "SendPayload should send the request until its last reply")
+				assert.Equal(t, tc.late, r.timedLock.UnlockHold(r.timedLock.Hold()), "only a newer request should hold the lock afterwards")
+			})
+		}
+	})
 }
 
 func TestSendPayloadRateLimitBarrierWithoutLimiter(t *testing.T) {

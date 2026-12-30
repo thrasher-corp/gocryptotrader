@@ -87,8 +87,6 @@ func (r *Requester) SendPayload(ctx context.Context, ep EndpointLimit, newReques
 		return errRequestTypeUnpopulated
 	}
 
-	defer r.timedLock.UnlockIfLocked()
-
 	if newRequest == nil {
 		return errRequestFunctionIsNil
 	}
@@ -114,9 +112,6 @@ func (i *Item) validateRequest(ctx context.Context, r *Requester) (*http.Request
 		return nil, errHeaderResponseMapIsNil
 	}
 
-	if !i.NonceEnabled {
-		r.timedLock.LockForDuration()
-	}
 	req, err := http.NewRequestWithContext(ctx, i.Method, i.Path, i.Body)
 	if err != nil {
 		return nil, urlErrorForLog(err)
@@ -165,13 +160,21 @@ func (r *Requester) doRequest(ctx context.Context, endpoint EndpointLimit, newRe
 			return err
 		}
 
+		// GetNonce has locked for this request, so note which lock to release once it is answered
+		var hold uint64
+		if p != nil && p.NonceEnabled {
+			hold = r.timedLock.Hold()
+		}
+
 		req, err := p.validateRequest(ctx, r)
 		if err != nil {
+			r.timedLock.UnlockHold(hold)
 			return err
 		}
 
 		verbose := IsVerbose(ctx, p.Verbose)
 		retry, err := r.executeRequest(ctx, p, req, attempt, verbose)
+		r.timedLock.UnlockHold(hold)
 		if err != nil {
 			return err
 		}
@@ -381,8 +384,8 @@ func (r *Requester) drainBody(body io.ReadCloser) {
 	}
 }
 
-// GetNonce returns a nonce for requests. This locks and enforces concurrent
-// nonce FIFO on the buffered job channel
+// GetNonce returns a nonce for a request, and holds back the next one for DefaultMutexLockTimeout so that they reach the
+// exchange in order. A request whose Item sets NonceEnabled ends that wait once it is answered
 func (r *Requester) GetNonce(set nonce.Setter) nonce.Value {
 	r.timedLock.LockForDuration()
 	return r.Nonce.GetAndIncrement(set)
