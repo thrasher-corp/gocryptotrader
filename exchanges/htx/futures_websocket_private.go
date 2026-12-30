@@ -28,6 +28,7 @@ const (
 	wsTriggerOrdersChannel    = "triggerOrders"
 	wsTradeUpdatesChannel     = "tradeUpdates"
 	wsExecutionDetailsChannel = "executionDetails"
+	wsTradeConnectionChannel  = "trade" // Names the trade connection's own entry, not HTX's private topic of the same name
 	wsFuturesSignatureVersion = "2"
 	orderOffsetClose          = "close"
 )

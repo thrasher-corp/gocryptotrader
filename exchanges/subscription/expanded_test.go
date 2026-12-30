@@ -21,6 +21,23 @@ func TestListExpand(t *testing.T) {
 	require.Equal(t, 1, x.Len(), "a mono-channel template must expand to one subscription")
 	assert.Equal(t, "single-channel", x.List()[0].QualifiedChannel, "Expand should qualify the channel")
 
+	t.Run("copies an expanded list", func(t *testing.T) {
+		t.Parallel()
+		s := &Subscription{Channel: "single-channel", QualifiedChannel: "single-channel", Key: "custom-key"}
+		got, err := List{s}.Expand(e)
+		require.NoError(t, err, "Expand must not error on an expanded list")
+		require.Equal(t, 1, got.Len(), "Expand must keep the subscription")
+		assert.NotSame(t, s, got.List()[0], "Expand should not return the caller's subscription")
+		assert.Equal(t, "custom-key", got.List()[0].Key, "Expand should keep the key")
+	})
+
+	t.Run("rejects a duplicated instance", func(t *testing.T) {
+		t.Parallel()
+		s := &Subscription{Channel: "single-channel", QualifiedChannel: "single-channel"}
+		_, err := List{s, s}.Expand(e)
+		assert.ErrorIs(t, err, ErrNotExpanded, "Expand should reject a duplicated instance")
+	})
+
 	// A template which fans out to one subscription per enabled pair must report the expanded count
 	x, err = List{{Channel: "expand-pairs", Asset: asset.All, Levels: 1}}.Expand(e)
 	require.NoError(t, err, "Expand must not error on a fan-out template")

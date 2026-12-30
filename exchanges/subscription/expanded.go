@@ -41,11 +41,16 @@ type ExpandedList struct {
 // Expand expands any templates in l for the exchange, then validates the result as an ExpandedList.
 // It is the single expansion entry point for the manager boundary.
 func (l List) Expand(e IExchange) (ExpandedList, error) {
-	expanded, err := l.ExpandTemplates(e)
+	expanded, err := l.ExpandTemplatesIfNeeded(e)
 	if err != nil {
 		return ExpandedList{}, err
 	}
-	return NewExpandedList(expanded)
+	x, err := NewExpandedList(expanded)
+	if err != nil {
+		return ExpandedList{}, err
+	}
+	// NewExpandedList finds a repeated subscription by its pointer, so copy the list only after that check
+	return ExpandedList{list: x.list.cloneWithKeys()}, nil
 }
 
 // NewExpandedList validates an already-expanded list and wraps it for the manager boundary.
@@ -53,8 +58,7 @@ func (l List) Expand(e IExchange) (ExpandedList, error) {
 // which call ExpandTemplates themselves) can adopt the boundary without expanding twice.
 //
 // The invariant is: no nil entries, every entry has a populated QualifiedChannel, and no entry
-// instance appears more than once. An already-expanded list is safe to pass here because
-// ExpandTemplates leaves qualified entries untouched.
+// instance appears more than once.
 func NewExpandedList(l List) (ExpandedList, error) {
 	seen := make(map[*Subscription]struct{}, len(l))
 	for _, s := range l {
@@ -109,7 +113,3 @@ func (x ExpandedList) Filter(fn func(*Subscription) bool) ExpandedList {
 	}
 	return ExpandedList{list: slices.Clip(n)}
 }
-
-// TODO(#2446): add a key-preserving Clone once cloneWithKeys lands. Subscription.Clone clears the
-// key, which would break reconciliation, so the manager deliberately relies on passing the same
-// instances through the boundary rather than cloning them.

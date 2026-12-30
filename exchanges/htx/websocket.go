@@ -183,7 +183,7 @@ func (e *Exchange) GetSubscriptionTemplate(_ *subscription.Subscription) (*templ
 // Subscribe sends a websocket message to receive data from the channel
 func (e *Exchange) Subscribe(subs subscription.List) error {
 	ctx := context.TODO()
-	subs, errs := subs.ExpandTemplatesIfNeeded(e)
+	subs, errs := e.expandDirectSubscriptions(subs)
 	return common.AppendError(errs, e.ParallelChanOp(ctx, subs, func(ctx context.Context, l subscription.List) error {
 		conn, err := e.getWebsocketConnection(l[0])
 		if err != nil {
@@ -196,7 +196,7 @@ func (e *Exchange) Subscribe(subs subscription.List) error {
 // Unsubscribe sends a websocket message to stop receiving data from the channel
 func (e *Exchange) Unsubscribe(subs subscription.List) error {
 	ctx := context.TODO()
-	subs, errs := subs.ExpandTemplatesIfNeeded(e)
+	subs, errs := e.expandDirectSubscriptions(subs)
 	return common.AppendError(errs, e.ParallelChanOp(ctx, subs, func(ctx context.Context, l subscription.List) error {
 		conn, err := e.getWebsocketConnection(l[0])
 		if err != nil {
@@ -204,6 +204,18 @@ func (e *Exchange) Unsubscribe(subs subscription.List) error {
 		}
 		return e.manageSubs(ctx, conn, wsUnsubOp, l)
 	}, 1))
+}
+
+// expandDirectSubscriptions expands the subscriptions passed to Subscribe or Unsubscribe
+// It refuses a list with the trade connection's own entry, which they would take for HTX's private topic of the same name
+func (e *Exchange) expandDirectSubscriptions(subs subscription.List) (subscription.List, error) {
+	subs, err := subs.ExpandTemplatesIfNeeded(e)
+	for _, s := range subs {
+		if s.Channel == wsTradeConnectionChannel {
+			return nil, fmt.Errorf("%w: %s", subscription.ErrUseConstChannelName, s.Channel)
+		}
+	}
+	return subs, err
 }
 
 func (e *Exchange) manageSubs(ctx context.Context, conn websocket.Connection, op string, subs subscription.List) error {
