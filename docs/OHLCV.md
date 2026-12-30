@@ -64,9 +64,9 @@ A helper tool [cmd/dbseed](../cmd/dbseed/README.md) has been created for assisti
 
 ## Import hourly candles into the backtester
 
-The [CSV reader](../backtester/data/kline/csv/csv.go) expects `timestamp,volume,open,high,low,close` without a header. Use the candle start in Unix seconds. Putting volume last can silently shift all five numeric fields.
+The [CSV reader](../backtester/data/kline/csv/csv.go) expects `timestamp,volume,open,high,low,close` without a header. Use the candle start in Unix seconds and volume in the base currency (BTC for BTC/USDT). Putting volume last can silently shift all five numeric fields.
 
-For example, save a [SoSoValue](https://sosovalue.com/developer) [v3 listing candles](https://sosovalue.com/developer/docs/reference/v3-listing-candles) response for `BTC-USDT-PERP.BINANCE` with `interval=60m&price_type=trade` as `candles.json`. Check warnings and confirm that one page covers your time range. To try the conversion offline, save this synthetic excerpt instead.
+Save the synthetic spot candles below as `candles.json`. For real data, check that the export covers your time range and adapt the script to its field names, timestamp format, volume units and way of marking unfinished candles.
 
 ```json
 {
@@ -121,7 +121,13 @@ The example produces these rows in `candles.csv`.
 1735693200,3.25,102,104,101,103
 ```
 
-In the strategy's [data settings](../backtester/config/README.md#datasettings), set `data-type` to `candle`, `csv-data.full-path` to the file's absolute path and `interval` to `3600000000000` (one hour in nanoseconds). Match the exchange, pair and asset to the file. This example uses Binance BTC/USDT perpetual futures (`usdtmarginedfutures`).
+Start with [dca-csv-candles.strat](../backtester/config/strategyexamples/dca-csv-candles.strat), which reads Binance BTC/USDT `spot` candles. In its [data settings](../backtester/config/README.md#datasettings), set `csv-data.full-path` to the absolute path of `candles.csv` and `interval` to `3600000000000` (one hour in nanoseconds). For other files, match the exchange, pair and asset to the data. The backtester does not support perpetual futures yet.
+
+Run the strategy from the `backtester` directory.
+
+```console
+go run . -singlerunstrategypath config/strategyexamples/dca-csv-candles.strat
+```
 
 ## Exchange status
 
