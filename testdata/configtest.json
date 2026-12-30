@@ -1,6 +1,6 @@
 {
  "name": "Skynet",
- "version": 24,
+ "version": 25,
  "dataDirectory": "",
  "encryptConfig": -1,
  "globalHTTPTimeout": 15000000000,
@@ -292,6 +292,10 @@
     "name": "CryptoID",
     "enabled": false,
     "apiKey": "Key"
+   },
+   {
+    "name": "NanoNode",
+    "enabled": true
    }
   ],
   "verbose": false

@@ -1,12 +1,14 @@
 package portfolio
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"maps"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -20,6 +22,10 @@ import (
 const (
 	cryptoIDAPIURL = "https://chainz.cryptoid.info"
 	xrpScanAPIURL  = "https://api.xrpscan.com/api/v1/account/"
+	nanoNodeAPIURL = "https://rainstorm.city/api"
+
+	// nanoRawExponent is the number of raw units in one XNO as a power of ten
+	nanoRawExponent = 30
 
 	ethplorerAPIURL      = "https://api.ethplorer.io"
 	ethplorerAddressInfo = "getAddressInfo"
@@ -39,6 +45,9 @@ var (
 	errProviderAPIKeyNotSet    = errors.New("provider API key not set")
 	errPortfolioItemNotFound   = errors.New("portfolio item not found")
 	errNoPortfolioItemsToWatch = errors.New("no portfolio items to watch")
+	errNanoNodeResponse        = errors.New("nano node returned an error")
+	errNanoBalanceMissing      = errors.New("nano node returned no balance")
+	errNanoBalanceInvalid      = errors.New("nano node returned an invalid balance")
 )
 
 // GetEthereumAddressBalance fetches Ethereum address balance for a given address
@@ -114,6 +123,57 @@ func (b *Base) GetRippleAddressBalance(ctx context.Context, address string) (flo
 	}
 
 	return result.XRPBalance, nil
+}
+
+// GetNanoAddressBalance returns the confirmed balance in XNO of a Nano address, read from a public Nano node. An account
+// the node has never seen has not been opened yet and holds nothing
+func (b *Base) GetNanoAddressBalance(ctx context.Context, address string) (float64, error) {
+	if err := common.IsValidCryptoAddress(address, "xno"); err != nil {
+		return 0, err
+	}
+
+	request, err := json.Marshal(map[string]string{"action": "account_balance", "account": address})
+	if err != nil {
+		return 0, err
+	}
+
+	contents, err := common.SendHTTPRequest(ctx, http.MethodPost, nanoNodeAPIURL, map[string]string{"Content-Type": "application/json"}, bytes.NewReader(request), b.Verbose)
+	if err != nil {
+		return 0, err
+	}
+
+	return nanoBalance(contents)
+}
+
+// nanoBalance reads the confirmed balance in XNO from a Nano node's account_balance reply
+func nanoBalance(contents []byte) (float64, error) {
+	var result NanoAccountBalance
+	if err := json.Unmarshal(contents, &result); err != nil {
+		return 0, err
+	}
+
+	switch {
+	case result.Error == "Account not found":
+		return 0, nil
+	case result.Error != "":
+		return 0, fmt.Errorf("%w: %s", errNanoNodeResponse, result.Error)
+	case result.Balance == "":
+		return 0, errNanoBalanceMissing
+	}
+
+	return rawToXNO(result.Balance)
+}
+
+// rawToXNO converts an amount in raw, an integer string of up to 39 digits, to XNO by placing the decimal point
+// nanoRawExponent digits from the right, so no precision is lost before the one rounding to float64
+func rawToXNO(raw string) (float64, error) {
+	if raw == "" || strings.Trim(raw, "0123456789") != "" {
+		return 0, fmt.Errorf("%w: %q", errNanoBalanceInvalid, raw)
+	}
+	if len(raw) <= nanoRawExponent {
+		raw = strings.Repeat("0", nanoRawExponent-len(raw)+1) + raw
+	}
+	return strconv.ParseFloat(raw[:len(raw)-nanoRawExponent]+"."+raw[len(raw)-nanoRawExponent:], 64)
 }
 
 // GetAddressBalance accesses the portfolio base and returns the balance by passed
@@ -288,6 +348,9 @@ func (b *Base) UpdatePortfolio(ctx context.Context, addresses []string, coinType
 	case currency.XRP:
 		providerName = "XRPScan"
 		getBalance = b.GetRippleAddressBalance
+	case currency.XNO, currency.NANO:
+		providerName = "NanoNode"
+		getBalance = b.GetNanoAddressBalance
 	case currency.BTC, currency.LTC:
 		providerName = "CryptoID"
 		getBalance = func(ctx context.Context, address string) (float64, error) {

@@ -157,6 +157,13 @@ type XRPScanAccount struct {
 	Advisory       any         `json:"advisory"`
 }
 
+// NanoAccountBalance is a Nano node's reply to account_balance, amounts in raw (10^-30 XNO)
+type NanoAccountBalance struct {
+	Balance    string `json:"balance"`
+	Receivable string `json:"receivable"`
+	Error      string `json:"error"`
+}
+
 // AccountInfo is a XRPScan subtype for account associations
 type AccountInfo struct {
 	Name        string `json:"name"`
