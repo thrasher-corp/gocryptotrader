@@ -211,11 +211,7 @@ func TestAccountLoginOpen(t *testing.T) {
 	assert.False(t, l.open(), "open should be false without a connection")
 	require.NoError(t, l.start(conn, &accounts.Credentials{Key: "a"}), "start must not error")
 	assert.False(t, l.open(), "open should be false until Bitfinex accepts the login")
-	// A flush asks while the connection's reader records Bitfinex's reply
-	var wg sync.WaitGroup
-	wg.Go(func() { l.open() })
 	l.finish(conn, true)
-	wg.Wait()
 	assert.True(t, l.open(), "open should be true once Bitfinex accepts the login")
 	conn.connected = false
 	assert.False(t, l.open(), "open should be false once the connection closes")
@@ -262,11 +258,7 @@ func TestAccountLoginConnection(t *testing.T) {
 	require.NoError(t, l.start(second, creds), "start must not error")
 	_, err = l.connection(creds)
 	assert.ErrorIs(t, err, errWebsocketNotAuthenticated, "connection should refuse the next connection until Bitfinex accepts its login")
-	// Orders ask while the connection's reader records Bitfinex's reply
-	var wg sync.WaitGroup
-	wg.Go(func() { _, _ = l.connection(creds) })
 	l.finish(second, true)
-	wg.Wait()
 	conn, err := l.connection(creds)
 	require.NoError(t, err, "connection must not error once the next connection is logged in")
 	assert.Same(t, second, conn, "connection should return the next connection once it is logged in")
@@ -1245,6 +1237,7 @@ func TestWebsocketStoreWalletSnapshot(t *testing.T) {
 			{Type: "other", Currency: currency.BTC, Balance: 1},
 			{Type: WalletTypeExchange, Currency: currency.ETH, Balance: 2, AvailableBalance: &available},
 		}
+		uncalculated := append(slices.Clone(wallets), WalletResponse{Type: WalletTypeFunding, Currency: currency.USD, Balance: 820})
 		assertUnread := func(t *testing.T, err error) {
 			t.Helper()
 			assert.ErrorIs(t, err, errUnknownWalletType, "wsStoreWalletSnapshot should report a wallet of an unknown type")
@@ -1262,6 +1255,15 @@ func TestWebsocketStoreWalletSnapshot(t *testing.T) {
 			assertWalletBalances(t, ex, exp)
 			assert.Empty(t, conn.messages(), "wsStoreWalletSnapshot should ask for no calculation of a wallet it cannot read")
 		})
+		t.Run("beside one Bitfinex has yet to calculate", func(t *testing.T) {
+			t.Parallel()
+			ex, conn := newAccountTestExchange(t)
+			assertUnread(t, ex.wsStoreWalletSnapshot(t.Context(), conn, uncalculated))
+			exp := map[asset.Item]map[currency.Code][3]float64{asset.Spot: {currency.ETH: {2, 1.25, 0.75}}, asset.MarginFunding: {currency.USD: {820, 0, 820}}}
+			assert.Equal(t, exp, relayedWalletBalances(t, ex), "wsStoreWalletSnapshot should relay the wallets it can read, and only them")
+			assertWalletBalances(t, ex, exp)
+			assert.Equal(t, []string{`[0,"calc",null,[["wallet_funding_USD"]]]`}, conn.messages(), "wsStoreWalletSnapshot should ask Bitfinex to calculate a wallet it can read, and only it")
+		})
 		t.Run("beside one it cannot relay", func(t *testing.T) {
 			t.Parallel()
 			ex, conn := newAccountTestExchange(t)
@@ -1269,6 +1271,16 @@ func TestWebsocketStoreWalletSnapshot(t *testing.T) {
 			err := ex.wsStoreWalletSnapshot(t.Context(), conn, wallets)
 			assertUnread(t, err)
 			assert.ErrorIs(t, err, errFull, "wsStoreWalletSnapshot should report the balances it cannot relay")
+		})
+		t.Run("beside one it can neither relay nor ask about", func(t *testing.T) {
+			t.Parallel()
+			ex, conn := newAccountTestExchange(t)
+			errFull, errUnsent := fillRelay(t, ex), errors.New("message not sent")
+			unsendable := &unsendableConnection{scriptedConnection: &scriptedConnection{Connection: conn}, errs: []error{errUnsent}}
+			err := ex.wsStoreWalletSnapshot(t.Context(), unsendable, uncalculated)
+			assertUnread(t, err)
+			assert.ErrorIs(t, err, errFull, "wsStoreWalletSnapshot should report the balances it cannot relay")
+			assert.ErrorIs(t, err, errUnsent, "wsStoreWalletSnapshot should report a calculation it cannot ask Bitfinex for")
 		})
 		t.Run("beside one it cannot store", func(t *testing.T) {
 			t.Parallel()
@@ -1278,6 +1290,24 @@ func TestWebsocketStoreWalletSnapshot(t *testing.T) {
 			assertUnread(t, err)
 			assert.ErrorIs(t, err, errCredentialLookup, "wsStoreWalletSnapshot should report the balances it cannot store")
 		})
+		t.Run("beside one it cannot store that Bitfinex has yet to calculate", func(t *testing.T) {
+			t.Parallel()
+			ex, conn := newAccountTestExchange(t)
+			ex.Accounts.Exchange = failedCredentialLookup{Exchange: ex}
+			err := ex.wsStoreWalletSnapshot(t.Context(), conn, uncalculated)
+			assertUnread(t, err)
+			assert.ErrorIs(t, err, errCredentialLookup, "wsStoreWalletSnapshot should report the balances it cannot store")
+			assert.Equal(t, []string{`[0,"calc",null,[["wallet_funding_USD"]]]`}, conn.messages(), "wsStoreWalletSnapshot should still ask Bitfinex to calculate a wallet it can read")
+		})
+	})
+
+	t.Run("balances it cannot store that Bitfinex has yet to calculate", func(t *testing.T) {
+		t.Parallel()
+		ex, conn := newAccountTestExchange(t)
+		ex.Accounts.Exchange = failedCredentialLookup{Exchange: ex}
+		err := ex.wsStoreWalletSnapshot(t.Context(), conn, []WalletResponse{{Type: WalletTypeExchange, Currency: currency.BTC, Balance: 1}, {Type: WalletTypeFunding, Currency: currency.USD, Balance: 820}})
+		assert.ErrorIs(t, err, errCredentialLookup, "wsStoreWalletSnapshot should report the balances it cannot store")
+		assert.Equal(t, []string{`[0,"calc",null,[["wallet_exchange_BTC"],["wallet_funding_USD"]]]`}, conn.messages(), "wsStoreWalletSnapshot should still ask Bitfinex to calculate the available balances")
 	})
 
 	t.Run("a later snapshot replacing the wallets", func(t *testing.T) {
@@ -1353,12 +1383,15 @@ func TestWebsocketStoreWalletSnapshot(t *testing.T) {
 		require.NoError(t, err, "CreateTestConnection must not error")
 		dropped := &stateConnection{Connection: disconnected, connected: true}
 		logTestConnectionIn(t, ex, dropped, creds)
+		relayedPayloads(ex)
 		assert.Error(t, ex.wsHandleData(t.Context(), dropped, []byte(everyWallet)), "a wallet snapshot should report a calc request it cannot send")
+		held[asset.Spot][currency.ETH] = [3]float64{5, 0, 5}
+		assertWalletBalances(t, ex, held)
+		assert.Equal(t, held, relayedWalletBalances(t, ex), "a wallet snapshot should relay its balances though it cannot send a calc request")
 		logTestConnectionIn(t, ex, conn, creds)
 		errFull := fillRelay(t, ex)
 		assert.ErrorIs(t, handle(everyWallet), errFull, "a wallet snapshot should report balances it cannot relay")
 		assert.Equal(t, []string{`[0,"calc",null,[["wallet_exchange_ETH"]]]`}, conn.messages(), "a wallet snapshot should ask for available balances though it cannot relay its balances")
-		held[asset.Spot][currency.ETH] = [3]float64{5, 0, 5}
 		assertWalletBalances(t, ex, held)
 		relayedPayloads(ex)
 		stored := ex.Accounts.Exchange
@@ -1431,6 +1464,14 @@ func TestWebsocketStoreWallets(t *testing.T) {
 		err := ex.wsStoreWallets(t.Context(), conn, []WalletResponse{bitcoin, {Type: WalletTypeFunding, Currency: currency.USD, Balance: 820}})
 		assert.ErrorIs(t, err, errFull, "wsStoreWallets should report the balances it cannot relay")
 		assert.Equal(t, []string{`[0,"calc",null,[["wallet_funding_USD"]]]`}, conn.messages(), "wsStoreWallets should still ask Bitfinex to calculate the available balance it has yet to")
+	})
+	t.Run("a balance it cannot store that Bitfinex has yet to calculate", func(t *testing.T) {
+		t.Parallel()
+		ex, conn := newAccountTestExchange(t)
+		ex.Accounts.Exchange = failedCredentialLookup{Exchange: ex}
+		err := ex.wsStoreWallets(t.Context(), conn, []WalletResponse{{Type: WalletTypeFunding, Currency: currency.USD, Balance: 820}})
+		assert.ErrorIs(t, err, errCredentialLookup, "wsStoreWallets should report the balance it cannot store")
+		assert.Equal(t, []string{`[0,"calc",null,[["wallet_funding_USD"]]]`}, conn.messages(), "wsStoreWallets should still ask Bitfinex to calculate the available balance")
 	})
 	t.Run("a wallet of an unknown type beside one it cannot relay", func(t *testing.T) {
 		t.Parallel()

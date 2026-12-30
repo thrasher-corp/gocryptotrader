@@ -118,8 +118,8 @@ func FirstArrayElement(data []byte) ([]byte, jsonparser.ValueType, error) {
 	return value, dataType, nil
 }
 
-// EachArrayElement calls fn with each element of a JSON array as sent, stopping at the first error fn returns or the
-// first malformed element
+// EachArrayElement calls fn with each element of a JSON array as sent, stopping at the first error fn returns or where
+// the array itself is malformed. An element's own text, such as the number 01, is fn's to check
 func EachArrayElement(data []byte, fn func(n int, raw []byte, dataType jsonparser.ValueType) error) error {
 	i := skipSpace(data, 0)
 	if i == len(data) || data[i] != '[' {

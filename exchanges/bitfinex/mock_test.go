@@ -166,9 +166,9 @@ func withRefusedResubscriptions(fixtureKey string, n int) websocketVenueOption {
 	return func(v *websocketVenue) { v.refusedResubscriptions[fixtureKey] = n }
 }
 
-// withUnknownIDs makes the mock refuse an update or cancellation of a single order or offer with one of the IDs as one
-// it does not know, with an error notification carrying the ID first, where Bitfinex's own client reads a refused
-// request's; a cancellation of several orders succeeds naming none whatever their IDs
+// withUnknownIDs makes the mock refuse an order's update, or a single order's or funding offer's cancellation, with one
+// of the IDs as one it does not know, with an error notification carrying the ID first, where Bitfinex's own client
+// reads a refused request's; a cancellation of several orders succeeds naming none whatever their IDs
 func withUnknownIDs(ids ...uint64) websocketVenueOption {
 	return func(v *websocketVenue) {
 		for _, id := range ids {
@@ -226,7 +226,7 @@ type websocketVenue struct {
 	auths map[*gws.Conn]int
 	// loggedIn holds the connections with an accepted authentication, whose next ones are refused
 	loggedIn map[*gws.Conn]bool
-	// unknownIDs holds the IDs of the orders and offers whose single updates and cancellations are refused
+	// unknownIDs holds the IDs of the orders and offers the mock refuses as ones it does not know
 	unknownIDs map[uint64]bool
 	// conns are the connections the mock serves, and handlers its goroutines serving them, which outlive the test
 	// server, as it does not track the connections it upgrades

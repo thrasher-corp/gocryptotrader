@@ -115,17 +115,11 @@ func TestRequestFiatWithdrawal(t *testing.T) {
 		assert.NoError(t, err, "Writing the response should not error")
 	}))
 	newWithdrawal := func() *withdraw.Request {
-		return &withdraw.Request{
-			Exchange: ex.Name, Currency: currency.USD, Amount: 1000, Type: withdraw.Fiat,
-			Fiat: withdraw.FiatRequest{
-				Bank: banking.Account{
-					Enabled: true, AccountName: "Satoshi Nakamoto", AccountNumber: "12345", BankName: "Federal Reserve Bank", BankAddress: "33 Liberty Street",
-					BankPostalCity: "New York", BankCountry: "United States", SWIFTCode: "FRNYUS33", SupportedCurrencies: "USD", SupportedExchanges: ex.Name,
-				},
-				IsExpressWire:            true,
-				RequiresIntermediaryBank: true, IntermediaryBankName: "Intermediary Bank", IntermediaryBankAccountNumber: 123456789,
-			},
-		}
+		w := testWireWithdrawal()
+		w.Exchange, w.Fiat.Bank.SupportedExchanges, w.Description = ex.Name, ex.Name, ""
+		w.Fiat.IsExpressWire, w.Fiat.RequiresIntermediaryBank = true, true
+		w.Fiat.IntermediaryBankName, w.Fiat.IntermediaryBankAccountNumber = "Intermediary Bank", 123456789
+		return w
 	}
 	w := newWithdrawal()
 	_, err = ex.RequestFiatWithdrawal(t.Context(), &FiatWithdrawalRequest{Wallet: WalletTypeExchange, Withdrawal: w})
@@ -144,18 +138,26 @@ func TestRequestFiatWithdrawal(t *testing.T) {
 		})
 	}
 
-	for name, express := range map[string]bool{"an express wire without an intermediary bank": true, "a wire of its bank's details and a description alone": false} {
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name, iban string
+		express    bool
+	}{
+		{name: "an express wire without an intermediary bank", express: true},
+		{name: "an express wire without an intermediary bank but with an IBAN for one", iban: "DE89370400440532013000", express: true},
+		{name: "a wire of its bank's details and a description alone"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			direct := newWithdrawal()
-			direct.Fiat.RequiresIntermediaryBank = false
-			if !express {
+			direct.Fiat.RequiresIntermediaryBank, direct.Fiat.IntermediaryIBAN = false, tc.iban
+			if !tc.express {
 				direct.Description, direct.Fiat = "test", withdraw.FiatRequest{Bank: direct.Fiat.Bank}
 			}
+			payload = nil // Otherwise a call that sends nothing would pass on the last case's payload
 			_, err := ex.RequestFiatWithdrawal(t.Context(), &FiatWithdrawalRequest{Wallet: WalletTypeExchange, Withdrawal: direct})
 			require.NoError(t, err, "RequestFiatWithdrawal must not error")
 			_, exp := newTestWire(false)
 			exp["nonce"] = payload["nonce"]
-			if express {
+			if tc.express {
 				exp["expressWire"] = 1.0
 				delete(exp, "detail_payment")
 			}
@@ -201,7 +203,7 @@ func TestRequestFiatWithdrawal(t *testing.T) {
 		t.Run("all wire details of "+tc.c.String()+" to account "+tc.account, func(t *testing.T) {
 			w, exp := newTestWire(true)
 			w.Currency, w.Amount, w.Fiat.IntermediaryIBAN = tc.c, 1000.5, tc.iban
-			payload = nil // Otherwise a call that sends nothing would pass on the last case's payload
+			payload = nil
 			_, err := ex.RequestFiatWithdrawal(t.Context(), &FiatWithdrawalRequest{Wallet: WalletTypeExchange, Withdrawal: w})
 			require.NoError(t, err, "RequestFiatWithdrawal must not error")
 			exp["nonce"], exp["amount"], exp["intermediary_bank_account"] = payload["nonce"], "1000.5", tc.account
@@ -247,6 +249,7 @@ func TestIntermediaryBankAccount(t *testing.T) {
 		exp  string
 		err  error
 	}{
+		{name: "an IBAN", f: withdraw.FiatRequest{IntermediaryIBAN: "DE89370400440532013000"}, exp: "DE89370400440532013000"},
 		{name: "an IBAN and an account number", f: withdraw.FiatRequest{IntermediaryIBAN: "DE89370400440532013000", IntermediaryBankAccountNumber: 123456789}, exp: "DE89370400440532013000"},
 		{name: "an account number", f: withdraw.FiatRequest{IntermediaryBankAccountNumber: 123456789}, exp: "123456789"},
 		{name: "2 to the 53 less 1", f: withdraw.FiatRequest{IntermediaryBankAccountNumber: 1<<53 - 1}, exp: "9007199254740991"},

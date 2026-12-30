@@ -44,7 +44,6 @@ import (
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 	"github.com/thrasher-corp/gocryptotrader/internal/testing/logtest"
 	testsubs "github.com/thrasher-corp/gocryptotrader/internal/testing/subscriptions"
-	"github.com/thrasher-corp/gocryptotrader/portfolio/banking"
 	"github.com/thrasher-corp/gocryptotrader/portfolio/withdraw"
 	"github.com/thrasher-corp/gocryptotrader/types"
 	"github.com/thrasher-corp/gocryptotrader/types/decimal"
@@ -1609,23 +1608,31 @@ func TestGetRecentTrades(t *testing.T) {
 }
 
 func TestGetHistoricTrades(t *testing.T) { //nolint:tparallel // Other tests sharing the CPU could push this one past its time limits, so only its cases run in parallel
+	histories := []struct {
+		name, path string
+		pair       currency.Pair
+		asset      asset.Item
+		// batch is how many trades share a time on a full page that ends at the start, step how far apart those times are,
+		// and offset where in its second the window starts
+		batch        int
+		step, offset time.Duration
+	}{
+		{name: "pair", path: "/v2/trades/tBTCUSD/hist", pair: currency.NewBTCUSD(), asset: asset.Spot, batch: 2, step: time.Millisecond, offset: 437 * time.Millisecond},
+		{name: "funding currency", path: "/v2/trades/fUSD/hist", pair: testFundingUSD, asset: asset.MarginFunding, batch: 100, step: time.Second},
+	}
+	tradeRow := func(a asset.Item, id string, at int64, amount, price float64) string {
+		r := `[` + id + `,` + strconv.FormatInt(at, 10) + `,` + strconv.FormatFloat(amount, 'f', -1, 64) + `,` + strconv.FormatFloat(price, 'f', -1, 64)
+		if a == asset.MarginFunding {
+			r += `,2`
+		}
+		return r + `]`
+	}
 	t.Run("a full page whose oldest trades are at the start", func(t *testing.T) {
 		t.Parallel()
 		// Pair trades come two to a millisecond from a start partway through a second, and funding trades in batches on
 		// whole seconds, as Bitfinex's do
 		second := time.Now().Add(-4 * time.Hour).Truncate(time.Second)
-		for _, tc := range []struct {
-			name, path string
-			pair       currency.Pair
-			asset      asset.Item
-			// batch is how many trades share a time, step how far apart those times are, and offset where in its second the
-			// window starts
-			batch        int
-			step, offset time.Duration
-		}{
-			{name: "pair", path: "/v2/trades/tBTCUSD/hist", pair: currency.NewBTCUSD(), asset: asset.Spot, batch: 2, step: time.Millisecond, offset: 437 * time.Millisecond},
-			{name: "funding currency", path: "/v2/trades/fUSD/hist", pair: testFundingUSD, asset: asset.MarginFunding, batch: 100, step: time.Second},
-		} {
+		for _, tc := range histories {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
 				start := second.Add(tc.offset)
@@ -1643,11 +1650,7 @@ func TestGetHistoricTrades(t *testing.T) { //nolint:tparallel // Other tests sha
 				}
 				price := func(i int) float64 { return 70000 + float64(i)/100 }
 				row := func(i int) string {
-					r := `[` + strconv.Itoa(len(times)-i) + `,` + strconv.FormatInt(times[i], 10) + `,` + strconv.FormatFloat(amount(i), 'f', -1, 64) + `,` + strconv.FormatFloat(price(i), 'f', -1, 64)
-					if tc.asset == asset.MarginFunding {
-						r += `,2`
-					}
-					return r + `]`
+					return tradeRow(tc.asset, strconv.Itoa(len(times)-i), times[i], amount(i), price(i))
 				}
 				var windows [][2]int64
 				ex := newHistoryWindowExchange(t, tc.path, times, row, &windows)
@@ -1727,22 +1730,11 @@ func TestGetHistoricTrades(t *testing.T) { //nolint:tparallel // Other tests sha
 		start := time.Now().Add(-4 * time.Hour).Truncate(time.Second).Add(437 * time.Millisecond)
 		end := start.Add(3 * time.Hour)
 		times := []int64{end.UnixMilli(), end.UnixMilli(), end.UnixMilli() - 1, start.UnixMilli() + 1}
-		for _, tc := range []struct {
-			name, path string
-			pair       currency.Pair
-			asset      asset.Item
-		}{
-			{name: "pair", path: "/v2/trades/tBTCUSD/hist", pair: currency.NewBTCUSD(), asset: asset.Spot},
-			{name: "funding currency", path: "/v2/trades/fUSD/hist", pair: testFundingUSD, asset: asset.MarginFunding},
-		} {
+		for _, tc := range histories {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
 				row := func(i int) string {
-					r := `[` + strconv.Itoa(len(times)-i) + `,` + strconv.FormatInt(times[i], 10) + `,0.01,` + strconv.FormatFloat(70000+float64(i)/100, 'f', -1, 64)
-					if tc.asset == asset.MarginFunding {
-						r += `,2`
-					}
-					return r + `]`
+					return tradeRow(tc.asset, strconv.Itoa(len(times)-i), times[i], 0.01, 70000+float64(i)/100)
 				}
 				var windows [][2]int64
 				ex := newHistoryWindowExchange(t, tc.path, times, row, &windows)
@@ -1831,24 +1823,13 @@ func TestGetHistoricTrades(t *testing.T) { //nolint:tparallel // Other tests sha
 				}
 				return amount, 70000 + float64(i)/100
 			}
-			for _, tc := range []struct {
-				name, path string
-				pair       currency.Pair
-				asset      asset.Item
-			}{
-				{name: "pair", path: "/v2/trades/tBTCUSD/hist", pair: currency.NewBTCUSD(), asset: asset.Spot},
-				{name: "funding currency", path: "/v2/trades/fUSD/hist", pair: testFundingUSD, asset: asset.MarginFunding},
-			} {
+			for _, tc := range histories {
 				t.Run(tc.name, func(t *testing.T) {
 					t.Parallel()
 					funding := tc.asset == asset.MarginFunding
 					row := func(i int) string {
 						amount, price := values(i, funding)
-						r := `[` + tradeID(i) + `,` + strconv.FormatInt(times[i], 10) + `,` + strconv.FormatFloat(amount, 'f', -1, 64) + `,` + strconv.FormatFloat(price, 'f', -1, 64)
-						if funding {
-							r += `,2`
-						}
-						return r + `]`
+						return tradeRow(tc.asset, tradeID(i), times[i], amount, price)
 					}
 					var windows [][2]int64
 					ex := newHistoryWindowExchange(t, tc.path, times, row, &windows)
@@ -1891,22 +1872,11 @@ func TestGetHistoricTrades(t *testing.T) { //nolint:tparallel // Other tests sha
 		for i := range times {
 			times[i] = start.Add(time.Hour - time.Duration(2*i)*time.Millisecond).UnixMilli()
 		}
-		for _, tc := range []struct {
-			name, path string
-			pair       currency.Pair
-			asset      asset.Item
-		}{
-			{name: "pair", path: "/v2/trades/tBTCUSD/hist", pair: currency.NewBTCUSD(), asset: asset.Spot},
-			{name: "funding currency", path: "/v2/trades/fUSD/hist", pair: testFundingUSD, asset: asset.MarginFunding},
-		} {
+		for _, tc := range histories {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
 				row := func(i int) string {
-					r := `[` + strconv.Itoa(len(times)-i) + `,` + strconv.FormatInt(times[i], 10) + `,` + strconv.FormatFloat(0.01+float64(i)/1e6, 'f', -1, 64) + `,` + strconv.FormatFloat(70000+float64(i)/100, 'f', -1, 64)
-					if tc.asset == asset.MarginFunding {
-						r += `,2`
-					}
-					return r + `]`
+					return tradeRow(tc.asset, strconv.Itoa(len(times)-i), times[i], 0.01+float64(i)/1e6, 70000+float64(i)/100)
 				}
 				var windows [][2]int64
 				ex := newHistoryWindowExchange(t, tc.path, times, row, &windows)
@@ -3406,18 +3376,19 @@ func TestSubmitOrder(t *testing.T) { //nolint:tparallel // Other tests sharing t
 			assert.Empty(t, venue.inputs(wsOrderNew), "SubmitOrder should place no order on the account the websocket is logged in as")
 		})
 	}
-	t.Run("its account looked up once with the websocket connected", func(t *testing.T) {
-		t.Parallel()
-		if !mockTests {
-			t.Skip("the websocket would reach Bitfinex")
-		}
-		ex := newTestExchange(t)
-		venue := connectLoggedInTestExchange(t, ex)
-		ctx := &changingContext{Context: t.Context(), change: func() { asAnotherAccount(t, ex, true) }}
-		_, err := ex.SubmitOrder(ctx, &order.Submit{Exchange: ex.Name, AssetType: asset.Spot, Pair: currency.NewBTCUSD(), Type: order.Limit, Side: order.Buy, Amount: 1, Price: 100})
-		require.NoError(t, err, "SubmitOrder must not error")
-		assert.Len(t, venue.inputs(wsOrderNew), 1, "SubmitOrder should place the order for the account it looks up first")
-	})
+	for name, contextOf := range loggedInAccountContexts {
+		t.Run(name+" with the websocket connected", func(t *testing.T) {
+			t.Parallel()
+			if !mockTests {
+				t.Skip("the websocket would reach Bitfinex")
+			}
+			ex := newTestExchange(t)
+			venue := connectLoggedInTestExchange(t, ex)
+			_, err := ex.SubmitOrder(contextOf(t, ex), &order.Submit{Exchange: ex.Name, AssetType: asset.Spot, Pair: currency.NewBTCUSD(), Type: order.Limit, Side: order.Buy, Amount: 1, Price: 100})
+			require.NoError(t, err, "SubmitOrder must not error")
+			assert.Len(t, venue.inputs(wsOrderNew), 1, "SubmitOrder should place the order through the websocket, which is logged in as the call's account")
+		})
+	}
 	t.Run("an order the websocket places with a reply it cannot read", func(t *testing.T) {
 		t.Parallel()
 		if !mockTests {
@@ -4643,17 +4614,18 @@ func TestCancelOrder(t *testing.T) { //nolint:tparallel // Other tests sharing t
 			assert.Empty(t, venue.inputs(wsOrderCancel), "CancelOrder should send the cancellation over REST, as the websocket is logged in as another account")
 		})
 	}
-	t.Run("its account looked up once with the websocket connected", func(t *testing.T) {
-		t.Parallel()
-		if !mockTests {
-			t.Skip("the websocket would reach Bitfinex")
-		}
-		ex := newTestExchange(t)
-		venue := connectLoggedInTestExchange(t, ex)
-		ctx := &changingContext{Context: t.Context(), change: func() { asAnotherAccount(t, ex, true) }}
-		require.NoError(t, ex.CancelOrder(ctx, &order.Cancel{OrderID: "1185815100", AssetType: asset.Spot, Pair: currency.NewBTCUSD()}), "CancelOrder must not error")
-		assert.Len(t, venue.inputs(wsOrderCancel), 1, "CancelOrder should cancel the order for the account it looks up first")
-	})
+	for name, contextOf := range loggedInAccountContexts {
+		t.Run(name+" with the websocket connected", func(t *testing.T) {
+			t.Parallel()
+			if !mockTests {
+				t.Skip("the websocket would reach Bitfinex")
+			}
+			ex := newTestExchange(t)
+			venue := connectLoggedInTestExchange(t, ex)
+			require.NoError(t, ex.CancelOrder(contextOf(t, ex), &order.Cancel{OrderID: "1185815100", AssetType: asset.Spot, Pair: currency.NewBTCUSD()}), "CancelOrder must not error")
+			assert.Len(t, venue.inputs(wsOrderCancel), 1, "CancelOrder should cancel the order through the websocket, which is logged in as the call's account")
+		})
+	}
 	t.Run("a flush under way with the websocket connected", func(t *testing.T) {
 		t.Parallel()
 		if !mockTests {
@@ -4712,6 +4684,21 @@ func (c *changingContext) Value(k any) any {
 		c.change()
 	}
 	return c.Context.Value(k)
+}
+
+// loggedInAccountContexts give the context of a call for the account a connected exchange logged in as, while another
+// is configured: by the call's second look at its account, or before the call, which has the account in its context
+var loggedInAccountContexts = map[string]func(*testing.T, *Exchange) context.Context{
+	"its account looked up once": func(t *testing.T, ex *Exchange) context.Context {
+		t.Helper()
+		return &changingContext{Context: t.Context(), change: func() { asAnotherAccount(t, ex, true) }}
+	},
+	"its account in the context and another configured": func(t *testing.T, ex *Exchange) context.Context {
+		t.Helper()
+		ctx := accounts.DeployCredentialsToContext(t.Context(), ex.GetDefaultCredentials())
+		asAnotherAccount(t, ex, true)
+		return ctx
+	},
 }
 
 func TestCanUseWebsocket(t *testing.T) { //nolint:tparallel // Other tests sharing the CPU could push this one past its time limits, so only its cases run in parallel
@@ -5706,7 +5693,7 @@ func newPathResponseServerExchange(t *testing.T, bodies map[string]string) *Exch
 // gives the record at an index, and windows records each window asked for, its start and end in milliseconds
 func newHistoryWindowExchange(t *testing.T, path string, times []int64, row func(i int) string, windows *[][2]int64) *Exchange {
 	t.Helper()
-	return newHistoryWindowsExchange(t, map[string]historyFixture{path: {times: times, row: row, windows: windows}})
+	return newTestServerExchange(t, historyHandler(t, map[string]historyFixture{path: {times: times, row: row, windows: windows}}))
 }
 
 // historyFixture is the history a path serves: a record for each time given, newest first, row giving the record at an
@@ -5717,11 +5704,11 @@ type historyFixture struct {
 	windows *[][2]int64
 }
 
-// newHistoryWindowsExchange returns an exchange serving each path's history as newHistoryWindowExchange serves one
-func newHistoryWindowsExchange(t *testing.T, histories map[string]historyFixture) *Exchange {
+// historyHandler returns a handler serving each path's history as newHistoryWindowExchange serves one
+func historyHandler(t *testing.T, histories map[string]historyFixture) http.HandlerFunc {
 	t.Helper()
 	var mu sync.Mutex
-	return newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return func(w http.ResponseWriter, r *http.Request) {
 		h, ok := histories[r.URL.Path]
 		if !assert.Truef(t, ok, "the request should read a history, not %s", r.URL.Path) {
 			http.Error(w, "unexpected path", http.StatusNotFound)
@@ -5777,7 +5764,7 @@ func newHistoryWindowsExchange(t *testing.T, histories map[string]historyFixture
 		b.WriteByte(']')
 		_, err := w.Write([]byte(b.String()))
 		assert.NoError(t, err, "Writing the response should not error")
-	}))
+	}
 }
 
 // newOrderInfoTestExchange returns an exchange whose open orders and order history are those given, which it looks up
@@ -6932,10 +6919,10 @@ func TestGetOrderHistory(t *testing.T) { //nolint:tparallel // Other tests shari
 				t.Run(tc.name, func(t *testing.T) {
 					t.Parallel()
 					var ethWindows, btcWindows [][2]int64
-					ex := newHistoryWindowsExchange(t, map[string]historyFixture{
+					ex := newTestServerExchange(t, historyHandler(t, map[string]historyFixture{
 						"/v2/auth/r/orders/tETHUSD/hist": {times: tc.ethTimes, row: row, windows: &ethWindows},
 						"/v2/auth/r/orders/tBTCUSD/hist": {times: btcTimes, row: btcRow, windows: &btcWindows},
-					})
+					}))
 					// The pairs carry a delimiter, which Bitfinex's symbols do not, in an order a sort would change
 					req := &order.MultiOrderRequest{
 						AssetType: asset.Spot, Pairs: currency.Pairs{currency.NewPairWithDelimiter("ETH", "USD", "/"), currency.NewPairWithDelimiter("BTC", "USD", "/")},
@@ -7173,6 +7160,23 @@ func TestTransferMethod(t *testing.T) { //nolint:tparallel // serial subtests sh
 	})
 }
 
+// newWithdrawalTestExchange returns an exchange that reads methods as Bitfinex's method map, and whose withdrawals are
+// answered with record and their bodies added to sent
+func newWithdrawalTestExchange(t *testing.T, methods, record string, sent *[]string) *Exchange {
+	t.Helper()
+	return newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		response := methods
+		if r.URL.Path == "/v2/auth/w/withdraw" {
+			body, err := io.ReadAll(r.Body)
+			assert.NoError(t, err, "Reading the withdrawal's body should not error")
+			*sent = append(*sent, string(body))
+			response = `[1568742390999,"acc_wd-req",null,null,` + record + `,null,"SUCCESS","Your withdrawal request has been successfully submitted."]`
+		}
+		_, err := w.Write([]byte(response))
+		assert.NoError(t, err, "Writing the response should not error")
+	}))
+}
+
 func TestWithdrawCryptocurrencyFunds(t *testing.T) { //nolint:tparallel // the folded scenarios run together before the test's own call
 	t.Parallel()
 	// The scenarios run together, as they could when they were tests of their own, and before this test's own call
@@ -7212,17 +7216,7 @@ func TestWithdrawCryptocurrencyFunds(t *testing.T) { //nolint:tparallel // the f
 				t.Run(tc.name, func(t *testing.T) {
 					t.Parallel()
 					var sent []string
-					ex := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-						response := `[[["LNX",["LNX"]]]]`
-						if r.URL.Path == "/v2/auth/w/withdraw" {
-							body, err := io.ReadAll(r.Body)
-							assert.NoError(t, err, "Reading the withdrawal's body should not error")
-							sent = append(sent, string(body))
-							response = `[1568742390999,"acc_wd-req",null,null,[13080092,null,"lnx",null,"exchange",0.001,null,null,0],null,"SUCCESS","Your withdrawal request has been successfully submitted."]`
-						}
-						_, err := w.Write([]byte(response))
-						assert.NoError(t, err, "Writing the response should not error")
-					}))
+					ex := newWithdrawalTestExchange(t, `[[["LNX",["LNX"]]]]`, `[13080092,null,"lnx",null,"exchange",0.001,null,null,0]`, &sent)
 					req := &withdraw.Request{Exchange: ex.Name, Currency: currency.NewCode("LNX"), Amount: tc.amount, Type: withdraw.Crypto, Crypto: withdraw.CryptoRequest{Address: tc.invoice, Chain: tc.chain, FeeAmount: tc.fee}}
 					resp, err := ex.WithdrawCryptocurrencyFunds(t.Context(), req)
 					require.ErrorIsf(t, err, tc.err, "WithdrawCryptocurrencyFunds must return the expected error for a Lightning invoice %s", tc.name)
@@ -7250,18 +7244,8 @@ func TestWithdrawCryptocurrencyFunds(t *testing.T) { //nolint:tparallel // the f
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
-				var sent []byte
-				ex := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					response := `[[["ETHEREUM",["ETH"]]]]`
-					if r.URL.Path == "/v2/auth/w/withdraw" {
-						body, err := io.ReadAll(r.Body)
-						assert.NoError(t, err, "Reading the withdrawal's body should not error")
-						sent = body
-						response = `[1568742390999,"acc_wd-req",null,null,[13080092,null,"ethereum",null,"exchange",0.01,null,null,0.00135],null,"SUCCESS","Your withdrawal request has been successfully submitted."]`
-					}
-					_, err := w.Write([]byte(response))
-					assert.NoError(t, err, "Writing the response should not error")
-				}))
+				var sent []string
+				ex := newWithdrawalTestExchange(t, `[[["ETHEREUM",["ETH"]]]]`, `[13080092,null,"ethereum",null,"exchange",0.01,null,null,0.00135]`, &sent)
 				w := &withdraw.Request{
 					Exchange: ex.Name, Currency: currency.ETH, Amount: 0.01, Description: "test", Type: withdraw.Crypto,
 					Crypto: withdraw.CryptoRequest{Address: "0x6C20eBD2222CE0F80971A5D2C4Da29e70a0B9b23"},
@@ -7269,24 +7253,15 @@ func TestWithdrawCryptocurrencyFunds(t *testing.T) { //nolint:tparallel // the f
 				}
 				_, err := ex.WithdrawCryptocurrencyFunds(t.Context(), w)
 				require.NoError(t, err, "WithdrawCryptocurrencyFunds must not error")
-				assert.JSONEq(t, `{"wallet":"exchange","method":"ethereum","amount":"0.01","address":"0x6C20eBD2222CE0F80971A5D2C4Da29e70a0B9b23","note":"test","travel_rule_tos":true,`+tc.sent+`}`, string(sent), "a withdrawal should send its beneficiary's names and provider, or name the account itself")
+				require.Len(t, sent, 1, "WithdrawCryptocurrencyFunds must send one withdrawal")
+				assert.JSONEq(t, `{"wallet":"exchange","method":"ethereum","amount":"0.01","address":"0x6C20eBD2222CE0F80971A5D2C4Da29e70a0B9b23","note":"test","travel_rule_tos":true,`+tc.sent+`}`, sent[0], "a withdrawal should send its beneficiary's names and provider, or name the account itself")
 			})
 		}
 
 		t.Run("named chain", func(t *testing.T) {
 			t.Parallel()
 			var sent []string
-			ex := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				response := `[[["TETHERUSE",["UST"]],["TETHERUSX",["UST"]]]]`
-				if r.URL.Path == "/v2/auth/w/withdraw" {
-					body, err := io.ReadAll(r.Body)
-					assert.NoError(t, err, "Reading the withdrawal's body should not error")
-					sent = append(sent, string(body))
-					response = `[1568742390999,"acc_wd-req",null,null,[13080092,null,"tetherusx",null,"exchange",1,null,null,0.00135],null,"SUCCESS","Your withdrawal request has been successfully submitted."]`
-				}
-				_, err := w.Write([]byte(response))
-				assert.NoError(t, err, "Writing the response should not error")
-			}))
+			ex := newWithdrawalTestExchange(t, `[[["TETHERUSE",["UST"]],["TETHERUSX",["UST"]]]]`, `[13080092,null,"tetherusx",null,"exchange",1,null,null,0.00135]`, &sent)
 			req := &withdraw.Request{Exchange: ex.Name, Currency: currency.USDT, Amount: 1, Type: withdraw.Crypto, Crypto: withdraw.CryptoRequest{Address: "TQ1", Chain: "TetherUSX"}}
 			resp, err := ex.WithdrawCryptocurrencyFunds(t.Context(), req)
 			require.NoError(t, err, "WithdrawCryptocurrencyFunds must not error for a chain the currency has")
@@ -7297,16 +7272,17 @@ func TestWithdrawCryptocurrencyFunds(t *testing.T) { //nolint:tparallel // the f
 			// check that a call leaves req's as it was
 			for _, tc := range []struct {
 				name, wallet, tag string
-				amount            float64
+				fee, amount       float64
 				body              string
 			}{
 				{name: "wallet and address tag", wallet: WalletTypeMargin, tag: "12345", body: `{"wallet":"margin","method":"tetherusx","amount":"1","address":"TQ1","payment_id":"12345"}`},
 				{name: "wallet", wallet: WalletTypeMargin, body: `{"wallet":"margin","method":"tetherusx","amount":"1","address":"TQ1"}`},
 				{name: "address tag", tag: "12345", body: `{"wallet":"exchange","method":"tetherusx","amount":"1","address":"TQ1","payment_id":"12345"}`},
+				{name: "a fee, which Bitfinex sets", fee: 0.5, body: `{"wallet":"exchange","method":"tetherusx","amount":"1","address":"TQ1"}`},
 				{name: "every digit of an amount", amount: 1234567.1234567892, body: `{"wallet":"exchange","method":"tetherusx","amount":"1234567.1234567892","address":"TQ1"}`},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
-					sent, req.WalletID, req.Crypto.AddressTag, req.Amount = nil, tc.wallet, tc.tag, cmp.Or(tc.amount, req.Amount)
+					sent, req.WalletID, req.Crypto.AddressTag, req.Crypto.FeeAmount, req.Amount = nil, tc.wallet, tc.tag, tc.fee, cmp.Or(tc.amount, req.Amount)
 					_, err := ex.WithdrawCryptocurrencyFunds(t.Context(), req)
 					require.NoError(t, err, "WithdrawCryptocurrencyFunds must not error")
 					require.Len(t, sent, 1, "WithdrawCryptocurrencyFunds must send one withdrawal")
@@ -7453,7 +7429,7 @@ func TestLightningInvoiceAmount(t *testing.T) {
 // exchange wallet
 func testWire(t *testing.T, wrapper string, withdrawWire func(*Exchange, context.Context, *withdraw.Request) (*withdraw.ExchangeResponse, error)) {
 	t.Helper()
-	for wallet, sent := range map[string]string{"": "exchange", WalletTypeMargin: "trading"} {
+	for wallet, sent := range map[string]string{"": "exchange", WalletTypeMargin: "trading", WalletTypeFunding: "deposit"} {
 		for _, tc := range []struct {
 			name   string
 			full   bool
@@ -7563,13 +7539,7 @@ func TestWithdrawFiatFundsFailures(t *testing.T) {
 	require.ErrorIs(t, err, withdraw.ErrRequestCannotBeNil, "WithdrawFiatFunds must reject a nil request")
 	_, err = e.RequestFiatWithdrawal(t.Context(), &FiatWithdrawalRequest{Wallet: WalletTypeExchange})
 	require.ErrorIs(t, err, common.ErrNilPointer, "RequestFiatWithdrawal must reject a request without its withdrawal")
-	req := &withdraw.Request{
-		Exchange: e.Name, Currency: currency.USD, Amount: 1000, Description: "test", Type: withdraw.Fiat,
-		Fiat: withdraw.FiatRequest{Bank: banking.Account{
-			Enabled: true, AccountName: "Satoshi Nakamoto", AccountNumber: "12345", BankName: "Federal Reserve Bank", BankAddress: "33 Liberty Street",
-			BankPostalCity: "New York", BankCountry: "United States", SWIFTCode: "FRNYUS33", SupportedCurrencies: "USD", SupportedExchanges: e.Name,
-		}},
-	}
+	req := testWireWithdrawal()
 	var apiErr *APIError
 	_, err = newResponseServerExchange(t, `["error",10100,"apikey: invalid"]`).WithdrawFiatFunds(t.Context(), req)
 	assert.ErrorAs(t, err, &apiErr, "WithdrawFiatFunds should return the error Bitfinex reports")
@@ -7586,11 +7556,11 @@ func TestWithdrawFiatFundsFailures(t *testing.T) {
 }
 
 const (
-	// withdrawalFees is Bitfinex's fee map, trimmed to ADA, ALG and Tether's tokens. Bitfinex prices the tokens by chain,
-	// each under its method less the TETHER prefix
-	withdrawalFees = `[[["ADA",[0,0.3]],["ALG",[0,0]],["CNHTE",[0,35.817]],["CNHTX",[0,0]],["EUE",[0,0.001]],["MXNTE",[0,7.0351]],["USE",[0,2.1479]],["USX",[0,0]],["XAUTE",[0,0.00046028]]]]`
-	// withdrawalMethods is Bitfinex's method map, trimmed to wires and Tether's tokens
-	withdrawalMethods = `[[["WIRE",["USD","GBP","HKD","EUR","SGD","TWD","CHF"]],["TETHERUSE",["UST"]],["TETHEREUE",["EUT"]],["TETHERUSX",["UST"]],["TETHERCNHTE",["CNHT"]],["TETHERXAUTE",["XAUT"]],["TETHERMXNTE",["MXNT"]],["TETHERCNHTX",["CNHT"]]]]`
+	// withdrawalFees is Bitfinex's fee map of October 2026, trimmed to ADA, ALG, BTC and Tether's tokens. Bitfinex prices
+	// the tokens by chain, each under its method less the TETHER prefix
+	withdrawalFees = `[[["ADA",[0,0.3]],["ALG",[0,0]],["BTC",[0,0.00006]],["CNHTE",[0,35.817]],["CNHTX",[0,0]],["EUE",[0,0.001]],["MXNTE",[0,7.0351]],["USE",[0,2.1479]],["USX",[0,0]],["XAUTE",[0,0.00046028]]]]`
+	// withdrawalMethods is Bitfinex's method map of that month, trimmed to BTC, wires and Tether's tokens
+	withdrawalMethods = `[[["BITCOIN",["BTC"]],["WIRE",["USD","GBP","HKD","EUR","SGD","TWD","CHF"]],["TETHERUSE",["UST"]],["TETHEREUE",["EUT"]],["TETHERUSX",["UST"]],["TETHERCNHTE",["CNHT"]],["TETHERXAUTE",["XAUT"]],["TETHERMXNTE",["MXNT"]],["TETHERCNHTX",["CNHT"]]]]`
 )
 
 // withdrawalFeeCases are the fees withdrawalFees and withdrawalMethods give, or why they give none
@@ -7602,6 +7572,7 @@ var withdrawalFeeCases = []struct {
 	{c: currency.ADA, exp: 0.3},
 	// Bitfinex charges nothing to withdraw some currencies
 	{c: currency.NewCode("ALG")},
+	{c: currency.BTC, exp: 0.00006},
 	{c: currency.NewCode("EUT"), exp: 0.001},
 	{c: currency.XAUT, exp: 0.00046028},
 	{c: currency.NewCode("xaut"), exp: 0.00046028},
@@ -7669,6 +7640,19 @@ func TestGetFeeByType(t *testing.T) {
 		charged, err := offline.GetFeeByType(t.Context(), &exchange.FeeBuilder{FeeType: exchange.InternationalBankDepositFee, FiatCurrency: currency.USD, Amount: 10000})
 		require.NoError(t, err, "GetFeeByType must not error for a wire without credentials")
 		assert.Equal(t, 60.0, charged, "a wire should cost the same without credentials")
+	})
+	t.Run("a trade of the account in the context, with none configured", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+		ex := newTestExchange(t)
+		ex.SkipAuthCheck = false
+		ex.SetCredentials(nil)
+		ctx := accounts.DeployCredentialsToContext(t.Context(), e.GetDefaultCredentials())
+		charged, err := ex.GetFeeByType(ctx, &exchange.FeeBuilder{FeeType: exchange.CryptocurrencyTradeFee, Pair: currency.NewBTCUSD(), PurchasePrice: 1000, Amount: 1})
+		require.NoError(t, err, "GetFeeByType must not error for the account in the context")
+		if mockTests {
+			assert.Equal(t, 2.0, charged, "a trade should be charged the rate of the account in the context")
+		}
 	})
 
 	fee, err = e.GetFeeByType(t.Context(), &exchange.FeeBuilder{FeeType: exchange.CryptocurrencyWithdrawalFee, Pair: currency.NewPair(currency.ADA, currency.USD)})
@@ -7903,23 +7887,20 @@ func TestGetHistoricCandles(t *testing.T) {
 		var paths []string
 		ex := newWeeklyCandlesExchange(t, &paths)
 		start := time.Date(2026, 8, 31, 0, 0, 0, 0, time.UTC)
-		item, err := ex.GetHistoricCandles(t.Context(), currency.NewBTCUSD(), asset.Spot, kline.TwoWeek, start, start.AddDate(0, 0, 42))
-		require.NoError(t, err, "GetHistoricCandles must not error")
-		assert.Equal(t, []string{"/v2/candles/trade:1W:tBTCUSD/hist"}, paths, "GetHistoricCandles should read weekly candles")
-		assert.Equal(t, kline.TwoWeek, item.Interval, "GetHistoricCandles should return two-week candles")
-		exp := twoWeekCandlesFromWeekly(start)
-		require.Len(t, item.Candles, len(exp), "GetHistoricCandles must return each two weeks' candle")
-		for i := range exp {
-			assert.Truef(t, exp[i].Time.Equal(item.Candles[i].Time), "GetHistoricCandles candle %d should open at %s, not %s", i, exp[i].Time, item.Candles[i].Time)
-			assert.InDeltaf(t, exp[i].Volume, item.Candles[i].Volume, 1e-8, "GetHistoricCandles candle %d should total its weeks' volume", i)
-			exp[i].Time, exp[i].Volume = item.Candles[i].Time, item.Candles[i].Volume
-			assert.Equalf(t, exp[i], item.Candles[i], "GetHistoricCandles candle %d should open with its first week, close with its second, and span both", i)
+		// A request returns at most its limit of weekly candles, two to a two-week candle, so six make the three asked for
+		for _, limit := range []uint64{ex.Features.Enabled.Kline.GlobalResultLimit, 6} {
+			t.Run("up to "+strconv.FormatUint(limit, 10)+" candles a request", func(t *testing.T) {
+				paths, ex.Features.Enabled.Kline.GlobalResultLimit = nil, limit
+				item, err := ex.GetHistoricCandles(t.Context(), currency.NewBTCUSD(), asset.Spot, kline.TwoWeek, start, start.AddDate(0, 0, 42))
+				require.NoError(t, err, "GetHistoricCandles must not error")
+				assert.Equal(t, []string{"/v2/candles/trade:1W:tBTCUSD/hist?end=1791763200000&limit=" + strconv.FormatUint(limit, 10) + "&sort=1&start=1788134400000"}, paths, "GetHistoricCandles should read weekly candles, as many as a request returns")
+				checkTwoWeekCandles(t, "GetHistoricCandles", item, start)
+			})
 		}
 
-		// A request returns at most its limit of weekly candles, two to a two-week candle
 		ex.Features.Enabled.Kline.GlobalResultLimit = 5
 		paths = nil
-		_, err = ex.GetHistoricCandles(t.Context(), currency.NewBTCUSD(), asset.Spot, kline.TwoWeek, start, start.AddDate(0, 0, 42))
+		_, err := ex.GetHistoricCandles(t.Context(), currency.NewBTCUSD(), asset.Spot, kline.TwoWeek, start, start.AddDate(0, 0, 42))
 		assert.ErrorIs(t, err, kline.ErrRequestExceedsExchangeLimits, "GetHistoricCandles should refuse two-week candles needing more weekly ones than a request returns")
 		assert.Empty(t, paths, "GetHistoricCandles should send no request it cannot fill")
 
@@ -7933,34 +7914,7 @@ func TestGetHistoricCandles(t *testing.T) {
 
 	t.Run("current two weeks", func(t *testing.T) {
 		t.Parallel()
-		start, firstWeek, bothWeeks := currentTwoWeeksReplies()
-		for _, tc := range []struct {
-			name  string
-			reply string
-			err   error
-		}{
-			{name: "first week has a candle", reply: firstWeek, err: kline.ErrInsufficientCandleData},
-			{name: "both weeks have a candle", reply: bothWeeks},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				t.Parallel()
-				ex := newResponseServerExchange(t, tc.reply)
-				require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Spot, currency.Pairs{currency.NewBTCUSD()}, true), "StorePairs must not error")
-				item, err := ex.GetHistoricCandles(t.Context(), currency.NewBTCUSD(), asset.Spot, kline.TwoWeek, start, start.Add(kline.TwoWeek.Duration()))
-				skipIfTwoWeeksEnded(t, start)
-				if tc.err != nil {
-					assert.ErrorIs(t, err, tc.err, "GetHistoricCandles should error with too few weeks for a two-week candle")
-					assert.Nil(t, item, "GetHistoricCandles should return no candles")
-					return
-				}
-				require.NoError(t, err, "GetHistoricCandles must not error")
-				require.Len(t, item.Candles, 1, "GetHistoricCandles must return the current two weeks' candle")
-				exp := kline.Candle{Time: start, Open: 100, High: 104, Low: 98, Close: 103, Volume: 8, ValidationIssues: kline.PartialCandle}
-				assert.Truef(t, exp.Time.Equal(item.Candles[0].Time), "GetHistoricCandles candle should open at %s, not %s", exp.Time, item.Candles[0].Time)
-				exp.Time = item.Candles[0].Time
-				assert.Equal(t, exp, item.Candles[0], "GetHistoricCandles should return the two weeks' candle, marked partial")
-			})
-		}
+		testCurrentTwoWeeks(t, "GetHistoricCandles", (*Exchange).GetHistoricCandles)
 	})
 
 	t.Run("minute candles from years ago", func(t *testing.T) {
@@ -8042,26 +7996,79 @@ func TestHistoryRequestsEndNoLaterThanNow(t *testing.T) {
 	}
 }
 
-// newWeeklyCandlesExchange returns an exchange trading BTCUSD spot whose REST requests all receive Bitfinex's weekly
-// candles for the six weeks from 31 August 2026, and the next, as its end is inclusive, recording each request's path
+// newWeeklyCandlesExchange returns an exchange trading BTCUSD spot that serves Bitfinex's weekly candles for the six
+// weeks from 31 August 2026, and the next, as a window's end is inclusive, the way newHistoryWindowExchange serves its
+// history, recording each request's path and query
 func newWeeklyCandlesExchange(t *testing.T, paths *[]string) *Exchange {
 	t.Helper()
+	rows := []string{
+		`[1791763200000,83777,82159,84378,79821,2889.43614902]`, `[1791158400000,86504,83800,86969,80347,4323.98135151]`,
+		`[1790553600000,84451,86501,87197,82491,6971.19971307]`, `[1789948800000,81184,84464,87392,80846,7312.9739249]`,
+		`[1789344000000,76881,81184,81922,74985,7700.72194816]`, `[1788739200000,80450,76833,80542,76043,9418.91123549]`,
+		`[1788134400000,77683,80430,82320,76321,5293.42158328]`,
+	}
+	serve := historyHandler(t, map[string]historyFixture{"/v2/candles/trade:1W:tBTCUSD/hist": {
+		times:   []int64{1791763200000, 1791158400000, 1790553600000, 1789948800000, 1789344000000, 1788739200000, 1788134400000},
+		row:     func(i int) string { return rows[i] },
+		windows: new([][2]int64),
+	}})
 	ex := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		*paths = append(*paths, r.URL.Path)
-		_, err := w.Write([]byte(`[[1788134400000,77683,80430,82320,76321,5293.42158328],[1788739200000,80450,76833,80542,76043,9418.91123549],[1789344000000,76881,81184,81922,74985,7700.72194816],[1789948800000,81184,84464,87392,80846,7312.9739249],[1790553600000,84451,86501,87197,82491,6971.19971307],[1791158400000,86504,83800,86969,80347,4323.98135151],[1791763200000,83777,82159,84378,79821,2889.43614902]]`))
-		assert.NoError(t, err, "Writing the response should not error")
+		*paths = append(*paths, r.URL.RequestURI())
+		serve(w, r)
 	}))
 	require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Spot, currency.Pairs{currency.NewBTCUSD()}, true), "StorePairs must not error")
 	return ex
 }
 
-// twoWeekCandlesFromWeekly returns the two-week candles newWeeklyCandlesExchange's weekly candles make from start, 31
-// August 2026
-func twoWeekCandlesFromWeekly(start time.Time) []kline.Candle {
-	return []kline.Candle{
+// checkTwoWeekCandles checks that item holds the two-week candles newWeeklyCandlesExchange's weekly candles make from
+// start, 31 August 2026. Volumes may differ by the rounding of their sum
+func checkTwoWeekCandles(t *testing.T, method string, item *kline.Item, start time.Time) {
+	t.Helper()
+	assert.Equalf(t, kline.TwoWeek, item.Interval, "%s should return two-week candles", method)
+	exp := []kline.Candle{
 		{Time: start, Open: 77683, Close: 76833, High: 82320, Low: 76043, Volume: 14712.33281877},
 		{Time: start.AddDate(0, 0, 14), Open: 76881, Close: 84464, High: 87392, Low: 74985, Volume: 15013.69587306},
 		{Time: start.AddDate(0, 0, 28), Open: 84451, Close: 83800, High: 87197, Low: 80347, Volume: 11295.18106458},
+	}
+	require.Lenf(t, item.Candles, len(exp), "%s must return each two weeks' candle", method)
+	for i := range exp {
+		assert.Truef(t, exp[i].Time.Equal(item.Candles[i].Time), "%s candle %d should open at %s, not %s", method, i, exp[i].Time, item.Candles[i].Time)
+		assert.InDeltaf(t, exp[i].Volume, item.Candles[i].Volume, 1e-8, "%s candle %d should total its weeks' volume", method, i)
+		exp[i].Time, exp[i].Volume = item.Candles[i].Time, item.Candles[i].Volume
+		assert.Equalf(t, exp[i], item.Candles[i], "%s candle %d should open with its first week, close with its second, and span both", method, i)
+	}
+}
+
+// testCurrentTwoWeeks checks that two weeks yet to end have a candle, marked partial, only once each week has one
+func testCurrentTwoWeeks(t *testing.T, method string, getCandles func(*Exchange, context.Context, currency.Pair, asset.Item, kline.Interval, time.Time, time.Time) (*kline.Item, error)) {
+	t.Helper()
+	start, firstWeek, bothWeeks := currentTwoWeeksReplies()
+	for _, tc := range []struct {
+		name  string
+		reply string
+		err   error
+	}{
+		{name: "first week has a candle", reply: firstWeek, err: kline.ErrInsufficientCandleData},
+		{name: "both weeks have a candle", reply: bothWeeks},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newResponseServerExchange(t, tc.reply)
+			require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Spot, currency.Pairs{currency.NewBTCUSD()}, true), "StorePairs must not error")
+			item, err := getCandles(ex, t.Context(), currency.NewBTCUSD(), asset.Spot, kline.TwoWeek, start, start.Add(kline.TwoWeek.Duration()))
+			skipIfTwoWeeksEnded(t, start)
+			if tc.err != nil {
+				assert.ErrorIsf(t, err, tc.err, "%s should error with too few weeks for a two-week candle", method)
+				assert.Nilf(t, item, "%s should return no candles", method)
+				return
+			}
+			require.NoErrorf(t, err, "%s must not error", method)
+			require.Lenf(t, item.Candles, 1, "%s must return the current two weeks' candle", method)
+			exp := kline.Candle{Time: start, Open: 100, High: 104, Low: 98, Close: 103, Volume: 8, ValidationIssues: kline.PartialCandle}
+			assert.Truef(t, exp.Time.Equal(item.Candles[0].Time), "%s candle should open at %s, not %s", method, exp.Time, item.Candles[0].Time)
+			exp.Time = item.Candles[0].Time
+			assert.Equalf(t, exp, item.Candles[0], "%s should return the two weeks' candle, marked partial", method)
+		})
 	}
 }
 
@@ -8092,66 +8099,34 @@ func TestGetHistoricCandlesExtended(t *testing.T) {
 		var paths []string
 		ex := newWeeklyCandlesExchange(t, &paths)
 		start := time.Date(2026, 8, 31, 0, 0, 0, 0, time.UTC)
-		item, err := ex.GetHistoricCandlesExtended(t.Context(), currency.NewBTCUSD(), asset.Spot, kline.TwoWeek, start, start.AddDate(0, 0, 42))
-		require.NoError(t, err, "GetHistoricCandlesExtended must not error")
-		assert.Equal(t, []string{"/v2/candles/trade:1W:tBTCUSD/hist"}, paths, "GetHistoricCandlesExtended should read weekly candles")
-		assert.Equal(t, kline.TwoWeek, item.Interval, "GetHistoricCandlesExtended should return two-week candles")
-		exp := twoWeekCandlesFromWeekly(start)
-		require.Len(t, item.Candles, len(exp), "GetHistoricCandlesExtended must return each two weeks' candle")
-		for i := range exp {
-			assert.Truef(t, exp[i].Time.Equal(item.Candles[i].Time), "GetHistoricCandlesExtended candle %d should open at %s, not %s", i, exp[i].Time, item.Candles[i].Time)
-			assert.InDeltaf(t, exp[i].Volume, item.Candles[i].Volume, 1e-8, "GetHistoricCandlesExtended candle %d should total its weeks' volume", i)
-			exp[i].Time, exp[i].Volume = item.Candles[i].Time, item.Candles[i].Volume
-			assert.Equalf(t, exp[i], item.Candles[i], "GetHistoricCandlesExtended candle %d should open with its first week, close with its second, and span both", i)
+		check := func(name string, requests ...string) {
+			t.Run(name, func(t *testing.T) {
+				paths = nil
+				item, err := ex.GetHistoricCandlesExtended(t.Context(), currency.NewBTCUSD(), asset.Spot, kline.TwoWeek, start, start.AddDate(0, 0, 42))
+				require.NoError(t, err, "GetHistoricCandlesExtended must not error")
+				assert.Equal(t, requests, paths, "GetHistoricCandlesExtended should read weekly candles, as many as a request returns")
+				checkTwoWeekCandles(t, "GetHistoricCandlesExtended", item, start)
+			})
 		}
+		check("in one request", "/v2/candles/trade:1W:tBTCUSD/hist?end=1791763200000&limit=10000&sort=1&start=1788134400000")
 
 		// A request returns at most its limit of weekly candles, two to a two-week candle, so they are paged
+		pages := []string{
+			"/v2/candles/trade:1W:tBTCUSD/hist?end=1791158400000&limit=5&sort=1&start=1788134400000",
+			"/v2/candles/trade:1W:tBTCUSD/hist?end=1791763200000&limit=5&sort=1&start=1791158400000",
+		}
 		ex.Features.Enabled.Kline.GlobalResultLimit = 5
-		paths = nil
-		item, err = ex.GetHistoricCandlesExtended(t.Context(), currency.NewBTCUSD(), asset.Spot, kline.TwoWeek, start, start.AddDate(0, 0, 42))
-		require.NoError(t, err, "GetHistoricCandlesExtended must page the weekly candles")
-		assert.Len(t, paths, 2, "GetHistoricCandlesExtended should read the weekly candles over two requests")
-		assert.Len(t, item.Candles, 3, "GetHistoricCandlesExtended should return each two weeks' candle")
+		check("over two requests", pages...)
 
 		// The weekly candles' own limit applies, should it differ from the two-week candles'
 		ex.Features.Enabled.Kline.GlobalResultLimit = 10000
 		ex.Features.Enabled.Kline.Intervals = kline.DeployExchangeIntervals(kline.IntervalCapacity{Interval: kline.OneWeek, Capacity: 5}, kline.IntervalCapacity{Interval: kline.TwoWeek})
-		paths = nil
-		_, err = ex.GetHistoricCandlesExtended(t.Context(), currency.NewBTCUSD(), asset.Spot, kline.TwoWeek, start, start.AddDate(0, 0, 42))
-		require.NoError(t, err, "GetHistoricCandlesExtended must page the weekly candles")
-		assert.Len(t, paths, 2, "GetHistoricCandlesExtended should page the weekly candles by their limit")
+		check("over two requests by the weekly candles' own limit", pages...)
 	})
 
 	t.Run("current two weeks", func(t *testing.T) {
 		t.Parallel()
-		start, firstWeek, bothWeeks := currentTwoWeeksReplies()
-		for _, tc := range []struct {
-			name  string
-			reply string
-			err   error
-		}{
-			{name: "first week has a candle", reply: firstWeek, err: kline.ErrInsufficientCandleData},
-			{name: "both weeks have a candle", reply: bothWeeks},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				t.Parallel()
-				ex := newResponseServerExchange(t, tc.reply)
-				require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Spot, currency.Pairs{currency.NewBTCUSD()}, true), "StorePairs must not error")
-				item, err := ex.GetHistoricCandlesExtended(t.Context(), currency.NewBTCUSD(), asset.Spot, kline.TwoWeek, start, start.Add(kline.TwoWeek.Duration()))
-				skipIfTwoWeeksEnded(t, start)
-				if tc.err != nil {
-					assert.ErrorIs(t, err, tc.err, "GetHistoricCandlesExtended should error with too few weeks for a two-week candle")
-					assert.Nil(t, item, "GetHistoricCandlesExtended should return no candles")
-					return
-				}
-				require.NoError(t, err, "GetHistoricCandlesExtended must not error")
-				require.Len(t, item.Candles, 1, "GetHistoricCandlesExtended must return the current two weeks' candle")
-				exp := kline.Candle{Time: start, Open: 100, High: 104, Low: 98, Close: 103, Volume: 8, ValidationIssues: kline.PartialCandle}
-				assert.Truef(t, exp.Time.Equal(item.Candles[0].Time), "GetHistoricCandlesExtended candle should open at %s, not %s", exp.Time, item.Candles[0].Time)
-				exp.Time = item.Candles[0].Time
-				assert.Equal(t, exp, item.Candles[0], "GetHistoricCandlesExtended should return the two weeks' candle, marked partial")
-			})
-		}
+		testCurrentTwoWeeks(t, "GetHistoricCandlesExtended", (*Exchange).GetHistoricCandlesExtended)
 	})
 
 	ex := newWrapperTestExchange(t)

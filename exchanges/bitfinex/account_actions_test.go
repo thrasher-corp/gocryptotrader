@@ -694,68 +694,50 @@ func TestGetLightningNetworkPayments(t *testing.T) {
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetLightningNetworkPayments should return the request failure")
 }
 
-func TestGetLightningNetworkInvoice(t *testing.T) { //nolint:tparallel // The local cases reuse the input the account case selects
-	t.Parallel()
-	_, err := e.GetLightningNetworkInvoice(t.Context(), "")
-	require.ErrorIs(t, err, errLightningNetworkPaymentHashRequired, "GetLightningNetworkInvoice must require a payment hash")
+// testLightningLookup checks GetLightningNetworkInvoice or GetLightningNetworkPayment, which send different actions to
+// one endpoint and get the same type back. Live, it looks up a record that list returns
+func testLightningLookup(t *testing.T, method, action, name string, list func(context.Context, uint64) ([]LightningNetworkInvoiceResponse, error), lookup func(*Exchange, context.Context, string) (*LightningNetworkInvoiceResponse, error)) {
+	t.Helper()
+	_, err := lookup(e, t.Context(), "")
+	require.ErrorIsf(t, err, errLightningNetworkPaymentHashRequired, "%s must require a payment hash", method)
 
 	paymentHash := testLightningNetworkPaymentHash
 	// Serial, as the local cases after it reuse the payment hash it selects
-	t.Run("an invoice of the account's", func(t *testing.T) {
+	t.Run(name, func(t *testing.T) {
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		if !mockTests {
-			invoices, err := e.GetLightningNetworkInvoices(t.Context(), 0)
-			require.NoError(t, err, "GetLightningNetworkInvoices must not error")
-			if len(invoices) == 0 {
-				t.Skip("The account has no Lightning Network invoice to get")
+			records, err := list(t.Context(), 0)
+			require.NoError(t, err, "listing the account's records must not error")
+			if len(records) == 0 {
+				t.Skip("The account has no Lightning Network record to get")
 			}
-			paymentHash = invoices[0].PaymentHash
+			paymentHash = records[0].PaymentHash
 		}
-		result, err := e.GetLightningNetworkInvoice(t.Context(), paymentHash)
-		require.NoError(t, err, "GetLightningNetworkInvoice must not error")
+		result, err := lookup(e, t.Context(), paymentHash)
+		require.NoErrorf(t, err, "%s must not error", method)
 		if mockTests {
-			assert.Equal(t, &testLightningNetworkInvoice, result, "GetLightningNetworkInvoice should decode every field")
+			assert.Equalf(t, &testLightningNetworkInvoice, result, "%s should decode every field", method)
 		} else {
-			assert.Equal(t, paymentHash, result.PaymentHash, "GetLightningNetworkInvoice should return the invoice with the payment hash")
+			assert.Equalf(t, paymentHash, result.PaymentHash, "%s should return the record with the payment hash", method)
 		}
 	})
 
-	_, err = newResponseServerExchange(t, `null`).GetLightningNetworkInvoice(t.Context(), paymentHash)
-	assert.ErrorIs(t, err, common.ErrNoResponse, "GetLightningNetworkInvoice should error for a null response")
-	_, err = newUnavailableServerExchange(t).GetLightningNetworkInvoice(t.Context(), paymentHash)
-	assert.ErrorIs(t, err, request.ErrBadStatus, "GetLightningNetworkInvoice should return the request failure")
+	// http.json answers both lookups alike, so only the request tells which was asked for
+	ex := newRequestCheckExchange(t, http.StatusOK, `null`, `POST /v2/auth/r/ext/invoice/payments {"action":"`+action+`","query":{"txid":"`+paymentHash+`"}}`)
+	_, err = lookup(ex, t.Context(), paymentHash)
+	assert.ErrorIsf(t, err, common.ErrNoResponse, "%s should error for a null response", method)
+	_, err = lookup(newUnavailableServerExchange(t), t.Context(), paymentHash)
+	assert.ErrorIsf(t, err, request.ErrBadStatus, "%s should return the request failure", method)
+}
+
+func TestGetLightningNetworkInvoice(t *testing.T) { //nolint:tparallel // The local cases reuse the input the account case selects
+	t.Parallel()
+	testLightningLookup(t, "GetLightningNetworkInvoice", "getInvoiceById", "an invoice of the account's", e.GetLightningNetworkInvoices, (*Exchange).GetLightningNetworkInvoice)
 }
 
 func TestGetLightningNetworkPayment(t *testing.T) { //nolint:tparallel // The local cases reuse the input the account case selects
 	t.Parallel()
-	_, err := e.GetLightningNetworkPayment(t.Context(), "")
-	require.ErrorIs(t, err, errLightningNetworkPaymentHashRequired, "GetLightningNetworkPayment must require a payment hash")
-
-	paymentHash := testLightningNetworkPaymentHash
-	// Serial, as the local cases after it reuse the payment hash it selects
-	t.Run("a payment of the account's", func(t *testing.T) {
-		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
-		if !mockTests {
-			payments, err := e.GetLightningNetworkPayments(t.Context(), 0)
-			require.NoError(t, err, "GetLightningNetworkPayments must not error")
-			if len(payments) == 0 {
-				t.Skip("The account has no Lightning Network payment to get")
-			}
-			paymentHash = payments[0].PaymentHash
-		}
-		result, err := e.GetLightningNetworkPayment(t.Context(), paymentHash)
-		require.NoError(t, err, "GetLightningNetworkPayment must not error")
-		if mockTests {
-			assert.Equal(t, &testLightningNetworkInvoice, result, "GetLightningNetworkPayment should decode every field")
-		} else {
-			assert.Equal(t, paymentHash, result.PaymentHash, "GetLightningNetworkPayment should return the payment with the payment hash")
-		}
-	})
-
-	_, err = newResponseServerExchange(t, `null`).GetLightningNetworkPayment(t.Context(), paymentHash)
-	assert.ErrorIs(t, err, common.ErrNoResponse, "GetLightningNetworkPayment should error for a null response")
-	_, err = newUnavailableServerExchange(t).GetLightningNetworkPayment(t.Context(), paymentHash)
-	assert.ErrorIs(t, err, request.ErrBadStatus, "GetLightningNetworkPayment should return the request failure")
+	testLightningLookup(t, "GetLightningNetworkPayment", "getPaymentById", "a payment of the account's", e.GetLightningNetworkPayments, (*Exchange).GetLightningNetworkPayment)
 }
 
 func TestRequestWithdrawal(t *testing.T) {

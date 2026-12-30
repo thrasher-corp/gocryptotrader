@@ -208,7 +208,8 @@ func (p *PublicFundingTradeResponse) UnmarshalJSON(data []byte) error {
 type BookRequest struct {
 	// Symbol is a trading pair, such as tBTCUSD, for GetBook, or a funding currency, such as fUSD, for GetFundingBook
 	Symbol string
-	// Precision, 0 to 4 for Bitfinex's P0 to P4, aggregates prices or rates to 5 down to 1 significant figures
+	// Precision, 0 to 4 for Bitfinex's P0 to P4, aggregates prices or rates to 5 down to 1 significant figures, though
+	// funding rates at P0 can have more
 	Precision uint64
 	// Length is the levels a side, 1, 25, 100 or 250; it defaults to 25
 	Length uint64

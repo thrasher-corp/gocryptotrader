@@ -83,7 +83,7 @@ var (
 	errTransferMethodUnknown       = errors.New("no transfer method for currency")
 	errTransferMethodNeeded        = errors.New("transfer chain required, as the currency has several")
 	errInvalidClientOrderID        = errors.New("client order ID must be a positive decimal uint64 without leading zeros")
-	errHistoryPageFull             = errors.New("history has more records from one millisecond than a page holds")
+	errHistoryPageFull             = errors.New("history cannot be paged back past a full page")
 	errInvalidLeverage             = errors.New("invalid leverage")
 	errOrderLeverageUnknown        = errors.New("order leverage unknown")
 	errOrderExecutedUnknown        = errors.New("order's executed amount unknown, as its trades fall short of its fills")
@@ -714,9 +714,9 @@ func (e *Exchange) GetHistoricTrades(ctx context.Context, p currency.Pair, a ass
 
 // pageBack returns a history Bitfinex sends newest first, a page of at most limit records at a time, paging back from
 // end to start. Each page ends at its predecessor's oldest record, which both hold and which is kept once. A full page
-// of records all from the millisecond it ends at errors, as no page can reach any more from that millisecond, and so
-// does a server ignoring the end. Bitfinex refuses a window ending where it starts, so a page ending at the start begins
-// a millisecond earlier, and what it holds from before the start is left out
+// holding nothing from before its end errors, as no page can then reach further back: its records all share that
+// millisecond, or the server ignored the end. Bitfinex refuses a window ending where it starts, so a page ending at the
+// start begins a millisecond earlier, and what it holds from before the start is left out
 func pageBack[T any, K comparable](start, end time.Time, limit int, fetch func(start, end time.Time) ([]T, error), id func(*T) K, at func(*T) time.Time) ([]T, error) {
 	var resp []T
 	seen := make(common.Seen[K])
@@ -742,7 +742,7 @@ func pageBack[T any, K comparable](start, end time.Time, limit int, fetch func(s
 			return resp, nil
 		}
 		if !end.IsZero() && !oldest.Before(end) {
-			return nil, fmt.Errorf("%w: %d or more from %s", errHistoryPageFull, limit, end.UTC().Format(time.RFC3339Nano))
+			return nil, fmt.Errorf("%w: limit %d, end %s", errHistoryPageFull, limit, end.UTC().Format(time.RFC3339Nano))
 		}
 		if !start.IsZero() && oldest.Before(start) {
 			return resp, nil
@@ -1492,10 +1492,10 @@ func isOrderReadBehindTrades(o *OrderResponse, trades []AccountTradeResponse) bo
 	return !isOrderStatusCut(o.Status) && traded.GreaterThan(orderStatusExecutedAmount(o.Status))
 }
 
-// cutOrderExecutedAmount returns what an order whose status was cut short had executed when read: what its trades up to
-// the read executed, when they count every fill, as they do for an order created within their reach when not empty and
-// counting at least the fills its status lists, and otherwise the estimate from its amounts, or its trades when they
-// count more. Without the read's update time none of its trades count, as they cannot be told from fills made since
+// cutOrderExecutedAmount returns what an order whose status was cut short is taken to have executed: the total of its
+// trades up to its update time, when it was created within their reach and they are not empty or short of the fills its
+// status lists, or when they count more than the estimate from its amounts, and that estimate otherwise. Without its
+// update time no dated trade counts, as any may be a fill made since
 func cutOrderExecutedAmount(o *OrderResponse, trades []AccountTradeResponse) decimal.Decimal {
 	estimate, traded := orderExecutedAmount(o), orderTradedAmount(o, trades)
 	complete := traded.IsPositive() && traded.GreaterThanOrEqual(orderStatusExecutedAmount(o.Status)) && time.Since(o.CreatedAt.Time()) < orderTradesReach
@@ -1787,8 +1787,8 @@ func (e *Exchange) WithdrawFiatFundsToInternationalBank(ctx context.Context, w *
 	return e.WithdrawFiatFunds(ctx, w)
 }
 
-// GetFeeByType returns an estimate of a fee: trading fees from the account's summary, and withdrawal fees from
-// Bitfinex's configuration
+// GetFeeByType returns an estimate of a fee: a trade's from the account's summary, or nothing without credentials, a
+// cryptocurrency withdrawal's from Bitfinex's configuration, and a wire's from its fee schedule
 func (e *Exchange) GetFeeByType(ctx context.Context, f *exchange.FeeBuilder) (float64, error) {
 	if err := common.NilGuard(f); err != nil {
 		return 0, err
@@ -1813,7 +1813,8 @@ func (e *Exchange) GetFeeByType(ctx context.Context, f *exchange.FeeBuilder) (fl
 		// Bitfinex charges 0.1% of a wire deposit, and at least 60 dollars or euros
 		fee = max(0.001*f.Amount, wireFeeMinimum(f.FiatCurrency, 60))
 	case exchange.InternationalBankWithdrawalFee:
-		// Bitfinex charges 0.1% of a wire withdrawal, and at least 100 dollars or euros
+		// Bitfinex charges 0.1% of a standard wire withdrawal, and at least 100 dollars or euros; a fee request cannot ask
+		// for an express wire's fee
 		fee = max(0.001*f.Amount, wireFeeMinimum(f.FiatCurrency, 100))
 	case exchange.OfflineTradeFee:
 		// Bitfinex charges no trading fees

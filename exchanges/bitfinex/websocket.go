@@ -41,7 +41,7 @@ const (
 	wsConfFlags = wsFlagTimestamp | wsFlagChecksum
 	// wsFlagTimestamp appends the time Bitfinex sent an event to it
 	wsFlagTimestamp = 1 << 15
-	// wsFlagChecksum sends a checksum of each order book's top 25 levels every few seconds
+	// wsFlagChecksum sends checksums of each order book's top 25 levels
 	wsFlagChecksum = 1 << 17
 
 	// wsPublicConnection and wsAccountConnection filter the public connections, which carry the market data

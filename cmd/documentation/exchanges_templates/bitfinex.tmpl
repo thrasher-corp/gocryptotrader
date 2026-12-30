@@ -13,7 +13,7 @@
 + Every public websocket channel GoCryptoTrader subscribes, with each order book checked against the checksums Bitfinex
   sends, and every account event, decoded into typed payloads; tickers, order books, candles, trades, orders, fills
   and balances also update GoCryptoTrader's stores and feeds
-+ Websocket inputs for placing, updating and cancelling orders and funding offers, and for requesting calculations
++ Websocket inputs to place, update and cancel orders, to place and cancel funding offers, and to request calculations
 
 ### How to enable
 
@@ -21,16 +21,16 @@
 
 ### Credentials
 
-REST requests are signed with the API secret, and the websocket's account connection authenticates with a signature,
-so the secret is never sent. Bitfinex requires each request with a key, over REST or the websocket, to carry a larger
-nonce than the last, so a key should not be shared with another client.
+Authenticated REST requests are signed with the API secret, and the websocket's account connection authenticates with a
+signature, so the secret is never sent. Bitfinex requires each request with a key, over REST or the websocket, to carry
+a larger nonce than the last, so a key should not be shared with another client.
 
 ### Records
 
 Bitfinex sends most records as arrays whose positions carry the fields. Each type decodes its array by the positions its
 `tuple` tags give, so `OrderResponse`, `PositionResponse`, `FundingOfferResponse` and the other records have named
-fields. Write requests return a `Notification` holding the record they affected, whose `Err` reports a request Bitfinex
-refused.
+fields. Most v2 REST write requests return a `Notification` holding any data Bitfinex returns, whose `Err` reports a
+status of `ERROR` or `FAILURE`.
 
 ### Orders
 
@@ -95,11 +95,13 @@ refused.
 + `GetOrderInfo` finds an order by its ID alone, so its pair and asset are its own whichever are given. It returns the
   order with its trades and their fees, reading the order again when its trades show a fill the first read does not.
   `GetOrderHistory` returns the orders of the last two weeks, as Bitfinex keeps them. What an order has executed is read
-  from the fills its status lists. Bitfinex cuts a status listing many fills short, keeping the latest, so a cut
-  status's order is reported by its last fill, and has executed what its trades count, which `GetOrderInfo` reads for an
-  order of the last 10 days, or else its original amount less what remains, which is exact unless the order's amount was
-  updated, as Bitfinex keeps an order's original amount from before any update. A partially filled order from the
-  history, or closed over the websocket, is reported partially filled and cancelled.
+  from the fills its status lists. Bitfinex cuts a status listing many fills short, keeping the latest, so its last fill
+  still says whether the order is partly or fully filled. Such an order is taken to have executed the larger of the
+  fills still listed and its original amount less what remains, which is exact if its amount was never updated, as
+  Bitfinex keeps an order's original amount from before any update. `GetOrderInfo` also totals the order's trades up to
+  the time of its last update, which reach back 10 days. It gives their total instead when that is the larger, or when
+  the order is recent enough that they should hold every fill, unless they come back empty or short of the fills listed.
+  A partially filled order from the history, or closed over the websocket, is reported partially filled and cancelled.
 
 ### Perpetual contracts
 
@@ -160,7 +162,7 @@ several needs its chain given. Bitfinex names Tether's USDT `UST`, which the wra
 
 ### Market data
 
-+ `UpdateTickers` updates every enabled pair's ticker from one request.
++ `UpdateTickers` updates the tickers of an asset's enabled pairs from one request.
 + `UpdateOrderbook` fetches a pair's raw book of its 100 best orders a side, or a funding currency's offers, as the
   default websocket subscription keeps it. A valid stored book the websocket has updated within the last minute is left
   in place, as the websocket's updates cannot follow a REST book; the REST book is returned either way.
@@ -177,12 +179,12 @@ Market data goes over public connections of up to 25 channels each, five fewer t
 room for channels still being unsubscribed, and the account's events over an authenticated connection, which Bitfinex
 subscribes to the account channel. The standard channels use these Bitfinex channels: tickers `ticker`, order books
 `book`, candles `candles` and trades `trades`. Spot and margin trade the same markets, so a pair enabled for both has
-one channel, which updates both.
+one channel, which updates both, if the two assets' subscriptions match.
 
-+ An order book subscription's `prec` parameter sets its precision: `R0` for a book of orders, or `P0` to `P4` for
-  price levels aggregated to five down to one significant figure; its levels set the length Bitfinex sends, 1, 25, 100
-  or 250. An asset stores one order book for each pair, so two different order book subscriptions for the same pair and
-  asset are refused.
++ An order book subscription's `prec` parameter sets its precision: `R0` for a book of orders, or `P0` to `P4` for price
+  levels aggregated to five down to one significant figure, though a funding book's `P0` rates can have more; its levels
+  set the length Bitfinex sends, 1, 25, 100 or 250. An asset stores one order book for each pair, so two different order
+  book subscriptions for the same pair and asset are refused.
 + Each book is checked against the checksum Bitfinex sends of its top 25 levels a side; a book that no longer matches is
   invalidated and its channel subscribed again, retrying until Bitfinex accepts, so it sends a new snapshot. A book the
   websocket loaded is invalidated too once no channel updates it, such as when its channel is unsubscribed or the
@@ -194,8 +196,10 @@ one channel, which updates both.
   and open interest, as a `WebsocketDerivativeStatus`.
 + Each connection asks Bitfinex to stamp its events with the time they were sent, which tickers and order books are
   updated as of.
-+ Account orders, fills and balances update GoCryptoTrader's stores; positions, funding offers, credits, loans, funding
-  trades, margin and funding information and notifications are relayed as Bitfinex's records.
++ Account orders and wallet balances update GoCryptoTrader's stores. The account's trades, positions, funding offers,
+  credits, loans and funding trades, its balance, margin and funding information, and the notifications that answer none
+  of its websocket's requests are relayed as Bitfinex's records, and with the fills feed on, each trade as a fill too
+  once Bitfinex has sent its fee.
 + With authenticated use on, the websocket opens an account connection beside the public ones and logs in as the
   configured account, whatever account the call that enabled it names, such as by gctcli's `--apikey`. When that fails,
   it goes without the account connection, through any reconnect, and tries again 30 seconds after each failure, as long

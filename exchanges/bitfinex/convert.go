@@ -286,8 +286,9 @@ func orderStatusExecutedAmount(status string) decimal.Decimal {
 }
 
 // orderExecutedAmount returns the amount an order has executed. Its status lists every fill until Bitfinex cuts it
-// short; Bitfinex keeps the original amount from before any update, so the original amount less what remains, the
-// estimate for a cut status, is exact only for an order whose amount was never updated
+// short. The estimate for a cut status is the larger of the fills it still lists and the original amount less what
+// remains, exact for an order whose amount was never updated, as Bitfinex keeps the original amount from before any
+// update
 func orderExecutedAmount(o *OrderResponse) decimal.Decimal {
 	executed := orderStatusExecutedAmount(o.Status)
 	if !isOrderStatusCut(o.Status) {

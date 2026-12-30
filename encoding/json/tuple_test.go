@@ -161,6 +161,11 @@ type (
 		A int64 `tuple:"1"`
 		B int64 `tuple:"1"`
 	}
+	tupleSharedPositionApart struct {
+		A int64 `tuple:"1"`
+		B int64 `tuple:"0"`
+		C int64 `tuple:"1"`
+	}
 	tupleBadPosition struct {
 		A int64 `tuple:"first"`
 	}
@@ -718,6 +723,7 @@ func TestBuildTuplePlan(t *testing.T) {
 
 	for name, typ := range map[string]reflect.Type{
 		"a shared position":                    reflect.TypeFor[tupleSharedPosition](),
+		"a position shared around another":     reflect.TypeFor[tupleSharedPositionApart](),
 		"no tags":                              reflect.TypeFor[tupleUntagged](),
 		"no struct":                            reflect.TypeFor[int64](),
 		"a nested tuple without UnmarshalJSON": reflect.TypeFor[tupleNestsNoMethod](),

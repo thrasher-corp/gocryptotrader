@@ -29,7 +29,7 @@ const legacyAPIVersionPath = "/v1/"
 var (
 	errFiatWithdrawalFailed            = errors.New("fiat withdrawal failed")
 	errIntermediaryBankAccountRequired = errors.New("intermediary bank account required")
-	errIntermediaryBankAccountInexact  = errors.New("intermediary bank account number cannot be held exactly")
+	errIntermediaryBankAccountInexact  = errors.New("intermediary bank account number must be a positive whole number below 2^53")
 )
 
 // FiatWithdrawalRequest is a wire withdrawal RequestFiatWithdrawal makes

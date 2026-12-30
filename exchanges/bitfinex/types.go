@@ -64,7 +64,7 @@ const (
 )
 
 // Notification is Bitfinex's reply to a write request, and an account event on the websocket, carrying the record the
-// request affected as Data. Its tags skip the positions Bitfinex's docs mark as placeholders
+// request affected as Data, if Bitfinex sends one. Its tags skip the positions Bitfinex's docs mark as placeholders
 type Notification[T any] struct {
 	// Time is when Bitfinex sent the notification, in seconds or milliseconds depending on the endpoint
 	Time      types.Time `tuple:"0"`

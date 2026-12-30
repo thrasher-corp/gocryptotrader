@@ -1148,7 +1148,7 @@ func TestWebsocketUnsubscribeSignature(t *testing.T) {
 
 func TestGenerateSubscriptions(t *testing.T) { //nolint:tparallel // Other tests sharing the CPU could push this one past its time limits, so only its cases run in parallel
 	ex := newTestExchange(t)
-	// A pair enabled for spot and margin has one channel, spot's
+	// A pair enabled for spot and margin has one channel, spot's, for each subscription the two have alike
 	require.NoError(t, ex.CurrencyPairs.EnablePair(asset.Margin, currency.NewBTCUSD()), "EnablePair must not error")
 	pairs := map[asset.Item]currency.Pairs{}
 	assets := []asset.Item{asset.Spot, asset.Margin, asset.MarginFunding, asset.USDTMarginedFutures, asset.CoinMarginedFutures}
@@ -2191,6 +2191,32 @@ func TestWebsocketRenewChannel(t *testing.T) { //nolint:tparallel // Other tests
 		if assert.True(t, ex.wsRenewMu.TryLock(), "wsRenewChannel should let the manager go on once it returns") {
 			ex.wsRenewMu.Unlock()
 		}
+	})
+
+	t.Run("a channel the manager unsubscribes as its renewal waits", func(t *testing.T) {
+		t.Parallel()
+		ex, test := newChannelTestExchange(t)
+		conn := &scriptedConnection{Connection: test}
+		s := fixtureSubscription(t, "ticker:tBTCUSD")
+		require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, s), "AddSuccessfulSubscriptions must not error")
+		confirmChannel(t, ex.wsChannels, conn, 7, s)
+		ex.wsChannels.markFailed(conn, s, 1)
+		renewed := make(chan error, 1)
+		conn.script = []func(any) ([]byte, error){func(any) ([]byte, error) {
+			go func() { renewed <- ex.wsRenewChannel(t.Context(), conn, s, 1) }()
+			// A renewal waiting for the manager turns new readers away
+			require.Eventually(t, func() bool {
+				if ex.wsRenewMu.TryRLock() {
+					ex.wsRenewMu.RUnlock()
+					return false
+				}
+				return true
+			}, 10*time.Second, time.Millisecond, "the renewal must wait for the manager")
+			return []byte(`{"event":"unsubscribed","status":"OK","chanId":7}`), nil
+		}}
+		require.NoError(t, ex.wsUnsubscribeChannel(t.Context(), conn, s), "wsUnsubscribeChannel must not error")
+		assert.ErrorIs(t, <-renewed, errWebsocketChannelDropped, "wsRenewChannel should report a channel the manager has unsubscribed meanwhile")
+		assert.Empty(t, conn.sent, "wsRenewChannel should send nothing for a channel the manager has unsubscribed meanwhile")
 	})
 
 	t.Run("a channel unsubscribed after its renewal stopped waiting", func(t *testing.T) {

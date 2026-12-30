@@ -47,7 +47,7 @@ const (
 	// ones, but saved configurations hold this URL as RestSpotURL for all of them
 	apiURL       = "https://api.bitfinex.com"
 	tradeBaseURL = "https://trading.bitfinex.com"
-	// apiVersionPath prefixes every endpoint path, and the authenticated request signature
+	// apiVersionPath prefixes every v2 REST path, and follows /api in the text an authenticated request signs
 	apiVersionPath = "/v2/"
 	// clientOrderIDDateLayout is the layout of the cid_date parameter, the UTC day a client order ID belongs to
 	clientOrderIDDateLayout = time.DateOnly
@@ -127,9 +127,9 @@ func responseError(body []byte) error {
 }
 
 // decodeResponse returns the error a response body reports, else the request's error, else decodes the body into
-// result. Bitfinex reports errors in the body with any status, and the recorded mock responses always succeed. An
-// empty or null body that leaves a result's pointer nil returns common.ErrNoResponse, while a list it leaves empty
-// returns no error, which paging relies on
+// result. Bitfinex reports errors in the body with any status, and the mock server sends every recorded response with
+// status 200. An empty or null body that leaves a result's pointer nil returns common.ErrNoResponse, while a list it
+// leaves empty returns no error, which paging relies on
 func decodeResponse(body json.RawMessage, requestErr error, result any) error {
 	if err := responseError(body); err != nil {
 		// The request system marks every failed authenticated request, which callers tell auth failures by
@@ -308,8 +308,8 @@ type historyBody struct {
 	Sort int64 `json:"sort,omitempty"`
 }
 
-// newHistoryBody returns the body of a window, limit and sort, erroring when the window is reversed or sort is
-// neither 1 for oldest first nor -1 for newest first
+// newHistoryBody returns the body of a window, limit and sort, erroring when the window is reversed or a sort is given
+// that is neither 1 for oldest first nor -1 for newest first
 func newHistoryBody(start, end time.Time, limit uint64, sort int64) (historyBody, error) {
 	if err := common.StartEndTimeCheckSkipZero(start, end); err != nil {
 		return historyBody{}, err

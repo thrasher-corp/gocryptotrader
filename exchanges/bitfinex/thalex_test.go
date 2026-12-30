@@ -1,6 +1,7 @@
 package bitfinex
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"sync/atomic"
@@ -98,6 +99,30 @@ func newThalexErrorServerExchange(t *testing.T) *Exchange {
 	}))
 }
 
+// testThalexFailures checks what RequestThalexDeposit and RequestThalexWithdrawal return for a null response, a failed
+// request and an error Bitfinex reports, and live for an amount it refuses
+func testThalexFailures(t *testing.T, method string, transfer func(*Exchange, context.Context, *ThalexTransferRequest) (*ThalexTransferResponse, error), req *ThalexTransferRequest) {
+	t.Helper()
+	_, err := transfer(newResponseServerExchange(t, `null`), t.Context(), req)
+	assert.ErrorIsf(t, err, common.ErrNoResponse, "%s should error for a null response", method)
+	_, err = transfer(newUnavailableServerExchange(t), t.Context(), req)
+	assert.ErrorIsf(t, err, request.ErrBadStatus, "%s should return the request failure", method)
+	_, err = transfer(newThalexErrorServerExchange(t), t.Context(), req)
+	var apiErr *APIError
+	require.ErrorAsf(t, err, &apiErr, "%s must return the error Bitfinex reports", method)
+	assert.Equalf(t, &APIError{Message: "ERR_WRONG_AMOUNT"}, apiErr, "%s should decode the reported error", method)
+
+	t.Run("live", func(t *testing.T) {
+		t.Parallel()
+		if mockTests {
+			t.Skip("The mock records no reply to a request built to be refused")
+		}
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+		_, err := transfer(e, t.Context(), liveThalexTransfer(t))
+		requireThalexAmountRefused(t, err, method)
+	})
+}
+
 func TestRequestThalexDeposit(t *testing.T) {
 	t.Parallel()
 	_, err := e.RequestThalexDeposit(t.Context(), nil)
@@ -106,24 +131,7 @@ func TestRequestThalexDeposit(t *testing.T) {
 	require.ErrorIs(t, err, errInvalidThalexCurrency, "RequestThalexDeposit must refuse a currency Thalex does not take")
 
 	req := &ThalexTransferRequest{Currency: testThalexCurrency, Amount: 1000, TwoFactorToken: testThalexTwoFactorToken()}
-	_, err = newResponseServerExchange(t, `null`).RequestThalexDeposit(t.Context(), req)
-	assert.ErrorIs(t, err, common.ErrNoResponse, "RequestThalexDeposit should error for a null response")
-	_, err = newUnavailableServerExchange(t).RequestThalexDeposit(t.Context(), req)
-	assert.ErrorIs(t, err, request.ErrBadStatus, "RequestThalexDeposit should return the request failure")
-	_, err = newThalexErrorServerExchange(t).RequestThalexDeposit(t.Context(), req)
-	var apiErr *APIError
-	require.ErrorAs(t, err, &apiErr, "RequestThalexDeposit must return the error Bitfinex reports")
-	assert.Equal(t, &APIError{Message: "ERR_WRONG_AMOUNT"}, apiErr, "RequestThalexDeposit should decode the reported error")
-
-	t.Run("live", func(t *testing.T) {
-		t.Parallel()
-		if mockTests {
-			t.Skip("The mock records no reply to a request built to be refused")
-		}
-		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-		_, err := e.RequestThalexDeposit(t.Context(), liveThalexTransfer(t))
-		requireThalexAmountRefused(t, err, "RequestThalexDeposit")
-	})
+	testThalexFailures(t, "RequestThalexDeposit", (*Exchange).RequestThalexDeposit, req)
 
 	if mockTests && !e.HTTPRecording {
 		result, err := e.RequestThalexDeposit(t.Context(), req)
@@ -157,24 +165,7 @@ func TestRequestThalexWithdrawal(t *testing.T) {
 	require.ErrorIs(t, err, errTwoFactorTokenRequired, "RequestThalexWithdrawal must require a two factor token")
 
 	req := &ThalexTransferRequest{Currency: testThalexCurrency, Amount: 90, TwoFactorToken: testThalexTwoFactorToken()}
-	_, err = newResponseServerExchange(t, `null`).RequestThalexWithdrawal(t.Context(), req)
-	assert.ErrorIs(t, err, common.ErrNoResponse, "RequestThalexWithdrawal should error for a null response")
-	_, err = newUnavailableServerExchange(t).RequestThalexWithdrawal(t.Context(), req)
-	assert.ErrorIs(t, err, request.ErrBadStatus, "RequestThalexWithdrawal should return the request failure")
-	_, err = newThalexErrorServerExchange(t).RequestThalexWithdrawal(t.Context(), req)
-	var apiErr *APIError
-	require.ErrorAs(t, err, &apiErr, "RequestThalexWithdrawal must return the error Bitfinex reports")
-	assert.Equal(t, &APIError{Message: "ERR_WRONG_AMOUNT"}, apiErr, "RequestThalexWithdrawal should decode the reported error")
-
-	t.Run("live", func(t *testing.T) {
-		t.Parallel()
-		if mockTests {
-			t.Skip("The mock records no reply to a request built to be refused")
-		}
-		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
-		_, err := e.RequestThalexWithdrawal(t.Context(), liveThalexTransfer(t))
-		requireThalexAmountRefused(t, err, "RequestThalexWithdrawal")
-	})
+	testThalexFailures(t, "RequestThalexWithdrawal", (*Exchange).RequestThalexWithdrawal, req)
 
 	if mockTests && !e.HTTPRecording {
 		result, err := e.RequestThalexWithdrawal(t.Context(), req)

@@ -299,6 +299,8 @@ func TestWebsocketSharedBookToggle(t *testing.T) {
 	share(true)
 	err = ex.wsHandleData(t.Context(), conn, frame(`[4,98,1],1792128962863`))
 	assert.ErrorIs(t, err, orderbook.ErrOrderbookInvalid, "an update for a margin book left stale while unshared should call for a snapshot")
+	_, err = ex.Websocket.Orderbook.GetOrderbook(currency.NewBTCUSD(), asset.Spot)
+	assert.ErrorIs(t, err, orderbook.ErrOrderbookInvalid, "the spot book should await the snapshot margin's stale book needs")
 	// The test connection is not connected, so the renewal gives up
 	waitForRenewals(t, ex)
 	require.NoError(t, ex.wsHandleData(t.Context(), conn, frame(`[[1,100,1],[2,101,-1],[3,99,1],[4,98,1]],1792128962864`)), "a fresh snapshot must load both books")
@@ -424,12 +426,15 @@ func TestWebsocketHandleTicker(t *testing.T) {
 	require.Empty(t, replayFixtureChannel(t, ex, conn, "ticker:fUSD"), "the funding currency ticker's frames must be handled without error")
 	got, err = ticker.GetTicker(ex.Name, testFundingUSD, asset.MarginFunding)
 	require.NoError(t, err, "GetTicker must not error for the funding currency")
-	assert.Equal(t, ticker.Price{
-		Last: 0.00013466, High: 0.0002, Low: 0.000001, Bid: 0.0001712, BidSize: 17680416.90222361, Ask: 0.0001292255, AskSize: 73981.58877564,
-		BaseVolume: 96352522.29982284, Pair: testFundingUSD, ExchangeName: ex.Name, AssetType: asset.MarginFunding, LastUpdated: time.UnixMilli(1792128955839),
-		FlashReturnRate: 0.0003007013698630137, BidPeriod: 120, AskPeriod: 2, FlashReturnRateAmount: 220889680.31768298,
-		Open24Hour: 0.00019999999999999998, PercentChange24Hour: -32.67,
-	}, *got, "the stored funding ticker should hold its flash return rate and periods, its best bid rate above its best offer's")
+	funding := func(name string) *ticker.Price {
+		return &ticker.Price{
+			Last: 0.00013466, High: 0.0002, Low: 0.000001, Bid: 0.0001712, BidSize: 17680416.90222361, Ask: 0.0001292255, AskSize: 73981.58877564,
+			BaseVolume: 96352522.29982284, Pair: testFundingUSD, ExchangeName: name, AssetType: asset.MarginFunding, LastUpdated: time.UnixMilli(1792128955839),
+			FlashReturnRate: 0.0003007013698630137, BidPeriod: 120, AskPeriod: 2, FlashReturnRateAmount: 220889680.31768298,
+			Open24Hour: 0.00019999999999999998, PercentChange24Hour: -32.67,
+		}
+	}
+	assert.Equal(t, funding(ex.Name), got, "the stored funding ticker should hold its flash return rate and periods, its best bid rate above its best offer's")
 
 	// first is the ticker the first event recorded for the trading pair holds
 	first := func(name string, a asset.Item) *ticker.Price {
@@ -450,12 +455,7 @@ func TestWebsocketHandleTicker(t *testing.T) {
 		require.NoError(t, ex.wsHandleTicker(t.Context(), fixtureSubscription(t, "ticker:fUSD"), frames["ticker:fUSD"][0]), "wsHandleTicker must not error for a funding currency's ticker")
 		got, err = ticker.GetTicker(ex.Name, testFundingUSD, asset.MarginFunding)
 		require.NoError(t, err, "GetTicker must not error for the funding currency")
-		assert.Equal(t, ticker.Price{
-			Last: 0.00013466, High: 0.0002, Low: 0.000001, Bid: 0.0001712, BidSize: 17680416.90222361, Ask: 0.0001292255, AskSize: 73981.58877564,
-			BaseVolume: 96352522.29982284, Pair: testFundingUSD, ExchangeName: ex.Name, AssetType: asset.MarginFunding, LastUpdated: time.UnixMilli(1792128955839),
-			FlashReturnRate: 0.0003007013698630137, BidPeriod: 120, AskPeriod: 2, FlashReturnRateAmount: 220889680.31768298,
-			Open24Hour: 0.00019999999999999998, PercentChange24Hour: -32.67,
-		}, *got, "wsHandleTicker should store the funding currency's ticker as of the time Bitfinex sent it")
+		assert.Equal(t, funding(ex.Name), got, "wsHandleTicker should store the funding currency's ticker as of the time Bitfinex sent it")
 		assert.Len(t, relayedPayloads(ex), 2, "wsHandleTicker should relay each ticker it stores")
 		// The cases share ex, so each also checks that a call keeps nothing from the other
 		for key, frame := range map[string]string{"ticker:tBTCUSD": `[27793,{},1792128955839]`, "ticker:fUSD": `[47414,{},1792128955839]`} {
@@ -777,21 +777,20 @@ func TestFundingTradeData(t *testing.T) { //nolint:tparallel // The cases share 
 func TestWebsocketHandleCandles(t *testing.T) {
 	t.Parallel()
 	ex, conn := newChannelTestExchange(t)
+	snapshotCandles := []kline.Candle{
+		{Time: time.UnixMilli(1792128780000), Open: 82267, Close: 82220, High: 82271, Low: 82203, Volume: 0.03861858},
+		{Time: time.UnixMilli(1792128840000), Open: 82212, Close: 82217, High: 82217, Low: 82190, Volume: 0.02480366},
+		{Time: time.UnixMilli(1792128900000), Open: 82206, Close: 82187, High: 82210, Low: 82186, Volume: 0.01000381},
+	}
+	updateCandles := []kline.Candle{{Time: time.UnixMilli(1792128960000), Open: 82200, Close: 82202, High: 82202, Low: 82200, Volume: 0.00170513}}
+	spotItem := func(candles []kline.Candle) kline.Item {
+		return kline.Item{Exchange: ex.Name, Pair: currency.NewBTCUSD(), Asset: asset.Spot, Interval: kline.OneMin, Candles: candles}
+	}
 	require.Empty(t, replayFixtureChannel(t, ex, conn, "candles:trade:1m:tBTCUSD"), "the candles' frames must be handled without error")
 	relayed := relayedPayloads(ex)
 	require.Len(t, relayed, 4, "the snapshot and each candle update must be relayed")
-	assert.Equal(t, kline.Item{
-		Exchange: ex.Name, Pair: currency.NewBTCUSD(), Asset: asset.Spot, Interval: kline.OneMin,
-		Candles: []kline.Candle{
-			{Time: time.UnixMilli(1792128780000), Open: 82267, Close: 82220, High: 82271, Low: 82203, Volume: 0.03861858},
-			{Time: time.UnixMilli(1792128840000), Open: 82212, Close: 82217, High: 82217, Low: 82190, Volume: 0.02480366},
-			{Time: time.UnixMilli(1792128900000), Open: 82206, Close: 82187, High: 82210, Low: 82186, Volume: 0.01000381},
-		},
-	}, relayed[0], "a snapshot should be relayed oldest candle first")
-	assert.Equal(t, kline.Item{
-		Exchange: ex.Name, Pair: currency.NewBTCUSD(), Asset: asset.Spot, Interval: kline.OneMin,
-		Candles: []kline.Candle{{Time: time.UnixMilli(1792128960000), Open: 82200, Close: 82202, High: 82202, Low: 82200, Volume: 0.00170513}},
-	}, relayed[2], "a candle update should be relayed as one candle")
+	assert.Equal(t, spotItem(snapshotCandles), relayed[0], "a snapshot should be relayed oldest candle first")
+	assert.Equal(t, spotItem(updateCandles), relayed[2], "a candle update should be relayed as one candle")
 
 	require.Empty(t, replayFixtureChannel(t, ex, conn, "candles:trade:1m:fUSD:p30"), "the funding candles' frames must be handled without error")
 	assert.Equal(t, []any{kline.Item{
@@ -806,20 +805,10 @@ func TestWebsocketHandleCandles(t *testing.T) {
 	s := fixtureSubscription(t, "candles:trade:1m:tBTCUSD")
 	snapshot := mustPublicFixture(t).frames["candles:trade:1m:tBTCUSD"][0]
 	require.NoError(t, ex.wsHandleCandles(t.Context(), s, wsFrameData(snapshot), snapshot), "wsHandleCandles must not error for a snapshot")
-	assert.Equal(t, []any{kline.Item{
-		Exchange: ex.Name, Pair: currency.NewBTCUSD(), Asset: asset.Spot, Interval: kline.OneMin,
-		Candles: []kline.Candle{
-			{Time: time.UnixMilli(1792128780000), Open: 82267, Close: 82220, High: 82271, Low: 82203, Volume: 0.03861858},
-			{Time: time.UnixMilli(1792128840000), Open: 82212, Close: 82217, High: 82217, Low: 82190, Volume: 0.02480366},
-			{Time: time.UnixMilli(1792128900000), Open: 82206, Close: 82187, High: 82210, Low: 82186, Volume: 0.01000381},
-		},
-	}}, relayedPayloads(ex), "wsHandleCandles should relay a snapshot oldest candle first")
+	assert.Equal(t, []any{spotItem(snapshotCandles)}, relayedPayloads(ex), "wsHandleCandles should relay a snapshot oldest candle first")
 	update := []byte(`[47158,[1792128960000,82200,82202,82202,82200,0.00170513],1792128968974]`)
 	require.NoError(t, ex.wsHandleCandles(t.Context(), s, wsFrameData(update), update), "wsHandleCandles must not error for a candle update")
-	assert.Equal(t, []any{kline.Item{
-		Exchange: ex.Name, Pair: currency.NewBTCUSD(), Asset: asset.Spot, Interval: kline.OneMin,
-		Candles: []kline.Candle{{Time: time.UnixMilli(1792128960000), Open: 82200, Close: 82202, High: 82202, Low: 82200, Volume: 0.00170513}},
-	}}, relayedPayloads(ex), "wsHandleCandles should relay a candle update as one candle")
+	assert.Equal(t, []any{spotItem(updateCandles)}, relayedPayloads(ex), "wsHandleCandles should relay a candle update as one candle")
 	empty := []byte(`[47158,[],1792128955850]`)
 	require.NoError(t, ex.wsHandleCandles(t.Context(), s, wsFrameData(empty), empty), "wsHandleCandles must not error for an empty snapshot")
 	assert.Empty(t, relayedPayloads(ex), "wsHandleCandles should relay nothing for an empty snapshot")
@@ -846,12 +835,8 @@ func TestWebsocketHandleCandles(t *testing.T) {
 		frame   []byte
 		candles []kline.Candle
 	}{
-		{name: "a snapshot margin shares", frame: snapshot, candles: []kline.Candle{
-			{Time: time.UnixMilli(1792128780000), Open: 82267, Close: 82220, High: 82271, Low: 82203, Volume: 0.03861858},
-			{Time: time.UnixMilli(1792128840000), Open: 82212, Close: 82217, High: 82217, Low: 82190, Volume: 0.02480366},
-			{Time: time.UnixMilli(1792128900000), Open: 82206, Close: 82187, High: 82210, Low: 82186, Volume: 0.01000381},
-		}},
-		{name: "a candle update margin shares", frame: update, candles: []kline.Candle{{Time: time.UnixMilli(1792128960000), Open: 82200, Close: 82202, High: 82202, Low: 82200, Volume: 0.00170513}}},
+		{name: "a snapshot margin shares", frame: snapshot, candles: snapshotCandles},
+		{name: "a candle update margin shares", frame: update, candles: updateCandles},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -900,16 +885,21 @@ func TestIsRawBook(t *testing.T) {
 	}
 }
 
+// bookLevelCase is a book entry Bitfinex sends, of type T, and the level, side and removal it should be read as
+type bookLevelCase[T any] struct {
+	name        string
+	b           T
+	exp         orderbook.Level
+	bid, remove bool
+}
+
 func TestRawBookLevelResponseLevel(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name        string
-		b           RawBookLevelResponse
-		exp         orderbook.Level
-		bid, remove bool
-	}{
+	for _, tc := range []bookLevelCase[RawBookLevelResponse]{
 		{name: "bid", b: RawBookLevelResponse{OrderID: 1, Price: 100, Amount: 0.5}, exp: orderbook.Level{ID: 1, Price: 100, Amount: 0.5}, bid: true},
 		{name: "ask", b: RawBookLevelResponse{OrderID: 2, Price: 101, Amount: -0.25}, exp: orderbook.Level{ID: 2, Price: 101, Amount: 0.25}},
+		{name: "a bid of one at a low price", b: RawBookLevelResponse{OrderID: 5, Price: 0.00001234, Amount: 1}, exp: orderbook.Level{ID: 5, Price: 0.00001234, Amount: 1}, bid: true},
+		{name: "an ask of one", b: RawBookLevelResponse{OrderID: 6, Price: 101, Amount: -1}, exp: orderbook.Level{ID: 6, Price: 101, Amount: 1}},
 		{name: "a bid's removal", b: RawBookLevelResponse{OrderID: 4, Amount: 1}, exp: orderbook.Level{ID: 4, Amount: 1}, bid: true, remove: true},
 		{name: "an ask's removal", b: RawBookLevelResponse{OrderID: 3, Amount: -1}, exp: orderbook.Level{ID: 3, Amount: 1}, remove: true},
 	} {
@@ -924,14 +914,11 @@ func TestRawBookLevelResponseLevel(t *testing.T) {
 
 func TestBookLevelResponseLevel(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name        string
-		b           BookLevelResponse
-		exp         orderbook.Level
-		bid, remove bool
-	}{
+	for _, tc := range []bookLevelCase[BookLevelResponse]{
 		{name: "bid", b: BookLevelResponse{Price: 100, Count: 2, Amount: 0.5}, exp: orderbook.Level{Price: 100, Amount: 0.5, OrderCount: 2}, bid: true},
 		{name: "ask", b: BookLevelResponse{Price: 101, Count: 1, Amount: -0.25}, exp: orderbook.Level{Price: 101, Amount: 0.25, OrderCount: 1}},
+		{name: "a bid of one", b: BookLevelResponse{Price: 100, Count: 1, Amount: 1}, exp: orderbook.Level{Price: 100, Amount: 1, OrderCount: 1}, bid: true},
+		{name: "an ask of one", b: BookLevelResponse{Price: 101, Count: 1, Amount: -1}, exp: orderbook.Level{Price: 101, Amount: 1, OrderCount: 1}},
 		{name: "a bid's removal", b: BookLevelResponse{Price: 99, Amount: 1}, exp: orderbook.Level{Price: 99, Amount: 1}, bid: true, remove: true},
 		{name: "an ask's removal", b: BookLevelResponse{Price: 102, Amount: -1}, exp: orderbook.Level{Price: 102, Amount: 1}, remove: true},
 	} {
@@ -946,14 +933,12 @@ func TestBookLevelResponseLevel(t *testing.T) {
 
 func TestRawFundingBookLevelResponseLevel(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name        string
-		b           RawFundingBookLevelResponse
-		exp         orderbook.Level
-		bid, remove bool
-	}{
+	for _, tc := range []bookLevelCase[RawFundingBookLevelResponse]{
 		{name: "bid", b: RawFundingBookLevelResponse{OfferID: 9, Period: 30, Rate: 0.0002, Amount: -10}, exp: orderbook.Level{ID: 9, Price: 0.0002, Period: 30, Amount: 10}, bid: true},
 		{name: "ask", b: RawFundingBookLevelResponse{OfferID: 8, Period: 2, Rate: 0.0001, Amount: 5}, exp: orderbook.Level{ID: 8, Price: 0.0001, Period: 2, Amount: 5}},
+		{name: "a bid below one", b: RawFundingBookLevelResponse{OfferID: 5, Period: 30, Rate: 0.0002, Amount: -0.3}, exp: orderbook.Level{ID: 5, Price: 0.0002, Period: 30, Amount: 0.3}, bid: true},
+		{name: "a bid of one", b: RawFundingBookLevelResponse{OfferID: 4, Period: 30, Rate: 0.0002, Amount: -1}, exp: orderbook.Level{ID: 4, Price: 0.0002, Period: 30, Amount: 1}, bid: true},
+		{name: "an ask of one", b: RawFundingBookLevelResponse{OfferID: 3, Period: 2, Rate: 0.0001, Amount: 1}, exp: orderbook.Level{ID: 3, Price: 0.0001, Period: 2, Amount: 1}},
 		{name: "a bid's removal", b: RawFundingBookLevelResponse{OfferID: 6, Period: 2, Amount: -1}, exp: orderbook.Level{ID: 6, Period: 2, Amount: 1}, bid: true, remove: true},
 		{name: "an ask's removal", b: RawFundingBookLevelResponse{OfferID: 7, Period: 2, Amount: 1}, exp: orderbook.Level{ID: 7, Period: 2, Amount: 1}, remove: true},
 	} {
@@ -968,14 +953,12 @@ func TestRawFundingBookLevelResponseLevel(t *testing.T) {
 
 func TestFundingBookLevelResponseLevel(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name        string
-		b           FundingBookLevelResponse
-		exp         orderbook.Level
-		bid, remove bool
-	}{
+	for _, tc := range []bookLevelCase[FundingBookLevelResponse]{
 		{name: "bid", b: FundingBookLevelResponse{Rate: 0.0002, Period: 30, Count: 1, Amount: -10}, exp: orderbook.Level{Price: 0.0002, Period: 30, Amount: 10, OrderCount: 1}, bid: true},
 		{name: "ask", b: FundingBookLevelResponse{Rate: 0.0001, Period: 2, Count: 2, Amount: 5}, exp: orderbook.Level{Price: 0.0001, Period: 2, Amount: 5, OrderCount: 2}},
+		{name: "a bid below one", b: FundingBookLevelResponse{Rate: 0.0002, Period: 30, Count: 1, Amount: -0.3}, exp: orderbook.Level{Price: 0.0002, Period: 30, Amount: 0.3, OrderCount: 1}, bid: true},
+		{name: "a bid of one", b: FundingBookLevelResponse{Rate: 0.0002, Period: 30, Count: 1, Amount: -1}, exp: orderbook.Level{Price: 0.0002, Period: 30, Amount: 1, OrderCount: 1}, bid: true},
+		{name: "an ask of one", b: FundingBookLevelResponse{Rate: 0.0001, Period: 2, Count: 1, Amount: 1}, exp: orderbook.Level{Price: 0.0001, Period: 2, Amount: 1, OrderCount: 1}},
 		{name: "an ask below one", b: FundingBookLevelResponse{Rate: 0.0001, Period: 2, Count: 1, Amount: 0.5}, exp: orderbook.Level{Price: 0.0001, Period: 2, Amount: 0.5, OrderCount: 1}},
 		{name: "a bid's removal", b: FundingBookLevelResponse{Rate: 0.0004, Period: 2, Amount: -1}, exp: orderbook.Level{Price: 0.0004, Period: 2, Amount: 1}, bid: true, remove: true},
 		{name: "an ask's removal", b: FundingBookLevelResponse{Rate: 0.0003, Period: 2, Amount: 1}, exp: orderbook.Level{Price: 0.0003, Period: 2, Amount: 1}, remove: true},

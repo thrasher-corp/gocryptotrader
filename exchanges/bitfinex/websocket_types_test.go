@@ -1,18 +1,23 @@
 package bitfinex
 
 import (
+	"runtime"
 	"slices"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/thrasher-corp/gocryptotrader/common/key"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
+	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/orderbook"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
@@ -587,6 +592,90 @@ func TestWebsocketChannelRegistryWithBooks(t *testing.T) {
 		assert.NoError(t, err, "confirm should not error once withBooks returns")
 	case <-time.After(10 * time.Second):
 		require.Fail(t, "a channel must be mapped once withBooks returns")
+	}
+}
+
+// TestWebsocketStateLocks runs each method of the types the websocket's goroutines share beside every method of its
+// type, for the race detector to report one that takes no lock. Each list's order gives most methods something to do
+func TestWebsocketStateLocks(t *testing.T) {
+	t.Parallel()
+	conn, other := newRegistryConnections()
+	s, creds := fixtureSubscription(t, "book:tBTCUSD:R0"), &accounts.Credentials{Key: "a"}
+	k := key.PairAsset{Base: currency.BTC.Item, Quote: currency.USD.Item, Asset: asset.Spot}
+	var login accountLogin
+	calcs, ids, resyncs, channels := newWebsocketWalletCalcs(), newWebsocketFundingBookIDs(), newWebsocketBookResync(), newWebsocketChannelRegistry()
+	for name, calls := range map[string][]func(){
+		"logins": {
+			func() { _ = login.start(other, creds) },
+			func() { _ = login.start(conn, creds) },
+			func() { login.finish(conn, true) },
+			func() { login.open() },
+			func() { login.credentials(conn) },
+			func() { _, _ = login.connection(creds) },
+			func() { login.end(conn, true) },
+		},
+		"calc requests": {
+			func() { calcs.request([]string{"wallet_exchange_BTC"}) },
+			func() { calcs.done("wallet_exchange_BTC") },
+			calcs.reset,
+		},
+		"funding level IDs": {
+			func() { ids.load(k, orderbook.Levels{{Price: 0.0002, Period: 30}}) },
+			func() { _, _ = ids.id(k, 0.0003, 30, false) },
+			func() { _, _ = ids.id(k, 0.0003, 30, true) },
+			func() { _, _ = ids.id(k, 0.0004, 30, false) },
+			func() { _, _ = ids.id(k, 0.0004, 30, true) },
+		},
+		"book resyncs": {
+			func() { resyncs.start(k) },
+			func() { resyncs.pending(k) },
+			func() { resyncs.abandon(k, 1) },
+			func() { resyncs.finish(k) },
+		},
+		"channels": {
+			func() { channels.addPending("1", conn, s) },
+			func() { channels.await("1") },
+			func() { _, _ = channels.confirm("1", conn, 7) },
+			func() { channels.settle("1") },
+			func() { channels.markFailed(conn, s, 1) },
+			func() { _, _, _ = channels.renewable(conn, s, 1) },
+			func() { channels.adopt(conn, 7, s, "2") },
+			func() { channels.get(conn, 7) },
+			func() { channels.idOf(conn, s) },
+			func() { channels.withBooks(func([]*subscription.Subscription) {}) },
+			func() { channels.park(conn, 7) },
+			func() { channels.unpark(conn, s) },
+			func() { channels.remove(conn, 7) },
+			func() { channels.addPending("3", conn, s) },
+			func() { channels.dropPending(conn, s) },
+			func() { _, _ = channels.confirm("3", conn, 8) },
+			func() { channels.isDraining(conn, 8) },
+			func() { channels.drained(conn, 8) },
+			func() { channels.abandon("1") },
+			func() { channels.removePending("1") },
+			channels.pruneClosed,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			for _, call := range calls {
+				var done atomic.Bool
+				go func() {
+					defer done.Store(true)
+					for range 50 {
+						for _, f := range calls {
+							f()
+							runtime.Gosched()
+						}
+					}
+				}()
+				// Repeating the call until the others are done has the race detector see it beside each of them
+				for !done.Load() {
+					call()
+					runtime.Gosched()
+				}
+			}
+		})
 	}
 }
 
