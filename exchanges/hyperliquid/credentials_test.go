@@ -170,6 +170,7 @@ func TestContextWithCredentials(t *testing.T) {
 
 	first := subAccountCredentials()
 	second := &accounts.Credentials{Key: testKeyAddress(t, testAgentPrivateKey), Secret: testAgentPrivateKey, SubAccount: testVaultAddress}
+	watchOnly := &accounts.Credentials{Key: second.Key, SubAccount: second.SubAccount}
 	const (
 		openOrder       = `{"coin":"BTC","side":"B","limitPx":"85000","sz":"1","origSz":"1","oid":87,"timestamp":1791281008463,"cloid":"` + websocketOrderClientID + `","orderType":"Limit","tif":"Gtc"}`
 		metadata        = `{"universe":[{"name":"BTC","szDecimals":5,"maxLeverage":40}]}`
@@ -206,7 +207,8 @@ func TestContextWithCredentials(t *testing.T) {
 	}
 	// send returns the requests a call makes, whose nonces start ahead of the clock, so that two calls for one account sign
 	// alike. The call begins with the first account, which its first request changes for the second when way says where the
-	// account is kept. Else way has the account arrive once the call has looked for one, or gives it an invalid address
+	// account is kept. Else way configures the second without a private key and puts the first in the context, has the
+	// account arrive only as the call looks for one again, or gives it an invalid address
 	send := func(t *testing.T, way string, replies map[string]string, call func(context.Context, *Exchange) error) (requests []map[string]any, ex *Exchange, err error) {
 		t.Helper()
 		change := func() {}
@@ -254,6 +256,9 @@ func TestContextWithCredentials(t *testing.T) {
 			ex.SetCredentials(second)
 			ctx = context.WithValue(ctx, accounts.ContextCredentialsFlag, store)
 			change = func() { store.Load(second) }
+		case "configured without a private key":
+			ex.SetCredentials(watchOnly)
+			ctx = accounts.DeployCredentialsToContext(ctx, first)
 		case "that arrives as it runs":
 			ex.SetCredentials(nil)
 			ctx = &lateCredentialsContext{Context: ctx, arrive: func() { ex.SetCredentials(first) }}
@@ -348,8 +353,11 @@ func TestContextWithCredentials(t *testing.T) {
 		{name: "TransferHIP3BackstopLiquidator", call: func(ctx context.Context, ex *Exchange) error {
 			return ex.TransferHIP3BackstopLiquidator(ctx, &HIP3LiquidatorTransferRequest{DEX: "xyz", NotionalInMicroQuoteTokens: liquidatorTransferStep})
 		}},
+		{name: "ValidateAPICredentials", call: func(ctx context.Context, ex *Exchange) error {
+			return ex.ValidateAPICredentials(ctx, asset.PerpetualContract)
+		}},
 	} {
-		for _, way := range []string{"configured", "loaded into the context's store"} {
+		for way, other := range map[string]*accounts.Credentials{"configured": second, "loaded into the context's store": second, "configured without a private key": watchOnly} {
 			t.Run(tc.name+" with another account "+way, func(t *testing.T) {
 				t.Parallel()
 				exp, _, err := send(t, "", tc.replies, tc.call)
@@ -360,9 +368,9 @@ func TestContextWithCredentials(t *testing.T) {
 					}
 				}
 				got, ex, err := send(t, way, tc.replies, tc.call)
-				require.NoError(t, err, "the call must not error once the account has changed")
+				require.NoError(t, err, "the call must not error with another account")
 				assert.Equal(t, exp, got, "every request should be for, and signed by, the account the call began with")
-				_, err = ex.Accounts.SubAccounts(second, asset.All)
+				_, err = ex.Accounts.SubAccounts(other, asset.All)
 				assert.ErrorIs(t, err, accounts.ErrNoSubAccounts, "no balances should be stored for the other account")
 				if tc.stored {
 					_, err = ex.Accounts.SubAccounts(first, asset.All)

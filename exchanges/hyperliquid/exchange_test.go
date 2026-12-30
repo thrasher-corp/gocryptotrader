@@ -264,13 +264,20 @@ func testAccountSignedAction[T any](t *testing.T, send func(*Exchange, context.C
 	testUserSignedActionRefused(t, send, accepted)
 }
 
-// testUserSignedActionRefused checks that send returns Hyperliquid's refusal of the action it signs for arg
+// testUserSignedActionRefused checks that send returns Hyperliquid's refusal of the action it signs for arg, and that an
+// account in the caller's context needs a private key of its own, whatever is configured
 func testUserSignedActionRefused[T any](t *testing.T, send func(*Exchange, context.Context, T) (uint64, error), arg T) {
 	t.Helper()
 	t.Run("the action refused", func(t *testing.T) {
 		t.Parallel()
 		_, err := send(newActionServerExchange(t, signingCredentials(), new(SignedActionRequest), rejectedActionResponse), t.Context(), arg)
 		assert.ErrorIs(t, err, errActionResponse, "The action should return Hyperliquid's refusal")
+	})
+	t.Run("the caller's own account without a private key", func(t *testing.T) {
+		t.Parallel()
+		ctx := accounts.DeployCredentialsToContext(t.Context(), &accounts.Credentials{Key: testOtherAddress})
+		_, err := send(newActionServerExchange(t, signingCredentials(), new(SignedActionRequest), rejectedActionResponse), ctx, arg)
+		assert.ErrorIs(t, err, errPrivateKeyRequired, "The action should not use the configured account's private key")
 	})
 }
 

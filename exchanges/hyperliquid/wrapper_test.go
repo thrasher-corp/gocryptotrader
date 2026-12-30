@@ -2083,11 +2083,12 @@ func TestGetHistoricCandles(t *testing.T) {
 			// Each candle lasts months or days
 			months, days int
 			candles      int
-			early        time.Duration
+			late, early  time.Duration
 		}{
 			{name: "three days", interval: kline.ThreeDay, days: 3, candles: 20},
 			{name: "three days with an end part way through a candle", interval: kline.ThreeDay, days: 3, candles: 20, early: 24 * time.Hour},
 			{name: "one week", interval: kline.OneWeek, days: 7, candles: 10},
+			{name: "one week with a start part way through a candle", interval: kline.OneWeek, days: 7, candles: 10, late: 24 * time.Hour},
 			{name: "two weeks", interval: kline.TwoWeek, days: 14, candles: 5},
 			{name: "32 days", interval: 32 * kline.OneDay, days: 32, candles: 2},
 			{name: "60 days", interval: 60 * kline.OneDay, days: 60, candles: 2},
@@ -2115,7 +2116,7 @@ func TestGetHistoricCandles(t *testing.T) {
 					return "[" + strings.Join(days, ",") + "]"
 				})
 				ex.setPairMappings(asset.PerpetualContract, []pairMapping{testPerpetualMapping})
-				result, err := ex.GetHistoricCandles(t.Context(), perpetualPair, asset.PerpetualContract, tc.interval, start, end.Add(-tc.early))
+				result, err := ex.GetHistoricCandles(t.Context(), perpetualPair, asset.PerpetualContract, tc.interval, start.Add(tc.late), end.Add(-tc.early))
 				require.NoError(t, err, "GetHistoricCandles must not error")
 				assert.Equal(t, tc.interval, result.Interval, "GetHistoricCandles should return the requested interval")
 				exp := make([]kline.Candle, tc.candles)
@@ -2151,7 +2152,7 @@ func TestGetHistoricCandles(t *testing.T) {
 			name string
 			// limit is the exchange's candle limit, as declared unless a case sets another
 			limit uint32
-			// delay is how long Hyperliquid takes to answer a request sent a second before the next candle opens
+			// delay is how long a call made a second before the next candle opens waits for its answer, rate limiter included
 			delay time.Duration
 			// disable turns the pair off while Hyperliquid answers
 			disable bool
@@ -2159,6 +2160,7 @@ func TestGetHistoricCandles(t *testing.T) {
 		}{
 			{name: "that Hyperliquid keeps", delay: time.Second - time.Nanosecond},
 			{name: "as the next one pushes it out", delay: time.Second, err: kline.ErrRequestExceedsExchangeLimits},
+			{name: "once two more 5m candles have opened", delay: 5*time.Minute + time.Second, err: kline.ErrRequestExceedsExchangeLimits},
 			{name: "as the next one pushes it out below a higher limit", limit: 2 * maximumCandleCount, delay: time.Second, err: kline.ErrRequestExceedsExchangeLimits},
 			{name: "within a lower limit as the next one opens", limit: maximumCandleCount - 3, delay: time.Second},
 			{name: "of a pair disabled while Hyperliquid answers", disable: true},
