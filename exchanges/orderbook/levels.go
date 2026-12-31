@@ -103,6 +103,10 @@ func (l *Levels) updateInsertByPrice(updts Levels, maxChainLength int, ascending
 		if len(levels) > 0 && levels[0].Price != updts[x].Price {
 			i = levels.searchPrice(updts[x].Price, ascending)
 		}
+		// A funding book holds a level for each period at a rate, so an update that gives its period is matched by that too
+		for updts[x].Period != 0 && i < len(levels) && levels[i].Price == updts[x].Price && levels[i].Period != updts[x].Period {
+			i++
+		}
 		switch {
 		case i < len(levels) && levels[i].Price == updts[x].Price:
 			if updts[x].Amount <= 0 {

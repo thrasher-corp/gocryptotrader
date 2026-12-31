@@ -545,18 +545,35 @@ func TestUpdateTickers(t *testing.T) {
 		unnamed.Name = ""
 		assert.ErrorIs(t, unnamed.UpdateTickers(t.Context(), asset.MarginFunding), common.ErrExchangeNameNotSet, "UpdateTickers should report a funding ticker it cannot store")
 	})
-	t.Run("several funding currencies", func(t *testing.T) {
-		t.Parallel()
-		funded := newResponseServerExchange(t, `[["fUSD"`+testFundingTicker+`,["fBTC"`+strings.Replace(testFundingTicker, ",0.0002,30000,", ",0.0004,30000,", 1)+`]`)
-		currencies, last := currency.Pairs{testFundingUSD, {Base: currency.BTC}}, []float64{0.0002, 0.0004}
-		require.NoError(t, funded.CurrencyPairs.StorePairs(asset.MarginFunding, currencies, true), "StorePairs must not error")
-		require.NoError(t, funded.UpdateTickers(t.Context(), asset.MarginFunding), "UpdateTickers must not error for funding")
-		for i, p := range currencies {
-			got, err := ticker.GetTicker(funded.Name, p, asset.MarginFunding)
-			require.NoErrorf(t, err, "UpdateTickers must store the ticker of funding %s", p.Base)
-			assert.Equalf(t, last[i], got.Last, "UpdateTickers should store funding %s's own last rate", p.Base)
-		}
-	})
+	for _, tc := range []struct {
+		name, data string
+		a          asset.Item
+		pairs      currency.Pairs
+		last       []float64
+	}{
+		{
+			name: "several funding currencies", a: asset.MarginFunding,
+			data:  `[["fUSD"` + testFundingTicker + `,["fBTC"` + strings.Replace(testFundingTicker, ",0.0002,30000,", ",0.0004,30000,", 1) + `]`,
+			pairs: currency.Pairs{testFundingUSD, {Base: currency.BTC}}, last: []float64{0.0002, 0.0004},
+		},
+		{
+			name: "two pairs on a base", a: asset.Spot,
+			data:  `[["tETHUSD",200,1,201,1,2,0.01,200,10,210,190,1457539475000],["tETHBTC",0.03,1,0.04,1,0.001,0.01,0.035,10,0.04,0.03,1457539475000]]`,
+			pairs: currency.Pairs{testETHUSD, currency.NewPair(currency.ETH, currency.BTC)}, last: []float64{200, 0.035},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			several := newResponseServerExchange(t, tc.data)
+			require.NoError(t, several.CurrencyPairs.StorePairs(tc.a, tc.pairs, true), "StorePairs must not error")
+			require.NoErrorf(t, several.UpdateTickers(t.Context(), tc.a), "UpdateTickers must not error for %s", tc.a)
+			for i, p := range tc.pairs {
+				got, err := ticker.GetTicker(several.Name, p, tc.a)
+				require.NoErrorf(t, err, "UpdateTickers must store the %s ticker of %s", tc.a, p)
+				assert.Equalf(t, tc.last[i], got.Last, "UpdateTickers should store %s %s's own last price", tc.a, p)
+			}
+		})
+	}
 	// The cases share ex in order
 	for a, pairs := range map[asset.Item]currency.Pairs{
 		asset.Spot:                {currency.NewBTCUSD(), testETHUSD},
@@ -6686,15 +6703,19 @@ func TestFilterOrders(t *testing.T) {
 			order.Ask:     {sells},
 			order.Short:   {sells},
 		} {
-			for _, filtered := range []bool{false, true} {
-				t.Run(a.String()+" "+side.String()+", filtered by pair, type and time "+strconv.FormatBool(filtered), func(t *testing.T) {
+			// Neither of these pairs has an order
+			ltc, xrp := currency.NewPair(currency.LTC, currency.USD), currency.NewPair(currency.XRP, currency.EUR)
+			for name, pairs := range map[string]currency.Pairs{
+				"without other filters":                                 nil,
+				"by pair, type and time":                                {ltc, p.Lower(), xrp},
+				"by pair, type and time, the pairs the other way round": {xrp, p.Lower(), ltc},
+			} {
+				t.Run(a.String()+" "+side.String()+" "+name, func(t *testing.T) {
 					t.Parallel()
 					req := order.MultiOrderRequest{AssetType: a, Side: side, Type: order.AnyType}
 					exp := slices.Concat(listed...)
-					if filtered {
-						// Only the middle pair has orders
-						req.Pairs = currency.Pairs{currency.NewPair(currency.LTC, currency.USD), p.Lower(), currency.NewPair(currency.XRP, currency.EUR)}
-						req.Type, req.StartTime, req.EndTime = order.Limit, placed.Add(-time.Hour), placed.Add(time.Hour)
+					if pairs != nil {
+						req.Pairs, req.Type, req.StartTime, req.EndTime = pairs, order.Limit, placed.Add(-time.Hour), placed.Add(time.Hour)
 						exp = nil
 						for _, orders := range listed {
 							exp = append(append(exp, orders[0]), orders[len(orders)-2:]...)
@@ -7161,12 +7182,14 @@ func TestTransferMethod(t *testing.T) { //nolint:tparallel // serial subtests sh
 		err   error
 	}{
 		{name: "a currency with one method", c: currency.BTC, exp: "bitcoin"},
+		{name: "a currency listed before another for its method", c: currency.USD, exp: "wire"},
 		{name: "a currency listed after another for its method", c: currency.EUR, exp: "wire"},
 		{name: "a method in another case", c: currency.BTC, chain: "BitCoin", exp: "bitcoin"},
 		{name: "a method the currency has not", c: currency.BTC, chain: "tetheruse", err: errTransferMethodUnknown},
 		{name: "the start of a method", c: currency.USDT, chain: "tetherus", err: errTransferMethodUnknown},
 		{name: "a chain that starts with a method", c: currency.BTC, chain: "bitcoincash", err: errTransferMethodUnknown},
-		{name: "one of a currency's methods", c: currency.USDT, chain: "TetherUSX", exp: "tetherusx"},
+		{name: "the first of a currency's methods", c: currency.USDT, chain: "TetherUSE", exp: "tetheruse"},
+		{name: "the last of a currency's methods", c: currency.USDT, chain: "TetherUSX", exp: "tetherusx"},
 		{name: "a currency with several methods", c: currency.USDT, err: errTransferMethodNeeded},
 		{name: "a currency without a method", c: currency.NewCode("NOPE"), err: errTransferMethodUnknown},
 		{name: "no currency", err: currency.ErrCurrencyCodeEmpty},
@@ -9064,10 +9087,14 @@ func TestDerivativePosition(t *testing.T) {
 	require.ErrorIs(t, err, futures.ErrNotPerpetualFuture, "derivativePosition must refuse an asset trading no perpetual contracts")
 	_, err = e.derivativePosition(t.Context(), asset.USDTMarginedFutures, testCoinMarginedPair)
 	require.ErrorIs(t, err, errPairNotOfAsset, "derivativePosition must refuse a pair the asset does not trade")
-	const position = `["tBTCF0:USTF0","ACTIVE",0.2,80000,0,0,-12.5,-0.0625,79400,80,null,142355653,1792022400000,1792026000000,null,1,null,200,160,null]`
+	const (
+		position = `["tBTCF0:USTF0","ACTIVE",0.2,80000,0,0,-12.5,-0.0625,79400,80,null,142355653,1792022400000,1792026000000,null,1,null,200,160,null]`
+		another  = `["tETHF0:USTF0","ACTIVE",-1,3000,0,0,2,0.0667,3300,10,null,142355652,1792022400000,1792026000000,null,1,null,300,15,null]`
+	)
 	for name, positions := range map[string]string{
-		"one position":                 testRecords(position),
-		"a position after another one": testRecords(`["tETHF0:USTF0","ACTIVE",-1,3000,0,0,2,0.0667,3300,10,null,142355652,1792022400000,1792026000000,null,1,null,300,15,null]`, position),
+		"one position":                  testRecords(position),
+		"a position after another one":  testRecords(another, position),
+		"a position before another one": testRecords(position, another),
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

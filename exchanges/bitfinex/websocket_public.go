@@ -39,10 +39,7 @@ const (
 // wsHeartbeat starts the data of a channel's heartbeat, [CHANNEL_ID, "hb", TIME]
 var wsHeartbeat = []byte(`"hb"`)
 
-var (
-	errChecksumMismatch    = errors.New("order book checksum mismatch")
-	errFundingLevelUnknown = errors.New("funding book level unknown")
-)
+var errChecksumMismatch = errors.New("order book checksum mismatch")
 
 // wsHandleChannelEvent handles an event on a public channel, which the subscription its channel carries describes
 func (e *Exchange) wsHandleChannelEvent(ctx context.Context, conn websocket.Connection, channelID uint64, respRaw []byte) error {
@@ -368,8 +365,8 @@ func (e *Exchange) wsHandleBook(ctx context.Context, conn websocket.Connection, 
 }
 
 // wsProcessBook loads a book's snapshot or applies one of its updates, to margin's book as well as spot's when the
-// channel carries both. A raw book's orders or offers are matched by their IDs. A trading pair's aggregated levels are
-// matched by price, and a funding currency's by rate and period, which the levels' IDs stand for
+// channel carries both. A raw book's orders or offers are matched by their IDs. On each side, a trading pair's aggregated
+// levels are matched by price, and a funding currency's by rate and period
 func wsProcessBook[T any, PT interface {
 	*T
 	wsBookLevel
@@ -378,7 +375,6 @@ func wsProcessBook[T any, PT interface {
 	p, a := s.Pairs[0], s.Asset
 	bookKey := key.PairAsset{Base: p.Base.Item, Quote: p.Quote.Item, Asset: a}
 	raw := isRawBook(s)
-	fundingLevels := a == asset.MarginFunding && !raw
 	margin := e.wsSharedChannels.carriesMargin(s)
 	if margin {
 		defer func() {
@@ -416,9 +412,6 @@ func wsProcessBook[T any, PT interface {
 				book.Asks = append(book.Asks, l)
 			}
 		}
-		if fundingLevels {
-			e.wsFundingBookIDs.load(bookKey, book.Bids, book.Asks)
-		}
 		err := e.Websocket.Orderbook.LoadSnapshot(ctx, book)
 		if margin {
 			// Loading a book copies its levels, so margin's shares spot's
@@ -444,25 +437,14 @@ func wsProcessBook[T any, PT interface {
 		Action:     orderbook.UpdateOrInsertAction,
 	}
 	switch {
-	case fundingLevels:
-		id, err := e.wsFundingBookIDs.id(bookKey, l.Price, l.Period, remove)
-		if err != nil {
-			return fmt.Errorf("%w: %s %s rate %v period %d", err, a, p, l.Price, l.Period)
-		}
-		l.ID = id
-		if remove {
-			u.Action = orderbook.DeleteAction
-		}
-	case raw:
-		if remove {
-			u.Action = orderbook.DeleteAction
-		}
-	default:
-		// A trading pair's aggregated levels are matched by price, and a level without orders is removed
+	case !raw:
+		// An aggregated level has no ID to match it by, and one without orders or offers is removed
 		u.Action = orderbook.UnknownAction
 		if remove {
 			l.Amount = 0
 		}
+	case remove:
+		u.Action = orderbook.DeleteAction
 	}
 	if bid {
 		u.Bids = orderbook.Levels{l}
@@ -513,9 +495,9 @@ func wsEventTime(t types.Time) time.Time {
 	return time.Now()
 }
 
-// wsHandleChecksum checks the books a channel carries against the checksum Bitfinex sends of its top levels, after
-// the updates before it. Books that no longer match, or were left invalid, such as by a renewal that gave up, are
-// invalidated and their channel renewed, which sends a fresh snapshot
+// wsHandleChecksum checks the books a channel carries, as wsCheckBook does, against the checksum Bitfinex sends of its
+// top levels, after the updates before it. Books that fail, or were left invalid, such as by a renewal that gave up, are
+// invalidated and their channel renewed, for a fresh snapshot
 func (e *Exchange) wsHandleChecksum(ctx context.Context, conn websocket.Connection, s *subscription.Subscription, respRaw []byte) error {
 	if s.Channel != subscription.OrderbookChannel {
 		return fmt.Errorf("%w: checksum on %s: %.256s", errWebsocketMalformedFrame, s.Channel, respRaw)
@@ -554,16 +536,31 @@ func (e *Exchange) wsHandleChecksum(ctx context.Context, conn websocket.Connecti
 	return err
 }
 
-// wsCheckBook checks a book against the checksum Bitfinex sent of it
+// wsCheckBook checks a book against the checksum Bitfinex sent of it. A funding currency's aggregated book passes whatever
+// was sent while a level the checksum covers shares its rate with the next on its side, as the checksum takes those in an
+// order the updates don't give, unless REST has replaced the book with raw offers
 func (e *Exchange) wsCheckBook(p currency.Pair, a asset.Item, raw bool, want uint32) error {
 	book, err := e.Websocket.Orderbook.GetOrderbook(p, a)
 	if err != nil {
 		return err
 	}
+	if a == asset.MarginFunding && !raw && !book.RestSnapshot && (sharesRate(book.Bids) || sharesRate(book.Asks)) {
+		return nil
+	}
 	if got := bookChecksum(book, raw); got != want {
 		return fmt.Errorf("%w: %s %s: Bitfinex sent %d, the book gives %d", errChecksumMismatch, a, p, want, got)
 	}
 	return nil
+}
+
+// sharesRate reports whether a level that a checksum covers shares its rate with the level after it
+func sharesRate(l orderbook.Levels) bool {
+	for i := range min(len(l)-1, wsChecksumDepth) {
+		if l[i].Price == l[i+1].Price {
+			return true
+		}
+	}
+	return false
 }
 
 // bookChecksum returns the CRC32 Bitfinex checks a book with: the top levels of each side in turn, a bid then an ask,
@@ -623,73 +620,6 @@ func appendJavaScriptNumber(buf []byte, f float64) []byte {
 		buf = append(buf[:exponent], buf[exponent+1:]...)
 	}
 	return buf
-}
-
-// fundingLevelKey identifies a level of a funding currency's aggregated book
-type fundingLevelKey struct {
-	rate   float64
-	period int64
-}
-
-// fundingLevelIDs numbers a funding currency's aggregated book's levels, which Bitfinex identifies by rate and period
-// together, so that each level's updates find it among those sharing its rate
-type fundingLevelIDs struct {
-	ids  map[fundingLevelKey]int64
-	next int64
-}
-
-// wsFundingBookIDs holds the level IDs of each funding currency's aggregated book
-type wsFundingBookIDs struct {
-	mu    sync.Mutex
-	books map[key.PairAsset]*fundingLevelIDs
-}
-
-// newWebsocketFundingBookIDs returns level IDs holding no book
-func newWebsocketFundingBookIDs() *wsFundingBookIDs {
-	return &wsFundingBookIDs{books: make(map[key.PairAsset]*fundingLevelIDs)}
-}
-
-// load numbers the levels of a book's snapshot afresh, setting their IDs
-func (f *wsFundingBookIDs) load(k key.PairAsset, sides ...orderbook.Levels) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	var size int
-	for _, levels := range sides {
-		size += len(levels)
-	}
-	book := &fundingLevelIDs{ids: make(map[fundingLevelKey]int64, size)}
-	f.books[k] = book
-	for _, levels := range sides {
-		for i := range levels {
-			book.next++
-			book.ids[fundingLevelKey{rate: levels[i].Price, period: levels[i].Period}] = book.next
-			levels[i].ID = book.next
-		}
-	}
-}
-
-// id returns a level's ID, numbering a level the book has not held, or forgetting a level being removed
-func (f *wsFundingBookIDs) id(k key.PairAsset, rate float64, period int64, remove bool) (int64, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	book, ok := f.books[k]
-	if !ok {
-		return 0, fmt.Errorf("%w: no snapshot", orderbook.ErrDepthNotFound)
-	}
-	levelKey := fundingLevelKey{rate: rate, period: period}
-	id, ok := book.ids[levelKey]
-	switch {
-	case remove && !ok:
-		return 0, errFundingLevelUnknown
-	case remove:
-		delete(book.ids, levelKey)
-		return id, nil
-	case ok:
-		return id, nil
-	}
-	book.next++
-	book.ids[levelKey] = book.next
-	return book.next, nil
 }
 
 // wsBookResync holds the books whose channels are being renewed, from the update or checksum they failed until their

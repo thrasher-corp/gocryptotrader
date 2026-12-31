@@ -994,8 +994,8 @@ func TestWebsocketHandleBook(t *testing.T) { //nolint:tparallel // Other tests s
 		},
 		{
 			key: "book:fUSD:P0", pair: testFundingUSD, a: asset.MarginFunding, lastSent: 1792128962860,
-			bestBid: orderbook.Level{ID: 1, Price: 0.0001712, Period: 120, Amount: 20000, OrderCount: 1},
-			bestAsk: orderbook.Level{ID: 26, Price: 0.0001292255, Period: 2, Amount: 2065.35, OrderCount: 2},
+			bestBid: orderbook.Level{Price: 0.0001712, Period: 120, Amount: 20000, OrderCount: 1},
+			bestAsk: orderbook.Level{Price: 0.0001292255, Period: 2, Amount: 2065.35, OrderCount: 2},
 		},
 		{
 			key: "book:fUSD:R0", pair: testFundingUSD, a: asset.MarginFunding, lastSent: 1792128962860,
@@ -1004,15 +1004,28 @@ func TestWebsocketHandleBook(t *testing.T) { //nolint:tparallel // Other tests s
 		},
 		{
 			key: "book:fUSD:P2", pair: testFundingUSD, a: asset.MarginFunding, lastSent: 1792129180984,
-			bestBid: orderbook.Level{ID: 1, Price: 0.000171, Period: 120, Amount: 2020000, OrderCount: 2},
-			bestAsk: orderbook.Level{ID: 26, Price: 0.000129, Period: 2, Amount: 1593.85647, OrderCount: 4},
+			bestBid: orderbook.Level{Price: 0.000171, Period: 120, Amount: 2020000, OrderCount: 2},
+			bestAsk: orderbook.Level{Price: 0.000129, Period: 2, Amount: 1593.85647, OrderCount: 4},
 		},
 	} {
 		t.Run(tc.key, func(t *testing.T) {
 			t.Parallel()
 			ex, conn := newChannelTestExchange(t)
-			// Each recording ends with a checksum of the book its frames leave, which an error here would report missed
-			require.Empty(t, replayFixtureChannel(t, ex, conn, tc.key), "the book's frames must be handled without error, and its checksums must match")
+			raw := isRawBook(subscribeFixtureChannel(t, ex, conn, tc.key))
+			var checked bool
+			for _, frame := range mustPublicFixture(t).frames[tc.key] {
+				require.NoError(t, ex.wsHandleData(t.Context(), conn, frame), "the book's frames must be handled without error")
+				if checked = bytes.Contains(frame, []byte(`"cs"`)); !checked {
+					continue
+				}
+				// Compared here too, as wsCheckBook passes some aggregated funding books whatever was sent
+				var sent wsTypedFrame[int64]
+				require.NoError(t, sent.UnmarshalJSON(frame), "UnmarshalJSON must not error for a checksum")
+				book, err := ex.Websocket.Orderbook.GetOrderbook(tc.pair, tc.a)
+				require.NoError(t, err, "GetOrderbook must not error")
+				assert.Equal(t, uint32(sent.Data), bookChecksum(book, raw), "the book should give each checksum Bitfinex sent of it") //nolint:gosec // The checksum's bits are kept, whatever its sign
+			}
+			require.True(t, checked, "the recording must end with a checksum of the book its frames leave")
 			book, err := ex.Websocket.Orderbook.GetOrderbook(tc.pair, tc.a)
 			require.NoError(t, err, "GetOrderbook must not error")
 			require.Len(t, book.Bids, 25, "the book must hold 25 bids")
@@ -1057,7 +1070,7 @@ func TestWebsocketHandleBook(t *testing.T) { //nolint:tparallel // Other tests s
 		},
 		{
 			key: "book:fUSD:P0", pair: testFundingUSD, a: asset.MarginFunding, snapshot: `[[0.0002,30,1,-10],[0.0001,2,2,5]]`,
-			bids: orderbook.Levels{{ID: 1, Price: 0.0002, Period: 30, Amount: 10, OrderCount: 1}}, asks: orderbook.Levels{{ID: 2, Price: 0.0001, Period: 2, Amount: 5, OrderCount: 2}},
+			bids: orderbook.Levels{{Price: 0.0002, Period: 30, Amount: 10, OrderCount: 1}}, asks: orderbook.Levels{{Price: 0.0001, Period: 2, Amount: 5, OrderCount: 2}},
 			update: `[0.0002,30,1,-7]`, updated: 7,
 		},
 	} {
@@ -1122,17 +1135,49 @@ func TestWebsocketProcessBook(t *testing.T) { //nolint:tparallel // Other tests 
 	book, err := ex.Websocket.Orderbook.GetOrderbook(testFundingUSD, asset.MarginFunding)
 	require.NoError(t, err, "GetOrderbook must not error")
 	assert.Equal(t, [2]time.Time{time.UnixMilli(1792128962861), time.UnixMilli(1792128962861)}, [2]time.Time{book.LastUpdated, book.LastPushed}, "a snapshot should be updated and pushed when Bitfinex sent it")
-	err = process(`[0.0003,2,0,1],1792128962862`)
-	assert.ErrorIs(t, err, errFundingLevelUnknown, "removing a rate and period level the book does not hold should error")
+	level := func(amount float64) orderbook.Levels {
+		return orderbook.Levels{{Price: 0.0001, Period: 2, Amount: amount, OrderCount: 1}}
+	}
+	require.NoError(t, process(`[0.0003,2,0,1],1792128962862`), "removing a rate and period level the book does not hold must not error")
 	require.NoError(t, process(`[0.0002,2,1,-5],1792128962863`), "a level sharing a rate with another must be added")
 	book, err = ex.Websocket.Orderbook.GetOrderbook(testFundingUSD, asset.MarginFunding)
 	require.NoError(t, err, "GetOrderbook must not error")
 	assert.Equal(t, [2]time.Time{time.UnixMilli(1792128962863), time.UnixMilli(1792128962863)}, [2]time.Time{book.LastUpdated, book.LastPushed}, "an update should be updated and pushed when Bitfinex sent it")
-	assert.Equal(t, orderbook.Levels{{ID: 1, Price: 0.0002, Period: 30, Amount: 10, OrderCount: 1}, {ID: 3, Price: 0.0002, Period: 2, Amount: 5, OrderCount: 1}}, book.Bids, "a level sharing a rate should follow the levels at it, matched by period")
+	assert.Equal(t, orderbook.Levels{{Price: 0.0002, Period: 30, Amount: 10, OrderCount: 1}, {Price: 0.0002, Period: 2, Amount: 5, OrderCount: 1}}, book.Bids, "a level sharing a rate should follow the levels at it, matched by period")
+	assert.Equal(t, level(10), book.Asks, "removing a level the book does not hold should leave the one it does")
 	require.NoError(t, process(`[0.0002,30,0,-1],1792128962864`), "a level must be removed by rate and period")
 	book, err = ex.Websocket.Orderbook.GetOrderbook(testFundingUSD, asset.MarginFunding)
 	require.NoError(t, err, "GetOrderbook must not error")
-	assert.Equal(t, orderbook.Levels{{ID: 3, Price: 0.0002, Period: 2, Amount: 5, OrderCount: 1}}, book.Bids, "removing a level should leave the one sharing its rate")
+	assert.Equal(t, orderbook.Levels{{Price: 0.0002, Period: 2, Amount: 5, OrderCount: 1}}, book.Bids, "removing a level should leave the one sharing its rate")
+
+	// The cases share the book in order, as each starts from what the last left
+	for _, tc := range []struct {
+		name, data string
+		bids, asks orderbook.Levels
+	}{
+		{name: "in a snapshot", data: `[[0.0001,2,1,-7],[0.0001,2,1,10]]`, bids: level(7), asks: level(10)},
+		{name: "and the bid changes", data: `[0.0001,2,1,-5]`, bids: level(5), asks: level(10)},
+		{name: "and the bid goes", data: `[0.0001,2,0,-1]`, bids: orderbook.Levels{}, asks: level(10)},
+		{name: "and the ask changes once the bid is gone", data: `[0.0001,2,1,4]`, bids: orderbook.Levels{}, asks: level(4)},
+		{name: "and a bid already gone is removed", data: `[0.0001,2,0,-1]`, bids: orderbook.Levels{}, asks: level(4)},
+		{name: "and the bid returns", data: `[0.0001,2,1,-3]`, bids: level(3), asks: level(4)},
+		{name: "and the ask goes", data: `[0.0001,2,0,1]`, bids: level(3), asks: orderbook.Levels{}},
+		{name: "and the bid changes once the ask is gone", data: `[0.0001,2,1,-2]`, bids: level(2), asks: orderbook.Levels{}},
+		{name: "and a bid for another period is added", data: `[0.0001,30,1,-6]`, bids: append(level(2), orderbook.Level{Price: 0.0001, Period: 30, Amount: 6, OrderCount: 1}), asks: orderbook.Levels{}},
+		{name: "and the added bid goes", data: `[0.0001,30,0,-1]`, bids: level(2), asks: orderbook.Levels{}},
+		{name: "and an empty snapshot follows", data: `[]`, bids: orderbook.Levels{}, asks: orderbook.Levels{}},
+		{name: "and the bid comes first", data: `[0.0001,2,1,-1]`, bids: level(1), asks: orderbook.Levels{}},
+		{name: "and the ask comes after it", data: `[0.0001,2,1,1]`, bids: level(1), asks: level(1)},
+		{name: "and an empty snapshot follows them both", data: `[]`, bids: orderbook.Levels{}, asks: orderbook.Levels{}},
+	} {
+		t.Run("a bid and an ask at one rate and period "+tc.name, func(t *testing.T) {
+			require.NoError(t, process(tc.data+`,1792128962865`), "wsProcessBook must not error")
+			book, err := ex.Websocket.Orderbook.GetOrderbook(testFundingUSD, asset.MarginFunding)
+			require.NoError(t, err, "GetOrderbook must not error")
+			assert.Equal(t, tc.bids, book.Bids, "wsProcessBook should keep the bid apart from the ask at its rate and period")
+			assert.Equal(t, tc.asks, book.Asks, "wsProcessBook should keep the ask apart from the bid at its rate and period")
+		})
+	}
 
 	raw, rawConn := newChannelTestExchange(t)
 	rs := subscribeFixtureChannel(t, raw, rawConn, "book:tBTCUSD:R0")
@@ -1448,21 +1493,31 @@ func TestWebsocketHandleChecksum(t *testing.T) { //nolint:tparallel // Other tes
 		waitForRenewals(t, ex)
 		assert.Empty(t, scripted.sent, "wsHandleChecksum should not renew the channel of a book whose snapshot is still to come")
 	})
-	for k, snapshot := range map[string]string{"book:tBTCUSD:R0": `[[1,100,1],[2,101,-1]]`, "book:fUSD:R0": `[[9,30,0.0002,-10],[8,2,0.0001,5]]`} {
-		t.Run("a negative checksum differing from "+k, func(t *testing.T) {
+	renewed := []string{`{"event":"unsubscribe","chanId":1}`}
+	for _, tc := range []struct {
+		key, snapshot string
+		err, invalid  error
+		sent          []string
+	}{
+		{key: "book:tBTCUSD:R0", snapshot: `[[1,100,1],[2,101,-1]]`, err: errChecksumMismatch, invalid: orderbook.ErrOrderbookInvalid, sent: renewed},
+		{key: "book:fUSD:R0", snapshot: `[[9,30,0.0002,-10],[8,2,0.0001,5]]`, err: errChecksumMismatch, invalid: orderbook.ErrOrderbookInvalid, sent: renewed},
+		// Its bids share a rate, so the order the checksum takes them in is unknown
+		{key: "book:fUSD:P0", snapshot: `[[0.0002,30,1,-10],[0.0002,2,1,-5],[0.0003,2,1,5]]`},
+	} {
+		t.Run("a negative checksum differing from "+tc.key, func(t *testing.T) {
 			t.Parallel()
 			ex, test := newChannelTestExchange(t)
 			scripted := &scriptedConnection{Connection: test}
 			conn := &stateConnection{Connection: scripted}
-			s := fixtureSubscription(t, k)
+			s := fixtureSubscription(t, tc.key)
 			confirmChannel(t, ex.wsChannels, conn, 1, s)
-			frame := []byte(`[1,` + snapshot + `,1792128962861]`)
+			frame := []byte(`[1,` + tc.snapshot + `,1792128962861]`)
 			require.NoError(t, ex.wsHandleBook(t.Context(), conn, s, wsFrameData(frame), frame), "wsHandleBook must not error for a snapshot")
-			assert.ErrorIs(t, ex.wsHandleChecksum(t.Context(), conn, s, []byte(`[1,"cs",-12345,1792128962863]`)), errChecksumMismatch, "wsHandleChecksum should refuse a negative checksum the book does not give")
+			assert.ErrorIs(t, ex.wsHandleChecksum(t.Context(), conn, s, []byte(`[1,"cs",-12345,1792128962863]`)), tc.err, "wsHandleChecksum should refuse a negative checksum only of a book it can check")
 			waitForRenewals(t, ex)
 			_, err := ex.Websocket.Orderbook.GetOrderbook(s.Pairs[0], s.Asset)
-			assert.ErrorIs(t, err, orderbook.ErrOrderbookInvalid, "wsHandleChecksum should invalidate a book that does not give its negative checksum")
-			assert.Equal(t, []string{`{"event":"unsubscribe","chanId":1}`}, scripted.sent, "wsHandleChecksum should renew the channel of a book that does not give its negative checksum")
+			assert.ErrorIs(t, err, tc.invalid, "wsHandleChecksum should invalidate only a book that does not give its checksum")
+			assert.Equal(t, tc.sent, scripted.sent, "wsHandleChecksum should renew only the channel of a book that does not give its checksum")
 		})
 	}
 	t.Run("a checksum awaiting a trading pair's fresh snapshot", func(t *testing.T) {
@@ -1560,6 +1615,86 @@ func TestWebsocketCheckBook(t *testing.T) {
 	assert.ErrorIs(t, ex.wsCheckBook(p, asset.Spot, true, 0), errChecksumMismatch, "wsCheckBook should refuse a checksum of zero the book does not give")
 	require.NoError(t, ex.Websocket.Orderbook.InvalidateOrderbook(p, asset.Spot), "InvalidateOrderbook must not error")
 	assert.ErrorIs(t, ex.wsCheckBook(p, asset.Spot, true, orders), orderbook.ErrOrderbookInvalid, "wsCheckBook should report a book left invalid")
+
+	bids := orderbook.Levels{{ID: 1, Price: 0.0002, Period: 2, Amount: 10}, {ID: 2, Price: 0.0001, Period: 2, Amount: 5}}
+	asks := orderbook.Levels{{ID: 3, Price: 0.0003, Period: 2, Amount: 10}, {ID: 4, Price: 0.0004, Period: 2, Amount: 5}}
+	// A bid can share an ask's rate, and rates as close as these bids' are levels of their own
+	closeBids := orderbook.Levels{{ID: 1, Price: 0.00015110000000000001, Period: 2, Amount: 10}, {ID: 2, Price: 0.0001511, Period: 2, Amount: 5}}
+	closeAsks := orderbook.Levels{{ID: 3, Price: 0.0001511, Period: 2, Amount: 10}, {ID: 4, Price: 0.0004, Period: 2, Amount: 5}}
+	sharedBids := orderbook.Levels{{ID: 1, Price: 0.0002, Period: 2, Amount: 10}, {ID: 2, Price: 0.0002, Period: 30, Amount: 5}}
+	sharedAsks := orderbook.Levels{{ID: 3, Price: 0.0003, Period: 2, Amount: 10}, {ID: 4, Price: 0.0003, Period: 30, Amount: 5}}
+	for _, tc := range []struct {
+		name       string
+		p          currency.Pair
+		a          asset.Item
+		bids, asks orderbook.Levels
+		raw        bool
+		// rest is whether REST loads the book, with raw offers even on an aggregated channel
+		rest bool
+		// sum is the text whose checksum the book gives, and err what any other checksum returns
+		sum string
+		err error
+	}{
+		{name: "funding bids sharing a rate without asks", p: testFundingUSD, a: asset.MarginFunding, bids: sharedBids, sum: "0.0002:-10:0.0002:-5"},
+		{name: "funding asks sharing a rate without bids", p: testFundingUSD, a: asset.MarginFunding, asks: sharedAsks, sum: "0.0003:10:0.0003:5"},
+		{name: "funding bids sharing a rate beside asks that do not", p: testFundingUSD, a: asset.MarginFunding, bids: sharedBids, asks: asks, sum: "0.0002:-10:0.0003:10:0.0002:-5:0.0004:5"},
+		{name: "funding asks sharing a rate beside bids that do not", p: testFundingUSD, a: asset.MarginFunding, bids: bids, asks: sharedAsks, sum: "0.0002:-10:0.0003:10:0.0001:-5:0.0003:5"},
+		{name: "funding bids and asks sharing rates", p: testFundingUSD, a: asset.MarginFunding, bids: sharedBids, asks: sharedAsks, sum: "0.0002:-10:0.0003:10:0.0002:-5:0.0003:5"},
+		{name: "a funding book without levels", p: testFundingUSD, a: asset.MarginFunding, err: errChecksumMismatch},
+		{name: "funding levels at rates of their own", p: testFundingUSD, a: asset.MarginFunding, bids: bids, asks: asks, sum: "0.0002:-10:0.0003:10:0.0001:-5:0.0004:5", err: errChecksumMismatch},
+		{name: "funding levels at rates of their own on each side", p: testFundingUSD, a: asset.MarginFunding, bids: closeBids, asks: closeAsks, sum: "0.00015110000000000001:-10:0.0001511:10:0.0001511:-5:0.0004:5", err: errChecksumMismatch},
+		{name: "funding offers sharing rates", p: testFundingUSD, a: asset.MarginFunding, bids: sharedBids, asks: sharedAsks, raw: true, sum: "1:-10:3:10:2:-5:4:5", err: errChecksumMismatch},
+		{name: "funding offers sharing rates that REST loaded", p: testFundingUSD, a: asset.MarginFunding, bids: sharedBids, asks: sharedAsks, rest: true, sum: "0.0002:-10:0.0003:10:0.0002:-5:0.0003:5", err: errChecksumMismatch},
+		{name: "a trading pair's bids sharing a price without asks", p: p, a: asset.Spot, bids: sharedBids, sum: "0.0002:10:0.0002:5", err: errChecksumMismatch},
+		{name: "a trading pair's levels sharing prices", p: p, a: asset.Spot, bids: sharedBids, asks: sharedAsks, sum: "0.0002:10:0.0003:-10:0.0002:5:0.0003:-5", err: errChecksumMismatch},
+		{name: "a trading pair's margin levels sharing prices", p: p, a: asset.Margin, bids: sharedBids, asks: sharedAsks, sum: "0.0002:10:0.0003:-10:0.0002:5:0.0003:-5", err: errChecksumMismatch},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex, _ := newChannelTestExchange(t)
+			book := &orderbook.Book{
+				Exchange: ex.Name, Pair: tc.p, Asset: tc.a, PriceDuplication: true, IsFundingRate: tc.a == asset.MarginFunding,
+				LastUpdated: time.UnixMilli(1792128962861), Bids: tc.bids, Asks: tc.asks,
+			}
+			require.NoError(t, ex.Websocket.Orderbook.LoadSnapshot(t.Context(), book), "LoadSnapshot must not error")
+			if tc.rest {
+				require.NoError(t, book.Process(), "Process must not error")
+			}
+			assert.NoError(t, ex.wsCheckBook(tc.p, tc.a, tc.raw, crc32.ChecksumIEEE([]byte(tc.sum))), "wsCheckBook should accept the checksum the book gives")
+			assert.ErrorIs(t, ex.wsCheckBook(tc.p, tc.a, tc.raw, 1), tc.err, "wsCheckBook should refuse another checksum unless the order it takes the levels in is unknown")
+		})
+	}
+}
+
+func TestSharesRate(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		size int
+		// same is the index of the level at the rate of the one before it, if not 0
+		same int
+		exp  bool
+	}{
+		{name: "no levels"},
+		{name: "a single level", size: 1},
+		{name: "levels at rates of their own", size: 30},
+		{name: "the top two levels at one rate", size: 30, same: 1, exp: true},
+		{name: "the last two levels of a short side at one rate", size: 3, same: 2, exp: true},
+		{name: "the last level a checksum covers and the next at one rate", size: 30, same: 25, exp: true},
+		{name: "two levels past a checksum's at one rate", size: 30, same: 26},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			levels := make(orderbook.Levels, tc.size)
+			for i := range levels {
+				levels[i].Price = float64(i + 1)
+			}
+			if tc.same != 0 {
+				levels[tc.same].Price = levels[tc.same-1].Price
+			}
+			assert.Equal(t, tc.exp, sharesRate(levels), "sharesRate should find levels at one rate only where a checksum covers one of them")
+		})
+	}
 }
 
 func TestBookChecksum(t *testing.T) {
@@ -1652,84 +1787,6 @@ func TestAppendJavaScriptNumber(t *testing.T) {
 				assert.Equalf(t, held+exp, string(appendJavaScriptNumber([]byte(held), f)), "appendJavaScriptNumber should append %v to what the buffer holds, leaving an exponent there alone", f)
 			})
 		}
-	}
-}
-
-func TestNewWebsocketFundingBookIDs(t *testing.T) {
-	t.Parallel()
-	f := newWebsocketFundingBookIDs()
-	require.NotNil(t, f, "newWebsocketFundingBookIDs must return level IDs")
-	assert.NotNil(t, f.books, "newWebsocketFundingBookIDs should return level IDs ready to hold a book")
-	assert.Empty(t, f.books, "newWebsocketFundingBookIDs should hold no book")
-}
-
-func TestWebsocketFundingBookIDsLoad(t *testing.T) {
-	t.Parallel()
-	f := newWebsocketFundingBookIDs()
-	dollar := key.PairAsset{Base: currency.USD.Item, Asset: asset.MarginFunding}
-	euro := key.PairAsset{Base: currency.EUR.Item, Asset: asset.MarginFunding}
-	bids := orderbook.Levels{{Price: 0.0002, Period: 30}, {Price: 0.0002, Period: 2}}
-	asks := orderbook.Levels{{Price: 0.0001, Period: 2}}
-	f.load(dollar, bids, asks)
-	assert.Equal(t, orderbook.Levels{{ID: 1, Price: 0.0002, Period: 30}, {ID: 2, Price: 0.0002, Period: 2}}, bids, "load should number the first side's levels from 1")
-	assert.Equal(t, orderbook.Levels{{ID: 3, Price: 0.0001, Period: 2}}, asks, "load should number the second side's levels after the first's")
-
-	fresh := orderbook.Levels{{Price: 0.0003, Period: 7}}
-	f.load(dollar, fresh)
-	assert.Equal(t, orderbook.Levels{{ID: 1, Price: 0.0003, Period: 7}}, fresh, "load should number a fresh snapshot's levels from 1 again")
-	_, err := f.id(dollar, 0.0002, 30, true)
-	assert.ErrorIs(t, err, errFundingLevelUnknown, "load should forget the levels of the snapshot it replaces")
-
-	others := orderbook.Levels{{Price: 0.0005, Period: 2}, {Price: 0.0004, Period: 2}}
-	f.load(euro, others)
-	assert.Equal(t, orderbook.Levels{{ID: 1, Price: 0.0005, Period: 2}, {ID: 2, Price: 0.0004, Period: 2}}, others, "load should number each book's levels apart")
-	id, err := f.id(dollar, 0.0003, 7, false)
-	require.NoError(t, err, "id must not error for a level of the snapshot")
-	assert.Equal(t, int64(1), id, "load should leave another book's levels alone")
-
-	for name, sides := range map[string][]orderbook.Levels{"no sides": nil, "two empty sides": {{}, {}}} {
-		t.Run("a snapshot of "+name, func(t *testing.T) {
-			t.Parallel()
-			f := newWebsocketFundingBookIDs()
-			f.load(dollar, orderbook.Levels{{Price: 0.0003, Period: 7}})
-			f.load(euro, orderbook.Levels{{Price: 0.0005, Period: 2}, {Price: 0.0004, Period: 2}})
-			f.load(euro, sides...)
-			_, err := f.id(euro, 0.0005, 2, true)
-			assert.ErrorIsf(t, err, errFundingLevelUnknown, "load should forget the levels of the snapshot one of %s replaces", name)
-			_, err = f.id(dollar, 0.0003, 7, true)
-			assert.NoErrorf(t, err, "load should leave another book's levels alone for a snapshot of %s", name)
-		})
-	}
-}
-
-func TestWebsocketFundingBookIDsID(t *testing.T) { //nolint:tparallel // The cases share f in order, so they run serially
-	t.Parallel()
-	f := newWebsocketFundingBookIDs()
-	bookKey := key.PairAsset{Base: currency.USD.Item, Asset: asset.MarginFunding}
-	_, err := f.id(bookKey, 0.0002, 30, false)
-	require.ErrorIs(t, err, orderbook.ErrDepthNotFound, "id must refuse a level of a book without a snapshot")
-	f.load(bookKey, orderbook.Levels{{Price: 0.0002, Period: 30}, {Price: 0.0001, Period: 2}})
-	// The cases share f in order, as each finds the levels the last left
-	for _, tc := range []struct {
-		name   string
-		rate   float64
-		period int64
-		remove bool
-		exp    int64
-		err    error
-	}{
-		{name: "a level of the snapshot", rate: 0.0002, period: 30, exp: 1},
-		{name: "a new level sharing its rate", rate: 0.0002, period: 2, exp: 3},
-		{name: "the new level updated", rate: 0.0002, period: 2, exp: 3},
-		{name: "a level removed", rate: 0.0002, period: 30, remove: true, exp: 1},
-		{name: "a level already removed", rate: 0.0002, period: 30, remove: true, err: errFundingLevelUnknown},
-		{name: "a removed level added again", rate: 0.0002, period: 30, exp: 4},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			id, err := f.id(bookKey, tc.rate, tc.period, tc.remove)
-			require.ErrorIsf(t, err, tc.err, "id must return the expected error for %s", tc.name)
-			assert.Equalf(t, tc.exp, id, "id should return the ID of %s", tc.name)
-		})
 	}
 }
 

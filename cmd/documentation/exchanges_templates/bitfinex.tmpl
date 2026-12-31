@@ -10,7 +10,7 @@
 + Every endpoint of Bitfinex's v2 REST API: public market data and configuration, wallets, orders, positions, margin
   funding, account actions and Thalex transfers
 + Wire withdrawals through Bitfinex's v1 API, which v2 has no equivalent of, as its withdrawal takes no bank details
-+ Every public websocket channel GoCryptoTrader subscribes, with each order book checked against the checksums Bitfinex
++ Every public websocket channel GoCryptoTrader subscribes, with order books checked against the checksums Bitfinex
   sends, and every account event, decoded into typed payloads; tickers, order books, candles, trades, orders, fills
   and balances also update GoCryptoTrader's stores and feeds
 + Websocket inputs to place, update and cancel orders, to place and cancel funding offers, and to request calculations
@@ -188,9 +188,11 @@ one channel, which updates both, if the two assets' subscriptions match.
   set the length Bitfinex sends, 1, 25, 100 or 250. An asset stores one order book for each pair, so two different order
   book subscriptions for the same pair and asset are refused.
 + Each book is checked against the checksum Bitfinex sends of its top 25 levels a side; a book that no longer matches is
-  invalidated and its channel subscribed again, retrying until Bitfinex accepts, so it sends a new snapshot. A book the
-  websocket loaded is invalidated too once no channel updates it, such as when its channel is unsubscribed or the
-  websocket shuts down.
+  invalidated and its channel subscribed again, retrying until Bitfinex accepts, so it sends a new snapshot. A funding
+  book from `P0` to `P4` is not checked while any of those levels shares its rate with the next on its side, as happens
+  on most, because the checksum takes such levels in an order that Bitfinex's updates do not give. A book the websocket
+  loaded is invalidated too once no channel updates it, such as when its channel is unsubscribed or the websocket shuts
+  down.
 + Candles take Bitfinex's time frames: a minute, 5, 15 or 30 minutes, an hour, 3, 6 or 12 hours, a day, a week, two
   weeks or a month; another interval is refused. Funding candles take their funding period, such as `p30`, from the
   `_period` parameter.

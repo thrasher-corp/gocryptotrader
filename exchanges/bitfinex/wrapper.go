@@ -234,7 +234,6 @@ func (e *Exchange) SetDefaults() {
 	e.WebsocketResponseMaxLimit = exchange.DefaultWebsocketResponseMaxLimit
 	e.WebsocketResponseCheckTimeout = exchange.DefaultWebsocketResponseCheckTimeout
 	e.wsChannels = newWebsocketChannelRegistry()
-	e.wsFundingBookIDs = newWebsocketFundingBookIDs()
 	e.wsBookResync = newWebsocketBookResync()
 	e.wsWalletCalcs = newWebsocketWalletCalcs()
 	// Kept when the defaults are set again, as inputs can still be waiting for their turn

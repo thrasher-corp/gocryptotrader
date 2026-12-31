@@ -17,7 +17,6 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
-	"github.com/thrasher-corp/gocryptotrader/exchanges/orderbook"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
@@ -603,7 +602,7 @@ func TestWebsocketStateLocks(t *testing.T) {
 	s, creds := fixtureSubscription(t, "book:tBTCUSD:R0"), &accounts.Credentials{Key: "a"}
 	k := key.PairAsset{Base: currency.BTC.Item, Quote: currency.USD.Item, Asset: asset.Spot}
 	var login accountLogin
-	calcs, ids, resyncs, channels := newWebsocketWalletCalcs(), newWebsocketFundingBookIDs(), newWebsocketBookResync(), newWebsocketChannelRegistry()
+	calcs, resyncs, channels := newWebsocketWalletCalcs(), newWebsocketBookResync(), newWebsocketChannelRegistry()
 	for name, calls := range map[string][]func(){
 		"logins": {
 			func() { _ = login.start(other, creds) },
@@ -618,13 +617,6 @@ func TestWebsocketStateLocks(t *testing.T) {
 			func() { calcs.request([]string{"wallet_exchange_BTC"}) },
 			func() { calcs.done("wallet_exchange_BTC") },
 			calcs.reset,
-		},
-		"funding level IDs": {
-			func() { ids.load(k, orderbook.Levels{{Price: 0.0002, Period: 30}}) },
-			func() { _, _ = ids.id(k, 0.0003, 30, false) },
-			func() { _, _ = ids.id(k, 0.0003, 30, true) },
-			func() { _, _ = ids.id(k, 0.0004, 30, false) },
-			func() { _, _ = ids.id(k, 0.0004, 30, true) },
 		},
 		"book resyncs": {
 			func() { resyncs.start(k) },

@@ -33,11 +33,10 @@ type Exchange struct {
 	wsCancelTurn chan struct{}
 	wsOfferTurn  chan struct{}
 	// wsRenewMu keeps a channel's renewal apart from the manager unsubscribing it
-	wsRenewMu        sync.RWMutex
-	wsFundingBookIDs *wsFundingBookIDs
-	wsBookResync     *wsBookResync
-	wsWalletCalcs    *wsWalletCalcs
-	wsLogin          accountLogin
+	wsRenewMu     sync.RWMutex
+	wsBookResync  *wsBookResync
+	wsWalletCalcs *wsWalletCalcs
+	wsLogin       accountLogin
 	// wsAccountFailed is set once a try at the account connection fails, until the next try
 	wsAccountFailed atomic.Bool
 }
