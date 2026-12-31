@@ -1,0 +1,39 @@
+syntax = "proto3";
+
+package mexc.futures;
+
+option go_package = "github.com/thrasher-corp/gocryptotrader/exchanges/mexc/futurespb";
+option java_multiple_files = true;
+option java_outer_classname = "DealProto";
+option java_package = "com.mxc.quotation.common.data.vo.pb";
+option optimize_for = SPEED;
+
+message Deal {
+  // The price of the deal.
+  optional string p = 1;
+
+  // The volume of the deal.
+  optional string v = 2;
+
+  // Buy direction
+  optional int32 t = 3;
+
+  // 1 position added
+  // 2 position reduced
+  // 3 unchanged
+  optional int32 o = 4;
+
+  // Indicates if the deal was made with oneself.
+  optional int32 m = 5;
+
+  // The timestamp of when the deal was made.
+  optional int64 ts = 6; // Previously t, which clashed with 'buy direction', so it was renamed
+
+  optional int64 i = 7;
+
+  int64 cts = 8; // Matching time
+}
+
+message Deals {
+  repeated Deal deals = 1;
+}

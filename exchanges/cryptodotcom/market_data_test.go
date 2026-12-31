@@ -1,9 +1,12 @@
 package cryptodotcom
 
 import (
+	"context"
+	"maps"
 	"net/http"
 	"net/url"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,17 +20,42 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
-// newQueryCheckExchange returns an exchange whose test server checks each request is a GET of the method with exactly
-// the params expected, and answers it with result
+// newQueryCheckExchange returns an exchange whose test server checks it receives one request, a GET of the method with
+// exactly the params expected, and answers it with result
 func newQueryCheckExchange(t *testing.T, method string, exp url.Values, result string) *Exchange {
 	t.Helper()
+	requests := new(atomic.Int32)
+	t.Cleanup(func() {
+		assert.EqualValuesf(t, 1, requests.Load(), "%s should be requested once", method)
+	})
 	return newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
 		assert.Equal(t, http.MethodGet, r.Method, "the request should be a GET")
 		assert.Equal(t, "/exchange/v1/"+method, r.URL.Path, "the request should be for the method")
 		assert.Equal(t, exp, r.URL.Query(), "the request should send only the params set")
 		_, err := w.Write([]byte(`{"id":-1,"method":"` + method + `","code":0,"result":` + result + `}`))
 		assert.NoError(t, err, "Writing the response should not error")
 	}))
+}
+
+// testEpochBoundSent checks that call, given a start or an end in the first millisecond from the Unix epoch, sends it as
+// whole units with the params in exp to the method, which answers it with result
+func testEpochBoundSent(t *testing.T, method string, unit time.Duration, exp url.Values, result string, call func(ctx context.Context, ex *Exchange, start, end time.Time) error) {
+	t.Helper()
+	for _, after := range []time.Duration{0, time.Millisecond - 1} {
+		bound := time.Unix(0, 0).Add(after)
+		for param, window := range map[string]struct{ start, end time.Time }{
+			"start_ts": {start: bound},
+			"end_ts":   {end: bound},
+		} {
+			t.Run(param+" "+after.String()+" after the Unix epoch", func(t *testing.T) {
+				t.Parallel()
+				query := maps.Clone(exp)
+				query.Set(param, strconv.FormatInt(int64(after/unit), 10))
+				assert.NoErrorf(t, call(t.Context(), newQueryCheckExchange(t, method, query, result), window.start, window.end), "%s should not error for a time this near the Unix epoch", method)
+			})
+		}
+	}
 }
 
 func TestGetRiskParameters(t *testing.T) {
@@ -260,7 +288,7 @@ func TestGetOrderbook(t *testing.T) { //nolint:tparallel // the cases run in ord
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetOrderbook should return a request failure")
 }
 
-func TestGetCandlestick(t *testing.T) { //nolint:tparallel // the cases run in order before the later calls of the same function
+func TestGetCandlestick(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, 10, 24, 0, 0, 0, 0, time.UTC)
 	_, err := e.GetCandlestick(t.Context(), nil)
@@ -323,9 +351,14 @@ func TestGetCandlestick(t *testing.T) { //nolint:tparallel // the cases run in o
 	assert.ErrorIs(t, err, common.ErrNoResponse, "GetCandlestick should error for a null result")
 	_, err = newUnavailableServerExchange(t).GetCandlestick(t.Context(), &CandlestickRequest{InstrumentName: "BTC_USD"})
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetCandlestick should return a request failure")
+
+	testEpochBoundSent(t, "public/get-candlestick", time.Millisecond, url.Values{"instrument_name": {"BTC_USD"}}, `{"interval":"1m","data":[],"instrument_name":"BTC_USD"}`, func(ctx context.Context, ex *Exchange, start, end time.Time) error {
+		_, err := ex.GetCandlestick(ctx, &CandlestickRequest{InstrumentName: "BTC_USD", StartTime: start, EndTime: end})
+		return err
+	})
 }
 
-func TestGetTrades(t *testing.T) { //nolint:tparallel // the cases run in order before the later calls of the same function
+func TestGetTrades(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, 10, 25, 1, 46, 26, 0, time.UTC)
 	_, err := e.GetTrades(t.Context(), nil)
@@ -379,6 +412,11 @@ func TestGetTrades(t *testing.T) { //nolint:tparallel // the cases run in order 
 	assert.ErrorIs(t, err, common.ErrNoResponse, "GetTrades should error for a null result")
 	_, err = newUnavailableServerExchange(t).GetTrades(t.Context(), &TradesRequest{InstrumentName: "BTC_USD"})
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetTrades should return a request failure")
+
+	testEpochBoundSent(t, "public/get-trades", time.Nanosecond, url.Values{"instrument_name": {"BTC_USD"}}, `{"data":[]}`, func(ctx context.Context, ex *Exchange, start, end time.Time) error {
+		_, err := ex.GetTrades(ctx, &TradesRequest{InstrumentName: "BTC_USD", StartTime: start, EndTime: end})
+		return err
+	})
 }
 
 func TestGetTickers(t *testing.T) { //nolint:tparallel // the cases run in order before the later calls of the same function
@@ -436,7 +474,7 @@ func TestGetTickers(t *testing.T) { //nolint:tparallel // the cases run in order
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetTickers should return a request failure")
 }
 
-func TestGetValuations(t *testing.T) { //nolint:tparallel // the cases run in order before the later calls of the same function
+func TestGetValuations(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, 10, 24, 0, 0, 0, 0, time.UTC)
 	_, err := e.GetValuations(t.Context(), nil)
@@ -507,6 +545,11 @@ func TestGetValuations(t *testing.T) { //nolint:tparallel // the cases run in or
 	assert.ErrorIs(t, err, common.ErrNoResponse, "GetValuations should error for a null result")
 	_, err = newUnavailableServerExchange(t).GetValuations(t.Context(), &ValuationsRequest{InstrumentName: "BTCUSD-PERP", ValuationType: ValuationTypeMarkPrice})
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetValuations should return a request failure")
+
+	testEpochBoundSent(t, "public/get-valuations", time.Millisecond, url.Values{"instrument_name": {"BTCUSD-PERP"}, "valuation_type": {ValuationTypeMarkPrice}}, `{"data":[],"instrument_name":"BTCUSD-PERP"}`, func(ctx context.Context, ex *Exchange, start, end time.Time) error {
+		_, err := ex.GetValuations(ctx, &ValuationsRequest{InstrumentName: "BTCUSD-PERP", ValuationType: ValuationTypeMarkPrice, StartTime: start, EndTime: end})
+		return err
+	})
 }
 
 func TestGetExpiredSettlementPrice(t *testing.T) { //nolint:tparallel // the cases run in order before the later calls of the same function
@@ -617,7 +660,7 @@ func TestGetDepositInstruments(t *testing.T) {
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetDepositInstruments should return a request failure")
 }
 
-func TestGetInsurance(t *testing.T) { //nolint:tparallel // the cases run in order before the later calls of the same function
+func TestGetInsurance(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, 10, 24, 0, 0, 0, 0, time.UTC)
 	_, err := e.GetInsurance(t.Context(), nil)
@@ -670,36 +713,11 @@ func TestGetInsurance(t *testing.T) { //nolint:tparallel // the cases run in ord
 	assert.ErrorIs(t, err, common.ErrNoResponse, "GetInsurance should error for a null result")
 	_, err = newUnavailableServerExchange(t).GetInsurance(t.Context(), &InsuranceRequest{Currency: currency.USD})
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetInsurance should return a request failure")
-}
 
-func TestSetTimeWindowParams(t *testing.T) {
-	t.Parallel()
-	start := time.Date(2026, 10, 24, 0, 0, 0, 123456789, time.UTC)
-	for _, tc := range []struct {
-		name       string
-		start, end time.Time
-		toParam    func(time.Time) (uint64, error)
-		exp        url.Values
-		err        error
-	}{
-		{name: "no bounds", toParam: common.UnixMilliParam, exp: url.Values{}},
-		{name: "start only", start: start, toParam: common.UnixMilliParam, exp: url.Values{"start_ts": {"1792800000123"}}},
-		{name: "end only", end: start, toParam: common.UnixNanoParam, exp: url.Values{"end_ts": {"1792800000123456789"}}},
-		{name: "both in milliseconds", start: start, end: start.Add(time.Hour), toParam: common.UnixMilliParam, exp: url.Values{"start_ts": {"1792800000123"}, "end_ts": {"1792803600123"}}},
-		{name: "both in nanoseconds", start: start, end: start.Add(time.Hour), toParam: common.UnixNanoParam, exp: url.Values{"start_ts": {"1792800000123456789"}, "end_ts": {"1792803600123456789"}}},
-		{name: "start after end", start: start.Add(time.Nanosecond), end: start, toParam: common.UnixNanoParam, exp: url.Values{}, err: common.ErrStartAfterEnd},
-		{name: "start equals end", start: start, end: start, toParam: common.UnixNanoParam, exp: url.Values{}, err: common.ErrStartEqualsEnd},
-		{name: "start before the epoch", start: time.Unix(0, -1), toParam: common.UnixNanoParam, exp: url.Values{}, err: common.ErrTimeBeforeUnixEpoch},
-		{name: "end before the epoch", end: time.UnixMilli(-1), toParam: common.UnixMilliParam, exp: url.Values{}, err: common.ErrTimeBeforeUnixEpoch},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			params := url.Values{}
-			err := setTimeWindowParams(params, tc.start, tc.end, tc.toParam)
-			require.ErrorIsf(t, err, tc.err, "setTimeWindowParams must return the expected error for %s", tc.name)
-			assert.Equalf(t, tc.exp, params, "setTimeWindowParams should set the bounds expected for %s", tc.name)
-		})
-	}
+	testEpochBoundSent(t, "public/get-insurance", time.Millisecond, url.Values{"instrument_name": {"USD"}}, `{"data":[],"instrument_name":"USD"}`, func(ctx context.Context, ex *Exchange, start, end time.Time) error {
+		_, err := ex.GetInsurance(ctx, &InsuranceRequest{Currency: currency.USD, StartTime: start, EndTime: end})
+		return err
+	})
 }
 
 // candlestickTimeframes are the candlestick timeframes Crypto.com documents, with their intervals

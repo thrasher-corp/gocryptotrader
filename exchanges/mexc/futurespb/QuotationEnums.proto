@@ -1,0 +1,24 @@
+syntax = "proto3";
+
+package mexc.futures;
+
+option go_package = "github.com/thrasher-corp/gocryptotrader/exchanges/mexc/futurespb";
+option java_multiple_files = true;
+option java_outer_classname = "QuotationEnumsProto";
+option java_package = "com.mxc.quotation.common.data.vo.pb";
+option optimize_for = SPEED;
+
+enum Interval {
+  UNKNOWN = 0; // Placeholder for unknown values
+  Second1 = 1; // 1000L
+  Min1 = 2; // 60000L
+  Min5 = 3; // 300000L
+  Min15 = 4; // 900000L
+  Min30 = 5; // 1800000L
+  Min60 = 6; // 3600000L
+  Hour4 = 7; // 14400000L
+  Hour8 = 8; // 28800000L
+  Day1 = 9; // 86400000L
+  Week1 = 10; // 604800000L
+  Month1 = 11; // 2592000000L (Please note this might exceed int32 limit)
+}

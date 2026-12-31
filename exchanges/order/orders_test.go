@@ -281,6 +281,75 @@ func TestSubmitResponse_DeriveDetail(t *testing.T) {
 	deets, err := s.DeriveDetail(id)
 	require.NoError(t, err)
 	assert.Equal(t, id, deets.InternalOrderID)
+
+	placed := time.Unix(1761887134, 0)
+	s = &SubmitResponse{
+		Exchange:             "test",
+		Type:                 Limit,
+		Side:                 Buy,
+		Pair:                 currency.NewBTCUSDT(),
+		AssetType:            asset.Futures,
+		TimeInForce:          GoodTillCancel,
+		ReduceOnly:           true,
+		Leverage:             20,
+		Price:                50000,
+		Amount:               5,
+		QuoteAmount:          250000,
+		RemainingAmount:      3,
+		TriggerPrice:         49000,
+		ClientID:             "client",
+		ClientOrderID:        "gct-1",
+		AverageExecutedPrice: 49999.5,
+		LastUpdated:          placed.Add(time.Second),
+		Date:                 placed,
+		Status:               PartiallyFilled,
+		OrderID:              "1337",
+		Trades:               []TradeHistory{{TID: "1", Price: 49999.5, Amount: 2}},
+		Fee:                  0.01,
+		FeeAsset:             currency.BNB,
+		Cost:                 99999,
+		MarginType:           margin.Multi,
+	}
+	deets, err = s.DeriveDetail(id)
+	require.NoError(t, err, "DeriveDetail must not error")
+	// The remaining amount is left out, as some venues report a market buy's in quote funds
+	exp := &Detail{
+		Exchange:             "test",
+		Type:                 Limit,
+		Side:                 Buy,
+		Pair:                 currency.NewBTCUSDT(),
+		AssetType:            asset.Futures,
+		TimeInForce:          GoodTillCancel,
+		ReduceOnly:           true,
+		Leverage:             20,
+		Price:                50000,
+		Amount:               5,
+		QuoteAmount:          250000,
+		TriggerPrice:         49000,
+		ClientID:             "client",
+		ClientOrderID:        "gct-1",
+		AverageExecutedPrice: 49999.5,
+		MarginType:           margin.Multi,
+		InternalOrderID:      id,
+		LastUpdated:          placed.Add(time.Second),
+		Date:                 placed,
+		Status:               PartiallyFilled,
+		OrderID:              "1337",
+		Trades:               []TradeHistory{{TID: "1", Price: 49999.5, Amount: 2}},
+		Fee:                  0.01,
+		FeeAsset:             currency.BNB,
+		Cost:                 99999,
+	}
+	assert.Equal(t, exp, deets, "DeriveDetail should carry the fields the submission reported")
+
+	for name, m := range map[string]margin.Type{"no margin type": margin.Unset, "isolated margin": margin.Isolated, "multi margin": margin.Multi} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			deets, err := (&SubmitResponse{MarginType: m}).DeriveDetail(id)
+			require.NoError(t, err, "DeriveDetail must not error")
+			assert.Equal(t, m, deets.MarginType, "DeriveDetail should carry the margin type")
+		})
+	}
 }
 
 func TestOrderSides(t *testing.T) {
@@ -1018,6 +1087,78 @@ func TestUpdateOrderFromDetail(t *testing.T) {
 	err = od.UpdateOrderFromDetail(om)
 	require.NoError(t, err)
 	assert.NotEqual(t, id, od.InternalOrderID, "Should not be able to update the internal order ID after initialisation")
+
+	t.Run("remaining amount", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name     string
+			incoming Detail
+			exp      float64
+		}{
+			{"filled", Detail{Amount: 5, ExecutedAmount: 5, Status: Filled}, 0},
+			{"status only filled", Detail{Status: Filled}, 0},
+			{"remainder unknown", Detail{Amount: 5, ExecutedAmount: 4, Status: PartiallyFilled}, 3},
+			{"cancelled", Detail{Amount: 5, ExecutedAmount: 2, Status: Cancelled}, 3},
+			{"negative remainder", Detail{RemainingAmount: -1, Status: Filled}, 3},
+			{"reported remainder", Detail{RemainingAmount: 1, Status: PartiallyFilled}, 1},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				stored := &Detail{OrderID: "1", Amount: 5, ExecutedAmount: 2, RemainingAmount: 3, Status: PartiallyFilled}
+				require.NoError(t, stored.UpdateOrderFromDetail(&tc.incoming), "UpdateOrderFromDetail must not error")
+				assert.Equal(t, tc.exp, stored.RemainingAmount, "the remainder should follow the update")
+				assert.NotZero(t, stored.LastUpdated, "an update that changes the order should set its time")
+				stored.LastUpdated = time.Time{}
+				require.NoError(t, stored.UpdateOrderFromDetail(&tc.incoming), "UpdateOrderFromDetail must not error")
+				assert.Zero(t, stored.LastUpdated, "an update that changes nothing should leave the order's time alone")
+			})
+		}
+		t.Run("filled at once", func(t *testing.T) {
+			t.Parallel()
+			stored := &Detail{OrderID: "1", Amount: 5, RemainingAmount: 5, Status: New}
+			require.NoError(t, stored.UpdateOrderFromDetail(&Detail{Amount: 5, ExecutedAmount: 5, Status: Filled}), "UpdateOrderFromDetail must not error")
+			assert.Zero(t, stored.RemainingAmount, "an order that fills at once should have nothing left to fill")
+		})
+		t.Run("no status reported for a filled order", func(t *testing.T) {
+			t.Parallel()
+			stored := &Detail{OrderID: "1", Amount: 5, RemainingAmount: 3, Status: Filled}
+			require.NoError(t, stored.UpdateOrderFromDetail(&Detail{}), "UpdateOrderFromDetail must not error")
+			assert.Equal(t, 3.0, stored.RemainingAmount, "an update which does not report the order filled should leave the remainder")
+		})
+	})
+
+	t.Run("each field from its own", func(t *testing.T) {
+		t.Parallel()
+		// No two copied fields of a type hold the same value, so one read in place of another shows
+		incoming := &Detail{
+			TimeInForce: PostOnly, HiddenOrder: true, Leverage: 1, Price: 2, Amount: 3, ContractAmount: 4, LimitPriceUpper: 5, LimitPriceLower: 6,
+			TriggerPrice: 7, QuoteAmount: 8, ExecutedAmount: 9, RemainingAmount: 10, AverageExecutedPrice: 11, Cost: 12, Fee: 13, FeeAsset: currency.USDT,
+			Exchange: "exchange", InternalOrderID: uuid.NewV4(), OrderID: "order", ClientOrderID: "client order", AccountID: "account", ClientID: "client",
+			Type: Limit, Side: Sell, Status: PartiallyFilled, AssetType: asset.Futures, CloseTime: time.Unix(14, 0), LastUpdated: time.Unix(15, 0),
+			Pair: currency.NewBTCUSDT(),
+		}
+		stored := new(Detail)
+		require.NoError(t, stored.UpdateOrderFromDetail(incoming), "UpdateOrderFromDetail must not error")
+		assert.Equal(t, incoming, stored, "each field should take the incoming one")
+		require.NoError(t, stored.UpdateOrderFromDetail(&Detail{HiddenOrder: true}), "UpdateOrderFromDetail must not error")
+		assert.Equal(t, incoming, stored, "a field the update leaves out should stay as it is")
+	})
+
+	t.Run("a trade's side and type", func(t *testing.T) {
+		t.Parallel()
+		stored := &Detail{OrderID: "1", Trades: []TradeHistory{{TID: "1", Side: Buy, Type: Limit}}}
+		require.NoError(t, stored.UpdateOrderFromDetail(&Detail{Trades: []TradeHistory{{TID: "1", Side: Sell, Type: Market}}}), "UpdateOrderFromDetail must not error")
+		assert.Equal(t, []TradeHistory{{TID: "1", Side: Sell, Type: Market}}, stored.Trades, "a trade's side and type should take the incoming ones")
+	})
+
+	t.Run("each trade from the one with its ID", func(t *testing.T) {
+		t.Parallel()
+		first := TradeHistory{TID: "1", Price: 1, Amount: 2, Fee: 3, Side: Sell, Type: Market, Description: "first", Timestamp: time.Unix(4, 0), IsMaker: true}
+		second := TradeHistory{TID: "2", Price: 5, Amount: 6, Fee: 7, Side: Buy, Type: Limit, Description: "second", Timestamp: time.Unix(8, 0)}
+		stored := &Detail{OrderID: "1", Trades: []TradeHistory{{TID: "1", Side: Buy, Type: Limit}, {TID: "2", Side: Sell, Type: Market, IsMaker: true}}}
+		require.NoError(t, stored.UpdateOrderFromDetail(&Detail{Trades: []TradeHistory{second, first}}), "UpdateOrderFromDetail must not error")
+		assert.Equal(t, []TradeHistory{first, second}, stored.Trades, "each trade should take the fields of the incoming one with its ID")
+	})
 }
 
 // TestUpdateOrderFromDetailMergesFeeAsset asserts the commission currency propagates through order
@@ -1104,6 +1245,27 @@ func TestClassificationError_Error(t *testing.T) {
 	require.Equal(t, "Exchange test: OrderID: 1337 classification error: test error", class.Error())
 	class.OrderID = ""
 	assert.Equal(t, "Exchange test: classification error: test error", class.Error())
+}
+
+func TestNoOrderID(t *testing.T) {
+	t.Parallel()
+	assert.ErrorIs(t, ErrCancelAllByOrderID, common.ErrFunctionNotSupported, "ErrCancelAllByOrderID should be an unsupported function")
+	for _, tc := range []struct {
+		name   string
+		cancel *Cancel
+		err    error
+	}{
+		{name: "nil request", err: ErrCancelOrderIsNil},
+		{name: "no order ID", cancel: &Cancel{AccountID: "1", ClientID: "1"}},
+		{name: "order ID", cancel: &Cancel{OrderID: "1"}, err: ErrCancelAllByOrderID},
+		{name: "client order ID", cancel: &Cancel{ClientOrderID: "1"}, err: ErrCancelAllByOrderID},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			err := tc.cancel.Validate(tc.cancel.NoOrderID())
+			assert.ErrorIs(t, err, tc.err, "Validate should return the expected error")
+		})
+	}
 }
 
 func TestValidationOnOrderTypes(t *testing.T) {

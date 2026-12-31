@@ -38,6 +38,7 @@ var (
 	ErrUnknownPriceType            = errors.New("unknown price type")
 	ErrAmountMustBeSet             = errors.New("amount must be set")
 	ErrClientOrderIDMustBeSet      = errors.New("client order ID must be set")
+	ErrCancelAllByOrderID          = fmt.Errorf("%w: cancelling all orders by order ID or client order ID", common.ErrFunctionNotSupported)
 	ErrUnknownSubmissionAmountType = errors.New("unknown submission amount type")
 	ErrUnrecognisedOrderType       = errors.New("unrecognised order type")
 	ErrPositionSideUnsupported     = errors.New("position side unsupported")
@@ -301,8 +302,10 @@ func (d *Detail) UpdateOrderFromDetail(m *Detail) error {
 		}
 	}
 	// Do not derive RemainingAmount from Trades: trade lists may be cumulative
-	// or from a different snapshot. A supplied non-zero value is preserved.
-	if m.RemainingAmount > 0 && m.RemainingAmount != d.RemainingAmount {
+	// or from a different snapshot. A supplied non-zero value is preserved, and
+	// a zero one only from a filled order, since a detail which does not know
+	// its remainder leaves it zero.
+	if (m.RemainingAmount > 0 || m.RemainingAmount == 0 && m.Status == Filled) && m.RemainingAmount != d.RemainingAmount {
 		d.RemainingAmount = m.RemainingAmount
 		updated = true
 	}
@@ -586,15 +589,17 @@ func (s *SubmitResponse) DeriveDetail(internal uuid.UUID) (*Detail, error) {
 		Pair:      s.Pair,
 		AssetType: s.AssetType,
 
-		TimeInForce:   s.TimeInForce,
-		ReduceOnly:    s.ReduceOnly,
-		Leverage:      s.Leverage,
-		Price:         s.Price,
-		Amount:        s.Amount,
-		QuoteAmount:   s.QuoteAmount,
-		TriggerPrice:  s.TriggerPrice,
-		ClientID:      s.ClientID,
-		ClientOrderID: s.ClientOrderID,
+		TimeInForce:          s.TimeInForce,
+		ReduceOnly:           s.ReduceOnly,
+		Leverage:             s.Leverage,
+		Price:                s.Price,
+		Amount:               s.Amount,
+		QuoteAmount:          s.QuoteAmount,
+		TriggerPrice:         s.TriggerPrice,
+		ClientID:             s.ClientID,
+		ClientOrderID:        s.ClientOrderID,
+		AverageExecutedPrice: s.AverageExecutedPrice,
+		MarginType:           s.MarginType,
 
 		InternalOrderID: internal,
 
@@ -604,6 +609,7 @@ func (s *SubmitResponse) DeriveDetail(internal uuid.UUID) (*Detail, error) {
 		OrderID:     s.OrderID,
 		Trades:      s.Trades,
 		Fee:         s.Fee,
+		FeeAsset:    s.FeeAsset,
 		Cost:        s.Cost,
 	}, nil
 }
@@ -1268,6 +1274,17 @@ func (c *Cancel) PairAssetRequired() validate.Checker {
 
 		if c.AssetType == asset.Empty {
 			return ErrAssetNotSet
+		}
+		return nil
+	})
+}
+
+// NoOrderID is a validation check for a request to cancel every order, which
+// an order ID or client order ID would not narrow to one
+func (c *Cancel) NoOrderID() validate.Checker {
+	return validate.Check(func() error {
+		if c.OrderID != "" || c.ClientOrderID != "" {
+			return ErrCancelAllByOrderID
 		}
 		return nil
 	})

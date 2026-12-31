@@ -997,6 +997,7 @@ func TestRetryBookSubscription(t *testing.T) {
 				var subscribed []time.Duration
 				ex.Websocket.Subscriber = func(subscription.List) error {
 					subscribed = append(subscribed, time.Since(start))
+					require.LessOrEqual(t, len(subscribed), bookResubscribeAttempts, "retryBookSubscription must stop once its attempts run out")
 					return tc.answer(ex, conn)
 				}
 				s := &subscription.Subscription{QualifiedChannel: recordedBookChannel}
@@ -1019,31 +1020,14 @@ func TestRetryBookSubscription(t *testing.T) {
 				assert.Equal(t, tc.elapsed, time.Since(start), "retryBookSubscription should stop after waiting as long as expected")
 				assert.Equal(t, tc.connectChecks, conn.connectChecks, "retryBookSubscription should check its connection as often as expected")
 				assert.Equal(t, tc.subscribed, subscribed, "retryBookSubscription should subscribe the book channel when expected")
-				assert.Equal(t, tc.stored, conn.subscriptions.Get(s) != nil, "retryBookSubscription should store only a book channel it subscribed against its connection")
+				if tc.stored {
+					assert.Same(t, s, conn.subscriptions.Get(s), "retryBookSubscription should store the book channel it subscribed against its connection")
+				} else {
+					assert.Nil(t, conn.subscriptions.Get(s), "retryBookSubscription should store only a book channel it subscribed against its connection")
+				}
 			})
 		})
 	}
-
-	t.Run("a connection that cannot say whether it is connected", func(t *testing.T) {
-		t.Parallel()
-		ex := newTestExchange(t)
-		ex.Features.Subscriptions = recordedBookChannelSubscription()
-		ex.bookResubscribeDelay = delay
-		synctest.Test(t, func(t *testing.T) {
-			ex.Websocket = websocket.NewManager()
-			conn := newScriptedConnection()
-			start := time.Now()
-			var subscribed []time.Duration
-			ex.Websocket.Subscriber = func(subscription.List) error {
-				subscribed = append(subscribed, time.Since(start))
-				return nil
-			}
-			s := &subscription.Subscription{QualifiedChannel: recordedBookChannel}
-			ex.retryBookSubscription(t.Context(), conn, s)
-			assert.Equal(t, []time.Duration{delay}, subscribed, "retryBookSubscription should subscribe the book channel over a connection that cannot say whether it is connected")
-			assert.Same(t, s, conn.subscriptions.Get(s), "retryBookSubscription should store the book channel it subscribed against its connection")
-		})
-	})
 
 	t.Run("connection to the mock lost", func(t *testing.T) {
 		t.Parallel()
@@ -1061,9 +1045,7 @@ func TestRetryBookSubscription(t *testing.T) {
 			require.ErrorIs(t, err, websocket.ErrNotConnected, "Shutdown must only fail when the traffic monitor has shut the connection down first")
 		}
 		// retryBookSubscription asks its connection whether it is connected, as bookRetryConnection answers above
-		c, ok := conn.(interface{ IsConnected() bool })
-		require.True(t, ok, "the market data connection must report whether it is connected")
-		assert.False(t, c.IsConnected(), "the market data connection should report it is not connected once shut")
+		assert.False(t, conn.IsConnected(), "the market data connection should report it is not connected once shut")
 	})
 }
 

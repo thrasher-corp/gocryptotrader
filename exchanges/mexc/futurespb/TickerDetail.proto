@@ -1,0 +1,35 @@
+syntax = "proto3";
+
+package mexc.futures;
+
+option go_package = "github.com/thrasher-corp/gocryptotrader/exchanges/mexc/futurespb";
+option java_multiple_files = true;
+option java_outer_classname = "TickerDetailProto";
+option java_package = "com.mxc.quotation.common.data.vo.pb";
+option optimize_for = SPEED;
+
+message TickerDetail {
+  // Fields inherited from Ticker
+  string symbol = 1;
+  string lastPrice = 2;
+  string riseFallRate = 3;
+  string fairPrice = 4;
+  string indexPrice = 5;
+  string volume24 = 6;
+  string amount24 = 7;
+  string maxBidPrice = 8;
+  string minAskPrice = 9;
+  string lower24Price = 10;
+  string high24Price = 11;
+  int64 timestamp = 12;
+
+  // Fields specific to TickerDetail
+  string bid1 = 13; // Best bid price
+  string ask1 = 14; // Best ask price
+  string holdVol = 15; // Total position volume
+  string riseFallValue = 16; // Price change
+  string fundingRate = 17; // Funding rate
+  string zone = 18; // Time zone
+  repeated string riseFallRates = 19; // Price change rates by time zone
+  repeated string riseFallRatesOfTimezone = 20; // Price change rates, holding rate24h, rateUtc0 and rateUtc8
+}

@@ -24,6 +24,12 @@ func TestMain(m *testing.M) {
 	if err := testexch.MockHTTPInstance(e); err != nil {
 		log.Fatalf("MEXC MockHTTPInstance error: %s", err)
 	}
+	// MockHTTPInstance disables the rate limiter, but checkLimits needs it on to see which limit a request draws on. Its
+	// own limits hold no request back
+	if err := e.EnableRateLimiter(); err != nil {
+		log.Fatalf("MEXC EnableRateLimiter error: %s", err)
+	}
+	checkLimits(e, log.Fatalf)
 	var err error
 	spotTradablePair, err = currency.NewPairFromString("BTCUSDT")
 	if err != nil {
