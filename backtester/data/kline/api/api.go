@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -40,6 +41,10 @@ func LoadData(ctx context.Context, dataType int64, startDate, endDate time.Time,
 			return nil, fmt.Errorf("could not retrieve trade data for %v %v %v: %w", exch.GetName(), a, fPair, err)
 		}
 
+		// A trade at the start date counts, while one at the end date belongs to the next candle
+		trades = slices.DeleteFunc(trades, func(t trade.Data) bool {
+			return t.Timestamp.Before(startDate) || !t.Timestamp.Before(endDate)
+		})
 		candles, err = trade.ConvertTradesToCandles(kline.Interval(interval), trades...)
 		if err != nil {
 			return nil, fmt.Errorf("could not convert trade data to candles for %v %v %v: %w", exch.GetName(), a, fPair, err)

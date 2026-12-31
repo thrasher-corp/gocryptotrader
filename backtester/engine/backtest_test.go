@@ -1,7 +1,9 @@
 package engine
 
 import (
+	"cmp"
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -52,6 +54,7 @@ import (
 	gctkline "github.com/thrasher-corp/gocryptotrader/exchanges/kline"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/okx"
 	gctorder "github.com/thrasher-corp/gocryptotrader/exchanges/order"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/trade"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 	"github.com/thrasher-corp/gocryptotrader/internal/testing/livetest"
 	"github.com/thrasher-corp/gocryptotrader/types/decimal"
@@ -290,7 +293,7 @@ func TestSetupFromConfig(t *testing.T) {
 			Database: "setup.db",
 		}
 		dataPath := t.TempDir()
-		seedCandleDatabase(t, dataPath, &dbConfig, cp, start)
+		seedCandleDatabase(t, dataPath, &dbConfig, cp, start, gctkline.OneHour)
 		exch, err := newExchangeManager().NewExchangeByName("binanceus")
 		require.NoError(t, err, "NewExchangeByName must not error")
 		exch.SetDefaults()
@@ -364,23 +367,31 @@ func TestSetupFromConfig(t *testing.T) {
 // newMockOKX returns an OKX exchange whose REST requests reach a local server, so that a test does not
 // depend on the network or on OKX still listing a pair. It is built from OKX's standard config rather
 // than testdata/configtest.json, which cmd/exchange_template's test rewrites while other packages'
-// tests run. The server answers every candle request with OKX's one-minute BTC-USDT candles from
-// 2026-09-01 00:00 to 00:06 UTC; the exchange drops those outside the requested range.
+// tests run. The server answers candle requests with OKX's BTC-USDT candles, one-minute ones from
+// 2026-09-01 00:00 to 00:06 UTC or monthly ones from May to August 2026; the exchange drops those outside
+// the requested range.
 func newMockOKX(t *testing.T) *okx.Exchange {
 	t.Helper()
 	server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "/api/v5/market/history-candles", r.URL.Path, "the request path should be candle history")
 		assert.Equal(t, "BTC-USDT", r.URL.Query().Get("instId"), "instId should be the configured pair")
-		assert.Equal(t, "1m", r.URL.Query().Get("bar"), "bar should be the configured interval")
-		_, err := w.Write([]byte(`{"code":"0","msg":"","data":[
+		candles, ok := map[string]string{
+			"1m": `
 			["1788221160000","78676.7","78676.7","78618.7","78618.7","2.7867378","219156.404915931","219156.404915931","1"],
 			["1788221100000","78645","78690.5","78645","78677.4","2.76639104","217637.28375909","217637.28375909","1"],
 			["1788221040000","78628.9","78645.8","78615.1","78645.8","0.3852116","30290.504560427","30290.504560427","1"],
 			["1788220980000","78602.5","78633.9","78601.7","78630.1","2.9811496","234361.292366974","234361.292366974","1"],
 			["1788220920000","78584.1","78603.5","78572.4","78602.5","1.33334246","104796.487666947","104796.487666947","1"],
 			["1788220860000","78560.1","78584.5","78560.1","78584.5","0.53752658","42233.722015053","42233.722015053","1"],
-			["1788220800000","78582.2","78582.2","78552.9","78560.1","4.17043622","327637.068724681","327637.068724681","1"]
-		]}`))
+			["1788220800000","78582.2","78582.2","78552.9","78560.1","4.17043622","327637.068724681","327637.068724681","1"]`,
+			"1Mutc": `
+			["1785542400000","62891.1","81499.9","62268.5","78582.1","168823.0895314","12043040602.82913392","12043040602.82913392","1"],
+			["1782864000000","58628.1","66955","57809.4","62891.1","210632.36297454","13348516027.8567223","13348516027.8567223","1"],
+			["1780272000000","73681.7","74097.6","58110","58628","299316.36205999","18849647630.96344809","18849647630.96344809","1"],
+			["1777593600000","76344.9","82842","72508","73681.6","188385.56283907","14704450792.50361219","14704450792.50361219","1"]`,
+		}[r.URL.Query().Get("bar")]
+		assert.True(t, ok, "bar should be one minute or one month")
+		_, err := w.Write([]byte(`{"code":"0","msg":"","data":[` + candles + `]}`))
 		assert.NoError(t, err, "writing the candles response should not error")
 	}))
 	ex := new(okx.Exchange)
@@ -389,6 +400,7 @@ func newMockOKX(t *testing.T) *okx.Exchange {
 	require.NoError(t, err, "GetStandardConfig must not error")
 	require.NoError(t, ex.Setup(cfg), "Setup must not error")
 	require.NoError(t, ex.SetHTTPClient(server.Client()), "SetHTTPClient must not error")
+	require.NoError(t, ex.DisableRateLimiter(), "DisableRateLimiter must not error")
 	require.NoError(t, ex.API.Endpoints.SetRunningURL(gctexchange.RestSpot.String(), server.URL+"/api/v5/"), "SetRunningURL must not error")
 	return ex
 }
@@ -447,35 +459,58 @@ func TestLoadDataAPI(t *testing.T) {
 		t.Error(err)
 	}
 
+	mockExch := newMockOKX(t)
+	mockPair := currency.NewPairWithDelimiter("BTC", "USDT", currency.DashDelimiter)
+	mockExch.GetBase().CurrencyPairs.Pairs = map[asset.Item]*currency.PairStore{
+		asset.Spot: {
+			Available:     currency.Pairs{mockPair},
+			Enabled:       currency.Pairs{mockPair},
+			AssetEnabled:  true,
+			ConfigFormat:  &currency.PairFormat{Uppercase: true, Delimiter: currency.DashDelimiter},
+			RequestFormat: &currency.PairFormat{Uppercase: true, Delimiter: currency.DashDelimiter},
+		},
+	}
+	apiConfig := func(interval gctkline.Interval, start, end time.Time, inclusive bool) *config.Config {
+		return &config.Config{DataSettings: config.DataSettings{
+			Interval: interval,
+			DataType: common.CandleStr,
+			APIData:  &config.APIData{StartDate: start, EndDate: end, InclusiveEndDate: inclusive},
+		}}
+	}
+	start := time.Date(2026, time.September, 1, 0, 0, 0, 0, time.UTC)
+	mockCfg := apiConfig(gctkline.OneMin, start, start.Add(2*time.Minute), true)
+	month := func(m time.Month, zone *time.Location) time.Time { return time.Date(2026, m, 1, 0, 0, 0, 0, zone) }
+	sydney := time.FixedZone("AEST", 10*60*60)
+	for _, tc := range []struct {
+		name string
+		cfg  *config.Config
+		want []time.Time
+	}{
+		{name: "an inclusive end date gives every pair the same candles", cfg: mockCfg, want: []time.Time{start, start.Add(time.Minute), start.Add(2 * time.Minute)}},
+		{name: "the end date's candle is left out", cfg: apiConfig(gctkline.OneMin, start, start.Add(2*time.Minute), false), want: []time.Time{start, start.Add(time.Minute)}},
+		{name: "months dated in Sydney", cfg: apiConfig(gctkline.OneMonth, month(6, sydney), month(8, sydney), false), want: []time.Time{month(6, time.UTC), month(7, time.UTC)}},
+		{name: "months dated in Sydney include the end date's candle", cfg: apiConfig(gctkline.OneMonth, month(6, sydney), month(8, sydney), true), want: []time.Time{month(6, time.UTC), month(7, time.UTC), month(8, time.UTC)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			for range 2 {
+				bt := BackTest{Reports: &report.Data{}}
+				resp, err := bt.loadData(t.Context(), tc.cfg, mockExch, mockPair, asset.Spot, false)
+				require.NoError(t, err, "loadData must not error")
+				checkLoadedCandles(t, resp, tc.want)
+			}
+		})
+	}
+
 	t.Run("cancelled context stops API data loading", func(t *testing.T) {
 		t.Parallel()
 		bt := BackTest{Reports: &report.Data{}}
+		// A cancelled request can panic if it overlaps a new exchange's first request, so this case has its own exchange
 		exch := newMockOKX(t)
-		cp := currency.NewPairWithDelimiter("BTC", "USDT", currency.DashDelimiter)
-		b := exch.GetBase()
-		b.CurrencyPairs.Pairs = map[asset.Item]*currency.PairStore{
-			asset.Spot: {
-				Available:     currency.Pairs{cp},
-				Enabled:       currency.Pairs{cp},
-				AssetEnabled:  true,
-				ConfigFormat:  &currency.PairFormat{Uppercase: true, Delimiter: currency.DashDelimiter},
-				RequestFormat: &currency.PairFormat{Uppercase: true, Delimiter: currency.DashDelimiter},
-			},
-		}
-		start := time.Date(2026, time.September, 1, 0, 0, 0, 0, time.UTC)
-		cfg := &config.Config{
-			DataSettings: config.DataSettings{
-				Interval: gctkline.OneMin,
-				DataType: common.CandleStr,
-				APIData: &config.APIData{
-					StartDate: start,
-					EndDate:   start.Add(gctkline.OneMin.Duration() * 5),
-				},
-			},
-		}
+		exch.GetBase().CurrencyPairs.Pairs = mockExch.GetBase().CurrencyPairs.Pairs
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
-		_, err := bt.loadData(ctx, cfg, exch, cp, asset.Spot, false)
+		_, err := bt.loadData(ctx, mockCfg, exch, mockPair, asset.Spot, false)
 		assert.ErrorIs(t, err, context.Canceled, "loadData should propagate cancelled context from API data loading")
 	})
 }
@@ -535,6 +570,23 @@ func TestLoadDataCSV(t *testing.T) {
 		!strings.Contains(err.Error(), "no such file or directory") {
 		t.Error(err)
 	}
+
+	t.Run("a calendar candle's range ends with its month", func(t *testing.T) {
+		t.Parallel()
+		january := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+		path := filepath.Join(t.TempDir(), "months.csv")
+		candles := fmt.Appendf(nil, "%d,1,1,1,1,1\n%d,1,1,1,1,1\n", january.AddDate(0, -1, 0).Unix(), january.Unix())
+		require.NoError(t, os.WriteFile(path, candles, 0o600), "WriteFile must not error")
+		bt := BackTest{Reports: &report.Data{}}
+		resp, err := bt.loadData(t.Context(), &config.Config{DataSettings: config.DataSettings{
+			DataType: common.CandleStr,
+			Interval: gctkline.OneMonth,
+			CSVData:  &config.CSVData{FullPath: path},
+		}}, exch, cp, asset.Spot, false)
+		require.NoError(t, err, "loadData must not error")
+		assert.Equal(t, january.AddDate(0, 1, 0), resp.RangeHolder.End.Time, "the range should end when January does")
+		assert.True(t, resp.RangeHolder.HasDataAtDate(january), "the range should hold January's candle")
+	})
 }
 
 func TestLoadDataDatabase(t *testing.T) {
@@ -604,6 +656,75 @@ func TestLoadDataDatabase(t *testing.T) {
 	if err != nil && !strings.Contains(err.Error(), "unable to retrieve data from GoCryptoTrader database") {
 		t.Error(err)
 	}
+
+	dbConfig := database.Config{Enabled: true, Driver: database.DBSQLite3, Database: "dates.db"}
+	dataPath := t.TempDir()
+	seedCandleDatabase(t, dataPath, &dbConfig, cp, time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC), gctkline.OneHour, gctkline.OneDay, gctkline.OneWeek, gctkline.OneMonth)
+	at := func(month time.Month, day, hour int) time.Time {
+		return time.Date(2024, month, day, hour, 0, 0, 0, time.UTC)
+	}
+	sydney := time.FixedZone("AEDT", 11*60*60)
+	for _, tc := range []struct {
+		name      string
+		dataType  string
+		interval  gctkline.Interval
+		start     time.Time
+		end       time.Time
+		inclusive bool
+		want      []time.Time
+		volume    float64
+		wantErr   string
+		err       error
+	}{
+		{name: "dates within one month", interval: gctkline.OneMonth, start: at(3, 1, 0), end: at(3, 20, 0), err: gctcommon.ErrStartEqualsEnd},
+		{name: "days before the first one saved", interval: gctkline.OneDay, start: time.Date(2023, 12, 28, 0, 0, 0, 0, time.UTC), end: at(1, 1, 0), wantErr: "could not retrieve database candle data for binanceus spot BTCUSDT"},
+		{name: "hours leave out the end date's candle", interval: gctkline.OneHour, start: at(1, 1, 2), end: at(1, 1, 5), want: []time.Time{at(1, 1, 2), at(1, 1, 3), at(1, 1, 4)}},
+		{name: "hours include the end date's candle", interval: gctkline.OneHour, start: at(1, 1, 2), end: at(1, 1, 4), inclusive: true, want: []time.Time{at(1, 1, 2), at(1, 1, 3), at(1, 1, 4)}},
+		{name: "days start mid-morning", interval: gctkline.OneDay, start: at(1, 3, 10), end: at(1, 6, 0), want: []time.Time{at(1, 3, 0), at(1, 4, 0), at(1, 5, 0)}},
+		{name: "weeks start on a Wednesday", interval: gctkline.OneWeek, start: at(1, 17, 0), end: at(2, 5, 0), want: []time.Time{at(1, 15, 0), at(1, 22, 0), at(1, 29, 0)}},
+		{name: "months start on the 15th", interval: gctkline.OneMonth, start: at(3, 15, 0), end: at(6, 1, 0), want: []time.Time{at(3, 1, 0), at(4, 1, 0), at(5, 1, 0)}},
+		{name: "months include the end date's candle", interval: gctkline.OneMonth, start: at(3, 1, 0), end: at(5, 1, 0), inclusive: true, want: []time.Time{at(3, 1, 0), at(4, 1, 0), at(5, 1, 0)}},
+		{name: "months dated in Sydney", interval: gctkline.OneMonth, start: time.Date(2024, 2, 1, 0, 0, 0, 0, sydney), end: time.Date(2024, 3, 1, 0, 0, 0, 0, sydney), want: []time.Time{at(2, 1, 0)}},
+		{name: "months dated in Sydney include the end date's candle", interval: gctkline.OneMonth, start: time.Date(2024, 2, 1, 0, 0, 0, 0, sydney), end: time.Date(2024, 3, 1, 0, 0, 0, 0, sydney), inclusive: true, want: []time.Time{at(2, 1, 0), at(3, 1, 0)}},
+		{name: "months built from trades", dataType: common.TradeStr, interval: gctkline.OneMonth, start: at(2, 1, 0), end: at(4, 1, 0), want: []time.Time{at(2, 1, 0), at(3, 1, 0)}, volume: 2},
+		{name: "months built from trades include the end date's candle", dataType: common.TradeStr, interval: gctkline.OneMonth, start: at(2, 1, 0), end: at(3, 1, 0), inclusive: true, want: []time.Time{at(2, 1, 0), at(3, 1, 0)}, volume: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cfg := &config.Config{DataSettings: config.DataSettings{
+				DataType: cmp.Or(tc.dataType, common.CandleStr),
+				Interval: tc.interval,
+				DatabaseData: &config.DatabaseData{
+					Config:           dbConfig,
+					StartDate:        tc.start,
+					EndDate:          tc.end,
+					InclusiveEndDate: tc.inclusive,
+					Path:             dataPath,
+				},
+			}}
+			// A run loads each of its pairs with the same config
+			for range 2 {
+				bt := BackTest{Reports: &report.Data{}, shutdown: make(chan struct{})}
+				var err error
+				bt.databaseManager, err = engine.SetupDatabaseConnectionManager(&dbConfig)
+				require.NoError(t, err, "SetupDatabaseConnectionManager must not error")
+				resp, err := bt.loadData(t.Context(), cfg, exch, cp, asset.Spot, false)
+				if tc.err != nil {
+					assert.ErrorIs(t, err, tc.err, "loadData should keep the error from the dates")
+					continue
+				}
+				if tc.wantErr != "" {
+					assert.ErrorContains(t, err, tc.wantErr, "loadData should say which pair has no candles")
+					continue
+				}
+				require.NoError(t, err, "loadData must not error")
+				checkLoadedCandles(t, resp, tc.want)
+				for i := range resp.Item.Candles {
+					assert.Equal(t, cmp.Or(tc.volume, 1), resp.Item.Candles[i].Volume, "each candle should have its whole volume")
+				}
+			}
+		})
+	}
 }
 
 func TestLoadDataDatabaseConcurrently(t *testing.T) {
@@ -616,7 +737,7 @@ func TestLoadDataDatabaseConcurrently(t *testing.T) {
 		Database: "concurrent.db",
 	}
 	dataPath := t.TempDir()
-	seedCandleDatabase(t, dataPath, &dbConfig, cp, start)
+	seedCandleDatabase(t, dataPath, &dbConfig, cp, start, gctkline.OneHour)
 
 	em := newExchangeManager()
 	exch, err := em.NewExchangeByName(testExchange)
@@ -665,8 +786,21 @@ func TestLoadDataDatabaseConcurrently(t *testing.T) {
 	}
 }
 
-// seedCandleDatabase migrates the SQLite database cfg names in dataPath and stores one hourly candle at start
-func seedCandleDatabase(t *testing.T, dataPath string, cfg *database.Config, pair currency.Pair, start time.Time) {
+func checkLoadedCandles(t *testing.T, d *kline.DataFromKline, starts []time.Time) {
+	t.Helper()
+	loaded := make([]time.Time, len(d.Item.Candles))
+	for i := range d.Item.Candles {
+		loaded[i] = d.Item.Candles[i].Time.UTC()
+	}
+	assert.Equal(t, starts, loaded, "loadData should load the candles the dates cover")
+	missing, total := d.RangeHolder.IntervalsWithoutData()
+	assert.Zero(t, missing, "no candle in the range should be missing")
+	assert.Equal(t, uint64(len(starts)), total, "the range should hold just those candles")
+}
+
+// seedCandleDatabase migrates the SQLite database cfg names in dataPath and stores ten candles of each interval from
+// start. Months also get trades in their first and last second.
+func seedCandleDatabase(t *testing.T, dataPath string, cfg *database.Config, pair currency.Pair, start time.Time, intervals ...gctkline.Interval) {
 	t.Helper()
 	locked := make(chan struct{})
 	go func() {
@@ -688,14 +822,22 @@ func seedCandleDatabase(t *testing.T, dataPath string, cfg *database.Config, pai
 	err = goose.Run("up", database.DB.SQL, repository.GetSQLDialect(), filepath.Join("..", "..", "database", "migrations"), "")
 	require.NoError(t, err, "goose.Run must not error")
 	require.NoError(t, exchangeDB.InsertMany([]exchangeDB.Details{{Name: testExchange}}), "InsertMany must not error")
-	_, err = gctkline.StoreInDatabase(&gctkline.Item{
-		Exchange: testExchange,
-		Pair:     pair,
-		Asset:    asset.Spot,
-		Interval: gctkline.OneHour,
-		Candles:  []gctkline.Candle{{Time: start, Open: 1, High: 1, Low: 1, Close: 1, Volume: 1}},
-	}, true)
-	require.NoError(t, err, "StoreInDatabase must not error")
+	for _, interval := range intervals {
+		item := &gctkline.Item{Exchange: testExchange, Pair: pair, Asset: asset.Spot, Interval: interval}
+		var trades []trade.Data
+		for at := start; len(item.Candles) < 10; at = interval.End(at) {
+			item.Candles = append(item.Candles, gctkline.Candle{Time: at, Open: 1, High: 1, Low: 1, Close: 1, Volume: 1})
+			if interval == gctkline.OneMonth {
+				first := trade.Data{Exchange: testExchange, CurrencyPair: pair, AssetType: asset.Spot, Side: gctorder.Buy, Price: 1, Amount: 1, Timestamp: at}
+				last := first
+				last.Timestamp = interval.End(at).Add(-time.Second)
+				trades = append(trades, first, last)
+			}
+		}
+		_, err = gctkline.StoreInDatabase(item, true)
+		require.NoError(t, err, "StoreInDatabase must not error")
+		require.NoError(t, trade.SaveTradesToDatabase(trades...), "SaveTradesToDatabase must not error")
+	}
 }
 
 func TestLoadDataLive(t *testing.T) {
@@ -2067,6 +2209,86 @@ func TestExecuteStrategy(t *testing.T) {
 	bt = nil
 	err = bt.ExecuteStrategy(false)
 	assert.ErrorIs(t, err, gctcommon.ErrNilPointer)
+}
+
+func TestRunStatistics(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name            string
+		closes          []string
+		configure       func(*config.Config)
+		buys            int64
+		sharpe          float64
+		geometricSharpe float64
+		growth          float64
+	}{
+		{
+			name:            "the CSV example",
+			configure:       func(*config.Config) {},
+			buys:            14,
+			sharpe:          0.065093,
+			geometricSharpe: 0.047491,
+			growth:          90.782650,
+		},
+		{
+			name: "coins held without an order",
+			configure: func(c *config.Config) {
+				c.CurrencySettings[0].SpotDetails.InitialBaseFunds = new(decimal.NewFromInt(1))
+				c.CurrencySettings[0].SpotDetails.InitialQuoteFunds = new(decimal.NewFromInt(2000))
+				c.CurrencySettings[0].BuySide.MinimumSize = decimal.NewFromInt(1)
+			},
+			sharpe:          0.055780,
+			geometricSharpe: 0.041589,
+			growth:          58.817815,
+		},
+		{
+			name:   "all funds spent and too little left for another order",
+			closes: []string{"0.6", "0.9", "0.6", "0.606"},
+			configure: func(c *config.Config) {
+				c.CurrencySettings[0].SpotDetails.InitialQuoteFunds = new(decimal.NewFromInt(10))
+				c.CurrencySettings[0].TakerFee = new(decimal.Zero)
+				c.CurrencySettings[0].BuySide = config.MinMax{}
+				c.PortfolioSettings.BuySide = config.MinMax{}
+			},
+			buys:            1,
+			sharpe:          0.171970,
+			geometricSharpe: 0.009475,
+			growth:          235.557649,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cfg, err := config.ReadStrategyConfigFromFile(filepath.Join("..", "config", "strategyexamples", "dca-csv-candles.strat"))
+			require.NoError(t, err, "ReadStrategyConfigFromFile must not error")
+			cfg.StrategySettings.DisableUSDTracking = false
+			cfg.CurrencySettings[0].ExchangeName = testExchange
+			tc.configure(cfg)
+			cfg.DataSettings.CSVData.FullPath = filepath.Join("..", "..", "testdata", "binance_BTCUSDT_24h_2019_01_01_2020_01_01.csv")
+			if tc.closes != nil {
+				var candles []byte
+				for i, c := range tc.closes {
+					candles = fmt.Appendf(candles, "%d,1000,%s,%s,%s,%s\n", time.Date(2025, 1, 1+i, 0, 0, 0, 0, time.UTC).Unix(), c, c, c, c)
+				}
+				cfg.DataSettings.CSVData.FullPath = filepath.Join(t.TempDir(), "candles.csv")
+				require.NoError(t, os.WriteFile(cfg.DataSettings.CSVData.FullPath, candles, 0o600), "WriteFile must not error")
+			}
+
+			bt, err := NewBacktesterFromConfigs(t.Context(), cfg, &config.BacktesterConfig{})
+			require.NoError(t, err, "NewBacktesterFromConfigs must not error")
+			require.NoError(t, bt.ExecuteStrategy(true), "ExecuteStrategy must not error")
+			stats, ok := bt.Statistic.(*statistics.Statistic)
+			require.True(t, ok, "Statistic must be a *statistics.Statistic")
+			pair := stats.ExchangeAssetPairStatistics[key.NewExchangeAssetPair(testExchange, asset.Spot, currency.NewBTCUSDT())]
+			require.NotNil(t, pair, "the pair's statistics must be set")
+			usd := stats.FundingStatistics.TotalUSDStatistics
+
+			assert.Equal(t, tc.buys, pair.BuyOrders, "the run should place the expected orders")
+			assert.InDelta(t, tc.sharpe, pair.ArithmeticRatios.SharpeRatio.InexactFloat64(), 1e-6, "arithmetic Sharpe ratio should be correct")
+			assert.InDelta(t, tc.geometricSharpe, pair.GeometricRatios.SharpeRatio.InexactFloat64(), 1e-6, "geometric Sharpe ratio should be correct")
+			assert.InDelta(t, usd.ArithmeticRatios.SharpeRatio.InexactFloat64(), pair.ArithmeticRatios.SharpeRatio.InexactFloat64(), 1e-6, "Sharpe ratio should match the USD totals'")
+			assert.InDelta(t, tc.growth, pair.CompoundAnnualGrowthRate.InexactFloat64(), 1e-6, "yearly growth should be correct")
+		})
+	}
 }
 
 func TestNewBacktesterFromConfigs(t *testing.T) {

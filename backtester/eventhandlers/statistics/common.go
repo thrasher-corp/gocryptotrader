@@ -19,6 +19,34 @@ func fSIL(str string, limit int) string {
 	return common.FitStringToLimit(str, spacer, limit, true)
 }
 
+// elapsedIntervals counts intervals for annual growth. Dates account for skipped candles in live runs, and a minimum of candles-1 covers closely spaced CSV rows.
+func elapsedIntervals(candles int, first, last time.Time, interval gctkline.Interval) decimal.Decimal {
+	return decimal.MustFromFloat(max(float64(candles-1), float64(gctkline.TotalCandlesPerInterval(first, last, interval))))
+}
+
+// newSwing returns the drawdown from a high to a low
+func newSwing(highest, lowest ValueAtTime, interval gctkline.Interval) (Swing, error) {
+	end := lowest.Time
+	if end.Equal(highest.Time) {
+		// create distinction if the greatest drawdown occurs within the same candle
+		end = interval.End(end)
+		lowest.Time = end.Add(-time.Nanosecond)
+	}
+	intervals, err := gctkline.CalculateCandleDateRanges(highest.Time, end, interval, 0)
+	if err != nil {
+		return Swing{}, err
+	}
+	swing := Swing{
+		Highest:          highest,
+		Lowest:           lowest,
+		IntervalDuration: int64(len(intervals.Ranges[0].Intervals)),
+	}
+	if highest.Value.IsPositive() {
+		swing.DrawdownPercent = gctmath.PercentageChangeDecimal(highest.Value, lowest.Value)
+	}
+	return swing, nil
+}
+
 // CalculateBiggestEventDrawdown calculates the biggest drawdown using a slice of DataEvents
 func CalculateBiggestEventDrawdown(closePrices []data.Event) (Swing, error) {
 	if len(closePrices) == 0 {
@@ -40,27 +68,12 @@ func CalculateBiggestEventDrawdown(closePrices []data.Event) (Swing, error) {
 			lowestTime = currTime
 		}
 		if highestPrice.LessThan(currHigh) {
-			if lowestTime.Equal(highestTime) {
-				// create distinction if the greatest drawdown occurs within the same candle
-				lowestTime = lowestTime.Add(interval.Duration() - time.Nanosecond)
-			}
-			intervals, err := gctkline.CalculateCandleDateRanges(highestTime, lowestTime, closePrices[i].GetInterval(), 0)
+			swing, err := newSwing(ValueAtTime{Time: highestTime, Value: highestPrice}, ValueAtTime{Time: lowestTime, Value: lowestPrice}, closePrices[i].GetInterval())
 			if err != nil {
 				return Swing{}, fmt.Errorf("cannot calculate max drawdown, date range error: %w", err)
 			}
 			if highestPrice.IsPositive() && lowestPrice.IsPositive() {
-				swings = append(swings, Swing{
-					Highest: ValueAtTime{
-						Time:  highestTime,
-						Value: highestPrice,
-					},
-					Lowest: ValueAtTime{
-						Time:  lowestTime,
-						Value: lowestPrice,
-					},
-					DrawdownPercent:  gctmath.PercentageChangeDecimal(highestPrice, lowestPrice),
-					IntervalDuration: int64(len(intervals.Ranges[0].Intervals)),
-				})
+				swings = append(swings, swing)
 			}
 			// reset the drawdown
 			highestPrice = currHigh
@@ -71,34 +84,11 @@ func CalculateBiggestEventDrawdown(closePrices []data.Event) (Swing, error) {
 	}
 	// a swing is only recorded when a new high is reached, so the drawdown since the
 	// last high is still open and must be closed out
-	if lowestTime.Equal(highestTime) {
-		// create distinction if the greatest drawdown occurs within the same candle
-		lowestTime = lowestTime.Add(interval.Duration() - time.Nanosecond)
-	}
-	intervals, err := gctkline.CalculateCandleDateRanges(highestTime, lowestTime, closePrices[0].GetInterval(), 0)
+	swing, err := newSwing(ValueAtTime{Time: highestTime, Value: highestPrice}, ValueAtTime{Time: lowestTime, Value: lowestPrice}, interval)
 	if err != nil {
 		return Swing{}, fmt.Errorf("cannot close out max drawdown calculation: %w", err)
 	}
-	drawdownPercent := decimal.Zero
-	if highestPrice.GreaterThan(decimal.Zero) {
-		drawdownPercent = gctmath.PercentageChangeDecimal(highestPrice, lowestPrice)
-	}
-	if lowestTime.Equal(highestTime) {
-		// create distinction if the greatest drawdown occurs within the same candle
-		lowestTime = lowestTime.Add(interval.Duration() - time.Nanosecond)
-	}
-	swings = append(swings, Swing{
-		Highest: ValueAtTime{
-			Time:  highestTime,
-			Value: highestPrice,
-		},
-		Lowest: ValueAtTime{
-			Time:  lowestTime,
-			Value: lowestPrice,
-		},
-		DrawdownPercent:  drawdownPercent,
-		IntervalDuration: int64(len(intervals.Ranges[0].Intervals)),
-	})
+	swings = append(swings, swing)
 
 	var maxDrawdown Swing
 	if len(swings) > 0 {
@@ -133,26 +123,11 @@ func CalculateBiggestValueAtTimeDrawdown(closePrices []ValueAtTime, interval gct
 			lowestTime = currTime
 		}
 		if highestPrice.LessThan(currHigh) && highestPrice.IsPositive() {
-			if lowestTime.Equal(highestTime) {
-				// create distinction if the greatest drawdown occurs within the same candle
-				lowestTime = lowestTime.Add(interval.Duration() - time.Nanosecond)
-			}
-			intervals, err := gctkline.CalculateCandleDateRanges(highestTime, lowestTime, interval, 0)
+			swing, err := newSwing(ValueAtTime{Time: highestTime, Value: highestPrice}, ValueAtTime{Time: lowestTime, Value: lowestPrice}, interval)
 			if err != nil {
 				return Swing{}, err
 			}
-			swings = append(swings, Swing{
-				Highest: ValueAtTime{
-					Time:  highestTime,
-					Value: highestPrice,
-				},
-				Lowest: ValueAtTime{
-					Time:  lowestTime,
-					Value: lowestPrice,
-				},
-				DrawdownPercent:  gctmath.PercentageChangeDecimal(highestPrice, lowestPrice),
-				IntervalDuration: int64(len(intervals.Ranges[0].Intervals)),
-			})
+			swings = append(swings, swing)
 			// reset the drawdown
 			highestPrice = currHigh
 			highestTime = currTime
@@ -162,34 +137,11 @@ func CalculateBiggestValueAtTimeDrawdown(closePrices []ValueAtTime, interval gct
 	}
 	// a swing is only recorded when a new high is reached, so the drawdown since the
 	// last high is still open and must be closed out
-	if lowestTime.Equal(highestTime) {
-		// create distinction if the greatest drawdown occurs within the same candle
-		lowestTime = lowestTime.Add(interval.Duration() - time.Nanosecond)
-	}
-	intervals, err := gctkline.CalculateCandleDateRanges(highestTime, lowestTime, interval, 0)
+	swing, err := newSwing(ValueAtTime{Time: highestTime, Value: highestPrice}, ValueAtTime{Time: lowestTime, Value: lowestPrice}, interval)
 	if err != nil {
 		return Swing{}, fmt.Errorf("cannot close out max drawdown calculation: %w", err)
 	}
-	drawdownPercent := decimal.Zero
-	if highestPrice.GreaterThan(decimal.Zero) {
-		drawdownPercent = gctmath.PercentageChangeDecimal(highestPrice, lowestPrice)
-	}
-	if lowestTime.Equal(highestTime) {
-		// create distinction if the greatest drawdown occurs within the same candle
-		lowestTime = lowestTime.Add(interval.Duration() - time.Nanosecond)
-	}
-	swings = append(swings, Swing{
-		Highest: ValueAtTime{
-			Time:  highestTime,
-			Value: highestPrice,
-		},
-		Lowest: ValueAtTime{
-			Time:  lowestTime,
-			Value: lowestPrice,
-		},
-		DrawdownPercent:  drawdownPercent,
-		IntervalDuration: int64(len(intervals.Ranges[0].Intervals)),
-	})
+	swings = append(swings, swing)
 
 	var maxDrawdown Swing
 	if len(swings) > 0 {

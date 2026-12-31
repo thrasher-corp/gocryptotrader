@@ -119,6 +119,8 @@ func CalculateFundingStatistics(funds funding.IFundingManager, currStats map[key
 	}
 
 	var cagr decimal.Decimal
+	values := usdStats.HoldingValues
+	growthIntervals := elapsedIntervals(len(values), values[0].Time, values[len(values)-1].Time, interval)
 	for i := range response.Items {
 		if response.Items[i].ReportItem.InitialFunds.IsZero() {
 			continue
@@ -127,7 +129,7 @@ func CalculateFundingStatistics(funds funding.IFundingManager, currStats map[key
 			response.Items[i].ReportItem.InitialFunds,
 			response.Items[i].ReportItem.FinalFunds,
 			decimal.MustFromFloat(interval.IntervalsPerYear()),
-			decimal.NewFromInt(int64(len(usdStats.HoldingValues))),
+			growthIntervals,
 		)
 		if err != nil && !errors.Is(err, gctmath.ErrPowerDifferenceTooSmall) {
 			return nil, err
@@ -139,7 +141,7 @@ func CalculateFundingStatistics(funds funding.IFundingManager, currStats map[key
 			usdStats.HoldingValues[0].Value,
 			usdStats.HoldingValues[len(usdStats.HoldingValues)-1].Value,
 			decimal.MustFromFloat(interval.IntervalsPerYear()),
-			decimal.NewFromInt(int64(len(usdStats.HoldingValues))),
+			growthIntervals,
 		)
 		if err != nil && !errors.Is(err, gctmath.ErrPowerDifferenceTooSmall) {
 			return nil, err

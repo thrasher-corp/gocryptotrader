@@ -142,6 +142,16 @@ func (i Interval) IsCalendar() bool {
 	return calendarIntervalMonths(i) != 0
 }
 
+// Start returns when the candle holding t starts, which for a calendar interval is the start of the months holding t
+func (i Interval) Start(t time.Time) time.Time {
+	return alignIntervalStart(t, i)
+}
+
+// End returns when the candle starting at start ends, which for a calendar interval is the end of the months holding start
+func (i Interval) End(start time.Time) time.Time {
+	return nextIntervalStart(start, i)
+}
+
 func calendarIntervalMonths(interval Interval) int {
 	switch interval {
 	case OneMonth:
@@ -159,21 +169,22 @@ func calendarIntervalMonths(interval Interval) int {
 	}
 }
 
-// Calendar periods must fit by month boundaries because their nominal durations do not divide evenly into a year.
-func tilesInterval(source, target Interval) bool {
+// CanTileInterval reports whether every period of target holds whole candles of i. Calendar periods must fit by month
+// boundaries because their nominal durations do not divide evenly into a year.
+func (i Interval) CanTileInterval(target Interval) bool {
 	if target.IsCalendar() {
-		return tilesCalendarInterval(source, target)
+		return i.CanTileCalendarInterval(target)
 	}
-	return source > 0 && !source.IsCalendar() && target%source == 0
+	return i > 0 && !i.IsCalendar() && target%i == 0
 }
 
-// tilesCalendarInterval reports whether every period of a calendar target holds whole source candles, as whole days and
+// CanTileCalendarInterval reports whether every period of a calendar target holds whole candles of i, as whole days and
 // whole calendar months do, rather than candles straddling the end of a month
-func tilesCalendarInterval(source, target Interval) bool {
-	if months := calendarIntervalMonths(source); months != 0 {
+func (i Interval) CanTileCalendarInterval(target Interval) bool {
+	if months := calendarIntervalMonths(i); months != 0 {
 		return calendarIntervalMonths(target)%months == 0
 	}
-	return source > 0 && OneDay%source == 0
+	return i > 0 && OneDay%i == 0
 }
 
 // alignIntervalStart keeps calendar-based intervals pinned to real UTC month
@@ -552,6 +563,9 @@ func (i Interval) IntervalsPerYear() float64 {
 	if i == 0 {
 		return 0
 	}
+	if months := calendarIntervalMonths(i); months != 0 {
+		return 12 / float64(months)
+	}
 	return oneYearDurationInNano / float64(i)
 }
 
@@ -570,16 +584,10 @@ func (k *Item) ConvertToNewInterval(newInterval Interval) (*Item, error) {
 		return nil, fmt.Errorf("%w for new candle", ErrInvalidInterval)
 	}
 	if newInterval <= k.Interval {
-		return nil, fmt.Errorf("%w %s is less than or equal to %s",
-			ErrCanOnlyUpscaleCandles,
-			newInterval,
-			k.Interval)
+		return nil, fmt.Errorf("%w %s is less than or equal to %s", ErrCanOnlyUpscaleCandles, newInterval, k.Interval)
 	}
-	if !tilesInterval(k.Interval, newInterval) {
-		return nil, fmt.Errorf("%s %w %s",
-			k.Interval,
-			ErrWholeNumberScaling,
-			newInterval)
+	if !k.Interval.CanTileInterval(newInterval) {
+		return nil, fmt.Errorf("%s %w %s", k.Interval, ErrWholeNumberScaling, newInterval)
 	}
 
 	if len(k.Candles) == 0 {
@@ -652,6 +660,7 @@ func mergePeriodCandles(periodStart time.Time, group []Candle) Candle {
 			out.Low = c.Low
 			out.Close = c.Close
 			out.Volume = c.Volume
+			out.QuoteVolume = c.QuoteVolume
 			hasData = true
 			continue
 		}
@@ -663,6 +672,7 @@ func mergePeriodCandles(periodStart time.Time, group []Candle) Candle {
 		}
 		out.Close = c.Close
 		out.Volume += c.Volume
+		out.QuoteVolume += c.QuoteVolume
 	}
 	return out
 }
@@ -940,7 +950,10 @@ func (e *ExchangeIntervals) Construct(required Interval) (Interval, error) {
 	// six-month candles but its REST API rejects that interval.
 	for _, supported := range slices.Backward(e.aligned) {
 		source := supported.Interval
-		if source > 0 && source < required && required%source == 0 && tilesInterval(source, required) {
+		if source <= 0 {
+			return 0, fmt.Errorf("%w: supported interval %d", ErrInvalidInterval, source)
+		}
+		if source < required && required%source == 0 && source.CanTileInterval(required) {
 			return source, nil
 		}
 	}

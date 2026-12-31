@@ -184,8 +184,8 @@ See below for a set of tables and fields, expected values and what they can do
 
 | Key                | Description                                                                                                                                                                                                | Example                     |
 |--------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-----------------------------|
-| start-date         | The start date to retrieve data                                                                                                                                                                            | `2021-01-23T11:00:00+11:00` |
-| end-date           | The end date to retrieve data                                                                                                                                                                              | `2021-01-24T11:00:00+11:00` |
+| start-date         | The start date to retrieve data. The run starts with the nearest candle or, for candles of 1, 3, 6, 9 or 12 months, the one holding the nearest day in the date's own time zone                            | `2021-01-23T11:00:00+11:00` |
+| end-date           | The end date to retrieve data. Its candle is found in the same way and is left out unless `inclusive-end-date` is enabled                                                                                  | `2021-01-24T11:00:00+11:00` |
 | inclusive-end-date | When enabled, the end date's candle is included in the results. ie `2021-01-24T11:00:00+11:00` with a one hour candle, the final candle will be `2021-01-24T11:00:00+11:00` to `2021-01-24T12:00:00+11:00` | `false`                     |
 
 #### CSVData
@@ -198,8 +198,8 @@ See below for a set of tables and fields, expected values and what they can do
 
 | Key                | Description                                                                                                                                                                                                | Example                     |
 |--------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-----------------------------|
-| start-date         | The start date to retrieve data                                                                                                                                                                            | `2021-01-23T11:00:00+11:00` |
-| end-date           | The end date to retrieve data                                                                                                                                                                              | `2021-01-24T11:00:00+11:00` |
+| start-date         | The start date to retrieve data. The run starts with the nearest candle or, for candles of 1, 3, 6, 9 or 12 months, the one holding the nearest day in the date's own time zone                            | `2021-01-23T11:00:00+11:00` |
+| end-date           | The end date to retrieve data. Its candle is found in the same way and is left out unless `inclusive-end-date` is enabled                                                                                  | `2021-01-24T11:00:00+11:00` |
 | config             | This is the same struct used as your GoCryptoTrader database config. See below tables for breakdown                                                                                                        | `see below`                 |
 | path               | If using SQLite, the path to the directory, not the file. Leaving blank will use GoCryptoTrader's default database path                                                                                    | ``                          |
 | inclusive-end-date | When enabled, the end date's candle is included in the results. ie `2021-01-24T11:00:00+11:00` with a one hour candle, the final candle will be `2021-01-24T11:00:00+11:00` to `2021-01-24T12:00:00+11:00` | `false`                     |

@@ -19,6 +19,15 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/types/decimal"
 )
 
+type reportFunds struct {
+	funding.IFundingManager
+	report *funding.Report
+}
+
+func (r *reportFunds) GenerateReport() (*funding.Report, error) {
+	return r.report, nil
+}
+
 func TestCalculateFundingStatistics(t *testing.T) {
 	t.Parallel()
 	_, err := CalculateFundingStatistics(nil, nil, decimal.Zero, gctkline.OneHour)
@@ -95,6 +104,41 @@ func TestCalculateFundingStatistics(t *testing.T) {
 	cs[key.NewExchangeAssetPair("binance", asset.Spot, currency.NewPair(currency.LTC, currency.USD))] = &CurrencyPairStatistic{}
 	_, err = CalculateFundingStatistics(f, cs, decimal.Zero, gctkline.OneHour)
 	assert.NoError(t, err)
+
+	first := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name     string
+		interval gctkline.Interval
+		dates    []time.Time
+		growth   float64
+	}{
+		{name: "growth runs over the time between the first close and the last", interval: gctkline.OneYear, dates: []time.Time{first, first.AddDate(1, 0, 0), first.AddDate(2, 0, 0)}, growth: 10},
+		{name: "growth counts a candle that a live run skips", interval: gctkline.OneWeek, dates: []time.Time{first, first.AddDate(0, 0, 7), first.AddDate(0, 0, 21)}, growth: 2647.189256},
+		{name: "growth counts two candles within one week", interval: gctkline.OneWeek, dates: []time.Time{first, first.AddDate(0, 0, 7), first.AddDate(0, 0, 10)}, growth: 14299.017813},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			report := &funding.Report{
+				InitialFunds: decimal.NewFromInt(100),
+				FinalFunds:   decimal.NewFromInt(121),
+				Items: []funding.ReportItem{{
+					InitialFunds:   decimal.NewFromInt(100),
+					FinalFunds:     decimal.NewFromInt(121),
+					AppendedViaAPI: true,
+				}},
+				USDTotalsOverTime: []funding.ItemSnapshot{
+					{Time: tc.dates[0], USDValue: decimal.NewFromInt(100)},
+					{Time: tc.dates[1], USDValue: decimal.NewFromInt(110)},
+					{Time: tc.dates[2], USDValue: decimal.NewFromInt(121)},
+				},
+			}
+			stats, err := CalculateFundingStatistics(&reportFunds{report: report}, map[key.ExchangeAssetPair]*CurrencyPairStatistic{}, decimal.Zero, tc.interval)
+			require.NoError(t, err, "CalculateFundingStatistics must not error")
+			require.Len(t, stats.Items, 1, "statistics must have the report's item")
+			assert.InDelta(t, tc.growth, stats.Items[0].CompoundAnnualGrowthRate.InexactFloat64(), 1e-6, "an item's yearly growth should be correct")
+			assert.InDelta(t, tc.growth, stats.TotalUSDStatistics.CompoundAnnualGrowthRate.InexactFloat64(), 1e-6, "the USD totals' yearly growth should be correct")
+		})
+	}
 }
 
 func TestCalculateIndividualFundingStatistics(t *testing.T) {

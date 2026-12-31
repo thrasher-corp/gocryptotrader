@@ -2358,6 +2358,34 @@ func TestConvertJobTradesToCandles(t *testing.T) {
 	if r.Status != dataHistoryStatusComplete {
 		t.Errorf("received %v expected %v", r.Status, dataHistoryStatusComplete)
 	}
+
+	for _, interval := range []kline.Interval{kline.OneDay, kline.OneMonth} {
+		t.Run(interval.Word()+" candles leave a trade at the range's end to the next range", func(t *testing.T) {
+			t.Parallel()
+			m, _ := createDHM(t)
+			start := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+			end := interval.End(start)
+			// The store's reads include their end, which PostgreSQL rounds to the microsecond
+			m.tradeLoader = func(_, _, _, _ string, from, until time.Time) ([]trade.Data, error) {
+				trades := []trade.Data{{Timestamp: start, Amount: 1}, {Timestamp: end.Add(-time.Microsecond), Amount: 2}, {Timestamp: end, Amount: 4}}
+				return slices.DeleteFunc(trades, func(d trade.Data) bool {
+					return d.Timestamp.Before(from) || d.Timestamp.After(until.Round(time.Microsecond))
+				}), nil
+			}
+			var saved []kline.Candle
+			m.candleSaver = func(candles *kline.Item, _ bool) (uint64, error) {
+				saved = append(saved, candles.Candles...)
+				return 0, nil
+			}
+			job := *j
+			job.Interval = interval
+			_, err := m.convertTradesToCandles(&job, start, end)
+			require.NoError(t, err, "convertTradesToCandles must not error")
+			require.Len(t, saved, 1, "only the range's own candle must be saved")
+			assert.Equal(t, start, saved[0].Time.UTC(), "the candle should start with the range")
+			assert.Equal(t, 3.0, saved[0].Volume, "every trade within the range should count")
+		})
+	}
 }
 
 func TestConvertCandleData(t *testing.T) {

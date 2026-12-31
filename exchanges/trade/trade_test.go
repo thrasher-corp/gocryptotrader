@@ -1,6 +1,7 @@
 package trade
 
 import (
+	"slices"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -245,6 +246,15 @@ func TestConvertTradesToCandles(t *testing.T) {
 			{Time: startDate, Open: 100, High: 110, Low: 100, Close: 110, Volume: 3},
 		}, candles.Candles, "each instant should have one candle, in UTC, and undated trades should stay undated")
 	})
+}
+
+func TestGroupTradesToInterval(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+	next := kline.OneMonth.End(start)
+	january, february := []Data{{Timestamp: start}, {Timestamp: start}, {Timestamp: next.Add(-1)}}, []Data{{Timestamp: next}}
+	want := map[time.Time][]Data{start: january, next: february}
+	assert.Equal(t, want, groupTradesToInterval(kline.OneMonth, slices.Concat(january, february)...), "a month's trades should be grouped together")
 }
 
 func TestClassifyOHLCV(t *testing.T) {

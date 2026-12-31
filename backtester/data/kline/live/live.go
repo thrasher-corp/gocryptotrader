@@ -26,14 +26,13 @@ func LoadData(ctx context.Context, timeToRetrieve time.Time, exch exchange.IBotE
 	if verbose {
 		ctx = request.WithVerbose(ctx)
 	}
-	var startTime, endTime time.Time
 	exchBase := exch.GetBase()
 	pFmt, err := exchBase.FormatExchangeCurrency(currencyPair, a)
 	if err != nil {
 		return nil, err
 	}
-	startTime = timeToRetrieve.Truncate(interval).Add(-interval)
-	endTime = timeToRetrieve.Truncate(interval).Add(-1)
+	endTime := kline.Interval(interval).Start(timeToRetrieve).Add(-time.Nanosecond)
+	startTime := kline.Interval(interval).Start(endTime)
 
 	var candles *kline.Item
 	switch dataType {

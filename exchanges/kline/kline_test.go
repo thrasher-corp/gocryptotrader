@@ -20,6 +20,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
+	"github.com/thrasher-corp/goose"
 )
 
 var (
@@ -228,6 +229,53 @@ func TestIntervalIsCalendar(t *testing.T) {
 		t.Run(tc.interval.String(), func(t *testing.T) {
 			t.Parallel()
 			assert.Equal(t, tc.want, tc.interval.IsCalendar(), "IsCalendar should report whether the interval follows calendar months")
+		})
+	}
+}
+
+func TestIntervalStart(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2024, 3, 1, 10, 30, 0, 0, time.FixedZone("AEDT", 11*60*60)) // 29 February in UTC
+	for _, tc := range []struct {
+		interval Interval
+		want     time.Time
+	}{
+		{interval: OneHour, want: time.Date(2024, 2, 29, 23, 0, 0, 0, time.UTC)},
+		{interval: OneWeek, want: time.Date(2024, 2, 26, 0, 0, 0, 0, time.UTC)},
+		{interval: OneMonth, want: time.Date(2024, 2, 1, 0, 0, 0, 0, time.UTC)},
+		{interval: ThreeMonth, want: time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)},
+		{interval: SixMonth, want: time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)},
+		{interval: NineMonth, want: time.Date(2023, 7, 1, 0, 0, 0, 0, time.UTC)},
+		{interval: OneYear, want: time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)},
+	} {
+		t.Run(tc.interval.String(), func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.want, tc.interval.Start(at), "Start should return when the candle starts")
+		})
+	}
+}
+
+func TestIntervalEnd(t *testing.T) {
+	t.Parallel()
+	date := func(year int, month time.Month, day int) time.Time {
+		return time.Date(year, month, day, 0, 0, 0, 0, time.UTC)
+	}
+	for _, tc := range []struct {
+		interval Interval
+		start    time.Time
+		want     time.Time
+	}{
+		{interval: OneHour, start: date(2025, 1, 1), want: date(2025, 1, 1).Add(time.Hour)},
+		{interval: OneWeek, start: date(2025, 1, 6), want: date(2025, 1, 13)},
+		{interval: OneMonth, start: date(2025, 2, 1), want: date(2025, 3, 1)},
+		{interval: ThreeMonth, start: date(2025, 7, 1), want: date(2025, 10, 1)},
+		{interval: SixMonth, start: date(2025, 7, 1), want: date(2026, 1, 1)},
+		{interval: NineMonth, start: date(2025, 1, 1), want: date(2025, 10, 1)},
+		{interval: OneYear, start: date(2024, 1, 1), want: date(2025, 1, 1)},
+	} {
+		t.Run(tc.interval.String(), func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.want, tc.interval.End(tc.start), "End should return when the candle ends")
 		})
 	}
 }
@@ -819,6 +867,47 @@ func TestStoreInDatabase_OneMonthAlignment(t *testing.T) {
 	assert.Equal(t, time.Date(2024, 2, 1, 0, 0, 0, 0, time.UTC), loaded.Candles[1].Time, "Second stored candle time should align to the start of February")
 }
 
+func TestRemoveBuiltLongCandlesMigration(t *testing.T) {
+	// No t.Parallel, as the database tests here share database.DB and the settings in testhelpers
+	setupTest(t)
+	dbConn, err := testhelpers.ConnectToDatabase(&database.Config{Driver: database.DBSQLite3, Database: "./testdb"})
+	require.NoError(t, err, "ConnectToDatabase must not error for SQLite")
+	t.Cleanup(func() {
+		assert.NoError(t, testhelpers.CloseDatabase(dbConn), "CloseDatabase should not error for SQLite")
+	})
+	require.NoError(t, seedDB(false), "seedDB must not error for SQLite")
+
+	// ConnectToDatabase has already migrated the empty database. Save the candles a version back, so that only up can remove them
+	require.NoError(t, goose.Run("down-to", dbConn.SQL, database.DBSQLite3, testhelpers.MigrationDir, "20261228000000"), "down-to must not error")
+
+	start := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+	// Months were 31 days until January 2023
+	removed := []Interval{OneMonth, ThreeMonth, SixMonth, NineMonth, OneYear, 31 * OneDay, 93 * OneDay, 186 * OneDay}
+	intervals := append([]Interval{OneMin, OneHour, OneDay, OneWeek, FifteenDay, ThreeWeek}, removed...)
+	for _, interval := range intervals {
+		_, err = StoreInDatabase(&Item{
+			Exchange: testExchanges[0].Name,
+			Pair:     currency.NewBTCUSDT(),
+			Asset:    asset.Spot,
+			Interval: interval,
+			Candles:  []Candle{{Time: start, Open: 1, High: 1, Low: 1, Close: 1, Volume: 1}},
+		}, false)
+		require.NoErrorf(t, err, "StoreInDatabase must not error for %s candles", interval)
+	}
+
+	require.NoError(t, goose.Run("up", dbConn.SQL, database.DBSQLite3, testhelpers.MigrationDir), "up must not error")
+	for _, interval := range intervals {
+		t.Run(interval.String(), func(t *testing.T) {
+			_, err := LoadFromDatabase(testExchanges[0].Name, currency.NewBTCUSDT(), asset.Spot, interval, start.AddDate(-1, 0, 0), start.AddDate(1, 0, 0))
+			if slices.Contains(removed, interval) {
+				assert.ErrorIs(t, err, candle.ErrNoCandleDataFound, "the update should remove the candles")
+			} else {
+				assert.NoError(t, err, "the update should keep the candles")
+			}
+		})
+	}
+}
+
 func TestLoadFromDatabase(t *testing.T) {
 	setupTest(t)
 
@@ -1135,29 +1224,26 @@ func TestHasDataAtDate(t *testing.T) {
 
 func TestIntervalsPerYear(t *testing.T) {
 	t.Parallel()
-	var i Interval
-	if i.IntervalsPerYear() != 0 {
-		t.Error("expected 0")
-	}
-	i = OneYear
-	if i.IntervalsPerYear() != 1.0 {
-		t.Error("expected 1")
-	}
-	i = OneDay
-	if i.IntervalsPerYear() != 365 {
-		t.Error("expected 365")
-	}
-	i = OneHour
-	if i.IntervalsPerYear() != 8760 {
-		t.Error("expected 8670")
-	}
-	i = TwoHour
-	if i.IntervalsPerYear() != 4380 {
-		t.Error("expected 4380")
-	}
-	i = TwoHour + FifteenSecond
-	if i.IntervalsPerYear() != 4370.893970893971 {
-		t.Error("expected 4370...")
+	for _, tc := range []struct {
+		interval Interval
+		want     float64
+	}{
+		{interval: 0, want: 0},
+		{interval: OneYear, want: 1},
+		{interval: OneDay, want: 365},
+		{interval: OneHour, want: 8760},
+		{interval: TwoHour, want: 4380},
+		{interval: TwoHour + FifteenSecond, want: 4370.893970893971},
+		{interval: HundredMilliseconds, want: 315360000},
+		{interval: OneMonth, want: 12},
+		{interval: ThreeMonth, want: 4},
+		{interval: SixMonth, want: 2},
+		{interval: NineMonth, want: 4.0 / 3},
+	} {
+		t.Run(tc.interval.String(), func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.want, tc.interval.IntervalsPerYear(), "IntervalsPerYear should return how many fit in a year")
+		})
 	}
 }
 
@@ -1773,7 +1859,7 @@ func TestConvertToNewInterval(t *testing.T) {
 	})
 }
 
-func TestTilesInterval(t *testing.T) {
+func TestCanTileInterval(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name           string
@@ -1798,12 +1884,12 @@ func TestTilesInterval(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			assert.Equal(t, tc.want, tilesInterval(tc.source, tc.target), "tilesInterval should report whether source candles tile target")
+			assert.Equal(t, tc.want, tc.source.CanTileInterval(tc.target), "CanTileInterval should report whether source candles tile target")
 		})
 	}
 }
 
-func TestTilesCalendarInterval(t *testing.T) {
+func TestCanTileCalendarInterval(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		source, target Interval
@@ -1826,7 +1912,7 @@ func TestTilesCalendarInterval(t *testing.T) {
 	} {
 		t.Run(tc.source.Word()+" into "+tc.target.Word(), func(t *testing.T) {
 			t.Parallel()
-			assert.Equal(t, tc.want, tilesCalendarInterval(tc.source, tc.target), "tilesCalendarInterval should report whether the source fits whole in each period")
+			assert.Equal(t, tc.want, tc.source.CanTileCalendarInterval(tc.target), "CanTileCalendarInterval should report whether the source fits whole in each period")
 		})
 	}
 }
@@ -1871,6 +1957,15 @@ func TestMergePeriodCandles(t *testing.T) {
 				{Open: 12, High: 14, Low: 11, Close: 13, Volume: 0.25},
 			},
 			want: Candle{Time: start, Open: 12, High: 14, Low: 11, Close: 13, Volume: 0.25},
+		},
+		{
+			name: "quote volume summed beside the volume",
+			group: []Candle{
+				{},
+				{Open: 10, High: 12, Low: 9, Close: 11, Volume: 1, QuoteVolume: 10.5},
+				{Open: 11, High: 15, Low: 10, Close: 14, Volume: 2, QuoteVolume: 25},
+			},
+			want: Candle{Time: start, Open: 10, High: 15, Low: 9, Close: 14, Volume: 3, QuoteVolume: 35.5},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2117,7 +2212,10 @@ func TestDeployExchangeIntervals(t *testing.T) {
 	if request != OneDay {
 		t.Errorf("received '%v' expected '%v'", request, OneDay)
 	}
+}
 
+func TestExchangeIntervalsConstruct(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name      string
 		supported []Interval
@@ -2130,7 +2228,8 @@ func TestDeployExchangeIntervals(t *testing.T) {
 		{name: "months from four-hour candles", supported: []Interval{OneHour, FourHour}, required: OneMonth, want: FourHour},
 		{name: "half years from days rather than fifteen days", supported: []Interval{OneDay, FifteenDay}, required: SixMonth, want: OneDay},
 		{name: "years from days rather than five days", supported: []Interval{OneDay, FiveDay}, required: OneYear, want: OneDay},
-		{name: "zero interval", supported: []Interval{0}, required: OneHour, wantErr: ErrCannotConstructInterval},
+		{name: "zero interval", supported: []Interval{0}, required: OneHour, wantErr: ErrInvalidInterval},
+		{name: "raw alongside an interval too long to use", supported: []Interval{Raw, OneDay}, required: OneHour, wantErr: ErrInvalidInterval},
 		{name: "zero alongside minutes", supported: []Interval{0, OneMin}, required: FiveMin, want: OneMin},
 		{name: "years from days rather than calendar intervals", supported: []Interval{OneDay, OneMonth, ThreeMonth, SixMonth}, required: OneYear, want: OneDay},
 		{name: "years from calendar intervals alone", supported: []Interval{OneMonth, ThreeMonth, SixMonth, NineMonth}, required: OneYear, wantErr: ErrCannotConstructInterval},

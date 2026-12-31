@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/thrasher-corp/gocryptotrader/backtester/common"
 	"github.com/thrasher-corp/gocryptotrader/backtester/config"
@@ -781,27 +782,20 @@ func (bt *BackTest) loadData(ctx context.Context, cfg *config.Config, exch gctex
 		}
 		resp.Item.RemoveDuplicates()
 		resp.Item.SortCandlesByTimestamp(false)
-		resp.RangeHolder, err = gctkline.CalculateCandleDateRanges(
+		dates, err := gctkline.CalculateCandleDateRanges(
 			resp.Item.Candles[0].Time,
-			resp.Item.Candles[len(resp.Item.Candles)-1].Time.Add(cfg.DataSettings.Interval.Duration()),
+			cfg.DataSettings.Interval.End(resp.Item.Candles[len(resp.Item.Candles)-1].Time),
 			cfg.DataSettings.Interval,
 			0,
 		)
 		if err != nil {
 			return nil, err
 		}
-		err = resp.RangeHolder.SetHasDataFromCandles(resp.Item.Candles)
+		resp, err = setRange(resp, dates)
 		if err != nil {
 			return nil, err
 		}
-		summary := resp.RangeHolder.DataSummary(false)
-		if len(summary) > 0 {
-			log.Warnf(common.Setup, "%v", summary)
-		}
 	case cfg.DataSettings.DatabaseData != nil:
-		if cfg.DataSettings.DatabaseData.InclusiveEndDate {
-			cfg.DataSettings.DatabaseData.EndDate = cfg.DataSettings.DatabaseData.EndDate.Add(cfg.DataSettings.Interval.Duration())
-		}
 		if cfg.DataSettings.DatabaseData.Path == "" {
 			cfg.DataSettings.DatabaseData.Path = filepath.Join(gctcommon.GetDefaultDataDir(runtime.GOOS), "database")
 		}
@@ -824,34 +818,9 @@ func (bt *BackTest) loadData(ctx context.Context, cfg *config.Config, exch gctex
 		}()
 		resp, err = loadDatabaseData(cfg, exch.GetName(), fPair, a, dataType, isUSDTrackingPair)
 		if err != nil {
-			return nil, fmt.Errorf("unable to retrieve data from GoCryptoTrader database. Error: %v. Please ensure the database is setup correctly and has data before use", err)
-		}
-
-		resp.Item.RemoveDuplicates()
-		resp.Item.SortCandlesByTimestamp(false)
-		resp.RangeHolder, err = gctkline.CalculateCandleDateRanges(
-			cfg.DataSettings.DatabaseData.StartDate,
-			cfg.DataSettings.DatabaseData.EndDate,
-			cfg.DataSettings.Interval,
-			0,
-		)
-		if err != nil {
-			return nil, err
-		}
-		err = resp.RangeHolder.SetHasDataFromCandles(resp.Item.Candles)
-		if err != nil {
-			return nil, err
-		}
-
-		summary := resp.RangeHolder.DataSummary(false)
-		if len(summary) > 0 {
-			log.Warnf(common.Setup, "%v", summary)
+			return nil, fmt.Errorf("unable to retrieve data from GoCryptoTrader database. Error: %w. Please ensure the database is setup correctly and has data before use", err)
 		}
 	case cfg.DataSettings.APIData != nil:
-		if cfg.DataSettings.APIData.InclusiveEndDate {
-			cfg.DataSettings.APIData.EndDate = cfg.DataSettings.APIData.EndDate.Add(cfg.DataSettings.Interval.Duration())
-		}
-
 		limit, err := b.Features.Enabled.Kline.GetIntervalResultLimit(cfg.DataSettings.Interval)
 		if err != nil {
 			return nil, err
@@ -908,9 +877,16 @@ func loadDatabaseData(cfg *config.Config, name string, fPair currency.Pair, a as
 		return nil, errIntervalUnset
 	}
 
-	return database.LoadData(
-		cfg.DataSettings.DatabaseData.StartDate,
-		cfg.DataSettings.DatabaseData.EndDate,
+	db := cfg.DataSettings.DatabaseData
+	dates, err := dateRange(db.StartDate, db.EndDate, db.InclusiveEndDate, cfg.DataSettings.Interval, 0)
+	if err != nil {
+		return nil, err
+	}
+
+	resp, err := database.LoadData(
+		dates.Start.Time,
+		// The query includes its end, so stop at the range's last microsecond, the finest time that PostgreSQL stores
+		dates.End.Time.Add(-time.Nanosecond).Truncate(time.Microsecond),
 		cfg.DataSettings.Interval.Duration(),
 		strings.ToLower(name),
 		dataType,
@@ -918,6 +894,12 @@ func loadDatabaseData(cfg *config.Config, name string, fPair currency.Pair, a as
 		a,
 		isUSDTrackingPair,
 	)
+	if err != nil {
+		return nil, err
+	}
+	resp.Item.RemoveDuplicates()
+	resp.Item.SortCandlesByTimestamp(false)
+	return setRange(resp, dates)
 }
 
 func loadAPIData(ctx context.Context, cfg *config.Config, exch gctexchange.IBotExchange, fPair currency.Pair, a asset.Item, resultLimit uint64, dataType int64) (*kline.DataFromKline, error) {
@@ -925,12 +907,8 @@ func loadAPIData(ctx context.Context, cfg *config.Config, exch gctexchange.IBotE
 		return nil, errIntervalUnset
 	}
 
-	dates, err := gctkline.CalculateCandleDateRanges(
-		cfg.DataSettings.APIData.StartDate,
-		cfg.DataSettings.APIData.EndDate,
-		cfg.DataSettings.Interval,
-		resultLimit,
-	)
+	apiData := cfg.DataSettings.APIData
+	dates, err := dateRange(apiData.StartDate, apiData.EndDate, apiData.InclusiveEndDate, cfg.DataSettings.Interval, resultLimit)
 	if err != nil {
 		return nil, err
 	}
@@ -947,20 +925,38 @@ func loadAPIData(ctx context.Context, cfg *config.Config, exch gctexchange.IBotE
 		return nil, fmt.Errorf("%w. Please check your GoCryptoTrader configuration", err)
 	}
 
-	err = dates.SetHasDataFromCandles(candles.Candles)
+	return setRange(&kline.DataFromKline{Base: &data.Base{}, Item: candles}, dates)
+}
+
+// dateRange returns the intervals that a run's dates cover, with the end date's own when inclusive. Each date goes to the nearest
+// candle or, for calendar lengths, to the nearest day, as midnight in a time zone ahead of UTC is still the day before in UTC.
+func dateRange(start, end time.Time, inclusive bool, interval gctkline.Interval, limit uint64) (*gctkline.IntervalRangeHolder, error) {
+	if interval.IsCalendar() {
+		// Use the date's own time zone, as some are more than 12 hours ahead
+		nearestDay := func(t time.Time) time.Time {
+			_, offset := t.Zone()
+			return t.Add(time.Duration(offset) * time.Second).Round(gctkline.OneDay.Duration())
+		}
+		start, end = nearestDay(start), nearestDay(end)
+	}
+	if inclusive {
+		end = interval.End(end)
+	}
+	return gctkline.CalculateCandleDateRanges(start, end, interval, limit)
+}
+
+// setRange gives loaded data the candles its dates cover, marks those it holds and warns of any missing
+func setRange(d *kline.DataFromKline, dates *gctkline.IntervalRangeHolder) (*kline.DataFromKline, error) {
+	err := dates.SetHasDataFromCandles(d.Item.Candles)
 	if err != nil {
 		return nil, err
 	}
-
 	summary := dates.DataSummary(false)
 	if len(summary) > 0 {
 		log.Warnf(common.Setup, "%v", summary)
 	}
-	return &kline.DataFromKline{
-		Base:        &data.Base{},
-		Item:        candles,
-		RangeHolder: dates,
-	}, nil
+	d.RangeHolder = dates
+	return d, nil
 }
 
 func setExchangeCredentials(ctx context.Context, cfg *config.Config, exch *gctexchange.Base) error {

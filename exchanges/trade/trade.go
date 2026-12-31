@@ -250,18 +250,11 @@ func ConvertTradesToCandles(interval kline.Interval, trades ...Data) (*kline.Ite
 func groupTradesToInterval(interval kline.Interval, times ...Data) map[time.Time][]Data {
 	groupedData := make(map[time.Time][]Data)
 	for i := range times {
-		nearestInterval := getNearestInterval(times[i].Timestamp, interval)
-		groupedData[nearestInterval] = append(
-			groupedData[nearestInterval],
-			times[i],
-		)
+		// UTC, as the same instant in two time zones would make two map keys
+		start := interval.Start(times[i].Timestamp).UTC()
+		groupedData[start] = append(groupedData[start], times[i])
 	}
 	return groupedData
-}
-
-// getNearestInterval returns a UTC time, as the same instant in two time zones would make two map keys
-func getNearestInterval(t time.Time, interval kline.Interval) time.Time {
-	return t.Truncate(interval.Duration()).UTC()
 }
 
 func classifyOHLCV(t time.Time, datas ...Data) (c kline.Candle) {

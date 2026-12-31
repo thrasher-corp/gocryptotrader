@@ -3,6 +3,7 @@ package portfolio
 import (
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -240,15 +241,9 @@ func (p *Portfolio) OnFill(ev fill.Event, funds funding.IFundReleaser) (fill.Eve
 		return nil, fmt.Errorf("%w for %v %v %v", errNoPortfolioSettings, ev.GetExchange(), ev.GetAssetType(), ev.Pair())
 	}
 
-	h, err := lookup.GetHoldingsForTime(ev.GetTime().Add(-ev.GetInterval().Duration()))
+	h, err := lookup.holdingsForEvent(ev, funds)
 	if err != nil {
-		if !errors.Is(err, errNoHoldings) {
-			return nil, err
-		}
-		h, err = holdings.Create(ev, funds)
-		if err != nil {
-			return nil, err
-		}
+		return nil, err
 	}
 
 	err = h.Update(ev, funds)
@@ -610,6 +605,7 @@ func (p *Portfolio) SetHoldingsForTimestamp(h *holdings.Holding) error {
 		return err
 	}
 	lookup.HoldingsSnapshots[h.Timestamp.UnixNano()] = h
+	lookup.latestHoldings = h
 	return nil
 }
 
@@ -625,15 +621,9 @@ func (p *Portfolio) UpdateHoldings(e data.Event, funds funding.IFundReleaser) er
 	if err != nil {
 		return fmt.Errorf("%v %v %v %w", e.GetExchange(), e.GetAssetType(), e.Pair(), err)
 	}
-	h, err := settings.GetLatestHoldings()
+	h, err := settings.nextHoldings(e, funds)
 	if err != nil {
-		if !errors.Is(err, errNoHoldings) {
-			return err
-		}
-		h, err = holdings.Create(e, funds)
-		if err != nil {
-			return err
-		}
+		return err
 	}
 	err = h.UpdateValue(e)
 	if err != nil {
@@ -647,11 +637,9 @@ func (p *Portfolio) UpdateHoldings(e data.Event, funds funding.IFundReleaser) er
 func (p *Portfolio) GetLatestHoldingsForAllCurrencies() []holdings.Holding {
 	resp := make([]holdings.Holding, 0, len(p.exchangeAssetPairPortfolioSettings))
 	for _, d := range p.exchangeAssetPairPortfolioSettings {
-		holds, err := d.GetLatestHoldings()
-		if err != nil {
-			continue
+		if d.latestHoldings != nil {
+			resp = append(resp, *d.latestHoldings)
 		}
-		resp = append(resp, *holds)
 	}
 
 	return resp
@@ -664,26 +652,39 @@ func (p *Portfolio) ViewHoldingAtTimePeriod(ev common.Event) (*holdings.Holding,
 	if err != nil {
 		return nil, err
 	}
+	return settings.GetHoldingsForTime(ev.GetTime())
+}
 
-	h, ok := settings.HoldingsSnapshots[ev.GetTime().UnixNano()]
-	if !ok {
-		return nil, fmt.Errorf("%w for %v %v %v at %v", errNoHoldings, ev.GetExchange(), ev.GetAssetType(), ev.Pair(), ev.GetTime())
+// GetLatestHoldings returns the holdings stored last, or the newest by date where a caller filled in the snapshots
+func (s *Settings) GetLatestHoldings() (*holdings.Holding, error) {
+	if s.latestHoldings != nil {
+		return s.latestHoldings, nil
+	}
+	latest := int64(math.MinInt64)
+	for t := range s.HoldingsSnapshots {
+		latest = max(latest, t)
+	}
+	h := s.HoldingsSnapshots[latest]
+	if h == nil {
+		return nil, errNoHoldings
 	}
 	return h, nil
 }
 
-// GetLatestHoldings returns the latest holdings after being sorted by time
-func (s *Settings) GetLatestHoldings() (*holdings.Holding, error) {
-	if len(s.HoldingsSnapshots) == 0 {
-		return nil, errNoHoldings
+// nextHoldings returns a new candle's holdings, which start from the latest ones and leave them alone
+func (s *Settings) nextHoldings(ev common.Event, funds funding.IFundReader) (*holdings.Holding, error) {
+	if s.latestHoldings == nil {
+		return holdings.Create(ev, funds)
 	}
-	var latestTime int64
-	for k := range s.HoldingsSnapshots {
-		if k > latestTime {
-			latestTime = k
-		}
+	return new(*s.latestHoldings), nil
+}
+
+// holdingsForEvent returns the holdings of an event's candle, or new ones when it has no candle, such as the close of a live run
+func (s *Settings) holdingsForEvent(ev common.Event, funds funding.IFundReader) (*holdings.Holding, error) {
+	if s.latestHoldings != nil && s.latestHoldings.Offset == ev.GetOffset() {
+		return s.latestHoldings, nil
 	}
-	return s.HoldingsSnapshots[latestTime], nil
+	return s.nextHoldings(ev, funds)
 }
 
 // GetHoldingsForTime returns the holdings for a time period, or an error holding if not found
@@ -708,15 +709,13 @@ func (p *Portfolio) SetHoldingsForEvent(fm funding.IFundReader, e common.Event) 
 	if err != nil {
 		return err
 	}
-	h, err := settings.GetHoldingsForTime(e.GetTime())
+	h, err := settings.holdingsForEvent(e, fm)
 	if err != nil {
-		if !errors.Is(err, errNoHoldings) {
-			return err
-		}
-		h, err = holdings.Create(e, fm)
-		if err != nil {
-			return err
-		}
+		return err
+	}
+	if e.GetOffset() == 0 && !h.Timestamp.Equal(e.GetTime()) {
+		// Without an offset, use the event time to avoid overwriting a different snapshot
+		h = new(*h)
 	}
 	if e.GetAssetType().IsFutures() {
 		var c funding.ICollateralReader
