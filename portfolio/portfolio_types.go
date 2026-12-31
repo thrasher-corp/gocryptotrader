@@ -17,6 +17,8 @@ type Base struct {
 	mtx                 sync.RWMutex
 	cryptoIDLimiter     *rate.Limiter
 	cryptoIDLimiterOnce sync.Once
+	nanoNodeLimiter     *rate.Limiter
+	nanoNodeLimiterOnce sync.Once
 }
 
 // Address sub type holding address information for portfolio
@@ -155,6 +157,20 @@ type XRPScanAccount struct {
 	AccountName    AccountInfo `json:"accountName"`
 	ParentName     AccountInfo `json:"parentName"`
 	Advisory       any         `json:"advisory"`
+}
+
+// NanoAccountsBalances is a Nano node's reply to accounts_balances, by address as the request spelt it
+type NanoAccountsBalances struct {
+	Balances map[string]NanoAccountBalance `json:"balances"`
+	Errors   map[string]string             `json:"errors"`
+	Error    string                        `json:"error"`
+}
+
+// NanoAccountBalance is a Nano account's balance, amounts in raw (10^-30 XNO)
+type NanoAccountBalance struct {
+	Balance    string `json:"balance"`
+	Receivable string `json:"receivable"`
+	Error      string `json:"error"`
 }
 
 // AccountInfo is a XRPScan subtype for account associations

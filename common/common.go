@@ -230,6 +230,9 @@ func IsValidCryptoAddress(address, crypto string) error {
 		matched, err = regexp.MatchString("^[L3M][a-km-zA-HJ-NP-Z1-9]{25,34}$", address)
 	case "eth":
 		matched, err = regexp.MatchString("^0x[0-9a-fA-F]{40}$", address)
+	case "xno", "nano":
+		// nano_ (or the legacy xrb_) followed by 60 characters of Nano's base32 alphabet, the first of which is 1 or 3
+		matched, err = regexp.MatchString("^(nano|xrb)_[13][13456789abcdefghijkmnopqrstuwxyz]{59}$", address)
 	default:
 		return fmt.Errorf("%w: %q", ErrUnsupportedCryptocurrency, crypto)
 	}
