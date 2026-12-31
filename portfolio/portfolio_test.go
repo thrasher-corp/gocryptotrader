@@ -4,13 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -18,6 +18,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/core"
 	"github.com/thrasher-corp/gocryptotrader/currency"
+	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/internal/testing/livetest"
 	"github.com/thrasher-corp/gocryptotrader/internal/testing/standin"
 )
@@ -64,15 +65,15 @@ func explorerReplies(ethplorer, xrpscan, nanoNode []byte) standin.Transport {
 	return func(r *http.Request) (standin.Reply, error) {
 		switch r.URL.Host + r.URL.Path {
 		case "rainstorm.city/api":
-			body, err := io.ReadAll(r.Body)
-			if err != nil {
+			var request map[string]string
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 				return standin.Reply{}, err
 			}
-			switch {
-			case strings.Contains(string(body), testXNOAddress):
+			switch r.Method + " " + request["action"] + " " + request["account"] {
+			case "POST account_balance " + testXNOAddress:
 				return standin.Reply{Status: http.StatusOK, Body: string(nanoNode)}, nil
-			case strings.Contains(string(body), testUnopenedXNOAddress):
-				return standin.Reply{Status: http.StatusOK, Body: `{"error":"Account not found"}`}, nil
+			case "POST account_balance " + testUnopenedXNOAddress:
+				return standin.Reply{Status: http.StatusOK, Body: `{"balance":"0","pending":"0","receivable":"0"}`}, nil
 			}
 		case "api.ethplorer.io/getAddressInfo/" + testETHAddress:
 			return standin.Reply{Status: http.StatusOK, Body: string(ethplorer)}, nil
@@ -136,6 +137,32 @@ func TestGetRippleAddressBalance(t *testing.T) {
 
 func TestGetNanoAddressBalance(t *testing.T) {
 	t.Parallel()
+
+	t.Run("daily allowance", func(t *testing.T) {
+		t.Parallel()
+		if !livetest.Mock {
+			t.Skip("Skipping thousands of requests that need a simulated clock")
+		}
+		synctest.Test(t, func(t *testing.T) {
+			var b Base
+			addresses := []string{testXNOAddress, testUnopenedXNOAddress}
+			start := time.Now()
+			for i := range 5001 {
+				_, err := b.GetNanoAddressBalance(t.Context(), addresses[i%len(addresses)])
+				require.NoError(t, err, "GetNanoAddressBalance must not error")
+			}
+			assert.Greater(t, time.Since(start), 24*time.Hour, "GetNanoAddressBalance should not send more than 5,000 requests in a day")
+
+			start = time.Now()
+			ctx, cancel := context.WithCancel(t.Context())
+			time.AfterFunc(time.Second, cancel)
+			// The stand-in has no reply for this address, so its error would show that a request was sent before the wait
+			_, err := b.GetNanoAddressBalance(ctx, "nano_1111111111111111111111111111111111111111111111111111hifc8npp")
+			assert.ErrorIs(t, err, context.Canceled, "GetNanoAddressBalance should return the context's error")
+			assert.Equal(t, time.Second, time.Since(start), "GetNanoAddressBalance should stop waiting when its context is cancelled")
+		})
+	})
+
 	b := Base{}
 
 	_, err := b.GetNanoAddressBalance(t.Context(), testETHAddress)
@@ -145,13 +172,15 @@ func TestGetNanoAddressBalance(t *testing.T) {
 	require.NoError(t, err, "GetNanoAddressBalance must not error")
 	assert.Positive(t, balance, "GetNanoAddressBalance should return the account's balance")
 	if livetest.Mock {
-		// 325586539664609129644855132177 raw
-		assert.InDelta(t, 0.325586539664609, balance, 1e-15, "GetNanoAddressBalance should convert raw to XNO")
+		// 325586539664609129644855132177 raw, and 2309418301431779301202604311183361 raw to receive
+		assert.InDelta(t, 2309.743887971444, balance, 1e-12, "GetNanoAddressBalance should convert raw to XNO")
 	}
 
 	balance, err = b.GetNanoAddressBalance(t.Context(), testUnopenedXNOAddress)
 	require.NoError(t, err, "GetNanoAddressBalance must not error for an account that was never opened")
-	assert.Zero(t, balance, "GetNanoAddressBalance should return zero for an account that was never opened")
+	if livetest.Mock { // Anyone can send funds to the live account
+		assert.Zero(t, balance, "GetNanoAddressBalance should return zero for an account with no funds")
+	}
 }
 
 func TestNanoBalance(t *testing.T) {
@@ -164,13 +193,17 @@ func TestNanoBalance(t *testing.T) {
 	}{
 		{"raw to XNO", `{"balance":"1000000000000000000000000000000","receivable":"0"}`, 1, nil},
 		{"one raw", `{"balance":"1","receivable":"0"}`, 1e-30, nil},
-		{"account never opened", `{"error":"Account not found"}`, 0, nil},
+		{"account never opened", `{"balance":"0","pending":"0","receivable":"0"}`, 0, nil},
 		{"node error", `{"error":"Bad account number"}`, 0, errNanoNodeResponse},
 		{"no balance", `{"receivable":"0"}`, 0, errNanoBalanceMissing},
-		{"zero", `{"balance":"0"}`, 0, nil},
-		{"39 digits", `{"balance":"340282366920938463463374607431768211455"}`, 340282366.920938463463374607431768211455, nil},
-		{"not a number", `{"balance":"12a"}`, 0, errNanoBalanceInvalid},
-		{"negative", `{"balance":"-1"}`, 0, errNanoBalanceInvalid},
+		{"no receivable", `{"balance":"0"}`, 0, errNanoBalanceInvalid},
+		{"zero", `{"balance":"0","receivable":"0"}`, 0, nil},
+		{"39 digits", `{"balance":"340282366920938463463374607431768211455","receivable":"0"}`, 340282366.920938463463374607431768211455, nil},
+		{"all still to receive", `{"balance":"0","receivable":"2000000000000000000000000000000"}`, 2, nil},
+		{"some still to receive", `{"balance":"1000000000000000000000000000000","receivable":"2000000000000000000000000000000"}`, 3, nil},
+		{"not a number", `{"balance":"12a","receivable":"0"}`, 0, errNanoBalanceInvalid},
+		{"negative", `{"balance":"-1","receivable":"0"}`, 0, errNanoBalanceInvalid},
+		{"receivable not a number", `{"balance":"0","receivable":"12a"}`, 0, errNanoBalanceInvalid},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -185,6 +218,33 @@ func TestNanoBalance(t *testing.T) {
 				return
 			}
 			assert.InEpsilon(t, tc.balance, balance, 1e-12, "nanoBalance should convert raw to XNO")
+		})
+	}
+}
+
+func TestRawToXNO(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name, raw string
+		expected  float64
+		err       error
+	}{
+		{name: "zero", raw: "0"},
+		{name: "one raw", raw: "1", expected: 1e-30},
+		{name: "30 digits", raw: "325586539664609129644855132177", expected: 0.325586539664609129644855132177},
+		{name: "31 digits", raw: "1000000000000000000000000000000", expected: 1},
+		{name: "39 digits", raw: "340282366920938463463374607431768211455", expected: 340282366.920938463463374607431768211455},
+		{name: "empty", err: errNanoBalanceInvalid},
+		{name: "negative", raw: "-1", err: errNanoBalanceInvalid},
+		{name: "decimal point", raw: "1.5", err: errNanoBalanceInvalid},
+		{name: "exponent", raw: "1e3", err: errNanoBalanceInvalid},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			balance, err := rawToXNO(tc.raw)
+			require.ErrorIs(t, err, tc.err, "rawToXNO must return the expected error")
+			assert.Equal(t, tc.expected, balance, "rawToXNO should return the expected balance")
 		})
 	}
 }
@@ -336,30 +396,30 @@ func TestUpdatePortfolio(t *testing.T) {
 	b.Providers[2].Enabled = true
 	assert.ErrorIs(t, b.UpdatePortfolio(t.Context(), []string{testLTCAddress}, currency.LTC), errProviderAPIKeyNotSet)
 
+	t.Run("Nano", func(t *testing.T) {
+		t.Parallel()
+		b := Base{Providers: providers{{Name: "NanoNode"}}}
+
+		assert.ErrorIs(t, b.UpdatePortfolio(t.Context(), []string{testXNOAddress}, currency.XNO), errProviderNotEnabled)
+
+		b.Providers[0].Enabled = true
+		require.NoError(t, b.UpdatePortfolio(t.Context(), []string{testXNOAddress, testUnopenedXNOAddress}, currency.XNO), "UpdatePortfolio must not error")
+		balance, ok := b.GetAddressBalance(testXNOAddress, PersonalAddress, currency.XNO)
+		require.True(t, ok, "GetAddressBalance must find the Nano address")
+		assert.Positive(t, balance, "UpdatePortfolio should store the Nano address balance")
+		_, ok = b.GetAddressBalance(testUnopenedXNOAddress, PersonalAddress, currency.XNO)
+		assert.True(t, ok, "UpdatePortfolio should store an account that was never opened")
+
+		require.NoError(t, b.UpdatePortfolio(t.Context(), []string{testXNOAddress}, currency.NANO), "UpdatePortfolio must accept the NANO code")
+		assert.ErrorIs(t, b.UpdatePortfolio(t.Context(), []string{testETHAddress}, currency.XNO), common.ErrAddressIsEmptyOrInvalid)
+	})
+
 	if cryptoIDAPIKey == "" {
 		t.Skip("Skipping test as CryptoID API key is not set")
 	}
 	b.Providers[2].APIKey = cryptoIDAPIKey
 	assert.NoError(t, b.UpdatePortfolio(t.Context(), []string{testLTCAddress}, currency.LTC))
 	assert.NoError(t, b.UpdatePortfolio(t.Context(), []string{testBTCAddress}, currency.BTC))
-}
-
-func TestUpdatePortfolioNano(t *testing.T) {
-	t.Parallel()
-	b := Base{Providers: providers{{Name: "NanoNode"}}}
-
-	assert.ErrorIs(t, b.UpdatePortfolio(t.Context(), []string{testXNOAddress}, currency.XNO), errProviderNotEnabled)
-
-	b.Providers[0].Enabled = true
-	require.NoError(t, b.UpdatePortfolio(t.Context(), []string{testXNOAddress, testUnopenedXNOAddress}, currency.XNO), "UpdatePortfolio must not error")
-	balance, ok := b.GetAddressBalance(testXNOAddress, PersonalAddress, currency.XNO)
-	require.True(t, ok, "GetAddressBalance must find the Nano address")
-	assert.Positive(t, balance, "UpdatePortfolio should store the Nano address balance")
-	_, ok = b.GetAddressBalance(testUnopenedXNOAddress, PersonalAddress, currency.XNO)
-	assert.True(t, ok, "UpdatePortfolio should store an account that was never opened with a zero balance")
-
-	require.NoError(t, b.UpdatePortfolio(t.Context(), []string{testXNOAddress}, currency.NANO), "UpdatePortfolio must accept the NANO code")
-	assert.ErrorIs(t, b.UpdatePortfolio(t.Context(), []string{testETHAddress}, currency.XNO), common.ErrAddressIsEmptyOrInvalid)
 }
 
 func TestGetPortfolioByExchange(t *testing.T) {

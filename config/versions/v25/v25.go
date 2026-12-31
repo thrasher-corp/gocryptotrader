@@ -23,7 +23,8 @@ var Provider = []byte(`{"name":"NanoNode","enabled":true}`)
 type Version struct{}
 
 // UpgradeConfig appends the NanoNode provider to portfolioAddresses.providers unless a provider of that name is
-// already listed. A config without a providers list is left alone, as version 6 writes the defaults into it
+// already listed. A config without a providers list is left alone, and so is one whose Ethplorer or XRPScan, which version
+// 6 enables, was removed or turned off, to preserve its owner's choice
 func (*Version) UpgradeConfig(_ context.Context, config []byte) ([]byte, error) {
 	entries, ok, err := providers(config)
 	if err != nil || !ok {
@@ -31,6 +32,18 @@ func (*Version) UpgradeConfig(_ context.Context, config []byte) ([]byte, error) 
 	}
 	if slices.ContainsFunc(entries, isNanoNode) {
 		return config, nil
+	}
+	for _, name := range []string{"Ethplorer", "XRPScan"} {
+		listed := slices.IndexFunc(entries, func(entry []byte) bool {
+			entryName, _ := jsonparser.GetString(entry, "name")
+			return strings.EqualFold(entryName, name)
+		})
+		if listed == -1 {
+			return config, nil
+		}
+		if enabled, _ := jsonparser.GetBoolean(entries[listed], "enabled"); !enabled {
+			return config, nil
+		}
 	}
 	return setProviders(config, append(entries, Provider))
 }
@@ -64,18 +77,10 @@ func providers(config []byte) (entries [][]byte, ok bool, err error) {
 	case valueType != jsonparser.Array:
 		return nil, false, nil
 	}
-	var iterErr error
-	if _, err := jsonparser.ArrayEach(config, func(value []byte, _ jsonparser.ValueType, _ int, err error) {
-		if err != nil {
-			iterErr = err
-			return
-		}
+	if _, err := jsonparser.ArrayEach(config, func(value []byte, _ jsonparser.ValueType, _ int, _ error) {
 		entries = append(entries, bytes.Clone(value))
 	}, "portfolioAddresses", "providers"); err != nil {
 		return nil, false, fmt.Errorf("%w portfolio providers: %w", common.ErrGettingField, err)
-	}
-	if iterErr != nil {
-		return nil, false, fmt.Errorf("%w portfolio providers: %w", common.ErrGettingField, iterErr)
 	}
 	return entries, true, nil
 }

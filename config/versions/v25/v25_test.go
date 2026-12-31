@@ -11,15 +11,21 @@ import (
 
 func TestDeploy(t *testing.T) {
 	t.Parallel()
-	before := `{"portfolioAddresses":{"addresses":[],"providers":[{"name":"Ethplorer","enabled":true},{"name":"XRPScan","enabled":true},{"name":"CryptoID","enabled":false,"apiKey":"Key"}]}}`
-	after := `{"portfolioAddresses":{"addresses":[],"providers":[{"name":"Ethplorer","enabled":true},{"name":"XRPScan","enabled":true},{"name":"CryptoID","enabled":false,"apiKey":"Key"},{"name":"NanoNode","enabled":true}]}}`
-	configversion.Migrate(t, new(migration.Version), before, after, before)
-}
-
-func TestDeployEmptyProviders(t *testing.T) {
-	t.Parallel()
-	before := `{"portfolioAddresses":{"providers":[]}}`
-	configversion.Migrate(t, new(migration.Version), before, `{"portfolioAddresses":{"providers":[{"name":"NanoNode","enabled":true}]}}`, before)
+	for _, tc := range []struct {
+		name, providers string
+	}{
+		{"default list", `{"name":"Ethplorer","enabled":true},{"name":"XRPScan","enabled":true},{"name":"CryptoID","enabled":false,"apiKey":"Key"}`},
+		{"CryptoID turned on", `{"name":"Ethplorer","enabled":true},{"name":"XRPScan","enabled":true},{"name":"CryptoID","enabled":true,"apiKey":"abc"}`},
+		{"names in another case", `{"name":"ethplorer","enabled":true},{"name":"XRPSCAN","enabled":true}`},
+		{"XRPScan listed twice, the second turned off", `{"name":"Ethplorer","enabled":true},{"name":"XRPScan","enabled":true},{"name":"XRPScan","enabled":false}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			before := `{"portfolioAddresses":{"addresses":[],"providers":[` + tc.providers + `]}}`
+			after := `{"portfolioAddresses":{"addresses":[],"providers":[` + tc.providers + `,{"name":"NanoNode","enabled":true}]}}`
+			configversion.Migrate(t, new(migration.Version), before, after, before)
+		})
+	}
 }
 
 func TestUpgradeConfig(t *testing.T) {
@@ -31,6 +37,15 @@ func TestUpgradeConfig(t *testing.T) {
 		{"no providers list", `{"portfolioAddresses":{"addresses":[]}}`},
 		{"no portfolio", `{"exchanges":[]}`},
 		{"providers not a list", `{"portfolioAddresses":{"providers":null}}`},
+		{"provider already listed beside the defaults", `{"portfolioAddresses":{"providers":[{"name":"Ethplorer","enabled":true},{"name":"XRPScan","enabled":true},{"name":"nanonode","enabled":false}]}}`},
+		{"emptied list", `{"portfolioAddresses":{"providers":[]}}`},
+		{"every provider turned off", `{"portfolioAddresses":{"providers":[{"name":"Ethplorer","enabled":false},{"name":"XRPScan","enabled":false},{"name":"CryptoID","enabled":false}]}}`},
+		{"Ethplorer turned off", `{"portfolioAddresses":{"providers":[{"name":"Ethplorer","enabled":false},{"name":"XRPScan","enabled":true}]}}`},
+		{"Ethplorer removed", `{"portfolioAddresses":{"providers":[{"name":"XRPScan","enabled":true}]}}`},
+		{"XRPScan turned off", `{"portfolioAddresses":{"providers":[{"name":"Ethplorer","enabled":true},{"name":"XRPScan","enabled":false}]}}`},
+		{"XRPScan removed", `{"portfolioAddresses":{"providers":[{"name":"Ethplorer","enabled":true}]}}`},
+		{"XRPScan without an enabled flag", `{"portfolioAddresses":{"providers":[{"name":"Ethplorer","enabled":true},{"name":"XRPScan"}]}}`},
+		{"XRPScan listed twice, the first turned off", `{"portfolioAddresses":{"providers":[{"name":"Ethplorer","enabled":true},{"name":"XRPScan","enabled":false},{"name":"XRPScan","enabled":true}]}}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

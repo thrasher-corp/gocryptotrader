@@ -17,6 +17,8 @@ type Base struct {
 	mtx                 sync.RWMutex
 	cryptoIDLimiter     *rate.Limiter
 	cryptoIDLimiterOnce sync.Once
+	nanoNodeLimiter     *rate.Limiter
+	nanoNodeLimiterOnce sync.Once
 }
 
 // Address sub type holding address information for portfolio

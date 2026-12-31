@@ -24,9 +24,6 @@ const (
 	xrpScanAPIURL  = "https://api.xrpscan.com/api/v1/account/"
 	nanoNodeAPIURL = "https://rainstorm.city/api"
 
-	// nanoRawExponent is the number of raw units in one XNO as a power of ten
-	nanoRawExponent = 30
-
 	ethplorerAPIURL      = "https://api.ethplorer.io"
 	ethplorerAddressInfo = "getAddressInfo"
 
@@ -125,11 +122,20 @@ func (b *Base) GetRippleAddressBalance(ctx context.Context, address string) (flo
 	return result.XRPBalance, nil
 }
 
-// GetNanoAddressBalance returns the confirmed balance in XNO of a Nano address, read from a public Nano node. An account
-// the node has never seen has not been opened yet and holds nothing
+// GetNanoAddressBalance returns the confirmed balance in XNO of a Nano address, read from a public Nano node. It includes
+// funds sent to the address that its wallet has yet to receive
 func (b *Base) GetNanoAddressBalance(ctx context.Context, address string) (float64, error) {
 	if err := common.IsValidCryptoAddress(address, "xno"); err != nil {
 		return 0, err
+	}
+
+	b.nanoNodeLimiterOnce.Do(func() {
+		// The node advertises 5,000 requests a day, and these limits send at most 4,820
+		b.nanoNodeLimiter = rate.NewLimiter(rate.Every(20*time.Second), 500)
+	})
+
+	if err := b.nanoNodeLimiter.Wait(ctx); err != nil {
+		return 0, fmt.Errorf("rate limiter wait error: %w", err)
 	}
 
 	request, err := json.Marshal(map[string]string{"action": "account_balance", "account": address})
@@ -145,7 +151,7 @@ func (b *Base) GetNanoAddressBalance(ctx context.Context, address string) (float
 	return nanoBalance(contents)
 }
 
-// nanoBalance reads the confirmed balance in XNO from a Nano node's account_balance reply
+// nanoBalance reads the confirmed balance in XNO, receivable funds included, from a Nano node's account_balance reply
 func nanoBalance(contents []byte) (float64, error) {
 	var result NanoAccountBalance
 	if err := json.Unmarshal(contents, &result); err != nil {
@@ -153,27 +159,30 @@ func nanoBalance(contents []byte) (float64, error) {
 	}
 
 	switch {
-	case result.Error == "Account not found":
-		return 0, nil
 	case result.Error != "":
 		return 0, fmt.Errorf("%w: %s", errNanoNodeResponse, result.Error)
 	case result.Balance == "":
 		return 0, errNanoBalanceMissing
 	}
 
-	return rawToXNO(result.Balance)
+	balance, err := rawToXNO(result.Balance)
+	if err != nil {
+		return 0, err
+	}
+	receivable, err := rawToXNO(result.Receivable)
+	if err != nil {
+		return 0, err
+	}
+	return balance + receivable, nil
 }
 
-// rawToXNO converts an amount in raw, an integer string of up to 39 digits, to XNO by placing the decimal point
-// nanoRawExponent digits from the right, so no precision is lost before the one rounding to float64
+// rawToXNO converts an amount in raw, 10^-30 XNO, to XNO. The exponent is added to the string, so no precision is lost
+// before the one rounding to float64
 func rawToXNO(raw string) (float64, error) {
 	if raw == "" || strings.Trim(raw, "0123456789") != "" {
 		return 0, fmt.Errorf("%w: %q", errNanoBalanceInvalid, raw)
 	}
-	if len(raw) <= nanoRawExponent {
-		raw = strings.Repeat("0", nanoRawExponent-len(raw)+1) + raw
-	}
-	return strconv.ParseFloat(raw[:len(raw)-nanoRawExponent]+"."+raw[len(raw)-nanoRawExponent:], 64)
+	return strconv.ParseFloat(raw+"e-30", 64)
 }
 
 // GetAddressBalance accesses the portfolio base and returns the balance by passed
