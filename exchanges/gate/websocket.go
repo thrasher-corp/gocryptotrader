@@ -489,12 +489,13 @@ func (e *Exchange) processOrderbookUpdateWithSnapshot(ctx context.Context, conn 
 }
 
 func (e *Exchange) processSpotOrders(ctx context.Context, data []byte) error {
-	var resp []*WebsocketSpotOrder
+	var resp []WebsocketSpotOrder
 	if err := json.Unmarshal(data, &resp); err != nil {
 		return err
 	}
 	details := make([]order.Detail, len(resp))
-	for x, o := range resp {
+	for x := range resp {
+		o := &resp[x]
 		side, err := order.StringToOrderSide(o.Side)
 		if err != nil {
 			return err
@@ -551,7 +552,7 @@ func (e *Exchange) processUserPersonalTrades(data []byte) error {
 		return nil
 	}
 
-	var resp []*WebsocketUserPersonalTrade
+	var resp []WebsocketUserPersonalTrade
 	if err := json.Unmarshal(data, &resp); err != nil {
 		return err
 	}
@@ -576,7 +577,7 @@ func (e *Exchange) processUserPersonalTrades(data []byte) error {
 }
 
 func (e *Exchange) processSpotBalances(ctx context.Context, data []byte) error {
-	var resp []*WebsocketSpotBalance
+	var resp []WebsocketSpotBalance
 	if err := json.Unmarshal(data, &resp); err != nil {
 		return err
 	}
@@ -599,19 +600,21 @@ func (e *Exchange) processSpotBalances(ctx context.Context, data []byte) error {
 }
 
 func (e *Exchange) processMarginBalances(ctx context.Context, data []byte) error {
-	var resp []*WebsocketMarginBalance
+	var resp []WebsocketMarginBalance
 	if err := json.Unmarshal(data, &resp); err != nil {
 		return err
 	}
 	subAccts := accounts.SubAccounts{}
 	for _, bal := range resp {
 		a := accounts.NewSubAccount(asset.Margin, bal.User)
-		a.Balances.Set(bal.Currency, accounts.Balance{
+		if err := a.Balances.Add(bal.Currency, accounts.Balance{
 			Total:     bal.Available.Float64() + bal.Freeze.Float64(),
 			Free:      bal.Available.Float64(),
 			Hold:      bal.Freeze.Float64(),
 			UpdatedAt: bal.Timestamp.Time(),
-		})
+		}); err != nil {
+			return fmt.Errorf("error adding margin balance: %w", err)
+		}
 		subAccts = subAccts.Merge(a)
 	}
 	if err := e.Accounts.Save(ctx, subAccts, false); err != nil {
@@ -621,18 +624,20 @@ func (e *Exchange) processMarginBalances(ctx context.Context, data []byte) error
 }
 
 func (e *Exchange) processCrossMarginBalance(ctx context.Context, data []byte) error {
-	var resp []*WebsocketCrossMarginBalance
+	var resp []WebsocketCrossMarginBalance
 	if err := json.Unmarshal(data, &resp); err != nil {
 		return err
 	}
 	subAccts := accounts.SubAccounts{}
 	for _, bal := range resp {
 		a := accounts.NewSubAccount(asset.CrossMargin, bal.User)
-		a.Balances.Set(bal.Currency, accounts.Balance{
+		if err := a.Balances.Add(bal.Currency, accounts.Balance{
 			Total:     bal.Total.Float64(),
 			Free:      bal.Available.Float64(),
 			UpdatedAt: bal.Timestamp.Time(),
-		})
+		}); err != nil {
+			return fmt.Errorf("error adding cross margin balance: %w", err)
+		}
 		subAccts = subAccts.Merge(a)
 	}
 	if err := e.Accounts.Save(ctx, subAccts, false); err != nil {

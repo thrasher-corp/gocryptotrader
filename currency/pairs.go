@@ -98,7 +98,7 @@ func (p Pairs) Format(pairFmt PairFormat) Pairs {
 // UnmarshalJSON conforms type to the unmarshaler interface
 func (p *Pairs) UnmarshalJSON(d []byte) error {
 	text, err := unquote(d)
-	// If no pairs enabled in config just continue
+	// An asset without pairs is saved as an empty string, which splitting would turn into one invalid pair
 	if err != nil || len(text) == 0 {
 		return err
 	}

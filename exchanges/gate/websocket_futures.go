@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -596,7 +597,7 @@ func (e *Exchange) processFuturesOrderbookSnapshot(ctx context.Context, event st
 			Bids:              data.Bids.Levels(),
 		})
 	}
-	var data []*WebsocketFuturesOrderbookUpdateEvent
+	var data []WebsocketFuturesOrderbookUpdateEvent
 	if err := json.Unmarshal(incoming, &data); err != nil {
 		return err
 	}
@@ -771,9 +772,13 @@ func (e *Exchange) processPositionCloseData(ctx context.Context, data []byte, a 
 }
 
 func (e *Exchange) processBalancePushData(ctx context.Context, data []byte, assetType asset.Item) error {
-	var resp []*WebsocketBalance
+	var resp []WebsocketBalance
 	if err := json.Unmarshal(data, &resp); err != nil {
 		return err
+	}
+	// A balance without a currency is saved as the settlement currency's, so an empty entry would set that balance to zero
+	if slices.Contains(resp, WebsocketBalance{}) {
+		return fmt.Errorf("%w: empty balance entry", common.ErrMalformedData)
 	}
 	// Gate's websocket user value identifies the same primary account that REST stores with an empty ID.
 	// Using it as a subaccount ID retains both snapshots and causes portfolio balances to be double counted.
