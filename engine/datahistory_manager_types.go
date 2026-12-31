@@ -112,9 +112,6 @@ var (
 )
 
 const (
-	// defaultDataHistoryTradeInterval is the default interval size used to verify whether there is any database data
-	// for a trade job
-	defaultDataHistoryTradeInterval           = kline.FifteenMin
 	defaultDataHistoryMaxJobsPerCycle  int64  = 5
 	defaultMaxResultInsertions         int64  = 10000
 	defaultDataHistoryBatchLimit       uint64 = 3
