@@ -398,20 +398,20 @@ func TestUpdatePortfolio(t *testing.T) {
 
 	t.Run("Nano", func(t *testing.T) {
 		t.Parallel()
-		b := Base{Providers: providers{{Name: "NanoNode"}}}
+		nb := Base{Providers: providers{{Name: "NanoNode"}}}
 
-		assert.ErrorIs(t, b.UpdatePortfolio(t.Context(), []string{testXNOAddress}, currency.XNO), errProviderNotEnabled)
+		assert.ErrorIs(t, nb.UpdatePortfolio(t.Context(), []string{testXNOAddress}, currency.XNO), errProviderNotEnabled)
 
-		b.Providers[0].Enabled = true
-		require.NoError(t, b.UpdatePortfolio(t.Context(), []string{testXNOAddress, testUnopenedXNOAddress}, currency.XNO), "UpdatePortfolio must not error")
-		balance, ok := b.GetAddressBalance(testXNOAddress, PersonalAddress, currency.XNO)
+		nb.Providers[0].Enabled = true
+		require.NoError(t, nb.UpdatePortfolio(t.Context(), []string{testXNOAddress, testUnopenedXNOAddress}, currency.XNO), "UpdatePortfolio must not error")
+		balance, ok := nb.GetAddressBalance(testXNOAddress, PersonalAddress, currency.XNO)
 		require.True(t, ok, "GetAddressBalance must find the Nano address")
 		assert.Positive(t, balance, "UpdatePortfolio should store the Nano address balance")
-		_, ok = b.GetAddressBalance(testUnopenedXNOAddress, PersonalAddress, currency.XNO)
+		_, ok = nb.GetAddressBalance(testUnopenedXNOAddress, PersonalAddress, currency.XNO)
 		assert.True(t, ok, "UpdatePortfolio should store an account that was never opened")
 
-		require.NoError(t, b.UpdatePortfolio(t.Context(), []string{testXNOAddress}, currency.NANO), "UpdatePortfolio must accept the NANO code")
-		assert.ErrorIs(t, b.UpdatePortfolio(t.Context(), []string{testETHAddress}, currency.XNO), common.ErrAddressIsEmptyOrInvalid)
+		require.NoError(t, nb.UpdatePortfolio(t.Context(), []string{testXNOAddress}, currency.NANO), "UpdatePortfolio must accept the NANO code")
+		assert.ErrorIs(t, nb.UpdatePortfolio(t.Context(), []string{testETHAddress}, currency.XNO), common.ErrAddressIsEmptyOrInvalid)
 	})
 
 	if cryptoIDAPIKey == "" {
