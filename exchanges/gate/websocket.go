@@ -1,6 +1,7 @@
 package gate
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/sha512"
@@ -179,15 +180,15 @@ func (e *Exchange) WebsocketHandleSpotData(ctx context.Context, conn websocket.C
 		return err
 	}
 
-	if push.RequestID != "" {
-		return conn.RequireMatchWithData(push.RequestID, respRaw)
+	if len(push.RequestID) != 0 {
+		return conn.RequireMatchWithData(string(push.RequestID), respRaw)
 	}
 
-	if push.Event == subscribeEvent || push.Event == unsubscribeEvent {
+	if string(push.Event) == subscribeEvent || string(push.Event) == unsubscribeEvent {
 		return conn.RequireMatchWithData(push.ID, respRaw)
 	}
 
-	switch push.Channel { // TODO: Convert function params below to only use push.Result
+	switch string(push.Channel) {
 	case spotTickerChannel:
 		return e.processTicker(ctx, push.Result, push.Time)
 	case spotTradesChannel:
@@ -203,19 +204,21 @@ func (e *Exchange) WebsocketHandleSpotData(ctx context.Context, conn websocket.C
 	case spotOrderbookV2:
 		return e.processOrderbookUpdateWithSnapshot(ctx, conn, push.Result, push.Time, asset.Spot)
 	case spotOrdersChannel:
-		return e.processSpotOrders(ctx, respRaw)
+		return e.processSpotOrders(ctx, push.Result)
 	case spotUserTradesChannel:
-		return e.processUserPersonalTrades(respRaw)
+		return e.processUserPersonalTrades(push.Result)
 	case spotBalancesChannel:
 		return e.processSpotBalances(ctx, push.Result)
 	case marginBalancesChannel:
-		return e.processMarginBalances(ctx, respRaw)
+		return e.processMarginBalances(ctx, push.Result)
 	case spotFundingBalanceChannel:
-		return e.processFundingBalances(ctx, respRaw)
+		var data []*WebsocketFundingBalance
+		return e.processResponse(ctx, push.Result, &data)
 	case crossMarginBalanceChannel:
-		return e.processCrossMarginBalance(ctx, respRaw)
+		return e.processCrossMarginBalance(ctx, push.Result)
 	case crossMarginLoanChannel:
-		return e.processCrossMarginLoans(ctx, respRaw)
+		var data WebsocketCrossMarginLoan
+		return e.processResponse(ctx, push.Result, &data)
 	case spotPongChannel:
 	default:
 		return e.Websocket.DataHandler.Send(ctx, websocket.UnhandledMessageWarning{
@@ -225,18 +228,17 @@ func (e *Exchange) WebsocketHandleSpotData(ctx context.Context, conn websocket.C
 	return nil
 }
 
-func parseWSHeader(msg []byte) (r *WebsocketMessage, errs error) {
-	r = &WebsocketMessage{}
-	paths := [][]string{{"time_ms"}, {"time"}, {"channel"}, {"event"}, {"request_id"}, {"id"}, {"result"}}
-	jsonparser.EachKey(msg, func(idx int, v []byte, _ jsonparser.ValueType, _ error) {
-		switch idx {
-		case 0: // time_ms
+func parseWSHeader(msg []byte) (r WebsocketMessage, errs error) {
+	// Malformed JSON is left to the handlers, which decode the result or report a message without a channel as unhandled
+	_ = jsonparser.ObjectEach(msg, func(k, v []byte, _ jsonparser.ValueType, _ int) error {
+		switch string(k) {
+		case "time_ms":
 			if ts, err := strconv.ParseInt(string(v), 10, 64); err != nil {
 				errs = common.AppendError(errs, fmt.Errorf("%w parsing `time_ms`", err))
 			} else {
 				r.Time = time.UnixMilli(ts)
 			}
-		case 1: // time
+		case "time":
 			if r.Time.IsZero() {
 				if ts, err := strconv.ParseInt(string(v), 10, 64); err != nil {
 					errs = common.AppendError(errs, fmt.Errorf("%w parsing `time`", err))
@@ -244,22 +246,23 @@ func parseWSHeader(msg []byte) (r *WebsocketMessage, errs error) {
 					r.Time = time.Unix(ts, 0)
 				}
 			}
-		case 2:
-			r.Channel = string(v)
-		case 3:
-			r.Event = string(v)
-		case 4:
-			r.RequestID = string(v)
-		case 5:
+		case "channel":
+			r.Channel = v
+		case "event":
+			r.Event = v
+		case "request_id":
+			r.RequestID = v
+		case "id":
 			if id, err := strconv.ParseInt(string(v), 10, 64); err != nil {
 				errs = common.AppendError(errs, fmt.Errorf("%w parsing `id`", err))
 			} else {
 				r.ID = id
 			}
-		case 6:
-			r.Result = json.RawMessage(v)
+		case "result":
+			r.Result = v
 		}
-	}, paths...)
+		return nil
+	})
 
 	return r, errs
 }
@@ -335,15 +338,7 @@ func (e *Exchange) processCandlestick(ctx context.Context, incoming []byte) erro
 	if err := json.Unmarshal(incoming, &data); err != nil {
 		return err
 	}
-	icp := strings.Split(data.NameOfSubscription, currency.UnderscoreDelimiter)
-	if len(icp) < 3 {
-		return fmt.Errorf("%w: candlestick websocket", common.ErrMalformedData)
-	}
-	interval, err := e.GetIntervalFromString(icp[0])
-	if err != nil {
-		return err
-	}
-	currencyPair, err := currency.NewPairFromString(strings.Join(icp[1:], currency.UnderscoreDelimiter))
+	interval, currencyPair, err := e.parseCandlestickName(data.NameOfSubscription)
 	if err != nil {
 		return err
 	}
@@ -368,6 +363,20 @@ func (e *Exchange) processCandlestick(ctx context.Context, incoming []byte) erro
 		}
 	}
 	return e.Websocket.DataHandler.Send(ctx, out)
+}
+
+// parseCandlestickName splits a candlestick's name, such as 5m_BTC_USDT, into its interval and pair
+func (e *Exchange) parseCandlestickName(name string) (kline.Interval, currency.Pair, error) {
+	intervalString, symbol, _ := strings.Cut(name, currency.UnderscoreDelimiter)
+	if !strings.Contains(symbol, currency.UnderscoreDelimiter) {
+		return 0, currency.EMPTYPAIR, fmt.Errorf("%w: candlestick name %q", common.ErrMalformedData, name)
+	}
+	interval, err := e.GetIntervalFromString(intervalString)
+	if err != nil {
+		return 0, currency.EMPTYPAIR, err
+	}
+	pair, err := currency.NewPairFromString(symbol)
+	return interval, pair, err
 }
 
 func (e *Exchange) processOrderbookTicker(ctx context.Context, incoming []byte, lastPushed time.Time) error {
@@ -433,12 +442,13 @@ func (e *Exchange) processOrderbookUpdateWithSnapshot(ctx context.Context, conn 
 		return err
 	}
 
-	channelParts := strings.Split(data.Channel, ".")
-	if len(channelParts) < 3 {
+	_, symbol, _ := strings.Cut(data.Channel, ".") // Named ob.BTC_USDT.50
+	symbol, _, ok := strings.Cut(symbol, ".")
+	if !ok {
 		return fmt.Errorf("%w: %q", common.ErrMalformedData, data.Channel)
 	}
 
-	pair, err := currency.NewPairFromString(channelParts[1])
+	pair, err := currency.NewPairFromString(symbol)
 	if err != nil {
 		return err
 	}
@@ -479,13 +489,21 @@ func (e *Exchange) processOrderbookUpdateWithSnapshot(ctx context.Context, conn 
 	})
 }
 
+// decodeList decodes a push's list of flat objects, with room for each set aside first so that growing the list copies none
+func decodeList[T any](data []byte) ([]T, error) {
+	list := make([]T, 0, bytes.Count(data, []byte{'{'}))
+	err := json.Unmarshal(data, &list)
+	return list, err
+}
+
 func (e *Exchange) processSpotOrders(ctx context.Context, data []byte) error {
-	var resp WebsocketPush[[]*WebsocketSpotOrder]
-	if err := json.Unmarshal(data, &resp); err != nil {
+	resp, err := decodeList[WebsocketSpotOrder](data)
+	if err != nil {
 		return err
 	}
-	details := make([]order.Detail, len(resp.Result))
-	for x, o := range resp.Result {
+	details := make([]order.Detail, len(resp))
+	for x := range resp {
+		o := &resp[x]
 		side, err := order.StringToOrderSide(o.Side)
 		if err != nil {
 			return err
@@ -542,33 +560,33 @@ func (e *Exchange) processUserPersonalTrades(data []byte) error {
 		return nil
 	}
 
-	var resp WebsocketPush[[]*WebsocketUserPersonalTrade]
-	if err := json.Unmarshal(data, &resp); err != nil {
+	resp, err := decodeList[WebsocketUserPersonalTrade](data)
+	if err != nil {
 		return err
 	}
-	fills := make([]fill.Data, len(resp.Result))
+	fills := make([]fill.Data, len(resp))
 	for x := range fills {
-		side, err := order.StringToOrderSide(resp.Result[x].Side)
+		side, err := order.StringToOrderSide(resp[x].Side)
 		if err != nil {
 			return err
 		}
 		fills[x] = fill.Data{
-			Timestamp:    resp.Result[x].CreateTime.Time(),
+			Timestamp:    resp[x].CreateTime.Time(),
 			Exchange:     e.Name,
-			CurrencyPair: resp.Result[x].CurrencyPair,
+			CurrencyPair: resp[x].CurrencyPair,
 			Side:         side,
-			OrderID:      resp.Result[x].OrderID,
-			TradeID:      strconv.FormatUint(resp.Result[x].ID, 10),
-			Price:        resp.Result[x].Price.Float64(),
-			Amount:       resp.Result[x].Amount.Float64(),
+			OrderID:      resp[x].OrderID,
+			TradeID:      strconv.FormatUint(resp[x].ID, 10),
+			Price:        resp[x].Price.Float64(),
+			Amount:       resp[x].Amount.Float64(),
 		}
 	}
 	return e.Websocket.Fills.Update(fills...)
 }
 
 func (e *Exchange) processSpotBalances(ctx context.Context, data []byte) error {
-	var resp []*WebsocketSpotBalance
-	if err := json.Unmarshal(data, &resp); err != nil {
+	resp, err := decodeList[WebsocketSpotBalance](data)
+	if err != nil {
 		return err
 	}
 	// Gate's websocket user value identifies the same primary account that REST stores with an empty ID, so saving under
@@ -590,62 +608,50 @@ func (e *Exchange) processSpotBalances(ctx context.Context, data []byte) error {
 }
 
 func (e *Exchange) processMarginBalances(ctx context.Context, data []byte) error {
-	var resp WebsocketPush[[]*WebsocketMarginBalance]
-	if err := json.Unmarshal(data, &resp); err != nil {
+	resp, err := decodeList[WebsocketMarginBalance](data)
+	if err != nil {
 		return err
 	}
 	subAccts := accounts.SubAccounts{}
-	for _, bal := range resp.Result {
+	for _, bal := range resp {
 		a := accounts.NewSubAccount(asset.Margin, bal.User)
-		a.Balances.Set(bal.Currency, accounts.Balance{
+		if err := a.Balances.Add(bal.Currency, accounts.Balance{
 			Total:     bal.Available.Float64() + bal.Freeze.Float64(),
 			Free:      bal.Available.Float64(),
 			Hold:      bal.Freeze.Float64(),
 			UpdatedAt: bal.Timestamp.Time(),
-		})
+		}); err != nil {
+			return fmt.Errorf("error adding margin balance: %w", err)
+		}
 		subAccts = subAccts.Merge(a)
 	}
 	if err := e.Accounts.Save(ctx, subAccts, false); err != nil {
 		return err
 	}
 	return e.Websocket.DataHandler.Send(ctx, subAccts)
-}
-
-func (e *Exchange) processFundingBalances(ctx context.Context, data []byte) error {
-	var resp WebsocketPush[[]*WebsocketFundingBalance]
-	if err := json.Unmarshal(data, &resp); err != nil {
-		return err
-	}
-	return e.Websocket.DataHandler.Send(ctx, resp)
 }
 
 func (e *Exchange) processCrossMarginBalance(ctx context.Context, data []byte) error {
-	var resp WebsocketPush[[]*WebsocketCrossMarginBalance]
-	if err := json.Unmarshal(data, &resp); err != nil {
+	resp, err := decodeList[WebsocketCrossMarginBalance](data)
+	if err != nil {
 		return err
 	}
 	subAccts := accounts.SubAccounts{}
-	for _, bal := range resp.Result {
+	for _, bal := range resp {
 		a := accounts.NewSubAccount(asset.CrossMargin, bal.User)
-		a.Balances.Set(bal.Currency, accounts.Balance{
+		if err := a.Balances.Add(bal.Currency, accounts.Balance{
 			Total:     bal.Total.Float64(),
 			Free:      bal.Available.Float64(),
 			UpdatedAt: bal.Timestamp.Time(),
-		})
+		}); err != nil {
+			return fmt.Errorf("error adding cross margin balance: %w", err)
+		}
 		subAccts = subAccts.Merge(a)
 	}
 	if err := e.Accounts.Save(ctx, subAccts, false); err != nil {
 		return err
 	}
 	return e.Websocket.DataHandler.Send(ctx, subAccts)
-}
-
-func (e *Exchange) processCrossMarginLoans(ctx context.Context, data []byte) error {
-	var resp WebsocketPush[WebsocketCrossMarginLoan]
-	if err := json.Unmarshal(data, &resp); err != nil {
-		return err
-	}
-	return e.Websocket.DataHandler.Send(ctx, resp)
 }
 
 // generateSubscriptionsSpot returns configured subscriptions

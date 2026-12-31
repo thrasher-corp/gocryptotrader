@@ -609,9 +609,7 @@ func newRefusingRoutedExchange(t *testing.T, refused string, routes map[string]s
 func newServedExchange(t *testing.T, handler http.HandlerFunc) *Exchange {
 	t.Helper()
 	ex := new(Exchange)
-	require.NoError(t, testexch.Setup(ex), "Setup must not error")
-	ex.API.AuthenticatedSupport = true
-	ex.SetCredentials(&accounts.Credentials{Key: "mock-api-key", Secret: "mock-api-secret"})
+	require.NoError(t, testexch.Setup(ex, testexch.WithCredentials(&accounts.Credentials{Key: "mock-api-key", Secret: "mock-api-secret"})), "Setup must not error")
 	ex.SkipAuthCheck = true
 	require.NoError(t, ex.DisableRateLimiter(), "DisableRateLimiter must not error")
 	server := httptest.NewTestServer(t, handler)
@@ -753,12 +751,10 @@ func futuresLocalServerExchange(t *testing.T, handler http.HandlerFunc) *Exchang
 	t.Helper()
 	server := httptest.NewTestServer(t, handler)
 	ex := new(Exchange)
-	require.NoError(t, testexch.Setup(ex), "Setup must not error")
+	require.NoError(t, testexch.Setup(ex, testexch.WithCredentials(&accounts.Credentials{Key: "mock-api-key", Secret: "mock-api-secret"})), "Setup must not error")
 	ex.Name = t.Name()
 	require.NoError(t, ex.SetHTTPClient(server.Client()), "SetHTTPClient must not error")
 	require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestSpot.String(), server.URL), "SetRunningURL must not error")
-	ex.API.AuthenticatedSupport = true
-	ex.SetCredentials(&accounts.Credentials{Key: "mock-api-key", Secret: "mock-api-secret"})
 	return ex
 }
 

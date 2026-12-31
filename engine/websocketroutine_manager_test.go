@@ -589,7 +589,7 @@ func TestRegisterWebsocketDataHandlerWithFunctionality(t *testing.T) {
 		t.Fatal("unexpected data handlers registered")
 	}
 
-	mock := websocket.NewManager()
+	mock := sharedtestvalues.NewTestWebsocket()
 	m.state.Store(readyState)
 	err = m.websocketDataReceiver(t.Context(), mock)
 	if err != nil {

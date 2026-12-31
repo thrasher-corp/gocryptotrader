@@ -503,7 +503,35 @@ func (p *PairsManager) IsPairEnabled(pair Pair, a asset.Item) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return pairStore.AssetEnabled && pairStore.Enabled.Contains(pair, true), nil
+	return pairStore.AssetEnabled && p.enabledContains(a, pairStore.Enabled, pair), nil
+}
+
+// enabledLinearMax is the most enabled pairs that are compared in turn, rather than indexed
+const enabledLinearMax = 20
+
+// enabledIndex holds the currencies of an asset's enabled pairs, along with the list they came from. Changing the enabled
+// pairs replaces that list, so an index of any other is out of date
+type enabledIndex struct {
+	pairs      Pairs
+	currencies map[equalKey]struct{}
+}
+
+// enabledContains reports whether an asset's enabled pairs hold a pair. The caller holds the read lock
+func (p *PairsManager) enabledContains(a asset.Item, enabled Pairs, pair Pair) bool {
+	if len(enabled) <= enabledLinearMax {
+		return enabled.Contains(pair, true)
+	}
+	stored, _ := p.enabledIndexes.Load(a)
+	index, ok := stored.(*enabledIndex)
+	if !ok || len(index.pairs) != len(enabled) || &index.pairs[0] != &enabled[0] {
+		index = &enabledIndex{pairs: enabled, currencies: make(map[equalKey]struct{}, len(enabled))}
+		for i := range enabled {
+			index.currencies[equalKey{Base: enabled[i].Base.Item, Quote: enabled[i].Quote.Item}] = struct{}{}
+		}
+		p.enabledIndexes.Store(a, index)
+	}
+	_, ok = index.currencies[equalKey{Base: pair.Base.Item, Quote: pair.Quote.Item}]
+	return ok
 }
 
 // IsAssetEnabled checks to see if an asset is enabled
@@ -624,6 +652,9 @@ func (p *PairsManager) SetDelimitersFromConfig() error {
 		if cf == nil {
 			return errPairConfigFormatNil
 		}
+		// The configured delimiter can split a pair into other currencies, so its next match or check indexes it again
+		delete(p.matcher, a)
+		p.enabledIndexes.Delete(a)
 		for i, pairs := range []Pairs{s.Enabled, s.Available} {
 			for j := range pairs {
 				if cf.Delimiter == "" || pairs[j].Delimiter == cf.Delimiter {
@@ -636,8 +667,6 @@ func (p *PairsManager) SetDelimitersFromConfig() error {
 				pairs[j] = nP
 			}
 		}
-		// The configured delimiter can split a pair into other currencies, so its next match indexes it again
-		delete(p.matcher, a)
 	}
 	return nil
 }

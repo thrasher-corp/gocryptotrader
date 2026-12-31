@@ -525,10 +525,10 @@ func TestValidatePaging(t *testing.T) {
 		err    error
 	}{
 		{name: "no limit or offset"},
-		{name: "maximum limit and offset", limit: maxResultLimit, offset: maxResultOffset},
-		{name: "limit above the maximum", limit: maxResultLimit + 1, err: errInvalidLimit},
-		{name: "offset above the maximum", offset: maxResultOffset + 1, err: errInvalidOffset},
-		{name: "limit and offset above the maximum", limit: maxResultLimit + 1, offset: maxResultOffset + 1, err: errInvalidLimit},
+		{name: "maximum limit and offset", limit: 1000, offset: 200000},
+		{name: "limit above the maximum", limit: 1001, err: errInvalidLimit},
+		{name: "offset above the maximum", offset: 200001, err: errInvalidOffset},
+		{name: "limit and offset above the maximum", limit: 1001, offset: 200001, err: errInvalidLimit},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

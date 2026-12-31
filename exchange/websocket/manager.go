@@ -109,7 +109,7 @@ type Manager struct {
 	Unsubscriber                  func(subscription.List) error
 	GenerateSubs                  func(context.Context) (subscription.List, error)
 	useMultiConnectionManagement  bool
-	DataHandler                   *stream.Relay
+	DataHandler                   *stream.Relay // Made by Setup unless one is set before it
 	Match                         *Match
 	ShutdownC                     chan struct{}
 	Wg                            sync.WaitGroup
@@ -218,9 +218,6 @@ func NewManager(opts ...ManagerOption) *Manager {
 	for _, opt := range opts {
 		opt(m)
 	}
-	if m.DataHandler == nil {
-		m.DataHandler = stream.NewRelay(jobBuffer)
-	}
 	return m
 }
 
@@ -315,6 +312,9 @@ func (m *Manager) Setup(s *ManagerSetup) error {
 
 	m.SetCanUseAuthenticatedEndpoints(s.ExchangeConfig.API.AuthenticatedWebsocketSupport)
 
+	if m.DataHandler == nil {
+		m.DataHandler = stream.NewRelay(jobBuffer)
+	}
 	if err := m.Orderbook.Setup(s.ExchangeConfig.Name, m.DataHandler, s.ExchangeConfig.Verbose); err != nil {
 		return err
 	}

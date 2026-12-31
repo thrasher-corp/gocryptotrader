@@ -27,7 +27,7 @@ import (
 func newCollateralTransferExchange(t *testing.T, from, to asset.Item) *Exchange {
 	t.Helper()
 	ex := new(Exchange)
-	require.NoError(t, testexch.Setup(ex), "Setup must not error")
+	require.NoError(t, testexch.Setup(ex, testexch.WithCredentials(&accounts.Credentials{Key: "mock-api-key", Secret: "mock-api-secret"})), "Setup must not error")
 	server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, http.MethodPost, r.Method, "transfer request method should be POST")
 		assert.Equal(t, "/api/v4/wallet/transfers", r.URL.Path, "transfer request should reach the wallet transfers endpoint")
@@ -45,8 +45,6 @@ func newCollateralTransferExchange(t *testing.T, from, to asset.Item) *Exchange 
 	}))
 	require.NoError(t, ex.SetHTTPClient(server.Client()), "SetHTTPClient must not error")
 	require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestSpot.String(), server.URL), "SetRunningURL must not error")
-	ex.API.AuthenticatedSupport = true
-	ex.SetCredentials(&accounts.Credentials{Key: "mock-api-key", Secret: "mock-api-secret"})
 	return ex
 }
 

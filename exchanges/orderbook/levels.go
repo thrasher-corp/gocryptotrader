@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	stdmath "math"
+	"slices"
 	"sort"
 
 	"github.com/thrasher-corp/gocryptotrader/common/math"
@@ -35,20 +36,9 @@ type Levels []Level
 // price levels
 type comparison func(float64, float64) bool
 
-// load iterates across new Levels and refreshes stored slice with this
-// incoming snapshot.
+// load replaces the stored levels with a copy of an incoming snapshot's, in the memory they hold when it is large enough
 func (l *Levels) load(incoming Levels) {
-	if len(incoming) == 0 {
-		*l = (*l)[:0] // Flush
-		return
-	}
-	if len(incoming) <= len(*l) {
-		copy(*l, incoming)        // Reuse
-		*l = (*l)[:len(incoming)] // Flush excess
-		return
-	}
-	*l = make([]Level, len(incoming)) // Extend
-	copy(*l, incoming)                // Copy
+	*l = append((*l)[:0], incoming...)
 }
 
 // deleteByID deletes reference by ID
@@ -93,11 +83,24 @@ func (l Levels) retrieve(count int) Levels {
 	return result
 }
 
+// side is one side of a book, with room before its first level so that a change near the best price of a deep book moves the
+// few levels above it rather than the many below
+type side struct {
+	Levels
+	front Levels // the room, which shares the levels' array and ends where they start
+}
+
+// frontGain is how many fewer levels must move for a change to use the room at the front
+const frontGain = 128
+
 // updateInsertByPrice amends, inserts, moves and cleaves length of depth by
 // updates
-func (l *Levels) updateInsertByPrice(updts Levels, maxChainLength int, ascending bool) {
-	levels := *l
+func (s *side) updateInsertByPrice(updts Levels, maxChainLength int, ascending bool) {
+	levels, front := s.Levels, s.front
 	for x := range updts {
+		if cap(front)-len(front) != cap(levels) { // The levels have moved to another array
+			front = levels[:0]
+		}
 		// Updates often land on the best level, so it is checked before the book is searched
 		var i int
 		if len(levels) > 0 && levels[0].Price != updts[x].Price {
@@ -105,13 +108,28 @@ func (l *Levels) updateInsertByPrice(updts Levels, maxChainLength int, ascending
 		}
 		switch {
 		case i < len(levels) && levels[i].Price == updts[x].Price:
-			if updts[x].Amount <= 0 {
+			switch {
+			case updts[x].Amount <= 0 && len(levels)-2*i > frontGain:
+				copy(levels[1:i+1], levels)
+				levels, front = levels[1:], front[:len(front)+1]
+			case updts[x].Amount <= 0:
 				levels = append(levels[:i], levels[i+1:]...)
-			} else {
+			default:
 				levels[i].Amount = updts[x].Amount
 				levels[i].StrAmount = updts[x].StrAmount
 				levels[i].OrderCount = updts[x].OrderCount
 			}
+		case updts[x].Amount > 0 && len(levels)-2*i > frontGain:
+			if len(front) == 0 {
+				room := len(levels)/8 + 16
+				moved := slices.Grow(levels, room)[:room+len(levels)]
+				copy(moved[room:], levels)
+				levels, front = moved[room:], moved[:room]
+			}
+			n := len(front) - 1
+			levels, front = front[n:n+1+len(levels)], front[:n]
+			copy(levels, levels[1:i+1])
+			levels[i] = updts[x]
 		case updts[x].Amount > 0:
 			levels = append(levels, Level{})
 			copy(levels[i+1:], levels[i:])
@@ -122,7 +140,7 @@ func (l *Levels) updateInsertByPrice(updts Levels, maxChainLength int, ascending
 	if maxChainLength != 0 && len(levels) > maxChainLength {
 		levels = levels[:maxChainLength]
 	}
-	*l = levels
+	s.Levels, s.front = levels, front
 }
 
 // topOfBookScan is how many levels searchPrice checks in turn before it searches the rest of the book by halves;
@@ -325,7 +343,7 @@ func (l Levels) getMovementByBase(base, refPrice float64, swap bool) (*Movement,
 }
 
 // bidLevels bid depth specific functionality
-type bidLevels struct{ Levels }
+type bidLevels struct{ side }
 
 // bidCompare ensures price is in correct descending alignment (can inline)
 func bidCompare(left, right float64) bool {
@@ -335,7 +353,7 @@ func bidCompare(left, right float64) bool {
 // updateInsertByPrice amends, inserts, moves and cleaves length of depth by
 // updates
 func (bids *bidLevels) updateInsertByPrice(updts Levels, maxChainLength int) {
-	bids.Levels.updateInsertByPrice(updts, maxChainLength, false)
+	bids.side.updateInsertByPrice(updts, maxChainLength, false)
 }
 
 // updateInsertByID updates or inserts if not found
@@ -453,7 +471,7 @@ func (bids *bidLevels) hitBidsByImpactSlippage(slippage, refPrice float64) (*Mov
 }
 
 // askLevels ask depth specific functionality
-type askLevels struct{ Levels }
+type askLevels struct{ side }
 
 // askCompare ensures price is in correct ascending alignment (can inline)
 func askCompare(left, right float64) bool {
@@ -463,7 +481,7 @@ func askCompare(left, right float64) bool {
 // updateInsertByPrice amends, inserts, moves and cleaves length of depth by
 // updates
 func (ask *askLevels) updateInsertByPrice(updts Levels, maxChainLength int) {
-	ask.Levels.updateInsertByPrice(updts, maxChainLength, true)
+	ask.side.updateInsertByPrice(updts, maxChainLength, true)
 }
 
 // updateInsertByID updates or inserts if not found

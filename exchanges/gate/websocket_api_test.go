@@ -139,11 +139,7 @@ func newWsAPITestExchange(tb testing.TB, a asset.Item, canManipulateOrders ...bo
 		return newExchangeWithWebsocket(tb, a)
 	}
 	ex := new(Exchange)
-	require.NoError(tb, testexch.Setup(ex), "Setup must not error")
-	ex.API.AuthenticatedSupport = true
-	ex.API.AuthenticatedWebsocketSupport = true
-	ex.SetCredentials(&accounts.Credentials{Key: "mock-api-key", Secret: "mock-api-secret"})
-	ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+	require.NoError(tb, testexch.Setup(ex, testexch.WithCredentials(&accounts.Credentials{Key: "mock-api-key", Secret: "mock-api-secret"})), "Setup must not error")
 	// Cached futures account IDs keep connecting from looking them up over REST
 	for _, settle := range []currency.Code{currency.USDT, currency.BTC} {
 		ex.setFuturesUserID("mock-api-key", settle, "20011")

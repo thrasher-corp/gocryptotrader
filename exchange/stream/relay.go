@@ -34,6 +34,9 @@ func NewRelay(buffer uint) *Relay {
 // Send sends a message to the channel receiver
 // This is non-blocking and returns an error if the channel buffer is full
 func (r *Relay) Send(ctx context.Context, data any) error {
+	if r == nil { // Not common.NilGuard, as every websocket message passes through here
+		return fmt.Errorf("%w: %T", common.ErrNilPointer, r)
+	}
 	select {
 	case r.comm <- Payload{Ctx: common.FreezeContext(ctx), Data: data}:
 		return nil

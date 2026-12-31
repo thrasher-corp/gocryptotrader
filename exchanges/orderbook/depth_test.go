@@ -85,6 +85,7 @@ func TestRetrieve(t *testing.T) {
 		idAligned:              true,
 		maxDepth:               10,
 		checksumStringRequired: true,
+		validated:              true,
 	}
 
 	// If we add anymore options to the options struct later this will complain

@@ -83,9 +83,7 @@ func TestGetDualInvestmentOrderList(t *testing.T) {
 	t.Run("future settlement window", func(t *testing.T) {
 		t.Parallel()
 		ex := new(Exchange)
-		require.NoError(t, testexch.Setup(ex), "Setup must not error")
-		ex.API.AuthenticatedSupport = true
-		ex.SetCredentials(&accounts.Credentials{Key: "mock-api-key", Secret: "mock-api-secret"})
+		require.NoError(t, testexch.Setup(ex, testexch.WithCredentials(&accounts.Credentials{Key: "mock-api-key", Secret: "mock-api-secret"})), "Setup must not error")
 		ex.SkipAuthCheck = true
 		require.NoError(t, ex.DisableRateLimiter(), "DisableRateLimiter must not error")
 		var query url.Values

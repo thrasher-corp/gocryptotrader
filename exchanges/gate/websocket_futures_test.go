@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common"
+	"github.com/thrasher-corp/gocryptotrader/config"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
@@ -46,15 +47,15 @@ func TestProcessFuturesTickers(t *testing.T) {
 		ex := new(Exchange)
 		require.NoError(t, testexch.Setup(ex), "Setup must not error")
 		ex.Name = t.Name()
-		require.NoError(t, ex.processFuturesTickers(t.Context(), []byte(`{"time":1541659086,"channel":"futures.tickers","event":"update","result":[]}`), asset.USDTMarginedFutures), "processFuturesTickers must not error for an empty result")
+		require.NoError(t, ex.processFuturesTickers(t.Context(), []byte(`[]`), asset.USDTMarginedFutures, time.Now()), "processFuturesTickers must not error for an empty result")
 		assert.Empty(t, ex.Websocket.DataHandler.C, "processFuturesTickers should not relay an empty batch")
 	})
 
 	ex := new(Exchange)
 	require.NoError(t, testexch.Setup(ex), "Setup must not error")
 
-	payload := []byte(`{"time":1541659086,"channel":"futures.tickers","event":"update","result":[{"contract":"BTC_USDT","last":"118.4","mark_price":"118.35","index_price":"118.36","volume_24h_quote":"1665006","volume_24h_base":"5526","low_24h":"99.2","high_24h":"132.5"}]}`)
-	require.NoError(t, ex.processFuturesTickers(t.Context(), payload, asset.USDTMarginedFutures), "futures ticker processing must succeed")
+	payload := []byte(`{"time":1541659086,"time_ms":1541659086123,"channel":"futures.tickers","event":"update","result":[{"contract":"BTC_USDT","last":"118.4","mark_price":"118.35","index_price":"118.36","volume_24h_quote":"1665006","volume_24h_base":"5526","low_24h":"99.2","high_24h":"132.5"}]}`)
+	require.NoError(t, ex.WebsocketHandleFuturesData(t.Context(), nil, payload, asset.USDTMarginedFutures), "futures ticker processing must succeed")
 
 	select {
 	case msg := <-ex.Websocket.DataHandler.C:
@@ -65,7 +66,7 @@ func TestProcessFuturesTickers(t *testing.T) {
 		assert.Equal(t, 118.36, got[0].IndexPrice, "index price should match the response")
 		assert.Equal(t, asset.USDTMarginedFutures, got[0].AssetType, "asset should be USDT margined futures")
 		assert.Equal(t, currency.NewPairWithDelimiter("BTC", "USDT", currency.UnderscoreDelimiter), got[0].Pair, "ticker pair should match the response")
-		assert.Equal(t, time.Unix(1541659086, 0), got[0].LastUpdated, "ticker timestamp should match the response")
+		assert.Equal(t, time.UnixMilli(1541659086123), got[0].LastUpdated, "ticker timestamp should match the response")
 	default:
 		require.Fail(t, "WebSocket futures ticker payload must be emitted")
 	}
@@ -348,56 +349,117 @@ func TestWebsocketFuturesConnect(t *testing.T) {
 
 func TestProcessFuturesTrades(t *testing.T) {
 	t.Parallel()
-	ex := new(Exchange)
-	require.NoError(t, testexch.Setup(ex), "Setup must not error")
-	ex.SetTradeFeedStatus(false)
-	ex.SetSaveTradeDataStatus(false)
-	require.NoError(t, ex.processFuturesTrades([]byte(`{`), asset.CoinMarginedFutures), "processFuturesTrades must ignore pushes while the trade feed and saving are off")
-	ex.SetTradeFeedStatus(true)
-	assert.Error(t, ex.processFuturesTrades([]byte(`{`), asset.CoinMarginedFutures), "processFuturesTrades should reject malformed JSON")
-	ex.Websocket.Trade.Setup(true, ex.Websocket.DataHandler)
+	btcusd := currency.NewPairWithDelimiter("BTC", "USD", currency.UnderscoreDelimiter)
+	call := currency.NewPairWithDelimiter("BTC", "USDT-20211231-59800-C", currency.UnderscoreDelimiter)
 	// Gate signs the size by the taker's side, so a negative size is a taker sell
-	require.NoError(t, ex.processFuturesTrades([]byte(`{"channel":"futures.trades","event":"update","time":1541503698,"result":[{"size":-108,"id":27753479,"create_time":1545136464,"create_time_ms":1545136464123,"price":"96.4","contract":"BTC_USD"},{"size":"2.5","id":27753480,"create_time_ms":1545136465123,"price":"96.5","contract":"BTC_USD"}]}`), asset.CoinMarginedFutures), "processFuturesTrades must not error")
-	require.Len(t, ex.Websocket.DataHandler.C, 1, "processFuturesTrades must relay the trades")
-	pair := currency.NewPairWithDelimiter("BTC", "USD", currency.UnderscoreDelimiter)
-	exp := []trade.Data{
-		{TID: "27753479", Exchange: ex.Name, CurrencyPair: pair, AssetType: asset.CoinMarginedFutures, Side: order.Sell, Price: 96.4, Amount: 108, Timestamp: time.UnixMilli(1545136464123)},
-		{TID: "27753480", Exchange: ex.Name, CurrencyPair: pair, AssetType: asset.CoinMarginedFutures, Side: order.Buy, Price: 96.5, Amount: 2.5, Timestamp: time.UnixMilli(1545136465123)},
+	for _, tc := range []struct {
+		asset  asset.Item
+		handle func(e *Exchange, push []byte) error
+		push   string
+		exp    []trade.Data
+	}{
+		{
+			asset: asset.CoinMarginedFutures,
+			handle: func(e *Exchange, push []byte) error {
+				return e.WebsocketHandleFuturesData(t.Context(), nil, push, asset.CoinMarginedFutures)
+			},
+			push: `{"channel":"futures.trades","event":"update","time":1541503698,"result":[{"size":-108,"id":27753479,"create_time":1545136464,"create_time_ms":1545136464123,"price":"96.4","contract":"BTC_USD"},{"size":"2.5","id":27753480,"create_time_ms":1545136465123,"price":"96.5","contract":"BTC_USD"}]}`,
+			exp: []trade.Data{
+				{TID: "27753479", CurrencyPair: btcusd, Side: order.Sell, Price: 96.4, Amount: 108, Timestamp: time.UnixMilli(1545136464123)},
+				{TID: "27753480", CurrencyPair: btcusd, Side: order.Buy, Price: 96.5, Amount: 2.5, Timestamp: time.UnixMilli(1545136465123)},
+			},
+		},
+		{
+			asset:  asset.Options,
+			handle: func(e *Exchange, push []byte) error { return e.WebsocketHandleOptionsData(t.Context(), nil, push) },
+			push:   `{"time":1630576356,"channel":"options.trades","event":"update","result":[{"id":1,"create_time":1639144526,"create_time_ms":1639144526597,"contract":"BTC_USDT-20211231-59800-C","size":-1,"price":"0.1","underlying":"BTC_USDT","is_call":true},{"id":2,"create_time_ms":1639144527597,"contract":"BTC_USDT-20211231-59800-C","size":3,"price":"0.2","underlying":"BTC_USDT","is_call":true}]}`,
+			exp: []trade.Data{
+				{TID: "1", CurrencyPair: call, Side: order.Sell, Price: 0.1, Amount: 1, Timestamp: time.UnixMilli(1639144526597)},
+				{TID: "2", CurrencyPair: call, Side: order.Buy, Price: 0.2, Amount: 3, Timestamp: time.UnixMilli(1639144527597)},
+			},
+		},
+	} {
+		t.Run(tc.asset.String(), func(t *testing.T) {
+			t.Parallel()
+			ex := new(Exchange)
+			require.NoError(t, testexch.Setup(ex), "Setup must not error")
+			ex.SetTradeFeedStatus(false)
+			ex.SetSaveTradeDataStatus(false)
+			require.NoError(t, ex.processFuturesTrades([]byte(`{`), tc.asset), "processFuturesTrades must ignore pushes while the trade feed and saving are off")
+			ex.SetTradeFeedStatus(true)
+			assert.Error(t, ex.processFuturesTrades([]byte(`{`), tc.asset), "processFuturesTrades should reject malformed JSON")
+			ex.Websocket.Trade.Setup(true, ex.Websocket.DataHandler)
+			require.NoError(t, tc.handle(ex, []byte(tc.push)), "the trades push must not error")
+			require.Len(t, ex.Websocket.DataHandler.C, 1, "processFuturesTrades must relay the trades")
+			for i := range tc.exp {
+				tc.exp[i].Exchange, tc.exp[i].AssetType = ex.Name, tc.asset
+			}
+			assert.Equal(t, tc.exp, (<-ex.Websocket.DataHandler.C).Data, "processFuturesTrades should relay the taker side and an unsigned amount")
+		})
 	}
-	assert.Equal(t, exp, (<-ex.Websocket.DataHandler.C).Data, "processFuturesTrades should relay the taker side and an unsigned amount")
 }
 
 func TestProcessFuturesOrderbookSnapshot(t *testing.T) {
 	t.Parallel()
+	for _, tc := range []struct {
+		asset         asset.Item
+		first, second string
+	}{
+		{asset.USDTMarginedFutures, "BTC_USDT", "ETH_USDT"},
+		{asset.Options, "BTC_USDT-20211130-65000-C", "BTC_USDT-20211130-65000-P"},
+	} {
+		t.Run(tc.asset.String(), func(t *testing.T) {
+			t.Parallel()
+			ex := new(Exchange)
+			require.NoError(t, testexch.Setup(ex), "Setup must not error")
+			ex.Name = t.Name()
+			process := func(event, result string) error {
+				return ex.processFuturesOrderbookSnapshot(t.Context(), event, []byte(strings.NewReplacer("FIRST", tc.first, "SECOND", tc.second).Replace(result)), tc.asset, time.Now())
+			}
+			book := func(contract string) *orderbook.Book {
+				t.Helper()
+				pair, err := currency.NewPairFromString(contract)
+				require.NoError(t, err, "NewPairFromString must not error")
+				ob, err := ex.Websocket.Orderbook.GetOrderbook(pair, tc.asset)
+				require.NoError(t, err, "GetOrderbook must find the contract's book")
+				return ob
+			}
+
+			assert.Error(t, process("all", `{`), "processFuturesOrderbookSnapshot should reject a malformed snapshot")
+			require.NoError(t, process("all", `{"t":1615366379123,"contract":"FIRST","id":2,"asks":[{"p":"54696.7","s":1}],"bids":[{"p":"54696.6","s":2}]}`), "processFuturesOrderbookSnapshot must load a full snapshot")
+			ob := book(tc.first)
+			assert.Equal(t, orderbook.Levels{{Price: 54696.6, Amount: 2}}, ob.Bids, "processFuturesOrderbookSnapshot should load the snapshot's bids")
+			assert.Equal(t, orderbook.Levels{{Price: 54696.7, Amount: 1}}, ob.Asks, "processFuturesOrderbookSnapshot should load the snapshot's asks")
+
+			assert.Error(t, process("update", `{`), "processFuturesOrderbookSnapshot should reject a malformed update")
+			assert.ErrorContains(t, process("update", `[]`), "missing orderbook ask and bid data", "processFuturesOrderbookSnapshot should reject an empty update")
+			assert.ErrorIs(t, process("update", `[{"p":"1","s":1,"c":"_"}]`), currency.ErrCreatingPair, "processFuturesOrderbookSnapshot should reject an invalid contract")
+			// A positive size is a bid and a negative one an ask; each contract gets its own book
+			require.NoError(t, process("update", `[{"p":"100","s":3,"c":"SECOND","id":1},{"p":"101","s":-4,"c":"SECOND","id":2},{"p":"54000","s":5,"c":"FIRST","id":3},{"p":"99","s":6,"c":"SECOND","id":4},{"p":"102","s":-7,"c":"SECOND","id":5}]`), "processFuturesOrderbookSnapshot must load an update event")
+			ob = book(tc.second)
+			assert.Equal(t, orderbook.Levels{{Price: 100, Amount: 3}, {Price: 99, Amount: 6}}, ob.Bids, "processFuturesOrderbookSnapshot should load every positive size as a bid")
+			assert.Equal(t, orderbook.Levels{{Price: 101, Amount: 4}, {Price: 102, Amount: 7}}, ob.Asks, "processFuturesOrderbookSnapshot should load every negative size as an unsigned ask")
+			ob = book(tc.first)
+			assert.Equal(t, orderbook.Levels{{Price: 54000, Amount: 5}}, ob.Bids, "processFuturesOrderbookSnapshot should replace the first contract's bids")
+			assert.Empty(t, ob.Asks, "processFuturesOrderbookSnapshot should replace the first contract's asks")
+
+			ex.ValidateOrderbook = true
+			assert.ErrorIs(t, process("update", `[{"p":"0","s":1,"c":"FIRST"}]`), orderbook.ErrPriceZero, "processFuturesOrderbookSnapshot should return a failure to load the book")
+		})
+	}
+}
+
+func TestProcessFuturesOrderbookUpdate(t *testing.T) { //nolint:tparallel // top-level parallel is safe; the cases share ex and run in order
+	t.Parallel()
 	ex := new(Exchange)
 	require.NoError(t, testexch.Setup(ex), "Setup must not error")
-	ex.Name = t.Name()
-	btcusdt := currency.NewPairWithDelimiter("BTC", "USDT", currency.UnderscoreDelimiter)
-	ethusdt := currency.NewPairWithDelimiter("ETH", "USDT", currency.UnderscoreDelimiter)
-
-	assert.Error(t, ex.processFuturesOrderbookSnapshot(t.Context(), "all", []byte(`{`), asset.USDTMarginedFutures, time.Now()), "processFuturesOrderbookSnapshot should reject a malformed snapshot")
-	require.NoError(t, ex.processFuturesOrderbookSnapshot(t.Context(), "all", []byte(`{"t":1615366379123,"contract":"BTC_USDT","id":2,"asks":[{"p":"54696.7","s":1}],"bids":[{"p":"54696.6","s":2}]}`), asset.USDTMarginedFutures, time.Now()), "processFuturesOrderbookSnapshot must load a full snapshot")
-	ob, err := ex.Websocket.Orderbook.GetOrderbook(btcusdt, asset.USDTMarginedFutures)
-	require.NoError(t, err, "GetOrderbook must find the snapshot")
-	assert.Equal(t, orderbook.Levels{{Price: 54696.6, Amount: 2}}, ob.Bids, "processFuturesOrderbookSnapshot should load the snapshot's bids")
-	assert.Equal(t, orderbook.Levels{{Price: 54696.7, Amount: 1}}, ob.Asks, "processFuturesOrderbookSnapshot should load the snapshot's asks")
-
-	assert.Error(t, ex.processFuturesOrderbookSnapshot(t.Context(), "update", []byte(`{`), asset.USDTMarginedFutures, time.Now()), "processFuturesOrderbookSnapshot should reject a malformed update")
-	assert.ErrorContains(t, ex.processFuturesOrderbookSnapshot(t.Context(), "update", []byte(`[]`), asset.USDTMarginedFutures, time.Now()), "missing orderbook ask and bid data", "processFuturesOrderbookSnapshot should reject an empty update")
-	assert.ErrorIs(t, ex.processFuturesOrderbookSnapshot(t.Context(), "update", []byte(`[{"p":"1","s":1,"c":"_"}]`), asset.USDTMarginedFutures, time.Now()), currency.ErrCreatingPair, "processFuturesOrderbookSnapshot should reject an invalid contract")
-	// A positive size is a bid and a negative one an ask; each contract gets its own book
-	require.NoError(t, ex.processFuturesOrderbookSnapshot(t.Context(), "update", []byte(`[{"p":"100","s":3,"c":"ETH_USDT","id":1},{"p":"101","s":-4,"c":"ETH_USDT","id":2},{"p":"54000","s":5,"c":"BTC_USDT","id":3},{"p":"99","s":6,"c":"ETH_USDT","id":4},{"p":"102","s":-7,"c":"ETH_USDT","id":5}]`), asset.USDTMarginedFutures, time.Now()), "processFuturesOrderbookSnapshot must load an update event")
-	ob, err = ex.Websocket.Orderbook.GetOrderbook(ethusdt, asset.USDTMarginedFutures)
-	require.NoError(t, err, "GetOrderbook must find the ETH_USDT book")
-	assert.Equal(t, orderbook.Levels{{Price: 100, Amount: 3}, {Price: 99, Amount: 6}}, ob.Bids, "processFuturesOrderbookSnapshot should load every positive size as a bid")
-	assert.Equal(t, orderbook.Levels{{Price: 101, Amount: 4}, {Price: 102, Amount: 7}}, ob.Asks, "processFuturesOrderbookSnapshot should load every negative size as an unsigned ask")
-	ob, err = ex.Websocket.Orderbook.GetOrderbook(btcusdt, asset.USDTMarginedFutures)
-	require.NoError(t, err, "GetOrderbook must find the BTC_USDT book")
-	assert.Equal(t, orderbook.Levels{{Price: 54000, Amount: 5}}, ob.Bids, "processFuturesOrderbookSnapshot should replace the BTC_USDT book")
-	assert.Empty(t, ob.Asks, "processFuturesOrderbookSnapshot should replace the BTC_USDT asks")
-
-	ex.ValidateOrderbook = true
-	assert.ErrorIs(t, ex.processFuturesOrderbookSnapshot(t.Context(), "update", []byte(`[{"p":"0","s":1,"c":"BTC_USDT"}]`), asset.USDTMarginedFutures, time.Now()), orderbook.ErrPriceZero, "processFuturesOrderbookSnapshot should return a failure to load the book")
+	ctx := t.Context()
+	for _, a := range []asset.Item{asset.USDTMarginedFutures, asset.Options} {
+		t.Run(a.String(), func(t *testing.T) {
+			assert.Error(t, ex.processFuturesOrderbookUpdate(ctx, []byte(`{`), a, time.Now()), "processFuturesOrderbookUpdate should reject malformed JSON")
+			assert.ErrorIs(t, ex.processFuturesOrderbookUpdate(ctx, []byte(`{"t":1615366381417,"s":"","U":2517661101,"u":2517661113}`), a, time.Now()), currency.ErrCurrencyPairEmpty, "processFuturesOrderbookUpdate should reject an update without a contract")
+		})
+	}
 }
 
 func TestWebsocketFuturesPointNumbers(t *testing.T) {
@@ -417,8 +479,7 @@ func TestWebsocketFuturesPointNumbers(t *testing.T) {
 	}
 }
 
-// TestFuturesDataHandler tests WebsocketHandleFuturesData with messages from the futures channels
-func TestFuturesDataHandler(t *testing.T) {
+func TestWebsocketHandleFuturesData(t *testing.T) {
 	t.Parallel()
 
 	t.Run("relays the decoded push", func(t *testing.T) {
@@ -430,45 +491,53 @@ func TestFuturesDataHandler(t *testing.T) {
 			exp     any
 		}{
 			{
-				channel: futuresOrderbookTickerChannel,
+				channel: "futures.book_ticker",
 				result:  `{"t":1615366379123,"u":2517661076,"s":"BTC_USDT","b":"54696.6","B":"37000.5","a":"54696.7","A":"47061.25"}`,
 				exp:     &WebsocketFuturesOrderbookTicker{Timestamp: types.Time(time.UnixMilli(1615366379123)), UpdateID: 2517661076, CurrencyPair: "BTC_USDT", BestBidPrice: 54696.6, BestBidAmount: 37000.5, BestAskPrice: 54696.7, BestAskAmount: 47061.25},
 			},
 			{
-				channel: futuresLiquidatesChannel,
+				channel: "futures.liquidates",
 				result:  `[{"entry_price":209,"fill_price":215.1,"left":"3.5","leverage":"10","liq_price":213,"margin":0.007816722941,"mark_price":213.5,"order_id":4093362,"order_price":215.2,"size":"-124.5","time":1541486601,"time_ms":1541486601123,"contract":"BTC_USDT","user":"1040"}]`,
-				exp: &websocketResponse[[]*WebsocketFuturesLiquidationNotification]{
-					Time: types.Time(time.Unix(1630576300, 0)), Channel: futuresLiquidatesChannel, Event: "update",
-					Result: []*WebsocketFuturesLiquidationNotification{{
-						EntryPrice: 209, FillPrice: 215.1, RemainingAmount: 3.5, Leverage: 10, LiquidationPrice: 213, Margin: 0.007816722941,
-						MarkPrice: 213.5, OrderID: 4093362, OrderPrice: 215.2, Size: -124.5, Time: types.Time(time.UnixMilli(1541486601123)),
-						Contract: contract, User: "1040",
-					}},
-				},
+				exp: &[]*WebsocketFuturesLiquidationNotification{{
+					EntryPrice: 209, FillPrice: 215.1, RemainingAmount: 3.5, Leverage: 10, LiquidationPrice: 213, Margin: 0.007816722941,
+					MarkPrice: 213.5, OrderID: 4093362, OrderPrice: 215.2, Size: -124.5, Time: types.Time(time.UnixMilli(1541486601123)),
+					Contract: contract, User: "1040",
+				}},
 			},
 			{
 				// Gate documents the sizes as strings or integers
-				channel: futuresAutoDeleveragesChannel + " integers",
+				channel: "futures.auto_deleverages integers",
 				result:  `[{"entry_price":209,"fill_price":215.1,"position_size":10,"trade_size":-2,"time":1541486601,"time_ms":1541486601123,"contract":"BTC_USDT","user":"1040"}]`,
-				exp: &websocketResponse[[]*WebsocketFuturesAutoDeleveragesNotification]{
-					Time: types.Time(time.Unix(1630576300, 0)), Channel: futuresAutoDeleveragesChannel, Event: "update",
-					Result: []*WebsocketFuturesAutoDeleveragesNotification{{
-						EntryPrice: 209, FillPrice: 215.1, PositionSize: 10, TradeSize: -2, Time: types.Time(time.UnixMilli(1541486601123)),
-						Contract: contract, User: "1040",
-					}},
-				},
+				exp: &[]*WebsocketFuturesAutoDeleveragesNotification{{
+					EntryPrice: 209, FillPrice: 215.1, PositionSize: 10, TradeSize: -2, Time: types.Time(time.UnixMilli(1541486601123)),
+					Contract: contract, User: "1040",
+				}},
 			},
 			{
 				// Size decimal connections receive both sizes as strings
-				channel: futuresAutoDeleveragesChannel,
+				channel: "futures.auto_deleverages",
 				result:  `[{"entry_price":209,"fill_price":215.1,"position_size":"10.5","trade_size":"-2.25","time":1541486601,"time_ms":1541486601123,"contract":"BTC_USDT","user":"1040"}]`,
-				exp: &websocketResponse[[]*WebsocketFuturesAutoDeleveragesNotification]{
-					Time: types.Time(time.Unix(1630576300, 0)), Channel: futuresAutoDeleveragesChannel, Event: "update",
-					Result: []*WebsocketFuturesAutoDeleveragesNotification{{
-						EntryPrice: 209, FillPrice: 215.1, PositionSize: 10.5, TradeSize: -2.25, Time: types.Time(time.UnixMilli(1541486601123)),
-						Contract: contract, User: "1040",
-					}},
-				},
+				exp: &[]*WebsocketFuturesAutoDeleveragesNotification{{
+					EntryPrice: 209, FillPrice: 215.1, PositionSize: 10.5, TradeSize: -2.25, Time: types.Time(time.UnixMilli(1541486601123)),
+					Contract: contract, User: "1040",
+				}},
+			},
+			{
+				channel: "futures.reduce_risk_limits",
+				result:  `[{"cancel_orders":2,"contract":"BTC_USDT","leverage_max":10,"liq_price":136.53,"maintenance_rate":0.09,"risk_limit":450,"time":1551858330,"time_ms":1551858330123,"user":"20011"}]`,
+				exp: &[]*WebsocketFuturesReduceRiskLimitNotification{{
+					CancelOrders: 2, Contract: "BTC_USDT", LeverageMax: 10, LiquidationPrice: 136.53, MaintenanceRate: 0.09, RiskLimit: 450,
+					Time: types.Time(time.UnixMilli(1551858330123)), User: "20011",
+				}},
+			},
+			{
+				channel: "futures.autoorders",
+				result:  `[{"user":123456,"trigger":{"strategy_type":0,"price_type":0,"price":"10000","rule":2,"expiration":86400},"initial":{"contract":"BTC_USDT","size":10,"price":"9990","tif":"gtc","text":"web","iceberg":0,"is_close":false,"is_reduce_only":false},"id":9256,"trade_id":0,"status":"open","reason":"","create_time":1596798126,"name":"price_autoorders","is_stop_order":false,"stop_trigger":{"rule":0,"trigger_price":"","order_price":""}}]`,
+				exp: &[]*WebsocketFuturesAutoOrder{{
+					User: 123456, Trigger: PriceTriggeredOrderTrigger{Price: 10000, Rule: 2, ExpireAfter: types.DurationSeconds(24 * time.Hour)},
+					Initial: WebsocketFuturesAutoOrderInitial{Contract: "BTC_USDT", Size: 10, Price: 9990, TimeInForce: "gtc", Text: "web"},
+					ID:      9256, Status: "open", CreateTime: types.Time(time.Unix(1596798126, 0)), Name: "price_autoorders",
+				}},
 			},
 		} {
 			t.Run(tc.channel, func(t *testing.T) {
@@ -613,9 +682,9 @@ func TestProcessPositionCloseData(t *testing.T) {
 		ex := new(Exchange)
 		require.NoError(t, testexch.Setup(ex), "Setup must not error")
 		malformed := []byte(`{`)
-		assert.Equal(t, json.Unmarshal(malformed, new(websocketResponse[[]WebsocketPositionClose])), ex.processPositionCloseData(t.Context(), malformed, asset.CoinMarginedFutures), "processPositionCloseData should return the decode error of malformed JSON")
-		assert.ErrorIs(t, ex.processPositionCloseData(t.Context(), []byte(`{"channel":"futures.position_closes","event":"update","result":[{"contract":"ZZZ_USD","side":"long"}]}`), asset.CoinMarginedFutures), currency.ErrPairNotFound, "processPositionCloseData should reject a contract Gate does not list")
-		assert.ErrorIs(t, ex.processPositionCloseData(t.Context(), []byte(`{"channel":"futures.position_closes","event":"update","result":[{"contract":"BTC_USD","side":"bogus"}]}`), asset.CoinMarginedFutures), order.ErrSideIsInvalid, "processPositionCloseData should reject an unknown side")
+		assert.Equal(t, json.Unmarshal(malformed, new([]WebsocketPositionClose)), ex.processPositionCloseData(t.Context(), malformed, asset.CoinMarginedFutures), "processPositionCloseData should return the decode error of malformed JSON")
+		assert.ErrorIs(t, ex.processPositionCloseData(t.Context(), pushResult(t, []byte(`{"channel":"futures.position_closes","event":"update","result":[{"contract":"ZZZ_USD","side":"long"}]}`)), asset.CoinMarginedFutures), currency.ErrPairNotFound, "processPositionCloseData should reject a contract Gate does not list")
+		assert.ErrorIs(t, ex.processPositionCloseData(t.Context(), pushResult(t, []byte(`{"channel":"futures.position_closes","event":"update","result":[{"contract":"BTC_USD","side":"bogus"}]}`)), asset.CoinMarginedFutures), order.ErrSideIsInvalid, "processPositionCloseData should reject an unknown side")
 	})
 
 	for _, tt := range []struct {
@@ -638,7 +707,7 @@ func TestProcessPositionCloseData(t *testing.T) {
 			ex := new(Exchange)
 			require.NoError(t, testexch.Setup(ex), "Test instance Setup must not error")
 			payload := []byte(`{"time":1541505434,"channel":"futures.position_closes","event":"update","result":[{"contract":"BTC_USD","pnl":-0.000624354791,"side":"long","text":"` + tt.text + `","time":1547198562,"time_ms":1547198562123,"user":"211xxxx"}]}`)
-			require.NoError(t, ex.processPositionCloseData(t.Context(), payload, asset.CoinMarginedFutures),
+			require.NoError(t, ex.processPositionCloseData(t.Context(), pushResult(t, payload), asset.CoinMarginedFutures),
 				"processPositionCloseData must process the close update")
 			require.Len(t, ex.Websocket.DataHandler.C, 1, "processPositionCloseData must relay the close update")
 			message := <-ex.Websocket.DataHandler.C
@@ -662,7 +731,7 @@ func TestProcessFuturesCandlesticks(t *testing.T) {
 		require.NoError(t, testexch.Setup(ex), "Test instance Setup must not error")
 
 		payload := []byte(`{"time":1606292600,"channel":"futures.candlesticks","event":"update","result":[{"t":1606292580,"v":"2362.32035","c":"19128.1","h":"19128.1","l":"19128.1","o":"19128.1","n":"1m_BTC_USDT"}]}`)
-		require.NoError(t, ex.processFuturesCandlesticks(t.Context(), payload, asset.USDTMarginedFutures))
+		require.NoError(t, ex.WebsocketHandleFuturesData(t.Context(), nil, payload, asset.USDTMarginedFutures))
 
 		select {
 		case msg := <-ex.Websocket.DataHandler.C:
@@ -695,7 +764,7 @@ func TestGenerateFuturesDefaultSubscriptions(t *testing.T) {
 	t.Run("cached account ID", func(t *testing.T) {
 		t.Parallel()
 		ex := new(Exchange)
-		require.NoError(t, testexch.Setup(ex), "Test instance Setup must not error")
+		require.NoError(t, testexch.Setup(ex, testexch.WithCredentials(&accounts.Credentials{Key: "key", Secret: "secret"})), "Test instance Setup must not error")
 		server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			_, err := w.Write([]byte(`{"user":20011}`))
 			assert.NoError(t, err, "Mock futures account response should be written")
@@ -704,10 +773,6 @@ func TestGenerateFuturesDefaultSubscriptions(t *testing.T) {
 		for endpoint := range ex.API.Endpoints.GetURLMap() {
 			require.NoError(t, ex.API.Endpoints.SetRunningURL(endpoint, server.URL+"/"), "SetRunningURL must not error")
 		}
-		ex.API.AuthenticatedSupport = true
-		ex.API.AuthenticatedWebsocketSupport = true
-		ex.SetCredentials(&accounts.Credentials{Key: "key", Secret: "secret"})
-		ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
 
 		err := ex.cacheFuturesUserID(t.Context(), "key", currency.USDT)
 		require.NoError(t, err, "Initial account lookup must populate the futures user ID cache")
@@ -743,7 +808,7 @@ func TestGenerateFuturesDefaultSubscriptions(t *testing.T) {
 	t.Run("cold account ID cache", func(t *testing.T) {
 		t.Parallel()
 		ex := new(Exchange)
-		require.NoError(t, testexch.Setup(ex), "Test instance Setup must not error")
+		require.NoError(t, testexch.Setup(ex, testexch.WithCredentials(&accounts.Credentials{Key: "key", Secret: "secret"})), "Test instance Setup must not error")
 		var accountRequests atomic.Int64
 		server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			accountRequests.Add(1)
@@ -754,10 +819,6 @@ func TestGenerateFuturesDefaultSubscriptions(t *testing.T) {
 		for endpoint := range ex.API.Endpoints.GetURLMap() {
 			require.NoError(t, ex.API.Endpoints.SetRunningURL(endpoint, server.URL+"/"), "SetRunningURL must not error")
 		}
-		ex.API.AuthenticatedSupport = true
-		ex.API.AuthenticatedWebsocketSupport = true
-		ex.SetCredentials(&accounts.Credentials{Key: "key", Secret: "secret"})
-		ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
 
 		subs, err := ex.GenerateFuturesDefaultSubscriptions(t.Context(), asset.CoinMarginedFutures)
 		require.NoError(t, err, "Missing cached account ID must not prevent futures subscription generation")
@@ -816,7 +877,7 @@ func TestGenerateFuturesDefaultSubscriptions(t *testing.T) {
 	})
 
 	e := new(Exchange)
-	require.NoError(t, testexch.Setup(e), "Test instance Setup must not error")
+	require.NoError(t, testexch.Setup(e, testexch.WithCredentials(&accounts.Credentials{Key: "key", Secret: "secret"})), "Test instance Setup must not error")
 	_, err := e.GenerateFuturesDefaultSubscriptions(t.Context(), asset.Options)
 	require.ErrorIs(t, err, asset.ErrNotSupported, "Options must not use the perpetual futures subscription generator")
 	subs, err := e.GenerateFuturesDefaultSubscriptions(t.Context(), asset.USDTMarginedFutures)
@@ -855,10 +916,6 @@ func TestGenerateFuturesDefaultSubscriptions(t *testing.T) {
 	for endpoint := range e.API.Endpoints.GetURLMap() {
 		require.NoError(t, e.API.Endpoints.SetRunningURL(endpoint, server.URL+"/"), "SetRunningURL must not error")
 	}
-	e.API.AuthenticatedSupport = true
-	e.API.AuthenticatedWebsocketSupport = true
-	e.SetCredentials(&accounts.Credentials{Key: "key", Secret: "secret"})
-	e.Websocket.SetCanUseAuthenticatedEndpoints(true)
 	e.setFuturesUserID("key", currency.USDT, "20011")
 	continueBootstrap, err := e.Bootstrap(t.Context())
 	require.NoError(t, err, "Bootstrap must not error")
@@ -952,11 +1009,8 @@ func TestPreConnectWiring(t *testing.T) {
 	t.Parallel()
 
 	ex := new(Exchange)
-	require.NoError(t, testexch.Setup(ex), "Test instance Setup must not error")
 	// Failed connects start the connection monitor, whose retries would add to the request counts below
-	ex.Config.ConnectionMonitorDelay = time.Hour
-	ex.Websocket = sharedtestvalues.NewTestWebsocket()
-	require.NoError(t, ex.Setup(ex.Config), "Setup must not error with a long connection monitor delay")
+	require.NoError(t, testexch.SetupWithConfig(ex, func(c *config.Exchange) { c.ConnectionMonitorDelay = time.Hour }), "SetupWithConfig must not error")
 
 	var accountRequests atomic.Int64
 	var healthy atomic.Bool
@@ -1005,7 +1059,7 @@ func TestPrepareFuturesUserIDs(t *testing.T) {
 	t.Run("lookup failure leaves the cache cold", func(t *testing.T) {
 		t.Parallel()
 		ex := new(Exchange)
-		require.NoError(t, testexch.Setup(ex), "Test instance Setup must not error")
+		require.NoError(t, testexch.Setup(ex, testexch.WithCredentials(&accounts.Credentials{Key: "key", Secret: "secret"})), "Test instance Setup must not error")
 		var accountRequests atomic.Int64
 		server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			accountRequests.Add(1)
@@ -1015,10 +1069,6 @@ func TestPrepareFuturesUserIDs(t *testing.T) {
 		for endpoint := range ex.API.Endpoints.GetURLMap() {
 			require.NoError(t, ex.API.Endpoints.SetRunningURL(endpoint, server.URL+"/"), "SetRunningURL must not error")
 		}
-		ex.API.AuthenticatedSupport = true
-		ex.API.AuthenticatedWebsocketSupport = true
-		ex.SetCredentials(&accounts.Credentials{Key: "key", Secret: "secret"})
-		ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
 
 		ex.prepareFuturesUserIDs(t.Context())
 
@@ -1083,6 +1133,12 @@ func TestCacheFuturesUserID(t *testing.T) {
 
 func TestProcessFuturesOrdersPushData(t *testing.T) {
 	t.Parallel()
+	process := func(t *testing.T, ex *Exchange, push string, a asset.Item) ([]order.Detail, error) {
+		t.Helper()
+		m, err := parseWSHeader([]byte(push))
+		require.NoError(t, err, "parseWSHeader must not error")
+		return ex.processFuturesOrdersPushData(m.Result, a, m.Time)
+	}
 
 	for _, a := range []asset.Item{asset.USDTMarginedFutures, asset.DeliveryFutures} {
 		for _, tc := range []struct {
@@ -1101,7 +1157,7 @@ func TestProcessFuturesOrdersPushData(t *testing.T) {
 				stored := order.Detail{Exchange: ex.Name, OrderID: "4872460", Side: tc.side, Amount: 10, RemainingAmount: 10, Status: order.Open, AssetType: a}
 				// Gate signs an ask's remainder as it signs its size
 				data := fmt.Sprintf(`{"channel":"futures.orders","event":"update","time":1628736851,"result":[{"contract":"BTC_USDT","create_time":1628736847,"id":4872460,"price":40000.4,"size":%v,"left":%v,"status":"open","tif":"gtc","user":"110xxxxx"}]}`, tc.size, tc.size*0.4)
-				details, err := ex.processFuturesOrdersPushData([]byte(data), a)
+				details, err := process(t, ex, data, a)
 				require.NoError(t, err, "processFuturesOrdersPushData must not error")
 				require.Len(t, details, 1, "processFuturesOrdersPushData must return one order")
 				assert.Equal(t, tc.side, details[0].Side, "processFuturesOrdersPushData should return the order's side")
@@ -1114,25 +1170,58 @@ func TestProcessFuturesOrdersPushData(t *testing.T) {
 		}
 	}
 
-	for _, tc := range []struct {
-		name   string
-		fields string
-		exp    time.Time
-	}{
-		{name: "an open order is dated by its update time", fields: `"status":"open","update_time":1628736850123`, exp: time.UnixMilli(1628736850123)},
-		{name: "a finished order is dated by its update time over its finish time", fields: `"status":"finished","finish_as":"filled","finish_time":1628736848,"update_time":1628736848321`, exp: time.UnixMilli(1628736848321)},
-		{name: "a finished order without an update time is dated by its finish time", fields: `"status":"finished","finish_as":"filled","finish_time":1628736848`, exp: time.Unix(1628736848, 0)},
-		{name: "an open order without an update time is dated by the push", fields: `"status":"open"`, exp: time.Unix(1628736851, 0)},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			ex := new(Exchange)
-			require.NoError(t, testexch.Setup(ex), "Setup must not error")
-			details, err := ex.processFuturesOrdersPushData([]byte(`{"channel":"futures.orders","event":"update","time":1628736851,"result":[{"contract":"BTC_USDT","create_time":1628736847,"id":4872460,"price":40000.4,"size":10,"left":4,"tif":"gtc",`+tc.fields+`}]}`), asset.USDTMarginedFutures)
-			require.NoError(t, err, "processFuturesOrdersPushData must not error")
-			require.Len(t, details, 1, "processFuturesOrdersPushData must return one order")
-			assert.Equal(t, tc.exp, details[0].LastUpdated, "processFuturesOrdersPushData should date the order by when Gate last changed it")
-		})
+	const (
+		pushTime     = `"time":1628736851,"time_ms":1628736851234,`
+		openFields   = `"left":4,"price":40000.5,"status":"open","tif":"gtc"`
+		filledFields = `"finish_as":"filled","finish_time":1628736848,"left":0,"price":0,"status":"finished","tif":"ioc"`
+		// Pushed before and after the order of each case, so that no order can take another's fields unnoticed
+		firstOrder = `{"contract":"ETH_USDT","create_time":1628736841,"fill_price":2500.5,"id":4872459,"left":-1,"price":2500.25,"size":-3,"status":"open","text":"t-other","update_time":1628736842456,"user":"1002"}`
+		lastOrder  = `{"contract":"ETH_USDT","create_time":1628736841,"fill_price":2500.5,"finish_as":"cancelled","finish_time":1628736842,"id":4872461,"left":-1,"price":2500.25,"size":-3,"status":"finished","text":"t-other","update_time":1628736842456,"user":"1002"}`
+	)
+	open := order.Detail{
+		Exchange: e.Name, Pair: currency.NewPairWithDelimiter("BTC", "USDT", "_"), AccountID: "1001", OrderID: "4872460", ClientOrderID: "t-case",
+		Side: order.Long, Type: order.Limit, TimeInForce: order.GoodTillCancel, ReduceOnly: true, Status: order.Open, Price: 40000.5, AverageExecutedPrice: 40000.4,
+		Amount: 10, ContractAmount: 10, ExecutedAmount: 6, RemainingAmount: 4, Date: time.Unix(1628736847, 0),
+	}
+	filled := open
+	filled.Type, filled.TimeInForce, filled.Status, filled.Price = order.Market, order.ImmediateOrCancel, order.Filled, 0
+	filled.ExecutedAmount, filled.RemainingAmount, filled.CloseTime = 10, 0, time.Unix(1628736848, 0)
+	first := order.Detail{
+		Exchange: e.Name, Pair: currency.NewPairWithDelimiter("ETH", "USDT", "_"), AccountID: "1002", OrderID: "4872459", ClientOrderID: "t-other",
+		Side: order.Short, Type: order.Limit, TimeInForce: order.GoodTillCancel, Status: order.Open, Price: 2500.25, AverageExecutedPrice: 2500.5,
+		Amount: 3, ContractAmount: 3, ExecutedAmount: 2, RemainingAmount: 1, Date: time.Unix(1628736841, 0), LastUpdated: time.UnixMilli(1628736842456),
+	}
+	last := first
+	last.OrderID, last.Status, last.CloseTime = "4872461", order.Cancelled, time.Unix(1628736842, 0)
+	for a, quote := range map[asset.Item]string{asset.USDTMarginedFutures: "USDT", asset.DeliveryFutures: "USDT_20260626"} {
+		for _, tc := range []struct {
+			name     string
+			pushTime string
+			fields   string
+			exp      order.Detail
+			updated  time.Time
+		}{
+			{name: "an open order is dated by its update time", pushTime: pushTime, fields: openFields + `,"update_time":1628736850123`, exp: open, updated: time.UnixMilli(1628736850123)},
+			{name: "a finished order is dated by its update time over its finish time", pushTime: pushTime, fields: filledFields + `,"update_time":1628736848321`, exp: filled, updated: time.UnixMilli(1628736848321)},
+			{name: "a finished order without an update time is dated by the push over its finish time", pushTime: pushTime, fields: filledFields, exp: filled, updated: time.UnixMilli(1628736851234)},
+			{name: "a finished order without an update time is dated by its finish time in a push without a time", fields: filledFields, exp: filled, updated: time.Unix(1628736848, 0)},
+			{name: "an open order without an update time is dated by the push", pushTime: pushTime, fields: openFields, exp: open, updated: time.UnixMilli(1628736851234)},
+		} {
+			t.Run(a.String()+" "+tc.name, func(t *testing.T) {
+				t.Parallel()
+				ex := new(Exchange)
+				require.NoError(t, testexch.Setup(ex), "Setup must not error")
+				push := strings.ReplaceAll(`{"channel":"futures.orders","event":"update",`+tc.pushTime+`"result":[`+firstOrder+`,{"contract":"BTC_USDT","create_time":1628736847,"fill_price":40000.4,"id":4872460,"is_reduce_only":true,"size":10,"text":"t-case","user":"1001",`+tc.fields+`},`+lastOrder+`]}`, "USDT", quote)
+				require.NoError(t, ex.WebsocketHandleFuturesData(t.Context(), nil, []byte(push), a), "WebsocketHandleFuturesData must not error")
+				require.Len(t, ex.Websocket.DataHandler.C, 1, "WebsocketHandleFuturesData must relay the push")
+				exp := []order.Detail{first, tc.exp, last}
+				exp[1].LastUpdated = tc.updated
+				for i := range exp {
+					exp[i].AssetType, exp[i].Pair.Quote = a, currency.NewCode(quote)
+				}
+				assert.Equal(t, exp, (<-ex.Websocket.DataHandler.C).Data, "WebsocketHandleFuturesData should relay each order with its own fields, dated by when Gate last changed it")
+			})
+		}
 	}
 
 	// Folds call the shared exchange, so run before the statements below
@@ -1155,7 +1244,7 @@ func TestProcessFuturesOrdersPushData(t *testing.T) {
 		for _, tc := range finished {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
-				processed, err := e.processFuturesOrdersPushData([]byte(tc.incoming), asset.CoinMarginedFutures)
+				processed, err := process(t, e, tc.incoming, asset.CoinMarginedFutures)
 				require.NoError(t, err)
 				require.Len(t, processed, 1, "futures order update must contain one order")
 				for i := range processed {
@@ -1174,7 +1263,7 @@ func TestProcessFuturesOrdersPushData(t *testing.T) {
 			order1 := `{"contract":"BTC_USD","create_time":1628736847,"fill_price":0,"finish_as":"reduce_out","finish_time":1628736848,"id":4872461,"is_reduce_only":true,"left":2,"price":40000.4,"size":-2,"status":"finished","text":"-","tif":"gtc","user":"110xxxxx"}`
 			order2 := `{"contract":"BTC_USD","create_time":1628736847,"fill_price":0,"finish_as":"","id":4872462,"left":1,"price":39000,"size":1,"status":"open","text":"-","tif":"gtc","user":"110xxxxx"}`
 			incoming := `{"channel":"futures.orders","event":"update","time":1541505434,"result":[` + order1 + `,` + order2 + `]}`
-			processed, err := e.processFuturesOrdersPushData([]byte(incoming), asset.CoinMarginedFutures)
+			processed, err := process(t, e, incoming, asset.CoinMarginedFutures)
 			require.NoError(t, err, "processFuturesOrdersPushData must accept an order finished as reduce_out")
 			require.Len(t, processed, 2, "processFuturesOrdersPushData must keep every order of the push")
 			assert.Equal(t, order.Cancelled, processed[0].Status, "an order finished as reduce_out should be cancelled")
@@ -1187,7 +1276,7 @@ func TestProcessFuturesOrdersPushData(t *testing.T) {
 			order2 := `{"contract":"BTC_USD","create_time":1628736847,"finish_as":"auto_deleveraging","finish_time":1628736848,"id":4872464,"left":0,"price":40000.4,"size":3,"status":"finished","text":"auto_deleveraging","tif":"gtc","user":"110xxxxx"}`
 			order3 := `{"contract":"BTC_USD","create_time":1628736847,"finish_as":"filled","finish_time":1628736848,"id":4872465,"left":0,"price":39000,"size":1,"status":"finished","text":"-","tif":"gtc","user":"110xxxxx"}`
 			incoming := `{"channel":"futures.orders","event":"update","time":1541505434,"result":[` + order1 + `,` + order2 + `,` + order3 + `]}`
-			processed, err := e.processFuturesOrdersPushData([]byte(incoming), asset.CoinMarginedFutures)
+			processed, err := process(t, e, incoming, asset.CoinMarginedFutures)
 			require.NoError(t, err, "processFuturesOrdersPushData must accept both spellings Gate documents for each finish_as value")
 			require.Len(t, processed, 3, "processFuturesOrdersPushData must keep every order of the push")
 			assert.Equal(t, order.Closed, processed[0].Status, "an order finished as position_close should be closed")
@@ -1197,28 +1286,28 @@ func TestProcessFuturesOrdersPushData(t *testing.T) {
 
 		t.Run("malformed push", func(t *testing.T) {
 			t.Parallel()
-			_, err := e.processFuturesOrdersPushData([]byte(`{`), asset.CoinMarginedFutures)
+			_, err := e.processFuturesOrdersPushData([]byte(`{`), asset.CoinMarginedFutures, time.Time{})
 			assert.Error(t, err, "processFuturesOrdersPushData should reject malformed JSON")
 		})
 
 		t.Run("unknown time in force", func(t *testing.T) {
 			t.Parallel()
 			incoming := strings.Replace(finished[0].incoming, `"tif":"gtc"`, `"tif":"gtd"`, 1)
-			_, err := e.processFuturesOrdersPushData([]byte(incoming), asset.CoinMarginedFutures)
+			_, err := process(t, e, incoming, asset.CoinMarginedFutures)
 			assert.ErrorIs(t, err, order.ErrUnsupportedTimeInForce, "processFuturesOrdersPushData should reject an unknown time in force")
 		})
 
 		t.Run("finished without finish_as", func(t *testing.T) {
 			t.Parallel()
 			incoming := strings.Replace(finished[0].incoming, `"finish_as":"filled"`, `"finish_as":""`, 1)
-			_, err := e.processFuturesOrdersPushData([]byte(incoming), asset.CoinMarginedFutures)
+			_, err := process(t, e, incoming, asset.CoinMarginedFutures)
 			assert.ErrorContains(t, err, `"FINISHED"`, "processFuturesOrdersPushData should not guess how a finished order finished")
 		})
 
 		t.Run("negative size", func(t *testing.T) {
 			t.Parallel()
 			incoming := strings.Replace(finished[0].incoming, `"size":1`, `"size":-1`, 1)
-			processed, err := e.processFuturesOrdersPushData([]byte(incoming), asset.CoinMarginedFutures)
+			processed, err := process(t, e, incoming, asset.CoinMarginedFutures)
 			require.NoError(t, err)
 			require.Len(t, processed, 1, "futures order update must contain one order")
 			assert.Equal(t, order.Short, processed[0].Side, "negative futures order size should map to short")
@@ -1229,7 +1318,7 @@ func TestProcessFuturesOrdersPushData(t *testing.T) {
 		t.Run("market order", func(t *testing.T) {
 			t.Parallel()
 			incoming := strings.NewReplacer(`"price":40000.4`, `"price":0`, `"tif":"gtc"`, `"tif":"ioc"`).Replace(finished[1].incoming)
-			processed, err := e.processFuturesOrdersPushData([]byte(incoming), asset.USDTMarginedFutures)
+			processed, err := process(t, e, incoming, asset.USDTMarginedFutures)
 			require.NoError(t, err)
 			require.Len(t, processed, 1, "futures order update must contain one order")
 			assert.Equal(t, order.Market, processed[0].Type, "zero-price IOC futures order should be a market order")
@@ -1267,7 +1356,7 @@ func TestProcessFuturesOrdersPushData(t *testing.T) {
 		} {
 			t.Run(tt.name, func(t *testing.T) {
 				t.Parallel()
-				processed, err := e.processFuturesOrdersPushData([]byte(tt.payload), asset.USDTMarginedFutures)
+				processed, err := process(t, e, tt.payload, asset.USDTMarginedFutures)
 				require.NoError(t, err, "processFuturesOrdersPushData must process captured live data")
 				require.Len(t, processed, 1, "captured order payload must contain one order")
 				assert.Equal(t, order.Filled, processed[0].Status, "captured order status should be filled")
@@ -1290,13 +1379,13 @@ func TestProcessFuturesOrdersPushData(t *testing.T) {
 	}{
 		{`{"channel":"futures.orders","event":"update","time":1541505434,"time_ms":1541505434123,"result":[{"contract":"BTC_USD","create_time":1628736847,"create_time_ms":1628736847325,"fill_price":40000.4,"finish_as":"","finish_time":1628736848,"finish_time_ms":1628736848321,"iceberg":0,"id":4872460,"is_close":false,"is_liq":false,"is_reduce_only":false,"left":0,"mkfr":-0.00025,"price":40000.4,"refr":0,"refu":0,"size":1,"status":"open","stp_id":"123456","text":"-","tif":"gtc","tkfr":0.0005,"user":"110xxxxx"}]}`, order.Open},
 	}
-	processed, err := e.processFuturesOrdersPushData([]byte(testCases[0].incoming), asset.CoinMarginedFutures)
+	processed, err := process(t, e, testCases[0].incoming, asset.CoinMarginedFutures)
 	require.NoError(t, err)
 	require.Len(t, processed, 1, "futures order update must contain one order")
 	assert.Equal(t, testCases[0].status, processed[0].Status, "futures order status should be open")
 
 	incomingWithoutTIF := strings.Replace(testCases[0].incoming, `,"tif":"gtc"`, "", 1)
-	processed, err = e.processFuturesOrdersPushData([]byte(incomingWithoutTIF), asset.CoinMarginedFutures)
+	processed, err = process(t, e, incomingWithoutTIF, asset.CoinMarginedFutures)
 	require.NoError(t, err, "futures order update without TIF must use Gate's default")
 	require.Len(t, processed, 1, "futures order update without TIF must contain one order")
 	assert.Equal(t, order.GoodTillCancel, processed[0].TimeInForce, "futures order without TIF should default to GTC")
@@ -1313,7 +1402,7 @@ func TestProcessFuturesUserTrades(t *testing.T) {
 		ex.SetFillsFeedStatus(false)
 		require.NoError(t, ex.processFuturesUserTrades(malformed, asset.USDTMarginedFutures), "processFuturesUserTrades must ignore pushes while the fills feed is off")
 		ex.SetFillsFeedStatus(true)
-		assert.Equal(t, json.Unmarshal(malformed, new(WebsocketPush[[]WebsocketFuturesUserTrade])), ex.processFuturesUserTrades(malformed, asset.USDTMarginedFutures), "processFuturesUserTrades should return the decode error of malformed JSON")
+		assert.Equal(t, json.Unmarshal(malformed, new([]WebsocketFuturesUserTrade)), ex.processFuturesUserTrades(malformed, asset.USDTMarginedFutures), "processFuturesUserTrades should return the decode error of malformed JSON")
 	})
 
 	// Captured from live Gate websocket data on 2026-09-03; semi-trusted until independently confirmed
@@ -1344,7 +1433,7 @@ func TestProcessFuturesUserTrades(t *testing.T) {
 				ex := new(Exchange)
 				require.NoError(t, testexch.Setup(ex), "Test instance Setup must not error")
 				ex.Websocket.Fills.Setup(true, ex.Websocket.DataHandler)
-				require.NoError(t, ex.processFuturesUserTrades([]byte(tt.payload), asset.USDTMarginedFutures),
+				require.NoError(t, ex.processFuturesUserTrades(pushResult(t, []byte(tt.payload)), asset.USDTMarginedFutures),
 					"processFuturesUserTrades must process captured live data")
 				require.Len(t, ex.Websocket.DataHandler.C, 1, "processFuturesUserTrades must relay the captured fill")
 				message := <-ex.Websocket.DataHandler.C
@@ -1369,8 +1458,8 @@ func TestProcessFuturesPositionsNotification(t *testing.T) {
 		ex := new(Exchange)
 		require.NoError(t, testexch.Setup(ex), "Setup must not error")
 		malformed := []byte(`{`)
-		assert.Equal(t, json.Unmarshal(malformed, new(websocketResponse[[]WebsocketFuturesPosition])), ex.processFuturesPositionsNotification(t.Context(), malformed, asset.USDTMarginedFutures), "processFuturesPositionsNotification should return the decode error of malformed JSON")
-		assert.ErrorIs(t, ex.processFuturesPositionsNotification(t.Context(), []byte(`{"channel":"futures.positions","event":"update","result":[{"contract":"ZZZ_USDT","size":"1"}]}`), asset.USDTMarginedFutures), currency.ErrPairNotFound, "processFuturesPositionsNotification should reject a contract Gate does not list")
+		assert.Equal(t, json.Unmarshal(malformed, new([]WebsocketFuturesPosition)), ex.processFuturesPositionsNotification(t.Context(), malformed, asset.USDTMarginedFutures), "processFuturesPositionsNotification should return the decode error of malformed JSON")
+		assert.ErrorIs(t, ex.processFuturesPositionsNotification(t.Context(), pushResult(t, []byte(`{"channel":"futures.positions","event":"update","result":[{"contract":"ZZZ_USDT","size":"1"}]}`)), asset.USDTMarginedFutures), currency.ErrPairNotFound, "processFuturesPositionsNotification should reject a contract Gate does not list")
 	})
 
 	// Captured from live Gate websocket data on 2026-09-03; semi-trusted until independently confirmed
@@ -1382,7 +1471,7 @@ func TestProcessFuturesPositionsNotification(t *testing.T) {
 			currency.Pairs{currency.NewPair(currency.NewCode("RAVE"), currency.USDT)}, false),
 			"StorePairs must register the captured contract")
 		payload := []byte(`{"time":1788387249,"time_ms":1788387249995,"channel":"futures.positions","event":"update","result":[{"time":1788387249,"time_ms":1788387249995,"size":"-37","user":"12870774","leverage_max":25,"mode":"single","update_id":4815,"cross_leverage_limit":20,"liq_price":0.4942,"maintenance_rate":0.8,"risk_limit":10000000,"last_close_pnl":0.00672032,"entry_price":0.252077758621,"leverage":1,"realised_pnl":2.0063498704,"contract":"RAVE_USDT","history_point":0,"margin":93.40867384569,"realised_point":0,"history_pnl":-55.48692517441,"pos_margin_mode":"isolated","lever":"1"}]}`)
-		require.NoError(t, ex.processFuturesPositionsNotification(t.Context(), payload, asset.USDTMarginedFutures),
+		require.NoError(t, ex.processFuturesPositionsNotification(t.Context(), pushResult(t, payload), asset.USDTMarginedFutures),
 			"processFuturesPositionsNotification must process captured live data")
 		require.Len(t, ex.Websocket.DataHandler.C, 1, "processFuturesPositionsNotification must relay the captured position")
 		message := <-ex.Websocket.DataHandler.C
@@ -1411,7 +1500,7 @@ func TestProcessFuturesPositionsNotification(t *testing.T) {
 
 	e := new(Exchange)
 	require.NoError(t, testexch.Setup(e), "Test instance Setup must not error")
-	require.NoError(t, e.processFuturesPositionsNotification(t.Context(), payload, asset.USDTMarginedFutures))
+	require.NoError(t, e.processFuturesPositionsNotification(t.Context(), pushResult(t, payload), asset.USDTMarginedFutures))
 	require.Len(t, e.Websocket.DataHandler.C, 1, "processFuturesPositionsNotification must relay the captured position")
 	message := <-e.Websocket.DataHandler.C
 	positions, ok := message.Data.([]futures.Position)
@@ -1436,7 +1525,7 @@ func TestProcessFuturesPositionsNotification(t *testing.T) {
 		`"pos_margin_mode":"isolated"`, `"pos_margin_mode":""`,
 		`"lever":"1"`, `"lever":"0"`,
 	).Replace(string(payload)))
-	require.NoError(t, e.processFuturesPositionsNotification(t.Context(), classicCrossPayload, asset.USDTMarginedFutures),
+	require.NoError(t, e.processFuturesPositionsNotification(t.Context(), pushResult(t, classicCrossPayload), asset.USDTMarginedFutures),
 		"processFuturesPositionsNotification must process classic cross margin")
 	require.Len(t, e.Websocket.DataHandler.C, 1, "processFuturesPositionsNotification must relay the classic cross margin position")
 	message = <-e.Websocket.DataHandler.C
@@ -1447,7 +1536,7 @@ func TestProcessFuturesPositionsNotification(t *testing.T) {
 		"classic cross-margin leverage should use the cross leverage limit")
 
 	closedPayload := []byte(strings.Replace(string(payload), `"size":"-55"`, `"size":"0"`, 1))
-	require.NoError(t, e.processFuturesPositionsNotification(t.Context(), closedPayload, asset.USDTMarginedFutures),
+	require.NoError(t, e.processFuturesPositionsNotification(t.Context(), pushResult(t, closedPayload), asset.USDTMarginedFutures),
 		"processFuturesPositionsNotification must process a zero-size update")
 	require.Len(t, e.Websocket.DataHandler.C, 1, "processFuturesPositionsNotification must relay the zero-size update")
 	message = <-e.Websocket.DataHandler.C
@@ -1470,7 +1559,7 @@ func TestProcessFuturesPositionsNotification(t *testing.T) {
 			ex := new(Exchange)
 			require.NoError(t, testexch.Setup(ex), "Test instance Setup must not error")
 			dualPayload := []byte(strings.Replace(string(closedPayload), `"mode":"single"`, `"mode":"`+tt.mode+`"`, 1))
-			require.NoError(t, ex.processFuturesPositionsNotification(t.Context(), dualPayload, asset.USDTMarginedFutures),
+			require.NoError(t, ex.processFuturesPositionsNotification(t.Context(), pushResult(t, dualPayload), asset.USDTMarginedFutures),
 				"processFuturesPositionsNotification must process a zero-size dual-mode update")
 			require.Len(t, ex.Websocket.DataHandler.C, 1, "processFuturesPositionsNotification must relay the zero-size dual-mode update")
 			message := <-ex.Websocket.DataHandler.C
@@ -1492,7 +1581,7 @@ func TestProcessFuturesPositionsNotification(t *testing.T) {
 		formattedPair, err := ex.FormatExchangeCurrency(deliveryPair, asset.DeliveryFutures)
 		require.NoError(t, err, "FormatExchangeCurrency must format the delivery pair")
 		deliveryPayload := []byte(strings.Replace(string(payload), "GPS_USDT", formattedPair.String(), 1))
-		require.NoError(t, ex.processFuturesPositionsNotification(t.Context(), deliveryPayload, asset.DeliveryFutures),
+		require.NoError(t, ex.processFuturesPositionsNotification(t.Context(), pushResult(t, deliveryPayload), asset.DeliveryFutures),
 			"processFuturesPositionsNotification must process a delivery position")
 		require.Len(t, ex.Websocket.DataHandler.C, 1, "processFuturesPositionsNotification must relay the delivery position")
 		message := <-ex.Websocket.DataHandler.C

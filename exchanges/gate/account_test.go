@@ -163,11 +163,9 @@ func TestAddUsersToSelfTradePreventionUserGroup(t *testing.T) {
 		assert.NoError(t, err, "writing the response should not error")
 	}))
 	ex := new(Exchange)
-	require.NoError(t, testexch.Setup(ex), "Setup must not error")
+	require.NoError(t, testexch.Setup(ex, testexch.WithCredentials(&accounts.Credentials{Key: "key", Secret: "secret"})), "Setup must not error")
 	require.NoError(t, ex.SetHTTPClient(server.Client()), "SetHTTPClient must not error")
 	require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestSpot.String(), server.URL), "SetRunningURL must not error")
-	ex.API.AuthenticatedSupport = true
-	ex.SetCredentials(&accounts.Credentials{Key: "key", Secret: "secret"})
 
 	result, err := ex.AddUsersToSelfTradePreventionUserGroup(t.Context(), 1, []uint64{12312312, 2132234232})
 	require.NoError(t, err, "AddUsersToSelfTradePreventionUserGroup must not error")

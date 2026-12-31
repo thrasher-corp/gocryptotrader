@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -20,14 +19,13 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common"
-	"github.com/thrasher-corp/gocryptotrader/config"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
-	testutils "github.com/thrasher-corp/gocryptotrader/internal/testing/utils"
+	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
@@ -57,40 +55,10 @@ const (
 
 var e *Exchange
 
-// testExchangeConfig is Crypto.com's configuration from testdata/configtest.json, loaded once
-var testExchangeConfig = sync.OnceValues(func() ([]byte, error) {
-	root, err := testutils.RootPathFromCWD()
-	if err != nil {
-		return nil, err
-	}
-	cfg := &config.Config{}
-	if err := cfg.LoadConfig(filepath.Join(root, "testdata", "configtest.json"), true); err != nil {
-		return nil, err
-	}
-	exchCfg, err := cfg.GetExchangeConfig("Cryptodotcom")
-	if err != nil {
-		return nil, err
-	}
-	return json.Marshal(exchCfg)
-})
-
-// setupTestExchange sets an exchange up as testexch.Setup does, from its own copy of Crypto.com's test configuration;
-// its websocket connections send at once, as only the live venue pro-rates a connection's first second
+// setupTestExchange sets an exchange up with testexch.Setup; its websocket connections send at once, as only the live
+// venue pro-rates a connection's first second
 func setupTestExchange(ex *Exchange) error {
-	raw, err := testExchangeConfig()
-	if err != nil {
-		return err
-	}
-	var exchCfg config.Exchange
-	if err := json.Unmarshal(raw, &exchCfg); err != nil {
-		return err
-	}
-	ex.SetDefaults()
-	ex.Websocket = sharedtestvalues.NewTestWebsocket()
-	// Assigned before Setup so SetupDefaults does not register the exchange in the global accounts store, which never
-	// releases it
-	ex.Accounts = accounts.MustNewAccounts(ex)
-	if err := ex.Setup(&exchCfg); err != nil {
+	if err := testexch.Setup(ex); err != nil {
 		return err
 	}
 	if mockTests {

@@ -129,10 +129,8 @@ func TestCreateCrossMarginBorrowLoan(t *testing.T) {
 	t.Run("null reply returns an error", func(t *testing.T) {
 		t.Parallel()
 		ex := new(Exchange)
-		require.NoError(t, testexch.Setup(ex), "Setup must not error")
+		require.NoError(t, testexch.Setup(ex, testexch.WithCredentials(&accounts.Credentials{Key: "mock-api-key", Secret: "mock-api-secret"})), "Setup must not error")
 		ex.Name = t.Name()
-		ex.API.AuthenticatedSupport = true
-		ex.SetCredentials(&accounts.Credentials{Key: "mock-api-key", Secret: "mock-api-secret"})
 		server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			assert.Equal(t, "/api/v4/margin/cross/loans", r.URL.Path, "request path should be the cross margin loans")
 			_, err := w.Write([]byte(`null`))

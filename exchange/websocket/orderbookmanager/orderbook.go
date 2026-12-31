@@ -41,17 +41,23 @@ func (o *Orderbook) Setup(exchangeName string, dataHandler *stream.Relay, verbos
 	return nil
 }
 
+// depth returns the depth stored for a pair and asset
+func (o *Orderbook) depth(p currency.Pair, a asset.Item) (*orderbook.Depth, bool) {
+	o.m.RLock()
+	defer o.m.RUnlock()
+	depth, ok := o.ob[key.PairAsset{Base: p.Base.Item, Quote: p.Quote.Item, Asset: a}]
+	return depth, ok
+}
+
 // LoadSnapshot loads initial snapshot of orderbook data from websocket
 func (o *Orderbook) LoadSnapshot(ctx context.Context, book *orderbook.Book) error {
 	if err := book.Validate(); err != nil {
 		return err
 	}
 
-	bookKey := key.PairAsset{Base: book.Pair.Base.Item, Quote: book.Pair.Quote.Item, Asset: book.Asset}
-	o.m.RLock()
-	depth, ok := o.ob[bookKey]
-	o.m.RUnlock()
+	depth, ok := o.depth(book.Pair, book.Asset)
 	if !ok {
+		bookKey := key.PairAsset{Base: book.Pair.Base.Item, Quote: book.Pair.Quote.Item, Asset: book.Asset}
 		o.m.Lock()
 		depth, ok = o.ob[bookKey]
 		if !ok {
@@ -79,9 +85,7 @@ func (o *Orderbook) LoadSnapshot(ctx context.Context, book *orderbook.Book) erro
 
 // Update updates a stored pointer to an orderbook.Depth struct containing bid and ask levels.
 func (o *Orderbook) Update(ctx context.Context, u *orderbook.Update) error {
-	o.m.RLock()
-	depth, ok := o.ob[key.PairAsset{Base: u.Pair.Base.Item, Quote: u.Pair.Quote.Item, Asset: u.Asset}]
-	o.m.RUnlock()
+	depth, ok := o.depth(u.Pair, u.Asset)
 	if !ok {
 		return fmt.Errorf("%w for Exchange %s CurrencyPair: %s AssetType: %s", orderbook.ErrDepthNotFound, o.exchangeName, u.Pair, u.Asset)
 	}
@@ -107,9 +111,7 @@ func (o *Orderbook) GetOrderbook(p currency.Pair, a asset.Item) (*orderbook.Book
 	if !a.IsValid() {
 		return nil, asset.ErrInvalidAsset
 	}
-	o.m.RLock()
-	depth, ok := o.ob[key.PairAsset{Base: p.Base.Item, Quote: p.Quote.Item, Asset: a}]
-	o.m.RUnlock()
+	depth, ok := o.depth(p, a)
 	if !ok {
 		return nil, fmt.Errorf("%s %w: %s.%s", o.exchangeName, orderbook.ErrDepthNotFound, a, p)
 	}
@@ -124,9 +126,7 @@ func (o *Orderbook) LastUpdateID(p currency.Pair, a asset.Item) (int64, error) {
 	if !a.IsValid() {
 		return 0, asset.ErrInvalidAsset
 	}
-	o.m.RLock()
-	depth, ok := o.ob[key.PairAsset{Base: p.Base.Item, Quote: p.Quote.Item, Asset: a}]
-	o.m.RUnlock()
+	depth, ok := o.depth(p, a)
 	if !ok {
 		return 0, fmt.Errorf("%s %w: %s.%s", o.exchangeName, orderbook.ErrDepthNotFound, a, p)
 	}
@@ -136,9 +136,7 @@ func (o *Orderbook) LastUpdateID(p currency.Pair, a asset.Item) (int64, error) {
 // InvalidateOrderbook invalidates the orderbook so no trading can occur on potential corrupted data
 // TODO: Add in reason for invalidation for debugging purposes.
 func (o *Orderbook) InvalidateOrderbook(p currency.Pair, a asset.Item) error {
-	o.m.RLock()
-	depth, ok := o.ob[key.PairAsset{Base: p.Base.Item, Quote: p.Quote.Item, Asset: a}]
-	o.m.RUnlock()
+	depth, ok := o.depth(p, a)
 	if !ok {
 		return fmt.Errorf("cannot invalidate orderbook %s %s %s %w", o.exchangeName, p, a, orderbook.ErrDepthNotFound)
 	}

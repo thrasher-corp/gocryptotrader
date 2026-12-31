@@ -33,6 +33,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/binance"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/bybit"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/hitbtc"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/orderbook"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/protocol"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
@@ -120,7 +121,13 @@ func (m failingMarshaler) MarshalJSON() ([]byte, error) {
 	return nil, m.err
 }
 
-// TestSetup exercises Setup
+// testBook returns an order book named after the test, so that it is alone in the global store
+func testBook(t *testing.T) *orderbook.Book {
+	t.Helper()
+	return &orderbook.Book{Exchange: t.Name(), Pair: currency.NewBTCUSDT(), Asset: asset.Spot, Bids: orderbook.Levels{{Price: 1, Amount: 1}}, Asks: orderbook.Levels{{Price: 2, Amount: 1}}, LastUpdated: time.Now()}
+}
+
+// TestSetup is not parallel, as two of its cases replace testConfig
 func TestSetup(t *testing.T) {
 	t.Run("success", func(t *testing.T) {
 		b := new(binance.Exchange)
@@ -132,10 +139,34 @@ func TestSetup(t *testing.T) {
 		assert.ErrorIs(t, Setup(new(sharedtestvalues.CustomEx)), config.ErrExchangeNotFound, "Setup should error correctly on a missing exchange")
 	})
 
-	t.Run("verbose", func(t *testing.T) {
+	t.Run("WithConfig", func(t *testing.T) {
 		b := new(binance.Exchange)
-		require.NoError(t, Setup(b, true), "Setup must not error when verbose is overridden")
-		assert.True(t, b.IsVerbose(), "Setup should honour the verbose override")
+		require.NoError(t, Setup(b, WithConfig(func(c *config.Exchange) { c.Verbose = true }), WithConfig(func(c *config.Exchange) { c.UseSandbox = c.Verbose })), "Setup must not error")
+		assert.True(t, b.Config.Verbose && b.Config.UseSandbox, "Setup should apply each function in turn to the exchange's config")
+	})
+
+	t.Run("WithCapacity", func(t *testing.T) {
+		b := new(binance.Exchange)
+		require.NoError(t, Setup(b, WithCapacity(7)), "Setup must not error")
+		assert.Equal(t, 7, cap(b.Websocket.DataHandler.C), "Setup should give the DataHandler the capacity asked for")
+		require.NoError(t, b.Websocket.Orderbook.LoadSnapshot(t.Context(), testBook(t)), "LoadSnapshot must not error")
+		assert.Len(t, b.Websocket.DataHandler.C, 1, "Setup should have the orderbook share that DataHandler")
+	})
+
+	t.Run("WithCredentials", func(t *testing.T) {
+		b := new(binance.Exchange)
+		creds := accounts.Credentials{Key: "key", Secret: "secret", ClientID: "client", SubAccount: "sub", PEMKey: "pem", OneTimePassword: "otp"}
+		require.NoError(t, Setup(b, WithCredentials(&creds)), "Setup must not error")
+		assert.Equal(t, creds, *b.GetDefaultCredentials(), "Setup should set every credential given")
+		assert.True(t, b.API.AuthenticatedSupport, "Setup should enable authenticated REST support")
+		assert.True(t, b.API.AuthenticatedWebsocketSupport, "Setup should enable authenticated websocket support")
+		assert.True(t, b.Websocket.CanUseAuthenticatedEndpoints(), "Setup should let the websocket use authenticated endpoints")
+	})
+
+	t.Run("empty credentials", func(t *testing.T) {
+		b := new(binance.Exchange)
+		require.NoError(t, Setup(b, WithCredentials(new(accounts.Credentials))), "Setup must not error")
+		assert.False(t, b.API.AuthenticatedSupport || b.API.AuthenticatedWebsocketSupport, "Setup should leave authenticated support off without credentials")
 	})
 
 	t.Run("accounts assigned before exchange setup", func(t *testing.T) {
@@ -1024,6 +1055,8 @@ func TestSetupWebsocket(t *testing.T) {
 
 		assert.Empty(t, e.Base.Features.Subscriptions, "Features.Subscriptions should be cleared by SetupWebsocket")
 		assert.True(t, e.Base.Websocket.IsConnected(), "Websocket manager should be connected after SetupWebsocket")
+		require.NoError(t, e.Base.Websocket.Orderbook.LoadSnapshot(t.Context(), testBook(t)), "LoadSnapshot must not error")
+		assert.Len(t, e.Base.Websocket.DataHandler.C, 1, "SetupWebsocket should leave the orderbook on the DataHandler the test reads")
 
 		conn, err := e.Base.Websocket.GetConnection(multiConnectionFilter)
 		require.NoError(t, err, "GetConnection must not error after SetupWebsocket on a multi-connection manager")

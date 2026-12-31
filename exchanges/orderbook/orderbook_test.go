@@ -822,17 +822,23 @@ func TestCheckAlignment(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
+				nan := math.Float64frombits(tc.bits)
 				for _, exch := range []string{"Bitfinex", "Binance"} {
 					for opts := range 1 << 6 {
 						fundingRate, priceDuplication, idAligned, checksumString, ascending, withIDs := opts&1 != 0, opts&2 != 0, opts&4 != 0, opts&8 != 0, opts&16 != 0, opts&32 != 0
 						for _, levels := range []int{1, 2, 30} {
+							side := newSide(levels, ascending, withIDs)
 							for _, nanCount := range []int{1, 2} {
+								prices := make([]float64, nanCount)
 								for first := range levels - nanCount + 1 {
-									side := newSide(levels, ascending, withIDs)
-									for i := first; i < first+nanCount; i++ {
-										side[i].Price = math.Float64frombits(tc.bits)
+									for i := range prices {
+										prices[i] = side[first+i].Price
+										side[first+i].Price = nan
 									}
 									err := checkAlignment(side, fundingRate, priceDuplication, idAligned, checksumString, ascending, exch)
+									for i, price := range prices {
+										side[first+i].Price = price
+									}
 									assert.ErrorIsf(t, err, errPriceNaN, "checkAlignment should refuse %d NaN prices from index %d of %d on %s with options %06b", nanCount, first, levels, exch, opts)
 								}
 							}
@@ -859,6 +865,74 @@ func TestLevelsArrayPriceAmountUnmarshalJSON(t *testing.T) {
 
 	err = asks.UnmarshalJSON([]byte(`invalid`))
 	assert.Error(t, err)
+
+	for _, tc := range []struct {
+		name, data string
+		exp        LevelsArrayPriceAmount
+	}{
+		{"spaces", ` [ ["1", "2"], [3, 4] ] `, LevelsArrayPriceAmount{{Price: 1, Amount: 2}, {Price: 3, Amount: 4}}},
+		{"a level without an amount", `[["1"],[3,4]]`, LevelsArrayPriceAmount{{Price: 1}, {Price: 3, Amount: 4}}},
+		{"a level with a value after its amount", `[["1","2","9"],[3,4]]`, LevelsArrayPriceAmount{{Price: 1, Amount: 2}, {Price: 3, Amount: 4}}},
+		{"an empty level", `[[],[3,4]]`, LevelsArrayPriceAmount{{}, {Price: 3, Amount: 4}}},
+		{"null and empty values", `[[null,""],[3,4]]`, LevelsArrayPriceAmount{{}, {Price: 3, Amount: 4}}},
+		{"no levels", `[]`, LevelsArrayPriceAmount{}},
+		{"null", `null`, LevelsArrayPriceAmount{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			levels := LevelsArrayPriceAmount{{Price: 91, Amount: 9}}
+			require.NoError(t, levels.UnmarshalJSON([]byte(tc.data)), "UnmarshalJSON must not error")
+			assert.Equal(t, tc.exp, levels, "UnmarshalJSON should decode every level")
+		})
+	}
+	for _, data := range []string{`[[1,"x"]]`, `[[1,[2]]]`, `[[1,true]]`, `[{"p":1}]`} {
+		// Serial, so that each decodes into what the refusal before it leaves
+		t.Run("refuses "+data, func(t *testing.T) {
+			assert.Error(t, asks.UnmarshalJSON([]byte(data)), "UnmarshalJSON should refuse the level")
+		})
+	}
+}
+
+func TestLevelsFormatDecode(t *testing.T) {
+	t.Parallel()
+	objects := LevelsFormat{Open: `[{"p":`, Value: `,"s":`, Level: `},{"p":`, End: `}]`}
+	for _, tc := range []struct {
+		name    string
+		format  LevelsFormat
+		data    string
+		columns int
+		exp     Levels // nil for levels left to json.Unmarshal
+	}{
+		{"arrays", levelArrays, `[["1.5","2"],[3,4]]`, 2, Levels{{Price: 1.5, Amount: 2}, {Price: 3, Amount: 4}}},
+		{"arrays with an order count", levelArrays, `[["1.5","2","7"],[3,4,8]]`, 3, Levels{{Price: 1.5, Amount: 2, OrderCount: 7}, {Price: 3, Amount: 4, OrderCount: 8}}},
+		{"arrays with a value past the columns", levelArrays, `[["1.5","2","7"]]`, 2, Levels{{Price: 1.5, Amount: 2}}},
+		{"arrays with two values past the columns", levelArrays, `[["1.5","2","0","13"]]`, 2, Levels{{Price: 1.5, Amount: 2}}},
+		{"arrays with more columns than a level holds", levelArrays, `[["1.5","2","7","9"]]`, 4, Levels{{Price: 1.5, Amount: 2, OrderCount: 7}}},
+		{"arrays missing a value", levelArrays, `[["1.5"],[3,4]]`, 2, Levels{{Price: 1.5}, {Price: 3, Amount: 4}}},
+		{"arrays missing a value after a whole level", levelArrays, `[[3,4],["1.5"]]`, 2, Levels{{Price: 3, Amount: 4}, {Price: 1.5}}},
+		{"objects", objects, `[{"p":"1.5","s":2},{"p":"3","s":4}]`, 2, Levels{{Price: 1.5, Amount: 2}, {Price: 3, Amount: 4}}},
+		{"no levels", objects, `[]`, 2, Levels{}},
+		{"spaces between levels", levelArrays, `[[1,2], [3,4]]`, 2, nil},
+		{"spaces between values", levelArrays, `[[1, 2]]`, 2, nil},
+		{"an empty level", levelArrays, `[[]]`, 2, nil},
+		{"an empty value", levelArrays, `[[1,]]`, 2, nil},
+		{"a nested array", levelArrays, `[[1,[2]]]`, 2, nil},
+		{"a value that is not a number", levelArrays, `[[1,"x"]]`, 2, nil},
+		{"no end", levelArrays, `[[1,2]`, 2, nil},
+		{"a number", levelArrays, `1`, 2, nil},
+		{"null before a line break", levelArrays, "[[1,null\n],[3,4]]", 2, nil},
+		{"null", levelArrays, `null`, 2, nil},
+		{"objects with their keys the other way around", objects, `[{"s":2,"p":"1.5"}]`, 2, nil},
+		{"objects with another key", objects, `[{"p":"1.5","s":2,"n":1}]`, 2, nil},
+		{"objects with a key twice", objects, `[{"p":"1.5","s":2,"s":0}]`, 2, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			levels, ok := tc.format.Decode([]byte(tc.data), tc.columns)
+			assert.Equal(t, tc.exp != nil, ok, "Decode should report whether it knows how the levels are written")
+			assert.Equal(t, tc.exp, levels, "Decode should return every level")
+		})
+	}
 }
 
 func TestLevelsArrayPriceAmountOrderCountUnmarshalJSON(t *testing.T) {
@@ -894,6 +968,7 @@ func TestLevelsArrayPriceAmountOrderCountUnmarshalJSON(t *testing.T) {
 		{"an order count over 32 bits", `[["1","2","4294967297"]]`, LevelsArrayPriceAmountOrderCount{{Price: 1, Amount: 2, OrderCount: 4294967297}}},
 		{"a level without an order count", `[["1","2"]]`, LevelsArrayPriceAmountOrderCount{{Price: 1, Amount: 2}}},
 		{"a level with a value after its order count", `[["1","2","3","4"]]`, LevelsArrayPriceAmountOrderCount{{Price: 1, Amount: 2, OrderCount: 3}}},
+		{"spaces", ` [ ["1", "2", "3"], [4, 5, 6] ] `, LevelsArrayPriceAmountOrderCount{{Price: 1, Amount: 2, OrderCount: 3}, {Price: 4, Amount: 5, OrderCount: 6}}},
 		{"no levels", `[]`, LevelsArrayPriceAmountOrderCount{}},
 		{"null", `null`, LevelsArrayPriceAmountOrderCount{}},
 	} {

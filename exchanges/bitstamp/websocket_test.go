@@ -104,19 +104,11 @@ func newWebsocketTestInstance(t *testing.T) *Exchange {
 // enabled, so the feeds are configured by Setup as they are for a running bot
 func newFeedTestInstance(t *testing.T) *Exchange {
 	t.Helper()
-	root, err := testutils.RootPathFromCWD()
-	require.NoError(t, err, "RootPathFromCWD must not error")
-	cfg := &config.Config{}
-	require.NoError(t, cfg.LoadConfig(filepath.Join(root, "testdata", "configtest.json"), true), "LoadConfig must not error")
-	exchCfg, err := cfg.GetExchangeConfig("Bitstamp")
-	require.NoError(t, err, "GetExchangeConfig must not error")
-	exchCfg.Features.Enabled.TradeFeed = true
-	exchCfg.Features.Enabled.FillsFeed = true
 	ex := new(Exchange)
-	ex.SetDefaults()
-	ex.Websocket = sharedtestvalues.NewTestWebsocket()
-	require.NoError(t, ex.Setup(exchCfg), "Setup must not error")
-	ex.Accounts = accounts.MustNewAccounts(ex)
+	require.NoError(t, testexch.SetupWithConfig(ex, func(c *config.Exchange) {
+		c.Features.Enabled.TradeFeed = true
+		c.Features.Enabled.FillsFeed = true
+	}), "SetupWithConfig must not error")
 	ex.Name = t.Name()
 	return ex
 }

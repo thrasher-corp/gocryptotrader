@@ -51,6 +51,9 @@ const (
 	falseValue      = "False"
 )
 
+// maxPagedOffset is the offset paging stops at, a variable so that tests can reach it with fewer records
+var maxPagedOffset uint64 = maxResultOffset
+
 // Exchange implements exchange.IBotExchange and contains additional specific api methods for interacting with Bitstamp
 type Exchange struct {
 	exchange.Base

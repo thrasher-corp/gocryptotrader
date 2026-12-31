@@ -112,11 +112,29 @@ func (d *Depth) ProcessUpdate(u *Update) error {
 		}
 	}
 
+	bothSides := len(d.bidLevels.Levels) != 0 && len(d.askLevels.Levels) != 0
+	if d.validated && bothSides && u.Action == UnknownAction && d.validAlone(u.Bids) && d.validAlone(u.Asks) {
+		return nil
+	}
 	if err := validate(d.snapshot()); err != nil {
 		return d.invalidate(err)
 	}
-
+	d.validated = bothSides && d.validAlone(d.bidLevels.Levels) && d.validAlone(d.askLevels.Levels)
 	return nil
+}
+
+// validAlone reports whether each level, apart from those an update deletes, has no ID and passes the checks validation
+// makes of a level without its neighbours. Updating a sorted book by price keeps it sorted, which leaves only these checks
+func (d *Depth) validAlone(levels Levels) bool {
+	for i := range levels {
+		if levels[i].Amount <= 0 {
+			continue
+		}
+		if levels[i].ID != 0 || checkAlignment(levels[i:i+1], d.isFundingRate, false, false, d.checksumStringRequired, false, d.exchange) != nil {
+			return false
+		}
+	}
+	return true
 }
 
 func (d *Depth) snapshot() *Book {

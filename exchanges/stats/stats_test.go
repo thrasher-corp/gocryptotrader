@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 )
@@ -13,8 +14,10 @@ const (
 	testExchange = "Okx"
 )
 
+// TestAdd is not parallel, as its cases share the package's items
 func TestAdd(t *testing.T) {
 	items = items[:0]
+	clear(itemIndex)
 	p, err := currency.NewPairFromStrings("BTC", "USD")
 	if err != nil {
 		t.Fatal(err)
@@ -46,6 +49,7 @@ func TestAdd(t *testing.T) {
 	if items[1].Pair.String() != "XBTUSD" {
 		t.Fatal("stats Add did not add exchange info.")
 	}
+	assert.Equal(t, 1201.0, items[0].Price, "Add should update the BTC item with an XBT pair's price")
 
 	p, err = currency.NewPairFromStrings("ETH", "USDT")
 	if err != nil {
@@ -60,6 +64,23 @@ func TestAdd(t *testing.T) {
 	if items[2].Pair.String() != "ETHUSD" {
 		t.Fatal("stats Add did not add exchange info.")
 	}
+
+	t.Run("a pair either way around is one item", func(t *testing.T) {
+		held := len(items)
+		require.NoError(t, Add(testExchange, currency.NewPair(currency.USD, currency.BTC), asset.Spot, 1202, 44), "Add must not error")
+		require.Len(t, items, held, "Add must update the item held")
+		assert.Equal(t, Item{Exchange: testExchange, Pair: currency.NewBTCUSD(), AssetType: asset.Spot, Price: 1202, Volume: 44}, items[0], "Add should update the item's price and volume alone")
+	})
+
+	t.Run("another asset or exchange is another item", func(t *testing.T) {
+		held, first := len(items), items[0]
+		for range 2 {
+			require.NoError(t, Add(testExchange, currency.NewBTCUSD(), asset.Margin, 1, 1), "Add must not error")
+			require.NoError(t, Add("another", currency.NewBTCUSD(), asset.Margin, 1, 1), "Add must not error")
+		}
+		require.Len(t, items, held+2, "Add must add one item for each")
+		assert.Equal(t, first, items[0], "Add should leave the first item as it was")
+	})
 }
 
 func TestAppend(t *testing.T) {

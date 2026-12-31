@@ -1,6 +1,7 @@
 package orderbook
 
 import (
+	"math"
 	"testing"
 	"time"
 
@@ -36,6 +37,105 @@ func newAsks(idOffset, length int) Levels {
 
 func TestProcessUpdate(t *testing.T) {
 	t.Parallel()
+	t.Run("a book that has passed validation", func(t *testing.T) {
+		t.Parallel()
+		// validated returns a depth holding levels without IDs that an update by price has left valid
+		validated := func(t *testing.T, options *Book) *Depth {
+			t.Helper()
+			options.ValidateOrderbook = true
+			d := NewDepth(id)
+			d.AssignOptions(options)
+			require.NoError(t, d.LoadSnapshot(&Book{
+				Bids:        Levels{{Price: 2, Amount: 1, Period: 1, StrPrice: "2", StrAmount: "1"}, {Price: 1, Amount: 1, Period: 1, StrPrice: "1", StrAmount: "1"}},
+				Asks:        Levels{{Price: 3, Amount: 1, Period: 1, StrPrice: "3", StrAmount: "1"}, {Price: 4, Amount: 1, Period: 1, StrPrice: "4", StrAmount: "1"}},
+				LastUpdated: time.Now(),
+			}), "LoadSnapshot must not error")
+			require.NoError(t, d.ProcessUpdate(&Update{UpdateTime: time.Now(), Bids: Levels{{Price: 2, Amount: 5, Period: 1, StrPrice: "2", StrAmount: "5"}}}), "ProcessUpdate must not error")
+			require.True(t, d.validated, "ProcessUpdate must record that the levels are valid")
+			return d
+		}
+		for side, update := range map[string]*Update{
+			"bids": {UpdateTime: time.Now(), AllowEmpty: true, Bids: Levels{{Price: 2}, {Price: 1}}},
+			"asks": {UpdateTime: time.Now(), AllowEmpty: true, Asks: Levels{{Price: 3}, {Price: 4}}},
+		} {
+			t.Run("is checked whole again without "+side, func(t *testing.T) {
+				t.Parallel()
+				d := validated(t, new(Book))
+				require.NoError(t, d.ProcessUpdate(update), "ProcessUpdate must not error")
+				assert.False(t, d.validated, "ProcessUpdate should not check levels alone, which only a book with both sides uses")
+			})
+		}
+		for _, tc := range []struct {
+			name    string
+			options Book
+			level   Level
+			err     error
+		}{
+			{"takes a valid level", Book{}, Level{Price: 1.5, Amount: 1}, nil},
+			{"deletes a level", Book{}, Level{Price: 1}, nil},
+			{"refuses a zero price", Book{}, Level{Amount: 1}, ErrPriceZero},
+			{"refuses a price that is not a number", Book{}, Level{Price: math.NaN(), Amount: 1}, errPriceNaN},
+			{"refuses a funding rate without a period", Book{IsFundingRate: true}, Level{Price: 1.5, Amount: 1}, errPeriodUnset},
+			{"refuses a level without its checksum text", Book{ChecksumStringRequired: true}, Level{Price: 1.5, Amount: 1}, errChecksumStringNotSet},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				for _, side := range []func(*Update, Levels){func(u *Update, l Levels) { u.Bids = l }, func(u *Update, l Levels) { u.Asks = l }} {
+					d := validated(t, &tc.options)
+					u := &Update{UpdateTime: time.Now()}
+					side(u, Levels{tc.level})
+					assert.ErrorIs(t, d.ProcessUpdate(u), tc.err, "ProcessUpdate should validate the level it is given")
+				}
+			})
+		}
+
+		t.Run("still has its checksum compared", func(t *testing.T) {
+			t.Parallel()
+			d := validated(t, new(Book))
+			assert.ErrorIs(t, d.ProcessUpdate(&Update{UpdateTime: time.Now(), Bids: Levels{{Price: 1, Amount: 2}}, ExpectedChecksum: 1, GenerateChecksum: func(*Book) uint32 { return 2 }}), errChecksumMismatch, "ProcessUpdate should compare the checksum of a book it need not check whole")
+		})
+
+		t.Run("is validated again once its options change", func(t *testing.T) {
+			t.Parallel()
+			d := validated(t, &Book{})
+			d.AssignOptions(&Book{ValidateOrderbook: true, IDAlignment: true})
+			d.bidLevels.Levels[0].ID = 1
+			assert.ErrorIs(t, d.ProcessUpdate(&Update{UpdateTime: time.Now(), Bids: Levels{{Price: 1, Amount: 2}}}), errIDOutOfOrder, "ProcessUpdate should validate the levels under the new options")
+		})
+
+		t.Run("is validated again once a snapshot replaces it", func(t *testing.T) {
+			t.Parallel()
+			d := validated(t, &Book{})
+			require.NoError(t, d.LoadSnapshot(&Book{Bids: Levels{{Price: 1, Amount: 1}, {Price: 2, Amount: 1}}, Asks: Levels{{Price: 3, Amount: 1}}, LastUpdated: time.Now()}), "LoadSnapshot must not error")
+			assert.ErrorIs(t, d.ProcessUpdate(&Update{UpdateTime: time.Now(), Asks: Levels{{Price: 3, Amount: 2}}}), errPriceOutOfOrder, "ProcessUpdate should validate the snapshot's levels")
+		})
+	})
+
+	for side, tc := range map[string]struct {
+		book            *Book
+		change, removal *Update
+	}{
+		"bids": {
+			book:    &Book{Bids: Levels{{Price: 3, Amount: 1, ID: 5}, {Price: 2, Amount: 1, ID: 7}, {Price: 1, Amount: 1, ID: 5}}, Asks: Levels{{Price: 4, Amount: 1}}, LastUpdated: time.Now()},
+			change:  &Update{UpdateTime: time.Now(), Bids: Levels{{Price: 3, Amount: 2}}},
+			removal: &Update{UpdateTime: time.Now(), Bids: Levels{{Price: 2}}},
+		},
+		"asks": {
+			book:    &Book{Bids: Levels{{Price: 1, Amount: 1}}, Asks: Levels{{Price: 2, Amount: 1, ID: 5}, {Price: 3, Amount: 1, ID: 7}, {Price: 4, Amount: 1, ID: 5}}, LastUpdated: time.Now()},
+			change:  &Update{UpdateTime: time.Now(), Asks: Levels{{Price: 2, Amount: 2}}},
+			removal: &Update{UpdateTime: time.Now(), Asks: Levels{{Price: 3}}},
+		},
+	} {
+		t.Run("deleting a level can leave two "+side+" beside each other that share an ID", func(t *testing.T) {
+			t.Parallel()
+			d := NewDepth(id)
+			d.AssignOptions(&Book{ValidateOrderbook: true})
+			require.NoError(t, d.LoadSnapshot(tc.book), "LoadSnapshot must not error")
+			require.NoError(t, d.ProcessUpdate(tc.change), "ProcessUpdate must accept levels whose neighbours have other IDs")
+			assert.ErrorIs(t, d.ProcessUpdate(tc.removal), errIDDuplication, "ProcessUpdate should compare the IDs of levels a deletion brings together")
+		})
+	}
+
 	d := NewDepth(id)
 	require.NoError(t, d.LoadSnapshot(newSnapshot(69)))
 	assert.ErrorIs(t, d.ProcessUpdate(&Update{}), ErrEmptyUpdate)
@@ -84,6 +184,36 @@ func TestProcessUpdate(t *testing.T) {
 	d.validateOrderbook = false // Disable verification
 	err = d.ProcessUpdate(&Update{UpdateTime: time.Now(), Asks: Levels{{Price: 1337.5, Amount: 69420, ID: 69420}}, ExpectedChecksum: 1337, GenerateChecksum: func(*Book) uint32 { return 1337 }})
 	require.NoError(t, err, "must not error when ValidateOrderbook is false")
+}
+
+func TestValidAlone(t *testing.T) {
+	t.Parallel()
+	valid := Level{Price: 1, Amount: 1}
+	for _, tc := range []struct {
+		name    string
+		options options
+		levels  Levels
+		exp     bool
+	}{
+		{"no levels", options{}, nil, true},
+		{"valid levels", options{}, Levels{valid, valid}, true},
+		{"deletions, whatever else they hold", options{}, Levels{{ID: 1}, {Amount: -1, ID: 1}}, true},
+		{"an ID", options{}, Levels{valid, {Price: 1, Amount: 1, ID: 1}}, false},
+		{"a negative ID", options{}, Levels{valid, {Price: 1, Amount: 1, ID: -1}}, false},
+		{"an ID before a valid level", options{}, Levels{{Price: 1, Amount: 1, ID: 1}, valid}, false},
+		{"a zero price", options{}, Levels{valid, {Amount: 1}}, false},
+		{"a zero price before a valid level", options{}, Levels{{Amount: 1}, valid}, false},
+		{"a zero price after a deletion", options{}, Levels{{Price: 1}, {Amount: 1}}, false},
+		{"an ID before a deletion", options{}, Levels{{Price: 1, Amount: 1, ID: 1}, {Price: 1}}, false},
+		{"a funding rate without a period", options{isFundingRate: true}, Levels{valid}, false},
+		{"a level without its checksum text", options{checksumStringRequired: true}, Levels{valid}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			d := &Depth{options: tc.options}
+			assert.Equal(t, tc.exp, d.validAlone(tc.levels), "validAlone should report whether every level is valid without its neighbours")
+		})
+	}
 }
 
 func TestUpdate(t *testing.T) {

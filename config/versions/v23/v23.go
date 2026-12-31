@@ -39,46 +39,39 @@ func (*Version) DowngradeConfig(_ context.Context, config []byte) ([]byte, error
 }
 
 func renameExchange(config []byte, from, to string) ([]byte, error) {
-	exchanges, err := getArray(config, "exchanges")
+	renameBankAccounts := func(holder []byte) ([]byte, error) {
+		return editArray(holder, func(account []byte) ([]byte, error) {
+			return renameListed(account, "supportedExchanges", from, to)
+		}, "bankAccounts")
+	}
+	var renamed, held bool
+	updated, err := editArray(config, func(exchange []byte) ([]byte, error) {
+		var details struct {
+			Name string `json:"name"`
+		}
+		if err := json.Unmarshal(exchange, &details); err != nil {
+			return exchange, err
+		}
+		exchange, err := renameBankAccounts(exchange)
+		switch {
+		case strings.EqualFold(details.Name, to):
+			held = true
+		case err == nil && strings.EqualFold(details.Name, from):
+			renamed = true
+			return setString(exchange, to, "name")
+		}
+		return exchange, err
+	}, "exchanges")
 	if err != nil {
 		return config, err
 	}
-	var renames []int
-	var held bool
-	for i := range exchanges {
-		var exchange struct {
-			Name string `json:"name"`
-		}
-		if err := json.Unmarshal(exchanges[i], &exchange); err != nil {
-			return config, err
-		}
-		switch {
-		case strings.EqualFold(exchange.Name, to):
-			held = true
-		case strings.EqualFold(exchange.Name, from):
-			renames = append(renames, i)
-		}
-	}
-	if held && len(renames) != 0 {
+	if renamed && held {
 		return config, fmt.Errorf("%w: remove either %s or %s", errExchangeNameConflict, from, to)
 	}
-	for _, i := range renames {
-		if config, err = setString(config, to, "exchanges", index(i), "name"); err != nil {
-			return config, err
-		}
-	}
-	renameBankAccount := func(account []byte) ([]byte, error) {
-		return renameListed(account, "supportedExchanges", from, to)
-	}
-	for i := range exchanges {
-		if config, err = editArray(config, renameBankAccount, "exchanges", index(i), "bankAccounts"); err != nil {
-			return config, err
-		}
-	}
-	if config, err = editArray(config, renameBankAccount, "bankAccounts"); err != nil {
+	if updated, err = renameBankAccounts(updated); err != nil {
 		return config, err
 	}
-	return renamePortfolioAddresses(config, from, to)
+	return renamePortfolioAddresses(updated, from, to)
 }
 
 // renamePortfolioAddresses renames the portfolio's balances for the exchange, which the portfolio matches by the

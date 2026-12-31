@@ -1,6 +1,7 @@
 package currency
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"math/rand/v2"
@@ -96,19 +97,22 @@ func (p Pairs) Format(pairFmt PairFormat) Pairs {
 
 // UnmarshalJSON conforms type to the unmarshaler interface
 func (p *Pairs) UnmarshalJSON(d []byte) error {
-	var pairs string
-	err := json.Unmarshal(d, &pairs)
-	if err != nil {
+	text, err := unquote(d)
+	// An asset without pairs is saved as an empty string, which splitting would turn into one invalid pair
+	if err != nil || len(text) == 0 {
 		return err
 	}
 
-	// If no pairs enabled in config just continue
-	if pairs == "" {
-		return nil
+	pairs := make(Pairs, 0, bytes.Count(text, []byte(","))+1)
+	for pairText := range bytes.SplitSeq(text, []byte(",")) {
+		pair, err := newPairFromText(pairText)
+		if err != nil {
+			return err
+		}
+		pairs = append(pairs, pair)
 	}
-
-	*p, err = NewPairsFromString(pairs, ",")
-	return err
+	*p = pairs
+	return nil
 }
 
 // MarshalJSON conforms type to the marshaler interface

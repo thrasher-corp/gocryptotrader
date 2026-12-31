@@ -1,11 +1,15 @@
 package websocket
 
 import (
+	"bytes"
 	"context"
 	"net"
 	"net/http"
 	"os"
+	"strconv"
+	"strings"
 	"testing"
+	"testing/iotest"
 	"testing/synctest"
 	"time"
 
@@ -113,5 +117,29 @@ func TestDialHandshakeTimeout(t *testing.T) {
 		assert.Equal(t, time.Second, time.Since(start), "Dial should use the handshake timeout set on the dialer")
 		assert.Nil(t, dialer.Proxy, "Dial should not set a proxy on the caller's dialer")
 		assert.Equal(t, []string{"proxy.invalid:80"}, dialled, "Dial should connect through the configured proxy")
+	})
+}
+
+func TestReadAll(t *testing.T) {
+	t.Parallel()
+	first, err := readAll(strings.NewReader("first"))
+	require.NoError(t, err, "readAll must not error")
+	for _, size := range []int{0, 1, 511, 512, 513, 5000, maxReadBuffer + 1} {
+		// Serial, as the first message is checked once they have all been read
+		t.Run("size "+strconv.Itoa(size), func(t *testing.T) {
+			exp := bytes.Repeat([]byte("x"), size)
+			got, err := readAll(bytes.NewReader(exp))
+			require.NoError(t, err, "readAll must not error")
+			require.NotNil(t, got, "readAll must not return nil, which the reader takes as a closed connection")
+			assert.True(t, bytes.Equal(exp, got), "readAll should return every byte")
+		})
+	}
+	assert.Equal(t, "first", string(first), "an earlier message should not change when later ones are read")
+
+	t.Run("a reader that fails", func(t *testing.T) {
+		t.Parallel()
+		got, err := readAll(iotest.TimeoutReader(strings.NewReader("part")))
+		assert.ErrorIs(t, err, iotest.ErrTimeout, "readAll should return the reader's error")
+		assert.Nil(t, got, "readAll should not return part of a message")
 	})
 }

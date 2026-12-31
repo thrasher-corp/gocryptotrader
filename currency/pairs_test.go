@@ -155,6 +155,13 @@ func TestPairsUnmarshalJSON(t *testing.T) {
 		t.Errorf("Pairs UnmarshalJSON() error expected %s but received %s",
 			configPairs, unmarshalHere.Join())
 	}
+
+	t.Run("text too short to be a pair, then escaped characters", func(t *testing.T) {
+		t.Parallel()
+		assert.ErrorIs(t, json.Unmarshal([]byte(`"btc_usd,ab"`), &unmarshalHere), ErrCreatingPair, "UnmarshalJSON should refuse text too short to be a pair")
+		require.NoError(t, json.Unmarshal([]byte(`"btc\u005fusd,btcaud"`), &unmarshalHere), "UnmarshalJSON must decode escaped characters")
+		assert.Equal(t, Pairs{NewPairWithDelimiter("btc", "usd", "_"), NewPairWithDelimiter("btc", "aud", "")}, unmarshalHere, "UnmarshalJSON should decode every pair")
+	})
 }
 
 func TestPairsMarshalJSON(t *testing.T) {

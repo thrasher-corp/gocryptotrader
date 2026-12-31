@@ -48,6 +48,7 @@ type UpdateManager struct {
 
 type updateCache struct {
 	updates []pendingUpdate
+	depth   *orderbook.Depth // Set before the cache is synced
 	ch      chan int64
 	m       sync.Mutex
 	state   cacheState
@@ -140,23 +141,27 @@ func (m *UpdateManager) loadCache(p currency.Pair, a asset.Item) (*updateCache, 
 	if !a.IsValid() {
 		return nil, fmt.Errorf("%w: %q", asset.ErrInvalidAsset, a)
 	}
+	k := key.PairAsset{Base: p.Base.Item, Quote: p.Quote.Item, Asset: a}
 	m.lookupMu.RLock()
-	cache, ok := m.lookup[key.PairAsset{Base: p.Base.Item, Quote: p.Quote.Item, Asset: a}]
+	cache, ok := m.lookup[k]
 	m.lookupMu.RUnlock()
-	if !ok {
+	if ok {
+		return cache, nil
+	}
+	m.lookupMu.Lock()
+	defer m.lookupMu.Unlock()
+	if cache, ok = m.lookup[k]; !ok {
 		cache = &updateCache{ch: make(chan int64, 1), state: cacheStateInitialised}
-		m.lookupMu.Lock()
-		m.lookup[key.PairAsset{Base: p.Base.Item, Quote: p.Quote.Item, Asset: a}] = cache
-		m.lookupMu.Unlock()
+		m.lookup[k] = cache
 	}
 	return cache, nil
 }
 
-// applyUpdate verifies and applies an orderbook update
+// applyUpdate verifies and applies an orderbook update to the depth of a synced cache
 // Invalidates the cache on error
 // assumes lock already active on cache
 func (m *UpdateManager) applyUpdate(ctx context.Context, cache *updateCache, firstUpdateID int64, update *orderbook.Update) error {
-	lastUpdateID, err := m.ob.LastUpdateID(update.Pair, update.Asset)
+	lastUpdateID, err := cache.depth.LastUpdateID()
 	if err != nil {
 		log.Errorf(log.ExchangeSys, "%s websocket orderbook manager: failed to sync orderbook for %v %v: %v", m.ob.exchangeName, update.Pair, update.Asset, err)
 		return m.invalidateCache(ctx, firstUpdateID, update, cache)
@@ -167,7 +172,7 @@ func (m *UpdateManager) applyUpdate(ctx context.Context, cache *updateCache, fir
 		}
 		return m.invalidateCache(ctx, firstUpdateID, update, cache)
 	}
-	if err := m.ob.Update(ctx, update); err != nil {
+	if err := m.ob.updateDepth(ctx, cache.depth, update); err != nil {
 		log.Errorf(log.ExchangeSys, "%s websocket orderbook manager: failed to sync orderbook for %v %v: %v", m.ob.exchangeName, update.Pair, update.Asset, err)
 		return m.invalidateCache(ctx, firstUpdateID, update, cache)
 	}
@@ -264,12 +269,11 @@ func (m *UpdateManager) applyPendingUpdates(cache *updateCache) error {
 		}
 	}
 
-	m.ob.m.RLock()
-	depth, ok := m.ob.ob[pendingKey]
-	m.ob.m.RUnlock()
+	depth, ok := m.ob.depth(firstUpdate.Pair, firstUpdate.Asset)
 	if !ok {
 		return fmt.Errorf("%s %w: %s.%s", m.ob.exchangeName, orderbook.ErrDepthNotFound, firstUpdate.Asset, firstUpdate.Pair)
 	}
+	cache.depth = depth
 
 	var updated bool
 	for _, data := range cache.updates {

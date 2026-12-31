@@ -74,19 +74,55 @@ func copyExchangeConfig(src *config.Exchange) (*config.Exchange, error) {
 	return c, nil
 }
 
-// Setup takes an empty exchange instance, sets it up with its own copy of its testdata/configtest.json config and
-// attaches a NewTestWebsocket
-func Setup(e exchange.IBotExchange, verbose ...bool) error {
-	return SetupWithConfig(e, func(exchConf *config.Exchange) {
-		if len(verbose) > 0 {
-			exchConf.Verbose = verbose[0]
+// Option gives Setup an input, so an exchange is set up with it once instead of being changed afterwards
+type Option func(*options)
+
+type options struct {
+	configure []func(*config.Exchange)
+	capacity  uint
+}
+
+// WithConfig applies configure to the exchange's own copy of its test config, such as to turn on useSandbox
+func WithConfig(configure func(*config.Exchange)) Option {
+	return func(o *options) { o.configure = append(o.configure, configure) }
+}
+
+// WithCapacity gives the websocket's DataHandler room for this many messages
+func WithCapacity(messages uint) Option {
+	return func(o *options) { o.capacity = messages }
+}
+
+// WithCredentials enables authenticated REST and websocket support with creds. Empty credentials leave it off, so a test
+// file can pass the ones it declares whether or not they are filled in
+func WithCredentials(creds *accounts.Credentials) Option {
+	return WithConfig(func(c *config.Exchange) {
+		if creds.IsEmpty() {
+			return
+		}
+		c.API.AuthenticatedSupport, c.API.AuthenticatedWebsocketSupport = true, true
+		c.API.Credentials = config.APICredentialsConfig{
+			Key:        creds.Key,
+			Secret:     creds.Secret,
+			ClientID:   creds.ClientID,
+			Subaccount: creds.SubAccount,
+			PEMKey:     creds.PEMKey,
+			OTPSecret:  creds.OneTimePassword,
 		}
 	})
 }
 
-// SetupWithConfig is Setup with configure applied to the exchange's own copy of its test config before the exchange is
-// set up, such as to turn on useSandbox
+// SetupWithConfig is Setup with only WithConfig
 func SetupWithConfig(e exchange.IBotExchange, configure func(*config.Exchange)) error {
+	return Setup(e, WithConfig(configure))
+}
+
+// Setup takes an empty exchange instance and sets it up with its own copy of its testdata/configtest.json config and the
+// inputs that opts give
+func Setup(e exchange.IBotExchange, opts ...Option) error {
+	o := options{capacity: sharedtestvalues.WebsocketChannelOverrideCapacity}
+	for _, opt := range opts {
+		opt(&o)
+	}
 	cfg, err := testConfig()
 	if err != nil {
 		return err
@@ -101,12 +137,16 @@ func SetupWithConfig(e exchange.IBotExchange, configure func(*config.Exchange)) 
 	if err != nil {
 		return fmt.Errorf("%s %w", eName, err)
 	}
-	if configure != nil {
-		configure(exchConf)
+	for _, configure := range o.configure {
+		if configure != nil {
+			configure(exchConf)
+		}
 	}
 
 	b := e.GetBase()
-	b.Websocket = sharedtestvalues.NewTestWebsocket()
+	if b.Websocket != nil {
+		b.Websocket.DataHandler = stream.NewRelay(o.capacity)
+	}
 	// Assigned before Setup so SetupDefaults does not register the exchange in the global accounts store, which never
 	// releases it
 	b.Accounts = accounts.MustNewAccounts(b)
@@ -483,9 +523,9 @@ func SetupWebsocket(tb testing.TB, e exchange.IBotExchange) {
 	b.Features.Subscriptions = subscription.List{}
 	w.SetSubscriptionsNotRequired()
 
-	// Installed before Connect, which starts the readers, so that a frame handled while connecting reaches the relay
-	// the test reads
-	w.DataHandler = stream.NewRelay(100000)
+	// Enlarged in place, as the orderbook, trade and fill feeds hold the same relay, and before Connect, which starts the
+	// readers, so that a frame handled while connecting reaches the relay the test reads
+	*w.DataHandler = *stream.NewRelay(100000)
 	err = w.Connect(context.TODO())
 	require.NoError(tb, err, "Connect must not error")
 	setupWsOnce[key] = true

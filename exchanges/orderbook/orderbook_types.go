@@ -1,6 +1,7 @@
 package orderbook
 
 import (
+	"bytes"
 	"errors"
 	"sync"
 	"time"
@@ -175,6 +176,9 @@ type options struct {
 	idAligned              bool
 	checksumStringRequired bool
 	maxDepth               int
+	// validated records that the stored levels passed validation and validAlone under these options, so an update by price
+	// holding only such levels leaves them valid
+	validated bool
 }
 
 // Movement defines orderbook traversal details from either hitting the bids or
@@ -206,12 +210,59 @@ type Movement struct {
 	FullBookSideConsumed bool
 }
 
+// LevelsFormat is how a venue writes a JSON array of levels: what opens it, separates a level's values, separates the levels
+// and ends it. For [["1","2"],["3","4"]] these are [[ and , and ],[ and ]]
+type LevelsFormat struct {
+	Open, Value, Level, End string
+}
+
+var levelArrays = LevelsFormat{Open: "[[", Value: ",", Level: "],[", End: "]]"}
+
+// Decode decodes levels of a price, an amount and, with three columns, an order count, each a number or a quoted number. As
+// json.Unmarshal does into a Go array, it ignores a level's values past its columns and leaves those missing at zero. It
+// reports false for levels written in any other way, spaces included, for the caller to pass to json.Unmarshal
+func (f *LevelsFormat) Decode(data []byte, columns int) (Levels, bool) {
+	if string(data) == "[]" {
+		return Levels{}, true
+	}
+	rest, ok := bytes.CutPrefix(data, []byte(f.Open))
+	if ok {
+		rest, ok = bytes.CutSuffix(rest, []byte(f.End))
+	}
+	if !ok || bytes.IndexByte(rest, ' ') >= 0 {
+		return nil, false
+	}
+	levels := make(Levels, 0, bytes.Count(rest, []byte(f.Level))+1)
+	for level := range bytes.SplitSeq(rest, []byte(f.Level)) {
+		var v [3]types.Number
+		for i, more := 0, true; more; i++ {
+			var value []byte
+			value, level, more = bytes.Cut(level, []byte(f.Value))
+			var number types.Number
+			if len(value) == 0 || value[0] == 'n' || number.UnmarshalJSON(value) != nil { // Number takes any text after an n as null
+				return nil, false
+			}
+			if i < min(columns, len(v)) {
+				v[i] = number
+			} else if f.Value != levelArrays.Value { // In an object this can be its last key again, whose last value json.Unmarshal takes
+				return nil, false
+			}
+		}
+		levels = append(levels, Level{Price: v[0].Float64(), Amount: v[1].Float64(), OrderCount: v[2].Int64()})
+	}
+	return levels, true
+}
+
 // LevelsArrayPriceAmount used to unmarshal orderbook levels from JSON slice of arrays
 // e.g. [[price, amount], [price, amount]] or [][2]types.Number type declaration
 type LevelsArrayPriceAmount Levels
 
 // UnmarshalJSON implements json.Unmarshaler
 func (l *LevelsArrayPriceAmount) UnmarshalJSON(data []byte) error {
+	if levels, ok := levelArrays.Decode(data, 2); ok {
+		*l = LevelsArrayPriceAmount(levels)
+		return nil
+	}
 	var v [][2]types.Number
 	if err := json.Unmarshal(data, &v); err != nil {
 		return err
@@ -235,6 +286,10 @@ type LevelsArrayPriceAmountOrderCount Levels
 
 // UnmarshalJSON implements json.Unmarshaler
 func (l *LevelsArrayPriceAmountOrderCount) UnmarshalJSON(data []byte) error {
+	if levels, ok := levelArrays.Decode(data, 3); ok {
+		*l = LevelsArrayPriceAmountOrderCount(levels)
+		return nil
+	}
 	var v [][3]types.Number
 	if err := json.Unmarshal(data, &v); err != nil {
 		return err

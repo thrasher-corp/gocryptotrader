@@ -50,6 +50,11 @@ func (m *Mux) Unsubscribe(id uuid.UUID, ch chan any) error {
 	return m.d.unsubscribe(id, ch)
 }
 
+// HasSubscribers reports whether anything is subscribed, so a publisher can skip work nobody receives
+func (m *Mux) HasSubscribers() bool {
+	return m != nil && m.d.subscriberCount.Load() > 0
+}
+
 // Publish takes in a persistent memory address and dispatches changes to
 // required pipes.
 func (m *Mux) Publish(data any, ids ...uuid.UUID) error {

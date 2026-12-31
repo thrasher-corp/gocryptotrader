@@ -233,7 +233,28 @@ func TestLoadCache(t *testing.T) {
 
 	cache2, err := m.loadCache(currency.NewBTCUSDT(), asset.USDTMarginedFutures)
 	require.NoError(t, err, "LoadCache must not error")
-	assert.Equal(t, cache, cache2, "should be the same cache instance")
+	assert.Same(t, cache, cache2, "should be the same cache instance")
+
+	t.Run("concurrent first loads share a cache", func(t *testing.T) {
+		t.Parallel()
+		for range 100 {
+			m := NewUpdateManager(&tp)
+			var caches [8]*updateCache
+			var wg sync.WaitGroup
+			start := make(chan struct{})
+			for i := range caches {
+				wg.Go(func() {
+					<-start
+					caches[i], _ = m.loadCache(currency.NewBTCUSDT(), asset.Spot)
+				})
+			}
+			close(start)
+			wg.Wait()
+			for i := range caches {
+				require.Same(t, m.lookup[key.PairAsset{Base: currency.BTC.Item, Quote: currency.USDT.Item, Asset: asset.Spot}], caches[i], "loadCache must return the cache that is kept")
+			}
+		}
+	})
 }
 
 func TestApplyUpdate(t *testing.T) {
@@ -262,6 +283,8 @@ func TestApplyUpdate(t *testing.T) {
 	}
 
 	cache.m.Lock()
+	cache.depth = new(orderbook.Depth)
+	require.ErrorIs(t, cache.depth.Invalidate(nil), orderbook.ErrOrderbookInvalid, "Invalidate must report the depth invalid")
 	err = m.applyUpdate(t.Context(), cache, 1337, goodUpdate)
 	cache.m.Unlock()
 	require.ErrorIs(t, err, orderbook.ErrDepthNotFound, "applyUpdate must error when not initialised")
@@ -319,6 +342,7 @@ func TestApplyUpdateInvalidateOnUpdateError(t *testing.T) {
 	defer cancel()
 
 	cache.m.Lock()
+	cache.depth, _ = m.ob.depth(pair, asset.Spot)
 	err = m.applyUpdate(ctx, cache, 1337, &orderbook.Update{Pair: pair, Asset: asset.Spot})
 	cache.m.Unlock()
 	require.NoError(t, err, "applyUpdate must not error when invalidating after update failure")

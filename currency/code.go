@@ -1,6 +1,7 @@
 package currency
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"strings"
@@ -191,7 +192,7 @@ func (b *BaseCodes) Register(c string, newRole Role) Code {
 		return EMPTYCODE
 	}
 	if newRole == Unset {
-		if code, ok := b.lookup(c); ok {
+		if code, ok := lookup(b, c); ok {
 			return code
 		}
 	}
@@ -233,7 +234,7 @@ func (b *BaseCodes) Register(c string, newRole Role) Code {
 // lookup returns the code already registered for c under a read lock, upper casing c on the stack, so that registering
 // a known code of up to 32 ASCII bytes without a role neither allocates nor takes the write lock, though the read lock
 // can still wait for a writer; it reports false for codes it cannot upper case that way
-func (b *BaseCodes) lookup(c string) (Code, bool) {
+func lookup[T string | []byte](b *BaseCodes, c T) (Code, bool) {
 	var upper [32]byte
 	if len(c) > len(upper) {
 		return EMPTYCODE, false
@@ -297,6 +298,25 @@ func NewCode(c string) Code {
 	return storage.ValidateCode(c)
 }
 
+// newCodeFromText is NewCode for text that may still be JSON bytes, which it copies only to register a code it doesn't know
+func newCodeFromText[T string | []byte](text T) Code {
+	if code, ok := lookup(&storage.currencyCodes, text); ok {
+		return code
+	}
+	return NewCode(string(text))
+}
+
+// unquote returns the text of a JSON string, copying it only when it holds characters that need decoding
+func unquote(d []byte) ([]byte, error) {
+	needsDecoding := func(r rune) bool { return r < ' ' || r >= utf8.RuneSelf || r == '"' || r == '\\' }
+	if end := len(d) - 1; end > 0 && d[0] == '"' && d[end] == '"' && !bytes.ContainsFunc(d[1:end], needsDecoding) {
+		return d[1:end], nil
+	}
+	var s string
+	err := json.Unmarshal(d, &s)
+	return []byte(s), err
+}
+
 // String conforms to the stringer interface
 func (i *Item) String() string {
 	return i.Symbol
@@ -335,12 +355,11 @@ func (c Code) Upper() Code {
 
 // UnmarshalJSON conforms type to the unmarshaler interface
 func (c *Code) UnmarshalJSON(d []byte) error {
-	var newcode string
-	err := json.Unmarshal(d, &newcode)
+	text, err := unquote(d)
 	if err != nil {
 		return err
 	}
-	*c = NewCode(newcode)
+	*c = newCodeFromText(text)
 	return nil
 }
 

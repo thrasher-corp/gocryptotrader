@@ -378,11 +378,9 @@ func TestGetSubAccountTransferHistory(t *testing.T) {
 			}))
 
 			ex := new(Exchange)
-			require.NoError(t, testexch.Setup(ex), "Setup must not error")
+			require.NoError(t, testexch.Setup(ex, testexch.WithCredentials(&accounts.Credentials{Key: "key", Secret: "secret"})), "Setup must not error")
 			require.NoError(t, ex.SetHTTPClient(server.Client()), "SetHTTPClient must not error")
 			require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestSpot.String(), server.URL), "SetRunningURL must not error")
-			ex.API.AuthenticatedSupport = true
-			ex.SetCredentials(&accounts.Credentials{Key: "key", Secret: "secret"})
 
 			subAccountUserID := "1337"
 			if tc.allAccounts {

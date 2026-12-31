@@ -33,13 +33,8 @@ func TestMain(m *testing.M) {
 		os.Exit(0)
 	}
 	e = new(Exchange)
-	if err := testexch.SetupWithConfig(e, func(c *config.Exchange) { c.UseSandbox = useTestNet }); err != nil {
+	if err := testexch.Setup(e, testexch.WithConfig(func(c *config.Exchange) { c.UseSandbox = useTestNet }), testexch.WithCredentials(apiCredentials)); err != nil {
 		log.Fatalf("Gate Setup error: %s", err)
-	}
-	if apiCredentials.Key != "" && apiCredentials.Secret != "" {
-		e.API.AuthenticatedSupport = true
-		e.API.AuthenticatedWebsocketSupport = true
-		e.SetCredentials(apiCredentials)
 	}
 	log.Printf(sharedtestvalues.LiveTesting, e.Name)
 	os.Exit(m.Run())

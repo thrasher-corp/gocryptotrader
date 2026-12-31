@@ -5,10 +5,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 )
@@ -1146,6 +1148,97 @@ func TestIsPairEnabled(t *testing.T) {
 
 	_, err = pm.IsPairEnabled(EMPTYPAIR, asset.PerpetualSwap)
 	assert.ErrorIs(t, err, ErrCurrencyPairEmpty)
+
+	t.Run("more pairs than are compared in turn", func(t *testing.T) {
+		t.Parallel()
+		all := make(Pairs, 2*enabledLinearMax)
+		resplit := make(Pairs, len(all))
+		for i := range all {
+			all[i] = NewPairWithDelimiter("ENABLED"+strconv.Itoa(i), "USD_PERP", DashDelimiter)
+			resplit[i] = NewPairWithDelimiter("ENABLED"+strconv.Itoa(i)+"-USD", "PERP", UnderscoreDelimiter)
+		}
+		const held = enabledLinearMax + 2 // Every change leaves this many enabled, so only the pairs themselves differ
+		pm := new(PairsManager)
+		for _, change := range []struct {
+			name    string
+			run     func() error
+			enabled Pairs
+		}{
+			{"Store", func() error {
+				return pm.Store(asset.Spot, &PairStore{AssetEnabled: true, Available: all, Enabled: all[:held], ConfigFormat: &PairFormat{Delimiter: DashDelimiter}})
+			}, all[:held]},
+			{"DisablePair and EnablePair", func() error {
+				return common.AppendError(pm.DisablePair(asset.Spot, all[0]), pm.EnablePair(asset.Spot, all[held]))
+			}, all[1 : held+1]},
+			{"StorePairs", func() error { return pm.StorePairs(asset.Spot, all[2:held+2], true) }, all[2 : held+2]},
+			{"CopyAssetPairsFrom", func() error {
+				return pm.CopyAssetPairsFrom(&PairsManager{Pairs: FullStore{asset.Spot: {AssetEnabled: true, Available: all, Enabled: all[3 : held+3]}}}, asset.Spot)
+			}, all[3 : held+3]},
+			{"Load", func() error {
+				pm.Load(&PairsManager{Pairs: FullStore{asset.Spot: {AssetEnabled: true, Available: all, Enabled: all[4 : held+4], ConfigFormat: &PairFormat{Delimiter: UnderscoreDelimiter}}}})
+				return nil
+			}, all[4 : held+4]},
+			{"SetDelimitersFromConfig", pm.SetDelimitersFromConfig, resplit[4 : held+4]},
+			{"assignment", func() error {
+				pm.Pairs[asset.Spot].Enabled = slices.Clone(resplit[:held])
+				return nil
+			}, resplit[:held]},
+		} {
+			require.NoErrorf(t, change.run(), "%s must not error", change.name)
+			// Serial, as the next change waits for this check. Each is made outside its case, so that any case can run by itself
+			t.Run("after "+change.name, func(t *testing.T) {
+				var wg sync.WaitGroup
+				for range 4 {
+					wg.Go(func() {
+						for _, pair := range slices.Concat(all, resplit) {
+							enabled, err := pm.IsPairEnabled(pair, asset.Spot)
+							assert.NoError(t, err, "IsPairEnabled should not error")
+							assert.Equalf(t, change.enabled.Contains(pair, true), enabled, "IsPairEnabled should report whether %s is enabled", pair)
+						}
+					})
+				}
+				wg.Wait()
+			})
+		}
+	})
+}
+
+func TestEnabledContains(t *testing.T) {
+	t.Parallel()
+	pairs := make(Pairs, enabledLinearMax+1)
+	for i := range pairs {
+		pairs[i] = NewPair(NewCode("CONTAINS"+strconv.Itoa(i)), USD)
+	}
+	for _, enabled := range []Pairs{nil, pairs[:enabledLinearMax], pairs, slices.Concat(pairs, Pairs{NewPair(pairs[0].Base, USDT)})} {
+		t.Run(strconv.Itoa(len(enabled))+" pairs", func(t *testing.T) {
+			t.Parallel()
+			p := new(PairsManager)
+			for range 2 { // The second round reads the index the first one made
+				for _, pair := range enabled {
+					assert.Truef(t, p.enabledContains(asset.Spot, enabled, pair), "enabledContains should find %s", pair)
+					assert.Falsef(t, p.enabledContains(asset.Spot, enabled, pair.Swap()), "enabledContains should not take %s for its reverse", pair)
+				}
+				assert.False(t, p.enabledContains(asset.Spot, enabled, NewBTCUSD()), "enabledContains should not find a pair that is not enabled")
+			}
+			_, indexed := p.enabledIndexes.Load(asset.Spot)
+			assert.Equal(t, len(enabled) > enabledLinearMax, indexed, "enabledContains should index only more pairs than it compares in turn")
+		})
+	}
+
+	t.Run("lists with the same first pair", func(t *testing.T) {
+		t.Parallel()
+		p := new(PairsManager) // Shared by the lists, as an index kept for one must not answer for the next
+		longer := slices.Concat(pairs, Pairs{NewBTCUSD()})
+		shorter := longer[:len(pairs)]
+		changed := slices.Clone(shorter)
+		changed[5] = NewBTCUSDT()
+		checks := Pairs{NewBTCUSDT(), NewBTCUSD()}
+		for _, enabled := range []Pairs{changed, longer, shorter, longer, shorter, changed, shorter, changed[:enabledLinearMax]} {
+			for _, pair := range slices.Concat(checks, checks.Format(PairFormat{Delimiter: DashDelimiter})) {
+				assert.Equalf(t, enabled.Contains(pair, true), p.enabledContains(asset.Spot, enabled, pair), "enabledContains should report whether %s is one of %d enabled pairs", pair, len(enabled))
+			}
+		}
+	})
 }
 
 func TestEnsureOnePairEnabled(t *testing.T) {
@@ -1676,6 +1769,19 @@ func TestPairsManagerSetDelimitersFromConfig(t *testing.T) {
 			assert.ErrorIs(t, err, ErrPairNotFound, "Match should not find the pair by the currencies it was first parsed into")
 		})
 	}
+
+	t.Run("pairs split before an error match by their new currencies", func(t *testing.T) {
+		t.Parallel()
+		pair, err := NewPairFromString("M_PIT-USD")
+		require.NoError(t, err, "NewPairFromString must not error")
+		pm := new(PairsManager)
+		require.NoError(t, pm.Store(asset.Spot, &PairStore{Available: Pairs{pair, NewPairWithDelimiter("BTC", "USD", "_")}, ConfigFormat: &PairFormat{Delimiter: DashDelimiter}}), "Store must not error")
+		_, err = pm.Match("mpit-usd", asset.Spot)
+		require.NoError(t, err, "Match must find the pair by the currencies it was parsed into")
+		require.ErrorIs(t, pm.SetDelimitersFromConfig(), errDelimiterNotFound, "SetDelimitersFromConfig must report the pair without the configured delimiter")
+		_, err = pm.Match("m_pitusd", asset.Spot)
+		assert.NoError(t, err, "Match should find the pair by the currencies the configured delimiter splits it into")
+	})
 }
 
 // TestGetFormat exercises PairsManager GetFormat

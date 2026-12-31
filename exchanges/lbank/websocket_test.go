@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common"
+	"github.com/thrasher-corp/gocryptotrader/config"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
@@ -26,6 +27,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/ticker"
+	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 	testsubs "github.com/thrasher-corp/gocryptotrader/internal/testing/subscriptions"
 )
 
@@ -356,36 +358,29 @@ func TestManageSubscriptions(t *testing.T) {
 	assert.Equal(t, subscription.SubscribedState, tradeSub.State(), "manageSubscriptions should still record the subscriptions it sent")
 }
 
-func TestSetupWebsocket(t *testing.T) { //nolint:tparallel // Cases share one exchange configuration and run in order, the second copying it as the first left it
+func TestSetupWebsocket(t *testing.T) {
 	t.Parallel()
-	exch := newTestExchangeConfig(t)
 	t.Run("valid configuration", func(t *testing.T) {
+		t.Parallel()
 		ex := new(Exchange)
-		ex.SetDefaults()
-		ex.Websocket = sharedtestvalues.NewTestWebsocket()
-		ex.Accounts = accounts.MustNewAccounts(ex.GetBase())
-		require.NoError(t, ex.SetupDefaults(exch), "SetupDefaults must not error")
-		require.NoError(t, ex.setupWebsocket(exch), "setupWebsocket must not error")
+		require.NoError(t, testexch.Setup(ex), "Setup must not error")
 		urls, err := ex.Websocket.GetConfiguredWebsocketURLs()
 		require.NoError(t, err, "GetConfiguredWebsocketURLs must not error")
 		assert.Equal(t, []string{websocketURL}, urls, "setupWebsocket should set its connections up on LBank's websocket")
 	})
 	t.Run("configuration without features", func(t *testing.T) {
-		featureless := *exch
-		featureless.Features = nil
+		t.Parallel()
 		ex := new(Exchange)
 		ex.SetDefaults()
-		ex.Websocket = sharedtestvalues.NewTestWebsocket()
-		assert.ErrorIs(t, ex.setupWebsocket(&featureless), common.ErrNilPointer, "setupWebsocket should report a websocket it can't set up")
+		assert.ErrorIs(t, ex.setupWebsocket(&config.Exchange{}), common.ErrNilPointer, "setupWebsocket should report a websocket it can't set up")
 	})
 	t.Run("missing websocket endpoint", func(t *testing.T) {
+		t.Parallel()
 		ex := new(Exchange)
-		ex.SetDefaults()
+		require.NoError(t, testexch.Setup(ex), "Setup must not error")
 		ex.Websocket = sharedtestvalues.NewTestWebsocket()
-		ex.Accounts = accounts.MustNewAccounts(ex.GetBase())
-		require.NoError(t, ex.SetupDefaults(exch), "SetupDefaults must not error")
 		ex.API.Endpoints = ex.NewEndpoints()
-		assert.ErrorIs(t, ex.setupWebsocket(exch), exchange.ErrEndpointPathNotFound, "setupWebsocket should report a missing websocket endpoint")
+		assert.ErrorIs(t, ex.setupWebsocket(ex.Config), exchange.ErrEndpointPathNotFound, "setupWebsocket should report a missing websocket endpoint")
 	})
 }
 
