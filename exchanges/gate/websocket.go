@@ -1,6 +1,7 @@
 package gate
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/sha512"
@@ -488,9 +489,16 @@ func (e *Exchange) processOrderbookUpdateWithSnapshot(ctx context.Context, conn 
 	})
 }
 
+// decodeList decodes a push's list of flat objects, with room for each set aside first so that growing the list copies none
+func decodeList[T any](data []byte) ([]T, error) {
+	list := make([]T, 0, bytes.Count(data, []byte{'{'}))
+	err := json.Unmarshal(data, &list)
+	return list, err
+}
+
 func (e *Exchange) processSpotOrders(ctx context.Context, data []byte) error {
-	var resp []WebsocketSpotOrder
-	if err := json.Unmarshal(data, &resp); err != nil {
+	resp, err := decodeList[WebsocketSpotOrder](data)
+	if err != nil {
 		return err
 	}
 	details := make([]order.Detail, len(resp))
@@ -552,8 +560,8 @@ func (e *Exchange) processUserPersonalTrades(data []byte) error {
 		return nil
 	}
 
-	var resp []WebsocketUserPersonalTrade
-	if err := json.Unmarshal(data, &resp); err != nil {
+	resp, err := decodeList[WebsocketUserPersonalTrade](data)
+	if err != nil {
 		return err
 	}
 	fills := make([]fill.Data, len(resp))
@@ -577,8 +585,8 @@ func (e *Exchange) processUserPersonalTrades(data []byte) error {
 }
 
 func (e *Exchange) processSpotBalances(ctx context.Context, data []byte) error {
-	var resp []WebsocketSpotBalance
-	if err := json.Unmarshal(data, &resp); err != nil {
+	resp, err := decodeList[WebsocketSpotBalance](data)
+	if err != nil {
 		return err
 	}
 	// Gate's websocket user value identifies the same primary account that REST stores with an empty ID, so saving under
@@ -600,8 +608,8 @@ func (e *Exchange) processSpotBalances(ctx context.Context, data []byte) error {
 }
 
 func (e *Exchange) processMarginBalances(ctx context.Context, data []byte) error {
-	var resp []WebsocketMarginBalance
-	if err := json.Unmarshal(data, &resp); err != nil {
+	resp, err := decodeList[WebsocketMarginBalance](data)
+	if err != nil {
 		return err
 	}
 	subAccts := accounts.SubAccounts{}
@@ -624,8 +632,8 @@ func (e *Exchange) processMarginBalances(ctx context.Context, data []byte) error
 }
 
 func (e *Exchange) processCrossMarginBalance(ctx context.Context, data []byte) error {
-	var resp []WebsocketCrossMarginBalance
-	if err := json.Unmarshal(data, &resp); err != nil {
+	resp, err := decodeList[WebsocketCrossMarginBalance](data)
+	if err != nil {
 		return err
 	}
 	subAccts := accounts.SubAccounts{}

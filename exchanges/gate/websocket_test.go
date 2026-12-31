@@ -656,6 +656,24 @@ func TestV14MigrationGeneratesValidSpotSubscriptions(t *testing.T) {
 	}
 }
 
+func TestDecodeList(t *testing.T) {
+	t.Parallel()
+
+	t.Run("room for every entry and no more", func(t *testing.T) {
+		t.Parallel()
+		list, err := decodeList[WebsocketBalance]([]byte(`[{"currency":"BTC"},{"currency":"ETH"},{"currency":"USDT"}]`))
+		require.NoError(t, err, "decodeList must not error")
+		assert.Equal(t, []WebsocketBalance{{Currency: currency.BTC}, {Currency: currency.ETH}, {Currency: currency.USDT}}, list, "decodeList should return every entry in order")
+		assert.Equal(t, 3, cap(list), "decodeList should not grow the list")
+	})
+
+	t.Run("malformed list", func(t *testing.T) {
+		t.Parallel()
+		_, err := decodeList[WebsocketBalance]([]byte(`[{"currency":"BTC"},{]`))
+		assert.Error(t, err, "decodeList should return the decoding error")
+	})
+}
+
 func TestProcessSpotOrders(t *testing.T) {
 	t.Parallel()
 

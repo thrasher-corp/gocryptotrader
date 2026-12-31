@@ -597,8 +597,8 @@ func (e *Exchange) processFuturesOrderbookSnapshot(ctx context.Context, event st
 			Bids:              data.Bids.Levels(),
 		})
 	}
-	var data []WebsocketFuturesOrderbookUpdateEvent
-	if err := json.Unmarshal(incoming, &data); err != nil {
+	data, err := decodeList[WebsocketFuturesOrderbookUpdateEvent](incoming)
+	if err != nil {
 		return err
 	}
 	dataMap := map[string][2][]orderbook.Level{}
@@ -772,8 +772,8 @@ func (e *Exchange) processPositionCloseData(ctx context.Context, data []byte, a 
 }
 
 func (e *Exchange) processBalancePushData(ctx context.Context, data []byte, assetType asset.Item) error {
-	var resp []WebsocketBalance
-	if err := json.Unmarshal(data, &resp); err != nil {
+	resp, err := decodeList[WebsocketBalance](data)
+	if err != nil {
 		return err
 	}
 	// A balance without a currency is saved as the settlement currency's, so an empty entry would set that balance to zero
