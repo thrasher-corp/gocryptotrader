@@ -5744,17 +5744,20 @@ func setupBatchCancelServer(t *testing.T, fake *batchCancelRPCFake) *RPCServer {
 
 //nolint:tparallel // the first cases capture the process-wide logger, so they must not run beside other tests
 func TestCancelBatchOrders(t *testing.T) {
+	const unsent = "not sent: context canceled"
 	for _, tc := range []struct {
 		name     string
 		limit    uint64
 		err      error
 		afterOne bool
 		first    string
+		second   string
 	}{
-		{name: "split", limit: 1, first: "CANCELLED"},
-		{name: "failed split", limit: 1, err: errors.New("exchange unavailable"), first: "exchange unavailable"},
-		{name: "fallback", limit: 2, err: common.ErrFunctionNotSupported, first: "not sent: context canceled"},
-		{name: "started fallback", limit: 2, err: common.ErrFunctionNotSupported, afterOne: true, first: "PENDING_CANCEL"},
+		{name: "one batch", limit: 2, first: "CANCELLED", second: "CANCELLED"},
+		{name: "split", limit: 1, first: "CANCELLED", second: unsent},
+		{name: "failed split", limit: 1, err: errors.New("exchange unavailable"), first: "exchange unavailable", second: unsent},
+		{name: "fallback", limit: 2, err: common.ErrFunctionNotSupported, first: unsent, second: unsent},
+		{name: "started fallback", limit: 2, err: common.ErrFunctionNotSupported, afterOne: true, first: "PENDING_CANCEL", second: unsent},
 	} {
 		t.Run(tc.name+" logs every outcome once the client has gone", func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
@@ -5777,7 +5780,7 @@ func TestCancelBatchOrders(t *testing.T) {
 				SingleFallback: true,
 			})
 			require.NoError(t, err)
-			exp := fmt.Sprintf(`%s CancelBatchOrders: context canceled, order statuses: map["1":%q "2":"not sent: context canceled"]`, fakeExchangeName, tc.first)
+			exp := fmt.Sprintf(`%s CancelBatchOrders: context canceled, order statuses: map["1":%q "2":%q]`, fakeExchangeName, tc.first, tc.second)
 			assert.Equal(t, []logtest.Line{{Header: "[ERROR]", SubLogger: "GRPC", Message: exp}}, logged(), "the outcome of every order should be logged")
 		})
 	}

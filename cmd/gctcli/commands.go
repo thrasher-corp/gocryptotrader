@@ -1116,7 +1116,7 @@ var cancelBatchOrdersCommand = &cli.Command{
 		requiredSideFlag,
 		&cli.BoolFlag{
 			Name:  "split_batch",
-			Usage: "send a list longer than the exchange takes in one request as several requests; a long list may need a higher --timeout",
+			Usage: "send a list longer than the exchange takes in one request as several requests, and report a failed cancel in its order status even when the command succeeds; a long list may need a higher --timeout",
 		},
 		&cli.BoolFlag{
 			Name:  "single_fallback",
