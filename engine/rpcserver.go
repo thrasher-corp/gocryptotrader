@@ -1405,7 +1405,7 @@ func (s *RPCServer) CancelBatchOrders(ctx context.Context, r *gctrpc.CancelBatch
 				status[id] = order.PendingCancel.String()
 			}
 		}
-	case err != nil && size == len(req):
+	case err != nil && size == len(req) && (!r.SplitBatch || resp == nil || len(resp.Status) == 0):
 		return nil, err
 	default:
 		recordBatchCancel(exch.GetName(), status, req[:size], resp, err)
