@@ -154,7 +154,7 @@ be authenticated, and other feeds take no asset. Subscription parameters set the
 
 + `dex` selects a builder-deployed perpetual DEX for `allMids`, `clearinghouseState`, `openOrders` and `twapStates`
 + `nSigFigs` and `mantissa` aggregate an orderbook, and 5 levels select the fast orderbook, which Hyperliquid pushes
-  about every half second instead of every 5 seconds
+  about every half second, while it pushes the default 20 levels many seconds apart
 + `aggregateByTime` combines an order's partial fills on `userFills`, and `ignorePortfolioMargin` omits portfolio margin
   amounts from `spotState`
 

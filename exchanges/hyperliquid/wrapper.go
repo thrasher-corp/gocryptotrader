@@ -105,6 +105,7 @@ var (
 
 // pairMapping links a currency pair to the Hyperliquid coin and asset ID it trades as
 type pairMapping struct {
+	// pair has a delimiter, as its text cannot be read back from JSON without one
 	pair         currency.Pair
 	coin         string
 	dex          string
@@ -446,6 +447,7 @@ func (e *Exchange) fetchPerpetualPairMappings(ctx context.Context) (candidates, 
 				log.Warnf(log.ExchangeSys, "%s skipping perpetual market %q: %s", e.Name, market.Name, err)
 				continue
 			}
+			pair.Delimiter = currency.DashDelimiter
 			mapping := pairMapping{
 				pair:             pair,
 				coin:             market.Name,
@@ -539,9 +541,8 @@ func (e *Exchange) fetchSpotPairMappings(ctx context.Context) ([]pairMapping, er
 			log.Warnf(log.ExchangeSys, "%s skipping spot market %q with base %q and quote %q", e.Name, market.Name, baseToken.Name, quoteToken.Name)
 			continue
 		}
-		pair := currency.NewPair(baseToken.Name, quoteToken.Name)
 		candidates = append(candidates, pairMapping{
-			pair:         pair,
+			pair:         currency.Pair{Base: baseToken.Name, Quote: quoteToken.Name, Delimiter: currency.DashDelimiter},
 			coin:         market.Name,
 			assetID:      spotAssetIDBase + market.Index,
 			sizeDecimals: baseToken.SizeDecimals,

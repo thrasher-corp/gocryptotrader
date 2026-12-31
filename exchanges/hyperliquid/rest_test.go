@@ -85,8 +85,8 @@ const (
 
 var (
 	e             *Exchange
-	perpetualPair = currency.NewBTCUSDC()
-	spotPair      = currency.NewPair(currency.HYPE, currency.USDC)
+	perpetualPair = currency.NewBTCUSDC().Format(dashFormat)
+	spotPair      = currency.NewPair(currency.HYPE, currency.USDC).Format(dashFormat)
 )
 
 // getTime returns the mock time range in mock tests, so that a recording refreshes the entries replay reads, or

@@ -1694,9 +1694,18 @@ func TestWebsocketHandleOrderbook(t *testing.T) {
 	require.True(t, ok, "wsHandleOrderbook must relay the orderbook depth")
 	book, err := ex.Websocket.Orderbook.GetOrderbook(perpetualPair, asset.PerpetualContract)
 	require.NoError(t, err, "GetOrderbook must not error")
+	assert.Equal(t, perpetualPair, book.Pair, "wsHandleOrderbook should load the book under its market's own pair")
 	assert.Equal(t, orderbook.Levels{{Price: 85821, Amount: 0.96592, OrderCount: 4}, {Price: 85818, Amount: 0.80629, OrderCount: 1}}, book.Bids, "wsHandleOrderbook should load the bids")
 	assert.Equal(t, orderbook.Levels{{Price: 85822, Amount: 26.98831, OrderCount: 71}, {Price: 85823, Amount: 4.42262, OrderCount: 4}}, book.Asks, "wsHandleOrderbook should load the asks")
 	assert.True(t, book.LastUpdated.Equal(time.UnixMilli(1791278882097)), "wsHandleOrderbook should load the book time")
+
+	t.Run("a spot market", func(t *testing.T) {
+		t.Parallel()
+		spot := newWebsocketTestExchange(t)
+		require.NoError(t, spot.wsHandleData(t.Context(), publicConn(t, spot), []byte(`{"channel":"l2Book","data":{"coin":"@107","time":1791278882097,"levels":[[{"px":"92.6","sz":"1","n":1}],[{"px":"92.7","sz":"1","n":1}]]}}`)), "wsHandleData must not error")
+		_, err := spot.Websocket.Orderbook.GetOrderbook(spotPair, asset.Spot)
+		assert.NoError(t, err, "wsHandleOrderbook should load a spot market's book under its asset")
+	})
 
 	err = ex.wsHandleData(t.Context(), publicConn(t, ex), []byte(`{"channel":"l2Book","data":{"coin":"BTC","time":1791278882097,"levels":[[]]}}`))
 	assert.ErrorIs(t, err, errInvalidBookLevelCount, "wsHandleOrderbook should reject a book without two sides")
@@ -1913,6 +1922,15 @@ func TestUnrelayedEntries(t *testing.T) {
 	assert.Equal(t, late, watermarks["BTC"], "unrelayedEntries should leave the watermark to the entries relayed")
 	assert.Equal(t, []websocketPosition{early}, unrelayedEntries(watermarks, "BTC", []websocketPosition{early}, false, position), "unrelayedEntries should relay every entry of a live message")
 	assert.Empty(t, unrelayedEntries(watermarks, "ETH", []websocketPosition{later}, true, position), "unrelayedEntries should keep each feed's watermark apart")
+	newest := websocketPosition{time: late.time, tradeID: 2}
+	for name, entries := range map[string][]websocketPosition{"oldest first": {early, late, newest}, "newest first": {newest, late, early}} {
+		t.Run("a first replay sent "+name, func(t *testing.T) {
+			t.Parallel()
+			watermarks := make(map[string]websocketPosition)
+			assert.Empty(t, unrelayedEntries(watermarks, "BTC", entries, true, position), "unrelayedEntries should relay none of a replay before the feed has a watermark")
+			assert.Equal(t, map[string]websocketPosition{"BTC": newest}, watermarks, "unrelayedEntries should move the watermark to the newest entry, whose time another shares")
+		})
+	}
 }
 
 func TestAdvanceWatermark(t *testing.T) {
@@ -2391,7 +2409,7 @@ func TestWebsocketOrderEvents(t *testing.T) {
 			),
 		)
 		bitcoin, ether := opened(ex.Name, "1032"), opened(ex.Name, "1033")
-		ether.Pair, ether.ClientOrderID, ether.Price, ether.Amount, ether.RemainingAmount = currency.NewPair(currency.ETH, currency.USDC), etherClientOrderID, 3000, 0.04, 0.04
+		ether.Pair, ether.ClientOrderID, ether.Price, ether.Amount, ether.RemainingAmount = currency.NewPairWithDelimiter("ETH", "USDC", "-"), etherClientOrderID, 3000, 0.04, 0.04
 		placements := []order.Detail{bitcoin, ether}
 		assert.Equal(t, placements, receiveOrderUpdates(t, ex), "the order stream should report both placements, and not the outcome order's")
 		updates := receiveOrderUpdates(t, ex)
@@ -3227,6 +3245,10 @@ func TestApplyWebsocketOrderFill(t *testing.T) {
 	spotMapping := testSpotMapping
 	_, ok = ex.applyWebsocketOrderFill(source(9, 91, 92.7, 0.41, 100, true), &spotMapping, asset.Spot, order.Buy, now, true)
 	assert.False(t, ok, "applyWebsocketOrderFill should hold a spot fill of an order no row has shown, as for any market")
+	require.Contains(t, orders.held, uint64(9), "applyWebsocketOrderFill must note the order of a held spot fill")
+	spotUpdate := tradeOnly("9", 91, 92.7, 0.41, 100, true, time.UnixMilli(websocketOrderPlaced+100).UTC())
+	spotUpdate.Pair, spotUpdate.AssetType = spotPair, asset.Spot
+	assert.Equal(t, []order.Detail{spotUpdate}, orders.held[9].held, "applyWebsocketOrderFill should keep a held spot fill's update under its spot market")
 	held.rowSeen = true
 	orders.unhold(held)
 	update, ok = ex.applyWebsocketOrderFill(source(4, 42, 85010, 0.01, 200, true), &mapping, asset.PerpetualContract, order.Buy, now, true)
@@ -3823,6 +3845,18 @@ func TestRelayFills(t *testing.T) {
 	laterUpdate := testWebsocketFillUpdate(ex.Name)
 	laterUpdate.Trades[0].TID = "669583051366497"
 	assert.Equal(t, []order.Detail{laterUpdate}, receiveWebsocketData(t, ex), "relayFills should relay fills to the order stream while the fills feed is disabled")
+	t.Run("a spot fill", func(t *testing.T) {
+		t.Parallel()
+		spot := newWebsocketTestExchange(t)
+		spot.SetFillsFeedStatus(false)
+		_, err := spot.relayFills(t.Context(), "", []FillResponse{spotFill}, nil, true)
+		require.NoError(t, err, "relayFills must not error for a spot fill")
+		updates, ok := receiveWebsocketData(t, spot).([]order.Detail)
+		require.True(t, ok, "relayFills must relay a spot fill to the order stream")
+		require.Len(t, updates, 1, "relayFills must relay a spot fill once")
+		assert.Equal(t, asset.Spot, updates[0].AssetType, "relayFills should relay a spot fill's order under the spot asset")
+		assert.Equal(t, spotPair, updates[0].Pair, "relayFills should relay a spot fill's order under its spot market")
+	})
 	t.Run("a fill listed before an outcome fill", func(t *testing.T) {
 		t.Parallel()
 		positions, err := ex.relayFills(t.Context(), "", []FillResponse{later, fills[1]}, nil, true)
@@ -3997,20 +4031,34 @@ func TestReleaseWebsocketFills(t *testing.T) {
 	assert.Empty(t, ex.releaseWebsocketFills(func(*websocketOrder, *order.Detail) bool { return true }), "releaseWebsocketFills should release nothing without held fills")
 	now := time.Now()
 	waited := now.Add(-time.Second)
-	tied := holdWebsocketFills(ex, 2, now, 100, 100)
-	tied.held[0].ExecutedAmount, tied.held[1].ExecutedAmount = 2, 1
+	// slices.SortFunc keeps the order of equal entries among up to a dozen, and may not among more
+	tied := holdWebsocketFills(ex, 2, now, slices.Repeat([]int64{100}, 20)...)
+	for i := range tied.held {
+		tied.held[i].ExecutedAmount = float64(len(tied.held) - i)
+	}
 	tiedFills := slices.Clone(tied.held)
-	mixed, kept := holdWebsocketFills(ex, 1, now, 200, 100, 50), holdWebsocketFills(ex, 3, now, 100)
+	mixed, kept := holdWebsocketFills(ex, 1, waited, 200, 100, 50, 300), holdWebsocketFills(ex, 3, waited, 100, 200, 300)
 	mixed.heldSince, kept.heldSince = waited, waited
+	holdWebsocketFills(ex, 4, now, 25)
 	released := ex.releaseWebsocketFills(func(record *websocketOrder, update *order.Detail) bool {
-		return record != kept && !update.LastUpdated.Equal(heldWebsocketFill(1, 200).LastUpdated)
+		return record != kept && update.LastUpdated.Before(heldWebsocketFill(1, 200).LastUpdated)
 	})
-	assert.Equal(t, append([]order.Detail{heldWebsocketFill(1, 50), heldWebsocketFill(1, 100)}, tiedFills...), released, "releaseWebsocketFills should return the updates it releases by fill time, then order, then as they were held")
+	assert.Equal(t, append([]order.Detail{heldWebsocketFill(4, 25), heldWebsocketFill(1, 50), heldWebsocketFill(1, 100)}, tiedFills...), released, "releaseWebsocketFills should return the updates it releases by fill time, then order, then as they were held")
 	assert.Equal(t, map[uint64]*websocketOrder{1: mixed, 3: kept}, ex.websocketWatermarks.orders.held, "releaseWebsocketFills should forget the orders of which it released every fill")
-	assert.Equal(t, []order.Detail{heldWebsocketFill(1, 200)}, mixed.held, "releaseWebsocketFills should keep the fills it does not release")
+	assert.Equal(t, []order.Detail{heldWebsocketFill(1, 200), heldWebsocketFill(1, 300)}, mixed.held, "releaseWebsocketFills should keep the fills it does not release")
 	assert.False(t, mixed.heldSince.Before(now), "releaseWebsocketFills should time the fills it keeps from their order's release")
 	assert.Equal(t, waited, kept.heldSince, "releaseWebsocketFills should leave how long an order's fills have waited when it releases none of them")
 	assert.Same(t, tied, ex.websocketWatermarks.orders.byOrderID[2], "releaseWebsocketFills should keep the record of an order once it has released all its fills")
+	t.Run("two orders that each keep a fill", func(t *testing.T) {
+		t.Parallel()
+		ex := new(Exchange)
+		holdWebsocketFills(ex, 1, now, 100, 200)
+		holdWebsocketFills(ex, 2, now, 100, 200)
+		released := ex.releaseWebsocketFills(func(_ *websocketOrder, update *order.Detail) bool {
+			return update.LastUpdated.Equal(heldWebsocketFill(1, 100).LastUpdated)
+		})
+		assert.Equal(t, []order.Detail{heldWebsocketFill(1, 100), heldWebsocketFill(2, 100)}, released, "releaseWebsocketFills should release the fills of both orders, whichever it reads first")
+	})
 }
 
 func TestReceivesOrderRows(t *testing.T) {
@@ -5398,6 +5446,13 @@ func TestWebsocketHandleError(t *testing.T) {
 			err := ex.wsHandleError(publicConn(t, ex), []byte(strconv.Quote(message)))
 			assert.ErrorIsf(t, err, errWebsocketServer, "wsHandleError should return %q without an operation", message)
 			assert.ErrorContainsf(t, err, message, "wsHandleError should return the server's message %q", message)
+
+			waiting := newWebsocketTestExchange(t)
+			sub, key := testOrderbookSubscription()
+			pending := addWebsocketPending(t, waiting, wsMethodSubscribe, sub, &key)
+			err = waiting.wsHandleError(publicConn(t, waiting), []byte(strconv.Quote(message)))
+			assert.ErrorIsf(t, err, errWebsocketServer, "wsHandleError should return %q beside an operation it does not answer", message)
+			assert.Samef(t, pending, pendingWebsocketOperation(waiting, &key), "wsHandleError should keep the operation %q does not answer", message)
 		})
 	}
 
@@ -6531,9 +6586,10 @@ func TestGetSubscriptionTemplate(t *testing.T) {
 	assert.ErrorIs(t, err, subscription.ErrNotSupported, "the template should reject an unsupported channel")
 }
 
-// testBookSubscription returns a BTC perpetual orderbook subscription of the levels and parameters
+// testBookSubscription returns a BTC perpetual orderbook subscription of the levels and parameters, whose pair has no
+// delimiter, unlike the enabled one
 func testBookSubscription(levels int, params map[string]any) *subscription.Subscription {
-	return &subscription.Subscription{Channel: subscription.OrderbookChannel, Asset: asset.PerpetualContract, Pairs: currency.Pairs{perpetualPair}, Levels: levels, Params: params}
+	return &subscription.Subscription{Channel: subscription.OrderbookChannel, Asset: asset.PerpetualContract, Pairs: currency.Pairs{currency.NewBTCUSDC()}, Levels: levels, Params: params}
 }
 
 //nolint:tparallel // The subtests share subscriptions that production code receives by pointer
@@ -6718,6 +6774,8 @@ func TestValidateSubscriptions(t *testing.T) {
 		{name: "an aggregated userFills beside the standard account trades", subs: subscription.List{{Channel: subscription.MyTradesChannel, Authenticated: true}, userFills(map[string]any{"aggregateByTime": true})}, err: subscription.ErrExclusiveSubscription},
 		{name: "userFills beside userEvents", subs: subscription.List{userEvents, userFills(nil), userEvents}},
 		{name: "l2Books of two depths for two markets", subs: subscription.List{testBookSubscription(5, nil), builderBook}},
+		{name: "l2Books of two depths for one pair written two ways", subs: subscription.List{{Channel: subscription.OrderbookChannel, Asset: asset.PerpetualContract, Pairs: currency.Pairs{perpetualPair.Format(typedFormat)}, Levels: 5}, {Channel: subscription.OrderbookChannel, Asset: asset.PerpetualContract, Pairs: currency.Pairs{currency.NewBTCUSDC()}, Levels: 20}}, err: subscription.ErrExclusiveSubscription},
+		{name: "l2Books of two depths for one spot market", subs: subscription.List{{Channel: subscription.OrderbookChannel, Asset: asset.Spot, Pairs: currency.Pairs{spotPair}, Levels: 5}, {Channel: subscription.OrderbookChannel, Asset: asset.Spot, Pairs: currency.Pairs{spotPair}, Levels: 20}}, err: subscription.ErrExclusiveSubscription},
 		{name: "l2Books of two depths for one pair of two asset types", subs: subscription.List{{Channel: subscription.OrderbookChannel, Asset: asset.Spot, Pairs: currency.Pairs{spotPair}, Levels: 5}, {Channel: subscription.OrderbookChannel, Asset: asset.PerpetualContract, Pairs: currency.Pairs{spotPair}, Levels: 20}}},
 		{name: "one l2Book twice", subs: subscription.List{testBookSubscription(5, nil), testBookSubscription(5, nil)}},
 		{name: "one userFills variant twice", subs: subscription.List{userFills(nil), userFills(map[string]any{"aggregateByTime": false})}},
@@ -6739,6 +6797,11 @@ func TestValidateSubscriptions(t *testing.T) {
 		})
 	}
 
+	// ExpandTemplates gives each market a subscription of its own
+	twoMarkets := &subscription.Subscription{Channel: subscription.OrderbookChannel, Asset: asset.PerpetualContract, Pairs: currency.Pairs{perpetualPair, testBuilderPair}, Levels: 5}
+	for _, subs := range []subscription.List{{twoMarkets, builderBook}, {builderBook, twoMarkets}} {
+		assert.ErrorIsf(t, ex.ValidateSubscriptions(subs), subscription.ErrExclusiveSubscription, "ValidateSubscriptions should refuse %s and %s, which share a market", subs[0], subs[1])
+	}
 	require.NoError(t, subscribeWebsocketTest(t, ex, subscription.List{testBookSubscription(20, nil)}), "Subscribe must not error")
 	assert.ErrorIs(t, subscribeWebsocketTest(t, ex, subscription.List{testBookSubscription(5, nil)}), subscription.ErrExclusiveSubscription, "ValidateSubscriptions should refuse a variant of a held l2Book")
 	assert.NoError(t, ex.ValidateSubscriptions(nil), "ValidateSubscriptions should accept no subscriptions")

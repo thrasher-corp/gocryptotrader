@@ -35,7 +35,7 @@ type WebsocketSubscription struct {
 	NumberOfSignificantFigures uint64 `json:"nSigFigs,omitempty"`
 	// Mantissa further aggregates a 5 significant figure l2Book by 2 or 5; zero aggregates it no further
 	Mantissa uint64 `json:"mantissa,omitempty"`
-	// Fast selects the 5 level l2Book pushed about every half second, rather than 20 levels about every 5 seconds
+	// Fast selects the 5 level l2Book pushed about every half second, rather than 20 levels pushed many seconds apart
 	Fast bool `json:"fast,omitempty"`
 	// AggregateByTime combines the partial fills of an order matched within one block
 	AggregateByTime bool `json:"aggregateByTime,omitempty"`

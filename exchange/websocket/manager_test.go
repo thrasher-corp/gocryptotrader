@@ -5013,6 +5013,19 @@ func TestConnectOptionalSetup(t *testing.T) {
 		assert.Len(t, m.snapshotManagedConnections(orders), 1, "Connect should connect a setup listed after one that it leaves out")
 		assert.Len(t, m.readersDone, 2, "Connect should track the reader of each connection")
 	})
+
+	t.Run("an optional setup listed after a required one that fails", func(t *testing.T) {
+		t.Parallel()
+		var m *Manager
+		public := lifecycleTestSetup(&m, wsURL, "public", func(context.Context, Connection) error { return errDastardlyReason }, channelGenerator("public"))
+		account := lifecycleTestSetup(&m, wsURL, "account", func(context.Context, Connection) error {
+			assert.Fail(t, "Connect should not dial an optional setup after a required one has failed")
+			return ErrNotConnected
+		}, channelGenerator("account"))
+		account.Optional = true
+		m = newLifecycleTestManager(t, public, account)
+		assert.ErrorIs(t, m.Connect(t.Context()), errDastardlyReason, "Connect should return the required setup's error")
+	})
 }
 
 func TestConnectSetup(t *testing.T) {

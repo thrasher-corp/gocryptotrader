@@ -1152,7 +1152,7 @@ func TestFlushChannels(t *testing.T) {
 		wsURL, dial := lifecycleTestServer(t)
 		errAccountSubscribe, errPublicGeneration := errors.New("account subscribe failed"), errors.New("public generation failed")
 		errPublicSubscribe := errors.New("public subscribe failed")
-		var accountGenerationErr, accountSubscribeErr, publicGenerationErr, publicSubscribeErr error
+		var accountGenerationErr, publicGenerationErr error
 		accountSubs := subscription.List{{Channel: "account"}}
 		var m *Manager
 		account := lifecycleTestSetup(&m, wsURL, "account", dial, func(context.Context) (subscription.List, error) {
@@ -1162,26 +1162,14 @@ func TestFlushChannels(t *testing.T) {
 			return accountSubs.Clone(), nil
 		})
 		account.Optional = true
-		subscriber := account.Subscriber
-		account.Subscriber = func(ctx context.Context, conn Connection, subs subscription.List) error {
-			if accountSubscribeErr != nil {
-				return accountSubscribeErr
-			}
-			return subscriber(ctx, conn, subs)
-		}
 		publicSub, laterPublicSub := &subscription.Subscription{Channel: "public"}, &subscription.Subscription{Channel: "later"}
 		var publicSubs subscription.List
 		publicSetup := lifecycleTestSetup(&m, wsURL, "public", dial, func(context.Context) (subscription.List, error) {
 			return publicSubs.Clone(), publicGenerationErr
 		})
-		publicSubscriber := publicSetup.Subscriber
-		publicSetup.Subscriber = func(ctx context.Context, conn Connection, subs subscription.List) error {
-			if publicSubscribeErr != nil {
-				return publicSubscribeErr
-			}
-			return publicSubscriber(ctx, conn, subs)
-		}
 		m = newLifecycleTestManager(t, account, publicSetup)
+		refuseChannel(m, account, "account two", func() error { return errAccountSubscribe })
+		refuseChannel(m, publicSetup, "last", func() error { return errPublicSubscribe })
 		optional, public := m.connectionManager[0], m.connectionManager[1]
 		publicSubs = subscription.List{{Channel: "first"}}
 		require.NoError(t, m.Connect(t.Context()), "Connect must not error")
@@ -1195,7 +1183,7 @@ func TestFlushChannels(t *testing.T) {
 		assert.Equal(t, accountConnections, m.snapshotManagedConnections(optional), "FlushChannels should leave a connected optional setup's connections up")
 		assert.Zero(t, optional.retryFailures, "FlushChannels should not retry an optional setup that is still connected")
 
-		accountGenerationErr, accountSubscribeErr = nil, errAccountSubscribe
+		accountGenerationErr = nil
 		accountSubs = subscription.List{{Channel: "account"}, {Channel: "account two"}}
 		publicSubs = subscription.List{{Channel: "first"}, publicSub, laterPublicSub}
 		assert.ErrorIs(t, m.FlushChannels(t.Context()), errAccountSubscribe, "FlushChannels should report a connected optional setup's failure to subscribe")
@@ -1207,7 +1195,7 @@ func TestFlushChannels(t *testing.T) {
 		assert.ErrorIs(t, err, errPublicGeneration, "FlushChannels should return a required setup's failure to generate its subscriptions")
 		assert.ErrorIs(t, err, errDastardlyReason, "FlushChannels should keep an earlier optional setup's failure beside a required setup's failure to generate")
 
-		publicGenerationErr, publicSubscribeErr = nil, errPublicSubscribe
+		publicGenerationErr = nil
 		publicSubs = subscription.List{{Channel: "first"}, publicSub, laterPublicSub, {Channel: "last"}}
 		err = m.FlushChannels(t.Context())
 		assert.ErrorIs(t, err, errPublicSubscribe, "FlushChannels should return a required setup's failure to subscribe")
@@ -1217,30 +1205,28 @@ func TestFlushChannels(t *testing.T) {
 	t.Run("continues past refused subscriptions", func(t *testing.T) {
 		t.Parallel()
 		wsURL, dial := lifecycleTestServer(t)
-		errRefused := errors.New("subscriptions refused")
-		var firstSubs, secondSubs subscription.List
-		var firstRefuses, firstDialFails atomic.Bool
+		errRefused, errOptionalRefused := errors.New("subscriptions refused"), errors.New("optional subscriptions refused")
+		var firstSubs, secondSubs, optionalSubs subscription.List
+		var firstDialFails atomic.Bool
 		var m *Manager
 		first := lifecycleTestSetup(&m, wsURL, "first", refusingDial(dial, firstDialFails.Load), func(context.Context) (subscription.List, error) { return firstSubs.Clone(), nil })
-		subscriber := first.Subscriber
-		first.Subscriber = func(ctx context.Context, conn Connection, subs subscription.List) error {
-			if firstRefuses.Load() {
-				return errRefused
-			}
-			return subscriber(ctx, conn, subs)
-		}
+		optional := lifecycleTestSetup(&m, wsURL, "optional", dial, func(context.Context) (subscription.List, error) { return optionalSubs.Clone(), nil })
+		optional.Optional = true
 		m = newLifecycleTestManager(t, first, lifecycleTestSetup(&m, wsURL, "second", dial, func(context.Context) (subscription.List, error) {
 			return secondSubs.Clone(), nil
-		}))
+		}), optional)
+		refuseChannel(m, first, "first added", func() error { return errRefused })
+		refuseChannel(m, optional, "optional added", func() error { return errOptionalRefused })
 		firstWs, secondWs := m.connectionManager[0], m.connectionManager[1]
-		firstSubs, secondSubs = subscription.List{{Channel: "first"}}, subscription.List{{Channel: "second"}}
+		firstSubs, secondSubs, optionalSubs = channelSubscriptions("first"), channelSubscriptions("second"), channelSubscriptions("optional")
 		require.NoError(t, m.Connect(t.Context()), "Connect must not error")
 
 		added := &subscription.Subscription{Channel: "second added"}
-		firstSubs = subscription.List{{Channel: "first"}, {Channel: "first added"}}
+		firstSubs, optionalSubs = channelSubscriptions("first", "first added"), channelSubscriptions("optional", "optional added")
 		secondSubs = subscription.List{{Channel: "second"}, added}
-		firstRefuses.Store(true)
-		assert.ErrorIs(t, m.FlushChannels(t.Context()), errRefused, "FlushChannels should return a setup's refused subscriptions")
+		err := m.FlushChannels(t.Context())
+		assert.ErrorIs(t, err, errRefused, "FlushChannels should return a setup's refused subscriptions")
+		assert.ErrorIs(t, err, errOptionalRefused, "FlushChannels should return a later optional setup's refused subscriptions beside an earlier setup's")
 		assert.NotNil(t, secondWs.subscriptions.Get(added), "FlushChannels should flush the setups after one whose subscriptions were refused")
 
 		cancelled, cancel := context.WithCancel(t.Context())
@@ -1249,14 +1235,13 @@ func TestFlushChannels(t *testing.T) {
 		assert.ErrorIs(t, m.FlushChannels(cancelled), context.Canceled, "FlushChannels should return its context's error")
 		assert.NotNil(t, secondWs.subscriptions.Get(added), "FlushChannels should leave the setups it has not reached once its context is cancelled")
 
-		firstRefuses.Store(false)
 		firstDialFails.Store(true)
 		m.m.Lock()
 		require.NoError(t, m.retireConnections(firstWs, m.snapshotManagedConnections(firstWs)), "retireConnections must not error")
 		m.m.Unlock()
 		later := &subscription.Subscription{Channel: "second later"}
 		secondSubs = subscription.List{{Channel: "second"}, added, later}
-		err := m.FlushChannels(t.Context())
+		err = m.FlushChannels(t.Context())
 		assert.ErrorIs(t, err, errDastardlyReason, "FlushChannels should return a setup's failure to connect")
 		assert.ErrorIs(t, err, common.ErrFatal, "FlushChannels should report a failure to connect as fatal")
 		assert.Nil(t, secondWs.subscriptions.Get(later), "FlushChannels should stop at a setup whose connection cannot be made")
@@ -1424,6 +1409,7 @@ func TestFlushChannels(t *testing.T) {
 		// The error rows fail the flush after it has reconnected "dropped", so its report must still go out
 		for _, tc := range []struct {
 			name          string
+			optional      bool  // Makes the reconnected setup optional
 			otherGenErr   error // Returned by the later setup's generator during the flush
 			droppedGenErr error // Returned with the reconnected setup's subscriptions during the flush
 			droppedSubErr error // Returned by the reconnected setup's subscriber during the flush
@@ -1434,6 +1420,7 @@ func TestFlushChannels(t *testing.T) {
 			{name: "a later setup's fatal generation error", otherGenErr: errDastardlyReason, errIs: errDastardlyReason},
 			{name: "the reconnected setup's own partial generation error", droppedGenErr: ErrSubscriptionPartial, errIs: ErrSubscriptionPartial},
 			{name: "the reconnected setup's subscriber error", droppedSubErr: errDastardlyReason, errIs: errDastardlyReason},
+			{name: "the reconnected optional setup's subscriber error", optional: true, droppedSubErr: errDastardlyReason, errIs: errDastardlyReason},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
@@ -1454,6 +1441,7 @@ func TestFlushChannels(t *testing.T) {
 						require.NoError(t, ws.SetupNewConnection(&ConnectionSetup{
 							URL:           wsURL,
 							MessageFilter: filter,
+							Optional:      filter == "dropped" && tc.optional,
 							Connector:     func(ctx context.Context, conn Connection) error { return conn.Dial(ctx, dialer, nil, nil) },
 							GenerateSubscriptions: func(context.Context) (subscription.List, error) {
 								if filter == "dropped" && dropped.Load() {
@@ -4264,6 +4252,7 @@ func TestIsIdle(t *testing.T) {
 		{name: "connection whose wanted subscription another has while a third has an old record of it", resubscribing: [][]string{{"first"}}, elsewhere: [2][]string{1: {"first"}}, old: []string{"first"}, idle: true},
 		{name: "connection whose resubscribed subscription is not wanted", resubscribing: [][]string{{"third"}}, idle: true},
 		{name: "connection with none to wait for in a resubscription of several", resubscribing: [][]string{{"first", "third"}}, elsewhere: [2][]string{1: {"first"}}, idle: true},
+		{name: "connection with none to wait for among several resubscriptions", resubscribing: [][]string{{"first"}, {"third"}}, elsewhere: [2][]string{1: {"first"}}, idle: true},
 		{name: "connection with one to wait for in a resubscription of several", resubscribing: [][]string{{"first", "second", "third"}}, elsewhere: [2][]string{1: {"first"}}},
 		{name: "connection with one to wait for among several resubscriptions", resubscribing: [][]string{{"first"}, {"second"}, {"third"}}, elsewhere: [2][]string{1: {"second"}}},
 		{name: "connection with a subscription beside one not to wait for", held: []string{"second"}, resubscribing: [][]string{{"third"}}},
@@ -4297,9 +4286,14 @@ func TestIsIdle(t *testing.T) {
 			}
 			m.resubscribingMu.Lock()
 			defer m.resubscribingMu.Unlock()
+			asked := 0
 			assert.Equal(t, tc.idle, m.isIdle(ws, []Connection{conn, others[0], others[1]}, conn, func(resubscribing *subscription.Store) subscription.List {
+				asked++
 				return resubscribing.Contained(channelSubscriptions("second", "first"))
 			}), "isIdle should report a connection idle only without subscriptions, held or to wait for")
+			if tc.idle {
+				assert.Equal(t, len(tc.resubscribing), asked, "isIdle should look at each resubscription of a connection it reports idle")
+			}
 		})
 	}
 
