@@ -1420,7 +1420,7 @@ func TestGetOrderInfo(t *testing.T) {
 				ClientOrderID:        "t-abc123",
 				Side:                 order.Buy,
 				Type:                 order.Limit,
-				Status:               order.Closed,
+				Status:               order.Filled,
 				TimeInForce:          order.GoodTillCancel,
 				Pair:                 getPair(t, asset.Spot),
 				AssetType:            asset.Spot,
@@ -2601,6 +2601,14 @@ func TestSubmitOrder(t *testing.T) {
 		assert.Equal(t, 29500.0, resp.Cost, "SubmitOrder should return the quote total filled")
 		assert.Equal(t, 0.5, resp.Purchased, "SubmitOrder should return the base bought")
 		assert.Equal(t, 0.001, resp.Fee, "SubmitOrder should return the fee")
+	})
+
+	t.Run("a spot placement that fills at once is filled", func(t *testing.T) {
+		t.Parallel()
+		ex := newFixedResponseExchange(t, "/api/v4/spot/orders", `{"id":"1852454426","text":"t-spot","create_time_ms":1744150000073,"update_time_ms":1744150000074,"currency_pair":"BTC_USDT","status":"closed","finish_as":"filled","type":"limit","account":"spot","side":"buy","amount":"1","price":"60000","time_in_force":"gtc","left":"0","filled_amount":"1","filled_total":"59000","avg_deal_price":"59000","fee":"0.002","fee_currency":"BTC"}`)
+		resp, err := ex.SubmitOrder(t.Context(), &order.Submit{Exchange: ex.Name, AssetType: asset.Spot, Pair: currency.NewBTCUSDT(), Type: order.Limit, Side: order.Buy, Price: 60000, Amount: 1, ClientOrderID: "spot"})
+		require.NoError(t, err, "SubmitOrder must not error")
+		assert.Equal(t, order.Filled, resp.Status, "SubmitOrder should report a filled order as filled")
 	})
 
 	t.Run("refused orders and failed or unreadable replies", func(t *testing.T) {
@@ -5930,6 +5938,39 @@ func TestFuturesOrderStatus(t *testing.T) {
 	got, err = futuresOrderStatus(statusFinished, "ioc")
 	require.NoError(t, err, "futuresOrderStatus must not error for a finished order")
 	assert.Equal(t, order.Cancelled, got, "futuresOrderStatus should report how a finished order finished")
+}
+
+func TestSpotOrderStatus(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		status, finishAs string
+		exp              order.Status
+	}{
+		{status: "open", finishAs: "open", exp: order.Open},
+		{status: "open", finishAs: "filled", exp: order.Open},
+		{status: "open", exp: order.Open},
+		{status: "closed", finishAs: "filled", exp: order.Filled},
+		{status: "closed", finishAs: "unknown", exp: order.Closed},
+		{status: "closed", finishAs: "ioc", exp: order.Closed},
+		{status: "closed", exp: order.Closed},
+		{status: "cancelled", finishAs: "cancelled", exp: order.Cancelled},
+		{status: "cancelled", finishAs: "ioc", exp: order.Cancelled},
+		{status: "cancelled", finishAs: "stp", exp: order.Cancelled},
+		{status: "cancelled", finishAs: "filled", exp: order.Cancelled},
+		{status: "cancelled", exp: order.Cancelled},
+	} {
+		t.Run(tc.status+" as "+cmp.Or(tc.finishAs, "empty"), func(t *testing.T) {
+			t.Parallel()
+			got, err := spotOrderStatus(tc.status, tc.finishAs)
+			require.NoError(t, err, "spotOrderStatus must not error")
+			assert.Equal(t, tc.exp, got, "spotOrderStatus should return the expected status")
+		})
+	}
+	t.Run("unknown status", func(t *testing.T) {
+		t.Parallel()
+		_, err := spotOrderStatus("stopped", "filled")
+		assert.ErrorContains(t, err, "STOPPED", "spotOrderStatus should reject an unknown status")
+	})
 }
 
 func TestOrderLastUpdated(t *testing.T) {

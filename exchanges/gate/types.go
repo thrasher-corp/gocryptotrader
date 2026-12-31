@@ -22,8 +22,12 @@ const (
 
 	// Frequently used order Status
 	statusOpen     = "open"
+	statusClosed   = "closed"
 	statusLoaned   = "loaned"
 	statusFinished = "finished"
+
+	// finishAsFilled is how Gate reports that an order finished by filling
+	finishAsFilled = "filled"
 
 	// FuturesContractResponse.Type: a direct contract is worth QuantoMultiplier of its base currency,
 	// an inverse one a single unit of its quote currency

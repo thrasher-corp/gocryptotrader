@@ -1106,7 +1106,7 @@ func (e *Exchange) SubmitOrder(ctx context.Context, s *order.Submit) (*order.Sub
 			return nil, err
 		}
 		response.Side = side
-		status, err := order.StringToOrderStatus(sOrder.Status)
+		status, err := spotOrderStatus(sOrder.Status, sOrder.FinishAs)
 		if err != nil {
 			return nil, err
 		}
@@ -1220,6 +1220,15 @@ func futuresOrderStatus(status, finishAs string) (order.Status, error) {
 		return order.Open, nil
 	}
 	return orderStatusFromFinishAs(finishAs)
+}
+
+// spotOrderStatus returns the status of a spot, margin or cross margin order. Gate reports a filled order as closed and
+// says that it filled in finish_as
+func spotOrderStatus(status, finishAs string) (order.Status, error) {
+	if status == statusClosed && finishAs == finishAsFilled {
+		return order.Filled, nil
+	}
+	return order.StringToOrderStatus(status)
 }
 
 // orderStatusFromFinishAs returns the status of an order that finished as Gate reports. Gate also finishes an order
@@ -1559,7 +1568,7 @@ func (e *Exchange) spotOrderDetail(o *SpotOrderResponse, pair currency.Pair, a a
 	if err != nil {
 		return nil, err
 	}
-	status, err := order.StringToOrderStatus(o.Status)
+	status, err := spotOrderStatus(o.Status, o.FinishAs)
 	if err != nil {
 		return nil, err
 	}
