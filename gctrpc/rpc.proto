@@ -436,6 +436,8 @@ message CancelBatchOrdersRequest {
   CurrencyPair pair = 4;
   string asset_type = 5;
   string side = 6;
+  bool split_batch = 7;
+  bool single_fallback = 8;
 }
 
 message Orders {

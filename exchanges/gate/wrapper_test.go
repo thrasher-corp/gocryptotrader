@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -2924,6 +2925,43 @@ func TestCancelBatchOrders(t *testing.T) {
 			require.ErrorIsf(t, err, common.ErrFunctionNotSupported, "CancelBatchOrders must refuse %s orders, which Gate cannot cancel in a batch", a)
 		})
 	}
+
+	t.Run("advertised limits", func(t *testing.T) {
+		t.Parallel()
+		advertised := map[asset.Item]uint64{asset.Spot: 20, asset.Margin: 20, asset.CrossMargin: 20, asset.CoinMarginedFutures: 20, asset.USDTMarginedFutures: 20}
+		require.Equal(t, advertised, e.GetSupportedFeatures().CancelBatchLimits, "SetDefaults must advertise the batch cancel limits")
+		for a, limit := range advertised {
+			t.Run(a.String(), func(t *testing.T) {
+				t.Parallel()
+				var requests atomic.Int32
+				ex := futuresLocalServerExchange(t, func(w http.ResponseWriter, r *http.Request) {
+					requests.Add(1)
+					body, err := io.ReadAll(r.Body)
+					assert.NoError(t, err, "ReadAll should not error")
+					for i := range limit {
+						assert.Containsf(t, string(body), strconv.Quote(strconv.FormatUint(i+1, 10)), "order %d should be sent", i+1)
+					}
+					_, err = w.Write([]byte(`[]`))
+					assert.NoError(t, err, "Write should not error")
+				})
+				require.NoError(t, ex.DisableRateLimiter(), "DisableRateLimiter must not error")
+				quote := currency.USDT
+				if a == asset.CoinMarginedFutures {
+					quote = currency.USD
+				}
+				cancels := make([]order.Cancel, limit+1)
+				for i := range cancels {
+					cancels[i] = order.Cancel{OrderID: strconv.Itoa(i + 1), Pair: currency.NewPairWithDelimiter("BTC", quote.String(), currency.UnderscoreDelimiter), AssetType: a}
+				}
+				_, err := ex.CancelBatchOrders(t.Context(), cancels)
+				require.ErrorIs(t, err, errTooManyOrders, "CancelBatchOrders must refuse more orders than advertised")
+				require.Zero(t, requests.Load(), "CancelBatchOrders must send no request for a batch it refuses")
+				_, err = ex.CancelBatchOrders(t.Context(), cancels[:limit])
+				assert.NotErrorIs(t, err, errTooManyOrders, "CancelBatchOrders should take the advertised number of orders")
+				assert.Equal(t, int32(1), requests.Load(), "CancelBatchOrders should send the advertised number of orders")
+			})
+		}
+	})
 
 	t.Run("one request", func(t *testing.T) {
 		t.Parallel()

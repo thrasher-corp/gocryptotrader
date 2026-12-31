@@ -761,7 +761,7 @@ func (e *Exchange) FuturesCancelOrder(ctx context.Context, baseCurrency currency
 	if orderID != "" && clientOrderID != "" {
 		return nil, errMixedOrderIdentifiers
 	}
-	if strings.Count(orderID+clientOrderID, ",") >= 10 {
+	if strings.Count(orderID+clientOrderID, ",") >= maxFuturesBatchCancels {
 		return nil, errCancelOrderLimitExceeded
 	}
 	req := make(map[string]any)

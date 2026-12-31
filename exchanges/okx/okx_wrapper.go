@@ -84,6 +84,13 @@ func (e *Exchange) SetDefaults() {
 			currency.NewCode("USDC-SWAP"): currency.USDC,
 		}),
 		Supports: exchange.FeaturesSupported{
+			CancelBatchLimits: map[asset.Item]uint64{
+				asset.Spot:          maxCancelOrdersPerRequest,
+				asset.Margin:        maxCancelOrdersPerRequest,
+				asset.Futures:       maxCancelOrdersPerRequest,
+				asset.PerpetualSwap: maxCancelOrdersPerRequest,
+				asset.Options:       maxCancelOrdersPerRequest,
+			},
 			REST:                true,
 			Websocket:           true,
 			MaximumOrderHistory: kline.OneDay.Duration() * 90,
@@ -1570,6 +1577,10 @@ func (e *Exchange) CancelOrder(ctx context.Context, ord *order.Cancel) error {
 // POST /api/v5/trade/cancel-algos accepts per request.
 const maxCancelAlgosPerRequest = 10
 
+// maxCancelOrdersPerRequest is the number of ordinary orders OKX accepts per
+// batch cancel request.
+const maxCancelOrdersPerRequest = 20
+
 // errSpreadBatchCancelUnsupported reports that spread orders cannot join a
 // batch cancel: OKX takes each spread cancel as its own request, so the batch
 // endpoint carries nothing to batch for them.
@@ -1580,8 +1591,9 @@ var errSpreadBatchCancelUnsupported = fmt.Errorf("%w: spread orders cancel one r
 // algo orders in one request of at most maxCancelAlgosPerRequest; spread
 // orders cannot batch, so they are rejected.
 func (e *Exchange) CancelBatchOrders(ctx context.Context, o []order.Cancel) (*order.CancelBatchResponse, error) {
-	if len(o) > 20 {
-		return nil, fmt.Errorf("%w, cannot cancel more than 20 orders", errExceedLimit)
+	// A long spread batch is refused as unsupported, not for its length
+	if len(o) > maxCancelOrdersPerRequest && o[0].AssetType != asset.Spread {
+		return nil, fmt.Errorf("%w, cannot cancel more than %d orders", errExceedLimit, maxCancelOrdersPerRequest)
 	} else if len(o) == 0 {
 		return nil, fmt.Errorf("%w, must have at least 1 cancel order", order.ErrCancelOrderIsNil)
 	}
@@ -1915,8 +1927,8 @@ func (e *Exchange) WebsocketCancelOrder(ctx context.Context, ord *order.Cancel) 
 // partially executed batch behind. Algo order types and spread orders return
 // common.ErrFunctionNotSupported before any request is transmitted.
 func (e *Exchange) WebsocketCancelBatchOrders(ctx context.Context, o []order.Cancel) (*order.CancelBatchResponse, error) {
-	if len(o) > 20 {
-		return nil, fmt.Errorf("%w, cannot cancel more than 20 orders", errExceedLimit)
+	if len(o) > maxCancelOrdersPerRequest {
+		return nil, fmt.Errorf("%w, cannot cancel more than %d orders", errExceedLimit, maxCancelOrdersPerRequest)
 	}
 	if len(o) == 0 {
 		return nil, fmt.Errorf("%w, must have at least 1 cancel order", order.ErrCancelOrderIsNil)

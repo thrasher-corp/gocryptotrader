@@ -177,6 +177,9 @@ type FeaturesSupported struct {
 	MaximumOrderHistory        time.Duration
 	FuturesCapabilities        FuturesCapabilities
 	OfflineFuturesCapabilities FuturesCapabilities
+	// CancelBatchLimits is the most orders one CancelBatchOrders call takes for an asset. An asset without an entry has
+	// no known limit. Some order types may have a lower limit, such as OKX algo orders
+	CancelBatchLimits map[asset.Item]uint64
 }
 
 // FuturesCapabilities stores the exchange's futures capabilities

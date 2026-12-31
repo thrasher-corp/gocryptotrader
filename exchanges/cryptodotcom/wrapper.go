@@ -99,6 +99,9 @@ var (
 	errOrderIDShared             = errors.New("order ID or client order ID shared")
 )
 
+// maxBatchCancels is the most orders CancelBatchOrders takes, as each may go to either order list
+const maxBatchCancels = min(maxOrderListLength, maxAdvancedOrderListLength)
+
 // SetDefaults sets the basic defaults for Crypto.com
 func (e *Exchange) SetDefaults() {
 	e.Name = "Cryptodotcom"
@@ -127,6 +130,13 @@ func (e *Exchange) SetDefaults() {
 
 	e.Features = exchange.Features{
 		Supports: exchange.FeaturesSupported{
+			CancelBatchLimits: map[asset.Item]uint64{
+				asset.Spot:          maxBatchCancels,
+				asset.Margin:        maxBatchCancels,
+				asset.PerpetualSwap: maxBatchCancels,
+				asset.Futures:       maxBatchCancels,
+				asset.All:           maxBatchCancels, // CancelBatchOrders takes orders of any asset
+			},
 			REST:      true,
 			Websocket: true,
 			// Crypto.com keeps six months of order history
@@ -1903,7 +1913,7 @@ type orderCancel struct {
 // its client order ID. A list whose request fails stops the list after it, and the outcomes of the list sent before it
 // are returned with the error
 func (e *Exchange) CancelBatchOrders(ctx context.Context, orders []order.Cancel) (*order.CancelBatchResponse, error) {
-	if err := checkOrderListLength(len(orders), min(maxOrderListLength, maxAdvancedOrderListLength)); err != nil {
+	if err := checkOrderListLength(len(orders), maxBatchCancels); err != nil {
 		return nil, err
 	}
 	cancels := make([]orderCancel, len(orders))

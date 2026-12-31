@@ -56,6 +56,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/gctrpc"
 	"github.com/thrasher-corp/gocryptotrader/gctrpc/grpcserver"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
+	"github.com/thrasher-corp/gocryptotrader/internal/testing/logtest"
 	"github.com/thrasher-corp/gocryptotrader/internal/testing/network"
 	mockws "github.com/thrasher-corp/gocryptotrader/internal/testing/websocket"
 	"github.com/thrasher-corp/gocryptotrader/portfolio/banking"
@@ -5674,14 +5675,44 @@ func TestGetCurrencyTradeURL(t *testing.T) {
 
 type batchCancelRPCFake struct {
 	fExchange
-	cancelsReceived []order.Cancel
-	resp            *order.CancelBatchResponse
-	err             error
+	batches [][]order.Cancel
+	singles []order.Cancel
+	resp    *order.CancelBatchResponse
+	err     error
+	// script holds the reply to each batch call in turn; calls past its end get resp and err
+	script     []batchCancelReply
+	singleErrs map[string]error
+	limits     map[asset.Item]uint64
+	afterBatch func()
+	afterOne   func()
+}
+
+type batchCancelReply struct {
+	resp *order.CancelBatchResponse
+	err  error
 }
 
 func (f *batchCancelRPCFake) CancelBatchOrders(_ context.Context, o []order.Cancel) (*order.CancelBatchResponse, error) {
-	f.cancelsReceived = append(f.cancelsReceived, o...)
+	f.batches = append(f.batches, slices.Clone(o))
+	if f.afterBatch != nil {
+		defer f.afterBatch()
+	}
+	if i := len(f.batches) - 1; i < len(f.script) {
+		return f.script[i].resp, f.script[i].err
+	}
 	return f.resp, f.err
+}
+
+func (f *batchCancelRPCFake) CancelOrder(_ context.Context, o *order.Cancel) error {
+	f.singles = append(f.singles, *o)
+	if f.afterOne != nil {
+		defer f.afterOne()
+	}
+	return f.singleErrs[o.OrderID]
+}
+
+func (f *batchCancelRPCFake) GetSupportedFeatures() exchange.FeaturesSupported {
+	return exchange.FeaturesSupported{CancelBatchLimits: f.limits}
 }
 
 func setupBatchCancelServer(t *testing.T, fake *batchCancelRPCFake) *RPCServer {
@@ -5711,8 +5742,48 @@ func setupBatchCancelServer(t *testing.T, fake *batchCancelRPCFake) *RPCServer {
 	return &RPCServer{Engine: &Engine{ExchangeManager: em}}
 }
 
+//nolint:tparallel // the first cases capture the process-wide logger, so they must not run beside other tests
 func TestCancelBatchOrders(t *testing.T) {
-	t.Parallel()
+	const unsent = "not sent: context canceled"
+	for _, tc := range []struct {
+		name     string
+		limit    uint64
+		err      error
+		afterOne bool
+		first    string
+		second   string
+	}{
+		{name: "one batch", limit: 2, first: "CANCELLED", second: "CANCELLED"},
+		{name: "split", limit: 1, first: "CANCELLED", second: unsent},
+		{name: "failed split", limit: 1, err: errors.New("exchange unavailable"), first: "exchange unavailable", second: unsent},
+		{name: "fallback", limit: 2, err: common.ErrFunctionNotSupported, first: unsent, second: unsent},
+		{name: "started fallback", limit: 2, err: common.ErrFunctionNotSupported, afterOne: true, first: "PENDING_CANCEL", second: unsent},
+	} {
+		t.Run(tc.name+" logs every outcome once the client has gone", func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			fake := &batchCancelRPCFake{err: tc.err, limits: map[asset.Item]uint64{asset.Spot: tc.limit}}
+			if tc.afterOne {
+				fake.afterOne = cancel
+			} else {
+				fake.afterBatch = cancel
+			}
+			server := setupBatchCancelServer(t, fake)
+			logged := logtest.Capture(t)
+			_, err := server.CancelBatchOrders(ctx, &gctrpc.CancelBatchOrdersRequest{
+				Exchange:       fakeExchangeName,
+				AssetType:      "spot",
+				Pair:           &gctrpc.CurrencyPair{Base: "btc", Quote: "usdt", Delimiter: "-"},
+				Side:           "buy",
+				OrdersId:       "1,2",
+				SplitBatch:     true,
+				SingleFallback: true,
+			})
+			require.NoError(t, err)
+			exp := fmt.Sprintf(`%s CancelBatchOrders: context canceled, order statuses: map["1":%q "2":%q]`, fakeExchangeName, tc.first, tc.second)
+			assert.Equal(t, []logtest.Line{{Header: "[ERROR]", SubLogger: "GRPC", Message: exp}}, logged(), "the outcome of every order should be logged")
+		})
+	}
 
 	t.Run("reports wrapper statuses", func(t *testing.T) {
 		t.Parallel()
@@ -5840,7 +5911,7 @@ func TestCancelBatchOrders(t *testing.T) {
 				for i, id := range tc.sent {
 					sent[i] = order.Cancel{OrderID: id, Side: order.Buy, Pair: pair, AssetType: asset.Spot}
 				}
-				assert.Equal(t, sent, fake.cancelsReceived, "each order ID should reach the exchange once, trimmed and in the order given")
+				assert.Equal(t, [][]order.Cancel{sent}, fake.batches, "each order ID should reach the exchange once, trimmed and in the order given")
 			})
 		}
 	})
@@ -5875,7 +5946,7 @@ func TestCancelBatchOrders(t *testing.T) {
 					OrdersId:  tc.ordersID,
 				})
 				assert.ErrorIs(t, err, tc.wantErr)
-				assert.Empty(t, fake.cancelsReceived, "a refused batch should send nothing to the exchange")
+				assert.Empty(t, fake.batches, "a refused batch should send nothing to the exchange")
 			})
 		}
 	})
@@ -5898,11 +5969,304 @@ func TestCancelBatchOrders(t *testing.T) {
 		assert.ErrorContains(t, err, "exchange unavailable")
 	})
 
+	t.Run("split and fallback", func(t *testing.T) {
+		t.Parallel()
+
+		cancelled, pending, unknown := order.Cancelled.String(), order.PendingCancel.String(), order.UnknownStatus.String()
+		unsupported := fmt.Errorf("%w: no batch endpoint", common.ErrFunctionNotSupported)
+		errDown := errors.New("exchange unavailable")
+		limits := map[asset.Item]uint64{asset.Spot: 2}
+		pair := currency.NewPairWithDelimiter("btc", "usdt", "-")
+		cancels := func(ids ...string) []order.Cancel {
+			c := make([]order.Cancel, len(ids))
+			for i, id := range ids {
+				c[i] = order.Cancel{AccountID: "account", OrderID: id, Side: order.Buy, Pair: pair, AssetType: asset.Spot}
+			}
+			return c
+		}
+		send := func(ctx context.Context, t *testing.T, fake *batchCancelRPCFake, ordersID string, split, fallback bool) (map[string]string, error) {
+			t.Helper()
+			res, err := setupBatchCancelServer(t, fake).CancelBatchOrders(ctx, &gctrpc.CancelBatchOrdersRequest{
+				Exchange:       fakeExchangeName,
+				AccountId:      "account",
+				AssetType:      "spot",
+				Pair:           &gctrpc.CurrencyPair{Base: "btc", Quote: "usdt", Delimiter: "-"},
+				Side:           "buy",
+				OrdersId:       ordersID,
+				SplitBatch:     split,
+				SingleFallback: fallback,
+			})
+			if err != nil {
+				return nil, err
+			}
+			require.Len(t, res.Orders, 1)
+			return res.Orders[0].OrderStatus, nil
+		}
+
+		ids := make([]string, 21)
+		for i := range ids {
+			ids[i] = strconv.Itoa(i + 1)
+		}
+		twentyOne, twenty := strings.Join(ids, ","), strings.Join(ids[:20], ",")
+		limit20 := map[asset.Item]uint64{asset.Spot: 20}
+
+		for _, tc := range []struct {
+			name     string
+			ordersID string
+			limits   map[asset.Item]uint64
+			batches  [][]order.Cancel
+		}{
+			{name: "over the limit", ordersID: twentyOne, limits: limit20, batches: [][]order.Cancel{cancels(ids[:20]...), cancels(ids[20])}},
+			{name: "at the limit", ordersID: twenty, limits: limit20, batches: [][]order.Cancel{cancels(ids[:20]...)}},
+			{name: "below the limit", ordersID: "1,2", limits: limit20, batches: [][]order.Cancel{cancels("1", "2")}},
+			{name: "no known limit", ordersID: twentyOne, batches: [][]order.Cancel{cancels(ids...)}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				fake := &batchCancelRPCFake{limits: tc.limits}
+				status, err := send(t.Context(), t, fake, tc.ordersID, true, false)
+				require.NoError(t, err)
+				assert.Equal(t, tc.batches, fake.batches, "batches should be sent in order and within the limit")
+				exp := make(map[string]string)
+				for id := range strings.SplitSeq(tc.ordersID, ",") {
+					exp[id] = cancelled
+				}
+				assert.Equal(t, exp, status, "every requested order should be reported")
+			})
+		}
+
+		t.Run("not split unless asked", func(t *testing.T) {
+			t.Parallel()
+			fake := &batchCancelRPCFake{limits: limit20, err: errDown}
+			_, err := send(t.Context(), t, fake, twentyOne, false, false)
+			require.ErrorIs(t, err, errDown, "the wrapper error must be the RPC error")
+			assert.Equal(t, [][]order.Cancel{cancels(ids...)}, fake.batches, "one call should carry every order")
+		})
+
+		t.Run("fallback", func(t *testing.T) {
+			t.Parallel()
+			fake := &batchCancelRPCFake{err: unsupported, singleErrs: map[string]error{"2": errDown}}
+			status, err := send(t.Context(), t, fake, "1,2,3", false, true)
+			require.NoError(t, err)
+			assert.Equal(t, cancels("1", "2", "3"), fake.singles, "each order should be cancelled once with all its fields")
+			assert.Equal(t, map[string]string{"1": pending, "2": errDown.Error(), "3": pending}, status, "an accepted single cancel should be reported as pending")
+		})
+
+		t.Run("fallback over the limit", func(t *testing.T) {
+			t.Parallel()
+			fake := &batchCancelRPCFake{limits: limits, err: unsupported}
+			status, err := send(t.Context(), t, fake, "1,2,3", true, true)
+			require.NoError(t, err)
+			assert.Equal(t, [][]order.Cancel{cancels("1", "2")}, fake.batches, "one batch should be tried before falling back")
+			assert.Equal(t, cancels("1", "2", "3"), fake.singles, "every order should be cancelled once, in order")
+			assert.Equal(t, map[string]string{"1": pending, "2": pending, "3": pending}, status)
+		})
+
+		for _, tc := range []struct {
+			name     string
+			resp     *order.CancelBatchResponse
+			err      error
+			limits   map[asset.Item]uint64
+			split    bool
+			fallback bool
+			exp      map[string]string
+		}{
+			{name: "unsupported without single_fallback", err: unsupported},
+			{name: "unrelated error with single_fallback", err: errDown, fallback: true},
+			{name: "unsupported with a response", resp: &order.CancelBatchResponse{}, err: unsupported, fallback: true},
+			{name: "statuses without split_batch", resp: &order.CancelBatchResponse{Status: map[string]string{"1": pending}}, err: errDown},
+			{name: "one batch without a response", err: errDown, split: true},
+			{name: "one batch without statuses", resp: &order.CancelBatchResponse{Status: map[string]string{}}, err: errDown, split: true},
+			{
+				name:   "one batch at the limit",
+				resp:   &order.CancelBatchResponse{Status: map[string]string{"1": pending, "2": "refused"}},
+				err:    errDown,
+				limits: limits,
+				split:  true,
+				exp:    map[string]string{"1": pending, "2": "refused"},
+			},
+			{
+				name:     "one batch with every status",
+				resp:     &order.CancelBatchResponse{Status: map[string]string{"1": pending, "2": "refused"}},
+				err:      errDown,
+				split:    true,
+				fallback: true,
+				exp:      map[string]string{"1": pending, "2": "refused"},
+			},
+			{
+				name:  "one batch with one status",
+				resp:  &order.CancelBatchResponse{Status: map[string]string{"1": pending}},
+				err:   errDown,
+				split: true,
+				exp:   map[string]string{"1": pending, "2": errDown.Error()},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				fake := &batchCancelRPCFake{resp: tc.resp, err: tc.err, limits: tc.limits}
+				status, err := send(t.Context(), t, fake, "1,2", tc.split, tc.fallback)
+				if tc.exp == nil {
+					require.ErrorIs(t, err, tc.err, "the wrapper error must be the RPC error")
+				} else {
+					require.NoError(t, err)
+				}
+				assert.Equal(t, tc.exp, status, "every requested order should be reported")
+				assert.Empty(t, fake.singles, "no single cancels should be sent")
+			})
+		}
+
+		t.Run("unsupported from a later batch", func(t *testing.T) {
+			t.Parallel()
+			fake := &batchCancelRPCFake{limits: limits, script: []batchCancelReply{{}, {err: unsupported}}}
+			status, err := send(t.Context(), t, fake, "1,2,3", true, true)
+			require.NoError(t, err)
+			assert.Empty(t, fake.singles, "a later batch should not fall back")
+			assert.Equal(t, map[string]string{"1": cancelled, "2": cancelled, "3": unsupported.Error()}, status)
+		})
+
+		for _, tc := range []struct {
+			name      string
+			first     batchCancelReply
+			secondErr error
+			exp       map[string]string
+		}{
+			{
+				name:  "first batch fails without statuses",
+				first: batchCancelReply{err: errDown},
+				exp:   map[string]string{"1": errDown.Error(), "2": errDown.Error(), "3": "done", "4": unknown},
+			},
+			{
+				name:  "first batch fails with statuses",
+				first: batchCancelReply{resp: &order.CancelBatchResponse{Status: map[string]string{"1": "refused"}}, err: errDown},
+				exp:   map[string]string{"1": "refused", "2": errDown.Error(), "3": "done", "4": unknown},
+			},
+			{
+				name:  "first batch reports an order of the second",
+				first: batchCancelReply{resp: &order.CancelBatchResponse{Status: map[string]string{"1": "a", "2": "b", "4": "wrong batch"}}},
+				exp:   map[string]string{"1": "a", "2": "b", "3": "done", "4": unknown},
+			},
+			{
+				name:      "second batch fails with statuses",
+				secondErr: errDown,
+				exp:       map[string]string{"1": cancelled, "2": cancelled, "3": "done", "4": errDown.Error()},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				fake := &batchCancelRPCFake{
+					limits: limits,
+					script: []batchCancelReply{tc.first, {resp: &order.CancelBatchResponse{Status: map[string]string{"3": "done"}}, err: tc.secondErr}},
+				}
+				status, err := send(t.Context(), t, fake, "1,2,3,4", true, false)
+				require.NoError(t, err)
+				assert.Equal(t, [][]order.Cancel{cancels("1", "2"), cancels("3", "4")}, fake.batches, "a failure should not stop later batches")
+				assert.Equal(t, tc.exp, status)
+			})
+		}
+
+		t.Run("a middle batch fails", func(t *testing.T) {
+			t.Parallel()
+			fake := &batchCancelRPCFake{limits: limits, script: []batchCancelReply{{}, {err: errDown}, {}}}
+			status, err := send(t.Context(), t, fake, "1,2,3,4,5", true, false)
+			require.NoError(t, err)
+			assert.Equal(t, [][]order.Cancel{cancels("1", "2"), cancels("3", "4"), cancels("5")}, fake.batches, "a failure should not stop later batches")
+			assert.Equal(t, map[string]string{"1": cancelled, "2": cancelled, "3": errDown.Error(), "4": errDown.Error(), "5": cancelled}, status, "every requested order should be reported")
+		})
+
+		notSent := "not sent: " + context.Canceled.Error()
+
+		t.Run("context ends after the first batch", func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			fake := &batchCancelRPCFake{limits: limits, afterBatch: cancel}
+			status, err := send(ctx, t, fake, "1,2,3,4,5", true, false)
+			require.NoError(t, err)
+			assert.Len(t, fake.batches, 1, "nothing should be sent once the context has ended")
+			assert.Equal(t, map[string]string{"1": cancelled, "2": cancelled, "3": notSent, "4": notSent, "5": notSent}, status)
+		})
+
+		t.Run("context ends after the first single cancel", func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			fake := &batchCancelRPCFake{err: unsupported, afterOne: cancel}
+			status, err := send(ctx, t, fake, "1,2,3", false, true)
+			require.NoError(t, err)
+			assert.Equal(t, cancels("1"), fake.singles, "nothing should be sent once the context has ended")
+			assert.Equal(t, map[string]string{"1": pending, "2": notSent, "3": notSent}, status)
+		})
+
+		t.Run("all assets over the limit", func(t *testing.T) {
+			t.Parallel()
+			fake := &batchCancelRPCFake{limits: map[asset.Item]uint64{asset.All: 2}}
+			res, err := setupBatchCancelServer(t, fake).CancelBatchOrders(t.Context(), &gctrpc.CancelBatchOrdersRequest{
+				Exchange:   fakeExchangeName,
+				AssetType:  "all",
+				Pair:       &gctrpc.CurrencyPair{},
+				Side:       "buy",
+				OrdersId:   "1,2,3",
+				SplitBatch: true,
+			})
+			require.NoError(t, err)
+			require.Len(t, res.Orders, 1)
+			assert.Equal(t, [][]order.Cancel{
+				{{OrderID: "1", Side: order.Buy, AssetType: asset.All}, {OrderID: "2", Side: order.Buy, AssetType: asset.All}},
+				{{OrderID: "3", Side: order.Buy, AssetType: asset.All}},
+			}, fake.batches, "batches should be sent in order and within the limit")
+			assert.Equal(t, map[string]string{"1": cancelled, "2": cancelled, "3": cancelled}, res.Orders[0].OrderStatus)
+		})
+
+		t.Run("all assets with single_fallback", func(t *testing.T) {
+			t.Parallel()
+			fake := &batchCancelRPCFake{err: unsupported}
+			_, err := setupBatchCancelServer(t, fake).CancelBatchOrders(t.Context(), &gctrpc.CancelBatchOrdersRequest{
+				Exchange:       fakeExchangeName,
+				AssetType:      "all",
+				Pair:           &gctrpc.CurrencyPair{},
+				Side:           "buy",
+				OrdersId:       "1,2",
+				SingleFallback: true,
+			})
+			require.ErrorIs(t, err, asset.ErrNotSupported)
+			assert.Empty(t, fake.batches, "no batch should be sent")
+			assert.Empty(t, fake.singles, "no single cancel should be sent")
+		})
+	})
+
 	t.Run("missing pair", func(t *testing.T) {
 		t.Parallel()
 		_, err := (&RPCServer{}).CancelBatchOrders(t.Context(), &gctrpc.CancelBatchOrdersRequest{})
 		assert.ErrorIs(t, err, errCurrencyPairUnset, "CancelBatchOrders should reject a request without a pair")
 	})
+}
+
+// TestRecordBatchCancel is not parallel, as it captures the process-wide logger
+func TestRecordBatchCancel(t *testing.T) {
+	errDown := errors.New("exchange unavailable")
+	partial := &order.CancelBatchResponse{Status: map[string]string{"1": "done"}}
+	line := []logtest.Line{{Header: "[ERROR]", SubLogger: "GRPC", Message: "Fake CancelBatchOrders: " + errDown.Error()}}
+	for _, tc := range []struct {
+		name   string
+		resp   *order.CancelBatchResponse
+		err    error
+		exp    map[string]string
+		logged []logtest.Line
+	}{
+		{name: "no response", exp: map[string]string{"1": "CANCELLED", "2": "CANCELLED"}},
+		{name: "status missing", resp: partial, exp: map[string]string{"1": "done", "2": "UNKNOWN"}},
+		{name: "error without statuses", resp: &order.CancelBatchResponse{Status: map[string]string{}}, err: errDown, exp: map[string]string{"1": errDown.Error(), "2": errDown.Error()}},
+		{name: "error with one status", resp: partial, err: errDown, exp: map[string]string{"1": "done", "2": errDown.Error()}, logged: line},
+		{name: "error with every status", resp: &order.CancelBatchResponse{Status: map[string]string{"1": "done", "2": "refused"}}, err: errDown, exp: map[string]string{"1": "done", "2": "refused"}, logged: line},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logged := logtest.Capture(t)
+			status := make(map[string]string)
+			recordBatchCancel("Fake", status, []order.Cancel{{OrderID: "1"}, {OrderID: "2"}}, tc.resp, tc.err)
+			assert.Equal(t, tc.exp, status, "every order should be recorded")
+			assert.Equal(t, tc.logged, logged(), "only an error returned with statuses should be logged")
+		})
+	}
 }
 
 func TestGetOrderbook(t *testing.T) {

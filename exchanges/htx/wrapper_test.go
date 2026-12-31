@@ -4420,6 +4420,16 @@ func TestCancelBatchOrders(t *testing.T) {
 		{assetType: asset.CoinMarginedFutures, endpoint: exchange.RestFutures, path: "/swap-api/v1/swap_cancel", pair: btcusdPair, limit: 10, response: `{"status":"ok","data":{"successes":"","errors":[]}}`},
 		{assetType: asset.USDTMarginedFutures, endpoint: exchange.RestUSDTMargined, path: "/v5/trade/cancel_batch_orders", pair: btcusdtPair, limit: 10, response: `{"code":200,"data":[]}`},
 	}
+	t.Run("advertised limits", func(t *testing.T) {
+		t.Parallel()
+		h := new(Exchange)
+		h.SetDefaults()
+		exp := make(map[asset.Item]uint64)
+		for _, market := range markets {
+			exp[market.assetType] = uint64(market.limit) //nolint:gosec // a positive literal
+		}
+		assert.Equal(t, exp, h.Features.Supports.CancelBatchLimits, "the advertised limits should match those enforced below")
+	})
 	for _, market := range markets {
 		for _, clientIDs := range []bool{false, true} {
 			type testCase struct {

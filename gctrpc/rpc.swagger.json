@@ -4640,6 +4640,12 @@
         },
         "side": {
           "type": "string"
+        },
+        "splitBatch": {
+          "type": "boolean"
+        },
+        "singleFallback": {
+          "type": "boolean"
         }
       }
     },

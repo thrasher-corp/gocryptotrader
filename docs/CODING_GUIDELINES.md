@@ -129,6 +129,8 @@ Never relay an empty batch.
     maximum, rejecting a longer list with an error rather than silently
     chunking it: the caller is responsible for supplying a batch within the
     maximum.
+- A wrapper whose `CancelBatchOrders` enforces a maximum states it per asset in
+    `Features.Supports.CancelBatchLimits`.
 - An asset or order kind the endpoint cannot batch at all is rejected as
     unsupported. Return `common.ErrFunctionNotSupported` when the venue has no
     batch endpoint for an asset, rather than sending one request per item.

@@ -1114,6 +1114,14 @@ var cancelBatchOrdersCommand = &cli.Command{
 		},
 		requiredAssetFlag,
 		requiredSideFlag,
+		&cli.BoolFlag{
+			Name:  "split_batch",
+			Usage: "send a list longer than the exchange takes in one request as several requests, and report a failed cancel in its order status even when the command succeeds; a long list may need a higher --timeout",
+		},
+		&cli.BoolFlag{
+			Name:  "single_fallback",
+			Usage: "cancel orders one at a time when the exchange cannot cancel them in a batch; a long list may need a higher --timeout",
+		},
 	},
 }
 
@@ -1160,8 +1168,10 @@ func cancelBatchOrders(c *cli.Context) error {
 			Base:      p.Base.String(),
 			Quote:     p.Quote.String(),
 		},
-		AssetType: assetType,
-		Side:      c.String(sideFlagName),
+		AssetType:      assetType,
+		Side:           c.String(sideFlagName),
+		SplitBatch:     c.Bool("split_batch"),
+		SingleFallback: c.Bool("single_fallback"),
 	})
 	if err != nil {
 		return err

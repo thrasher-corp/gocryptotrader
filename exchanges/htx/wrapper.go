@@ -38,6 +38,13 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/types/decimal"
 )
 
+const (
+	// maxSpotBatchCancels is the most spot orders one batch cancel request takes
+	maxSpotBatchCancels = 50
+	// maxFuturesBatchCancels is the most futures orders one batch cancel request takes
+	maxFuturesBatchCancels = 10
+)
+
 // SetDefaults sets default values for the exchange
 func (e *Exchange) SetDefaults() {
 	e.Name = "HTX"
@@ -71,6 +78,12 @@ func (e *Exchange) SetDefaults() {
 		Supports: exchange.FeaturesSupported{
 			REST:      true,
 			Websocket: true,
+			CancelBatchLimits: map[asset.Item]uint64{
+				asset.Spot:                maxSpotBatchCancels,
+				asset.CoinMarginedFutures: maxFuturesBatchCancels,
+				asset.USDTMarginedFutures: maxFuturesBatchCancels,
+				asset.Futures:             maxFuturesBatchCancels,
+			},
 			RESTCapabilities: protocol.Features{
 				TickerFetching:                 true,
 				TickerBatching:                 true,

@@ -354,8 +354,8 @@ func (e *Exchange) CancelOrderBatch(ctx context.Context, orderIDs, clientOrderID
 	if len(orderIDs) != 0 && len(clientOrderIDs) != 0 {
 		return nil, errMixedOrderIdentifiers
 	}
-	if len(orderIDs) > 50 || len(clientOrderIDs) > 50 {
-		return nil, fmt.Errorf("%w: maximum 50 orders", errCancelOrderLimitExceeded)
+	if len(orderIDs) > maxSpotBatchCancels || len(clientOrderIDs) > maxSpotBatchCancels {
+		return nil, fmt.Errorf("%w: maximum %d orders", errCancelOrderLimitExceeded, maxSpotBatchCancels)
 	}
 	data := &cancelOrderBatchRequest{OrderIDs: orderIDs, ClientOrderIDs: clientOrderIDs}
 	resp := new(CancelOrderBatchResponse)

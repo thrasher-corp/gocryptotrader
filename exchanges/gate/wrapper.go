@@ -66,6 +66,13 @@ func (e *Exchange) SetDefaults() {
 		Supports: exchange.FeaturesSupported{
 			REST:      true,
 			Websocket: true,
+			CancelBatchLimits: map[asset.Item]uint64{
+				asset.Spot:                cancelBatchOrderLimit,
+				asset.Margin:              cancelBatchOrderLimit,
+				asset.CrossMargin:         cancelBatchOrderLimit,
+				asset.CoinMarginedFutures: cancelBatchOrderLimit,
+				asset.USDTMarginedFutures: cancelBatchOrderLimit,
+			},
 			RESTCapabilities: protocol.Features{
 				TickerBatching:        true,
 				TickerFetching:        true,

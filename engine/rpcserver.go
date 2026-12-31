@@ -1377,24 +1377,52 @@ func (s *RPCServer) CancelBatchOrders(ctx context.Context, r *gctrpc.CancelBatch
 		}
 	}
 
-	// TODO: Change to order manager
-	resp, err := exch.CancelBatchOrders(ctx, req)
-	if err != nil {
-		return nil, err
+	if r.SingleFallback && !assetType.IsValid() {
+		return nil, fmt.Errorf("%w: single_fallback requires one asset, not %q", asset.ErrNotSupported, assetType)
 	}
 
+	size := len(req)
+	if r.SplitBatch {
+		if limit := exch.GetSupportedFeatures().CancelBatchLimits[assetType]; limit > 0 && limit < uint64(size) {
+			size = int(limit) //nolint:gosec // limit is less than the number of orders
+		}
+	}
+
+	// TODO: Change to order manager
+	resp, err := exch.CancelBatchOrders(ctx, req[:size])
+
 	status := make(map[string]string, len(orders))
-	for _, id := range orders {
-		if resp == nil {
-			// A wrapper that returns no response reports any failed cancel through its error
-			status[id] = order.Cancelled.String()
-			continue
+	switch {
+	case r.SingleFallback && resp == nil && errors.Is(err, common.ErrFunctionNotSupported):
+		for i := range req {
+			id := req[i].OrderID
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				status[id] = "not sent: " + ctxErr.Error()
+			} else if cancelErr := exch.CancelOrder(ctx, &req[i]); cancelErr != nil {
+				status[id] = cancelErr.Error()
+			} else {
+				// Some exchanges, such as OKX, only acknowledge the request here, so the order may still be live
+				status[id] = order.PendingCancel.String()
+			}
 		}
-		reported, ok := resp.Status[id]
-		if !ok {
-			reported = order.UnknownStatus.String()
+	case err != nil && size == len(req) && (!r.SplitBatch || resp == nil || len(resp.Status) == 0):
+		return nil, err
+	default:
+		recordBatchCancel(exch.GetName(), status, req[:size], resp, err)
+		// A failed batch does not stop the later ones, whose orders would otherwise stay open
+		for batch := range slices.Chunk(req[size:], size) {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				recordBatchCancel(exch.GetName(), status, batch, nil, fmt.Errorf("not sent: %w", ctxErr))
+				continue
+			}
+			resp, err = exch.CancelBatchOrders(ctx, batch)
+			recordBatchCancel(exch.GetName(), status, batch, resp, err)
 		}
-		status[id] = reported
+	}
+
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		// gRPC drops the reply when the client has cancelled or timed out, which leaves the log as the only record
+		log.Errorf(log.GRPCSys, "%s CancelBatchOrders: %s, order statuses: %q", exch.GetName(), ctxErr, status)
 	}
 
 	return &gctrpc.CancelBatchOrdersResponse{
@@ -1403,6 +1431,34 @@ func (s *RPCServer) CancelBatchOrders(ctx context.Context, r *gctrpc.CancelBatch
 			OrderStatus: status,
 		}},
 	}, nil
+}
+
+// recordBatchCancel records the outcome of each order of one batch cancel call
+func recordBatchCancel(exchName string, status map[string]string, batch []order.Cancel, resp *order.CancelBatchResponse, err error) {
+	var reported map[string]string
+	if resp != nil {
+		reported = resp.Status
+	}
+	if err != nil && len(reported) > 0 {
+		// The reported statuses may not carry the error
+		log.Errorf(log.GRPCSys, "%s CancelBatchOrders: %s", exchName, err)
+	}
+	unreported := order.UnknownStatus.String()
+	switch {
+	case err != nil:
+		unreported = err.Error()
+	case resp == nil:
+		// A wrapper that returns no response reports any failed cancel through its error
+		unreported = order.Cancelled.String()
+	}
+	for i := range batch {
+		id := batch[i].OrderID
+		s, ok := reported[id]
+		if !ok {
+			s = unreported
+		}
+		status[id] = s
+	}
 }
 
 // CancelAllOrders cancels all orders, filterable by exchange

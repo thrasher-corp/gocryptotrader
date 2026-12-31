@@ -5510,6 +5510,27 @@ func TestCancelBatchOrders(t *testing.T) {
 			twoPairs[i].Pair = currency.NewPairWithDelimiter("CRO", "USD", currency.UnderscoreDelimiter)
 		}
 	}
+	t.Run("advertised limits", func(t *testing.T) {
+		t.Parallel()
+		advertised := map[asset.Item]uint64{asset.Spot: 10, asset.Margin: 10, asset.PerpetualSwap: 10, asset.Futures: 10, asset.All: 10}
+		require.Equal(t, advertised, e.GetSupportedFeatures().CancelBatchLimits, "SetDefaults must advertise the batch cancel limit of every asset")
+		for a, limit := range advertised {
+			t.Run(a.String(), func(t *testing.T) {
+				t.Parallel()
+				ex, received := newRoutesServerExchange(t, map[string]testRoute{"private/cancel-order-list": testResult(`[]`)})
+				orders := make([]order.Cancel, limit+1)
+				for i := range orders {
+					orders[i] = order.Cancel{OrderID: strconv.Itoa(i + 1), AssetType: a}
+				}
+				_, err := ex.CancelBatchOrders(t.Context(), orders)
+				require.ErrorIs(t, err, errOrderListTooLong, "CancelBatchOrders must refuse more orders than advertised")
+				require.Empty(t, received(), "CancelBatchOrders must send no request for a batch it refuses")
+				_, err = ex.CancelBatchOrders(t.Context(), orders[:limit])
+				assert.NotErrorIs(t, err, errOrderListTooLong, "CancelBatchOrders should take the advertised number of orders")
+				assert.Len(t, received(), 1, "CancelBatchOrders should send the advertised number of orders")
+			})
+		}
+	})
 	// Each list takes 10, and the orders the trading methods refuse to cancel for the order named join the trigger orders
 	// in the advanced order methods' list, so a batch of more than 10 orders is refused before any request, whatever it
 	// holds
@@ -8503,6 +8524,7 @@ func TestSetDefaults(t *testing.T) {
 		Supports: exchange.FeaturesSupported{
 			REST:                true,
 			Websocket:           true,
+			CancelBatchLimits:   map[asset.Item]uint64{asset.Spot: 10, asset.Margin: 10, asset.PerpetualSwap: 10, asset.Futures: 10, asset.All: 10},
 			MaximumOrderHistory: kline.OneDay.Duration() * 180,
 			RESTCapabilities: protocol.Features{
 				TickerBatching:                    true,

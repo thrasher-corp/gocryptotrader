@@ -5540,6 +5540,51 @@ func TestCancelBatchOrders(t *testing.T) {
 		}
 	})
 
+	t.Run("advertised limits", func(t *testing.T) {
+		t.Parallel()
+		advertised := map[asset.Item]uint64{asset.Spot: 20, asset.Margin: 20, asset.Futures: 20, asset.PerpetualSwap: 20, asset.Options: 20}
+		require.Equal(t, advertised, e.GetSupportedFeatures().CancelBatchLimits, "SetDefaults must advertise the batch cancel limits")
+		for a, limit := range advertised {
+			t.Run(a.String(), func(t *testing.T) {
+				t.Parallel()
+				var requests atomic.Int32
+				ex := newMockExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					requests.Add(1)
+					body, err := io.ReadAll(r.Body)
+					assert.NoError(t, err, "ReadAll should not error")
+					for i := range limit {
+						assert.Containsf(t, string(body), strconv.Quote(strconv.FormatUint(i+1, 10)), "order %d should be sent", i+1)
+					}
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(`{"code":"0","msg":"","data":[]}`))
+				}))
+				cancels := make([]order.Cancel, limit+1)
+				for i := range cancels {
+					cancels[i] = order.Cancel{OrderID: strconv.Itoa(i + 1), Pair: mainPair, AssetType: a}
+				}
+				_, err := ex.CancelBatchOrders(t.Context(), cancels)
+				require.ErrorIs(t, err, errExceedLimit, "CancelBatchOrders must refuse more orders than advertised")
+				require.Zero(t, requests.Load(), "CancelBatchOrders must send no request for a batch it refuses")
+				_, err = ex.CancelBatchOrders(t.Context(), cancels[:limit])
+				assert.NotErrorIs(t, err, errExceedLimit, "CancelBatchOrders should take the advertised number of orders")
+				assert.Equal(t, int32(1), requests.Load(), "CancelBatchOrders should send the advertised number of orders")
+			})
+		}
+	})
+
+	t.Run("spread batch over the order limit", func(t *testing.T) {
+		t.Parallel()
+		ex := newMockExchange(t, http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			t.Errorf("unexpected request path %s", r.URL.Path)
+		}))
+		spread := make([]order.Cancel, maxCancelOrdersPerRequest+1)
+		for i := range spread {
+			spread[i] = order.Cancel{OrderID: strconv.Itoa(i + 1), Pair: spreadPair, AssetType: asset.Spread}
+		}
+		_, err := ex.CancelBatchOrders(t.Context(), spread)
+		assert.ErrorIs(t, err, common.ErrFunctionNotSupported, "a long spread batch should be refused as unsupported")
+	})
+
 	t.Run("spread guards", func(t *testing.T) {
 		t.Parallel()
 		// Guards the batch cancel validation: a
