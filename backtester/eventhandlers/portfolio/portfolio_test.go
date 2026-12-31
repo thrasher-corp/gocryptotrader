@@ -876,6 +876,25 @@ func TestTrackFuturesOrder(t *testing.T) {
 		},
 	}, collat)
 	assert.ErrorIs(t, err, errNoPortfolioSettings)
+
+	t.Run("a partial close in the candle of another order", func(t *testing.T) {
+		t.Parallel()
+		tracker, err := futures.SetupMultiPositionTracker(&futures.MultiPositionTrackerSetup{Exchange: testExchange, Asset: asset.Futures, Pair: cp, Underlying: cp.Base, OfflineCalculation: true})
+		require.NoError(t, err, "SetupMultiPositionTracker must not error")
+		p := &Portfolio{exchangeAssetPairPortfolioSettings: map[key.ExchangeAssetPair]*Settings{key.NewExchangeAssetPair(testExchange, asset.Futures, cp): {FuturesTracker: tracker}}}
+		candle := time.UnixMilli(1791200000123)
+		var summary *PNLSummary
+		for _, o := range []gctorder.Detail{
+			{OrderID: "1", Side: gctorder.Long, Amount: 2, Price: 100, Date: candle.Add(-time.Hour)},
+			{OrderID: "2", Side: gctorder.Long, Amount: 1, Price: 110, Date: candle},
+			{OrderID: "3", Side: gctorder.Short, Amount: 1, Price: 109, Date: candle},
+		} {
+			o.Exchange, o.AssetType, o.Pair = testExchange, asset.Futures, cp
+			summary, err = p.TrackFuturesOrder(&fill.Fill{Order: &o, ClosePrice: decimal.NewFromInt(108), Base: &event.Base{Exchange: testExchange, AssetType: asset.Futures, CurrencyPair: cp, Time: o.Date}}, collat)
+			require.NoErrorf(t, err, "TrackFuturesOrder must not error for order %s", o.OrderID)
+		}
+		assert.Equal(t, 16.0, summary.Result.UnrealisedPNL.InexactFloat64(), "the summary should value the two contracts left at the candle's close")
+	})
 }
 
 func TestGetHoldingsForTime(t *testing.T) {

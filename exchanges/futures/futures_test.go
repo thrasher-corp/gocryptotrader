@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -28,12 +29,12 @@ type FakePNL struct {
 	result *PNLResult
 }
 
-// CalculatePNL overrides default pnl calculations
-func (f *FakePNL) CalculatePNL(context.Context, *PNLCalculatorRequest) (*PNLResult, error) {
+// CalculatePNL returns the error and the result that it was given, or without an error a result that only has a rounded time
+func (f *FakePNL) CalculatePNL(_ context.Context, calc *PNLCalculatorRequest) (*PNLResult, error) {
 	if f.err != nil {
-		return nil, f.err
+		return f.result, f.err
 	}
-	return f.result, nil
+	return &PNLResult{Time: calc.Time.Truncate(time.Millisecond)}, nil
 }
 
 // GetCurrencyForRealisedPNL  overrides default pnl calculations
@@ -42,6 +43,19 @@ func (f *FakePNL) GetCurrencyForRealisedPNL(realisedAsset asset.Item, realisedPa
 		return realisedPair.Base, asset.Empty, f.err
 	}
 	return realisedPair.Base, realisedAsset, nil
+}
+
+// newTestPositionTracker returns a position made of orders, whose IDs are their indexes
+func newTestPositionTracker(t *testing.T, orders ...order.Detail) *PositionTracker {
+	t.Helper()
+	p, err := SetupPositionTracker(&PositionTrackerSetup{Exchange: testExchange, Asset: asset.Futures, Pair: currency.NewBTCUSDT()})
+	require.NoError(t, err, "SetupPositionTracker must not error")
+	for i := range orders {
+		d := &orders[i]
+		d.Exchange, d.AssetType, d.Pair, d.OrderID = testExchange, asset.Futures, currency.NewBTCUSDT(), strconv.Itoa(i)
+		require.NoErrorf(t, p.TrackNewOrder(d, i == 0), "TrackNewOrder must not error for order %d", i)
+	}
+	return p
 }
 
 func TestUpsertPNLEntry(t *testing.T) {
@@ -70,6 +84,29 @@ func TestUpsertPNLEntry(t *testing.T) {
 	}
 	if !results[0].Fee.Equal(result.Fee) {
 		t.Errorf("expected %v received %v", result.Fee, results[0].Fee)
+	}
+
+	d := decimal.NewFromInt
+	reading := &PNLResult{Time: tt, Price: d(100)}
+	stored := PNLResult{
+		Time: tt, Status: order.Open, Price: d(99), Exposure: d(1), Fee: d(2), UnrealisedPNL: d(3), RealisedPNLBeforeFees: d(4), RealisedPNL: d(5),
+		Direction: order.Long, IsOrder: true, orderID: "1", FeesDeducted: true,
+	}
+	exp := stored
+	exp.UnrealisedPNL, exp.FeesDeducted = decimal.Zero, false
+	for _, tc := range []struct {
+		name        string
+		stored, exp PNLResult
+	}{
+		{"an order's entry takes only the unrealised profit of a price reading", stored, exp},
+		{"a price reading replaces another one", PNLResult{Time: tt, Price: d(99), UnrealisedPNL: d(7)}, *reading},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			history, err := upsertPNLEntry([]PNLResult{tc.stored}, reading)
+			require.NoError(t, err, "upsertPNLEntry must not error")
+			assert.Equal(t, []PNLResult{tc.exp}, history, "upsertPNLEntry should keep one entry for the time")
+		})
 	}
 }
 
@@ -200,6 +237,185 @@ func TestPositionTrackerTrackNewOrder(t *testing.T) {
 	var ptp *PositionTracker
 	err = ptp.TrackNewOrder(nil, false)
 	assert.ErrorIs(t, err, common.ErrNilPointer)
+
+	for side, other := range map[order.Side]order.Side{order.Long: order.Short, order.Short: order.Long} {
+		t.Run("each order is counted once in a "+side.Lower()+" position", func(t *testing.T) {
+			t.Parallel()
+			c, err := SetupPositionTracker(&PositionTrackerSetup{Exchange: exch, Asset: item, Pair: pair})
+			require.NoError(t, err, "SetupPositionTracker must not error")
+			start, gain := time.UnixMilli(1791200000123), 1.0
+			if side == order.Short {
+				gain = -1
+			}
+			for i, r := range []struct {
+				orderID            string
+				side               order.Side
+				amount, move, fee  float64
+				date, priceAt      time.Duration
+				expSize, expProfit float64
+			}{
+				{"1", side, 3, 0, 0, 10, 0, 3, 0},
+				{"1", side, 3, 0, 0.5, 10, 0, 3, -0.5},
+				{"2", side, 1, 0, 0, 10, 10, 4, 0},
+				{"2", side, 1, 0, 0.5, 10, 0, 4, 0}, // the calculator takes no fees off a profit of zero
+				{"3", other, 2, 10, 0, 5, 5, 2, 19},
+				{"2", side, 1, 0, 19.5, 1, 0, 2, 0}, // the fees are as much as the profit
+				{"1", side, 3, 0, 1, 0, 0, 2, -0.5},
+				{"2", side, 1, 0, -0.5, 1, 0, 2, 19.5}, // a rebate
+				{"1", side, 3, 0, 1.5, 30, 0, 2, 19},
+				{"1", side, 3, 0, 0, -time.Hour, 0, 2, 19},
+				{"3", other, 2, 12, 0, 5, 0, 2, 23},
+				{"3", other, 2, 12, 0.5, 5, 12, 2, 2}, // a price reading's profit leaves fees out
+				{"4", side, 1, 11, 0, 5, 50, 3, -4.5},
+				{"4", side, 1, 11, 1, 5, 0, 3, -5.5},
+				{"4", side, 1, 11, 1.5, 5, 16, 3, 3},
+				{"5", other, 5, 20, 5, 40, 0, 2, 0},  // reverses the position
+				{"5", other, 0, 20, 3, 3, 0, 2, 0},   // leaves its amount out, with the fee that its first entry had
+				{"6", other, 1, 17, 0, 42, 43, 3, 3}, // takes the price reading's entry
+				{"6", other, 2, 17, 0, 42, 0, 4, 6},
+				{"6", other, 2, 17, 0.5, 42, 0, 4, 5.5},
+			} {
+				if r.priceAt != 0 {
+					require.NoErrorf(t, c.TrackPNLByTime(start.Add(r.priceAt), 100+gain), "TrackPNLByTime must not error before report %d", i)
+				}
+				d := &order.Detail{Exchange: exch, AssetType: item, Pair: pair, OrderID: r.orderID, Side: r.side, Amount: r.amount, Price: 100 + gain*r.move, Fee: r.fee, Date: start.Add(r.date)}
+				require.NoErrorf(t, c.TrackNewOrder(d, i == 0), "TrackNewOrder must not error for report %d", i)
+				stats := c.GetStats()
+				assert.Equalf(t, r.expSize, stats.LatestSize.InexactFloat64(), "LatestSize should count each order once after report %d", i)
+				assert.Equalf(t, r.expProfit, stats.UnrealisedPNL.InexactFloat64(), "UnrealisedPNL should count each order once after report %d", i)
+			}
+			stats := c.GetStats()
+			dates := make(map[string]time.Duration)
+			for i := range stats.Orders {
+				dates[stats.Orders[i].OrderID] = stats.Orders[i].Date.Sub(start)
+			}
+			assert.Equal(t, map[string]time.Duration{"1": -time.Hour, "2": 1, "3": 5, "4": 5, "5": 3, "6": 42}, dates, "each order should have the earliest date it was reported with")
+			assert.Equal(t, start.Add(10), stats.OpeningDate, "OpeningDate should stay the date that the first order was first reported with")
+			assert.Equal(t, 44.5, c.GetRealisedPNL().InexactFloat64(), "GetRealisedPNL should take off each order's last fee")
+			type entry struct {
+				at                          time.Duration
+				move, exposure, fee, profit float64
+			}
+			entries := make([]entry, len(stats.PNLHistory))
+			for i, r := range stats.PNLHistory {
+				assert.Equalf(t, order.Open, r.Status, "entry %d should have the position's status", i)
+				entries[i] = entry{r.Time.Sub(start), gain * (r.Price.InexactFloat64() - 100), r.Exposure.InexactFloat64(), r.Fee.InexactFloat64(), r.UnrealisedPNL.InexactFloat64()}
+			}
+			exp := []entry{{5, 1, 4, 0, 4}, {10, 0, 3, 1.5, 3}, {12, 0, 4, -0.5, 2}, {14, 12, 2, 0.5, 22.5}, {16, 11, 3, 1.5, 3}, {40, 20, 0, 1.8, 0}, {41, 20, 2, 1.2, 0}, {43, 17, 4, 0.5, 5.5}, {50, 1, 2, 0, 2}}
+			assert.Equal(t, exp, entries, "PNLHistory should have each order's entries in the order they were first reported, and the price readings'")
+		})
+	}
+
+	t.Run("an order that reversed the position changes its price", func(t *testing.T) {
+		t.Parallel()
+		c, err := SetupPositionTracker(&PositionTrackerSetup{Exchange: exch, Asset: item, Pair: pair})
+		require.NoError(t, err, "SetupPositionTracker must not error")
+		for i, r := range []struct {
+			orderID       string
+			side          order.Side
+			amount, price float64
+		}{{"1", order.Long, 2, 100}, {"2", order.Short, 4, 110}, {"2", order.Short, 4, 115}, {"3", order.Long, 1, 105}, {"4", order.Short, 1, 110}, {"4", order.Short, 0, 110}, {"4", order.Short, 1, 0}} {
+			d := &order.Detail{Exchange: exch, AssetType: item, Pair: pair, OrderID: r.orderID, Side: r.side, Amount: r.amount, Price: r.price, Date: time.UnixMilli(1791200000123)}
+			c.lastUpdated = time.Time{}
+			require.NoErrorf(t, c.TrackNewOrder(d, i == 0), "TrackNewOrder must not error for report %d", i)
+		}
+		stats := c.GetStats()
+		assert.NotZero(t, stats.LastUpdated, "LastUpdated should be set by a repeated report")
+		assert.Equal(t, 2.0, stats.LatestSize.InexactFloat64(), "LatestSize should count each order once")
+		assert.Equal(t, -10.0, stats.UnrealisedPNL.InexactFloat64(), "UnrealisedPNL should count each order once after the next orders")
+	})
+
+	date := time.UnixMilli(1791200000123)
+	t.Run("a calculator that rounds Time and leaves out IsOrder", func(t *testing.T) {
+		t.Parallel()
+		c, err := SetupPositionTracker(&PositionTrackerSetup{Exchange: exch, Asset: item, Pair: pair, UseExchangePNLCalculation: true, PNLCalculator: new(FakePNL)})
+		require.NoError(t, err, "SetupPositionTracker must not error")
+		for i, side := range []order.Side{order.Long, order.Short, order.Short} {
+			d := &order.Detail{Exchange: exch, AssetType: item, Pair: pair, OrderID: strconv.Itoa(i), Side: side, Amount: float64(i + 1), Price: 100, Date: date}
+			require.NoErrorf(t, c.TrackNewOrder(d, i == 0), "TrackNewOrder must not error for order %d", i)
+		}
+		history := c.GetStats().PNLHistory
+		require.Len(t, history, 4, "PNLHistory must have an entry for each order, and two for the one that reversed the position")
+		for i, at := range []time.Duration{0, 2, 3, 5} {
+			assert.Equalf(t, at, history[i].Time.Sub(date), "entry %d should have a time of its own", i)
+			assert.Truef(t, history[i].IsOrder, "entry %d should be marked as an order's", i)
+		}
+	})
+
+	for _, tc := range []struct {
+		name   string
+		result *PNLResult
+		err    error
+		status order.Status
+		closed time.Time
+	}{
+		{"without a result", nil, ErrPositionLiquidated, order.Open, time.Time{}},
+		{"without a time", &PNLResult{Time: time.Time{}.Local()}, nil, order.Closed, date},
+		{"with an earlier time", &PNLResult{Time: date.Add(-time.Second)}, nil, order.Closed, date.Add(-time.Second)},
+		{"with a later time", &PNLResult{Time: date.Add(time.Second)}, nil, order.Closed, date.Add(time.Second)},
+	} {
+		t.Run("a calculator that reports a liquidation "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			c, err := SetupPositionTracker(&PositionTrackerSetup{Exchange: exch, Asset: item, Pair: pair, UseExchangePNLCalculation: true, PNLCalculator: &FakePNL{err: ErrPositionLiquidated, result: tc.result}})
+			require.NoError(t, err, "SetupPositionTracker must not error")
+			d := &order.Detail{Exchange: exch, AssetType: item, Pair: pair, OrderID: "1", Side: order.Long, Amount: 2, Price: 100, Date: date}
+			require.NoError(t, c.TrackNewOrder(d, true), "TrackNewOrder must not error for the first order")
+			d.OrderID = "2"
+			assert.ErrorIs(t, c.TrackNewOrder(d, false), tc.err, "TrackNewOrder should only return the error if it comes without a result")
+			stats := c.GetStats()
+			assert.Equal(t, tc.status, stats.Status, "Status should be closed by a liquidation with a result")
+			assert.Equal(t, tc.closed, stats.CloseDate, "CloseDate should be the result's time, or else the order's date")
+		})
+	}
+}
+
+func TestUpdateFee(t *testing.T) {
+	t.Parallel()
+	d := decimal.NewFromInt
+	reading, uneven := PNLResult{UnrealisedPNL: d(7)}, d(1).Div(d(3e8))
+	for _, tc := range []struct {
+		name        string
+		amount, fee int64
+		entries     []PNLResult
+		exp         [][2]float64 // each entry's fee and profit
+		expProfit   float64
+	}{
+		{
+			"an order with one entry", 3, -2,
+			[]PNLResult{{orderID: "1", Fee: d(1), UnrealisedPNL: d(9), FeesDeducted: true}, reading},
+			[][2]float64{{-2, 12}, {0, 7}},
+			12,
+		},
+		{
+			"a rebate on an order that reversed the position", 5, -20,
+			[]PNLResult{
+				{orderID: "1", Fee: d(4), UnrealisedPNL: d(9), FeesDeducted: true},
+				{orderID: "1", Fee: d(6), Exposure: d(3), UnrealisedPNL: d(9), FeesDeducted: true},
+				{orderID: "2", UnrealisedPNL: d(9), FeesDeducted: true},
+				reading,
+			},
+			[][2]float64{{-8, 21}, {-12, 39}, {0, 39}, {0, 7}},
+			39,
+		},
+		{
+			"an unchanged fee that a reversal does not split evenly", 3e8, 1,
+			[]PNLResult{{orderID: "1", Fee: uneven.Mul(d(2e8))}, {orderID: "1", Fee: uneven.Mul(d(1e8)), Exposure: d(1e8), UnrealisedPNL: d(9), FeesDeducted: true}},
+			[][2]float64{{uneven.Mul(d(2e8)).InexactFloat64(), 0}, {uneven.Mul(d(1e8)).InexactFloat64(), 9}},
+			9,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			p := &PositionTracker{unrealisedPNL: d(9), feesDeducted: true}
+			p.updateFee(tc.entries, d(tc.amount), d(tc.fee))
+			got := make([][2]float64, len(tc.entries))
+			for i, r := range tc.entries {
+				got[i] = [2]float64{r.Fee.InexactFloat64(), r.UnrealisedPNL.InexactFloat64()}
+			}
+			assert.Equal(t, tc.exp, got, "updateFee should change the order's fee and each profit with the fees taken off")
+			assert.Equal(t, tc.expProfit, p.unrealisedPNL.InexactFloat64(), "updateFee should take the change off the position's profit")
+		})
+	}
 }
 
 func TestSetupMultiPositionTracker(t *testing.T) {
@@ -461,7 +677,9 @@ func TestPositionControllerTrackNewOrder(t *testing.T) {
 		status   order.Status
 		executed float64
 		// size is the size of the position the order opens, or nothing when it opens none
-		size   string
+		size string
+		// dated is how long after the order's creation the position opens
+		dated  time.Duration
 		change func(*order.Detail)
 		err    error
 	}{
@@ -476,14 +694,17 @@ func TestPositionControllerTrackNewOrder(t *testing.T) {
 		{name: "cancelled", types: conditional, status: order.Cancelled},
 		{name: "closed without executions", types: conditional, status: order.Closed, change: func(d *order.Detail) { d.TriggeredOrderID = "901" }},
 		{name: "partly executed", types: conditional, status: order.PartiallyFilled, executed: .5, size: "4"},
-		{name: "partly executed by the order it placed", types: conditional, status: order.PartiallyFilled, executed: .5, size: "0.5", change: func(d *order.Detail) { d.TriggeredOrderID = "901" }},
-		{name: "partly executed by the order it placed, which has its number", types: conditional, status: order.PartiallyFilled, executed: .5, size: "0.5", change: func(d *order.Detail) { d.TriggeredOrderID = d.OrderID }},
+		{name: "partly executed by the order it placed", types: conditional, status: order.PartiallyFilled, executed: .5, size: "0.5", dated: 2 * time.Hour, change: func(d *order.Detail) { d.TriggeredOrderID = "901" }},
+		{name: "partly executed by the order it placed, which has its number", types: conditional, status: order.PartiallyFilled, executed: .5, size: "0.5", dated: 2 * time.Hour, change: func(d *order.Detail) { d.TriggeredOrderID = d.OrderID }},
 		{name: "cancelled after executing in part", types: conditional, status: order.Cancelled, executed: .5, size: "4"},
-		{name: "cancelled after the order it placed executed in part", types: conditional, status: order.Cancelled, executed: .5, size: "0.5", change: func(d *order.Detail) { d.TriggeredOrderID = "901" }},
+		{name: "cancelled after the order it placed executed in part", types: conditional, status: order.Cancelled, executed: .5, size: "0.5", dated: time.Hour, change: func(d *order.Detail) { d.TriggeredOrderID = "901" }},
 		{name: "closed with executions", types: conditional, status: order.Closed, executed: 4, size: "4"},
-		{name: "filled by the order it placed", types: conditional, status: order.Filled, executed: 4, size: "4", change: func(d *order.Detail) { d.TriggeredOrderID = "901" }},
+		{name: "filled by the order it placed", types: conditional, status: order.Filled, executed: 4, size: "4", dated: time.Hour, change: func(d *order.Detail) { d.TriggeredOrderID = "901" }},
 		{name: "partly filled without an executed amount", types: conditional, status: order.PartiallyFilled, size: "4"},
-		{name: "filled without an executed amount", types: conditional, status: order.Filled, size: "4", change: func(d *order.Detail) { d.TriggeredOrderID = "901" }},
+		{name: "filled without an executed amount", types: conditional, status: order.Filled, size: "4", dated: time.Hour, change: func(d *order.Detail) { d.TriggeredOrderID = "901" }},
+		{name: "filled without any time but its creation", types: conditional, status: order.Filled, size: "4", change: func(d *order.Detail) {
+			d.TriggeredOrderID, d.CloseTime, d.LastUpdated = "901", time.Time{}, time.Time{}
+		}},
 		{name: "resting", types: unconditional, status: order.New, size: "4"},
 		{name: "cancelled without an executed or remaining amount", types: unconditional, status: order.Cancelled, size: "4"},
 		{name: "cancelled with its whole amount remaining", types: unconditional, status: order.Cancelled, size: "4", change: func(d *order.Detail) { d.RemainingAmount = 4 }},
@@ -492,7 +713,11 @@ func TestPositionControllerTrackNewOrder(t *testing.T) {
 			t.Run(tc.name+" "+oType.Lower(), func(t *testing.T) {
 				t.Parallel()
 				pc := SetupPositionController()
-				d := &order.Detail{Exchange: testExchange, Date: time.Now(), Pair: currency.NewBTCUSDT(), AssetType: asset.Futures, Side: order.Short, OrderID: "900", ClientOrderID: "client-900", Type: oType, Status: tc.status, Amount: 4, ExecutedAmount: tc.executed}
+				created := time.Now()
+				d := &order.Detail{Exchange: testExchange, Date: created, LastUpdated: created.Add(2 * time.Hour), Pair: currency.NewBTCUSDT(), AssetType: asset.Futures, Side: order.Short, OrderID: "900", ClientOrderID: "client-900", Type: oType, Status: tc.status, Amount: 4, ExecutedAmount: tc.executed}
+				if tc.status.IsInactive() {
+					d.CloseTime = created.Add(time.Hour)
+				}
 				if tc.change != nil {
 					tc.change(d)
 				}
@@ -508,8 +733,10 @@ func TestPositionControllerTrackNewOrder(t *testing.T) {
 				require.Len(t, positions, 1, "a tracked order must open a position")
 				assert.Equal(t, tc.size, positions[0].LatestSize.String(), "the position should have the size of the order, or what the one it placed executed")
 				assert.Equal(t, tc.size, positions[0].OpeningSize.String(), "the position should open with that size")
+				assert.Equal(t, created.Add(tc.dated), positions[0].OpeningDate, "the position should open when the stop ends or was last updated, if another order executes it")
 				require.Len(t, positions[0].Orders, 1, "the position must have the order")
 				tracked := positions[0].Orders[0]
+				assert.Equal(t, positions[0].OpeningDate, tracked.Date, "the tracked order should have the date on which the position opened")
 				assert.Equal(t, cmp.Or(given.TriggeredOrderID, "900"), tracked.OrderID, "an order that placed another should be tracked by the ID of the one it placed")
 				assert.Equal(t, given.TriggeredOrderID, tracked.TriggeredOrderID, "the tracked order should name the one it placed")
 				assert.Equal(t, "client-900", tracked.ClientOrderID, "the tracked order should keep its client order ID")
@@ -540,9 +767,13 @@ func TestPositionControllerTrackNewOrder(t *testing.T) {
 			stop := entry
 			stop.OrderID, stop.Type, stop.Side, stop.Status, stop.Price, stop.Amount, stop.ExecutedAmount = "algo-7", tc.stopType, order.Short, order.New, 0, tc.stopAmount, 0
 			finished := stop
-			finished.TriggeredOrderID, finished.Status, finished.ExecutedAmount = "901", order.Closed, 4
+			finished.TriggeredOrderID, finished.Status, finished.ExecutedAmount, finished.CloseTime = "901", order.Closed, 4, entry.Date.Add(time.Hour)
 			placed := entry
-			placed.OrderID, placed.Type, placed.Side = "901", order.Market, order.Short
+			placed.OrderID, placed.Type, placed.Side, placed.Date = "901", order.Market, order.Short, entry.Date.Add(time.Minute)
+			closed := placed.Date
+			if tc.stopFirst {
+				closed = finished.CloseTime
+			}
 			require.NoError(t, pc.TrackNewOrder(&entry), "TrackNewOrder must not error for the order that opens the position")
 			require.NoError(t, pc.TrackNewOrder(&stop), "TrackNewOrder must not error for the resting stop")
 			positions, err := pc.GetPositionsForExchange(testExchange, asset.Futures, currency.NewBTCUSDT())
@@ -562,6 +793,7 @@ func TestPositionControllerTrackNewOrder(t *testing.T) {
 				require.NoError(t, err, "GetPositionsForExchange must not error")
 				require.Len(t, positions, 1, "the stop's executions must count once")
 				assert.Equal(t, order.Closed, positions[0].Status, "the stop's executions should close the position")
+				assert.Equal(t, closed, positions[0].CloseDate, "the position should close on the date of the placed order or of the stop's end, whichever is reported first")
 			}
 			assert.Equal(t, "algo-7", finished.OrderID, "the caller's order should keep its ID")
 			assert.Equal(t, tc.stopAmount, finished.Amount, "the caller's order should keep its amount")
@@ -1004,6 +1236,28 @@ func TestCalculatePNL(t *testing.T) {
 			CurrentDirection: order.Long,
 		})
 	assert.ErrorIs(t, err, errCannotCalculateUnrealisedPNL)
+
+	for _, tc := range []struct {
+		name            string
+		price, fee, exp int64
+		expFeesDeducted bool
+	}{
+		{"no profit", 100, 1, 0, false},
+		{"a profit without fees", 110, 0, 20, true},
+		{"a profit that the fees use up", 110, 20, 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			d := decimal.NewFromInt
+			result, err := new(PNLCalculator).CalculatePNL(t.Context(), &PNLCalculatorRequest{
+				OpeningDirection: order.Long, OrderDirection: order.Long, Time: time.UnixMilli(1791200000123), Amount: d(1), CurrentPrice: d(tc.price), Fee: d(tc.fee),
+				PNLHistory: []PNLResult{{IsOrder: true, Price: d(100), Exposure: d(1)}},
+			})
+			require.NoError(t, err, "CalculatePNL must not error")
+			assert.Equal(t, float64(tc.exp), result.UnrealisedPNL.InexactFloat64(), "UnrealisedPNL should be the profit without the fees")
+			assert.Equal(t, tc.expFeesDeducted, result.FeesDeducted, "FeesDeducted should say whether the fees were taken off")
+		})
+	}
 }
 
 func TestTrackPNLByTime(t *testing.T) {
@@ -1021,6 +1275,48 @@ func TestTrackPNLByTime(t *testing.T) {
 	p = nil
 	err = p.TrackPNLByTime(time.Now(), 2)
 	assert.ErrorIs(t, err, common.ErrNilPointer)
+
+	date := time.UnixMilli(1791200000123)
+	for _, tc := range []struct {
+		name string
+		sold float64
+		at   time.Duration
+		exp  []float64 // each entry's unrealised profit
+	}{
+		{"at the date of two orders", 1, 0, []float64{0, -10}},
+		{"at the date of an order that reversed the position", 3, 0, []float64{0, 10, 0}},
+		{"after the orders", 1, time.Millisecond, []float64{0, 10, -10}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := newTestPositionTracker(t, order.Detail{Side: order.Long, Amount: 2, Price: 100, Date: date}, order.Detail{Side: order.Short, Amount: tc.sold, Price: 110, Date: date})
+			require.NoError(t, c.TrackPNLByTime(date.Add(tc.at), 90), "TrackPNLByTime must not error")
+			history := c.GetStats().PNLHistory
+			profits := make([]float64, len(history))
+			for i := range history {
+				profits[i] = history[i].UnrealisedPNL.InexactFloat64()
+			}
+			assert.Equal(t, tc.exp, profits, "TrackPNLByTime should put the profit on the last order's entry at the order's date, and on one of its own at another time")
+			assert.False(t, c.feesDeducted, "the position's profit should have no fees taken off")
+		})
+	}
+}
+
+func TestIsLastOrderDate(t *testing.T) {
+	t.Parallel()
+	date := time.UnixMilli(1791200000123)
+	for _, side := range []order.Side{order.Long, order.Short} {
+		t.Run(side.String(), func(t *testing.T) {
+			t.Parallel()
+			former := date.Add(time.Second)
+			p := newTestPositionTracker(t, order.Detail{Side: order.Long, Amount: 2, Price: 100, Date: former}, order.Detail{Side: side, Amount: 1, Price: 100, Date: date})
+			assert.True(t, p.isLastOrderDate(date.UTC()), "isLastOrderDate should be true for the last order's date")
+			assert.False(t, p.isLastOrderDate(former), "isLastOrderDate should be false for the former order's date")
+			assert.False(t, p.isLastOrderDate(former.Add(2)), "isLastOrderDate should be false for the time of the last order's entry")
+			require.NoError(t, p.TrackPNLByTime(date.Add(time.Minute), 100), "TrackPNLByTime must not error")
+			assert.False(t, p.isLastOrderDate(date), "isLastOrderDate should be false once a price reading is the last entry")
+		})
+	}
 }
 
 func TestUpdateOpenPositionUnrealisedPNL(t *testing.T) {
@@ -1256,6 +1552,37 @@ func TestPositionLiquidate(t *testing.T) {
 	p = nil
 	err = p.Liquidate(decimal.Zero, tt)
 	assert.ErrorIs(t, err, common.ErrNilPointer)
+
+	date := time.UnixMilli(1791200000123)
+	for _, tc := range []struct {
+		name        string
+		side        order.Side
+		reading, at time.Duration
+	}{
+		{"long orders of the same date", order.Long, 0, 0},
+		{"short orders of the same date", order.Short, 0, 0},
+		{"the last order's entry", order.Long, 0, 2},
+		{"a price reading after the orders", order.Long, time.Millisecond, time.Millisecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			o := order.Detail{Side: tc.side, Amount: 1, Price: 100, Date: date}
+			former := o
+			former.Date = date.Add(-time.Millisecond)
+			c, entries := newTestPositionTracker(t, former, o, o), 3
+			if tc.reading != 0 {
+				require.NoError(t, c.TrackPNLByTime(date.Add(tc.reading), 100), "TrackPNLByTime must not error")
+				entries++
+			}
+			for _, other := range []time.Duration{-time.Millisecond, -1, 1} {
+				assert.ErrorIsf(t, c.Liquidate(decimal.Zero, date.Add(tc.at+other)), order.ErrCannotLiquidate, "Liquidate should refuse a time %s from the latest one", other)
+			}
+			require.NoError(t, c.Liquidate(decimal.Zero, date.Add(tc.at).UTC()), "Liquidate must not error for the latest time")
+			history := c.GetStats().PNLHistory
+			require.Len(t, history, entries, "PNLHistory must have an entry for each order and price reading")
+			assert.True(t, history[entries-1].IsLiquidated, "Liquidate should mark the last entry")
+		})
+	}
 }
 
 func TestGetOpenPosition(t *testing.T) {

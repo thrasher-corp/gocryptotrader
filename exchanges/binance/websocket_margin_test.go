@@ -77,10 +77,10 @@ func TestGenerateMarginUserDataSubscriptions(t *testing.T) { //nolint:tparallel 
 func TestWebsocketHandleMarginUserData(t *testing.T) {
 	t.Parallel()
 	ex := newDerivativesTestExchange(t)
-	for _, frame := range fixtureFrames(t, "testdata/wsMarginUserData.jsonl") {
-		if isEventFrame(frame, "listenKeyExpired") || isEventFrame(frame, "eventStreamTerminated") {
-			continue // The cases at the end renew the stream over a connection
-		}
+	frames := slices.DeleteFunc(fixtureFrames(t, "testdata/wsMarginUserData.jsonl"), func(frame []byte) bool {
+		return isEventFrame(frame, "listenKeyExpired") || isEventFrame(frame, "eventStreamTerminated") // The cases at the end renew the stream over a connection
+	})
+	for _, frame := range frames {
 		require.NoErrorf(t, ex.wsHandleMarginUserData(t.Context(), nil, frame), "wsHandleMarginUserData must not error for %s", frame)
 	}
 	pair := currency.NewPairWithDelimiter("BTC", "USDT", "-")
@@ -135,6 +135,7 @@ func TestWebsocketHandleMarginUserData(t *testing.T) {
 	conn := &matchRecordingConnection{}
 	require.NoError(t, ex.wsHandleMarginUserData(t.Context(), conn, []byte(`{"result":null,"id":3}`)), "a request reply must be routed")
 	assert.Equal(t, []any{int64(3)}, conn.signatures, "a request reply should be routed by its id")
+	assert.ErrorIs(t, ex.wsHandleMarginUserData(t.Context(), &matchRecordingConnection{err: websocket.ErrSignatureNotMatched}, []byte(`{"result":null,"id":4}`)), websocket.ErrSignatureNotMatched, "a request reply no request awaits should be reported")
 	// The cases share ex, whose relayed payloads are checked after them, so they run in order
 	for data, wantErr := range map[string]error{
 		``:                           errUnhandledStreamEvent,
@@ -156,7 +157,7 @@ func TestWebsocketHandleMarginUserData(t *testing.T) {
 	for _, data := range []string{
 		`{"e":"outboundAccountPosition","B":"invalid"}`,
 		`{"e":"balanceUpdate","d":true}`,
-		`{"e":"executionReport","i":"invalid"}`,
+		`{"e":"executionReport","s":"BTCUSDT","i":"invalid","X":"NEW","o":"LIMIT","S":"BUY","f":"GTC"}`,
 		`{"e":"listStatus","O":"invalid"}`,
 		`{"e":"marginLevelChange","l":true}`,
 		`{"e":"liabilityChange","L":"invalid"}`,
@@ -171,6 +172,7 @@ func TestWebsocketHandleMarginUserData(t *testing.T) {
 		})
 	}
 	assert.Empty(t, relayedPayloads(ex), "nothing should be relayed for rejected frames")
+	testFramesOnFullRelay(t, ex, frames, ex.wsHandleMarginUserData)
 
 	for _, tc := range []struct {
 		event string
@@ -374,7 +376,7 @@ func TestMarginStreamTerminated(t *testing.T) {
 		conn := &streamCommandConnection{Connection: private}
 		require.NoError(t, ex.wsHandleMarginUserData(t.Context(), conn, data), "wsHandleMarginUserData must not error")
 		// Shutting down waits for the renewal, so a subscription it makes has been sent by the time it returns
-		require.NoError(t, shutdownWithin(ex), "Shutdown must not error")
+		disableWebsocket(t, ex)
 		assert.Empty(t, conn.sent(), "a stream no longer subscribed should not be renewed")
 		assert.Empty(t, recorder.recorded(), "a stream no longer subscribed should not be renewed on any stream connection")
 		assert.Equal(t, []any{terminated}, relayedPayloads(ex), "the end of the stream alone should be relayed")

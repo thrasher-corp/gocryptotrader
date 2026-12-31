@@ -255,6 +255,8 @@ func TestSignWebsocketAPIParams(t *testing.T) {
 	mac.Write([]byte(payload))
 	assert.Equal(t, hex.EncodeToString(mac.Sum(nil)), params["signature"], "signing again should sign every parameter but the signature")
 
+	assert.ErrorIs(t, ex.signWebsocketAPIParams(t.Context(), websocketParams{"symbol": func() {}}), errWebsocketAPIRequestFailed, "signWebsocketAPIParams should error for a parameter that it cannot sign")
+
 	ex.SkipAuthCheck = false
 	ex.API.AuthenticatedSupport = true
 	ex.SetCredentials(&accounts.Credentials{})
@@ -4326,7 +4328,8 @@ func TestWebsocketHandleSpotAPIData(t *testing.T) {
 	ex.userData.expect("margin", configuredAccount(ex, asset.Margin))
 	ex.userData.recordResponse("spot", []byte(`{"id":"spot","status":200,"result":{"subscriptionId":0}}`))
 	ex.userData.recordResponse("margin", []byte(`{"id":"margin","status":200,"result":{"subscriptionId":1,"expirationTime":1749094553955907}}`))
-	for _, line := range fixtureLines(t, "testdata/wsSpotUserData.jsonl") {
+	lines := fixtureLines(t, "testdata/wsSpotUserData.jsonl")
+	for _, line := range lines {
 		require.NoErrorf(t, ex.wsHandleSpotAPIData(t.Context(), nil, line), "wsHandleSpotAPIData must not error for %s", line)
 	}
 	pair := currency.NewPairWithDelimiter("BTC", "USDT", "-")
@@ -4528,6 +4531,7 @@ func TestWebsocketHandleSpotAPIData(t *testing.T) {
 	assert.Equal(t, 1250.0, balance.Total, "the spot balance should be stored")
 	_, err = ex.Accounts.GetBalance("", creds, asset.Margin, currency.BTC)
 	assert.ErrorIs(t, err, accounts.ErrNoBalances, "a margin event should not be stored, as it carries no borrowing")
+	testFramesOnFullRelay(t, ex, lines, ex.wsHandleSpotAPIData)
 
 	t.Run("reports frames it cannot handle", func(t *testing.T) {
 		t.Parallel()
@@ -4557,16 +4561,18 @@ func TestWebsocketHandleSpotAPIData(t *testing.T) {
 		for _, tc := range []struct{ name, frame string }{
 			{"undecodable account position", `{"subscriptionId":0,"event":{"e":"outboundAccountPosition","B":"invalid"}}`},
 			{"undecodable balance update", `{"subscriptionId":0,"event":{"e":"balanceUpdate","d":true}}`},
-			{"undecodable execution report", `{"subscriptionId":0,"event":{"e":"executionReport","i":"invalid"}}`},
+			{"undecodable execution report", `{"subscriptionId":0,"event":{"e":"executionReport","s":"BTCUSDT","i":"invalid","X":"NEW","o":"LIMIT","S":"BUY","f":"GTC"}}`},
 			{"undecodable list status", `{"subscriptionId":0,"event":{"e":"listStatus","O":"invalid"}}`},
 			{"undecodable external lock update", `{"subscriptionId":0,"event":{"e":"externalLockUpdate","d":true}}`},
 			{"undecodable stream termination", `{"subscriptionId":0,"event":{"e":"eventStreamTerminated","E":"invalid"}}`},
+			{"undecodable server shutdown", `{"event":{"e":"serverShutdown","E":"invalid"}}`},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				assert.Errorf(t, ex.wsHandleSpotAPIData(t.Context(), nil, []byte(tc.frame)), "wsHandleSpotAPIData should error for %s", tc.frame)
 			})
 		}
 
+		var unclassifiable [][]byte
 		// The cases share ex and take its relayed errors in turn, so they run in order
 		for _, tc := range []struct {
 			name, field, value string
@@ -4588,6 +4594,7 @@ func TestWebsocketHandleSpotAPIData(t *testing.T) {
 				require.True(t, ok, "relay must hold a classification error")
 				assert.Equal(t, "5340845958", got.OrderID, "the classification error should name the order")
 				assert.ErrorIsf(t, got.Err, tc.err, "the classification error should explain the %s value", tc.field)
+				unclassifiable = append(unclassifiable, raw)
 			})
 		}
 
@@ -4596,7 +4603,8 @@ func TestWebsocketHandleSpotAPIData(t *testing.T) {
 		err := ex.wsHandleSpotAPIData(t.Context(), nil, []byte(`{"subscriptionId":0,"event":{"e":"listStatus","s":"BTCXYZ","g":3,"c":"OCO","L":"EXECUTING"}}`))
 		assert.ErrorIs(t, err, currency.ErrPairNotFound, "wsHandleSpotAPIData should report a list status of an unknown symbol")
 		assert.Equal(t, []any{&WebsocketListStatus{EventType: "listStatus", Symbol: "BTCXYZ", OrderListID: 3, ContingencyType: "OCO", ListOrderStatus: "EXECUTING"}}, relayedPayloads(ex), "the list status of an unknown symbol should be relayed")
-		require.NoError(t, ex.wsHandleSpotAPIData(t.Context(), nil, []byte(`{"subscriptionId":0,"event":{"e":"listStatus","s":"BTCUSDT","g":3,"c":"OCO","L":"UNKNOWN"}}`)), "wsHandleSpotAPIData must relay an unclassifiable list status")
+		unclassifiableList := []byte(`{"subscriptionId":0,"event":{"e":"listStatus","s":"BTCUSDT","g":3,"c":"OCO","L":"UNKNOWN"}}`)
+		require.NoError(t, ex.wsHandleSpotAPIData(t.Context(), nil, unclassifiableList), "wsHandleSpotAPIData must relay an unclassifiable list status")
 		relayed := relayedPayloads(ex)
 		require.Len(t, relayed, 2, "relay must hold the list status and its classification error")
 		assert.Equal(t, &WebsocketListStatus{EventType: "listStatus", Symbol: "BTCUSDT", OrderListID: 3, ContingencyType: "OCO", ListOrderStatus: "UNKNOWN"}, relayed[0], "the unclassifiable list status should be relayed")
@@ -4604,6 +4612,9 @@ func TestWebsocketHandleSpotAPIData(t *testing.T) {
 		require.True(t, ok, "relay must hold a classification error")
 		assert.Equal(t, "list-3", got.OrderID, "the classification error should name the order list")
 		assert.ErrorIs(t, got.Err, errUnknownOrderStatus, "the classification error should explain the list order status")
+
+		testFullRelay(t, ex, func(ctx context.Context) error { return ex.wsHandleSpotAPIData(ctx, nil, unclassifiableList) }, new(WebsocketListStatus), got)
+		testFramesOnFullRelay(t, ex, unclassifiable, ex.wsHandleSpotAPIData)
 	})
 
 	for _, a := range []asset.Item{asset.Spot, asset.Margin} {

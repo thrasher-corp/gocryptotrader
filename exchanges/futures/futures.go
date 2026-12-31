@@ -51,10 +51,12 @@ func (c *PositionController) TrackNewOrder(d *order.Detail) error {
 		}
 		if d.TriggeredOrderID != "" {
 			// The order it placed carries the executions and can be reported too, so both are tracked as that order. It
-			// counts for what it reports as executed, or else for its amount, as one that closes a whole position has none
+			// counts for what it reports as executed, or else for its amount, as one that closes a whole position has none.
+			// It takes the date of the stop's end or last update, as the stop can have been created long before it
 			d = d.CopyToPointer()
 			d.OrderID = d.TriggeredOrderID
 			d.Amount = cmp.Or(d.ExecutedAmount, d.Amount)
+			d.Date = cmp.Or(d.CloseTime, d.LastUpdated, d.Date)
 		}
 	}
 	c.m.Lock()
@@ -593,6 +595,11 @@ func (p *PositionTracker) TrackPNLByTime(t time.Time, currentPrice float64) erro
 	}
 	if len(p.pnlHistory) > 0 {
 		latest := p.pnlHistory[len(p.pnlHistory)-1]
+		if p.isLastOrderDate(t) {
+			// The order's entry can be later than its date. If the order reversed the position, the second entry keeps the
+			// profit of what the order opened
+			result.Time = p.pnlHistory[slices.IndexFunc(p.pnlHistory, func(r PNLResult) bool { return r.orderID == latest.orderID })].Time
+		}
 		result.RealisedPNLBeforeFees = latest.RealisedPNLBeforeFees
 		result.Exposure = latest.Exposure
 		result.Direction = latest.Direction
@@ -601,10 +608,18 @@ func (p *PositionTracker) TrackPNLByTime(t time.Time, currentPrice float64) erro
 	}
 	var err error
 	p.pnlHistory, err = upsertPNLEntry(p.pnlHistory, result)
-	p.unrealisedPNL = result.UnrealisedPNL
+	p.unrealisedPNL, p.feesDeducted = result.UnrealisedPNL, false
 	p.lastUpdated = time.Now()
 
 	return err
+}
+
+// isLastOrderDate reports whether the last PNL history entry is that of an order dated t, as its time can be later. It
+// needs an entry
+func (p *PositionTracker) isLastOrderDate(t time.Time) bool {
+	latest := p.pnlHistory[len(p.pnlHistory)-1]
+	dated := func(o order.Detail) bool { return o.OrderID == latest.orderID && o.Date.Equal(t) }
+	return slices.ContainsFunc(p.shortPositions, dated) || slices.ContainsFunc(p.longPositions, dated)
 }
 
 // GetRealisedPNL returns the realised pnl if the order
@@ -629,7 +644,7 @@ func (p *PositionTracker) Liquidate(price decimal.Decimal, t time.Time) error {
 	if err != nil {
 		return err
 	}
-	if !latest.Time.Equal(t) {
+	if !latest.Time.Equal(t) && !p.isLastOrderDate(t) {
 		return fmt.Errorf("%w cannot liquidate from a different time. PNL snapshot %v. Liquidation request on %v Status: %v", order.ErrCannotLiquidate, latest.Time, t, p.status)
 	}
 	p.status = order.Liquidated
@@ -638,7 +653,7 @@ func (p *PositionTracker) Liquidate(price decimal.Decimal, t time.Time) error {
 	p.realisedPNL = decimal.Zero
 	p.unrealisedPNL = decimal.Zero
 	_, err = upsertPNLEntry(p.pnlHistory, &PNLResult{
-		Time:         t,
+		Time:         latest.Time,
 		Price:        price,
 		Direction:    order.ClosePosition,
 		IsLiquidated: true,
@@ -777,40 +792,43 @@ func (p *PositionTracker) TrackNewOrder(d *order.Detail, isInitialOrder bool) er
 	if len(p.shortPositions) == 0 && len(p.longPositions) == 0 {
 		p.openingPrice = decimal.MustFromFloat(d.Price)
 		p.openingSize = decimal.MustFromFloat(d.Amount)
+		// An earlier date reported later leaves this one, as the order can have been created before an earlier position
+		// closed, and that position's funding payments would then count here too
 		p.openingDate = d.Date
 	}
 
-	var updated bool
-	for i := range p.shortPositions {
-		if p.shortPositions[i].OrderID != d.OrderID {
+	// A new order's profit is worked out from the price and size in the entry of the order before it, so its entry goes at
+	// least two nanoseconds after the last order's, as a reversal's second entry is one nanosecond after its first
+	entryTime, tracked := d.Date, false
+	for i := range p.pnlHistory {
+		if p.pnlHistory[i].IsOrder && entryTime.Sub(p.pnlHistory[i].Time) < 2 {
+			entryTime = p.pnlHistory[i].Time.Add(2)
+		}
+	}
+	for _, orders := range [][]order.Detail{p.shortPositions, p.longPositions} {
+		i := slices.IndexFunc(orders, func(o order.Detail) bool { return o.OrderID == d.OrderID })
+		if i < 0 {
 			continue
 		}
-		ord := p.shortPositions[i].Copy()
-		err = ord.UpdateOrderFromDetail(d)
-		if err != nil {
+		former, ord := orders[i], orders[i].Copy()
+		if err := ord.UpdateOrderFromDetail(d); err != nil {
 			return err
 		}
-		p.shortPositions[i] = ord
-		updated = true
+		orders[i] = ord
 		p.lastUpdated = time.Now()
-		break
-	}
-	for i := range p.longPositions {
-		if p.longPositions[i].OrderID != d.OrderID {
-			continue
+		if entry := slices.IndexFunc(p.pnlHistory, func(r PNLResult) bool { return r.orderID == d.OrderID }); entry >= 0 {
+			if ord.Amount == former.Amount && ord.Price == former.Price {
+				// It is counted already, and counting it again would add it on top of the orders after it
+				if d.Fee != 0 {
+					p.updateFee(p.pnlHistory[entry:], decimal.MustFromFloat(ord.Amount), decimal.MustFromFloat(d.Fee))
+				}
+				return nil
+			}
+			entryTime = p.pnlHistory[entry].Time
 		}
-		ord := p.longPositions[i].Copy()
-		err = ord.UpdateOrderFromDetail(d)
-		if err != nil {
-			return err
-		}
-		p.longPositions[i] = ord
-		updated = true
-		p.lastUpdated = time.Now()
-		break
+		tracked = true
 	}
-
-	if !updated {
+	if !tracked {
 		if d.Side.IsShort() {
 			p.shortPositions = append(p.shortPositions, d.Copy())
 		} else {
@@ -844,7 +862,7 @@ func (p *PositionTracker) TrackNewOrder(d *order.Detail, isInitialOrder bool) er
 		Amount:           amount,
 		CurrentPrice:     price,
 		Pair:             p.contractPair,
-		Time:             d.Date,
+		Time:             entryTime,
 		OpeningDirection: p.openingDirection,
 		CurrentDirection: p.latestDirection,
 		PNLHistory:       p.pnlHistory,
@@ -865,6 +883,7 @@ func (p *PositionTracker) TrackNewOrder(d *order.Detail, isInitialOrder bool) er
 			Fee:           cal.Fee,
 			Direction:     cal.OpeningDirection,
 			UnrealisedPNL: cal.Fee.Neg(),
+			FeesDeducted:  true,
 		}
 	case (cal.OrderDirection.IsShort() && cal.CurrentDirection.IsLong() || cal.OrderDirection.IsLong() && cal.CurrentDirection.IsShort()) && cal.Exposure.LessThan(amount):
 		// latest order swaps directions!
@@ -878,7 +897,7 @@ func (p *PositionTracker) TrackNewOrder(d *order.Detail, isInitialOrder bool) er
 		if err != nil {
 			return err
 		}
-		result.Status = p.status
+		result.Time, result.Status, result.orderID, result.IsOrder = cal.Time, p.status, d.OrderID, true
 		p.pnlHistory, err = upsertPNLEntry(cal.PNLHistory, result)
 		if err != nil {
 			return err
@@ -904,21 +923,24 @@ func (p *PositionTracker) TrackNewOrder(d *order.Detail, isInitialOrder bool) er
 		result, err = p.PNLCalculation.CalculatePNL(context.TODO(), cal)
 	}
 	if err != nil {
-		if !errors.Is(err, ErrPositionLiquidated) {
+		if result == nil || !errors.Is(err, ErrPositionLiquidated) {
 			return err
 		}
 		result.UnrealisedPNL = decimal.Zero
 		result.RealisedPNLBeforeFees = decimal.Zero
 		p.closingPrice = result.Price
 		p.closingDate = result.Time
+		if p.closingDate.IsZero() {
+			p.closingDate = d.Date
+		}
 		p.status = order.Closed
 	}
-	result.Status = p.status
+	result.Time, result.Status, result.orderID, result.IsOrder = cal.Time, p.status, d.OrderID, true
 	p.pnlHistory, err = upsertPNLEntry(p.pnlHistory, result)
 	if err != nil {
 		return err
 	}
-	p.unrealisedPNL = result.UnrealisedPNL
+	p.unrealisedPNL, p.feesDeducted = result.UnrealisedPNL, result.FeesDeducted
 
 	switch {
 	case longSideAmount.GreaterThan(shortSideAmount):
@@ -953,6 +975,30 @@ func (p *PositionTracker) TrackNewOrder(d *order.Detail, isInitialOrder bool) er
 		p.exposure = p.exposure.Abs()
 	}
 	return nil
+}
+
+// updateFee replaces the fee of the first order in entries, and takes the change in fees up to each entry off the entry's
+// profit, where that profit had the fees taken off
+func (p *PositionTracker) updateFee(entries []PNLResult, amount, fee decimal.Decimal) {
+	fees := []decimal.Decimal{fee}
+	if len(entries) > 1 && entries[1].orderID == entries[0].orderID {
+		// The order reversed the position, and its two entries share the fee as they do the amount
+		baseFee, opened := fee.Div(amount), entries[1].Exposure
+		fees = []decimal.Decimal{baseFee.Mul(amount.Sub(opened)), baseFee.Mul(opened)}
+	}
+	var change decimal.Decimal
+	for i := range entries {
+		if i < len(fees) {
+			change = change.Add(fees[i]).Sub(entries[i].Fee)
+			entries[i].Fee = fees[i]
+		}
+		if entries[i].FeesDeducted {
+			entries[i].UnrealisedPNL = entries[i].UnrealisedPNL.Sub(change)
+		}
+	}
+	if p.feesDeducted {
+		p.unrealisedPNL = p.unrealisedPNL.Sub(change)
+	}
 }
 
 // GetCurrencyForRealisedPNL is a generic handling of determining the asset
@@ -1012,7 +1058,8 @@ func (p *PNLCalculator) CalculatePNL(_ context.Context, calc *PNLCalculatorReque
 	for i := range calc.PNLHistory {
 		totalFees = totalFees.Add(calc.PNLHistory[i].Fee)
 	}
-	if !unrealisedPNL.IsZero() {
+	feesDeducted := !unrealisedPNL.IsZero()
+	if feesDeducted {
 		unrealisedPNL = unrealisedPNL.Sub(totalFees)
 	}
 
@@ -1025,6 +1072,7 @@ func (p *PNLCalculator) CalculatePNL(_ context.Context, calc *PNLCalculatorReque
 		Exposure:              currentExposure,
 		Fee:                   calc.Fee,
 		Direction:             calc.CurrentDirection,
+		FeesDeducted:          feesDeducted,
 	}
 
 	return response, nil
@@ -1054,7 +1102,11 @@ func upsertPNLEntry(pnlHistory []PNLResult, entry *PNLResult) ([]PNLResult, erro
 		if !entry.Time.Equal(pnlHistory[i].Time) {
 			continue
 		}
-		pnlHistory[i].UnrealisedPNL = entry.UnrealisedPNL
+		pnlHistory[i].UnrealisedPNL, pnlHistory[i].FeesDeducted = entry.UnrealisedPNL, entry.FeesDeducted
+		if pnlHistory[i].IsOrder && !entry.IsOrder {
+			// A price reading at an order's time leaves the order's price, size and fee, which the next orders need
+			return pnlHistory, nil
+		}
 		pnlHistory[i].RealisedPNL = entry.RealisedPNL
 		pnlHistory[i].RealisedPNLBeforeFees = entry.RealisedPNLBeforeFees
 		pnlHistory[i].Exposure = entry.Exposure
@@ -1063,7 +1115,7 @@ func upsertPNLEntry(pnlHistory []PNLResult, entry *PNLResult) ([]PNLResult, erro
 		pnlHistory[i].Status = entry.Status
 		pnlHistory[i].Fee = entry.Fee
 		if entry.IsOrder {
-			pnlHistory[i].IsOrder = true
+			pnlHistory[i].IsOrder, pnlHistory[i].orderID = true, entry.orderID
 		}
 		if entry.IsLiquidated {
 			pnlHistory[i].IsLiquidated = true

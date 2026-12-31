@@ -3935,20 +3935,25 @@ func (e *Exchange) appendListedOrder(orders []order.Detail, a asset.Item, orderI
 	return append(orders, d)
 }
 
-// unavailablePairs returns the requested pairs that are not available pairs, by their symbols: in a listing of every
-// symbol, the orders on one take it as their pair
-func (e *Exchange) unavailablePairs(requested currency.Pairs, a asset.Item) map[string]currency.Pair {
-	unavailable := make(map[string]currency.Pair)
+// requestedPairs maps symbols to the requested pairs, each as the available pair it equals, if any. In a listing of every
+// symbol, an order on a requested symbol takes the requested pair: the available one can be split at another place or
+// change during the request, and the filter would then drop the order
+func (e *Exchange) requestedPairs(requested currency.Pairs, a asset.Item) (map[string]currency.Pair, error) {
+	bySymbol := make(map[string]currency.Pair, len(requested))
 	for _, pair := range requested {
-		symbol, err := e.FormatSymbol(pair, a)
-		if err != nil || pair.IsEmpty() {
+		if pair.IsEmpty() {
 			continue
 		}
-		if _, err := e.MatchSymbolWithAvailablePairs(symbol, a, a != asset.Spot && a != asset.Margin); err != nil {
-			unavailable[symbol] = pair
+		symbol, err := e.FormatSymbol(pair, a)
+		if err != nil {
+			return nil, err
 		}
+		if available, err := e.MatchSymbolWithAvailablePairs(symbol, a, a != asset.Spot && a != asset.Margin); err == nil && available.Equal(pair) {
+			pair = available
+		}
+		bySymbol[symbol] = pair
 	}
-	return unavailable
+	return bySymbol, nil
 }
 
 // marginAccountType returns the margin type of a margin account order
@@ -4091,23 +4096,25 @@ func liquidationOrderType(clientOrderID string, t order.Type) order.Type {
 	return t
 }
 
-// futuresCostAsset returns the asset the orders of a USDⓈ-M or COIN-M contract cost: the coin of a COIN-M contract, and
-// the quote currency of a USDⓈ-M one. A delivery pair such as BTCUSDT_261225 has the delivery date as its quote and that
-// currency at the end of its base; one ending in neither USDT nor USDC returns no asset
+// futuresCostAsset returns the asset of a futures contract's costs and margin: a COIN-M contract's coin, or a USDⓈ-M
+// contract's quote currency. A USDⓈ-M pair's quote can be a delivery date (BTCUSDT_261225) or a wrong split (TSL_AUSDT),
+// so USDT, USDC and USD1 are looked for at the end of the symbol, before any date. A contract quoted in none of them gets
+// its pair's quote, or no asset if that is a date
 func futuresCostAsset(a asset.Item, pair currency.Pair) currency.Code {
-	base := pair.Base.Upper().String()
+	base, quote := pair.Base.Upper().String(), pair.Quote.Upper()
 	if a == asset.CoinMarginedFutures {
 		return currency.NewCode(strings.TrimSuffix(base, "USD"))
 	}
-	if _, err := strconv.ParseUint(pair.Quote.String(), 10, 64); err != nil {
-		return pair.Quote.Upper()
+	if isDeliveryDate(quote) {
+		quote = currency.EMPTYCODE
 	}
-	for _, quote := range []currency.Code{currency.USDT, currency.USDC} {
-		if strings.HasSuffix(base, quote.String()) {
-			return quote
+	contract := base + quote.String()
+	for _, c := range []string{"USDT", "USDC", "USD1"} {
+		if strings.HasSuffix(contract, c) {
+			return currency.NewCode(c)
 		}
 	}
-	return currency.EMPTYCODE
+	return quote
 }
 
 // usdtMarginedFuturesOrderDetail converts a USDⓈ-M order, whose cost is in its margin asset. Values that cannot be
@@ -4255,8 +4262,9 @@ func (e *Exchange) optionsOrderDetail(o *OptionsOrder, createTime time.Time, pos
 }
 
 // openOrdersPairs returns the pairs to request open orders for: each requested pair, or every symbol in one request
-// when no pair is requested or when requesting each pair would weigh more. Spot weighs 6 a symbol and 80 for every
-// symbol, USDⓈ-M, COIN-M and options 1 and 40, while margin weighs every symbol as one request per trading symbol
+// when no pair or an empty one is requested or when requesting each pair would weigh no less. Spot weighs 6 a symbol and
+// 80 for every symbol, USDⓈ-M, COIN-M and options 1 and 40, while margin weighs every symbol as one request per trading
+// symbol
 func openOrdersPairs(a asset.Item, pairs currency.Pairs) currency.Pairs {
 	allSymbolsFrom := 40
 	switch a {
@@ -4265,7 +4273,7 @@ func openOrdersPairs(a asset.Item, pairs currency.Pairs) currency.Pairs {
 	case asset.Margin:
 		allSymbolsFrom = math.MaxInt
 	}
-	if len(pairs) == 0 || len(pairs) >= allSymbolsFrom {
+	if len(pairs) == 0 || len(pairs) >= allSymbolsFrom || slices.ContainsFunc(pairs, currency.Pair.IsEmpty) {
 		return currency.Pairs{currency.EMPTYPAIR}
 	}
 	return pairs
@@ -4401,10 +4409,12 @@ func (e *Exchange) filterOrders(req *order.MultiOrderRequest, orders []order.Det
 // can be used for orders and REST otherwise
 func (e *Exchange) spotActiveOrders(ctx context.Context, req *order.MultiOrderRequest) ([]order.Detail, error) {
 	useWebsocket := e.canUseWebsocketAPIForOrders()
-	unavailable := e.unavailablePairs(req.Pairs, asset.Spot)
+	bySymbol, err := e.requestedPairs(req.Pairs, asset.Spot)
+	if err != nil {
+		return nil, err
+	}
 	if req.Type == order.OCO {
 		var lists []OneCancelsTheOtherOrderResponse
-		var err error
 		if useWebsocket {
 			lists, err = e.WebsocketCurrentOpenOneCancelsTheOtherOrders(ctx)
 		} else {
@@ -4419,7 +4429,7 @@ func (e *Exchange) spotActiveOrders(ctx context.Context, req *order.MultiOrderRe
 			if l.ContingencyType != oneCancelsTheOtherContingencyType {
 				continue
 			}
-			orders = e.appendListedOrder(orders, asset.Spot, formatOrderListID(l.OrderListID), unavailable[l.Symbol], l.Symbol, func(pair currency.Pair) (order.Detail, error) {
+			orders = e.appendListedOrder(orders, asset.Spot, formatOrderListID(l.OrderListID), bySymbol[l.Symbol], l.Symbol, func(pair currency.Pair) (order.Detail, error) {
 				return e.orderListDetail(asset.Spot, l.OrderListID, l.ListClientOrderID, l.ListOrderStatus, l.TransactionTime.Time(), pair)
 			})
 		}
@@ -4428,7 +4438,6 @@ func (e *Exchange) spotActiveOrders(ctx context.Context, req *order.MultiOrderRe
 	var orders []order.Detail
 	for _, p := range openOrdersPairs(asset.Spot, req.Pairs) {
 		var open []TradeOrderResponse
-		var err error
 		if useWebsocket {
 			open, err = e.WebsocketCurrentOpenOrders(ctx, p)
 		} else {
@@ -4439,7 +4448,7 @@ func (e *Exchange) spotActiveOrders(ctx context.Context, req *order.MultiOrderRe
 		}
 		for i := range open {
 			o := &open[i]
-			orders = e.appendListedOrder(orders, asset.Spot, strconv.FormatUint(o.OrderID, 10), cmp.Or(p, unavailable[o.Symbol]), o.Symbol, func(pair currency.Pair) (order.Detail, error) {
+			orders = e.appendListedOrder(orders, asset.Spot, strconv.FormatUint(o.OrderID, 10), cmp.Or(p, bySymbol[o.Symbol]), o.Symbol, func(pair currency.Pair) (order.Detail, error) {
 				return e.spotOrderDetail(o, pair)
 			})
 		}
@@ -4461,14 +4470,14 @@ func marginOrderListPairs(pairs currency.Pairs, isIsolated bool) (currency.Pairs
 }
 
 // appendMarginOrderLists adds margin OCO order lists to orders as orders identified by their order list ID. The lists are
-// the requested pair's or, when it is empty, every symbol's, of which unavailable holds the pairs unavailablePairs found
-func (e *Exchange) appendMarginOrderLists(orders []order.Detail, requested currency.Pair, unavailable map[string]currency.Pair, lists []MarginOrderListResponse) []order.Detail {
+// the requested pair's or, when it is empty, every symbol's. bySymbol is requestedPairs' map
+func (e *Exchange) appendMarginOrderLists(orders []order.Detail, requested currency.Pair, bySymbol map[string]currency.Pair, lists []MarginOrderListResponse) []order.Detail {
 	for i := range lists {
 		l := &lists[i]
 		if l.ContingencyType != oneCancelsTheOtherContingencyType {
 			continue
 		}
-		orders = e.appendListedOrder(orders, asset.Margin, formatOrderListID(l.OrderListID), cmp.Or(requested, unavailable[l.Symbol]), l.Symbol, func(pair currency.Pair) (order.Detail, error) {
+		orders = e.appendListedOrder(orders, asset.Margin, formatOrderListID(l.OrderListID), cmp.Or(requested, bySymbol[l.Symbol]), l.Symbol, func(pair currency.Pair) (order.Detail, error) {
 			d, err := e.orderListDetail(asset.Margin, l.OrderListID, l.ListClientOrderID, l.ListOrderStatus, l.TransactionTime.Time(), pair)
 			d.MarginType = marginAccountType(l.IsIsolated)
 			return d, err
@@ -4510,18 +4519,21 @@ func (e *Exchange) marginAccountsOrders(ctx context.Context, req *order.MultiOrd
 func (e *Exchange) marginActiveOrders(ctx context.Context, req *order.MultiOrderRequest) ([]order.Detail, error) {
 	isIsolated := req.MarginType == margin.Isolated
 	var orders []order.Detail
+	bySymbol, err := e.requestedPairs(req.Pairs, asset.Margin)
+	if err != nil {
+		return nil, err
+	}
 	if req.Type == order.OCO {
 		pairs, err := marginOrderListPairs(req.Pairs, isIsolated)
 		if err != nil {
 			return nil, err
 		}
-		unavailable := e.unavailablePairs(req.Pairs, asset.Margin)
 		for _, p := range pairs {
 			var lists []MarginOrderListResponse
 			if lists, err = e.GetMarginAccountsOpenOneCancelsTheOtherOrder(ctx, p, isIsolated); err != nil {
 				return nil, err
 			}
-			orders = e.appendMarginOrderLists(orders, p, unavailable, lists)
+			orders = e.appendMarginOrderLists(orders, p, bySymbol, lists)
 		}
 		return orders, nil
 	}
@@ -4532,7 +4544,7 @@ func (e *Exchange) marginActiveOrders(ctx context.Context, req *order.MultiOrder
 		}
 		for i := range open {
 			o := &open[i]
-			orders = e.appendListedOrder(orders, asset.Margin, strconv.FormatUint(o.OrderID, 10), p, o.Symbol, func(pair currency.Pair) (order.Detail, error) {
+			orders = e.appendListedOrder(orders, asset.Margin, strconv.FormatUint(o.OrderID, 10), cmp.Or(p, bySymbol[o.Symbol]), o.Symbol, func(pair currency.Pair) (order.Detail, error) {
 				return e.marginOrderDetail(o, pair)
 			})
 		}
@@ -4543,7 +4555,10 @@ func (e *Exchange) marginActiveOrders(ctx context.Context, req *order.MultiOrder
 // usdtMarginedFuturesActiveOrders returns open USDⓈ-M orders and algo orders
 func (e *Exchange) usdtMarginedFuturesActiveOrders(ctx context.Context, req *order.MultiOrderRequest) ([]order.Detail, error) {
 	var orders []order.Detail
-	unavailable := e.unavailablePairs(req.Pairs, asset.USDTMarginedFutures)
+	bySymbol, err := e.requestedPairs(req.Pairs, asset.USDTMarginedFutures)
+	if err != nil {
+		return nil, err
+	}
 	for _, p := range openOrdersPairs(asset.USDTMarginedFutures, req.Pairs) {
 		if !isConditionalOrderType(req.Type) {
 			open, err := e.USDTMarginedFuturesAllAccountOpenOrders(ctx, p)
@@ -4552,7 +4567,7 @@ func (e *Exchange) usdtMarginedFuturesActiveOrders(ctx context.Context, req *ord
 			}
 			for i := range open {
 				o := &open[i]
-				orders = e.appendListedOrder(orders, asset.USDTMarginedFutures, strconv.FormatUint(o.OrderID, 10), cmp.Or(p, unavailable[o.Symbol]), o.Symbol, func(pair currency.Pair) (order.Detail, error) {
+				orders = e.appendListedOrder(orders, asset.USDTMarginedFutures, strconv.FormatUint(o.OrderID, 10), cmp.Or(p, bySymbol[o.Symbol]), o.Symbol, func(pair currency.Pair) (order.Detail, error) {
 					return e.usdtMarginedFuturesOrderDetail(o, pair)
 				})
 			}
@@ -4564,7 +4579,7 @@ func (e *Exchange) usdtMarginedFuturesActiveOrders(ctx context.Context, req *ord
 			}
 			for i := range openAlgo {
 				o := &openAlgo[i]
-				orders = e.appendListedOrder(orders, asset.USDTMarginedFutures, formatAlgoOrderID(o.AlgoID), cmp.Or(p, unavailable[o.Symbol]), o.Symbol, func(pair currency.Pair) (order.Detail, error) {
+				orders = e.appendListedOrder(orders, asset.USDTMarginedFutures, formatAlgoOrderID(o.AlgoID), cmp.Or(p, bySymbol[o.Symbol]), o.Symbol, func(pair currency.Pair) (order.Detail, error) {
 					return e.algoOrderDetail(asset.USDTMarginedFutures, o, pair)
 				})
 			}
@@ -4577,7 +4592,10 @@ func (e *Exchange) usdtMarginedFuturesActiveOrders(ctx context.Context, req *ord
 // requested, as COIN-M conditional orders placed before Binance's move to algo orders rest among them
 func (e *Exchange) coinMarginedFuturesActiveOrders(ctx context.Context, req *order.MultiOrderRequest) ([]order.Detail, error) {
 	var orders []order.Detail
-	unavailable := e.unavailablePairs(req.Pairs, asset.CoinMarginedFutures)
+	bySymbol, err := e.requestedPairs(req.Pairs, asset.CoinMarginedFutures)
+	if err != nil {
+		return nil, err
+	}
 	for _, p := range openOrdersPairs(asset.CoinMarginedFutures, req.Pairs) {
 		open, err := e.GetCoinMarginedFuturesAllOpenOrders(ctx, p, currency.EMPTYCODE)
 		if err != nil {
@@ -4585,7 +4603,7 @@ func (e *Exchange) coinMarginedFuturesActiveOrders(ctx context.Context, req *ord
 		}
 		for i := range open {
 			o := &open[i]
-			orders = e.appendListedOrder(orders, asset.CoinMarginedFutures, strconv.FormatUint(o.OrderID, 10), cmp.Or(p, unavailable[o.Symbol]), o.Symbol, func(pair currency.Pair) (order.Detail, error) {
+			orders = e.appendListedOrder(orders, asset.CoinMarginedFutures, strconv.FormatUint(o.OrderID, 10), cmp.Or(p, bySymbol[o.Symbol]), o.Symbol, func(pair currency.Pair) (order.Detail, error) {
 				return e.coinMarginedFuturesOrderDetail(o, pair)
 			})
 		}
@@ -4596,7 +4614,7 @@ func (e *Exchange) coinMarginedFuturesActiveOrders(ctx context.Context, req *ord
 			}
 			for i := range openAlgo {
 				o := &openAlgo[i]
-				orders = e.appendListedOrder(orders, asset.CoinMarginedFutures, formatAlgoOrderID(o.AlgoID), cmp.Or(p, unavailable[o.Symbol]), o.Symbol, func(pair currency.Pair) (order.Detail, error) {
+				orders = e.appendListedOrder(orders, asset.CoinMarginedFutures, formatAlgoOrderID(o.AlgoID), cmp.Or(p, bySymbol[o.Symbol]), o.Symbol, func(pair currency.Pair) (order.Detail, error) {
 					return e.algoOrderDetail(asset.CoinMarginedFutures, o, pair)
 				})
 			}
@@ -4608,7 +4626,10 @@ func (e *Exchange) coinMarginedFuturesActiveOrders(ctx context.Context, req *ord
 // optionsActiveOrders returns open options orders created within the request's time window, when it has one
 func (e *Exchange) optionsActiveOrders(ctx context.Context, req *order.MultiOrderRequest) ([]order.Detail, error) {
 	var orders []order.Detail
-	unavailable := e.unavailablePairs(req.Pairs, asset.Options)
+	bySymbol, err := e.requestedPairs(req.Pairs, asset.Options)
+	if err != nil {
+		return nil, err
+	}
 	for _, p := range openOrdersPairs(asset.Options, req.Pairs) {
 		open, err := e.GetCurrentOpenOptionsOrders(ctx, &OptionsOpenOrdersRequest{Symbol: p, StartTime: req.StartTime, EndTime: req.EndTime})
 		if err != nil {
@@ -4616,7 +4637,7 @@ func (e *Exchange) optionsActiveOrders(ctx context.Context, req *order.MultiOrde
 		}
 		for i := range open {
 			o := &open[i]
-			orders = e.appendListedOrder(orders, asset.Options, strconv.FormatUint(o.OrderID, 10), cmp.Or(p, unavailable[o.Symbol]), o.Symbol, func(pair currency.Pair) (order.Detail, error) {
+			orders = e.appendListedOrder(orders, asset.Options, strconv.FormatUint(o.OrderID, 10), cmp.Or(p, bySymbol[o.Symbol]), o.Symbol, func(pair currency.Pair) (order.Detail, error) {
 				return e.optionsOrderDetail(&o.OptionsOrder, o.CreateTime.Time(), o.PostOnly, pair)
 			})
 		}
@@ -4861,6 +4882,10 @@ func ordersFromID[T any](fromID uint64, limit int, fetch func(fromID uint64) ([]
 // spotOrderHistory returns spot orders, or every symbol's order lists for the OCO type, up to 1000 a request
 func (e *Exchange) spotOrderHistory(ctx context.Context, req *order.MultiOrderRequest, fromID uint64) ([]order.Detail, error) {
 	if req.Type == order.OCO {
+		bySymbol, err := e.requestedPairs(req.Pairs, asset.Spot)
+		if err != nil {
+			return nil, err
+		}
 		lists, err := pagedOrderHistory(req.StartTime, req.EndTime, fromID, spotOrderHistorySpan, 1000, func(id uint64, start, end time.Time) ([]OneCancelsTheOtherOrderResponse, error) {
 			page, err := e.GetAllOneCancelsTheOtherOrders(ctx, &AllOrderListsRequest{FromID: id, StartTime: start, EndTime: end, Limit: 1000})
 			if !start.IsZero() {
@@ -4875,13 +4900,12 @@ func (e *Exchange) spotOrderHistory(ctx context.Context, req *order.MultiOrderRe
 			return nil, err
 		}
 		orders := make([]order.Detail, 0, len(lists))
-		unavailable := e.unavailablePairs(req.Pairs, asset.Spot)
 		for i := range lists {
 			l := &lists[i]
 			if l.ContingencyType != oneCancelsTheOtherContingencyType {
 				continue
 			}
-			orders = e.appendListedOrder(orders, asset.Spot, formatOrderListID(l.OrderListID), unavailable[l.Symbol], l.Symbol, func(pair currency.Pair) (order.Detail, error) {
+			orders = e.appendListedOrder(orders, asset.Spot, formatOrderListID(l.OrderListID), bySymbol[l.Symbol], l.Symbol, func(pair currency.Pair) (order.Detail, error) {
 				return e.orderListDetail(asset.Spot, l.OrderListID, l.ListClientOrderID, l.ListOrderStatus, l.TransactionTime.Time(), pair)
 			})
 		}
@@ -4914,7 +4938,10 @@ func (e *Exchange) marginOrderHistory(ctx context.Context, req *order.MultiOrder
 		if err != nil {
 			return nil, err
 		}
-		unavailable := e.unavailablePairs(req.Pairs, asset.Margin)
+		bySymbol, err := e.requestedPairs(req.Pairs, asset.Margin)
+		if err != nil {
+			return nil, err
+		}
 		for _, p := range pairs {
 			var lists []MarginOrderListResponse
 			if lists, err = pagedOrderHistory(req.StartTime, req.EndTime, fromID, marginOrderHistorySpan, 1000, func(id uint64, start, end time.Time) ([]MarginOrderListResponse, error) {
@@ -4929,7 +4956,7 @@ func (e *Exchange) marginOrderHistory(ctx context.Context, req *order.MultiOrder
 			}, func(l *MarginOrderListResponse) time.Time { return l.TransactionTime.Time() }, func(l *MarginOrderListResponse) uint64 { return l.OrderListID }); err != nil {
 				return nil, err
 			}
-			orders = e.appendMarginOrderLists(orders, p, unavailable, lists)
+			orders = e.appendMarginOrderLists(orders, p, bySymbol, lists)
 		}
 		return orders, nil
 	}
@@ -5539,14 +5566,9 @@ func (e *Exchange) FormatSymbol(p currency.Pair, a asset.Item) (string, error) {
 // formatUSDTMarginedFuturesPair Binance USDTMarginedFutures pairs have a delimiter
 // only if the contract has an expiry date
 func (e *Exchange) formatUSDTMarginedFuturesPair(p currency.Pair, pairFmt currency.PairFormat) currency.Pair {
-	quote := p.Quote.String()
-	for _, c := range quote {
-		if c < '0' || c > '9' {
-			// character rune is alphabetic, cannot be expiring contract
-			return p.Format(pairFmt)
-		}
+	if isDeliveryDate(p.Quote) {
+		pairFmt.Delimiter = currency.UnderscoreDelimiter
 	}
-	pairFmt.Delimiter = currency.UnderscoreDelimiter
 	return p.Format(pairFmt)
 }
 
@@ -6224,18 +6246,20 @@ func (e *Exchange) usdtMarginedFuturesPositionSummary(ctx context.Context, req *
 	if position == nil {
 		// Position Information V3 leaves out a symbol without a position or open orders
 		position = &USDTMarginedFuturesPositionInformationV3Response{
-			MarginAsset: req.Pair.Quote.Upper(),
+			MarginAsset: futuresCostAsset(asset.USDTMarginedFutures, req.Pair),
 			UpdateTime:  accountPosition.UpdateTime,
 		}
 		if !slices.ContainsFunc(account.Assets, isMarginAsset) {
 			// A dated contract's quote is its delivery date, and a pair made from a bare symbol can be split in the wrong
-			// place, so the available pair of the symbol before any date gives the quote
+			// place, so the available pair of the symbol before any date gives the currency. Multi-Assets Mode collateral
+			// doesn't depend on it
 			contract, _, _ := strings.Cut(symbol, currency.UnderscoreDelimiter)
 			available, err := e.MatchSymbolWithAvailablePairs(contract, asset.USDTMarginedFutures, false)
-			if err != nil {
+			if err == nil {
+				position.MarginAsset = futuresCostAsset(asset.USDTMarginedFutures, available)
+			} else if !account.MultiAssetsMargin {
 				return nil, err
 			}
-			position.MarginAsset = available.Quote.Upper()
 		}
 	}
 	summary := &futures.PositionSummary{

@@ -558,6 +558,8 @@ func TestGenerateDerivativesSubscriptions(t *testing.T) {
 		}), "Store must not error")
 		_, err := ex.generateDerivativesSubscriptions(asset.USDTMarginedFutures, func(*subscription.Subscription) bool { return true })
 		assert.ErrorIs(t, err, websocket.ErrSubscriptionPartial, "generateDerivativesSubscriptions should return a partial subscription error")
+		_, err = ex.generateUSDTMarginedFuturesMarketSubscriptions(t.Context())
+		assert.ErrorIs(t, err, websocket.ErrSubscriptionPartial, "generateUSDTMarginedFuturesMarketSubscriptions should return the error")
 	})
 }
 
@@ -2213,6 +2215,23 @@ func TestListSubscriptions(t *testing.T) {
 	requests := recorder.recorded()
 	require.Len(t, requests, 1, "ListSubscriptions must send one request")
 	assert.Equal(t, DerivativesStreamRequest{Method: "LIST_SUBSCRIPTIONS", ID: requests[0].ID}, requests[0], "ListSubscriptions should send a request without params")
+
+	for name, tc := range map[string]struct{ reply, err string }{
+		"refused":     {`{"error":{"code":2,"msg":"Invalid request: request ID must be an unsigned integer"},"id":%d}`, errStreamRequestRejected.Error()},
+		"undecodable": {`{"result":"btcusdt@aggTrade","id":%d}`, "[]string"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ex := newDerivativesWsTestExchange(t, &streamRequestRecorder{reply: func(req *DerivativesStreamRequest) []byte {
+				return fmt.Appendf(nil, tc.reply, req.ID)
+			}})
+			conn, err := ex.Websocket.GetConnection(usdtmMarketFilter)
+			require.NoError(t, err, "GetConnection must not error")
+			streams, err := ex.ListSubscriptions(t.Context(), conn)
+			require.ErrorContains(t, err, tc.err, "ListSubscriptions must return the reply's error")
+			assert.Empty(t, streams, "ListSubscriptions should return no streams with an error")
+		})
+	}
 
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
@@ -4914,8 +4933,9 @@ func TestProcessListenKeyExpired(t *testing.T) {
 			assert.Truef(t, strings.HasPrefix(failure.Error(), tc.a.String()+" user data stream renewal"), "a failed renewal should name its asset for %s", tc.filter)
 		})
 	}
-	// Shutting down waits for the renewals, so whatever they relay has been relayed by the time it returns
-	require.NoError(t, shutdownWithin(ex), "Shutdown must not error")
+	// Shutting down waits for the renewals, so whatever they relay has been relayed by the time it returns. The websocket
+	// is disabled too, as the connection monitor could otherwise be reconnecting it when the parallel subtests end
+	disableWebsocket(t, ex)
 	assert.Empty(t, relayedPayloads(ex), "a failed renewal should relay nothing beside its error")
 	assert.Len(t, recorder.recorded(), subscribed, "a failed renewal should subscribe nothing")
 
@@ -6506,6 +6526,13 @@ func TestProcessFuturesDepth(t *testing.T) {
 		err := ex.processFuturesDepth(t.Context(), "btcusdt@depth5@100ms", []byte(data), asset.USDTMarginedFutures)
 		assert.ErrorIs(t, err, orderbook.ErrPriceZero, "processFuturesDepth should verify a partial depth snapshot")
 	})
+	t.Run("without the order book synchronisation", func(t *testing.T) {
+		t.Parallel()
+		ex := newDerivativesTestExchange(t)
+		ex.orderbookSync = nil
+		err := ex.processFuturesDepth(t.Context(), "btcusdt@depth@100ms", []byte(`{"e":"depthUpdate","s":"BTCUSDT","U":1,"u":2,"pu":0}`), asset.USDTMarginedFutures)
+		assert.ErrorIs(t, err, errOrderbookSyncNotSetUp, "processFuturesDepth should require the order book synchronisation for a diff depth event")
+	})
 	t.Run("disabled pair", func(t *testing.T) {
 		t.Parallel()
 		ex := newDerivativesTestExchange(t)
@@ -6699,6 +6726,7 @@ func TestFuturesPosition(t *testing.T) {
 		{"hedge long closed", "LONG", 0, order.Long, true},
 		{"hedge short", "SHORT", 2, order.Short, false},
 		{"no position side", "", -0.1, order.Short, false},
+		{"no position side, closed", "", 0, order.UnknownSide, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -6868,6 +6896,7 @@ func TestHandleFuturesStream(t *testing.T) {
 		`{"stream":"btcusdt@unknown","data":{"e":"unknownEvent"}}`:                                 errUnhandledStreamEvent,
 		`{"stream":"btcusdt@ticker","data":{"e":"24hrTicker","s":"BTCUSDT","st":3}}`:               errUnknownSymbolType,
 		`{"stream":"btcusdt@depth@100ms","data":{"e":"depthUpdate","s":"BTCUSDT","st":9}}`:         errUnknownSymbolType,
+		`{"stream":"notlisted@depth@100ms","data":{"e":"depthUpdate","s":"NOTLISTED","st":1}}`:     currency.ErrPairNotFound,
 		`{"stream":"btcusdt@aggTrade","data":{"e":"aggTrade","s":"BTCUSDT","st":7}}`:               errUnknownSymbolType,
 		`{"stream":"btcusdt@miniTicker","data":{"e":"24hrMiniTicker","s":"BTCUSDT","st":5}}`:       errUnknownSymbolType,
 		`{"stream":"notlisted@kline_1m","data":{"e":"kline","s":"NOTLISTED","k":{"i":"1m"}}}`:      currency.ErrPairNotFound,
@@ -6888,7 +6917,7 @@ func TestHandleFuturesStream(t *testing.T) {
 		`{"stream":"btcusdt@miniTicker","data":{"e":"24hrMiniTicker","E":"invalid"}}`,
 		`{"stream":"!miniTicker@arr","data":[{"e":"24hrMiniTicker","E":"invalid"}]}`,
 		`{"stream":"btcusdt@bookTicker","data":{"e":"bookTicker","u":"invalid"}}`,
-		`{"stream":"btcusdt@depth@100ms","data":{"e":"depthUpdate","U":"invalid"}}`,
+		`{"stream":"btcusdt@depth@100ms","data":{"e":"depthUpdate","s":"BTCUSDT","st":1,"U":"invalid"}}`,
 		`{"stream":"btcusdt@aggTrade","data":{"e":"aggTrade","a":"invalid"}}`,
 		`{"stream":"btcusdt@forceOrder","data":{"e":"forceOrder","E":"invalid"}}`,
 		`{"stream":"!contractInfo","data":{"e":"contractInfo","E":"invalid"}}`,
@@ -7576,6 +7605,7 @@ func TestHandleFuturesUserData(t *testing.T) { //nolint:tparallel // the cases s
 	conn := &matchRecordingConnection{}
 	require.NoError(t, ex.wsHandleUSDTMarginedFuturesUserData(t.Context(), conn, []byte(`{"result":null,"id":3}`)), "a request reply must be routed")
 	assert.Equal(t, []any{int64(3)}, conn.signatures, "a request reply should be routed by its id")
+	assert.ErrorIs(t, ex.wsHandleUSDTMarginedFuturesUserData(t.Context(), &matchRecordingConnection{err: websocket.ErrSignatureNotMatched}, []byte(`{"result":null,"id":4}`)), websocket.ErrSignatureNotMatched, "a request reply no request awaits should be reported")
 	// The cases share ex and conn, whose relayed payloads are checked after them, so they run in order
 	for data, wantErr := range map[string]error{
 		``:                      errUnhandledStreamEvent,
@@ -7705,6 +7735,7 @@ func TestWebsocketHandleUSDTMarginedFuturesData(t *testing.T) {
 		&FuturesTradingSession{EventType: "EquityUpdate", EventTime: fixtureTime(1791285203779), SessionStartTime: fixtureTime(1791273600000), SessionEndTime: fixtureTime(1791293400000), SessionType: "PRE_MARKET"},
 	}
 	assert.Equal(t, exp, relayedPayloads(ex), "wsHandleUSDTMarginedFuturesData should relay every stream of the connection's product and enabled pairs")
+	testFramesOnFullRelay(t, ex, [][]byte{fixtureFrame(t, "testdata/wsUFuturesPublic.jsonl", "btcusdt@bookTicker")}, ex.wsHandleUSDTMarginedFuturesData)
 }
 
 // isEventFrame reports whether a user data frame carries an event, which some tests exercise separately
@@ -7716,10 +7747,10 @@ func isEventFrame(frame []byte, event string) bool {
 func TestWebsocketHandleUSDTMarginedFuturesUserData(t *testing.T) {
 	t.Parallel()
 	ex := newDerivativesTestExchange(t)
-	for _, frame := range fixtureFrames(t, "testdata/wsUFuturesUserData.jsonl") {
-		if isEventFrame(frame, "listenKeyExpired") {
-			continue // TestProcessListenKeyExpired renews the stream over a connection
-		}
+	frames := slices.DeleteFunc(fixtureFrames(t, "testdata/wsUFuturesUserData.jsonl"), func(frame []byte) bool {
+		return isEventFrame(frame, "listenKeyExpired") // TestProcessListenKeyExpired renews the stream over a connection
+	})
+	for _, frame := range frames {
 		require.NoErrorf(t, ex.wsHandleUSDTMarginedFuturesUserData(t.Context(), nil, frame), "wsHandleUSDTMarginedFuturesUserData must not error for %s", frame)
 	}
 	updated := time.UnixMilli(1564745798938)
@@ -7819,6 +7850,7 @@ func TestWebsocketHandleUSDTMarginedFuturesUserData(t *testing.T) {
 	assert.Equal(t, exp, relayedPayloads(ex), "wsHandleUSDTMarginedFuturesUserData should relay every user data event")
 	_, err := ex.Accounts.SubAccounts(ex.GetDefaultCredentials(), asset.USDTMarginedFutures)
 	assert.ErrorIs(t, err, accounts.ErrNoSubAccounts, "the account update should store no balance")
+	testFramesOnFullRelay(t, ex, frames, ex.wsHandleUSDTMarginedFuturesUserData)
 
 	// Contracts are listed between updates of the available pairs, and what happens to the account on them must not wait
 	// for the next one

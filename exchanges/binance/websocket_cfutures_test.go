@@ -2,6 +2,7 @@ package binance
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -140,15 +141,16 @@ func TestWebsocketHandleCoinMarginedFuturesData(t *testing.T) {
 		LastUpdated:  time.UnixMilli(1791283450210),
 		LastPushed:   time.UnixMilli(1791283450213),
 	}, got, "partial depth should load the top levels into the COIN-M order book")
+	testFramesOnFullRelay(t, ex, [][]byte{fixtureFrame(t, "testdata/wsCFutures.jsonl", "btcusd_perp@bookTicker")}, ex.wsHandleCoinMarginedFuturesData)
 }
 
 func TestWebsocketHandleCoinMarginedFuturesUserData(t *testing.T) {
 	t.Parallel()
 	ex := newDerivativesTestExchange(t)
-	for _, frame := range fixtureFrames(t, "testdata/wsCFuturesUserData.jsonl") {
-		if isEventFrame(frame, "listenKeyExpired") {
-			continue // TestProcessListenKeyExpired renews the stream over a connection
-		}
+	frames := slices.DeleteFunc(fixtureFrames(t, "testdata/wsCFuturesUserData.jsonl"), func(frame []byte) bool {
+		return isEventFrame(frame, "listenKeyExpired") // TestProcessListenKeyExpired renews the stream over a connection
+	})
+	for _, frame := range frames {
 		require.NoErrorf(t, ex.wsHandleCoinMarginedFuturesUserData(t.Context(), nil, frame), "wsHandleCoinMarginedFuturesUserData must not error for %s", frame)
 	}
 	exp := []any{
@@ -223,4 +225,5 @@ func TestWebsocketHandleCoinMarginedFuturesUserData(t *testing.T) {
 	assert.Equal(t, exp, relayedPayloads(ex), "wsHandleCoinMarginedFuturesUserData should relay every user data event")
 	_, err := ex.Accounts.SubAccounts(ex.GetDefaultCredentials(), asset.CoinMarginedFutures)
 	assert.ErrorIs(t, err, accounts.ErrNoSubAccounts, "the account update should store no balance")
+	testFramesOnFullRelay(t, ex, frames, ex.wsHandleCoinMarginedFuturesUserData)
 }

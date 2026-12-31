@@ -293,7 +293,7 @@ func (e *Exchange) processOptionsBalancePositionUpdate(ctx context.Context, data
 }
 
 // processOptionsOrderTradeUpdate relays an order update as an order detail. The event carries no creation time, so the
-// order is dated by the update, which order stores keep from the first update they see. A fill's commission is reported
+// order is dated by the update, which order stores keep until they see an earlier date. A fill's commission is reported
 // as the update's fee too: see docs/WS_ORDER_EVENTS.md.
 func (e *Exchange) processOptionsOrderTradeUpdate(ctx context.Context, data []byte) error {
 	var resp OptionsOrderTradeUpdate

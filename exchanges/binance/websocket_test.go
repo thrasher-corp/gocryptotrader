@@ -553,6 +553,7 @@ func TestWebsocketHandleData(t *testing.T) {
 	assert.Equal(t, int64(101096708778), book.LastUpdateID, "the last partial depth payload should be the book")
 	assert.Equal(t, orderbook.Levels{{Price: 86104.01, Amount: 7.31528}, {Price: 86104, Amount: 0.02997}}, book.Bids, "bids should be the last payload's")
 	assert.Equal(t, orderbook.Levels{{Price: 86104.02, Amount: 5.48779}, {Price: 86104.03, Amount: 0.00072}}, book.Asks, "asks should be the last payload's")
+	testFramesOnFullRelay(t, ex, [][]byte{fixtureFrame(t, "testdata/wsSpot.jsonl", "btcusdt@ticker"), fixtureFrame(t, "testdata/wsSpot.jsonl", "btcusdt@kline_1m")}, ex.wsHandleData)
 
 	t.Run("rejects frames it cannot handle", func(t *testing.T) {
 		t.Parallel()
@@ -581,7 +582,7 @@ func TestWebsocketHandleData(t *testing.T) {
 			{"undecodable trade", `{"stream":"btcusdt@trade","data":"bad"}`},
 			{"undecodable ticker", `{"stream":"btcusdt@ticker","data":"bad"}`},
 			{"undecodable kline", `{"stream":"btcusdt@kline_1m","data":"bad"}`},
-			{"undecodable diff depth", `{"stream":"btcusdt@depth","data":"bad"}`},
+			{"undecodable diff depth", `{"stream":"btcusdt@depth","data":{"e":"depthUpdate","s":"BTCUSDT","a":[["1","bad"]]}}`},
 			{"undecodable partial depth", `{"stream":"btcusdt@depth5","data":"bad"}`},
 			{"undecodable server shutdown", `{"stream":"!serverShutdown","data":"bad"}`},
 		} {
@@ -589,6 +590,7 @@ func TestWebsocketHandleData(t *testing.T) {
 				assert.Errorf(t, ex.wsHandleData(t.Context(), nil, []byte(tc.msg)), "wsHandleData should reject %s", tc.msg)
 			})
 		}
+		assert.ErrorIs(t, ex.wsHandleData(t.Context(), &matchRecordingConnection{err: websocket.ErrSignatureNotMatched}, []byte(`{"result":null,"id":"1"}`)), websocket.ErrSignatureNotMatched, "a request reply no request awaits should be reported")
 	})
 
 	t.Run("does not relay a disabled pair's payloads", func(t *testing.T) {
@@ -627,7 +629,7 @@ func TestHandleServerShutdown(t *testing.T) {
 func TestProcessTrade(t *testing.T) {
 	// Serial: the cases that save trades start the trade package's processor, which is package-level state
 	data := fixtureFrameData(t, "testdata/wsSpot.jsonl", "btcusdt@trade")
-	undecodable := []byte(`"undecodable"`)
+	undecodable := bytes.Replace(data, []byte(`"m":true`), []byte(`"m":"true"`), 1)
 	// The trade buffer cannot be read, so a trade it refuses shows whether a trade was offered to it
 	zeroQuantity := bytes.Replace(data, []byte(`"q":"0.00011000"`), []byte(`"q":"0.00000000"`), 1)
 	btcusdt := currency.NewPairWithDelimiter("BTC", "USDT", "-")
@@ -736,7 +738,7 @@ func TestProcessTicker(t *testing.T) {
 		},
 		{name: "last price apart from the ask and open apart from the previous close", data: distinct, pair: btcusdt, stored: &distinctStored},
 		{name: "locked book", data: bytes.Replace(data, []byte(`"b":"86104.01000000"`), []byte(`"b":"86104.02000000"`), 1), pair: btcusdt, err: ticker.ErrBidEqualsAsk},
-		{name: "undecodable", data: []byte(`"undecodable"`), pair: btcusdt, decodeErr: true},
+		{name: "undecodable", data: bytes.Replace(data, []byte(`"c":"86104.02000000"`), []byte(`"c":"undecodable"`), 1), pair: btcusdt, decodeErr: true},
 		{name: "unknown symbol", data: bytes.ReplaceAll(data, []byte("BTCUSDT"), []byte("MOONUSDT")), pair: currency.NewPairWithDelimiter("MOON", "USDT", "-"), err: currency.ErrPairNotFound},
 		{name: "disabled pair", data: bytes.ReplaceAll(data, []byte("BTCUSDT"), []byte("ETHUSDT")), pair: currency.NewPairWithDelimiter("ETH", "USDT", "-")},
 	} {
@@ -791,7 +793,7 @@ func TestProcessKline(t *testing.T) {
 			candle: &kline.Candle{Time: time.UnixMilli(1791284980000), Open: 86104.01, High: 86104.03, Low: 86104, Close: 86104.02, Volume: 0.00835},
 		},
 		{name: "unknown interval", data: bytes.Replace(open, []byte(`"i":"1m"`), []byte(`"i":"2m"`), 1), err: kline.ErrInvalidInterval},
-		{name: "undecodable", data: []byte(`"undecodable"`), decodeErr: true},
+		{name: "undecodable", data: bytes.Replace(open, []byte(`"v":"4.97348000"`), []byte(`"v":"undecodable"`), 1), decodeErr: true},
 		{name: "unknown symbol", data: bytes.ReplaceAll(open, []byte("BTCUSDT"), []byte("MOONUSDT")), err: currency.ErrPairNotFound},
 		{name: "disabled pair", data: bytes.ReplaceAll(open, []byte("BTCUSDT"), []byte("ETHUSDT"))},
 	} {
@@ -823,6 +825,8 @@ func TestProcessOrderbookUpdate(t *testing.T) {
 	t.Parallel()
 	err := new(Exchange).processOrderbookUpdate(t.Context(), 1, &orderbook.Update{})
 	assert.ErrorIs(t, err, errOrderbookSyncNotSetUp, "processOrderbookUpdate should require the order book synchronisation")
+	err = newTestExchange(t).processOrderbookUpdate(t.Context(), 1, &orderbook.Update{Asset: asset.Spot, AllowEmpty: true})
+	assert.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "processOrderbookUpdate should return the synchronisation's error")
 
 	t.Run("event overlapping the book", func(t *testing.T) {
 		t.Parallel()
@@ -1100,6 +1104,11 @@ func syncSpotBook(t *testing.T, ex *Exchange, streams *spotDepthStreams, pair cu
 
 func TestProcessDepthUpdate(t *testing.T) {
 	t.Parallel()
+	ex := newTestExchange(t)
+	ex.orderbookSync = nil
+	err := ex.processDepthUpdate(t.Context(), fixtureFrameData(t, "testdata/wsSpot.jsonl", "btcusdt@depth@100ms"))
+	assert.ErrorIs(t, err, errOrderbookSyncNotSetUp, "processDepthUpdate should require the order book synchronisation")
+
 	t.Run("sync", func(t *testing.T) {
 		t.Parallel()
 		ex := newTestExchange(t)
@@ -2703,6 +2712,14 @@ func TestSetup(t *testing.T) {
 			require.NoError(t, err, "the order book must be loaded")
 			assert.Equal(t, int64(101), last, "the order book should hold the update that follows its snapshot")
 		})
+	})
+	t.Run("reports what it cannot set up", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestExchange(t)
+		assert.ErrorContains(t, ex.Setup(nil), "config is nil", "Setup should reject a missing configuration")
+		assert.ErrorContains(t, ex.Setup(ex.Config), "already initialised", "Setup should return the error of a websocket that is set up already")
+		ex.Config.ProxyAddress = "://"
+		assert.ErrorIs(t, ex.Setup(ex.Config), exchange.ErrSettingProxyAddress, "Setup should return the error of an unusable proxy")
 	})
 	t.Run("sets up the stream connections", func(t *testing.T) {
 		t.Parallel()

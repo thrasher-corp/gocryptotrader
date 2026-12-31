@@ -18,6 +18,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
+	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/futures"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
@@ -60,6 +61,10 @@ func TestGenerateOptionsMarketSubscriptions(t *testing.T) {
 	subs, err = ex.generateOptionsMarketSubscriptions(t.Context())
 	require.NoError(t, err, "generating subscriptions for a disabled asset must not error")
 	assert.Empty(t, subs, "a disabled asset should generate no subscriptions, so its connection is skipped")
+
+	require.NoError(t, ex.CurrencyPairs.Store(asset.Options, &currency.PairStore{AssetEnabled: true, Available: currency.Pairs{testOptionsPair}, Enabled: currency.Pairs{testOptionsPair}}), "Store must not error")
+	_, err = ex.generateOptionsMarketSubscriptions(t.Context())
+	assert.ErrorIs(t, err, websocket.ErrSubscriptionPartial, "generateOptionsMarketSubscriptions should return the error of pairs without a format")
 }
 
 func TestGenerateOptionsUserDataSubscriptions(t *testing.T) {
@@ -121,6 +126,9 @@ func TestWebsocketHandleOptionsData(t *testing.T) {
 		LastUpdated:  time.UnixMilli(1791283337855),
 		LastPushed:   time.UnixMilli(1791283337870),
 	}, got, "partial depth should load the top levels into the options order book")
+	testFramesOnFullRelay(t, ex, slices.DeleteFunc(fixtureFrames(t, "testdata/wsOptions.jsonl"), func(frame []byte) bool {
+		return isEventFrame(frame, "depthUpdate") || isEventFrame(frame, "trade") // the order book and the trade feed relay these
+	}), ex.wsHandleOptionsData)
 }
 
 func TestProcessOptionsDepth(t *testing.T) {
@@ -591,6 +599,9 @@ func TestHandleOptionsErrors(t *testing.T) { //nolint:tparallel // The cases sha
 	require.NoError(t, ex.wsHandleOptionsData(t.Context(), conn, []byte(`{"result":null,"id":11}`)), "a request reply must be routed")
 	require.NoError(t, ex.wsHandleOptionsUserData(t.Context(), conn, []byte(`{"result":null,"id":12}`)), "a request reply must be routed")
 	assert.Equal(t, []any{int64(11), int64(12)}, conn.signatures, "request replies should be routed by their id")
+	unmatched := &matchRecordingConnection{err: websocket.ErrSignatureNotMatched}
+	assert.ErrorIs(t, ex.wsHandleOptionsData(t.Context(), unmatched, []byte(`{"result":null,"id":13}`)), websocket.ErrSignatureNotMatched, "a request reply no request awaits should be reported")
+	assert.ErrorIs(t, ex.wsHandleOptionsUserData(t.Context(), unmatched, []byte(`{"result":null,"id":14}`)), websocket.ErrSignatureNotMatched, "a request reply no request awaits should be reported")
 
 	// The cases share ex and conn, so each also checks that a rejected frame leaves nothing for the next
 	for name, tc := range map[string]struct {
@@ -598,6 +609,7 @@ func TestHandleOptionsErrors(t *testing.T) { //nolint:tparallel // The cases sha
 		wantErr error
 	}{
 		"unknown stream event":             {`{"stream":"btcusdt@unknown","data":{"e":"unknownEvent"}}`, errUnhandledStreamEvent},
+		"stream frame without data":        {`{"stream":"btcusdt@unknown"}`, errUnhandledStreamEvent},
 		"ticker of an unlisted symbol":     {`{"stream":"x@optionTicker","data":{"e":"24hrTicker","s":"NOT-LISTED"}}`, currency.ErrPairNotFound},
 		"trade of an unlisted symbol":      {`{"stream":"x@optionTrade","data":{"e":"trade","s":"NOT-LISTED"}}`, currency.ErrPairNotFound},
 		"trade with an invalid side":       {`{"stream":"x@optionTrade","data":{"e":"trade","s":"BTC-261030-85000-C","S":"UP"}}`, order.ErrSideIsInvalid},
@@ -620,10 +632,10 @@ func TestHandleOptionsErrors(t *testing.T) { //nolint:tparallel // The cases sha
 	}
 	// The cases share ex and conn in order, so each also checks that a rejected frame leaves nothing for the next
 	for _, tc := range []struct{ name, frame string }{
-		{"undecodable diff depth", `{"stream":"x@depth@100ms","data":{"e":"depthUpdate","U":"invalid"}}`},
-		{"undecodable ticker", `{"stream":"x@optionTicker","data":{"e":"24hrTicker","E":"invalid"}}`},
-		{"undecodable trade", `{"stream":"x@optionTrade","data":{"e":"trade","t":"invalid"}}`},
-		{"undecodable kline", `{"stream":"x@kline_1m","data":{"e":"kline","E":"invalid"}}`},
+		{"undecodable diff depth", `{"stream":"x@depth@100ms","data":{"e":"depthUpdate","s":"BTC-261030-85000-C","U":"invalid"}}`},
+		{"undecodable ticker", `{"stream":"x@optionTicker","data":{"e":"24hrTicker","s":"BTC-261030-85000-C","E":"invalid"}}`},
+		{"undecodable trade", `{"stream":"x@optionTrade","data":{"e":"trade","s":"BTC-261030-85000-C","S":"BUY","t":"invalid"}}`},
+		{"undecodable kline", `{"stream":"x@kline_1m","data":{"e":"kline","s":"BTC-261030-85000-C","k":{"i":"1m"},"E":"invalid"}}`},
 		{"undecodable index price", `{"stream":"!index@arr","data":[{"e":"indexPrice","E":"invalid"}]}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -648,6 +660,7 @@ func TestHandleOptionsErrors(t *testing.T) { //nolint:tparallel // The cases sha
 	for _, tc := range []struct{ name, data string }{
 		{"undecodable balance and position update", `{"e":"BALANCE_POSITION_UPDATE","E":"invalid"}`},
 		{"undecodable order update", `{"e":"ORDER_TRADE_UPDATE","E":"invalid"}`},
+		{"undecodable listen key expiry", `{"e":"listenKeyExpired","E":"invalid"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert.Errorf(t, ex.wsHandleOptionsUserData(t.Context(), conn, []byte(`{"stream":"`+testListenKey+`","data":`+tc.data+`}`)), "wsHandleOptionsUserData should reject %s", tc.data)
@@ -661,10 +674,10 @@ func TestHandleOptionsErrors(t *testing.T) { //nolint:tparallel // The cases sha
 func TestWebsocketHandleOptionsUserData(t *testing.T) {
 	t.Parallel()
 	ex := newDerivativesTestExchange(t)
-	for _, frame := range fixtureFrames(t, "testdata/wsOptionsUserData.jsonl") {
-		if isEventFrame(frame, "listenKeyExpired") {
-			continue // TestProcessListenKeyExpired renews the stream over a connection
-		}
+	frames := slices.DeleteFunc(fixtureFrames(t, "testdata/wsOptionsUserData.jsonl"), func(frame []byte) bool {
+		return isEventFrame(frame, "listenKeyExpired") // TestProcessListenKeyExpired renews the stream over a connection
+	})
+	for _, frame := range frames {
 		require.NoErrorf(t, ex.wsHandleOptionsUserData(t.Context(), nil, frame), "wsHandleOptionsUserData must not error for %s", frame)
 	}
 	exp := []any{
@@ -702,6 +715,7 @@ func TestWebsocketHandleOptionsUserData(t *testing.T) {
 	assert.Equal(t, exp, relayedPayloads(ex), "wsHandleOptionsUserData should relay every user data event")
 	_, err := ex.Accounts.SubAccounts(ex.GetDefaultCredentials(), asset.Options)
 	assert.ErrorIs(t, err, accounts.ErrNoSubAccounts, "the balance update should store no balance")
+	testFramesOnFullRelay(t, ex, frames, ex.wsHandleOptionsUserData)
 }
 
 func TestProcessOptionsOrderTradeUpdate(t *testing.T) {

@@ -348,6 +348,11 @@ func (d *Detail) UpdateOrderFromDetail(m *Detail) error {
 			d.LastUpdated = m.LastUpdated
 		}
 	}
+	if m.Date.Unix() > 0 && m.Date.Before(d.Date) {
+		// A stream that gives no creation time dates an order by an update, which can come after its creation. A creation
+		// time left out of a reply can be the Unix epoch here instead of unset
+		d.Date = m.Date
+	}
 	if d.Exchange == "" {
 		d.Exchange = m.Exchange
 	}

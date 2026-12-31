@@ -1250,6 +1250,35 @@ func TestUpdateOrderFromDetail(t *testing.T) {
 			assert.Equal(t, tc.expLastUpdated, stored.LastUpdated, "UpdateOrderFromDetail should set LastUpdated only when it takes another margin type")
 		})
 	}
+
+	filledAt, createdAt := storedAt.Add(-1), storedAt.Add(-2)
+	for _, tc := range []struct {
+		name                  string
+		stored, incoming, exp time.Time
+	}{
+		{"an earlier date", filledAt, createdAt, createdAt},
+		{"a later date", createdAt, filledAt, createdAt},
+		{"no date", filledAt, time.Time{}, filledAt},
+		{"the Unix epoch", filledAt, time.UnixMilli(0), filledAt},
+	} {
+		for name, stored := range map[string]Detail{"an open order": openOrder, "a closed order with fills": closedOrder} {
+			stored.InternalOrderID, stored.Date = uuid.NewV4(), tc.stored
+			lookup := stored.Copy()
+			lookup.Price, lookup.Date, lookup.LastUpdated = 98, tc.incoming, incomingAt
+			for _, u := range []struct {
+				name          string
+				incoming, exp Detail
+			}{{"with other values", lookup, lookup}, {"alone", Detail{Date: tc.incoming}, stored}} {
+				t.Run(tc.name+" "+u.name+" on "+name, func(t *testing.T) {
+					t.Parallel()
+					d := stored.Copy()
+					require.NoError(t, d.UpdateOrderFromDetail(&u.incoming), "UpdateOrderFromDetail must not error")
+					u.exp.Date = tc.exp
+					assert.Equal(t, u.exp, d, "UpdateOrderFromDetail should keep the earliest date beside the update's other values")
+				})
+			}
+		}
+	}
 }
 
 // TestUpdateOrderFromDetailMergesFeeAsset asserts the commission currency propagates through order

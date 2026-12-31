@@ -1625,7 +1625,7 @@ func futuresPosition(exchangeName string, a asset.Item, pair currency.Pair, posi
 }
 
 // processFuturesOrderTradeUpdate relays an order update as an order detail. The event carries no creation time, so
-// the order is dated by the update, which order stores keep from the first update they see. A fill's commission is
+// the order is dated by the update, which order stores keep until they see an earlier date. A fill's commission is
 // reported as the update's fee too: see docs/WS_ORDER_EVENTS.md.
 func (e *Exchange) processFuturesOrderTradeUpdate(ctx context.Context, data []byte, a asset.Item) error {
 	var resp FuturesOrderTradeUpdate

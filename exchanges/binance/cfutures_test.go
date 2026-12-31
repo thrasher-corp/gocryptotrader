@@ -3016,11 +3016,13 @@ func TestCoinMarginedFuturesQueryAllAlgoOrders(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrNilPointer, "CoinMarginedFuturesQueryAllAlgoOrders must reject a nil request")
 	_, err = e.CoinMarginedFuturesQueryAllAlgoOrders(t.Context(), &USDTMarginedFuturesAllAlgoOrdersRequest{})
 	require.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "CoinMarginedFuturesQueryAllAlgoOrders must reject an empty symbol")
+	pair := currency.NewPairWithDelimiter("BTCUSD", "PERP", currency.UnderscoreDelimiter)
+	_, err = e.CoinMarginedFuturesQueryAllAlgoOrders(t.Context(), &USDTMarginedFuturesAllAlgoOrdersRequest{Symbol: pair, StartTime: time.UnixMilli(1744190254944), EndTime: time.UnixMilli(1744103854944)})
+	require.ErrorIs(t, err, common.ErrStartAfterEnd, "CoinMarginedFuturesQueryAllAlgoOrders must reject a start time after its end time")
 
 	ex, sent := newCancelStepsExchange(t, []cancelStep{
 		{http.MethodGet, "/dapi/v1/allAlgoOrders", map[string]string{"symbol": "BTCUSD_PERP", "startTime": "1744103854944", "endTime": "1744190254944", "limit": "100"}, "[" + coinMarginedAlgoOrderReply + "]"},
 	})
-	pair := currency.NewPairWithDelimiter("BTCUSD", "PERP", currency.UnderscoreDelimiter)
 	history, err := ex.CoinMarginedFuturesQueryAllAlgoOrders(t.Context(), &USDTMarginedFuturesAllAlgoOrdersRequest{Symbol: pair, StartTime: time.UnixMilli(1744103854944), EndTime: time.UnixMilli(1744190254944), Limit: 100})
 	require.NoError(t, err, "CoinMarginedFuturesQueryAllAlgoOrders must not error")
 	assert.Equal(t, []USDTMarginedFuturesAlgoOrderResponse{{USDTMarginedFuturesAlgoOrderBase: coinMarginedAlgoOrder()}}, history, "CoinMarginedFuturesQueryAllAlgoOrders should decode the algo orders")

@@ -148,6 +148,7 @@ type PositionTracker struct {
 	latestPrice        decimal.Decimal
 	lastUpdated        time.Time
 	unrealisedPNL      decimal.Decimal
+	feesDeducted       bool // whether unrealisedPNL had the fees taken off
 	realisedPNL        decimal.Decimal
 	status             order.Status
 	closingPrice       decimal.Decimal
@@ -246,6 +247,11 @@ type PNLResult struct {
 	IsLiquidated          bool
 	// Is event is supposed to show that something has happened and it isn't just tracking in time
 	IsOrder bool
+	// FeesDeducted is whether UnrealisedPNL had the fees taken off, even if they were zero, so that a fee reported later is
+	// taken off as well
+	FeesDeducted bool
+	// orderID finds the entries of an order that is reported again, as its date can change
+	orderID string
 }
 
 // Position is a basic holder for position information

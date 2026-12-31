@@ -7,11 +7,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"flag"
+	"fmt"
 	"go/ast"
 	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -5008,6 +5010,156 @@ func testRequestFields(t *testing.T, want exactRequest, send func(context.Contex
 	})
 }
 
+// argumentFiller fills the arguments of a method and the fields of its request type, and keeps text to look for in the
+// request, such as a pair's base. Some values, such as flags, have none
+type argumentFiller struct {
+	flag    bool           // The value of every flag
+	without []reflect.Type // Types left empty, as some arguments cannot be sent together
+	sent    []string
+}
+
+func (f *argumentFiller) fill(v reflect.Value) {
+	if v.Type() == reflect.TypeFor[PriceMatch]() || slices.Contains(f.without, v.Type()) { // A price match replaces the price
+		return
+	}
+	n := len(f.sent)
+	coin := fmt.Sprintf("COIN%02d", n)
+	var sent string
+	switch arg := v.Addr().Interface().(type) {
+	case *currency.Pair:
+		*arg, sent = currency.NewPair(currency.NewCode(coin), currency.USDT), coin
+	case *currency.Code:
+		*arg, sent = currency.NewCode(coin), coin
+	case *asset.Item:
+		*arg = asset.Spot
+	case *order.Side:
+		*arg = order.Buy
+	case *kline.Interval:
+		*arg, sent = kline.OneMin, "1m"
+	case *time.Duration:
+		*arg = time.Hour
+	case *map[string]any:
+		*arg, sent = map[string]any{"field": "answer"}, "answer"
+	case *time.Time:
+		*arg = time.Now().Add(time.Duration(n-30) * time.Hour)
+		sent = strconv.FormatInt(arg.UnixMilli(), 10)
+	default:
+		switch v.Kind() {
+		case reflect.Pointer:
+			v.Set(reflect.New(v.Type().Elem()))
+			f.fill(v.Elem())
+			return
+		case reflect.Slice:
+			v.Set(reflect.MakeSlice(v.Type(), 1, 1))
+			f.fill(v.Index(0))
+			return
+		case reflect.Struct:
+			for _, field := range v.Fields() {
+				f.fill(field)
+			}
+			return
+		case reflect.Bool:
+			v.SetBool(f.flag)
+		case reflect.String:
+			sent = "user" + strconv.Itoa(n) + "@example.com" // Some are email addresses
+			v.SetString(sent)
+		case reflect.Uint64:
+			v.SetUint(1<<53 + 2*uint64(n) + 1) // One that a float64 rounds
+			sent = strconv.FormatUint(v.Uint(), 10)
+		case reflect.Float64:
+			v.SetFloat(1 + float64(n+1)/1024)
+			sent = strconv.FormatFloat(v.Float(), 'f', -1, 64)
+		}
+	}
+	f.sent = append(f.sent, sent)
+}
+
+// TestRequestMethods checks that the exported request methods which IBotExchange lacks, apart from those that take an
+// interface or a function, return a refusal, simulated over HTTP or the WebSocket API. The request of each method that
+// isn't in partial must also hold the text argumentFiller keeps
+func TestRequestMethods(t *testing.T) {
+	t.Parallel()
+	const refusal = `{"code":-1102,"msg":"refused"}`
+	unsent := []string{
+		"AreCredentialsValid", "GetCachedOpenInterest", "GetFee", "InitiateRateLimit", // Need not send a request
+		"PlaceLimitOrder", "SendQuoteRequest", // Take one of two amounts
+	}
+	partial := []string{
+		"CoinMarginedFuturesCancelAlgoOrder", "CoinMarginedFuturesQueryAlgoOrder", "USDTMarginedFuturesCancelAlgoOrder", "USDTMarginedFuturesQueryAlgoOrder", // Send one of two IDs
+		"GetEOptionsOpenInterests", // Sends a date
+		"MarginAccountBorrowRepay", // Sends a symbol for isolated margin alone
+	}
+	attempts := [][]reflect.Type{
+		nil,
+		{reflect.TypeFor[string]()},
+		{reflect.TypeFor[uint64]()},
+		{reflect.TypeFor[currency.Code]()},
+		{reflect.TypeFor[currency.Pair]()},
+		{reflect.TypeFor[currency.Pairs]()},
+		{reflect.TypeFor[currency.Code](), reflect.TypeFor[uint64]()},
+	}
+	wrapper := reflect.TypeFor[exchange.IBotExchange]()
+	for method := range reflect.TypeFor[*Exchange]().Methods() {
+		in := slices.Collect(method.Type.Ins())
+		if _, ok := wrapper.MethodByName(method.Name); ok || slices.Contains(unsent, method.Name) || len(in) < 2 || in[1] != reflect.TypeFor[context.Context]() ||
+			slices.ContainsFunc(in[2:], func(arg reflect.Type) bool { return arg.Kind() == reflect.Interface || arg.Kind() == reflect.Func }) {
+			continue
+		}
+		flags := []bool{false}
+		if slices.Contains(in, reflect.TypeFor[bool]()) { // Some send a different request when the flag is set
+			flags = append(flags, true)
+		}
+		for _, flag := range flags {
+			t.Run(fmt.Sprintf("%s/flag %t", method.Name, flag), func(t *testing.T) {
+				t.Parallel()
+				requests := make(chan string, 100) // As many as newTradingTestExchange lets through
+				ex := newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+					got, err := url.QueryUnescape(r.URL.String())
+					assert.NoError(t, err, "QueryUnescape should not error")
+					requests <- got
+					w.WriteHeader(http.StatusBadRequest)
+					_, err = w.Write([]byte(refusal))
+					assert.NoError(t, err, "Write should not error")
+				})
+				if strings.Contains(method.Name, "Websocket") { // A mock websocket can keep its exchange in memory after the test
+					useMockWebsocket(t, ex, ex.spotWebsocketAPIConnectionSetup(ex.Config), wsAPIMock)
+					require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
+					ex.wsAPI.set(&answeredConnection{answer: func(_ context.Context, _ request.EndpointLimit, _, payload any) ([]byte, error) {
+						requests <- fmt.Sprint(payload)
+						return []byte(`{"status":400,"error":` + refusal + `}`), nil
+					}}, time.Minute)
+				}
+				var arguments *argumentFiller
+				var out []reflect.Value
+				for i := 0; i < len(attempts) && len(requests) == 0; i++ {
+					arguments = &argumentFiller{flag: flag, without: attempts[i]}
+					args := []reflect.Value{reflect.ValueOf(ex), reflect.ValueOf(t.Context())}
+					for _, arg := range in[2:] {
+						v := reflect.New(arg).Elem()
+						arguments.fill(v)
+						args = append(args, v)
+					}
+					if method.Type.IsVariadic() {
+						out = method.Func.CallSlice(args)
+					} else {
+						out = method.Func.Call(args)
+					}
+				}
+				require.Len(t, requests, 1, "one request must be sent")
+				err, _ := reflect.TypeAssert[error](out[len(out)-1])
+				assert.ErrorContains(t, err, "refused", "the refusal should be returned")
+				if slices.Contains(partial, method.Name) {
+					return
+				}
+				got := <-requests
+				for _, arg := range arguments.sent {
+					assert.Contains(t, got, arg, "the request should hold the text kept for its arguments")
+				}
+			})
+		}
+	}
+}
+
 // testRouteRequest sends a request with send to a test server exchange replying with reply, whose requester holds only
 // the given rate limit, and checks one request goes out to method and path on the spot supplementary endpoint's host.
 // The test server answers every host, so the host tells that endpoint apart from the others
@@ -5067,6 +5219,12 @@ func TestSendHTTPRequest(t *testing.T) {
 	require.NoError(t, ex.SendHTTPRequest(t.Context(), exchange.RestSpotSupplementary, "/api/v3/avgPrice?symbol=BTCUSDT", spotDefaultRate, &result), "SendHTTPRequest must not error")
 	exp := &AveragePriceResponse{IntervalInMinutes: 5, Price: 86164.33298681, CloseTime: types.Time(time.UnixMilli(1791284810512))}
 	assert.Equal(t, exp, result, "SendHTTPRequest should decode the response")
+
+	t.Run("an endpoint without a URL", func(t *testing.T) {
+		t.Parallel()
+		err := ex.SendHTTPRequest(t.Context(), exchange.ChainAnalysis, "/api/v3/avgPrice", spotDefaultRate, nil)
+		assert.ErrorIs(t, err, exchange.ErrEndpointPathNotFound, "SendHTTPRequest should refuse it")
+	})
 }
 
 func TestSendRequest(t *testing.T) {
@@ -5149,6 +5307,7 @@ func TestSendRequest(t *testing.T) {
 				})
 				var result *ErrResponse
 				err := ex.SendHTTPRequest(t.Context(), exchange.RestSpotSupplementary, "/api/v3/time", spotDefaultRate, &result)
+				require.Error(t, err, "SendHTTPRequest must error")
 				for _, want := range tc.errs {
 					require.ErrorIs(t, err, want, "SendHTTPRequest must return the expected error")
 				}
@@ -5158,6 +5317,27 @@ func TestSendRequest(t *testing.T) {
 				if tc.msg != "" {
 					assert.ErrorContains(t, err, tc.msg, "SendHTTPRequest should report the code and message")
 				}
+			})
+		}
+	})
+
+	t.Run("undecodable response", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestServerExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+			_, err := w.Write([]byte(`[]`))
+			assert.NoError(t, err, "Write should not error")
+		})
+		var result *ErrResponse
+		exp := json.Unmarshal([]byte(`[]`), &result)
+		require.Error(t, exp, "Unmarshal must error")
+		for name, err := range map[string]error{
+			"SendHTTPRequest":       ex.SendHTTPRequest(t.Context(), exchange.RestSpotSupplementary, "/api/v3/time", spotDefaultRate, &result),
+			"SendAPIKeyHTTPRequest": ex.SendAPIKeyHTTPRequest(t.Context(), exchange.RestSpotSupplementary, http.MethodGet, "/api/v3/time", spotDefaultRate, &result),
+			"SendAuthHTTPRequest":   ex.SendAuthHTTPRequest(t.Context(), exchange.RestSpotSupplementary, http.MethodGet, "/api/v3/time", nil, spotDefaultRate, &result),
+		} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				assert.EqualError(t, err, exp.Error(), "the decoder's error should be returned")
 			})
 		}
 	})
@@ -5215,6 +5395,18 @@ func TestCheckErrorResponse(t *testing.T) {
 
 func TestSendAuthHTTPRequest(t *testing.T) {
 	t.Parallel()
+	t.Run("refused before sending", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestServerExchange(t, func(http.ResponseWriter, *http.Request) {
+			assert.Fail(t, "a refused request should not be sent")
+		})
+		ex.SetCredentials(&accounts.Credentials{})
+		err := ex.SendAuthHTTPRequest(t.Context(), exchange.RestSpotSupplementary, http.MethodGet, "/api/v3/account", nil, spotDefaultRate, nil)
+		assert.ErrorIs(t, err, exchange.ErrCredentialsAreEmpty, "SendAuthHTTPRequest should refuse a request without credentials")
+		err = ex.SendAuthHTTPRequest(t.Context(), exchange.ChainAnalysis, http.MethodGet, "/api/v3/account", nil, spotDefaultRate, nil)
+		assert.ErrorIs(t, err, exchange.ErrEndpointPathNotFound, "SendAuthHTTPRequest should refuse an endpoint without a URL")
+	})
+
 	for _, tc := range []struct {
 		name       string
 		method     string
@@ -5270,6 +5462,15 @@ func TestSendAPIKeyHTTPRequest(t *testing.T) {
 	var result *ErrResponse
 	require.NoError(t, ex.SendAPIKeyHTTPRequest(t.Context(), exchange.RestSpotSupplementary, http.MethodPut, "/sapi/v1/userDataStream?listenKey=pqia91ma19a5s61cv6a81va65sdf19v8a65a1a5s61cv6a81va65sdf19v8a65a1", spotDefaultRate, &result), "SendAPIKeyHTTPRequest must not error")
 	assert.Equal(t, &ErrResponse{}, result, "SendAPIKeyHTTPRequest should decode the response")
+
+	t.Run("refused before sending", func(t *testing.T) {
+		t.Parallel()
+		ex.SetCredentials(&accounts.Credentials{})
+		err := ex.SendAPIKeyHTTPRequest(t.Context(), exchange.RestSpotSupplementary, http.MethodPut, "/sapi/v1/userDataStream", spotDefaultRate, nil)
+		assert.ErrorIs(t, err, exchange.ErrCredentialsAreEmpty, "SendAPIKeyHTTPRequest should refuse a request without credentials")
+		err = ex.SendAPIKeyHTTPRequest(t.Context(), exchange.ChainAnalysis, http.MethodPut, "/sapi/v1/userDataStream", spotDefaultRate, nil)
+		assert.ErrorIs(t, err, exchange.ErrEndpointPathNotFound, "SendAPIKeyHTTPRequest should refuse an endpoint without a URL")
+	})
 }
 
 func TestObjectOrArrayUnmarshalJSON(t *testing.T) {

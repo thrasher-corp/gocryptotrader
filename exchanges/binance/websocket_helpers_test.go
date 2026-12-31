@@ -16,6 +16,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	"github.com/thrasher-corp/gocryptotrader/exchange/stream"
+	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
@@ -190,8 +191,19 @@ func testFullRelay(t *testing.T, ex *Exchange, process func(context.Context) err
 		}
 		var relays int
 		err := process(&relayPauseContext{Context: t.Context(), pause: func() { relays++ }})
-		assert.EqualErrorf(t, err, fmt.Sprintf("channel buffer is full: failed to relay <%T>", payload), "an event should return an error when the relay has room for %d of its payloads", room)
+		assert.EqualErrorf(t, err, fmt.Sprintf("channel buffer is full: failed to relay <%T>", payload), "an event should return an error when its %T finds the relay full, with room for %d of its payloads", payload, room)
 		assert.Equalf(t, room+1, relays, "nothing further of an event should be relayed when the relay has room for %d of its payloads", room)
+	}
+}
+
+// testFramesOnFullRelay tests that handle, one of ex's stream handlers, returns the relay's error for each frame that
+// finds the relay full, as that error is the only notice of a dropped event
+func testFramesOnFullRelay(t *testing.T, ex *Exchange, frames [][]byte, handle func(context.Context, websocket.Connection, []byte) error) {
+	t.Helper()
+	ex.Websocket.DataHandler = stream.NewRelay(1)
+	require.NoError(t, ex.Websocket.DataHandler.Send(t.Context(), "backlog"), "Send must not error")
+	for _, frame := range frames {
+		assert.ErrorContainsf(t, handle(t.Context(), nil, frame), "channel buffer is full", "a full relay should be reported for %s", frame)
 	}
 }
 
