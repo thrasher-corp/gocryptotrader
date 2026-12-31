@@ -159,7 +159,14 @@ type XRPScanAccount struct {
 	Advisory       any         `json:"advisory"`
 }
 
-// NanoAccountBalance is a Nano node's reply to account_balance, amounts in raw (10^-30 XNO)
+// NanoAccountsBalances is a Nano node's reply to accounts_balances, by address as the request spelt it
+type NanoAccountsBalances struct {
+	Balances map[string]NanoAccountBalance `json:"balances"`
+	Errors   map[string]string             `json:"errors"`
+	Error    string                        `json:"error"`
+}
+
+// NanoAccountBalance is a Nano account's balance, amounts in raw (10^-30 XNO)
 type NanoAccountBalance struct {
 	Balance    string `json:"balance"`
 	Receivable string `json:"receivable"`

@@ -122,11 +122,21 @@ func (b *Base) GetRippleAddressBalance(ctx context.Context, address string) (flo
 	return result.XRPBalance, nil
 }
 
-// GetNanoAddressBalance returns the confirmed balance in XNO of a Nano address, read from a public Nano node. It includes
-// funds sent to the address that its wallet has yet to receive
-func (b *Base) GetNanoAddressBalance(ctx context.Context, address string) (float64, error) {
-	if err := common.IsValidCryptoAddress(address, "xno"); err != nil {
-		return 0, err
+// GetNanoAddressBalances returns the confirmed balances in XNO of Nano addresses, read from a public Nano node in one
+// request. They include funds sent to an address that its wallet has yet to receive. An address without a readable balance
+// is left out, and the error says why
+func (b *Base) GetNanoAddressBalances(ctx context.Context, addresses []string) (map[string]float64, error) {
+	var errs error
+	valid := make([]string, 0, len(addresses))
+	for _, address := range addresses {
+		if err := common.IsValidCryptoAddress(address, "xno"); err != nil {
+			errs = common.AppendError(errs, err)
+			continue
+		}
+		valid = append(valid, address)
+	}
+	if len(valid) == 0 {
+		return nil, errs
 	}
 
 	b.nanoNodeLimiterOnce.Do(func() {
@@ -135,41 +145,63 @@ func (b *Base) GetNanoAddressBalance(ctx context.Context, address string) (float
 	})
 
 	if err := b.nanoNodeLimiter.Wait(ctx); err != nil {
-		return 0, fmt.Errorf("rate limiter wait error: %w", err)
+		return nil, common.AppendError(errs, fmt.Errorf("rate limiter wait error: %w", err))
 	}
 
-	request, err := json.Marshal(map[string]string{"action": "account_balance", "account": address})
+	request, err := json.Marshal(map[string]any{"action": "accounts_balances", "accounts": valid})
 	if err != nil {
-		return 0, err
+		return nil, common.AppendError(errs, err)
 	}
 
 	contents, err := common.SendHTTPRequest(ctx, http.MethodPost, nanoNodeAPIURL, map[string]string{"Content-Type": "application/json"}, bytes.NewReader(request), b.Verbose)
 	if err != nil {
-		return 0, err
+		return nil, common.AppendError(errs, err)
 	}
 
-	return nanoBalance(contents)
+	balances, err := nanoBalances(contents, valid)
+	return balances, common.AppendError(errs, err)
 }
 
-// nanoBalance reads the confirmed balance in XNO, receivable funds included, from a Nano node's account_balance reply
-func nanoBalance(contents []byte) (float64, error) {
-	var result NanoAccountBalance
+// nanoBalances reads the addresses' balances in XNO from a Nano node's accounts_balances reply
+func nanoBalances(contents []byte, addresses []string) (map[string]float64, error) {
+	var result NanoAccountsBalances
 	if err := json.Unmarshal(contents, &result); err != nil {
-		return 0, err
+		return nil, fmt.Errorf("error decoding Nano balances: %w", err)
+	}
+	if result.Error != "" {
+		return nil, fmt.Errorf("%w: %s", errNanoNodeResponse, result.Error)
 	}
 
+	var errs error
+	balances := make(map[string]float64, len(addresses))
+	for _, address := range addresses {
+		balance, err := nanoBalance(result.Balances[address])
+		if reason := result.Errors[address]; reason != "" {
+			err = fmt.Errorf("%w: %s", errNanoNodeResponse, reason)
+		}
+		if err != nil {
+			errs = common.AppendError(errs, fmt.Errorf("error getting balance for %s: %w", address, err))
+			continue
+		}
+		balances[address] = balance
+	}
+	return balances, errs
+}
+
+// nanoBalance returns an account's confirmed balance in XNO, receivable funds included
+func nanoBalance(account NanoAccountBalance) (float64, error) {
 	switch {
-	case result.Error != "":
-		return 0, fmt.Errorf("%w: %s", errNanoNodeResponse, result.Error)
-	case result.Balance == "":
+	case account.Error != "":
+		return 0, fmt.Errorf("%w: %s", errNanoNodeResponse, account.Error)
+	case account.Balance == "":
 		return 0, errNanoBalanceMissing
 	}
 
-	balance, err := rawToXNO(result.Balance)
+	balance, err := rawToXNO(account.Balance)
 	if err != nil {
 		return 0, err
 	}
-	receivable, err := rawToXNO(result.Receivable)
+	receivable, err := rawToXNO(account.Receivable)
 	if err != nil {
 		return 0, err
 	}
@@ -359,7 +391,6 @@ func (b *Base) UpdatePortfolio(ctx context.Context, addresses []string, coinType
 		getBalance = b.GetRippleAddressBalance
 	case currency.XNO, currency.NANO:
 		providerName = "NanoNode"
-		getBalance = b.GetNanoAddressBalance
 	case currency.BTC, currency.LTC:
 		providerName = "CryptoID"
 		getBalance = func(ctx context.Context, address string) (float64, error) {
@@ -380,6 +411,17 @@ func (b *Base) UpdatePortfolio(ctx context.Context, addresses []string, coinType
 
 	if p.Name == "CryptoID" && (p.APIKey == "" || p.APIKey == defaultAPIKey) {
 		return fmt.Errorf("%w: %s", errProviderAPIKeyNotSet, providerName)
+	}
+
+	if providerName == "NanoNode" {
+		// Waiting for the node's limiter at each address would delay the next refresh, which also updates the exchanges' balances
+		balances, errs := b.GetNanoAddressBalances(ctx, addresses)
+		for _, address := range addresses {
+			if balance, found := balances[address]; found {
+				errs = common.AppendError(errs, b.AddAddress(address, PersonalAddress, coinType, balance))
+			}
+		}
+		return errs
 	}
 
 	var errs error
