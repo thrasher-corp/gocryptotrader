@@ -2,7 +2,6 @@ package orderbook
 
 import (
 	"math"
-	"strings"
 	"testing"
 
 	"github.com/thrasher-corp/gocryptotrader/currency"
@@ -172,16 +171,6 @@ func BenchmarkProcess(b *testing.B) {
 	for b.Loop() {
 		if err := book.Process(); err != nil {
 			b.Fatal(err)
-		}
-	}
-}
-
-func BenchmarkLevelsFormatDecode(b *testing.B) {
-	data := []byte("[" + strings.Repeat(`["95000.5","0.2513","3"],`, 19) + `["95000.5","0.2513","3"]]`)
-	b.ReportAllocs()
-	for b.Loop() {
-		if levels, ok := levelArrays.Decode(data, 3); !ok || len(levels) != 20 {
-			b.Fatal("Decode must return every level")
 		}
 	}
 }

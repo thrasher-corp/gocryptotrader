@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"fmt"
-	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -244,7 +243,18 @@ func TestProcessBalancePushData(t *testing.T) {
 
 	testRejectedBalances(t, func(ex *Exchange, ctx context.Context, data []byte) error {
 		return ex.processBalancePushData(ctx, data, asset.USDTMarginedFutures)
-	}, common.ErrMalformedData, `[{}]`, `[{"balance":0,"currency":""}]`, `[{"timestamp":"1755718222"}]`, `[{"balance":1,"user":"12870774"},{}]`)
+	}, common.ErrMalformedData, `[{}]`, `[{"balance":0,"currency":""}]`, `[{"timestamp":"1755718222"}]`, `[{"balance":1,"user":"12870774"},{}]`, `[{},{"balance":1,"user":"12870774"}]`)
+
+	t.Run("saves and relays both balances of a push", func(t *testing.T) {
+		t.Parallel()
+		ex := newBalancesTestExchange(t)
+		ctx := accounts.DeployCredentialsToContext(t.Context(), &accounts.Credentials{Key: "test", Secret: "test"})
+		require.NoError(t, ex.processBalancePushData(ctx, []byte(`[{"balance":17},{"balance":1,"currency":"BTC"}]`), asset.USDTMarginedFutures), "processBalancePushData must not error")
+		checkAccountChange(ctx, t, ex, &websocketBalancesTest{expected: accounts.SubAccounts{{AssetType: asset.USDTMarginedFutures, Balances: accounts.CurrencyBalances{
+			currency.USDT: {Currency: currency.USDT, Total: 17, Free: 17, AvailableWithoutBorrow: 17},
+			currency.BTC:  {Currency: currency.BTC, Total: 1, Free: 1, AvailableWithoutBorrow: 1},
+		}}}})
+	})
 
 	t.Run("zero balances of emptied accounts", func(t *testing.T) {
 		t.Parallel()
@@ -252,6 +262,12 @@ func TestProcessBalancePushData(t *testing.T) {
 		ctx := accounts.DeployCredentialsToContext(t.Context(), &accounts.Credentials{Key: "test", Secret: "test"})
 		require.NoError(t, ex.processBalancePushData(ctx, []byte(`[{"balance":17},{"balance":1,"currency":"BTC"}]`), asset.USDTMarginedFutures), "processBalancePushData must save the balances")
 		require.NoError(t, ex.processBalancePushData(ctx, []byte(`[{"balance":0,"time_ms":1755738515671},{"balance":0,"currency":"BTC"}]`), asset.USDTMarginedFutures), "processBalancePushData must accept zero balances")
+		require.Len(t, ex.Websocket.DataHandler.C, 2, "processBalancePushData must relay both pushes")
+		<-ex.Websocket.DataHandler.C
+		checkAccountChange(ctx, t, ex, &websocketBalancesTest{expected: accounts.SubAccounts{{
+			AssetType: asset.USDTMarginedFutures,
+			Balances:  accounts.CurrencyBalances{currency.USDT: {Currency: currency.USDT}, currency.BTC: {Currency: currency.BTC}},
+		}}})
 		balances, err := ex.Accounts.CurrencyBalances(nil, asset.USDTMarginedFutures)
 		require.NoError(t, err, "CurrencyBalances must not error")
 		assert.Zero(t, balances[currency.USDT].Total, "a zero balance should replace the one saved in the settlement currency")
@@ -423,12 +439,12 @@ func TestProcessFuturesBalanceCapturedPayloads(t *testing.T) {
 func checkAccountChange(ctx context.Context, t *testing.T, exch *Exchange, tc *websocketBalancesTest) {
 	t.Helper()
 
-	require.Len(t, exch.Websocket.DataHandler.C, 1)
+	require.Len(t, exch.Websocket.DataHandler.C, 1, "the balances must be relayed once")
 	payload := <-exch.Websocket.DataHandler.C
 	received, ok := payload.Data.(accounts.SubAccounts)
-	require.Truef(t, ok, "Expected account changes, got %T", payload)
+	require.Truef(t, ok, "the relay must hold account changes, got %T", payload.Data)
 
-	require.Lenf(t, received, len(tc.expected), "Expected %d changes, got %d", len(tc.expected), len(received))
+	require.Len(t, received, len(tc.expected), "the relay must hold the expected changes")
 	for i := range tc.expected {
 		for c, expected := range tc.expected[i].Balances {
 			if expected.UpdatedAt.IsZero() {
@@ -439,16 +455,18 @@ func checkAccountChange(ctx context.Context, t *testing.T, exch *Exchange, tc *w
 			}
 		}
 	}
-	require.Equal(t, tc.expected, received)
+	require.Equal(t, tc.expected, received, "the relay must hold the expected balances")
 
 	creds, err := exch.GetCredentials(ctx)
 	require.NoError(t, err, "GetCredentials must not error")
 
 	for _, change := range received {
-		bal := slices.Collect(maps.Values(change.Balances))[0]
-		stored, err := exch.Accounts.GetBalance(change.ID, creds, change.AssetType, bal.Currency)
-		require.NoError(t, err, "GetBalance must not error")
-		assert.Equal(t, bal.Free, stored.Free, "free balance should equal with accounts stored value")
+		for _, relayed := range change.Balances {
+			stored, err := exch.Accounts.GetBalance(change.ID, creds, change.AssetType, relayed.Currency)
+			require.NoError(t, err, "GetBalance must not error")
+			relayed.Currency = relayed.Currency.Upper() // UpdateBalance stores a new balance with the upper case code
+			assert.Equal(t, relayed, stored, "the balance should be saved as relayed")
+		}
 	}
 }
 
@@ -946,27 +964,21 @@ func TestProcessMarginBalances(t *testing.T) {
 	})
 
 	testRejectedBalances(t, (*Exchange).processMarginBalances, currency.ErrCurrencyCodeEmpty,
-		`[{"user":"1000001","currency":"BTC","available":"2.5"},{"user":"1000001","available":"1"}]`, `[{"user":"1000001","currency":"","available":"1"}]`)
+		`[{"user":"1000001","currency":"BTC","available":"2.5"},{"user":"1000001","available":"1"}]`,
+		`[{"user":"1000001","available":"1"},{"user":"1000001","currency":"BTC","available":"2.5"}]`, `[{"user":"1000001","currency":"","available":"1"}]`)
 
 	t.Run("saves and relays the balances", func(t *testing.T) {
 		t.Parallel()
 		ex := newBalancesTestExchange(t)
 		ctx := accounts.DeployCredentialsToContext(t.Context(), &accounts.Credentials{Key: "test", Secret: "test"})
 		require.NoError(t, ex.processMarginBalances(ctx, pushResult(t, []byte(push))), "processMarginBalances must not error")
-		require.Len(t, ex.Websocket.DataHandler.C, 1, "processMarginBalances must relay the balances")
-		exp := accounts.SubAccounts{{
+		checkAccountChange(ctx, t, ex, &websocketBalancesTest{expected: accounts.SubAccounts{{
 			ID:        "1000001",
 			AssetType: asset.Margin,
 			Balances: accounts.CurrencyBalances{
 				currency.BTC: {Currency: currency.BTC, Total: 3, Free: 2.5, Hold: 0.5, UpdatedAt: time.UnixMilli(1605248616123)},
 			},
-		}}
-		assert.Equal(t, exp, (<-ex.Websocket.DataHandler.C).Data, "processMarginBalances should relay the balances")
-		creds, err := ex.GetCredentials(ctx)
-		require.NoError(t, err, "GetCredentials must not error")
-		stored, err := ex.Accounts.GetBalance("1000001", creds, asset.Margin, currency.BTC)
-		require.NoError(t, err, "GetBalance must find the saved balance")
-		assert.Equal(t, exp[0].Balances[currency.BTC], stored, "processMarginBalances should save the balance")
+		}}})
 	})
 }
 
@@ -989,27 +1001,21 @@ func TestProcessCrossMarginBalance(t *testing.T) {
 	})
 
 	testRejectedBalances(t, (*Exchange).processCrossMarginBalance, currency.ErrCurrencyCodeEmpty,
-		`[{"user":"1000001","currency":"USDT","total":"100"},{"user":"1000001","total":"1"}]`, `[{"user":"1000001","currency":"","total":"1"}]`)
+		`[{"user":"1000001","currency":"USDT","total":"100"},{"user":"1000001","total":"1"}]`,
+		`[{"user":"1000001","total":"1"},{"user":"1000001","currency":"USDT","total":"100"}]`, `[{"user":"1000001","currency":"","total":"1"}]`)
 
 	t.Run("saves and relays the balances", func(t *testing.T) {
 		t.Parallel()
 		ex := newBalancesTestExchange(t)
 		ctx := accounts.DeployCredentialsToContext(t.Context(), &accounts.Credentials{Key: "test", Secret: "test"})
 		require.NoError(t, ex.processCrossMarginBalance(ctx, pushResult(t, []byte(push))), "processCrossMarginBalance must not error")
-		require.Len(t, ex.Websocket.DataHandler.C, 1, "processCrossMarginBalance must relay the balances")
-		exp := accounts.SubAccounts{{
+		checkAccountChange(ctx, t, ex, &websocketBalancesTest{expected: accounts.SubAccounts{{
 			ID:        "1000001",
 			AssetType: asset.CrossMargin,
 			Balances: accounts.CurrencyBalances{
 				currency.USDT: {Currency: currency.USDT, Total: 1032951.325075926, Free: 1022943.325075926, UpdatedAt: time.UnixMilli(1605248616123)},
 			},
-		}}
-		assert.Equal(t, exp, (<-ex.Websocket.DataHandler.C).Data, "processCrossMarginBalance should relay the balances")
-		creds, err := ex.GetCredentials(ctx)
-		require.NoError(t, err, "GetCredentials must not error")
-		stored, err := ex.Accounts.GetBalance("1000001", creds, asset.CrossMargin, currency.USDT)
-		require.NoError(t, err, "GetBalance must find the saved balance")
-		assert.Equal(t, exp[0].Balances[currency.USDT], stored, "processCrossMarginBalance should save the balance")
+		}}})
 	})
 }
 
@@ -1257,6 +1263,39 @@ func TestWebsocketHandleSpotData(t *testing.T) {
 			require.Len(t, balances, 1, "WebsocketHandleSpotData must relay one sub-account")
 			require.NotNil(t, balances[0], "the relayed sub-account must be present")
 			assert.Equal(t, a, balances[0].AssetType, "WebsocketHandleSpotData should update the balances of the channel's asset")
+		})
+	}
+
+	for channel, tc := range map[string]websocketBalancesTest{
+		"spot.balances": {
+			input: []byte(`[{"timestamp_ms":"1605248616123","user":"1000001","currency":"BTC","total":"3","available":"2","freeze":"1"},{"timestamp_ms":"1605248616124","user":"1000001","currency":"USDT","total":"9","available":"5","freeze":"4"}]`),
+			expected: accounts.SubAccounts{{AssetType: asset.Spot, Balances: accounts.CurrencyBalances{
+				currency.BTC:  {Currency: currency.BTC, Total: 3, Free: 2, Hold: 1, AvailableWithoutBorrow: 2},
+				currency.USDT: {Currency: currency.USDT, Total: 9, Free: 5, Hold: 4, AvailableWithoutBorrow: 5},
+			}}},
+		},
+		"spot.margin_balances": {
+			input: []byte(`[{"timestamp_ms":"1605248616123","user":"1000001","currency":"BTC","available":"2","freeze":"1"},{"timestamp_ms":"1605248616124","user":"1000001","currency":"USDT","available":"5","freeze":"4"}]`),
+			expected: accounts.SubAccounts{{ID: "1000001", AssetType: asset.Margin, Balances: accounts.CurrencyBalances{
+				currency.BTC:  {Currency: currency.BTC, Total: 3, Free: 2, Hold: 1, UpdatedAt: time.UnixMilli(1605248616123)},
+				currency.USDT: {Currency: currency.USDT, Total: 9, Free: 5, Hold: 4, UpdatedAt: time.UnixMilli(1605248616124)},
+			}}},
+		},
+		"spot.cross_balances": {
+			input: []byte(`[{"timestamp_ms":"1605248616123","user":"1000001","currency":"BTC","total":"3","available":"2"},{"timestamp_ms":"1605248616124","user":"1000001","currency":"USDT","total":"9","available":"5"}]`),
+			expected: accounts.SubAccounts{{ID: "1000001", AssetType: asset.CrossMargin, Balances: accounts.CurrencyBalances{
+				currency.BTC:  {Currency: currency.BTC, Total: 3, Free: 2, UpdatedAt: time.UnixMilli(1605248616123)},
+				currency.USDT: {Currency: currency.USDT, Total: 9, Free: 5, UpdatedAt: time.UnixMilli(1605248616124)},
+			}}},
+		},
+	} {
+		t.Run(channel+" saves and relays both balances of a push", func(t *testing.T) {
+			t.Parallel()
+			ex := newBalancesTestExchange(t)
+			ctx := accounts.DeployCredentialsToContext(t.Context(), &accounts.Credentials{Key: "test", Secret: "test"})
+			push := fmt.Appendf(nil, `{"channel":%q,"event":"update","result":%s}`, channel, tc.input)
+			require.NoError(t, ex.WebsocketHandleSpotData(ctx, nil, push), "WebsocketHandleSpotData must not error")
+			checkAccountChange(ctx, t, ex, &tc)
 		})
 	}
 
