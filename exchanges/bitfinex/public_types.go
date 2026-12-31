@@ -349,7 +349,7 @@ type CandlesRequest struct {
 	// Symbol is a trading pair, such as tBTCUSD, or a funding currency, such as fUSD
 	Symbol string
 	// Interval is the time frame each candle covers: one of kline.OneMin, FiveMin, FifteenMin, ThirtyMin, OneHour,
-	// ThreeHour, SixHour, TwelveHour, OneDay, OneWeek, TwoWeek and OneMonth
+	// ThreeHour, FourHour, SixHour, TwelveHour, OneDay, OneWeek, TwoWeek and OneMonth
 	Interval kline.Interval
 	// Period is the funding period, in days, of a funding currency's candles, unless they are aggregated
 	Period uint64

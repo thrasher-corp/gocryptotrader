@@ -31,6 +31,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/orderbook"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/protocol"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/ticker"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/trade"
 	"github.com/thrasher-corp/gocryptotrader/log"
@@ -254,7 +255,27 @@ func (e *Exchange) Setup(exch *config.Exchange) error {
 	if err := e.SetupDefaults(exch); err != nil {
 		return err
 	}
+	if !coversMarginBooks(e.Features.Subscriptions) {
+		// GCT leaves the order books of an asset the websocket supports to it while it is connected, so any of margin's
+		// that no subscription covers would not load
+		if err := e.DisableAssetWebsocketSupport(asset.Margin); err != nil {
+			return err
+		}
+	}
 	return e.setupWebsocket(exch)
+}
+
+// coversMarginBooks reports whether a public subscription whose parameters GCT accepts asks for margin's order books,
+// whichever pairs are enabled
+func coversMarginBooks(subs subscription.List) bool {
+	return slices.ContainsFunc(subs, func(s *subscription.Subscription) bool {
+		if s.Channel != subscription.OrderbookChannel || s.Asset != asset.All && s.Asset != asset.Margin || len(s.Pairs) != 0 || s.Authenticated {
+			return false
+		}
+		// One with a parameter GCT refuses is left out for every pair
+		_, err := subToMap(s, asset.Margin, currency.NewBTCUSD())
+		return err == nil
+	})
 }
 
 // FetchTradablePairs returns the pairs, or for margin funding the currencies, an asset trades, leaving out the ones
@@ -376,6 +397,10 @@ func (e *Exchange) UpdateTickers(ctx context.Context, a asset.Item) error {
 	default:
 		return fmt.Errorf("%w: %s", asset.ErrNotSupported, a)
 	}
+	format, err := e.GetPairFormat(a, false)
+	if err != nil {
+		return err
+	}
 	tickers, err := e.GetTickers(ctx, nil)
 	if err != nil {
 		return err
@@ -390,7 +415,7 @@ func (e *Exchange) UpdateTickers(ctx context.Context, a asset.Item) error {
 		if enabled, err := e.IsPairEnabled(p, a); err != nil || !enabled {
 			return
 		}
-		if err := ticker.ProcessTicker(price(p)); err != nil {
+		if err := ticker.ProcessTicker(price(p.Format(format))); err != nil {
 			errs = common.AppendError(errs, err)
 		}
 	}
@@ -419,6 +444,11 @@ func (e *Exchange) UpdateTicker(ctx context.Context, p currency.Pair, a asset.It
 	if err != nil {
 		return nil, err
 	}
+	format, err := e.GetPairFormat(a, false)
+	if err != nil {
+		return nil, err
+	}
+	p = p.Format(format)
 	var price *ticker.Price
 	if a == asset.MarginFunding {
 		t, err := e.GetFundingTicker(ctx, symbol)
@@ -1112,6 +1142,8 @@ func (e *Exchange) ModifyOrder(ctx context.Context, m *order.Modify) (*order.Mod
 	resp, err := m.DeriveModifyResponse()
 	if err == nil {
 		resp.Pair, resp.AssetType, resp.Side, resp.Type, resp.TimeInForce = d.Pair, d.AssetType, d.Side, d.Type, d.TimeInForce
+		// Bitfinex's BTCUSD gives a pair without a delimiter, which cannot be read back from JSON
+		resp.Pair.Delimiter = m.Pair.Delimiter
 		// The websocket's order events carry what remains, and can reach the order store ahead of this reply
 		if req.Amount != 0 && !e.canUseWebsocket(ctx) {
 			resp.RemainingAmount = remaining

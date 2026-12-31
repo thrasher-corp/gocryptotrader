@@ -652,7 +652,7 @@ func TestCandleKey(t *testing.T) {
 	// Serial, as candleKey is called again after these cases
 	for interval, timeFrame := range map[kline.Interval]string{
 		kline.OneMin: "1m", kline.FiveMin: "5m", kline.FifteenMin: "15m", kline.ThirtyMin: "30m", kline.OneHour: "1h", kline.ThreeHour: "3h",
-		kline.SixHour: "6h", kline.TwelveHour: "12h", kline.OneDay: "1D", kline.OneWeek: "1W", kline.TwoWeek: "14D", kline.OneMonth: "1M",
+		kline.FourHour: "4h", kline.SixHour: "6h", kline.TwelveHour: "12h", kline.OneDay: "1D", kline.OneWeek: "1W", kline.TwoWeek: "14D", kline.OneMonth: "1M",
 	} {
 		t.Run(interval.Short(), func(t *testing.T) {
 			got, err := candleKey(&CandlesRequest{Symbol: "tBTCUSD", Interval: interval})

@@ -588,11 +588,11 @@ func TestWebsocketReopenAccount(t *testing.T) { //nolint:tparallel // Other test
 	if !mockTests {
 		t.Skip("the tests cannot have a live login refused")
 	}
-	// unflushable returns candles without an interval, whose request cannot be written, so a flush of them ends before it
-	// comes to the account connection
+	// unflushable returns two different order books of one pair, for which the whole list is refused, so a flush of them
+	// ends before it comes to the account connection
 	unflushable := func() subscription.List {
-		subs := enabledFixtureSubscriptions(t, "candles:trade:1m:tBTCUSD")
-		subs[0].Interval = 0
+		subs := enabledFixtureSubscriptions(t, "book:tBTCUSD:R0", "book:tBTCUSD:R0")
+		subs[0].Levels = 100
 		return subs
 	}
 	t.Run("a connection left without a login", func(t *testing.T) {
@@ -638,6 +638,20 @@ func TestWebsocketReopenAccount(t *testing.T) { //nolint:tparallel // Other test
 		ex.wsReopenAccount()
 		assert.False(t, ex.wsAccountFailed.Load(), "wsReopenAccount should leave the account connection to the next connect once the websocket is turned off")
 	})
+	t.Run("flushes that leave a subscription out", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestExchange(t)
+		ex.API.AuthenticatedWebsocketSupport = false
+		connectWebsocketTestExchange(t, ex, enabledFixtureSubscriptions(t, "ticker:tBTCUSD"))
+		ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+		// Candles without an interval, whose request cannot be written
+		ex.Features.Subscriptions = enabledFixtureSubscriptions(t, "candles:trade:1m:tBTCUSD")
+		ex.Features.Subscriptions[0].Interval = 0
+		ex.wsAccountFailed.Store(true)
+		ex.wsReopenAccount()
+		assert.True(t, ex.wsLogin.open(), "wsReopenAccount should log the account connection in though a subscription cannot be made")
+		assert.False(t, ex.wsAccountFailed.Load(), "wsReopenAccount should not leave an account connection that logged in to be tried again")
+	})
 	t.Run("a websocket that is down", func(t *testing.T) {
 		t.Parallel()
 		ex := newTestExchange(t)
@@ -675,7 +689,7 @@ func TestWebsocketReopenAccount(t *testing.T) { //nolint:tparallel // Other test
 			require.NoError(t, ex.Websocket.FlushChannels(t.Context()), "FlushChannels must not error")
 			ex.Features.Subscriptions = unflushable()
 			err := ex.Websocket.FlushChannels(t.Context())
-			require.ErrorIs(t, err, kline.ErrUnsupportedInterval, "FlushChannels must fail")
+			require.ErrorIs(t, err, subscription.ErrExclusiveSubscription, "FlushChannels must fail")
 			return "websocket error flushing channels to open the account connection: " + err.Error()
 		}},
 	} {
@@ -1206,6 +1220,59 @@ func TestGenerateSubscriptions(t *testing.T) { //nolint:tparallel // Other tests
 	ex.Features.Subscriptions = append(ex.Features.Subscriptions, &subscription.Subscription{Enabled: true, Channel: subscription.OrderbookChannel, Asset: asset.Spot, Levels: 25, Params: map[string]any{"prec": "P0"}})
 	_, err = ex.generateSubscriptions(t.Context())
 	assert.ErrorIs(t, err, subscription.ErrExclusiveSubscription, "generateSubscriptions should refuse a second book of a market")
+	assert.NotErrorIs(t, err, websocket.ErrSubscriptionPartial, "generateSubscriptions should refuse the whole of a list with a second book of a market")
+
+	newTicker := func(a asset.Item, tickerPairs ...currency.Pair) *subscription.Subscription {
+		return &subscription.Subscription{Enabled: true, Channel: subscription.TickerChannel, Asset: a, Pairs: tickerPairs}
+	}
+	for _, tc := range []struct {
+		name string
+		s    *subscription.Subscription
+		err  error
+	}{
+		{name: "candles of another interval", s: &subscription.Subscription{Enabled: true, Channel: subscription.CandlesChannel, Asset: asset.Spot, Interval: kline.TwoHour}, err: kline.ErrUnsupportedInterval},
+		{name: "a reserved parameter", s: &subscription.Subscription{Enabled: true, Channel: subscription.TickerChannel, Asset: asset.All, Params: map[string]any{"pair": "BTCUSD"}}, err: errSubscriptionParamReserved},
+		{name: "the status of a spot pair", s: &subscription.Subscription{Enabled: true, Channel: wsStatusChannel, Asset: asset.Spot}, err: errStatusChannelAsset},
+		{name: "another asset's pair", s: newTicker(asset.USDTMarginedFutures, currency.NewBTCUSD()), err: errPairNotOfAsset},
+	} {
+		t.Run("a subscription refused for "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newTestExchange(t)
+			ex.Features.Subscriptions = subscription.List{tc.s, newTicker(asset.Spot, currency.NewBTCUSD()), newTicker(asset.Margin, currency.NewBTCUSD())}
+			subs, err := ex.generateSubscriptions(t.Context())
+			require.ErrorIs(t, err, websocket.ErrSubscriptionPartial, "generateSubscriptions must return an error which leaves the websocket connecting")
+			assert.ErrorIs(t, err, tc.err, "generateSubscriptions should report why it leaves a subscription out")
+			require.Len(t, subs, 1, "generateSubscriptions must return the one channel the other subscriptions share")
+			assert.JSONEq(t, `{"channel":"ticker","symbol":"tBTCUSD"}`, subs[0].QualifiedChannel, "generateSubscriptions should return the other subscriptions' channel")
+			assert.True(t, ex.wsSharedChannels.carriesMargin(subs[0]), "generateSubscriptions should share the other subscriptions' channel between spot and margin")
+
+			ex.Features.Subscriptions = subscription.List{tc.s}
+			subs, err = ex.generateSubscriptions(t.Context())
+			assert.ErrorIs(t, err, websocket.ErrSubscriptionPartial, "generateSubscriptions should leave the websocket connecting for the account's events without any other subscription")
+			assert.ErrorIs(t, err, tc.err, "generateSubscriptions should report why it returns no subscription")
+			assert.Empty(t, subs, "generateSubscriptions should return no subscription it cannot generate")
+		})
+	}
+	for channel, name := range map[string]string{subscription.TickerChannel: "ticker", subscription.AllTradesChannel: "trades"} {
+		t.Run(name+" of pairs named for all assets", func(t *testing.T) {
+			t.Parallel()
+			ex := newTestExchange(t)
+			ex.Features.Subscriptions = subscription.List{{Enabled: true, Channel: channel, Asset: asset.All, Pairs: currency.Pairs{currency.NewBTCUSD(), testFundingUSD, testDerivativePair, testCoinMarginedPair}}}
+			subs, err := ex.generateSubscriptions(t.Context())
+			require.NoError(t, err, "generateSubscriptions must not error for pairs only some assets trade")
+			got := make(map[asset.Item]string, len(subs))
+			for _, s := range subs {
+				got[s.Asset] = s.QualifiedChannel
+			}
+			assert.Len(t, subs, len(got), "generateSubscriptions should give each asset one subscription")
+			assert.Equal(t, map[asset.Item]string{
+				asset.Spot:                `{"channel":"` + name + `","symbol":"tBTCUSD"}`,
+				asset.MarginFunding:       `{"channel":"` + name + `","symbol":"fUSD"}`,
+				asset.USDTMarginedFutures: `{"channel":"` + name + `","symbol":"tBTCF0:USTF0"}`,
+				asset.CoinMarginedFutures: `{"channel":"` + name + `","symbol":"tETHF0:BTCF0"}`,
+			}, got, "generateSubscriptions should subscribe each asset to its own pairs")
+		})
+	}
 
 	for _, tc := range []struct {
 		name    string
@@ -1827,6 +1894,48 @@ func TestGetSubscriptionTemplate(t *testing.T) {
 	}
 }
 
+func TestKeepOwnPairs(t *testing.T) {
+	t.Parallel()
+	ex := newTestExchange(t)
+	for a, enabled := range map[asset.Item]currency.Pairs{asset.Spot: nil, asset.Margin: {currency.NewPairWithDelimiter("ETH", "USD", "-")}, asset.MarginFunding: nil, asset.USDTMarginedFutures: nil, asset.CoinMarginedFutures: nil} {
+		require.NoErrorf(t, ex.CurrencyPairs.StorePairs(a, enabled, true), "StorePairs must not error for %s", a)
+	}
+	named := currency.Pairs{currency.NewBTCUSD(), testETHUSD, testFundingUSD, testDerivativePair, testCoinMarginedPair, currency.EMPTYPAIR}
+	everyAsset := func() map[asset.Item]currency.Pairs {
+		return map[asset.Item]currency.Pairs{asset.Spot: named, asset.Margin: named, asset.MarginFunding: named, asset.USDTMarginedFutures: named, asset.CoinMarginedFutures: named}
+	}
+	for _, tc := range []struct {
+		name       string
+		s          *subscription.Subscription
+		pairs, exp map[asset.Item]currency.Pairs
+	}{
+		{name: "all assets naming pairs", s: &subscription.Subscription{Asset: asset.All, Pairs: named}, pairs: everyAsset(), exp: map[asset.Item]currency.Pairs{
+			asset.Spot: {currency.NewBTCUSD(), testETHUSD}, asset.Margin: {testETHUSD}, asset.MarginFunding: {testFundingUSD},
+			asset.USDTMarginedFutures: {testDerivativePair}, asset.CoinMarginedFutures: {testCoinMarginedPair},
+		}},
+		{
+			name: "all assets naming pairs, only spot enabled", s: &subscription.Subscription{Asset: asset.All, Pairs: named},
+			pairs: map[asset.Item]currency.Pairs{asset.Spot: named}, exp: map[asset.Item]currency.Pairs{asset.Spot: {currency.NewBTCUSD(), testETHUSD}},
+		},
+		{
+			name: "all assets naming one pair", s: &subscription.Subscription{Asset: asset.All, Pairs: named[:1]},
+			pairs: map[asset.Item]currency.Pairs{asset.Spot: named[:1], asset.USDTMarginedFutures: named[:1]},
+			exp:   map[asset.Item]currency.Pairs{asset.Spot: {currency.NewBTCUSD()}, asset.USDTMarginedFutures: {}},
+		},
+		{name: "all assets naming none", s: &subscription.Subscription{Asset: asset.All}, pairs: everyAsset(), exp: everyAsset()},
+		{name: "one asset naming pairs", s: &subscription.Subscription{Asset: asset.Spot, Pairs: named}, pairs: everyAsset(), exp: everyAsset()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Empty(t, ex.keepOwnPairs(tc.s, tc.pairs), "keepOwnPairs should write nothing into the template")
+			assert.Equal(t, tc.exp, tc.pairs, "keepOwnPairs should leave each asset only its own pairs when a subscription to all assets names them")
+		})
+	}
+	t.Cleanup(func() {
+		assert.Equal(t, currency.Pairs{currency.NewBTCUSD(), testETHUSD, testFundingUSD, testDerivativePair, testCoinMarginedPair, currency.EMPTYPAIR}, named, "keepOwnPairs should leave the subscription's pairs as they are")
+	})
+}
+
 func TestSubToMap(t *testing.T) {
 	t.Parallel()
 	_, err := subToMap(&subscription.Subscription{Channel: subscription.CandlesChannel, Params: map[string]any{CandlesPeriodKey: 30}}, asset.MarginFunding, testFundingUSD)
@@ -1883,7 +1992,7 @@ func TestSubToMap(t *testing.T) {
 	_, err = subToMap(&subscription.Subscription{Channel: wsStatusChannel}, asset.Spot, currency.NewBTCUSD())
 	assert.ErrorIs(t, err, errStatusChannelAsset, "subToMap should refuse the status of a pair that is not a derivative's")
 	// Serial, as subToMap is called again after these cases
-	for interval, timeFrame := range map[kline.Interval]string{kline.OneMin: "1m", kline.OneDay: "1D", kline.OneWeek: "1W", kline.TwoWeek: "14D", kline.OneMonth: "1M"} {
+	for interval, timeFrame := range map[kline.Interval]string{kline.OneMin: "1m", kline.FourHour: "4h", kline.OneDay: "1D", kline.OneWeek: "1W", kline.TwoWeek: "14D", kline.OneMonth: "1M"} {
 		t.Run(interval.Short()+" candles", func(t *testing.T) {
 			got, err = subToMap(&subscription.Subscription{Channel: subscription.CandlesChannel, Interval: interval}, asset.Spot, currency.NewBTCUSD())
 			require.NoErrorf(t, err, "subToMap must not error for %s candles", interval)
@@ -1896,7 +2005,7 @@ func TestSubToMap(t *testing.T) {
 		require.NoError(t, err, "subToMap must not error for funding candles")
 		assert.Equal(t, map[string]any{"channel": "candles", "key": "trade:1m:fUSD:p7"}, got, "subToMap should key funding candles by the period their subscription sets")
 	})
-	_, err = subToMap(&subscription.Subscription{Channel: subscription.CandlesChannel, Interval: kline.FourHour}, asset.Spot, currency.NewBTCUSD())
+	_, err = subToMap(&subscription.Subscription{Channel: subscription.CandlesChannel, Interval: kline.TwoHour}, asset.Spot, currency.NewBTCUSD())
 	assert.ErrorIs(t, err, kline.ErrUnsupportedInterval, "subToMap should refuse candles of an interval Bitfinex has no time frame for")
 }
 

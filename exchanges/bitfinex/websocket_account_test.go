@@ -1100,7 +1100,7 @@ func TestWebsocketHandleAccountTrade(t *testing.T) {
 			ID: 402088409, Symbol: "tBTCF0:USTF0", ExecutedAt: executed.ExecutedAt, OrderID: 34938060783, ExecutedAmount: 0.1, ExecutedPrice: 8000,
 			OrderType: OrderTypeMarket, Maker: 1, Fee: -0.03, FeeCurrency: testDerivativePair.Quote,
 		}, []fill.Data{{
-			ID: "402088409", Timestamp: time.UnixMilli(1574963975602), Exchange: ex.Name, AssetType: asset.USDTMarginedFutures, CurrencyPair: testDerivativePair, Side: order.Buy,
+			ID: "402088409", Timestamp: time.UnixMilli(1574963975602), Exchange: ex.Name, AssetType: asset.USDTMarginedFutures, CurrencyPair: testDerivativeSymbolPair, Side: order.Buy,
 			OrderID: "34938060783", TradeID: "402088409", Price: 8000, Amount: 0.1,
 		}}}, relayedPayloads(ex), "wsHandleAccountTrade should relay a derivative trade, and its fill under the trade's asset")
 	})

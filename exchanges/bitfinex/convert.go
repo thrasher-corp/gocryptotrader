@@ -75,7 +75,8 @@ func pairSymbol(p currency.Pair) string {
 }
 
 // pairFromSymbol returns the pair a trading pair or funding currency symbol names, the currency alone for a funding
-// symbol; a symbol without its t or f prefix is read as a trading pair
+// symbol; a symbol without its t or f prefix is read as a trading pair. A colon in the symbol stays as the pair's
+// delimiter, as a pair without one cannot be read back from JSON
 func pairFromSymbol(symbol string) (currency.Pair, error) {
 	switch {
 	case isFundingSymbol(symbol):
@@ -87,7 +88,7 @@ func pairFromSymbol(symbol string) (currency.Pair, error) {
 		if base == "" || quote == "" {
 			return currency.EMPTYPAIR, fmt.Errorf("%w: %q", errSymbolUnparsable, symbol)
 		}
-		return currency.NewPair(currency.NewCode(base), currency.NewCode(quote)), nil
+		return currency.NewPairWithDelimiter(base, quote, ":"), nil
 	}
 	// Bitfinex writes a colon between any currencies longer than three letters, so a pair without one splits evenly
 	if len(symbol) != 6 {

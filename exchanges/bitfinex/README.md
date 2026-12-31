@@ -197,23 +197,31 @@ subscribes to the account channel. The standard channels use these Bitfinex chan
 `book`, candles `candles` and trades `trades`. Spot and margin trade the same markets, so a pair enabled for both has
 one channel, which updates both, if the two assets' subscriptions match.
 
++ A configured subscription GCT cannot make, such as candles of an interval Bitfinex lacks or one whose `params` set
+  `symbol`, which GCT sets itself, is reported and left out, and the websocket connects for the rest. One for all assets
+  that names pairs gives each asset those of its kind, and margin only those enabled for it.
 + An order book subscription's `prec` parameter sets its precision: `R0` for a book of orders, or `P0` to `P4` for price
   levels aggregated to five down to one significant figure, though a funding book's `P0` rates can have more; its levels
-  set the length Bitfinex sends, 1, 25, 100 or 250. An asset stores one order book for each pair, so two different order
-  book subscriptions for the same pair and asset are refused.
+  set the length Bitfinex sends, 1, 25, 100 or 250. A trading pair's book leaves out a level Bitfinex rounds to a price
+  of 0. An asset stores one order book for each pair, so the websocket does not connect with two different order book
+  subscriptions for the same pair and asset.
 + Each book is checked against the checksum Bitfinex sends of its top 25 levels a side; a book that no longer matches is
-  invalidated and its channel subscribed again, retrying until Bitfinex accepts, so it sends a new snapshot. A funding
+  invalidated and its channel subscribed again, retrying until Bitfinex accepts, so it sends a new snapshot. A book of
+  length 1 is not checked unless REST loaded it, as the checksum covers up to 25 a side whatever the length. A funding
   book from `P0` to `P4` is not checked while any of those levels shares its rate with the next on its side, as happens
   on most, because the checksum takes such levels in an order that Bitfinex's updates do not give. A book the websocket
   loaded is invalidated too once no channel updates it, such as when its channel is unsubscribed or the websocket shuts
   down.
-+ Candles take Bitfinex's time frames: a minute, 5, 15 or 30 minutes, an hour, 3, 6 or 12 hours, a day, a week, two
++ Candles take Bitfinex's time frames: a minute, 5, 15 or 30 minutes, an hour, 3, 4, 6 or 12 hours, a day, a week, two
   weeks or a month; another interval is refused. Funding candles take their funding period, such as `p30`, from the
   `_period` parameter.
 + A perpetual contract's `status` channel relays its funding rate as funding data, and its status, with its mark price
   and open interest, as a `WebsocketDerivativeStatus`.
 + Each connection asks Bitfinex to stamp its events with the time they were sent, which tickers and order books are
   updated as of.
++ Margin's market data comes over the websocket only with an enabled public order book subscription, to margin or all
+  assets, that names no pairs and whose `params` GCT accepts, like the default one. Without one, GCT silently ignores
+  margin's subscriptions and fetches its tickers and order books over REST.
 + Account orders and wallet balances update GoCryptoTrader's stores. The account's trades, positions, funding offers,
   credits, loans and funding trades, its balance, margin and funding information, and the notifications that answer none
   of its websocket's requests are relayed as Bitfinex's records, and with the fills feed on, each trade as a fill too

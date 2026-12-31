@@ -22,6 +22,9 @@ var (
 	// testDerivativePair is a USDT margined perpetual contract, and testCoinMarginedPair one margined by bitcoin
 	testDerivativePair   = currency.NewPair(currency.NewCode("BTCF0"), currency.NewCode("USTF0"))
 	testCoinMarginedPair = currency.NewPair(currency.NewCode("ETHF0"), currency.NewCode("BTCF0"))
+	// testDerivativeSymbolPair and testCoinMarginedSymbolPair are their pairs as GCT reads them from Bitfinex's symbols
+	testDerivativeSymbolPair   = currency.NewPairWithDelimiter("BTCF0", "USTF0", ":")
+	testCoinMarginedSymbolPair = currency.NewPairWithDelimiter("ETHF0", "BTCF0", ":")
 	// testOrderAssets are the assets Bitfinex trades with orders, and testOrderTypes the order types the wrapper places
 	testOrderAssets = []asset.Item{asset.Spot, asset.Margin, asset.USDTMarginedFutures, asset.CoinMarginedFutures}
 	testOrderTypes  = []order.Type{order.Limit, order.Market, order.Stop, order.StopLimit, order.TrailingStop}
@@ -241,14 +244,14 @@ func TestPairFromSymbol(t *testing.T) {
 	for symbol, exp := range map[string]currency.Pair{
 		"tBTCUSD":      currency.NewBTCUSD(),
 		"BTCUSD":       currency.NewBTCUSD(),
-		"tAVAX:USD":    currency.NewPair(currency.NewCode("AVAX"), currency.USD),
-		"tBTCF0:USTF0": testDerivativePair,
+		"tAVAX:USD":    currency.NewPairWithDelimiter("AVAX", "USD", ":"),
+		"tBTCF0:USTF0": testDerivativeSymbolPair,
 		"fUSD":         testFundingUSD,
 	} {
 		t.Run(symbol, func(t *testing.T) {
 			got, err := pairFromSymbol(symbol)
 			require.NoErrorf(t, err, "pairFromSymbol must not error for %s", symbol)
-			assert.Truef(t, exp.Equal(got), "pairFromSymbol should return %s for %s, got %s", exp, symbol, got)
+			assert.Equalf(t, exp, got, "pairFromSymbol should return %s for %s, with the colon of a symbol that has one", exp, symbol)
 		})
 	}
 	for _, symbol := range []string{"tBTC", "tBTCUSDT", "t:USD", "tBTC:", ""} {

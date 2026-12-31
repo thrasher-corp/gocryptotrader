@@ -48,6 +48,7 @@ var candleTimeFrames = map[kline.Interval]string{
 	kline.ThirtyMin:  "30m",
 	kline.OneHour:    "1h",
 	kline.ThreeHour:  "3h",
+	kline.FourHour:   "4h", // Bitfinex's websocket sends these, though its docs leave them out
 	kline.SixHour:    "6h",
 	kline.TwelveHour: "12h",
 	kline.OneDay:     "1D",

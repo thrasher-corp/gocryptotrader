@@ -295,11 +295,16 @@ func (e *Exchange) wsSendAuth(ctx context.Context, conn websocket.Connection) er
 
 // generateSubscriptions returns the public connections' subscriptions from the configured ones. Spot and margin trade
 // the same markets, so a margin subscription asking for a spot one's channel is carried by it, as Bitfinex refuses a
-// connection's second subscription to a channel
+// connection's second subscription to a channel. One that cannot be made is left out, with an error that leaves the
+// websocket connecting for the others and the account's events
 func (e *Exchange) generateSubscriptions(_ context.Context) (subscription.List, error) {
 	subs, err := e.Features.Subscriptions.ExpandTemplates(e)
 	if err != nil {
-		return nil, err
+		// No list means that the whole of it is refused, as one with two different order books for a pair and asset is
+		if subs == nil {
+			return nil, err
+		}
+		err = fmt.Errorf("%w: %w", websocket.ErrSubscriptionPartial, err)
 	}
 	// Account events need no subscription, so a configured authenticated subscription has nothing to subscribe to
 	subs = subs.Public()
@@ -330,7 +335,7 @@ func (e *Exchange) generateSubscriptions(_ context.Context) (subscription.List, 
 			e.invalidateWebsocketBook(s.Pairs[0], asset.Margin)
 		}
 	}
-	return subs, nil
+	return subs, err
 }
 
 // ValidateSubscriptions implements subscription.ListValidator. An asset stores one order book for each pair, which two
@@ -386,7 +391,27 @@ func (e *Exchange) wsUnsubscribeAccount(_ context.Context, conn websocket.Connec
 
 // GetSubscriptionTemplate returns a subscription channel template
 func (e *Exchange) GetSubscriptionTemplate(_ *subscription.Subscription) (*template.Template, error) {
-	return template.New("master.tmpl").Funcs(sprig.FuncMap()).Funcs(template.FuncMap{"subToMap": subToMap}).Parse(subTplText)
+	return template.New("master.tmpl").Funcs(sprig.FuncMap()).Funcs(template.FuncMap{"subToMap": subToMap, "keepOwnPairs": e.keepOwnPairs}).Parse(subTplText)
+}
+
+// keepOwnPairs leaves each asset only its own pairs when a subscription to all assets names its pairs, which each is given
+// in place of its enabled ones: margin funding takes currencies, margin the pairs enabled for it, as it trades spot's
+// markets, and any other asset the pairs of its kind, enabled or not, as a subscription to it alone would
+func (e *Exchange) keepOwnPairs(s *subscription.Subscription, assetPairs map[asset.Item]currency.Pairs) string {
+	if s.Asset != asset.All || len(s.Pairs) == 0 {
+		return ""
+	}
+	for a, pairs := range assetPairs {
+		assetPairs[a] = slices.DeleteFunc(slices.Clone(pairs), func(p currency.Pair) bool {
+			if a == asset.Margin {
+				enabled, err := e.IsPairEnabled(p, a)
+				return err != nil || !enabled
+			}
+			_, err := symbolFor(a, p)
+			return err != nil || p.Quote.IsEmpty() != (a == asset.MarginFunding)
+		})
+	}
+	return ""
 }
 
 // subToMap returns the subscribe request fields of a subscription to one pair
@@ -439,6 +464,7 @@ func subToMap(s *subscription.Subscription, a asset.Item, p currency.Pair) (map[
 }
 
 const subTplText = `
+{{- keepOwnPairs $.S $.AssetPairs -}}
 {{ range $asset, $pairs := $.AssetPairs }}
 	{{- range $p := $pairs  -}}
 		{{- subToMap $.S $asset $p | mustToJson }}

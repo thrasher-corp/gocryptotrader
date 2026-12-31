@@ -332,9 +332,11 @@ func (b *RawBookLevelResponse) level() (l orderbook.Level, bid, remove bool) {
 	return orderbook.Level{ID: int64(b.OrderID), Price: b.Price, Amount: math.Abs(b.Amount)}, b.Amount > 0, b.Price == 0 //nolint:gosec // Bitfinex numbers orders well within int64
 }
 
-// level returns the price level; a level leaving the book counts no orders, and its amount's sign gives its side
+// level returns the price level; a level leaving the book counts no orders, and its amount's sign gives its side. One
+// priced 0, as Bitfinex can round a book's lowest bids, is left out too, as validation refuses that price in a trading
+// pair's book
 func (b *BookLevelResponse) level() (l orderbook.Level, bid, remove bool) {
-	return orderbook.Level{Price: b.Price, Amount: math.Abs(b.Amount), OrderCount: int64(b.Count)}, b.Amount > 0, b.Count == 0 //nolint:gosec // A level counts few orders
+	return orderbook.Level{Price: b.Price, Amount: math.Abs(b.Amount), OrderCount: int64(b.Count)}, b.Amount > 0, b.Count == 0 || b.Price == 0 //nolint:gosec // A level counts few orders
 }
 
 // level returns the offer as a level; an offer leaving the book is rated zero, and its amount's sign gives its side, a
@@ -405,10 +407,12 @@ func wsProcessBook[T any, PT interface {
 			Asks:              make(orderbook.Levels, 0, len(f.Data)),
 		}
 		for i := range f.Data {
-			l, bid, _ := PT(&f.Data[i]).level()
-			if bid {
+			l, bid, remove := PT(&f.Data[i]).level()
+			switch {
+			case remove && !raw: // A raw order or offer at 0 is a removal only in an update
+			case bid:
 				book.Bids = append(book.Bids, l)
-			} else {
+			default:
 				book.Asks = append(book.Asks, l)
 			}
 		}
@@ -514,11 +518,11 @@ func (e *Exchange) wsHandleChecksum(ctx context.Context, conn websocket.Connecti
 	// Bitfinex sends the checksum as a signed 32 bit integer
 	want := uint32(f.Data) //nolint:gosec // The checksum's bits are kept, whatever its sign
 	raw := isRawBook(s)
-	err := e.wsCheckBook(p, a, raw, want)
+	err := e.wsCheckBook(p, a, raw, s.Levels, want)
 	margin := e.wsSharedChannels.carriesMargin(s)
 	if err == nil && margin {
 		// A pair enabled for margin after its channel's snapshot has no margin book until the channel's next snapshot
-		if err = e.wsCheckBook(p, asset.Margin, raw, want); errors.Is(err, orderbook.ErrDepthNotFound) {
+		if err = e.wsCheckBook(p, asset.Margin, raw, s.Levels, want); errors.Is(err, orderbook.ErrDepthNotFound) {
 			err = fmt.Errorf("%w: %w", orderbook.ErrOrderbookInvalid, err)
 		}
 	}
@@ -536,15 +540,17 @@ func (e *Exchange) wsHandleChecksum(ctx context.Context, conn websocket.Connecti
 	return err
 }
 
-// wsCheckBook checks a book against the checksum Bitfinex sent of it. A funding currency's aggregated book passes whatever
-// was sent while a level the checksum covers shares its rate with the next on its side, as the checksum takes those in an
-// order the updates don't give, unless REST has replaced the book with raw offers
-func (e *Exchange) wsCheckBook(p currency.Pair, a asset.Item, raw bool, want uint32) error {
+// wsCheckBook checks a book against the checksum Bitfinex sent of it, unless its channel's updates may not give that
+// checksum. Those of a channel of one level a side may not, as the checksum covers up to 25 whatever length was asked
+// for, nor may those of a funding currency's aggregated book while a level the checksum covers shares its rate with the
+// next on its side, as the checksum takes those in an order the updates don't give. A book REST has replaced is always
+// checked
+func (e *Exchange) wsCheckBook(p currency.Pair, a asset.Item, raw bool, levels int, want uint32) error {
 	book, err := e.Websocket.Orderbook.GetOrderbook(p, a)
 	if err != nil {
 		return err
 	}
-	if a == asset.MarginFunding && !raw && !book.RestSnapshot && (sharesRate(book.Bids) || sharesRate(book.Asks)) {
+	if !book.RestSnapshot && (levels == 1 || a == asset.MarginFunding && !raw && (sharesRate(book.Bids) || sharesRate(book.Asks))) {
 		return nil
 	}
 	if got := bookChecksum(book, raw); got != want {
