@@ -781,7 +781,7 @@ func (e *Exchange) FuturesCancelOrder(ctx context.Context, baseCurrency currency
 }
 
 // FuturesCancelAllOrders cancels all futures order for a given symbol
-func (e *Exchange) FuturesCancelAllOrders(ctx context.Context, contractCode currency.Pair, symbol, contractType string) (*FuturesCancelOrderResponse, error) {
+func (e *Exchange) FuturesCancelAllOrders(ctx context.Context, contractCode currency.Pair, symbol, contractType, direction string) (*FuturesCancelOrderResponse, error) {
 	req := make(map[string]any)
 	if symbol != "" {
 		req["symbol"] = symbol
@@ -798,6 +798,9 @@ func (e *Exchange) FuturesCancelAllOrders(ctx context.Context, contractCode curr
 			return nil, err
 		}
 		req["contract_code"] = codeValue
+	}
+	if direction != "" {
+		req["direction"] = direction
 	}
 	resp := new(FuturesCancelOrderResponse)
 	err := e.FuturesAuthenticatedHTTPRequest(ctx, exchange.RestFutures, http.MethodPost, "/api/v1/contract_cancelall", nil, req, resp)

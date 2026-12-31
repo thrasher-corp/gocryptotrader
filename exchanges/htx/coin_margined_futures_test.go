@@ -723,11 +723,11 @@ func TestCancelAllSwapOrders(t *testing.T) {
 			t.Skip("Live testing requires the mock_test_off build tag")
 		}
 		h := newHTXLiveExchange(t, apiCredentials, htxLiveOptions{changesAccount: true})
-		_, err := h.CancelAllSwapOrders(t.Context(), currency.NewPairWithDelimiter("INVALID", "USD", "-"))
+		_, err := h.CancelAllSwapOrders(t.Context(), currency.NewPairWithDelimiter("INVALID", "USD", "-"), "")
 		require.ErrorIs(t, err, request.ErrAuthRequestFailed, "venue must reject the fabricated CancelAllSwapOrders input")
 	})
 	h := newHTTPTestExchange(t, exchange.RestFutures, http.MethodPost, "/swap-api/v1/swap_cancelall", emptySuccessResponse, nil)
-	_, err := h.CancelAllSwapOrders(t.Context(), ethusdPair)
+	_, err := h.CancelAllSwapOrders(t.Context(), ethusdPair, "")
 	require.NoError(t, err, "CancelAllSwapOrders must not error")
 }
 

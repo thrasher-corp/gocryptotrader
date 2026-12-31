@@ -945,11 +945,11 @@ func TestFuturesCancelAllOrders(t *testing.T) {
 			t.Skip("Live testing requires the mock_test_off build tag")
 		}
 		h := newHTXLiveExchange(t, apiCredentials, htxLiveOptions{changesAccount: true})
-		_, err := h.FuturesCancelAllOrders(t.Context(), currency.EMPTYPAIR, "INVALID", "quarter")
+		_, err := h.FuturesCancelAllOrders(t.Context(), currency.EMPTYPAIR, "INVALID", "quarter", "")
 		require.ErrorIs(t, err, request.ErrAuthRequestFailed, "venue must reject the fabricated FuturesCancelAllOrders input")
 	})
 	h := newHTTPTestExchange(t, exchange.RestFutures, http.MethodPost, "/api/v1/contract_cancelall", emptySuccessResponse, nil)
-	_, err := h.FuturesCancelAllOrders(t.Context(), currency.EMPTYPAIR, "BTC", "quarter")
+	_, err := h.FuturesCancelAllOrders(t.Context(), currency.EMPTYPAIR, "BTC", "quarter", "")
 	require.NoError(t, err, "FCancelAllOrders must not error")
 }
 

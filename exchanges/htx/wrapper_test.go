@@ -1097,6 +1097,55 @@ func TestCancelAllOrders(t *testing.T) {
 				}
 			})
 		}
+
+		for _, venue := range []struct {
+			name, path string
+			item       asset.Item
+			pair       currency.Pair
+		}{
+			{name: "coin margined", path: "/swap-api/v1/swap_cancelall", item: asset.CoinMarginedFutures, pair: btcusdPair},
+			{name: "delivery", path: "/api/v1/contract_cancelall", item: asset.Futures, pair: currency.NewPair(currency.BTC, currency.NewCode("261016"))},
+		} {
+			for _, allPairs := range []bool{false, true} {
+				t.Run(venue.name+" side "+tc.name+map[bool]string{false: " for named pair", true: " for enabled pairs"}[allPairs], func(t *testing.T) {
+					t.Parallel()
+					var sent []map[string]any
+					h := newHTTPTestExchange(t, exchange.RestFutures, http.MethodPost, venue.path, emptySuccessResponse, func(r *http.Request) {
+						var payload map[string]any
+						if assert.NoError(t, json.NewDecoder(r.Body).Decode(&payload), "cancel request should decode") {
+							sent = append(sent, payload)
+						}
+					})
+					pairs := currency.Pairs{venue.pair, currency.NewPair(currency.ETH, venue.pair.Quote)}
+					require.NoError(t, h.SetPairs(pairs, venue.item, false), "both contracts must be available")
+					require.NoError(t, h.SetPairs(pairs, venue.item, true), "both contracts must be enabled")
+					cancel := &order.Cancel{AssetType: venue.item, Pair: venue.pair, Side: tc.side}
+					if allPairs {
+						cancel.Pair = currency.EMPTYPAIR
+					} else {
+						pairs = pairs[:1]
+					}
+					_, err := h.CancelAllOrders(t.Context(), cancel)
+					if tc.wantErr != nil {
+						require.ErrorIs(t, err, tc.wantErr, "unsupported sides must be rejected")
+						assert.Empty(t, sent, "invalid sides should be rejected before contacting HTX")
+						return
+					}
+					require.NoError(t, err, "supported sides must cancel successfully")
+					require.Len(t, sent, len(pairs), "cancel-all must request each target contract once")
+					for i, payload := range sent {
+						if tc.want == "" {
+							assert.NotContains(t, payload, "direction", "an unrestricted request should omit the direction filter")
+						} else {
+							assert.Equal(t, tc.want, payload["direction"], "every contract should retain the requested side filter")
+						}
+						if venue.item == asset.Futures {
+							assert.Equal(t, pairs[i].Base.String(), payload["symbol"], "delivery cancel-all should send the required symbol")
+						}
+					}
+				})
+			}
+		}
 	}
 	type cancellationRequestCase struct {
 		name     string

@@ -723,13 +723,16 @@ func (e *Exchange) CancelSwapOrder(ctx context.Context, orderID, clientOrderID s
 }
 
 // CancelAllSwapOrders sends a request to cancel an order
-func (e *Exchange) CancelAllSwapOrders(ctx context.Context, contractCode currency.Pair) (*SwapCancelOrdersResponse, error) {
+func (e *Exchange) CancelAllSwapOrders(ctx context.Context, contractCode currency.Pair, direction string) (*SwapCancelOrdersResponse, error) {
 	req := make(map[string]any)
 	codeValue, err := e.FormatSymbol(contractCode, asset.CoinMarginedFutures)
 	if err != nil {
 		return nil, err
 	}
 	req["contract_code"] = codeValue
+	if direction != "" {
+		req["direction"] = direction
+	}
 	resp := new(SwapCancelOrdersResponse)
 	err = e.FuturesAuthenticatedHTTPRequest(ctx, exchange.RestFutures, http.MethodPost, "/swap-api/v1/swap_cancelall", nil, req, resp)
 	return resp, err
