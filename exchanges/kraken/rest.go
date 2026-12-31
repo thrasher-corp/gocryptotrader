@@ -35,11 +35,20 @@ type Exchange struct {
 	exchange.Base
 	assetNames assetNames
 	// wsToken is the token private websocket requests carry, and wsSubscriptionToken the last one fetched for a
-	// subscription or by AuthenticateWebsocket, which they carry instead once wsToken has expired without being replaced
+	// subscription or by AuthenticateWebsocket, which they carry instead once wsToken has expired without being replaced.
+	// wsTokenFetch is the request for a token to replace wsToken, while one is under way
 	wsToken             heldWebsocketToken
 	wsSubscriptionToken string
+	wsTokenFetch        *websocketTokenFetch
 	wsTokenMu           sync.Mutex
-	// bookDepths holds the depth each order book is subscribed with, which updates are truncated to
+	// wsPrivateAccount and wsFuturesAccount hold the credentials of the account whose private feeds the private and the
+	// futures connection stream
+	wsPrivateAccount, wsFuturesAccount atomic.Pointer[accounts.Credentials]
+	// wsInvalidKey is the replaced API key Kraken last called invalid when asked for finished spot orders, until the
+	// private connection's account is next chosen
+	wsInvalidKey atomic.Pointer[invalidAPIKey]
+	// bookDepths holds the depth each order book was last requested at, which limits a book from its next snapshot on and a
+	// level 3 book from its next update
 	bookDepths   map[key.PairAsset]int
 	bookDepthsMu sync.Mutex
 	// bookCalls holds the last call to request each order book, a subscribe call or a failed book's retry, as a channel
@@ -71,10 +80,13 @@ type Exchange struct {
 	spotBalancesRequestedMu sync.Mutex
 	// spotOrders reads spot orders over REST once the executions channel reports them finished after fills, as its
 	// messages carry each fill's fee but not the order's
-	spotOrders wsRefresher
+	spotOrders accountRefreshers
 	// futuresOrders holds what the futures feeds have reported of each order, as Kraken names only the order when it
 	// leaves the open orders, and reports its fills on a feed of their own
 	futuresOrders futuresOrderTracker
+	// spotFees holds, by order ID, the fees of the fills the executions channel has reported of each open spot order
+	spotFees   map[string]spotOrderFees
+	spotFeesMu sync.Mutex
 	// futuresMarginCurrencies holds, by credentials, the currency of each single-collateral margin account the latest
 	// requested futures REST read listed, by its REST name, which the balances feed's accounts are matched against
 	futuresMarginCurrencies   map[accounts.Credentials]futuresMarginRead
@@ -98,6 +110,21 @@ type heldWebsocketToken struct {
 	credentials accounts.Credentials
 	expires     time.Time
 	renewAt     time.Time
+}
+
+// invalidAPIKey is an API key Kraken called invalid, and the error it did so with
+type invalidAPIKey struct {
+	credentials *accounts.Credentials
+	err         error
+}
+
+// websocketTokenFetch is a request for a websocket token, shared by the websocket requests that need one for its account
+type websocketTokenFetch struct {
+	credentials *accounts.Credentials
+	started     time.Time
+	done        chan struct{} // closed once fetched and err are set
+	fetched     heldWebsocketToken
+	err         error
 }
 
 // futuresMarginRead holds the currency of each single-collateral margin account a futures REST read listed, by its REST
@@ -127,15 +154,31 @@ const (
 
 // SendHTTPRequest sends an unauthenticated request to a Spot REST public endpoint and decodes its result
 func (e *Exchange) SendHTTPRequest(ctx context.Context, path string, result any) error {
-	endpoint, err := e.API.Endpoints.GetURL(exchange.RestSpot)
+	raw, err := e.sendUnauthenticatedRequest(ctx, exchange.RestSpot, path)
+	return e.decodeSpotResponse(raw, err, result)
+}
+
+// restURL returns the URL of a path at a REST endpoint, which may be saved with a slash at its end
+func (e *Exchange) restURL(ep exchange.URL, path string) (string, error) {
+	endpoint, err := e.API.Endpoints.GetURL(ep)
 	if err != nil {
-		return err
+		return "", err
+	}
+	return strings.TrimSuffix(endpoint, "/") + path, nil
+}
+
+// sendUnauthenticatedRequest sends an unauthenticated request to a Spot or Derivatives REST endpoint, returning the
+// response body
+func (e *Exchange) sendUnauthenticatedRequest(ctx context.Context, ep exchange.URL, path string) (json.RawMessage, error) {
+	target, err := e.restURL(ep, path)
+	if err != nil {
+		return nil, err
 	}
 	var raw json.RawMessage
 	err = e.SendPayload(ctx, request.Unset, func() (*request.Item, error) {
 		return &request.Item{
 			Method:                 http.MethodGet,
-			Path:                   endpoint + path,
+			Path:                   target,
 			Result:                 &raw,
 			Verbose:                e.Verbose,
 			HTTPDebugging:          e.HTTPDebugging,
@@ -143,7 +186,7 @@ func (e *Exchange) SendHTTPRequest(ctx context.Context, path string, result any)
 			HTTPMockDataSliceLimit: e.HTTPMockDataSliceLimit,
 		}, nil
 	}, request.UnauthenticatedRequest)
-	return e.decodeSpotResponse(raw, err, result)
+	return raw, err
 }
 
 // SendAuthenticatedHTTPRequest sends a signed request to a Spot REST private endpoint and decodes its result. body is
@@ -163,11 +206,11 @@ func (e *Exchange) sendSpotPrivateRequest(ctx context.Context, path string, quer
 	if err != nil {
 		return err
 	}
-	endpoint, err := e.API.Endpoints.GetURL(exchange.RestSpot)
+	requestURI := common.EncodeURLValues(path, query)
+	target, err := e.restURL(exchange.RestSpot, requestURI)
 	if err != nil {
 		return err
 	}
-	requestURI := common.EncodeURLValues(path, query)
 	return e.SendPayload(ctx, request.Unset, func() (*request.Item, error) {
 		n := e.Requester.GetNonce(nonce.UnixNano)
 		payload := make(map[string]any, len(body)+1)
@@ -183,7 +226,7 @@ func (e *Exchange) sendSpotPrivateRequest(ctx context.Context, path string, quer
 		}
 		return &request.Item{
 			Method: http.MethodPost,
-			Path:   endpoint + requestURI,
+			Path:   target,
 			Headers: map[string]string{
 				"API-Key":      creds.Key,
 				"API-Sign":     signature,
@@ -209,7 +252,8 @@ func (e *Exchange) SendHeaderAuthenticatedHTTPRequest(ctx context.Context, metho
 	if err != nil {
 		return err
 	}
-	endpoint, err := e.API.Endpoints.GetURL(exchange.RestSpot)
+	requestURI := common.EncodeURLValues(path, query)
+	target, err := e.restURL(exchange.RestSpot, requestURI)
 	if err != nil {
 		return err
 	}
@@ -219,7 +263,6 @@ func (e *Exchange) SendHeaderAuthenticatedHTTPRequest(ctx context.Context, metho
 			return err
 		}
 	}
-	requestURI := common.EncodeURLValues(path, query)
 	var raw json.RawMessage
 	err = e.SendPayload(ctx, request.Unset, func() (*request.Item, error) {
 		n := e.Requester.GetNonce(nonce.UnixNano).String()
@@ -234,7 +277,7 @@ func (e *Exchange) SendHeaderAuthenticatedHTTPRequest(ctx context.Context, metho
 		}
 		item := &request.Item{
 			Method:                 method,
-			Path:                   endpoint + requestURI,
+			Path:                   target,
 			Headers:                headers,
 			Result:                 &raw,
 			NonceEnabled:           true,
@@ -255,34 +298,13 @@ func (e *Exchange) SendHeaderAuthenticatedHTTPRequest(ctx context.Context, metho
 		}
 		return err
 	}
-	if result == nil {
-		return nil
-	}
-	if len(raw) == 0 || string(raw) == json.Null {
-		return common.ErrNoResponse
-	}
-	return json.Unmarshal(raw, result)
+	return decodeResult(raw, result)
 }
 
 // SendFuturesHTTPRequest sends an unauthenticated request to a Derivatives REST endpoint and decodes its response. ep
 // is RestFutures for the v3 API, or RestFuturesSupplementary for the history and charts APIs
 func (e *Exchange) SendFuturesHTTPRequest(ctx context.Context, ep exchange.URL, path string, result any) error {
-	endpoint, err := e.API.Endpoints.GetURL(ep)
-	if err != nil {
-		return err
-	}
-	var raw json.RawMessage
-	err = e.SendPayload(ctx, request.Unset, func() (*request.Item, error) {
-		return &request.Item{
-			Method:                 http.MethodGet,
-			Path:                   strings.TrimSuffix(endpoint, "/") + path,
-			Result:                 &raw,
-			Verbose:                e.Verbose,
-			HTTPDebugging:          e.HTTPDebugging,
-			HTTPRecording:          e.HTTPRecording,
-			HTTPMockDataSliceLimit: e.HTTPMockDataSliceLimit,
-		}, nil
-	}, request.UnauthenticatedRequest)
+	raw, err := e.sendUnauthenticatedRequest(ctx, ep, path)
 	return decodeFuturesResponse(raw, err, result)
 }
 
@@ -302,11 +324,10 @@ func (e *Exchange) sendFuturesAuthenticatedRequest(ctx context.Context, ep excha
 	if err != nil {
 		return nil, err
 	}
-	endpoint, err := e.API.Endpoints.GetURL(ep)
+	target, err := e.restURL(ep, path)
 	if err != nil {
 		return nil, err
 	}
-	target := strings.TrimSuffix(endpoint, "/") + path
 	u, err := url.Parse(target)
 	if err != nil {
 		return nil, err
@@ -440,12 +461,20 @@ func (e *Exchange) decodeSpotResponse(raw json.RawMessage, sendErr error, result
 		return apiErr
 	case sendErr != nil:
 		return sendErr
-	case result == nil:
+	}
+	return decodeResult(resp.Result, result)
+}
+
+// decodeResult decodes a reply's result into result, or returns common.ErrNoResponse for a reply without one. It decodes
+// nothing into a nil result
+func decodeResult(raw json.RawMessage, result any) error {
+	if result == nil {
 		return nil
-	case len(resp.Result) == 0 || string(resp.Result) == json.Null:
+	}
+	if len(raw) == 0 || string(raw) == json.Null {
 		return common.ErrNoResponse
 	}
-	return json.Unmarshal(resp.Result, result)
+	return json.Unmarshal(raw, result)
 }
 
 // problemDetails is an error body of the Funding (Beta) and Affiliate REST APIs. The gateway in front of them answers a
@@ -572,13 +601,7 @@ func decodeFuturesResponse(raw json.RawMessage, sendErr error, result any) error
 	if sendErr != nil {
 		return sendErr
 	}
-	if result == nil {
-		return nil
-	}
-	if len(raw) == 0 || string(raw) == json.Null {
-		return common.ErrNoResponse
-	}
-	return json.Unmarshal(raw, result)
+	return decodeResult(raw, result)
 }
 
 // APIError is an error Kraken replied with
@@ -624,7 +647,7 @@ var errorToErrorMap = map[string]error{
 	"EAPI:Invalid key":               request.ErrAuthRequestFailed,
 	"EAPI:Invalid signature":         request.ErrAuthRequestFailed,
 	"EAPI:Invalid nonce":             request.ErrAuthRequestFailed,
-	"EGeneral:Permission denied":     request.ErrAuthRequestFailed,
+	"EGeneral:Permission denied":     errPermissionDenied,
 	"tag:kraken.com,2025:InvalidKey": request.ErrAuthRequestFailed,
 	"authenticationError":            request.ErrAuthRequestFailed,
 	"nonceBelowThreshold":            request.ErrAuthRequestFailed,
@@ -636,7 +659,11 @@ var errorToErrorMap = map[string]error{
 	"contractNotFound":               currency.ErrPairNotFound,
 }
 
-var errAPIResponse = errors.New("API error response")
+var (
+	errAPIResponse = errors.New("API error response")
+	// errPermissionDenied is Kraken refusing a request that needs a permission the API key lacks
+	errPermissionDenied = fmt.Errorf("%w: API key lacks the permission", request.ErrAuthRequestFailed)
+)
 
 // checkPairFilter rejects a pair holding a base or a quote alone, which a request filtering by pair would send as a
 // malformed symbol. An empty pair, which leaves the request unfiltered, passes

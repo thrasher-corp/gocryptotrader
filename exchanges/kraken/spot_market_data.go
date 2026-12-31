@@ -307,16 +307,12 @@ func (e *Exchange) spotPairSymbol(pair currency.Pair, pairName string) (string, 
 // formatSpotPairs returns pairs as the comma separated list Kraken takes, each formatted as its alternative name, such
 // as XBTUSD
 func (e *Exchange) formatSpotPairs(pairs currency.Pairs) (string, error) {
-	symbols := make([]string, len(pairs))
-	for i := range pairs {
-		if !pairs[i].IsPopulated() {
-			return "", currency.ErrCurrencyPairEmpty
-		}
-		symbol, err := e.FormatSymbol(pairs[i], asset.Spot)
-		if err != nil {
-			return "", err
-		}
-		symbols[i] = symbol
+	if slices.ContainsFunc(pairs, func(p currency.Pair) bool { return !p.IsPopulated() }) {
+		return "", currency.ErrCurrencyPairEmpty
 	}
-	return strings.Join(symbols, ","), nil
+	pFmt, err := e.GetPairFormat(asset.Spot, true)
+	if err != nil {
+		return "", err
+	}
+	return pairs.Format(pFmt).Join(), nil
 }

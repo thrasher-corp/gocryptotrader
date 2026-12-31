@@ -58,7 +58,7 @@ func newWsTradingTestExchange(t *testing.T, exp string, replies ...string) *Exch
 	var ids sync.Map
 	ex := newTestExchange(t)
 	seedTestAssetNames(ex)
-	ex.wsToken = heldWebsocketToken{token: wsTradingTestToken, renewAt: time.Now().Add(time.Hour)}
+	useTestWebsocketToken(ex)
 	mock := func(tb testing.TB, msg []byte, w *gws.Conn) error {
 		tb.Helper()
 		reqID, err := jsonparser.GetInt(msg, "req_id")
@@ -82,10 +82,7 @@ func newWsTradingTestExchange(t *testing.T, exp string, replies ...string) *Exch
 		}
 		return nil
 	}
-	ex.Features.Subscriptions = subscription.List{}
-	useTestWebsocket(t, ex, newMockWebsocketURL(t, mock), wsPrivateConnection)
-	ex.Websocket.SetSubscriptionsNotRequired()
-	require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
+	connectTestWebsocket(t, ex, wsPrivateConnection, mock)
 	return ex
 }
 
@@ -1031,10 +1028,7 @@ func TestWebsocketPrivateRequest(t *testing.T) {
 			assert.Failf(tb, "no request should be sent without a token", "%s", msg)
 			return nil
 		}
-		ex.Features.Subscriptions = subscription.List{}
-		useTestWebsocket(t, ex, newMockWebsocketURL(t, mock), wsPrivateConnection)
-		ex.Websocket.SetSubscriptionsNotRequired()
-		require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
+		connectTestWebsocket(t, ex, wsPrivateConnection, mock)
 		_, err := ex.WebsocketCancelAllOpenOrders(t.Context())
 		assert.ErrorIs(t, err, request.ErrAuthRequestFailed, "a private request should fail when its token cannot be fetched")
 	})
@@ -1074,7 +1068,7 @@ func TestWebsocketPrivateRequests(t *testing.T) {
 				ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 				defer cancel()
 				ex := newTestExchange(t)
-				ex.wsToken = heldWebsocketToken{token: wsTradingTestToken, renewAt: time.Now().Add(time.Hour)}
+				useTestWebsocketToken(ex)
 				var requests []string
 				useBubbleWebsocket(t, ex, wsPrivateConnection, func(_ testing.TB, msg []byte, _ *gws.Conn) error {
 					requests = append(requests, string(jsonparser.Delete(slices.Clone(msg), "req_id")))

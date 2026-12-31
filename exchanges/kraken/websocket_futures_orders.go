@@ -30,6 +30,8 @@ type futuresOrderTracker struct {
 	// fillsCoverage counts the fills snapshots. Each starts the fills feed's coverage anew, as it can follow fills that
 	// went unseen
 	fillsCoverage uint64
+	// setUp is when the exchange was set up, by the local clock
+	setUp time.Time
 }
 
 // futuresOrderState is what the futures feeds have reported of an order
@@ -231,6 +233,16 @@ func (t *futuresOrderTracker) fill(conn websocket.Connection, f *WebsocketFuture
 	}
 	s.updated = time.Now()
 	return *s
+}
+
+// finishedBeforeSetup reports whether a fills snapshot's fill is of an order that finished before the exchange was set
+// up: one the open_orders snapshot on conn left out, and the tracker does not hold, whose fill is from before the setup.
+// Kraken gives a fill's time in milliseconds, so one from the setup's own is not taken to be from before it
+func (t *futuresOrderTracker) finishedBeforeSetup(conn websocket.Connection, f *WebsocketFuturesFill) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	_, reported := t.orders[f.OrderID]
+	return !reported && t.covered(conn) && f.Time.Time().Before(t.setUp.Truncate(time.Millisecond))
 }
 
 // fillsComplete reports whether the fills counted, up to one leaving remaining of the order, reach what open_orders

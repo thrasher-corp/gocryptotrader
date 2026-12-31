@@ -1083,6 +1083,30 @@ func checkUnmarshalRejectsInTurn[T any, P interface {
 	}
 }
 
+func TestUnmarshalPairRows(t *testing.T) {
+	t.Parallel()
+	t.Run("rows of two pairs", func(t *testing.T) {
+		t.Parallel()
+		var last types.Time
+		rows, err := unmarshalPairRows[string]([]byte(`{"XXBTZUSD":["first","second"],"XETHZUSD":[],"last":1791504605}`), &last)
+		require.NoError(t, err, "unmarshalPairRows must not error")
+		assert.Equal(t, map[string][]string{"XXBTZUSD": {"first", "second"}, "XETHZUSD": {}}, rows, "unmarshalPairRows should key the rows by pair name")
+		assert.Equal(t, types.Time(time.Unix(1791504605, 0)), last, "unmarshalPairRows should decode the last field into last")
+	})
+	for _, tc := range []struct{ name, data string }{
+		{"no pair names", `[]`},
+		{"a last field that is no time", `{"last":"soon"}`},
+		{"a pair whose rows are no array", `{"XXBTZUSD":{}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rows, err := unmarshalPairRows[string]([]byte(tc.data), new(types.Time))
+			assert.Error(t, err, "unmarshalPairRows should return the error decoding the response")
+			assert.Nil(t, rows, "unmarshalPairRows should return no rows")
+		})
+	}
+}
+
 func TestOHLCDataResponseUnmarshalJSON(t *testing.T) {
 	t.Parallel()
 	committed := Candle{
@@ -1724,7 +1748,7 @@ func TestSpotPairSymbol(t *testing.T) {
 	})
 }
 
-func TestFormatSpotPairs(t *testing.T) { //nolint:tparallel // serial cases run before the later calls of the same method
+func TestFormatSpotPairs(t *testing.T) {
 	t.Parallel()
 	_, err := e.formatSpotPairs(currency.Pairs{spotTestPair, currency.EMPTYPAIR})
 	assert.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "formatSpotPairs should reject an empty pair")
@@ -1741,4 +1765,9 @@ func TestFormatSpotPairs(t *testing.T) { //nolint:tparallel // serial cases run 
 	symbols, err = e.formatSpotPairs(nil)
 	require.NoError(t, err, "formatSpotPairs must not error without pairs")
 	assert.Empty(t, symbols, "formatSpotPairs should return nothing without pairs")
+	t.Run("pair without a pair format", func(t *testing.T) {
+		t.Parallel()
+		_, err := new(Exchange).formatSpotPairs(currency.Pairs{spotTestPair})
+		assert.ErrorIs(t, err, currency.ErrPairManagerNotInitialised, "formatSpotPairs should return the error formatting the pairs")
+	})
 }

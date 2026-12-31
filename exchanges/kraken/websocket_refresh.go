@@ -7,11 +7,13 @@ import (
 	"slices"
 	"sync"
 	"time"
+
+	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 )
 
-// wsRefreshInterval is the least time between the REST refreshes one kind of websocket message starts, so a burst of
-// messages costs one refresh an interval. Every Kraken REST request shares one rate limit of a request a second, so
-// refreshes are kept sparse enough to leave most of it to the requests the engine makes
+// wsRefreshInterval is the least time between the REST refreshes one kind of websocket message starts for an account,
+// so a burst of messages costs one refresh an interval. Every spot REST request shares the wrapper's rate limit of one a
+// second, so refreshes are kept sparse enough to leave most of it to the requests the engine makes
 const wsRefreshInterval = 5 * time.Second
 
 // wsRefreshAttempts bounds the refreshes of a key Kraken has not settled, such as an order REST still reports as open
@@ -103,4 +105,31 @@ func (r *wsRefresher) run(ctx context.Context, fn func(context.Context, []string
 		r.mu.Unlock()
 		time.Sleep(interval)
 	}
+}
+
+// accountRefreshers holds a wsRefresher for each account, as a refresh signs its requests for all its keys as one account
+type accountRefreshers struct {
+	// interval, settledRetention and active are those of each account's refresher
+	interval         time.Duration
+	settledRetention time.Duration
+	active           func() bool
+
+	mu       sync.Mutex
+	accounts map[accounts.Credentials]*wsRefresher
+}
+
+// refresh asks for an account's keys to be refreshed by fn, which is given a context that signs its requests for that
+// account, whatever becomes of the credentials ctx's are signed with
+func (r *accountRefreshers) refresh(ctx context.Context, account *accounts.Credentials, fn func(context.Context, []string) []string, keys ...string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	refresher, ok := r.accounts[*account]
+	if !ok {
+		if r.accounts == nil {
+			r.accounts = make(map[accounts.Credentials]*wsRefresher)
+		}
+		refresher = &wsRefresher{interval: r.interval, settledRetention: r.settledRetention, active: r.active}
+		r.accounts[*account] = refresher
+	}
+	refresher.refresh(accounts.DeployCredentialsToContext(ctx, account), fn, keys...)
 }

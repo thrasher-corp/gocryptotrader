@@ -135,9 +135,12 @@ the open orders snapshot then only leaves it out, relaying nothing of it, which 
 though its fills can still relay the status of a removal or rejection of it the open orders feed reported earlier. An
 order that filled while the connection was down, whose quantity is not known and was never relayed, such as one placed
 while it was down, gets from its fills the status the open orders feed's removal or rejection of it gives, if the order
-is still tracked, such as closed for a stop removed as triggered, and otherwise none, as its fills cannot be told from
-the fills of orders that finished before the feeds were subscribed, which are stored without a status for the order
-manager to look up.
+is still tracked, such as closed for a stop removed as triggered, and otherwise none, so the order manager looks it up
+unless it already holds it with a status. The fills snapshot also repeats fills of orders that finished before the
+exchange was set up: once the open orders snapshot has left such an order out, its fills from before the setup are
+relayed only as fills, when the fills feed is enabled, so that the order manager does not store and look up every such
+order, or count it in its positions. An order open when the exchange was set up that finishes before the futures feeds
+are first subscribed loses its fills from before the setup the same way.
 
 + The private, level 3 and futures connections are optional: one that is refused, or drops, is dialled again on its
 own while the other connections stay up. It waits the connection monitor delay, then twice as long after each further
@@ -153,8 +156,8 @@ the `myWallet` channel streams refreshes the stored spot balances over REST, at 
 balances are read a second time after a ledger update, as REST can lag it. An order the private connection reports
 finished after fills, or cancelled or expired without saying how much of it filled, is likewise read over REST for its
 fee, as execution reports carry each fill's fee alone, and so is a spot order cancelled over REST by its order ID while
-the private connection is unavailable, which may not report the cancellation. These reads are made and retried only
-while the websocket is connected, or still connecting.
+the private connection is unavailable or streams another account, as it may not report the cancellation. Those cancelled
+over REST are read, and any of these reads retried, only while the websocket is connected, or still connecting.
 
 + The futures balances feed names single-collateral margin accounts differently from REST, so one is stored only
 under the REST account it matches, such as `fi_xbtusd` for `F-XBT:USD`, once `UpdateAccountBalances` has stored that
@@ -191,11 +194,27 @@ and an order book at a depth are, is subscribed to for spot alone. So is one to 
 + Kraken margins a spot order by its leverage and a futures order by the leverage preference set for its product, takes
 no slippage tolerance, and the wrapper attaches no take profit, stop loss or stop entry to an order, so `SubmitOrder`
 refuses `RiskManagementModes`, `SlippageTolerance` and any `MarginType` but `cash` on a spot order without leverage,
-which is the order it places, rather than place the order without them. `ModifyOrder` refuses `RiskManagementModes`
-and `SlippageTolerance` likewise, and a `NewClientOrderID`, which neither Kraken's amendments nor its edits take.
+which is the order it places, rather than place the order without them. It refuses these too:
 
-+ Orders can be managed over the private connection. The wrapper's spot order functions use it while it is connected
-and holds a subscription, and REST otherwise, such as when Kraken refuses the websocket token:
+  + a `TriggerPrice` on an order type without one, such as a limit order or a trailing stop
+  + a `TrackingMode` or `TrackingValue` on any order but a trailing stop, and any `LimitTrackingMode` or
+    `LimitTrackingValue`
+  + an `EndTime` on an order that would rest past it, as only a good till time order ends at a time
+  + more than one time in force, apart from `PostOnly` beside `GoodTillCancel` or a spot order's `GoodTillTime`
+  + `StopUp` as the `StopDirection` of an order that triggers as the price falls, such as a sell stop
+  + `AutoBorrow` and `AutoRepay`
+  + a stop or take profit order without a `TriggerPrice`, and a trailing stop without a `TrackingValue`
+
++ `ModifyOrder` refuses `RiskManagementModes` and `SlippageTolerance` likewise, a `NewClientOrderID`, which neither
+Kraken's amendments nor its edits take, and a `TriggerPriceType` other than the last price, as the order would keep the
+one it has. `CancelAllOrders` refuses a `TimeInForce` and a `MarginType`, as it would cancel the orders of every other
+too, and an `OrderID` and a `ClientOrderID`, as it would not cancel that order alone.
+
++ Orders can be managed over the private connection, which streams one account: the one configured when its first account
+feed was subscribed to. The wrapper's spot order functions use it for requests signed with that account's API key, while
+it is connected and holds a subscription, and REST otherwise, such as when Kraken refuses the websocket token. When
+`CancelAllOrders` has Kraken cancel every spot order at once, it asks over REST first. To place an order over the
+connection directly:
 
 ```go
 // Places an order over the private websocket connection

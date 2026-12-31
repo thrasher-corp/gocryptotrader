@@ -417,12 +417,17 @@ func TestSyncOrderbook(t *testing.T) {
 	ctxCancel, cancel := context.WithCancel(t.Context())
 	cancel()
 	m.delay = time.Hour // A short delay could pass before the wait begins, which then ends for either reason
-	err := m.syncOrderbook(ctxCancel, cache, pair, asset.Spot)
-	require.ErrorIs(t, err, context.Canceled, "must error due to context cancellation on select case")
+	// On a bubble's clock, a wait that outlives its context passes at once rather than holding the test for the hour
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		err := m.syncOrderbook(ctxCancel, cache, pair, asset.Spot)
+		require.ErrorIs(t, err, context.Canceled, "must error due to context cancellation on select case")
+		assert.Zero(t, time.Since(start), "syncOrderbook should not wait once its context is cancelled")
+	})
 
 	m.delay = time.Millisecond * 10
 	m.fetchOrderbook = fetchOrderbookNotFoundError
-	err = m.syncOrderbook(t.Context(), cache, currency.NewBTCUSD(), asset.Spot)
+	err := m.syncOrderbook(t.Context(), cache, currency.NewBTCUSD(), asset.Spot)
 	require.ErrorIs(t, err, orderbook.ErrDepthNotFound, "must error due to depth not found when calling fetch orderbook")
 
 	m.deadline = time.Millisecond * 10

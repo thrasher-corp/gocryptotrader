@@ -127,13 +127,7 @@ func newFuturesTestExchange(t *testing.T, server *mockFuturesServer) (*Exchange,
 	t.Helper()
 	ex := newTestExchange(t)
 	useTestCredentials(ex)
-	ex.Features.Subscriptions = subscription.List{}
-	useTestWebsocket(t, ex, newMockWebsocketURL(t, server.handle), wsFuturesConnection)
-	ex.Websocket.SetSubscriptionsNotRequired()
-	require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
-	conn, err := ex.Websocket.GetConnection(wsFuturesConnection)
-	require.NoError(t, err, "GetConnection must not error")
-	return ex, conn
+	return ex, connectTestWebsocket(t, ex, wsFuturesConnection, server.handle)
 }
 
 // futuresTestSignedChallenge returns futuresTestChallenge signed with the test credentials' secret
@@ -407,6 +401,28 @@ func TestFuturesSubscribe(t *testing.T) {
 		assert.ErrorIs(t, err, errFuturesUnexpectedReply, "an acknowledgement of a product not requested should error")
 		assert.Nil(t, ex.Websocket.GetSubscription(s), "the subscription should not be stored")
 	})
+
+	for _, tc := range []struct {
+		channel, feed, snapshot string
+		exp                     futuresTrackerCoverage
+	}{
+		{subscription.MyTradesChannel, wsFuturesFeedFills, `{"feed":"fills_snapshot","account":"DemoUser","fills":[]}`, futuresTrackerCoverage{fillsSnapshotSeen: true}},
+		{subscription.MyOrdersChannel, wsFuturesFeedOpenOrders, `{"feed":"open_orders_snapshot","account":"DemoUser","orders":[` + futuresOpenOrder("o-1", 10, 0) + `]}`, futuresTrackerCoverage{ordersSnapshotSeen: true, quantity: 10}},
+	} {
+		t.Run("a snapshot of "+tc.feed+" stored while the call is in progress", func(t *testing.T) {
+			t.Parallel()
+			server := new(mockFuturesServer)
+			ex, conn := newFuturesTestExchange(t, server)
+			server.answering = func() {
+				assert.NoError(t, ex.wsFuturesHandleData(t.Context(), conn, []byte(tc.snapshot)), "wsFuturesHandleData should store the snapshot")
+			}
+			require.NoError(t, ex.futuresSubscribe(t.Context(), conn, subscription.List{futuresSubscription(tc.channel, tc.feed)}), "futuresSubscribe must not error")
+			ex.futuresOrders.mu.Lock()
+			defer ex.futuresOrders.mu.Unlock()
+			tc.exp.conn = conn
+			assert.Equal(t, tc.exp, trackerCoverage(&ex.futuresOrders), "futuresSubscribe should keep what the feed's snapshot gave the order tracker")
+		})
+	}
 
 	t.Run("challenge Kraken does not issue", func(t *testing.T) {
 		t.Parallel()
@@ -736,6 +752,7 @@ func TestWebsocketFuturesHandleData(t *testing.T) {
 	ex.Websocket.Trade.Setup(true, ex.Websocket.DataHandler)
 	ex.Features.Enabled.FillsFeed = true
 	ex.Websocket.Fills.Setup(true, ex.Websocket.DataHandler)
+	ex.futuresOrders.setUp = time.UnixMilli(1600256910739)
 	conn, err := ex.Websocket.CreateTestConnection(wsFuturesConnection)
 	require.NoError(t, err, "CreateTestConnection must not error")
 	testexch.FixtureToDataHandler(t, "testdata/wsFutures.jsonl", func(ctx context.Context, b []byte) error {
@@ -1260,6 +1277,27 @@ func TestWebsocketFuturesHandleData(t *testing.T) {
 		require.NoError(t, ex.wsFuturesHandleData(t.Context(), nil, []byte(`{"feed":"trade","product_id":7}`)), "wsFuturesHandleData must not decode trades nobody uses")
 		assert.Empty(t, ex.Websocket.DataHandler.C, "trades should not be relayed when the trade feed is disabled")
 	})
+	t.Run("balances once another account is configured", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestExchange(t)
+		useTestCredentials(ex)
+		subscribed := ex.GetDefaultCredentials()
+		ex.wsFuturesAccount.Store(subscribed)
+		ex.SetCredentials(&accounts.Credentials{Key: "a-later-key", Secret: testSecret})
+		require.NoError(t, ex.wsFuturesHandleData(t.Context(), nil, []byte(`{"feed":"balances","holding":{"usd":222}}`)), "wsFuturesHandleData must not error")
+		b, err := ex.Accounts.GetBalance("cash", subscribed, asset.Futures, currency.USD)
+		require.NoError(t, err, "GetBalance must not error")
+		assert.Equal(t, 222.0, b.Total, "wsFuturesHandleData should store the balances for the account they were subscribed to for")
+		_, err = ex.Accounts.GetBalance("cash", ex.GetDefaultCredentials(), asset.Futures, currency.USD)
+		assert.ErrorIs(t, err, accounts.ErrNoBalances, "wsFuturesHandleData should store nothing for the account configured since")
+
+		// A wallet the feed reports unified is emptied, for the account it was reported to alone
+		require.NoError(t, ex.Accounts.Save(t.Context(), accounts.SubAccounts{{ID: "flex", AssetType: asset.Futures, Balances: accounts.CurrencyBalances{currency.USD: {Total: 30, Free: 30}}}}, true), "Save must not error")
+		require.NoError(t, ex.wsFuturesHandleData(t.Context(), nil, []byte(`{"feed":"balances_snapshot","holding":{},"flex_futures":{"currencies":{},"unified_balances":true}}`)), "wsFuturesHandleData must not error")
+		b, err = ex.Accounts.GetBalance("flex", ex.GetDefaultCredentials(), asset.Futures, currency.USD)
+		require.NoError(t, err, "GetBalance must not error")
+		assert.Equal(t, 30.0, b.Total, "wsFuturesHandleData should empty no wallet of the account configured since")
+	})
 }
 
 // futuresTestSubAccounts asserts a payload is relayed sub-accounts whose balances are stamped, and clears the stamps so
@@ -1590,13 +1628,23 @@ func TestSignFuturesRequest(t *testing.T) { //nolint:tparallel // its cases run 
 	other, err := ex.Websocket.CreateTestConnection(wsFuturesConnection)
 	require.NoError(t, err, "CreateTestConnection must not error")
 	ex.futuresChallengeMu.Lock()
-	ex.futuresChallenge = futuresChallenge{conn: other, original: "stale", signed: "stale"}
+	ex.futuresChallenge = futuresChallenge{conn: other, account: ex.GetDefaultCredentials(), original: "stale", signed: "stale"}
 	ex.futuresChallengeMu.Unlock()
 	req = &wsFuturesRequest{Event: wsFuturesEventSubscribe, Feed: wsFuturesFeedOpenOrders}
 	require.NoError(t, ex.signFuturesRequest(t.Context(), conn, req), "signFuturesRequest must not error for a connection without a challenge")
 	assert.Equal(t, exp, req, "signFuturesRequest should sign with the connection's own challenge")
 	assertRequests(t, []string{`{"event":"challenge","api_key":"test-key"}`}, server.takeRequests())
 	assert.Error(t, ex.signFuturesRequest(t.Context(), other, &wsFuturesRequest{}), "signFuturesRequest should return a failed challenge request's error")
+
+	// Nor is another account's, which its key signed
+	account := accounts.DeployCredentialsToContext(t.Context(), &accounts.Credentials{Key: "another-key", Secret: "another-secret", SecretBase64Decoded: true})
+	signedByAnother, err := futuresChallengeSignature("another-secret", futuresTestChallenge)
+	require.NoError(t, err, "futuresChallengeSignature must not error")
+	req = &wsFuturesRequest{Event: wsFuturesEventSubscribe, Feed: wsFuturesFeedOpenOrders}
+	require.NoError(t, ex.signFuturesRequest(account, conn, req), "signFuturesRequest must not error for another account")
+	assert.Equal(t, &wsFuturesRequest{Event: wsFuturesEventSubscribe, Feed: wsFuturesFeedOpenOrders, APIKey: "another-key", OriginalChallenge: futuresTestChallenge, SignedChallenge: signedByAnother}, req,
+		"signFuturesRequest should sign another account's request with a challenge of its own")
+	assertRequests(t, []string{`{"event":"challenge","api_key":"another-key"}`}, server.takeRequests())
 
 	// The statements after the cases call signFuturesRequest too, so the cases run before them, as they did
 	for _, tc := range []struct {
@@ -2267,6 +2315,43 @@ func TestWebsocketFuturesProcessFills(t *testing.T) {
 		assert.Equal(t, 6.0, ex.futuresOrders.get("second").fillQuantity, "wsFuturesProcessFills should count a fill after one it could not relay towards its order's executed quantity")
 	})
 
+	t.Run("snapshot holding fills from before the exchange was set up", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestExchange(t)
+		seedTestAssetNames(ex)
+		ex.Features.Enabled.FillsFeed = true
+		ex.Websocket.Fills.Setup(true, ex.Websocket.DataHandler)
+		openOrders := `{"feed":"open_orders_snapshot","account":"DemoUser","orders":[` + futuresOpenOrder("open", 10, 4) + `]}`
+		require.NoError(t, ex.wsFuturesProcessOpenOrders(t.Context(), nil, wsFuturesFeedOpenOrdersSnapshot, []byte(openOrders)), "wsFuturesProcessOpenOrders must not error")
+		relayed(ex)
+		// Placed since, and filled before the feeds were subscribed
+		since := strconv.FormatInt(ex.futuresOrders.setUp.Add(time.Second).UnixMilli(), 10)
+		placedSince := strings.Replace(futuresFill("placed since", "f-4", "PF_XBTUSD", 3, 0, 20000, 0.25, "USD"), "1600256966528", since, 1)
+		snapshot := `{"feed":"fills_snapshot","account":"DemoUser","fills":[` + futuresFill("filled", "f-1", "PF_XBTUSD", 2, 0, 20000, 0.25, "USD") + `,` +
+			futuresFill("cancelled", "f-2", "PF_XBTUSD", 1, 3, 20000, 0.25, "USD") + `,` + futuresFill("open", "f-3", "PF_XBTUSD", 4, 6, 20000, 0.25, "USD") + `,` + placedSince + `]}`
+		require.NoError(t, ex.wsFuturesProcessFills(t.Context(), nil, wsFuturesFeedFillsSnapshot, []byte(snapshot)), "wsFuturesProcessFills must not error")
+		var orderIDs, fillIDs []string
+		for _, payload := range relayed(ex) {
+			switch p := payload.(type) {
+			case *order.Detail:
+				orderIDs = append(orderIDs, p.OrderID)
+			case []fill.Data:
+				for i := range p {
+					fillIDs = append(fillIDs, p[i].ID)
+				}
+			}
+		}
+		assert.Equal(t, []string{"open", "placed since"}, orderIDs, "wsFuturesProcessFills should relay no update of an order that finished before the exchange was set up")
+		assert.Equal(t, []string{"f-1", "f-2", "f-3", "f-4"}, fillIDs, "wsFuturesProcessFills should relay every fill as a fill")
+		assert.Zero(t, ex.futuresOrders.get("filled"), "wsFuturesProcessFills should not track an order that finished before the exchange was set up")
+		unlisted := futuresFillMessage(wsFuturesFeedFillsSnapshot, "expired", "f-5", "FI_XBTUSD_200828", 1, 0, 20000, 0.25, "USD")
+		assert.ErrorIs(t, ex.wsFuturesProcessFills(t.Context(), nil, wsFuturesFeedFillsSnapshot, []byte(unlisted)), currency.ErrPairNotFound, "wsFuturesProcessFills should return the error of such an order's fill on a contract missing from the available pairs")
+		ex.Features.Enabled.FillsFeed = false
+		alone := futuresFillMessage(wsFuturesFeedFillsSnapshot, "filled", "f-1", "PF_XBTUSD", 2, 0, 20000, 0.25, "USD")
+		require.NoError(t, ex.wsFuturesProcessFills(t.Context(), nil, wsFuturesFeedFillsSnapshot, []byte(alone)), "wsFuturesProcessFills must not error for a snapshot of one fill")
+		assert.Empty(t, relayed(ex), "wsFuturesProcessFills should relay nothing of a snapshot of such an order's fill alone while the fills feed is off")
+	})
+
 	t.Run("contract listed after a fill", func(t *testing.T) {
 		t.Parallel()
 		ex := newTestExchange(t)
@@ -2340,7 +2425,11 @@ func TestWebsocketFuturesProcessBalances(t *testing.T) {
 	reportSeparateFlexWallet(ex)
 	msg := `{"feed":"balances","account":"7a641082-55c7-4411-a85f-930ec2e09617","holding":{"usd":5000.0},"futures":{},` +
 		`"flex_futures":{"currencies":{"USD":{"quantity":5000.0,"available":4000.0},"XBT":{"quantity":0.5,"available":-0.1},"ETH":{"quantity":2.0,"available":2.5}}},"timestamp":1640995200000,"seq":84}`
-	require.NoError(t, ex.wsFuturesProcessBalances(t.Context(), wsFuturesFeedBalances, []byte(msg)), "wsFuturesProcessBalances must not error")
+	ctx := &accountReadContext{Context: t.Context(), read: func() {
+		_, err := ex.Accounts.SubAccounts(ex.GetDefaultCredentials(), asset.Futures)
+		assert.ErrorIs(t, err, accounts.ErrNoSubAccounts, "a read of the account should show no balance of a message before the others")
+	}}
+	require.NoError(t, ex.wsFuturesProcessBalances(ctx, wsFuturesFeedBalances, []byte(msg)), "wsFuturesProcessBalances must not error")
 	got := relayed(ex)
 	require.Len(t, got, 2, "wsFuturesProcessBalances must relay the wallets and the message")
 	assert.Equal(t, accounts.SubAccounts{

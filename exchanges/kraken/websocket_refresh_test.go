@@ -24,6 +24,7 @@ import (
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 )
 
@@ -489,6 +490,8 @@ func TestWebsocketRefresherRefresh(t *testing.T) {
 	t.Run("settled keys passed over within the retention", func(t *testing.T) {
 		t.Parallel()
 		synctest.Test(t, func(t *testing.T) {
+			// A bubble's clock starts on a whole second, which would hide a time cut to one
+			time.Sleep(123456789 * time.Nanosecond)
 			now := time.Now()
 			r := &wsRefresher{interval: time.Second, running: true, settledRetention: time.Hour, settled: map[string]time.Time{
 				"a": now.Add(-time.Hour),
@@ -708,6 +711,8 @@ func TestWebsocketRefresherRun(t *testing.T) {
 	t.Run("a slow refresh", func(t *testing.T) {
 		t.Parallel()
 		synctest.Test(t, func(t *testing.T) {
+			// A bubble's clock starts on a whole second, which would hide a time cut to one
+			time.Sleep(123456789 * time.Nanosecond)
 			r := &wsRefresher{running: true, settledRetention: time.Minute, pending: map[string]int{"a": 0}}
 			start := time.Now()
 			r.run(t.Context(), func(context.Context, []string) []string {
@@ -934,14 +939,76 @@ func TestWebsocketRefresherRun(t *testing.T) {
 	}
 }
 
+func TestAccountRefreshersRefresh(t *testing.T) {
+	t.Parallel()
+	first, second := &accounts.Credentials{Key: "key", Secret: "first"}, &accounts.Credentials{Key: "key", Secret: "second"}
+	// refreshed has a refresher's refreshes record the secret each is signed with and its keys
+	refreshed := func(got map[string][]string, mu *sync.Mutex, unsettled int) func(context.Context, []string) []string {
+		return func(ctx context.Context, keys []string) []string {
+			mu.Lock()
+			defer mu.Unlock()
+			store, ok := ctx.Value(accounts.ContextCredentialsFlag).(*accounts.ContextCredentialsStore)
+			if !assert.True(t, ok, "a refresh should be given its account's credentials") {
+				return nil
+			}
+			secret := store.Get().Secret
+			got[secret] = append(got[secret], strings.Join(keys, ","))
+			if len(got[secret]) <= unsettled {
+				return keys
+			}
+			return nil
+		}
+	}
+
+	t.Run("each account's keys refreshed with its credentials", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			var mu sync.Mutex
+			got := make(map[string][]string)
+			r := &accountRefreshers{interval: time.Second}
+			// A context's own credentials, such as those the first message or request came with, give way to the account's
+			ctx := accounts.DeployCredentialsToContext(t.Context(), second)
+			r.refresh(ctx, first, refreshed(got, &mu, 1), "a")
+			r.refresh(ctx, second, refreshed(got, &mu, 1), "b")
+			synctest.Wait()
+			// Asked for between an account's refreshes, a key waits for the next one with the key still unsettled
+			r.refresh(ctx, first, refreshed(got, &mu, 1), "c")
+			time.Sleep(3 * time.Second)
+			synctest.Wait()
+			mu.Lock()
+			defer mu.Unlock()
+			assert.Equal(t, map[string][]string{"first": {"a", "a,c"}, "second": {"b", "b"}}, got, "refresh should refresh each account's keys apart, with its credentials")
+		})
+	})
+
+	t.Run("accounts' refreshers sharing the settings", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			var mu sync.Mutex
+			got := make(map[string][]string)
+			r := &accountRefreshers{interval: time.Second, settledRetention: time.Minute, active: func() bool { return false }}
+			// While the websocket is not active an unsettled key is not refreshed again, and a settled one is remembered
+			r.refresh(t.Context(), first, refreshed(got, &mu, 1), "a")
+			r.refresh(t.Context(), second, refreshed(got, &mu, 0), "b")
+			time.Sleep(time.Minute - time.Second)
+			r.refresh(t.Context(), second, refreshed(got, &mu, 0), "b")
+			time.Sleep(3 * time.Second)
+			synctest.Wait()
+			mu.Lock()
+			defer mu.Unlock()
+			assert.Equal(t, map[string][]string{"first": {"a"}, "second": {"b"}}, got, "refresh should give each account's refresher the interval, retention and activity")
+		})
+	})
+}
+
 func TestRefresherWiring(t *testing.T) { //nolint:tparallel // the cases call into ex, which the checks after them read too
 	t.Parallel()
 	ex := newTestExchange(t)
 	// Serial, as the cases call into ex, whose refreshers the checks after the loop read too
-	for name, r := range map[string]*wsRefresher{"spot balances": &ex.spotBalances, "spot orders": &ex.spotOrders} {
+	for name, active := range map[string]func() bool{"spot balances": ex.spotBalances.active, "spot orders": ex.spotOrders.active} {
 		t.Run(name, func(t *testing.T) {
-			require.NotNilf(t, r.active, "the %s refresher must follow the websocket's connection", name)
-			assert.Equalf(t, ex.websocketActive(), r.active(), "the %s refresher should report the websocket's connection", name)
+			require.NotNilf(t, active, "the %s refresher must follow the websocket's connection", name)
+			assert.Equalf(t, ex.websocketActive(), active(), "the %s refresher should report the websocket's connection", name)
 		})
 	}
 	assert.Equal(t, spotOrderReadRetention, ex.spotOrders.settledRetention, "the spot orders refresher should read a finished order once")
@@ -1154,9 +1221,7 @@ func TestWebsocketActive(t *testing.T) {
 
 	connected := newTestExchange(t)
 	seedTestAssetNames(connected)
-	useTestWebsocket(t, connected, newMockWebsocketURL(t, func(testing.TB, []byte, *gws.Conn) error { return nil }), wsPublicConnection)
-	connected.Websocket.SetSubscriptionsNotRequired()
-	require.NoError(t, connected.Websocket.Connect(t.Context()), "Connect must not error")
+	connectTestWebsocket(t, connected, wsPublicConnection, func(testing.TB, []byte, *gws.Conn) error { return nil })
 	assert.True(t, connected.websocketActive(), "websocketActive should report a connected websocket active")
 	require.NoError(t, connected.Websocket.Shutdown(), "Shutdown must not error")
 	assert.False(t, connected.websocketActive(), "websocketActive should report a websocket shut down inactive")
@@ -1310,11 +1375,11 @@ func TestFinishSpotOrder(t *testing.T) {
 		}
 	}
 	// The last fill reports the order filled, and the filled event reports it again
-	msg := &wsChannelMessage{Data: json.RawMessage(`[{"order_id":"` + orderID + `","exec_id":"TGBB7L-HT5LX-J3BZ4A","exec_type":"trade","trade_id":62887576,"symbol":"BTC/USD","side":"buy","last_qty":10,"last_price":26599.9,"liquidity_ind":"t","cost":265999,"order_type":"limit","timestamp":"2023-09-22T10:33:05.709993Z","order_status":"filled","cum_qty":10,"cum_cost":265999,"avg_price":26599.9,"fees":[{"asset":"USD","qty":0.4916}]},` +
+	msg := &wsChannelMessage{Data: json.RawMessage(`[{"order_id":"` + orderID + `","exec_id":"TGBB7L-HT5LX-J3BZ4A","exec_type":"trade","trade_id":62887576,"symbol":"BTC/USD","side":"buy","last_qty":6,"last_price":26599.9,"liquidity_ind":"t","cost":159599.4,"order_type":"limit","timestamp":"2023-09-22T10:33:05.709993Z","order_status":"filled","cum_qty":10,"cum_cost":265999,"avg_price":26599.9,"fees":[{"asset":"USD","qty":0.4916}]},` +
 		`{"order_id":"` + orderID + `","exec_type":"filled","order_status":"filled","cum_qty":10,"timestamp":"2023-09-22T10:33:05.709994Z"}]`)}
 	require.NoError(t, ex.wsProcessExecutions(t.Context(), msg), "wsProcessExecutions must not error")
 	merge()
-	assert.Zero(t, stored.Fee, "an order's trade events should leave its fee to the read")
+	assert.Zero(t, stored.Fee, "a trade event should leave the fee to the read when an earlier fill was not reported")
 	release()
 	assert.Eventually(t, func() bool { return len(server.readOrders()) == 2 }, testWaitTimeout, time.Millisecond, "the order should be read again while REST reports it open")
 	assert.Eventually(t, func() bool {
@@ -1351,7 +1416,7 @@ func TestFinishSpotOrder(t *testing.T) {
 						}
 					}
 				}
-				msg := &wsChannelMessage{Data: json.RawMessage(`[{"order_id":"` + orderID + `","exec_id":"TGBB7L-HT5LX-J3BZ4A","exec_type":"trade","trade_id":62887576,"symbol":"BTC/USD","side":"buy","last_qty":4,"last_price":26599.9,"liquidity_ind":"t","cost":106399.6,"order_type":"limit","timestamp":"2023-09-22T10:33:05.709993Z","order_status":"partially_filled","cum_qty":4,"cum_cost":106399.6,"avg_price":26599.9,"fees":[{"asset":"USD","qty":0.2766}]},` +
+				msg := &wsChannelMessage{Data: json.RawMessage(`[{"order_id":"` + orderID + `","exec_id":"TGBB7L-HT5LX-J3BZ4A","exec_type":"trade","trade_id":62887576,"symbol":"BTC/USD","side":"buy","last_qty":3,"last_price":26599.9,"liquidity_ind":"t","cost":79799.7,"order_type":"limit","timestamp":"2023-09-22T10:33:05.709993Z","order_status":"partially_filled","cum_qty":4,"cum_cost":106399.6,"avg_price":26599.9,"fees":[{"asset":"USD","qty":0.2074}]},` +
 					`{"order_id":"` + orderID + `","exec_type":"` + tc.event + `","order_status":"` + tc.status + `","timestamp":"2023-09-22T10:33:06Z"}]`)}
 				require.NoError(t, ex.wsProcessExecutions(t.Context(), msg), "wsProcessExecutions must not error")
 				assert.Eventually(t, func() bool {
@@ -1462,15 +1527,26 @@ func TestFinishSpotOrder(t *testing.T) {
 		finished := func(execType string) *wsChannelMessage {
 			return &wsChannelMessage{Data: json.RawMessage(`[{"order_id":"` + orderID + `","exec_type":"` + execType + `","order_status":"filled","cum_qty":10,"timestamp":"2023-09-22T10:33:05.709993Z"}]`)}
 		}
-		require.NoError(t, ex.wsProcessExecutions(t.Context(), finished("trade")), "wsProcessExecutions must not error")
-		assert.Eventually(t, func() bool {
+		reading := func() bool {
 			ex.spotOrders.mu.Lock()
 			defer ex.spotOrders.mu.Unlock()
-			return len(server.readOrders()) == 1 && !ex.spotOrders.running
-		}, testWaitTimeout, time.Millisecond, "the finished order should be read")
+			for _, r := range ex.spotOrders.accounts {
+				r.mu.Lock()
+				running := r.running
+				r.mu.Unlock()
+				if running {
+					return true
+				}
+			}
+			return false
+		}
+		require.NoError(t, ex.wsProcessExecutions(t.Context(), finished("trade")), "wsProcessExecutions must not error")
+		require.Eventually(t, func() bool { return !reading() }, testWaitTimeout, time.Millisecond, "the read of the finished order must end")
+		assert.Len(t, server.readOrders(), 1, "the finished order should be read")
 		// The filled event can follow the last fill once the order has already been read
 		require.NoError(t, ex.wsProcessExecutions(t.Context(), finished("filled")), "wsProcessExecutions must not error")
-		assert.Never(t, func() bool { return len(server.readOrders()) > 1 }, 50*time.Millisecond, time.Millisecond, "an order reported finished again should not be read again")
+		assert.False(t, reading(), "an order reported finished again should start no read")
+		assert.Len(t, server.readOrders(), 1, "an order reported finished again should not be read again")
 	})
 
 	t.Run("read only when finished after fills", func(t *testing.T) {
@@ -1492,7 +1568,9 @@ func TestFinishSpotOrder(t *testing.T) {
 				require.NoError(t, ex.wsProcessExecutions(t.Context(), &wsChannelMessage{Data: json.RawMessage(`[` + tc.execution + `]`)}), "wsProcessExecutions must not error")
 			})
 		}
-		assert.Never(t, func() bool { return len(server.readOrders()) != 0 }, 50*time.Millisecond, time.Millisecond, "an order finished without fills, or still open, should not be read")
+		ex.spotOrders.mu.Lock()
+		assert.Empty(t, ex.spotOrders.accounts, "an order finished without fills, or still open, should not be read")
+		ex.spotOrders.mu.Unlock()
 
 		require.NoError(t, ex.wsProcessExecutions(t.Context(), &wsChannelMessage{Data: json.RawMessage(`[{"order_id":"OAIYAU-LGI3M-PFM5VW","exec_type":"canceled","order_status":"canceled","cum_qty":4,"timestamp":"2023-09-22T10:33:07Z"}]`)}), "wsProcessExecutions must not error")
 		require.Eventually(t, func() bool { return len(server.readOrders()) != 0 }, testWaitTimeout, time.Millisecond, "an order cancelled after fills must be read")
@@ -1520,6 +1598,62 @@ func TestFinishSpotOrder(t *testing.T) {
 		release()
 		require.Eventually(t, func() bool { return len(server.readOrders()) >= 2 }, testWaitTimeout, time.Millisecond, "the orders finished during a read must be read")
 		assert.Equal(t, []string{"OAIYAU-LGI3M-PFM5VW", "OZJW0T-MIQ3C-5NATAU"}, server.readOrders()[1], "the orders finished during a read should be read in one request, in order")
+	})
+}
+
+func TestRefreshSpotOrders(t *testing.T) {
+	t.Parallel()
+
+	t.Run("two accounts' orders", func(t *testing.T) {
+		t.Parallel()
+		var mu sync.Mutex
+		var reads []string
+		held := make(chan struct{})
+		ex := newHTTPTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+			var body struct {
+				OrderIDs string `json:"txid"`
+			}
+			assert.NoError(t, json.NewDecoder(r.Body).Decode(&body), "Decode should not error")
+			mu.Lock()
+			reads = append(reads, r.Header.Get("API-Key")+" "+body.OrderIDs)
+			mu.Unlock()
+			// The first account's read runs while the second account's order is asked for
+			select {
+			case <-held:
+			case <-r.Context().Done():
+			}
+			_, _ = w.Write([]byte(queryOrdersReply(t, "canceled", 4, 0.2766)))
+		})
+		release := sync.OnceFunc(func() { close(held) })
+		t.Cleanup(release)
+		read := func(exp ...string) func() bool {
+			return func() bool {
+				mu.Lock()
+				defer mu.Unlock()
+				return slices.Equal(exp, reads)
+			}
+		}
+		seedTestAssetNames(ex)
+		ex.spotOrders.interval = time.Millisecond
+		ex.refreshSpotOrders(t.Context(), "O1")
+		assert.Eventually(t, read("test-key O1"), testWaitTimeout, time.Millisecond, "refreshSpotOrders should read the exchange's own account's order with its key")
+		ex.refreshSpotOrders(accounts.DeployCredentialsToContext(t.Context(), &accounts.Credentials{Key: "other-key", Secret: testSecret}), "O2")
+		assert.Eventually(t, read("test-key O1", "other-key O2"), testWaitTimeout, time.Millisecond, "refreshSpotOrders should read another account's order with that account's key")
+		release()
+	})
+
+	t.Run("credentials are missing", func(t *testing.T) {
+		t.Parallel()
+		ex := newKeylessTestExchange(t)
+		ex.refreshSpotOrders(t.Context(), "O1")
+		assert.Empty(t, ex.spotOrders.accounts, "refreshSpotOrders should ask for no read it cannot sign")
+	})
+
+	t.Run("no order to read", func(t *testing.T) {
+		t.Parallel()
+		ex := newHTTPTestExchange(t, func(http.ResponseWriter, *http.Request) { assert.Fail(t, "no request should be sent") })
+		ex.refreshSpotOrders(t.Context())
+		assert.Empty(t, ex.spotOrders.accounts, "refreshSpotOrders should hold no refresher for an account without an order to read")
 	})
 }
 
@@ -1623,6 +1757,13 @@ func TestReadFinishedSpotOrders(t *testing.T) {
 			assert.Equalf(t, tc.fee, d.Fee, "readFinishedSpotOrders should relay the fee of an order REST reports %s", tc.status)
 		})
 	}
+	t.Run("an order the API key may not query", func(t *testing.T) {
+		t.Parallel()
+		server := &finishedSpotOrdersServer{replies: []string{`{"error":["EGeneral:Permission denied"]}`}}
+		ex := newHTTPTestExchange(t, server.handle(t))
+		assert.Empty(t, ex.readFinishedSpotOrders(t.Context(), []string{finishedSpotOrderID}), "readFinishedSpotOrders should not read again an order Kraken would refuse every time")
+		assert.Empty(t, relayed(ex), "readFinishedSpotOrders should relay nothing of an order it cannot read")
+	})
 	t.Run("an order REST reports without a status read again", func(t *testing.T) {
 		t.Parallel()
 		server := &finishedSpotOrdersServer{replies: []string{finishedOrdersReply([2]string{finishedSpotOrderID, `{"opentm":1695378785.7,"vol":"10","vol_exec":"0","cost":"0","fee":"0","price":"0","descr":{"pair":"XBTUSD","type":"buy","ordertype":"limit","price":"26599.9"}}`})}}
@@ -1641,6 +1782,21 @@ func TestReadFinishedSpotOrders(t *testing.T) {
 		require.Truef(t, ok, "readFinishedSpotOrders must relay an order detail, not %T", payloads[0])
 		assert.Zero(t, d.CloseTime, "readFinishedSpotOrders should relay no close time for an order REST gives none")
 		assert.Equal(t, time.UnixMilli(1695378785700), d.LastUpdated, "readFinishedSpotOrders should relay an order REST gives no close time as last updated when it opened")
+	})
+	t.Run("a finished order relayed though the subscribed key has since been replaced and revoked", func(t *testing.T) {
+		t.Parallel()
+		reply := queryOrdersReply(t, "closed", 10, 0.6916)
+		ex := newHTTPTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+			body := reply
+			if r.Header.Get("API-Key") == "subscribed-key" {
+				body = `{"error":["EAPI:Invalid key"]}`
+			}
+			_, err := w.Write([]byte(body))
+			assert.NoError(t, err, "Write should not error")
+		})
+		ctx := accounts.DeployCredentialsToContext(t.Context(), &accounts.Credentials{Key: "subscribed-key", Secret: testSecret})
+		assert.Empty(t, ex.readFinishedSpotOrders(ctx, []string{finishedSpotOrderID}), "readFinishedSpotOrders should settle an order the configured key reads")
+		assert.Len(t, relayed(ex), 1, "readFinishedSpotOrders should relay an order the configured key reads")
 	})
 	t.Run("recorded finished orders relayed with their totals", func(t *testing.T) {
 		t.Parallel()
@@ -1846,21 +2002,25 @@ func TestReadFinishedSpotOrders(t *testing.T) {
 	for _, tc := range []struct {
 		name, info string
 		assetPairs []string
+		exp        []string
 	}{
-		{name: "an order of a type it cannot convert", info: `{"status":"closed","vol":"10","vol_exec":"10","descr":{"pair":"XBTUSD","type":"buy","ordertype":"moon","price":"26599.9"}}`},
-		{name: "an order on a pair no longer listed", info: strings.ReplaceAll(closedBuy, "XBTUSD", "XYZUSD"), assetPairs: []string{ordersUnavailableAssetPairs}},
+		{name: "an order of a type it cannot convert", info: `{"status":"closed","vol":"10","vol_exec":"10","descr":{"pair":"XBTUSD","type":"buy","ordertype":"moon","price":"26599.9"}}`, exp: []string{finishedSpotOrderID + " " + wsTestPair.String()}},
+		{name: "an order on a pair no longer listed", info: strings.ReplaceAll(closedBuy, "XBTUSD", "MATICUSD"), assetPairs: []string{ordersUnavailableAssetPairs}, exp: []string{"OZJW0T-MIQ3C-5NATAU " + ordersUnlistedPair.String(), finishedSpotOrderID + " " + wsTestPair.String()}},
 	} {
-		t.Run(tc.name+" dropped beside the orders after it", func(t *testing.T) {
+		t.Run(tc.name+" read once beside the orders after it", func(t *testing.T) {
 			t.Parallel()
 			server := &finishedSpotOrdersServer{replies: []string{finishedOrdersReply([2]string{"OZJW0T-MIQ3C-5NATAU", tc.info}, [2]string{finishedSpotOrderID, closedBuy})}, assetPairs: tc.assetPairs}
 			ex := newHTTPTestExchange(t, server.handle(t))
 			assert.Emptyf(t, ex.readFinishedSpotOrders(t.Context(), []string{"OZJW0T-MIQ3C-5NATAU", finishedSpotOrderID}), "readFinishedSpotOrders should not read again %s", tc.name)
 			assert.Equalf(t, [][]string{{"OZJW0T-MIQ3C-5NATAU", finishedSpotOrderID}}, server.readOrders(), "readFinishedSpotOrders should read the orders once beside %s", tc.name)
 			payloads := relayed(ex)
-			require.Lenf(t, payloads, 1, "readFinishedSpotOrders must relay the order after %s alone", tc.name)
-			d, ok := payloads[0].(*order.Detail)
-			require.Truef(t, ok, "readFinishedSpotOrders must relay an order detail, not %T", payloads[0])
-			assert.Equalf(t, finishedSpotOrderID, d.OrderID, "readFinishedSpotOrders should relay the order after %s", tc.name)
+			orders := make([]string, len(payloads))
+			for i, p := range payloads {
+				d, ok := p.(*order.Detail)
+				require.Truef(t, ok, "readFinishedSpotOrders must relay order details, not %T", p)
+				orders[i] = d.OrderID + " " + d.Pair.String()
+			}
+			assert.Equalf(t, tc.exp, orders, "readFinishedSpotOrders should relay each order it can convert, with its pair, beside %s", tc.name)
 		})
 	}
 	for _, tc := range []struct {
@@ -2011,6 +2171,92 @@ func TestReadFinishedSpotOrders(t *testing.T) {
 	})
 }
 
+func TestQueryFinishedSpotOrders(t *testing.T) {
+	t.Parallel()
+	const (
+		subscribed, configured = "subscribed-key", "test-key"
+		invalid                = `{"error":["EAPI:Invalid key"]}`
+		denied                 = `{"error":["EGeneral:Permission denied"]}`
+		unknown                = `{"error":["EOrder:Unknown order"]}`
+		unavailable            = `{"error":["EService:Unavailable"]}`
+		none                   = `{"error":[],"result":{}}`
+	)
+	for _, tc := range []struct {
+		name, key string
+		// replies are Kraken's to the reads of each key, the finished order unless given and a 503 when empty, asked the keys
+		// two reads of the orders should use, and errs what their errors should hold
+		replies     map[string]string
+		asked, errs []string
+		// refused is whether the errors should show that no key is left to read them with, and unconfigured whether the
+		// websocket was connected with credentials in its context alone
+		refused, unconfigured bool
+	}{
+		{name: "the subscribed key, still valid", key: subscribed, asked: []string{subscribed, subscribed}},
+		{name: "the subscribed key, its request failing", key: subscribed, replies: map[string]string{subscribed: ""}, asked: []string{subscribed, configured, subscribed, configured}},
+		{name: "the subscribed key, since deleted", key: subscribed, replies: map[string]string{subscribed: invalid}, asked: []string{subscribed, configured, configured}},
+		{name: "the subscribed key, since deleted, the one configured another account's", key: subscribed, replies: map[string]string{subscribed: invalid, configured: unknown}, asked: []string{subscribed, configured, configured}, errs: []string{"EAPI:Invalid key", "EOrder:Unknown order"}},
+		{name: "the subscribed key, since deleted, the one configured without the permission", key: subscribed, replies: map[string]string{subscribed: invalid, configured: denied}, asked: []string{subscribed, configured, configured}, errs: []string{"EAPI:Invalid key", "EGeneral:Permission denied"}},
+		{name: "the subscribed key without the permission, the one configured finding none", key: subscribed, replies: map[string]string{subscribed: denied, configured: none}, asked: []string{subscribed, configured, subscribed, configured}, errs: []string{"EGeneral:Permission denied", order.ErrOrderNotFound.Error()}},
+		{name: "the subscribed key, refused for another reason", key: subscribed, replies: map[string]string{subscribed: unavailable}, asked: []string{subscribed, subscribed}, errs: []string{"EService:Unavailable"}},
+		{name: "the configured key, since deleted", key: configured, replies: map[string]string{configured: invalid}, asked: []string{configured, configured}, errs: []string{"EAPI:Invalid key"}, refused: true},
+		{name: "the subscribed key, since deleted, with none configured", key: subscribed, replies: map[string]string{subscribed: invalid}, asked: []string{subscribed}, errs: []string{"EAPI:Invalid key"}, refused: true, unconfigured: true},
+		{name: "the configured key without the permission", key: configured, replies: map[string]string{configured: denied}, asked: []string{configured, configured}, errs: []string{"EGeneral:Permission denied"}, refused: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var mu sync.Mutex
+			var asked []string
+			finished := queryOrdersReply(t, "closed", 10, 0.6916)
+			ex := newHTTPTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+				k := r.Header.Get("API-Key")
+				mu.Lock()
+				asked = append(asked, k)
+				mu.Unlock()
+				body, ok := tc.replies[k]
+				switch {
+				case !ok:
+					body = finished
+				case body == "":
+					w.WriteHeader(http.StatusServiceUnavailable)
+				}
+				_, err := w.Write([]byte(body))
+				assert.NoError(t, err, "Write should not error")
+			})
+			if tc.unconfigured {
+				ex.SetCredentials(nil)
+			}
+			creds := &accounts.Credentials{Key: tc.key, Secret: testSecret}
+			ctx := accounts.DeployCredentialsToContext(t.Context(), creds)
+			for range 2 {
+				orders, err := ex.queryFinishedSpotOrders(ctx, []string{finishedSpotOrderID})
+				if len(tc.errs) == 0 {
+					require.NoError(t, err, "queryFinishedSpotOrders must not error once a key reads the orders")
+					assert.Contains(t, orders, finishedSpotOrderID, "queryFinishedSpotOrders should return the orders a key reads")
+					continue
+				}
+				assert.Empty(t, orders, "queryFinishedSpotOrders should return no orders when no key reads them")
+				for _, e := range tc.errs {
+					assert.ErrorContains(t, err, e, "queryFinishedSpotOrders should report each key's failure")
+				}
+				if tc.refused {
+					assert.ErrorIs(t, err, request.ErrAuthRequestFailed, "queryFinishedSpotOrders should return the refusal when no other key is configured")
+				} else {
+					assert.NotErrorIs(t, err, request.ErrAuthRequestFailed, "queryFinishedSpotOrders should return no refusal while another key is configured")
+				}
+			}
+			_, err := ex.queryFinishedSpotOrders(accounts.DeployCredentialsToContext(t.Context(), &accounts.Credentials{Key: "another-key", Secret: testSecret}), []string{finishedSpotOrderID})
+			require.NoError(t, err, "queryFinishedSpotOrders must not error for another account's valid key")
+			ex.SetCredentials(creds)
+			_, err = ex.queryFinishedSpotOrders(ctx, []string{finishedSpotOrderID})
+			_, failing := tc.replies[tc.key]
+			assert.Equal(t, failing, err != nil, "queryFinishedSpotOrders should return the failure of the configured key alone")
+			mu.Lock()
+			defer mu.Unlock()
+			assert.Equal(t, append(tc.asked, "another-key", tc.key), asked, "queryFinishedSpotOrders should use the configured key only once another fails, and repeat an invalid one only when configured")
+		})
+	}
+}
+
 func TestSpotExecutionFinishedAfterFills(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -2024,7 +2270,8 @@ func TestSpotExecutionFinishedAfterFills(t *testing.T) {
 		{"cancellation after fills", WebsocketExecution{ExecutionType: "canceled", OrderStatus: "canceled", CumulativeQuantity: 4}, true},
 		{"cancellation reporting its fills", WebsocketExecution{ExecutionType: "canceled", OrderStatus: "canceled", CumulativeQuantity: 4, CumulativeQuantityReported: true}, true},
 		{"cancellation reporting nothing filled", WebsocketExecution{ExecutionType: "canceled", OrderStatus: "canceled", CumulativeQuantityReported: true}, false},
-		{"cancellation leaving out what filled", WebsocketExecution{ExecutionType: "canceled", OrderStatus: "canceled"}, true},
+		{"cancellation leaving out what filled, by its event", WebsocketExecution{ExecutionType: "canceled"}, true},
+		{"cancellation leaving out what filled, by its status", WebsocketExecution{OrderStatus: "canceled"}, true},
 		{"expiry after fills", WebsocketExecution{ExecutionType: "expired", CumulativeQuantity: 0.0001}, true},
 		{"expiry reporting nothing filled", WebsocketExecution{OrderStatus: "expired", CumulativeQuantityReported: true}, false},
 		{"expiry leaving out what filled", WebsocketExecution{OrderStatus: "expired"}, true},

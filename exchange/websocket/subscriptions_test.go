@@ -13,10 +13,12 @@ import (
 	"testing/synctest"
 	"time"
 
+	gws "github.com/gorilla/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	mockws "github.com/thrasher-corp/gocryptotrader/internal/testing/websocket"
 )
@@ -2073,6 +2075,7 @@ func TestFlushChannels(t *testing.T) {
 		t.Parallel()
 		// The clock stands still in the bubble, so FlushChannels runs at the very time the setup's retry is due
 		synctest.Test(t, func(t *testing.T) {
+			time.Sleep(250 * time.Millisecond) // Off the whole second a bubble starts on, so a clock cut to one is seen
 			var m *Manager
 			var dials atomic.Int32
 			optional := lifecycleTestSetup(&m, "ws://localhost/unreachable", "account", func(context.Context, Connection) error {
@@ -2088,6 +2091,72 @@ func TestFlushChannels(t *testing.T) {
 			assert.Equal(t, int32(1), dials.Load(), "FlushChannels should dial an optional setup at its retry time")
 		})
 	})
+
+	for _, tc := range []struct {
+		name           string
+		earlier        subscription.List
+		err            error
+		optional, lost bool
+	}{
+		{name: "first login unanswered as its connection is lost", err: ErrSignatureTimeout, lost: true},
+		{name: "later login refused as its connection is lost", earlier: subscription.List{{Channel: "orders"}}, err: errDastardlyReason, lost: true},
+		{name: "optional setup's later login refused as its connection is lost", earlier: subscription.List{{Channel: "orders"}}, err: errDastardlyReason, optional: true, lost: true},
+		{name: "later login unanswered on a connection that stays up", earlier: subscription.List{{Channel: "orders"}}, err: ErrSignatureTimeout},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			wsURL, dial := lifecycleDropServer(t)
+			wanted, fail := tc.earlier, false
+			var m *Manager
+			account := lifecycleTestSetup(&m, wsURL, "account", dial, func(context.Context) (subscription.List, error) { return wanted, nil })
+			account.MaxSubscriptions, account.Optional = 1, tc.optional
+			account.Authenticate = func(ctx context.Context, conn Connection) error {
+				if !fail {
+					return nil
+				}
+				fail = false
+				if tc.lost {
+					// A require here would have FlushChannels unlock a mutex it has already released, which ends the whole test run
+					assert.NoError(t, conn.SendRawMessage(ctx, request.Unset, gws.TextMessage, []byte("drop")), "SendRawMessage should not error")
+					assert.Eventually(t, func() bool { return connectionLost(conn) }, 5*time.Second, time.Millisecond, "the connection should be lost")
+				}
+				return tc.err
+			}
+			m = newLifecycleTestManager(t, lifecycleTestSetup(&m, wsURL, "public", dial, func(context.Context) (subscription.List, error) {
+				return subscription.List{{Channel: "public"}}, nil
+			}), account)
+			m.SetCanUseAuthenticatedEndpoints(true)
+			require.NoError(t, m.Connect(t.Context()), "Connect must not error")
+			public, ws := m.connectionManager[0], m.connectionManager[1]
+			up, earlier := m.snapshotManagedConnections(public), m.snapshotManagedConnections(ws)
+			require.Len(t, earlier, len(tc.earlier), "Connect must open a connection for each earlier subscription")
+
+			wanted, fail = subscription.List{{Channel: "orders"}, {Channel: "balances"}}, true
+			err := m.FlushChannels(t.Context())
+			require.ErrorIs(t, err, errFailedToAuthenticate, "FlushChannels must report the failed login")
+			assert.ErrorIs(t, err, tc.err, "FlushChannels should report why the login failed")
+			assert.ErrorIs(t, err, common.ErrFatal, "FlushChannels should report a failed login as fatal")
+			if !tc.lost {
+				assert.Equal(t, earlier, m.snapshotManagedConnections(ws), "FlushChannels should retire only the connection whose login failed")
+				assert.Equal(t, up, m.snapshotManagedConnections(public), "FlushChannels should leave the other setup's connection up")
+				return
+			}
+			timer := time.NewTimer(time.Hour)
+			t.Cleanup(func() { timer.Stop() })
+			exit, ok := lifecycleWithin(t, func() bool { return m.observeConnection(t.Context(), timer) })
+			require.True(t, ok, "observeConnection must return within five seconds")
+			assert.False(t, exit, "observeConnection should keep monitoring")
+			if tc.optional {
+				assert.Equal(t, 1, ws.retryFailures, "the connection monitor should leave an optional setup to its retries")
+				return
+			}
+			connections := m.snapshotManagedConnections(ws)
+			require.Len(t, connections, 2, "the connection monitor must reconnect the setup")
+			for i, sub := range wanted {
+				assert.NotNilf(t, connections[i].Subscriptions().Get(sub), "the connection monitor should restore %s", sub.Channel)
+			}
+		})
+	}
 }
 
 // fakeConnection is a minimal Connection implementation used in cleanup tests.

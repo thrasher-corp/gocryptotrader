@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/currency"
+	"github.com/thrasher-corp/gocryptotrader/dispatch"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	"github.com/thrasher-corp/gocryptotrader/exchange/stream"
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
@@ -894,7 +895,7 @@ func TestFuturesOrderFillsSnapshot(t *testing.T) {
 	assert.Equal(t, 10.0, details[3].ExecutedAmount, "the live fill should relay the order filled in full")
 
 	// The fills snapshot can come before the open orders snapshot
-	early := futuresOrderUpdates(t, ex,
+	early := futuresOrderUpdatesOn(t, ex, &futuresTestConn{name: "new"},
 		futuresFillMessage(wsFuturesFeedFillsSnapshot, "o-9", "f-3", "PF_XBTUSD", 4, 6, 20000, 0.2, "USD"),
 		`{"feed":"open_orders_snapshot","account":"DemoUser","orders":[`+futuresOpenOrder("o-9", 10, 4)+`]}`,
 	)
@@ -923,6 +924,7 @@ func TestFuturesOrderFillsOfAnUnnamedOrder(t *testing.T) {
 	t.Parallel()
 	ex := newTestExchange(t)
 	seedTestAssetNames(ex)
+	ex.futuresOrders.setUp = time.UnixMilli(1600256966528)
 	// An order open_orders has not named, whose first fill came in a fills snapshot, may have had earlier fills, even
 	// after an open_orders snapshot
 	details := futuresOrderUpdates(t, ex,
@@ -2969,6 +2971,51 @@ func TestFuturesOrderTrackerFillsCovered(t *testing.T) {
 	}
 }
 
+func TestFuturesOrderTrackerFinishedBeforeSetup(t *testing.T) {
+	t.Parallel()
+	first, second := &futuresTestConn{name: "first"}, &futuresTestConn{name: "second"}
+	setUp := time.UnixMilli(1600256966528).Add(800 * time.Microsecond)
+	for _, tc := range []struct {
+		name    string
+		orderID string
+		before  time.Duration
+		conn    websocket.Connection
+		arrange func(*futuresOrderTracker)
+		exp     bool
+	}{
+		{name: "filled before the setup", orderID: "o-2", before: time.Millisecond, conn: first, exp: true},
+		{name: "filled in the setup's millisecond", orderID: "o-2", conn: first},
+		{name: "open", orderID: "o-1", before: time.Hour, conn: first},
+		{name: "removed since the snapshots", orderID: "o-2", before: time.Hour, conn: first, arrange: func(tracker *futuresOrderTracker) { tracker.finish(first, "o-2", "cancelled_by_user") }},
+		{name: "after open_orders was unsubscribed", orderID: "o-2", before: time.Hour, conn: first, arrange: func(tracker *futuresOrderTracker) { tracker.unsubscribed(first, wsFuturesFeedOpenOrders) }},
+		{name: "on a connection without snapshots", orderID: "o-2", before: time.Hour, conn: second},
+		{name: "on an exchange not set up", orderID: "o-2", before: time.Hour, conn: first, arrange: func(tracker *futuresOrderTracker) { tracker.setUp = time.Time{} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tracker := coveredFuturesOrderTracker(first)
+			tracker.setUp = setUp
+			if tc.arrange != nil {
+				tc.arrange(tracker)
+			}
+			f := &WebsocketFuturesFill{OrderID: tc.orderID, Time: types.Time(setUp.Add(-tc.before).Truncate(time.Millisecond))}
+			assert.Equalf(t, tc.exp, tracker.finishedBeforeSetup(tc.conn, f), "finishedBeforeSetup should report whether an order finished before the setup: %s", tc.name)
+		})
+	}
+
+	t.Run("while open_orders is being unsubscribed", func(t *testing.T) {
+		t.Parallel()
+		tracker := coveredFuturesOrderTracker(first)
+		tracker.setUp = setUp
+		f := &WebsocketFuturesFill{OrderID: "o-2", Time: types.Time(setUp.Add(-time.Hour))}
+		var wg sync.WaitGroup
+		wg.Go(func() { tracker.unsubscribed(first, wsFuturesFeedOpenOrders) })
+		tracker.finishedBeforeSetup(first, f)
+		wg.Wait()
+		assert.False(t, tracker.finishedBeforeSetup(first, f), "finishedBeforeSetup should not take an order as finished once open_orders is unsubscribed")
+	})
+}
+
 func TestFuturesOrderTrackerPrune(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
@@ -3639,8 +3686,21 @@ func TestFuturesMarginAccountName(t *testing.T) { //nolint:tparallel // its case
 	assert.False(t, ok, "futuresMarginAccountName should match no account without credentials")
 }
 
-func TestSaveFuturesFeedBalances(t *testing.T) {
-	t.Parallel()
+// accountReadContext calls read before each credentials lookup made with it, so before each store of a balance
+type accountReadContext struct {
+	context.Context //nolint:containedctx // accountReadContext implements context.Context
+	read            func()
+}
+
+// Value calls read before it answers a credentials lookup
+func (c *accountReadContext) Value(key any) any {
+	if key == accounts.ContextCredentialsFlag {
+		c.read()
+	}
+	return c.Context.Value(key)
+}
+
+func TestSaveFuturesFeedBalances(t *testing.T) { //nolint:tparallel // a case subscribes to the global dispatcher, so only the others run in parallel
 	ex := newHTTPTestExchange(t, func(http.ResponseWriter, *http.Request) {
 		assert.Fail(t, "saveFuturesFeedBalances should make no request")
 	})
@@ -3719,6 +3779,11 @@ func TestSaveFuturesFeedBalances(t *testing.T) {
 	require.NoError(t, err, "saveFuturesFeedBalances must not error for an update numbered as its currency's last store")
 	exp["cash"][currency.EUR] = accounts.Balance{Currency: currency.EUR, Total: 4, Free: 4}
 	assert.Equal(t, map[string]accounts.CurrencyBalances{"cash": {currency.EUR: exp["cash"][currency.EUR]}}, futuresWalletBalances(subAccts), "saveFuturesFeedBalances should store an update numbered as its currency's last store")
+	subAccts, err = ex.saveFuturesFeedBalances(t.Context(), 10, false, nil, cash(accounts.CurrencyBalances{currency.USD: {Currency: currency.USD}}))
+	require.NoError(t, err, "saveFuturesFeedBalances must not error for a balance of zero")
+	exp["cash"][currency.USD] = accounts.Balance{Currency: currency.USD}
+	assert.Equal(t, map[string]accounts.CurrencyBalances{"cash": {currency.USD: exp["cash"][currency.USD]}}, futuresWalletBalances(subAccts), "saveFuturesFeedBalances should return a balance an update reports as zero")
+	assert.Equal(t, exp, storedFuturesWallets(t, ex), "saveFuturesFeedBalances should store a balance an update reports as zero")
 
 	subAccts, err = ex.saveFuturesFeedBalances(t.Context(), 10, true, nil, cash(accounts.CurrencyBalances{currency.USD: {Currency: currency.USD, Total: 9, Free: 9}}))
 	require.NoError(t, err, "saveFuturesFeedBalances must not error for a snapshot numbered as its wallet's last store")
@@ -3734,16 +3799,102 @@ func TestSaveFuturesFeedBalances(t *testing.T) {
 	assert.ErrorIs(t, err, asset.ErrNotSupported, "saveFuturesFeedBalances should return the error reading a balance a snapshot keeps")
 	_, err = ex.saveFuturesFeedBalances(t.Context(), 12, true, nil, unsupported)
 	assert.ErrorIs(t, err, asset.ErrNotSupported, "saveFuturesFeedBalances should return the error storing a wallet whole")
-	_, err = ex.saveFuturesFeedBalances(t.Context(), 12, false, nil, cash(accounts.CurrencyBalances{currency.EMPTYCODE: {Total: 1, Free: 1}}))
-	assert.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "saveFuturesFeedBalances should return the error storing a balance")
+	_, err = ex.saveFuturesFeedBalances(t.Context(), 12, false, nil, append(cash(accounts.CurrencyBalances{currency.USD: {Total: 1, Free: 1}}),
+		&accounts.SubAccount{ID: "fi_xbtusd", AssetType: asset.Futures, Balances: accounts.CurrencyBalances{currency.EMPTYCODE: {Total: 1, Free: 1}}}))
+	assert.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "saveFuturesFeedBalances should reject a balance without a currency")
+	assert.Equal(t, exp, storedFuturesWallets(t, ex), "saveFuturesFeedBalances should store none of an update holding a balance without a currency")
+	later := func(total float64, at time.Time) *accounts.SubAccount {
+		return &accounts.SubAccount{ID: "fi_etheur", AssetType: asset.Futures, Balances: accounts.CurrencyBalances{currency.EUR: {Total: total, Free: total, UpdatedAt: at}}}
+	}
+	require.NoError(t, ex.Accounts.Save(t.Context(), accounts.SubAccounts{later(1, time.Now().Add(time.Hour))}, true), "Save must not error")
+	_, err = ex.saveFuturesFeedBalances(t.Context(), 14, false, nil, append(cash(accounts.CurrencyBalances{currency.USD: {Currency: currency.USD, Total: 5, Free: 5}}), later(2, time.Time{})))
+	assert.ErrorContains(t, err, "out of sequence", "saveFuturesFeedBalances should return the error storing an update")
 	expStored := map[string]*futuresWalletStores{
-		"cash":      {whole: 10, currencies: map[currency.Code]uint64{currency.USD: 10, currency.EUR: 11, currency.GBP: 10}},
+		"cash":      {whole: 12, currencies: map[currency.Code]uint64{currency.USD: 14, currency.EUR: 11, currency.GBP: 10}},
 		"flex":      {whole: 10, currencies: map[currency.Code]uint64{}},
 		"fi_xbtusd": {currencies: map[currency.Code]uint64{currency.XBT: 10}},
+		"fi_etheur": {currencies: map[currency.Code]uint64{currency.EUR: 14}},
 	}
 	ex.futuresBalancesMu.Lock()
-	assert.Equal(t, expStored, ex.futuresWalletsStored[*ex.GetDefaultCredentials()], "saveFuturesFeedBalances should record the message each store came from, and nothing it did not store")
+	assert.Equal(t, expStored, ex.futuresWalletsStored[*ex.GetDefaultCredentials()], "saveFuturesFeedBalances should record the message each store came from, one that failed among them")
 	ex.futuresBalancesMu.Unlock()
+	require.NoError(t, ex.saveFuturesBalances(t.Context(), 13, cash(accounts.CurrencyBalances{currency.USD: {Currency: currency.USD, Total: 3, Free: 3}})), "saveFuturesBalances must not error")
+	assert.Equal(t, 5.0, storedFuturesWallets(t, ex)["cash"][currency.USD].Total, "a read requested before an update should not replace what the update stored before it failed")
+
+	t.Run("a message's balances saved together", func(t *testing.T) {
+		// Not parallel: while anything subscribes to the global dispatcher, every test's changes queue on it, and a full
+		// queue returns them an error
+		require.NoError(t, dispatch.EnsureRunning(dispatch.DefaultMaxWorkers, dispatch.DefaultJobsLimit), "EnsureRunning must not error")
+		wallet := func(id string, usd, xbt, eur float64) *accounts.SubAccount {
+			s := accounts.NewSubAccount(asset.Futures, id)
+			for c, total := range map[currency.Code]float64{currency.USD: usd, currency.XBT: xbt, currency.EUR: eur} {
+				if total != 0 {
+					s.Balances.Set(c, accounts.Balance{Total: total, Free: total})
+				}
+			}
+			return s
+		}
+		for _, tc := range []struct {
+			name                  string
+			snapshot              bool
+			wallets, saved, after accounts.SubAccounts
+		}{
+			{
+				name:    "an update of two currencies, beside one stored after it arrived",
+				wallets: accounts.SubAccounts{wallet("cash", 90, 2, 9)},
+				saved:   accounts.SubAccounts{wallet("cash", 90, 2, 0)},
+				after:   accounts.SubAccounts{wallet("cash", 90, 2, 3), wallet("flex", 50, 5, 0)},
+			},
+			{
+				name:    "an update of two wallets",
+				wallets: accounts.SubAccounts{wallet("cash", 90, 0, 0), wallet("flex", 60, 0, 0)},
+				saved:   accounts.SubAccounts{wallet("cash", 90, 0, 0), wallet("flex", 60, 0, 0)},
+				after:   accounts.SubAccounts{wallet("cash", 90, 1, 3), wallet("flex", 60, 5, 0)},
+			},
+			{
+				name:     "a snapshot of two wallets, one without a currency it held",
+				snapshot: true,
+				wallets:  accounts.SubAccounts{wallet("cash", 90, 0, 9), wallet("flex", 60, 4, 0)},
+				saved:    accounts.SubAccounts{wallet("cash", 90, 0, 3), wallet("flex", 60, 4, 0)},
+				after:    accounts.SubAccounts{wallet("cash", 90, 0, 3), wallet("flex", 60, 4, 0)},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				ex := newTestExchange(t)
+				useTestCredentials(ex)
+				reportSeparateFlexWallet(ex)
+				require.NoError(t, ex.Accounts.Save(t.Context(), accounts.SubAccounts{wallet("cash", 100, 1, 3), wallet("flex", 50, 5, 0)}, true), "Save must not error")
+				ex.futuresBalancesMu.Lock()
+				ex.futuresWalletStored(ex.GetDefaultCredentials(), "cash").recordCurrency(currency.EUR, 2)
+				ex.futuresBalancesMu.Unlock()
+				before, after := storedFuturesWallets(t, ex), futuresWalletBalances(tc.after)
+				changes, err := ex.SubscribeAccountBalances()
+				require.NoError(t, err, "SubscribeAccountBalances must not error")
+				t.Cleanup(func() { assert.NoError(t, changes.Release(), "Release should not error") })
+				var reads int
+				subAccts, err := ex.saveFuturesFeedBalances(&accountReadContext{Context: t.Context(), read: func() {
+					assert.Contains(t, []map[string]accounts.CurrencyBalances{before, after}, storedFuturesWallets(t, ex), "a read of the account should show all of a message or none of it")
+					// The first lookup is for the account whose balances the lock is then taken for
+					reads++
+					if reads > 1 && ex.futuresBalancesMu.TryLock() {
+						ex.futuresBalancesMu.Unlock()
+						assert.Fail(t, "a read should not store its balances while a message's are being stored")
+					}
+				}}, 1, tc.snapshot, nil, tc.wallets)
+				require.NoError(t, err, "saveFuturesFeedBalances must not error")
+				assert.Equal(t, futuresWalletBalances(tc.saved), futuresWalletBalances(subAccts), "saveFuturesFeedBalances should return what it stored")
+				assert.Equal(t, after, storedFuturesWallets(t, ex), "saveFuturesFeedBalances should store the message")
+				ctx, cancel := context.WithTimeout(t.Context(), testWaitTimeout)
+				defer cancel()
+				published := make(accounts.SubAccounts, len(tc.saved))
+				for i := range published {
+					published[i], err = changes.Wait[*accounts.SubAccount](ctx)
+					require.NoError(t, err, "each wallet's change must be published")
+				}
+				assert.Equal(t, futuresWalletBalances(tc.saved), futuresWalletBalances(published), "each wallet's change should be published with every balance the message changed")
+			})
+		}
+	})
 
 	t.Run("a snapshot whose cash wallet alone was stored after it arrived", func(t *testing.T) {
 		t.Parallel()
@@ -3959,6 +4110,12 @@ func TestSaveFuturesFeedBalances(t *testing.T) {
 					{n: 111, read: true, wallets: euros("flex", 100)},
 				},
 				expFlex: accounts.CurrencyBalances{currency.USD: {Currency: currency.USD, Total: 7, Free: 7}},
+			},
+			{
+				name:         "a snapshot of a separate wallet for context credentials",
+				contextCreds: true,
+				steps:        []step{{n: 120, snapshot: true, unified: &separate, wallets: wallet("flex", 8)}},
+				expFlex:      accounts.CurrencyBalances{currency.USD: {Currency: currency.USD, Total: 8, Free: 8}},
 			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {

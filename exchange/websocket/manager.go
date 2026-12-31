@@ -1100,8 +1100,12 @@ func (m *Manager) connectAndSubscribe(ctx context.Context, ws *websocket, subs s
 	if ws.setup.Authenticate != nil && m.CanUseAuthenticatedEndpoints() {
 		if err := ws.setup.Authenticate(ctx, conn); err != nil {
 			// The connection is no use to its setup, and a flush keeps the setup's other connections rather than
-			// rolling the setup back, so it is retired here
-			return fmt.Errorf("%w %w: %w", common.ErrFatal, errFailedToAuthenticate, common.AppendError(err, m.retireConnections(ws, []Connection{conn})))
+			// rolling the setup back, so it is retired here. One already lost stays registered, as the connection
+			// monitor ignores the loss of a retired one
+			if conn.IsConnected() {
+				err = common.AppendError(err, m.retireConnections(ws, []Connection{conn}))
+			}
+			return fmt.Errorf("%w %w: %w", common.ErrFatal, errFailedToAuthenticate, err)
 		}
 	}
 

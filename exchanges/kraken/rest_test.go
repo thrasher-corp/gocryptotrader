@@ -12,12 +12,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -26,18 +24,15 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common"
-	"github.com/thrasher-corp/gocryptotrader/config"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
-	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 	"github.com/thrasher-corp/gocryptotrader/internal/testing/standin"
-	testutils "github.com/thrasher-corp/gocryptotrader/internal/testing/utils"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
@@ -69,43 +64,6 @@ const testWaitTimeout = 30 * time.Second
 // testOperationTimeout gives an operation of several requests, or a read held while others are made, more time to finish
 // than testWaitTimeout gives a single one
 const testOperationTimeout = 2 * time.Minute
-
-// testExchangeConfig returns the test configuration's Kraken settings encoded as JSON, loading the configuration once,
-// so each test exchange decodes a copy of its own rather than keeping the whole configuration reachable
-var testExchangeConfig = sync.OnceValues(func() ([]byte, error) {
-	root, err := testutils.RootPathFromCWD()
-	if err != nil {
-		return nil, err
-	}
-	cfg := new(config.Config)
-	if err := cfg.LoadConfig(filepath.Join(root, "testdata", "configtest.json"), true); err != nil {
-		return nil, err
-	}
-	exch, err := cfg.GetExchangeConfig("Kraken")
-	if err != nil {
-		return nil, err
-	}
-	return json.Marshal(exch)
-})
-
-// setupTestExchange sets an exchange up as testexch.Setup does, with a test websocket and accounts of its own, from its
-// own copy of the test configuration's Kraken settings
-func setupTestExchange(ex *Exchange) error {
-	data, err := testExchangeConfig()
-	if err != nil {
-		return err
-	}
-	exch := new(config.Exchange)
-	if err := json.Unmarshal(data, exch); err != nil {
-		return err
-	}
-	ex.SetDefaults()
-	ex.Websocket = sharedtestvalues.NewTestWebsocket()
-	// Accounts of its own, given before Setup, keep Setup from registering the exchange in the global accounts store,
-	// which would hold it until the tests end
-	ex.Accounts = accounts.MustNewAccounts(ex)
-	return ex.Setup(exch)
-}
 
 // configureTestExchange serves an exchange from the recorded responses in testdata/http.json in mock tests, signing
 // with placeholder credentials so authenticated endpoints run against their recorded responses too. Live tests use
@@ -146,61 +104,10 @@ func configureTestExchange(ex *Exchange) error {
 func newTestExchange(tb testing.TB) *Exchange {
 	tb.Helper()
 	ex := new(Exchange)
-	require.NoError(tb, setupTestExchange(ex), "setupTestExchange must not error")
+	require.NoError(tb, testexch.Setup(ex), "testexch.Setup must not error")
 	ex.Name = tb.Name()
 	require.NoError(tb, configureTestExchange(ex), "configureTestExchange must not error")
 	return ex
-}
-
-func TestSetupTestExchange(t *testing.T) {
-	t.Parallel()
-	exp := new(Exchange)
-	require.NoError(t, testexch.Setup(exp), "testexch.Setup must not error")
-	got := new(Exchange)
-	require.NoError(t, setupTestExchange(got), "setupTestExchange must not error")
-	expConfig, err := json.Marshal(exp.Config)
-	require.NoError(t, err, "Marshal must not error")
-	gotConfig, err := json.Marshal(got.Config)
-	require.NoError(t, err, "Marshal must not error")
-	assert.JSONEq(t, string(expConfig), string(gotConfig), "setupTestExchange should set up the configuration testexch.Setup does")
-	expPairs, err := json.Marshal(&exp.CurrencyPairs)
-	require.NoError(t, err, "Marshal must not error")
-	gotPairs, err := json.Marshal(&got.CurrencyPairs)
-	require.NoError(t, err, "Marshal must not error")
-	assert.JSONEq(t, string(expPairs), string(gotPairs), "setupTestExchange should store the pairs testexch.Setup does")
-	assert.Equal(t, exp.Features, got.Features, "setupTestExchange should set up the features testexch.Setup does")
-	assert.Equal(t, exp.API.Endpoints.GetURLMap(), got.API.Endpoints.GetURLMap(), "setupTestExchange should set up the endpoints testexch.Setup does")
-	assert.True(t, got.Websocket.IsInitialised(), "setupTestExchange should set up the websocket")
-	assert.NotNil(t, got.Accounts, "setupTestExchange should give the exchange accounts")
-
-	other := new(Exchange)
-	require.NoError(t, setupTestExchange(other), "setupTestExchange must not error")
-	// Change everything the configuration holds by pointer or in a map or slice, which another exchange must not share
-	got.Config.API.Endpoints[exchange.RestSpot.String()] = "https://kraken.invalid"
-	require.NotEmpty(t, got.Config.Features.Subscriptions, "configuration must hold subscriptions")
-	for _, s := range got.Config.Features.Subscriptions {
-		s.Channel = "changed"
-	}
-	got.Config.Features.Subscriptions = nil
-	require.NotNil(t, got.Config.API.CredentialsValidator, "configuration must hold a credentials validator")
-	got.Config.API.CredentialsValidator.RequiresKey = false
-	require.NotEmpty(t, got.Config.BankAccounts, "configuration must hold bank accounts")
-	got.Config.BankAccounts[0].BankName = "changed"
-	require.NotEmpty(t, got.Config.BaseCurrencies, "configuration must hold base currencies")
-	got.Config.BaseCurrencies[0] = currency.BTC
-	for a, ps := range got.Config.CurrencyPairs.Pairs {
-		require.NotEmptyf(t, ps.Enabled, "configuration must hold enabled %s pairs", a)
-		require.NotEmptyf(t, ps.Available, "configuration must hold available %s pairs", a)
-		require.NotNilf(t, ps.RequestFormat, "configuration must hold a %s request format", a)
-		require.NotNilf(t, ps.ConfigFormat, "configuration must hold a %s config format", a)
-		ps.Enabled[0], ps.Available[0] = currency.NewBTCUSDT(), currency.NewBTCUSDT()
-		ps.RequestFormat.Delimiter, ps.ConfigFormat.Delimiter = "/", "/"
-	}
-	require.NoError(t, got.Config.CurrencyPairs.StorePairs(asset.Spot, currency.Pairs{spotTestPair}, false), "StorePairs must not error")
-	otherConfig, err := json.Marshal(other.Config)
-	require.NoError(t, err, "Marshal must not error")
-	assert.JSONEq(t, string(expConfig), string(otherConfig), "setupTestExchange should give each exchange a configuration of its own")
-	assert.Equal(t, exp.Features, other.Features, "setupTestExchange should give each exchange subscriptions of its own")
 }
 
 func TestConfigureTestExchange(t *testing.T) {
@@ -297,7 +204,7 @@ func newHTTPTestExchange(t *testing.T, handler http.HandlerFunc) *Exchange {
 	client := server.Client()
 	client.Timeout = testWaitTimeout
 	ex := new(Exchange)
-	require.NoError(t, setupTestExchange(ex), "setupTestExchange must not error")
+	require.NoError(t, testexch.Setup(ex), "testexch.Setup must not error")
 	ex.Name = t.Name()
 	sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: "test-key", Secret: testSecret})
 	require.NoError(t, ex.SetHTTPClient(client), "SetHTTPClient must not error")
@@ -310,6 +217,30 @@ func newHTTPTestExchange(t *testing.T, handler http.HandlerFunc) *Exchange {
 	}
 	require.NoError(t, ex.DisableRateLimiter(), "DisableRateLimiter must not error")
 	return ex
+}
+
+// newKeylessTestExchange returns an exchange without credentials, which fails the test on any request
+func newKeylessTestExchange(t *testing.T) *Exchange {
+	t.Helper()
+	ex := newHTTPTestExchange(t, func(_ http.ResponseWriter, r *http.Request) {
+		assert.Failf(t, "a request without credentials should not be sent", "%s", r.URL.Path)
+	})
+	ex.SkipAuthCheck = false
+	ex.SetCredentials(&accounts.Credentials{})
+	return ex
+}
+
+// testSlashedEndpoint checks that a request call sends to a spot endpoint saved with a slash at its end asks for path
+func testSlashedEndpoint(t *testing.T, path string, call func(*Exchange) error) {
+	t.Helper()
+	ex := newHTTPTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, path, r.URL.RequestURI(), "the endpoint and the path should be joined by one slash")
+		_, _ = w.Write([]byte("{}"))
+	})
+	slashed, err := ex.restURL(exchange.RestSpot, "/")
+	require.NoError(t, err, "restURL must not error")
+	require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestSpot.String(), slashed), "SetRunningURL must not error")
+	require.NoError(t, call(ex), "a request to an endpoint saved with a slash at its end must not error")
 }
 
 // testRefusedRequest checks that call returns the error of a signed request refused by its status, or in its reply
@@ -596,6 +527,14 @@ func TestSendSpotPrivateRequest(t *testing.T) {
 		}
 	})
 
+	t.Run("an endpoint saved with a slash at its end", func(t *testing.T) {
+		t.Parallel()
+		testSlashedEndpoint(t, "/0/private/Echo?account_id=WX6V-JUKW-KKPB-QE36", func(ex *Exchange) error {
+			var raw json.RawMessage
+			return ex.sendSpotPrivateRequest(t.Context(), "/0/private/Echo", url.Values{"account_id": {"WX6V-JUKW-KKPB-QE36"}}, nil, &raw)
+		})
+	})
+
 	t.Run("nonces increase and replace the caller's", func(t *testing.T) {
 		t.Parallel()
 		withNonce := map[string]any{"nonce": 1}
@@ -669,13 +608,8 @@ func TestSendSpotPrivateRequest(t *testing.T) {
 
 	t.Run("credentials unset", func(t *testing.T) {
 		t.Parallel()
-		noCreds := newHTTPTestExchange(t, func(http.ResponseWriter, *http.Request) {
-			assert.Fail(t, "a request without credentials should not be sent")
-		})
-		noCreds.SkipAuthCheck = false
-		noCreds.SetCredentials(&accounts.Credentials{})
 		var raw json.RawMessage
-		assert.ErrorIs(t, noCreds.sendSpotPrivateRequest(t.Context(), "/0/private/Balance", nil, nil, &raw), exchange.ErrCredentialsAreEmpty, "sendSpotPrivateRequest should not send a request it cannot sign")
+		assert.ErrorIs(t, newKeylessTestExchange(t).sendSpotPrivateRequest(t.Context(), "/0/private/Balance", nil, nil, &raw), exchange.ErrCredentialsAreEmpty, "sendSpotPrivateRequest should not send a request it cannot sign")
 	})
 
 	t.Run("spot endpoint unset", func(t *testing.T) {
@@ -756,7 +690,7 @@ func TestSendSpotPrivateRequest(t *testing.T) {
 		t.Parallel()
 		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 		var raw json.RawMessage
-		require.NoError(t, e.sendSpotPrivateRequest(boundedContext(t), "/0/private/Balance", nil, map[string]any{"rebase_multiplier": "base"}, &raw), "sendSpotPrivateRequest must not error")
+		require.NoError(t, e.sendSpotPrivateRequest(t.Context(), "/0/private/Balance", nil, map[string]any{"rebase_multiplier": "base"}, &raw), "sendSpotPrivateRequest must not error")
 		if mockTests && !e.HTTPRecording {
 			assert.JSONEq(t, `{"error":[],"result":{"ETH2.S":"198.3970800000","USD.M":"1213029.2780","XXBT":"1011.1908877900","ZUSD":"171288.6158"}}`, string(raw), "sendSpotPrivateRequest should store the reply as sent")
 			return
@@ -787,6 +721,73 @@ func TestSendHTTPRequest(t *testing.T) {
 	err := ex.SendHTTPRequest(t.Context(), "/0/public/Ticker?pair=MOONUSD", &result)
 	assert.ErrorIs(t, err, errAPIResponse, "SendHTTPRequest should return the error Kraken replies with")
 	assert.ErrorIs(t, err, currency.ErrPairNotFound, "SendHTTPRequest should map the error Kraken replies with")
+	t.Run("an endpoint saved with a slash at its end", func(t *testing.T) {
+		t.Parallel()
+		testSlashedEndpoint(t, "/0/public/Time", func(ex *Exchange) error { return ex.SendHTTPRequest(t.Context(), "/0/public/Time", nil) })
+	})
+}
+
+func TestRestURL(t *testing.T) {
+	t.Parallel()
+	ex := new(Exchange)
+	require.NoError(t, testexch.Setup(ex), "testexch.Setup must not error")
+	for _, tc := range []struct {
+		name, saved, exp string
+		ep               exchange.URL
+	}{
+		{name: "an endpoint saved without a slash at its end", ep: exchange.RestSpot, saved: "https://example.com", exp: "https://example.com/0/public/Time?a=1"},
+		{name: "an endpoint saved with a slash at its end", ep: exchange.RestFuturesSupplementary, saved: "https://example.com/api/", exp: "https://example.com/api/0/public/Time?a=1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			require.NoError(t, ex.API.Endpoints.SetRunningURL(tc.ep.String(), tc.saved), "SetRunningURL must not error")
+			got, err := ex.restURL(tc.ep, "/0/public/Time?a=1")
+			require.NoError(t, err, "restURL must not error")
+			assert.Equal(t, tc.exp, got, "restURL should join the endpoint and the path by one slash")
+		})
+	}
+	t.Run("an endpoint the exchange doesn't have", func(t *testing.T) {
+		t.Parallel()
+		_, err := ex.restURL(exchange.EdgeCase1, "/0/public/Time")
+		assert.ErrorIs(t, err, exchange.ErrEndpointPathNotFound, "restURL should refuse an endpoint the exchange doesn't have")
+	})
+}
+
+func TestSendUnauthenticatedRequest(t *testing.T) {
+	t.Parallel()
+	ex := newHTTPTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, http.MethodGet, r.Method, "Method should be GET")
+		r.Header.Del("Accept-Encoding")
+		r.Header.Del("User-Agent")
+		assert.Empty(t, r.Header, "a public request should carry no headers of its own")
+		if r.URL.Path == "/api/charts/v1/refused" {
+			w.WriteHeader(http.StatusNotFound)
+		}
+		assert.NoError(t, json.NewEncoder(w).Encode(map[string]string{"path": r.URL.RequestURI()}), "Encode should not error")
+	})
+	for ep, path := range map[exchange.URL]string{
+		exchange.RestSpot:                 "/0/public/Time?a=1",
+		exchange.RestFutures:              "/derivatives/0/public/Time?a=1",
+		exchange.RestFuturesSupplementary: "/api/0/public/Time?a=1",
+	} {
+		t.Run(ep.String(), func(t *testing.T) {
+			t.Parallel()
+			raw, err := ex.sendUnauthenticatedRequest(t.Context(), ep, "/0/public/Time?a=1")
+			require.NoError(t, err, "sendUnauthenticatedRequest must not error")
+			assert.JSONEq(t, `{"path":"`+path+`"}`, string(raw), "sendUnauthenticatedRequest should return the endpoint's response, its URL joined to the path by one slash")
+		})
+	}
+	t.Run("an error status", func(t *testing.T) {
+		t.Parallel()
+		raw, err := ex.sendUnauthenticatedRequest(t.Context(), exchange.RestFuturesSupplementary, "/charts/v1/refused")
+		require.ErrorIs(t, err, request.ErrBadStatus, "sendUnauthenticatedRequest must return an error status")
+		assert.JSONEq(t, `{"path":"/api/charts/v1/refused"}`, string(raw), "sendUnauthenticatedRequest should return the body of an error status too")
+	})
+	t.Run("an endpoint the exchange doesn't have", func(t *testing.T) {
+		t.Parallel()
+		_, err := ex.sendUnauthenticatedRequest(t.Context(), exchange.EdgeCase1, "/0/public/Time")
+		assert.ErrorIs(t, err, exchange.ErrEndpointPathNotFound, "sendUnauthenticatedRequest should refuse an endpoint the exchange doesn't have")
+	})
 }
 
 func TestSendHeaderAuthenticatedHTTPRequest(t *testing.T) {
@@ -809,6 +810,8 @@ func TestSendHeaderAuthenticatedHTTPRequest(t *testing.T) {
 			w.Header().Set("Content-Type", "application/problem+json")
 			w.WriteHeader(http.StatusUnauthorized)
 			_, _ = w.Write([]byte(`{"type":"tag:kraken.com,2025:InvalidKey","status":401,"title":"API: Invalid key","data":null,"source":"Gateway"}`))
+		case "/funding/v1/withdrawals":
+			_, _ = w.Write([]byte("null"))
 		}
 	})
 
@@ -827,27 +830,43 @@ func TestSendHeaderAuthenticatedHTTPRequest(t *testing.T) {
 	assert.Equal(t, &APIError{Errors: []string{"API: Invalid key"}, Type: "tag:kraken.com,2025:InvalidKey"}, apiErr, "APIError should hold the problem's title and type")
 	assert.ErrorIs(t, err, request.ErrAuthRequestFailed, "SendHeaderAuthenticatedHTTPRequest should match the problem type's mapped error")
 	assert.ErrorIs(t, err, request.ErrBadStatus, "SendHeaderAuthenticatedHTTPRequest should keep the status error")
+	t.Run("an endpoint saved with a slash at its end", func(t *testing.T) {
+		t.Parallel()
+		testSlashedEndpoint(t, "/funding/v1/addresses?account_id=WX6V-JUKW-KKPB-QE36", func(ex *Exchange) error {
+			return ex.SendHeaderAuthenticatedHTTPRequest(t.Context(), http.MethodGet, "/funding/v1/addresses", url.Values{"account_id": {"WX6V-JUKW-KKPB-QE36"}}, nil, nil)
+		})
+	})
+	t.Run("null reply", func(t *testing.T) {
+		t.Parallel()
+		var result map[string]any
+		err := ex.SendHeaderAuthenticatedHTTPRequest(t.Context(), http.MethodGet, "/funding/v1/withdrawals", nil, nil, &result)
+		assert.ErrorIs(t, err, common.ErrNoResponse, "SendHeaderAuthenticatedHTTPRequest should reject a null response")
+	})
 	t.Run("credentials unset", func(t *testing.T) {
 		t.Parallel()
-		ex := newHTTPTestExchange(t, func(http.ResponseWriter, *http.Request) {
-			assert.Fail(t, "a request without credentials should not be sent")
-		})
-		ex.SetCredentials(&accounts.Credentials{})
-		err := ex.SendHeaderAuthenticatedHTTPRequest(t.Context(), http.MethodGet, "/funding/v1/addresses", nil, nil, nil)
+		err := newKeylessTestExchange(t).SendHeaderAuthenticatedHTTPRequest(t.Context(), http.MethodGet, "/funding/v1/addresses", nil, nil, nil)
 		assert.ErrorIs(t, err, exchange.ErrCredentialsAreEmpty, "SendHeaderAuthenticatedHTTPRequest should return the credentials error")
 	})
+}
+
+// assertFuturesSigned checks that a Derivatives REST request carries the test key, a nonce and their signature
+func assertFuturesSigned(t *testing.T, r *http.Request) {
+	t.Helper()
+	assert.Equal(t, "test-key", r.Header.Get("APIKey"), "APIKey should be the key")
+	nonce := r.Header.Get("Nonce")
+	n, err := strconv.ParseInt(nonce, 10, 64)
+	assert.NoError(t, err, "Nonce should be a decimal integer")
+	assert.WithinDuration(t, time.Now(), time.Unix(0, n), time.Hour, "Nonce should count nanoseconds")
+	expected, err := futuresSignature(decodedTestSecret(t), r.URL.RawQuery, nonce, strings.TrimPrefix(r.URL.Path, "/derivatives"))
+	assert.NoError(t, err, "futuresSignature should not error")
+	assert.Equal(t, expected, r.Header.Get("Authent"), "Authent should sign the query string, nonce and endpoint path")
 }
 
 func TestSendFuturesAuthenticatedHTTPRequest(t *testing.T) {
 	t.Parallel()
 	const sendOrderReply = `{"result":"success","serverTime":"2026-10-09T00:07:39.15Z","sendStatus":{"status":"placed"}}`
 	ex := newHTTPTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, "test-key", r.Header.Get("APIKey"), "APIKey should be the key")
-		nonce := r.Header.Get("Nonce")
-		assert.NotEmpty(t, nonce, "Nonce should be sent")
-		expected, err := futuresSignature(decodedTestSecret(t), r.URL.RawQuery, nonce, strings.TrimPrefix(r.URL.Path, "/derivatives"))
-		assert.NoError(t, err, "futuresSignature should not error")
-		assert.Equal(t, expected, r.Header.Get("Authent"), "Authent should sign the query string, nonce and endpoint path")
+		assertFuturesSigned(t, r)
 		switch r.URL.Path {
 		case "/derivatives/api/v3/sendorder":
 			assert.Equal(t, http.MethodPost, r.Method, "Method should be POST")
@@ -887,7 +906,7 @@ func TestSendFuturesAuthenticatedHTTPRequest(t *testing.T) {
 	require.ErrorAs(t, err, &apiErr, "SendFuturesAuthenticatedHTTPRequest must return an APIError for a history error")
 	assert.Equal(t, []string{"You are not authorized to access this endpoint."}, apiErr.Errors, "APIError should hold the history API's reason")
 	assert.Equal(t, "unauthorized", apiErr.Type, "APIError should hold the history API's status as its type")
-	assert.ErrorIs(t, err, request.ErrAuthRequestFailed, "an unauthorized history request should be an authentication failure")
+	assert.ErrorIs(t, err, request.ErrAuthRequestFailed, "an unauthorised history request should be an authentication failure")
 }
 
 func TestSendFuturesAuthenticatedRequest(t *testing.T) {
@@ -903,14 +922,7 @@ func TestSendFuturesAuthenticatedRequest(t *testing.T) {
 	}
 	const jsonFile = `{"logs": [{"id": 1, "amount": "0.10000000"}]}`
 	ex := newHTTPTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, "test-key", r.Header.Get("APIKey"), "APIKey should be the key")
-		nonce := r.Header.Get("Nonce")
-		n, err := strconv.ParseInt(nonce, 10, 64)
-		assert.NoError(t, err, "Nonce should be a decimal integer")
-		assert.WithinDuration(t, time.Now(), time.Unix(0, n), time.Hour, "Nonce should count nanoseconds")
-		expected, err := futuresSignature(decodedTestSecret(t), r.URL.RawQuery, nonce, strings.TrimPrefix(r.URL.Path, "/derivatives"))
-		assert.NoError(t, err, "futuresSignature should not error")
-		assert.Equal(t, expected, r.Header.Get("Authent"), "Authent should sign the query string, nonce and endpoint path")
+		assertFuturesSigned(t, r)
 		switch r.URL.Path {
 		case "/derivatives/api/v3/sendorder":
 			assert.Equal(t, http.MethodPost, r.Method, "Method should be POST")
@@ -1186,12 +1198,7 @@ func TestSendFuturesAuthenticatedRequest(t *testing.T) {
 
 	t.Run("credentials unset", func(t *testing.T) {
 		t.Parallel()
-		noCreds := newHTTPTestExchange(t, func(http.ResponseWriter, *http.Request) {
-			assert.Fail(t, "a request without credentials should not be sent")
-		})
-		noCreds.SkipAuthCheck = false
-		noCreds.SetCredentials(&accounts.Credentials{})
-		_, err := noCreds.sendFuturesAuthenticatedRequest(t.Context(), exchange.RestFutures, http.MethodGet, "/api/v3/accounts", nil, nil, nil, false)
+		_, err := newKeylessTestExchange(t).sendFuturesAuthenticatedRequest(t.Context(), exchange.RestFutures, http.MethodGet, "/api/v3/accounts", nil, nil, nil, false)
 		assert.ErrorIs(t, err, exchange.ErrCredentialsAreEmpty, "sendFuturesAuthenticatedRequest should not send a request it cannot sign")
 	})
 
@@ -1606,6 +1613,32 @@ func TestDecodeSpotResponse(t *testing.T) {
 	assert.NoError(t, err, "decodeSpotResponse should accept a nil result")
 	err = e.decodeSpotResponse([]byte(`{"error":[]}`), nil, new(map[string]any))
 	assert.ErrorIs(t, err, common.ErrNoResponse, "decodeSpotResponse should reject a missing result")
+}
+
+func TestDecodeResult(t *testing.T) {
+	t.Parallel()
+	for _, raw := range []string{"", "null", "<html>"} {
+		t.Run("nothing to decode "+strconv.Quote(raw)+" into", func(t *testing.T) {
+			t.Parallel()
+			assert.NoError(t, decodeResult(json.RawMessage(raw), nil), "decodeResult should decode nothing into a nil result")
+		})
+	}
+	for _, raw := range []string{"", "null"} {
+		t.Run("a result of "+strconv.Quote(raw), func(t *testing.T) {
+			t.Parallel()
+			assert.ErrorIs(t, decodeResult(json.RawMessage(raw), new(map[string]string)), common.ErrNoResponse, "decodeResult should report a missing result")
+		})
+	}
+	t.Run("a result", func(t *testing.T) {
+		t.Parallel()
+		var got map[string]string
+		require.NoError(t, decodeResult(json.RawMessage(`{"refid":"AGBSO6T-UFMTTQ-I7KGS6"}`), &got), "decodeResult must not error")
+		assert.Equal(t, map[string]string{"refid": "AGBSO6T-UFMTTQ-I7KGS6"}, got, "decodeResult should decode the result")
+	})
+	t.Run("a result of another type", func(t *testing.T) {
+		t.Parallel()
+		assert.Error(t, decodeResult(json.RawMessage(`[]`), new(map[string]string)), "decodeResult should return the error decoding the result")
+	})
 }
 
 func TestProblemError(t *testing.T) {

@@ -257,26 +257,32 @@ type OHLCDataResponse struct {
 }
 
 // UnmarshalJSON decodes the pair keyed candles and the last field beside them
-func (o *OHLCDataResponse) UnmarshalJSON(data []byte) error {
+func (o *OHLCDataResponse) UnmarshalJSON(data []byte) (err error) {
+	o.Candles, err = unmarshalPairRows[Candle](data, &o.Last)
+	return err
+}
+
+// unmarshalPairRows decodes rows keyed by pair name, and the last field beside them into last
+func unmarshalPairRows[T any](data []byte, last *types.Time) (map[string][]T, error) {
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal(data, &raw); err != nil {
-		return err
+		return nil, err
 	}
-	o.Candles = make(map[string][]Candle, len(raw))
+	rows := make(map[string][]T, len(raw))
 	for k, v := range raw {
 		if k == "last" {
-			if err := json.Unmarshal(v, &o.Last); err != nil {
-				return err
+			if err := json.Unmarshal(v, last); err != nil {
+				return nil, err
 			}
 			continue
 		}
-		var candles []Candle
-		if err := json.Unmarshal(v, &candles); err != nil {
-			return err
+		var pairRows []T
+		if err := json.Unmarshal(v, &pairRows); err != nil {
+			return nil, err
 		}
-		o.Candles[k] = candles
+		rows[k] = pairRows
 	}
-	return nil
+	return rows, nil
 }
 
 // Candle is an OHLC candle
@@ -410,26 +416,9 @@ type RecentTradesResponse struct {
 }
 
 // UnmarshalJSON decodes the pair keyed trades and the last field beside them
-func (r *RecentTradesResponse) UnmarshalJSON(data []byte) error {
-	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(data, &raw); err != nil {
-		return err
-	}
-	r.Trades = make(map[string][]RecentTrade, len(raw))
-	for k, v := range raw {
-		if k == "last" {
-			if err := json.Unmarshal(v, &r.Last); err != nil {
-				return err
-			}
-			continue
-		}
-		var trades []RecentTrade
-		if err := json.Unmarshal(v, &trades); err != nil {
-			return err
-		}
-		r.Trades[k] = trades
-	}
-	return nil
+func (r *RecentTradesResponse) UnmarshalJSON(data []byte) (err error) {
+	r.Trades, err = unmarshalPairRows[RecentTrade](data, &r.Last)
+	return err
 }
 
 // RecentTrade is a public trade
@@ -473,26 +462,9 @@ type RecentSpreadsResponse struct {
 }
 
 // UnmarshalJSON decodes the pair keyed spreads and the last field beside them
-func (r *RecentSpreadsResponse) UnmarshalJSON(data []byte) error {
-	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(data, &raw); err != nil {
-		return err
-	}
-	r.Spreads = make(map[string][]Spread, len(raw))
-	for k, v := range raw {
-		if k == "last" {
-			if err := json.Unmarshal(v, &r.Last); err != nil {
-				return err
-			}
-			continue
-		}
-		var spreads []Spread
-		if err := json.Unmarshal(v, &spreads); err != nil {
-			return err
-		}
-		r.Spreads[k] = spreads
-	}
-	return nil
+func (r *RecentSpreadsResponse) UnmarshalJSON(data []byte) (err error) {
+	r.Spreads, err = unmarshalPairRows[Spread](data, &r.Last)
+	return err
 }
 
 // Spread is a top of book spread

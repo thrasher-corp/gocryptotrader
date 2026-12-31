@@ -1,15 +1,12 @@
 package kraken
 
 import (
-	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/http/httptrace"
-	"os"
 	"reflect"
 	"slices"
 	"strconv"
@@ -25,6 +22,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common/key"
+	"github.com/thrasher-corp/gocryptotrader/config"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
@@ -43,6 +41,7 @@ import (
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 	testsubs "github.com/thrasher-corp/gocryptotrader/internal/testing/subscriptions"
 	mockws "github.com/thrasher-corp/gocryptotrader/internal/testing/websocket"
+	"github.com/thrasher-corp/gocryptotrader/log"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
@@ -58,16 +57,11 @@ const wsTestToken = "1Dwc4lzSwNWOAwkMdqhssNNFhs1ed606d1WcF3XfEMw"
 // fixtureLines returns the lines of a websocket fixture file
 func fixtureLines(tb testing.TB, path string) [][]byte {
 	tb.Helper()
-	f, err := os.Open(path)
-	require.NoErrorf(tb, err, "Open must not error for %s", path)
-	defer f.Close()
 	var lines [][]byte
-	s := bufio.NewScanner(f)
-	s.Buffer(nil, 1<<20)
-	for s.Scan() {
-		lines = append(lines, slices.Clone(s.Bytes()))
-	}
-	require.NoError(tb, s.Err(), "Scanner must not error")
+	testexch.FixtureToDataHandler(tb, path, func(_ context.Context, line []byte) error {
+		lines = append(lines, slices.Clone(line))
+		return nil
+	})
 	return lines
 }
 
@@ -76,9 +70,14 @@ func useTestCredentials(ex *Exchange) {
 	sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: "test-key", Secret: testSecret})
 }
 
-// newMockWebsocketURL starts an in-memory websocket server answering each message with mock, returning its URL. The
-// keep-alive pings a spot connection sends every wsPingDelay are not passed to mock, since a test slowed by load can
-// outlive the delay
+// useTestWebsocketToken gives ex test credentials and has it hold wsTradingTestToken as a token fetched with them
+func useTestWebsocketToken(ex *Exchange) {
+	useTestCredentials(ex)
+	ex.wsToken = heldWebsocketToken{token: wsTradingTestToken, renewAt: time.Now().Add(time.Hour), credentials: *ex.GetDefaultCredentials()}
+}
+
+// newMockWebsocketURL starts a local websocket server answering each message with mock, returning its URL. The keep-alive
+// pings a spot connection sends every wsPingDelay are not passed to mock, since a test slowed by load can outlive the delay
 func newMockWebsocketURL(tb testing.TB, mock mockws.WsMockFunc) string {
 	tb.Helper()
 	s := httptest.NewTestServer(tb, mockws.CurryWsMockUpgrader(tb, func(tb testing.TB, msg []byte, w *gws.Conn) error {
@@ -103,6 +102,18 @@ func serveWebsocketToken(t *testing.T) http.HandlerFunc {
 	}
 }
 
+// unthrottledConnectionSetups returns the exchange's connection setups without their message limit, which a mock server
+// has no need of
+func unthrottledConnectionSetups(tb testing.TB, ex *Exchange) []*websocket.ConnectionSetup {
+	tb.Helper()
+	setups, err := ex.connectionSetups(ex.Config)
+	require.NoError(tb, err, "connectionSetups must not error")
+	for _, s := range setups {
+		s.RateLimit = nil
+	}
+	return setups
+}
+
 // useTestWebsocket replaces the exchange's websocket with one holding the connections the message filters name. A
 // non-empty url replaces their URLs, such as with a mock server's. The connection monitor does not reconnect within the
 // test, a lull in traffic does not shut the websocket down, and a request's reply timer is set to testWaitTimeout times the
@@ -121,9 +132,7 @@ func useTestWebsocket(tb testing.TB, ex *Exchange, url string, filters ...string
 		UseMultiConnectionManagement: true,
 	}), "Websocket Setup must not error")
 	ex.Websocket.SetCanUseAuthenticatedEndpoints(ex.API.AuthenticatedWebsocketSupport)
-	setups, err := ex.connectionSetups(ex.Config)
-	require.NoError(tb, err, "connectionSetups must not error")
-	for _, s := range setups {
+	for _, s := range unthrottledConnectionSetups(tb, ex) {
 		if !slices.ContainsFunc(filters, func(f string) bool { return f == s.MessageFilter }) {
 			continue
 		}
@@ -152,8 +161,7 @@ func useBubbleWebsocket(t *testing.T, ex *Exchange, filter string, mock mockws.W
 	t.Cleanup(func() { time.Sleep(2 * time.Hour) })
 	server, dialer := mockws.NewTestServer(t, mockws.CurryWsMockUpgrader(t, mock))
 	useTestWebsocket(t, ex, "")
-	setups, err := ex.connectionSetups(ex.Config)
-	require.NoError(t, err, "connectionSetups must not error")
+	setups := unthrottledConnectionSetups(t, ex)
 	i := slices.IndexFunc(setups, func(s *websocket.ConnectionSetup) bool { return s.MessageFilter == filter })
 	require.NotEqual(t, -1, i, "connectionSetups must return the connection's setup")
 	setups[i].URL = "ws" + strings.TrimPrefix(server.URL, "http")
@@ -330,7 +338,7 @@ func TestConnectionSetups(t *testing.T) {
 		t.Run(fmt.Sprintf("configured URLs with spot disabled %t", configured), func(t *testing.T) {
 			t.Parallel()
 			ex := new(Exchange)
-			require.NoError(t, setupTestExchange(ex), "setupTestExchange must not error")
+			require.NoError(t, testexch.Setup(ex), "testexch.Setup must not error")
 			urls := make(map[string]string, len(exp))
 			for _, e := range exp {
 				urls[e.filter] = e.defaultURL
@@ -356,9 +364,50 @@ func TestConnectionSetups(t *testing.T) {
 					assert.NotNilf(t, setups[i].Subscriber, "connection %d should have a subscriber", i)
 					assert.NotNilf(t, setups[i].Unsubscriber, "connection %d should have an unsubscriber", i)
 					assert.NotNilf(t, setups[i].Handler, "connection %d should have a handler", i)
-					assert.NotNilf(t, setups[i].RateLimit, "connection %d should be rate limited", i)
+					assert.EqualValuesf(t, 20, setups[i].RateLimit.Limit(), "connection %d should send at most 20 messages a second", i)
 				})
 			}
+		})
+	}
+
+	for _, tc := range []struct {
+		filter string
+		subs   subscription.List
+		exp    []string
+	}{
+		{filter: wsPrivateConnection, subs: subscription.List{{Channel: subscription.MyOrdersChannel, QualifiedChannel: wsChannelExecutions, Authenticated: true}}},
+		{
+			filter: wsFuturesConnection,
+			subs:   subscription.List{futuresSubscription(subscription.MyWalletChannel, wsFuturesFeedBalances), futuresSubscription(subscription.TickerChannel, wsFuturesFeedTicker, futuresTestPair)},
+			exp:    []string{`{"event":"subscribe","feed":"ticker","product_ids":["PF_XBTUSD"]}`},
+		},
+	} {
+		t.Run("the "+tc.filter+" connection's first account feed once the credentials are removed", func(t *testing.T) {
+			t.Parallel()
+			ex := newHTTPTestExchange(t, serveWebsocketToken(t))
+			seedTestAssetNames(ex)
+			var server interface {
+				handle(tb testing.TB, msg []byte, w *gws.Conn) error
+				takeRequests() []string
+			} = new(mockSubscriptionServer)
+			account := &ex.wsPrivateAccount
+			if tc.filter == wsFuturesConnection {
+				server, account = new(mockFuturesServer), &ex.wsFuturesAccount
+			}
+			conn := connectTestWebsocket(t, ex, tc.filter, server.handle)
+			setups, err := ex.connectionSetups(ex.Config)
+			require.NoError(t, err, "connectionSetups must not error")
+			i := slices.IndexFunc(setups, func(s *websocket.ConnectionSetup) bool { return s.MessageFilter == tc.filter })
+			require.NotEqual(t, -1, i, "connectionSetups must return the connection")
+			useTestWebsocketToken(ex)
+			account.Store(ex.GetDefaultCredentials())
+			invalid := new(invalidAPIKey)
+			ex.wsInvalidKey.Store(invalid)
+			ex.SetCredentials(nil)
+			assert.ErrorIs(t, setups[i].Subscriber(t.Context(), conn, tc.subs), exchange.ErrCredentialsAreEmpty, "Subscriber should not subscribe to an account feed for the account the last ones were for")
+			assertRequests(t, tc.exp, server.takeRequests())
+			assert.Nil(t, account.Load(), "Subscriber should leave the connection without an account")
+			assert.Same(t, invalid, ex.wsInvalidKey.Load(), "Subscriber should remember a key Kraken called invalid until an account is chosen")
 		})
 	}
 }
@@ -414,6 +463,199 @@ func (s *optionalTestServer) drop() {
 		_ = c.Close()
 	}
 	s.conns = nil
+}
+
+// serveAccountTokens answers REST requests with a websocket token named after the test key that signed them
+func serveAccountTokens(t *testing.T) http.HandlerFunc {
+	t.Helper()
+	return func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/0/private/GetWebSocketsToken", r.URL.Path, "only a websocket token should be requested")
+		token, ok := map[string]string{"test-key": "test-key", "a-later-key": "a-later-key"}[r.Header.Get("API-Key")]
+		assert.True(t, ok, "the token should be requested with a configured account's key")
+		_, err := w.Write([]byte(`{"error":[],"result":{"token":"` + token + `","expires":900}}`))
+		assert.NoError(t, err, "Write should not error")
+	}
+}
+
+func TestConfiguredAccountContext(t *testing.T) {
+	t.Parallel()
+	configured, client := &accounts.Credentials{Key: "test-key", Secret: testSecret}, &accounts.Credentials{Key: "a-clients-key", Secret: testSecret}
+	for _, tc := range []struct {
+		name       string
+		configured *accounts.Credentials
+		client     *accounts.Credentials
+		subAccount bool
+		exp        string
+	}{
+		{name: "no client's credentials", configured: configured, exp: "test-key"},
+		{name: "a client's credentials", configured: configured, client: client, exp: "test-key"},
+		{name: "a client's sub-account", configured: configured, subAccount: true, exp: "test-key"},
+		{name: "a client's credentials without a configured account", client: client, exp: "a-clients-key"},
+		{name: "a client's credentials and the config's placeholders", configured: &accounts.Credentials{Key: config.DefaultAPIKey, Secret: config.DefaultAPISecret}, client: client, exp: "a-clients-key"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newTestExchange(t)
+			useTestCredentials(ex)
+			ex.SetCredentials(tc.configured)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if tc.client != nil {
+				ctx = accounts.DeployCredentialsToContext(ctx, tc.client)
+			}
+			if tc.subAccount {
+				ctx = accounts.DeploySubAccountOverrideToContext(ctx, "a-clients-sub-account")
+			}
+			got := ex.configuredAccountContext(ctx)
+			creds, err := ex.GetCredentials(got)
+			require.NoError(t, err, "GetCredentials must not error")
+			assert.Equal(t, tc.exp, creds.Key, "configuredAccountContext should give the expected account's credentials")
+			assert.Empty(t, creds.SubAccount, "configuredAccountContext should leave out a client's sub-account")
+			cancel()
+			assert.ErrorIs(t, got.Err(), context.Canceled, "configuredAccountContext should return a context that ends with the one given")
+		})
+	}
+}
+
+func TestSameAPIKey(t *testing.T) {
+	t.Parallel()
+	creds := &accounts.Credentials{Key: "a-key", Secret: "a-secret"}
+	for _, tc := range []struct {
+		name string
+		a, b *accounts.Credentials
+		exp  bool
+	}{
+		{"one key", creds, &accounts.Credentials{Key: "a-key", Secret: "a-secret"}, true},
+		{"one key under two sub-accounts' names", creds, &accounts.Credentials{Key: "a-key", Secret: "a-secret", SubAccount: "a-name"}, true},
+		{"another key", creds, &accounts.Credentials{Key: "another-key", Secret: "a-secret"}, false},
+		{"another secret", creds, &accounts.Credentials{Key: "a-key", Secret: "another-secret"}, false},
+		{"first credentials unset", nil, creds, false},
+		{"second credentials unset", creds, nil, false},
+		{"both credentials unset", nil, nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.exp, sameAPIKey(tc.a, tc.b), "sameAPIKey should report whether the credentials hold one key and secret")
+		})
+	}
+}
+
+func TestIsAccountFeed(t *testing.T) {
+	t.Parallel()
+	for feed, exp := range map[string]bool{
+		wsChannelExecutions: true, wsChannelBalances: true, wsChannelBook: false, wsChannelLevel3: false,
+		wsFuturesFeedOpenOrders: true, wsFuturesFeedFills: true, wsFuturesFeedOpenPositions: true, wsFuturesFeedNotifications: true, wsFuturesFeedTicker: false,
+	} {
+		t.Run(feed, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, exp, isAccountFeed(&subscription.Subscription{QualifiedChannel: feed}), "isAccountFeed should tell an account's feeds from the others")
+		})
+	}
+}
+
+// TestConnectionAccounts connects, subscribes and unsubscribes under the contexts of clients with credentials of their
+// own, while the configured account changes. Each connection's account feeds must be subscribed to for the account
+// configured when the first of them was, and order books with the token of the one configured now
+func TestConnectionAccounts(t *testing.T) {
+	t.Parallel()
+	ex := newHTTPTestExchange(t, serveAccountTokens(t))
+	seedTestAssetNames(ex)
+	private, level3, futures := new(mockSubscriptionServer), new(mockSubscriptionServer), new(mockFuturesServer)
+	for u, handle := range map[exchange.URL]mockws.WsMockFunc{
+		exchange.WebsocketSpotSupplementary: private.handle,
+		exchange.WebsocketPrivate:           level3.handle,
+		exchange.WebsocketFutures:           futures.handle,
+	} {
+		require.NoErrorf(t, ex.API.Endpoints.SetRunningURL(u.String(), newMockWebsocketURL(t, handle)), "SetRunningURL must not error for %s", u)
+	}
+	client, unusable := &accounts.Credentials{Key: "a-clients-key", Secret: testSecret}, &accounts.Credentials{Key: "a-clients-key", Secret: "not base64"}
+	executions := &subscription.Subscription{Enabled: true, Channel: subscription.MyOrdersChannel, Authenticated: true}
+	books := &subscription.Subscription{Enabled: true, Asset: asset.Spot, Channel: subscription.AllOrdersChannel, Levels: 10}
+	tickers := &subscription.Subscription{Enabled: true, Asset: asset.Futures, Channel: subscription.TickerChannel}
+	balances := &subscription.Subscription{Enabled: true, Asset: asset.Futures, Channel: subscription.MyWalletChannel, Authenticated: true}
+	fills := &subscription.Subscription{Enabled: true, Asset: asset.Futures, Channel: subscription.MyTradesChannel, Authenticated: true}
+	useTestWebsocket(t, ex, "", wsPrivateConnection, wsLevel3Connection, wsFuturesConnection)
+	for i, step := range []struct {
+		name, configured string
+		// dialled holds the client that connects the websocket again, and is unset when one flushes its channels
+		dialled          *accounts.Credentials
+		subs             subscription.List
+		refused          bool
+		exp              []string
+		private, futures string
+	}{
+		{name: "market feeds alone", configured: "test-key", dialled: client, subs: subscription.List{tickers}, exp: []string{"subscribe ticker "}},
+		{name: "an account feed", configured: "test-key", subs: subscription.List{balances}, exp: []string{"unsubscribe ticker ", "subscribe balances test-key"}, futures: "test-key"},
+		{
+			name: "more feeds once another account is configured", configured: "a-later-key", subs: subscription.List{executions, books, balances, fills},
+			exp: []string{"subscribe executions a-later-key", "subscribe level3 a-later-key", "subscribe fills test-key"}, private: "a-later-key", futures: "test-key",
+		},
+		{name: "a feed fewer then", configured: "a-later-key", subs: subscription.List{executions, books, balances}, exp: []string{"unsubscribe fills test-key"}, private: "a-later-key", futures: "test-key"},
+		{
+			name: "a new connection for a client whose credentials cannot be used", configured: "a-later-key", dialled: unusable, subs: subscription.List{executions, books, balances},
+			exp: []string{"subscribe executions a-later-key", "subscribe level3 a-later-key", "subscribe balances a-later-key"}, private: "a-later-key", futures: "a-later-key",
+		},
+		{name: "no books once another account is configured", configured: "test-key", subs: subscription.List{executions, balances}, exp: []string{"unsubscribe level3 test-key"}, private: "a-later-key", futures: "a-later-key"},
+		{
+			name: "account feeds Kraken refuses", configured: "test-key", dialled: client, subs: subscription.List{executions, balances, tickers}, refused: true,
+			exp: []string{"subscribe executions test-key", "subscribe balances test-key", "subscribe ticker "}, private: "test-key", futures: "test-key",
+		},
+		{
+			name: "the refused feeds once another account is configured", configured: "a-later-key", subs: subscription.List{executions, balances, tickers},
+			exp: []string{"subscribe executions a-later-key", "subscribe balances a-later-key"}, private: "a-later-key", futures: "a-later-key",
+		},
+	} {
+		ex.SetCredentials(&accounts.Credentials{Key: step.configured, Secret: testSecret})
+		ex.wsInvalidKey.Store(new(invalidAPIKey))
+		ex.Features.Subscriptions = step.subs
+		private.rejected, futures.alerts = nil, nil
+		if step.refused {
+			private.rejected, futures.alerts = map[string]string{"": "EAPI:Invalid key"}, map[string]string{wsFuturesFeedBalances: "Invalid API key"}
+		}
+		connect := ex.Websocket.FlushChannels
+		if step.dialled != nil {
+			if i != 0 {
+				require.NoErrorf(t, ex.Websocket.Shutdown(), "Shutdown must not error before %s", step.name)
+			}
+			connect = ex.Websocket.Connect
+		}
+		err := connect(accounts.DeployCredentialsToContext(t.Context(), cmp.Or(step.dialled, client)))
+		if step.refused {
+			require.ErrorIsf(t, err, websocket.ErrSubscriptionFailure, "the refusals must be returned with %s", step.name)
+		} else {
+			require.NoErrorf(t, err, "subscribing must not error with %s", step.name)
+		}
+		var got []string
+		for _, r := range slices.Concat(private.takeRequests(), level3.takeRequests()) {
+			var req struct {
+				Method string `json:"method"`
+				Params struct {
+					Channel string `json:"channel"`
+					Token   string `json:"token"`
+				} `json:"params"`
+			}
+			require.NoErrorf(t, json.Unmarshal([]byte(r), &req), "Unmarshal must not error for %s", r)
+			got = append(got, req.Method+" "+req.Params.Channel+" "+req.Params.Token)
+		}
+		for _, r := range futures.takeRequests() {
+			var req wsFuturesRequest
+			require.NoErrorf(t, json.Unmarshal([]byte(r), &req), "Unmarshal must not error for %s", r)
+			if req.Event != wsFuturesEventChallenge {
+				got = append(got, req.Event+" "+req.Feed+" "+req.APIKey)
+			}
+		}
+		assert.ElementsMatchf(t, step.exp, got, "each connection's account feeds should be for one account with %s", step.name)
+		held := func(account *accounts.Credentials) string {
+			if account == nil {
+				return ""
+			}
+			return account.Key
+		}
+		assert.Equalf(t, step.private, held(ex.wsPrivateAccount.Load()), "the private connection should have the account its feeds are for with %s", step.name)
+		assert.Equalf(t, step.futures, held(ex.wsFuturesAccount.Load()), "the futures connection should have the account its feeds are for with %s", step.name)
+		chosen := slices.ContainsFunc(step.exp, func(r string) bool { return strings.HasPrefix(r, "subscribe executions") })
+		assert.Equalf(t, chosen, ex.wsInvalidKey.Load() == nil, "a key Kraken called invalid should be tried again only once the private connection's account is chosen anew with %s", step.name)
+	}
 }
 
 // TestConnectOptionalConnections refuses the dials of one connection, as a Kraken host can during an outage, or drops
@@ -473,9 +715,7 @@ func TestConnectOptionalConnections(t *testing.T) {
 				UseMultiConnectionManagement: true,
 			}), "Websocket Setup must not error")
 			ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
-			setups, err := ex.connectionSetups(ex.Config)
-			require.NoError(t, err, "connectionSetups must not error")
-			for _, s := range setups {
+			for _, s := range unthrottledConnectionSetups(t, ex) {
 				require.NoErrorf(t, ex.Websocket.SetupNewConnection(s), "SetupNewConnection must not error for the %v connection", s.MessageFilter)
 			}
 			t.Cleanup(func() {
@@ -490,7 +730,7 @@ func TestConnectOptionalConnections(t *testing.T) {
 				return err == nil && conn.Subscriptions().Len() != 0
 			}
 
-			err = ex.Websocket.Connect(t.Context())
+			err := ex.Websocket.Connect(t.Context())
 			if tc.filter == wsPublicConnection {
 				assert.ErrorIs(t, err, gws.ErrBadHandshake, "Connect should return the public connection's refused dial")
 				assert.False(t, ex.Websocket.IsConnected(), "Connect should leave the websocket disconnected while the public connection is refused")
@@ -730,7 +970,11 @@ func TestGeneratePublicSubscriptions(t *testing.T) {
 			ex := newTestExchange(t)
 			useTestCredentials(ex)
 			ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
-			ex.Features.Subscriptions = subscription.List{{Enabled: true, Asset: asset.Spot, Channel: subscription.TickerChannel}, tc.sub}
+			tickers := &subscription.Subscription{Enabled: true, Asset: asset.Spot, Channel: subscription.TickerChannel}
+			if tc.sub.QualifiedChannel != "" { // ExpandTemplates refuses a list which mixes templates with qualified subscriptions
+				tickers.QualifiedChannel, tickers.Pairs = wsChannelTicker, currency.Pairs{wsTestPair}
+			}
+			ex.Features.Subscriptions = subscription.List{tickers, tc.sub}
 			subs, err := ex.generatePublicSubscriptions(t.Context())
 			require.NoError(t, err, "generatePublicSubscriptions must not error")
 			testsubs.EqualLists(t, subscription.List{{Enabled: true, Asset: asset.Spot, Channel: subscription.TickerChannel, QualifiedChannel: wsChannelTicker, Pairs: currency.Pairs{wsTestPair}}}, subs)
@@ -995,6 +1239,80 @@ func testSubscribeCall(t *testing.T, ex *Exchange, conn websocket.Connection, an
 	assert.True(t, callReturned(calls[0]), "the call should not be in progress once it returns")
 }
 
+// testRequestUnanswered checks the error send, which subscribes or unsubscribes a connection, returns for a request that
+// ends without Kraken's reply
+func testRequestUnanswered(t *testing.T, send func(*Exchange, context.Context, websocket.Connection, subscription.List) error) {
+	t.Helper()
+	for _, tc := range []struct {
+		name               string
+		conn               websocket.Connection
+		cancelled, expired bool
+		err                error
+	}{
+		{name: "a cancelled request", conn: new(immediateSubscriptionConnection), cancelled: true, err: context.Canceled},
+		{name: "a request whose deadline has passed", conn: new(immediateSubscriptionConnection), expired: true, err: context.DeadlineExceeded},
+		{name: "a request Kraken does not answer in time", conn: new(timedOutConnection), err: websocket.ErrSignatureTimeout},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if tc.cancelled {
+				cancel()
+			}
+			if tc.expired {
+				ctx, cancel = context.WithDeadline(ctx, time.Now().Add(-time.Second))
+				defer cancel()
+			}
+			s := &subscription.Subscription{Channel: subscription.TickerChannel, QualifiedChannel: wsChannelTicker, Asset: asset.Spot, Pairs: currency.Pairs{wsTestPair}}
+			assert.ErrorIsf(t, send(newTestExchange(t), ctx, tc.conn, subscription.List{s}), tc.err, "send should return the error of %s", tc.name)
+		})
+	}
+}
+
+// testTickersOverTwoRequests checks that send, which subscribes or unsubscribes a connection with method, asks for the
+// tickers a request cannot hold in another
+func testTickersOverTwoRequests(t *testing.T, method string, send func(*Exchange, context.Context, websocket.Connection, subscription.List) error) {
+	t.Helper()
+	t.Run("more tickers than a request holds", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			server := new(mockSubscriptionServer)
+			ex := newTestExchange(t)
+			seedTestAssetNames(ex)
+			conn := useBubbleWebsocket(t, ex, wsPublicConnection, server.handle)
+			pairs, err := ex.GetAvailablePairs(asset.Spot)
+			require.NoError(t, err, "GetAvailablePairs must not error")
+			require.Greater(t, len(pairs), wsSubscriptionRequestLimit, "the test exchange must hold more spot pairs than a request holds")
+			subs := make(subscription.List, wsSubscriptionRequestLimit+1)
+			symbols := make([]string, len(subs))
+			for i := range subs {
+				subs[i] = &subscription.Subscription{Channel: subscription.TickerChannel, QualifiedChannel: wsChannelTicker, Asset: asset.Spot, Pairs: currency.Pairs{pairs[i]}}
+				symbols[i] = ex.displaySymbol(pairs[i])
+			}
+			if method == wsMethodUnsubscribe {
+				require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, subs...), "AddSuccessfulSubscriptions must not error")
+			}
+			require.NoError(t, send(ex, t.Context(), conn, subs), "send must not error")
+			sent := server.takeRequests()
+			requested := make([][]string, len(sent))
+			for i, r := range sent {
+				var req struct {
+					Method string               `json:"method"`
+					Params wsSubscriptionParams `json:"params"`
+				}
+				require.NoError(t, json.Unmarshal([]byte(r), &req), "Unmarshal must not error")
+				assert.Equalf(t, method, req.Method, "send should %s", method)
+				requested[i] = req.Params.Symbols
+			}
+			assert.Equal(t, [][]string{symbols[:wsSubscriptionRequestLimit], symbols[wsSubscriptionRequestLimit:]}, requested, "send should request the tickers a request cannot hold in another")
+			for _, s := range subs {
+				assert.Equalf(t, method == wsMethodSubscribe, ex.Websocket.GetSubscription(s) != nil, "the %s ticker should be held only once subscribed", s.Pairs)
+			}
+		})
+	})
+}
+
 func TestSubscribeForConnection(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1031,7 +1349,7 @@ func TestSubscribeForConnection(t *testing.T) {
 		_, ok := ex.bookDepth(wsTestPair)
 		assert.True(t, ok, "the accepted subscription's order book depth should be recorded")
 		_, ok = ex.bookDepth(wsTestDOGEPair)
-		assert.False(t, ok, "the rejected subscription's order book depth should be forgotten")
+		assert.True(t, ok, "the rejected subscription's order book depth should be kept, as another call can hold the book")
 	})
 	t.Run("a reply for a symbol not requested", func(t *testing.T) {
 		t.Parallel()
@@ -1039,9 +1357,10 @@ func TestSubscribeForConnection(t *testing.T) {
 		s := &subscription.Subscription{Channel: subscription.OrderbookChannel, QualifiedChannel: wsChannelBook, Asset: asset.Spot, Levels: 10, Pairs: currency.Pairs{wsTestPair}}
 		err := ex.subscribeForConnection(t.Context(), conn, subscription.List{s})
 		assert.ErrorIs(t, err, errUnexpectedSubscriptionReply, "a reply for a symbol not requested should error")
+		assert.ErrorContains(t, err, "MOON/USD", "the error should carry the reply")
 		assert.Nil(t, ex.Websocket.GetSubscription(s), "the subscription should not be stored")
 		_, ok := ex.bookDepth(wsTestPair)
-		assert.False(t, ok, "the failed subscription's order book depth should be forgotten")
+		assert.True(t, ok, "the failed subscription's order book depth should be kept, as another call can hold the book")
 	})
 	t.Run("a subscription without a reply", func(t *testing.T) {
 		t.Parallel()
@@ -1062,34 +1381,7 @@ func TestSubscribeForConnection(t *testing.T) {
 		assert.ErrorIs(t, err, request.ErrAuthRequestFailed, "a token request failing should fail the subscription")
 		assert.Empty(t, server.takeRequests(), "no subscription should be sent without a token")
 	})
-	t.Run("a cancelled request", func(t *testing.T) {
-		t.Parallel()
-		ctx, cancel := context.WithCancel(t.Context())
-		cancel()
-		s := &subscription.Subscription{Channel: subscription.TickerChannel, QualifiedChannel: wsChannelTicker, Asset: asset.Spot, Pairs: currency.Pairs{wsTestPair}}
-		assert.ErrorIs(t, newTestExchange(t).subscribeForConnection(ctx, new(immediateSubscriptionConnection), subscription.List{s}), context.Canceled, "subscribeForConnection should return the request's cancellation")
-	})
-	for _, tc := range []struct {
-		name    string
-		conn    websocket.Connection
-		expired bool
-		err     error
-	}{
-		{"a request Kraken does not answer in time", new(timedOutConnection), false, websocket.ErrSignatureTimeout},
-		{"a request whose deadline has passed", new(immediateSubscriptionConnection), true, context.DeadlineExceeded},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			ctx := t.Context()
-			if tc.expired {
-				var cancel context.CancelFunc
-				ctx, cancel = context.WithDeadline(ctx, time.Now().Add(-time.Second))
-				defer cancel()
-			}
-			s := &subscription.Subscription{Channel: subscription.TickerChannel, QualifiedChannel: wsChannelTicker, Asset: asset.Spot, Pairs: currency.Pairs{wsTestPair}}
-			assert.ErrorIsf(t, newTestExchange(t).subscribeForConnection(ctx, tc.conn, subscription.List{s}), tc.err, "subscribeForConnection should return the error of %s", tc.name)
-		})
-	}
+	testRequestUnanswered(t, (*Exchange).subscribeForConnection)
 	t.Run("a level 3 order book", func(t *testing.T) {
 		t.Parallel()
 		server := new(mockSubscriptionServer)
@@ -1227,36 +1519,7 @@ func TestSubscribeForConnection(t *testing.T) {
 			assert.NotNilf(t, ex.Websocket.GetSubscription(s), "the subscription to %s candles should be stored", s.Interval)
 		}
 	})
-	t.Run("more tickers than a request holds", func(t *testing.T) {
-		t.Parallel()
-		server := new(mockSubscriptionServer)
-		ex, conn := newSubscriptionTestExchange(t, server)
-		pairs, err := ex.GetAvailablePairs(asset.Spot)
-		require.NoError(t, err, "GetAvailablePairs must not error")
-		require.Greater(t, len(pairs), wsSubscriptionRequestLimit, "the test exchange must hold more spot pairs than a request holds")
-		subs := make(subscription.List, wsSubscriptionRequestLimit+1)
-		symbols := make([]string, len(subs))
-		for i := range subs {
-			subs[i] = &subscription.Subscription{Channel: subscription.TickerChannel, QualifiedChannel: wsChannelTicker, Asset: asset.Spot, Pairs: currency.Pairs{pairs[i]}}
-			symbols[i] = ex.displaySymbol(pairs[i])
-		}
-		require.NoError(t, ex.subscribeForConnection(t.Context(), conn, subs), "subscribeForConnection must not error")
-		requests := server.takeRequests()
-		requested := make([][]string, 0, len(requests))
-		for _, r := range requests {
-			var req struct {
-				Method string               `json:"method"`
-				Params wsSubscriptionParams `json:"params"`
-			}
-			require.NoError(t, json.Unmarshal([]byte(r), &req), "Unmarshal must not error")
-			assert.Equal(t, wsMethodSubscribe, req.Method, "subscribeForConnection should send subscribe requests")
-			requested = append(requested, req.Params.Symbols)
-		}
-		assert.Equal(t, [][]string{symbols[:wsSubscriptionRequestLimit], symbols[wsSubscriptionRequestLimit:]}, requested, "subscribeForConnection should request the tickers a request cannot hold in another")
-		for _, s := range subs {
-			assert.NotNilf(t, ex.Websocket.GetSubscription(s), "the %s ticker subscription should be stored", s.Pairs)
-		}
-	})
+	testTickersOverTwoRequests(t, wsMethodSubscribe, (*Exchange).subscribeForConnection)
 
 	// Live tests connect to Kraken from here, so the subtests above, served locally, are registered first to run even
 	// when it cannot be reached
@@ -1320,19 +1583,25 @@ func TestSubscribeForConnection(t *testing.T) {
 	}
 }
 
+// connectTestWebsocket connects the exchange's connection of a message filter, without subscriptions, to a mock server
+func connectTestWebsocket(t *testing.T, ex *Exchange, filter string, mock mockws.WsMockFunc) websocket.Connection {
+	t.Helper()
+	ex.Features.Subscriptions = subscription.List{}
+	useTestWebsocket(t, ex, newMockWebsocketURL(t, mock), filter)
+	ex.Websocket.SetSubscriptionsNotRequired()
+	require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
+	conn, err := ex.Websocket.GetConnection(filter)
+	require.NoError(t, err, "GetConnection must not error")
+	return conn
+}
+
 // newSubscriptionTestExchange returns an exchange whose public connection, connected without subscriptions, is served
 // by server
 func newSubscriptionTestExchange(t *testing.T, server *mockSubscriptionServer) (*Exchange, websocket.Connection) {
 	t.Helper()
 	ex := newTestExchange(t)
 	seedTestAssetNames(ex)
-	ex.Features.Subscriptions = subscription.List{}
-	useTestWebsocket(t, ex, newMockWebsocketURL(t, server.handle), wsPublicConnection)
-	ex.Websocket.SetSubscriptionsNotRequired()
-	require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
-	conn, err := ex.Websocket.GetConnection(wsPublicConnection)
-	require.NoError(t, err, "GetConnection must not error")
-	return ex, conn
+	return ex, connectTestWebsocket(t, ex, wsPublicConnection, server.handle)
 }
 
 // newPrivateSubscriptionTestExchange returns an exchange whose private connection, connected without subscriptions, is
@@ -1341,13 +1610,7 @@ func newPrivateSubscriptionTestExchange(t *testing.T, server *mockSubscriptionSe
 	t.Helper()
 	ex := newHTTPTestExchange(t, serveWebsocketToken(t))
 	seedTestAssetNames(ex)
-	ex.Features.Subscriptions = subscription.List{}
-	useTestWebsocket(t, ex, newMockWebsocketURL(t, server.handle), wsPrivateConnection)
-	ex.Websocket.SetSubscriptionsNotRequired()
-	require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
-	conn, err := ex.Websocket.GetConnection(wsPrivateConnection)
-	require.NoError(t, err, "GetConnection must not error")
-	return ex, conn
+	return ex, connectTestWebsocket(t, ex, wsPrivateConnection, server.handle)
 }
 
 // newTokenlessPrivateSubscriptionTestExchange returns an exchange whose private connection, connected without
@@ -1359,13 +1622,7 @@ func newTokenlessPrivateSubscriptionTestExchange(t *testing.T, server *mockSubsc
 		assert.NoError(t, err, "Write should not error")
 	})
 	seedTestAssetNames(ex)
-	ex.Features.Subscriptions = subscription.List{}
-	useTestWebsocket(t, ex, newMockWebsocketURL(t, server.handle), wsPrivateConnection)
-	ex.Websocket.SetSubscriptionsNotRequired()
-	require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
-	conn, err := ex.Websocket.GetConnection(wsPrivateConnection)
-	require.NoError(t, err, "GetConnection must not error")
-	return ex, conn
+	return ex, connectTestWebsocket(t, ex, wsPrivateConnection, server.handle)
 }
 
 func TestStartSubscribing(t *testing.T) {
@@ -1381,20 +1638,17 @@ func TestStartSubscribing(t *testing.T) {
 	})
 	first := ex.lastBookCall(wsTestPair, asset.Spot)
 	require.NotNil(t, first, "startSubscribing must record the call")
-	bookKey := func(p currency.Pair, a asset.Item) key.PairAsset {
-		return key.PairAsset{Base: p.Base.Item, Quote: p.Quote.Item, Asset: a}
-	}
 	exp := map[key.PairAsset]chan struct{}{
-		bookKey(wsTestPair, asset.Spot):         first,
-		bookKey(wsTestDOGEPair, asset.Spot):     first,
-		bookKey(level3Pair, asset.Spot):         first,
-		bookKey(futuresTestPair, asset.Futures): first,
+		key.NewPairAsset(asset.Spot, wsTestPair):         first,
+		key.NewPairAsset(asset.Spot, wsTestDOGEPair):     first,
+		key.NewPairAsset(asset.Spot, level3Pair):         first,
+		key.NewPairAsset(asset.Futures, futuresTestPair): first,
 	}
 	assert.Equal(t, exp, ex.bookCalls, "startSubscribing should record the call for each of its order books and for nothing else")
 
 	finishSecond := ex.startSubscribing(subscription.List{level3})
 	second := ex.lastBookCall(level3Pair, asset.Spot)
-	exp[bookKey(level3Pair, asset.Spot)] = second
+	exp[key.NewPairAsset(asset.Spot, level3Pair)] = second
 	assert.NotEqual(t, first, second, "each call should be told apart")
 	assert.False(t, callReturned(first), "a call should be in progress until its function is called")
 	finish()
@@ -1545,34 +1799,7 @@ func TestUnsubscribeForConnection(t *testing.T) {
 		assert.Empty(t, server.takeRequests(), "no unsubscription should be sent without a token")
 		assert.NotNil(t, ex.Websocket.GetSubscription(s), "a subscription whose unsubscription was not sent should be kept")
 	})
-	t.Run("a cancelled request", func(t *testing.T) {
-		t.Parallel()
-		ctx, cancel := context.WithCancel(t.Context())
-		cancel()
-		s := &subscription.Subscription{Channel: subscription.TickerChannel, QualifiedChannel: wsChannelTicker, Asset: asset.Spot, Pairs: currency.Pairs{wsTestPair}}
-		assert.ErrorIs(t, newTestExchange(t).unsubscribeForConnection(ctx, new(immediateSubscriptionConnection), subscription.List{s}), context.Canceled, "unsubscribeForConnection should return the request's cancellation")
-	})
-	for _, tc := range []struct {
-		name    string
-		conn    websocket.Connection
-		expired bool
-		err     error
-	}{
-		{"a request Kraken does not answer in time", new(timedOutConnection), false, websocket.ErrSignatureTimeout},
-		{"a request whose deadline has passed", new(immediateSubscriptionConnection), true, context.DeadlineExceeded},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			ctx := t.Context()
-			if tc.expired {
-				var cancel context.CancelFunc
-				ctx, cancel = context.WithDeadline(ctx, time.Now().Add(-time.Second))
-				defer cancel()
-			}
-			s := &subscription.Subscription{Channel: subscription.TickerChannel, QualifiedChannel: wsChannelTicker, Asset: asset.Spot, Pairs: currency.Pairs{wsTestPair}}
-			assert.ErrorIsf(t, newTestExchange(t).unsubscribeForConnection(ctx, tc.conn, subscription.List{s}), tc.err, "unsubscribeForConnection should return the error of %s", tc.name)
-		})
-	}
+	testRequestUnanswered(t, (*Exchange).unsubscribeForConnection)
 	t.Run("five minute candles", func(t *testing.T) {
 		t.Parallel()
 		server := new(mockSubscriptionServer)
@@ -1612,35 +1839,7 @@ func TestUnsubscribeForConnection(t *testing.T) {
 		assertRequests(t, []string{`{"method":"unsubscribe","params":{"channel":"instrument"}}`}, server.takeRequests())
 		assert.Nil(t, ex.Websocket.GetSubscription(s), "a subscription Kraken unsubscribed should be removed")
 	})
-	t.Run("more tickers than a request holds", func(t *testing.T) {
-		t.Parallel()
-		server := new(mockSubscriptionServer)
-		ex, conn := newSubscriptionTestExchange(t, server)
-		pairs, err := ex.GetAvailablePairs(asset.Spot)
-		require.NoError(t, err, "GetAvailablePairs must not error")
-		require.Greater(t, len(pairs), wsSubscriptionRequestLimit, "the test exchange must hold more spot pairs than a request holds")
-		subs := make(subscription.List, wsSubscriptionRequestLimit+1)
-		symbols := make([]string, len(subs))
-		for i := range subs {
-			subs[i] = &subscription.Subscription{Channel: subscription.TickerChannel, QualifiedChannel: wsChannelTicker, Asset: asset.Spot, Pairs: currency.Pairs{pairs[i]}}
-			symbols[i] = ex.displaySymbol(pairs[i])
-		}
-		require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, subs...), "AddSuccessfulSubscriptions must not error")
-		require.NoError(t, ex.unsubscribeForConnection(t.Context(), conn, subs), "unsubscribeForConnection must not error")
-		requests := server.takeRequests()
-		requested := make([][]string, 0, len(requests))
-		for _, r := range requests {
-			var req struct {
-				Method string               `json:"method"`
-				Params wsSubscriptionParams `json:"params"`
-			}
-			require.NoError(t, json.Unmarshal([]byte(r), &req), "Unmarshal must not error")
-			assert.Equal(t, wsMethodUnsubscribe, req.Method, "unsubscribeForConnection should send unsubscribe requests")
-			requested = append(requested, req.Params.Symbols)
-		}
-		assert.Equal(t, [][]string{symbols[:wsSubscriptionRequestLimit], symbols[wsSubscriptionRequestLimit:]}, requested, "unsubscribeForConnection should request the tickers a request cannot hold in another")
-		assert.Empty(t, ex.Websocket.GetSubscriptions(), "unsubscribeForConnection should remove every subscription Kraken unsubscribed")
-	})
+	testTickersOverTwoRequests(t, wsMethodUnsubscribe, (*Exchange).unsubscribeForConnection)
 	for _, s := range []*subscription.Subscription{
 		{Channel: subscription.MyWalletChannel, QualifiedChannel: wsChannelBalances, Authenticated: true},
 		{Channel: subscription.MyOrdersChannel, QualifiedChannel: wsChannelExecutions, Authenticated: true},
@@ -1718,13 +1917,28 @@ func TestUnsubscribeForConnection(t *testing.T) {
 	})
 }
 
+// endedOnceLockedContext reports a context cancelled whenever mu is held, so that it ends between two steps of a call that
+// takes the lock for the second
+type endedOnceLockedContext struct {
+	context.Context //nolint:containedctx // endedOnceLockedContext implements context.Context
+	mu              *sync.Mutex
+}
+
+// Err returns context.Canceled while mu is held, and the context's own error otherwise
+func (c *endedOnceLockedContext) Err() error {
+	if !c.mu.TryLock() {
+		return context.Canceled
+	}
+	c.mu.Unlock()
+	return c.Context.Err()
+}
+
 func TestWebsocketToken(t *testing.T) {
 	t.Parallel()
-	var requests int
+	var requests atomic.Uint64
 	tokens := []string{"first-token", "", "second-token"}
 	ex := newHTTPTestExchange(t, func(w http.ResponseWriter, _ *http.Request) {
-		token := tokens[requests]
-		requests++
+		token := tokens[requests.Add(1)-1]
 		_, err := w.Write([]byte(`{"error":[],"result":{"token":"` + token + `","expires":900}}`))
 		assert.NoError(t, err, "Write should not error")
 	})
@@ -1734,7 +1948,7 @@ func TestWebsocketToken(t *testing.T) {
 	token, err = ex.websocketToken(t.Context(), false)
 	require.NoError(t, err, "websocketToken must not error")
 	assert.Equal(t, "first-token", token, "websocketToken should reuse the token held")
-	assert.Equal(t, 1, requests, "websocketToken should not fetch a token while one is held")
+	assert.Equal(t, uint64(1), requests.Load(), "websocketToken should not fetch a token while one is held")
 	_, err = ex.websocketToken(t.Context(), true)
 	assert.ErrorIs(t, err, errWebsocketTokenEmpty, "websocketToken should reject an empty token")
 	token, err = ex.websocketToken(t.Context(), false)
@@ -1743,7 +1957,7 @@ func TestWebsocketToken(t *testing.T) {
 	token, err = ex.websocketToken(t.Context(), true)
 	require.NoError(t, err, "websocketToken must not error")
 	assert.Equal(t, "second-token", token, "websocketToken should fetch a new token when refreshing")
-	assert.Equal(t, 3, requests, "websocketToken should fetch a token on each refresh")
+	assert.Equal(t, uint64(3), requests.Load(), "websocketToken should fetch a token on each refresh")
 
 	t.Run("an empty first token", func(t *testing.T) {
 		t.Parallel()
@@ -1761,17 +1975,79 @@ func TestWebsocketToken(t *testing.T) {
 		assert.Equal(t, "a-token", token, "websocketToken should fetch a token again after an empty one")
 	})
 
+	t.Run("credentials unset", func(t *testing.T) {
+		t.Parallel()
+		ex := newHTTPTestExchange(t, serveWebsocketToken(t))
+		useTestWebsocketToken(ex)
+		ex.SetCredentials(nil)
+		_, err := ex.websocketToken(t.Context(), false)
+		assert.ErrorIs(t, err, exchange.ErrCredentialsAreEmpty, "websocketToken should not give an account's token to a request without credentials")
+	})
+	for name, refresh := range map[string]bool{"request": false, "subscription": true} {
+		t.Run("credentials looked up once for a "+name, func(t *testing.T) {
+			t.Parallel()
+			ex := newHTTPTestExchange(t, serveAccountTokens(t))
+			ctx := accounts.DeployCredentialsToContext(t.Context(), &accounts.Credentials{Key: "a-later-key", Secret: testSecret})
+			token, err := ex.websocketToken(&credentialsOnceContext{Context: ctx}, refresh)
+			require.NoError(t, err, "websocketToken must not error")
+			assert.Equal(t, "a-later-key", token, "websocketToken should fetch the token with the credentials it looked up first")
+			assert.Equal(t, "a-later-key", ex.wsToken.credentials.Key, "websocketToken should hold the token for those credentials")
+		})
+	}
+	t.Run("requests for two accounts", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			var requests atomic.Uint64
+			refused := false
+			names := map[string]string{"test-key": "first", "another-key": "second"}
+			ex := newHTTPTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+				body := `{"error":[],"result":{"token":"` + names[r.Header.Get("API-Key")] + `-` + strconv.FormatUint(requests.Add(1), 10) + `","expires":900}}`
+				if refused {
+					body = `{"error":["EAPI:Invalid key"]}`
+				}
+				_, err := w.Write([]byte(body))
+				assert.NoError(t, err, "Write should not error")
+			})
+			first := ex.GetDefaultCredentials()
+			named := &accounts.Credentials{Key: "test-key", Secret: testSecret, SubAccount: "a-name"}
+			second := &accounts.Credentials{Key: "another-key", Secret: testSecret}
+			for _, step := range []struct {
+				name    string
+				creds   *accounts.Credentials
+				after   time.Duration
+				refresh bool
+				refused bool
+				exp     string
+				err     error
+			}{
+				{name: "a subscription", creds: first, refresh: true, exp: "first-1"},
+				{name: "a request for the subscription's account", creds: first, exp: "first-1"},
+				{name: "a request for the subscription's account under a sub-account's name", creds: named, exp: "first-1"},
+				{name: "a request for another account refused a token", creds: second, refused: true, err: request.ErrAuthRequestFailed},
+				{name: "a request for the subscription's account 10 seconds after that", creds: first, after: wsTokenReplaceWait, exp: "first-1"},
+				{name: "a request for another account", creds: second, exp: "second-3"},
+				{name: "another request for it", creds: second, exp: "second-3"},
+				{name: "one for it past its token's expiry, refused a replacement", creds: second, after: 15 * time.Minute, refused: true, exp: "second-3"},
+				{name: "a request for the subscription's account again", creds: first, exp: "first-5"},
+			} {
+				time.Sleep(step.after)
+				refused = step.refused
+				token, err := ex.websocketToken(accounts.DeployCredentialsToContext(t.Context(), step.creds), step.refresh)
+				require.ErrorIsf(t, err, step.err, "websocketToken must return the expected error for %s", step.name)
+				assert.Equalf(t, step.exp, token, "websocketToken should return the token of the account asking for %s", step.name)
+			}
+		})
+	})
+
 	reply := func(n uint64) string {
 		return `{"error":[],"result":{"token":"token-` + strconv.FormatUint(n, 10) + `","expires":900}}`
 	}
-	creds := &accounts.Credentials{Key: "another-key", Secret: testSecret}
-	// replacing returns an exchange that holds a token due for replacement, answering each later request for one with
-	// what replies returns for its number
+	// replacing returns an exchange that holds a token due for replacement, a minute from its expiry, answering each later
+	// request for one with what replies returns for its number
 	replacing := func(t *testing.T, requests *atomic.Uint64, replies func(ex *Exchange, n uint64) string) *Exchange {
 		t.Helper()
 		var ex *Exchange
-		ex = newHTTPTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
-			assert.Equal(t, "another-key", r.Header.Get("API-Key"), "websocketToken should replace a token with the credentials it was fetched with")
+		ex = newHTTPTestExchange(t, func(w http.ResponseWriter, _ *http.Request) {
 			body := `{"error":[],"result":{"token":"token-1","expires":60}}`
 			if n := requests.Add(1); n > 1 {
 				body = replies(ex, n)
@@ -1779,140 +2055,183 @@ func TestWebsocketToken(t *testing.T) {
 			_, err := w.Write([]byte(body))
 			assert.NoError(t, err, "Write should not error")
 		})
-		token, err := ex.websocketToken(accounts.DeployCredentialsToContext(t.Context(), creds), false)
+		token, err := ex.websocketToken(t.Context(), false)
 		require.NoError(t, err, "websocketToken must not error")
 		require.Equal(t, "token-1", token, "websocketToken must fetch a token when none is held")
 		return ex
 	}
 	for _, tc := range []struct {
 		name, reply, exp string
-		timeout          time.Duration
+		expired          bool
 	}{
-		{"a token nearing its expiry", reply(2), "token-2", time.Hour},
-		{"a replacement refused", `{"error":["EAPI:Invalid key"]}`, "token-1", time.Hour},
-		{"a replacement refused to requests with little time", `{"error":["EAPI:Invalid key"]}`, "token-1", time.Second},
-		{"an empty replacement", `{"error":[],"result":{"token":"","expires":900}}`, "token-1", time.Hour},
+		{name: "a token nearing its expiry", reply: reply(2), exp: "token-2"},
+		{name: "a token nearing its expiry, its replacement refused", reply: `{"error":["EAPI:Invalid key"]}`, exp: "token-1"},
+		{name: "a token nearing its expiry, its replacement empty", reply: `{"error":[],"result":{"token":"","expires":900}}`, exp: "token-1"},
+		{name: "an expired token", reply: reply(2), exp: "token-2", expired: true},
+		{name: "an expired token, its replacement refused", reply: `{"error":["EAPI:Invalid key"]}`, exp: "token-1", expired: true},
+		{name: "an expired token, its replacement empty", reply: `{"error":[],"result":{"token":"","expires":900}}`, exp: "token-1", expired: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				var requests atomic.Uint64
-				ex := replacing(t, &requests, func(*Exchange, uint64) string { return tc.reply })
-				ctx, cancel := context.WithTimeout(t.Context(), tc.timeout)
-				defer cancel()
+				ex := replacing(t, &requests, func(*Exchange, uint64) string {
+					time.Sleep(time.Second)
+					return tc.reply
+				})
+				exp := "token-1"
+				if tc.expired {
+					time.Sleep(time.Minute)
+					exp = tc.exp
+				}
+				called := time.Now()
 				var callers sync.WaitGroup
-				for range 3 {
+				for i := range 3 {
 					callers.Go(func() {
-						token, err := ex.websocketToken(ctx, false)
+						// A signed request holds the next one up for as long as this lock
+						returns := time.Duration(i) * request.DefaultMutexLockTimeout
+						time.Sleep(returns)
+						if tc.expired {
+							returns = time.Second
+						}
+						token, err := ex.websocketToken(t.Context(), false)
 						assert.NoError(t, err, "websocketToken should not error")
-						assert.Equal(t, tc.exp, token, "websocketToken should return the expected token")
+						assert.Equal(t, exp, token, "websocketToken should return the expected token")
+						assert.Equal(t, returns, time.Since(called), "websocketToken should wait for a replacement only once the token held has expired")
 					})
 				}
 				callers.Wait()
-				assert.EqualValues(t, 2, requests.Load(), "websocketToken should try one replacement for all the requests")
-				time.Sleep(wsTokenReplaceWait - time.Nanosecond)
-				_, err := ex.websocketToken(t.Context(), false)
-				require.NoError(t, err, "websocketToken must not error")
-				assert.EqualValues(t, 2, requests.Load(), "websocketToken should not try another replacement within 10 seconds, however little time the requests had")
-				time.Sleep(time.Minute)
-				token, err := ex.websocketToken(t.Context(), false)
-				require.NoError(t, err, "websocketToken must not error")
-				assert.Equal(t, tc.exp, token, "websocketToken should return the expected token once the first has expired")
+				time.Sleep(time.Until(called.Add(time.Second)))
+				synctest.Wait()
+				for _, after := range []time.Duration{0, wsTokenReplaceWait - time.Nanosecond} {
+					time.Sleep(after)
+					token, err := ex.websocketToken(t.Context(), false)
+					require.NoError(t, err, "websocketToken must not error")
+					assert.Equalf(t, tc.exp, token, "websocketToken should return the expected token %s after the reply", after)
+				}
+				synctest.Wait()
+				assert.EqualValues(t, 2, requests.Load(), "websocketToken should try one replacement for all the requests, and no other within 10 seconds")
 			})
 		})
 	}
 	t.Run("a request during a subscription's", func(t *testing.T) {
 		t.Parallel()
-		synctest.Test(t, func(t *testing.T) {
-			ex := replacing(t, new(atomic.Uint64), func(ex *Exchange, n uint64) string {
-				if n == 2 && assert.True(t, ex.wsTokenMu.TryLock(), "websocketToken should not hold up other requests while it fetches a subscription's token") {
-					ex.wsTokenMu.Unlock()
-					// This request holds back the next for 50 milliseconds, and a wait for that lock would stop the bubble's clock
-					time.Sleep(time.Second)
-					token, err := ex.websocketToken(t.Context(), false)
-					assert.NoError(t, err, "websocketToken should not error")
-					assert.Equal(t, "token-3", token, "websocketToken should replace the token for a request made meanwhile")
-				}
-				return reply(n)
-			})
-			token, err := ex.websocketToken(accounts.DeployCredentialsToContext(t.Context(), creds), true)
-			require.NoError(t, err, "websocketToken must not error for a subscription")
-			assert.Equal(t, "token-2", token, "websocketToken should return the token fetched for the subscription")
-			token, err = ex.websocketToken(t.Context(), false)
-			require.NoError(t, err, "websocketToken must not error")
-			assert.Equal(t, "token-2", token, "websocketToken should then return the subscription's token")
+		ex := replacing(t, new(atomic.Uint64), func(ex *Exchange, n uint64) string {
+			if n == 2 && assert.True(t, ex.wsTokenMu.TryLock(), "websocketToken should not hold up other requests while it fetches a subscription's token") {
+				ex.wsTokenMu.Unlock()
+				token, err := ex.websocketToken(t.Context(), false)
+				assert.NoError(t, err, "websocketToken should not error")
+				assert.Equal(t, "token-1", token, "websocketToken should return the token held for a request made meanwhile")
+			}
+			return reply(n)
 		})
+		token, err := ex.websocketToken(t.Context(), true)
+		require.NoError(t, err, "websocketToken must not error for a subscription")
+		assert.Equal(t, "token-2", token, "websocketToken should return the token fetched for the subscription")
+		token, err = ex.websocketToken(t.Context(), false)
+		require.NoError(t, err, "websocketToken must not error")
+		assert.Equal(t, "token-2", token, "websocketToken should return the subscription's token for a later request")
 	})
-	for _, tc := range []struct {
-		name string
-		end  func(context.Context) (context.Context, context.CancelFunc)
-		err  error
+	for name, tc := range map[string]struct {
+		after   time.Duration
+		refused bool
+		exp     string
 	}{
-		{"a request whose deadline passes during its replacement", func(ctx context.Context) (context.Context, context.CancelFunc) {
-			return context.WithTimeout(ctx, time.Second)
-		}, context.DeadlineExceeded},
-		{"a request cancelled during its replacement", func(ctx context.Context) (context.Context, context.CancelFunc) {
-			ctx, cancel := context.WithCancel(ctx)
-			time.AfterFunc(time.Second, cancel)
-			return ctx, cancel
-		}, context.Canceled},
+		"late":    {after: 2 * wsTokenReplaceWait, exp: "token-3"},
+		"refused": {after: wsTokenReplaceWait / 2, refused: true, exp: "token-3"},
+		"given":   {after: wsTokenReplaceWait / 2, exp: "token-2"},
+	} {
+		t.Run("a subscription's token arriving as a request waits for an expired one's replacement, which is "+name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				ex := replacing(t, new(atomic.Uint64), func(_ *Exchange, n uint64) string {
+					if n > 2 {
+						time.Sleep(time.Second)
+						return reply(n)
+					}
+					time.Sleep(tc.after)
+					if tc.refused {
+						return `{"error":["EAPI:Invalid key"]}`
+					}
+					return reply(n)
+				})
+				time.Sleep(time.Minute)
+				var wg sync.WaitGroup
+				wg.Go(func() {
+					time.Sleep(time.Second)
+					token, err := ex.websocketToken(t.Context(), true)
+					assert.NoError(t, err, "websocketToken should not error for a subscription")
+					assert.Equal(t, "token-3", token, "websocketToken should return the token fetched for the subscription")
+				})
+				token, err := ex.websocketToken(t.Context(), false)
+				require.NoError(t, err, "websocketToken must not error")
+				assert.Equal(t, tc.exp, token, "websocketToken should return the replacement, or the subscription's token without one, rather than the expired one")
+				wg.Wait()
+			})
+		})
+	}
+	for _, tc := range []struct {
+		name               string
+		expired, cancelled bool
+		err                error
+		exp                string
+	}{
+		{name: "a request whose deadline passes before its account's first token arrives", err: context.DeadlineExceeded, exp: "token-1"},
+		{name: "a request cancelled before its account's first token arrives", cancelled: true, err: context.Canceled, exp: "token-1"},
+		{name: "a request cancelled before an expired token's replacement arrives", expired: true, cancelled: true, err: context.Canceled, exp: "token-2"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
-				ex := replacing(t, new(atomic.Uint64), func(_ *Exchange, n uint64) string {
-					if n == 2 {
-						time.Sleep(2 * time.Second)
-					}
-					return reply(n)
+				var requests atomic.Uint64
+				ex := newHTTPTestExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+					n := requests.Add(1)
+					time.Sleep(2 * time.Second)
+					_, err := w.Write([]byte(reply(n)))
+					assert.NoError(t, err, "Write should not error")
 				})
-				called := time.Now()
-				ctx, cancel := tc.end(t.Context())
+				if tc.expired {
+					_, err := ex.websocketToken(t.Context(), false)
+					require.NoError(t, err, "websocketToken must not error")
+					time.Sleep(time.Hour)
+				}
+				sent, called, left := requests.Load(), time.Now(), time.Second
+				if tc.cancelled {
+					left = time.Hour
+				}
+				ctx, cancel := context.WithTimeout(t.Context(), left)
 				defer cancel()
+				if tc.cancelled {
+					time.AfterFunc(time.Second, cancel)
+				}
 				_, err := ex.websocketToken(ctx, false)
 				require.ErrorIs(t, err, tc.err, "websocketToken must return the context's error, so that the request is not sent")
 				assert.Equal(t, time.Second, time.Since(called), "websocketToken should return as soon as the context ends")
-				time.Sleep(time.Second)
 				token, err := ex.websocketToken(t.Context(), false)
 				require.NoError(t, err, "websocketToken must not error")
-				assert.Equal(t, "token-3", token, "websocketToken should try again for the next request, as the caller's own context ended the last replacement")
+				assert.Equal(t, tc.exp, token, "websocketToken should give the next request the token already asked for")
+				assert.Equal(t, 2*time.Second, time.Since(called), "websocketToken should return the token as soon as it arrives")
+				assert.Equal(t, sent+1, requests.Load(), "websocketToken should ask for one token for both requests")
 			})
 		})
 	}
-	t.Run("a request with less time than the rate limiter's wait", func(t *testing.T) {
+	t.Run("a request with no time for the rate limiter's wait", func(t *testing.T) {
 		t.Parallel()
 		synctest.Test(t, func(t *testing.T) {
 			ex := replacing(t, new(atomic.Uint64), func(_ *Exchange, n uint64) string { return reply(n) })
 			require.NoError(t, ex.EnableRateLimiter(), "EnableRateLimiter must not error")
-			_, err := ex.GetWebsocketToken(accounts.DeployCredentialsToContext(t.Context(), creds))
+			_, err := ex.GetWebsocketToken(t.Context())
 			require.NoError(t, err, "GetWebsocketToken must not error")
-			ctx, cancel := context.WithTimeout(t.Context(), krakenRateInterval/2)
+			ctx, cancel := context.WithTimeout(request.WithDelayNotAllowed(t.Context()), krakenRateInterval/2)
 			defer cancel()
 			token, err := ex.websocketToken(ctx, false)
 			require.NoError(t, err, "websocketToken must not error")
-			assert.Equal(t, "token-1", token, "websocketToken should return the token held when there is no time to replace it")
+			assert.Equal(t, "token-1", token, "websocketToken should return the token held")
+			time.Sleep(krakenRateInterval)
+			synctest.Wait()
 			token, err = ex.websocketToken(t.Context(), false)
 			require.NoError(t, err, "websocketToken must not error")
-			assert.Equal(t, "token-3", token, "websocketToken should try again for the next request, as nothing was sent for the last")
-		})
-	})
-	t.Run("a second request cancelled during another's replacement", func(t *testing.T) {
-		t.Parallel()
-		synctest.Test(t, func(t *testing.T) {
-			waited := make(chan error, 1)
-			ex := replacing(t, new(atomic.Uint64), func(ex *Exchange, n uint64) string {
-				ctx, cancel := context.WithCancel(t.Context())
-				go func() {
-					_, err := ex.websocketToken(ctx, false)
-					waited <- err
-				}()
-				cancel()
-				return reply(n)
-			})
-			token, err := ex.websocketToken(t.Context(), false)
-			require.NoError(t, err, "websocketToken must not error")
-			assert.Equal(t, "token-2", token, "websocketToken should return the replacement")
-			assert.ErrorIs(t, <-waited, context.Canceled, "websocketToken should return the context's error, so that the request is not sent")
+			assert.Equal(t, "token-3", token, "websocketToken should replace the token whatever delay the request that asked for it allows")
 		})
 	})
 	t.Run("a subscription whose context ends as its token arrives", func(t *testing.T) {
@@ -1921,29 +2240,24 @@ func TestWebsocketToken(t *testing.T) {
 			_, err := w.Write([]byte(reply(1)))
 			assert.NoError(t, err, "Write should not error")
 		})
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		// The connection goes idle once the whole reply has been read
-		ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{PutIdleConn: func(error) { cancel() }})
-		_, err := ex.websocketToken(ctx, true)
+		_, err := ex.websocketToken(&endedOnceLockedContext{Context: t.Context(), mu: &ex.wsTokenMu}, true)
 		require.ErrorIs(t, err, context.Canceled, "websocketToken must return the context's error, so that the subscription is not sent")
 		assert.Empty(t, ex.wsSubscriptionToken, "websocketToken should not keep the token of a subscription that is not sent")
 	})
 	t.Run("subscriptions' tokens and their replacements, through outages", func(t *testing.T) {
 		t.Parallel()
 		synctest.Test(t, func(t *testing.T) {
+			// A bubble's clock starts on a whole second, which would hide a time cut to one
+			time.Sleep(123456789 * time.Nanosecond)
 			var requests atomic.Uint64
 			var out atomic.Bool
-			ex := newHTTPTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
-				n := requests.Add(1)
-				// Drain the request body so the server can watch for the client disconnecting
-				_, err := io.Copy(io.Discard, r.Body)
-				assert.NoError(t, err, "reading the request body should not error")
+			ex := newHTTPTestExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+				body, took := reply(requests.Add(1)), time.Second
 				if out.Load() {
-					<-r.Context().Done()
-					return
+					body, took = `{"error":["EAPI:Invalid key"]}`, 20*time.Second
 				}
-				_, err = w.Write([]byte(reply(n)))
+				time.Sleep(took)
+				_, err := w.Write([]byte(body))
 				assert.NoError(t, err, "Write should not error")
 			})
 			for i, step := range []struct {
@@ -1951,42 +2265,127 @@ func TestWebsocketToken(t *testing.T) {
 				after     time.Duration
 				subscribe bool
 				out       bool
+				left      time.Duration
 				wait      time.Duration
 				requests  uint64
 				exp       string
 			}{
-				{name: "for a subscription", subscribe: true, requests: 1, exp: "token-1"},
-				{name: "just before a minute from its expiry", after: 14*time.Minute - time.Nanosecond, requests: 1, exp: "token-1"},
-				{name: "a minute from its expiry", after: time.Nanosecond, requests: 2, exp: "token-2"},
-				{name: "long after the replacement's expiry", after: time.Hour, requests: 3, exp: "token-3"},
-				{name: "a minute from that one's expiry, unanswered", after: 14 * time.Minute, out: true, wait: 10 * time.Second, requests: 4, exp: "token-3"},
-				{name: "just under 10 seconds later", after: 10*time.Second - time.Nanosecond, out: true, requests: 4, exp: "token-3"},
-				{name: "10 seconds later", after: time.Nanosecond, out: true, wait: 10 * time.Second, requests: 5, exp: "token-3"},
-				{name: "until just before its expiry", after: 20*time.Second - time.Nanosecond, out: true, wait: 10 * time.Second, requests: 6, exp: "token-3"},
-				{name: "at its expiry", after: time.Nanosecond, out: true, requests: 6, exp: "token-1"},
-				{name: "past its expiry", after: 10 * time.Second, out: true, wait: 10 * time.Second, requests: 7, exp: "token-1"},
-				{name: "answered again", after: 10 * time.Second, requests: 8, exp: "token-8"},
-				{name: "for another subscription", after: time.Second, subscribe: true, requests: 9, exp: "token-9"},
-				{name: "a minute from that one's expiry", after: 14 * time.Minute, requests: 10, exp: "token-10"},
-				{name: "long after its replacement's expiry, unanswered", after: time.Hour, out: true, wait: 10 * time.Second, requests: 11, exp: "token-9"},
+				{name: "for a subscription", subscribe: true, wait: time.Second, requests: 1, exp: "token-1"},
+				{name: "just before a minute from its expiry", after: 14*time.Minute - time.Second - time.Nanosecond, requests: 1, exp: "token-1"},
+				{name: "a minute from its expiry", after: time.Nanosecond, requests: 2, exp: "token-1"},
+				{name: "once its replacement arrives", after: time.Second, requests: 2, exp: "token-2"},
+				{name: "long after the replacement's expiry", after: time.Hour, wait: time.Second, requests: 3, exp: "token-3"},
+				{name: "a minute from that one's expiry, the replies now late", after: 14*time.Minute - time.Second, out: true, requests: 4, exp: "token-3"},
+				{name: "just under 10 seconds after a replacement is refused", after: 30*time.Second - time.Nanosecond, out: true, requests: 4, exp: "token-3"},
+				{name: "10 seconds after it is refused", after: time.Nanosecond, out: true, requests: 5, exp: "token-3"},
+				{name: "just before its expiry", after: 30*time.Second - time.Nanosecond, out: true, requests: 5, exp: "token-3"},
+				{name: "at its expiry", after: time.Nanosecond, out: true, wait: 10 * time.Second, requests: 6, exp: "token-1"},
+				{name: "15 seconds into the wait for a replacement", after: 5 * time.Second, out: true, requests: 6, exp: "token-1"},
+				{name: "with 4 seconds to its deadline as another is asked for", after: 15 * time.Second, out: true, left: 4 * time.Second, wait: 2 * time.Second, requests: 7, exp: "token-1"},
+				{name: "3 seconds into that wait", after: time.Second, out: true, wait: 7 * time.Second, requests: 7, exp: "token-1"},
+				{name: "the replies in time again", after: 20 * time.Second, wait: time.Second, requests: 8, exp: "token-8"},
+				{name: "for another subscription", after: time.Second, subscribe: true, wait: time.Second, requests: 9, exp: "token-9"},
+				{name: "a minute from that one's expiry", after: 14*time.Minute - time.Second, requests: 10, exp: "token-9"},
+				{name: "long after its replacement's expiry, the replies late", after: time.Hour, out: true, wait: 10 * time.Second, requests: 11, exp: "token-9"},
+				{name: "10 seconds after that one is refused", after: 20 * time.Second, wait: time.Second, requests: 12, exp: "token-12"},
 			} {
 				out.Store(step.out)
 				time.Sleep(step.after)
+				synctest.Wait()
 				// A deadline that leaves time for a replacement changes nothing, so every other request has one
+				if step.left == 0 && i%2 == 1 {
+					step.left = 2*wsTokenReplaceWait + time.Millisecond
+				}
 				ctx, cancel := t.Context(), func() {}
-				if i%2 == 1 {
-					ctx, cancel = context.WithTimeout(ctx, wsTokenReplaceWait+time.Millisecond)
+				if step.left != 0 {
+					ctx, cancel = context.WithTimeout(ctx, step.left)
 				}
 				called := time.Now()
 				token, err := ex.websocketToken(ctx, step.subscribe)
 				cancel()
 				require.NoErrorf(t, err, "websocketToken must not error %s", step.name)
 				require.Equalf(t, step.exp, token, "websocketToken must return the expected token %s", step.name)
-				require.Equalf(t, step.requests, requests.Load(), "websocketToken must have sent the expected requests %s", step.name)
 				require.Equalf(t, step.wait, time.Since(called), "websocketToken must take the expected time %s", step.name)
+				synctest.Wait()
+				require.Equalf(t, step.requests, requests.Load(), "websocketToken must have sent the expected requests %s", step.name)
 			}
 		})
 	})
+}
+
+func TestReplaceWebsocketToken(t *testing.T) {
+	t.Parallel()
+	own, other := accounts.Credentials{Key: "test-key", Secret: testSecret}, accounts.Credentials{Key: "another-key", Secret: testSecret}
+	tokens := map[string]string{own.Key: "own-token", other.Key: "other-token"}
+	for _, tc := range []struct {
+		name                 string
+		creds                accounts.Credentials
+		subscribed, refused  bool
+		takes                time.Duration
+		exp, expSubscription string
+		expDelay             time.Duration
+	}{
+		{name: "the held token's account", creds: own, exp: "own-token", expSubscription: "held-token"},
+		{name: "another account", creds: other, exp: "other-token"},
+		{name: "a subscription's token arriving first", creds: own, subscribed: true, exp: "later-token", expSubscription: "later-token"},
+		{name: "a refused request", creds: own, refused: true, exp: "held-token", expSubscription: "held-token", expDelay: time.Second + wsTokenReplaceWait},
+		{name: "an unanswered request", creds: own, refused: true, takes: time.Hour, exp: "held-token", expSubscription: "held-token", expDelay: time.Minute + wsTokenReplaceWait},
+		{name: "another account's refused request", creds: other, refused: true, exp: "held-token", expSubscription: "held-token"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				ex := newHTTPTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+					select {
+					case <-time.After(max(time.Second, tc.takes)):
+					case <-r.Context().Done():
+						return
+					}
+					body := `{"error":[],"result":{"token":"` + tokens[r.Header.Get("API-Key")] + `","expires":900}}`
+					if tc.refused {
+						body = `{"error":["EAPI:Invalid key"]}`
+					}
+					_, err := w.Write([]byte(body))
+					assert.NoError(t, err, "Write should not error")
+				})
+				require.NoError(t, ex.SetHTTPClientTimeout(0), "SetHTTPClientTimeout must not error")
+				// A bubble's clock starts on a whole second, which would hide a time cut to one
+				time.Sleep(123456789 * time.Nanosecond)
+				due := time.Now()
+				ex.wsTokenMu.Lock()
+				ex.wsToken, ex.wsSubscriptionToken = heldWebsocketToken{token: "held-token", credentials: own, renewAt: due}, "held-token"
+				fetch := ex.replaceWebsocketToken(&tc.creds)
+				assert.Same(t, fetch, ex.replaceWebsocketToken(&tc.creds), "replaceWebsocketToken should return the request under way for the account")
+				if tc.subscribed {
+					ex.wsToken.token, ex.wsSubscriptionToken = "later-token", "later-token"
+				}
+				ex.wsTokenMu.Unlock()
+				// A signed request holds the next one up for as long as this lock
+				time.Sleep(request.DefaultMutexLockTimeout)
+				ex.wsTokenMu.Lock()
+				another := ex.replaceWebsocketToken(&accounts.Credentials{Key: "a-third-key", Secret: testSecret})
+				ex.wsTokenMu.Unlock()
+				assert.NotSame(t, fetch, another, "replaceWebsocketToken should send a request of its own for another account")
+				<-fetch.done
+				ex.wsTokenMu.Lock()
+				assert.Same(t, another, ex.wsTokenFetch, "replaceWebsocketToken should keep the other account's request under way")
+				assert.Equal(t, tc.exp, ex.wsToken.token, "replaceWebsocketToken should leave the expected token held")
+				assert.Equal(t, tc.expSubscription, ex.wsSubscriptionToken, "replaceWebsocketToken should drop another account's subscription token alone")
+				if tc.refused {
+					assert.ErrorIs(t, fetch.err, request.ErrAuthRequestFailed, "replaceWebsocketToken should report a refusal")
+					assert.Equal(t, tc.expDelay, ex.wsToken.renewAt.Sub(due), "replaceWebsocketToken should delay the next try after the held token's own refusal alone")
+				} else {
+					assert.NoError(t, fetch.err, "replaceWebsocketToken should not report an error")
+					assert.Equal(t, tokens[tc.creds.Key], fetch.fetched.token, "replaceWebsocketToken should report the token fetched for the account")
+				}
+				ex.wsTokenMu.Unlock()
+				<-another.done
+				ex.wsTokenMu.Lock()
+				defer ex.wsTokenMu.Unlock()
+				assert.Nil(t, ex.wsTokenFetch, "replaceWebsocketToken should leave no request under way once each is answered")
+			})
+		})
+	}
 }
 
 func TestFetchWebsocketToken(t *testing.T) {
@@ -2015,6 +2414,8 @@ func TestFetchWebsocketToken(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
+				// A bubble's clock starts on a whole second, which would hide a time cut to one
+				time.Sleep(123456789 * time.Nanosecond)
 				ex := newHTTPTestExchange(t, func(w http.ResponseWriter, _ *http.Request) {
 					time.Sleep(time.Second)
 					_, err := w.Write([]byte(tc.reply))
@@ -2576,6 +2977,7 @@ func TestWebsocketHandleData(t *testing.T) {
 				Type:                 order.Limit,
 				Status:               order.PartiallyFilled,
 				ExecutedAmount:       0.005,
+				Fee:                  0.3458,
 				AverageExecutedPrice: 26599.9,
 				Cost:                 132.9995,
 				LastUpdated:          fillTime,
@@ -2712,6 +3114,33 @@ func TestWebsocketHandleData(t *testing.T) {
 		require.Len(t, got, 1, "only the order update must be relayed when the fills feed is disabled")
 		assert.IsType(t, &order.Detail{}, got[0], "the order update should be relayed")
 	})
+	for _, tc := range []struct{ name, msg, exp string }{
+		{"a finished order's report", `{"channel":"executions","type":"update","data":[{"order_id":"` + finishedSpotOrderID + `","order_status":"filled","exec_type":"filled","cum_qty":10,"timestamp":"2023-09-22T10:33:05.709993Z"}]}`, "/0/private/QueryOrders for test-key"},
+		{"a balances message", `{"channel":"balances","type":"snapshot","data":[{"asset":"USD","asset_class":"currency","balance":100}]}`, "/0/private/BalanceEx for a-later-key"},
+	} {
+		t.Run(tc.name+" once another account is configured", func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				reads := make(chan string, 1)
+				ex := newHTTPTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+					select {
+					case reads <- r.URL.Path + " for " + r.Header.Get("API-Key"):
+					default:
+					}
+					_, err := w.Write([]byte(`{"error":["EGeneral:Permission denied"]}`))
+					assert.NoError(t, err, "Write should not error")
+				})
+				seedTestAssetNames(ex)
+				ex.wsPrivateAccount.Store(ex.GetDefaultCredentials())
+				ex.SetCredentials(&accounts.Credentials{Key: "a-later-key", Secret: testSecret})
+				client := accounts.DeployCredentialsToContext(t.Context(), &accounts.Credentials{Key: "a-clients-key", Secret: testSecret})
+				require.NoError(t, ex.wsHandleData(client, nil, []byte(tc.msg)), "wsHandleData must not error")
+				assert.Equal(t, tc.exp, <-reads, "wsHandleData should read an order of the connection's account, and the balances of the configured one")
+				// The refresher stops once its attempts are spent
+				time.Sleep(time.Minute)
+			})
+		})
+	}
 }
 
 // TestWebsocketBookSequence replays a recorded depth 10 order book snapshot and every update that followed it, each of
@@ -2848,7 +3277,10 @@ func TestResubscribeSpotBook(t *testing.T) {
 	t.Parallel()
 	server := new(mockSubscriptionServer)
 	ex, conn := newSubscriptionTestExchange(t, server)
-	s := &subscription.Subscription{Channel: subscription.OrderbookChannel, QualifiedChannel: wsChannelBook, Asset: asset.Spot, Levels: 10, Pairs: currency.Pairs{wsTestPair}}
+	book := func(levels int) *subscription.Subscription {
+		return &subscription.Subscription{Channel: subscription.OrderbookChannel, QualifiedChannel: wsChannelBook, Asset: asset.Spot, Levels: levels, Pairs: currency.Pairs{wsTestPair}}
+	}
+	s := book(10)
 	require.NoError(t, ex.subscribeForConnection(t.Context(), conn, subscription.List{s}), "subscribeForConnection must not error")
 	server.takeRequests()
 
@@ -2869,6 +3301,51 @@ func TestResubscribeSpotBook(t *testing.T) {
 		stored := ex.Websocket.GetSubscription(s)
 		return stored != nil && stored.State() == subscription.SubscribedState
 	}, testWaitTimeout, 10*time.Millisecond, "the book must be subscribed again")
+
+	refused := map[string]string{"BTC/USD": "Already subscribed"}
+	for _, tc := range []struct {
+		name string
+		// levels and failing are the depth of another request for the book and the server that fails it
+		levels  int
+		failing *mockSubscriptionServer
+		err     error
+	}{
+		{"a duplicate Kraken refuses", 10, &mockSubscriptionServer{rejected: refused}, errAPIResponse},
+		{"another depth Kraken refuses", 25, &mockSubscriptionServer{rejected: refused}, errAPIResponse},
+		{"a request Kraken does not answer", 10, &mockSubscriptionServer{replies: []string{`{"channel":"heartbeat"}`}}, websocket.ErrSignatureTimeout},
+		{"a reply for a symbol not requested", 10, &mockSubscriptionServer{unexpected: true}, errUnexpectedSubscriptionReply},
+	} {
+		t.Run("after "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				ex := newTestExchange(t)
+				seedTestAssetNames(ex)
+				server := new(mockSubscriptionServer)
+				var requests atomic.Int64
+				conn := useBubbleWebsocket(t, ex, wsPublicConnection, func(tb testing.TB, msg []byte, w *gws.Conn) error {
+					tb.Helper()
+					if requests.Add(1) == 2 {
+						return tc.failing.handle(tb, msg, w)
+					}
+					return server.handle(tb, msg, w)
+				})
+				require.NoError(t, ex.subscribeForConnection(t.Context(), conn, subscription.List{book(10)}), "subscribeForConnection must not error")
+				require.ErrorIs(t, ex.subscribeForConnection(t.Context(), conn, subscription.List{book(tc.levels)}), tc.err, "subscribeForConnection must return the other request's failure")
+				server.takeRequests()
+				for _, recorded := range []bool{true, false} {
+					if !recorded {
+						ex.clearBookDepths(book(10))
+					}
+					ex.resubscribeSpotBook(conn, wsChannelBook, wsTestPair)
+					time.Sleep(time.Minute)
+					synctest.Wait()
+					assert.Equalf(t, exp, server.takeRequests(), "resubscribeSpotBook should resubscribe the book at its own depth, a depth recorded %t", recorded)
+					depth, _ := ex.bookDepth(wsTestPair)
+					assert.Equal(t, 10, depth, "the depth recorded should be the book's own again")
+				}
+			})
+		})
+	}
 }
 
 func TestResubscribeBookChannelNames(t *testing.T) {
@@ -3434,12 +3911,7 @@ func TestManageSubs(t *testing.T) {
 		ex := newHTTPTestExchange(t, serveWebsocketToken(t))
 		seedTestAssetNames(ex)
 		useTestCredentials(ex)
-		ex.Features.Subscriptions = subscription.List{}
-		useTestWebsocket(t, ex, newMockWebsocketURL(t, server.handle), wsPublicConnection)
-		ex.Websocket.SetSubscriptionsNotRequired()
-		require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
-		conn, err := ex.Websocket.GetConnection(wsPublicConnection)
-		require.NoError(t, err, "GetConnection must not error")
+		conn := connectTestWebsocket(t, ex, wsPublicConnection, server.handle)
 		ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
 		ex.Features.Subscriptions = subscription.List{
 			{Enabled: true, Asset: asset.Spot, Channel: subscription.MyOrdersChannel, Authenticated: true},
@@ -3458,37 +3930,41 @@ func TestManageSubs(t *testing.T) {
 	})
 	t.Run("requests of at most 400 symbols", func(t *testing.T) {
 		t.Parallel()
-		server := &mockSubscriptionServer{rejected: map[string]string{"CHILLHOU1000/USD": "Currency pair not supported CHILLHOU1000/USD"}}
-		ex, conn := newSubscriptionTestExchange(t, server)
-		subs := make(subscription.List, 1342)
-		for i := range subs {
-			// Longer than the longest symbol Kraken lists, CHILLHOUSE/USD
-			base := currency.NewCode("CHILLHOU" + strconv.Itoa(1000+i))
-			subs[i] = &subscription.Subscription{Channel: subscription.TickerChannel, QualifiedChannel: wsChannelTicker, Asset: asset.Spot, Pairs: currency.Pairs{currency.NewPair(base, currency.USD)}}
-		}
-		assert.ErrorIs(t, ex.manageSubs(t.Context(), conn, wsMethodSubscribe, subs), errAPIResponse, "manageSubs should report a symbol of its first request that Kraken rejects")
-		requests := server.takeRequests()
-		assert.Len(t, requests, 4, "manageSubs should split the subscriptions into requests of 400 symbols")
-		symbols := make(map[string]struct{}, len(subs))
-		for _, r := range requests {
-			// The request recorded leaves out req_id, which adds well under 92 bytes
-			assert.LessOrEqual(t, len(r), 8100, "manageSubs should keep each request under the 8 KB or so Kraken takes")
-			var req struct {
-				Params wsSubscriptionParams `json:"params"`
+		synctest.Test(t, func(t *testing.T) {
+			server := &mockSubscriptionServer{rejected: map[string]string{"CHILLHOU1000/USD": "Currency pair not supported CHILLHOU1000/USD"}}
+			ex := newTestExchange(t)
+			seedTestAssetNames(ex)
+			conn := useBubbleWebsocket(t, ex, wsPublicConnection, server.handle)
+			subs := make(subscription.List, 1342)
+			for i := range subs {
+				// Longer than the longest symbol Kraken lists, CHILLHOUSE/USD
+				base := currency.NewCode("CHILLHOU" + strconv.Itoa(1000+i))
+				subs[i] = &subscription.Subscription{Channel: subscription.TickerChannel, QualifiedChannel: wsChannelTicker, Asset: asset.Spot, Pairs: currency.Pairs{currency.NewPair(base, currency.USD)}}
 			}
-			require.NoError(t, json.Unmarshal([]byte(r), &req), "Unmarshal must not error")
-			for _, symbol := range req.Params.Symbols {
-				symbols[symbol] = struct{}{}
+			assert.ErrorIs(t, ex.manageSubs(t.Context(), conn, wsMethodSubscribe, subs), errAPIResponse, "manageSubs should report a symbol of its first request that Kraken rejects")
+			requests := server.takeRequests()
+			assert.Len(t, requests, 4, "manageSubs should split the subscriptions into requests of 400 symbols")
+			symbols := make(map[string]struct{}, len(subs))
+			for _, r := range requests {
+				// The request recorded leaves out req_id, which adds well under 92 bytes
+				assert.LessOrEqual(t, len(r), 8100, "manageSubs should keep each request under the 8 KB or so Kraken takes")
+				var req struct {
+					Params wsSubscriptionParams `json:"params"`
+				}
+				require.NoError(t, json.Unmarshal([]byte(r), &req), "Unmarshal must not error")
+				for _, symbol := range req.Params.Symbols {
+					symbols[symbol] = struct{}{}
+				}
 			}
-		}
-		assert.Len(t, symbols, len(subs), "manageSubs should request every symbol once")
-		assert.Nil(t, ex.Websocket.GetSubscription(subs[0]), "manageSubs should not record the subscription Kraken rejects")
-		for _, s := range subs[1:] {
-			assert.Equal(t, subscription.SubscribedState, s.State(), "manageSubs should record each other subscription of each request")
-		}
+			assert.Len(t, symbols, len(subs), "manageSubs should request every symbol once")
+			assert.Nil(t, ex.Websocket.GetSubscription(subs[0]), "manageSubs should not record the subscription Kraken rejects")
+			for _, s := range subs[1:] {
+				assert.Equal(t, subscription.SubscribedState, s.State(), "manageSubs should record each other subscription of each request")
+			}
 
-		require.NoError(t, ex.manageSubs(t.Context(), conn, wsMethodUnsubscribe, subs[1:]), "manageSubs must not error when unsubscribing")
-		assert.Len(t, server.takeRequests(), 4, "manageSubs should split an unsubscription into requests of 400 symbols")
+			require.NoError(t, ex.manageSubs(t.Context(), conn, wsMethodUnsubscribe, subs[1:]), "manageSubs must not error when unsubscribing")
+			assert.Len(t, server.takeRequests(), 4, "manageSubs should split an unsubscription into requests of 400 symbols")
+		})
 	})
 	t.Run("pauses between the requests of a large change", func(t *testing.T) {
 		t.Parallel()
@@ -3500,8 +3976,7 @@ func TestManageSubs(t *testing.T) {
 			}
 			return subs
 		}
-		// The fake clock has no window for a stall to fall in, and each request answered at once leaves it only the pauses. The
-		// context's deadline ends a pause that never ends, as the bubble would otherwise end the package's run.
+		// The fake clock has no window for a stall to fall in, and each request answered at once leaves it only the pauses.
 		// Serial, as the cancelled context's case after the loop calls manageSubs too
 		for _, tc := range []struct {
 			name          string
@@ -3517,15 +3992,13 @@ func TestManageSubs(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
-					ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
-					defer cancel()
 					ex := newTestExchange(t)
 					seedTestAssetNames(ex)
 					subs := subscriptions(tc.subscriptions, tc.channels...)
 					// Not subtests, as t.Run cannot be called in the bubble and the unsubscription undoes the subscription
 					for _, method := range []string{wsMethodSubscribe, wsMethodUnsubscribe} {
 						started := time.Now()
-						require.NoErrorf(t, ex.manageSubs(ctx, new(immediateSubscriptionConnection), method, subs), "manageSubs must not error to %s", method)
+						require.NoErrorf(t, ex.manageSubs(t.Context(), new(immediateSubscriptionConnection), method, subs), "manageSubs must not error to %s", method)
 						assert.Equalf(t, tc.pause, time.Since(started), "manageSubs should pause after each request of a change of more than 400 subscriptions alone, to %s %d on %d channels", method, tc.subscriptions, len(tc.channels))
 					}
 				})
@@ -3554,12 +4027,7 @@ func TestManageSubGroup(t *testing.T) {
 	ex := newHTTPTestExchange(t, serveWebsocketToken(t))
 	seedTestAssetNames(ex)
 	useTestCredentials(ex)
-	ex.Features.Subscriptions = subscription.List{}
-	useTestWebsocket(t, ex, newMockWebsocketURL(t, server.handle), wsPublicConnection)
-	ex.Websocket.SetSubscriptionsNotRequired()
-	require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
-	conn, err := ex.Websocket.GetConnection(wsPublicConnection)
-	require.NoError(t, err, "GetConnection must not error")
+	conn := connectTestWebsocket(t, ex, wsPublicConnection, server.handle)
 	ethUSD := currency.NewPairWithDelimiter("ETH", "USD", "_")
 	books := &subscription.Subscription{Channel: subscription.OrderbookChannel, QualifiedChannel: wsChannelBook, Asset: asset.Spot, Levels: 25, Pairs: currency.Pairs{wsTestPair, wsTestDOGEPair}}
 	// The cases share ex, conn and server in order, and the checks after the loop read the depths they recorded
@@ -3607,21 +4075,77 @@ func TestManageSubGroup(t *testing.T) {
 	}
 	assert.Nil(t, ex.Websocket.GetSubscription(books), "manageSubGroup should remove an unsubscribed subscription")
 
+	t.Run("executions without snapshot settings", func(t *testing.T) {
+		t.Parallel()
+		privateServer := new(mockSubscriptionServer)
+		private, privateConn := newPrivateSubscriptionTestExchange(t, privateServer)
+		s := &subscription.Subscription{Channel: subscription.MyOrdersChannel, QualifiedChannel: wsChannelExecutions, Authenticated: true}
+		require.NoError(t, private.manageSubGroup(t.Context(), privateConn, wsMethodSubscribe, subscription.List{s}), "manageSubGroup must not error")
+		assertRequests(t, []string{`{"method":"subscribe","params":{"channel":"executions","token":"` + wsTestToken + `"}}`}, privateServer.takeRequests())
+	})
+
+	for _, configured := range []struct {
+		name  string
+		creds *accounts.Credentials
+		err   error
+	}{
+		{name: "the same account", creds: &accounts.Credentials{Key: "test-key", Secret: testSecret}, err: request.ErrAuthRequestFailed},
+		{name: "another account", creds: &accounts.Credentials{Key: "a-later-key", Secret: testSecret}, err: request.ErrAuthRequestFailed},
+		{name: "no account", err: exchange.ErrCredentialsAreEmpty},
+	} {
+		for channel, params := range map[string]string{
+			wsChannelLevel3:     `{"channel":"level3","symbol":["ETH/USD"],"depth":10,"token":"` + wsTradingTestToken + `"}`,
+			wsChannelExecutions: `{"channel":"executions","token":"` + wsTradingTestToken + `"}`,
+		} {
+			for _, method := range []string{wsMethodSubscribe, wsMethodUnsubscribe} {
+				t.Run(method+" "+channel+" its connection holds, without a new token and with "+configured.name+" configured", func(t *testing.T) {
+					t.Parallel()
+					heldServer := new(mockSubscriptionServer)
+					tokenless, heldConn := newTokenlessPrivateSubscriptionTestExchange(t, heldServer)
+					useTestWebsocketToken(tokenless)
+					held := &subscription.Subscription{Channel: subscription.MyOrdersChannel, QualifiedChannel: channel, Authenticated: true}
+					if channel == wsChannelLevel3 {
+						held = &subscription.Subscription{Channel: subscription.AllOrdersChannel, QualifiedChannel: channel, Asset: asset.Spot, Levels: 10, Pairs: currency.Pairs{ethUSD}}
+					}
+					require.NoError(t, heldConn.Subscriptions().Add(held), "Add must not error")
+					if method == wsMethodUnsubscribe {
+						require.NoError(t, tokenless.Websocket.AddSuccessfulSubscriptions(heldConn, held), "AddSuccessfulSubscriptions must not error")
+					}
+					tokenless.SetCredentials(configured.creds)
+					err := tokenless.manageSubGroup(t.Context(), heldConn, method, subscription.List{held})
+					if method == wsMethodSubscribe && channel == wsChannelExecutions {
+						assert.ErrorIs(t, err, configured.err, "manageSubGroup should not subscribe to an account feed with the token held, which can be another account's")
+						assert.Empty(t, heldServer.takeRequests(), "manageSubGroup should send no subscription to an account feed without a new token")
+						return
+					}
+					require.NoError(t, err, "manageSubGroup must not error")
+					assertRequests(t, []string{`{"method":"` + method + `","params":` + params + `}`}, heldServer.takeRequests())
+				})
+			}
+		}
+	}
+
 	refused := newHTTPTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "/0/private/GetWebSocketsToken", r.URL.Path, "only a websocket token should be requested")
 		_, _ = w.Write([]byte(`{"error":["EGeneral:Permission denied"]}`))
 	})
+	// A subscription on a connection that does not hold it needs a new token, whatever the one held
+	useTestWebsocketToken(refused)
 	executions := &subscription.Subscription{Channel: subscription.MyOrdersChannel, QualifiedChannel: wsChannelExecutions, Authenticated: true}
-	err = refused.manageSubGroup(t.Context(), conn, wsMethodSubscribe, subscription.List{executions})
+	err := refused.manageSubGroup(t.Context(), conn, wsMethodSubscribe, subscription.List{executions})
 	assert.ErrorIs(t, err, request.ErrAuthRequestFailed, "manageSubGroup should fail a subscription whose token Kraken refuses")
-	assert.Empty(t, server.takeRequests(), "manageSubGroup should send no subscription without a token")
+	assert.Empty(t, server.takeRequests(), "manageSubGroup should send no subscription without a new token")
+	level3 := &subscription.Subscription{Channel: subscription.AllOrdersChannel, QualifiedChannel: wsChannelLevel3, Asset: asset.Spot, Levels: 10, Pairs: currency.Pairs{solUSDPair}}
+	assert.ErrorContains(t, refused.manageSubGroup(t.Context(), conn, wsMethodSubscribe, subscription.List{level3}), "subscribe [allOrders spot SOL/USD]: ", "manageSubGroup should name a subscription whose token Kraken refuses")
+	_, recorded = refused.bookDepth(solUSDPair)
+	assert.True(t, recorded, "manageSubGroup should keep the order book depth of a subscription whose token Kraken refuses")
 
 	unconnected, err := ex.Websocket.CreateTestConnection(wsPublicConnection)
 	require.NoError(t, err, "CreateTestConnection must not error")
 	unsent := &subscription.Subscription{Channel: subscription.OrderbookChannel, QualifiedChannel: wsChannelBook, Asset: asset.Spot, Levels: 10, Pairs: currency.Pairs{solUSDPair}}
-	assert.Error(t, ex.manageSubGroup(t.Context(), unconnected, wsMethodSubscribe, subscription.List{unsent}), "manageSubGroup should return a failed send's error")
+	assert.ErrorContains(t, ex.manageSubGroup(t.Context(), unconnected, wsMethodSubscribe, subscription.List{unsent}), "subscribe [orderbook spot SOL/USD]: ", "manageSubGroup should return a failed send's error, naming the subscription")
 	_, recorded = ex.bookDepth(solUSDPair)
-	assert.False(t, recorded, "manageSubGroup should forget the order book depth of a subscription it could not send")
+	assert.True(t, recorded, "manageSubGroup should keep the order book depth of a subscription it could not send")
 
 	// A reply that cannot be decoded fails the whole request. Serial, as the statements after the loop call
 	// manageSubGroup too
@@ -3629,10 +4153,10 @@ func TestManageSubGroup(t *testing.T) {
 		t.Run(reply, func(t *testing.T) {
 			undecoded, undecodedConn := newSubscriptionTestExchange(t, &mockSubscriptionServer{replies: []string{reply}})
 			book := &subscription.Subscription{Channel: subscription.OrderbookChannel, QualifiedChannel: wsChannelBook, Asset: asset.Spot, Levels: 10, Pairs: currency.Pairs{wsTestPair}}
-			assert.Errorf(t, undecoded.manageSubGroup(t.Context(), undecodedConn, wsMethodSubscribe, subscription.List{book}), "manageSubGroup should reject the reply %s", reply)
+			assert.ErrorContainsf(t, undecoded.manageSubGroup(t.Context(), undecodedConn, wsMethodSubscribe, subscription.List{book}), "subscribe [orderbook spot XBT/USD]: ", "manageSubGroup should reject the reply %s, naming the subscription", reply)
 			assert.Nilf(t, undecoded.Websocket.GetSubscription(book), "manageSubGroup should not record a subscription whose reply %s it cannot decode", reply)
 			_, ok := undecoded.bookDepth(wsTestPair)
-			assert.Falsef(t, ok, "manageSubGroup should forget the order book depth of a subscription whose reply %s it cannot decode", reply)
+			assert.Truef(t, ok, "manageSubGroup should keep the order book depth of a subscription whose reply %s it cannot decode", reply)
 		})
 	}
 
@@ -3790,24 +4314,10 @@ func TestAppendReasons(t *testing.T) {
 	assert.Nil(t, appendReasons(nil), "appendReasons should return no reasons without any")
 }
 
-func TestFailSubGroup(t *testing.T) {
-	t.Parallel()
-	ex := newTestExchange(t)
-	book := &subscription.Subscription{Channel: subscription.OrderbookChannel, QualifiedChannel: wsChannelBook, Asset: asset.Spot, Levels: 10, Pairs: currency.Pairs{wsTestPair}}
-	ex.setBookDepth(wsTestPair, 10)
-	assert.NoError(t, ex.failSubGroup(wsMethodUnsubscribe, subscription.List{book}, nil), "failSubGroup should return no error without one")
-	_, ok := ex.bookDepth(wsTestPair)
-	assert.True(t, ok, "failSubGroup should keep the depth of a failed unsubscription")
-	err := ex.failSubGroup(wsMethodSubscribe, subscription.List{book}, errSubscriptionResponseMissing)
-	assert.ErrorIs(t, err, errSubscriptionResponseMissing, "failSubGroup should return the failure")
-	_, ok = ex.bookDepth(wsTestPair)
-	assert.False(t, ok, "failSubGroup should forget the depth a failed subscription recorded")
-}
-
 func TestSetBookDepth(t *testing.T) {
 	t.Parallel()
-	xbtUSD := key.PairAsset{Base: wsTestPair.Base.Item, Quote: wsTestPair.Quote.Item, Asset: asset.Spot}
-	xdgUSD := key.PairAsset{Base: wsTestDOGEPair.Base.Item, Quote: wsTestDOGEPair.Quote.Item, Asset: asset.Spot}
+	xbtUSD := key.NewPairAsset(asset.Spot, wsTestPair)
+	xdgUSD := key.NewPairAsset(asset.Spot, wsTestDOGEPair)
 	t.Run("the first depth recorded", func(t *testing.T) {
 		t.Parallel()
 		ex := new(Exchange)
@@ -3860,7 +4370,7 @@ func TestSetBookDepth(t *testing.T) {
 
 func TestBookDepth(t *testing.T) {
 	t.Parallel()
-	xbtUSD := key.PairAsset{Base: wsTestPair.Base.Item, Quote: wsTestPair.Quote.Item, Asset: asset.Spot}
+	xbtUSD := key.NewPairAsset(asset.Spot, wsTestPair)
 	xbtEUR := key.PairAsset{Base: currency.XBT.Item, Quote: currency.EUR.Item, Asset: asset.Spot}
 	for _, tc := range []struct {
 		name   string
@@ -3897,7 +4407,7 @@ func TestClearBookDepths(t *testing.T) {
 	ex.clearBookDepths(&subscription.Subscription{QualifiedChannel: wsChannelTicker, Pairs: currency.Pairs{wsTestPair}})
 	_, ok := ex.bookDepth(wsTestPair)
 	assert.True(t, ok, "clearBookDepths should keep the depth for a channel without a book")
-	ex.clearBookDepths(&subscription.Subscription{QualifiedChannel: wsChannelBook, Pairs: currency.Pairs{wsTestPair}})
+	ex.clearBookDepths(&subscription.Subscription{QualifiedChannel: wsChannelBook, Levels: 10, Pairs: currency.Pairs{wsTestPair}})
 	_, ok = ex.bookDepth(wsTestPair)
 	assert.False(t, ok, "clearBookDepths should forget an order book's depth")
 
@@ -3905,12 +4415,23 @@ func TestClearBookDepths(t *testing.T) {
 	ex.level3BooksMu.Lock()
 	ex.level3Books = map[key.PairAsset]*level3Book{{Base: wsTestPair.Base.Item, Quote: wsTestPair.Quote.Item, Asset: asset.Spot}: {}}
 	ex.level3BooksMu.Unlock()
-	ex.clearBookDepths(&subscription.Subscription{QualifiedChannel: wsChannelLevel3, Pairs: currency.Pairs{wsTestPair}})
+	ex.clearBookDepths(&subscription.Subscription{QualifiedChannel: wsChannelLevel3, Levels: 10, Pairs: currency.Pairs{wsTestPair}})
 	_, ok = ex.bookDepth(wsTestPair)
 	assert.False(t, ok, "clearBookDepths should forget a level 3 order book's depth")
 	ex.level3BooksMu.Lock()
 	assert.Empty(t, ex.level3Books, "clearBookDepths should forget a level 3 order book")
 	ex.level3BooksMu.Unlock()
+
+	for channel, levels := range map[string]int{wsChannelBook: 25, wsChannelLevel3: 100} {
+		t.Run(channel+" requested at another depth since", func(t *testing.T) {
+			t.Parallel()
+			ex := newTestExchange(t)
+			ex.setBookDepth(wsTestPair, 10)
+			ex.clearBookDepths(&subscription.Subscription{QualifiedChannel: channel, Levels: levels, Pairs: currency.Pairs{wsTestPair}})
+			depth, _ := ex.bookDepth(wsTestPair)
+			assert.Equal(t, 10, depth, "clearBookDepths should keep the depth another call has requested the book at since")
+		})
+	}
 }
 
 func TestWebsocketProcessStatus(t *testing.T) {
@@ -4252,35 +4773,7 @@ func TestWebsocketLevel3BookRoundTrip(t *testing.T) {
 	assert.NoError(t, book.Validate(), "the level 3 book should validate with the orders that share a price")
 }
 
-func TestResubscribeOrderbook(t *testing.T) {
-	t.Parallel()
-	server := new(mockSubscriptionServer)
-	ex, conn := newSubscriptionTestExchange(t, server)
-	book := &subscription.Subscription{Channel: subscription.OrderbookChannel, QualifiedChannel: wsChannelBook, Asset: asset.Spot, Levels: 10, Pairs: currency.Pairs{wsTestPair}}
-	require.NoError(t, ex.subscribeForConnection(t.Context(), conn, subscription.List{book}), "subscribeForConnection must not error")
-	server.takeRequests()
-	ex.resubscribeOrderbook(conn, &subscription.Subscription{QualifiedChannel: wsChannelBook, Asset: asset.Spot, Pairs: currency.Pairs{wsTestPair}, Levels: 10})
-	exp := []string{
-		`{"method":"unsubscribe","params":{"channel":"book","symbol":["BTC/USD"],"depth":10}}`,
-		`{"method":"subscribe","params":{"channel":"book","symbol":["BTC/USD"],"depth":10}}`,
-	}
-	var got []string
-	require.Eventually(t, func() bool {
-		got = append(got, server.takeRequests()...)
-		return len(got) >= len(exp)
-	}, testWaitTimeout, 10*time.Millisecond, "resubscribeOrderbook must resubscribe the book")
-	assert.Equal(t, exp, got, "resubscribeOrderbook should unsubscribe the book before subscribing again")
-	require.Eventually(t, func() bool {
-		stored := ex.Websocket.GetSubscription(book)
-		return stored != nil && stored.State() == subscription.SubscribedState
-	}, testWaitTimeout, 10*time.Millisecond, "the book must be subscribed again")
-
-	ex.resubscribeOrderbook(conn, &subscription.Subscription{QualifiedChannel: wsChannelBook, Asset: asset.Spot, Pairs: currency.Pairs{wsTestDOGEPair}, Levels: 10})
-	assert.Never(t, func() bool {
-		got = append(got, server.takeRequests()...)
-		return len(got) > len(exp)
-	}, 100*time.Millisecond, 5*time.Millisecond, "resubscribeOrderbook should not resubscribe a book without a subscription")
-
+func TestResubscribeOrderbook(t *testing.T) { //nolint:tparallel // a case sets the process-wide log hook, so only the others run in parallel
 	spot, level3, futures := fixtureLines(t, "testdata/wsBook.jsonl"), fixtureLines(t, "testdata/wsLevel3.jsonl"), fixtureLines(t, "testdata/wsFutures.jsonl")
 	level3Book := func(depth int, p currency.Pair) *subscription.Subscription {
 		return &subscription.Subscription{Channel: subscription.AllOrdersChannel, QualifiedChannel: wsChannelLevel3, Asset: asset.Spot, Levels: depth, Pairs: currency.Pairs{p}}
@@ -4367,7 +4860,10 @@ func TestResubscribeOrderbook(t *testing.T) {
 			// and the fourth's removes it
 			failing                  []int
 			requestedAgain, reloaded bool
-			retries                  int
+			// dropped has the book's connection drop its subscription as Kraken answers the retry, as when Kraken refuses a
+			// caller unsubscribing the book meanwhile
+			dropped bool
+			retries int
 		}{
 			{name: "failing before its subscription is stored", failing: []int{1}, retries: 1},
 			{name: "failing once its subscription is stored", failing: []int{2}, retries: 1},
@@ -4375,11 +4871,22 @@ func TestResubscribeOrderbook(t *testing.T) {
 			{name: "failing again as its retry subscribes to it", failing: []int{1, 5}, retries: 2},
 			{name: "failing, then requested by a later call", failing: []int{1}, requestedAgain: true},
 			{name: "failing, then loaded over REST", failing: []int{1}, reloaded: true, retries: 1},
+			{name: "failing, then dropped by its connection", failing: []int{1}, dropped: true, retries: 1},
 		} {
 			t.Run(tc.name+" "+state.name, func(t *testing.T) {
 				t.Parallel()
 				synctest.Test(t, func(t *testing.T) {
-					ex := newHTTPTestExchange(t, serveWebsocketToken(t))
+					var tokens atomic.Int64
+					serveToken := serveWebsocketToken(t)
+					ex := newHTTPTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+						// A retry refused a new token goes with the one held
+						if tokens.Add(1) > int64(len(tc.subs)) {
+							_, err := w.Write([]byte(`{"error":["EService:Unavailable"]}`))
+							assert.NoError(t, err, "Write should not error")
+							return
+						}
+						serveToken(w, r)
+					})
 					seedTestAssetNames(ex)
 					subs, handle := tc.subs.Clone(), ex.wsHandleData
 					book := subs[0]
@@ -4404,8 +4911,12 @@ func TestResubscribeOrderbook(t *testing.T) {
 							if state.reloaded {
 								assert.NoError(tb, (&orderbook.Book{Exchange: ex.Name, Pair: book.Pairs[0], Asset: book.Asset, Bids: orderbook.Levels{{Price: 1, Amount: 1}}}).Process(), "the book should load over REST")
 							}
-							// Long enough for a retry that doesn't wait to act before the request is answered
-							time.Sleep(time.Second)
+						}
+						// Long enough for a retry that doesn't wait to act before the request is answered, and for the manager to
+						// record the call's subscriptions before Kraken answers the retry
+						time.Sleep(time.Second)
+						if state.dropped && len(requests) == 5 {
+							assert.NoError(tb, conn.Subscriptions().Remove(book), "Remove should not error")
 						}
 						return tc.serve(tb, msg, w)
 					})
@@ -4416,17 +4927,97 @@ func TestResubscribeOrderbook(t *testing.T) {
 					assert.Equal(t, exp, requests, "resubscribeOrderbook should resubscribe the book once the call returns, unless a later call has requested it")
 					assert.Equal(t, subscription.SubscribedState, book.State(), "the book should be subscribed")
 					assert.Same(t, book, ex.Websocket.GetSubscription(book), "the book's subscription should be stored")
+					assert.Same(t, book, conn.Subscriptions().Get(book), "the book's connection should hold its subscription")
+					if tc.connection == wsLevel3Connection {
+						assert.Equal(t, int64(len(subs)+state.retries), tokens.Load(), "each level 3 subscription should request a token")
+					}
 				})
 			})
 		}
 	}
 
-	t.Run("a book no call has requested", func(t *testing.T) {
-		t.Parallel()
-		// A retry left waiting would keep the bubble from ending, which fails the test
-		synctest.Test(t, func(t *testing.T) {
-			newTestExchange(t).resubscribeOrderbook(nil, &subscription.Subscription{QualifiedChannel: wsChannelBook, Asset: asset.Spot, Levels: 10, Pairs: currency.Pairs{wsTestPair}})
+	for name, requested := range map[string]bool{"a book no call has requested": false, "a book whose call left it without a subscription": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			// A retry left waiting would keep the bubble from ending, which fails the test
+			synctest.Test(t, func(t *testing.T) {
+				ex, server := newTestExchange(t), new(mockSubscriptionServer)
+				seedTestAssetNames(ex)
+				conn := useBubbleWebsocket(t, ex, wsPublicConnection, server.handle)
+				// Another pair's book has a subscription
+				require.NoError(t, ex.subscribeForConnection(t.Context(), conn, subscription.List{{Channel: subscription.OrderbookChannel, QualifiedChannel: wsChannelBook, Asset: asset.Spot, Levels: 10, Pairs: currency.Pairs{wsTestPair}}}), "subscribeForConnection must not error")
+				server.takeRequests()
+				book := &subscription.Subscription{QualifiedChannel: wsChannelBook, Asset: asset.Spot, Levels: 10, Pairs: currency.Pairs{wsTestDOGEPair}}
+				if requested {
+					ex.startSubscribing(subscription.List{book})()
+				}
+				ex.resubscribeOrderbook(conn, book)
+				time.Sleep(time.Minute)
+				synctest.Wait()
+				assert.Empty(t, server.takeRequests(), "resubscribeOrderbook should not resubscribe a book without a subscription")
+			})
 		})
+	}
+
+	// Not parallel, as the log hook and config are process-wide. logtest.Capture would drop a retry's lines, which a
+	// goroutine of its own logs
+	t.Run("a retry's error logged", func(t *testing.T) {
+		var m sync.Mutex
+		var logged []string
+		require.NoError(t, log.SetGlobalLogConfig(log.GenDefaultSettings()), "SetGlobalLogConfig must not error")
+		log.SetCustomLogHook(func(_, _ string, a ...any) bool {
+			m.Lock()
+			defer m.Unlock()
+			logged = append(logged, fmt.Sprint(a...))
+			return true
+		})
+		t.Cleanup(func() {
+			log.SetCustomLogHook(nil)
+			assert.NoError(t, log.SetGlobalLogConfig(&log.Config{}), "SetGlobalLogConfig should not error")
+		})
+		for _, tc := range []struct {
+			name     string
+			rejected map[string]string
+			requests int
+			exp      []string
+		}{
+			{name: "accepted", requests: 5},
+			{
+				name:     "refused",
+				rejected: map[string]string{"BTC/USD": "Subscription Not Found"},
+				requests: 2,
+				exp:      []string{"[XBT_USD] spot order book: unsubscribe orderbook spot XBT/USD: API error response: Subscription Not Found"},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					ex := newTestExchange(t)
+					seedTestAssetNames(ex)
+					server := new(mockSubscriptionServer)
+					conn := useBubbleWebsocket(t, ex, wsPublicConnection, server.handle)
+					book := &subscription.Subscription{Channel: subscription.OrderbookChannel, QualifiedChannel: wsChannelBook, Asset: asset.Spot, Levels: 10, Pairs: currency.Pairs{wsTestPair}}
+					require.NoError(t, ex.subscribeForConnection(t.Context(), conn, subscription.List{book}), "subscribeForConnection must not error")
+					server.rejected = tc.rejected
+					// A refused retry leaves the book resubscribing, which the next finds. One left waiting would keep the bubble
+					// from ending, which fails the test
+					for range 2 {
+						ex.resubscribeOrderbook(conn, book)
+						time.Sleep(time.Minute)
+						synctest.Wait()
+					}
+					assert.Len(t, server.takeRequests(), tc.requests, "resubscribeOrderbook should send no request for a book already resubscribing")
+					m.Lock()
+					defer m.Unlock()
+					var got []string
+					for _, line := range logged {
+						if retry, ok := strings.CutPrefix(line, ex.Name+" resubscribing to the "); ok {
+							got = append(got, retry)
+						}
+					}
+					assert.Equal(t, tc.exp, got, "resubscribeOrderbook should log the error of a retry Kraken refuses, once")
+				})
+			})
+		}
 	})
 }
 
@@ -4443,7 +5034,7 @@ func TestBookSubscriptionKeyMatch(t *testing.T) {
 		{"another channel", &subscription.Subscription{Channel: subscription.AllOrdersChannel, QualifiedChannel: wsChannelLevel3, Asset: asset.Spot, Levels: 10, Pairs: currency.Pairs{wsTestPair}}, false},
 		{"another asset", &subscription.Subscription{Channel: subscription.OrderbookChannel, QualifiedChannel: wsChannelBook, Asset: asset.Futures, Levels: 10, Pairs: currency.Pairs{wsTestPair}}, false},
 		{"another pair", &subscription.Subscription{Channel: subscription.OrderbookChannel, QualifiedChannel: wsChannelBook, Asset: asset.Spot, Levels: 10, Pairs: currency.Pairs{wsTestDOGEPair}}, false},
-		{"another depth", &subscription.Subscription{Channel: subscription.OrderbookChannel, QualifiedChannel: wsChannelBook, Asset: asset.Spot, Levels: 25, Pairs: currency.Pairs{wsTestPair}}, false},
+		{"another depth", &subscription.Subscription{Channel: subscription.OrderbookChannel, QualifiedChannel: wsChannelBook, Asset: asset.Spot, Levels: 25, Pairs: currency.Pairs{wsTestPair}}, true},
 		{"a key without a subscription", nil, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -4481,8 +5072,7 @@ func TestResubscribeOrderbookReceivingConnection(t *testing.T) {
 			ex := newTestExchange(t)
 			seedTestAssetNames(ex)
 			useTestWebsocket(t, ex, "")
-			setups, err := ex.connectionSetups(ex.Config)
-			require.NoError(t, err, "connectionSetups must not error")
+			setups := unthrottledConnectionSetups(t, ex)
 			public := slices.IndexFunc(setups, func(s *websocket.ConnectionSetup) bool { return s.MessageFilter == wsPublicConnection })
 			require.NotEqual(t, -1, public, "connectionSetups must return the public connection")
 			servers := []*mockSubscriptionServer{new(mockSubscriptionServer), new(mockSubscriptionServer)}
@@ -4680,6 +5270,25 @@ func TestInsertLevel3Order(t *testing.T) {
 	assert.Equal(t, []string{"B4", "B1", "B3", "B2"}, ids, "insertLevel3Order should queue each order behind those at its price and better prices")
 }
 
+func TestAppendBookLevel(t *testing.T) {
+	t.Parallel()
+	first := bookLevel(43001, "43001.0", 1, "1")
+	for _, tc := range []struct {
+		name, price, quantity string
+		exp                   orderbook.Levels
+	}{
+		{"the digits Kraken sent kept", "43000.50000", "0.05000000", orderbook.Levels{first, bookLevel(43000.5, "43000.50000", 0.05, "0.05000000")}},
+		{"a quantity of 0 kept", "43000.5", "0.00000000", orderbook.Levels{first, bookLevel(43000.5, "43000.5", 0, "0.00000000")}},
+		{"a price of 0 left out", "0.00000", "2", orderbook.Levels{first}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			o := level3Order(t, "", "", tc.price, tc.quantity)
+			assert.Equal(t, tc.exp, appendBookLevel(orderbook.Levels{first}, o.LimitPrice, o.Quantity), "appendBookLevel should append a priced level after those before it")
+		})
+	}
+}
+
 func TestLevel3Levels(t *testing.T) {
 	t.Parallel()
 	exp := orderbook.Levels{bookLevel(0.1, "0.10", 1.5, "1.50000000"), bookLevel(0.09, "0.09", 2, "2")}
@@ -4776,6 +5385,37 @@ func TestWebsocketProcessExecutions(t *testing.T) {
 	assert.Equal(t, fillUpdate, d, "wsProcessExecutions should relay the same update after an execution it cannot convert")
 	assert.Equal(t, exp, got[1], "wsProcessExecutions should relay the fill after an execution it cannot convert")
 
+	t.Run("the fee of an order the API key may not query", func(t *testing.T) {
+		t.Parallel()
+		server := &finishedSpotOrdersServer{replies: []string{`{"error":["EGeneral:Permission denied"]}`}}
+		ex := newHTTPTestExchange(t, server.handle(t))
+		seedTestAssetNames(ex)
+		ex.spotOrders.interval = time.Millisecond
+		useConnectedRefreshers(ex)
+		// Another order finished while the connection was down, so the snapshot leaves it out
+		ex.spotFees = map[string]spotOrderFees{"OAIYAU-LGI3M-PFM5VW": {}}
+		const first = `{"order_id":"` + finishedSpotOrderID + `","exec_id":"TGBB7L-HT5LX-J3BZ4A","exec_type":"trade","symbol":"BTC/USD","side":"buy","last_qty":4,"last_price":26599.9,"order_status":"partially_filled","cum_qty":4,"fees":[{"asset":"USD","qty":0.2766}]}`
+		stored := &order.Detail{Exchange: ex.Name, AssetType: asset.Spot, OrderID: finishedSpotOrderID, Pair: spotTestPair, Side: order.Buy, Amount: 10}
+		for _, msg := range []*wsChannelMessage{
+			{Type: "update", Data: json.RawMessage(`[` + first + `]`)},
+			// A reconnection's snapshot repeats the fill
+			{Type: wsTypeSnapshot, Data: json.RawMessage(`[` + first + `]`)},
+			{Type: "update", Data: json.RawMessage(`[{"order_id":"` + finishedSpotOrderID + `","exec_id":"TFEYXB-5OO6U-H7NFC5","exec_type":"trade","symbol":"BTC/USD","side":"buy","last_qty":6,"last_price":26599.9,"order_status":"filled","cum_qty":10,"fees":[{"asset":"USD","qty":0.415}]},` +
+				`{"order_id":"` + finishedSpotOrderID + `","exec_type":"filled","order_status":"filled","cum_qty":10}]`)},
+		} {
+			require.NoError(t, ex.wsProcessExecutions(t.Context(), msg), "wsProcessExecutions must not error")
+		}
+		for _, payload := range relayed(ex) {
+			d, ok := payload.(*order.Detail)
+			require.Truef(t, ok, "wsProcessExecutions must relay order updates alone, not %T", payload)
+			require.NoError(t, stored.UpdateOrderFromDetail(d), "UpdateOrderFromDetail must not error")
+		}
+		assert.Empty(t, ex.spotFees, "wsProcessExecutions should keep the fees of no order that has finished")
+		assert.Equal(t, 0.6916, stored.Fee, "the order should be stored with the fees of all its fills")
+		assert.Equal(t, currency.USD, stored.FeeAsset, "the order's fee should be stored in the quote currency")
+		assert.Eventually(t, func() bool { return len(server.readOrders()) == 1 }, testWaitTimeout, time.Millisecond, "the order should be read for its fee")
+	})
+
 	t.Run("relay full", func(t *testing.T) {
 		t.Parallel()
 		server := &finishedSpotOrdersServer{replies: []string{queryOrdersReply(t, "closed", 10, 0.6916)}, hold: make(chan struct{})}
@@ -4810,6 +5450,75 @@ func TestWebsocketProcessExecutions(t *testing.T) {
 		assert.Equal(t, 0.6916, fee, "the read should relay the order's fee")
 		assert.Equal(t, [][]string{{finishedSpotOrderID}}, server.readOrders(), "only the order reported filled should be read")
 	})
+}
+
+func TestAddSpotFees(t *testing.T) {
+	t.Parallel()
+	usd := func(quantity float64) WebsocketExecutionFee {
+		return WebsocketExecutionFee{Asset: "USD", Quantity: quantity}
+	}
+	fillReport := func(quantity, cumulative float64, status string, fees ...WebsocketExecutionFee) WebsocketExecution {
+		return WebsocketExecution{
+			OrderID: finishedSpotOrderID, ExecutionType: "trade", OrderStatus: status, Symbol: "BTC/USD", LastPrice: 81330, LastQuantity: quantity,
+			CumulativeQuantity: cumulative, Fees: fees,
+		}
+	}
+	for _, tc := range []struct {
+		name    string
+		reports []WebsocketExecution
+		// fees are the order's after each report, and held the orders whose fees are kept after the last
+		fees []float64
+		held int
+	}{
+		{name: "fills in the quote currency", reports: []WebsocketExecution{fillReport(0.1, 0.1, "partially_filled", usd(0.1)), fillReport(0.2, 0.3, "filled", usd(0.2))}, fees: []float64{0.1, 0.3}},
+		{name: "a fill charged in the base currency", reports: []WebsocketExecution{fillReport(0.015, 0.015, "filled", WebsocketExecutionFee{Asset: "BTC", Quantity: 0.000039})}, fees: []float64{3.17187}},
+		{name: "a fill charged in the quote currency, then one in the base currency", reports: []WebsocketExecution{fillReport(0.1, 0.1, "partially_filled", usd(0.1)), fillReport(0.015, 0.115, "filled", WebsocketExecutionFee{Asset: "BTC", Quantity: 0.000039})}, fees: []float64{0.1, 3.27187}},
+		{name: "fills without a fee", reports: []WebsocketExecution{fillReport(0.1, 0.1, "partially_filled"), fillReport(0.2, 0.3, "filled", usd(0.2))}, fees: []float64{0, 0.2}},
+		{name: "an earlier fill not reported", reports: []WebsocketExecution{fillReport(0.2, 0.3, "partially_filled", usd(0.2)), fillReport(0.1, 0.4, "partially_filled", usd(0.1))}, fees: []float64{0, 0}, held: 1},
+		{name: "a fill charged in fee credits", reports: []WebsocketExecution{fillReport(0.1, 0.1, "partially_filled", WebsocketExecutionFee{Asset: "KFEE", Quantity: 10}), fillReport(0.2, 0.3, "partially_filled", usd(0.2))}, fees: []float64{0, 0}, held: 1},
+		{name: "a fill charged in two currencies", reports: []WebsocketExecution{fillReport(0.1, 0.1, "partially_filled", WebsocketExecutionFee{Asset: "KFEE", Quantity: 10}, usd(0.05))}, fees: []float64{0}, held: 1},
+		{
+			name: "fills of two orders",
+			reports: []WebsocketExecution{
+				fillReport(0.1, 0.1, "partially_filled", usd(0.1)),
+				{OrderID: "OAIYAU-LGI3M-PFM5VW", ExecutionType: "trade", OrderStatus: "partially_filled", Symbol: "BTC/USD", LastPrice: 81330, LastQuantity: 0.4, CumulativeQuantity: 0.4, Fees: []WebsocketExecutionFee{usd(0.4)}},
+				fillReport(0.2, 0.3, "filled", usd(0.2)),
+			},
+			fees: []float64{0.1, 0.4, 0.3},
+			held: 1,
+		},
+		{
+			name: "a cancellation after a fill",
+			reports: []WebsocketExecution{
+				fillReport(0.1, 0.1, "partially_filled", usd(0.1)),
+				{OrderID: finishedSpotOrderID, ExecutionType: "canceled", OrderStatus: "canceled", CumulativeQuantity: 0.1, CumulativeQuantityReported: true},
+			},
+			fees: []float64{0.1, 0},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newTestExchange(t)
+			seedTestAssetNames(ex)
+			for i := range tc.reports {
+				d, err := ex.executionOrderDetail(&tc.reports[i])
+				require.NoError(t, err, "executionOrderDetail must not error")
+				ex.addSpotFees(&tc.reports[i], d)
+				assert.Equalf(t, tc.fees[i], d.Fee, "addSpotFees should set the order's fee only when the fills reported are all it has executed, after report %d", i)
+			}
+			assert.Len(t, ex.spotFees, tc.held, "addSpotFees should forget an order that has finished")
+		})
+	}
+}
+
+func TestKeepSpotFees(t *testing.T) {
+	t.Parallel()
+	ex := new(Exchange)
+	ex.spotFees = map[string]spotOrderFees{finishedSpotOrderID: {}, "OAIYAU-LGI3M-PFM5VW": {}}
+	ex.keepSpotFees([]WebsocketExecution{{OrderID: "OQCLML-BW3P3-BUCMWZ"}, {OrderID: finishedSpotOrderID}})
+	assert.Equal(t, map[string]spotOrderFees{finishedSpotOrderID: {}}, ex.spotFees, "keepSpotFees should keep the fees of the orders listed alone")
+	ex.keepSpotFees(nil)
+	assert.Empty(t, ex.spotFees, "keepSpotFees should keep no order's fees when none is listed")
 }
 
 func TestExecutionOrderDetail(t *testing.T) {

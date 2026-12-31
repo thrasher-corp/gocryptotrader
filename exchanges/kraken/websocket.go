@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"text/template"
 	"time"
 
@@ -33,6 +34,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/ticker"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/trade"
 	"github.com/thrasher-corp/gocryptotrader/log"
+	"github.com/thrasher-corp/gocryptotrader/types"
 	"github.com/thrasher-corp/gocryptotrader/types/decimal"
 )
 
@@ -50,7 +52,8 @@ const (
 	// wsPingDelay keeps a connection active, as Kraken closes connections after about a minute without traffic
 	wsPingDelay = 27 * time.Second
 
-	// wsTokenReplaceWait limits how long a token's replacement can take, and how soon another is tried after one fails
+	// wsTokenReplaceWait limits how long requests wait for an expired token's replacement, and how soon another is tried
+	// after one fails
 	wsTokenReplaceWait = 10 * time.Second
 
 	wsMethodSubscribe   = "subscribe"
@@ -116,7 +119,9 @@ var defaultSubscriptions = subscription.List{
 // and of the futures connection, which streams futures market and account data. The private, level 3 and futures
 // connections are optional, as no other connection's feeds depend on them, so one that fails to connect, or drops, is
 // dialled again on its own while the others stay up; losing the public connection reconnects them all, except any
-// already waiting for a retry
+// already waiting for a retry. A connection's account feeds are all for one account, the one configured when the first of
+// them is subscribed to, or the client's that enabled the websocket when none is. Level 3 order books take a token of the
+// account configured now, or the one held when it gives none
 func (e *Exchange) connectionSetups(exch *config.Exchange) ([]*websocket.ConnectionSetup, error) {
 	setups := make([]*websocket.ConnectionSetup, 0, 4)
 	for _, c := range []struct {
@@ -137,13 +142,40 @@ func (e *Exchange) connectionSetups(exch *config.Exchange) ([]*websocket.Connect
 		if err != nil {
 			return nil, err
 		}
+		var account *atomic.Pointer[accounts.Credentials]
+		switch c.filter {
+		case wsPrivateConnection:
+			account = &e.wsPrivateAccount
+		case wsFuturesConnection:
+			account = &e.wsFuturesAccount
+		}
+		generate := func(ctx context.Context) (subscription.List, error) {
+			return c.generate(e.configuredAccountContext(ctx))
+		}
+		forAccount := func(manage func(context.Context, websocket.Connection, subscription.List) error) func(context.Context, websocket.Connection, subscription.List) error {
+			return func(ctx context.Context, conn websocket.Connection, subs subscription.List) error {
+				ctx = e.configuredAccountContext(ctx)
+				if account == nil {
+					return manage(ctx, conn, subs)
+				}
+				if slices.ContainsFunc(subs, isAccountFeed) && !slices.ContainsFunc(conn.Subscriptions().List(), isAccountFeed) {
+					// Without credentials none are stored, so these feeds fail rather than stream the last ones' account
+					creds, err := e.GetCredentials(ctx)
+					account.Store(creds)
+					if err == nil && account == &e.wsPrivateAccount {
+						e.wsInvalidKey.Store(nil)
+					}
+				}
+				return manage(accounts.DeployCredentialsToContext(ctx, account.Load()), conn, subs)
+			}
+		}
 		setups = append(setups, &websocket.ConnectionSetup{
 			URL:                   u,
 			MessageFilter:         c.filter,
 			Connector:             c.connect,
-			GenerateSubscriptions: c.generate,
-			Subscriber:            c.subscribe,
-			Unsubscriber:          c.unsubscribe,
+			GenerateSubscriptions: generate,
+			Subscriber:            forAccount(c.subscribe),
+			Unsubscriber:          forAccount(c.unsubscribe),
 			Handler:               c.handle,
 			Optional:              c.optional,
 			RateLimit:             request.NewWeightedRateLimitByDuration(50 * time.Millisecond),
@@ -152,6 +184,25 @@ func (e *Exchange) connectionSetups(exch *config.Exchange) ([]*websocket.Connect
 		})
 	}
 	return setups, nil
+}
+
+// isAccountFeed reports whether a subscription is to one of an account's feeds
+func isAccountFeed(s *subscription.Subscription) bool {
+	return slices.Contains(spotAccountChannels, s.QualifiedChannel) || slices.Contains(futuresAccountFeeds, s.QualifiedChannel)
+}
+
+// configuredAccountContext returns ctx without the credentials and sub-account of a client that enabled the websocket, as
+// the websocket manager connects, subscribes and reconnects under that client's context, while the feeds are the
+// configured account's. Without a usable configured account it returns ctx as it is
+func (e *Exchange) configuredAccountContext(ctx context.Context) context.Context {
+	if ctx.Value(accounts.ContextCredentialsFlag) == nil && ctx.Value(accounts.ContextSubAccountFlag) == nil {
+		return ctx
+	}
+	configured := context.WithValue(context.WithValue(ctx, accounts.ContextCredentialsFlag, nil), accounts.ContextSubAccountFlag, nil)
+	if !e.AreCredentialsValid(configured) {
+		return ctx
+	}
+	return configured
 }
 
 // wsConnect dials a connection and keeps it alive. The asset names are seeded first when they have not been, since
@@ -219,7 +270,7 @@ func (e *Exchange) ValidateSubscriptions(l subscription.List) error {
 				return fmt.Errorf("%w: %s depth %d is not %s", errInvalidDepth, s, s.Levels, valid)
 			}
 			for _, p := range s.Pairs {
-				k := key.PairAsset{Base: p.Base.Item, Quote: p.Quote.Item, Asset: s.Asset}
+				k := key.NewPairAsset(s.Asset, p)
 				if b, ok := books[k]; ok && b != (book{s.QualifiedChannel, s.Levels}) {
 					return fmt.Errorf("%w for %s order books %s %d and %s %d", subscription.ErrExclusiveSubscription, p, b.channel, b.levels, s.QualifiedChannel, s.Levels)
 				}
@@ -333,7 +384,7 @@ func (e *Exchange) startSubscribing(subs subscription.List) (finish func()) {
 			continue
 		}
 		for _, p := range s.Pairs {
-			e.bookCalls[key.PairAsset{Base: p.Base.Item, Quote: p.Quote.Item, Asset: s.Asset}] = call
+			e.bookCalls[key.NewPairAsset(s.Asset, p)] = call
 		}
 	}
 	return func() { close(call) }
@@ -342,7 +393,7 @@ func (e *Exchange) startSubscribing(subs subscription.List) (finish func()) {
 // startResubscribing records a retry of an order book as the last call to request it, which the retry of a later failure
 // waits for, unless the book has been requested since call. The function it returns ends the retry
 func (e *Exchange) startResubscribing(p currency.Pair, a asset.Item, call chan struct{}) (finish func(), ok bool) {
-	k := key.PairAsset{Base: p.Base.Item, Quote: p.Quote.Item, Asset: a}
+	k := key.NewPairAsset(a, p)
 	e.bookCallsMu.Lock()
 	defer e.bookCallsMu.Unlock()
 	if e.bookCalls[k] != call {
@@ -358,7 +409,7 @@ func (e *Exchange) startResubscribing(p currency.Pair, a asset.Item, call chan s
 func (e *Exchange) lastBookCall(p currency.Pair, a asset.Item) chan struct{} {
 	e.bookCallsMu.Lock()
 	defer e.bookCallsMu.Unlock()
-	return e.bookCalls[key.PairAsset{Base: p.Base.Item, Quote: p.Quote.Item, Asset: a}]
+	return e.bookCalls[key.NewPairAsset(a, p)]
 }
 
 // unsubscribeForConnection unsubscribes a connection from subscriptions
@@ -440,7 +491,7 @@ func (e *Exchange) manageSubGroup(ctx context.Context, conn websocket.Connection
 		}
 		if method == wsMethodSubscribe {
 			// A snapshot can arrive before the subscriber reads its acknowledgement, so the depth it is truncated to
-			// is recorded first
+			// is recorded first. It stays recorded if the request fails, as another call can have subscribed to the book
 			for _, sub := range group {
 				for _, p := range sub.Pairs {
 					e.setBookDepth(p, sub.Levels)
@@ -462,8 +513,17 @@ func (e *Exchange) manageSubGroup(ctx context.Context, conn websocket.Connection
 	// The level3 channel takes a token as private subscriptions do
 	if s.Authenticated || params.Channel == wsChannelLevel3 {
 		token, err := e.websocketToken(ctx, method == wsMethodSubscribe)
+		if err != nil && (method == wsMethodUnsubscribe || params.Channel == wsChannelLevel3) && conn.Subscriptions().Get(s) != nil {
+			// Without a token, a subscription its connection holds could never be removed, and a book being resubscribed would
+			// stay unsubscribed. Neither streams an account's data, so the token held is used, whichever account it is for
+			log.Warnf(log.WebsocketMgr, "%s %s request for %s takes the websocket token held: %s", e.Name, method, s, err)
+			e.wsTokenMu.Lock()
+			holder := e.wsToken.credentials
+			e.wsTokenMu.Unlock()
+			token, err = e.websocketToken(accounts.DeployCredentialsToContext(ctx, &holder), false)
+		}
 		if err != nil {
-			return e.failSubGroup(method, group, err)
+			return fmt.Errorf("%s %s: %w", method, group, err)
 		}
 		params.Token = token
 	}
@@ -475,19 +535,19 @@ func (e *Exchange) manageSubGroup(ctx context.Context, conn websocket.Connection
 	req := &wsRequest{Method: method, Params: params, RequestID: e.MessageSequence()}
 	resps, err := conn.SendMessageReturnResponses(ctx, request.Unset, req.RequestID, req, expected)
 	if err != nil {
-		return e.failSubGroup(method, group, err)
+		return fmt.Errorf("%s %s: %w", method, group, err)
 	}
 
 	replies := subscriptionReplies{accepted: make(map[string]bool, len(bySymbol)), rejected: make(map[string][]string)}
 	for _, raw := range resps {
 		var resp wsResponse
 		if err := json.Unmarshal(raw, &resp); err != nil {
-			return e.failSubGroup(method, group, err)
+			return fmt.Errorf("%s %s: %w", method, group, err)
 		}
 		var result wsSubscriptionResult
 		if len(resp.Result) != 0 {
 			if err := json.Unmarshal(resp.Result, &result); err != nil {
-				return e.failSubGroup(method, group, err)
+				return fmt.Errorf("%s %s: %w", method, group, err)
 			}
 		}
 		symbol := cmp.Or(result.Symbol, resp.Symbol)
@@ -495,7 +555,7 @@ func (e *Exchange) manageSubGroup(ctx context.Context, conn websocket.Connection
 		if !requested {
 			// Kraken names no symbol in some rejections, such as of a second candle interval for a symbol
 			if symbol != "" || resp.Success {
-				return common.AppendError(fmt.Errorf("%w: %s", errUnexpectedSubscriptionReply, raw), e.failSubGroup(method, group, nil))
+				return fmt.Errorf("%w: %s", errUnexpectedSubscriptionReply, raw)
 			}
 			replies.unnamed = appendReasons(replies.unnamed, resp.Error)
 			continue
@@ -516,7 +576,7 @@ func (e *Exchange) manageSubGroup(ctx context.Context, conn websocket.Connection
 	var errs error
 	for _, sub := range group {
 		if err := replies.err(symbols[sub]); err != nil {
-			errs = common.AppendError(errs, e.failSubGroup(method, subscription.List{sub}, fmt.Errorf("%s %s: %w", method, sub, err)))
+			errs = common.AppendError(errs, fmt.Errorf("%s %s: %w", method, sub, err))
 			continue
 		}
 		if method == wsMethodSubscribe {
@@ -577,39 +637,27 @@ func appendReasons(reasons []string, add ...string) []string {
 	return reasons
 }
 
-// failSubGroup returns err for subscriptions a request failed for, forgetting the order book depths a failed
-// subscription recorded
-func (e *Exchange) failSubGroup(method string, group subscription.List, err error) error {
-	if method == wsMethodSubscribe {
-		for _, s := range group {
-			e.clearBookDepths(s)
-		}
-	}
-	if err == nil {
-		return nil
-	}
-	return fmt.Errorf("%s %s: %w", method, group, err)
-}
-
-// setBookDepth records the depth a pair's order book is subscribed with
+// setBookDepth records the depth a pair's order book is requested at
 func (e *Exchange) setBookDepth(p currency.Pair, depth int) {
 	e.bookDepthsMu.Lock()
 	defer e.bookDepthsMu.Unlock()
 	if e.bookDepths == nil {
 		e.bookDepths = make(map[key.PairAsset]int)
 	}
-	e.bookDepths[key.PairAsset{Base: p.Base.Item, Quote: p.Quote.Item, Asset: asset.Spot}] = depth
+	e.bookDepths[key.NewPairAsset(asset.Spot, p)] = depth
 }
 
-// clearBookDepths forgets the order book depths of an order book subscription's pairs, and the level 3 order books of a
-// level 3 subscription's
+// clearBookDepths forgets the order book depths of an order book subscription's pairs, unless another call has requested a
+// book at another depth since, and the level 3 order books of a level 3 subscription's
 func (e *Exchange) clearBookDepths(s *subscription.Subscription) {
 	if s.QualifiedChannel != wsChannelBook && s.QualifiedChannel != wsChannelLevel3 {
 		return
 	}
 	e.bookDepthsMu.Lock()
 	for _, p := range s.Pairs {
-		delete(e.bookDepths, key.PairAsset{Base: p.Base.Item, Quote: p.Quote.Item, Asset: asset.Spot})
+		if k := key.NewPairAsset(asset.Spot, p); e.bookDepths[k] == s.Levels {
+			delete(e.bookDepths, k)
+		}
 	}
 	e.bookDepthsMu.Unlock()
 	if s.QualifiedChannel != wsChannelLevel3 {
@@ -618,24 +666,31 @@ func (e *Exchange) clearBookDepths(s *subscription.Subscription) {
 	e.level3BooksMu.Lock()
 	defer e.level3BooksMu.Unlock()
 	for _, p := range s.Pairs {
-		delete(e.level3Books, key.PairAsset{Base: p.Base.Item, Quote: p.Quote.Item, Asset: asset.Spot})
+		delete(e.level3Books, key.NewPairAsset(asset.Spot, p))
 	}
 }
 
-// bookDepth returns the depth a pair's order book is subscribed with
+// bookDepth returns the depth a pair's order book was last requested at
 func (e *Exchange) bookDepth(p currency.Pair) (int, bool) {
 	e.bookDepthsMu.Lock()
 	defer e.bookDepthsMu.Unlock()
-	depth, ok := e.bookDepths[key.PairAsset{Base: p.Base.Item, Quote: p.Quote.Item, Asset: asset.Spot}]
+	depth, ok := e.bookDepths[key.NewPairAsset(asset.Spot, p)]
 	return depth, ok
 }
 
 // websocketToken returns the token private subscriptions and requests carry. refresh fetches a new one, which a
 // subscription made on a new connection needs, as a token must be used within 15 minutes of its creation. Otherwise the
-// token held is returned, after trying to replace one about to expire with the credentials it was fetched with: Kraken
-// keeps a token valid for longer while a connection keeps a private subscription made with it, but the one held can be a
-// refused or removed subscription's
+// token held for the request's account is returned, and one about to expire is replaced in the background: Kraken keeps a
+// token valid for longer while a connection keeps a private subscription made with it, but the one held can be a refused
+// or removed subscription's. So a request waits for a token only when its account has none that is still good, and goes
+// with the expired one, which Kraken may still take, when the replacement is late
 func (e *Exchange) websocketToken(ctx context.Context, refresh bool) (string, error) {
+	creds, err := e.GetCredentials(ctx)
+	if err != nil {
+		return "", err
+	}
+	// The token is these credentials' even if the configured ones change before it is fetched
+	ctx = accounts.DeployCredentialsToContext(ctx, creds)
 	if refresh {
 		fetched, err := e.fetchWebsocketToken(ctx)
 		if err != nil {
@@ -649,29 +704,42 @@ func (e *Exchange) websocketToken(ctx context.Context, refresh bool) (string, er
 		e.wsToken, e.wsSubscriptionToken = fetched, fetched.token
 		return fetched.token, nil
 	}
-	// Held over a request for a token, so those made meanwhile wait for one token rather than each fetch their own
 	e.wsTokenMu.Lock()
-	defer e.wsTokenMu.Unlock()
-	switch {
-	case e.wsToken.token == "":
-		fetched, err := e.fetchWebsocketToken(ctx)
-		if err != nil {
-			return "", err
+	now := time.Now()
+	held, subscriptionToken := e.wsToken, e.wsSubscriptionToken
+	owned, expired := held.token != "" && sameAPIKey(creds, &held.credentials), !now.Before(held.expires)
+	var fetch *websocketTokenFetch
+	if !owned || !now.Before(held.renewAt) {
+		fetch = e.replaceWebsocketToken(creds)
+	}
+	e.wsTokenMu.Unlock()
+	if fetch != nil && (!owned || expired) {
+		var late <-chan time.Time
+		if owned {
+			wait := fetch.started.Add(wsTokenReplaceWait).Sub(now)
+			if deadline, ok := ctx.Deadline(); ok {
+				wait = min(wait, deadline.Sub(now)/2)
+			}
+			late = time.After(wait)
 		}
-		e.wsToken = fetched
-	case !time.Now().Before(e.wsToken.renewAt):
-		deadline, ok := ctx.Deadline()
-		hurried := ok && time.Until(deadline) < wsTokenReplaceWait
-		replaceCtx, cancel := context.WithTimeout(accounts.DeployCredentialsToContext(ctx, &e.wsToken.credentials), wsTokenReplaceWait)
-		defer cancel()
-		fetched, err := e.fetchWebsocketToken(replaceCtx)
-		switch {
-		case err == nil:
-			e.wsToken = fetched
-		case ctx.Err() != nil, hurried && errors.Is(err, context.DeadlineExceeded):
-			// The failure can be down to this request's own deadline, so the next request tries again
-		default:
-			e.wsToken.renewAt = time.Now().Add(wsTokenReplaceWait)
+		select {
+		case <-fetch.done:
+			switch {
+			case fetch.err == nil:
+				held, expired = fetch.fetched, false
+			case !owned:
+				return "", fetch.err
+			}
+		case <-late:
+		case <-ctx.Done():
+		}
+		if expired {
+			// A subscription's token can have arrived while the request waited
+			e.wsTokenMu.Lock()
+			if sameAPIKey(creds, &e.wsToken.credentials) {
+				held, subscriptionToken, expired = e.wsToken, e.wsSubscriptionToken, !time.Now().Before(e.wsToken.expires)
+			}
+			e.wsTokenMu.Unlock()
 		}
 	}
 	// The caller has given up on a request whose context ended while it waited, so it must not be sent
@@ -679,13 +747,55 @@ func (e *Exchange) websocketToken(ctx context.Context, refresh bool) (string, er
 		return "", err
 	}
 	// The last subscription's token can outlive a replacement, which no subscription keeps valid
-	if !time.Now().Before(e.wsToken.expires) && e.wsSubscriptionToken != "" {
-		return e.wsSubscriptionToken, nil
+	if expired && subscriptionToken != "" {
+		return subscriptionToken, nil
 	}
-	return e.wsToken.token, nil
+	return held.token, nil
 }
 
-// fetchWebsocketToken fetches a websocket token, which is due for replacement a minute before it expires
+// replaceWebsocketToken requests a token for an account to replace the one held, or returns the request for one already
+// under way, unless another account's has followed it. The requests that need the token share it, so it takes its account
+// from the one that starts it but not its deadline, nor whether its rate limits allow a delay. wsTokenMu must be held
+func (e *Exchange) replaceWebsocketToken(creds *accounts.Credentials) *websocketTokenFetch {
+	if e.wsTokenFetch != nil && sameAPIKey(creds, e.wsTokenFetch.credentials) {
+		return e.wsTokenFetch
+	}
+	fetch := &websocketTokenFetch{credentials: creds, started: time.Now(), done: make(chan struct{})}
+	e.wsTokenFetch = fetch
+	replaced, owned := e.wsToken.token, sameAPIKey(creds, &e.wsToken.credentials)
+	go func() {
+		defer close(fetch.done)
+		// The HTTP client may have no time limit, and nothing else would end a request Kraken never answers
+		ctx, cancel := context.WithTimeout(accounts.DeployCredentialsToContext(context.Background(), creds), time.Minute)
+		defer cancel()
+		fetch.fetched, fetch.err = e.fetchWebsocketToken(ctx)
+		e.wsTokenMu.Lock()
+		defer e.wsTokenMu.Unlock()
+		if e.wsTokenFetch == fetch {
+			e.wsTokenFetch = nil
+		}
+		switch {
+		case e.wsToken.token != replaced:
+			// Another token has replaced it since, such as a new subscription's
+		case fetch.err == nil && owned:
+			e.wsToken = fetch.fetched
+		case fetch.err == nil:
+			e.wsToken, e.wsSubscriptionToken = fetch.fetched, ""
+		case owned:
+			e.wsToken.renewAt = time.Now().Add(wsTokenReplaceWait)
+		}
+	}()
+	return fetch
+}
+
+// sameAPIKey reports whether two sets of credentials hold the same key and secret, and so act for the same account at
+// Kraken, which knows nothing of the sub-account they name
+func sameAPIKey(a, b *accounts.Credentials) bool {
+	return a != nil && b != nil && a.Key == b.Key && a.Secret == b.Secret
+}
+
+// fetchWebsocketToken fetches a websocket token, which is due for replacement a minute before it expires, so that requests
+// have one that is still good while the next is fetched
 func (e *Exchange) fetchWebsocketToken(ctx context.Context) (heldWebsocketToken, error) {
 	creds, err := e.GetCredentials(ctx)
 	if err != nil {
@@ -737,9 +847,9 @@ func (e *Exchange) wsHandleData(ctx context.Context, conn websocket.Connection, 
 	case wsChannelInstrument:
 		return e.wsProcessInstruments(ctx, &msg)
 	case wsChannelExecutions:
-		return e.wsProcessExecutions(ctx, &msg)
+		return e.wsProcessExecutions(accounts.DeployCredentialsToContext(ctx, e.wsPrivateAccount.Load()), &msg)
 	case wsChannelBalances:
-		return e.wsProcessBalances(ctx, &msg)
+		return e.wsProcessBalances(e.configuredAccountContext(ctx), &msg)
 	default:
 		return e.Websocket.DataHandler.Send(ctx, websocket.UnhandledMessageWarning{
 			Message: fmt.Sprintf("%s: %s", websocket.UnhandledMessage, respRaw),
@@ -888,14 +998,9 @@ func (e *Exchange) wsUpdateBook(ctx context.Context, pair currency.Pair, book *W
 	return err
 }
 
-// resubscribeSpotBook resubscribes a pair's spot order book, of the book or level3 channel, at the depth it is
-// subscribed with
+// resubscribeSpotBook resubscribes a pair's spot order book, of the book or level3 channel
 func (e *Exchange) resubscribeSpotBook(conn websocket.Connection, channel string, pair currency.Pair) {
-	depth, ok := e.bookDepth(pair)
-	if !ok {
-		return
-	}
-	e.resubscribeOrderbook(conn, &subscription.Subscription{QualifiedChannel: channel, Asset: asset.Spot, Pairs: currency.Pairs{pair}, Levels: depth})
+	e.resubscribeOrderbook(conn, &subscription.Subscription{QualifiedChannel: channel, Asset: asset.Spot, Pairs: currency.Pairs{pair}})
 }
 
 // resubscribeOrderbook resubscribes the order book subscription matching s for a new snapshot. It takes the receiving
@@ -933,7 +1038,14 @@ func (e *Exchange) resubscribeOrderbook(conn websocket.Connection, s *subscripti
 			return
 		}
 		defer finish()
-		if err := e.Websocket.ResubscribeToChannel(context.Background(), conn, sub); err != nil && !errors.Is(err, subscription.ErrInStateAlready) {
+		err := e.Websocket.ResubscribeToChannel(context.Background(), conn, sub)
+		// Unsubscribing the book meanwhile, which Kraken refuses, takes the subscription out of its connection's store, and
+		// the manager closes a connection whose store is empty. The manager records a call's subscriptions there as the call
+		// returns, long before Kraken has answered a retry twice
+		if err == nil && conn.Subscriptions().Get(sub) == nil {
+			err = conn.Subscriptions().Add(sub)
+		}
+		if err != nil && !errors.Is(err, subscription.ErrInStateAlready) {
 			log.Errorf(log.WebsocketMgr, "%s resubscribing to the %s %s order book: %s", e.Name, s.Pairs, s.Asset, err)
 		}
 	}()
@@ -941,7 +1053,8 @@ func (e *Exchange) resubscribeOrderbook(conn websocket.Connection, s *subscripti
 
 // bookSubscriptionKey matches an order book subscription by the channel it subscribed to rather than the name it was
 // made with, as a subscription named by the standard channel, such as orderbook, subscribes to the same channel as one
-// named by Kraken's, such as book. It also matches the subscription's asset, pairs and depth
+// named by Kraken's, such as book. It also matches the subscription's asset and pairs, but not its depth, as a pair's
+// book is subscribed to at one depth at a time
 type bookSubscriptionKey struct {
 	*subscription.Subscription
 }
@@ -951,7 +1064,7 @@ var _ subscription.MatchableKey = bookSubscriptionKey{}
 // Match implements subscription.MatchableKey
 func (k bookSubscriptionKey) Match(eachKey subscription.MatchableKey) bool {
 	s := eachKey.GetSubscription()
-	return s != nil && s.QualifiedChannel == k.QualifiedChannel && s.Asset == k.Asset && s.Pairs.Equal(k.Pairs) && s.Levels == k.Levels
+	return s != nil && s.QualifiedChannel == k.QualifiedChannel && s.Asset == k.Asset && s.Pairs.Equal(k.Pairs)
 }
 
 // GetSubscription implements subscription.MatchableKey
@@ -989,7 +1102,7 @@ func (e *Exchange) wsProcessLevel3(ctx context.Context, conn websocket.Connectio
 // are orders cannot be updated by price
 func (e *Exchange) wsLevel3Book(ctx context.Context, pair currency.Pair, snapshot bool, book *WebsocketLevel3Book) error {
 	depth, _ := e.bookDepth(pair)
-	k := key.PairAsset{Base: pair.Base.Item, Quote: pair.Quote.Item, Asset: asset.Spot}
+	k := key.NewPairAsset(asset.Spot, pair)
 	e.level3BooksMu.Lock()
 	b, ok := e.level3Books[k]
 	var err error
@@ -1143,15 +1256,7 @@ func (b *level3Book) checksum() uint32 {
 func level3Levels(orders []WebsocketLevel3Order) orderbook.Levels {
 	l := make(orderbook.Levels, 0, len(orders))
 	for i := range orders {
-		if orders[i].LimitPrice.Float64() == 0 {
-			continue
-		}
-		l = append(l, orderbook.Level{
-			Price:     orders[i].LimitPrice.Float64(),
-			StrPrice:  orders[i].LimitPrice.String(),
-			Amount:    orders[i].Quantity.Float64(),
-			StrAmount: orders[i].Quantity.String(),
-		})
+		l = appendBookLevel(l, orders[i].LimitPrice, orders[i].Quantity)
 	}
 	return l
 }
@@ -1161,17 +1266,22 @@ func level3Levels(orders []WebsocketLevel3Order) orderbook.Levels {
 func wsBookLevels(levels []WebsocketBookLevel) orderbook.Levels {
 	l := make(orderbook.Levels, 0, len(levels))
 	for i := range levels {
-		if levels[i].Price.Float64() == 0 {
-			continue
-		}
-		l = append(l, orderbook.Level{
-			Price:     levels[i].Price.Float64(),
-			StrPrice:  levels[i].Price.String(),
-			Amount:    levels[i].Quantity.Float64(),
-			StrAmount: levels[i].Quantity.String(),
-		})
+		l = appendBookLevel(l, levels[i].Price, levels[i].Quantity)
 	}
 	return l
+}
+
+// appendBookLevel appends a level with the digits Kraken sent, unless it is priced 0
+func appendBookLevel(l orderbook.Levels, price, quantity types.PreciseNumber) orderbook.Levels {
+	if price.Float64() == 0 {
+		return l
+	}
+	return append(l, orderbook.Level{
+		Price:     price.Float64(),
+		StrPrice:  price.String(),
+		Amount:    quantity.Float64(),
+		StrAmount: quantity.String(),
+	})
 }
 
 // bookChecksum returns the CRC32 of a book's top 10 asks from the lowest and top 10 bids from the highest, each level
@@ -1286,6 +1396,9 @@ func (e *Exchange) wsProcessExecutions(ctx context.Context, msg *wsChannelMessag
 	if err := json.Unmarshal(msg.Data, &executions); err != nil {
 		return err
 	}
+	if msg.Type == wsTypeSnapshot {
+		e.keepSpotFees(executions)
+	}
 	var errs error
 	var fills []fill.Data
 	for i := range executions {
@@ -1293,6 +1406,10 @@ func (e *Exchange) wsProcessExecutions(ctx context.Context, msg *wsChannelMessag
 		if err != nil {
 			errs = common.AppendError(errs, err)
 			continue
+		}
+		// A snapshot's fills can be ones already reported
+		if msg.Type != wsTypeSnapshot {
+			e.addSpotFees(&executions[i], d)
 		}
 		errs = common.AppendError(errs, e.Websocket.DataHandler.Send(ctx, d))
 		// A finished order is read even when its update was not relayed, as the read relays it again
@@ -1316,6 +1433,57 @@ func (e *Exchange) wsProcessExecutions(ctx context.Context, msg *wsChannelMessag
 	return common.AppendError(errs, e.Websocket.Fills.Update(fills...))
 }
 
+// spotOrderFees holds the quantity of the fills reported of a spot order, and their fees in the quote currency
+type spotOrderFees struct {
+	quantity, fees decimal.Decimal
+}
+
+// addSpotFees adds the fees of an execution report's fill to its order's, and sets the order's fee once the fills reported
+// are all it has executed. Kraken reports an order's own fee in its quote currency over REST alone, where reading a
+// finished order takes a permission the API key may lack
+func (e *Exchange) addSpotFees(x *WebsocketExecution, d *order.Detail) {
+	e.spotFeesMu.Lock()
+	defer e.spotFeesMu.Unlock()
+	if len(d.Trades) != 0 {
+		t, total := &d.Trades[0], e.spotFees[x.OrderID]
+		quantity, fee := decimal.MustFromFloat(t.Amount), decimal.MustFromFloat(t.Fee)
+		switch {
+		case len(x.Fees) == 0, len(x.Fees) == 1 && t.FeeAsset == d.Pair.Quote.String():
+		case len(x.Fees) == 1 && t.FeeAsset == d.Pair.Base.String():
+			fee = fee.Mul(decimal.MustFromFloat(t.Price))
+		default:
+			// A fee in another asset, such as fee credits, leaves the order's to REST
+			quantity = decimal.Zero
+		}
+		total.quantity, total.fees = total.quantity.Add(quantity), total.fees.Add(fee)
+		if e.spotFees == nil {
+			e.spotFees = make(map[string]spotOrderFees)
+		}
+		e.spotFees[x.OrderID] = total
+		if total.quantity.Equal(decimal.MustFromFloat(x.CumulativeQuantity)) {
+			d.Fee = total.fees.InexactFloat64()
+		}
+	}
+	if spotExecutionFinishedAfterFills(x) {
+		delete(e.spotFees, x.OrderID)
+	}
+}
+
+// keepSpotFees keeps only the fees of the orders a snapshot lists, as any other can have finished without a report
+func (e *Exchange) keepSpotFees(snapshot []WebsocketExecution) {
+	listed := make(map[string]bool, len(snapshot))
+	for i := range snapshot {
+		listed[snapshot[i].OrderID] = true
+	}
+	e.spotFeesMu.Lock()
+	defer e.spotFeesMu.Unlock()
+	for id := range e.spotFees {
+		if !listed[id] {
+			delete(e.spotFees, id)
+		}
+	}
+}
+
 // spotOrderReadRetention is how long a finished spot order read is remembered, so that an order the executions channel
 // reports finished more than once, such as by its last fill and by its filled event, is read once. An order whose
 // read is given up on is not remembered, so a later report of it finishing reads it again
@@ -1323,11 +1491,25 @@ const spotOrderReadRetention = time.Minute
 
 // finishSpotOrder sends an order an execution report says finished after fills for a REST read of its totals.
 // Execution reports carry each fill's fee but not the order's, which the order store takes from an order's fee alone,
-// and the store stops polling an order once it has finished, so the order's fee is otherwise never stored
+// and the store stops polling an order once it has finished, so the order's fee is otherwise stored only when addSpotFees
+// has seen all its fills
 func (e *Exchange) finishSpotOrder(ctx context.Context, x *WebsocketExecution) {
 	if x.OrderID != "" && spotExecutionFinishedAfterFills(x) {
-		e.spotOrders.refresh(ctx, e.readFinishedSpotOrders, x.OrderID)
+		e.refreshSpotOrders(ctx, x.OrderID)
 	}
+}
+
+// refreshSpotOrders has finished spot orders read for the account ctx's requests are signed for
+func (e *Exchange) refreshSpotOrders(ctx context.Context, orderIDs ...string) {
+	if len(orderIDs) == 0 {
+		return
+	}
+	creds, err := e.GetCredentials(ctx)
+	if err != nil {
+		log.Errorf(log.WebsocketMgr, "%s reading finished spot orders %s failed: %v", e.Name, orderIDs, err)
+		return
+	}
+	e.spotOrders.refresh(ctx, creds, e.readFinishedSpotOrders, orderIDs...)
 }
 
 // spotExecutionFinishedAfterFills reports whether an execution report says its order finished with some or all of it
@@ -1346,15 +1528,18 @@ func spotExecutionFinishedAfterFills(x *WebsocketExecution) bool {
 
 // readFinishedSpotOrders reads finished spot orders over REST and relays each with the totals Kraken reports for it,
 // asking for an order again while REST still reports it open or leaves it out, as REST can lag the websocket, or when
-// its read or relay fails
+// its read or relay fails, unless the API key may not read it
 func (e *Exchange) readFinishedSpotOrders(ctx context.Context, orderIDs []string) []string {
 	var unsettled []string
 	pairOf := e.spotOrderPairs(ctx, nil)
 	for chunk := range slices.Chunk(orderIDs, 50) {
-		orders, err := e.QueryOrdersInfo(ctx, &QueryOrdersRequest{OrderIDs: chunk})
+		orders, err := e.queryFinishedSpotOrders(ctx, chunk)
 		if err != nil {
 			log.Errorf(log.WebsocketMgr, "%s reading finished spot orders %s failed: %v", e.Name, chunk, err)
-			unsettled = append(unsettled, chunk...)
+			// An API key without the permission is refused every time
+			if !errors.Is(err, errPermissionDenied) {
+				unsettled = append(unsettled, chunk...)
+			}
 			continue
 		}
 		for _, id := range chunk {
@@ -1378,6 +1563,42 @@ func (e *Exchange) readFinishedSpotOrders(ctx context.Context, orderIDs []string
 		}
 	}
 	return unsettled
+}
+
+// queryFinishedSpotOrders reads finished spot orders with their account's key. When Kraken refuses it, or the request
+// itself fails, they are read with the key configured now, if it is another, as it can have replaced theirs. A key
+// Kraken calls invalid is not sent again unless it is the configured one, as repeating one can block the IP address.
+// When the second read fails too, or finds none, the error wraps neither failure, as either key may yet read them
+func (e *Exchange) queryFinishedSpotOrders(ctx context.Context, orderIDs []string) (map[string]OrderInfoResponse, error) {
+	req := &QueryOrdersRequest{OrderIDs: orderIDs}
+	used, err := e.GetCredentials(ctx)
+	if err != nil || sameAPIKey(used, e.GetDefaultCredentials()) {
+		return e.QueryOrdersInfo(ctx, req)
+	}
+	failed := e.wsInvalidKey.Load()
+	if failed == nil || !sameAPIKey(used, failed.credentials) {
+		orders, err := e.QueryOrdersInfo(ctx, req)
+		if !errors.Is(err, request.ErrAuthRequestFailed) {
+			return orders, err
+		}
+		failed = &invalidAPIKey{credentials: used, err: err}
+		var refusal *APIError
+		if errors.As(err, &refusal) && slices.Contains(refusal.Errors, "EAPI:Invalid key") {
+			e.wsInvalidKey.Store(failed)
+		}
+	}
+	configured := e.configuredAccountContext(ctx)
+	if current, err := e.GetCredentials(configured); err != nil || sameAPIKey(used, current) {
+		return nil, failed.err
+	}
+	orders, err := e.QueryOrdersInfo(configured, req)
+	if err == nil && len(orders) == 0 {
+		err = order.ErrOrderNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("their account's key: %s, the configured key: %s", failed.err.Error(), err.Error())
+	}
+	return orders, nil
 }
 
 // executionOrderDetail converts an execution report to an order update. Kraken sends only the changed fields on most
@@ -1410,7 +1631,7 @@ func (e *Exchange) executionOrderDetail(x *WebsocketExecution) (*order.Detail, e
 		if err != nil {
 			return nil, err
 		}
-		// An order's fee comes from REST, which reports it in the quote currency
+		// An order's fee is kept in the quote currency, as REST reports it
 		d.Pair, d.FeeAsset = pair, pair.Quote
 	}
 	if x.Side != "" {
@@ -1456,8 +1677,8 @@ func (e *Exchange) executionOrderDetail(x *WebsocketExecution) (*order.Detail, e
 		d.Date = x.Timestamp
 	}
 	if x.ExecutionType == "trade" {
-		// A trade event's fees are its own rather than the order's total, which is read over REST once the order
-		// finishes
+		// A trade event's fees are its own rather than the order's total, which addSpotFees adds up, and which is read
+		// over REST once the order finishes
 		t := order.TradeHistory{
 			TID:       x.ExecutionID,
 			Price:     x.LastPrice,

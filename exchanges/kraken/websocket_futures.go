@@ -83,9 +83,10 @@ var futuresProductFeeds = []string{wsFuturesFeedTicker, wsFuturesFeedBook, wsFut
 // futuresAccountFeeds are the account's feeds, which take a signed challenge and no products
 var futuresAccountFeeds = []string{wsFuturesFeedOpenOrders, wsFuturesFeedFills, wsFuturesFeedBalances, wsFuturesFeedOpenPositions, wsFuturesFeedNotifications}
 
-// futuresChallenge is a challenge Kraken issued on a connection, with its signature
+// futuresChallenge is a challenge Kraken issued to an account on a connection, with its signature
 type futuresChallenge struct {
 	conn     websocket.Connection
+	account  *accounts.Credentials
 	original string
 	signed   string
 }
@@ -240,7 +241,7 @@ func (e *Exchange) signFuturesRequest(ctx context.Context, conn websocket.Connec
 	}
 	e.futuresChallengeMu.Lock()
 	defer e.futuresChallengeMu.Unlock()
-	if e.futuresChallenge.conn != conn || e.futuresChallenge.original == "" {
+	if e.futuresChallenge.conn != conn || !sameAPIKey(e.futuresChallenge.account, creds) {
 		resps, err := e.futuresRequest(ctx, conn, &wsFuturesRequest{Event: wsFuturesEventChallenge, APIKey: creds.Key}, 1)
 		if err != nil {
 			return err
@@ -259,7 +260,7 @@ func (e *Exchange) signFuturesRequest(ctx context.Context, conn websocket.Connec
 		if err != nil {
 			return err
 		}
-		e.futuresChallenge = futuresChallenge{conn: conn, original: reply.Message, signed: signed}
+		e.futuresChallenge = futuresChallenge{conn: conn, account: creds, original: reply.Message, signed: signed}
 	}
 	req.APIKey, req.OriginalChallenge, req.SignedChallenge = creds.Key, e.futuresChallenge.original, e.futuresChallenge.signed
 	return nil
@@ -323,7 +324,7 @@ func (e *Exchange) wsFuturesHandleData(ctx context.Context, conn websocket.Conne
 	case wsFuturesFeedFillsSnapshot, wsFuturesFeedFills:
 		return e.wsFuturesProcessFills(ctx, conn, feed, respRaw)
 	case wsFuturesFeedBalancesSnapshot, wsFuturesFeedBalances:
-		return e.wsFuturesProcessBalances(ctx, feed, respRaw)
+		return e.wsFuturesProcessBalances(accounts.DeployCredentialsToContext(ctx, e.wsFuturesAccount.Load()), feed, respRaw)
 	case wsFuturesFeedOpenPositions:
 		var positions WebsocketFuturesPositions
 		if err := json.Unmarshal(respRaw, &positions); err != nil {
@@ -643,7 +644,8 @@ func futuresOrderUpdateStatus(reason string, isCancel bool, filled float64) orde
 // the fills feed is enabled. The order's quantity and executed quantity are relayed with its trade where the feeds have
 // reported enough of the order to know them. A fill that cannot be relayed, such as one on a contract missing from the
 // available pairs, does not hold back the others, and still counts towards its order's executed quantity, which its
-// order's later updates relay
+// order's later updates relay. A snapshot's fill of an order that finished before the exchange was set up is relayed as
+// a fill alone, as an order store would otherwise take in every such order and count it in its positions
 func (e *Exchange) wsFuturesProcessFills(ctx context.Context, conn websocket.Connection, feed string, respRaw []byte) error {
 	var wsFills WebsocketFuturesFills
 	if err := json.Unmarshal(respRaw, &wsFills); err != nil {
@@ -656,7 +658,11 @@ func (e *Exchange) wsFuturesProcessFills(ctx context.Context, conn websocket.Con
 	var fills []fill.Data
 	for i := range wsFills.Fills {
 		f := &wsFills.Fills[i]
-		state := e.futuresOrders.fill(conn, f, feed == wsFuturesFeedFills)
+		finished := feed == wsFuturesFeedFillsSnapshot && e.futuresOrders.finishedBeforeSetup(conn, f)
+		var state futuresOrderState
+		if !finished {
+			state = e.futuresOrders.fill(conn, f, feed == wsFuturesFeedFills)
+		}
 		pair, err := e.futuresPair(f.Instrument)
 		if err != nil {
 			errs = common.AppendError(errs, err)
@@ -693,9 +699,11 @@ func (e *Exchange) wsFuturesProcessFills(ctx context.Context, conn websocket.Con
 				IsMaker:   f.FillType == "maker",
 			}},
 		}
-		d.Status = state.fillStatus()
-		state.addTo(d)
-		errs = common.AppendError(errs, e.relayFuturesOrder(ctx, d))
+		if !finished {
+			d.Status = state.fillStatus()
+			state.addTo(d)
+			errs = common.AppendError(errs, e.relayFuturesOrder(ctx, d))
+		}
 		if e.IsFillsFeedEnabled() {
 			fills = append(fills, fill.Data{
 				ID:            f.FillID,
@@ -783,11 +791,13 @@ func (e *Exchange) wsFuturesProcessBalances(ctx context.Context, feed string, re
 
 // saveFuturesFeedBalances stores the wallets of a balances message numbered arrived in balancesSequence, except for
 // balances stored after it arrived, as a read requested since already reflects the message, and returns what it
-// stored. A snapshot's cash and multi-collateral wallets are stored whole, as a read's are; other wallets are stored a
-// currency at a time, as an update holds only the balances that changed and a margin account holds other currencies
-// than the one the message reports. unified records whether the message reports the multi-collateral wallet as the
-// account's unified wallet, and is nil when it does not say; the unified wallet holds the account's spot and futures
-// funds as one balance, which the spot balances list, so storeUnifiedFlexWallet stores it emptied
+// stored. A snapshot's cash and multi-collateral wallets are stored whole, as a read's are; of the other wallets only
+// the currencies the message reports are stored, as an update holds only the balances that changed and a margin account
+// holds other currencies than the one reported. The wallets stored whole are saved together, and so are the others, so
+// that a read of the account shows all of an update's changes to them or none, unless the save fails. unified records
+// whether the message reports the multi-collateral wallet as the account's unified wallet, and is nil when it does not
+// say; the unified wallet holds the account's spot and futures funds as one balance, which the spot balances list, so
+// storeUnifiedFlexWallet stores it emptied, in a save of its own before theirs
 func (e *Exchange) saveFuturesFeedBalances(ctx context.Context, arrived uint64, snapshot bool, unified *bool, wallets accounts.SubAccounts) (accounts.SubAccounts, error) {
 	if len(wallets) == 0 && unified == nil {
 		return nil, nil
@@ -814,7 +824,7 @@ func (e *Exchange) saveFuturesFeedBalances(ctx context.Context, arrived uint64, 
 			return nil, err
 		}
 	}
-	var subAccts accounts.SubAccounts
+	var subAccts, whole, changed accounts.SubAccounts
 	if emptied != nil {
 		subAccts = append(subAccts, emptied)
 	}
@@ -827,36 +837,44 @@ func (e *Exchange) saveFuturesFeedBalances(ctx context.Context, arrived uint64, 
 			if err != nil {
 				return nil, err
 			}
-			if s == nil {
-				continue
+			if s != nil {
+				whole = append(whole, s)
 			}
-			if err := e.Accounts.Save(ctx, accounts.SubAccounts{s}, true); err != nil {
-				return nil, err
-			}
-			e.futuresWalletStored(creds, w.ID).recordWhole(arrived)
-			subAccts = append(subAccts, s)
 			continue
 		}
 		stored := e.futuresWalletStored(creds, w.ID)
-		saved := accounts.NewSubAccount(asset.Futures, w.ID)
+		s := accounts.NewSubAccount(asset.Futures, w.ID)
 		for c, reported := range w.Balances {
-			if stored.currencyStoredAfter(c, arrived) {
-				continue
+			if c.IsEmpty() {
+				return nil, fmt.Errorf("%w: a balance of futures wallet %q", currency.ErrCurrencyCodeEmpty, w.ID)
 			}
-			balance, err := e.Accounts.UpdateBalance(ctx, w.ID, asset.Futures, c, func(held *accounts.Balance) {
-				held.Total, held.Hold, held.Free = reported.Total, reported.Hold, reported.Free
-			})
-			if err != nil {
-				return nil, err
+			if !stored.currencyStoredAfter(c, arrived) {
+				s.Balances.Set(c, reported)
 			}
-			stored.recordCurrency(c, arrived)
-			saved.Balances.Set(c, balance)
 		}
-		if len(saved.Balances) != 0 {
-			subAccts = append(subAccts, saved)
+		if len(s.Balances) != 0 {
+			changed = append(changed, s)
 		}
 	}
-	return subAccts, nil
+	// A save that fails stores what it can, so the message is recorded either way, for an earlier read not to replace that
+	err = e.Accounts.Save(ctx, whole, true)
+	for _, s := range whole {
+		e.futuresWalletStored(creds, s.ID).recordWhole(arrived)
+	}
+	if err != nil {
+		return nil, err
+	}
+	err = e.Accounts.Save(ctx, changed, false)
+	for _, s := range changed {
+		stored := e.futuresWalletStored(creds, s.ID)
+		for c := range s.Balances {
+			stored.recordCurrency(c, arrived)
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	return slices.Concat(subAccts, whole, changed), nil
 }
 
 // futuresMarginAccountName returns the REST name of a single-collateral margin account the balances feed reports, such

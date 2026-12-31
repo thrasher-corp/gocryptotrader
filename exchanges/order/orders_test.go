@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"math"
 	"reflect"
 	"strconv"
 	"testing"
@@ -939,12 +940,13 @@ func TestUpdateOrderFromModifyResponse(t *testing.T) { //nolint:tparallel // The
 			exp := Detail{OrderID: "1", Status: Open, Price: 99, TriggerPrice: 109, Amount: 8, ExecutedAmount: 3, RemainingAmount: 6}
 			assert.Equalf(t, exp, od, "a response with a status should update an order %s", s)
 
-			// A replacement's reply reports no quantities, and can arrive after the feeds have cancelled the order it replaces
+			// A replacement's reply can report neither what executed nor what remains, and can arrive after the feeds have
+			// cancelled the order it replaces
 			od = Detail{OrderID: "1", Status: s, Price: 100, TriggerPrice: 110, Amount: 9, ExecutedAmount: 2, RemainingAmount: 7}
 			od.UpdateOrderFromModifyResponse(&ModifyResponse{OrderID: "2", Price: 99, TriggerPrice: 109, Amount: 8})
 			od.LastUpdated = time.Time{}
 			exp = Detail{OrderID: "2", Status: s, Price: 99, TriggerPrice: 109, Amount: 8, ExecutedAmount: 2, RemainingAmount: 7}
-			assert.Equalf(t, exp, od, "a response without quantities should update an order %s", s)
+			assert.Equalf(t, exp, od, "a response without what executed or remains should update an order %s", s)
 		})
 	}
 	// The cases update od in turn after the statuses above, so each also checks an update keeps nothing from the order
@@ -1006,6 +1008,24 @@ func TestUpdateOrderFromModifyResponse(t *testing.T) { //nolint:tparallel // The
 			od:   Detail{OrderID: "1", Status: PartiallyFilled, Amount: 10, ExecutedAmount: 6, RemainingAmount: 4},
 			m:    ModifyResponse{OrderID: "1", Amount: 5, ExecutedAmount: 1, RemainingAmount: 4},
 			exp:  Detail{OrderID: "1", Status: PartiallyFilled, Amount: 5, ExecutedAmount: 6},
+		},
+		{
+			name: "reporting an infinite amount, older than a fill stored",
+			od:   Detail{OrderID: "1", Status: PartiallyFilled, Amount: 10, ExecutedAmount: 6, RemainingAmount: 4},
+			m:    ModifyResponse{OrderID: "1", Amount: math.Inf(1), RemainingAmount: 5},
+			exp:  Detail{OrderID: "1", Status: PartiallyFilled, Amount: math.Inf(1), ExecutedAmount: 6, RemainingAmount: math.Inf(1)},
+		},
+		{
+			name: "older than an infinite fill stored",
+			od:   Detail{OrderID: "1", Status: PartiallyFilled, Amount: 10, ExecutedAmount: math.Inf(1), RemainingAmount: 4},
+			m:    ModifyResponse{OrderID: "1", Amount: 7, RemainingAmount: 5},
+			exp:  Detail{OrderID: "1", Status: PartiallyFilled, Amount: 7, ExecutedAmount: math.Inf(1)},
+		},
+		{
+			name: "older than a fill stored, amounts to twenty decimal places, which udecimal cannot hold",
+			od:   Detail{OrderID: "1", Status: PartiallyFilled, Amount: 8e-20, ExecutedAmount: 2e-20, RemainingAmount: 6e-20},
+			m:    ModifyResponse{OrderID: "1", Amount: 7e-20, RemainingAmount: 7e-20},
+			exp:  Detail{OrderID: "1", Status: PartiallyFilled, Amount: 7e-20, ExecutedAmount: 2e-20, RemainingAmount: 5e-20},
 		},
 		{
 			name: "with a status, which reports what remains whatever is stored as executed",
@@ -1266,10 +1286,10 @@ func TestUpdateOrderFromDetail(t *testing.T) {
 			Total:       200,
 		}
 		stored := &Detail{OrderID: "abc", Trades: []TradeHistory{known}}
-		require.NoError(t, stored.UpdateOrderFromDetail(&Detail{OrderID: "abc", Trades: []TradeHistory{{TID: "1", IsMaker: true}}}), "UpdateOrderFromDetail must not error")
-		assert.Equal(t, []TradeHistory{known}, stored.Trades, "a report of a known trade without its other values should keep those stored")
+		require.NoError(t, stored.UpdateOrderFromDetail(&Detail{OrderID: "abc", Trades: []TradeHistory{{TID: "1"}}}), "UpdateOrderFromDetail must not error")
+		assert.Equal(t, []TradeHistory{known}, stored.Trades, "a report of a known trade's ID alone should keep the values stored")
 
-		require.NoError(t, stored.UpdateOrderFromDetail(&Detail{OrderID: "abc", Trades: []TradeHistory{{TID: "1", FeeAsset: "EUR", IsMaker: true}}}), "UpdateOrderFromDetail must not error")
+		require.NoError(t, stored.UpdateOrderFromDetail(&Detail{OrderID: "abc", Trades: []TradeHistory{{TID: "1", FeeAsset: "EUR"}}}), "UpdateOrderFromDetail must not error")
 		known.FeeAsset = "EUR"
 		assert.Equal(t, []TradeHistory{known}, stored.Trades, "a report of a known trade's fee currency alone should replace the stored one")
 
@@ -1287,6 +1307,26 @@ func TestUpdateOrderFromDetail(t *testing.T) {
 		}
 		require.NoError(t, stored.UpdateOrderFromDetail(&Detail{OrderID: "abc", Trades: []TradeHistory{reported}}), "UpdateOrderFromDetail must not error")
 		assert.Equal(t, []TradeHistory{reported}, stored.Trades, "a report of a known trade should replace the values it holds")
+
+		for _, tc := range []struct {
+			name        string
+			stored, exp bool
+			report      TradeHistory
+		}{
+			{name: "maker flag set by a report with an amount", exp: true, report: TradeHistory{TID: "1", Amount: 2, IsMaker: true}},
+			{name: "maker flag cleared by a report with an amount", stored: true, report: TradeHistory{TID: "1", Amount: 2}},
+			{name: "maker flag not set by a report without an amount", report: TradeHistory{TID: "1", IsMaker: true}},
+			{name: "maker flag not cleared by a report without an amount", stored: true, exp: true, report: TradeHistory{TID: "1"}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				reportTime := tradeTime.Add(time.Second)
+				d := &Detail{OrderID: "abc", LastUpdated: tradeTime, Trades: []TradeHistory{{TID: "1", Amount: 2, IsMaker: tc.stored}}}
+				require.NoError(t, d.UpdateOrderFromDetail(&Detail{OrderID: "abc", LastUpdated: reportTime, Trades: []TradeHistory{tc.report}}), "UpdateOrderFromDetail must not error")
+				assert.Equal(t, []TradeHistory{{TID: "1", Amount: 2, IsMaker: tc.exp}}, d.Trades, "a report should replace the maker flag only when it gives the trade's amount")
+				assert.Equal(t, tc.stored != tc.exp, d.LastUpdated.Equal(reportTime), "a report that changes the maker flag alone should count as an update")
+			})
+		}
 	})
 
 	t.Run("remaining amount after an update", func(t *testing.T) {
@@ -1572,6 +1612,27 @@ func TestClassificationError_Error(t *testing.T) {
 	require.Equal(t, "Exchange test: OrderID: 1337 classification error: test error", class.Error())
 	class.OrderID = ""
 	assert.Equal(t, "Exchange test: classification error: test error", class.Error())
+}
+
+func TestNoOrderID(t *testing.T) {
+	t.Parallel()
+	assert.ErrorIs(t, ErrCancelAllByOrderID, common.ErrFunctionNotSupported, "ErrCancelAllByOrderID should be an unsupported function")
+	for _, tc := range []struct {
+		name   string
+		cancel *Cancel
+		err    error
+	}{
+		{name: "nil request", err: ErrCancelOrderIsNil},
+		{name: "no order ID", cancel: &Cancel{AccountID: "1", ClientID: "1"}},
+		{name: "order ID", cancel: &Cancel{OrderID: "1"}, err: ErrCancelAllByOrderID},
+		{name: "client order ID", cancel: &Cancel{ClientOrderID: "1"}, err: ErrCancelAllByOrderID},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			err := tc.cancel.Validate(tc.cancel.NoOrderID())
+			assert.ErrorIs(t, err, tc.err, "Validate should return the expected error")
+		})
+	}
 }
 
 func TestValidationOnOrderTypes(t *testing.T) {

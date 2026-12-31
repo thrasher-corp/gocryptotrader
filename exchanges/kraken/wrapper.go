@@ -51,6 +51,11 @@ var (
 	errRiskManagementUnsupported   = errors.New("take profit, stop loss and stop entry not supported")
 	errSlippageUnsupported         = errors.New("slippage tolerance not supported")
 	errNewClientOrderIDUnsupported = errors.New("new client order ID not supported")
+	errTriggerPriceUnsupported     = errors.New("trigger price not supported")
+	errTriggerPriceTypeUnsupported = errors.New("trigger price type not supported")
+	errTrackingUnsupported         = errors.New("tracking the market not supported")
+	errStopDirectionUnsupported    = errors.New("stop direction not supported")
+	errAutoBorrowUnsupported       = errors.New("automatic borrowing and repayment not supported")
 )
 
 // offlineTakerFee is the taker fee of Kraken Pro's lowest volume tier, the most a spot trade is charged
@@ -60,6 +65,9 @@ const offlineTakerFee = 0.004
 // Order events cannot be filtered by order, and each page costs one of the 100 history tokens Kraken replenishes every
 // 10 minutes
 const futuresOrderSearchPages = 3
+
+// maximumSpotCandles is how many closed candles Get OHLC Data serves beside the current one
+const maximumSpotCandles = 720
 
 // SetDefaults sets current default settings
 func (e *Exchange) SetDefaults() {
@@ -173,8 +181,7 @@ func (e *Exchange) SetDefaults() {
 					// Thursday, which kline does not align to, so they are built from daily candles
 					kline.IntervalCapacity{Interval: kline.OneDay},
 				),
-				// Get OHLC Data serves the current candle and up to the 720 most recent committed ones
-				GlobalResultLimit: 720,
+				GlobalResultLimit: maximumSpotCandles,
 			},
 		},
 		Subscriptions: defaultSubscriptions.Clone(),
@@ -228,6 +235,7 @@ func (e *Exchange) Setup(exch *config.Exchange) error {
 	if err := e.SetupDefaults(exch); err != nil {
 		return err
 	}
+	e.futuresOrders.setUp = time.Now()
 	if err := e.Websocket.Setup(&websocket.ManagerSetup{
 		ExchangeConfig:               exch,
 		Features:                     &e.Features.Supports.WebsocketCapabilities,
@@ -575,8 +583,21 @@ func (e *Exchange) UpdateOrderbook(ctx context.Context, p currency.Pair, a asset
 	return orderbook.Get(e.Name, p, a)
 }
 
+// pinCredentials returns a context that signs its requests with the credentials ctx's are signed with now, for a call
+// that looks them up more than once. The account's credentials can change while it runs, and the rest of its requests
+// would then list, cancel or store for the new account what the first of them asked of the old one. Without valid
+// credentials it returns ctx, as the first request reports why
+func (e *Exchange) pinCredentials(ctx context.Context) context.Context {
+	creds, err := e.GetCredentials(ctx)
+	if err != nil {
+		return ctx
+	}
+	return accounts.DeployCredentialsToContext(ctx, creds)
+}
+
 // UpdateAccountBalances retrieves currency balances
 func (e *Exchange) UpdateAccountBalances(ctx context.Context, a asset.Item) (accounts.SubAccounts, error) {
+	ctx = e.pinCredentials(ctx)
 	var subAccts accounts.SubAccounts
 	switch a {
 	case asset.Spot:
@@ -865,6 +886,7 @@ func (e *Exchange) assetCode(name string) currency.Code {
 
 // GetAccountFundingHistory returns the recent deposits and withdrawals
 func (e *Exchange) GetAccountFundingHistory(ctx context.Context) ([]exchange.FundingHistory, error) {
+	ctx = e.pinCredentials(ctx)
 	if err := e.ensureAssetNames(ctx); err != nil {
 		return nil, err
 	}
@@ -1088,14 +1110,19 @@ func (e *Exchange) GetHistoricTrades(ctx context.Context, p currency.Pair, a ass
 }
 
 // privateWebsocketAvailable reports whether spot orders can be placed over the private websocket connection, which
-// connects only with private subscriptions and is used only while it holds one, as a connection whose private
-// subscriptions Kraken refused, such as when it refuses the websocket token, cannot trade either
-func (e *Exchange) privateWebsocketAvailable() bool {
+// connects only with private subscriptions and is used only while it holds one, as Kraken can refuse to trade on one whose
+// private subscriptions it refused, such as when it refuses the websocket token. The connection reports one account's
+// orders, so a request signed with another key goes over REST
+func (e *Exchange) privateWebsocketAvailable(ctx context.Context) bool {
 	if !e.Websocket.CanUseAuthenticatedWebsocketForWrapper() {
 		return false
 	}
 	conn, err := e.Websocket.GetConnection(wsPrivateConnection)
-	return err == nil && conn.Subscriptions().Len() != 0
+	if err != nil || conn.Subscriptions().Len() == 0 {
+		return false
+	}
+	creds, err := e.GetCredentials(ctx)
+	return err == nil && sameAPIKey(creds, e.wsPrivateAccount.Load())
 }
 
 // SubmitOrder submits a new order. Kraken margins a spot order by its leverage and a futures order by the leverage
@@ -1103,8 +1130,10 @@ func (e *Exchange) privateWebsocketAvailable() bool {
 // stop entry, so an order asking for any of those, or for a margin type other than cash on a spot order without
 // leverage, which is the order it places, is refused rather than placed without it. So is a stop or take profit limit
 // order without a limit price: Kraken triggers a futures one sent without it as a market order, and documents no
-// default for a spot one's
+// default for a spot one's. The settings checkSubmitSettings lists are refused too, as are a stop or take profit order
+// without a trigger price and a trailing stop without a tracking value
 func (e *Exchange) SubmitOrder(ctx context.Context, s *order.Submit) (*order.SubmitResponse, error) {
+	ctx = e.pinCredentials(ctx)
 	if err := s.Validate(e.GetTradingRequirements()); err != nil {
 		return nil, err
 	}
@@ -1130,10 +1159,40 @@ func (e *Exchange) SubmitOrder(ctx context.Context, s *order.Submit) (*order.Sub
 	}
 }
 
+// checkSubmitSettings returns an error for a setting whose loss would change the order placed: a trigger price on an
+// order type without one, a tracking mode or value on any but a trailing stop, a limit price that tracks the market, an
+// end time on an order that would rest past it, a rising trigger on an order that triggers as the price falls, and
+// automatic borrowing or repayment, as Kraken margins a spot order by its leverage
+func checkSubmitSettings(s *order.Submit) error {
+	stop, takeProfit, trailing := s.Type.Is(order.Stop), s.Type.Is(order.TakeProfit), s.Type == order.TrailingStop
+	// Neither a market order nor an immediate or cancel or fill or kill limit order rests, so an end time changes nothing
+	// for it. A triggered order waits for its trigger, whatever its time in force
+	immediate := s.Type == order.Market || s.Type == order.Limit && (s.TimeInForce.Is(order.ImmediateOrCancel) || s.TimeInForce.Is(order.FillOrKill))
+	switch {
+	case s.TriggerPrice != 0 && (s.Type == order.Market || s.Type == order.Limit || trailing):
+		return fmt.Errorf("%w: %v for a %s order", errTriggerPriceUnsupported, s.TriggerPrice, s.Type)
+	case !trailing && (s.TrackingMode != order.UnknownTrackingMode || s.TrackingValue != 0):
+		return fmt.Errorf("%w: %s order", errTrackingUnsupported, s.Type)
+	case s.LimitTrackingMode != order.UnknownTrackingMode || s.LimitTrackingValue != 0:
+		return fmt.Errorf("%w: limit price", errTrackingUnsupported)
+	case !s.EndTime.IsZero() && !s.TimeInForce.Is(order.GoodTillTime) && !immediate:
+		return fmt.Errorf("%w: only %s orders take an end time", order.ErrUnsupportedTimeInForce, order.GoodTillTime)
+	case s.StopDirection == order.StopUp && ((stop || trailing) && s.Side.IsShort() || takeProfit && s.Side.IsLong()):
+		return fmt.Errorf("%w: a %s %s order triggers as the price falls", errStopDirectionUnsupported, s.Side, s.Type)
+	case s.AutoBorrow || s.AutoRepay:
+		return errAutoBorrowUnsupported
+	default:
+		return nil
+	}
+}
+
 // submitSpotOrder places a spot order over the private websocket connection when it is available, and REST otherwise
 func (e *Exchange) submitSpotOrder(ctx context.Context, s *order.Submit) (*order.SubmitResponse, error) {
 	orderType, err := spotOrderTypeString(s.Type)
 	if err != nil {
+		return nil, err
+	}
+	if err := checkSubmitSettings(s); err != nil {
 		return nil, err
 	}
 	tif, err := spotTimeInForceString(s.TimeInForce)
@@ -1151,6 +1210,12 @@ func (e *Exchange) submitSpotOrder(ctx context.Context, s *order.Submit) (*order
 	if s.Type == order.TrailingStop && s.TrackingMode != order.Percentage && s.TrackingMode != order.Distance {
 		return nil, fmt.Errorf("%w: %v", order.ErrUnknownTrackingMode, s.TrackingMode)
 	}
+	if s.Type == order.TrailingStop && s.TrackingValue == 0 {
+		return nil, fmt.Errorf("%w: a trailing stop needs a tracking value", errInvalidOrderPrice)
+	}
+	if (s.Type.Is(order.Stop) || s.Type.Is(order.TakeProfit)) && s.TriggerPrice == 0 {
+		return nil, fmt.Errorf("%w: a %s order needs a trigger price", errInvalidOrderPrice, s.Type)
+	}
 	if s.Leverage != 0 && (s.Leverage < 1 || s.Leverage > math.MaxUint32 || s.Leverage != math.Trunc(s.Leverage)) {
 		return nil, fmt.Errorf("%w: %v, Kraken takes a whole number, such as 2 for 2:1", errInvalidLeverage, s.Leverage)
 	}
@@ -1166,7 +1231,7 @@ func (e *Exchange) submitSpotOrder(ctx context.Context, s *order.Submit) (*order
 		return nil, fmt.Errorf("%w: a base amount is required, as Kraken takes a quote amount on a market buy alone", order.ErrAmountIsInvalid)
 	}
 	// Websocket v2 places a margin order at the pair's maximum leverage alone, so a leveraged order goes over REST too
-	if !quoteSized && s.Leverage == 0 && e.privateWebsocketAvailable() {
+	if !quoteSized && s.Leverage == 0 && e.privateWebsocketAvailable(ctx) {
 		o := WebsocketOrder{
 			OrderType:     orderType,
 			Side:          side,
@@ -1288,15 +1353,15 @@ func spotOrderTypeString(t order.Type) (string, error) {
 
 // spotTimeInForceString returns the Kraken time in force of a time in force, which post-only does not affect
 func spotTimeInForceString(tif order.TimeInForce) (string, error) {
-	switch {
-	case tif.Is(order.ImmediateOrCancel):
-		return timeInForceIOC, nil
-	case tif.Is(order.FillOrKill):
-		return timeInForceFOK, nil
-	case tif.Is(order.GoodTillTime):
-		return timeInForceGTD, nil
-	case tif.Is(order.GoodTillCancel), tif == order.UnknownTIF, tif == order.PostOnly:
+	switch tif &^ order.PostOnly {
+	case order.UnknownTIF, order.GoodTillCancel:
 		return "", nil
+	case order.ImmediateOrCancel:
+		return timeInForceIOC, nil
+	case order.FillOrKill:
+		return timeInForceFOK, nil
+	case order.GoodTillTime:
+		return timeInForceGTD, nil
 	default:
 		return "", fmt.Errorf("%w: %s", order.ErrUnsupportedTimeInForce, tif)
 	}
@@ -1338,6 +1403,9 @@ func (e *Exchange) submitFuturesOrder(ctx context.Context, s *order.Submit) (*or
 		ReduceOnly:    s.ReduceOnly,
 	}
 	if req.OrderType, err = futuresOrderTypeString(s.Type, s.TimeInForce); err != nil {
+		return nil, err
+	}
+	if err := checkSubmitSettings(s); err != nil {
 		return nil, err
 	}
 	switch req.OrderType {
@@ -1485,8 +1553,10 @@ func futuresTriggerSignal(p order.PriceType) (string, error) {
 // possible, its queue priority. An edit of a futures stop order (stp) should carry its trigger price even when that
 // stays the same, as Kraken does not say what an edit without it does and OrderManager.Modify does not fill it in. An
 // edit asking for a take profit, stop loss, stop entry, slippage tolerance or new client order ID is refused, as
-// neither Kraken's edits nor the wrapper set them
+// neither Kraken's edits nor the wrapper set them. So is one naming a trigger price type other than the last price, as
+// the order would keep the one it has
 func (e *Exchange) ModifyOrder(ctx context.Context, action *order.Modify) (*order.ModifyResponse, error) {
+	ctx = e.pinCredentials(ctx)
 	if err := action.Validate(); err != nil {
 		return nil, err
 	}
@@ -1499,9 +1569,13 @@ func (e *Exchange) ModifyOrder(ctx context.Context, action *order.Modify) (*orde
 	if action.NewClientOrderID != "" {
 		return nil, fmt.Errorf("%w: %q", errNewClientOrderIDUnsupported, action.NewClientOrderID)
 	}
+	// LastPrice is what an edit naming no price type holds
+	if action.TriggerPriceType != order.LastPrice && action.TriggerPriceType != order.UnknownPriceType {
+		return nil, fmt.Errorf("%w: %s", errTriggerPriceTypeUnsupported, action.TriggerPriceType)
+	}
 	switch action.AssetType {
 	case asset.Spot:
-		if e.privateWebsocketAvailable() {
+		if e.privateWebsocketAvailable(ctx) {
 			// The trigger price is sent as a static price, so it gets the check Amend Order makes of it over REST. The
 			// limit price is left to Kraken, which takes a trailing stop limit order's as a signed offset
 			if err := checkOrderPrice(OrderPrice{Value: action.TriggerPrice}, ""); err != nil {
@@ -1615,6 +1689,7 @@ func clientOrderIDWithoutOrderID(orderID, clientOrderID string) string {
 
 // CancelOrder cancels an order by its corresponding ID number
 func (e *Exchange) CancelOrder(ctx context.Context, o *order.Cancel) error {
+	ctx = e.pinCredentials(ctx)
 	if err := o.Validate(); err != nil {
 		return err
 	}
@@ -1623,7 +1698,7 @@ func (e *Exchange) CancelOrder(ctx context.Context, o *order.Cancel) error {
 	}
 	switch o.AssetType {
 	case asset.Spot:
-		if e.privateWebsocketAvailable() {
+		if e.privateWebsocketAvailable(ctx) {
 			req := &WebsocketCancelOrdersRequest{OrderIDs: []string{o.OrderID}}
 			if o.OrderID == "" {
 				req = &WebsocketCancelOrdersRequest{ClientOrderIDs: []string{o.ClientOrderID}}
@@ -1634,7 +1709,7 @@ func (e *Exchange) CancelOrder(ctx context.Context, o *order.Cancel) error {
 			}
 			return resp[0].Error
 		}
-		if _, err := e.CancelExistingOrder(ctx, &CancelExistingOrderRequest{
+		if _, err := e.cancelSpotOrder(ctx, &CancelExistingOrderRequest{
 			TransactionID: o.OrderID,
 			ClientOrderID: clientOrderIDWithoutOrderID(o.OrderID, o.ClientOrderID),
 		}); err != nil {
@@ -1671,9 +1746,17 @@ func futuresCancelStatusError(status string) error {
 }
 
 // CancelBatchOrders cancels orders by their IDs, sending each asset's orders in one batch: up to 50 spot orders, the
-// most Cancel Order Batch takes, and up to 500 futures orders, the most Batch order management takes
+// most Cancel Order Batch takes, and up to 500 futures orders, the most Batch order management takes. When a request
+// fails, the outcomes of those before it are returned with its error
 func (e *Exchange) CancelBatchOrders(ctx context.Context, o []order.Cancel) (*order.CancelBatchResponse, error) {
+	ctx = e.pinCredentials(ctx)
 	resp := &order.CancelBatchResponse{Status: make(map[string]string, len(o))}
+	failed := func(err error) (*order.CancelBatchResponse, error) {
+		if len(resp.Status) == 0 {
+			return nil, err
+		}
+		return resp, err
+	}
 	var spotIDs, futuresIDs []string
 	for i := range o {
 		if err := o[i].Validate(); err != nil {
@@ -1703,7 +1786,7 @@ func (e *Exchange) CancelBatchOrders(ctx context.Context, o []order.Cancel) (*or
 	}
 	if len(spotIDs) != 0 {
 		if err := e.cancelSpotOrders(ctx, spotIDs, resp.Status); err != nil {
-			return nil, err
+			return failed(err)
 		}
 	}
 	if len(futuresIDs) == 0 {
@@ -1717,11 +1800,7 @@ func (e *Exchange) CancelBatchOrders(ctx context.Context, o []order.Cancel) (*or
 	}
 	batch, err := e.FuturesBatchOrder(ctx, &FuturesBatchOrderRequest{Instructions: instructions})
 	if err != nil {
-		// The spot cancellations were sent before the futures request failed, so their outcomes are kept
-		if len(spotIDs) != 0 {
-			return resp, err
-		}
-		return nil, err
+		return failed(err)
 	}
 	for _, id := range futuresIDs {
 		// An order Kraken reports no outcome for is not known to be cancelled
@@ -1741,109 +1820,282 @@ func (e *Exchange) CancelBatchOrders(ctx context.Context, o []order.Cancel) (*or
 }
 
 // cancelSpotOrders cancels spot orders by ID, recording each one's outcome in status: cancelled, pending cancellation,
-// or its error. The private websocket connection reports each order's outcome; Cancel Order Batch reports only how many
-// it cancelled, so the orders of a batch it did not cancel in full are each looked up, and cancelled on their own if
-// still open. An order named more than once is cancelled once, as a repeat would fail and record its failure over the
-// cancellation
+// or its error. They are cancelled in batches of up to 50, and those a batch did not cancel one by one. Every batch is
+// sent before any order is looked up, as the orders still to be sent would stay open meanwhile. An order named more than
+// once is cancelled once, as a repeat would fail and record its failure over the cancellation
 func (e *Exchange) cancelSpotOrders(ctx context.Context, ids []string, status map[string]string) error {
 	ids = slices.DeleteFunc(slices.Clone(ids), make(common.Seen[string], len(ids)).CheckAndRecord)
-	if e.privateWebsocketAvailable() {
-		for chunk := range slices.Chunk(ids, 50) {
-			results, err := e.WebsocketCancelOrders(ctx, &WebsocketCancelOrdersRequest{OrderIDs: chunk})
-			if err != nil {
-				return err
-			}
-			// Kraken's replies follow no set order and only a cancellation's names its order, so an order is cancelled
-			// only when a reply names it; the others take the failed replies' errors
-			cancelled := make(map[string]bool, len(results))
-			var failures []string
-			for i := range results {
-				switch {
-				case results[i].Error == nil:
-					cancelled[results[i].OrderID] = true
-				case !slices.Contains(failures, results[i].Error.Error()):
-					failures = append(failures, results[i].Error.Error())
-				}
-			}
-			for _, id := range chunk {
-				switch {
-				case cancelled[id]:
-					status[id] = order.Cancelled.String()
-				case len(failures) != 0:
-					status[id] = strings.Join(failures, "; ")
-				default:
-					status[id] = fmt.Errorf("%w: no reply named the order", order.ErrCancelFailed).Error()
-				}
-			}
-		}
-		return nil
+	overWebsocket := e.privateWebsocketAvailable(ctx)
+	if !overWebsocket {
+		// The orders cancelled or pending cancellation are read once the cancellations end, those a batch cancelled before a
+		// later one failed too
+		defer func() {
+			e.readCancelledSpotOrders(ctx, slices.DeleteFunc(slices.Clone(ids), func(id string) bool {
+				return status[id] != order.Cancelled.String() && status[id] != order.PendingCancel.String()
+			})...)
+		}()
 	}
-	// The orders cancelled or pending cancellation are read once the cancellations end, those a batch cancelled before a
-	// later one failed too
-	defer func() {
-		e.readCancelledSpotOrders(ctx, slices.DeleteFunc(slices.Clone(ids), func(id string) bool {
-			return status[id] != order.Cancelled.String() && status[id] != order.PendingCancel.String()
-		})...)
-	}()
-	for chunk := range slices.Chunk(ids, 50) {
-		if len(chunk) == 1 {
-			status[chunk[0]] = e.cancelSpotOrder(ctx, chunk[0])
-			continue
+	batches := spotCancelBatches(ids)
+	var batchErr error
+	for i := range batches {
+		if batchErr = e.cancelSpotBatch(ctx, &batches[i], overWebsocket); batchErr != nil {
+			batches = batches[:i]
+			break
 		}
-		resp, err := e.CancelOrderBatch(ctx, &CancelOrderBatchRequest{TransactionIDs: chunk})
+	}
+	left := e.settleSpotBatches(ctx, batches, status)
+	if !overWebsocket {
+		for _, id := range left {
+			outcome, err := e.cancelSpotOrder(ctx, &CancelExistingOrderRequest{TransactionID: id})
+			if status[id] = outcome.String(); err != nil {
+				status[id] = err.Error()
+			}
+		}
+		return batchErr
+	}
+	for chunk := range slices.Chunk(left, 50) {
+		results, err := e.WebsocketCancelOrders(ctx, &WebsocketCancelOrdersRequest{OrderIDs: chunk})
 		if err != nil {
 			return err
 		}
-		for _, id := range chunk {
-			if resp.Count == uint64(len(chunk)) {
-				status[id] = order.Cancelled.String()
-				continue
-			}
-			// Kraken does not know an order the batch cancelled to cancel it again
-			orders, err := e.QueryOrdersInfo(ctx, &QueryOrdersRequest{OrderIDs: []string{id}})
+		// Kraken's replies follow no set order and only a cancellation's names its order, so an order is cancelled
+		// only when a reply names it; the others take the failed replies' errors
+		cancelled := make(map[string]bool, len(results))
+		var failures []string
+		for i := range results {
 			switch {
-			case err != nil:
-				status[id] = err.Error()
-			case orders[id].Status == "canceled":
-				status[id] = order.Cancelled.String()
-			default:
-				status[id] = e.cancelSpotOrder(ctx, id)
+			case results[i].Error == nil:
+				cancelled[results[i].OrderID] = true
+			case !slices.Contains(failures, results[i].Error.Error()):
+				failures = append(failures, results[i].Error.Error())
 			}
 		}
+		for _, id := range chunk {
+			switch {
+			case cancelled[id]:
+				status[id] = order.Cancelled.String()
+			case len(failures) != 0:
+				status[id] = strings.Join(failures, "; ")
+			default:
+				status[id] = fmt.Errorf("%w: no reply named the order", order.ErrCancelFailed).Error()
+			}
+		}
+	}
+	return batchErr
+}
+
+// spotCancelBatch is a batch of spot orders to cancel, and how many of them Kraken cancelled
+type spotCancelBatch struct {
+	ids       []string
+	cancelled uint64
+}
+
+// spotCancelBatches splits spot orders into batches of up to 50 to cancel. A last order left alone takes the one before
+// it from the batch of 50, as the websocket's batch_cancel takes at least two and Kraken refuses to cancel an order alone
+// past its trading limits
+func spotCancelBatches(ids []string) []spotCancelBatch {
+	var batches []spotCancelBatch
+	for chunk := range slices.Chunk(ids, 50) {
+		batches = append(batches, spotCancelBatch{ids: chunk})
+	}
+	if last := len(batches) - 1; last > 0 && len(batches[last].ids) == 1 {
+		batches[last-1].ids, batches[last].ids = batches[last-1].ids[:49], ids[len(ids)-2:]
+	}
+	return batches
+}
+
+// cancelSpotBatch cancels a batch of spot orders in one request, as Kraken documents that it accepts a batch that passes
+// its trading limits, where it refuses a single cancellation, and records how many it cancelled. An order alone is not
+// sent, as the websocket's batch_cancel takes at least two, and a batch refused for orders Kraken does not know counts as
+// cancelling none
+func (e *Exchange) cancelSpotBatch(ctx context.Context, batch *spotCancelBatch, overWebsocket bool) error {
+	var err error
+	switch {
+	case len(batch.ids) == 1:
+	case overWebsocket:
+		var resp *WebsocketBatchCancelOrdersResponse
+		if resp, err = e.WebsocketBatchCancelOrders(ctx, &WebsocketBatchCancelOrdersRequest{Orders: batch.ids}); err == nil {
+			batch.cancelled = resp.Count
+		}
+	default:
+		var resp *CancelOrderBatchResponse
+		if resp, err = e.CancelOrderBatch(ctx, &CancelOrderBatchRequest{TransactionIDs: batch.ids}); err == nil {
+			batch.cancelled = resp.Count
+		}
+	}
+	if errors.Is(err, order.ErrOrderNotFound) {
+		return nil
+	}
+	return err
+}
+
+// settleSpotBatches records the orders the batches cancelled in status, and returns the others. Kraken says only how many
+// of a batch it cancelled, so the orders of one it did not cancel in full are looked up. Those not shown cancelled are
+// looked up again while REST lags, showing fewer cancelled than Kraken reported, and the last lookup leaves them
+// unconfirmed. A batch that cancelled none may have been refused for one of its orders, with the others still open, so
+// those Kraken refuses to look up are returned too
+func (e *Exchange) settleSpotBatches(ctx context.Context, batches []spotCancelBatch, status map[string]string) []string {
+	var left []string
+	for _, b := range batches {
+		switch {
+		case len(b.ids) == 1:
+			left = append(left, b.ids...)
+			continue
+		case b.cancelled == uint64(len(b.ids)):
+			for _, id := range b.ids {
+				status[id] = order.Cancelled.String()
+			}
+			continue
+		case b.cancelled == 0:
+			e.lookUpSpotBatch(ctx, b.ids, status)
+			for _, id := range b.ids {
+				if status[id] != order.Cancelled.String() {
+					left = append(left, id)
+				}
+			}
+			continue
+		}
+		unsettled := b.ids
+		var shown uint64
+		for try := 1; ; try++ {
+			var cancelled uint64
+			unsettled, cancelled = e.lookUpSpotBatch(ctx, unsettled, status)
+			if shown += cancelled; shown >= b.cancelled || len(unsettled) == 0 {
+				left = append(left, unsettled...)
+				break
+			}
+			if try == wsRefreshAttempts {
+				for _, id := range unsettled {
+					status[id] = fmt.Sprintf("cancellation unconfirmed: Kraken cancelled %d of a batch of %d, and has not shown this order cancelled", b.cancelled, len(b.ids))
+				}
+				break
+			}
+		}
+	}
+	return left
+}
+
+// lookUpSpotBatch looks spot orders up in one request, as one for each can pass Kraken's call limit. It records those
+// cancelled in status, and those it cannot look up as unconfirmed, and returns the others and how many are cancelled
+func (e *Exchange) lookUpSpotBatch(ctx context.Context, ids []string, status map[string]string) (left []string, cancelled uint64) {
+	orders, err := e.QueryOrdersInfo(ctx, &QueryOrdersRequest{OrderIDs: ids})
+	if err != nil {
+		if len(ids) > 1 && strings.Contains(err.Error(), "EOrder:") {
+			// Kraken does not say whether an order it does not know fails the lookup of the others
+			half := len(ids) / 2
+			left, cancelled = e.lookUpSpotBatch(ctx, ids[:half], status)
+			others, more := e.lookUpSpotBatch(ctx, ids[half:], status)
+			return append(left, others...), cancelled + more
+		}
+		for _, id := range ids {
+			status[id] = "cancellation unconfirmed: " + err.Error()
+		}
+		return nil, 0
+	}
+	for _, id := range ids {
+		if orders[id].Status != "canceled" {
+			left = append(left, id)
+			continue
+		}
+		status[id] = order.Cancelled.String()
+		cancelled++
+	}
+	return left, cancelled
+}
+
+// cancelSpotOrder cancels a spot order over REST, returning whether it is cancelled or pending cancellation. Kraken
+// replies with how many orders it cancelled, so a reply counting none, with none pending, is an error
+func (e *Exchange) cancelSpotOrder(ctx context.Context, req *CancelExistingOrderRequest) (order.Status, error) {
+	resp, err := e.CancelExistingOrder(ctx, req)
+	switch {
+	case err != nil:
+		return order.UnknownStatus, err
+	case resp.Pending:
+		return order.PendingCancel, nil
+	case resp.Count == 0:
+		return order.UnknownStatus, fmt.Errorf("%w: Kraken cancelled no order", order.ErrCancelFailed)
+	default:
+		return order.Cancelled, nil
+	}
+}
+
+// cancelEverySpotOrder cancels every open spot order in one request, which needs no listing, and which Kraken lists no
+// trading limit for. It says only how many it cancelled, so any past those listed are numbered in status. A request that
+// fails over REST is sent over the private websocket when its token is the same account's, and the count then leaves out
+// any that REST cancelled before its reply was lost
+func (e *Exchange) cancelEverySpotOrder(ctx context.Context, listed []string, status map[string]string) error {
+	var cancelled uint64
+	outcome := order.Cancelled
+	resp, err := e.CancelAllOpenOrders(ctx)
+	switch {
+	case err == nil:
+		if cancelled = resp.Count; resp.Pending {
+			outcome = order.PendingCancel
+		}
+		e.readCancelledSpotOrders(ctx, listed...)
+	case e.Websocket.CanUseAuthenticatedWebsocketForWrapper() && e.holdsWebsocketToken(ctx):
+		wsResp, wsErr := e.WebsocketCancelAllOpenOrders(ctx)
+		if wsErr != nil {
+			return common.AppendError(err, wsErr)
+		}
+		cancelled = wsResp.Count
+	default:
+		return err
+	}
+	for i := range cancelled {
+		id := "Unknown:" + strconv.FormatUint(i+1, 10)
+		if len(listed) != 0 {
+			id, listed = listed[0], listed[1:]
+		}
+		status[id] = outcome.String()
+	}
+	for _, id := range listed {
+		status[id] = order.ErrOrderNotFound.Error()
 	}
 	return nil
 }
 
-// cancelSpotOrder cancels a spot order over REST, returning its outcome: cancelled, pending cancellation, or its error
-func (e *Exchange) cancelSpotOrder(ctx context.Context, id string) string {
-	resp, err := e.CancelExistingOrder(ctx, &CancelExistingOrderRequest{TransactionID: id})
+// holdsWebsocketToken reports whether the token private websocket requests carry was fetched for the request's account
+func (e *Exchange) holdsWebsocketToken(ctx context.Context) bool {
+	creds, err := e.GetCredentials(ctx)
 	if err != nil {
-		return err.Error()
+		return false
 	}
-	if resp.Pending {
-		return order.PendingCancel.String()
-	}
-	return order.Cancelled.String()
+	e.wsTokenMu.Lock()
+	defer e.wsTokenMu.Unlock()
+	return sameAPIKey(creds, &e.wsToken.credentials)
 }
 
-// readCancelledSpotOrders reads spot orders cancelled over REST for their totals. Orders are cancelled over REST while
-// the private websocket connection is unavailable, which may not report their cancellation to have them read, and the
-// fills it reported before give an order no fee. Without an authenticated websocket no fills were reported, and the
-// read relays the orders through the websocket, so nothing is read unless it is connected, or still connecting
+// readCancelledSpotOrders reads spot orders cancelled over REST for their totals. Unless every order is cancelled at once,
+// orders are cancelled over REST only while the private websocket connection cannot take their cancellation, so it may
+// not report it to have them read, and the fills it reported before may give an order no fee. Without an authenticated
+// websocket no fills were reported, and the read relays the orders through the websocket, so nothing is read unless it is
+// connected, or still connecting
 func (e *Exchange) readCancelledSpotOrders(ctx context.Context, orderIDs ...string) {
 	if e.Websocket.CanUseAuthenticatedEndpoints() && e.websocketActive() {
-		e.spotOrders.refresh(ctx, e.readFinishedSpotOrders, orderIDs...)
+		e.refreshSpotOrders(ctx, orderIDs...)
 	}
 }
 
 // CancelAllOrders cancels every open order of an asset, or of a pair when one is given, and only those of a side or
-// order type when one is given. Kraken's cancellations take neither, so the open orders are listed and those matching
-// are cancelled by ID, an order's type read as GetActiveOrders reads it. A futures cancellation naming neither goes
-// through Cancel all orders
+// order type when one is given. It refuses a time in force and a margin type, as it would cancel the orders of every
+// other too, and an order ID and a client order ID, as it would not cancel that order alone. Kraken's cancellations take
+// no side or order type, so the open orders are listed and those matching are cancelled by ID, an order's type read as
+// GetActiveOrders reads it. A futures cancellation naming neither goes through Cancel all orders, as does one of every
+// spot order when Kraken refuses to list them, or to cancel the only one past its pair's trading limit. When one of
+// several fills before their batch is sent, Kraken can refuse the others past that limit, as their Status says, and a
+// later call can cancel them
 func (e *Exchange) CancelAllOrders(ctx context.Context, req *order.Cancel) (order.CancelAllResponse, error) {
+	ctx = e.pinCredentials(ctx)
 	resp := order.CancelAllResponse{Status: make(map[string]string)}
-	if err := req.Validate(); err != nil {
+	if err := req.Validate(req.NoOrderID()); err != nil {
 		return resp, err
+	}
+	if req.TimeInForce != order.UnknownTIF {
+		return resp, fmt.Errorf("%w: %s, as orders of every time in force would be cancelled", order.ErrUnsupportedTimeInForce, req.TimeInForce)
+	}
+	if req.MarginType != margin.Unset {
+		return resp, fmt.Errorf("%w: %s, as orders of every margin type would be cancelled", margin.ErrMarginTypeUnsupported, req.MarginType)
 	}
 	var side string
 	if req.Side != order.UnknownSide && req.Side != order.AnySide {
@@ -1859,6 +2111,19 @@ func (e *Exchange) CancelAllOrders(ctx context.Context, req *order.Cancel) (orde
 	switch req.AssetType {
 	case asset.Spot:
 		open, err := e.GetOpenOrders(ctx, nil)
+		// Cancel All Orders needs no listing, and Kraken lists no trading limit for it, while past one it refuses to cancel an
+		// order alone
+		if side == "" && orderType == order.UnknownType && req.Pair.IsEmpty() && (err != nil || len(open.Open) == 1) {
+			var listed []string
+			if err == nil {
+				listed = slices.Collect(maps.Keys(open.Open))
+				err := e.cancelSpotOrders(ctx, listed, resp.Status)
+				if err != nil || !strings.Contains(resp.Status[listed[0]], "EOrder:Rate limit exceeded") {
+					return resp, err
+				}
+			}
+			return resp, e.cancelEverySpotOrder(ctx, listed, resp.Status)
+		}
 		if err != nil {
 			return resp, err
 		}
@@ -1874,12 +2139,10 @@ func (e *Exchange) CancelAllOrders(ctx context.Context, req *order.Cancel) (orde
 					continue
 				}
 			}
-			// Without a pair, the orders on pairs Kraken no longer lists are cancelled too
 			if !req.Pair.IsEmpty() {
 				pair, err := pairOf(info.Description.Pair)
 				if err != nil {
-					// The pair leaves the order out, or Kraken no longer lists the order's. A failed lookup is neither,
-					// though its error can match too
+					// The pair leaves the order out. A failed lookup does not, though its error can match too
 					if errors.Is(err, currency.ErrPairNotFound) && !errors.Is(err, errReadingAssetPairs) {
 						continue
 					}
@@ -1891,7 +2154,10 @@ func (e *Exchange) CancelAllOrders(ctx context.Context, req *order.Cancel) (orde
 			}
 			ids = append(ids, id)
 		}
-		return resp, e.cancelSpotOrders(ctx, ids, resp.Status)
+		if err := e.cancelSpotOrders(ctx, ids, resp.Status); err != nil {
+			return resp, err
+		}
+		return resp, e.checkCancelledPair(req, resp.Status)
 	case asset.Futures:
 		if side == "" && orderType == order.UnknownType {
 			cancelled, err := e.CancelAllFuturesOrders(ctx, &FuturesCancelAllOrdersRequest{Symbol: req.Pair})
@@ -1901,7 +2167,7 @@ func (e *Exchange) CancelAllOrders(ctx context.Context, req *order.Cancel) (orde
 			for i := range cancelled.CancelStatus.CancelledOrders {
 				resp.Status[cancelled.CancelStatus.CancelledOrders[i].OrderID] = order.Cancelled.String()
 			}
-			return resp, nil
+			return resp, e.checkCancelledPair(req, resp.Status)
 		}
 		open, err := e.GetFuturesOpenOrders(ctx)
 		if err != nil {
@@ -1929,18 +2195,37 @@ func (e *Exchange) CancelAllOrders(ctx context.Context, req *order.Cancel) (orde
 			}
 			cancels = append(cancels, order.Cancel{OrderID: o.OrderID, AssetType: asset.Futures})
 		}
-		// A batch at a time, so the outcomes of those sent are kept if a later one fails
-		for batch := range slices.Chunk(cancels, 500) {
+		// A batch at a time, so the outcomes of those sent are kept if a later one fails. Kraken takes 500 orders in one, but a
+		// batch costs 9 more than its orders, and the listing 2, of the 500 allowed every 10 seconds, so they go 450 at a time,
+		// which leaves room for other requests
+		for batch := range slices.Chunk(cancels, 450) {
 			cancelled, err := e.CancelBatchOrders(ctx, batch)
 			if err != nil {
 				return resp, err
 			}
 			maps.Copy(resp.Status, cancelled.Status)
 		}
-		return resp, nil
+		return resp, e.checkCancelledPair(req, resp.Status)
 	default:
 		return resp, fmt.Errorf("%w %q", asset.ErrNotSupported, req.AssetType)
 	}
+}
+
+// checkCancelledPair returns an error when a cancellation of a pair's orders matched none and the pair is not available,
+// as it can misname one whose orders are still open, such as BTC/USD for Kraken's XBT/USD, or a futures pair quote first,
+// which formats as no product's symbol
+func (e *Exchange) checkCancelledPair(req *order.Cancel, status map[string]string) error {
+	if len(status) != 0 || req.Pair.IsEmpty() {
+		return nil
+	}
+	available, err := e.GetAvailablePairs(req.AssetType)
+	if err != nil {
+		return err
+	}
+	if !available.Contains(req.Pair, req.AssetType == asset.Futures) {
+		return fmt.Errorf("%w: %s", currency.ErrCurrencyNotSupported, req.Pair)
+	}
+	return nil
 }
 
 // cancelAllOrderType returns the order type, as GetActiveOrders reads a listed order's, of the orders a cancellation of
@@ -1982,6 +2267,7 @@ func listedOrderType(t order.Type) order.Type {
 
 // GetOrderInfo returns information on a current open order
 func (e *Exchange) GetOrderInfo(ctx context.Context, orderID string, _ currency.Pair, a asset.Item) (*order.Detail, error) {
+	ctx = e.pinCredentials(ctx)
 	if orderID == "" {
 		return nil, order.ErrOrderIDNotSet
 	}
@@ -2012,13 +2298,16 @@ func (e *Exchange) GetOrderInfo(ctx context.Context, orderID string, _ currency.
 
 // spotOrderPairs returns a function naming the pair of an order by the altname Kraken lists it under. Kraken still lists
 // orders on pairs missing from the available pairs, such as its cancel only and post only ones, so those are named from
-// Asset Pairs, read at most once. When a request names the pairs it wants, none of them empty, only an altname one of
-// them could have is looked up there. A pair not looked up, or that Kraken no longer lists, returns
+// Asset Pairs, read at most once, and those on a pair it no longer lists by unlistedSpotPair. When a request names the
+// pairs it wants, a missing pair's altname is named only if one of them could have it, and any other returns
 // currency.ErrPairNotFound
 func (e *Exchange) spotOrderPairs(ctx context.Context, wanted currency.Pairs) func(altname string) (currency.Pair, error) {
+	// An order is on neither an empty pair nor half of one
+	wanted = slices.DeleteFunc(slices.Clone(wanted), func(p currency.Pair) bool { return !p.IsPopulated() })
+	var pFmt currency.PairFormat
 	listed := sync.OnceValues(func() (map[string]currency.Pair, error) {
-		pFmt, err := e.GetPairFormat(asset.Spot, false)
-		if err != nil {
+		var err error
+		if pFmt, err = e.GetPairFormat(asset.Spot, false); err != nil {
 			return nil, err
 		}
 		assetPairs, err := e.GetAssetPairs(ctx, nil)
@@ -2040,10 +2329,9 @@ func (e *Exchange) spotOrderPairs(ctx context.Context, wanted currency.Pairs) fu
 		}
 		// An altname joins its pair's codes, and a request takes a pair either way round. An available pair is never the
 		// missing one, though their codes can join alike, as USD/TGBP's and USDT/GBP's do
+		var named currency.Pair
 		if len(wanted) != 0 && !slices.ContainsFunc(wanted, func(p currency.Pair) bool {
-			if p.IsEmpty() {
-				return true
-			}
+			named = p
 			joined := strings.EqualFold(altname, p.Base.String()+p.Quote.String()) || strings.EqualFold(altname, p.Quote.String()+p.Base.String())
 			return joined && e.SupportsPair(p, false, asset.Spot) != nil
 		}) {
@@ -2056,8 +2344,35 @@ func (e *Exchange) spotOrderPairs(ctx context.Context, wanted currency.Pairs) fu
 		if pair, ok := pairs[altname]; ok {
 			return pair, nil
 		}
-		return currency.EMPTYPAIR, err
+		unlisted, err := unlistedSpotPair(altname, named, pairs)
+		if err != nil {
+			return currency.EMPTYPAIR, err
+		}
+		return unlisted.Format(pFmt), nil
 	}
+}
+
+// unlistedSpotPair returns the pair of an altname Kraken no longer lists, which joins the pair's codes: the one a request
+// names for it, the altname's way round, or without one the altname split at the shortest quote code of a listed pair it
+// ends in. AUSD is such a code too, so the longest would read PDAUSD, which Kraken listed as PDA/USD, as PD/AUSD
+func unlistedSpotPair(altname string, named currency.Pair, listed map[string]currency.Pair) (currency.Pair, error) {
+	if !named.IsEmpty() {
+		if strings.EqualFold(altname, named.Base.String()+named.Quote.String()) {
+			return named, nil
+		}
+		return named.Swap(), nil
+	}
+	var base string
+	var quote currency.Code
+	for _, pair := range listed {
+		if b, ok := strings.CutSuffix(altname, pair.Quote.Upper().String()); ok && len(b) > len(base) {
+			base, quote = b, pair.Quote
+		}
+	}
+	if base == "" {
+		return currency.NewPairFromString(altname)
+	}
+	return currency.NewPair(currency.NewCode(base), quote), nil
 }
 
 // spotOrderDetail converts a spot order, naming its pair with pairOf
@@ -2153,11 +2468,19 @@ func (e *Exchange) spotOrderDetail(orderID string, info *OrderInfoResponse, pair
 	return d, nil
 }
 
-// spotOrderTrades returns a spot order's fills
+// spotOrderTrades returns a spot order's fills, by their IDs alone when the API key may not query trades, which takes a
+// permission that reading an open order does not
 func (e *Exchange) spotOrderTrades(ctx context.Context, info *OrderInfoResponse, d *order.Detail) ([]order.TradeHistory, error) {
 	resp := make([]order.TradeHistory, 0, len(info.TradeIDs))
 	for chunk := range slices.Chunk(info.TradeIDs, 20) {
 		trades, err := e.QueryTradesInfo(ctx, &QueryTradesRequest{TradeIDs: chunk})
+		if errors.Is(err, errPermissionDenied) {
+			named := make([]order.TradeHistory, len(info.TradeIDs))
+			for i, id := range info.TradeIDs {
+				named[i].TID = id
+			}
+			return named, nil
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -2449,7 +2772,12 @@ func futuresOrderTypeFromString(t string) (order.Type, order.TimeInForce, error)
 
 // GetDepositAddress returns a deposit address for a specified currency
 func (e *Exchange) GetDepositAddress(ctx context.Context, c currency.Code, _, chain string) (*deposit.Address, error) {
+	ctx = e.pinCredentials(ctx)
 	methods, err := e.GetDepositMethods(ctx, &DepositMethodsRequest{Asset: c})
+	// An API key that may not list an asset's methods may still ask for the address of one
+	if chain != "" && errors.Is(err, errPermissionDenied) {
+		methods, err = []DepositMethodResponse{{Method: chain}}, nil
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -2606,8 +2934,7 @@ func (e *Exchange) GetActiveOrders(ctx context.Context, req *order.MultiOrderReq
 			info := open.Open[id]
 			d, err := e.spotOrderDetail(id, &info, pairOf)
 			if err != nil {
-				// The request's pairs leave the order out, or Kraken no longer lists its pair. A failed lookup is neither,
-				// though its error can match too
+				// The request's pairs leave the order out. A failed lookup does not, though its error can match too
 				if errors.Is(err, currency.ErrPairNotFound) && !errors.Is(err, errReadingAssetPairs) {
 					continue
 				}
@@ -2631,13 +2958,12 @@ func (e *Exchange) GetActiveOrders(ctx context.Context, req *order.MultiOrderReq
 	default:
 		return nil, fmt.Errorf("%w %q", asset.ErrNotSupported, req.AssetType)
 	}
-	filter := *req
-	filter.Type = listedOrderType(req.Type)
-	return filter.Filter(e.Name, orders), nil
+	return e.filterOrders(req, orders), nil
 }
 
 // GetOrderHistory retrieves account order information
 func (e *Exchange) GetOrderHistory(ctx context.Context, req *order.MultiOrderRequest) (order.FilteredOrders, error) {
+	ctx = e.pinCredentials(ctx)
 	if err := req.Validate(); err != nil {
 		return nil, err
 	}
@@ -2656,8 +2982,7 @@ func (e *Exchange) GetOrderHistory(ctx context.Context, req *order.MultiOrderReq
 				info := closed.Closed[id]
 				d, err := e.spotOrderDetail(id, &info, pairOf)
 				if err != nil {
-					// The request's pairs leave the order out, or Kraken no longer lists its pair. A failed lookup is
-					// neither, though its error can match too
+					// The request's pairs leave the order out. A failed lookup does not, though its error can match too
 					if errors.Is(err, currency.ErrPairNotFound) && !errors.Is(err, errReadingAssetPairs) {
 						continue
 					}
@@ -2679,9 +3004,21 @@ func (e *Exchange) GetOrderHistory(ctx context.Context, req *order.MultiOrderReq
 	default:
 		return nil, fmt.Errorf("%w %q", asset.ErrNotSupported, req.AssetType)
 	}
+	return e.filterOrders(req, orders), nil
+}
+
+// filterOrders applies a request's filters to listed orders. Kraken lists buys and sells, so any other name of the long
+// side, such as order.Bid, asks for the buys and any other of the short side for the sells
+func (e *Exchange) filterOrders(req *order.MultiOrderRequest, orders []order.Detail) order.FilteredOrders {
 	filter := *req
 	filter.Type = listedOrderType(req.Type)
-	return filter.Filter(e.Name, orders), nil
+	switch {
+	case req.Side.IsLong():
+		filter.Side = order.Buy
+	case req.Side.IsShort():
+		filter.Side = order.Sell
+	}
+	return filter.Filter(e.Name, orders)
 }
 
 // futuresHistoryEntry is an order as its latest event within a window left it, with that event's time
@@ -2958,6 +3295,11 @@ func (e *Exchange) GetHistoricCandles(ctx context.Context, pair currency.Pair, a
 			return nil, err
 		}
 		for _, pairCandles := range resp.Candles {
+			// A candle that opened since GetKlineRequest's check can have pushed the start out of Kraken's reach, which
+			// ProcessResponse would pad with zeros
+			if len(pairCandles) > maximumSpotCandles && pairCandles[0].Time.Time().After(req.Start) {
+				return nil, fmt.Errorf("%w: Kraken's latest %d closed candles no longer go back to %s", kline.ErrRequestExceedsExchangeLimits, maximumSpotCandles, req.Start.Format(common.SimpleTimeFormatWithTimezone))
+			}
 			candles = slices.Grow(candles, len(pairCandles))
 			for i := range pairCandles {
 				c := &pairCandles[i]
@@ -3074,10 +3416,18 @@ func (e *Exchange) GetFuturesContractDetails(ctx context.Context, a asset.Item) 
 		if err != nil {
 			return nil, err
 		}
+		base := ins.Base
+		switch {
+		// Kraken's spot pairs have other names for these than its futures instruments, as its futures balances do for Bitcoin
+		case base.Equal(currency.BTC):
+			base = currency.XBT
+		case base.Equal(currency.DOGE):
+			base = currency.XDG
+		}
 		c := futures.Contract{
 			Exchange:           e.Name,
 			Name:               name,
-			Underlying:         currency.NewPair(ins.Base, ins.Quote),
+			Underlying:         currency.NewPair(base, ins.Quote),
 			Asset:              a,
 			StartDate:          ins.OpeningDate,
 			EndDate:            ins.LastTradingTime,
@@ -3088,7 +3438,7 @@ func (e *Exchange) GetFuturesContractDetails(ctx context.Context, a asset.Item) 
 			Multiplier:         ins.ContractSize,
 		}
 		if ins.Type == "futures_inverse" {
-			c.SettlementType, c.SettlementCurrency = futures.Inverse, ins.Base
+			c.SettlementType, c.SettlementCurrency = futures.Inverse, base
 		}
 		if levels := ins.RetailMarginLevels; len(levels) != 0 && levels[0].InitialMargin > 0 {
 			c.MaxLeverage = 1 / levels[0].InitialMargin

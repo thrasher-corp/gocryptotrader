@@ -1491,6 +1491,7 @@ func TestConnect(t *testing.T) {
 		t.Parallel()
 		// The clock stands still in the bubble, so Connect runs at the very time the setup's retry is due
 		synctest.Test(t, func(t *testing.T) {
+			time.Sleep(250 * time.Millisecond) // Off the whole second a bubble starts on, so a clock cut to one is seen
 			var m *Manager
 			var dials atomic.Int32
 			optional := lifecycleTestSetup(&m, "ws://localhost/unreachable", "account", func(context.Context, Connection) error {
@@ -4034,6 +4035,7 @@ func TestConnectionReports(t *testing.T) {
 	t.Run("optional setup fault reports it alone lost and restored", func(t *testing.T) {
 		t.Parallel()
 		synctest.Test(t, func(t *testing.T) {
+			time.Sleep(250 * time.Millisecond) // Off the whole second a bubble starts on, so a clock cut to one is seen
 			mock, dialer := mockws.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				mockws.WsMockUpgrader(t, w, r, mockws.EchoHandler)
 			}))
@@ -6540,6 +6542,7 @@ func TestManagerOptionalRetryDue(t *testing.T) {
 			t.Parallel()
 			// The clock stands still in the bubble, so a retry time moments away is still ahead when it is checked
 			synctest.Test(t, func(t *testing.T) {
+				time.Sleep(250 * time.Millisecond) // Off the whole second a bubble starts on, so a clock cut to one is seen
 				m := NewManager()
 				m.setEnabled(true)
 				m.setState(connectedState)
@@ -7129,15 +7132,33 @@ func TestManagerConnectAndSubscribe(t *testing.T) {
 			used:      true, shutDown: true,
 		},
 		{
-			name:         "authentication fails once the socket is closed",
-			dialled:      dialledUnused,
-			configure:    refuseAuthentication,
-			canAuth:      true,
-			socketClosed: true,
-			subs:         feeds,
-			errIs:        []error{common.ErrFatal, errFailedToAuthenticate, errDastardlyReason, net.ErrClosed},
-			fatal:        true,
-			used:         true, shutDown: true,
+			name:    "authentication fails as the socket closes, before the reader sees it",
+			dialled: dialledUnused,
+			configure: func(s *ConnectionSetup) {
+				// A connection its reader has seen lost stays registered, so the reader is kept on a message
+				reading := make(chan struct{})
+				s.Handler = func(ctx context.Context, _ Connection, _ []byte) error {
+					close(reading)
+					<-ctx.Done()
+					return nil
+				}
+				s.Authenticate = func(ctx context.Context, conn Connection) error {
+					c, ok := conn.(*connection)
+					if !ok {
+						return common.GetTypeAssertError("*connection", conn)
+					}
+					if err := c.SendRawMessage(ctx, request.Unset, gws.TextMessage, []byte("login")); err != nil {
+						return err
+					}
+					<-reading
+					return common.AppendError(errDastardlyReason, c.Connection.NetConn().Close())
+				}
+			},
+			canAuth: true,
+			subs:    feeds,
+			errIs:   []error{common.ErrFatal, errFailedToAuthenticate, errDastardlyReason, net.ErrClosed},
+			fatal:   true,
+			used:    true, shutDown: true,
 		},
 		{
 			name:      "authentication fails beside the setup's other connection",

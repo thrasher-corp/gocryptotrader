@@ -11,13 +11,13 @@ import (
 	"uuid"
 
 	"github.com/thrasher-corp/gocryptotrader/common"
+	"github.com/thrasher-corp/gocryptotrader/common/math"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/protocol"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/validate"
 	"github.com/thrasher-corp/gocryptotrader/internal/bsonwire"
 	"github.com/thrasher-corp/gocryptotrader/log"
-	"github.com/thrasher-corp/gocryptotrader/types/decimal"
 	"golang.org/x/text/cases"
 	"golang.org/x/text/language"
 )
@@ -39,6 +39,7 @@ var (
 	ErrUnknownPriceType            = errors.New("unknown price type")
 	ErrAmountMustBeSet             = errors.New("amount must be set")
 	ErrClientOrderIDMustBeSet      = errors.New("client order ID must be set")
+	ErrCancelAllByOrderID          = fmt.Errorf("%w: cancelling all orders by order ID or client order ID", common.ErrFunctionNotSupported)
 	ErrUnknownSubmissionAmountType = errors.New("unknown submission amount type")
 	ErrUnrecognisedOrderType       = errors.New("unrecognised order type")
 	ErrPositionSideUnsupported     = errors.New("position side unsupported")
@@ -270,7 +271,8 @@ func (d *Detail) UpdateOrderFromDetail(m *Detail) error {
 			}
 			found = true
 			// A report of a known trade can leave out what another source reported of it, such as its fee, so only the
-			// values it holds replace those stored. IsMaker is always replaced, as its false cannot show it was left out
+			// values it holds replace those stored. IsMaker's false cannot show it was left out, so it is replaced unless
+			// the report gives no amount either, as when it gives the trade's ID alone
 			if m.Trades[x].Fee != 0 && d.Trades[y].Fee != m.Trades[x].Fee {
 				d.Trades[y].Fee = m.Trades[x].Fee
 				updated = true
@@ -307,7 +309,7 @@ func (d *Detail) UpdateOrderFromDetail(m *Detail) error {
 				d.Trades[y].Timestamp = m.Trades[x].Timestamp
 				updated = true
 			}
-			if d.Trades[y].IsMaker != m.Trades[x].IsMaker {
+			if m.Trades[x].Amount != 0 && d.Trades[y].IsMaker != m.Trades[x].IsMaker {
 				d.Trades[y].IsMaker = m.Trades[x].IsMaker
 				updated = true
 			}
@@ -416,7 +418,11 @@ func (d *Detail) UpdateOrderFromModifyResponse(m *ModifyResponse) {
 		remaining := m.RemainingAmount
 		// Such a reply can also be older than fills stored of an open order, which its remainder would count again
 		if m.Status == UnknownStatus && d.ExecutedAmount > m.ExecutedAmount {
-			remaining = max(decimal.MustFromFloat(d.Amount).Sub(decimal.MustFromFloat(d.ExecutedAmount)).InexactFloat64(), 0)
+			remaining = d.Amount - d.ExecutedAmount
+			if exact, err := math.DecimalSumOfFloats(d.Amount, -d.ExecutedAmount); err == nil {
+				remaining = exact.InexactFloat64()
+			}
+			remaining = max(remaining, 0)
 		}
 		if remaining != d.RemainingAmount {
 			d.RemainingAmount = remaining
@@ -1336,6 +1342,17 @@ func (c *Cancel) PairAssetRequired() validate.Checker {
 
 		if c.AssetType == asset.Empty {
 			return ErrAssetNotSet
+		}
+		return nil
+	})
+}
+
+// NoOrderID is a validation check for a request to cancel every order, which
+// an order ID or client order ID would not narrow to one
+func (c *Cancel) NoOrderID() validate.Checker {
+	return validate.Check(func() error {
+		if c.OrderID != "" || c.ClientOrderID != "" {
+			return ErrCancelAllByOrderID
 		}
 		return nil
 	})
