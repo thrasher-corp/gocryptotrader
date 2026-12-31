@@ -28,10 +28,11 @@ func (c *CurrencyPairStatistic) CalculateResults(riskFreeRate decimal.Decimal) e
 		return errMissingSnapshots
 	}
 	firstPrice, openingValue := first.ClosePrice, first.Holdings.TotalValue
-	if i := slices.IndexFunc(c.Events, func(d DataAtOffset) bool { return d.ClosePrice.IsPositive() }); i > 0 && last.ClosePrice.IsPositive() {
+	firstPriced := max(0, slices.IndexFunc(c.Events, func(d DataAtOffset) bool { return d.ClosePrice.IsPositive() }))
+	startingFunds := last.Holdings.QuoteInitialFunds.Add(last.Holdings.BaseInitialFunds.Mul(c.Events[firstPriced].ClosePrice))
+	if firstPriced > 0 && last.ClosePrice.IsPositive() {
 		// the pair starts without a price, so the coins held at the start are valued at its first one
-		firstPrice = c.Events[i].ClosePrice
-		openingValue = last.Holdings.QuoteInitialFunds.Add(last.Holdings.BaseInitialFunds.Mul(firstPrice))
+		firstPrice, openingValue = c.Events[firstPriced].ClosePrice, startingFunds
 		last.Holdings.TotalInitialValue = openingValue
 		c.InitialHoldings.TotalInitialValue, c.FinalHoldings.TotalInitialValue = openingValue, openingValue
 	}
@@ -73,7 +74,8 @@ func (c *CurrencyPairStatistic) CalculateResults(riskFreeRate decimal.Decimal) e
 	benchmarkRates := make([]decimal.Decimal, len(c.Events))
 
 	allDataEvents := make([]data.Event, len(c.Events))
-	var previousTotal, previousClose decimal.Decimal
+	// a spot pair's returns start from any funds held at the start, valued at its first price, so that a fee paid there counts as a loss
+	previousTotal, previousClose := startingFunds, decimal.Zero
 	for i := range c.Events {
 		switch total := c.Events[i].Holdings.TotalValue; {
 		case c.Asset.IsFutures():
@@ -102,8 +104,7 @@ func (c *CurrencyPairStatistic) CalculateResults(riskFreeRate decimal.Decimal) e
 		previousClose = c.Events[i].ClosePrice
 	}
 
-	// remove the first entry as its zero and impacts
-	// ratio calculations as no movement has been made
+	// remove the first entry, as the first candle has none before it to move from
 	benchmarkRates = benchmarkRates[1:]
 	returnsPerCandle = returnsPerCandle[1:]
 	var errs error
