@@ -686,6 +686,37 @@ func TestUpdateTicker(t *testing.T) {
 	}
 }
 
+// testConfiguredPairs holds a pair of each asset, and what the test configuration makes of it, spot's once its format is
+// in lower case with a slash
+var testConfiguredPairs = map[asset.Item]struct{ p, exp currency.Pair }{
+	asset.Spot:                {p: currency.NewBTCUSD(), exp: currency.NewPairWithDelimiter("btc", "usd", "/")},
+	asset.Margin:              {p: currency.NewPairWithDelimiter("btc", "usd", ":"), exp: currency.NewPairWithDelimiter("BTC", "USD", ":")},
+	asset.MarginFunding:       {p: testFundingUSD, exp: currency.NewPairWithDelimiter("USD", "", "-")},
+	asset.USDTMarginedFutures: {p: testDerivativePair, exp: currency.NewPairWithDelimiter("BTCF0", "USTF0", "-")},
+	asset.CoinMarginedFutures: {p: testCoinMarginedSymbolPair, exp: currency.NewPairWithDelimiter("ETHF0", "BTCF0", "-")},
+}
+
+func TestConfiguredPair(t *testing.T) {
+	t.Parallel()
+	ex := newTestExchange(t)
+	require.NoError(t, ex.CurrencyPairs.StoreFormat(asset.Spot, &currency.PairFormat{Delimiter: "/"}, true), "StoreFormat must set the spot format")
+	for a, tc := range testConfiguredPairs {
+		t.Run(a.String(), func(t *testing.T) {
+			t.Parallel()
+			got, err := ex.configuredPair(tc.p, a)
+			require.NoError(t, err, "configuredPair must not error")
+			assert.Equal(t, tc.exp, got, "configuredPair should write the pair as the configuration does")
+		})
+	}
+	t.Run("a missing pair store", func(t *testing.T) {
+		t.Parallel()
+		noSpot := newTestExchange(t)
+		noSpot.CurrencyPairs.Delete(asset.Spot)
+		_, err := noSpot.configuredPair(currency.NewBTCUSD(), asset.Spot)
+		assert.ErrorIs(t, err, currency.ErrAssetNotFound, "configuredPair should report a missing pair store")
+	})
+}
+
 func TestTickerPrice(t *testing.T) {
 	t.Parallel()
 	got := e.tickerPrice(&TickerResponse{
@@ -3873,6 +3904,7 @@ func TestModifyOrder(t *testing.T) { //nolint:tparallel // Other tests sharing t
 				},
 				{name: "a stop's trigger price", m: order.Modify{OrderID: "3", Side: order.Sell, Amount: 1, TriggerPrice: 92}, exp: map[string]any{"id": 3.0, "price": "92"}},
 				{name: "a stop's price, which it has none of, with its trigger price", m: order.Modify{OrderID: "3", Side: order.Sell, Price: 91, TriggerPrice: 93}, exp: map[string]any{"id": 3.0, "price": "93"}},
+				{name: "a stop's price, which it has none of, with its trigger price and amount", m: order.Modify{OrderID: "3", Side: order.Sell, Amount: 2, Price: 91, TriggerPrice: 93}, exp: map[string]any{"id": 3.0, "amount": "-2", "price": "93"}},
 				{
 					name:  "a derivative stop limit, modified as another asset, at its own leverage",
 					m:     order.Modify{OrderID: "5", Side: order.Buy, Price: 71000, TriggerPrice: 72000},
@@ -8658,6 +8690,12 @@ func testStatusRow(symbol, next, rate string) string {
 	return `["` + symbol + `",1792129748000,null,70000,70001,null,1000,null,` + next + `,0.00001,10,null,` + rate + `]`
 }
 
+// testStatusHistoryRow returns a row of a contract's status history as Bitfinex sends it, with its current funding rate
+// and the time of its next funding event
+func testStatusHistoryRow(at int64, next time.Time, rate float64) string {
+	return `[` + strconv.FormatInt(at, 10) + `,null,70000,70001,null,1000,null,` + strconv.FormatInt(next.UnixMilli(), 10) + `,0.00001,10,null,` + strconv.FormatFloat(rate, 'f', -1, 64) + `,null,null,70000,null,null,100,null,null,null,0.0005,0.0025]`
+}
+
 func TestGetFuturesContractDetails(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetFuturesContractDetails(t.Context(), asset.Spot)
@@ -8860,17 +8898,24 @@ func TestGetHistoricalFundingRates(t *testing.T) { //nolint:tparallel // Other t
 		// A snapshot a minute, seven seconds past it, so no page ends at the window's start
 		start := time.Now().Add(-10 * 24 * time.Hour).Truncate(derivativeFundingInterval)
 		end := start.Add(90 * time.Hour)
+		// The snapshots of the interval before the window report the rate of the event at its start
+		first := start.Add(-derivativeFundingInterval)
 		const snapshots = 6000
 		times := make([]int64, snapshots)
 		for i := range snapshots {
-			times[i] = start.Add(time.Duration(snapshots-1-i)*time.Minute + 7*time.Second).UnixMilli()
+			times[i] = first.Add(time.Duration(snapshots-1-i)*time.Minute + 7*time.Second).UnixMilli()
 		}
-		event := func(ms int64) int { return int(time.UnixMilli(ms).Sub(start) / derivativeFundingInterval) }
+		event := func(ms int64) int { return int(time.UnixMilli(ms).Sub(first) / derivativeFundingInterval) }
 		rate := func(e int) float64 { return float64(e+1) / 10000 }
 		row := func(i int) string {
 			e := event(times[i])
-			next := start.Add(time.Duration(e+1) * derivativeFundingInterval)
-			return `[` + strconv.FormatInt(times[i], 10) + `,null,70000,70001,null,1000,null,` + strconv.FormatInt(next.UnixMilli(), 10) + `,0.00001,10,null,` + strconv.FormatFloat(rate(e), 'f', -1, 64) + `,null,null,70000,null,null,100,null,null,null,-0.003,0.003]`
+			next := start.Add(time.Duration(e) * derivativeFundingInterval)
+			current := rate(e)
+			if i > 0 && event(times[i-1]) == e {
+				// A rate can change before its event, as BTC's did on 25 March 2026, so only the last snapshot has the one applied
+				current /= 2
+			}
+			return testStatusHistoryRow(times[i], next, current)
 		}
 		var windows [][2]int64
 		ex := newHistoryWindowExchange(t, "/v2/status/deriv/tBTCF0:USTF0/hist", times, row, &windows)
@@ -8882,28 +8927,29 @@ func TestGetHistoricalFundingRates(t *testing.T) { //nolint:tparallel // Other t
 		}
 		assert.Equal(t, exp, rates.FundingRates, "GetHistoricalFundingRates should return every funding event's rate in the window, oldest first")
 		require.Len(t, windows, 2, "GetHistoricalFundingRates must read two pages of snapshots")
-		assert.Equal(t, [2]int64{start.UnixMilli(), end.Add(derivativeFundingInterval).UnixMilli()}, windows[0], "the first page should cover the window and a funding interval after it")
-		first := slices.IndexFunc(times, func(ms int64) bool { return ms <= end.Add(derivativeFundingInterval).UnixMilli() })
-		assert.Equal(t, [2]int64{start.UnixMilli(), times[first+statusHistoryPageLimit-1]}, windows[1], "the second page should end at the first's oldest snapshot")
+		assert.Equal(t, [2]int64{first.UnixMilli(), end.UnixMilli()}, windows[0], "the first page should cover the window and a funding interval before it")
+		newest := slices.IndexFunc(times, func(ms int64) bool { return ms <= end.UnixMilli() })
+		assert.Equal(t, [2]int64{first.UnixMilli(), times[newest+statusHistoryPageLimit-1]}, windows[1], "the second page should end at the first's oldest snapshot")
 	})
 
 	for name, set := range map[string][]float64{
 		"one snapshot between funding events":                           {0.0003, 0.0002, 0.0001},
 		"one snapshot between funding events, the last two at one rate": {0.0003, 0.0002, 0.0001, 0.0001},
+		"one snapshot between funding events, one negative, one zero":   {-0.0001, 0, 0.0001},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			first, events := time.UnixMilli(1790812800000), len(set)
-			// The snapshots, newest first, come five hours after each funding event, whose rate they report
+			// The snapshots, newest first, come three hours before each funding event, whose rate they report
 			times, exp := make([]int64, events), make([]fundingrate.Rate, events)
 			for i, rate := range set {
 				event := first.Add(time.Duration(i) * derivativeFundingInterval)
-				times[events-1-i] = event.Add(5 * time.Hour).UnixMilli()
+				times[events-1-i] = event.Add(-3 * time.Hour).UnixMilli()
 				exp[i] = fundingrate.Rate{Time: event, Rate: decimal.MustFromFloat(rate)}
 			}
 			row := func(i int) string {
-				next := first.Add(time.Duration(events-i) * derivativeFundingInterval)
-				return `[` + strconv.FormatInt(times[i], 10) + `,null,70000,70001,null,1000,null,` + strconv.FormatInt(next.UnixMilli(), 10) + `,0.00001,10,null,` + strconv.FormatFloat(set[events-1-i], 'f', -1, 64) + `,null,null,70000,null,null,100,null,null,null,0.0005,0.0025]`
+				next := first.Add(time.Duration(events-1-i) * derivativeFundingInterval)
+				return testStatusHistoryRow(times[i], next, set[events-1-i])
 			}
 			for name, tc := range map[string]struct {
 				start time.Time
@@ -8919,7 +8965,7 @@ func TestGetHistoricalFundingRates(t *testing.T) { //nolint:tparallel // Other t
 					end := exp[events-1].Time.Add(4 * time.Hour)
 					rates, err := ex.GetHistoricalFundingRates(t.Context(), &fundingrate.HistoricalRatesRequest{Asset: asset.USDTMarginedFutures, Pair: testDerivativePair, StartDate: tc.start, EndDate: end})
 					require.NoError(t, err, "GetHistoricalFundingRates must not error")
-					assert.Equal(t, tc.exp, rates.FundingRates, "GetHistoricalFundingRates should return the rates set within the window alone")
+					assert.Equal(t, tc.exp, rates.FundingRates, "GetHistoricalFundingRates should return the rates applied within the window alone")
 				})
 			}
 		})
@@ -8935,7 +8981,7 @@ func TestGetHistoricalFundingRates(t *testing.T) { //nolint:tparallel // Other t
 			_, err = w.Write([]byte(`[]`))
 			assert.NoError(t, err, "Writing the response should not error")
 		}))
-		past := time.UnixMilli(1792022400000)
+		past, now := time.UnixMilli(1792022400000), time.Now()
 		// The cases share ex and the ends it records in order, so each also checks that a call keeps nothing from the last
 		for _, tc := range []struct {
 			name       string
@@ -8943,10 +8989,11 @@ func TestGetHistoricalFundingRates(t *testing.T) { //nolint:tparallel // Other t
 			// exp is the end the request should give, or now when unset
 			exp int64
 		}{
-			// The snapshots a funding interval after the window carry the rates of its last events
-			{name: "a past window", start: past, end: past.Add(16 * time.Hour), exp: past.Add(24 * time.Hour).UnixMilli()},
-			// Bitfinex refuses a window ending after the current UTC day, so one ending now goes no later
-			{name: "a window ending now", start: time.Now().Add(-16 * time.Hour), end: time.Now()},
+			// The window's own snapshots report the rate of an event at its end
+			{name: "a past window", start: past, end: past.Add(16 * time.Hour), exp: past.Add(16 * time.Hour).UnixMilli()},
+			{name: "a window ending now", start: now.Add(-16 * time.Hour), end: now, exp: now.UnixMilli()},
+			// Bitfinex refuses a window ending after the current UTC day, so one ending later than now ends now
+			{name: "a window ending after now", start: now.Add(-16 * time.Hour), end: now.Add(derivativeFundingInterval)},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				ends = nil
@@ -8958,8 +9005,8 @@ func TestGetHistoricalFundingRates(t *testing.T) { //nolint:tparallel // Other t
 				if tc.exp != 0 {
 					earliest, latest = tc.exp, tc.exp
 				}
-				assert.GreaterOrEqualf(t, ends[0], earliest, "a window ending at %s should request the status history up to the window's end and a funding interval, but not past now", tc.end)
-				assert.LessOrEqualf(t, ends[0], latest, "a window ending at %s should request the status history up to the window's end and a funding interval, but not past now", tc.end)
+				assert.GreaterOrEqualf(t, ends[0], earliest, "a window ending at %s should request the status history up to its end, but not past now", tc.end)
+				assert.LessOrEqualf(t, ends[0], latest, "a window ending at %s should request the status history up to its end, but not past now", tc.end)
 			})
 		}
 	})
@@ -8973,9 +9020,55 @@ func TestGetHistoricalFundingRates(t *testing.T) { //nolint:tparallel // Other t
 			ex := newHistoryWindowExchange(t, "/v2/status/deriv/tBTCF0:USTF0/hist", nil, nil, &windows)
 			_, err := ex.GetHistoricalFundingRates(t.Context(), &fundingrate.HistoricalRatesRequest{Asset: asset.USDTMarginedFutures, Pair: testDerivativePair, StartDate: start, EndDate: start.Add(time.Hour)})
 			require.ErrorIs(t, err, fundingrate.ErrNoFundingRatesFound, "GetHistoricalFundingRates must find no rates in an empty history")
-			assert.Equal(t, [][2]int64{{start.UnixMilli(), start.UnixMilli() + 1}}, windows, "GetHistoricalFundingRates should end the window in the next millisecond, as Bitfinex refuses equal times")
+			assert.Equal(t, [][2]int64{{start.Add(-derivativeFundingInterval).UnixMilli(), start.UnixMilli()}}, windows, "GetHistoricalFundingRates should end the window now")
 		})
 	})
+
+	// The cases' times run from a funding event three hours before the present, their snapshots newest first. The history is
+	// read from 8 hours before the window where a case doesn't say from when
+	type snapshot struct {
+		at, next time.Duration
+		rate     float64
+	}
+	year1970 := time.Unix(0, 0).Sub(testHistoryStart)
+	for name, tc := range map[string]struct {
+		start, end, from time.Duration
+		history          []snapshot
+		exp              []float64
+	}{
+		"a window ending at an event yet to come":          {end: 8 * time.Hour, history: []snapshot{{2 * time.Hour, 8 * time.Hour, 0.0002}, {-time.Hour, 0, 0.0001}}, exp: []float64{0.0001}},
+		"a window within the millisecond before the event": {start: -time.Millisecond, end: -time.Nanosecond, history: []snapshot{{-time.Minute, 0, 0.0001}}},
+		"a window starting a nanosecond after the event":   {start: time.Nanosecond, end: time.Hour, history: []snapshot{{-time.Minute, 0, 0.0001}}},
+		"a window starting a second into 1970":             {start: year1970 + time.Second, end: time.Hour, from: year1970 + time.Second, history: []snapshot{{-time.Minute, 0, 0.0001}}, exp: []float64{0.0001}},
+		"a window starting 8 hours into 1970":              {start: year1970 + 8*time.Hour, end: time.Hour, from: year1970 + 8*time.Hour, history: []snapshot{{-time.Minute, 0, 0.0001}}, exp: []float64{0.0001}},
+		"a window starting just over 8 hours into 1970":    {start: year1970 + 8*time.Hour + time.Millisecond, end: time.Hour, history: []snapshot{{-time.Minute, 0, 0.0001}}, exp: []float64{0.0001}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				event := testHistoryStart
+				time.Sleep(time.Until(event.Add(3 * time.Hour)))
+				times := make([]int64, len(tc.history))
+				for i, s := range tc.history {
+					times[i] = event.Add(s.at).UnixMilli()
+				}
+				row := func(i int) string {
+					return testStatusHistoryRow(times[i], event.Add(tc.history[i].next), tc.history[i].rate)
+				}
+				var windows [][2]int64
+				ex := newHistoryWindowExchange(t, "/v2/status/deriv/tBTCF0:USTF0/hist", times, row, &windows)
+				rates, err := ex.GetHistoricalFundingRates(t.Context(), &fundingrate.HistoricalRatesRequest{Asset: asset.USDTMarginedFutures, Pair: testDerivativePair, StartDate: event.Add(tc.start), EndDate: event.Add(tc.end)})
+				require.Len(t, windows, 1, "GetHistoricalFundingRates must request one page of the status history")
+				assert.Equal(t, event.Add(cmp.Or(tc.from, tc.start-derivativeFundingInterval)).UnixMilli(), windows[0][0], "GetHistoricalFundingRates should read the status history from 8 hours before the window, or from its start in the first hours of 1970")
+				if len(tc.exp) == 0 {
+					require.ErrorIs(t, err, fundingrate.ErrNoFundingRatesFound, "GetHistoricalFundingRates must leave out an event outside the window")
+					return
+				}
+				require.NoError(t, err, "GetHistoricalFundingRates must not error")
+				assert.Equal(t, []fundingrate.Rate{{Time: time.UnixMilli(event.UnixMilli()), Rate: decimal.MustFromFloat(tc.exp[0])}}, rates.FundingRates, "GetHistoricalFundingRates should return the window's event, and none yet to come")
+			})
+		})
+	}
 
 	// Beside the scenario above, as when it was a test of its own
 	t.Run("rates over a window", func(t *testing.T) {
@@ -9004,28 +9097,31 @@ func TestGetHistoricalFundingRates(t *testing.T) { //nolint:tparallel // Other t
 		_, err = newRefusingServerExchange(t, `["error",10020,"symbol: invalid"]`).GetHistoricalFundingRates(t.Context(), &fundingrate.HistoricalRatesRequest{Asset: asset.USDTMarginedFutures, Pair: testDerivativePair, StartDate: start, EndDate: end})
 		var apiErr *APIError
 		assert.ErrorAs(t, err, &apiErr, "GetHistoricalFundingRates should return the error Bitfinex reports")
+		// The recorded request starts an interval before the window
+		start, end = historyWindow(24 * time.Hour)
+		start = start.Add(derivativeFundingInterval)
 		rates, err := e.GetHistoricalFundingRates(mockRequestContext(t), &fundingrate.HistoricalRatesRequest{Asset: asset.USDTMarginedFutures, Pair: testDerivativePair, StartDate: start, EndDate: end})
 		require.NoError(t, err, "GetHistoricalFundingRates must not error")
 		if !mockTests {
 			require.NotEmpty(t, rates.FundingRates, "GetHistoricalFundingRates must return the window's rates")
 			for i := range rates.FundingRates {
 				set := rates.FundingRates[i].Time
-				assert.Falsef(t, set.Before(start) || set.After(end), "the rate set at %s should be within the window", set)
+				assert.Falsef(t, set.Before(start) || set.After(end), "the rate applied at %s should be within the window", set)
 				if i > 0 {
-					assert.Equal(t, derivativeFundingInterval, set.Sub(rates.FundingRates[i-1].Time), "rates should be set a funding interval apart, oldest first")
+					assert.Equal(t, derivativeFundingInterval, set.Sub(rates.FundingRates[i-1].Time), "rates should be applied a funding interval apart, oldest first")
 				}
 			}
 			assert.Equal(t, rates.FundingRates[len(rates.FundingRates)-1], rates.LatestRate, "the latest rate should be the window's last")
 			return
 		}
-		// The window covers three funding events, whose rates the snapshots after each report
+		// The window covers three funding events, whose rates the snapshots before each report
 		set := func(hours int, rate float64) fundingrate.Rate {
 			return fundingrate.Rate{Time: time.UnixMilli(testHistoryStart.UnixMilli()).Add(time.Duration(hours) * time.Hour), Rate: decimal.MustFromFloat(rate)}
 		}
-		exp := []fundingrate.Rate{set(0, 0.0001331), set(8, 0.00003394), set(16, 0.0000682)}
+		exp := []fundingrate.Rate{set(8, 0.0001331), set(16, 0.00003394), set(24, 0.0000682)}
 		assert.Equal(t, &fundingrate.HistoricalRates{
 			Exchange: e.Name, Asset: asset.USDTMarginedFutures, Pair: testDerivativePair, StartDate: exp[0].Time, EndDate: exp[2].Time, LatestRate: exp[2], FundingRates: exp,
-		}, rates, "GetHistoricalFundingRates should return the rate set at each of the window's funding events")
+		}, rates, "GetHistoricalFundingRates should return the rate applied at each of the window's funding events")
 
 		empty := newResponseServerExchange(t, `[]`)
 		_, err = empty.GetHistoricalFundingRates(t.Context(), &fundingrate.HistoricalRatesRequest{Asset: asset.USDTMarginedFutures, Pair: testDerivativePair, StartDate: start, EndDate: end})

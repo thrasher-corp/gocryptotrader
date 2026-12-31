@@ -3,6 +3,7 @@ package bitfinex
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/hex"
 	"errors"
@@ -143,6 +144,15 @@ func enabledFixtureSubscriptions(tb testing.TB, fixtureKeys ...string) subscript
 		subs[i] = fixtureSubscription(tb, fixtureKey)
 		subs[i].Enabled = true
 	}
+	return subs
+}
+
+// conflictingFixtureBooks returns two different order books of one pair, for which GCT refuses the whole list, so a flush
+// of them fails once it has come to the account connection
+func conflictingFixtureBooks(tb testing.TB) subscription.List {
+	tb.Helper()
+	subs := enabledFixtureSubscriptions(tb, "book:tBTCUSD:R0", "book:tBTCUSD:R0")
+	subs[0].Levels = 100
 	return subs
 }
 
@@ -403,18 +413,56 @@ func TestSetupWebsocket(t *testing.T) { //nolint:tparallel // Other tests sharin
 	}
 	t.Run("a public connection that cannot be dialled", func(t *testing.T) {
 		t.Parallel()
-		ex := newTestExchange(t)
 		server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			http.Error(w, "refused", http.StatusServiceUnavailable)
 		}))
 		// The exchange dials with its own dialler, which reaches a listener but not the in-memory network
 		server.Start()
+		synctest.Test(t, func(t *testing.T) {
+			ex := newAccountDialExchange(t)
+			ex.Features.Subscriptions = enabledFixtureSubscriptions(t, "ticker:tBTCUSD")
+			require.NoError(t, ex.Websocket.SetAllConnectionURLs("ws"+strings.TrimPrefix(server.URL, "http")), "SetAllConnectionURLs must not error")
+			t.Cleanup(func() {
+				assert.NoError(t, ex.Websocket.Disable(), "Disable should not error")
+				// The connection monitor ends on its next cycle
+				time.Sleep(ex.Config.ConnectionMonitorDelay)
+			})
+			start := time.Now()
+			// Without authenticated websocket use, a connect dials the public connection alone
+			for _, authenticated := range []bool{false, true, true} {
+				ex.Websocket.SetCanUseAuthenticatedEndpoints(authenticated)
+				require.ErrorIs(t, ex.Websocket.Connect(t.Context()), gws.ErrBadHandshake, "Connect must fail when the public connection cannot be dialled")
+				assert.False(t, ex.wsAccountFailed.Load(), "a public connection that cannot be dialled should not hold the account connection back")
+			}
+			assert.InDelta(t, 3750*time.Millisecond, time.Since(start), float64(time.Millisecond), "setupWebsocket should space the account connection's dials to four every 15 seconds")
+		})
+	})
+	t.Run("a public connection that a flush cannot dial", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("the tests cannot have Bitfinex refuse a connection")
+		}
+		// The account channel needs no public connection, so the websocket connects with the account's alone
+		account := subscription.List{{Enabled: true, Channel: subscription.MyAccountChannel, Authenticated: true, Asset: asset.All}}
+		ex, _ := newWebsocketTestExchange(t, account, withRefusedDial(2))
 		ex.Features.Subscriptions = enabledFixtureSubscriptions(t, "ticker:tBTCUSD")
-		require.NoError(t, ex.Websocket.SetAllConnectionURLs("ws"+strings.TrimPrefix(server.URL, "http")), "SetAllConnectionURLs must not error")
-		ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
-		t.Cleanup(func() { assert.NoError(t, ex.Websocket.Disable(), "Disable should not error") })
-		require.ErrorIs(t, ex.Websocket.Connect(t.Context()), gws.ErrBadHandshake, "Connect must fail when the public connection cannot be dialled")
+		require.ErrorIs(t, ex.Websocket.FlushChannels(t.Context()), gws.ErrBadHandshake, "FlushChannels must fail when the public connection cannot be dialled")
+		assert.True(t, ex.wsLogin.open(), "a public connection that cannot be dialled should leave the account logged in")
 		assert.False(t, ex.wsAccountFailed.Load(), "a public connection that cannot be dialled should not hold the account connection back")
+	})
+	t.Run("a login before public subscriptions", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("the tests cannot see when Bitfinex answers a login")
+		}
+		ex := newTestExchange(t)
+		var subscribed atomic.Int64
+		subscribed.Store(-1)
+		connectWebsocketTestExchange(t, ex, enabledFixtureSubscriptions(t, "ticker:tBTCUSD"), withAuthHook(func() {
+			subscribed.Store(int64(len(ex.Websocket.GetSubscriptions())))
+		}))
+		assert.Zero(t, subscribed.Load(), "setupWebsocket should have the account log in before the websocket subscribes to market data")
+		assert.Len(t, ex.Websocket.GetSubscriptions(), 2, "setupWebsocket should have the websocket subscribe to the ticker beside the account channel")
 	})
 	t.Run("a flush once authenticated websocket use is off", func(t *testing.T) {
 		t.Parallel()
@@ -453,29 +501,52 @@ func TestSetupWebsocket(t *testing.T) { //nolint:tparallel // Other tests sharin
 	})
 }
 
-// dialledConnection is a connection counting its dials, which return its error, or their context's once it has ended
+var errRefused = errors.New("refused")
+
+// dialledConnection stands in for a connection that can dial either of Bitfinex's hosts, each refusing its first dials,
+// as many as given, at once, and taking its own time to answer the rest, within the dialler's handshake timeout or else
+// the manager's default. It records the hosts it dials, and whether a dial replaced a socket that was still open
 type dialledConnection struct {
 	websocket.Connection
-	dials int
-	err   error
+	takes        map[string]time.Duration
+	refused      map[string]int
+	dialled      []string
+	open, leaked bool
 }
 
-func (c *dialledConnection) Dial(ctx context.Context, _ *gws.Dialer, _ http.Header, _ url.Values) error {
-	c.dials++
+func (c *dialledConnection) Dial(ctx context.Context, dialler *gws.Dialer, _ http.Header, _ url.Values) error {
+	ctx, cancel := context.WithTimeout(ctx, cmp.Or(dialler.HandshakeTimeout, 45*time.Second))
+	defer cancel()
+	host := c.GetURL()
+	c.dialled = append(c.dialled, host)
+	if c.refused[host] > 0 {
+		c.refused[host]--
+		return errRefused
+	}
+	select {
+	case <-ctx.Done():
+	case <-time.After(c.takes[host]):
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return c.err
+	c.leaked = c.leaked || c.open
+	c.open = true
+	return nil
+}
+
+func (c *dialledConnection) Shutdown() error {
+	c.open = false
+	return nil
 }
 
 func TestWebsocketConnect(t *testing.T) {
 	t.Parallel()
-	errRefused := errors.New("refused")
 	t.Run("a connection it cannot dial", func(t *testing.T) {
 		t.Parallel()
 		ex, test := newChannelTestExchange(t)
 		conn := &scriptedConnection{Connection: test}
-		assert.ErrorIs(t, ex.wsConnect(t.Context(), &dialledConnection{Connection: conn, err: errRefused}), errRefused, "wsConnect should report a connection it cannot dial")
+		assert.ErrorIs(t, ex.wsConnect(t.Context(), &dialledConnection{Connection: conn, refused: map[string]int{conn.GetURL(): 1}}), errRefused, "wsConnect should report a connection it cannot dial")
 		assert.Empty(t, conn.sent, "wsConnect should not configure a connection it could not dial")
 	})
 	t.Run("an ended context", func(t *testing.T) {
@@ -495,7 +566,7 @@ func TestWebsocketConnect(t *testing.T) {
 		sent := &scriptedConnection{Connection: test}
 		conn := &dialledConnection{Connection: sent}
 		require.NoError(t, ex.wsConnect(t.Context(), conn), "wsConnect must not error")
-		assert.Equal(t, 1, conn.dials, "wsConnect should dial the connection once")
+		assert.Len(t, conn.dialled, 1, "wsConnect should dial the connection once")
 		// TIMESTAMP 32768 and OB_CHECKSUM 131072, as the docs number them
 		assert.Equal(t, []string{`{"event":"conf","flags":163840}`}, sent.sent, "wsConnect should ask for event times and checksums")
 		assert.Nil(t, ex.wsChannels.get(closed, 3), "wsConnect should forget the channels of closed connections, whose replacements Bitfinex numbers afresh")
@@ -508,6 +579,119 @@ func TestWebsocketConnect(t *testing.T) {
 	})
 }
 
+// newAccountDialExchange returns an exchange named after the test whose account connection dials have a limit of their own,
+// as every other exchange shares one, which its dials would use up
+func newAccountDialExchange(t *testing.T) *Exchange {
+	t.Helper()
+	ex := new(Exchange)
+	require.NoError(t, testexch.Setup(ex), "Setup must not error")
+	ex.Name = t.Name()
+	request.WithLimiter(request.RateLimitDefinitions{websocketAccountEPL: request.NewRateLimitWithWeight(15*time.Second, 4, 1)})(ex.Requester)
+	return ex
+}
+
+func TestWebsocketOpenAccount(t *testing.T) {
+	t.Parallel()
+	const account, public = authenticatedWebsocketURL, publicWebsocketURL
+	conflicting := conflictingFixtureBooks(t)
+	invalid := subscription.List{{Enabled: true, Channel: wsStatusChannel, Asset: asset.Spot}}
+	for _, tc := range []struct {
+		name      string
+		connected bool
+		limit     time.Duration
+		noWait    bool
+		spent     bool
+		subs      subscription.List
+		takes     map[string]time.Duration
+		refused   map[string]int
+		unsent    []error
+		dialled   []string
+		waited    time.Duration
+		errs      []error
+		leftOut   bool
+	}{
+		{name: "a connect", dialled: []string{account}},
+		{name: "a connect that waits for its first dial", spent: true, takes: map[string]time.Duration{account: 5 * time.Second}, dialled: []string{account}, waited: 8750 * time.Millisecond},
+		{name: "a connect while both hosts refuse dials", refused: map[string]int{account: 1, public: 1}, dialled: []string{account, public}, errs: []error{errRefused}},
+		{name: "a connect while the account's host is silent and the public one refuses dials", takes: map[string]time.Duration{account: time.Hour}, refused: map[string]int{public: 1}, dialled: []string{account, public}, waited: 7 * time.Second, errs: []error{errRefused}},
+		{name: "a connect whose first dial is refused", refused: map[string]int{account: 1}, dialled: []string{account, public, account}, waited: 3750 * time.Millisecond},
+		{name: "a connect whose last dial is slow", takes: map[string]time.Duration{account: 5 * time.Second}, refused: map[string]int{account: 1}, dialled: []string{account, public, account}, waited: 8750 * time.Millisecond},
+		{name: "a connect while the public host is slow", takes: map[string]time.Duration{public: 40 * time.Second}, refused: map[string]int{account: 1}, dialled: []string{account, public, account}, waited: 40 * time.Second},
+		{name: "a connect while the account's host refuses dials", refused: map[string]int{account: 2}, dialled: []string{account, public, account}, waited: 3750 * time.Millisecond, errs: []error{errRefused}, leftOut: true},
+		{name: "a connect while the account's host is silent", takes: map[string]time.Duration{account: time.Hour}, dialled: []string{account, public, account}, waited: 14 * time.Second, errs: []error{context.DeadlineExceeded}, leftOut: true},
+		{name: "a connect with 20 seconds while the account's host is silent", limit: 20 * time.Second, takes: map[string]time.Duration{account: time.Hour}, dialled: []string{account, public, account}, waited: 14 * time.Second, errs: []error{context.DeadlineExceeded}, leftOut: true},
+		{name: "a connect that cannot send its configuration at first", unsent: []error{websocket.ErrNotConnected}, dialled: []string{account, public, account}, waited: 3750 * time.Millisecond},
+		{name: "a connect whose context has ended", limit: -1, takes: map[string]time.Duration{public: 10 * time.Second}, dialled: []string{account, public}, errs: []error{context.DeadlineExceeded}},
+		{name: "a connect without time to wait for its first dial", limit: time.Second, spent: true, errs: []error{context.DeadlineExceeded}},
+		{name: "a connect without time to wait for its last dial", limit: time.Second, refused: map[string]int{account: 1}, dialled: []string{account, public}, errs: []error{context.DeadlineExceeded}, leftOut: true},
+		{name: "a connect that allows no wait for its last dial", noWait: true, refused: map[string]int{account: 1}, dialled: []string{account, public}, errs: []error{request.ErrDelayNotAllowed}, leftOut: true},
+		{name: "a connect whose time runs out during its last dial", limit: 5 * time.Second, takes: map[string]time.Duration{account: 3 * time.Second}, refused: map[string]int{account: 1}, dialled: []string{account, public, account}, waited: 5 * time.Second, errs: []error{context.DeadlineExceeded}, leftOut: true},
+		{name: "a connect with a subscription left out", subs: invalid, dialled: []string{account}},
+		{name: "a connect with its subscriptions refused as a whole", spent: true, subs: conflicting, errs: []error{websocket.ErrSubscriptionFailure, subscription.ErrExclusiveSubscription}},
+		{name: "a flush", connected: true, subs: conflicting, takes: map[string]time.Duration{account: 10 * time.Second}, dialled: []string{account}, waited: 10 * time.Second},
+		{name: "a flush while the account's host refuses dials", connected: true, refused: map[string]int{account: 1}, dialled: []string{account}, errs: []error{errRefused}, leftOut: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newAccountDialExchange(t)
+			ex.API.AuthenticatedWebsocketSupport = false
+			if tc.connected {
+				connectWebsocketTestExchange(t, ex, nil)
+			}
+			ex.Features.Subscriptions = tc.subs
+			test, err := ex.Websocket.CreateTestConnection(wsAccountConnection)
+			require.NoError(t, err, "CreateTestConnection must not error")
+			test.SetURL(account)
+			synctest.Test(t, func(t *testing.T) {
+				sender := &unsendableConnection{scriptedConnection: &scriptedConnection{Connection: test}, errs: append(tc.unsent, nil)}
+				conn := &dialledConnection{Connection: sender, takes: tc.takes, refused: tc.refused}
+				ctx := t.Context()
+				if tc.limit != 0 {
+					var cancel context.CancelFunc
+					ctx, cancel = context.WithTimeout(ctx, tc.limit)
+					defer cancel()
+				}
+				if tc.noWait {
+					ctx = request.WithDelayNotAllowed(ctx)
+				}
+				if tc.spent {
+					require.NoError(t, ex.InitiateRateLimit(t.Context(), websocketAccountEPL), "InitiateRateLimit must not error")
+				}
+				start := time.Now()
+				err := ex.wsOpenAccount(ctx, conn, &websocket.ConnectionSetup{URL: public})
+				for _, exp := range tc.errs {
+					assert.ErrorIs(t, err, exp, "wsOpenAccount should return the error that ends the connect or flush")
+				}
+				assert.Equal(t, len(tc.errs) == 0, err == nil, "wsOpenAccount should not error otherwise")
+				assert.InDelta(t, tc.waited, time.Since(start), float64(time.Millisecond), "wsOpenAccount should take the expected time")
+				assert.Equal(t, tc.dialled, conn.dialled, "wsOpenAccount should dial the right hosts in turn")
+				assert.Equal(t, len(tc.errs) == 0, conn.open, "wsOpenAccount should leave the account connection open unless it fails")
+				assert.Equal(t, conn.open, len(sender.sent) == 1, "wsOpenAccount should configure only the connection it leaves open")
+				assert.False(t, conn.leaked, "wsOpenAccount should close a socket before it dials another")
+				assert.Equal(t, account, conn.GetURL(), "wsOpenAccount should put the account's address back")
+				assert.Equal(t, tc.leftOut, ex.wsAccountFailed.Load(), "wsOpenAccount should have the next connects go without the account connection only when a flush cannot dial it, or a connect the public host answers")
+				if tc.connected {
+					return
+				}
+				// With the websocket off, the retry does no more than leave the account connection to the next connect
+				require.NoError(t, ex.Websocket.Disable(), "Disable must not error")
+				time.Sleep(wsAccountRetryDelay)
+				synctest.Wait()
+				assert.False(t, ex.wsAccountFailed.Load(), "wsOpenAccount should have the account connection tried again after the retry delay")
+			})
+		})
+	}
+	t.Run("a login after a first dial is refused", func(t *testing.T) {
+		t.Parallel()
+		if !mockTests {
+			t.Skip("the tests cannot have Bitfinex refuse a connection")
+		}
+		ex, _ := newWebsocketTestExchange(t, enabledFixtureSubscriptions(t, "ticker:tBTCUSD"), withRefusedDial(1))
+		assert.True(t, ex.wsLogin.open(), "wsOpenAccount should dial a connection that can log in after a first dial is refused")
+		assert.False(t, ex.wsAccountFailed.Load(), "wsOpenAccount should not have a connection its second dial opens tried again")
+	})
+}
+
 func TestWebsocketConnectAccount(t *testing.T) {
 	t.Parallel()
 	t.Run("a connection it dials", func(t *testing.T) {
@@ -516,7 +700,7 @@ func TestWebsocketConnectAccount(t *testing.T) {
 		sent := &scriptedConnection{Connection: test}
 		conn := &dialledConnection{Connection: sent}
 		require.NoError(t, ex.wsConnectAccount(t.Context(), conn), "wsConnectAccount must not error")
-		assert.Equal(t, 1, conn.dials, "wsConnectAccount should dial the connection once")
+		assert.Len(t, conn.dialled, 1, "wsConnectAccount should dial the connection once")
 		assert.Len(t, sent.sent, 1, "wsConnectAccount should configure the connection as wsConnect does")
 		assert.False(t, ex.wsAccountFailed.Load(), "wsConnectAccount should not have a connection it dials tried again")
 	})
@@ -531,7 +715,13 @@ func TestWebsocketConnectAccount(t *testing.T) {
 	t.Run("a connection it cannot dial", func(t *testing.T) {
 		t.Parallel()
 		var dials atomic.Int32
-		server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/public" {
+				if client, err := new(gws.Upgrader).Upgrade(w, r, nil); err == nil {
+					_ = client.Close()
+				}
+				return
+			}
 			dials.Add(1)
 			http.Error(w, "refused", http.StatusTooManyRequests)
 		}))
@@ -539,11 +729,15 @@ func TestWebsocketConnectAccount(t *testing.T) {
 		server.Start()
 		synctest.Test(t, func(t *testing.T) {
 			ex := new(Exchange)
-			// The test receives no traffic, and the websocket must not reconnect for want of it
-			require.NoError(t, testexch.SetupWithConfig(ex, func(c *config.Exchange) { c.WebsocketTrafficTimeout = time.Hour }), "SetupWithConfig must not error")
+			require.NoError(t, testexch.SetupWithConfig(ex, func(c *config.Exchange) {
+				// The test receives no traffic, and the websocket must not reconnect for want of it
+				c.WebsocketTrafficTimeout = time.Hour
+				u := "ws" + strings.TrimPrefix(server.URL, "http")
+				c.API.Endpoints = map[string]string{exchange.WebsocketSpot.String(): u + "/public", exchange.WebsocketPrivate.String(): u + "/account"}
+			}), "SetupWithConfig must not error")
+			require.NoError(t, ex.DisableRateLimiter(), "DisableRateLimiter must not error")
 			ex.Name = t.Name()
 			ex.Features.Subscriptions = nil
-			require.NoError(t, ex.Websocket.SetAllConnectionURLs("ws"+strings.TrimPrefix(server.URL, "http")), "SetAllConnectionURLs must not error")
 			t.Cleanup(func() {
 				assert.NoError(t, ex.Websocket.Disable(), "Disable should not error")
 				// The connection monitor shuts the websocket down and ends on its next cycle
@@ -554,16 +748,16 @@ func TestWebsocketConnectAccount(t *testing.T) {
 			require.ErrorIs(t, ex.Websocket.Connect(ctx), gws.ErrBadHandshake, "Connect must fail when the account connection cannot be dialled")
 			cancel()
 			require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must go without the account connection after a failed dial")
-			assert.EqualValues(t, 1, dials.Load(), "Connect should not dial the account connection after a failed dial")
+			assert.EqualValues(t, 2, dials.Load(), "Connect should not dial the account connection after two failed dials")
 			time.Sleep(wsAccountRetryDelay / 2)
 			ex.wsRetryAccount(gws.ErrBadHandshake)
 			time.Sleep(wsAccountRetryDelay / 2)
 			synctest.Wait()
-			assert.EqualValues(t, 2, dials.Load(), "the account connection should be dialled again after the retry delay, though the failed dial's context has ended")
+			assert.EqualValues(t, 3, dials.Load(), "the account connection should be dialled again after the retry delay, though the failed dial's context has ended")
 			assert.True(t, ex.Websocket.IsConnected(), "the websocket should stay connected when the account connection cannot be dialled again")
 			time.Sleep(wsAccountRetryDelay)
 			synctest.Wait()
-			assert.EqualValues(t, 3, dials.Load(), "the account connection should be dialled once each retry delay while it cannot be, though another failure came meanwhile")
+			assert.EqualValues(t, 4, dials.Load(), "the account connection should be dialled once each retry delay while it cannot be, though another failure came meanwhile")
 		})
 	})
 }
@@ -588,13 +782,6 @@ func TestWebsocketReopenAccount(t *testing.T) { //nolint:tparallel // Other test
 	if !mockTests {
 		t.Skip("the tests cannot have a live login refused")
 	}
-	// unflushable returns two different order books of one pair, for which the whole list is refused, so a flush of them
-	// ends before it comes to the account connection
-	unflushable := func() subscription.List {
-		subs := enabledFixtureSubscriptions(t, "book:tBTCUSD:R0", "book:tBTCUSD:R0")
-		subs[0].Levels = 100
-		return subs
-	}
 	t.Run("a connection left without a login", func(t *testing.T) {
 		t.Parallel()
 		ex := newTestExchange(t)
@@ -618,21 +805,28 @@ func TestWebsocketReopenAccount(t *testing.T) { //nolint:tparallel // Other test
 		assert.True(t, isConnectionClosed(refused), "wsReopenAccount should close the connection it replaces")
 		assert.Equal(t, ex.GetDefaultCredentials(), ex.wsLogin.credentials(conn), "wsReopenAccount should log the new connection in")
 		assert.Len(t, ex.Websocket.GetSubscriptions(), 2, "wsReopenAccount should leave the ticker subscribed beside the account channel")
-		ex.Features.Subscriptions = unflushable()
+		ex.Features.Subscriptions = conflictingFixtureBooks(t)
 		ex.wsReopenAccount()
 		assert.False(t, ex.wsAccountFailed.Load(), "wsReopenAccount should not try a connection that is logged in again")
 	})
-	t.Run("flushes that end before it", func(t *testing.T) {
+	t.Run("flushes that fail once it has logged in", func(t *testing.T) {
 		t.Parallel()
 		ex := newTestExchange(t)
 		ex.API.AuthenticatedWebsocketSupport = false
 		connectWebsocketTestExchange(t, ex, enabledFixtureSubscriptions(t, "ticker:tBTCUSD"))
-		ex.Features.Subscriptions = unflushable()
+		ex.Features.Subscriptions = conflictingFixtureBooks(t)
 		ex.wsReopenAccount()
 		assert.False(t, ex.wsAccountFailed.Load(), "wsReopenAccount should not try the account connection again while authenticated websocket use is off")
 		ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
 		ex.wsReopenAccount()
-		assert.True(t, ex.wsAccountFailed.Load(), "wsReopenAccount should try the account connection again when the flushes end before it")
+		assert.True(t, ex.wsLogin.open(), "wsReopenAccount should log the account connection in though the flushes then fail")
+		assert.False(t, ex.wsAccountFailed.Load(), "wsReopenAccount should not try a connection that has logged in again")
+		conn, err := ex.Websocket.GetConnection(wsAccountConnection)
+		require.NoError(t, err, "GetConnection must not error")
+		require.NoError(t, conn.Shutdown(), "Shutdown must not error")
+		ex.wsReopenAccount()
+		assert.False(t, ex.wsAccountFailed.Load(), "wsReopenAccount should not hold the account connection back once it has closed, though the flushes fail")
+		ex.wsAccountFailed.Store(true)
 		// A websocket that is turned off stays connected until the connection monitor's next cycle
 		require.NoError(t, ex.Websocket.Disable(), "Disable must not error")
 		ex.wsReopenAccount()
@@ -687,10 +881,17 @@ func TestWebsocketReopenAccount(t *testing.T) { //nolint:tparallel // Other test
 		{name: "flushes that fail with the account logged in, logged once", prepare: func(t *testing.T, ex *Exchange) string {
 			t.Helper()
 			require.NoError(t, ex.Websocket.FlushChannels(t.Context()), "FlushChannels must not error")
-			ex.Features.Subscriptions = unflushable()
+			ex.Features.Subscriptions = conflictingFixtureBooks(t)
 			err := ex.Websocket.FlushChannels(t.Context())
 			require.ErrorIs(t, err, subscription.ErrExclusiveSubscription, "FlushChannels must fail")
 			return "websocket error flushing channels to open the account connection: " + err.Error()
+		}},
+		{name: "a websocket turned off with the account logged in, not logged", prepare: func(t *testing.T, ex *Exchange) string {
+			t.Helper()
+			require.NoError(t, ex.Websocket.FlushChannels(t.Context()), "FlushChannels must not error")
+			require.True(t, ex.wsLogin.open(), "the account must be logged in")
+			require.NoError(t, ex.Websocket.Disable(), "Disable must not error")
+			return ""
 		}},
 	} {
 		// Serial, as the logger is process-wide

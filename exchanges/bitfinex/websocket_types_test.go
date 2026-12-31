@@ -743,30 +743,34 @@ func TestWebsocketChannelRegistryPruneClosed(t *testing.T) {
 	open, closing := newRegistryConnections()
 	r := newWebsocketChannelRegistry()
 	s, dropped := fixtureSubscription(t, "ticker:tBTCUSD"), fixtureSubscription(t, "trades:tBTCUSD")
-	// Each connection gives the registry one of everything it holds for a connection
+	// Each connection gives the registry everything it holds for a connection, with two channels and two that drain
 	for _, conn := range []*stateConnection{open, closing} {
 		confirmChannel(t, r, conn, 7, s)
 		confirmChannel(t, r, conn, 8, s)
 		r.park(conn, 8)
+		confirmChannel(t, r, conn, 10, dropped)
 		suffix := " " + strconv.FormatBool(conn == open)
 		r.addPending("draining"+suffix, conn, dropped)
+		r.addPending("draining too"+suffix, conn, dropped)
 		r.addPending("dropped"+suffix, conn, dropped)
 		r.dropPending(conn, dropped)
 		_, err := r.confirm("draining"+suffix, conn, 9)
 		require.NoError(t, err, "confirm must not error for a dropped request")
+		_, err = r.confirm("draining too"+suffix, conn, 11)
+		require.NoError(t, err, "confirm must not error for a second dropped request")
 		r.addPending("pending"+suffix, conn, s)
 		r.await("pending" + suffix)
 	}
 	closing.connected = false
 	r.pruneClosed()
 	assert.Equal(t, &wsChannelRegistry{
-		channels: map[wsChannelKey]wsMappedChannel{{conn: open, id: 7}: {sub: s, subID: "7"}},
+		channels: map[wsChannelKey]wsMappedChannel{{conn: open, id: 7}: {sub: s, subID: "7"}, {conn: open, id: 10}: {sub: dropped, subID: "10"}},
 		pending:  map[string]wsPendingSubscription{"dropped true": {conn: open, sub: dropped}, "pending true": {conn: open, sub: s}},
 		// Its subscriber abandons a closed connection's request, once its wait fails
 		awaited:  map[string]struct{}{"pending true": {}, "pending false": {}},
 		parked:   []wsPendingSubscription{{conn: open, sub: s}},
 		dropped:  map[string]struct{}{"dropped true": {}},
-		draining: map[wsChannelKey]struct{}{{conn: open, id: 9}: {}},
+		draining: map[wsChannelKey]struct{}{{conn: open, id: 9}: {}, {conn: open, id: 11}: {}},
 	}, r, "pruneClosed should forget the closed connection's channels and requests, but not that a subscriber awaits one, and nothing held for the open connection")
 	assert.Same(t, s, r.get(open, 7), "pruneClosed should keep the subscription itself an open connection's channel carries")
 }

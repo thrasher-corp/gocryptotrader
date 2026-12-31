@@ -372,7 +372,8 @@ func parseBinaryResponse(resp []byte) ([]byte, error) {
 // It closes the socket beneath any TLS layer before taking writeControl: a write blocked on a peer which has stopped
 // reading holds that lock until the socket closes, and a TLS close_notify would block on the same socket under a
 // deadline that any write starting meanwhile clears. Taking writeControl afterwards waits for a write in progress to
-// return, so a reconnect cannot replace c.Connection underneath it.
+// return, so a reconnect cannot replace c.Connection underneath it. A connection that is closed already is no error, as
+// the manager shuts down one whose Connector fails, which may have closed it itself.
 func (c *connection) Shutdown() error {
 	if c == nil || c.Connection == nil {
 		return nil // Allow Shutdown to be called during early startup/teardown when the socket hasn't been created yet.
@@ -385,7 +386,7 @@ func (c *connection) Shutdown() error {
 	err := conn.Close()
 	c.writeControl.Lock()
 	defer c.writeControl.Unlock()
-	return err
+	return common.ExcludeError(err, net.ErrClosed)
 }
 
 // SetURL sets connection URL

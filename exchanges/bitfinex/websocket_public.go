@@ -162,8 +162,13 @@ func (e *Exchange) wsHandleTicker(ctx context.Context, s *subscription.Subscript
 	return common.AppendError(err, e.wsStoreTicker(ctx, &m))
 }
 
-// wsStoreTicker stores a ticker, then relays it
+// wsStoreTicker stores a ticker under its configured pair, then relays it
 func (e *Exchange) wsStoreTicker(ctx context.Context, t *ticker.Price) error {
+	p, err := e.configuredPair(t.Pair, t.AssetType)
+	if err != nil {
+		return err
+	}
+	t.Pair = p
 	if err := ticker.ProcessTicker(t); err != nil {
 		return err
 	}
@@ -416,12 +421,12 @@ func wsProcessBook[T any, PT interface {
 				book.Asks = append(book.Asks, l)
 			}
 		}
-		err := e.Websocket.Orderbook.LoadSnapshot(ctx, book)
+		err := e.wsLoadBook(ctx, book)
 		if margin {
 			// Loading a book copies its levels, so margin's shares spot's
 			m := *book
 			m.Asset = asset.Margin
-			err = common.AppendError(err, e.Websocket.Orderbook.LoadSnapshot(ctx, &m))
+			err = common.AppendError(err, e.wsLoadBook(ctx, &m))
 		}
 		// A book loaded whose relay failed is fresh, and one that failed to load is left as it was, for its next update or
 		// checksum to renew if it is invalid
@@ -489,6 +494,16 @@ func wsProcessBook[T any, PT interface {
 		return err
 	}
 	return nil
+}
+
+// wsLoadBook loads a book's snapshot under its configured pair
+func (e *Exchange) wsLoadBook(ctx context.Context, book *orderbook.Book) error {
+	p, err := e.configuredPair(book.Pair, book.Asset)
+	if err != nil {
+		return err
+	}
+	book.Pair = p
+	return e.Websocket.Orderbook.LoadSnapshot(ctx, book)
 }
 
 // wsEventTime returns when Bitfinex sent an event, or now for an event without its time

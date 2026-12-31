@@ -150,6 +150,9 @@ func TestWebsocketHandleChannelEvent(t *testing.T) { //nolint:tparallel // Other
 				a asset.Item
 				p currency.Pair
 			}
+			// Tickers and books name their pair as the configuration does
+			named := p
+			named.Delimiter = currency.DashDelimiter
 			var channelID uint64
 			// How many tickers, trades, candle events and statuses each channel's recorded events hold, a status relaying its
 			// funding too. A book's are stored rather than relayed
@@ -180,12 +183,17 @@ func TestWebsocketHandleChannelEvent(t *testing.T) { //nolint:tparallel // Other
 						}
 					}
 				}
-				assert.Equalf(t, slices.Repeat([]market{{a, p}}, records), got, "wsHandleChannelEvent should relay everything %s holds as the pair's, under its own asset", k)
+				exp := market{a, p}
+				if s.Channel == subscription.TickerChannel {
+					exp.p = named
+				}
+				assert.Equalf(t, slices.Repeat([]market{exp}, records), got, "wsHandleChannelEvent should relay everything %s holds as the pair's, under its own asset", k)
 			}
 			_, err := ticker.GetTicker(ex.Name, p, a)
 			assert.NoError(t, err, "wsHandleChannelEvent should store the pair's ticker under its own asset")
-			_, err = ex.Websocket.Orderbook.GetOrderbook(p, a)
-			assert.NoError(t, err, "wsHandleChannelEvent should load the pair's book under its own asset, and match its checksums")
+			book, err := ex.Websocket.Orderbook.GetOrderbook(p, a)
+			require.NoError(t, err, "wsHandleChannelEvent must load the pair's book under its own asset, and match its checksums")
+			assert.Equal(t, named, book.Pair, "wsHandleChannelEvent should load the pair's book under its configured pair")
 		})
 	}
 }
@@ -213,14 +221,18 @@ func TestWebsocketHandleSharedChannels(t *testing.T) {
 	require.NoError(t, err, "GetTicker must not error for spot")
 	marginTicker, err := ticker.GetTicker(ex.Name, currency.NewBTCUSD(), asset.Margin)
 	require.NoError(t, err, "GetTicker must not error for margin")
-	spotTicker.AssetType = asset.Margin
-	assert.Equal(t, spotTicker, marginTicker, "a channel spot and margin share should store margin's ticker as spot's")
+	assert.Equal(t, "BTC-USD", spotTicker.Pair.String(), "a channel spot and margin share should store spot's ticker under spot's configured pair")
+	assert.Equal(t, "BTC:USD", marginTicker.Pair.String(), "a channel spot and margin share should store margin's ticker under margin's configured pair")
+	spotTicker.AssetType, spotTicker.Pair = asset.Margin, marginTicker.Pair
+	assert.Equal(t, spotTicker, marginTicker, "a channel spot and margin share should store the rest of margin's ticker as spot's")
 
 	for _, p := range []currency.Pair{currency.NewBTCUSD(), testETHUSD} {
 		spotBook, err := ex.Websocket.Orderbook.GetOrderbook(p, asset.Spot)
 		require.NoErrorf(t, err, "GetOrderbook must not error for spot's %s book", p)
 		marginBook, err := ex.Websocket.Orderbook.GetOrderbook(p, asset.Margin)
 		require.NoErrorf(t, err, "GetOrderbook must not error for margin's %s book", p)
+		assert.Equal(t, p.Base.String()+"-"+p.Quote.String(), spotBook.Pair.String(), "a channel spot and margin share should load spot's book under spot's configured pair")
+		assert.Equal(t, p.Base.String()+":"+p.Quote.String(), marginBook.Pair.String(), "a channel spot and margin share should load margin's book under margin's configured pair")
 		assert.Equalf(t, spotBook.Bids, marginBook.Bids, "a channel spot and margin share should keep margin's %s bids as spot's", p)
 		assert.Equalf(t, spotBook.Asks, marginBook.Asks, "a channel spot and margin share should keep margin's %s asks as spot's", p)
 	}
@@ -416,7 +428,7 @@ func TestWebsocketHandleTicker(t *testing.T) {
 	require.NoError(t, err, "GetTicker must not error")
 	assert.Equal(t, ticker.Price{
 		Last: 82187, High: 82641, Low: 79821, Bid: 82191, BidSize: 2.40768183, Ask: 82200, AskSize: 1.29977942, BaseVolume: 530.82146983,
-		Open24Hour: 82187 - 1103, PercentChange24Hour: 1.360318, Pair: currency.NewBTCUSD(), ExchangeName: ex.Name, AssetType: asset.Spot,
+		Open24Hour: 82187 - 1103, PercentChange24Hour: 1.360318, Pair: currency.NewPairWithDelimiter("BTC", "USD", "-"), ExchangeName: ex.Name, AssetType: asset.Spot,
 		LastUpdated: time.UnixMilli(1792128960280),
 	}, *got, "the stored ticker should be the last update, as of the time Bitfinex sent it")
 	relayed := relayedPayloads(ex)
@@ -429,18 +441,18 @@ func TestWebsocketHandleTicker(t *testing.T) {
 	funding := func(name string) *ticker.Price {
 		return &ticker.Price{
 			Last: 0.00013466, High: 0.0002, Low: 0.000001, Bid: 0.0001712, BidSize: 17680416.90222361, Ask: 0.0001292255, AskSize: 73981.58877564,
-			BaseVolume: 96352522.29982284, Pair: testFundingUSD, ExchangeName: name, AssetType: asset.MarginFunding, LastUpdated: time.UnixMilli(1792128955839),
+			BaseVolume: 96352522.29982284, Pair: currency.NewPairWithDelimiter("USD", "", "-"), ExchangeName: name, AssetType: asset.MarginFunding, LastUpdated: time.UnixMilli(1792128955839),
 			FlashReturnRate: 0.0003007013698630137, BidPeriod: 120, AskPeriod: 2, FlashReturnRateAmount: 220889680.31768298,
 			Open24Hour: 0.00019999999999999998, PercentChange24Hour: -32.67,
 		}
 	}
 	assert.Equal(t, funding(ex.Name), got, "the stored funding ticker should hold its flash return rate and periods, its best bid rate above its best offer's")
 
-	// first is the ticker the first event recorded for the trading pair holds
-	first := func(name string, a asset.Item) *ticker.Price {
+	// first is the ticker the first event recorded for the trading pair holds, its pair written with the asset's delimiter
+	first := func(name string, a asset.Item, delimiter string) *ticker.Price {
 		return &ticker.Price{
 			Last: 82192, High: 82641, Low: 79821, Bid: 82191, BidSize: 2.9326838, Ask: 82200, AskSize: 1.3811192, BaseVolume: 530.82146983,
-			Open24Hour: 82192 - 1108, PercentChange24Hour: 1.366484, Pair: currency.NewBTCUSD(), ExchangeName: name, AssetType: a,
+			Open24Hour: 82192 - 1108, PercentChange24Hour: 1.366484, Pair: currency.NewPairWithDelimiter("BTC", "USD", delimiter), ExchangeName: name, AssetType: a,
 			LastUpdated: time.UnixMilli(1792128955839),
 		}
 	}
@@ -451,7 +463,7 @@ func TestWebsocketHandleTicker(t *testing.T) {
 		require.NoError(t, ex.wsHandleTicker(t.Context(), fixtureSubscription(t, "ticker:tBTCUSD"), frames["ticker:tBTCUSD"][0]), "wsHandleTicker must not error for a trading pair's ticker")
 		got, err := ticker.GetTicker(ex.Name, currency.NewBTCUSD(), asset.Spot)
 		require.NoError(t, err, "GetTicker must not error")
-		assert.Equal(t, first(ex.Name, asset.Spot), got, "wsHandleTicker should store the trading pair's ticker as of the time Bitfinex sent it")
+		assert.Equal(t, first(ex.Name, asset.Spot, "-"), got, "wsHandleTicker should store the trading pair's ticker as of the time Bitfinex sent it")
 		require.NoError(t, ex.wsHandleTicker(t.Context(), fixtureSubscription(t, "ticker:fUSD"), frames["ticker:fUSD"][0]), "wsHandleTicker must not error for a funding currency's ticker")
 		got, err = ticker.GetTicker(ex.Name, testFundingUSD, asset.MarginFunding)
 		require.NoError(t, err, "GetTicker must not error for the funding currency")
@@ -477,7 +489,7 @@ func TestWebsocketHandleTicker(t *testing.T) {
 		ex.wsSharedChannels.set(map[string]*subscription.Subscription{s.QualifiedChannel: s})
 		frame := mustPublicFixture(t).frames["ticker:tBTCUSD"][0]
 		require.NoError(t, ex.wsHandleTicker(t.Context(), s, frame), "wsHandleTicker must not error for a ticker margin shares")
-		spot, margin := first(ex.Name, asset.Spot), first(ex.Name, asset.Margin)
+		spot, margin := first(ex.Name, asset.Spot, "-"), first(ex.Name, asset.Margin, ":")
 		for _, exp := range []*ticker.Price{spot, margin} {
 			got, err := ticker.GetTicker(ex.Name, currency.NewBTCUSD(), exp.AssetType)
 			require.NoErrorf(t, err, "GetTicker must not error for %s", exp.AssetType)
@@ -498,12 +510,13 @@ func TestWebsocketStoreTicker(t *testing.T) {
 	t.Parallel()
 	ex, _ := newChannelTestExchange(t)
 	price := &ticker.Price{Last: 100, Bid: 99, Ask: 101, Pair: currency.NewBTCUSD(), ExchangeName: ex.Name, AssetType: asset.Spot, LastUpdated: time.UnixMilli(1792128955839)}
-	exp := *price
-	require.NoError(t, ex.wsStoreTicker(t.Context(), price), "wsStoreTicker must not error")
-	assert.Equal(t, []any{&exp}, relayedPayloads(ex), "wsStoreTicker should relay the ticker as it was")
+	first, exp := *price, *price
+	exp.Pair = currency.NewPairWithDelimiter("BTC", "USD", "-")
+	require.NoError(t, ex.wsStoreTicker(t.Context(), &first), "wsStoreTicker must not error")
+	assert.Equal(t, []any{&exp}, relayedPayloads(ex), "wsStoreTicker should relay the ticker as it was but for its pair, as configured")
 	got, err := ticker.GetTicker(ex.Name, currency.NewBTCUSD(), asset.Spot)
 	require.NoError(t, err, "GetTicker must not error")
-	assert.Equal(t, &exp, got, "wsStoreTicker should store the ticker as it was")
+	assert.Equal(t, &exp, got, "wsStoreTicker should store the ticker as it was but for its pair, as configured")
 
 	locked := *price
 	locked.Bid, locked.Ask = 100, 100
@@ -517,6 +530,36 @@ func TestWebsocketStoreTicker(t *testing.T) {
 	got, err = ticker.GetTicker(ex.Name, currency.NewBTCUSD(), asset.Spot)
 	require.NoError(t, err, "GetTicker must not error")
 	assert.Equal(t, 100.5, got.Last, "wsStoreTicker should store a ticker before relaying it")
+
+	for a, tc := range testConfiguredPairs {
+		t.Run(a.String(), func(t *testing.T) {
+			t.Parallel()
+			ex, _ := newChannelTestExchange(t)
+			require.NoError(t, ex.CurrencyPairs.StoreFormat(asset.Spot, &currency.PairFormat{Delimiter: "/"}, true), "StoreFormat must set the spot format")
+			stored := *price
+			stored.Pair, stored.ExchangeName, stored.AssetType = tc.p, ex.Name, a
+			exp := stored
+			exp.Pair = tc.exp
+			require.NoError(t, ex.wsStoreTicker(t.Context(), &stored), "wsStoreTicker must not error")
+			assert.Equal(t, []any{&exp}, relayedPayloads(ex), "wsStoreTicker should relay the ticker as it was but for its pair, as configured")
+			got, err := ticker.GetTicker(ex.Name, tc.p, a)
+			require.NoError(t, err, "GetTicker must not error")
+			assert.Equal(t, &exp, got, "wsStoreTicker should store the ticker as it was but for its pair, as configured")
+		})
+	}
+	t.Run("a missing pair store", func(t *testing.T) {
+		t.Parallel()
+		ex, _ := newChannelTestExchange(t)
+		ex.CurrencyPairs.Delete(asset.Spot)
+		unnamed := *price
+		unnamed.ExchangeName = ex.Name
+		exp := unnamed
+		assert.ErrorIs(t, ex.wsStoreTicker(t.Context(), &unnamed), currency.ErrAssetNotFound, "wsStoreTicker should report a missing pair store")
+		assert.Empty(t, relayedPayloads(ex), "wsStoreTicker should not relay a ticker whose pair it cannot write")
+		_, err := ticker.GetTicker(ex.Name, currency.NewBTCUSD(), asset.Spot)
+		assert.ErrorIs(t, err, ticker.ErrTickerNotFound, "wsStoreTicker should not store a ticker whose pair it cannot write")
+		assert.Equal(t, exp, unnamed, "wsStoreTicker should leave a ticker whose pair it cannot write as it was, for margin's to copy")
+	})
 }
 
 func TestWebsocketHandleTrades(t *testing.T) {
@@ -1036,6 +1079,7 @@ func TestWebsocketHandleBook(t *testing.T) { //nolint:tparallel // Other tests s
 			assert.Equal(t, tc.bestBid, book.Bids[0], "the best bid should be Bitfinex's")
 			assert.Equal(t, tc.bestAsk, book.Asks[0], "the best ask should be Bitfinex's")
 			assert.Equal(t, tc.a == asset.MarginFunding, book.IsFundingRate, "a funding book should be marked as one")
+			assert.Equal(t, currency.Pair{Base: tc.pair.Base, Quote: tc.pair.Quote, Delimiter: currency.DashDelimiter}, book.Pair, "the book should name its pair as the configuration does")
 			assert.Equal(t, time.UnixMilli(tc.lastSent), book.LastUpdated, "the book should be updated as of the time Bitfinex sent its last update")
 		})
 	}
@@ -1493,6 +1537,37 @@ func TestWebsocketProcessBook(t *testing.T) { //nolint:tparallel // Other tests 
 	}
 }
 
+func TestWebsocketLoadBook(t *testing.T) {
+	t.Parallel()
+	for a, tc := range testConfiguredPairs {
+		t.Run(a.String(), func(t *testing.T) {
+			t.Parallel()
+			ex, _ := newChannelTestExchange(t)
+			require.NoError(t, ex.CurrencyPairs.StoreFormat(asset.Spot, &currency.PairFormat{Delimiter: "/"}, true), "StoreFormat must set the spot format")
+			book := &orderbook.Book{
+				Exchange: ex.Name, Pair: tc.p, Asset: a, LastUpdated: time.UnixMilli(1792128962861),
+				Bids: orderbook.Levels{{Price: 100, Amount: 1}}, Asks: orderbook.Levels{{Price: 101, Amount: 1}},
+			}
+			require.NoError(t, ex.wsLoadBook(t.Context(), book), "wsLoadBook must not error")
+			got, err := ex.Websocket.Orderbook.GetOrderbook(tc.p, a)
+			require.NoError(t, err, "GetOrderbook must not error")
+			assert.Equal(t, tc.exp, got.Pair, "wsLoadBook should load the book under its configured pair")
+			assert.Equal(t, orderbook.Levels{{Price: 100, Amount: 1}}, got.Bids, "wsLoadBook should load the book's bids")
+			assert.Equal(t, orderbook.Levels{{Price: 101, Amount: 1}}, got.Asks, "wsLoadBook should load the book's asks")
+		})
+	}
+	t.Run("a missing pair store", func(t *testing.T) {
+		t.Parallel()
+		ex, _ := newChannelTestExchange(t)
+		ex.CurrencyPairs.Delete(asset.Spot)
+		book := &orderbook.Book{Exchange: ex.Name, Pair: currency.NewBTCUSD(), Asset: asset.Spot, LastUpdated: time.UnixMilli(1792128962861)}
+		assert.ErrorIs(t, ex.wsLoadBook(t.Context(), book), currency.ErrAssetNotFound, "wsLoadBook should report a missing pair store")
+		_, err := ex.Websocket.Orderbook.GetOrderbook(currency.NewBTCUSD(), asset.Spot)
+		assert.ErrorIs(t, err, orderbook.ErrDepthNotFound, "wsLoadBook should not load a book whose pair it cannot write")
+		assert.Equal(t, currency.NewBTCUSD(), book.Pair, "wsLoadBook should leave a pair it cannot write as it was, for margin's to copy")
+	})
+}
+
 func TestWebsocketEventTime(t *testing.T) {
 	t.Parallel()
 	sent := time.UnixMilli(1792128962861)
@@ -1658,11 +1733,14 @@ func TestWebsocketHandleChecksum(t *testing.T) { //nolint:tparallel // Other tes
 
 func TestWebsocketChecksumMarginBookMissing(t *testing.T) {
 	// Not parallel, as other tests sharing the CPU could push it past its time limits
-	ex, conn := newChannelTestExchange(t)
+	ex, test := newChannelTestExchange(t)
+	scripted := &scriptedConnection{Connection: test}
+	conn := &stateConnection{Connection: scripted}
 	s := subscribeFixtureChannel(t, ex, conn, "book:tBTCUSD:R0")
 	channelID, ok := ex.wsChannels.idOf(conn, s)
 	require.True(t, ok, "the book's channel must be confirmed")
-	frame := func(data string) []byte { return []byte("[" + strconv.FormatUint(channelID, 10) + "," + data + "]") }
+	id := strconv.FormatUint(channelID, 10)
+	frame := func(data string) []byte { return []byte("[" + id + "," + data + "]") }
 	require.NoError(t, ex.wsHandleData(t.Context(), conn, frame(`[[1,100,1],[2,101,-1]],1792128962861`)), "a snapshot must load")
 	book, err := ex.Websocket.Orderbook.GetOrderbook(currency.NewBTCUSD(), asset.Spot)
 	require.NoError(t, err, "GetOrderbook must not error")
@@ -1673,7 +1751,10 @@ func TestWebsocketChecksumMarginBookMissing(t *testing.T) {
 	err = ex.wsHandleData(t.Context(), conn, frame(`"cs",`+checksum+`,1792128962862`))
 	require.ErrorIs(t, err, orderbook.ErrOrderbookInvalid, "a checksum for a margin book without a snapshot must call for one")
 	assert.ErrorIs(t, err, orderbook.ErrDepthNotFound, "a checksum for a margin book without a snapshot should report it missing")
+	_, err = ex.Websocket.Orderbook.GetOrderbook(currency.NewBTCUSD(), asset.Spot)
+	assert.ErrorIs(t, err, orderbook.ErrOrderbookInvalid, "the spot book should await the snapshot margin's missing book needs")
 	waitForRenewals(t, ex)
+	assert.Equal(t, []string{`{"event":"unsubscribe","chanId":` + id + `}`}, scripted.sent, "a request to unsubscribe the books' channel should start its renewal for that snapshot")
 }
 
 func TestWebsocketCheckBook(t *testing.T) {

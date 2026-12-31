@@ -85,6 +85,9 @@ func withBadChecksum(string) websocketVenueOption { return func(*websocketVenue)
 // withRefusedAuthNonces does nothing live, where Bitfinex cannot be made to refuse a nonce
 func withRefusedAuthNonces(int) websocketVenueOption { return func(*websocketVenue) {} }
 
+// withRefusedDial does nothing live, where Bitfinex cannot be made to refuse a connection
+func withRefusedDial(int) websocketVenueOption { return func(*websocketVenue) {} }
+
 // withAuthHook does nothing live, where nothing can run before Bitfinex answers an authentication
 func withAuthHook(func()) websocketVenueOption { return func(*websocketVenue) {} }
 

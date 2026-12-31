@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
+	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/portfolio/withdraw"
@@ -195,6 +196,17 @@ func TestRateLimits(t *testing.T) { //nolint:tparallel // the cases share one ex
 		{"thalexFreeTransferCount", thalexFreeTransferCountEPL, 10, []call{func() (any, error) { return ex.GetThalexFreeTransferCount(ctx) }}},
 		{"fiatWithdrawal", fiatWithdrawalEPL, 10, []call{func() (any, error) {
 			return ex.RequestFiatWithdrawal(ctx, &FiatWithdrawalRequest{Wallet: WalletTypeExchange, Withdrawal: &withdraw.Request{Currency: currency.USD, Amount: 1}})
+		}}},
+		// Four dials every 15 seconds
+		{"websocketAccount", websocketAccountEPL, 16, []call{func() (any, error) {
+			test, err := ex.Websocket.CreateTestConnection(wsAccountConnection)
+			if err != nil {
+				return nil, err
+			}
+			conn := &dialledConnection{Connection: &scriptedConnection{Connection: test}}
+			err = ex.wsOpenAccount(ctx, conn, &websocket.ConnectionSetup{})
+			sent.Add(int64(len(conn.dialled)))
+			return nil, err
 		}}},
 	}
 	epls := make([]request.EndpointLimit, 0, len(rows))

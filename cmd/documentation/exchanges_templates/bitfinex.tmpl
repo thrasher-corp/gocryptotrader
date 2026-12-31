@@ -116,8 +116,9 @@ where it picks the market, but an order's ID finds the order whichever are given
   `SubmitOrder` takes a spot or margin order's `Leverage` of 1 as none, as it does 0, and refuses any other, as Bitfinex
   takes leverage with derivative orders only.
 + `GetLatestFundingRates` and `GetHistoricalFundingRates` return the rates Bitfinex sets every 8 hours, each from the
-  premium accrued over the 8 hours before it. Bitfinex gives no predicted rate, and its ledgers record funding payments
-  by currency rather than by contract, so neither is supported.
+  premium accrued over the 8 hours before it, and applies 8 hours later. The latest is dated 8 hours before it applies,
+  with the time it applies beside it, and a historical one when it was applied. Bitfinex gives no predicted rate, and
+  its ledgers record funding payments by currency rather than by contract, so neither is supported.
 + `GetFuturesContractDetails` returns each contract's maximum leverage, funding cap and latest funding rate, and
   `GetOpenInterest` every contract's open interest from one request.
 + `GetFuturesPositionSummary`, `GetLeverage` and `ChangePositionMargin` act on a contract's active position, which holds
@@ -212,18 +213,22 @@ one channel, which updates both, if the two assets' subscriptions match.
   credits, loans and funding trades, its balance, margin and funding information, and the notifications that answer none
   of its websocket's requests are relayed as Bitfinex's records, and with the fills feed on, each trade as a fill too
   once Bitfinex has sent its fee.
-+ With authenticated use on, the websocket opens an account connection beside the public ones and logs in as the
-  configured account, whatever account the call that enabled it names, such as by gctcli's `--apikey`. When that fails,
-  it goes without the account connection, through any reconnect, and tries again 30 seconds after each failure, as long
-  as it is connected. Without a key and secret configured, authenticated use turns off instead. The account connection
-  keeps the account it logs in as until it reconnects, and its events and balances are that account's. For any other, by
-  credentials in the call's context or configured since, `SubmitOrder` and `CancelOrder` go over REST, while
-  `AuthenticateWebsocket` and the `Websocket` methods that send inputs return an error.
++ With authenticated use on, the websocket opens an account connection and logs in as the configured account, whatever
+  account the call that enabled it names, such as by gctcli's `--apikey`. It does so before it opens the public
+  connections, as Bitfinex sends an account's trades only as they happen, so market data waits for the login, or for up
+  to 7 seconds at each dial of the account connection that gets no answer. A connect that cannot dial it tries once more
+  when Bitfinex's public host answers. When that fails too, or the login does, the websocket goes without the account
+  connection, through any reconnect, and tries again 30 seconds after each failure, as long as it is connected. Without
+  a key and secret configured, authenticated use turns off instead. The account connection keeps the account it logs in
+  as until it reconnects, and its events and balances are that account's. For any other, by credentials in the call's
+  context or configured since, `SubmitOrder` and `CancelOrder` go over REST, while `AuthenticateWebsocket` and the
+  `Websocket` methods that send inputs return an error.
 
 ### Rate limits
 
 Requests are limited to the rate the docs give each endpoint, from 3 to 240 a minute, and to 10 a minute where they
-give none. Bitfinex blocks an IP that exceeds a limit for 60 seconds.
+give none. Bitfinex blocks an IP that exceeds a limit for 60 seconds. Connects are limited to one dial of the account's
+websocket connection every 3.75 seconds, as Bitfinex allows five in 15 seconds.
 
 ### How to do REST public/private calls
 

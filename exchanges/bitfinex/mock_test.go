@@ -156,6 +156,11 @@ func withRefusedAuthNonces(n int) websocketVenueOption {
 	return func(v *websocketVenue) { v.refusedAuthNonces = n }
 }
 
+// withRefusedDial makes the mock refuse the nth connection
+func withRefusedDial(n int) websocketVenueOption {
+	return func(v *websocketVenue) { v.refusedDial = n }
+}
+
 // withAuthHook makes the mock call hook before it answers each authentication, which the exchange's connect waits for
 func withAuthHook(hook func()) websocketVenueOption {
 	return func(v *websocketVenue) { v.authHook = hook }
@@ -218,6 +223,8 @@ type websocketVenue struct {
 	// and subscribed how many subscriptions to each were requested
 	refusedResubscriptions map[string]int
 	subscribed             map[string]int
+	// refusedDial counts down to the connection to be refused
+	refusedDial int
 	// refusedAuthNonces is how many authentications' nonces are still to be refused
 	refusedAuthNonces int
 	// authHook, when set, is called before each authentication is answered
@@ -246,6 +253,12 @@ func (v *websocketVenue) handler(t *testing.T) http.HandlerFunc {
 		if v.closed {
 			v.mu.Unlock()
 			http.Error(w, "mock closed", http.StatusServiceUnavailable)
+			return
+		}
+		v.refusedDial--
+		if v.refusedDial == 0 {
+			v.mu.Unlock()
+			http.Error(w, "refused", http.StatusServiceUnavailable)
 			return
 		}
 		v.handlers.Add(1)

@@ -136,7 +136,7 @@ func (e *Exchange) setupWebsocket(exch *config.Exchange) error {
 	if err != nil {
 		return err
 	}
-	if err := e.Websocket.SetupNewConnection(&websocket.ConnectionSetup{
+	public := &websocket.ConnectionSetup{
 		URL:                   publicURL,
 		ResponseCheckTimeout:  exch.WebsocketResponseCheckTimeout,
 		ResponseMaxLimit:      exch.WebsocketResponseMaxLimit,
@@ -146,21 +146,71 @@ func (e *Exchange) setupWebsocket(exch *config.Exchange) error {
 		Unsubscriber:          e.wsUnsubscribe,
 		Handler:               e.wsHandleData,
 		MessageFilter:         wsPublicConnection,
-	}); err != nil {
-		return err
 	}
-	return e.Websocket.SetupNewConnection(&websocket.ConnectionSetup{
-		URL:                   accountURL,
-		ResponseCheckTimeout:  exch.WebsocketResponseCheckTimeout,
-		ResponseMaxLimit:      exch.WebsocketResponseMaxLimit,
-		Connector:             e.wsConnectAccount,
+	// The websocket manager goes through all of a setup's subscriptions before it dials the next setup's connections, and
+	// the account's trades are missed until its connection logs in, so that one is set up first
+	if err := e.Websocket.SetupNewConnection(&websocket.ConnectionSetup{
+		URL:                  accountURL,
+		ResponseCheckTimeout: exch.WebsocketResponseCheckTimeout,
+		ResponseMaxLimit:     exch.WebsocketResponseMaxLimit,
+		Connector: func(ctx context.Context, conn websocket.Connection) error {
+			return e.wsOpenAccount(ctx, conn, public)
+		},
 		Authenticate:          e.wsAuthenticate,
 		GenerateSubscriptions: e.generateAccountSubscriptions,
 		Subscriber:            e.wsSubscribeAccount,
 		Unsubscriber:          e.wsUnsubscribeAccount,
 		Handler:               e.wsHandleData,
 		MessageFilter:         wsAccountConnection,
-	})
+	}); err != nil {
+		return err
+	}
+	return e.Websocket.SetupNewConnection(public)
+}
+
+// wsOpenAccount dials the account connection. A flush, which leaves market data running, dials it once. A connect comes
+// to it before the public connections, and when it cannot dial it, dials the public host, to tell a network outage from
+// one of the account's host alone. If that fails too, so does the connect, and the next one tries the account again. If
+// it answers, the account is dialled once more after the rate limit's wait, and when that fails as well, or ctx allows
+// no such wait, the connects that follow go without it, as wsConnectAccount has them do
+func (e *Exchange) wsOpenAccount(ctx context.Context, conn websocket.Connection, public *websocket.ConnectionSetup) error {
+	if e.Websocket.IsConnected() {
+		return e.wsConnectAccount(ctx, conn)
+	}
+	// A public subscription list that is refused as a whole would end the connect once the account has logged in
+	if subs, err := e.Features.Subscriptions.ExpandTemplates(e); err != nil && subs == nil {
+		return fmt.Errorf("%w: %w", websocket.ErrSubscriptionFailure, err)
+	}
+	// Market data waits for these dials, so each gets no longer than a reply does by default
+	dial := func(connect func(context.Context, websocket.Connection) error) error {
+		limited, cancel := context.WithTimeout(ctx, exchange.DefaultWebsocketResponseMaxLimit)
+		defer cancel()
+		return connect(limited, conn)
+	}
+	if err := e.InitiateRateLimit(ctx, websocketAccountEPL); err != nil {
+		return err
+	}
+	if dial(e.wsConnect) == nil {
+		return nil
+	}
+	// A dial that cannot send its configuration leaves its socket open
+	_ = conn.Shutdown()
+	accountURL := conn.GetURL()
+	conn.SetURL(public.URL)
+	err := conn.Dial(ctx, &gws.Dialer{}, http.Header{}, nil)
+	if err == nil {
+		err = conn.Shutdown()
+	}
+	conn.SetURL(accountURL)
+	if err != nil {
+		return err
+	}
+	if err := e.InitiateRateLimit(ctx, websocketAccountEPL); err != nil {
+		// Otherwise a caller that allows no such wait would get no market data while the account's host is down
+		e.wsRetryAccount(err)
+		return err
+	}
+	return dial(e.wsConnectAccount)
 }
 
 // wsConnectAccount dials the account connection. The websocket manager gives a connect up when one of its connections
@@ -185,28 +235,22 @@ func (e *Exchange) wsRetryAccount(err error) {
 }
 
 // wsReopenAccount tries the account connection again. The first flush closes a connection left without a login, if it is
-// still open, and the second dials another. When they end before they come to it, as they do at a public connection they
-// cannot dial, it is tried again later. A websocket that is off opens it as it connects
+// still open, and the second dials another. While the websocket is down, it is tried again later. One that is off opens it
+// as it connects
 func (e *Exchange) wsReopenAccount() {
 	// The context of the connect or flush that failed may have ended, and what it holds is its caller's
 	ctx := context.Background()
 	// The second flush reports a fault that lasts
 	_ = e.Websocket.FlushChannels(ctx)
 	if e.Websocket.IsEnabled() && !e.Websocket.IsConnected() {
-		// The public connections have to come up first, as a connect that cannot dial this one closes them
+		// Until then the connects go without this one, as one that cannot dial it fails
 		time.AfterFunc(wsAccountRetryDelay, e.wsReopenAccount)
 		return
 	}
 	e.wsAccountFailed.Store(false)
-	err := e.Websocket.FlushChannels(ctx)
-	if err == nil || !e.Websocket.IsEnabled() {
-		return
-	}
-	// Without either, authenticated websocket use is off, and wsAuthenticate has logged why if it turned it off here
-	if e.wsLogin.open() {
+	// The account connection's own failure is logged already, and a websocket that has gone down opens it as it reconnects
+	if err := e.Websocket.FlushChannels(ctx); err != nil && e.Websocket.IsEnabled() && e.wsLogin.open() {
 		log.Errorf(log.ExchangeSys, "%s websocket error flushing channels to open the account connection: %v", e.Name, err)
-	} else if e.Websocket.CanUseAuthenticatedEndpoints() {
-		e.wsRetryAccount(err)
 	}
 }
 
@@ -222,8 +266,8 @@ func (e *Exchange) wsConnect(ctx context.Context, conn websocket.Connection) err
 }
 
 // wsAuthenticate authenticates the account connection as the configured account, whose events it then receives on channel
-// 0. A failure leaves the public connections up and has the account connection tried again, unless no account is
-// configured, which turns authenticated websocket use off
+// 0. A failure doesn't stop market data, and has the account connection tried again, unless no account is configured,
+// which turns authenticated websocket use off
 func (e *Exchange) wsAuthenticate(ctx context.Context, conn websocket.Connection) error {
 	e.wsWalletCalcs.reset()
 	// An RPC client can enable the websocket with credentials or a sub account of its own, which stay in the context the

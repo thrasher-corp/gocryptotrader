@@ -3051,6 +3051,7 @@ func TestConnectionShutdown(t *testing.T) {
 
 	err = wc.Shutdown()
 	require.NoError(t, err, "Shutdown must not error")
+	assert.NoError(t, wc.Shutdown(), "Shutdown should not error when the connection is closed already")
 }
 
 // stalledWriteConn simulates a peer which has stopped reading; once stalled, writes block until the connection is

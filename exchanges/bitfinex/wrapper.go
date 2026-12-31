@@ -444,11 +444,9 @@ func (e *Exchange) UpdateTicker(ctx context.Context, p currency.Pair, a asset.It
 	if err != nil {
 		return nil, err
 	}
-	format, err := e.GetPairFormat(a, false)
-	if err != nil {
+	if p, err = e.configuredPair(p, a); err != nil {
 		return nil, err
 	}
-	p = p.Format(format)
 	var price *ticker.Price
 	if a == asset.MarginFunding {
 		t, err := e.GetFundingTicker(ctx, symbol)
@@ -467,6 +465,16 @@ func (e *Exchange) UpdateTicker(ctx context.Context, p currency.Pair, a asset.It
 		return nil, err
 	}
 	return ticker.GetTicker(e.Name, p, a)
+}
+
+// configuredPair returns an asset's pair as the configuration writes it. GCT's request format, which most of its
+// subscriptions' pairs have too, leaves the delimiter out, and a pair without one cannot be read back from JSON
+func (e *Exchange) configuredPair(p currency.Pair, a asset.Item) (currency.Pair, error) {
+	format, err := e.GetPairFormat(a, false)
+	if err != nil {
+		return currency.EMPTYPAIR, err
+	}
+	return p.Format(format), nil
 }
 
 // tickerPrice returns a trading pair's ticker as GCT records it. Bitfinex's REST tickers carry no time; their first
@@ -2206,10 +2214,10 @@ func (e *Exchange) GetLatestFundingRates(ctx context.Context, r *fundingrate.Lat
 	return resp, nil
 }
 
-// GetHistoricalFundingRates returns the funding rates Bitfinex set at a perpetual contract's funding events within a
-// window, from its status history: each status snapshot reports the rate set at the event before it. Funding payments
-// and predicted rates are not supported, as Bitfinex's ledgers record payments by currency rather than by contract, and
-// it gives no predicted rate
+// GetHistoricalFundingRates returns the funding rates Bitfinex applied at a perpetual contract's funding events within a
+// window, from its status history: the last snapshot before an event reports the rate it applied. Funding payments and
+// predicted rates are not supported, as Bitfinex's ledgers record payments by currency rather than by contract, and it
+// gives no predicted rate
 func (e *Exchange) GetHistoricalFundingRates(ctx context.Context, r *fundingrate.HistoricalRatesRequest) (*fundingrate.HistoricalRates, error) {
 	if err := common.NilGuard(r); err != nil {
 		return nil, err
@@ -2230,8 +2238,14 @@ func (e *Exchange) GetHistoricalFundingRates(ctx context.Context, r *fundingrate
 	if err != nil {
 		return nil, err
 	}
-	// The snapshots up to an interval after the window report the rates of the window's last events
-	snapshots, err := pageBack(r.StartDate, historyEnd(r.StartDate, r.EndDate.Add(derivativeFundingInterval)), statusHistoryPageLimit, func(pageStart, pageEnd time.Time) ([]DerivativeStatusResponse, error) {
+	// The snapshots of the interval before the window report the rate of an event at its start. There are none from before
+	// 1970, whose very start GCT takes for an unset time
+	start := r.StartDate.Add(-derivativeFundingInterval)
+	if !start.After(time.Unix(0, 0)) {
+		start = r.StartDate
+	}
+	end := historyEnd(start, r.EndDate)
+	snapshots, err := pageBack(start, end, statusHistoryPageLimit, func(pageStart, pageEnd time.Time) ([]DerivativeStatusResponse, error) {
 		return e.GetDerivativesStatusHistory(ctx, &DerivativesStatusHistoryRequest{Key: symbol, Start: pageStart, End: pageEnd, Limit: statusHistoryPageLimit, Sort: -1})
 	}, func(s *DerivativeStatusResponse) int64 { return s.Time.Time().UnixMilli() }, func(s *DerivativeStatusResponse) time.Time { return s.Time.Time() })
 	if err != nil {
@@ -2241,14 +2255,11 @@ func (e *Exchange) GetHistoricalFundingRates(ctx context.Context, r *fundingrate
 	rates := make([]fundingrate.Rate, 0, events)
 	seen := make(common.Seen[int64], events)
 	for i := range snapshots {
-		rate := latestFundingRate(&snapshots[i])
-		if rate.Time.IsZero() || rate.Time.Before(r.StartDate) || rate.Time.After(r.EndDate) {
+		event := snapshots[i].NextFundingTime.Time()
+		if event.Before(r.StartDate) || event.After(end) || seen.CheckAndRecord(event.UnixMilli()) {
 			continue
 		}
-		if seen.CheckAndRecord(rate.Time.UnixMilli()) {
-			continue
-		}
-		rates = append(rates, rate)
+		rates = append(rates, fundingrate.Rate{Time: event, Rate: decimal.MustFromFloat(snapshots[i].CurrentFunding)})
 	}
 	if len(rates) == 0 {
 		return nil, fmt.Errorf("%w: %s %s from %s to %s", fundingrate.ErrNoFundingRatesFound, r.Asset, r.Pair, r.StartDate, r.EndDate)

@@ -107,7 +107,7 @@ func TestGetOrderInfoReportedAsset(t *testing.T) {
 			},
 		},
 		{
-			name: "bitfinex_open_perpetual", newExchange: func() exchange.IBotExchange { return new(bitfinex.Exchange) }, wantAsset: asset.USDTMarginedFutures, wantPair: "BTCF0USTF0",
+			name: "bitfinex_open_perpetual", newExchange: func() exchange.IBotExchange { return new(bitfinex.Exchange) }, wantAsset: asset.USDTMarginedFutures, wantPair: "BTCF0:USTF0",
 			requestedAssets: []asset.Item{asset.Spot, asset.Margin, asset.USDTMarginedFutures},
 			responses: map[string]string{
 				"/v2/auth/r/orders": `[[1,null,null,"tBTCF0:USTF0",1573476747000,1573476748000,1,1,"LIMIT",null,null,null,0,"ACTIVE",null,null,100,0,0,0,null,null,null,0,0,null,null,null,"API>BFX",null,null,null]]`,

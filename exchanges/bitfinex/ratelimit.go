@@ -96,9 +96,12 @@ const (
 	thalexFreeTransferCountEPL
 	// fiatWithdrawalEPL is the v1 withdrawal, which wire withdrawals still use
 	fiatWithdrawalEPL
+	// websocketAccountEPL limits how often a websocket connect dials the account connection
+	websocketAccountEPL
 )
 
-// rateLimits holds the rate limit of every REST endpoint, shared by every Exchange, as Bitfinex limits each IP
+// rateLimits holds the rate limit of every REST endpoint, which Bitfinex applies to each IP, and of the websocket's
+// account connection. Every Exchange shares them
 var rateLimits = request.RateLimitDefinitions{
 	platformStatusEPL:                     request.NewRateLimitWithWeight(time.Minute, 30, 1),
 	tickerEPL:                             request.NewRateLimitWithWeight(time.Minute, 90, 1),
@@ -182,4 +185,7 @@ var rateLimits = request.RateLimitDefinitions{
 	thalexWithdrawalEPL:                   request.NewRateLimitWithWeight(time.Minute, undocumentedRate, 1),
 	thalexFreeTransferCountEPL:            request.NewRateLimitWithWeight(time.Minute, undocumentedRate, 1),
 	fiatWithdrawalEPL:                     request.NewRateLimitWithWeight(time.Minute, undocumentedRate, 1),
+	// Bitfinex allows five every 15 seconds, one of which is left for a flush's. The websocket manager's retries would
+	// make more while only the public host cannot be dialled, as each dials the account connection first
+	websocketAccountEPL: request.NewRateLimitWithWeight(15*time.Second, 4, 1),
 }
