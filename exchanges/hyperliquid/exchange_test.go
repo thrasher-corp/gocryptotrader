@@ -3514,6 +3514,7 @@ func TestValidateSendAssetRoute(t *testing.T) {
 		exp                       [3]string
 	}{
 		{name: "USDC to spot", destination: "spot", token: currency.USDC, exp: [3]string{"", "spot", "USDC"}},
+		{name: "USDC in lower case", destination: "spot", token: currency.NewCode("usdc"), exp: [3]string{"", "spot", "USDC"}},
 		{name: "HYPE within spot", source: "spot", destination: "spot", token: currency.HYPE, exp: [3]string{"spot", "spot", "HYPE:0x0d01dc56dcaaca66ad901c959b4011ec"}},
 		{name: "USDC from xyz", source: "xyz", destination: "", token: currency.USDC, exp: [3]string{"xyz", "", "USDC"}},
 	} {
@@ -3556,6 +3557,13 @@ func TestValidateSendAssetRoute(t *testing.T) {
 		ex := newInfoServerExchange(t, map[string]string{"perpDexs": `[null,{"name":"xyz"}]`, "spotMeta": `{"tokens":[{"name":"USDC","index":0}]}`, "meta:": `{"universe":[],"collateralToken":0}`, "meta:xyz": `{"universe":[],"collateralToken":150}`}, nil)
 		_, _, _, _, err := ex.validateSendAssetRoute(t.Context(), "", "xyz", currency.USDC)
 		assert.ErrorIs(t, err, errTransferTokenInvalid, "validateSendAssetRoute should check the token against each DEX's own collateral")
+	})
+	t.Run("another stablecoin within spot", func(t *testing.T) {
+		t.Parallel()
+		ex := newInfoServerExchange(t, map[string]string{"spotMeta": `{"tokens":[{"name":"DUSD","index":309,"tokenId":"0x38714be3e734fb386dc1ba1d095d7916"}]}`}, nil)
+		_, _, token, _, err := ex.validateSendAssetRoute(t.Context(), "spot", "spot", currency.NewCode("DUSD"))
+		require.NoError(t, err, "validateSendAssetRoute must not error")
+		assert.Equal(t, "DUSD:0x38714be3e734fb386dc1ba1d095d7916", token, "validateSendAssetRoute should name only USDC without its token ID")
 	})
 }
 

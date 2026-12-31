@@ -255,6 +255,15 @@ func newWebsocketTestExchange(t *testing.T) *Exchange {
 	return ex
 }
 
+// setFullDataChannel gives an exchange and its trade and fills feeds a data channel without room for another message
+func setFullDataChannel(t *testing.T, ex *Exchange) {
+	t.Helper()
+	ex.Websocket.DataHandler = stream.NewRelay(1)
+	ex.Websocket.Trade.Setup(true, ex.Websocket.DataHandler)
+	ex.Websocket.Fills.Setup(true, ex.Websocket.DataHandler)
+	require.NoError(t, ex.Websocket.DataHandler.Send(t.Context(), "unread"), "Send must fill the data channel")
+}
+
 // websocketTestConnections holds the fixture connections standing in for each test exchange's public and account
 // connections until the test first using them ends; they are not managed, so the subscriptions added on them are held
 // in the manager's own store
@@ -1023,6 +1032,39 @@ func TestWebsocketHandleData(t *testing.T) {
 	assert.ErrorContains(t, err, ex.Name+" error message", "wsHandleData should identify the server error channel")
 	assert.ErrorContains(t, err, "Subscription limit reached", "wsHandleData should retain the server's message")
 	assertNoWebsocketData(t, ex)
+
+	orderRow := websocketOrderRowJSON(1, "open", "0.02", "0.02", websocketOrderPlaced)
+	fillsFrame := string(websocketUserFillsFrame(strings.Replace(websocketFillJSON, "BTC", "ETH", 1), websocketFillJSON))
+	for _, tc := range []struct {
+		name, frame, payload string
+	}{
+		{name: "an order update beside one of an unknown coin", frame: string(websocketOrderUpdatesFrame(strings.Replace(orderRow, "BTC", "ETH", 1), orderRow)), payload: "[]order.Detail"},
+		{name: "a fill of an order beside one of an unknown coin", frame: fillsFrame, payload: "[]order.Detail"},
+		{name: "the same fill for the fills feed", frame: fillsFrame, payload: "[]fill.Data"},
+		{name: "a TWAP slice fill", frame: `{"channel":"userTwapSliceFills","data":{"twapSliceFills":[{"fill":` + websocketFillJSON + `,"twapId":5}]}}`, payload: "[]fill.Data"},
+		{name: "a funding payment", frame: `{"channel":"user","data":{"funding":{"coin":"BTC"}}}`, payload: "*hyperliquid.WebsocketUserFunding"},
+		{name: "a liquidation", frame: `{"channel":"user","data":{"liquidation":{"lid":1}}}`, payload: "*hyperliquid.WebsocketLiquidation"},
+		{name: "a cancel by Hyperliquid", frame: `{"channel":"user","data":{"nonUserCancel":[{"coin":"BTC","oid":1}]}}`, payload: "[]hyperliquid.WebsocketNonUserCancel"},
+		{name: "an account's funding payments", frame: `{"channel":"userFundings","data":{"fundings":[{"coin":"BTC"}]}}`, payload: "*hyperliquid.WebsocketUserFundings"},
+		{name: "an account's ledger updates", frame: `{"channel":"userNonFundingLedgerUpdates","data":{"nonFundingLedgerUpdates":[{"time":1791281008463,"delta":{"type":"deposit","usdc":"100.0"}}]}}`, payload: "*hyperliquid.WebsocketUserNonFundingLedgerUpdates"},
+		{name: "a TWAP's status change", frame: `{"channel":"userTwapHistory","data":{"history":[{"time":1791281008,"status":{"status":"finished","description":"finished"},"twapId":5}]}}`, payload: "*hyperliquid.WebsocketUserTWAPHistory"},
+		{name: "an account's spot state", frame: `{"channel":"spotState","data":{"spotState":{"balances":[{"coin":"USDC","token":0,"total":"100.0","hold":"0.0"}]}}}`, payload: "*hyperliquid.WebsocketSpotState"},
+		{name: "a trade beside one of an unknown side", frame: `{"channel":"trades","data":[{"coin":"BTC","side":"X","px":"85000.0","sz":"0.1","time":1791281008463,"tid":2},{"coin":"BTC","side":"B","px":"85000.0","sz":"0.1","time":1791281008463,"tid":1}]}`, payload: "[]trade.Data"},
+		{name: "a candle", frame: `{"channel":"candle","data":{"s":"BTC","i":"1m"}}`, payload: "kline.Item"},
+		{name: "a perpetual ticker", frame: `{"channel":"activeAssetCtx","data":{"coin":"BTC","ctx":{"midPx":"85000.0"}}}`, payload: "*ticker.Price"},
+		{name: "a spot ticker", frame: `{"channel":"activeSpotAssetCtx","data":{"coin":"@107","ctx":{"midPx":"92.0"}}}`, payload: "*ticker.Price"},
+		{name: "an outcome's settlement", frame: `{"channel":"outcomeMetaUpdates","data":[{"outcomeSettled":1}]}`, payload: "[]hyperliquid.WebsocketOutcomeMetaUpdate"},
+		{name: "mark and mid prices", frame: `{"channel":"fastAssetCtxs","data":"` + deflateBase64(t, []byte(`{"BTC":{"markPx":"85000.0","midPx":"85000.5"}}`)) + `"}`, payload: "map[string]hyperliquid.WebsocketFastAssetContext"},
+		{name: "a message of an unknown channel", frame: `{"channel":"futureChannel","data":{}}`, payload: "websocket.UnhandledMessageWarning"},
+	} {
+		t.Run(tc.name+" with a full data channel", func(t *testing.T) {
+			t.Parallel()
+			full := newWebsocketTestExchange(t)
+			setFullDataChannel(t, full)
+			err := full.wsHandleData(t.Context(), accountConn(t, full), []byte(tc.frame))
+			assert.ErrorContains(t, err, "failed to relay <"+tc.payload+">", "wsHandleData should report what it could not relay")
+		})
+	}
 }
 
 func TestWebsocketHandleChannel(t *testing.T) {
@@ -1051,6 +1093,15 @@ func TestWebsocketHandleChannel(t *testing.T) {
 		require.NoError(t, ex.wsHandleChannel(t.Context(), publicConn(t, ex), message, nil), "wsHandleChannel must not error for a compressed message")
 		assert.Equal(t, map[string]WebsocketFastAssetContext{}, receiveWebsocketData(t, ex), "wsHandleChannel should pass a compressed message to its handler")
 		assertNoWebsocketData(t, ex)
+	})
+	t.Run("a pong with a full data channel", func(t *testing.T) {
+		t.Parallel()
+		full := newWebsocketTestExchange(t)
+		full.websocketAccountConnection = accountConn(t, full)
+		setFullDataChannel(t, full)
+		holdWebsocketFills(full, 5, time.Now(), 100).heldSince = time.Now().Add(-websocketHeldFillLimit)
+		err := full.wsHandleChannel(t.Context(), full.websocketAccountConnection, &WebsocketMessage{Channel: wsChannelPong}, nil)
+		assert.ErrorContains(t, err, "failed to relay <[]order.Detail>", "wsHandleChannel should report what it could not relay")
 	})
 
 	unhandled := `{"channel":"futureChannel","data":{}}`
@@ -3935,8 +3986,7 @@ func TestRelayStaleHeldFills(t *testing.T) {
 	assert.Equal(t, []order.Detail{heldWebsocketFill(5, 100), heldWebsocketFill(5, 200)}, receiveWebsocketData(t, ex), "relayStaleHeldFills should relay every fill held for the limit, and no other")
 	assertNoWebsocketData(t, ex)
 
-	ex.Websocket.DataHandler = stream.NewRelay(1)
-	require.NoError(t, ex.Websocket.DataHandler.Send(t.Context(), "unread"), "Send must fill the relay")
+	setFullDataChannel(t, ex)
 	fresh.heldSince = now.Add(-websocketHeldFillLimit)
 	assert.ErrorContains(t, ex.relayStaleHeldFills(t.Context()), "failed to relay <[]order.Detail>", "relayStaleHeldFills should return a relay failure")
 }

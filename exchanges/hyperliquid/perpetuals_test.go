@@ -635,7 +635,12 @@ func TestGetUserStarState(t *testing.T) {
 	require.ErrorIs(t, err, errInvalidAddress, "GetUserStarState must reject an invalid address")
 
 	result, err := e.GetUserStarState(t.Context(), testTraderAddress)
-	require.NoError(t, err, "GetUserStarState must not error")
+	if mockTests {
+		require.NoError(t, err, "GetUserStarState must not error")
+	} else if err != nil {
+		// Hyperliquid answers null for an account it restricts from trading HIP-3* assets
+		assert.ErrorIs(t, err, common.ErrNoResponse, "GetUserStarState should only fail with ErrNoResponse")
+	}
 	if mockTests && !e.HTTPRecording {
 		exp := &UserStarStateResponse{DEXToState: []DEXStarState{
 			{DEX: "ignp", State: &StarState{IsReduceOnly: true, IsBackstopLiquidatorDepositAllowed: true}},

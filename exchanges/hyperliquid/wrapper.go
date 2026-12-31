@@ -1391,10 +1391,10 @@ func (e *Exchange) getOrderInfo(ctx context.Context, orderID string, pair curren
 		converted.Status = executionStatus(order.Open, converted.ExecutedAmount, converted.RemainingAmount)
 	}
 	if withExecution && converted.ExecutedAmount > 0 && converted.IsInactive() {
-		// The order's status stands without its fills, and the engine looks an order up again every 10 seconds while its
-		// lookup fails, so a fills failure is logged rather than returned
+		// The engine stops looking an order up once it is stored as finished, so a failure only logged here could leave its
+		// cost, average price and fee unset
 		if err := e.addOrderExecution(ctx, address, &converted, response.Order, mapping.sizeDecimals); err != nil {
-			log.Warnf(log.ExchangeSys, "%s order %s fills: %s", e.Name, converted.OrderID, err)
+			return nil, fmt.Errorf("order %s fills: %w", converted.OrderID, err)
 		}
 	}
 	return &converted, nil

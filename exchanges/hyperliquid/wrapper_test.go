@@ -62,7 +62,9 @@ const (
 
 var (
 	// dashFormat is the configured pair format, which enabled pairs carry
-	dashFormat      = currency.PairFormat{Uppercase: true, Delimiter: currency.DashDelimiter}
+	dashFormat = currency.PairFormat{Uppercase: true, Delimiter: currency.DashDelimiter}
+	// typedFormat writes a pair as a caller may type it
+	typedFormat     = currency.PairFormat{Delimiter: currency.DashDelimiter}
 	testBuilderPair = currency.NewPair(currency.NewCode("xyz:XYZ100"), currency.USDC)
 	// The mappings of the mock responses' BTC, HYPE spot and xyz:XYZ100 markets
 	testPerpetualMapping = pairMapping{pair: perpetualPair, coin: "BTC", sizeDecimals: 5, maxLeverage: 40}
@@ -1098,11 +1100,21 @@ func TestLookupPairMapping(t *testing.T) {
 	assert.Equal(t, testSpotMapping, mapping, "lookupPairMapping should return the cached mapping")
 	_, ok = ex.lookupPairMapping(spotPair, asset.PerpetualContract)
 	assert.False(t, ok, "lookupPairMapping should not find a mapping of another asset")
-	t.Run("the reversed pair", func(t *testing.T) {
-		t.Parallel()
-		_, ok := ex.lookupPairMapping(spotPair.Swap(), asset.Spot)
-		assert.False(t, ok, "lookupPairMapping should not find a mapping for the reversed pair")
-	})
+	for _, tc := range []struct {
+		name  string
+		pair  currency.Pair
+		found bool
+	}{
+		{name: "the pair in lower case with a delimiter", pair: spotPair.Format(typedFormat), found: true},
+		{name: "the reversed pair", pair: spotPair.Swap()},
+		{name: "the base in another quote", pair: currency.NewPair(currency.HYPE, currency.USD)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, ok := ex.lookupPairMapping(tc.pair, asset.Spot)
+			assert.Equal(t, tc.found, ok, "lookupPairMapping should find only the pair's own mapping")
+		})
+	}
 }
 
 func TestFetchPairMapping(t *testing.T) {
@@ -2921,17 +2933,22 @@ func TestGetAccountFundingHistory(t *testing.T) {
 
 func TestGetWithdrawalsHistory(t *testing.T) {
 	t.Parallel()
-	result, err := new(Exchange).GetWithdrawalsHistory(t.Context(), currency.BTC, asset.Empty)
-	require.NoError(t, err, "GetWithdrawalsHistory must not error for a currency the bridge does not withdraw")
-	assert.Empty(t, result, "GetWithdrawalsHistory should return no withdrawals of a currency the bridge does not withdraw")
-	_, err = new(Exchange).GetWithdrawalsHistory(t.Context(), currency.USDC, asset.Empty)
+	for _, code := range []currency.Code{currency.BTC, currency.USDT} {
+		t.Run("no withdrawals of "+code.String(), func(t *testing.T) {
+			t.Parallel()
+			result, err := new(Exchange).GetWithdrawalsHistory(t.Context(), code, asset.Empty)
+			require.NoError(t, err, "GetWithdrawalsHistory must not error for a currency the bridge does not withdraw")
+			assert.Empty(t, result, "GetWithdrawalsHistory should return no withdrawals of a currency the bridge does not withdraw")
+		})
+	}
+	_, err := new(Exchange).GetWithdrawalsHistory(t.Context(), currency.USDC, asset.Empty)
 	require.ErrorIs(t, err, exchange.ErrCredentialsAreEmpty, "GetWithdrawalsHistory must require an account address")
 	_, err = newUnavailableServerExchange(t).GetWithdrawalsHistory(t.Context(), currency.USDC, asset.Empty)
 	require.ErrorIs(t, err, request.ErrBadStatus, "GetWithdrawalsHistory must return a ledger failure")
 
 	sandbox := newInfoServerExchange(t, map[string]string{"userNonFundingLedgerUpdates": `[{"time":1791200000000,"hash":"0xdeposit","delta":{"type":"deposit","usdc":"3"}},{"time":1791200000001,"hash":"0xwithdraw","delta":{"type":"withdraw","usdc":"2","fee":"1","nonce":7}}]`}, nil)
 	sandbox.Config.UseSandbox = true
-	result, err = sandbox.GetWithdrawalsHistory(t.Context(), currency.EMPTYCODE, asset.Empty)
+	result, err := sandbox.GetWithdrawalsHistory(t.Context(), currency.EMPTYCODE, asset.Empty)
 	require.NoError(t, err, "GetWithdrawalsHistory must not error in sandbox mode")
 	exp := []exchange.WithdrawalHistory{{
 		Status:       "processed",
@@ -2947,14 +2964,16 @@ func TestGetWithdrawalsHistory(t *testing.T) {
 	}}
 	assert.Equal(t, exp, result, "GetWithdrawalsHistory should return only bridge withdrawals, on the testnet bridge chain")
 
-	t.Run("two withdrawals", func(t *testing.T) {
-		t.Parallel()
-		ex := newInfoServerExchange(t, map[string]string{"userNonFundingLedgerUpdates": `[{"time":1791200000000,"hash":"0x1","delta":{"type":"withdraw","usdc":"2"}},{"time":1791200000001,"hash":"0x2","delta":{"type":"withdraw","usdc":"3"}}]`}, nil)
-		withdrawals, err := ex.GetWithdrawalsHistory(t.Context(), currency.USDC, asset.Empty)
-		require.NoError(t, err, "GetWithdrawalsHistory must not error for two withdrawals")
-		require.Len(t, withdrawals, 2, "GetWithdrawalsHistory must return each withdrawal")
-		assert.Equal(t, []string{"0x1", "0x2"}, []string{withdrawals[0].TransferID, withdrawals[1].TransferID}, "GetWithdrawalsHistory should return the withdrawals in order")
-	})
+	for _, code := range []currency.Code{currency.USDC, currency.NewCode("usdc")} {
+		t.Run("two withdrawals of "+code.String(), func(t *testing.T) {
+			t.Parallel()
+			ex := newInfoServerExchange(t, map[string]string{"userNonFundingLedgerUpdates": `[{"time":1791200000000,"hash":"0x1","delta":{"type":"withdraw","usdc":"2"}},{"time":1791200000001,"hash":"0x2","delta":{"type":"withdraw","usdc":"3"}}]`}, nil)
+			withdrawals, err := ex.GetWithdrawalsHistory(t.Context(), code, asset.Empty)
+			require.NoError(t, err, "GetWithdrawalsHistory must not error for two withdrawals")
+			require.Len(t, withdrawals, 2, "GetWithdrawalsHistory must return each withdrawal")
+			assert.Equal(t, []string{"0x1", "0x2"}, []string{withdrawals[0].TransferID, withdrawals[1].TransferID}, "GetWithdrawalsHistory should return the withdrawals in order")
+		})
+	}
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err = e.GetWithdrawalsHistory(t.Context(), currency.USDC, asset.Spot)
@@ -5059,13 +5078,22 @@ func TestCancelAllOrders(t *testing.T) {
 	result, err = ex.CancelAllOrders(t.Context(), &order.Cancel{AssetType: asset.PerpetualContract, Pair: currency.NewPair(currency.ETH, currency.USDC)})
 	assert.ErrorIs(t, err, errCoinMappingNotFound, "CancelAllOrders should report an order without a market")
 	assert.Empty(t, result.Status, "CancelAllOrders should cancel only the requested pair's orders")
-	t.Run("the reversed pair", func(t *testing.T) {
-		t.Parallel()
-		reversed := newTradingServerExchange(t, map[string]string{"openOrders": `[{"coin":"BTC","oid":7}]`}, successes)
-		cancelled, err := reversed.CancelAllOrders(t.Context(), &order.Cancel{AssetType: asset.PerpetualContract, Pair: perpetualPair.Swap()})
-		require.NoError(t, err, "CancelAllOrders must not error")
-		assert.Empty(t, cancelled.Status, "CancelAllOrders should not cancel a pair's orders for the reversed pair")
-	})
+	for _, tc := range []struct {
+		name string
+		pair currency.Pair
+		exp  map[string]string
+	}{
+		{name: "the pair in lower case with a delimiter", pair: perpetualPair.Format(typedFormat), exp: map[string]string{"7": "success"}},
+		{name: "the reversed pair", pair: perpetualPair.Swap(), exp: map[string]string{}},
+		{name: "the base in another quote", pair: currency.NewBTCUSD(), exp: map[string]string{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cancelled, err := newTradingServerExchange(t, map[string]string{"openOrders": `[{"coin":"BTC","oid":7}]`}, successes).CancelAllOrders(t.Context(), &order.Cancel{AssetType: asset.PerpetualContract, Pair: tc.pair})
+			require.NoError(t, err, "CancelAllOrders must not error")
+			assert.Equalf(t, tc.exp, cancelled.Status, "CancelAllOrders should cancel only the orders of %s", tc.pair)
+		})
+	}
 	t.Run("an order on each DEX", func(t *testing.T) {
 		t.Parallel()
 		each := newTradingServerExchange(t, map[string]string{"openOrders": `[{"coin":"BTC","side":"B","oid":7}]`, "openOrders:xyz": `[{"coin":"xyz:XYZ100","side":"A","oid":10}]`}, successes)
@@ -5319,12 +5347,16 @@ func TestGetOrderInfo(t *testing.T) {
 	assert.ErrorIs(t, err, errClientOrderIDInvalid, "GetOrderInfo should reject an identifier that is neither an order ID nor a client order ID")
 	_, err = ex.GetOrderInfo(t.Context(), "7", spotPair, asset.Empty)
 	assert.ErrorIs(t, err, order.ErrOrderNotFound, "GetOrderInfo should not return an order of another pair")
-	t.Run("the reversed pair", func(t *testing.T) {
-		t.Parallel()
-		reversed := newTradingServerExchange(t, map[string]string{"orderStatus": openOrderStatus, "frontendOpenOrders": listedOpenOrder(openOrderStatus)}, nil)
-		_, err := reversed.GetOrderInfo(t.Context(), "7", perpetualPair.Swap(), asset.Empty)
-		assert.ErrorIs(t, err, order.ErrOrderNotFound, "GetOrderInfo should not return a pair's order for the reversed pair")
-	})
+	for name, pair := range map[string]currency.Pair{
+		"the reversed pair":         perpetualPair.Swap(),
+		"the base in another quote": currency.NewBTCUSD(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, err := newTradingServerExchange(t, map[string]string{"orderStatus": openOrderStatus, "frontendOpenOrders": listedOpenOrder(openOrderStatus)}, nil).GetOrderInfo(t.Context(), "7", pair, asset.Empty)
+			assert.ErrorIsf(t, err, order.ErrOrderNotFound, "GetOrderInfo should not return a pair's order for %s", name)
+		})
+	}
 	_, err = ex.GetOrderInfo(t.Context(), "7", currency.EMPTYPAIR, asset.Spot)
 	assert.ErrorIs(t, err, order.ErrOrderNotFound, "GetOrderInfo should not return an order of another asset")
 	spotOrderStatus := strings.Replace(openOrderStatus, `"coin":"BTC"`, `"coin":"@107"`, 1)
@@ -5453,7 +5485,7 @@ func TestGetOrderInfo(t *testing.T) {
 	assert.NotErrorIs(t, err, order.ErrOrderNotFound, "GetOrderInfo should not report an open order as not found when its open orders do not decode")
 	_, err = newTradingServerExchange(t, map[string]string{"orderStatus": openOrderStatus, "frontendOpenOrders": `[{"coin":"MISSING","side":"B","limitPx":"1","sz":"1","origSz":"1","oid":8,"timestamp":1791275926947,"orderType":"Limit","tif":"Gtc"}]`}, nil).GetOrderInfo(t.Context(), "7", perpetualPair, asset.PerpetualContract)
 	assert.ErrorIs(t, err, errCoinMappingNotFound, "GetOrderInfo should return the open orders' conversion failure for an open order it does not find")
-	rejected, err := newTradingServerExchange(t, map[string]string{"orderStatus": strings.Replace(openOrderStatus, `"status":"open"`, `"status":"rejected"`, 1)}, nil).GetOrderInfo(t.Context(), "7", perpetualPair, asset.PerpetualContract)
+	rejected, err := newTradingServerExchange(t, map[string]string{"orderStatus": strings.Replace(openOrderStatus, `"status":"open"`, `"status":"rejected"`, 1), "userFillsByTime": `[]`}, nil).GetOrderInfo(t.Context(), "7", perpetualPair, asset.PerpetualContract)
 	require.NoError(t, err, "GetOrderInfo must not read the open orders for a rejected order")
 	assert.Equal(t, order.Rejected, rejected.Status, "GetOrderInfo should return a rejected order's record")
 	t.Run("an open order with nothing filled", func(t *testing.T) {
@@ -5587,9 +5619,14 @@ func TestGetOrderInfo(t *testing.T) {
 		{failure: "an order that cannot convert", responses: map[string]string{"frontendOpenOrders:": "[" + positionRow + "," + unconvertibleRow + "]"}},
 		{failure: "the open orders past frontendOpenOrders' limit", responses: map[string]string{"frontendOpenOrders:": cappedBesidePosition}},
 		{failure: "an order past frontendOpenOrders' limit that cannot convert", responses: map[string]string{"frontendOpenOrders:": cappedBesidePosition, "openOrders:": `[{"coin":"BTC","side":"B","limitPx":"99000.0","sz":"0.0","origSz":"0.0","oid":14,"timestamp":1791275926947,"reduceOnly":true},` + unconvertibleRow + "]"}},
+		{failure: "another DEX's open orders past frontendOpenOrders' limit", responses: map[string]string{"frontendOpenOrders:": listedPositionOrder, "frontendOpenOrders:xyz": "[" + strings.ReplaceAll(strings.Join(cappedOrders, ","), "BTC", "xyz:XYZ100") + "]", "openOrders:xyz": `{`}},
+		{failure: "another DEX's order that cannot convert", responses: map[string]string{"frontendOpenOrders:": listedPositionOrder, "frontendOpenOrders:xyz": "[" + strings.Replace(unconvertibleRow, "NOTACOIN", "xyz:NEW", 1) + "]"}},
 	} {
 		t.Run(tc.failure, func(t *testing.T) {
 			tc.responses["orderStatus"] = `{"status":"unknownOid"}`
+			unreadPositionOrder, err := newTradingServerExchange(t, tc.responses, nil).GetOrderInfo(t.Context(), "14", currency.EMPTYPAIR, asset.Empty)
+			assert.ErrorIs(t, err, errPositionSizesUnread, "GetOrderInfo should report the failed position read")
+			assert.Nil(t, unreadPositionOrder, "GetOrderInfo should return no order when the position read fails")
 			tc.responses["clearinghouseState:"] = `{"assetPositions":[]}`
 			closedPositionOrder, err := newTradingServerExchange(t, tc.responses, nil).GetOrderInfo(t.Context(), "14", currency.EMPTYPAIR, asset.Empty)
 			require.NoErrorf(t, err, "GetOrderInfo must not return the failure of %s for a position TP/SL order whose position has closed", tc.failure)
@@ -5672,6 +5709,7 @@ func TestGetOrderInfo(t *testing.T) {
 		a       asset.Item
 	}{
 		{name: "recorded order ID", orderID: strconv.FormatUint(testOrderID, 10), pair: perpetualPair, a: asset.PerpetualContract},
+		{name: "recorded order ID with the pair in lower case with a delimiter", orderID: strconv.FormatUint(testOrderID, 10), pair: perpetualPair.Format(typedFormat), a: asset.PerpetualContract},
 		{name: "recorded client order ID", orderID: testClientOrderID},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -5700,6 +5738,7 @@ func TestFindOpenOrder(t *testing.T) {
 		{name: "order ID of the asset", identifier: &OrderStatusRequest{OrderID: 7}, a: asset.PerpetualContract, exp: "7"},
 		{name: "client order ID in another case", identifier: &OrderStatusRequest{ClientOrderID: "0x0000000000000000000000000000000B"}, exp: "7"},
 		{name: "order ID of the pair", identifier: &OrderStatusRequest{OrderID: 8}, pair: spotPair, exp: "8"},
+		{name: "order ID of the pair in lower case with a delimiter", identifier: &OrderStatusRequest{OrderID: 8}, pair: spotPair.Format(typedFormat), exp: "8"},
 		{name: "order ID of another asset", identifier: &OrderStatusRequest{OrderID: 8}, a: asset.PerpetualContract, err: order.ErrOrderNotFound},
 		{name: "order ID of another pair", identifier: &OrderStatusRequest{OrderID: 7}, pair: spotPair, err: order.ErrOrderNotFound},
 		{name: "order ID of the reversed pair", identifier: &OrderStatusRequest{OrderID: 7}, pair: perpetualPair.Swap(), err: order.ErrOrderNotFound},
@@ -6255,12 +6294,6 @@ func TestGetOrderInfoExecution(t *testing.T) {
 	require.NoError(t, err, "GetOrderInfo must not error for fills a size step short of the executed size")
 	assert.Zero(t, result.Cost, "GetOrderInfo should leave the cost unset when the fills are a size step short of the executed size")
 
-	ex, _ = newExecutionServer(t, status("filled", "0.0"), nil)
-	result, err = ex.GetOrderInfo(t.Context(), "21", perpetualPair, asset.PerpetualContract)
-	require.NoError(t, err, "GetOrderInfo must return the order's status though its fills cannot be read")
-	assert.Equal(t, order.Filled, result.Status, "GetOrderInfo should return the order's status though its fills cannot be read")
-	assert.Zero(t, result.AverageExecutedPrice, "GetOrderInfo should leave the average price unset when the fills cannot be read")
-
 	// A full page continues from its last fill's time, and the fills repeated there are dropped by trade ID
 	page := make([]string, 0, maximumUserFillsCount)
 	for i := range 1999 {
@@ -6376,6 +6409,7 @@ func TestGetOrderInfoExecution(t *testing.T) {
 		feeAsset                                             currency.Code
 		status                                               order.Status
 		requests                                             []InfoRequest
+		err                                                  error
 	}{
 		{name: "filled", orderStatus: reduceOnly("filled", "0.0"), pages: map[uint64]string{placedAt: `[` + first + `,` + other + `]`, 1: kept}, amount: 0.25, executed: 0.25, cost: 20000, averagePrice: 80000, fee: 8, feeAsset: currency.USDC, status: order.Filled, requests: []InfoRequest{read(placedAt, finishedAt), earlier}},
 		{name: "filled to a size step", orderStatus: reduceOnly("filled", "0.0"), pages: map[uint64]string{placedAt: `[` + fill(21, 9, "80000", "0.12345", "4.444", "USDC", placedAt+100) + `]`, 1: kept}, amount: 0.12345, executed: 0.12345, cost: 9876, averagePrice: 80000, fee: 4.444, feeAsset: currency.USDC, status: order.Filled, requests: []InfoRequest{read(placedAt, finishedAt), earlier}},
@@ -6387,7 +6421,8 @@ func TestGetOrderInfoExecution(t *testing.T) {
 		{name: "fills on a page one short of full", orderStatus: reduceOnly("filled", "0.0"), pages: map[uint64]string{placedAt: `[` + strings.Join(page[1:], ",") + `]`, 1: kept}, amount: 0.25, executed: 0.25, cost: 20000, averagePrice: 80000, fee: 8, feeAsset: currency.USDC, status: order.Filled, requests: []InfoRequest{read(placedAt, finishedAt), earlier}},
 		// Hyperliquid drops an account's oldest fills first, so without an earlier fill the order's may have been dropped
 		{name: "earlier fills dropped", orderStatus: reduceOnly("filled", "0.0"), pages: map[uint64]string{placedAt: `[` + first + `]`, 1: `[]`}, amount: 0.5, executed: 0.5, status: order.Filled, requests: []InfoRequest{read(placedAt, finishedAt), earlier}},
-		{name: "earlier fills unread", orderStatus: reduceOnly("filled", "0.0"), pages: map[uint64]string{placedAt: `[` + first + `]`}, amount: 0.5, executed: 0.5, status: order.Filled, requests: []InfoRequest{read(placedAt, finishedAt), earlier}},
+		{name: "fills after a full page unread", orderStatus: status("filled", "0.0"), pages: map[uint64]string{placedAt: `[` + strings.Join(page, ",") + `]`}, requests: []InfoRequest{read(placedAt, finishedAt), read(placedAt+100, finishedAt)}, err: request.ErrBadStatus},
+		{name: "earlier fills unread", orderStatus: reduceOnly("filled", "0.0"), pages: map[uint64]string{placedAt: `[` + first + `]`}, requests: []InfoRequest{read(placedAt, finishedAt), earlier}, err: request.ErrBadStatus},
 		{name: "millisecond passed over", orderStatus: reduceOnly("filled", "0.0"), pages: map[uint64]string{placedAt: `[` + strings.Join(stuck, ",") + `]`, placedAt + 1: `[` + first + `]`, 1: kept}, amount: 0.5, executed: 0.5, status: order.Filled, requests: []InfoRequest{read(placedAt, finishedAt), read(placedAt+1, finishedAt)}},
 		{name: "final millisecond unread", orderStatus: reduceOnlySameTime, pages: map[uint64]string{placedAt: `[` + strings.Join(shortAtEnd, ",") + `]`, 1: kept}, amount: 0.5, executed: 0.5, status: order.Filled, requests: []InfoRequest{read(placedAt, placedAt)}},
 		// Fills beyond the executed size are not the fills of an order cut down without one
@@ -6400,7 +6435,11 @@ func TestGetOrderInfoExecution(t *testing.T) {
 			t.Parallel()
 			server, sent := newExecutionServer(t, tc.orderStatus, tc.pages)
 			got, err := server.GetOrderInfo(t.Context(), "21", perpetualPair, asset.PerpetualContract)
-			require.NoError(t, err, "GetOrderInfo must not error for a reduce-only order")
+			require.ErrorIs(t, err, tc.err, "GetOrderInfo must return the expected error")
+			assert.Equal(t, tc.requests, sent(), "GetOrderInfo should check that earlier fills are kept, after reading the order's, only for a cut reduce-only order")
+			if err != nil {
+				return
+			}
 			assert.Equal(t, tc.amount, got.Amount, "GetOrderInfo should report the order's size")
 			assert.Equal(t, tc.executed, got.ExecutedAmount, "GetOrderInfo should report the order's executed size")
 			assert.Equal(t, tc.remaining, got.RemainingAmount, "GetOrderInfo should keep the order's remaining size")
@@ -6409,15 +6448,14 @@ func TestGetOrderInfoExecution(t *testing.T) {
 			assert.Equal(t, tc.fee, got.Fee, "GetOrderInfo should report the fees of the order's fills")
 			assert.Equal(t, tc.feeAsset, got.FeeAsset, "GetOrderInfo should report the fee token of the order's fills")
 			assert.Equal(t, tc.status, got.Status, "GetOrderInfo should report the order's status")
-			assert.Equal(t, tc.requests, sent(), "GetOrderInfo should check that earlier fills are kept, after reading the order's, only for a cut reduce-only order")
 
 			// The engine merges the lookup into the order it holds, which can carry the size cut as executed, as a lookup
 			// that could not show its fills complete reports it
 			pages := maps.Clone(tc.pages)
-			delete(pages, 1)
+			pages[1] = `[]`
 			unproven, _ := newExecutionServer(t, tc.orderStatus, pages)
 			held, err := unproven.GetOrderInfo(t.Context(), "21", perpetualPair, asset.PerpetualContract)
-			require.NoError(t, err, "GetOrderInfo must not error for a reduce-only order whose earlier fills cannot be read")
+			require.NoError(t, err, "GetOrderInfo must not error for a reduce-only order whose earlier fills were dropped")
 			merged := mergeOrderUpdates(t, *held, *got)
 			assert.InDelta(t, merged.RemainingAmount, merged.Amount-merged.ExecutedAmount, 1e-9, "The merged order's size should be its executed and remaining sizes")
 		})
@@ -6540,6 +6578,7 @@ func TestAddOrderExecution(t *testing.T) {
 		{name: "fills short of the executed size", detail: filled, sourceStatus: "filled", fills: `[` + first + `]`, earlier: `[` + other + `]`, amount: 0.5, executed: 0.5, status: order.Filled},
 		{name: "fills one unit short in a market of whole units", detail: whole, wholeUnits: true, sourceStatus: "filled", fills: `[` + strings.Replace(first, `"sz":"0.25"`, `"sz":"2"`, 1) + `]`, amount: 3, executed: 3, status: order.Filled},
 		{name: "fills unread", detail: filled, sourceStatus: "filled", amount: 0.5, executed: 0.5, status: order.Filled, err: request.ErrBadStatus},
+		{name: "fills after a full page unread", detail: filled, sourceStatus: "filled", fills: `[` + strings.Replace(strings.Join(fullPage, ","), `"oid":21`, `"oid":99`, 1) + `]`, amount: 0.5, executed: 0.5, status: order.Filled, err: request.ErrBadStatus},
 		{name: "a partly filled order whose fills are all on a full page", detail: partlyFilled, sourceStatus: "canceled", fills: `[` + strings.Join(fullPage, ",") + `]`, amount: 1, executed: 0.5, cost: 41000, averagePrice: 82000, fee: 16.5, feeAsset: currency.USDC, status: order.PartiallyFilledCancelled},
 		{name: "a reduce-only order cut to its fills", detail: cut, sourceStatus: "filled", fills: `[` + first + `]`, earlier: `[` + other + `]`, amount: 0.25, executed: 0.25, cost: 20000, averagePrice: 80000, fee: 8, feeAsset: currency.USDC, status: order.Filled},
 		{name: "a cancelled reduce-only order cut to its fills", detail: cutCancelled, sourceStatus: "canceled", fills: `[` + first + `]`, earlier: `[` + other + `]`, amount: 0.375, executed: 0.25, cost: 20000, averagePrice: 80000, fee: 8, feeAsset: currency.USDC, status: order.PartiallyFilledCancelled},
@@ -6606,7 +6645,6 @@ func TestKeepsFillsBefore(t *testing.T) {
 	}
 }
 
-//nolint:tparallel // The cases run before the getOrderInfo calls that follow them
 func TestGetOrderInfoInternal(t *testing.T) {
 	t.Parallel()
 	newExchange := func(t *testing.T, responses map[string]string) (*Exchange, func() map[string]int) {
@@ -6638,6 +6676,15 @@ func TestGetOrderInfoInternal(t *testing.T) {
 			assert.Equalf(t, tc.requests, requests(), "getOrderInfo should read a filled order's fills only with execution, here %t", tc.withExecution)
 		})
 	}
+	t.Run("filled order whose fills cannot be read", func(t *testing.T) {
+		t.Parallel()
+		ex, requests := newExchange(t, map[string]string{"orderStatus": filledOrderStatus})
+		unread, err := ex.getOrderInfo(t.Context(), "21", perpetualPair, asset.PerpetualContract, true)
+		assert.ErrorIs(t, err, request.ErrBadStatus, "getOrderInfo should return the failure of its fills request, so that the engine asks again")
+		assert.ErrorContains(t, err, "order 21 fills", "getOrderInfo should name the order whose fills it could not read")
+		assert.Nil(t, unread, "getOrderInfo should return no order when its fills cannot be read")
+		assert.Equal(t, map[string]int{"orderStatus:": 1, "userFillsByTime:": 1}, requests(), "getOrderInfo should ask for the fills once")
+	})
 	// An open order's remaining size comes from the open orders whether or not fills are read. Serial: parallel cases
 	// would run after the getOrderInfo call that follows
 	for _, withExecution := range []bool{false, true} {
@@ -7028,7 +7075,6 @@ func TestConvertOpenOrder(t *testing.T) {
 	})
 }
 
-//nolint:tparallel // The cases run before the WithdrawCryptocurrencyFunds calls that follow them
 func TestWithdrawCryptocurrencyFunds(t *testing.T) {
 	t.Parallel()
 	_, err := e.WithdrawCryptocurrencyFunds(t.Context(), nil)
@@ -7036,25 +7082,36 @@ func TestWithdrawCryptocurrencyFunds(t *testing.T) {
 	newRequest := func() *withdraw.Request {
 		return &withdraw.Request{Exchange: e.Name, Currency: currency.USDC, Amount: 25, Type: withdraw.Crypto, InternalTransfer: true, Crypto: withdraw.CryptoRequest{Address: testWithdrawalAddress}}
 	}
-	// Serial: parallel cases would run after the WithdrawCryptocurrencyFunds calls that follow
 	for _, tc := range []struct {
 		name   string
 		mutate func(*withdraw.Request)
 		err    error
 	}{
+		{name: "a request without an exchange name", mutate: func(r *withdraw.Request) { r.Exchange = "" }, err: common.ErrExchangeNameNotSet},
 		{name: "a withdrawal off Hyperliquid", mutate: func(r *withdraw.Request) { r.InternalTransfer = false }, err: common.ErrFunctionNotSupported},
 		{name: "a currency other than USDC", mutate: func(r *withdraw.Request) { r.Currency = currency.BTC }, err: errTransferCurrencyInvalid},
+		{name: "another stablecoin", mutate: func(r *withdraw.Request) { r.Currency = currency.USDT }, err: errTransferCurrencyInvalid},
 		{name: "an address tag", mutate: func(r *withdraw.Request) { r.Crypto.AddressTag = "tag" }, err: errWithdrawalAddressTag},
 		{name: "a fee", mutate: func(r *withdraw.Request) { r.Crypto.FeeAmount = 1 }, err: errWithdrawalFeeInput},
 		{name: "an invalid address", mutate: func(r *withdraw.Request) { r.Crypto.Address = "invalid" }, err: errInvalidAddress},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			withdrawal := newRequest()
+			t.Parallel()
+			withdrawal, sent := newRequest(), new(SignedActionRequest)
 			tc.mutate(withdrawal)
-			_, err := e.WithdrawCryptocurrencyFunds(t.Context(), withdrawal)
+			_, err := newActionServerExchange(t, signingCredentials(), sent, defaultActionResponse).WithdrawCryptocurrencyFunds(t.Context(), withdrawal)
 			assert.ErrorIsf(t, err, tc.err, "WithdrawCryptocurrencyFunds should reject %s", tc.name)
+			assert.Zerof(t, *sent, "WithdrawCryptocurrencyFunds should send nothing for %s", tc.name)
 		})
 	}
+	t.Run("USDC in lower case", func(t *testing.T) {
+		t.Parallel()
+		withdrawal, sent := newRequest(), new(SignedActionRequest)
+		withdrawal.Currency = currency.NewCode("usdc")
+		_, err := newActionServerExchange(t, signingCredentials(), sent, defaultActionResponse).WithdrawCryptocurrencyFunds(t.Context(), withdrawal)
+		require.NoError(t, err, "WithdrawCryptocurrencyFunds must accept USDC in lower case")
+		assert.Contains(t, capturedAction(t, sent), `"amount":"25"`, "WithdrawCryptocurrencyFunds should send the amount")
+	})
 	testUSDCAmounts(t, signingCredentials(), "", "", func(t *testing.T, ex *Exchange, amount float64) error {
 		t.Helper()
 		withdrawal := newRequest()
@@ -7454,7 +7511,7 @@ func TestGetLeverage(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetLeverage(t.Context(), asset.Spot, spotPair, margin.Unset, order.UnknownSide)
 	require.ErrorIs(t, err, asset.ErrNotSupported, "GetLeverage must reject spot")
-	_, err = e.GetLeverage(t.Context(), asset.PerpetualContract, currency.EMPTYPAIR, margin.Unset, order.UnknownSide)
+	_, err = newTradingServerExchange(t, nil, nil).GetLeverage(t.Context(), asset.PerpetualContract, currency.EMPTYPAIR, margin.Unset, order.UnknownSide)
 	require.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "GetLeverage must require a pair")
 	unconfigured := new(Exchange)
 	unconfigured.SetDefaults()
@@ -7701,6 +7758,13 @@ func TestGetHistoricalFundingRates(t *testing.T) {
 	assert.Equal(t, uint64(boundaryEnd.UnixMilli()), requests()[1].StartTime, "GetHistoricalFundingRates should start the last request at the end date")
 	assert.Equal(t, uint64(boundaryEnd.UnixMilli()), requests()[1].EndTime, "GetHistoricalFundingRates should end the last request at the end date")
 
+	t.Run("a payment currency in lower case", func(t *testing.T) {
+		t.Parallel()
+		ex, _ := rangeServerExchange(t, 0)
+		rates, err := ex.GetHistoricalFundingRates(t.Context(), &fundingrate.HistoricalRatesRequest{Asset: asset.PerpetualContract, Pair: perpetualPair, StartDate: pageStart, EndDate: pageStart.Add(time.Minute), PaymentCurrency: currency.NewCode("usdc")})
+		require.NoError(t, err, "GetHistoricalFundingRates must accept the market's quote in lower case")
+		assert.Equal(t, currency.USDC, rates.PaymentCurrency, "GetHistoricalFundingRates should return the market's quote")
+	})
 	t.Run("one rate fewer than a full page", func(t *testing.T) {
 		t.Parallel()
 		partial, partialRequests := rangeServerExchange(t, 0)
