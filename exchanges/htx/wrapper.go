@@ -1913,6 +1913,18 @@ func (e *Exchange) CancelAllOrders(ctx context.Context, orderCancellation *order
 	var cancelAllOrdersResponse order.CancelAllResponse
 	cancelAllOrdersResponse.Status = make(map[string]string)
 	var errs error
+	var side string
+	if orderCancellation.AssetType != asset.Spot {
+		switch {
+		case orderCancellation.Side == order.UnknownSide, orderCancellation.Side == order.AnySide:
+		case orderCancellation.Side.IsLong():
+			side = "buy"
+		case orderCancellation.Side.IsShort():
+			side = "sell"
+		default:
+			return cancelAllOrdersResponse, fmt.Errorf("%w: %s", order.ErrSideIsInvalid, orderCancellation.Side)
+		}
+	}
 	switch orderCancellation.AssetType {
 	case asset.Spot:
 		pairs := currency.Pairs{orderCancellation.Pair}
@@ -1938,7 +1950,7 @@ func (e *Exchange) CancelAllOrders(ctx context.Context, orderCancellation *order
 				return cancelAllOrdersResponse, err
 			}
 			for i := range enabledPairs {
-				a, err := e.CancelAllSwapOrders(ctx, enabledPairs[i])
+				a, err := e.CancelAllSwapOrders(ctx, enabledPairs[i], side)
 				if err != nil {
 					errs = common.AppendError(errs, err)
 					continue
@@ -1954,7 +1966,7 @@ func (e *Exchange) CancelAllOrders(ctx context.Context, orderCancellation *order
 				}
 			}
 		} else {
-			a, err := e.CancelAllSwapOrders(ctx, orderCancellation.Pair)
+			a, err := e.CancelAllSwapOrders(ctx, orderCancellation.Pair, side)
 			if err != nil {
 				return cancelAllOrdersResponse, err
 			}
@@ -1970,16 +1982,6 @@ func (e *Exchange) CancelAllOrders(ctx context.Context, orderCancellation *order
 		}
 	case asset.USDTMarginedFutures:
 		pairs := currency.Pairs{orderCancellation.Pair}
-		var side string
-		switch {
-		case orderCancellation.Side == order.UnknownSide, orderCancellation.Side == order.AnySide:
-		case orderCancellation.Side.IsLong():
-			side = "buy"
-		case orderCancellation.Side.IsShort():
-			side = "sell"
-		default:
-			return cancelAllOrdersResponse, fmt.Errorf("%w: %s", order.ErrSideIsInvalid, orderCancellation.Side)
-		}
 		if orderCancellation.Pair.IsEmpty() {
 			var err error
 			pairs, err = e.GetEnabledPairs(asset.USDTMarginedFutures)
@@ -2019,7 +2021,7 @@ func (e *Exchange) CancelAllOrders(ctx context.Context, orderCancellation *order
 				return cancelAllOrdersResponse, err
 			}
 			for i := range enabledPairs {
-				a, err := e.FuturesCancelAllOrders(ctx, enabledPairs[i], "", "")
+				a, err := e.FuturesCancelAllOrders(ctx, enabledPairs[i], enabledPairs[i].Base.String(), "", side)
 				if err != nil {
 					errs = common.AppendError(errs, err)
 					continue
@@ -2035,7 +2037,7 @@ func (e *Exchange) CancelAllOrders(ctx context.Context, orderCancellation *order
 				}
 			}
 		} else {
-			a, err := e.FuturesCancelAllOrders(ctx, orderCancellation.Pair, "", "")
+			a, err := e.FuturesCancelAllOrders(ctx, orderCancellation.Pair, orderCancellation.Pair.Base.String(), "", side)
 			if err != nil {
 				return cancelAllOrdersResponse, err
 			}
