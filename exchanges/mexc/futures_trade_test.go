@@ -622,12 +622,6 @@ func TestCancelFuturesOrderByExternalID(t *testing.T) {
 
 func TestCancelAllFuturesOrders(t *testing.T) {
 	t.Parallel()
-	t.Run("a venue refusal is returned", func(t *testing.T) {
-		t.Parallel()
-		assertFuturesRefusalReturned(t, func(ex *Exchange) error {
-			return ex.CancelAllFuturesOrders(t.Context(), futuresTradablePair)
-		})
-	})
 
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
@@ -644,12 +638,6 @@ func TestCancelAllFuturesOrders(t *testing.T) {
 
 func TestReverseFuturesPosition(t *testing.T) {
 	t.Parallel()
-	t.Run("a venue refusal is returned", func(t *testing.T) {
-		t.Parallel()
-		assertFuturesRefusalReturned(t, func(ex *Exchange) error {
-			return ex.ReverseFuturesPosition(t.Context(), &FuturesReversePositionRequest{Symbol: "BTC_USDT", PositionID: 1109973831, Volume: 5})
-		})
-	})
 
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
@@ -684,12 +672,6 @@ func TestReverseFuturesPosition(t *testing.T) {
 
 func TestCloseAllFuturesPositions(t *testing.T) {
 	t.Parallel()
-	t.Run("a venue refusal is returned", func(t *testing.T) {
-		t.Parallel()
-		assertFuturesRefusalReturned(t, func(ex *Exchange) error {
-			return ex.CloseAllFuturesPositions(t.Context())
-		})
-	})
 
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
@@ -709,6 +691,10 @@ func TestCloseAllFuturesPositions(t *testing.T) {
 
 func TestGetFuturesOpenOrderCounts(t *testing.T) {
 	t.Parallel()
+	testFuturesRequest(t, "no parameters", &futuresRoute{method: http.MethodGet, path: "private/order/open_order_total_count", data: `{}`}, func(ctx context.Context, ex *Exchange) error {
+		_, err := ex.GetFuturesOpenOrderCounts(ctx)
+		return err
+	})
 	testReplyNames(t, `{"limitOrderCount":1,"stopOrderCount":2,"planOrderCount":3,"trackOrderCount":4}`, FuturesOpenOrderCountsResponse{
 		LimitOrderCount: 1, StopOrderCount: 2, PlanOrderCount: 3, TrackOrderCount: 4,
 	})
@@ -1881,12 +1867,6 @@ func TestCancelFuturesPlanOrders(t *testing.T) {
 
 func TestCancelAllFuturesPlanOrders(t *testing.T) {
 	t.Parallel()
-	t.Run("a venue refusal is returned", func(t *testing.T) {
-		t.Parallel()
-		assertFuturesRefusalReturned(t, func(ex *Exchange) error {
-			return ex.CancelAllFuturesPlanOrders(t.Context(), futuresTradablePair)
-		})
-	})
 
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
@@ -2164,12 +2144,6 @@ func TestCancelFuturesTakeProfitStopLossOrders(t *testing.T) {
 
 func TestCancelAllFuturesTakeProfitStopLossOrders(t *testing.T) {
 	t.Parallel()
-	t.Run("a venue refusal is returned", func(t *testing.T) {
-		t.Parallel()
-		assertFuturesRefusalReturned(t, func(ex *Exchange) error {
-			return ex.CancelAllFuturesTakeProfitStopLossOrders(t.Context(), 0, futuresTradablePair)
-		})
-	})
 
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
@@ -2303,12 +2277,6 @@ func TestModifyFuturesPlanOrderTakeProfitStopLoss(t *testing.T) {
 	t.Parallel()
 	testRequestNames(t, &FuturesModifyPlanOrderTakeProfitStopLossRequest{Symbol: "BTC_USDT", OrderID: 1, LossTrend: 2, ProfitTrend: 3, StopLossPrice: 4, TakeProfitPrice: 5},
 		`{"symbol":"BTC_USDT","orderId":1,"lossTrend":2,"profitTrend":3,"stopLossPrice":4,"takeProfitPrice":5}`)
-	t.Run("a venue refusal is returned", func(t *testing.T) {
-		t.Parallel()
-		assertFuturesRefusalReturned(t, func(ex *Exchange) error {
-			return ex.ModifyFuturesPlanOrderTakeProfitStopLoss(t.Context(), &FuturesModifyPlanOrderTakeProfitStopLossRequest{Symbol: "BTC_USDT", OrderID: 739206374277809664, LossTrend: FuturesPriceTypeLatest, StopLossPrice: 95000})
-		})
-	})
 
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
@@ -2636,12 +2604,6 @@ func TestPlaceFuturesTrailingOrder(t *testing.T) {
 
 func TestCancelFuturesTrailingOrder(t *testing.T) {
 	t.Parallel()
-	t.Run("a venue refusal is returned", func(t *testing.T) {
-		t.Parallel()
-		assertFuturesRefusalReturned(t, func(ex *Exchange) error {
-			return ex.CancelFuturesTrailingOrder(t.Context(), currency.NewPairWithDelimiter("DOGE", "USDT", currency.UnderscoreDelimiter), 739628779353703936)
-		})
-	})
 
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
@@ -2669,12 +2631,6 @@ func TestModifyFuturesTrailingOrder(t *testing.T) {
 	t.Parallel()
 	testRequestNames(t, &FuturesModifyTrailingOrderRequest{Symbol: "BTC_USDT", TrackOrderID: 1, Trend: 2, ActivePrice: 3, BackType: 4, BackValue: 5, Volume: 6},
 		`{"symbol":"BTC_USDT","trackOrderId":1,"trend":2,"activePrice":3,"backType":4,"backValue":5,"vol":6}`)
-	t.Run("a venue refusal is returned", func(t *testing.T) {
-		t.Parallel()
-		assertFuturesRefusalReturned(t, func(ex *Exchange) error {
-			return ex.ModifyFuturesTrailingOrder(t.Context(), &FuturesModifyTrailingOrderRequest{Symbol: "DOGE_USDT", TrackOrderID: 739628779353703936, Trend: FuturesPriceTypeFair, ActivePrice: 0.19, BackType: FuturesCallbackAbsolute, BackValue: 0.001, Volume: 50})
-		})
-	})
 
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()

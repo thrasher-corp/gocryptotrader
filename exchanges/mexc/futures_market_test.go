@@ -96,13 +96,6 @@ func TestFuturesPageFrom(t *testing.T) {
 
 func TestGetFuturesServerTime(t *testing.T) {
 	t.Parallel()
-	t.Run("a venue refusal is returned", func(t *testing.T) {
-		t.Parallel()
-		assertFuturesRefusalReturned(t, func(ex *Exchange) error {
-			_, err := ex.GetFuturesServerTime(t.Context())
-			return err
-		})
-	})
 	testFuturesRequest(t, "sent unsigned", &futuresRoute{method: http.MethodGet, path: "contract/ping", data: "1792843031176"}, func(ctx context.Context, ex *Exchange) error {
 		_, err := ex.GetFuturesServerTime(ctx)
 		return err
@@ -1083,6 +1076,10 @@ func TestGetFuturesOrderbook(t *testing.T) {
 
 func TestGetFuturesDepthSnapshots(t *testing.T) {
 	t.Parallel()
+	testFuturesRequest(t, "one change", &futuresRoute{method: http.MethodGet, path: "contract/depth_commits/BTC_USDT/1", data: `[]`}, func(ctx context.Context, ex *Exchange) error {
+		_, err := ex.GetFuturesDepthSnapshots(ctx, futuresTradablePair, 1)
+		return err
+	})
 	_, err := e.GetFuturesDepthSnapshots(t.Context(), currency.EMPTYPAIR, 3)
 	require.ErrorIs(t, err, currency.ErrSymbolStringEmpty, "GetFuturesDepthSnapshots must refuse an empty pair")
 	_, err = e.GetFuturesDepthSnapshots(t.Context(), futuresTradablePair, 0)
@@ -2072,6 +2069,13 @@ func TestOneOrManyUnmarshalJSON(t *testing.T) {
 	var many oneOrMany[*FuturesIndexPriceResponse]
 	require.NoError(t, json.Unmarshal([]byte(`[{"symbol":"A_USDT"},{"symbol":"B_USDT"}]`), &many), "Unmarshal must not error for a list")
 	assert.Equal(t, oneOrMany[*FuturesIndexPriceResponse]{{Symbol: "A_USDT"}, {Symbol: "B_USDT"}}, many, "a list should decode as its items")
+
+	for _, data := range []string{`{"indexPrice":"high"}`, `[{"indexPrice":"high"}]`} {
+		t.Run(data+" is refused", func(t *testing.T) {
+			t.Parallel()
+			assert.Error(t, json.Unmarshal([]byte(data), new(oneOrMany[*FuturesIndexPriceResponse])), "a price which is not a number should be refused")
+		})
+	}
 }
 
 func TestPagedListUnmarshalJSON(t *testing.T) {
@@ -2083,4 +2087,11 @@ func TestPagedListUnmarshalJSON(t *testing.T) {
 	var list pagedList[*FuturesFundingFeeResponse]
 	require.NoError(t, json.Unmarshal([]byte(`[{"id":8},{"id":9}]`), &list), "Unmarshal must not error for a list")
 	assert.Equal(t, pagedList[*FuturesFundingFeeResponse]{{ID: 8}, {ID: 9}}, list, "a list should decode as its items")
+
+	for _, data := range []string{`{"resultList":[{"id":true}]}`, `[{"id":true}]`} {
+		t.Run(data+" is refused", func(t *testing.T) {
+			t.Parallel()
+			assert.Error(t, json.Unmarshal([]byte(data), new(pagedList[*FuturesFundingFeeResponse])), "an ID which is not a number should be refused")
+		})
+	}
 }

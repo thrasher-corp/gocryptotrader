@@ -1618,6 +1618,17 @@ func TestWebsocketHandleData(t *testing.T) {
 				assert.Empty(t, drainData(t, ex), "a push for a pair not held as available should not be relayed")
 			}
 		})
+
+		t.Run(wsChannelName(tc.channel)+" refused by a full relay and relayed once it has room", func(t *testing.T) {
+			t.Parallel()
+			ex := newSpotWebsocketTestExchange(t)
+			ex.SetTradeFeedStatus(true)
+			sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: testCredentialKey, Secret: testCredentialSecret})
+			for _, body := range []isPushBody{tc.body, nil} {
+				frame := wsPushFrame(t, tc.channel, 1, body)
+				assertRelayRefusalReturned(t, ex, func() error { return ex.WebsocketHandleData(t.Context(), nil, frame) })
+			}
+		})
 	}
 
 	t.Run("an undecodable frame is reported", func(t *testing.T) {
@@ -1626,15 +1637,24 @@ func TestWebsocketHandleData(t *testing.T) {
 		assert.ErrorIs(t, ex.WebsocketHandleData(t.Context(), nil, []byte("no-separator-here")), proto.Error, "a frame which is not a push frame should be reported as a decode error")
 	})
 
-	t.Run("an unknown channel is relayed as unhandled", func(t *testing.T) {
-		t.Parallel()
-		ex := newSpotWebsocketTestExchange(t)
-		raw := wsPushFrame(t, "spot@public.not.a.real.channel@100ms@BTCUSDT", 1,
-			&mexc_proto_types.PublicAggreBookTickerV3Api{BidPrice: "1", BidQuantity: "1", AskPrice: "1", AskQuantity: "1"})
-		require.NoError(t, ex.WebsocketHandleData(t.Context(), nil, raw), "WebsocketHandleData must not error")
-		exp := websocket.UnhandledMessageWarning{Message: string(raw) + websocket.UnhandledMessage}
-		assert.Equal(t, []any{exp}, drainData(t, ex), "the frame should be relayed as unhandled")
-	})
+	for name, tc := range map[string]struct {
+		conn    websocket.Connection
+		message string
+	}{
+		"an unknown channel": {message: string(wsPushFrame(t, "spot@public.not.a.real.channel@100ms@BTCUSDT", 1,
+			&mexc_proto_types.PublicAggreBookTickerV3Api{BidPrice: "1", BidQuantity: "1", AskPrice: "1", AskQuantity: "1"}))},
+		// The connection matches no reply to a request
+		"a reply no request waits for": {new(futuresReplyConnection), `{"id":7,"code":0,"msg":"spot@public.aggre.bookTicker.v3.api.pb@100ms@BTCUSDT"}`},
+	} {
+		t.Run(name+" is relayed as unhandled", func(t *testing.T) {
+			t.Parallel()
+			ex := newSpotWebsocketTestExchange(t)
+			handle := func() error { return ex.WebsocketHandleData(t.Context(), tc.conn, []byte(tc.message)) }
+			require.NoError(t, handle(), "WebsocketHandleData must not error")
+			assert.Equal(t, []any{websocket.UnhandledMessageWarning{Message: tc.message + websocket.UnhandledMessage}}, drainData(t, ex), "the message should be relayed as unhandled")
+			assertRelayRefusalReturned(t, ex, handle)
+		})
+	}
 
 	// The acknowledgement of a PING carries id 0, which matches no pending request
 	t.Run("a pong is consumed", func(t *testing.T) {
@@ -1642,15 +1662,6 @@ func TestWebsocketHandleData(t *testing.T) {
 		ex := newSpotWebsocketTestExchange(t)
 		require.NoError(t, ex.WebsocketHandleData(t.Context(), nil, []byte(`{"id":0,"code":0,"msg":"PONG"}`)), "a pong must not error")
 		assert.Empty(t, drainData(t, ex), "a pong should not be relayed")
-	})
-
-	t.Run("a reply no request waits for is relayed as unhandled", func(t *testing.T) {
-		t.Parallel()
-		ex := newSpotWebsocketTestExchange(t)
-		const reply = `{"id":7,"code":0,"msg":"spot@public.aggre.bookTicker.v3.api.pb@100ms@BTCUSDT"}`
-		// The connection matches no reply to a request
-		require.NoError(t, ex.WebsocketHandleData(t.Context(), new(futuresReplyConnection), []byte(reply)), "WebsocketHandleData must not error")
-		assert.Equal(t, []any{websocket.UnhandledMessageWarning{Message: reply + websocket.UnhandledMessage}}, drainData(t, ex), "the reply should be relayed as unhandled")
 	})
 
 	t.Run("a JSON frame without an id is ignored", func(t *testing.T) {
@@ -1964,6 +1975,12 @@ func TestWebsocketConnect(t *testing.T) {
 		assert.Zero(t, minted.Load(), "a public connection should not mint a listen key")
 		exp := []websocket.PingHandler{{MessageType: gws.TextMessage, Message: []byte(`{"method": "PING"}`), Delay: 20 * time.Second}}
 		assert.Equal(t, exp, conn.pings, "the connection should send the venue's ping every 20 seconds")
+	})
+
+	t.Run("a failed dial is returned", func(t *testing.T) {
+		t.Parallel()
+		err := newUnsentTestExchange(t).WebsocketConnect(t.Context(), &failingDialConn{url: "wss://public"})
+		assert.EqualError(t, err, "dial refused", "WebsocketConnect should return why the dial failed")
 	})
 }
 

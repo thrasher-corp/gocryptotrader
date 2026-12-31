@@ -413,6 +413,12 @@ func TestSendFuturesHTTPRequest(t *testing.T) {
 		})
 	}
 
+	t.Run("a body JSON can't hold is refused", func(t *testing.T) {
+		t.Parallel()
+		err := newUnsentTestExchange(t).SendFuturesHTTPRequest(t.Context(), futuresPlaceOrderEPL, http.MethodPost, "private/order/create", nil, map[string]float64{"vol": math.NaN()}, nil, true)
+		assert.Error(t, err, "an amount which is not a number should not be sent")
+	})
+
 	for reply, exp := range map[string]struct {
 		err     error
 		message string
@@ -1486,6 +1492,24 @@ func assertSpotRefusalReturned(t *testing.T, call func(*Exchange) error) {
 	assert.EqualValues(t, 1, requests.Load(), "the refused request should be sent once")
 }
 
+// testRefusalReturned checks for each asset that call, sending one request, returns the venue's refusal of it
+func testRefusalReturned(t *testing.T, call func(ctx context.Context, ex *Exchange, p currency.Pair, a asset.Item) error) {
+	t.Helper()
+	for _, tc := range []struct {
+		pair           currency.Pair
+		asset          asset.Item
+		assertReturned func(*testing.T, func(*Exchange) error)
+	}{
+		{spotTradablePair, asset.Spot, assertSpotRefusalReturned},
+		{futuresTradablePair, asset.Futures, assertFuturesRefusalReturned},
+	} {
+		t.Run("a "+tc.asset.String()+" venue refusal is returned", func(t *testing.T) {
+			t.Parallel()
+			tc.assertReturned(t, func(ex *Exchange) error { return call(t.Context(), ex, tc.pair, tc.asset) })
+		})
+	}
+}
+
 // liveExchange returns the live instance for a test's live case, which runs only when built with -tags mock_test_off,
 // and then only with the access it needs
 func liveExchange(t *testing.T, access liveAccess) *Exchange {
@@ -2351,7 +2375,8 @@ func testFuturesFilters[R, T any](t *testing.T, call func(*Exchange, context.Con
 	})
 }
 
-// testFuturesRequest checks that call sends the futures venue the request of route once and is answered
+// testFuturesRequest checks that call sends the futures venue the request of route once and is answered, and returns the
+// venue's refusal of it
 func testFuturesRequest(t *testing.T, name string, route *futuresRoute, call func(context.Context, *Exchange) error) {
 	t.Helper()
 	t.Run(name, func(t *testing.T) {
@@ -2360,6 +2385,10 @@ func testFuturesRequest(t *testing.T, name string, route *futuresRoute, call fun
 		ex := testExchangeFor(t, handler, liveUnavailable)
 		require.NoError(t, call(t.Context(), ex), "the request must be answered")
 		assert.EqualValues(t, 1, requests.Load(), "the request should be sent once")
+	})
+	t.Run(name+" refused", func(t *testing.T) {
+		t.Parallel()
+		assertFuturesRefusalReturned(t, func(ex *Exchange) error { return call(t.Context(), ex) })
 	})
 }
 
@@ -2419,7 +2448,8 @@ func captureRequest(t *testing.T, reply string, call func(*Exchange) error) *sen
 }
 
 // testSentRequest checks that call, run as captureRequest runs it, sends one request signed with the test credentials,
-// carrying the method, path and parameters given, besides those signing it, in its query alone
+// carrying the method, path and parameters given, besides those signing it, in its query alone, and returns the venue's
+// refusal of it
 func testSentRequest(t *testing.T, reply string, call func(*Exchange) error, method, path string, params url.Values) {
 	t.Helper()
 	sent := captureRequest(t, reply, call)
@@ -2443,4 +2473,8 @@ func testSentRequest(t *testing.T, reply string, call func(*Exchange) error, met
 	if timestamp, err := strconv.ParseInt(sent.query.Get("timestamp"), 10, 64); assert.NoError(t, err, "the timestamp should be a number") {
 		assert.WithinRange(t, time.UnixMilli(timestamp), sent.callStart.Truncate(time.Millisecond), sent.callEnd, "the timestamp should be the time of sending in milliseconds")
 	}
+	t.Run("refused", func(t *testing.T) {
+		t.Parallel()
+		assertSpotRefusalReturned(t, call)
+	})
 }

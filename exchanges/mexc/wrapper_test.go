@@ -505,6 +505,14 @@ func TestGetLatestFundingRates(t *testing.T) {
 		})
 	}
 
+	t.Run("refuses the enabled contracts' rates while futures is disabled", func(t *testing.T) {
+		t.Parallel()
+		ex := newUnsentTestExchange(t)
+		require.NoError(t, ex.CurrencyPairs.SetAssetEnabled(asset.Futures, false), "SetAssetEnabled must not error")
+		_, err := ex.GetLatestFundingRates(t.Context(), &fundingrate.LatestRateRequest{Asset: asset.Futures})
+		assert.ErrorIs(t, err, asset.ErrNotEnabled, "GetLatestFundingRates should refuse before anything is read")
+	})
+
 	// checked clears each rate's check time once it is within the call, so the rest can be compared whole
 	checked := func(t *testing.T, result []fundingrate.LatestRateResponse, before time.Time) {
 		t.Helper()
@@ -6490,6 +6498,13 @@ func TestGetAvailableTransferChains(t *testing.T) {
 		_, err := newUnsentTestExchange(t).GetAvailableTransferChains(t.Context(), currency.EMPTYCODE)
 		assert.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "GetAvailableTransferChains should refuse an empty currency")
 	})
+	t.Run("a venue refusal is returned", func(t *testing.T) {
+		t.Parallel()
+		assertSpotRefusalReturned(t, func(ex *Exchange) error {
+			_, err := ex.GetAvailableTransferChains(t.Context(), currency.USDT)
+			return err
+		})
+	})
 
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
@@ -7086,6 +7101,11 @@ func TestUpdateTicker(t *testing.T) {
 	_, err = e.UpdateTicker(t.Context(), currency.EMPTYPAIR, asset.Spot)
 	require.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "UpdateTicker must refuse an empty pair")
 
+	testRefusalReturned(t, func(ctx context.Context, ex *Exchange, p currency.Pair, a asset.Item) error {
+		_, err := ex.UpdateTicker(ctx, p, a)
+		return err
+	})
+
 	t.Run("spot", func(t *testing.T) {
 		t.Parallel()
 		ex := newIsolatedTestExchange(t)
@@ -7335,6 +7355,10 @@ func TestUpdateTickers(t *testing.T) { //nolint:tparallel // The log hook and lo
 			require.ErrorIsf(t, err, v, "UpdateTickers must return the expected error for %s", k)
 		})
 	}
+
+	testRefusalReturned(t, func(ctx context.Context, ex *Exchange, _ currency.Pair, a asset.Item) error {
+		return ex.UpdateTickers(ctx, a)
+	})
 
 	// METALUSDT splits as MET/ALUSDT under a naive parser, so each symbol is resolved against the available pairs, and
 	// those the exchange does not hold are passed over
@@ -7751,6 +7775,11 @@ func TestUpdateOrderbook(t *testing.T) {
 	_, err = e.UpdateOrderbook(t.Context(), currency.EMPTYPAIR, asset.Spot)
 	require.ErrorIs(t, err, currency.ErrCurrencyPairEmpty, "UpdateOrderbook must refuse an empty pair")
 
+	testRefusalReturned(t, func(ctx context.Context, ex *Exchange, p currency.Pair, a asset.Item) error {
+		_, err := ex.UpdateOrderbook(ctx, p, a)
+		return err
+	})
+
 	t.Run("spot", func(t *testing.T) {
 		t.Parallel()
 		ex := newIsolatedTestExchange(t)
@@ -7871,12 +7900,19 @@ func TestUpdateOrderbook(t *testing.T) {
 		})
 	}
 
-	for name, data := range map[string]string{"absent": "", "null": "null"} {
-		t.Run("a futures book reply with "+name+" data", func(t *testing.T) {
+	for name, tc := range map[string]struct {
+		data string
+		err  error
+	}{
+		"absent data":     {"", common.ErrNoResponse},
+		"null data":       {"null", common.ErrNoResponse},
+		"a price of zero": {`{"asks":[[80564,10,1]],"bids":[[0,20,2]],"version":42904904540,"timestamp":1792843031070}`, orderbook.ErrPriceZero},
+	} {
+		t.Run("a futures book reply with "+name, func(t *testing.T) {
 			t.Parallel()
-			ex := testExchangeFor(t, futuresHandler(t, futuresRoute{method: http.MethodGet, path: "contract/depth/BTC_USDT", data: data}), liveUnavailable)
+			ex := testExchangeFor(t, futuresHandler(t, futuresRoute{method: http.MethodGet, path: "contract/depth/BTC_USDT", data: tc.data}), liveUnavailable)
 			_, err := ex.UpdateOrderbook(t.Context(), futuresTradablePair, asset.Futures)
-			assert.ErrorIs(t, err, common.ErrNoResponse, "UpdateOrderbook should report a futures book reply without one")
+			assert.ErrorIs(t, err, tc.err, "UpdateOrderbook should report what is wrong with the reply")
 		})
 	}
 }
@@ -8264,6 +8300,10 @@ func TestKlineGlobalResultLimit(t *testing.T) {
 
 func TestGetServerTime(t *testing.T) {
 	t.Parallel()
+	testRefusalReturned(t, func(ctx context.Context, ex *Exchange, _ currency.Pair, a asset.Item) error {
+		_, err := ex.GetServerTime(ctx, a)
+		return err
+	})
 	for _, tc := range []struct {
 		name string
 		a    asset.Item
@@ -8302,11 +8342,8 @@ func TestUpdateOrderExecutionLimits(t *testing.T) {
 			assert.ErrorIs(t, err, limits.ErrEmptyLevels, "UpdateOrderExecutionLimits should report that it loaded no limits")
 		})
 	}
-	t.Run("a contract list the venue refuses", func(t *testing.T) {
-		t.Parallel()
-		assertFuturesRefusalReturned(t, func(ex *Exchange) error {
-			return ex.UpdateOrderExecutionLimits(t.Context(), asset.Futures)
-		})
+	testRefusalReturned(t, func(ctx context.Context, ex *Exchange, _ currency.Pair, a asset.Item) error {
+		return ex.UpdateOrderExecutionLimits(ctx, a)
 	})
 	testUnsplitSymbolRefused(t, func(ctx context.Context, ex *Exchange) error {
 		return ex.UpdateOrderExecutionLimits(ctx, asset.Futures)
@@ -8820,13 +8857,24 @@ func TestUpdateAccountBalances(t *testing.T) {
 		assert.Equal(t, exp, result, "the futures balances should be mapped")
 	})
 
-	t.Run("futures refused", func(t *testing.T) {
-		t.Parallel()
-		assertFuturesRefusalReturned(t, func(ex *Exchange) error {
-			_, err := ex.UpdateAccountBalances(t.Context(), asset.Futures)
-			return err
-		})
+	testRefusalReturned(t, func(ctx context.Context, ex *Exchange, _ currency.Pair, a asset.Item) error {
+		_, err := ex.UpdateAccountBalances(ctx, a)
+		return err
 	})
+
+	for a, handler := range map[asset.Item]http.HandlerFunc{
+		asset.Spot:    spotHandler(t, spotRoute{method: http.MethodGet, path: "account", reply: `{"accountType":"SPOT","balances":[{"asset":"USDT","free":"10"}]}`}),
+		asset.Futures: futuresHandler(t, futuresRoute{method: http.MethodGet, path: "private/account/assets", data: `[{"currency":"USDT","availableBalance":10}]`}),
+	} {
+		t.Run(a.String()+" balances which can't be stored", func(t *testing.T) {
+			t.Parallel()
+			ex := testExchangeFor(t, handler, liveUnavailable)
+			ex.Accounts = nil
+			result, err := ex.UpdateAccountBalances(t.Context(), a)
+			assert.ErrorIs(t, err, common.ErrNilPointer, "the failure to store the balances should be returned")
+			assert.Len(t, result, 1, "the account read should be returned with it")
+		})
+	}
 
 	t.Run("futures debt reported as borrowed", func(t *testing.T) {
 		t.Parallel()
@@ -9119,6 +9167,23 @@ func TestGetAccountFundingHistory(t *testing.T) {
 		defer mu.Unlock()
 		assert.Equal(t, map[string]url.Values{"/api/v3/capital/deposit/hisrec": {}, "/api/v3/capital/withdraw/history": {}}, filters, "the deposit and withdrawal reads should send no filter")
 	})
+
+	t.Run("a venue refusal is returned", func(t *testing.T) {
+		t.Parallel()
+		assertSpotRefusalReturned(t, func(ex *Exchange) error {
+			_, err := ex.GetAccountFundingHistory(t.Context())
+			return err
+		})
+	})
+	t.Run("a refusal of the withdrawals read is returned", func(t *testing.T) {
+		t.Parallel()
+		ex := testExchangeFor(t, spotHandler(t,
+			spotRoute{method: http.MethodGet, path: "capital/deposit/hisrec", reply: `[]`},
+			spotRoute{method: http.MethodGet, path: "capital/withdraw/history", status: http.StatusBadRequest, reply: `{"code":700002,"msg":"Signature for this request is not valid"}`},
+		), liveUnavailable)
+		_, err := ex.GetAccountFundingHistory(t.Context())
+		assert.ErrorIs(t, err, request.ErrBadStatus, "GetAccountFundingHistory should return the venue's refusal")
+	})
 }
 
 func TestGetRecentTrades(t *testing.T) {
@@ -9127,12 +9192,9 @@ func TestGetRecentTrades(t *testing.T) {
 		_, err := ex.GetRecentTrades(ctx, unformattedPair, asset.Futures)
 		return err
 	})
-	t.Run("a futures venue refusal is returned", func(t *testing.T) {
-		t.Parallel()
-		assertFuturesRefusalReturned(t, func(ex *Exchange) error {
-			_, err := ex.GetRecentTrades(t.Context(), futuresTradablePair, asset.Futures)
-			return err
-		})
+	testRefusalReturned(t, func(ctx context.Context, ex *Exchange, p currency.Pair, a asset.Item) error {
+		_, err := ex.GetRecentTrades(ctx, p, a)
+		return err
 	})
 
 	// Reports the taker's side. MEXC documents isBuyerMaker as "was the buyer the maker?", so true means the taker
@@ -12293,13 +12355,18 @@ func TestCancelAllOrders(t *testing.T) {
 		_, err := ex.CancelAllOrders(t.Context(), &order.Cancel{AssetType: asset.Spot, Pair: spotTradablePair})
 		assertWrapperUnknownOrder(t, err)
 	})
-	for a, assertRefusalReturned := range map[asset.Item]func(*testing.T, func(*Exchange) error){asset.Spot: assertSpotRefusalReturned, asset.Futures: assertFuturesRefusalReturned} {
-		t.Run("an account-wide "+a.String()+" cancel MEXC refuses", func(t *testing.T) {
+	// A cancel without a pair covers the whole account
+	testRefusalReturned(t, func(ctx context.Context, ex *Exchange, _ currency.Pair, a asset.Item) error {
+		_, err := ex.CancelAllOrders(ctx, &order.Cancel{AssetType: a})
+		return err
+	})
+	for a, p := range map[asset.Item]currency.Pair{asset.Spot: spotTradablePair, asset.Futures: futuresTradablePair} {
+		t.Run("a "+a.String()+" pair that can't be formatted is refused", func(t *testing.T) {
 			t.Parallel()
-			assertRefusalReturned(t, func(ex *Exchange) error {
-				_, err := ex.CancelAllOrders(t.Context(), &order.Cancel{AssetType: a})
-				return err
-			})
+			ex := newUnsentTestExchange(t)
+			ex.CurrencyPairs.Delete(a)
+			_, err := ex.CancelAllOrders(t.Context(), &order.Cancel{AssetType: a, Pair: p})
+			assert.ErrorIs(t, err, currency.ErrAssetNotFound, "a cancel for one pair should not be sent without it")
 		})
 	}
 

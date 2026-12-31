@@ -1,7 +1,6 @@
 package mexc
 
 import (
-	"errors"
 	"fmt"
 	"strconv"
 	"testing"
@@ -63,13 +62,7 @@ func TestWebsocketHandleAggregatedDeals(t *testing.T) {
 		t.Parallel()
 		ex := newSpotWebsocketTestExchange(t)
 		ex.SetTradeFeedStatus(true)
-		ex.Websocket.DataHandler = stream.NewRelay(1)
-		require.NoError(t, ex.Websocket.DataHandler.Send(t.Context(), "filler"), "filling the relay must not error")
-		// The relay's error is unexported, so it is taken from a refusal of its own
-		refusal := errors.Unwrap(ex.Websocket.DataHandler.Send(t.Context(), "filler"))
-		require.Error(t, refusal, "the full relay must refuse a payload")
-		assert.ErrorIs(t, ex.WebsocketHandleData(t.Context(), nil, frame), refusal, "WebsocketHandleData should return the relay's refusal")
-		assert.Equal(t, []any{"filler"}, drainData(t, ex), "the relay should hold only the filler")
+		assertRelayRefusalReturned(t, ex, func() error { return ex.WebsocketHandleData(t.Context(), nil, frame) })
 	})
 
 	valid := &mexc_proto_types.PublicAggreDealsV3ApiItem{Price: "93220.00", Quantity: "0.04438243", TradeType: 1, Time: 1736409765051}

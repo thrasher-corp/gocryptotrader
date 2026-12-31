@@ -133,6 +133,13 @@ func TestGetFuturesAccountAsset(t *testing.T) {
 		assertLiveFuturesAsset(t, result)
 		assert.True(t, assets[0].Currency.Equal(result.Currency), "the currency asked for should be returned")
 	})
+	t.Run("a venue refusal is returned", func(t *testing.T) {
+		t.Parallel()
+		assertFuturesRefusalReturned(t, func(ex *Exchange) error {
+			_, err := ex.GetFuturesAccountAsset(t.Context(), currency.USDT)
+			return err
+		})
+	})
 	_, err := e.GetFuturesAccountAsset(t.Context(), currency.EMPTYCODE)
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "GetFuturesAccountAsset must refuse an empty currency")
 
@@ -242,6 +249,10 @@ func TestGetFuturesAssetTransferRecords(t *testing.T) {
 
 func TestGetFuturesProfitRate(t *testing.T) {
 	t.Parallel()
+	testFuturesRequest(t, "a week", &futuresRoute{method: http.MethodGet, path: "private/account/profit_rate/2", data: `{}`}, func(ctx context.Context, ex *Exchange) error {
+		_, err := ex.GetFuturesProfitRate(ctx, FuturesProfitRateWeek)
+		return err
+	})
 	t.Run("a day", func(t *testing.T) {
 		t.Parallel()
 		ex := testExchangeFor(t, futuresHandler(t, futuresRoute{method: http.MethodGet, path: "private/account/profit_rate/1", data: `{"ranking":1}`}), liveUnavailable)
@@ -270,6 +281,10 @@ func TestGetFuturesProfitRate(t *testing.T) {
 
 func TestGetFuturesFeeDeductionConfigs(t *testing.T) {
 	t.Parallel()
+	testFuturesRequest(t, "every currency", &futuresRoute{method: http.MethodGet, path: "private/account/feeDeductConfigs", data: `[]`}, func(ctx context.Context, ex *Exchange) error {
+		_, err := ex.GetFuturesFeeDeductionConfigs(ctx)
+		return err
+	})
 	ex := testExchangeFor(t, futuresHandler(t, futuresRoute{
 		method: http.MethodGet,
 		path:   "private/account/feeDeductConfigs",
@@ -296,6 +311,10 @@ func TestGetFuturesFeeDeductionConfigs(t *testing.T) {
 
 func TestGetFuturesSpotDiscountConfigs(t *testing.T) {
 	t.Parallel()
+	testFuturesRequest(t, "every currency", &futuresRoute{method: http.MethodGet, path: "private/account/config/contractFeeDiscountConfig", data: `[]`}, func(ctx context.Context, ex *Exchange) error {
+		_, err := ex.GetFuturesSpotDiscountConfigs(ctx)
+		return err
+	})
 	testReplyNames(t, `{"ineffectiveDiscountConfig":[{"level":1}],"operator":"2"}`, FuturesDiscountConfigResponse{
 		IneffectiveDiscountConfig: FuturesDiscountTiers{{Level: 1}}, Operator: "2",
 	})
@@ -490,6 +509,10 @@ func TestGetFuturesFeeDeductionDetails(t *testing.T) {
 
 func TestGetFuturesDiscountType(t *testing.T) {
 	t.Parallel()
+	testFuturesRequest(t, "no parameters", &futuresRoute{method: http.MethodGet, path: "private/account/discountType", data: `{}`}, func(ctx context.Context, ex *Exchange) error {
+		_, err := ex.GetFuturesDiscountType(ctx)
+		return err
+	})
 	testReplyNames(t, `{"useFeeDeduct":true}`, FuturesDiscountTypeResponse{UseFeeDeduct: true})
 	ex := testExchangeFor(t, futuresHandler(t, futuresRoute{
 		method: http.MethodGet,
@@ -508,6 +531,10 @@ func TestGetFuturesDiscountType(t *testing.T) {
 
 func TestGetFuturesFeeStatistics(t *testing.T) {
 	t.Parallel()
+	testFuturesRequest(t, "no parameters", &futuresRoute{method: http.MethodGet, path: "private/account/asset_book/order_deal_fee/total", data: `{}`}, func(ctx context.Context, ex *Exchange) error {
+		_, err := ex.GetFuturesFeeStatistics(ctx)
+		return err
+	})
 	ex := testExchangeFor(t, futuresHandler(t, futuresRoute{
 		method: http.MethodGet,
 		path:   "private/account/asset_book/order_deal_fee/total",
@@ -911,6 +938,13 @@ func TestGetFuturesFeeDetails(t *testing.T) {
 		_, err := ex.GetFuturesFeeDetails(ctx, currency.EMPTYPAIR)
 		return err
 	})
+	t.Run("a venue refusal is returned", func(t *testing.T) {
+		t.Parallel()
+		assertFuturesRefusalReturned(t, func(ex *Exchange) error {
+			_, err := ex.GetFuturesFeeDetails(t.Context(), futuresTradablePair)
+			return err
+		})
+	})
 	t.Run("a leverage fee schedule", func(t *testing.T) {
 		t.Parallel()
 		ex := testExchangeFor(t, futuresHandler(t, futuresRoute{
@@ -988,12 +1022,6 @@ func TestGetFuturesFeeDetails(t *testing.T) {
 
 func TestChangeFuturesPositionMargin(t *testing.T) {
 	t.Parallel()
-	t.Run("a venue refusal is returned", func(t *testing.T) {
-		t.Parallel()
-		assertFuturesRefusalReturned(t, func(ex *Exchange) error {
-			return ex.ChangeFuturesPositionMargin(t.Context(), &FuturesChangeMarginRequest{PositionID: 1109973831, Amount: 1.5, Type: FuturesMarginSubtract})
-		})
-	})
 
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
@@ -1470,12 +1498,6 @@ func TestGetFuturesSubAccountPositionMode(t *testing.T) {
 
 func TestChangeFuturesPositionMode(t *testing.T) {
 	t.Parallel()
-	t.Run("a venue refusal is returned", func(t *testing.T) {
-		t.Parallel()
-		assertFuturesRefusalReturned(t, func(ex *Exchange) error {
-			return ex.ChangeFuturesPositionMode(t.Context(), FuturesPositionModeHedge)
-		})
-	})
 
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
@@ -1738,12 +1760,6 @@ func TestCreateFuturesSelfTradePreventionGroup(t *testing.T) {
 
 func TestUpdateFuturesSelfTradePreventionGroup(t *testing.T) {
 	t.Parallel()
-	t.Run("a venue refusal is returned", func(t *testing.T) {
-		t.Parallel()
-		assertFuturesRefusalReturned(t, func(ex *Exchange) error {
-			return ex.UpdateFuturesSelfTradePreventionGroup(t.Context(), &FuturesSelfTradePreventionGroupRequest{ConfigName: "stpconfi001", Blacklist: []uint64{45359845}})
-		})
-	})
 
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()
@@ -1764,12 +1780,6 @@ func TestUpdateFuturesSelfTradePreventionGroup(t *testing.T) {
 
 func TestDeleteFuturesSelfTradePreventionGroup(t *testing.T) {
 	t.Parallel()
-	t.Run("a venue refusal is returned", func(t *testing.T) {
-		t.Parallel()
-		assertFuturesRefusalReturned(t, func(ex *Exchange) error {
-			return ex.DeleteFuturesSelfTradePreventionGroup(t.Context(), "stpconfi001")
-		})
-	})
 
 	t.Run("live", func(t *testing.T) {
 		t.Parallel()

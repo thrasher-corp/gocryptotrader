@@ -287,7 +287,9 @@ func testSpotOrderRequests(t *testing.T, call func(*Exchange, context.Context, *
 			sent := *tc.req
 			testSentRequest(t, reply, func(ex *Exchange) error {
 				result, err := call(ex, t.Context(), tc.req)
-				assert.Equal(t, exp, result, "the venue's reply should be decoded")
+				if err == nil {
+					assert.Equal(t, exp, result, "the venue's reply should be decoded")
+				}
 				return err
 			}, http.MethodPost, path, tc.want)
 			assert.Equal(t, sent, *tc.req, "the request should be left as it was")
@@ -912,7 +914,9 @@ func TestCancelTradeOrder(t *testing.T) {
 				t.Parallel()
 				testSentRequest(t, `{"symbol":"BTCUSDT","orderId":"4"}`, func(ex *Exchange) error {
 					result, err := ex.CancelTradeOrder(t.Context(), currency.NewBTCUSDT(), tc.orderID, tc.clientOrderID, tc.newClientOrder)
-					assert.Equal(t, &OrderDetail{Symbol: "BTCUSDT", OrderID: "4"}, result, "CancelTradeOrder should decode the venue's reply")
+					if err == nil {
+						assert.Equal(t, &OrderDetail{Symbol: "BTCUSDT", OrderID: "4"}, result, "CancelTradeOrder should decode the venue's reply")
+					}
 					return err
 				}, http.MethodDelete, "/api/v3/order", tc.want)
 			})
@@ -1105,7 +1109,9 @@ func TestGetOrderByID(t *testing.T) {
 				t.Parallel()
 				testSentRequest(t, `{"symbol":"BTCUSDT","orderId":"1"}`, func(ex *Exchange) error {
 					result, err := ex.GetOrderByID(t.Context(), currency.NewBTCUSDT(), tc.clientOrderID, tc.orderID)
-					assert.Equal(t, &OrderDetail{Symbol: "BTCUSDT", OrderID: "1"}, result, "GetOrderByID should decode the venue's reply")
+					if err == nil {
+						assert.Equal(t, &OrderDetail{Symbol: "BTCUSDT", OrderID: "1"}, result, "GetOrderByID should decode the venue's reply")
+					}
 					return err
 				}, http.MethodGet, "/api/v3/order", tc.want)
 			})
@@ -1266,7 +1272,9 @@ func TestGetAllOrders(t *testing.T) {
 				t.Parallel()
 				testSentRequest(t, `[]`, func(ex *Exchange) error {
 					result, err := ex.GetAllOrders(t.Context(), currency.NewBTCUSDT(), tc.start, tc.end, tc.limit)
-					assert.Equal(t, []*OrderDetail{}, result, "GetAllOrders should decode the venue's empty list")
+					if err == nil {
+						assert.Equal(t, []*OrderDetail{}, result, "GetAllOrders should decode the venue's empty list")
+					}
 					return err
 				}, http.MethodGet, "/api/v3/allOrders", tc.want)
 			})
@@ -1380,7 +1388,9 @@ func TestGetAccountTradeList(t *testing.T) {
 				t.Parallel()
 				testSentRequest(t, `[]`, func(ex *Exchange) error {
 					result, err := ex.GetAccountTradeList(t.Context(), tc.req)
-					assert.Equal(t, []*AccountTrade{}, result, "GetAccountTradeList should decode the venue's empty list")
+					if err == nil {
+						assert.Equal(t, []*AccountTrade{}, result, "GetAccountTradeList should decode the venue's empty list")
+					}
 					return err
 				}, http.MethodGet, "/api/v3/myTrades", tc.want)
 			})
