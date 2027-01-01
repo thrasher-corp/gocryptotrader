@@ -83,24 +83,30 @@ const (
 
 // Manager provides connection and subscription management and routing
 type Manager struct {
-	enabled                       atomic.Bool
-	state                         atomic.Uint32
-	verbose                       bool
-	canUseAuthenticatedEndpoints  atomic.Bool
-	connectionMonitorRunning      atomic.Bool
-	trafficTimeout                time.Duration
-	connectionMonitorDelay        time.Duration
-	proxyAddr                     string
-	defaultURL                    string
-	defaultURLAuth                string
-	runningURL                    string
-	runningURLAuth                string
-	exchangeName                  string
-	features                      *protocol.Features
-	m                             sync.Mutex
-	connectionManagerMu           sync.RWMutex
-	downSince                     time.Time
-	connections                   map[Connection]*websocket
+	enabled                      atomic.Bool
+	state                        atomic.Uint32
+	verbose                      bool
+	canUseAuthenticatedEndpoints atomic.Bool
+	connectionMonitorRunning     atomic.Bool
+	trafficTimeout               time.Duration
+	connectionMonitorDelay       time.Duration
+	proxyAddr                    string
+	defaultURL                   string
+	defaultURLAuth               string
+	runningURL                   string
+	runningURLAuth               string
+	exchangeName                 string
+	features                     *protocol.Features
+	m                            sync.Mutex
+	connectionManagerMu          sync.RWMutex
+	downSince                    time.Time
+	connections                  map[Connection]*websocket
+	resubscribingMu              sync.Mutex
+	// resubscribing holds the subscriptions of each call of ResubscribeFromConnection in progress, and their connection, or nil
+	// once that was closed as idle
+	resubscribing map[*subscription.Store]Connection
+	// readersDone holds, for each managed connection, a channel closed once its reader and disconnect hook have finished
+	readersDone                   map[Connection]chan struct{}
 	subscriptions                 *subscription.Store
 	connector                     func() error
 	preConnect                    func(context.Context)
@@ -176,6 +182,10 @@ type websocket struct {
 	subscriptions *subscription.Store
 	connections   []Connection
 	downSince     time.Time
+	// retryFailures counts an optional setup's consecutive connection failures, and retryAt is when it may be dialled
+	// again; both are guarded by the manager's m lock
+	retryFailures int
+	retryAt       time.Time
 }
 
 var globalReporter Reporter
@@ -377,10 +387,10 @@ func (m *Manager) SetupNewConnection(c *ConnectionSetup) error {
 		if c.GenerateSubscriptions == nil && !c.SubscriptionsNotRequired {
 			return fmt.Errorf("%w: %w", errConnSetup, errWebsocketSubscriptionsGeneratorUnset)
 		}
-		if c.Subscriber == nil && !c.SubscriptionsNotRequired {
+		if c.Subscriber == nil && c.GenerateSubscriptions != nil {
 			return fmt.Errorf("%w: %w", errConnSetup, errWebsocketSubscriberUnset)
 		}
-		if c.Unsubscriber == nil && m.features.Unsubscribe && !c.SubscriptionsNotRequired {
+		if c.Unsubscriber == nil && m.features.Unsubscribe && c.GenerateSubscriptions != nil {
 			return fmt.Errorf("%w: %w", errConnSetup, errWebsocketUnsubscriberUnset)
 		}
 		if c.Handler == nil {
@@ -434,7 +444,12 @@ func (m *Manager) createConnectionFromSetup(c *ConnectionSetup) *connection {
 	if c.ConnectionRateLimiter != nil {
 		rateLimit = c.ConnectionRateLimiter()
 	}
+	var closed chan struct{}
+	if m.useMultiConnectionManagement {
+		closed = make(chan struct{})
+	}
 	return &connection{
+		closed:               closed,
 		ExchangeName:         m.exchangeName,
 		URL:                  connectionURL,
 		ProxyURL:             m.GetProxyAddress(),
@@ -589,105 +604,45 @@ func (m *Manager) connect(ctx context.Context) error {
 	// subscriptionError is a non-fatal error that does not shutdown connections
 	var subscriptionError error
 
+	// deferred holds the subscriptions of each setup connected without them. They follow once every setup has had its
+	// turn, as an account's orders and trades on a later setup's connection are missed until it subscribes
+	deferred := make([]subscription.List, len(connectionManager))
+
 	// TODO: Implement concurrency below.
 	for i, ws := range connectionManager {
-		if ws.setup.AuthenticatedOnly && !m.CanUseAuthenticatedEndpoints() {
+		if !m.canUseSetup(ws.setup) {
 			continue
 		}
-		var subs subscription.List
-		if !ws.setup.SubscriptionsNotRequired {
-			if ws.setup.GenerateSubscriptions == nil {
-				multiConnectFatalError = fmt.Errorf("cannot connect to [conn:%d] [URL:%s]: %w ", i+1, ws.setup.URL, errWebsocketSubscriptionsGeneratorUnset)
-				break
-			}
-
-			var err error
-			subs, err = ws.setup.GenerateSubscriptions(ctx) // regenerate state on new connection
-			var generationError error
-			if err != nil {
-				generationError = fmt.Errorf("subscription error on [conn:%d] [URL:%s]: %w ", i+1, ws.setup.URL, err)
-			}
-			var fatalErr error
-			subscriptionError, fatalErr = collectSubscriptionGenerationError(subscriptionError, generationError)
-			if fatalErr != nil {
-				multiConnectFatalError = fmt.Errorf("%s websocket: %w", m.exchangeName, common.AppendError(ErrSubscriptionFailure, err))
-				break
-			}
-
-			if len(subs) == 0 {
-				// If no subscriptions are generated, we skip this connection.
-				if m.verbose {
-					log.Debugf(log.WebsocketMgr, "%s websocket: no subscriptions generated for [conn:%d] [URL:%s], skipping", m.exchangeName, i+1, ws.setup.URL)
-				}
-				continue
-			}
-		}
-
-		if ws.setup.Connector == nil {
-			multiConnectFatalError = fmt.Errorf("cannot connect to [conn:%d] [URL:%s]: %w ", i+1, ws.setup.URL, errNoConnectFunc)
-			break
-		}
-		if ws.setup.Handler == nil {
-			multiConnectFatalError = fmt.Errorf("cannot connect to [conn:%d] [URL:%s]: %w ", i+1, ws.setup.URL, errWebsocketDataHandlerUnset)
-			break
-		}
-		if ws.setup.Subscriber == nil && !ws.setup.SubscriptionsNotRequired {
-			multiConnectFatalError = fmt.Errorf("cannot connect to [conn:%d] [URL:%s]: %w ", i+1, ws.setup.URL, errWebsocketSubscriberUnset)
-			break
-		}
-
-		if ws.setup.SubscriptionsNotRequired && len(subs) == 0 {
-			if err := m.createConnectAndSubscribe(ctx, ws, nil); err != nil {
-				multiConnectFatalError = fmt.Errorf("cannot connect to [conn:%d] [URL:%s]: %w ", i+1, ws.setup.URL, err)
-				break
-			}
+		if ws.setup.Optional && time.Now().Before(ws.retryAt) {
 			if m.verbose {
-				log.Debugf(log.WebsocketMgr, "%s websocket: [URL:%s] connected", m.exchangeName, ws.setup.URL)
+				log.Debugf(log.WebsocketMgr, "%s websocket: [conn:%d] [URL:%s] is retried at %s, skipping", m.exchangeName, i+1, ws.setup.URL, ws.retryAt)
 			}
 			continue
 		}
-
-		// Pre-pass: absorb trackable logical subscriptions onto already-managed connections before batching/capacity routing to avoid misplacement.
-		remainingSubs, err := m.absorbTrackableSubscriptionsAndValidate(ctx, ws, subs)
-		if err != nil {
-			subscriptionError = common.AppendError(subscriptionError, fmt.Errorf("subscription error on [conn:%d] [URL:%s]: %w ", i+1, ws.setup.URL, err))
-			continue
+		subs, setupSubscriptionError, fatalErr := m.connectSetup(ctx, i, ws)
+		deferred[i] = subs
+		subscriptionError = common.AppendError(subscriptionError, setupSubscriptionError)
+		switch {
+		case fatalErr == nil:
+			ws.retryFailures, ws.retryAt = 0, time.Time{}
+		case ws.setup.Optional:
+			// The other connections are up, so the optional one's failure is reported rather than returned
+			log.Warnln(log.WebsocketMgr, m.optionalSetupFailed(i, ws, fatalErr))
+		default:
+			multiConnectFatalError = fatalErr
 		}
-		if len(remainingSubs) == 0 {
-			if m.verbose {
-				log.Debugf(log.WebsocketMgr, "%s websocket: [URL:%s] tracked logical subscriptions on existing connection. [Total Subs: %d] [Tracked: %d]", m.exchangeName, ws.setup.URL, len(subs), len(subs))
-			}
-			continue
-		}
-
-		for _, batchCandidates := range common.Batch(remainingSubs, m.maxSubscriptions(ws)) {
-			batchRemainingSubs, err := m.absorbTrackableSubscriptionsAndValidate(ctx, ws, batchCandidates)
-			if err != nil {
-				subscriptionError = common.AppendError(subscriptionError, fmt.Errorf("subscription error on [conn:%d] [URL:%s]: %w ", i+1, ws.setup.URL, err))
-				continue
-			}
-			if len(batchRemainingSubs) == 0 {
-				if m.verbose {
-					log.Debugf(log.WebsocketMgr, "%s websocket: [URL:%s] tracked logical subscriptions on existing connection. [Total Subs: %d] [Tracked: %d]", m.exchangeName, ws.setup.URL, len(subs), len(batchCandidates))
-				}
-				continue
-			}
-			if err := m.createConnectAndSubscribe(ctx, ws, batchRemainingSubs); err != nil {
-				if errors.Is(err, common.ErrFatal) {
-					multiConnectFatalError = fmt.Errorf("cannot connect to [conn:%d] [URL:%s]: %w ", i+1, ws.setup.URL, err)
-					break
-				}
-				subscriptionError = common.AppendError(subscriptionError, fmt.Errorf("subscription error on [conn:%d] [URL:%s]: %w ", i+1, ws.setup.URL, err))
-				continue
-			}
-			if m.verbose {
-				log.Debugf(log.WebsocketMgr, "%s websocket: [URL:%s] connected. [Total Subs: %d] [Subscribed: %d]", m.exchangeName, ws.setup.URL, len(subs), len(batchRemainingSubs))
-			}
-		}
-
 		if multiConnectFatalError != nil {
 			break
 		}
+	}
+
+	for i, ws := range connectionManager {
+		if multiConnectFatalError != nil || len(deferred[i]) == 0 {
+			continue
+		}
+		setupSubscriptionError, fatalErr := m.subscribeGenerated(ctx, i, ws, deferred[i], m.snapshotManagedConnections(ws))
+		subscriptionError = common.AppendError(subscriptionError, setupSubscriptionError)
+		multiConnectFatalError = fatalErr
 	}
 
 	if multiConnectFatalError != nil {
@@ -711,6 +666,230 @@ func (m *Manager) connect(ctx context.Context) error {
 	m.reportConnectionsRestored(ctx)
 
 	return subscriptionError
+}
+
+// connectSetup dials a setup's connections and subscribes its generated subscriptions, or returns them for the caller to
+// subscribe when the setup is required and keeps a connection without any. A fatal error fails the setup; a subscription
+// error leaves its connections up. The caller must hold m.m
+func (m *Manager) connectSetup(ctx context.Context, i int, ws *websocket) (deferred subscription.List, subscriptionError, fatalErr error) {
+	if ws.setup.GenerateSubscriptions == nil && !ws.setup.SubscriptionsNotRequired {
+		return nil, nil, fmt.Errorf("cannot connect to [conn:%d] [URL:%s]: %w ", i+1, ws.setup.URL, errWebsocketSubscriptionsGeneratorUnset)
+	}
+	var subs subscription.List
+	if ws.setup.GenerateSubscriptions != nil {
+		var err error
+		subs, err = ws.setup.GenerateSubscriptions(ctx) // regenerate state on new connection
+		var generationError error
+		if err != nil {
+			generationError = fmt.Errorf("subscription error on [conn:%d] [URL:%s]: %w ", i+1, ws.setup.URL, err)
+		}
+		subscriptionError, fatalErr = collectSubscriptionGenerationError(nil, generationError)
+		if fatalErr != nil {
+			return nil, nil, fmt.Errorf("%s websocket: %w", m.exchangeName, common.AppendError(ErrSubscriptionFailure, err))
+		}
+
+		if len(subs) == 0 && !ws.setup.SubscriptionsNotRequired {
+			// If no subscriptions are generated, we skip this connection.
+			if m.verbose {
+				log.Debugf(log.WebsocketMgr, "%s websocket: no subscriptions generated for [conn:%d] [URL:%s], skipping", m.exchangeName, i+1, ws.setup.URL)
+			}
+			return nil, subscriptionError, nil
+		}
+	}
+
+	if ws.setup.Connector == nil {
+		return nil, subscriptionError, fmt.Errorf("cannot connect to [conn:%d] [URL:%s]: %w ", i+1, ws.setup.URL, errNoConnectFunc)
+	}
+	if ws.setup.Handler == nil {
+		return nil, subscriptionError, fmt.Errorf("cannot connect to [conn:%d] [URL:%s]: %w ", i+1, ws.setup.URL, errWebsocketDataHandlerUnset)
+	}
+	if ws.setup.Subscriber == nil && ws.setup.GenerateSubscriptions != nil {
+		return nil, subscriptionError, fmt.Errorf("cannot connect to [conn:%d] [URL:%s]: %w ", i+1, ws.setup.URL, errWebsocketSubscriberUnset)
+	}
+
+	if len(subs) == 0 || (ws.setup.SubscriptionsNotRequired && !ws.setup.Optional) {
+		if err := m.createConnectAndSubscribe(ctx, ws, nil); err != nil {
+			return nil, subscriptionError, fmt.Errorf("cannot connect to [conn:%d] [URL:%s]: %w ", i+1, ws.setup.URL, err)
+		}
+		if m.verbose {
+			log.Debugf(log.WebsocketMgr, "%s websocket: [URL:%s] connected", m.exchangeName, ws.setup.URL)
+		}
+		return subs, subscriptionError, nil
+	}
+
+	subscribeError, fatalErr := m.subscribeGenerated(ctx, i, ws, subs, nil)
+	return nil, common.AppendError(subscriptionError, subscribeError), fatalErr
+}
+
+// subscribeGenerated subscribes a setup's generated subscriptions in batches, each on the next of the unsubscribed
+// connections it is given if that has room for it, or else on a connection it dials. A fatal error fails the setup; a
+// subscription error leaves its connections up. The caller must hold m.m
+func (m *Manager) subscribeGenerated(ctx context.Context, i int, ws *websocket, subs subscription.List, unsubscribed []Connection) (subscriptionError, fatalErr error) {
+	// Pre-pass: absorb trackable logical subscriptions onto already-managed connections before batching/capacity routing to avoid misplacement.
+	remainingSubs, err := m.absorbTrackableSubscriptionsAndValidate(ctx, ws, m.copyResubscribing(subs))
+	if err != nil {
+		return fmt.Errorf("subscription error on [conn:%d] [URL:%s]: %w ", i+1, ws.setup.URL, err), nil
+	}
+	if len(remainingSubs) == 0 {
+		if m.verbose {
+			log.Debugf(log.WebsocketMgr, "%s websocket: [URL:%s] tracked logical subscriptions on existing connection. [Total Subs: %d] [Tracked: %d]", m.exchangeName, ws.setup.URL, len(subs), len(subs))
+		}
+		return nil, nil
+	}
+
+	maxSubs := m.maxSubscriptions(ws)
+	for _, batchCandidates := range common.Batch(remainingSubs, maxSubs) {
+		batchRemainingSubs, err := m.absorbTrackableSubscriptionsAndValidate(ctx, ws, batchCandidates)
+		if err != nil {
+			subscriptionError = common.AppendError(subscriptionError, fmt.Errorf("subscription error on [conn:%d] [URL:%s]: %w ", i+1, ws.setup.URL, err))
+			continue
+		}
+		if len(batchRemainingSubs) == 0 {
+			if m.verbose {
+				log.Debugf(log.WebsocketMgr, "%s websocket: [URL:%s] tracked logical subscriptions on existing connection. [Total Subs: %d] [Tracked: %d]", m.exchangeName, ws.setup.URL, len(subs), len(batchCandidates))
+			}
+			continue
+		}
+		// Subscriptions tracked on a connection take up its room too
+		if len(unsubscribed) != 0 && (maxSubs <= 0 || unsubscribed[0].Subscriptions().Len()+len(batchRemainingSubs) <= maxSubs) {
+			err = m.subscribeNewConnection(ctx, ws, unsubscribed[0], batchRemainingSubs)
+			unsubscribed = unsubscribed[1:]
+		} else {
+			err = m.createConnectAndSubscribe(ctx, ws, batchRemainingSubs)
+		}
+		if err != nil {
+			if errors.Is(err, common.ErrFatal) {
+				return subscriptionError, fmt.Errorf("cannot connect to [conn:%d] [URL:%s]: %w ", i+1, ws.setup.URL, err)
+			}
+			subscriptionError = common.AppendError(subscriptionError, fmt.Errorf("subscription error on [conn:%d] [URL:%s]: %w ", i+1, ws.setup.URL, err))
+			continue
+		}
+		if m.verbose {
+			log.Debugf(log.WebsocketMgr, "%s websocket: [URL:%s] connected. [Total Subs: %d] [Subscribed: %d]", m.exchangeName, ws.setup.URL, len(subs), len(batchRemainingSubs))
+		}
+	}
+	return subscriptionError, nil
+}
+
+// optionalSetupFailed closes an optional setup's connections after it failed to connect or lost a connection, so the
+// others stay up without it, and schedules its next attempt. The caller must hold m.m
+func (m *Manager) optionalSetupFailed(i int, ws *websocket, cause error) error {
+	connections := m.snapshotManagedConnections(ws)
+	cause = common.AppendError(cause, m.retireConnections(ws, connections))
+	for _, conn := range connections {
+		conn.Subscriptions().Clear()
+	}
+	ws.subscriptions.Clear()
+	ws.retryFailures++
+	delay := m.optionalRetryDelay(ws.retryFailures)
+	ws.retryAt = time.Now().Add(delay)
+	return fmt.Errorf("%s websocket: optional connection [conn:%d] [URL:%s] retried in %s: %w", m.exchangeName, i+1, ws.setup.URL, delay, cause)
+}
+
+// optionalRetryDelay returns how long an optional setup waits after its consecutive failures: the monitor delay,
+// doubled after each further failure up to a minute, or the monitor delay when that is longer
+func (m *Manager) optionalRetryDelay(failures int) time.Duration {
+	ceiling := max(time.Minute, m.connectionMonitorDelay)
+	delay := m.connectionMonitorDelay
+	for range failures - 1 {
+		if delay >= ceiling {
+			break
+		}
+		delay *= 2
+	}
+	return min(delay, ceiling)
+}
+
+// isolateConnectionFault handles a connection fault without reconnecting the other connections when the connection has
+// already been retired or belongs to an optional setup, which is reported lost, retired and retried alone. The fault
+// channel holds one fault and drops the rest, so every managed connection is checked: a required setup's lost connection
+// still needs the reconnection, and an optional setup's is reported and retired too. It reports whether it handled the
+// fault
+func (m *Manager) isolateConnectionFault(ctx context.Context, err error) bool {
+	var fault *connectionFaultError
+	if !m.useMultiConnectionManagement || !errors.As(err, &fault) {
+		return false
+	}
+	m.m.Lock()
+	defer m.m.Unlock()
+	faulted, managed := m.managedWebsocket(fault.connection)
+	if managed && !faulted.setup.Optional {
+		return false
+	}
+	setups := m.snapshotConnectionManager()
+	for _, ws := range setups {
+		if !ws.setup.Optional && slices.ContainsFunc(m.snapshotManagedConnections(ws), isLost) {
+			return false
+		}
+	}
+	for i, ws := range setups {
+		switch {
+		case !ws.setup.Optional:
+		case ws == faulted:
+			m.reportSetupLost(ctx, ws, err)
+			log.Warnln(log.WebsocketMgr, m.optionalSetupFailed(i, ws, err))
+		case slices.ContainsFunc(m.snapshotManagedConnections(ws), isLost):
+			m.reportSetupLost(ctx, ws, ErrNotConnected)
+			log.Warnln(log.WebsocketMgr, m.optionalSetupFailed(i, ws, ErrNotConnected))
+		}
+	}
+	return true
+}
+
+// isLost reports whether a managed connection has been lost. Connections are retired and shut down under m.m, which the
+// caller must hold, so one that is still managed but not connected has been. One that doesn't report its status is taken
+// to be up
+func isLost(conn Connection) bool {
+	status, ok := conn.(interface{ IsConnected() bool })
+	return ok && !status.IsConnected()
+}
+
+// reportSetupLost reports one setup's connections lost, unless it has none or is down already, as an optional setup is
+// retired while the others stay up. The caller must hold m.m, so a retry or a flush cannot report the setup restored
+// before it is reported lost
+func (m *Manager) reportSetupLost(ctx context.Context, ws *websocket, reason error) {
+	m.connectionManagerMu.Lock()
+	if len(ws.connections) == 0 || !ws.downSince.IsZero() {
+		m.connectionManagerMu.Unlock()
+		return
+	}
+	ws.downSince = time.Now()
+	report := ConnectionLost{
+		URL:           ws.setup.URL,
+		MessageFilter: ws.setup.MessageFilter,
+		Subscriptions: ws.subscriptions.List(),
+		Err:           reason,
+	}
+	m.connectionManagerMu.Unlock()
+	if err := m.DataHandler.Send(ctx, report); err != nil {
+		log.Errorf(log.WebsocketMgr, "%v websocket: reporting connection down: %s", m.exchangeName, err)
+	}
+}
+
+// retryOptionalSetups reconnects each optional setup whose connection failed once its retry is due, and reports it
+// restored when it was reported lost. An AuthenticatedOnly setup keeps its failures and retry time until authenticated
+// endpoints can be used
+func (m *Manager) retryOptionalSetups(ctx context.Context) {
+	m.m.Lock()
+	defer m.m.Unlock()
+	if !m.IsEnabled() || !m.IsConnected() {
+		return
+	}
+	for i, ws := range m.snapshotConnectionManager() {
+		if !ws.setup.Optional || !m.canUseSetup(ws.setup) || ws.retryFailures == 0 || time.Now().Before(ws.retryAt) || len(m.snapshotManagedConnections(ws)) != 0 {
+			continue
+		}
+		_, subscriptionError, fatalErr := m.connectSetup(ctx, i, ws)
+		if fatalErr != nil {
+			log.Warnln(log.WebsocketMgr, m.optionalSetupFailed(i, ws, fatalErr))
+			continue
+		}
+		ws.retryFailures, ws.retryAt = 0, time.Time{}
+		m.reportConnectionsRestored(ctx)
+		if subscriptionError != nil {
+			log.Errorln(log.WebsocketMgr, subscriptionError)
+		}
+	}
 }
 
 // reportConnectionsLost marks every setup that has connections down.
@@ -749,14 +928,15 @@ func (m *Manager) reportConnectionsLost(ctx context.Context, reason error) {
 	}
 }
 
-// reportConnectionsRestored reports every lost setup that has connections again.
+// reportConnectionsRestored reports every lost setup that has connections again, none of which reads as lost, as one lost
+// while it logs in stays registered for the connection monitor.
 // Informs DataHandler consumers of the restoration.
 func (m *Manager) reportConnectionsRestored(ctx context.Context) {
 	now := time.Now()
 	var reports []ConnectionRestored
 	m.connectionManagerMu.Lock()
 	for _, ws := range m.connectionManager {
-		if ws == nil || ws.setup == nil || ws.downSince.IsZero() || len(ws.connections) == 0 {
+		if ws == nil || ws.setup == nil || ws.downSince.IsZero() || len(ws.connections) == 0 || slices.ContainsFunc(ws.connections, isLost) {
 			continue
 		}
 		reports = append(reports, ConnectionRestored{
@@ -802,6 +982,9 @@ func (m *Manager) createConnectAndSubscribe(ctx context.Context, ws *websocket, 
 	if maxSubs := m.maxSubscriptions(ws); maxSubs > 0 && len(subs) > maxSubs {
 		return fmt.Errorf("%w %w: max subs allowed %d, requested %d", common.ErrFatal, errSubscriptionsExceedsLimit, maxSubs, len(subs))
 	}
+	if ws.setup.Subscriber == nil && len(subs) != 0 {
+		return fmt.Errorf("%w %w: %w", common.ErrFatal, ErrSubscriptionFailure, errWebsocketSubscriberUnset)
+	}
 
 	conn := m.createConnectionFromSetup(ws.setup)
 
@@ -812,32 +995,46 @@ func (m *Manager) createConnectAndSubscribe(ctx context.Context, ws *websocket, 
 	}
 
 	if !conn.IsConnected() {
-		return fmt.Errorf("%w: %w", common.ErrFatal, common.AppendError(ErrNotConnected, conn.Shutdown()))
+		err := fmt.Errorf("%w: %w", common.ErrFatal, common.AppendError(ErrNotConnected, conn.Shutdown()))
+		// No reader will start, so the disconnect hook undoes what the connector set up here
+		if ws.setup.OnDisconnect != nil {
+			ws.setup.OnDisconnect(ctx, conn)
+		}
+		return err
 	}
 
 	m.trackConnection(conn, ws)
 
+	done := make(chan struct{})
+	m.connectionManagerMu.Lock()
+	if m.readersDone == nil {
+		m.readersDone = make(map[Connection]chan struct{})
+	}
+	m.readersDone[conn] = done
+	m.connectionManagerMu.Unlock()
 	m.Wg.Add(1)
-	go m.Reader(ctx, conn, ws.setup.Handler)
+	go m.managedReader(ctx, conn, ws.setup, done)
 
 	if ws.setup.Authenticate != nil && m.CanUseAuthenticatedEndpoints() {
 		if err := ws.setup.Authenticate(ctx, conn); err != nil {
-			// Released so a later flush or request cannot reuse the connection without a login
-			m.connectionManagerMu.Lock()
-			defer m.connectionManagerMu.Unlock()
-			delete(m.connections, conn)
-			ws.connections = slices.DeleteFunc(ws.connections, func(c Connection) bool { return c == conn })
-			return fmt.Errorf("%w %w: %w", common.ErrFatal, errFailedToAuthenticate, common.AppendError(err, conn.Shutdown()))
+			// The connection is no use to its setup, and a flush can keep the setup's other connections, so it is
+			// retired here. One already lost stays registered, as the connection monitor ignores the loss of a
+			// retired one
+			if conn.IsConnected() {
+				err = common.AppendError(err, m.retireConnections(ws, []Connection{conn}))
+			}
+			return fmt.Errorf("%w %w: %w", common.ErrFatal, errFailedToAuthenticate, err)
 		}
 	}
 
-	if ws.setup.SubscriptionsNotRequired {
-		if len(subs) != 0 {
-			return fmt.Errorf("%w %w: subscriptions were provided but not required", common.ErrFatal, ErrSubscriptionFailure)
-		}
-		return nil
+	if len(subs) == 0 {
+		return nil // A connection kept without subscriptions
 	}
+	return m.subscribeNewConnection(ctx, ws, conn, subs)
+}
 
+// subscribeNewConnection sends the first subscriptions over a connection and records them on it
+func (m *Manager) subscribeNewConnection(ctx context.Context, ws *websocket, conn Connection, subs subscription.List) error {
 	if err := ws.setup.Subscriber(ctx, conn, subs); err != nil {
 		return common.AppendError(fmt.Errorf("%w: %w", ErrSubscriptionFailure, err), recordConnectionSubscriptions(conn.Subscriptions(), ws.subscriptions, subs))
 	}
@@ -943,22 +1140,14 @@ func (m *Manager) teardown() (nonFatalCloseConnectionErrors, err error) {
 	// prevents the shutdown process from being interrupted, which could otherwise trigger a continuous traffic monitor
 	// cycle and potentially block the initiation of a new connection.
 	//
-	// Shutdown managed connections
-	m.connectionManagerMu.Lock()
+	// Shutdown managed connections, which stay registered until their readers and disconnect hooks have finished
+	m.connectionManagerMu.RLock()
+	var managed []Connection
 	for _, ws := range m.connectionManager {
-		for _, conn := range ws.connections {
-			if err := conn.Shutdown(); err != nil {
-				nonFatalCloseConnectionErrors = common.AppendError(nonFatalCloseConnectionErrors, err)
-			}
-			conn.Subscriptions().Clear()
-		}
-		ws.connections = nil
-		// Flush any subscriptions from last connection across any managed connections
-		ws.subscriptions.Clear()
+		managed = append(managed, ws.connections...)
 	}
-	// Clean map of old connections
-	clear(m.connections)
-	m.connectionManagerMu.Unlock()
+	m.connectionManagerMu.RUnlock()
+	nonFatalCloseConnectionErrors = shutdownConnections(managed)
 
 	if m.Conn != nil {
 		if err := m.Conn.Shutdown(); err != nil {
@@ -970,12 +1159,25 @@ func (m *Manager) teardown() (nonFatalCloseConnectionErrors, err error) {
 			nonFatalCloseConnectionErrors = common.AppendError(nonFatalCloseConnectionErrors, err)
 		}
 	}
-	// flush any subscriptions from last connection if needed
-	m.subscriptions.Clear()
-
 	close(m.ShutdownC)
 	m.setState(disconnectedState)
 	m.Wg.Wait()
+
+	// Flush any subscriptions from last connection across any managed connections, now no reader can still use them
+	m.connectionManagerMu.Lock()
+	for _, ws := range m.connectionManager {
+		for _, conn := range ws.connections {
+			conn.Subscriptions().Clear()
+		}
+		ws.connections = nil
+		ws.subscriptions.Clear()
+	}
+	// Clean map of old connections
+	clear(m.connections)
+	clear(m.readersDone)
+	m.connectionManagerMu.Unlock()
+	// flush any subscriptions from last connection if needed
+	m.subscriptions.Clear()
 	m.ShutdownC = make(chan struct{})
 	if m.invalidateOrderbooksOnShutdown {
 		// The readers have stopped, so no snapshot the websocket loads can follow the invalidation
@@ -1196,6 +1398,12 @@ func (m *Manager) CanUseAuthenticatedEndpoints() bool {
 	return m.canUseAuthenticatedEndpoints.Load()
 }
 
+// canUseSetup reports whether a setup may be connected and subscribed: an AuthenticatedOnly setup only while
+// authenticated endpoints can be used
+func (m *Manager) canUseSetup(setup *ConnectionSetup) bool {
+	return !setup.AuthenticatedOnly || m.CanUseAuthenticatedEndpoints()
+}
+
 // checkWebsocketURL checks for a valid websocket url
 func checkWebsocketURL(s string) error {
 	u, err := url.Parse(s)
@@ -1211,6 +1419,63 @@ func checkWebsocketURL(s string) error {
 // Reader reads and handles data from a specific connection
 func (m *Manager) Reader(ctx context.Context, conn Connection, handler func(ctx context.Context, conn Connection, message []byte) error) {
 	defer m.Wg.Done()
+	m.read(ctx, conn, handler)
+}
+
+// managedReader reads and handles data from a managed connection, then calls its setup's OnDisconnect before done is
+// closed and the wait group released, so retiring the connection or shutting down waits for it
+func (m *Manager) managedReader(ctx context.Context, conn Connection, setup *ConnectionSetup, done chan struct{}) {
+	defer m.Wg.Done()
+	defer close(done)
+	if setup.OnDisconnect != nil {
+		defer setup.OnDisconnect(ctx, conn)
+	}
+	m.read(ctx, conn, setup.Handler)
+}
+
+// retireConnections shuts a setup's connections down, then unregisters them. The caller must hold m.m
+func (m *Manager) retireConnections(ws *websocket, connections []Connection) error {
+	err := shutdownConnections(connections)
+	m.unregisterConnections(ws, connections)
+	return err
+}
+
+// shutdownConnections shuts each connection down, whether or not another fails to
+func shutdownConnections(connections []Connection) error {
+	var errs error
+	for _, conn := range connections {
+		if err := conn.Shutdown(); err != nil {
+			errs = common.AppendError(errs, err)
+		}
+	}
+	return errs
+}
+
+// unregisterConnections forgets connections of a setup that have been shut down; a setup with a disconnect hook first has
+// its readers awaited, so the hook runs while its connection is still known. Setups without one are not awaited, as a
+// reader whose handler takes the manager's lock would otherwise wait on its own retirement. The caller must hold m.m
+func (m *Manager) unregisterConnections(ws *websocket, connections []Connection) {
+	for _, conn := range connections {
+		if ws.setup.OnDisconnect == nil {
+			break
+		}
+		m.connectionManagerMu.RLock()
+		done := m.readersDone[conn]
+		m.connectionManagerMu.RUnlock()
+		if done != nil {
+			<-done
+		}
+	}
+	m.connectionManagerMu.Lock()
+	for _, conn := range connections {
+		delete(m.connections, conn)
+		delete(m.readersDone, conn)
+		ws.connections = slices.DeleteFunc(ws.connections, func(c Connection) bool { return c == conn })
+	}
+	m.connectionManagerMu.Unlock()
+}
+
+func (m *Manager) read(ctx context.Context, conn Connection, handler func(ctx context.Context, conn Connection, message []byte) error) {
 	for {
 		resp := conn.ReadMessage()
 		if resp.Raw == nil {
@@ -1263,7 +1528,7 @@ func (m *Manager) monitorConnection(ctx context.Context) func() bool {
 func (m *Manager) observeConnection(ctx context.Context, t *time.Timer) (exit bool) {
 	select {
 	case err := <-m.ReadMessageErrors:
-		if errors.Is(err, errConnectionFault) {
+		if errors.Is(err, errConnectionFault) && !m.isolateConnectionFault(ctx, err) {
 			log.Warnf(log.WebsocketMgr, "%v websocket has been disconnected. Reason: %v", m.exchangeName, err)
 			if m.IsConnected() {
 				if shutdownErr := m.shutdownLost(ctx, err); shutdownErr != nil {
@@ -1309,6 +1574,8 @@ func (m *Manager) observeConnection(ctx context.Context, t *time.Timer) (exit bo
 			if err != nil {
 				log.Errorln(log.WebsocketMgr, err)
 			}
+		} else if m.useMultiConnectionManagement {
+			m.retryOptionalSetups(ctx)
 		}
 		t.Reset(m.connectionMonitorDelay)
 	}

@@ -236,6 +236,15 @@ func TestRequest_ProcessResponse(t *testing.T) {
 			err:              ErrNoTimeSeriesDataToConvert,
 		},
 		{
+			name:             "candle opening between interval starts returns the padding error",
+			exchangeInterval: OneHour,
+			clientRequired:   OneHour,
+			start:            hourStart,
+			end:              hourStart.Add(2 * OneHour.Duration()),
+			timeSeries:       []Candle{{Time: hourStart.Add(time.Minute), Open: 1, High: 1, Low: 1, Close: 1, Volume: 1}},
+			err:              errCandleOpenTimeIsNotUTCAligned,
+		},
+		{
 			name:             "partial purge leaving one candle returns it",
 			exchangeInterval: OneHour,
 			clientRequired:   OneHour,

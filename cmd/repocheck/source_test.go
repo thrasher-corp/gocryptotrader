@@ -33,6 +33,7 @@ func TestSourceIssues(t *testing.T) {
 		name, code, exp string
 	}{
 		{"BTC-USD pair", `f(currency.NewPair(currency.BTC, currency.USD))`, "x.go:4:3: use currency.NewBTCUSD()"},
+		{"BTC-USDC pair", `f(currency.NewPair(currency.BTC, currency.USDC))`, "x.go:4:3: use currency.NewBTCUSDC()"},
 		{"BTC-USDT pair on two lines", "f(currency.NewPair(currency.BTC,\ncurrency.USDT))", "x.go:4:3: use currency.NewBTCUSDT()"},
 		{"pair without its own constructor", `f(currency.NewPair(currency.BTC, currency.EUR))`, ""},
 		{"pair in a string", `f("currency.NewPair(currency.BTC, currency.USD)")`, ""},
