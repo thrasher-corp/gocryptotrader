@@ -3,9 +3,18 @@ package currency
 import (
 	"errors"
 	"fmt"
+	"math"
 	"sync"
 
 	"github.com/thrasher-corp/gocryptotrader/log"
+)
+
+var (
+	errInvalidConversionPair = errors.New("invalid conversion pair")
+	errInvalidConversionRate = errors.New("invalid conversion rate")
+	errMutexCopyFailure      = errors.New("mutex copy failure")
+	errRateUndefined         = errors.New("rate undefined")
+	errInverseRateUndefined  = errors.New("inverse rate undefined")
 )
 
 // ConversionRates defines protected conversion rate map for concurrent updating
@@ -108,6 +117,12 @@ func (c *ConversionRates) Update(m map[string]float64) error {
 
 	var mainBaseCurrency Code
 	for key, val := range m {
+		if len(key) < 6 {
+			return fmt.Errorf("%w: %q", errInvalidConversionPair, key)
+		}
+		if val <= 0 || math.IsNaN(val) || math.IsInf(val, 0) {
+			return fmt.Errorf("%w: %v for %q", errInvalidConversionRate, val, key)
+		}
 		code1 := storage.ValidateFiatCode(key[:3])
 
 		if mainBaseCurrency.Equal(EMPTYCODE) {
@@ -199,25 +214,23 @@ func (c *ConversionRates) Update(m map[string]float64) error {
 		}
 	}
 
-	c.m = nil
+	next := make(map[*Item]map[*Item]*float64, len(solidvalues))
 	for key, val := range solidvalues {
+		nextRow := make(map[*Item]*float64, len(val))
+		next[key] = nextRow
+		prevRow := c.m[key]
 		for key2, val2 := range val {
-			if c.m == nil {
-				c.m = make(map[*Item]map[*Item]*float64)
+			if prevRow != nil {
+				if p := prevRow[key2]; p != nil {
+					*p = val2
+					nextRow[key2] = p
+					continue
+				}
 			}
-
-			if c.m[key] == nil {
-				c.m[key] = make(map[*Item]*float64)
-			}
-
-			p := c.m[key][key2]
-			if p == nil {
-				c.m[key][key2] = new(val2)
-			} else {
-				*p = val2
-			}
+			nextRow[key2] = new(val2)
 		}
 	}
+	c.m = next
 	return nil
 }
 
@@ -228,10 +241,11 @@ func (c *ConversionRates) GetFullRates() Conversions {
 	for key, val := range c.m {
 		for key2, val2 := range val {
 			conversions = append(conversions, Conversion{
-				From: Code{Item: key},
-				To:   Code{Item: key2},
-				rate: val2,
-				mtx:  &c.mtx,
+				From:        Code{Item: key},
+				To:          Code{Item: key2},
+				rate:        val2,
+				inverseRate: c.m[key2][key],
+				mtx:         &c.mtx,
 			})
 		}
 	}
@@ -244,6 +258,9 @@ type Conversions []Conversion
 
 // NewConversionFromString splits a string from a foreign exchange provider
 func NewConversionFromString(p string) (Conversion, error) {
+	if len(p) < 6 {
+		return Conversion{}, fmt.Errorf("%w: %q", errInvalidConversionPair, p)
+	}
 	return NewConversionFromStrings(p[:3], p[3:])
 }
 
@@ -287,10 +304,14 @@ func (c Conversion) String() string {
 
 // GetRate returns system rate if available
 func (c Conversion) GetRate() (float64, error) {
+	if c.mtx == nil {
+		return 0, errMutexCopyFailure
+	}
+
 	c.mtx.Lock()
 	defer c.mtx.Unlock()
 	if c.rate == nil {
-		return 0, errors.New("rate undefined")
+		return 0, errRateUndefined
 	}
 	return *c.rate, nil
 }
@@ -298,13 +319,13 @@ func (c Conversion) GetRate() (float64, error) {
 // GetInversionRate returns the rate of the inversion of the conversion pair
 func (c Conversion) GetInversionRate() (float64, error) {
 	if c.mtx == nil {
-		return 0, errors.New("mutex copy failure")
+		return 0, errMutexCopyFailure
 	}
 
 	c.mtx.Lock()
 	defer c.mtx.Unlock()
-	if c.rate == nil {
-		return 0, errors.New("rate undefined")
+	if c.inverseRate == nil {
+		return 0, errInverseRateUndefined
 	}
 	return *c.inverseRate, nil
 }
