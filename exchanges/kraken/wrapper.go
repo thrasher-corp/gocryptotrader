@@ -30,6 +30,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/orderbook"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/protocol"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/ticker"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/trade"
 	"github.com/thrasher-corp/gocryptotrader/log"
@@ -235,6 +236,13 @@ func (e *Exchange) Setup(exch *config.Exchange) error {
 	if err := e.SetupDefaults(exch); err != nil {
 		return err
 	}
+	if !slices.ContainsFunc(e.Features.Subscriptions, subscribesFutures) {
+		// The sync manager does not switch to REST for an order book of an asset the websocket supports while it is
+		// connected, so futures' could be missing
+		if err := e.DisableAssetWebsocketSupport(asset.Futures); err != nil {
+			return err
+		}
+	}
 	e.futuresOrders.setUp = time.Now()
 	if err := e.Websocket.Setup(&websocket.ManagerSetup{
 		ExchangeConfig:               exch,
@@ -255,6 +263,20 @@ func (e *Exchange) Setup(exch *config.Exchange) error {
 		}
 	}
 	return nil
+}
+
+// subscribesFutures reports whether a subscription is for futures: one that names it, to a feed and depth GCT supports,
+// or one for all assets to an account feed that futures has
+func subscribesFutures(s *subscription.Subscription) bool {
+	feed := channelName(s, asset.Futures)
+	switch s.Asset {
+	case asset.Futures:
+		return validateFuturesSubscription(&subscription.Subscription{QualifiedChannel: feed, Levels: s.Levels}) == nil
+	case asset.All:
+		return slices.Contains(futuresAccountFeeds, feed)
+	default:
+		return false
+	}
 }
 
 // Bootstrap seeds the asset names that spot pairs and balances are translated with
@@ -2081,10 +2103,11 @@ func (e *Exchange) readCancelledSpotOrders(ctx context.Context, orderIDs ...stri
 // order type when one is given. It refuses a time in force and a margin type, as it would cancel the orders of every
 // other too, and an order ID and a client order ID, as it would not cancel that order alone. Kraken's cancellations take
 // no side or order type, so the open orders are listed and those matching are cancelled by ID, an order's type read as
-// GetActiveOrders reads it. A futures cancellation naming neither goes through Cancel all orders, as does one of every
-// spot order when Kraken refuses to list them, or to cancel the only one past its pair's trading limit. When one of
-// several fills before their batch is sent, Kraken can refuse the others past that limit, as their Status says, and a
-// later call can cancel them
+// GetActiveOrders reads it. A futures cancellation naming neither goes through Cancel all orders. One of every spot
+// order is tried over the private websocket connection first, and the orders are listed only if that is unavailable or
+// Kraken refuses. Cancel All Orders is then used if they cannot be listed, or if Kraken refuses to cancel the only one
+// past its pair's trading limit. When one of several fills before their batch is sent, Kraken can refuse the others
+// past that limit, as their Status says, and a later call can cancel them
 func (e *Exchange) CancelAllOrders(ctx context.Context, req *order.Cancel) (order.CancelAllResponse, error) {
 	ctx = e.pinCredentials(ctx)
 	resp := order.CancelAllResponse{Status: make(map[string]string)}
@@ -2110,10 +2133,24 @@ func (e *Exchange) CancelAllOrders(ctx context.Context, req *order.Cancel) (orde
 	}
 	switch req.AssetType {
 	case asset.Spot:
+		every := side == "" && orderType == order.UnknownType && req.Pair.IsEmpty()
+		if every && e.privateWebsocketAvailable(ctx) {
+			// A listing over REST can wait behind other requests, or go unanswered, with every order still open
+			cancelled, err := e.WebsocketCancelAllOpenOrders(ctx)
+			if err == nil {
+				for i := range cancelled.Count {
+					resp.Status["Unknown:"+strconv.FormatUint(i+1, 10)] = order.Cancelled.String()
+				}
+			}
+			// Kraken may have acted on a request it left unanswered, and a listing could then name only orders placed since
+			if !errors.Is(err, errAPIResponse) {
+				return resp, err
+			}
+		}
 		open, err := e.GetOpenOrders(ctx, nil)
 		// Cancel All Orders needs no listing, and Kraken lists no trading limit for it, while past one it refuses to cancel an
 		// order alone
-		if side == "" && orderType == order.UnknownType && req.Pair.IsEmpty() && (err != nil || len(open.Open) == 1) {
+		if every && (err != nil || len(open.Open) == 1) {
 			var listed []string
 			if err == nil {
 				listed = slices.Collect(maps.Keys(open.Open))

@@ -2,6 +2,7 @@ package kraken
 
 import (
 	"cmp"
+	"net/http"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -17,7 +18,7 @@ func seedTestAssetNames(ex *Exchange) {
 	)
 }
 
-func TestSeedAssets(t *testing.T) { //nolint:tparallel // the cases share ex's seeded asset names
+func TestSeedAssets(t *testing.T) {
 	t.Parallel()
 	ex := newTestExchange(t)
 	require.False(t, ex.assetNames.seeded(), "asset names must not be seeded before SeedAssets")
@@ -48,6 +49,19 @@ func TestSeedAssets(t *testing.T) { //nolint:tparallel // the cases share ex's s
 			assert.Equalf(t, exp, ex.assetNames.displayName(alt), "displayName should return the display name of %s", alt)
 		})
 	}
+	t.Run("display names refused", func(t *testing.T) {
+		t.Parallel()
+		ex := newHTTPTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+			reply := `{"error":[],"result":{"XXBT":{"aclass":"currency","altname":"XBT","decimals":10,"display_decimals":5,"status":"enabled"}}}`
+			if r.URL.Query().Has("assetVersion") {
+				reply = `{"error":["EService:Unavailable"]}`
+			}
+			_, err := w.Write([]byte(reply))
+			assert.NoError(t, err, "Write should not error")
+		})
+		assert.ErrorIs(t, ex.SeedAssets(t.Context()), errAPIResponse, "SeedAssets should return the error of the request for display names")
+		assert.False(t, ex.assetNames.seeded(), "SeedAssets should leave the asset names to be asked for again")
+	})
 }
 
 func TestAssetNamesSeed(t *testing.T) {
@@ -158,13 +172,27 @@ func TestAssetNamesSeeded(t *testing.T) {
 
 func TestAssetNamesAlternativeName(t *testing.T) {
 	t.Parallel()
-	t.Run("before seeding", func(t *testing.T) {
-		t.Parallel()
-		var a assetNames
-		alt, ok := a.alternativeName("BTC")
-		assert.False(t, ok, "alternativeName should not know a name before seeding")
-		assert.Empty(t, alt, "alternativeName should return no name before seeding")
-	})
+	for _, tc := range []struct {
+		name, asset, exp string
+		display          map[string]AssetInfoResponse
+	}{
+		{name: "BTC before seeding", asset: "BTC", exp: "XBT"},
+		{name: "DOGE before seeding", asset: "DOGE", exp: "XDG"},
+		{name: "ETH before seeding", asset: "ETH"},
+		{name: "BTC with no asset seeded", asset: "BTC", exp: "XBT", display: map[string]AssetInfoResponse{}},
+		{name: "BTC with ETH alone seeded", asset: "BTC", display: map[string]AssetInfoResponse{"ETH": {AlternativeName: "ETH"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var a assetNames
+			if tc.display != nil {
+				a.seed(nil, tc.display)
+			}
+			alt, ok := a.alternativeName(tc.asset)
+			assert.Equal(t, tc.exp != "", ok, "alternativeName should know the built-in names until Kraken's are read")
+			assert.Equal(t, tc.exp, alt, "alternativeName should return the built-in alternative name until Kraken's are read")
+		})
+	}
 	ex := new(Exchange)
 	seedTestAssetNames(ex)
 	for _, tc := range []struct {
@@ -211,11 +239,25 @@ func TestAssetNamesAlternativeName(t *testing.T) {
 
 func TestAssetNamesDisplayName(t *testing.T) {
 	t.Parallel()
-	t.Run("before seeding", func(t *testing.T) {
-		t.Parallel()
-		var a assetNames
-		assert.Equal(t, "XBT", a.displayName("XBT"), "displayName should return the alternative name before seeding")
-	})
+	for _, tc := range []struct {
+		name, asset, exp string
+		display          map[string]AssetInfoResponse
+	}{
+		{name: "XBT before seeding", asset: "XBT", exp: "BTC"},
+		{name: "XDG before seeding", asset: "XDG", exp: "DOGE"},
+		{name: "ETH before seeding", asset: "ETH", exp: "ETH"},
+		{name: "XBT with no asset seeded", asset: "XBT", exp: "BTC", display: map[string]AssetInfoResponse{}},
+		{name: "XBT with ETH alone seeded", asset: "XBT", exp: "XBT", display: map[string]AssetInfoResponse{"ETH": {AlternativeName: "ETH"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var a assetNames
+			if tc.display != nil {
+				a.seed(nil, tc.display)
+			}
+			assert.Equal(t, tc.exp, a.displayName(tc.asset), "displayName should use the built-in names until Kraken's are read")
+		})
+	}
 	ex := new(Exchange)
 	seedTestAssetNames(ex)
 	for altName, exp := range map[string]string{

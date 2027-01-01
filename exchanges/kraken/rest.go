@@ -84,7 +84,8 @@ type Exchange struct {
 	// futuresOrders holds what the futures feeds have reported of each order, as Kraken names only the order when it
 	// leaves the open orders, and reports its fills on a feed of their own
 	futuresOrders futuresOrderTracker
-	// spotFees holds, by order ID, the fees of the fills the executions channel has reported of each open spot order
+	// spotFees holds, by order ID, the fees of the fills the executions channel has reported of a spot order, until an
+	// update reports the order finished or a snapshot leaves the order out
 	spotFees   map[string]spotOrderFees
 	spotFeesMu sync.Mutex
 	// futuresMarginCurrencies holds, by credentials, the currency of each single-collateral margin account the latest

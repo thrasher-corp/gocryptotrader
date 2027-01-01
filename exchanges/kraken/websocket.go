@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/crc32"
+	"math"
 	"net/http"
 	"slices"
 	"strconv"
@@ -208,10 +209,8 @@ func (e *Exchange) configuredAccountContext(ctx context.Context) context.Context
 // wsConnect dials a connection and keeps it alive. The asset names are seeded first when they have not been, since
 // websocket v2 names XBT and XDG pairs by their display names
 func (e *Exchange) wsConnect(ctx context.Context, conn websocket.Connection) error {
-	if !e.assetNames.seeded() {
-		if err := e.SeedAssets(ctx); err != nil {
-			log.Warnf(log.WebsocketMgr, "%s websocket cannot translate pairs whose display names differ until assets are seeded: %s", e.Name, err)
-		}
+	if err := e.ensureAssetNames(ctx); err != nil {
+		log.Warnf(log.WebsocketMgr, "%s websocket uses its built-in asset names, as Kraken's cannot be read: %s", e.Name, err)
 	}
 	if err := conn.Dial(ctx, &gws.Dialer{}, http.Header{}, nil); err != nil {
 		return err
@@ -233,7 +232,9 @@ func (e *Exchange) GetSubscriptionTemplate(*subscription.Subscription) (*templat
 // generateSubscriptions expands the configured subscriptions. A subscription for all assets is spot's alone, as one saved
 // before futures websocket support was, when futures refuses it, whether it names the standard channel or Kraken's, or
 // when it names pairs for a feed taking products, as a symbol of one asset is no symbol of the other. An account feed
-// drops any pairs it names, so these leave it for both assets
+// drops any pairs it names, so these leave it for both assets. A subscription refused by itself is left out, or kept for
+// futures alone if it is for all assets, and if anything is left to subscribe to, its error does not stop the websocket
+// connecting
 func (e *Exchange) generateSubscriptions() (subscription.List, error) {
 	subs := e.Features.Subscriptions.Clone()
 	for _, s := range subs {
@@ -241,7 +242,31 @@ func (e *Exchange) generateSubscriptions() (subscription.List, error) {
 			s.Asset = asset.Spot
 		}
 	}
-	return subs.ExpandTemplates(e)
+	expanded, err := subs.ExpandTemplates(e)
+	if err == nil {
+		return expanded, nil
+	}
+	var refused error
+	subs = slices.DeleteFunc(subs, func(s *subscription.Subscription) bool {
+		_, err := subscription.List{s}.ExpandTemplates(e)
+		// One that conflicts with a live subscription stays, as a refresh without it would unsubscribe the live one
+		if err == nil || errors.Is(err, subscription.ErrExclusiveSubscription) {
+			return false
+		}
+		refused = common.AppendError(refused, err)
+		if s.Asset == asset.All {
+			// Futures takes it, so spot refused it, such as an order book without a depth
+			s.Asset = asset.Futures
+			return false
+		}
+		return true
+	})
+	if refused != nil {
+		if expanded, err = subs.ExpandTemplates(e); err == nil && len(expanded) != 0 {
+			return expanded, fmt.Errorf("%w: %w", websocket.ErrSubscriptionPartial, refused)
+		}
+	}
+	return nil, common.AppendError(err, refused)
 }
 
 // ValidateSubscriptions rejects order book depths, candle intervals and futures feeds Kraken does not stream, and a
@@ -297,15 +322,16 @@ func validateFuturesSubscription(s *subscription.Subscription) error {
 	return nil
 }
 
-// generatePublicSubscriptions returns the public connection's subscriptions
+// generatePublicSubscriptions returns the public connection's subscriptions, and the error for any left out, which the
+// other connections' generators leave to it
 func (e *Exchange) generatePublicSubscriptions(_ context.Context) (subscription.List, error) {
 	subs, err := e.generateSubscriptions()
-	if err != nil {
+	if subs == nil {
 		return nil, err
 	}
 	return slices.DeleteFunc(subs.Public(), func(s *subscription.Subscription) bool {
 		return s.Asset == asset.Futures || s.QualifiedChannel == wsChannelLevel3
-	}), nil
+	}), err
 }
 
 // generateLevel3Subscriptions returns the level 3 order book connection's subscriptions. The level3 channel takes a
@@ -315,7 +341,7 @@ func (e *Exchange) generateLevel3Subscriptions(ctx context.Context) (subscriptio
 		return subscription.List{}, nil
 	}
 	subs, err := e.generateSubscriptions()
-	if err != nil {
+	if subs == nil {
 		return nil, err
 	}
 	return slices.DeleteFunc(subs, func(s *subscription.Subscription) bool { return s.QualifiedChannel != wsChannelLevel3 }), nil
@@ -329,7 +355,7 @@ func (e *Exchange) generatePrivateSubscriptions(ctx context.Context) (subscripti
 		return subscription.List{}, nil
 	}
 	subs, err := e.generateSubscriptions()
-	if err != nil {
+	if subs == nil {
 		return nil, err
 	}
 	var executions *subscription.Subscription
@@ -1398,6 +1424,12 @@ func (e *Exchange) wsProcessExecutions(ctx context.Context, msg *wsChannelMessag
 	}
 	if msg.Type == wsTypeSnapshot {
 		e.keepSpotFees(executions)
+		// An order's fee is known once all its fills are counted, so a snapshot's are counted before any report is relayed
+		for i := range executions {
+			if d, err := e.executionOrderDetail(&executions[i]); err == nil {
+				e.addSpotFees(&executions[i], d, true)
+			}
+		}
 	}
 	var errs error
 	var fills []fill.Data
@@ -1407,10 +1439,7 @@ func (e *Exchange) wsProcessExecutions(ctx context.Context, msg *wsChannelMessag
 			errs = common.AppendError(errs, err)
 			continue
 		}
-		// A snapshot's fills can be ones already reported
-		if msg.Type != wsTypeSnapshot {
-			e.addSpotFees(&executions[i], d)
-		}
+		e.addSpotFees(&executions[i], d, msg.Type == wsTypeSnapshot)
 		errs = common.AppendError(errs, e.Websocket.DataHandler.Send(ctx, d))
 		// A finished order is read even when its update was not relayed, as the read relays it again
 		e.finishSpotOrder(ctx, &executions[i])
@@ -1433,19 +1462,27 @@ func (e *Exchange) wsProcessExecutions(ctx context.Context, msg *wsChannelMessag
 	return common.AppendError(errs, e.Websocket.Fills.Update(fills...))
 }
 
-// spotOrderFees holds the quantity of the fills reported of a spot order, and their fees in the quote currency
+// spotOrderFees holds the quantity of the fills reported of a spot order, their fees in the quote currency, their
+// execution IDs, as a snapshot can repeat a fill, and the most the order is reported to have executed from the last
+// snapshot on
 type spotOrderFees struct {
 	quantity, fees decimal.Decimal
+	executions     common.Seen[string]
+	executed       float64
 }
 
-// addSpotFees adds the fees of an execution report's fill to its order's, and sets the order's fee once the fills reported
-// are all it has executed. Kraken reports an order's own fee in its quote currency over REST alone, where reading a
-// finished order takes a permission the API key may lack
-func (e *Exchange) addSpotFees(x *WebsocketExecution, d *order.Detail) {
+// addSpotFees adds the fees of an execution report's fill to its order's, once for each fill, and sets the order's fee
+// once the fills reported are all it is reported to have executed. Kraken reports an order's own fee in its quote
+// currency over REST alone, where reading a finished order takes a permission the API key may lack
+func (e *Exchange) addSpotFees(x *WebsocketExecution, d *order.Detail, snapshot bool) {
 	e.spotFeesMu.Lock()
 	defer e.spotFeesMu.Unlock()
-	if len(d.Trades) != 0 {
-		t, total := &d.Trades[0], e.spotFees[x.OrderID]
+	total, ok := e.spotFees[x.OrderID]
+	if !ok {
+		total.executions = make(common.Seen[string])
+	}
+	if len(d.Trades) != 0 && !total.executions.CheckAndRecord(x.ExecutionID) {
+		t := &d.Trades[0]
 		quantity, fee := decimal.MustFromFloat(t.Amount), decimal.MustFromFloat(t.Fee)
 		switch {
 		case len(x.Fees) == 0, len(x.Fees) == 1 && t.FeeAsset == d.Pair.Quote.String():
@@ -1453,23 +1490,32 @@ func (e *Exchange) addSpotFees(x *WebsocketExecution, d *order.Detail) {
 			fee = fee.Mul(decimal.MustFromFloat(t.Price))
 		default:
 			// A fee in another asset, such as fee credits, leaves the order's to REST
-			quantity = decimal.Zero
+			quantity, fee = decimal.Zero, decimal.Zero
 		}
 		total.quantity, total.fees = total.quantity.Add(quantity), total.fees.Add(fee)
-		if e.spotFees == nil {
-			e.spotFees = make(map[string]spotOrderFees)
-		}
-		e.spotFees[x.OrderID] = total
-		if total.quantity.Equal(decimal.MustFromFloat(x.CumulativeQuantity)) {
-			d.Fee = total.fees.InexactFloat64()
-		}
 	}
-	if spotExecutionFinishedAfterFills(x) {
+	// A fill in a snapshot can leave out what its order has executed, which the snapshot's report of an open order gives
+	total.executed = max(total.executed, x.CumulativeQuantity)
+	if total.executed == 0 && len(total.executions) == 0 {
+		return
+	}
+	// A float64 can round the last digit of a quantity of over 15 digits
+	if math.Abs(total.quantity.InexactFloat64()-total.executed) <= total.executed*1e-15 {
+		d.Fee = total.fees.InexactFloat64()
+	}
+	// A fill in a snapshot can read as its order's last while the order is open
+	if !snapshot && spotExecutionFinishedAfterFills(x) {
 		delete(e.spotFees, x.OrderID)
+		return
 	}
+	if e.spotFees == nil {
+		e.spotFees = make(map[string]spotOrderFees)
+	}
+	e.spotFees[x.OrderID] = total
 }
 
-// keepSpotFees keeps only the fees of the orders a snapshot lists, as any other can have finished without a report
+// keepSpotFees keeps only the fees of the orders a snapshot lists, as any other can have finished without a report. What
+// each has executed is left to the snapshot's reports, as fills can have been missed before it
 func (e *Exchange) keepSpotFees(snapshot []WebsocketExecution) {
 	listed := make(map[string]bool, len(snapshot))
 	for i := range snapshot {
@@ -1477,10 +1523,13 @@ func (e *Exchange) keepSpotFees(snapshot []WebsocketExecution) {
 	}
 	e.spotFeesMu.Lock()
 	defer e.spotFeesMu.Unlock()
-	for id := range e.spotFees {
+	for id, total := range e.spotFees {
 		if !listed[id] {
 			delete(e.spotFees, id)
+			continue
 		}
+		total.executed = 0
+		e.spotFees[id] = total
 	}
 }
 

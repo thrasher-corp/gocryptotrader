@@ -43,6 +43,7 @@ import (
 	mockws "github.com/thrasher-corp/gocryptotrader/internal/testing/websocket"
 	"github.com/thrasher-corp/gocryptotrader/log"
 	"github.com/thrasher-corp/gocryptotrader/types"
+	"github.com/thrasher-corp/gocryptotrader/types/decimal"
 )
 
 var (
@@ -410,6 +411,36 @@ func TestConnectionSetups(t *testing.T) {
 			assert.Same(t, invalid, ex.wsInvalidKey.Load(), "Subscriber should remember a key Kraken called invalid until an account is chosen")
 		})
 	}
+
+	t.Run("a subscription Kraken does not stream among those of each connection", func(t *testing.T) {
+		t.Parallel()
+		ex := newHTTPTestExchange(t, serveWebsocketToken(t))
+		useTestCredentials(ex)
+		seedTestAssetNames(ex)
+		ex.API.AuthenticatedWebsocketSupport = true
+		ex.Features.Subscriptions = subscription.List{
+			{Enabled: true, Asset: asset.Spot, Channel: subscription.CandlesChannel, Interval: kline.TwoHour},
+			{Enabled: true, Asset: asset.Spot, Channel: subscription.TickerChannel},
+			{Enabled: true, Channel: subscription.MyOrdersChannel, Authenticated: true},
+			{Enabled: true, Asset: asset.Spot, Channel: subscription.AllOrdersChannel, Levels: 10},
+			{Enabled: true, Asset: asset.Futures, Channel: subscription.TickerChannel},
+		}
+		filters := make([]string, len(exp))
+		for i, e := range exp {
+			filters[i] = e.filter
+			handle := new(mockSubscriptionServer).handle
+			if e.filter == wsFuturesConnection {
+				handle = new(mockFuturesServer).handle
+			}
+			require.NoErrorf(t, ex.API.Endpoints.SetRunningURL(e.endpoint.String(), newMockWebsocketURL(t, handle)), "SetRunningURL must not error for the %s connection", e.filter)
+		}
+		useTestWebsocket(t, ex, "", filters...)
+		err := ex.Websocket.Connect(t.Context())
+		require.ErrorIs(t, err, kline.ErrUnsupportedInterval, "Connect must return why the candles are left out")
+		assert.Equal(t, 1, strings.Count(err.Error(), kline.ErrUnsupportedInterval.Error()), "Connect should report the candles once")
+		assert.True(t, ex.Websocket.IsConnected(), "Connect should connect without the candles")
+		assert.Equal(t, []string{wsChannelExecutions, wsChannelLevel3, wsChannelTicker, wsFuturesFeedTicker}, ex.Websocket.GetSubscriptions().QualifiedChannels(), "Connect should subscribe every connection to the others")
+	})
 }
 
 // optionalTestServer serves one of the websocket connections and counts the dials it is sent. It refuses them while
@@ -813,6 +844,96 @@ func TestGenerateSubscriptions(t *testing.T) {
 		_, err = ex.generateSubscriptions()
 		assert.ErrorIs(t, err, errInvalidDepth, "generateSubscriptions should validate the subscriptions it expands")
 	})
+	t.Run("an account subscription beside refused ones", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestExchange(t)
+		ex.Features.Subscriptions = subscription.List{
+			{Enabled: true, Asset: asset.Spot, Channel: subscription.OrderbookChannel, Levels: 7},
+			{Enabled: true, Asset: asset.Spot, Channel: subscription.CandlesChannel, Interval: kline.TwoHour},
+			{Enabled: true, Channel: subscription.MyOrdersChannel, Authenticated: true},
+		}
+		ex.Websocket.SetCanUseAuthenticatedEndpoints(false)
+		subs, err := ex.generateSubscriptions()
+		assert.Nil(t, subs, "generateSubscriptions should return no list when nothing is left of it")
+		assert.ErrorIs(t, err, errInvalidDepth, "generateSubscriptions should return why it refuses the order book")
+		assert.ErrorIs(t, err, kline.ErrUnsupportedInterval, "generateSubscriptions should return why it refuses the candles")
+		assert.NotErrorIs(t, err, websocket.ErrSubscriptionPartial, "generateSubscriptions should not let the websocket connect for nothing")
+		ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+		subs, err = ex.generateSubscriptions()
+		assert.ErrorIs(t, err, websocket.ErrSubscriptionPartial, "generateSubscriptions should leave out the subscriptions it refuses")
+		testsubs.EqualLists(t, subscription.List{{Enabled: true, Channel: subscription.MyOrdersChannel, QualifiedChannel: wsChannelExecutions, Authenticated: true}}, subs)
+	})
+	t.Run("an order book whose live one has another depth", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestExchange(t)
+		require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(nil, &subscription.Subscription{Asset: asset.Spot, QualifiedChannel: wsChannelBook, Levels: 10, Pairs: currency.Pairs{wsTestPair}}), "AddSuccessfulSubscriptions must not error")
+		ex.Features.Subscriptions = subscription.List{
+			{Enabled: true, Asset: asset.Spot, Channel: subscription.TickerChannel},
+			{Enabled: true, Asset: asset.Spot, Channel: subscription.OrderbookChannel, Levels: 25},
+		}
+		subs, err := ex.generateSubscriptions()
+		assert.ErrorIs(t, err, subscription.ErrExclusiveSubscription, "generateSubscriptions should refuse another depth of a live order book")
+		assert.NotErrorIs(t, err, websocket.ErrSubscriptionPartial, "generateSubscriptions should not have the live order book unsubscribed")
+		assert.Nil(t, subs, "generateSubscriptions should return no list without the order book")
+	})
+	for _, tc := range []struct {
+		name string
+		sub  *subscription.Subscription
+		kept *subscription.Subscription
+		errs []error
+	}{
+		{name: "an order book 7 deep", sub: &subscription.Subscription{Enabled: true, Asset: asset.Spot, Channel: subscription.OrderbookChannel, Levels: 7}, errs: []error{websocket.ErrSubscriptionPartial, errInvalidDepth}},
+		{name: "an order book without a depth", sub: &subscription.Subscription{Enabled: true, Asset: asset.Spot, Channel: subscription.OrderbookChannel}, errs: []error{websocket.ErrSubscriptionPartial, errInvalidDepth}},
+		{
+			name: "an order book without a depth for all assets",
+			sub:  &subscription.Subscription{Enabled: true, Asset: asset.All, Channel: subscription.OrderbookChannel},
+			kept: &subscription.Subscription{Enabled: true, Asset: asset.Futures, Channel: subscription.OrderbookChannel, QualifiedChannel: wsFuturesFeedBook, Pairs: currency.Pairs{futuresTestPair}},
+			errs: []error{websocket.ErrSubscriptionPartial, errInvalidDepth},
+		},
+		{
+			name: "an order book without a depth for all assets by Kraken's name",
+			sub:  &subscription.Subscription{Enabled: true, Asset: asset.All, Channel: wsChannelBook},
+			kept: &subscription.Subscription{Enabled: true, Asset: asset.Futures, Channel: wsChannelBook, QualifiedChannel: wsFuturesFeedBook, Pairs: currency.Pairs{futuresTestPair}},
+			errs: []error{websocket.ErrSubscriptionPartial, errInvalidDepth},
+		},
+		{name: "two hour candles", sub: &subscription.Subscription{Enabled: true, Asset: asset.Spot, Channel: subscription.CandlesChannel, Interval: kline.TwoHour}, errs: []error{websocket.ErrSubscriptionPartial, kline.ErrUnsupportedInterval}},
+		{name: "futures candles", sub: &subscription.Subscription{Enabled: true, Asset: asset.Futures, Channel: subscription.CandlesChannel, Interval: kline.OneMin}, errs: []error{websocket.ErrSubscriptionPartial, errFuturesUnsupportedFeed}},
+		{name: "a futures order book 10 deep", sub: &subscription.Subscription{Enabled: true, Asset: asset.Futures, Channel: subscription.OrderbookChannel, Levels: 10}, errs: []error{websocket.ErrSubscriptionPartial, errFuturesOrderbookLevels}},
+		{name: "a second order book of a pair", sub: &subscription.Subscription{Enabled: true, Asset: asset.Spot, Channel: subscription.OrderbookChannel, Levels: 25}, errs: []error{subscription.ErrExclusiveSubscription}},
+	} {
+		t.Run("beside others, "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newTestExchange(t)
+			configured := subscription.List{
+				{Enabled: true, Asset: asset.Spot, Channel: subscription.OrderbookChannel, Levels: 10},
+				tc.sub,
+				{Enabled: true, Asset: asset.Spot, Channel: wsChannelTrade},
+				{Enabled: true, Asset: asset.Futures, Channel: subscription.TickerChannel},
+				{Enabled: true, Asset: asset.Spot, Channel: subscription.CandlesChannel, Interval: kline.TenMin},
+			}
+			ex.Features.Subscriptions = configured.Clone()
+			got, err := ex.generateSubscriptions()
+			for _, exp := range append(tc.errs, kline.ErrUnsupportedInterval) {
+				assert.ErrorIs(t, err, exp, "generateSubscriptions should return why it leaves each subscription out")
+			}
+			var exp subscription.List
+			if slices.Contains(tc.errs, websocket.ErrSubscriptionPartial) {
+				exp = subscription.List{
+					{Enabled: true, Asset: asset.Spot, Channel: subscription.OrderbookChannel, QualifiedChannel: wsChannelBook, Levels: 10, Pairs: currency.Pairs{wsTestPair}},
+					{Enabled: true, Asset: asset.Spot, Channel: wsChannelTrade, QualifiedChannel: wsChannelTrade, Pairs: currency.Pairs{wsTestPair}},
+					{Enabled: true, Asset: asset.Futures, Channel: subscription.TickerChannel, QualifiedChannel: wsFuturesFeedTicker, Pairs: currency.Pairs{futuresTestPair}},
+				}
+				if tc.kept != nil {
+					exp = append(exp, tc.kept)
+				}
+			} else {
+				assert.NotErrorIs(t, err, websocket.ErrSubscriptionPartial, "generateSubscriptions should refuse a list it cannot leave a subscription out of")
+			}
+			testsubs.EqualLists(t, exp, got)
+			assert.Len(t, got, len(exp), "generateSubscriptions should return each subscription once")
+			assert.Equal(t, configured, ex.Features.Subscriptions, "generateSubscriptions should leave the configured subscriptions as they were")
+		})
+	}
 	t.Run("subscriptions for all assets", func(t *testing.T) {
 		t.Parallel()
 		for _, tc := range []struct {
@@ -859,6 +980,24 @@ func TestGenerateSubscriptions(t *testing.T) {
 				assert.Equalf(t, configured.Asset, tc.sub.Asset, "generateSubscriptions should leave the configured subscription for %s as it was", tc.name)
 			})
 		}
+
+		t.Run("several subscriptions", func(t *testing.T) {
+			t.Parallel()
+			ex := newTestExchange(t)
+			ex.Features.Subscriptions = subscription.List{
+				{Enabled: true, Asset: asset.All, Channel: subscription.CandlesChannel, Interval: kline.OneMin},
+				{Enabled: true, Asset: asset.All, Channel: subscription.TickerChannel},
+				{Enabled: true, Asset: asset.All, Channel: subscription.OrderbookChannel, Levels: 100},
+			}
+			subs, err := ex.generateSubscriptions()
+			require.NoError(t, err, "generateSubscriptions must not error for several subscriptions for all assets")
+			testsubs.EqualLists(t, subscription.List{
+				{Enabled: true, Asset: asset.Spot, Channel: subscription.CandlesChannel, QualifiedChannel: wsChannelOHLC, Interval: kline.OneMin, Pairs: currency.Pairs{wsTestPair}},
+				{Enabled: true, Asset: asset.Spot, Channel: subscription.TickerChannel, QualifiedChannel: wsChannelTicker, Pairs: currency.Pairs{wsTestPair}},
+				{Enabled: true, Asset: asset.Futures, Channel: subscription.TickerChannel, QualifiedChannel: wsFuturesFeedTicker, Pairs: currency.Pairs{futuresTestPair}},
+				{Enabled: true, Asset: asset.Spot, Channel: subscription.OrderbookChannel, QualifiedChannel: wsChannelBook, Levels: 100, Pairs: currency.Pairs{wsTestPair}},
+			}, subs)
+		})
 
 		ex := newTestExchange(t)
 		ex.Features.Subscriptions = subscription.List{{Enabled: true, Asset: asset.Futures, Channel: subscription.CandlesChannel, Interval: kline.OneMin}}
@@ -1983,6 +2122,14 @@ func TestWebsocketToken(t *testing.T) {
 		_, err := ex.websocketToken(t.Context(), false)
 		assert.ErrorIs(t, err, exchange.ErrCredentialsAreEmpty, "websocketToken should not give an account's token to a request without credentials")
 	})
+	t.Run("a request whose own credentials lack a secret", func(t *testing.T) {
+		t.Parallel()
+		ex := newHTTPTestExchange(t, serveWebsocketToken(t))
+		useTestWebsocketToken(ex)
+		token, err := ex.websocketToken(accounts.DeployCredentialsToContext(t.Context(), &accounts.Credentials{Key: "another-key"}), false)
+		assert.ErrorContains(t, err, "requires API secret", "websocketToken should refuse a request made with incomplete credentials")
+		assert.Empty(t, token, "websocketToken should not give the configured account's token to a request made with incomplete credentials")
+	})
 	for name, refresh := range map[string]bool{"request": false, "subscription": true} {
 		t.Run("credentials looked up once for a "+name, func(t *testing.T) {
 			t.Parallel()
@@ -2910,6 +3057,7 @@ func TestWebsocketHandleData(t *testing.T) {
 				TimeInForce:          order.GoodTillTime | order.PostOnly,
 				Amount:               1200,
 				ExecutedAmount:       20,
+				Fee:                  0.0067,
 				RemainingAmount:      1180,
 				AverageExecutedPrice: 0.2101,
 				Cost:                 4.202,
@@ -3094,6 +3242,21 @@ func TestWebsocketHandleData(t *testing.T) {
 		warning, ok := (<-ex.Websocket.DataHandler.C).Data.(websocket.UnhandledMessageWarning)
 		require.True(t, ok, "an unhandled channel's message must be relayed as a warning")
 		assert.Contains(t, warning.Message, "moon", "the warning should carry the message")
+	})
+	t.Run("relay full", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestExchange(t)
+		seedTestAssetNames(ex)
+		ex.Features.Enabled.TradeFeed = true
+		ex.Websocket.Trade.Setup(true, ex.Websocket.DataHandler)
+		fillRelay(t, ex)
+		public := fixtureLines(t, "testdata/wsPublic.jsonl")
+		for _, msg := range [][]byte{public[0], public[3], public[8], []byte(`{"channel":"moon"}`)} {
+			assert.ErrorContainsf(t, ex.wsHandleData(t.Context(), nil, msg), "channel buffer is full", "wsHandleData should return the error relaying %s", msg)
+		}
+		<-ex.Websocket.DataHandler.C // Makes room for the order book that goes ahead of the level 3 message
+		err := ex.wsHandleData(t.Context(), nil, fixtureLines(t, "testdata/wsLevel3.jsonl")[0])
+		assert.ErrorContains(t, err, "failed to relay <*kraken.WebsocketLevel3Book>", "wsHandleData should return the error relaying a level 3 message")
 	})
 	t.Run("trade feed and trade saving disabled", func(t *testing.T) {
 		t.Parallel()
@@ -3837,7 +4000,7 @@ func TestGenerateLevel3Subscriptions(t *testing.T) {
 
 func TestWebsocketConnect(t *testing.T) {
 	t.Parallel()
-	// Unseeded assets leave only the pairs whose display names differ untranslated, so connecting goes on without them
+	// The built-in asset names serve until Kraken's are read, so connecting goes on without them
 	ex := newHTTPTestExchange(t, func(w http.ResponseWriter, _ *http.Request) {
 		_, err := w.Write([]byte(`{"error":["EService:Unavailable"]}`))
 		assert.NoError(t, err, "Write should not error")
@@ -5385,6 +5548,60 @@ func TestWebsocketProcessExecutions(t *testing.T) {
 	assert.Equal(t, fillUpdate, d, "wsProcessExecutions should relay the same update after an execution it cannot convert")
 	assert.Equal(t, exp, got[1], "wsProcessExecutions should relay the fill after an execution it cannot convert")
 
+	tradeReport := func(executionID string, quantity, fee float64, state string) string {
+		return fmt.Sprintf(`{"order_id":%q,"exec_id":%q,"exec_type":"trade","symbol":"BTC/USD","side":"buy","last_qty":%v,"last_price":26599.9,"fees":[{"asset":"USD","qty":%v}],%s}`, finishedSpotOrderID, executionID, quantity, fee, state)
+	}
+	openOrder := func(quantity uint64) string {
+		return fmt.Sprintf(`{"order_id":%q,"exec_type":"new","symbol":"BTC/USD","side":"buy","order_qty":%d,"cum_qty":4,"order_status":"partially_filled"}`, finishedSpotOrderID, quantity)
+	}
+	lastFill := tradeReport("TFEYXB-5OO6U-H7NFC5", 6, 0.415, `"order_status":"filled","cum_qty":10`)
+	const unfilledOrder = `{"order_id":"OAIYAU-LGI3M-PFM5VW","exec_type":"new","symbol":"BTC/USD","side":"buy","order_qty":1,"order_status":"new"}`
+	for name, messages := range map[string][]struct {
+		msgType, reports string
+		fee              float64
+	}{
+		"the fee of an order that snapshots list while open and once filled": {
+			{wsTypeSnapshot, tradeReport("TGBB7L-HT5LX-J3BZ4A", 4, 0.2766, `"order_status":"filled"`) + "," + openOrder(10), 0.2766},
+			{"update", lastFill, 0.6916},
+			{wsTypeSnapshot, lastFill + "," + tradeReport("TGBB7L-HT5LX-J3BZ4A", 4, 0.2766, `"order_status":"filled","cum_qty":4`), 0.6916},
+		},
+		"the fee of an order whose fill a later snapshot leaves out, and which is then cancelled": {
+			{"update", tradeReport("TGBB7L-HT5LX-J3BZ4A", 4, 0.2766, `"order_status":"partially_filled","cum_qty":4`), 0.2766},
+			{wsTypeSnapshot, openOrder(10), 0.2766},
+			{"update", `{"order_id":"` + finishedSpotOrderID + `","exec_type":"canceled","cum_qty":4,"order_status":"canceled"}`, 0.2766},
+		},
+		"the fee of an order whose fills a snapshot lists latest first, ahead of the order": {
+			{wsTypeSnapshot, tradeReport("TFEYXB-5OO6U-H7NFC5", 3, 0.2075, `"order_status":"filled"`) + "," + tradeReport("TGBB7L-HT5LX-J3BZ4A", 1, 0.0691, `"order_status":"filled"`) + "," + openOrder(10), 0.2766},
+		},
+		// Other orders' fills, which put the missing trades past the latest 50 a snapshot lists, are left out
+		"the fee of an order whose first fill is never listed, with a live fill and one while disconnected after it": {
+			{wsTypeSnapshot, openOrder(12), 0},
+			{"update", tradeReport("TGBB7L-HT5LX-J3BZ4A", 4, 0.2766, `"order_status":"partially_filled","cum_qty":8`), 0},
+			{wsTypeSnapshot, unfilledOrder + "," + tradeReport("TFEYXB-5OO6U-H7NFC5", 4, 0.2766, `"order_status":"filled"`), 0},
+		},
+		"the fee of an order whose first fill is never listed, with one while disconnected after it": {
+			{wsTypeSnapshot, openOrder(8), 0},
+			{wsTypeSnapshot, tradeReport("TGBB7L-HT5LX-J3BZ4A", 4, 0.2766, `"order_status":"filled"`) + "," + unfilledOrder, 0},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			// Without credentials, no order that finishes is read over REST
+			ex := newKeylessTestExchange(t)
+			seedTestAssetNames(ex)
+			for _, msg := range messages {
+				require.NoError(t, ex.wsProcessExecutions(t.Context(), &wsChannelMessage{Type: msg.msgType, Data: json.RawMessage("[" + msg.reports + "]")}), "wsProcessExecutions must not error")
+				updates := relayed(ex)
+				require.Lenf(t, updates, strings.Count(msg.reports, `"order_id"`), "wsProcessExecutions must relay each report of the %s", msg.msgType)
+				for _, payload := range updates {
+					d, ok := payload.(*order.Detail)
+					require.Truef(t, ok, "wsProcessExecutions must relay order updates alone, not %T", payload)
+					assert.Equalf(t, msg.fee, d.Fee, "each report of the %s should be relayed with the fees of its order's fills", msg.msgType)
+				}
+			}
+		})
+	}
+
 	t.Run("the fee of an order the API key may not query", func(t *testing.T) {
 		t.Parallel()
 		server := &finishedSpotOrdersServer{replies: []string{`{"error":["EGeneral:Permission denied"]}`}}
@@ -5414,6 +5631,95 @@ func TestWebsocketProcessExecutions(t *testing.T) {
 		assert.Equal(t, 0.6916, stored.Fee, "the order should be stored with the fees of all its fills")
 		assert.Equal(t, currency.USD, stored.FeeAsset, "the order's fee should be stored in the quote currency")
 		assert.Eventually(t, func() bool { return len(server.readOrders()) == 1 }, testWaitTimeout, time.Millisecond, "the order should be read for its fee")
+	})
+
+	t.Run("several orders, a snapshot between their fills", func(t *testing.T) {
+		t.Parallel()
+		const denied, otherOrderID = `{"error":["EGeneral:Permission denied"]}`, "OAIYAU-LGI3M-PFM5VW"
+		const missedOrderID, lastOrderID = "OQCLML-BW3P3-BUCMWZ", "OZJW0T-MIQ3C-5NATAU"
+		server := &finishedSpotOrdersServer{replies: []string{denied, denied, denied, denied}}
+		ex := newHTTPTestExchange(t, server.handle(t))
+		seedTestAssetNames(ex)
+		ex.spotOrders.interval = time.Millisecond
+		useConnectedRefreshers(ex)
+		ex.Features.Enabled.FillsFeed = true
+		ex.Websocket.Fills.Setup(true, ex.Websocket.DataHandler)
+		fills := []fill.Data{
+			{ID: "first", CurrencyPair: wsTestPair, OrderID: finishedSpotOrderID, ClientOrderID: "buy", TradeID: "1", Side: order.Buy, Price: 100, Amount: 4},
+			{ID: "second", CurrencyPair: ordersETHUSDPair, OrderID: otherOrderID, ClientOrderID: "sell", TradeID: "2", Side: order.Sell, Price: 200, Amount: 1},
+			{ID: "missed", CurrencyPair: wsTestPair, OrderID: missedOrderID, ClientOrderID: "missed", TradeID: "3", Side: order.Buy, Price: 102, Amount: 5},
+			{ID: "third", CurrencyPair: wsTestPair, OrderID: finishedSpotOrderID, ClientOrderID: "buy", TradeID: "4", Side: order.Buy, Price: 101, Amount: 6},
+			{ID: "fourth", CurrencyPair: ordersXBTGBPPair, OrderID: lastOrderID, ClientOrderID: "last", TradeID: "5", Side: order.Buy, Price: 103, Amount: 7},
+			{ID: "fifth", CurrencyPair: ordersXBTGBPPair, OrderID: lastOrderID, ClientOrderID: "last", TradeID: "6", Side: order.Buy, Price: 104, Amount: 1},
+			{ID: "sixth", CurrencyPair: ordersETHUSDPair, OrderID: otherOrderID, ClientOrderID: "sell", TradeID: "7", Side: order.Sell, Price: 201, Amount: 2},
+		}
+		var expFills []fill.Data
+		expTrades := make(map[string][]order.TradeHistory)
+		report := func(i int, status string, cumulative float64) string {
+			f := fills[i]
+			f.Exchange, f.AssetType, f.Timestamp = ex.Name, asset.Spot, fillTime.Add(time.Duration(i)*time.Second)
+			expFills = append(expFills, f)
+			expTrades[f.OrderID] = append(expTrades[f.OrderID], order.TradeHistory{TID: f.ID, Price: f.Price, Amount: f.Amount, Fee: f.Amount / 100, FeeAsset: f.CurrencyPair.Quote.String(), Exchange: ex.Name, Side: f.Side, Timestamp: f.Timestamp})
+			return fmt.Sprintf(`{"exec_type":"trade","symbol":%q,"exec_id":%q,"order_id":%q,"cl_ord_id":%q,"trade_id":%s,"side":%q,"last_price":%v,"last_qty":%v,"fees":[{"asset":%q,"qty":%v}],"timestamp":%q,"order_status":%q,"cum_qty":%v}`,
+				ex.displaySymbol(f.CurrencyPair), f.ID, f.OrderID, f.ClientOrderID, f.TradeID, f.Side.Lower(), f.Price, f.Amount, f.CurrencyPair.Quote.String(), f.Amount/100, f.Timestamp.Format(time.RFC3339Nano), status, cumulative)
+		}
+		openOrder := func(i int, quantity, cumulative float64) string {
+			return fmt.Sprintf(`{"exec_type":"new","symbol":%q,"order_id":%q,"order_qty":%v,"cum_qty":%v,"order_status":"partially_filled"}`, ex.displaySymbol(fills[i].CurrencyPair), fills[i].OrderID, quantity, cumulative)
+		}
+		for _, msg := range []struct {
+			msgType string
+			reports []string
+		}{
+			{"update", []string{report(0, "partially_filled", 4), report(1, "partially_filled", 1)}},
+			// One of a snapshot's fills, made while the connection was down. The first two orders' are older than any it lists
+			{wsTypeSnapshot, []string{openOrder(0, 10, 4), openOrder(1, 3, 1), report(2, "filled", 5)}},
+			{"update", []string{report(3, "filled", 10)}},
+			{"update", []string{report(4, "partially_filled", 7), report(5, "filled", 8), report(6, "filled", 3)}},
+		} {
+			require.NoError(t, ex.wsProcessExecutions(t.Context(), &wsChannelMessage{Type: msg.msgType, Data: json.RawMessage("[" + strings.Join(msg.reports, ",") + "]")}), "wsProcessExecutions must not error")
+		}
+		type update struct {
+			orderID               string
+			status                order.Status
+			amount, executed, fee float64
+			feeAsset              currency.Code
+		}
+		var updates []update
+		stored := make(map[string]*order.Detail)
+		var gotFills []fill.Data
+		for _, payload := range relayed(ex) {
+			switch p := payload.(type) {
+			case *order.Detail:
+				updates = append(updates, update{p.OrderID, p.Status, p.Amount, p.ExecutedAmount, p.Fee, p.FeeAsset})
+				if o, ok := stored[p.OrderID]; ok {
+					require.NoError(t, o.UpdateOrderFromDetail(p), "UpdateOrderFromDetail must not error")
+				} else {
+					stored[p.OrderID] = p
+				}
+			case []fill.Data:
+				gotFills = append(gotFills, p...)
+			}
+		}
+		assert.Equal(t, expFills, gotFills, "wsProcessExecutions should relay each fill as its own order's")
+		require.Equal(t, []update{
+			{finishedSpotOrderID, order.PartiallyFilled, 0, 4, 0.04, currency.USD},
+			{otherOrderID, order.PartiallyFilled, 0, 1, 0.01, currency.USD},
+			{finishedSpotOrderID, order.PartiallyFilled, 10, 4, 0.04, currency.USD},
+			{otherOrderID, order.PartiallyFilled, 3, 1, 0.01, currency.USD},
+			{missedOrderID, order.Filled, 0, 5, 0.05, currency.USD},
+			{finishedSpotOrderID, order.Filled, 0, 10, 0.1, currency.USD},
+			{lastOrderID, order.PartiallyFilled, 0, 7, 0.07, currency.GBP},
+			{lastOrderID, order.Filled, 0, 8, 0.08, currency.GBP},
+			{otherOrderID, order.Filled, 0, 3, 0.03, currency.USD},
+		}, updates, "wsProcessExecutions must relay each report as its own order's, with the fees of that order's fills")
+		for orderID, trades := range expTrades {
+			assert.Equalf(t, trades, stored[orderID].Trades, "order %s should be stored with each of its fills", orderID)
+		}
+		for orderID, fee := range map[string]float64{finishedSpotOrderID: 0.1, otherOrderID: 0.03, missedOrderID: 0.05, lastOrderID: 0.08} {
+			assert.Equalf(t, fee, stored[orderID].Fee, "order %s should be stored with the fees of its own fills", orderID)
+		}
+		require.Eventually(t, func() bool { return !readingSpotOrders(ex) }, testWaitTimeout, time.Millisecond, "the reads of the filled orders must end")
+		assert.ElementsMatch(t, []string{finishedSpotOrderID, otherOrderID, missedOrderID, lastOrderID}, slices.Concat(server.readOrders()...), "wsProcessExecutions should have each filled order read once")
 	})
 
 	t.Run("relay full", func(t *testing.T) {
@@ -5459,9 +5765,18 @@ func TestAddSpotFees(t *testing.T) {
 	}
 	fillReport := func(quantity, cumulative float64, status string, fees ...WebsocketExecutionFee) WebsocketExecution {
 		return WebsocketExecution{
-			OrderID: finishedSpotOrderID, ExecutionType: "trade", OrderStatus: status, Symbol: "BTC/USD", LastPrice: 81330, LastQuantity: quantity,
-			CumulativeQuantity: cumulative, Fees: fees,
+			OrderID: finishedSpotOrderID, ExecutionID: strconv.FormatFloat(cumulative, 'f', -1, 64), ExecutionType: "trade", OrderStatus: status,
+			Symbol: "BTC/USD", LastPrice: 81330, LastQuantity: quantity, CumulativeQuantity: cumulative, Fees: fees,
 		}
+	}
+	orderReport := func(executionType, status string, cumulative float64) WebsocketExecution {
+		return WebsocketExecution{OrderID: finishedSpotOrderID, ExecutionType: executionType, OrderStatus: status, CumulativeQuantity: cumulative, CumulativeQuantityReported: true}
+	}
+	// snapshotFill is a fill as a snapshot can list it, without what its order has executed
+	snapshotFill := func(quantity, cumulative float64, fee WebsocketExecutionFee) WebsocketExecution {
+		x := fillReport(quantity, cumulative, "filled", fee)
+		x.CumulativeQuantity = 0
+		return x
 	}
 	for _, tc := range []struct {
 		name    string
@@ -5469,12 +5784,27 @@ func TestAddSpotFees(t *testing.T) {
 		// fees are the order's after each report, and held the orders whose fees are kept after the last
 		fees []float64
 		held int
+		// snapshot indexes the reports that come in a snapshot
+		snapshot []int
 	}{
 		{name: "fills in the quote currency", reports: []WebsocketExecution{fillReport(0.1, 0.1, "partially_filled", usd(0.1)), fillReport(0.2, 0.3, "filled", usd(0.2))}, fees: []float64{0.1, 0.3}},
 		{name: "a fill charged in the base currency", reports: []WebsocketExecution{fillReport(0.015, 0.015, "filled", WebsocketExecutionFee{Asset: "BTC", Quantity: 0.000039})}, fees: []float64{3.17187}},
+		{name: "a fill of another pair charged in its base currency", reports: []WebsocketExecution{{OrderID: finishedSpotOrderID, ExecutionType: "trade", OrderStatus: "filled", Symbol: "ETH/EUR", LastPrice: 2500, LastQuantity: 0.5, CumulativeQuantity: 0.5, Fees: []WebsocketExecutionFee{{Asset: "ETH", Quantity: 0.002}}}}, fees: []float64{5}},
 		{name: "a fill charged in the quote currency, then one in the base currency", reports: []WebsocketExecution{fillReport(0.1, 0.1, "partially_filled", usd(0.1)), fillReport(0.015, 0.115, "filled", WebsocketExecutionFee{Asset: "BTC", Quantity: 0.000039})}, fees: []float64{0.1, 3.27187}},
 		{name: "fills without a fee", reports: []WebsocketExecution{fillReport(0.1, 0.1, "partially_filled"), fillReport(0.2, 0.3, "filled", usd(0.2))}, fees: []float64{0, 0.2}},
 		{name: "an earlier fill not reported", reports: []WebsocketExecution{fillReport(0.2, 0.3, "partially_filled", usd(0.2)), fillReport(0.1, 0.4, "partially_filled", usd(0.1))}, fees: []float64{0, 0}, held: 1},
+		{name: "quantities a float64 rounds down", reports: []WebsocketExecution{fillReport(81547925.94002608, 81547925.94002608, "partially_filled", usd(5.00378074)), fillReport(845923.28855515, 82393849.22858123, "filled", usd(0.05190585))}, fees: []float64{5.00378074, 5.05568659}},
+		{name: "quantities a float64 rounds up", reports: []WebsocketExecution{fillReport(81547925.94002601, 81547925.94002601, "partially_filled", usd(5.00378074)), fillReport(845923.28855515, 82393849.22858116, "filled", usd(0.05190585))}, fees: []float64{5.00378074, 5.05568659}},
+		{name: "a tiny earlier fill not reported", reports: []WebsocketExecution{fillReport(2000000, 2000000.00000001, "partially_filled", usd(0.1))}, fees: []float64{0}, held: 1},
+		{name: "fills of more than has executed", reports: []WebsocketExecution{fillReport(0.2, 0.2, "partially_filled", usd(0.2)), fillReport(0.1, 0.25, "partially_filled", usd(0.1))}, fees: []float64{0.2, 0}, held: 1},
+		{name: "a fill reported twice, then another as large", reports: []WebsocketExecution{fillReport(0.1, 0.1, "partially_filled", usd(0.1)), fillReport(0.1, 0.1, "partially_filled", usd(0.1)), fillReport(0.1, 0.2, "partially_filled", usd(0.1))}, fees: []float64{0.1, 0.1, 0.2}, held: 1},
+		{name: "a snapshot's fills, then their order", reports: []WebsocketExecution{snapshotFill(0.2, 0.3, usd(0.2)), snapshotFill(0.1, 0.1, usd(0.1)), orderReport("new", "partially_filled", 0.3)}, fees: []float64{0, 0, 0.3}, held: 1, snapshot: []int{0, 1, 2}},
+		{name: "a snapshot's order, then its fills", reports: []WebsocketExecution{orderReport("new", "partially_filled", 0.3), snapshotFill(0.2, 0.3, usd(0.2)), snapshotFill(0.1, 0.1, usd(0.1))}, fees: []float64{0, 0, 0.3}, held: 1, snapshot: []int{0, 1, 2}},
+		{name: "a snapshot's fills, latest first, with what had executed by each", reports: []WebsocketExecution{fillReport(0.2, 0.3, "filled", usd(0.2)), fillReport(0.1, 0.1, "filled", usd(0.1))}, fees: []float64{0, 0.3}, held: 1, snapshot: []int{0, 1}},
+		{name: "a snapshot with a fill reported before it", reports: []WebsocketExecution{fillReport(0.1, 0.1, "partially_filled", usd(0.1)), snapshotFill(0.2, 0.3, usd(0.2)), snapshotFill(0.1, 0.1, usd(0.1)), fillReport(0.4, 0.7, "partially_filled", usd(0.4))}, fees: []float64{0.1, 0, 0, 0.7}, held: 1, snapshot: []int{1, 2}},
+		{name: "a snapshot that leaves out an earlier fill", reports: []WebsocketExecution{snapshotFill(0.2, 0.3, usd(0.2)), orderReport("new", "partially_filled", 0.3), fillReport(0.4, 0.7, "filled", usd(0.4))}, fees: []float64{0, 0, 0}, snapshot: []int{0, 1}},
+		{name: "a snapshot's fill charged in fee credits", reports: []WebsocketExecution{snapshotFill(0.1, 0.1, WebsocketExecutionFee{Asset: "KFEE", Quantity: 10}), orderReport("new", "partially_filled", 0.1)}, fees: []float64{0, 0}, held: 1, snapshot: []int{0, 1}},
+		{name: "an order without a fill", reports: []WebsocketExecution{orderReport("new", "new", 0)}, fees: []float64{0}},
 		{name: "a fill charged in fee credits", reports: []WebsocketExecution{fillReport(0.1, 0.1, "partially_filled", WebsocketExecutionFee{Asset: "KFEE", Quantity: 10}), fillReport(0.2, 0.3, "partially_filled", usd(0.2))}, fees: []float64{0, 0}, held: 1},
 		{name: "a fill charged in two currencies", reports: []WebsocketExecution{fillReport(0.1, 0.1, "partially_filled", WebsocketExecutionFee{Asset: "KFEE", Quantity: 10}, usd(0.05))}, fees: []float64{0}, held: 1},
 		{
@@ -5493,7 +5823,19 @@ func TestAddSpotFees(t *testing.T) {
 				fillReport(0.1, 0.1, "partially_filled", usd(0.1)),
 				{OrderID: finishedSpotOrderID, ExecutionType: "canceled", OrderStatus: "canceled", CumulativeQuantity: 0.1, CumulativeQuantityReported: true},
 			},
-			fees: []float64{0.1, 0},
+			fees: []float64{0.1, 0.1},
+		},
+		{name: "an expiry after a fill", reports: []WebsocketExecution{fillReport(0.1, 0.1, "partially_filled", usd(0.1)), orderReport("expired", "expired", 0.1)}, fees: []float64{0.1, 0.1}},
+		{name: "a cancellation after a snapshot's fill", reports: []WebsocketExecution{snapshotFill(0.1, 0.1, usd(0.1)), orderReport("canceled", "canceled", 0.1)}, fees: []float64{0, 0.1}, snapshot: []int{0}},
+		{
+			name:    "a cancellation leaving out what has executed, after a fill",
+			reports: []WebsocketExecution{fillReport(0.1, 0.1, "partially_filled", usd(0.1)), {OrderID: finishedSpotOrderID, ExecutionType: "canceled", OrderStatus: "canceled"}},
+			fees:    []float64{0.1, 0.1},
+		},
+		{
+			name:    "a cancellation leaving out what has executed, after a fill charged in fee credits",
+			reports: []WebsocketExecution{fillReport(0.1, 0.1, "partially_filled", WebsocketExecutionFee{Asset: "KFEE", Quantity: 10}), {OrderID: finishedSpotOrderID, ExecutionType: "canceled", OrderStatus: "canceled"}},
+			fees:    []float64{0, 0},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -5503,7 +5845,7 @@ func TestAddSpotFees(t *testing.T) {
 			for i := range tc.reports {
 				d, err := ex.executionOrderDetail(&tc.reports[i])
 				require.NoError(t, err, "executionOrderDetail must not error")
-				ex.addSpotFees(&tc.reports[i], d)
+				ex.addSpotFees(&tc.reports[i], d, slices.Contains(tc.snapshot, i))
 				assert.Equalf(t, tc.fees[i], d.Fee, "addSpotFees should set the order's fee only when the fills reported are all it has executed, after report %d", i)
 			}
 			assert.Len(t, ex.spotFees, tc.held, "addSpotFees should forget an order that has finished")
@@ -5519,6 +5861,15 @@ func TestKeepSpotFees(t *testing.T) {
 	assert.Equal(t, map[string]spotOrderFees{finishedSpotOrderID: {}}, ex.spotFees, "keepSpotFees should keep the fees of the orders listed alone")
 	ex.keepSpotFees(nil)
 	assert.Empty(t, ex.spotFees, "keepSpotFees should keep no order's fees when none is listed")
+
+	t.Run("several orders held", func(t *testing.T) {
+		t.Parallel()
+		ex := new(Exchange)
+		fees := func(fee float64) spotOrderFees { return spotOrderFees{fees: decimal.MustFromFloat(fee)} }
+		ex.spotFees = map[string]spotOrderFees{"first": fees(1), "finished": fees(2), "last": fees(3), "cancelled": fees(4)}
+		ex.keepSpotFees([]WebsocketExecution{{OrderID: "first"}, {OrderID: "new"}, {OrderID: "last"}})
+		assert.Equal(t, map[string]spotOrderFees{"first": fees(1), "last": fees(3)}, ex.spotFees, "keepSpotFees should keep each listed order's own fees and forget every other's")
+	})
 }
 
 func TestExecutionOrderDetail(t *testing.T) {

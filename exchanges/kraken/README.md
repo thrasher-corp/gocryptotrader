@@ -199,11 +199,22 @@ order book, it can be subscribed to at one depth of either the `orderbook` or th
 + Websocket v2 streams one candle interval for each pair on a connection, so a pair's candles can be subscribed to at
 one interval: Kraken rejects a subscription to a second.
 
++ A subscription that fails GCT's own checks, such as candles at an interval Kraken lacks, is reported and left out, and
+the websocket connects for the others. One with `"asset": "all"` that only spot fails, such as an order book without a
+depth, is kept for futures if those stream. An order book that is left out can be missing altogether, as GCT does not
+switch to REST for one while the websocket is connected. A spot pair's order book at two depths, or from both the
+`orderbook` and the `allOrders` channel, still stops it from connecting.
+
 + Default subscriptions are configured in the exchange's `features.subscriptions` config. Upgrading a config that
 holds the previous default subscriptions adds the futures subscriptions to them; other subscriptions are kept as they
 are. A subscription with `"asset": "all"` to a channel futures does not stream, which candles, the `allOrders` channel
 and an order book at a depth are, is subscribed to for spot alone. So is one to a ticker, trades or order book that names
 `pairs`, as a symbol of one asset is no symbol of the other, so a futures product is named with `"asset": "futures"`.
+
++ Futures tickers and order books come over REST unless, when the exchange is set up, an enabled subscription is for
+futures: one with `"asset": "futures"` to a feed and depth GCT supports, or one with `"asset": "all"` to an account
+channel that futures has. A ticker or trades subscription with `"asset": "all"` does not count, and on its own is
+subscribed to for spot alone. If none counts, one with `"asset": "futures"` is left out without being reported.
 
 + Kraken margins a spot order by its leverage and a futures order by the leverage preference set for its product, takes
 no slippage tolerance, and the wrapper attaches no take profit, stop loss or stop entry to an order, so `SubmitOrder`
@@ -226,9 +237,12 @@ too, and an `OrderID` and a `ClientOrderID`, as it would not cancel that order a
 
 + Orders can be managed over the private connection, which streams one account: the one configured when its first account
 feed was subscribed to. The wrapper's spot order functions use it for requests signed with that account's API key, while
-it is connected and holds a subscription, and REST otherwise, such as when Kraken refuses the websocket token. When
-`CancelAllOrders` has Kraken cancel every spot order at once, it asks over REST first. To place an order over the
-connection directly:
+it is connected and holds a subscription, and REST otherwise, such as when Kraken refuses the websocket token.
+`SubmitOrder` always places a leveraged order, and a market buy sized in the quote currency, over REST. To cancel every
+spot order, `CancelAllOrders` tries `cancel_all` over that connection first. If Kraken accepts it, `Status` numbers the
+orders, as Kraken gives only their count. If Kraken refuses it, GCT tries to list them over REST and cancel them by ID
+or all at once. If `cancel_all` fails in another way, such as with no reply, its error is returned. To place an order
+over the connection directly:
 
 ```go
 // Places an order over the private websocket connection

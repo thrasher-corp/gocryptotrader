@@ -857,24 +857,31 @@ func TestCancelOrderBatch(t *testing.T) {
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "CancelOrderBatch must reject a zero user reference")
 	_, err = e.CancelOrderBatch(t.Context(), &CancelOrderBatchRequest{ClientOrderIDs: []string{""}})
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "CancelOrderBatch must reject an empty client order ID")
-	t.Run("client order IDs alone", func(t *testing.T) {
-		t.Parallel()
-		ex := newTradingRequestServer(t, "/0/private/CancelOrderBatch", `{"cl_ord_ids":["arb-20240509-00010"]}`, `{"error":[],"result":{"count":1}}`)
-		_, err := ex.CancelOrderBatch(t.Context(), &CancelOrderBatchRequest{ClientOrderIDs: []string{"arb-20240509-00010"}})
-		assert.NoError(t, err, "CancelOrderBatch should not error")
-	})
+	for name, tc := range map[string]struct {
+		req  *CancelOrderBatchRequest
+		body string
+	}{
+		"two user references alone":  {&CancelOrderBatchRequest{UserReferences: []int32{1680953421, -1680953422}}, `{"orders":[1680953421,-1680953422]}`},
+		"one client order ID alone":  {&CancelOrderBatchRequest{ClientOrderIDs: []string{"arb-20240509-00010"}}, `{"cl_ord_ids":["arb-20240509-00010"]}`},
+		"two client order IDs alone": {&CancelOrderBatchRequest{ClientOrderIDs: []string{"arb-20240509-00010", "arb-20240509-00011"}}, `{"cl_ord_ids":["arb-20240509-00010","arb-20240509-00011"]}`},
+		"two of each identifier": {
+			&CancelOrderBatchRequest{TransactionIDs: []string{"OP5V2Y-RYKVL-ET3V3B", "OP5V2Y-7YKVL-ET3V3B"}, UserReferences: []int32{1680953421, 1680953422}, ClientOrderIDs: []string{"arb-20240509-00010", "arb-20240509-00011"}},
+			`{"orders":["OP5V2Y-RYKVL-ET3V3B","OP5V2Y-7YKVL-ET3V3B",1680953421,1680953422],"cl_ord_ids":["arb-20240509-00010","arb-20240509-00011"]}`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ex := newTradingRequestServer(t, "/0/private/CancelOrderBatch", tc.body, `{"error":[],"result":{"count":1}}`)
+			result, err := ex.CancelOrderBatch(t.Context(), tc.req)
+			require.NoError(t, err, "CancelOrderBatch must not error")
+			assert.Equal(t, &CancelOrderBatchResponse{Count: 1}, result, "CancelOrderBatch should return how many orders Kraken cancelled")
+		})
+	}
 
 	ex := e
 	if mockTests {
 		// The batch is checked here, where the body's JSON types are compared as well as its values
-		ex = newHTTPTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
-			assert.Equal(t, "/0/private/CancelOrderBatch", r.URL.Path, "CancelOrderBatch should call its endpoint")
-			assert.JSONEq(t, `{
-				"orders": ["OP5V2Y-RYKVL-ET3V3B", "OP5V2Y-7YKVL-ET3V3B", 1680953421],
-				"cl_ord_ids": ["6d1b345e-2821-40e2-ad83-4ecb18a06876"]
-			}`, tradingRequestBody(t, r), "CancelOrderBatch should send each identifier bare, as Kraken's example does")
-			_, _ = w.Write([]byte(`{"error":[],"result":{"count":4}}`))
-		})
+		ex = newTradingRequestServer(t, "/0/private/CancelOrderBatch", `{"orders":["OP5V2Y-RYKVL-ET3V3B","OP5V2Y-7YKVL-ET3V3B",1680953421],"cl_ord_ids":["6d1b345e-2821-40e2-ad83-4ecb18a06876"]}`, `{"error":[],"result":{"count":4}}`)
 	} else {
 		sharedtestvalues.SkipTestIfCredentialsUnset(t, e, canManipulateRealOrders)
 	}

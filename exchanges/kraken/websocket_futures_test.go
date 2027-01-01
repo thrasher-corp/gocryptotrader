@@ -1269,6 +1269,15 @@ func TestWebsocketFuturesHandleData(t *testing.T) {
 		}
 	})
 
+	t.Run("relay full", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestExchange(t)
+		fillRelay(t, ex)
+		messages := fixtureLines(t, "testdata/wsFutures.jsonl")[17:] // The open positions and the notifications
+		for _, msg := range append(messages, []byte(`{"feed":"account_log","logs":[]}`)) {
+			assert.ErrorContainsf(t, ex.wsFuturesHandleData(t.Context(), nil, msg), "channel buffer is full", "wsFuturesHandleData should return the error relaying %s", msg)
+		}
+	})
 	t.Run("trades with the trade feed disabled", func(t *testing.T) {
 		t.Parallel()
 		ex := newTestExchange(t)
@@ -1460,7 +1469,7 @@ func TestWebsocketFuturesConnect(t *testing.T) {
 	useTestWebsocket(t, ex, newMockWebsocketURL(t, func(testing.TB, []byte, *gws.Conn) error { return nil }), wsFuturesConnection)
 	conn, err := ex.Websocket.CreateTestConnection(wsFuturesConnection)
 	require.NoError(t, err, "CreateTestConnection must not error")
-	// Fee currencies are translated once the assets are seeded, so connecting goes on without them
+	// The built-in asset names serve until Kraken's are read, so connecting goes on without them
 	require.NoError(t, ex.wsFuturesConnect(t.Context(), conn), "wsFuturesConnect must not error when the assets cannot be seeded")
 	t.Cleanup(func() { assert.NoError(t, conn.Shutdown(), "Shutdown should not error") })
 	assert.NotZero(t, restRequests.Load(), "wsFuturesConnect should try to seed the assets")
@@ -2562,6 +2571,41 @@ func TestWebsocketFuturesProcessBalances(t *testing.T) {
 		require.NoError(t, ex.wsFuturesHandleData(t.Context(), nil, []byte(`{"feed":"balances_snapshot","account":"DemoUser","holding":{},"timestamp":1640995200003,"seq":4}`)), "wsFuturesHandleData must not error for a balances snapshot")
 		relayed(ex)
 		assert.Empty(t, stored("cash"), "a snapshot carrying an empty cash wallet should empty it")
+	})
+
+	t.Run("snapshot of four wallets, two of them all in use, then an update emptying them", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestExchange(t)
+		useTestCredentials(ex)
+		setFuturesMarginCurrencies(ex, map[string]currency.Code{"fi_xbtusd": currency.NewCode("xbt"), "fi_ethusd": currency.ETH})
+		msg := `{"feed":"balances_snapshot","account":"DemoUser","holding":{"usd":24},"flex_futures":{"currencies":{"USDT":{"quantity":5,"available":0}}},"futures":{` +
+			`"F-XBT:USD":{"name":"F-XBT:USD","pair":"XBT/USD","unit":"XBT","balance":0.5,"available":0.25},` +
+			`"F-ETH:USD":{"name":"F-ETH:USD","pair":"ETH/USD","unit":"ETH","balance":3,"available":0}},"timestamp":1640995200000,"seq":1}`
+		require.NoError(t, ex.wsFuturesHandleData(t.Context(), nil, []byte(msg)), "wsFuturesHandleData must not error")
+		exp := map[string]accounts.CurrencyBalances{
+			"cash":      {currency.USD: {Currency: currency.USD, Total: 24, Free: 24}},
+			"flex":      {currency.USDT: {Currency: currency.USDT, Total: 5, Hold: 5}},
+			"fi_xbtusd": {currency.XBT: {Currency: currency.XBT, Total: 0.5, Hold: 0.25, Free: 0.25}},
+			"fi_ethusd": {currency.ETH: {Currency: currency.ETH, Total: 3, Hold: 3}},
+		}
+		got := relayed(ex)
+		require.NotEmpty(t, got, "wsFuturesHandleData must relay the wallets")
+		assert.Equal(t, exp, futuresWalletBalances(futuresTestSubAccounts(t, got[0])), "a snapshot should relay every wallet")
+		assert.Equal(t, exp, storedFuturesWallets(t, ex), "a snapshot should store every wallet")
+
+		emptied := `{"feed":"balances","account":"DemoUser","holding":{"usd":0},"flex_futures":{"currencies":{"USDT":{"quantity":0,"available":0}}},"futures":{` +
+			`"F-XBT:USD":{"name":"F-XBT:USD","pair":"XBT/USD","unit":"XBT","balance":0,"available":0},` +
+			`"F-ETH:USD":{"name":"F-ETH:USD","pair":"ETH/USD","unit":"ETH","balance":0,"available":0}},"timestamp":1640995200001,"seq":2}`
+		require.NoError(t, ex.wsFuturesHandleData(t.Context(), nil, []byte(emptied)), "wsFuturesHandleData must not error for the update")
+		for _, balances := range exp {
+			for code := range balances {
+				balances[code] = accounts.Balance{Currency: code}
+			}
+		}
+		got = relayed(ex)
+		require.NotEmpty(t, got, "wsFuturesHandleData must relay the update")
+		assert.Equal(t, exp, futuresWalletBalances(futuresTestSubAccounts(t, got[0])), "an update should relay the balances it empties")
+		assert.Equal(t, exp, storedFuturesWallets(t, ex), "an update should store the balances it empties")
 	})
 
 	t.Run("snapshot with a cash value and a portfolio margin breakdown", func(t *testing.T) {

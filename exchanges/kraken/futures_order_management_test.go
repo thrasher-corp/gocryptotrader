@@ -1032,13 +1032,26 @@ func TestGetFuturesOrdersStatus(t *testing.T) {
 		_, err := new(Exchange).GetFuturesOrdersStatus(t.Context(), &FuturesOrdersStatusRequest{OrderIDs: []string{""}})
 		assert.ErrorIs(t, err, order.ErrOrderIDNotSet, "GetFuturesOrdersStatus should reject an empty order ID")
 	})
-	t.Run("client order IDs alone", func(t *testing.T) {
-		t.Parallel()
-		testFuturesRequestQuery(t, "cliOrdIds=gct-trailing-3", func(ex *Exchange) error {
-			_, err := ex.GetFuturesOrdersStatus(t.Context(), &FuturesOrdersStatusRequest{ClientOrderIDs: []string{"gct-trailing-3"}})
-			return err
+	for name, tc := range map[string]struct {
+		req   *FuturesOrdersStatusRequest
+		query string
+	}{
+		"two order IDs alone":        {&FuturesOrdersStatusRequest{OrderIDs: []string{futuresTradingBatchLimitID, futuresTradingBatchStopID}}, "orderIds=" + futuresTradingBatchLimitID + "&orderIds=" + futuresTradingBatchStopID},
+		"one client order ID alone":  {&FuturesOrdersStatusRequest{ClientOrderIDs: []string{"gct-trailing-3"}}, "cliOrdIds=gct-trailing-3"},
+		"two client order IDs alone": {&FuturesOrdersStatusRequest{ClientOrderIDs: []string{"gct-trailing-3", "gct-batch-1"}}, "cliOrdIds=gct-trailing-3&cliOrdIds=gct-batch-1"},
+		"two of each": {
+			&FuturesOrdersStatusRequest{OrderIDs: []string{futuresTradingBatchLimitID, futuresTradingBatchStopID}, ClientOrderIDs: []string{"gct-trailing-3", "gct-batch-1"}},
+			"cliOrdIds=gct-trailing-3&cliOrdIds=gct-batch-1&orderIds=" + futuresTradingBatchLimitID + "&orderIds=" + futuresTradingBatchStopID,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			testFuturesRequestQuery(t, tc.query, func(ex *Exchange) error {
+				_, err := ex.GetFuturesOrdersStatus(t.Context(), tc.req)
+				return err
+			})
 		})
-	})
+	}
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetFuturesOrdersStatus(t.Context(), &FuturesOrdersStatusRequest{

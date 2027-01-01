@@ -435,6 +435,31 @@ func TestStore_modifyExisting(t *testing.T) {
 				assert.Equal(t, neighbour, other, "modifyExisting should leave the order ahead of the one edited as stored")
 			})
 		}
+		t.Run("trailing stop limits with the same client order ID, ahead of a limit order", func(t *testing.T) {
+			t.Parallel()
+			m := newOrderStoreTestManager(t)
+			// An exchange can take a client order ID again once its order has finished
+			orders := []*order.Detail{
+				{OrderID: "1", ClientOrderID: "used again", Type: order.TrailingStopLimit, Price: 79900, TriggerPrice: 80000},
+				{OrderID: "2", ClientOrderID: "used again", Type: order.TrailingStopLimit, Price: 79800, TriggerPrice: 80000},
+				{OrderID: "3", Type: order.Limit, Price: 40200},
+			}
+			exp := make([]*order.Detail, len(orders))
+			for i, o := range orders {
+				o.Exchange, o.AssetType, o.Pair, o.Side, o.Amount = testExchange, asset.Spot, currency.NewBTCUSD(), order.Sell, 3
+				require.NoError(t, m.orderStore.add(o), "orderStore.add must not error")
+				exp[i] = o.CopyToPointer()
+			}
+			for _, o := range exp[:2] {
+				require.NoErrorf(t, m.orderStore.modifyExisting(o.OrderID, &order.ModifyResponse{Exchange: testExchange, OrderID: o.OrderID, ClientOrderID: o.ClientOrderID, Price: 150, Amount: 2}), "modifyExisting must not error for order %s", o.OrderID)
+				stored := m.orderStore.Orders[strings.ToLower(testExchange)]
+				for i := range stored {
+					stored[i].LastUpdated = time.Time{}
+				}
+				o.Amount = 2
+				assert.Equalf(t, exp, stored, "modifyExisting should give order %s alone the reply's amount, and keep its price, as a trailing stop limit's reply gives an offset", o.OrderID)
+			}
+		})
 	})
 
 	m := OrdersSetup(t)
@@ -1310,6 +1335,25 @@ func TestStoreMergeStreamed(t *testing.T) {
 			tracked := want.Copy()
 			tracked.Exchange = name
 			assert.Equal(t, []order.Detail{tracked}, positions[0].Orders, "the position should hold the merged order")
+		})
+	}
+	for at, place := range []string{"first", "second", "last"} {
+		t.Run("report stored "+place+" of three orders", func(t *testing.T) {
+			t.Parallel()
+			exp := slices.Insert([]*order.Detail{
+				{Exchange: testExchange, OrderID: "o-2", ClientOrderID: "used again", Pair: btcusdPair, AssetType: asset.Spot, Side: order.Sell, Status: order.Cancelled, Amount: 9, Fee: 1.5, ReduceOnly: true},
+				{Exchange: testExchange, OrderID: "o-3", ClientOrderID: "used again", Pair: btcusdPair, AssetType: asset.Spot, Side: order.Sell, Status: order.Filled, Amount: 9, Fee: 2.5, ReduceOnly: true},
+			}, at, &order.Detail{Exchange: testExchange, OrderID: "o-1", ClientOrderID: "used again", InternalOrderID: storedID, Pair: btcusdPair, AssetType: asset.Spot, Side: order.Buy, Status: order.Open, Fee: 0.75, LastUpdated: updated})
+			name := strings.ToLower(testExchange)
+			s := &store{Orders: map[string][]*order.Detail{name: make([]*order.Detail, len(exp))}}
+			for i, o := range exp {
+				s.Orders[name][i] = o.CopyToPointer()
+			}
+			got, err := s.mergeStreamed(&order.Detail{Exchange: testExchange, OrderID: "o-1", ClientOrderID: "used again", InternalOrderID: submittedID, Pair: btcusdPair, AssetType: asset.Spot, Side: order.Buy, Type: order.Limit, Status: order.New, Amount: 3, Date: placed, LastUpdated: placed})
+			require.NoError(t, err, "mergeStreamed must not error")
+			exp[at].Type, exp[at].Amount, exp[at].Date = order.Limit, 3, placed
+			assert.Equal(t, exp[at], got, "mergeStreamed should return the merged order")
+			assert.Equal(t, exp, s.Orders[name], "mergeStreamed should store the merged order in the report's place and keep the others")
 		})
 	}
 }
@@ -2190,6 +2234,26 @@ func TestGetOrdersSnapshot(t *testing.T) {
 	snap = o.GetOrdersSnapshot(order.Closed)
 	if len(snap) != 0 {
 		t.Error("expected 0")
+	}
+
+	held := []order.Detail{
+		{Exchange: testExchange, OrderID: "o-1", Status: order.Filled},
+		{Exchange: testExchange, OrderID: "o-2", Status: order.Open},
+		{Exchange: testExchange, OrderID: "o-3", Status: order.Open},
+		{Exchange: testExchange, OrderID: "o-4", Status: order.UnknownStatus},
+		{Exchange: "another", OrderID: "o-2", Status: order.Open},
+	}
+	for status, exp := range map[order.Status][]order.Detail{order.Filled: held[:1], order.Open: {held[1], held[2], held[4]}, order.AnyStatus: held, order.UnknownStatus: held} {
+		t.Run("status "+status.String()+" of two exchanges' orders", func(t *testing.T) {
+			t.Parallel()
+			m := newOrderStoreTestManager(t)
+			m.orderStore.Orders = make(map[string][]*order.Detail)
+			for i := range held {
+				name := strings.ToLower(held[i].Exchange)
+				m.orderStore.Orders[name] = append(m.orderStore.Orders[name], held[i].CopyToPointer())
+			}
+			assert.ElementsMatch(t, exp, m.GetOrdersSnapshot(status), "GetOrdersSnapshot should return each order once")
+		})
 	}
 
 	t.Run("holds the store's lock", func(t *testing.T) {

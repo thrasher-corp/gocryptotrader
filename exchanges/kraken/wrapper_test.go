@@ -27,10 +27,12 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/common/key"
+	"github.com/thrasher-corp/gocryptotrader/config"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	"github.com/thrasher-corp/gocryptotrader/exchange/order/limits"
+	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/deposit"
@@ -290,6 +292,23 @@ func listedAndExpiredInstruments(t *testing.T) []byte {
 	require.NoError(t, json.Unmarshal(recordedResponse(t, "/derivatives/api/v3/instruments", ""), &listed), "Unmarshal must not error for the listed instruments")
 	require.NoError(t, json.Unmarshal(recordedResponse(t, "/derivatives/api/v3/instruments", "contractType=futures_inverse&expired=true"), &expired), "Unmarshal must not error for the expired instruments")
 	listed.Instruments = append(listed.Instruments, expired.Instruments...)
+	b, err := json.Marshal(&listed)
+	require.NoError(t, err, "Marshal must not error")
+	return b
+}
+
+// severalFuturesTickers returns the recorded futures tickers with those of PF_EURUSD and PI_XBTUSD, perpetuals that are
+// available but not enabled
+func severalFuturesTickers(t *testing.T) []byte {
+	t.Helper()
+	var listed, others struct {
+		Result     string            `json:"result"`
+		Tickers    []json.RawMessage `json:"tickers"`
+		ServerTime string            `json:"serverTime"`
+	}
+	require.NoError(t, json.Unmarshal(recordedResponse(t, "/derivatives/api/v3/tickers", ""), &listed), "Unmarshal must not error for the listed tickers")
+	require.NoError(t, json.Unmarshal(recordedResponse(t, "/derivatives/api/v3/tickers", "contractType=flexible_futures&contractType=futures_inverse&symbol=PF_EURUSD&symbol=PI_XBTUSD"), &others), "Unmarshal must not error for the other tickers")
+	listed.Tickers = append(listed.Tickers, others.Tickers...)
 	b, err := json.Marshal(&listed)
 	require.NoError(t, err, "Marshal must not error")
 	return b
@@ -822,6 +841,32 @@ func TestUpdateTickers(t *testing.T) {
 		}
 		stored := spotTickers(crossedEx.Name)
 		assert.Equal(t, []*ticker.Price{stored[wsTestPair], stored[wsTestDOGEPair]}, result, "UpdateTickers should store every ticker it does not reject")
+	})
+
+	t.Run("several futures", func(t *testing.T) {
+		t.Parallel()
+		if ex.HTTPRecording {
+			t.Skip("the prices follow the recorded tickers")
+		}
+		severalEx := newRouteTestExchange(t, map[string][]byte{"/derivatives/api/v3/tickers": severalFuturesTickers(t)})
+		require.NoError(t, severalEx.UpdateTickers(t.Context(), asset.Futures), "UpdateTickers must not error")
+		assert.Equal(t, []*ticker.Price{
+			{
+				Last: 1.12332, LastSize: 350, VolumeWeightedAveragePrice: 1.12332, High: 1.12345, Low: 1.12298,
+				Bid: 1.1218, BidSize: 336, Ask: 1.12603, AskSize: 24644, BaseVolume: 356, QuoteVolume: 399.90192,
+				Open: 1.12301, PercentChange24Hour: 0.03, OpenInterest: 4330, MarkPrice: 1.12250993857, IndexPrice: 1.121,
+				Pair: pfEURUSDPair, ExchangeName: severalEx.Name, AssetType: asset.Futures,
+				LastUpdated: time.Date(2026, 10, 8, 16, 17, 57, 933075667, time.UTC),
+			},
+			futuresTicker(severalEx.Name),
+			{
+				Last: 81641.5, LastSize: 1, VolumeWeightedAveragePrice: 82633.52771491, High: 83324, Low: 80576,
+				Bid: 81746, BidSize: 81, Ask: 81904.5, AskSize: 95, QuoteVolume: 596102,
+				Open: 83224, PercentChange24Hour: -1.9, OpenInterest: 2162910, MarkPrice: 81807.156629089, IndexPrice: 81738.9,
+				Pair: piXBTUSDPair, ExchangeName: severalEx.Name, AssetType: asset.Futures,
+				LastUpdated: time.Date(2026, 10, 9, 0, 3, 26, 32848197, time.UTC),
+			},
+		}, storedTickers(t, severalEx.Name, asset.Futures), "UpdateTickers should store each available contract's own ticker")
 	})
 
 	t.Run("unreadable symbols", func(t *testing.T) {
@@ -1763,18 +1808,7 @@ func TestGetLatestFundingRates(t *testing.T) {
 		if e.HTTPRecording {
 			t.Skip("the rates follow the recorded tickers")
 		}
-		// The recorded tickers with those of PF_EURUSD and PI_XBTUSD, perpetuals that are available but not enabled
-		var listed, others struct {
-			Result     string            `json:"result"`
-			Tickers    []json.RawMessage `json:"tickers"`
-			ServerTime string            `json:"serverTime"`
-		}
-		require.NoError(t, json.Unmarshal(recordedResponse(t, "/derivatives/api/v3/tickers", ""), &listed), "Unmarshal must not error for the listed tickers")
-		require.NoError(t, json.Unmarshal(recordedResponse(t, "/derivatives/api/v3/tickers", "contractType=flexible_futures&contractType=futures_inverse&symbol=PF_EURUSD&symbol=PI_XBTUSD"), &others), "Unmarshal must not error for the other tickers")
-		listed.Tickers = append(listed.Tickers, others.Tickers...)
-		tickers, err := json.Marshal(&listed)
-		require.NoError(t, err, "Marshal must not error")
-		ex := newRouteTestExchange(t, map[string][]byte{"/derivatives/api/v3/tickers": tickers})
+		ex := newRouteTestExchange(t, map[string][]byte{"/derivatives/api/v3/tickers": severalFuturesTickers(t)})
 		result, err := ex.GetLatestFundingRates(t.Context(), &fundingrate.LatestRateRequest{Asset: asset.Futures})
 		require.NoError(t, err, "GetLatestFundingRates must not error")
 		assert.Equal(t, []fundingrate.LatestRateResponse{rate(ex.Name, futuresTestPair, 1.8166270833333e-05, 0)}, result, "GetLatestFundingRates should return the rates of the enabled perpetuals")
@@ -1782,6 +1816,22 @@ func TestGetLatestFundingRates(t *testing.T) {
 		result, err = ex.GetLatestFundingRates(t.Context(), &fundingrate.LatestRateRequest{Asset: asset.Futures, Pair: piXBTUSDPair})
 		require.NoError(t, err, "GetLatestFundingRates must not error for PI_XBTUSD")
 		assert.Equal(t, []fundingrate.LatestRateResponse{rate(ex.Name, piXBTUSDPair, 0.000107753595833333, 0)}, result, "GetLatestFundingRates should return the rate of the pair requested")
+	})
+
+	t.Run("three enabled perpetuals", func(t *testing.T) {
+		t.Parallel()
+		if e.HTTPRecording {
+			t.Skip("the rates follow the recorded tickers")
+		}
+		ex := newRouteTestExchange(t, map[string][]byte{"/derivatives/api/v3/tickers": severalFuturesTickers(t)})
+		require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Futures, currency.Pairs{futuresTestPair, pfEURUSDPair, piXBTUSDPair}, true), "StorePairs must not error")
+		result, err := ex.GetLatestFundingRates(t.Context(), &fundingrate.LatestRateRequest{Asset: asset.Futures, IncludePredictedRate: true})
+		require.NoError(t, err, "GetLatestFundingRates must not error")
+		assert.Equal(t, []fundingrate.LatestRateResponse{
+			rate(ex.Name, futuresTestPair, 1.8166270833333e-05, 1.5901875e-05),
+			rate(ex.Name, pfEURUSDPair, 0.000167120229166667, 0.000167070091666667),
+			rate(ex.Name, piXBTUSDPair, 0.000107753595833333, 0.00010987885),
+		}, result, "GetLatestFundingRates should return the latest and predicted rates of each enabled perpetual")
 	})
 
 	// The fixed maturity FF_XBTUSD_261225 is left out
@@ -1869,6 +1919,25 @@ func TestGetOpenInterest(t *testing.T) {
 			assert.Equal(t, tc.exp, result, "GetOpenInterest should return the open interest of the enabled pairs requested")
 		})
 	}
+	t.Run("several enabled pairs", func(t *testing.T) {
+		t.Parallel()
+		if e.HTTPRecording {
+			t.Skip("the open interest follows the recorded tickers")
+		}
+		ex := newRouteTestExchange(t, map[string][]byte{"/derivatives/api/v3/tickers": severalFuturesTickers(t)})
+		require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Futures, currency.Pairs{futuresTestPair, pfEURUSDPair, piXBTUSDPair}, true), "StorePairs must not error")
+		exp := []futures.OpenInterest{
+			{Key: key.NewExchangeAssetPair(ex.Name, asset.Futures, futuresTestPair), OpenInterest: 2357.1126},
+			{Key: key.NewExchangeAssetPair(ex.Name, asset.Futures, pfEURUSDPair), OpenInterest: 4330},
+			{Key: key.NewExchangeAssetPair(ex.Name, asset.Futures, piXBTUSDPair), OpenInterest: 2162910},
+		}
+		result, err := ex.GetOpenInterest(t.Context())
+		require.NoError(t, err, "GetOpenInterest must not error")
+		assert.Equal(t, exp, result, "GetOpenInterest should return the open interest of each enabled pair")
+		result, err = ex.GetOpenInterest(t.Context(), key.NewPairAsset(asset.Futures, pfEURUSDPair), key.NewPairAsset(asset.Futures, piXBTUSDPair))
+		require.NoError(t, err, "GetOpenInterest must not error for two pairs")
+		assert.Equal(t, exp[1:], result, "GetOpenInterest should return the open interest of each pair requested")
+	})
 }
 
 func TestGetCurrencyTradeURL(t *testing.T) { //nolint:tparallel // the cases share e's pair store in order
@@ -1949,6 +2018,10 @@ func TestPrivateWebsocketAvailable(t *testing.T) {
 			if err == nil && strings.Contains(resp.Status["OUF4EM-FRGI2-MQMWZD"], "Permission denied") {
 				return request.ErrAuthRequestFailed
 			}
+			return err
+		},
+		"CancelAllOrders": func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.CancelAllOrders(ctx, &order.Cancel{Exchange: ex.Name, AssetType: asset.Spot})
 			return err
 		},
 	} {
@@ -2575,6 +2648,21 @@ func TestUpdateAccountBalances(t *testing.T) {
 		wallets := futuresWalletBalances(result)
 		assert.Equal(t, 0.2000000002, wallets["fi_xbtusd"][currency.XBT].Hold, "UpdateAccountBalances should hold exactly what is unavailable of a margin account's balance")
 		assert.Equal(t, 0.1000000001, wallets["fi_xbtusd"][currency.XBT].Free, "UpdateAccountBalances should free the margin account's available funds")
+	})
+
+	t.Run("futures wallets all in use", func(t *testing.T) {
+		t.Parallel()
+		ex := newAccountTestExchange(t, "/derivatives/api/v3/accounts", `{"accounts":{"fi_xbtusd":{"type":"marginAccount","currency":"xbt",`+
+			`"balances":{"xbt":"0.5"},"auxiliary":{"usd":0,"pv":0.5,"pnl":0,"af":0,"funding":0}},"flex":{"type":"multiCollateralMarginAccount",`+
+			`"currencies":{"USD":{"quantity":5000,"value":5000,"collateral":5000,"available":0}}}},"result":"success","serverTime":"2026-10-09T08:42:00.000Z"}`)
+		reportSeparateFlexWallet(ex)
+		result, err := ex.UpdateAccountBalances(t.Context(), asset.Futures)
+		require.NoError(t, err, "UpdateAccountBalances must not error")
+		assert.Equal(t, map[string]accounts.CurrencyBalances{
+			"cash":      {},
+			"fi_xbtusd": {currency.XBT: {Currency: currency.XBT, Total: 0.5, Hold: 0.5}},
+			"flex":      {currency.USD: {Currency: currency.USD, Total: 5000, Hold: 5000}},
+		}, futuresWalletBalances(result), "UpdateAccountBalances should hold a balance with nothing available")
 	})
 
 	t.Run("futures margin limits", func(t *testing.T) {
@@ -8359,6 +8447,8 @@ func TestCancelAllOrders(t *testing.T) { //nolint:tparallel // serial, so cancel
 			{name: "one order listed, past its pair's trading limit, and Cancel All Orders refused", listing: open, alone: limited, reply: denied, exp: map[string]string{"OZJW0T-MIQ3C-5NATAU": errAPIResponse.Error() + ": EOrder:Rate limit exceeded"}, err: errPermissionDenied},
 			{name: "no order listed", listing: `{"error":[],"result":{"open":{}}}`, exp: map[string]string{}},
 			{name: "a pair's orders not listed", cancel: order.Cancel{Pair: spotTestPair}, listing: denied, exp: map[string]string{}, err: errPermissionDenied},
+			{name: "a base's orders not listed", cancel: order.Cancel{Pair: partialTestPairs[0]}, listing: denied, exp: map[string]string{}, err: errPermissionDenied},
+			{name: "a quote's orders not listed", cancel: order.Cancel{Pair: partialTestPairs[1]}, listing: denied, exp: map[string]string{}, err: errPermissionDenied},
 			{name: "a side's orders not listed", cancel: order.Cancel{Side: order.Buy}, listing: denied, exp: map[string]string{}, err: errPermissionDenied},
 			{name: "an order type's orders not listed", cancel: order.Cancel{Type: order.Limit}, listing: denied, exp: map[string]string{}, err: errPermissionDenied},
 		} {
@@ -8387,6 +8477,73 @@ func TestCancelAllOrders(t *testing.T) { //nolint:tparallel // serial, so cancel
 		}
 	})
 
+	t.Run("every spot order over the private websocket", func(t *testing.T) {
+		t.Parallel()
+		every := ordersWsRoundTrip{request: `{"method":"cancel_all","params":{"token":"` + wsTradingTestToken + `"}}`}
+		accepted, none, refused := every, every, every
+		accepted.replies, none.replies = []string{ordersWsReply("cancel_all", `{"count":2}`)}, []string{ordersWsReply("cancel_all", `{"count":0}`)}
+		refused.replies = []string{ordersWsRejection("cancel_all", "EGeneral:Internal error")}
+		alone := ordersWsRoundTrip{
+			request: `{"method":"cancel_order","params":{"order_id":["OZJW0T-MIQ3C-5NATAU"],"token":"` + wsTradingTestToken + `"}}`,
+			replies: []string{ordersWsReply("cancel_order", `{"order_id":"OZJW0T-MIQ3C-5NATAU"}`)},
+		}
+		for _, tc := range []struct {
+			name     string
+			cancel   order.Cancel
+			trips    []ordersWsRoundTrip
+			listings int32
+			exp      map[string]string
+			err      error
+		}{
+			{name: "accepted", trips: []ordersWsRoundTrip{accepted}, exp: map[string]string{"Unknown:1": order.Cancelled.String(), "Unknown:2": order.Cancelled.String()}},
+			{name: "accepted for any side and type", cancel: order.Cancel{Side: order.AnySide, Type: order.AnyType}, trips: []ordersWsRoundTrip{accepted}, exp: map[string]string{"Unknown:1": order.Cancelled.String(), "Unknown:2": order.Cancelled.String()}},
+			{name: "accepted with none open", trips: []ordersWsRoundTrip{none}, exp: map[string]string{}},
+			{name: "refused, and the order listed cancelled", trips: []ordersWsRoundTrip{refused, alone}, listings: 1, exp: map[string]string{"OZJW0T-MIQ3C-5NATAU": order.Cancelled.String()}},
+			{name: "a base alone", cancel: order.Cancel{Pair: partialTestPairs[0]}, listings: 1, exp: map[string]string{}, err: currency.ErrCurrencyNotSupported},
+			{name: "a quote alone", cancel: order.Cancel{Pair: partialTestPairs[1]}, listings: 1, exp: map[string]string{}, err: currency.ErrCurrencyNotSupported},
+			{name: "a side without open orders", cancel: order.Cancel{Side: order.Sell}, listings: 1, exp: map[string]string{}},
+			{name: "an order type without open orders", cancel: order.Cancel{Type: order.StopLimit}, listings: 1, exp: map[string]string{}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				var listings atomic.Int32
+				ex := newHTTPTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+					listings.Add(1)
+					assert.Equal(t, "/0/private/OpenOrders", r.URL.Path, "CancelAllOrders should ask over REST only for the open orders")
+					_, _ = w.Write([]byte(`{"error":[],"result":{"open":{"OZJW0T-MIQ3C-5NATAU":{"descr":{"pair":"XBTUSD","ordertype":"limit","type":"buy"},"status":"open"}}}}`))
+				})
+				useOrdersTestWebsocket(t, ex, tc.trips...)
+				tc.cancel.Exchange, tc.cancel.AssetType = ex.Name, asset.Spot
+				resp, err := ex.CancelAllOrders(t.Context(), &tc.cancel)
+				require.ErrorIs(t, err, tc.err, "CancelAllOrders must return the expected error")
+				assert.Equal(t, tc.exp, resp.Status, "CancelAllOrders should report as many orders as Kraken cancelled")
+				assert.Equal(t, tc.listings, listings.Load(), "CancelAllOrders should list the open orders once, unless it cancels every one")
+			})
+		}
+	})
+
+	t.Run("every spot order over a private websocket that leaves the request unanswered", func(t *testing.T) {
+		t.Parallel()
+		// The wait for a reply passes in the bubble's time
+		synctest.Test(t, func(t *testing.T) {
+			ex := newHTTPTestExchange(t, func(_ http.ResponseWriter, r *http.Request) {
+				assert.Failf(t, "CancelAllOrders should not go on to orders placed since", "%s", r.URL.Path)
+			})
+			useTestWebsocketToken(ex)
+			var sent atomic.Int32
+			useBubbleWebsocket(t, ex, wsPrivateConnection, func(testing.TB, []byte, *gws.Conn) error {
+				sent.Add(1)
+				return nil
+			})
+			holdTestExecutionsSubscription(t, ex)
+			ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+			resp, err := ex.CancelAllOrders(t.Context(), &order.Cancel{Exchange: ex.Name, AssetType: asset.Spot})
+			assert.ErrorIs(t, err, websocket.ErrSignatureTimeout, "CancelAllOrders should return the timeout, as Kraken may have cancelled the orders")
+			assert.Empty(t, resp.Status, "CancelAllOrders should report no order as cancelled without a reply")
+			assert.EqualValues(t, 1, sent.Load(), "CancelAllOrders should ask once, as asking again could cancel orders placed since")
+		})
+	})
+
 	t.Run("several spot orders listed, their batch cancelling none and each past its pair's trading limit", func(t *testing.T) {
 		t.Parallel()
 		ex := newRouteTestExchange(t, map[string][]byte{
@@ -8403,8 +8560,10 @@ func TestCancelAllOrders(t *testing.T) { //nolint:tparallel // serial, so cancel
 
 	t.Run("one spot order listed, whose cancellation does not reach Kraken", func(t *testing.T) {
 		t.Parallel()
+		var listings atomic.Int32
 		ex := newHTTPTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == "/0/private/OpenOrders" {
+				listings.Add(1)
 				_, _ = w.Write([]byte(`{"error":[],"result":{"open":{"OZJW0T-MIQ3C-5NATAU":{"status":"open"}}}}`))
 				return
 			}
@@ -8415,6 +8574,7 @@ func TestCancelAllOrders(t *testing.T) { //nolint:tparallel // serial, so cancel
 		ex.wsToken = heldWebsocketToken{}
 		_, err := ex.CancelAllOrders(t.Context(), &order.Cancel{Exchange: ex.Name, AssetType: asset.Spot})
 		require.ErrorIs(t, err, request.ErrAuthRequestFailed, "CancelAllOrders must return the error of a request it could not send")
+		assert.EqualValues(t, 1, listings.Load(), "CancelAllOrders should list the open orders once Kraken refuses a token for cancelling every one")
 	})
 
 	t.Run("live API", func(t *testing.T) {
@@ -10342,6 +10502,14 @@ func TestFuturesOrderFinalState(t *testing.T) {
 		{
 			name:    "cancelled before another order's event",
 			listing: newHistoryListing([]string{openEvent, cancelEvent, otherLaterCancelEvent}),
+			exp: func(exchangeName string) *order.Detail {
+				return detail(exchangeName, order.PartiallyFilledCancelled, 0.5, placed, closed)
+			},
+			queries: []string{query},
+		},
+		{
+			name:    "cancelled by the first event of a page, before another order's",
+			listing: newHistoryListing([]string{cancelEvent, otherLaterCancelEvent}),
 			exp: func(exchangeName string) *order.Detail {
 				return detail(exchangeName, order.PartiallyFilledCancelled, 0.5, placed, closed)
 			},
@@ -14309,6 +14477,65 @@ func TestSetup(t *testing.T) {
 	assert.True(t, ex.IsEnabled(), "Setup should keep an enabled exchange enabled")
 	assert.True(t, ex.Websocket.IsInitialised(), "Setup should set up the websocket")
 	assert.Error(t, ex.Setup(cfg), "Setup should reject setting up the websocket twice")
+
+	for _, tc := range []struct {
+		name    string
+		subs    subscription.List
+		futures bool
+	}{
+		{name: "the default subscriptions", subs: defaultSubscriptions, futures: true},
+		{name: "subscriptions saved before futures had any", subs: defaultSubscriptions[:6]},
+		{name: "subscriptions for futures switched off", subs: subscription.List{{Enabled: true, Asset: asset.Spot, Channel: subscription.TickerChannel}, {Asset: asset.Futures, Channel: subscription.OrderbookChannel}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := new(Exchange)
+			ex.SetDefaults()
+			cfg, err := ex.GetStandardConfig()
+			require.NoError(t, err, "GetStandardConfig must not error")
+			cfg.Features = &config.FeaturesConfig{Subscriptions: tc.subs.Clone()}
+			require.NoError(t, ex.Setup(cfg), "Setup must not error")
+			assert.Equal(t, tc.futures, ex.IsAssetWebsocketSupported(asset.Futures), "Setup should leave futures to the websocket only with a subscription for it")
+			assert.True(t, ex.IsAssetWebsocketSupported(asset.Spot), "Setup should leave spot to the websocket")
+		})
+	}
+	t.Run("subscriptions for spot alone, with futures removed", func(t *testing.T) {
+		t.Parallel()
+		ex := new(Exchange)
+		ex.SetDefaults()
+		ex.CurrencyPairs.Delete(asset.Futures)
+		cfg, err := ex.GetStandardConfig()
+		require.NoError(t, err, "GetStandardConfig must not error")
+		cfg.Features = &config.FeaturesConfig{Subscriptions: defaultSubscriptions[:1].Clone()}
+		assert.ErrorIs(t, ex.Setup(cfg), asset.ErrNotSupported, "Setup should return the error of switching off futures' websocket support")
+	})
+}
+
+func TestSubscribesFutures(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		sub  *subscription.Subscription
+		exp  bool
+	}{
+		{name: "futures tickers", sub: &subscription.Subscription{Asset: asset.Futures, Channel: subscription.TickerChannel}, exp: true},
+		{name: "a futures order book", sub: &subscription.Subscription{Asset: asset.Futures, Channel: subscription.OrderbookChannel}, exp: true},
+		{name: "a futures order book by Kraken's name", sub: &subscription.Subscription{Asset: asset.Futures, Channel: wsFuturesFeedBook}, exp: true},
+		{name: "one product's futures order book", sub: &subscription.Subscription{Asset: asset.Futures, Channel: subscription.OrderbookChannel, Pairs: currency.Pairs{futuresTestPair}}, exp: true},
+		{name: "a futures order book at a depth", sub: &subscription.Subscription{Asset: asset.Futures, Channel: subscription.OrderbookChannel, Levels: 1000}},
+		{name: "futures candles", sub: &subscription.Subscription{Asset: asset.Futures, Channel: subscription.CandlesChannel}},
+		{name: "futures orders", sub: &subscription.Subscription{Asset: asset.Futures, Channel: subscription.MyOrdersChannel}, exp: true},
+		{name: "orders of all assets", sub: &subscription.Subscription{Asset: asset.All, Channel: subscription.MyOrdersChannel}, exp: true},
+		{name: "fills of all assets by Kraken's name", sub: &subscription.Subscription{Asset: asset.All, Channel: wsFuturesFeedFills}, exp: true},
+		{name: "tickers of all assets", sub: &subscription.Subscription{Asset: asset.All, Channel: subscription.TickerChannel}},
+		{name: "spot orders", sub: &subscription.Subscription{Channel: subscription.MyOrdersChannel}},
+		{name: "spot tickers", sub: &subscription.Subscription{Asset: asset.Spot, Channel: subscription.TickerChannel}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.exp, subscribesFutures(tc.sub), "subscribesFutures should report whether the subscription is for futures")
+		})
+	}
 }
 
 func TestCancelSpotOrder(t *testing.T) {

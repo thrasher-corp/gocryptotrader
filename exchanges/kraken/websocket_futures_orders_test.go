@@ -3852,6 +3852,12 @@ func TestSaveFuturesFeedBalances(t *testing.T) { //nolint:tparallel // a case su
 				after:   accounts.SubAccounts{wallet("cash", 90, 1, 3), wallet("flex", 60, 5, 0)},
 			},
 			{
+				name:    "an update of two wallets' euros, one stored after it arrived",
+				wallets: accounts.SubAccounts{wallet("cash", 0, 0, 9), wallet("flex", 0, 0, 8)},
+				saved:   accounts.SubAccounts{wallet("flex", 0, 0, 8)},
+				after:   accounts.SubAccounts{wallet("cash", 100, 1, 3), wallet("flex", 50, 5, 8)},
+			},
+			{
 				name:     "a snapshot of two wallets, one without a currency it held",
 				snapshot: true,
 				wallets:  accounts.SubAccounts{wallet("cash", 90, 0, 9), wallet("flex", 60, 4, 0)},

@@ -93,10 +93,8 @@ type futuresChallenge struct {
 
 // wsFuturesConnect dials the futures connection and pings it, as Kraken closes a connection not pinged within a minute
 func (e *Exchange) wsFuturesConnect(ctx context.Context, conn websocket.Connection) error {
-	if !e.assetNames.seeded() {
-		if err := e.SeedAssets(ctx); err != nil {
-			log.Warnf(log.WebsocketMgr, "%s futures websocket cannot translate fee currencies until assets are seeded: %s", e.Name, err)
-		}
+	if err := e.ensureAssetNames(ctx); err != nil {
+		log.Warnf(log.WebsocketMgr, "%s futures websocket uses its built-in asset names, as Kraken's cannot be read: %s", e.Name, err)
 	}
 	if err := conn.Dial(ctx, &gws.Dialer{}, http.Header{}, nil); err != nil {
 		return err
@@ -113,7 +111,7 @@ func (e *Exchange) wsFuturesConnect(ctx context.Context, conn websocket.Connecti
 // templating gave it
 func (e *Exchange) generateFuturesSubscriptions(ctx context.Context) (subscription.List, error) {
 	subs, err := e.generateSubscriptions()
-	if err != nil {
+	if subs == nil {
 		return nil, err
 	}
 	authenticated := e.Websocket.CanUseAuthenticatedEndpoints() && e.AreCredentialsValid(ctx)

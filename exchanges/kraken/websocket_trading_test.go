@@ -262,6 +262,13 @@ func TestWebsocketEditOrder(t *testing.T) {
 		_, err := e.WebsocketEditOrder(t.Context(), &WebsocketEditOrderRequest{OrderID: "ORDERX-IDXXX-XXXXX1", Pair: spotTestPair, PairName: "AAPLx/USD"})
 		assert.ErrorIs(t, err, errPairNameConflict, "WebsocketEditOrder should reject a pair together with a pair name")
 	})
+	t.Run("a refused request", func(t *testing.T) {
+		t.Parallel()
+		testRefusedWebsocketRequest(t, "edit_order", func(ex *Exchange) error {
+			_, err := ex.WebsocketEditOrder(t.Context(), &WebsocketEditOrderRequest{OrderID: "ORDERX-IDXXX-XXXXX1", Pair: spotTestPair})
+			return err
+		})
+	})
 	// Serial, so the cases run before the calls below to the same method
 	for _, pair := range partialTestPairs {
 		t.Run(pair.String(), func(t *testing.T) {

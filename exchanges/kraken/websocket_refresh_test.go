@@ -93,6 +93,21 @@ func useConnectedRefreshers(ex *Exchange) {
 	ex.spotBalances.active, ex.spotOrders.active = connected, connected
 }
 
+// readingSpotOrders reports whether any account's refresher of finished spot orders is running
+func readingSpotOrders(ex *Exchange) bool {
+	ex.spotOrders.mu.Lock()
+	defer ex.spotOrders.mu.Unlock()
+	for _, r := range ex.spotOrders.accounts {
+		r.mu.Lock()
+		running := r.running
+		r.mu.Unlock()
+		if running {
+			return true
+		}
+	}
+	return false
+}
+
 func TestWebsocketRefresher(t *testing.T) {
 	t.Parallel()
 	var mu sync.Mutex
@@ -1527,25 +1542,12 @@ func TestFinishSpotOrder(t *testing.T) {
 		finished := func(execType string) *wsChannelMessage {
 			return &wsChannelMessage{Data: json.RawMessage(`[{"order_id":"` + orderID + `","exec_type":"` + execType + `","order_status":"filled","cum_qty":10,"timestamp":"2023-09-22T10:33:05.709993Z"}]`)}
 		}
-		reading := func() bool {
-			ex.spotOrders.mu.Lock()
-			defer ex.spotOrders.mu.Unlock()
-			for _, r := range ex.spotOrders.accounts {
-				r.mu.Lock()
-				running := r.running
-				r.mu.Unlock()
-				if running {
-					return true
-				}
-			}
-			return false
-		}
 		require.NoError(t, ex.wsProcessExecutions(t.Context(), finished("trade")), "wsProcessExecutions must not error")
-		require.Eventually(t, func() bool { return !reading() }, testWaitTimeout, time.Millisecond, "the read of the finished order must end")
+		require.Eventually(t, func() bool { return !readingSpotOrders(ex) }, testWaitTimeout, time.Millisecond, "the read of the finished order must end")
 		assert.Len(t, server.readOrders(), 1, "the finished order should be read")
 		// The filled event can follow the last fill once the order has already been read
 		require.NoError(t, ex.wsProcessExecutions(t.Context(), finished("filled")), "wsProcessExecutions must not error")
-		assert.False(t, reading(), "an order reported finished again should start no read")
+		assert.False(t, readingSpotOrders(ex), "an order reported finished again should start no read")
 		assert.Len(t, server.readOrders(), 1, "an order reported finished again should not be read again")
 	})
 

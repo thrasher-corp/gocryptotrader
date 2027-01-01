@@ -13,6 +13,14 @@ import (
 
 var errInvalidSymbol = errors.New("invalid symbol")
 
+// unseededDisplayNames and unseededAlternativeNames are the names of the assets in Kraken's pairs whose display names
+// differ, used until SeedAssets has read Kraken's, as websocket v2 refuses a pair by its alternative name and can
+// connect while REST fails
+var (
+	unseededDisplayNames     = map[string]string{"XBT": "BTC", "XDG": "DOGE"}
+	unseededAlternativeNames = map[string]string{"BTC": "XBT", "DOGE": "XDG"}
+)
+
 // assetNames translates between the names Kraken gives an asset. GoCryptoTrader names assets and pairs by their
 // alternative names, such as XBT and XBT/USD, as Kraken's REST pair names and AssetPairs' wsname do. REST results key
 // assets by internal names, such as XXBT, while websocket v2 and assetVersion=1 use display names, such as BTC and
@@ -54,7 +62,11 @@ func (a *assetNames) seeded() bool {
 func (a *assetNames) alternativeName(name string) (string, bool) {
 	a.m.RLock()
 	defer a.m.RUnlock()
-	alt, ok := a.alternative[name]
+	names := a.alternative
+	if len(a.alternative) == 0 {
+		names = unseededAlternativeNames
+	}
+	alt, ok := names[name]
 	return alt, ok
 }
 
@@ -62,7 +74,11 @@ func (a *assetNames) alternativeName(name string) (string, bool) {
 func (a *assetNames) displayName(altName string) string {
 	a.m.RLock()
 	defer a.m.RUnlock()
-	if name, ok := a.display[altName]; ok {
+	names := a.display
+	if len(a.alternative) == 0 {
+		names = unseededDisplayNames
+	}
+	if name, ok := names[altName]; ok {
 		return name
 	}
 	return altName

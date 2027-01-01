@@ -28,6 +28,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
@@ -1321,6 +1322,87 @@ func TestSendFuturesHTTPRequest(t *testing.T) {
 	err := ex.SendFuturesHTTPRequest(t.Context(), exchange.RestFutures, "/api/v3/tickers/PF_NOPE", &markets)
 	assert.ErrorIs(t, err, currency.ErrPairNotFound, "SendFuturesHTTPRequest should match a mapped error")
 	assert.ErrorIs(t, err, request.ErrBadStatus, "SendFuturesHTTPRequest should keep the status error")
+}
+
+// fillArgument gives a request method's argument, with its fields and a slice's one element, values that requests take. It
+// leaves out the fields that requests refuse beside others of the same argument
+func fillArgument(v reflect.Value, text string) {
+	switch arg := v.Addr().Interface().(type) {
+	case *currency.Pair:
+		*arg = spotTestPair
+	case *currency.Code:
+		*arg = currency.XBT
+	case *FundingAsset:
+		*arg = FundingAsset{Class: "currency", Name: currency.XBT}
+	case *kline.Interval:
+		*arg = kline.OneMin
+	case *time.Duration:
+		*arg = time.Minute
+	case *time.Time:
+		*arg = time.Now()
+	default:
+		switch v.Kind() {
+		case reflect.Pointer:
+			v.Set(reflect.New(v.Type().Elem()))
+			fillArgument(v.Elem(), text)
+		case reflect.Slice:
+			v.Set(reflect.MakeSlice(v.Type(), 1, 1))
+			fillArgument(v.Index(0), text)
+		case reflect.Struct:
+			for field, value := range v.Fields() {
+				if !slices.Contains([]string{"ActivityDate", "Cursor", "PairName"}, field.Name) {
+					fillArgument(value, text)
+				}
+			}
+		case reflect.String:
+			v.SetString(text)
+		case reflect.Uint64:
+			v.SetUint(10)
+		case reflect.Float64:
+			v.SetFloat(1)
+		}
+	}
+}
+
+// TestRequestMethods checks that the exported REST request methods, apart from the wrapper's, return the error of a
+// refused request
+func TestRequestMethods(t *testing.T) {
+	t.Parallel()
+	tested := []string{ // Other tests check these, as they refuse every argument this test makes
+		"AcceptFuturesRFQOffer", "AddFuturesAssignmentPreference", "AddOrder", "AddOrderBatch", "AmendOrder", "CancelExistingOrder", "CancelOrderBatch",
+		"CreateFundingAddress", "CreateFundingWithdrawal", "EditOrder", "FuturesBatchOrder", "PlaceFuturesRFQOffer", "SendFuturesAuthenticatedHTTPRequest",
+		"SendFuturesHTTPRequest",
+	}
+	ex := newHTTPTestExchange(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusUnauthorized) })
+	wrapper, base := reflect.TypeFor[exchange.IBotExchange](), reflect.TypeFor[*exchange.Base]()
+	for method := range reflect.TypeFor[*Exchange]().Methods() {
+		_, wrapped := wrapper.MethodByName(method.Name)
+		_, promoted := base.MethodByName(method.Name)
+		if wrapped || promoted || slices.Contains(tested, method.Name) || strings.HasPrefix(method.Name, "Websocket") ||
+			method.Type.NumIn() < 2 || method.Type.In(1) != reflect.TypeFor[context.Context]() {
+			continue
+		}
+		t.Run(method.Name, func(t *testing.T) {
+			t.Parallel()
+			var err error
+			for _, text := range []string{"", "deposit", "AA45N84GQK2VUN7A"} { // Empty arguments, then a funding direction and an IIBAN, which some requests check
+				args := []reflect.Value{reflect.ValueOf(ex), reflect.ValueOf(t.Context())}
+				for i := len(args); i < method.Type.NumIn(); i++ {
+					arg := reflect.New(method.Type.In(i)).Elem()
+					if text != "" {
+						fillArgument(arg, text)
+					}
+					args = append(args, arg)
+				}
+				results := method.Func.Call(args)
+				err, _ = reflect.TypeAssert[error](results[len(results)-1])
+				if err == nil || errors.Is(err, request.ErrBadStatus) {
+					break
+				}
+			}
+			assert.ErrorIs(t, err, request.ErrBadStatus, "the error of a refused request should be returned")
+		})
+	}
 }
 
 // TestTimedOutRequestRetries checks that a write Kraken may have acted on is sent once when its reply comes too late or
