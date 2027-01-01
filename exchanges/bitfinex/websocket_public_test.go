@@ -475,6 +475,14 @@ func TestWebsocketHandleTicker(t *testing.T) {
 				assert.ErrorIsf(t, ex.wsHandleTicker(t.Context(), fixtureSubscription(t, key), []byte(frame)), json.ErrTupleNotArray, "wsHandleTicker should refuse channel %s's ticker that is not an array", key)
 			})
 		}
+		t.Run("another funding currency's ticker", func(t *testing.T) {
+			t.Parallel()
+			other, _ := newChannelTestExchange(t)
+			s, exp := fixtureSubscription(t, "ticker:fUSD"), funding(other.Name)
+			s.Pairs, exp.Pair = currency.Pairs{testFundingBTC}, currency.NewPairWithDelimiter("BTC", "", "-")
+			require.NoError(t, other.wsHandleTicker(t.Context(), s, frames["ticker:fUSD"][0]), "wsHandleTicker must not error for another funding currency's ticker")
+			assert.Equal(t, []any{exp}, relayedPayloads(other), "wsHandleTicker should relay a funding currency's ticker under its own pair")
+		})
 		t.Run("a ticker it cannot relay", func(t *testing.T) {
 			t.Parallel()
 			errFull := fillRelay(t, ex)
@@ -625,20 +633,26 @@ func TestWebsocketHandleTradesSnapshot(t *testing.T) {
 	}, trades[4], "wsHandleTradesSnapshot should relay a trade with a positive amount as a buy")
 
 	fundingSnapshot := frames["trades:fUSD"][0]
-	require.NoError(t, ex.wsHandleTradesSnapshot(funding, wsFrameData(fundingSnapshot), fundingSnapshot), "wsHandleTradesSnapshot must not error for a funding currency's snapshot")
-	relayed = relayedPayloads(ex)
-	require.Len(t, relayed, 1, "wsHandleTradesSnapshot must relay the funding snapshot")
-	trades, ok = relayed[0].([]trade.Data)
-	require.True(t, ok, "wsHandleTradesSnapshot must relay the funding snapshot as trades")
-	require.Len(t, trades, 5, "wsHandleTradesSnapshot must relay every funding trade of the snapshot")
-	assert.Equal(t, trade.Data{
-		Exchange: ex.Name, TID: "434121332", CurrencyPair: testFundingUSD, AssetType: asset.MarginFunding, Side: order.Sell, Price: 0.000125, Amount: 664.77,
-		Timestamp: time.UnixMilli(1792129001000),
-	}, trades[0], "wsHandleTradesSnapshot should relay funding provided, a positive amount, as a sell at its rate")
-	assert.Equal(t, trade.Data{
-		Exchange: ex.Name, TID: "434121309", CurrencyPair: testFundingUSD, AssetType: asset.MarginFunding, Side: order.Buy, Price: 0.00013698, Amount: 225.9368793,
-		Timestamp: time.UnixMilli(1792128672000),
-	}, trades[4], "wsHandleTradesSnapshot should relay funding taken, a negative amount, as a buy at its rate")
+	// The cases share ex and funding in order, so each also checks that a call keeps nothing from the last
+	for _, p := range []currency.Pair{testFundingBTC, testFundingUSD} {
+		t.Run("funding in "+p.Base.String(), func(t *testing.T) {
+			funding.Pairs = currency.Pairs{p}
+			require.NoError(t, ex.wsHandleTradesSnapshot(funding, wsFrameData(fundingSnapshot), fundingSnapshot), "wsHandleTradesSnapshot must not error for a funding currency's snapshot")
+			relayed := relayedPayloads(ex)
+			require.Len(t, relayed, 1, "wsHandleTradesSnapshot must relay the funding snapshot")
+			trades, ok := relayed[0].([]trade.Data)
+			require.True(t, ok, "wsHandleTradesSnapshot must relay the funding snapshot as trades")
+			require.Len(t, trades, 5, "wsHandleTradesSnapshot must relay every funding trade of the snapshot")
+			assert.Equal(t, trade.Data{
+				Exchange: ex.Name, TID: "434121332", CurrencyPair: p, AssetType: asset.MarginFunding, Side: order.Sell, Price: 0.000125, Amount: 664.77,
+				Timestamp: time.UnixMilli(1792129001000),
+			}, trades[0], "wsHandleTradesSnapshot should relay funding provided, a positive amount, as a sell at its rate")
+			assert.Equal(t, trade.Data{
+				Exchange: ex.Name, TID: "434121309", CurrencyPair: p, AssetType: asset.MarginFunding, Side: order.Buy, Price: 0.00013698, Amount: 225.9368793,
+				Timestamp: time.UnixMilli(1792128672000),
+			}, trades[4], "wsHandleTradesSnapshot should relay funding taken, a negative amount, as a buy at its rate")
+		})
+	}
 
 	// The cases share ex in order, and wsHandleTradesSnapshot is called again after them
 	for _, tc := range []struct {
@@ -733,11 +747,17 @@ func TestWebsocketHandleTradeExecuted(t *testing.T) {
 		Exchange: ex.Name, TID: "1994606751", CurrencyPair: currency.NewBTCUSD(), AssetType: asset.Spot, Side: order.Buy, Price: 82200, Amount: 0.00022,
 		Timestamp: time.UnixMilli(1792128966407),
 	}}}, relayedPayloads(ex), "wsHandleTradeExecuted should relay a trade with a positive amount as a buy")
-	require.NoError(t, ex.wsHandleTradeExecuted(funding, []byte(`[73873,"fte",[434121334,1792129281000,169.74,0.00012194,2],1792129281509]`)), "wsHandleTradeExecuted must not error for a funding trade")
-	assert.Equal(t, []any{[]trade.Data{{
-		Exchange: ex.Name, TID: "434121334", CurrencyPair: testFundingUSD, AssetType: asset.MarginFunding, Side: order.Sell, Price: 0.00012194, Amount: 169.74,
-		Timestamp: time.UnixMilli(1792129281000),
-	}}}, relayedPayloads(ex), "wsHandleTradeExecuted should relay funding provided, a positive amount, as a sell at its rate")
+	// The cases share ex and funding in order, so each also checks that a call keeps nothing from the last
+	for _, p := range []currency.Pair{testFundingBTC, testFundingUSD} {
+		t.Run("funding in "+p.Base.String(), func(t *testing.T) {
+			funding.Pairs = currency.Pairs{p}
+			require.NoError(t, ex.wsHandleTradeExecuted(funding, []byte(`[73873,"fte",[434121334,1792129281000,169.74,0.00012194,2],1792129281509]`)), "wsHandleTradeExecuted must not error for a funding trade")
+			assert.Equal(t, []any{[]trade.Data{{
+				Exchange: ex.Name, TID: "434121334", CurrencyPair: p, AssetType: asset.MarginFunding, Side: order.Sell, Price: 0.00012194, Amount: 169.74,
+				Timestamp: time.UnixMilli(1792129281000),
+			}}}, relayedPayloads(ex), "wsHandleTradeExecuted should relay funding provided, a positive amount, as a sell at its rate")
+		})
+	}
 
 	// The cases share ex in order, and wsHandleTradeExecuted is called again after them
 	for _, tc := range []struct {
@@ -874,22 +894,27 @@ func TestWebsocketHandleCandles(t *testing.T) {
 	})
 
 	for _, tc := range []struct {
-		name    string
-		frame   []byte
-		candles []kline.Candle
+		name     string
+		interval kline.Interval
+		frame    []byte
+		candles  []kline.Candle
 	}{
-		{name: "a snapshot margin shares", frame: snapshot, candles: snapshotCandles},
-		{name: "a candle update margin shares", frame: update, candles: updateCandles},
+		{name: "a snapshot margin shares", interval: kline.OneMin, frame: snapshot, candles: snapshotCandles},
+		{name: "a candle update margin shares", interval: kline.OneMin, frame: update, candles: updateCandles},
+		{
+			name: "an hourly candle update margin shares", interval: kline.OneHour, frame: []byte(`[47158,[1792126800000,82200,82202,82202,82200,0.00170513],1792128968974]`),
+			candles: []kline.Candle{{Time: time.UnixMilli(1792126800000), Open: 82200, Close: 82202, High: 82202, Low: 82200, Volume: 0.00170513}},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			ex, _ := newChannelTestExchange(t)
 			s := fixtureSubscription(t, "candles:trade:1m:tBTCUSD")
-			s.QualifiedChannel = "candles:trade:1m:tBTCUSD"
+			s.Interval, s.QualifiedChannel = tc.interval, "candles:trade:"+candleTimeFrames[tc.interval]+":tBTCUSD"
 			ex.wsSharedChannels.set(map[string]*subscription.Subscription{s.QualifiedChannel: s})
 			require.NoErrorf(t, ex.wsHandleCandles(t.Context(), s, wsFrameData(tc.frame), tc.frame), "wsHandleCandles must not error for %s", tc.name)
 			item := func(a asset.Item) kline.Item {
-				return kline.Item{Exchange: ex.Name, Pair: currency.NewBTCUSD(), Asset: a, Interval: kline.OneMin, Candles: tc.candles}
+				return kline.Item{Exchange: ex.Name, Pair: currency.NewBTCUSD(), Asset: a, Interval: tc.interval, Candles: tc.candles}
 			}
 			relayed := relayedPayloads(ex)
 			require.Equalf(t, []any{item(asset.Spot), item(asset.Margin)}, relayed, "wsHandleCandles must relay %s for spot and for margin", tc.name)
@@ -1266,20 +1291,28 @@ func TestWebsocketProcessBook(t *testing.T) { //nolint:tparallel // Other tests 
 		})
 	}
 
-	raw, rawConn := newChannelTestExchange(t)
-	rs := subscribeFixtureChannel(t, raw, rawConn, "book:tBTCUSD:R0")
-	processRaw := func(data string) error {
-		frame := []byte("[1," + data + "]")
-		return wsProcessBook[RawBookLevelResponse](t.Context(), raw, rawConn, rs, wsFrameData(frame), frame)
+	for name, earlier := range map[string]int{"a raw book whose renewal fails": 0, "a raw book whose renewal fails after an earlier resync": 1} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ex, conn := newChannelTestExchange(t)
+			s := subscribeFixtureChannel(t, ex, conn, "book:tBTCUSD:R0")
+			process := func(data string) error {
+				frame := []byte("[1," + data + "]")
+				return wsProcessBook[RawBookLevelResponse](t.Context(), ex, conn, s, wsFrameData(frame), frame)
+			}
+			require.NoError(t, process(`[[1,100,1],[2,101,-1]],1792128962861`), "a raw snapshot must load")
+			for range earlier {
+				startBookResync(t, ex.wsBookResync, testBitcoinBookKey)
+				ex.wsBookResync.finish(testBitcoinBookKey)
+			}
+			err := process(`[3,0,1],1792128962862`)
+			require.ErrorIs(t, err, orderbook.ErrOrderbookInvalid, "removing an order the book does not hold must invalidate it")
+			waitForRenewals(t, ex)
+			_, started := ex.wsBookResync.start(testBitcoinBookKey)
+			require.True(t, started, "start must mark the book as resubscribing, its resubscription having failed")
+			assert.NoError(t, process(`[1,0,1],1792128962863`), "updates awaiting the resubscribed book's snapshot should be dropped")
+		})
 	}
-	require.NoError(t, processRaw(`[[1,100,1],[2,101,-1]],1792128962861`), "a raw snapshot must load")
-	rawKey := key.PairAsset{Base: currency.BTC.Item, Quote: currency.USD.Item, Asset: asset.Spot}
-	err = processRaw(`[3,0,1],1792128962862`)
-	require.ErrorIs(t, err, orderbook.ErrOrderbookInvalid, "removing an order the book does not hold must invalidate it")
-	waitForRenewals(t, raw)
-	_, started := raw.wsBookResync.start(rawKey)
-	require.True(t, started, "start must mark the book as resubscribing, its resubscription having failed")
-	assert.NoError(t, processRaw(`[1,0,1],1792128962863`), "updates awaiting the resubscribed book's snapshot should be dropped")
 
 	for name, data := range map[string]string{"a snapshot": `[[1,"x",1]]`, "an update": `[1,"x",1]`} {
 		t.Run(name+" whose price is not a number", func(t *testing.T) {
@@ -1338,7 +1371,7 @@ func TestWebsocketProcessBook(t *testing.T) { //nolint:tparallel // Other tests 
 				assert.Equalf(t, orderbook.Levels{{ID: 1, Price: 100, Amount: tc.exp}}, book.Bids, "wsProcessBook should keep the %s book current though it cannot relay it", a)
 			}
 		}
-		assert.False(t, ex.wsBookResync.pending(rawKey), "wsProcessBook should not renew the channel of books it only could not relay")
+		assert.False(t, ex.wsBookResync.pending(testBitcoinBookKey), "wsProcessBook should not renew the channel of books it only could not relay")
 	})
 
 	for _, tc := range []struct {

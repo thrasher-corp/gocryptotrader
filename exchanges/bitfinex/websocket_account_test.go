@@ -1116,6 +1116,18 @@ func TestWebsocketHandleAccountTrade(t *testing.T) {
 			OrderID: "34938060784", TradeID: "402088410", Price: 153.57, Amount: 0.1,
 		}}}, relayedPayloads(ex), "wsHandleAccountTrade should relay a trade earning a rebate, and its fill at the price it executed at rather than its order's")
 	})
+	t.Run("a maker's sell, dated by its execution", func(t *testing.T) {
+		t.Parallel()
+		ex, _ := newAccountTestExchange(t)
+		require.NoError(t, ex.wsHandleAccountTrade(t.Context(), "tu", []byte(`[0,"tu",[402088411,"tETHUST",1574963975602,34938060785,-0.1,153.57,"LIMIT",153.57,1,-0.015,"UST",0],1574963976001]`)), "wsHandleAccountTrade must not error for a maker's sell")
+		assert.Equal(t, []any{&AccountTradeResponse{
+			ID: 402088411, Symbol: "tETHUST", ExecutedAt: executed.ExecutedAt, OrderID: 34938060785, ExecutedAmount: -0.1, ExecutedPrice: 153.57,
+			OrderType: OrderTypeLimit, OrderPrice: 153.57, Maker: 1, Fee: -0.015, FeeCurrency: currency.UST,
+		}, []fill.Data{{
+			ID: "402088411", Timestamp: time.UnixMilli(1574963975602), Exchange: ex.Name, AssetType: asset.Margin, CurrencyPair: ethUST, Side: order.Sell,
+			OrderID: "34938060785", TradeID: "402088411", Price: 153.57, Amount: 0.1,
+		}}}, relayedPayloads(ex), "wsHandleAccountTrade should relay a maker's sell, and its fill as a sell as of its execution rather than its event")
+	})
 	t.Run("a fill it cannot relay", func(t *testing.T) {
 		t.Parallel()
 		ex, _ := newAccountTestExchange(t)

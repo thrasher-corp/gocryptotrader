@@ -15,6 +15,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/common/crypto"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
+	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	"github.com/thrasher-corp/gocryptotrader/portfolio/banking"
 	"github.com/thrasher-corp/gocryptotrader/portfolio/withdraw"
@@ -92,11 +93,12 @@ func TestRequestFiatWithdrawal(t *testing.T) {
 	}
 
 	var payload map[string]any
+	account := &accounts.Credentials{Key: testAPIKey, Secret: testAPISecret}
 	ex := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "/v1/withdraw", r.URL.Path, "a wire should be sent to v1's withdraw endpoint")
-		assert.Equal(t, testAPIKey, r.Header.Get("X-BFX-APIKEY"), "a v1 request should send the API key")
+		assert.Equal(t, account.Key, r.Header.Get("X-BFX-APIKEY"), "a v1 request should send its account's API key")
 		encoded := r.Header.Get("X-BFX-PAYLOAD")
-		signature, err := crypto.GetHMAC(crypto.HashSHA512_384, []byte(encoded), []byte(testAPISecret))
+		signature, err := crypto.GetHMAC(crypto.HashSHA512_384, []byte(encoded), []byte(account.Secret))
 		if assert.NoError(t, err, "GetHMAC should not error") {
 			assert.Equal(t, hex.EncodeToString(signature), r.Header.Get("X-BFX-SIGNATURE"), "a v1 request should sign its base64 encoded payload")
 		}
@@ -198,15 +200,17 @@ func TestRequestFiatWithdrawal(t *testing.T) {
 	}{
 		{c: currency.USD, account: "123456789"},
 		{c: currency.USD.Lower(), account: "123456789"},
+		{c: currency.EUR, account: "123456789"},
 		{c: currency.USD, iban: "DE89370400440532013000", account: "DE89370400440532013000"},
 	} {
 		t.Run("all wire details of "+tc.c.String()+" to account "+tc.account, func(t *testing.T) {
 			w, exp := newTestWire(true)
 			w.Currency, w.Amount, w.Fiat.IntermediaryIBAN = tc.c, 1000.5, tc.iban
+			w.Fiat.Bank.SupportedCurrencies = tc.c.Upper().String()
 			payload = nil
 			_, err := ex.RequestFiatWithdrawal(t.Context(), &FiatWithdrawalRequest{Wallet: WalletTypeExchange, Withdrawal: w})
 			require.NoError(t, err, "RequestFiatWithdrawal must not error")
-			exp["nonce"], exp["amount"], exp["intermediary_bank_account"] = payload["nonce"], "1000.5", tc.account
+			exp["nonce"], exp["currency"], exp["amount"], exp["intermediary_bank_account"] = payload["nonce"], tc.c.Upper().String(), "1000.5", tc.account
 			assert.Equal(t, exp, payload, "a wire should send each detail in the field v1 takes it in, its currency in upper case")
 		})
 	}
@@ -218,6 +222,13 @@ func TestRequestFiatWithdrawal(t *testing.T) {
 		_, err := ex.RequestFiatWithdrawal(t.Context(), &FiatWithdrawalRequest{Wallet: WalletTypeExchange, Withdrawal: w})
 		require.NoError(t, err, "RequestFiatWithdrawal must not error")
 		assert.Equal(t, "1234567.1234567892", payload["amount"], "a wire should send the amount exactly")
+	})
+
+	// Serial, as it changes the account the server expects
+	t.Run("an account in the context", func(t *testing.T) {
+		account = &accounts.Credentials{Key: "other", Secret: "other-secret"}
+		_, err := ex.RequestFiatWithdrawal(accounts.DeployCredentialsToContext(t.Context(), account), &FiatWithdrawalRequest{Wallet: WalletTypeExchange, Withdrawal: newWithdrawal()})
+		assert.NoError(t, err, "RequestFiatWithdrawal should not error for an account in its context")
 	})
 
 	// A withdrawal cannot be undone, so the live case asks for more than any account holds

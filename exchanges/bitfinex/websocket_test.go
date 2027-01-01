@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -104,6 +105,7 @@ var wsPublicFixture = sync.OnceValues(func() (*wsFixture, error) {
 
 var (
 	testFundingUSD = currency.Pair{Base: currency.USD}
+	testFundingBTC = currency.Pair{Base: currency.BTC}
 	testETHUSD     = currency.NewPair(currency.ETH, currency.USD)
 )
 
@@ -510,6 +512,7 @@ type dialledConnection struct {
 	websocket.Connection
 	takes        map[string]time.Duration
 	refused      map[string]int
+	closeErr     error
 	dialled      []string
 	open, leaked bool
 }
@@ -537,7 +540,7 @@ func (c *dialledConnection) Dial(ctx context.Context, dialler *gws.Dialer, _ htt
 
 func (c *dialledConnection) Shutdown() error {
 	c.open = false
-	return nil
+	return c.closeErr
 }
 
 func TestWebsocketConnect(t *testing.T) {
@@ -604,6 +607,7 @@ func TestWebsocketOpenAccount(t *testing.T) {
 		subs      subscription.List
 		takes     map[string]time.Duration
 		refused   map[string]int
+		closeErr  error
 		unsent    []error
 		dialled   []string
 		waited    time.Duration
@@ -615,6 +619,7 @@ func TestWebsocketOpenAccount(t *testing.T) {
 		{name: "a connect while both hosts refuse dials", refused: map[string]int{account: 1, public: 1}, dialled: []string{account, public}, errs: []error{errRefused}},
 		{name: "a connect while the account's host is silent and the public one refuses dials", takes: map[string]time.Duration{account: time.Hour}, refused: map[string]int{public: 1}, dialled: []string{account, public}, waited: 7 * time.Second, errs: []error{errRefused}},
 		{name: "a connect whose first dial is refused", refused: map[string]int{account: 1}, dialled: []string{account, public, account}, waited: 3750 * time.Millisecond},
+		{name: "a connect that cannot close its dial of the public host", refused: map[string]int{account: 1}, closeErr: io.ErrClosedPipe, dialled: []string{account, public}, errs: []error{io.ErrClosedPipe}},
 		{name: "a connect whose last dial is slow", takes: map[string]time.Duration{account: 5 * time.Second}, refused: map[string]int{account: 1}, dialled: []string{account, public, account}, waited: 8750 * time.Millisecond},
 		{name: "a connect while the public host is slow", takes: map[string]time.Duration{public: 40 * time.Second}, refused: map[string]int{account: 1}, dialled: []string{account, public, account}, waited: 40 * time.Second},
 		{name: "a connect while the account's host refuses dials", refused: map[string]int{account: 2}, dialled: []string{account, public, account}, waited: 3750 * time.Millisecond, errs: []error{errRefused}, leftOut: true},
@@ -644,7 +649,7 @@ func TestWebsocketOpenAccount(t *testing.T) {
 			test.SetURL(account)
 			synctest.Test(t, func(t *testing.T) {
 				sender := &unsendableConnection{scriptedConnection: &scriptedConnection{Connection: test}, errs: append(tc.unsent, nil)}
-				conn := &dialledConnection{Connection: sender, takes: tc.takes, refused: tc.refused}
+				conn := &dialledConnection{Connection: sender, takes: tc.takes, refused: tc.refused, closeErr: tc.closeErr}
 				ctx := t.Context()
 				if tc.limit != 0 {
 					var cancel context.CancelFunc
@@ -929,12 +934,14 @@ func TestWebsocketSendAuth(t *testing.T) {
 	)
 	for _, tc := range []struct {
 		name    string
+		creds   *accounts.Credentials // In the context, over those configured
 		replies []string
 		waitErr error
 		err     error
 		message string
 	}{
 		{name: "an accepted key", replies: []string{accepted}},
+		{name: "an accepted key from the context", creds: &accounts.Credentials{Key: "context", Secret: "context-secret"}, replies: []string{accepted}},
 		{name: "a nonce accepted on the last attempt", replies: []string{nonceRefused, nonceRefused, accepted}},
 		{name: "every nonce refused", replies: []string{nonceRefused, nonceRefused, nonceRefused}, err: errWebsocketAuthentication, message: "nonce: small (code 10114)"},
 		{name: "a refused key", replies: []string{keyRefused}, err: errWebsocketAuthentication, message: "apikey: invalid (code 10100)"},
@@ -944,7 +951,11 @@ func TestWebsocketSendAuth(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			ex, test := newChannelTestExchange(t)
-			sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: testAPIKey, Secret: testAPISecret})
+			ctx, account := t.Context(), &accounts.Credentials{Key: testAPIKey, Secret: testAPISecret}
+			sharedtestvalues.SetTestCredentials(ex, account)
+			if tc.creds != nil {
+				ctx, account = accounts.DeployCredentialsToContext(ctx, tc.creds), tc.creds
+			}
 			var login *accounts.Credentials
 			var requests []*wsAuthRequest
 			conn := &scriptedConnection{Connection: test}
@@ -963,7 +974,7 @@ func TestWebsocketSendAuth(t *testing.T) {
 					return []byte(reply), tc.waitErr
 				})
 			}
-			err := ex.wsSendAuth(t.Context(), conn)
+			err := ex.wsSendAuth(ctx, conn)
 			require.ErrorIsf(t, err, tc.err, "wsSendAuth must report the outcome of %s", tc.name)
 			if tc.message != "" {
 				assert.ErrorContainsf(t, err, tc.message, "wsSendAuth should report Bitfinex's message and code for %s", tc.name)
@@ -976,9 +987,9 @@ func TestWebsocketSendAuth(t *testing.T) {
 				require.NoError(t, err, "the authentication's nonce must be a number")
 				assert.Greater(t, n, last, "each authentication should send a larger nonce than the last")
 				last = n
-				signature, err := crypto.GetHMAC(crypto.HashSHA512_384, []byte("AUTH"+req.AuthNonce), []byte(testAPISecret))
+				signature, err := crypto.GetHMAC(crypto.HashSHA512_384, []byte("AUTH"+req.AuthNonce), []byte(account.Secret))
 				require.NoError(t, err, "GetHMAC must not error")
-				assert.Equal(t, &wsAuthRequest{Event: "auth", APIKey: testAPIKey, AuthPayload: "AUTH" + req.AuthNonce, AuthNonce: req.AuthNonce, AuthSig: hex.EncodeToString(signature)}, req, "wsSendAuth should sign AUTH and its nonce with the API secret")
+				assert.Equal(t, &wsAuthRequest{Event: "auth", APIKey: account.Key, AuthPayload: "AUTH" + req.AuthNonce, AuthNonce: req.AuthNonce, AuthSig: hex.EncodeToString(signature)}, req, "wsSendAuth should sign AUTH and its nonce with the API secret")
 			}
 		})
 	}
@@ -1138,6 +1149,7 @@ func TestWebsocketHandleData(t *testing.T) {
 			{frame: `["x"]`, err: errWebsocketMalformedFrame},
 			{frame: `[]`, err: errWebsocketMalformedFrame},
 			{frame: `[-1,[1]]`, err: errWebsocketMalformedFrame},
+			{frame: `[-1,"hb"]`, err: errWebsocketMalformedFrame},
 			{frame: `["1","hb"]`, err: errWebsocketMalformedFrame},
 			{frame: `{"event":"subscribed","channel":"ticker","chanId":-1,"symbol":"tBTCUSD"}`, err: nil},
 			{frame: `{"event":"info","code":-1,"msg":"platform info"}`, err: nil},
@@ -2200,12 +2212,14 @@ func TestSubToMap(t *testing.T) {
 			assert.Equalf(t, map[string]any{"channel": "candles", "key": "trade:" + timeFrame + ":tBTCUSD"}, got, "subToMap should key %s candles by Bitfinex's time frame", interval)
 		})
 	}
-	t.Run("funding candles", func(t *testing.T) {
-		t.Parallel()
-		got, err := subToMap(&subscription.Subscription{Channel: subscription.CandlesChannel, Interval: kline.OneMin, Params: map[string]any{CandlesPeriodKey: "p7"}}, asset.MarginFunding, testFundingUSD)
-		require.NoError(t, err, "subToMap must not error for funding candles")
-		assert.Equal(t, map[string]any{"channel": "candles", "key": "trade:1m:fUSD:p7"}, got, "subToMap should key funding candles by the period their subscription sets")
-	})
+	for interval, exp := range map[kline.Interval]string{kline.OneMin: "trade:1m:fUSD:p7", kline.OneHour: "trade:1h:fUSD:p7"} {
+		t.Run(interval.Short()+" funding candles", func(t *testing.T) {
+			t.Parallel()
+			got, err := subToMap(&subscription.Subscription{Channel: subscription.CandlesChannel, Interval: interval, Params: map[string]any{CandlesPeriodKey: "p7"}}, asset.MarginFunding, testFundingUSD)
+			require.NoError(t, err, "subToMap must not error for funding candles")
+			assert.Equal(t, map[string]any{"channel": "candles", "key": exp}, got, "subToMap should key funding candles by the interval and period their subscription sets")
+		})
+	}
 	_, err = subToMap(&subscription.Subscription{Channel: subscription.CandlesChannel, Interval: kline.TwoHour}, asset.Spot, currency.NewBTCUSD())
 	assert.ErrorIs(t, err, kline.ErrUnsupportedInterval, "subToMap should refuse candles of an interval Bitfinex has no time frame for")
 }

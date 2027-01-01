@@ -302,6 +302,11 @@ func TestSubmitFundingOfferRequestBody(t *testing.T) {
 			exp:  submitFundingOfferBody{Type: "FRRDELTAFIX", Symbol: "fUSD", Amount: "-150", Rate: "0.0001", Period: 2},
 		},
 		{
+			name: "a variable offset on a bid",
+			req:  SubmitFundingOfferRequest{Type: FundingOfferTypeFlashReturnRateDeltaVariable, Symbol: "fUSD", Amount: -150, Rate: 0.0002, Period: 2},
+			exp:  submitFundingOfferBody{Type: "FRRDELTAVAR", Symbol: "fUSD", Amount: "-150", Rate: "0.0002", Period: 2},
+		},
+		{
 			name: "a limit bid",
 			req:  SubmitFundingOfferRequest{Type: FundingOfferTypeLimit, Symbol: "fUSD", Amount: -57.9, Rate: 0.0002, Period: 2},
 			exp:  submitFundingOfferBody{Type: "LIMIT", Symbol: "fUSD", Amount: "-57.9", Rate: "0.0002", Period: 2},

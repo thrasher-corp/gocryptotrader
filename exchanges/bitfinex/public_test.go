@@ -1,7 +1,6 @@
 package bitfinex
 
 import (
-	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -663,6 +662,7 @@ func TestCandleKey(t *testing.T) {
 	// Serial, as candleKey is called again after these cases
 	for exp, req := range map[string]*CandlesRequest{
 		"trade:1D:fUSD:p30":         {Symbol: "fUSD", Interval: kline.OneDay, Period: 30},
+		"trade:1h:fBTC:p120":        {Symbol: "fBTC", Interval: kline.OneHour, Period: 120},
 		"trade:1m:fUSD:a10:p2:p10":  {Symbol: "fUSD", Interval: kline.OneMin, Aggregation: 10, PeriodStart: 2, PeriodEnd: 10},
 		"trade:1h:fUSD:a30:p2:p30":  {Symbol: "fUSD", Interval: kline.OneHour, Aggregation: 30, PeriodStart: 2, PeriodEnd: 30},
 		"trade:1h:fUSD:a30:p31:p60": {Symbol: "fUSD", Interval: kline.OneHour, Aggregation: 30, PeriodStart: 31, PeriodEnd: 60},
@@ -1310,16 +1310,22 @@ func TestGetForeignExchangeRate(t *testing.T) {
 
 	_, err = e.GetForeignExchangeRate(t.Context(), &ForeignExchangeRateRequest{BaseCurrency: currency.NewCode("NOPE"), QuoteCurrency: currency.USD})
 	assert.ErrorIs(t, err, common.ErrNoResponse, "GetForeignExchangeRate should error for the [null] Bitfinex sends for a currency it has no rate for")
-	ex := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, err := io.ReadAll(r.Body)
-		if assert.NoError(t, err, "Reading the request body should not error") {
-			assert.JSONEq(t, `{"ccy1":"BTC","ccy2":"USD"}`, string(body), "GetForeignExchangeRate should send the currencies in upper case")
-		}
-		_, err = w.Write([]byte(`[1.5]`))
-		assert.NoError(t, err, "Writing the response should not error")
-	}))
-	_, err = ex.GetForeignExchangeRate(t.Context(), &ForeignExchangeRateRequest{BaseCurrency: currency.NewCode("btc"), QuoteCurrency: currency.NewCode("usd")})
-	require.NoError(t, err, "GetForeignExchangeRate must not error for lower case currencies")
+	for _, tc := range []struct {
+		base, quote, body string
+		rate              float64
+	}{
+		{base: "btc", quote: "usd", body: `{"ccy1":"BTC","ccy2":"USD"}`, rate: 1.5},
+		{base: "eth", quote: "eur", body: `{"ccy1":"ETH","ccy2":"EUR"}`, rate: 2244.55},
+		{base: "eth", quote: "btc", body: `{"ccy1":"ETH","ccy2":"BTC"}`, rate: 0.03127},
+	} {
+		t.Run("currencies in lower case sent as "+tc.body, func(t *testing.T) {
+			t.Parallel()
+			ex := newRequestCheckExchange(t, http.StatusOK, `[`+strconv.FormatFloat(tc.rate, 'f', -1, 64)+`]`, "POST /v2/calc/fx "+tc.body)
+			got, err := ex.GetForeignExchangeRate(t.Context(), &ForeignExchangeRateRequest{BaseCurrency: currency.NewCode(tc.base), QuoteCurrency: currency.NewCode(tc.quote)})
+			require.NoError(t, err, "GetForeignExchangeRate must not error for lower case currencies")
+			assert.Equal(t, tc.rate, got.CurrentRate, "GetForeignExchangeRate should return every digit of the rate")
+		})
+	}
 	_, err = newUnavailableServerExchange(t).GetForeignExchangeRate(t.Context(), &ForeignExchangeRateRequest{BaseCurrency: currency.BTC, QuoteCurrency: currency.USD})
 	assert.ErrorIs(t, err, request.ErrBadStatus, "GetForeignExchangeRate should return the request failure")
 

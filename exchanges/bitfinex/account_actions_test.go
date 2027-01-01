@@ -428,17 +428,20 @@ func TestTransferBetweenWallets(t *testing.T) {
 		body string
 	}{
 		{name: "currencies in lower case", req: TransferBetweenWalletsRequest{To: WalletTypeMargin, Currency: currency.NewCode("ust"), CurrencyTo: currency.NewCode("ustf0")}, body: `"to":"margin","currency":"UST","currency_to":"USTF0","amount":"200"}`},
+		{name: "a contract's margin back to bitcoin", req: TransferBetweenWalletsRequest{From: WalletTypeMargin, To: WalletTypeExchange, Currency: currency.NewCode("BTCF0"), CurrencyTo: currency.BTC}, body: `"to":"exchange","currency":"BTCF0","currency_to":"BTC","amount":"200"}`},
 		{name: "another account's email and no token", req: TransferBetweenWalletsRequest{To: WalletTypeExchange, Currency: currency.UST, DestinationEmail: "sub@example.com"}, body: `"to":"exchange","currency":"UST","amount":"200","email_dst":"sub@example.com"}`},
 		{name: "another account's user ID and no token", req: TransferBetweenWalletsRequest{To: WalletTypeExchange, Currency: currency.UST, DestinationUserID: 1234}, body: `"to":"exchange","currency":"UST","amount":"200","user_id_dst":1234}`},
+		{name: "another account's funding wallet", req: TransferBetweenWalletsRequest{To: WalletTypeFunding, Currency: currency.UST, DestinationUserID: 1234}, body: `"to":"funding","currency":"UST","amount":"200","user_id_dst":1234}`},
 		{name: "every digit of an amount", req: TransferBetweenWalletsRequest{To: WalletTypeMargin, Currency: currency.UST, Amount: 1234567.1234567892}, body: `"to":"margin","currency":"UST","amount":"1234567.1234567892"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			ex, bodies := newRequestBodyExchange(t, "/v2/auth/w/transfer", `[1574173088379,"acc_tf",null,null,[1574173088379,"exchange","margin",null,"UST","USTF0",null,200],null,"SUCCESS","200.0 Tether USDt transferred from Exchange to Margin"]`)
-			tc.req.From, tc.req.Amount = WalletTypeExchange, cmp.Or(tc.req.Amount, 200)
+			from := cmp.Or(tc.req.From, WalletTypeExchange)
+			tc.req.From, tc.req.Amount = from, cmp.Or(tc.req.Amount, 200)
 			_, err := ex.TransferBetweenWallets(t.Context(), &tc.req)
 			require.NoError(t, err, "TransferBetweenWallets must not error")
-			assert.JSONEq(t, `{"from":"exchange",`+tc.body, requestBody(t, bodies), "TransferBetweenWallets should send the transfer given, its currencies in upper case")
+			assert.JSONEq(t, `{"from":"`+from+`",`+tc.body, requestBody(t, bodies), "TransferBetweenWallets should send the transfer given, its currencies in upper case")
 		})
 	}
 

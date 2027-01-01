@@ -365,18 +365,19 @@ func TestSendAuthenticatedHTTPRequest(t *testing.T) {
 			var nonces []int64
 			var bodies []string
 			var mu sync.Mutex
+			account := &accounts.Credentials{Key: testAPIKey, Secret: testAPISecret}
 			ex := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				assert.Equal(t, http.MethodPost, r.Method, "SendAuthenticatedHTTPRequest should send a POST request")
 				assert.Equal(t, "/v2/auth/r/wallets", r.URL.Path, "SendAuthenticatedHTTPRequest should request the path under the version path")
 				assert.Equal(t, "application/json", r.Header.Get("Content-Type"), "SendAuthenticatedHTTPRequest should send a JSON body")
 				assert.Equal(t, "application/json", r.Header.Get("Accept"), "SendAuthenticatedHTTPRequest should ask for JSON")
-				assert.Equal(t, testAPIKey, r.Header.Get("bfx-apikey"), "SendAuthenticatedHTTPRequest should send the API key")
+				assert.Equal(t, account.Key, r.Header.Get("bfx-apikey"), "SendAuthenticatedHTTPRequest should send its account's API key")
 				body, err := io.ReadAll(r.Body)
 				if !assert.NoError(t, err, "Reading the request body should not error") {
 					return
 				}
 				nonce := r.Header.Get("bfx-nonce")
-				signature, err := crypto.GetHMAC(crypto.HashSHA512_384, []byte("/api/v2/auth/r/wallets"+nonce+string(body)), []byte(testAPISecret))
+				signature, err := crypto.GetHMAC(crypto.HashSHA512_384, []byte("/api/v2/auth/r/wallets"+nonce+string(body)), []byte(account.Secret))
 				if assert.NoError(t, err, "GetHMAC should not error") {
 					assert.Equal(t, hex.EncodeToString(signature), r.Header.Get("bfx-signature"), "SendAuthenticatedHTTPRequest should sign the path, nonce and body")
 				}
@@ -401,6 +402,8 @@ func TestSendAuthenticatedHTTPRequest(t *testing.T) {
 			assert.IsIncreasing(t, nonces, "SendAuthenticatedHTTPRequest should send increasing nonces, a retry's too")
 			// A key keeps the largest nonce it has seen, and the nonces GCT signed with were the time in nanoseconds
 			assert.Greater(t, nonces[0], time.Now().Add(-time.Hour).UnixNano(), "SendAuthenticatedHTTPRequest should send nanosecond nonces")
+			account = &accounts.Credentials{Key: "other", Secret: "other-secret"}
+			assert.NoError(t, ex.SendAuthenticatedHTTPRequest(accounts.DeployCredentialsToContext(t.Context(), account), walletsEPL, "auth/r/wallets", nil, nil), "SendAuthenticatedHTTPRequest should not error for an account in its context")
 		})
 	}
 

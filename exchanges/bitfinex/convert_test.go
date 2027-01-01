@@ -529,26 +529,28 @@ func TestOrderDetail(t *testing.T) {
 		}
 	}
 
-	// Each flag alone, as the first order has all three, the flags GCT reports nothing for, and post only in the meta data
-	// of an order with another flag
+	// Each flag and an expiry alone, as the first order has them all, the flags GCT reports nothing for, and post only in
+	// the meta data of an order with another flag
 	for _, tc := range []struct {
-		name  string
-		flags uint64
-		meta  string
-		exp   order.Detail
+		name   string
+		flags  uint64
+		expiry time.Time
+		meta   string
+		exp    order.Detail
 	}{
 		{name: "hidden", flags: OrderFlagHidden, exp: order.Detail{HiddenOrder: true}},
 		{name: "reduce only", flags: OrderFlagReduceOnly, exp: order.Detail{ReduceOnly: true}},
 		{name: "post only", flags: OrderFlagPostOnly, exp: order.Detail{TimeInForce: order.PostOnly}},
+		{name: "an expiry", expiry: time.UnixMilli(1700000000003), exp: order.Detail{TimeInForce: order.GoodTillTime}},
 		{name: "other flags", flags: OrderFlagClose | OrderFlagOneCancelsOther | OrderFlagNoVariableRates},
 		{name: "hidden, with post only in its meta data", flags: OrderFlagHidden, meta: `{"$F7":1}`, exp: order.Detail{HiddenOrder: true, TimeInForce: order.PostOnly}},
 		{name: "hidden, with post only and its leverage in its meta data", flags: OrderFlagHidden, meta: `{"$F7":1,"$F33":10}`, exp: order.Detail{HiddenOrder: true, TimeInForce: order.PostOnly, Leverage: 10}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			got, err := e.orderDetail(&OrderResponse{ID: 1, Symbol: "tBTCUSD", Amount: 1, OriginalAmount: 1, Type: OrderTypeLimit, Flags: tc.flags, Meta: json.RawMessage(tc.meta)})
+			got, err := e.orderDetail(&OrderResponse{ID: 1, Symbol: "tBTCUSD", Amount: 1, OriginalAmount: 1, Type: OrderTypeLimit, TimeInForce: types.Time(tc.expiry), Flags: tc.flags, Meta: json.RawMessage(tc.meta)})
 			require.NoError(t, err, "orderDetail must not error")
-			assert.Equal(t, tc.exp, order.Detail{HiddenOrder: got.HiddenOrder, ReduceOnly: got.ReduceOnly, TimeInForce: got.TimeInForce, Leverage: got.Leverage}, "orderDetail should report no flag but those the order has")
+			assert.Equal(t, tc.exp, order.Detail{HiddenOrder: got.HiddenOrder, ReduceOnly: got.ReduceOnly, TimeInForce: got.TimeInForce, Leverage: got.Leverage}, "orderDetail should report no flag or expiry but those the order has")
 		})
 	}
 

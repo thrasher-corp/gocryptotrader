@@ -3052,16 +3052,24 @@ func TestConnectionShutdown(t *testing.T) {
 	err = wc.Shutdown()
 	require.NoError(t, err, "Shutdown must not error")
 	assert.NoError(t, wc.Shutdown(), "Shutdown should not error when the connection is closed already")
+
+	t.Run("closing fails for another reason", func(t *testing.T) {
+		t.Parallel()
+		wc, conn := dialStalledWriteConn(t, false)
+		conn.closeErr = &net.OpError{Op: "close", Net: "tcp", Err: errDastardlyReason}
+		assert.ErrorIs(t, wc.Shutdown(), conn.closeErr, "Shutdown should return any other error from closing the connection")
+	})
 }
 
 // stalledWriteConn simulates a peer which has stopped reading; once stalled, writes block until the connection is
-// closed, as they do once the socket send buffer is full
+// closed, as they do once the socket send buffer is full. Closing it also reports closeErr, if any
 type stalledWriteConn struct {
 	net.Conn
 	stalled   atomic.Bool
 	blocked   chan struct{}
 	closed    chan struct{}
 	closeOnce sync.Once
+	closeErr  error
 }
 
 func (c *stalledWriteConn) Write(b []byte) (int, error) {
@@ -3080,7 +3088,7 @@ func (c *stalledWriteConn) Close() error {
 	err := net.ErrClosed
 	c.closeOnce.Do(func() {
 		close(c.closed)
-		err = c.Conn.Close()
+		err = common.AppendError(c.Conn.Close(), c.closeErr)
 	})
 	return err
 }
