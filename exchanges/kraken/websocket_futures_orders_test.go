@@ -1929,6 +1929,17 @@ func TestRelayFuturesOrder(t *testing.T) {
 	require.NoError(t, ex.Websocket.DataHandler.Send(t.Context(), "earlier payload"), "Send must not error")
 	assert.Error(t, ex.relayFuturesOrder(t.Context(), &order.Detail{OrderID: "unrelayed", Amount: 10}), "relayFuturesOrder should return the error relaying an update")
 	assert.False(t, ex.futuresOrders.get("unrelayed").quantitiesRelayed, "relayFuturesOrder should not record the quantity of an update it could not relay as relayed")
+
+	t.Run("an order its receiver changes", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			ex := newTestExchange(t)
+			ex.futuresOrders.update(nil, &WebsocketFuturesOpenOrder{Instrument: "PF_XBTUSD", Quantity: 10, OrderID: "changed"})
+			overwriteRelayed[order.Detail](t, ex)
+			require.NoError(t, ex.relayFuturesOrder(t.Context(), &order.Detail{OrderID: "changed", Amount: 10}), "relayFuturesOrder must not error")
+			assert.True(t, ex.futuresOrders.get("changed").quantitiesRelayed, "relayFuturesOrder should record the quantity it relayed, whatever its receiver makes of the order")
+		})
+	})
 }
 
 func TestFuturesOrderFillsOfOrdersInOneMessage(t *testing.T) {

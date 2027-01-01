@@ -9,7 +9,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1460,33 +1459,7 @@ func TestFuturesOrderUpdateStatus(t *testing.T) {
 
 func TestWebsocketFuturesConnect(t *testing.T) {
 	t.Parallel()
-	var restRequests atomic.Int32
-	ex := newHTTPTestExchange(t, func(w http.ResponseWriter, _ *http.Request) {
-		restRequests.Add(1)
-		_, err := w.Write([]byte(`{"error":["EService:Unavailable"]}`))
-		assert.NoError(t, err, "Write should not error")
-	})
-	useTestWebsocket(t, ex, newMockWebsocketURL(t, func(testing.TB, []byte, *gws.Conn) error { return nil }), wsFuturesConnection)
-	conn, err := ex.Websocket.CreateTestConnection(wsFuturesConnection)
-	require.NoError(t, err, "CreateTestConnection must not error")
-	// The built-in asset names serve until Kraken's are read, so connecting goes on without them
-	require.NoError(t, ex.wsFuturesConnect(t.Context(), conn), "wsFuturesConnect must not error when the assets cannot be seeded")
-	t.Cleanup(func() { assert.NoError(t, conn.Shutdown(), "Shutdown should not error") })
-	assert.NotZero(t, restRequests.Load(), "wsFuturesConnect should try to seed the assets")
-	assert.False(t, ex.assetNames.seeded(), "wsFuturesConnect should leave the assets unseeded when seeding fails")
-
-	seedTestAssetNames(ex)
-	restRequests.Store(0)
-	seeded, err := ex.Websocket.CreateTestConnection(wsFuturesConnection)
-	require.NoError(t, err, "CreateTestConnection must not error")
-	require.NoError(t, ex.wsFuturesConnect(t.Context(), seeded), "wsFuturesConnect must not error with the assets seeded")
-	t.Cleanup(func() { assert.NoError(t, seeded.Shutdown(), "Shutdown should not error") })
-	assert.Zero(t, restRequests.Load(), "wsFuturesConnect should not seed assets already seeded")
-
-	useTestWebsocket(t, ex, "ws://127.0.0.1:1", wsFuturesConnection)
-	unreachable, err := ex.Websocket.CreateTestConnection(wsFuturesConnection)
-	require.NoError(t, err, "CreateTestConnection must not error")
-	assert.Error(t, ex.wsFuturesConnect(t.Context(), unreachable), "wsFuturesConnect should return a failed dial's error")
+	testConnector(t, wsFuturesConnection, (*Exchange).wsFuturesConnect)
 }
 
 func TestManageFuturesSubs(t *testing.T) {

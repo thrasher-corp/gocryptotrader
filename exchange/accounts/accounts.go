@@ -324,7 +324,8 @@ func (a *Accounts) Save(ctx context.Context, subAccts SubAccounts, isSnapshot bo
 			}
 		}
 		if updated {
-			if err := a.mux.Publish(s, a.routingID); err != nil {
+			// Subscribers get a copy, as the caller may relay or return the balances it gave
+			if err := a.mux.Publish(&SubAccount{ID: s.ID, AssetType: s.AssetType, Balances: maps.Clone(s.Balances)}, a.routingID); err != nil {
 				errs = common.AppendError(errs, fmt.Errorf("%w for %s %w", errPublish, a.Exchange.GetName(), err))
 			}
 		}

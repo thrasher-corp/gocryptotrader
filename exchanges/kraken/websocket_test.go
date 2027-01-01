@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -174,6 +175,37 @@ func useBubbleWebsocket(t *testing.T, ex *Exchange, filter string, mock mockws.W
 	conn, err := ex.Websocket.GetConnection(filter)
 	require.NoError(t, err, "GetConnection must not error")
 	return conn
+}
+
+// bookResubscription holds the requests that resubscribe wsTestPair's order book at a depth of 10
+var bookResubscription = []string{
+	`{"method":"unsubscribe","params":{"channel":"book","symbol":["BTC/USD"],"depth":10}}`,
+	`{"method":"subscribe","params":{"channel":"book","symbol":["BTC/USD"],"depth":10}}`,
+}
+
+// connectHeldWebsocket connects ex's websocket in the background, over its public connection alone, with the handshake
+// held until the function it returns refuses it, at the latest as the test ends
+func connectHeldWebsocket(t *testing.T, ex *Exchange) func() {
+	t.Helper()
+	held := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		<-held
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(server.Close)
+	useTestWebsocket(t, ex, "ws"+strings.TrimPrefix(server.URL, "http"), wsPublicConnection)
+	ex.Websocket.SetSubscriptionsNotRequired()
+	connectErr := make(chan error, 1)
+	go func() { connectErr <- ex.Websocket.Connect(t.Context()) }()
+	refuse := sync.OnceFunc(func() {
+		close(held)
+		err := awaitError(t, connectErr, "Connect must return once its handshake is refused")
+		assert.Error(t, err, "Connect should fail once its handshake is refused")
+	})
+	// Cleanups run last first, so the held handshake is let go and Connect has returned before the websocket is disabled
+	t.Cleanup(refuse)
+	require.Eventually(t, ex.Websocket.IsConnecting, testWaitTimeout, time.Millisecond, "the websocket must be connecting while its handshake is held")
+	return refuse
 }
 
 // mockSubscriptionServer answers subscribe and unsubscribe requests as Kraken does, once for each symbol, and records
@@ -1679,7 +1711,6 @@ func TestSubscribeForConnection(t *testing.T) {
 	for _, s := range subs {
 		assert.Equalf(t, subscription.SubscribedState, s.State(), "%s should be subscribed", s)
 	}
-	assert.True(t, ex.assetNames.seeded(), "connecting should seed the asset names")
 	depth, ok := ex.bookDepth(wsTestPair)
 	assert.True(t, ok, "subscribing should record the order book depth")
 	assert.Equal(t, 1000, depth, "the recorded order book depth should be the subscribed one")
@@ -2885,6 +2916,22 @@ func relayed(ex *Exchange) []any {
 	return payloads
 }
 
+// overwriteRelayed overwrites what ex relays next, a T, as a receiver may change what it is given
+func overwriteRelayed[T any](t *testing.T, ex *Exchange) {
+	t.Helper()
+	go func() {
+		got, ok := (<-ex.Websocket.DataHandler.C).Data.(*T)
+		if ok {
+			*got = *new(T)
+		}
+		// Using t any earlier would hide a race, as its lock orders what the test's goroutines do
+		assert.Truef(t, ok, "a %T should be relayed first", got)
+	}()
+	// The receiver waits before anything is relayed, and has checked what it got before the test ends
+	synctest.Wait()
+	t.Cleanup(synctest.Wait)
+}
+
 // fillRelay fills ex's data handler, so that it refuses the payload it is sent next
 func fillRelay(t *testing.T, ex *Exchange) {
 	t.Helper()
@@ -3431,7 +3478,7 @@ func TestWebsocketBookChecksumMismatch(t *testing.T) {
 	checksum := strconv.FormatUint(uint64(bookChecksum(b)), 10)
 	require.NoError(t, ex.wsHandleData(t.Context(), nil, snapshot(checksum)), "wsHandleData must load a snapshot passing its checksum")
 	update := `{"channel":"book","type":"update","data":[{"symbol":"BTC/USD","bids":[{"price":81776.5,"qty":1}],"asks":[],"checksum":1,"timestamp":"2026-10-09T00:34:22Z"}]}`
-	require.ErrorIs(t, ex.wsHandleData(t.Context(), nil, []byte(update)), errChecksumMismatch, "an update failing its checksum must error")
+	require.ErrorIs(t, ex.wsHandleData(t.Context(), nil, []byte(update)), orderbook.ErrOrderbookInvalid, "an update failing its checksum must error")
 	_, err = ex.Websocket.Orderbook.GetOrderbook(wsTestPair, asset.Spot)
 	assert.Error(t, err, "an update failing its checksum should invalidate the book")
 }
@@ -3450,16 +3497,12 @@ func TestResubscribeSpotBook(t *testing.T) {
 	ex.resubscribeSpotBook(conn, wsChannelBook, wsTestDOGEPair)
 	ex.resubscribeSpotBook(conn, wsChannelLevel3, wsTestPair)
 	ex.resubscribeSpotBook(conn, wsChannelBook, wsTestPair)
-	exp := []string{
-		`{"method":"unsubscribe","params":{"channel":"book","symbol":["BTC/USD"],"depth":10}}`,
-		`{"method":"subscribe","params":{"channel":"book","symbol":["BTC/USD"],"depth":10}}`,
-	}
 	var got []string
 	require.Eventually(t, func() bool {
 		got = append(got, server.takeRequests()...)
-		return len(got) >= len(exp)
+		return len(got) >= len(bookResubscription)
 	}, testWaitTimeout, 10*time.Millisecond, "resubscribeSpotBook must resubscribe the subscribed book")
-	assert.Equal(t, exp, got, "resubscribeSpotBook should resubscribe only the book subscribed, unsubscribing first")
+	assert.Equal(t, bookResubscription, got, "resubscribeSpotBook should resubscribe only the book subscribed, unsubscribing first")
 	require.Eventually(t, func() bool {
 		stored := ex.Websocket.GetSubscription(s)
 		return stored != nil && stored.State() == subscription.SubscribedState
@@ -3502,7 +3545,7 @@ func TestResubscribeSpotBook(t *testing.T) {
 					ex.resubscribeSpotBook(conn, wsChannelBook, wsTestPair)
 					time.Sleep(time.Minute)
 					synctest.Wait()
-					assert.Equalf(t, exp, server.takeRequests(), "resubscribeSpotBook should resubscribe the book at its own depth, a depth recorded %t", recorded)
+					assert.Equalf(t, bookResubscription, server.takeRequests(), "resubscribeSpotBook should resubscribe the book at its own depth, a depth recorded %t", recorded)
 					depth, _ := ex.bookDepth(wsTestPair)
 					assert.Equal(t, 10, depth, "the depth recorded should be the book's own again")
 				}
@@ -3535,8 +3578,8 @@ func TestResubscribeBookChannelNames(t *testing.T) {
 	}{
 		{"orderbook snapshot", subscription.OrderbookChannel, wsPublicConnection, []string{book(wsTypeSnapshot, 1)}, errChecksumMismatch, bookParams},
 		{"book snapshot", wsChannelBook, wsPublicConnection, []string{book(wsTypeSnapshot, 1)}, errChecksumMismatch, bookParams},
-		{"orderbook update", subscription.OrderbookChannel, wsPublicConnection, []string{book(wsTypeSnapshot, valid), book("update", 1)}, errChecksumMismatch, bookParams},
-		{"book update", wsChannelBook, wsPublicConnection, []string{book(wsTypeSnapshot, valid), book("update", 1)}, errChecksumMismatch, bookParams},
+		{"orderbook update", subscription.OrderbookChannel, wsPublicConnection, []string{book(wsTypeSnapshot, valid), book("update", 1)}, orderbook.ErrOrderbookInvalid, bookParams},
+		{"book update", wsChannelBook, wsPublicConnection, []string{book(wsTypeSnapshot, valid), book("update", 1)}, orderbook.ErrOrderbookInvalid, bookParams},
 		{"allOrders snapshot", subscription.AllOrdersChannel, wsLevel3Connection, []string{level3Snapshot}, errChecksumMismatch, level3Params},
 		{"level3 snapshot", wsChannelLevel3, wsLevel3Connection, []string{level3Snapshot}, errChecksumMismatch, level3Params},
 		{"allOrders update before a snapshot", subscription.AllOrdersChannel, wsLevel3Connection, []string{level3Update}, errLevel3OutOfSync, level3Params},
@@ -3998,24 +4041,38 @@ func TestGenerateLevel3Subscriptions(t *testing.T) {
 	})
 }
 
+// testConnector checks that connect dials filter's connection without a REST request, and returns a failed dial's error
+func testConnector(t *testing.T, filter string, connect func(*Exchange, context.Context, websocket.Connection) error) {
+	t.Helper()
+	for _, seeded := range []bool{false, true} {
+		t.Run("assets seeded "+strconv.FormatBool(seeded), func(t *testing.T) {
+			t.Parallel()
+			// The built-in asset names serve until Kraken's are read, and connecting would wait for a REST request
+			ex := newHTTPTestExchange(t, func(_ http.ResponseWriter, r *http.Request) {
+				assert.Failf(t, "connecting should make no REST request", "got %s", r.URL.Path)
+			})
+			if seeded {
+				seedTestAssetNames(ex)
+			}
+			useTestWebsocket(t, ex, newMockWebsocketURL(t, func(testing.TB, []byte, *gws.Conn) error { return nil }), filter)
+			conn, err := ex.Websocket.CreateTestConnection(filter)
+			require.NoError(t, err, "CreateTestConnection must not error")
+			require.NoError(t, connect(ex, t.Context(), conn), "connecting must not error")
+			t.Cleanup(func() { assert.NoError(t, conn.Shutdown(), "Shutdown should not error") })
+			assert.Equal(t, seeded, ex.assetNames.seeded(), "connecting should not seed the assets")
+
+			useTestWebsocket(t, ex, "ws://127.0.0.1:1", filter)
+			unreachable, err := ex.Websocket.CreateTestConnection(filter)
+			require.NoError(t, err, "CreateTestConnection must not error")
+			var dialErr *net.OpError
+			assert.ErrorAs(t, connect(ex, t.Context(), unreachable), &dialErr, "connecting should return a failed dial's error")
+		})
+	}
+}
+
 func TestWebsocketConnect(t *testing.T) {
 	t.Parallel()
-	// The built-in asset names serve until Kraken's are read, so connecting goes on without them
-	ex := newHTTPTestExchange(t, func(w http.ResponseWriter, _ *http.Request) {
-		_, err := w.Write([]byte(`{"error":["EService:Unavailable"]}`))
-		assert.NoError(t, err, "Write should not error")
-	})
-	useTestWebsocket(t, ex, newMockWebsocketURL(t, func(testing.TB, []byte, *gws.Conn) error { return nil }), wsPublicConnection)
-	conn, err := ex.Websocket.CreateTestConnection(wsPublicConnection)
-	require.NoError(t, err, "CreateTestConnection must not error")
-	require.NoError(t, ex.wsConnect(t.Context(), conn), "wsConnect must not error when the assets cannot be seeded")
-	t.Cleanup(func() { assert.NoError(t, conn.Shutdown(), "Shutdown should not error") })
-	assert.False(t, ex.assetNames.seeded(), "wsConnect should leave the assets unseeded when seeding fails")
-
-	useTestWebsocket(t, ex, "ws://127.0.0.1:1", wsPublicConnection)
-	unreachable, err := ex.Websocket.CreateTestConnection(wsPublicConnection)
-	require.NoError(t, err, "CreateTestConnection must not error")
-	assert.Error(t, ex.wsConnect(t.Context(), unreachable), "wsConnect should return a failed dial's error")
+	testConnector(t, wsPublicConnection, (*Exchange).wsConnect)
 }
 
 func TestGetSubscriptionTemplate(t *testing.T) {
@@ -4606,6 +4663,15 @@ func TestWebsocketProcessStatus(t *testing.T) {
 	assert.ErrorIs(t, err, errSystemNotOnline, "wsProcessStatus should report an engine that is not online")
 	assert.Equal(t, []any{&WebsocketStatus{System: "maintenance"}}, relayed(ex), "wsProcessStatus should relay a status that is not online")
 	assert.Error(t, ex.wsProcessStatus(t.Context(), &wsChannelMessage{Data: json.RawMessage(`"online"`)}), "wsProcessStatus should reject data that is not a list")
+
+	t.Run("a status its receiver changes", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			ex := newTestExchange(t)
+			overwriteRelayed[WebsocketStatus](t, ex)
+			assert.NoError(t, ex.wsProcessStatus(t.Context(), &wsChannelMessage{Data: json.RawMessage(`[{"system":"online"}]`)}), "wsProcessStatus should not error for an online engine, whatever its receiver makes of the status")
+		})
+	})
 }
 
 // bookMessage decodes a book fixture line, returning the message and its only order book
@@ -4640,11 +4706,49 @@ func TestWebsocketProcessBook(t *testing.T) {
 	data, err := json.Marshal([]WebsocketBook{*update})
 	require.NoError(t, err, "Marshal must not error")
 	err = ex.wsProcessBook(t.Context(), nil, &wsChannelMessage{Type: "update", Data: data})
-	assert.ErrorIs(t, err, errChecksumMismatch, "wsProcessBook should reject an update failing its checksum")
+	assert.ErrorIs(t, err, orderbook.ErrOrderbookInvalid, "wsProcessBook should reject an update failing its checksum")
 	_, err = ex.Websocket.Orderbook.GetOrderbook(wsTestPair, asset.Spot)
 	assert.ErrorIs(t, err, orderbook.ErrOrderbookInvalid, "wsProcessBook should invalidate a book failing its checksum")
 	assert.ErrorIs(t, ex.wsProcessBook(t.Context(), nil, &wsChannelMessage{Type: wsTypeSnapshot, Data: json.RawMessage(`[{"symbol":"BTCUSD"}]`)}), errInvalidSymbol, "wsProcessBook should reject an unknown symbol")
 	assert.Error(t, ex.wsProcessBook(t.Context(), nil, &wsChannelMessage{Data: json.RawMessage(`"bad"`)}), "wsProcessBook should reject data that is not a list")
+
+	t.Run("book resubscription", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			ex, server := newTestExchange(t), new(mockSubscriptionServer)
+			seedTestAssetNames(ex)
+			conn := useBubbleWebsocket(t, ex, wsPublicConnection, server.handle)
+			s := &subscription.Subscription{Channel: subscription.OrderbookChannel, QualifiedChannel: wsChannelBook, Asset: asset.Spot, Levels: 10, Pairs: currency.Pairs{wsTestPair}}
+			require.NoError(t, ex.subscribeForConnection(t.Context(), conn, subscription.List{s}), "subscribeForConnection must not error")
+			server.takeRequests()
+			snapshot, _ := bookMessage(t, lines[0])
+			require.NoError(t, ex.wsProcessBook(t.Context(), conn, snapshot), "wsProcessBook must load the snapshot")
+			rest, err := ex.Websocket.Orderbook.GetOrderbook(wsTestPair, asset.Spot)
+			require.NoError(t, err, "GetOrderbook must not error")
+			require.NoError(t, rest.Process(), "Process must load the book as REST does")
+
+			update, applied := bookMessage(t, lines[1])
+			require.ErrorIs(t, ex.wsProcessBook(t.Context(), conn, update), orderbook.ErrOrderbookInvalid, "wsProcessBook must return the book's refusal")
+			synctest.Wait()
+			assert.Equal(t, bookResubscription, server.takeRequests(), "wsProcessBook should resubscribe a book that refuses an update, unsubscribing first")
+			assert.Equal(t, subscription.SubscribedState, s.State(), "the book should be subscribed again")
+			next, _ := bookMessage(t, lines[2])
+			assert.NoError(t, ex.wsProcessBook(t.Context(), conn, next), "wsProcessBook should drop updates until a new snapshot")
+			synctest.Wait()
+			assert.Empty(t, server.takeRequests(), "wsProcessBook should not resubscribe for an update it drops")
+
+			require.NoError(t, ex.wsProcessBook(t.Context(), conn, snapshot), "wsProcessBook must load the new snapshot")
+			require.NoError(t, ex.wsProcessBook(t.Context(), conn, update), "wsProcessBook must accept updates again")
+			stored, err := ex.Websocket.Orderbook.GetOrderbook(wsTestPair, asset.Spot)
+			require.NoError(t, err, "GetOrderbook must not error")
+			assert.Equal(t, applied.Checksum, bookChecksum(stored), "wsProcessBook should apply updates again")
+
+			fillRelay(t, ex)
+			assert.ErrorContains(t, ex.wsProcessBook(t.Context(), conn, next), "channel buffer is full", "wsProcessBook should return the error relaying a book")
+			synctest.Wait()
+			assert.Empty(t, server.takeRequests(), "wsProcessBook should not resubscribe a book it could not relay, which is still valid")
+		})
+	})
 }
 
 func TestWebsocketLoadBookSnapshot(t *testing.T) {
@@ -4822,9 +4926,17 @@ func TestWebsocketUpdateBook(t *testing.T) {
 	require.NoError(t, err, "GetOrderbook must not error")
 	assert.Equal(t, update.Timestamp, book.LastUpdated, "wsUpdateBook should stamp the book with the update's time")
 
-	_, next := bookMessage(t, lines[2])
-	next.Checksum++
-	assert.ErrorIs(t, ex.wsUpdateBook(t.Context(), wsTestPair, next), errChecksumMismatch, "wsUpdateBook should reject an update failing its checksum")
+	t.Run("an update failing its checksum", func(t *testing.T) {
+		t.Parallel()
+		_, next := bookMessage(t, lines[2])
+		next.Checksum++
+		refusal := ex.wsUpdateBook(t.Context(), wsTestPair, next)
+		assert.ErrorIs(t, refusal, orderbook.ErrOrderbookInvalid, "wsUpdateBook should reject an update failing its checksum")
+		assert.NoError(t, ex.wsUpdateBook(t.Context(), wsTestPair, next), "wsUpdateBook should drop updates to an invalid book")
+		_, err := ex.Websocket.Orderbook.GetOrderbook(wsTestPair, asset.Spot)
+		assert.Equal(t, refusal, err, "wsUpdateBook should return the stored book's error and leave the book invalid")
+		assert.NotErrorIs(t, err, errChecksumMismatch, "wsUpdateBook should add nothing to the stored book's error")
+	})
 }
 
 func TestWebsocketBookDepthChange(t *testing.T) {
@@ -4965,16 +5077,13 @@ func TestResubscribeOrderbook(t *testing.T) { //nolint:tparallel // a case sets 
 			},
 			snapshot: spot[0],
 			failing:  bytes.Replace(spot[1], []byte("3437785338"), []byte("3437785337"), 1),
-			err:      errChecksumMismatch,
+			err:      orderbook.ErrOrderbookInvalid,
 			callRequests: []string{
 				`{"method":"subscribe","params":{"channel":"book","symbol":["BTC/USD"],"depth":10}}`,
 				`{"method":"subscribe","params":{"channel":"ticker","symbol":["BTC/USD"]}}`,
 				`{"method":"subscribe","params":{"channel":"trade","symbol":["BTC/USD"]}}`,
 			},
-			retryRequests: []string{
-				`{"method":"unsubscribe","params":{"channel":"book","symbol":["BTC/USD"],"depth":10}}`,
-				`{"method":"subscribe","params":{"channel":"book","symbol":["BTC/USD"],"depth":10}}`,
-			},
+			retryRequests: bookResubscription,
 		},
 		{
 			name:       "a level 3 book",
@@ -5265,16 +5374,12 @@ func TestResubscribeOrderbookReceivingConnection(t *testing.T) {
 			}
 
 			require.ErrorIs(t, ex.wsHandleData(t.Context(), conn, []byte(badChecksumBookSnapshot)), errChecksumMismatch, "wsHandleData must reject the book")
-			exp := []string{
-				`{"method":"unsubscribe","params":{"channel":"book","symbol":["BTC/USD"],"depth":10}}`,
-				`{"method":"subscribe","params":{"channel":"book","symbol":["BTC/USD"],"depth":10}}`,
-			}
 			var got []string
 			require.Eventually(t, func() bool {
 				got = append(got, servers[1].takeRequests()...)
-				return len(got) >= len(exp)
+				return len(got) >= len(bookResubscription)
 			}, testWaitTimeout, 10*time.Millisecond, "the book must be resubscribed on the connection it failed on")
-			assert.Equal(t, exp, got, "the book should be unsubscribed before being subscribed again")
+			assert.Equal(t, bookResubscription, got, "the book should be unsubscribed before being subscribed again")
 			require.Eventually(t, func() bool {
 				return subs[1].State() == subscription.SubscribedState && ex.Websocket.GetSubscription(subs[1]) == subs[1]
 			}, testWaitTimeout, 10*time.Millisecond, "the second connection's subscription must be subscribed again")
@@ -5331,16 +5436,12 @@ func TestResubscribeOrderbookStaleConnectionSubscription(t *testing.T) {
 			server.takeRequests()
 
 			require.ErrorIs(t, ex.wsHandleData(t.Context(), conn, []byte(badChecksumBookSnapshot)), errChecksumMismatch, "wsHandleData must reject the book")
-			exp := []string{
-				`{"method":"unsubscribe","params":{"channel":"book","symbol":["BTC/USD"],"depth":10}}`,
-				`{"method":"subscribe","params":{"channel":"book","symbol":["BTC/USD"],"depth":10}}`,
-			}
 			var got []string
 			require.Eventually(t, func() bool {
 				got = append(got, server.takeRequests()...)
-				return len(got) >= len(exp)
+				return len(got) >= len(bookResubscription)
 			}, testWaitTimeout, 10*time.Millisecond, "the book must be resubscribed")
-			assert.Equal(t, exp, got, "the book should be unsubscribed before being subscribed again")
+			assert.Equal(t, bookResubscription, got, "the book should be unsubscribed before being subscribed again")
 			require.Eventually(t, func() bool {
 				return live.State() == subscription.SubscribedState && ex.Websocket.GetSubscription(live) == live
 			}, testWaitTimeout, 10*time.Millisecond, "the manager's subscription must be subscribed again")
@@ -5755,6 +5856,21 @@ func TestWebsocketProcessExecutions(t *testing.T) {
 		}, testWaitTimeout, time.Millisecond, "the read should relay the order reported filled")
 		assert.Equal(t, 0.6916, fee, "the read should relay the order's fee")
 		assert.Equal(t, [][]string{{finishedSpotOrderID}}, server.readOrders(), "only the order reported filled should be read")
+	})
+
+	t.Run("a fill of an order its receiver changes", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			ex := newTestExchange(t)
+			seedTestAssetNames(ex)
+			ex.Features.Enabled.FillsFeed = true
+			ex.Websocket.Fills.Setup(true, ex.Websocket.DataHandler)
+			overwriteRelayed[order.Detail](t, ex)
+			require.NoError(t, ex.wsProcessExecutions(t.Context(), &wsChannelMessage{Data: json.RawMessage("[" + fillExecution + "]")}), "wsProcessExecutions must not error")
+			fills := slices.Clone(exp)
+			fills[0].Exchange = ex.Name
+			assert.Equal(t, []any{fills}, relayed(ex), "wsProcessExecutions should relay the fill Kraken reported, whatever its receiver makes of the order")
+		})
 	})
 }
 

@@ -206,12 +206,8 @@ func (e *Exchange) configuredAccountContext(ctx context.Context) context.Context
 	return configured
 }
 
-// wsConnect dials a connection and keeps it alive. The asset names are seeded first when they have not been, since
-// websocket v2 names XBT and XDG pairs by their display names
+// wsConnect dials a connection and keeps it alive
 func (e *Exchange) wsConnect(ctx context.Context, conn websocket.Connection) error {
-	if err := e.ensureAssetNames(ctx); err != nil {
-		log.Warnf(log.WebsocketMgr, "%s websocket uses its built-in asset names, as Kraken's cannot be read: %s", e.Name, err)
-	}
 	if err := conn.Dial(ctx, &gws.Dialer{}, http.Header{}, nil); err != nil {
 		return err
 	}
@@ -890,11 +886,13 @@ func (e *Exchange) wsProcessStatus(ctx context.Context, msg *wsChannelMessage) e
 		return err
 	}
 	for i := range statuses {
+		// Read first, as the receiver may change the status it is given
+		system := statuses[i].System
 		if err := e.Websocket.DataHandler.Send(ctx, &statuses[i]); err != nil {
 			return err
 		}
-		if statuses[i].System != "online" {
-			return fmt.Errorf("%w: %s", errSystemNotOnline, statuses[i].System)
+		if system != "online" {
+			return fmt.Errorf("%w: %s", errSystemNotOnline, system)
 		}
 	}
 	return nil
@@ -944,8 +942,8 @@ func (e *Exchange) wsProcessTicker(ctx context.Context, msg *wsChannelMessage) e
 	return common.AppendError(errs, e.Websocket.DataHandler.Send(ctx, processed))
 }
 
-// wsProcessBook loads order book snapshots and applies updates, checking each against its checksum. A book that fails
-// its checksum is resubscribed for a new snapshot
+// wsProcessBook loads order book snapshots and applies updates. A book that fails its checksum, or refuses an update as
+// one loaded over REST does, is resubscribed for a new snapshot
 func (e *Exchange) wsProcessBook(ctx context.Context, conn websocket.Connection, msg *wsChannelMessage) error {
 	var books []WebsocketBook
 	if err := json.Unmarshal(msg.Data, &books); err != nil {
@@ -961,7 +959,7 @@ func (e *Exchange) wsProcessBook(ctx context.Context, conn websocket.Connection,
 		} else {
 			err = e.wsUpdateBook(ctx, pair, &books[i])
 		}
-		if errors.Is(err, errChecksumMismatch) {
+		if errors.Is(err, errChecksumMismatch) || errors.Is(err, orderbook.ErrOrderbookInvalid) {
 			e.resubscribeSpotBook(conn, wsChannelBook, pair)
 		}
 		if err != nil {
@@ -999,29 +997,24 @@ func (e *Exchange) wsLoadBookSnapshot(ctx context.Context, pair currency.Pair, b
 }
 
 func (e *Exchange) wsUpdateBook(ctx context.Context, pair currency.Pair, book *WebsocketBook) error {
+	// Updates to an invalid book are dropped until a new snapshot, as resubscribing brings, makes it valid again
+	if _, err := e.Websocket.Orderbook.LastUpdateID(pair, asset.Spot); errors.Is(err, orderbook.ErrOrderbookInvalid) {
+		return nil
+	}
 	bids, asks := wsBookLevels(book.Bids), wsBookLevels(book.Asks)
 	// An update of a level priced 0 alone changes nothing the book holds, and the book refuses an update without levels
 	if len(bids) == 0 && len(asks) == 0 {
 		return nil
 	}
-	var mismatch bool
-	err := e.Websocket.Orderbook.Update(ctx, &orderbook.Update{
+	return e.Websocket.Orderbook.Update(ctx, &orderbook.Update{
 		Pair:             pair,
 		Asset:            asset.Spot,
 		Bids:             bids,
 		Asks:             asks,
 		UpdateTime:       book.Timestamp,
 		ExpectedChecksum: book.Checksum,
-		GenerateChecksum: func(b *orderbook.Book) uint32 {
-			checksum := bookChecksum(b)
-			mismatch = checksum != book.Checksum
-			return checksum
-		},
+		GenerateChecksum: bookChecksum,
 	})
-	if err != nil && mismatch {
-		return fmt.Errorf("%w: %w", errChecksumMismatch, err)
-	}
-	return err
 }
 
 // resubscribeSpotBook resubscribes a pair's spot order book, of the book or level3 channel
@@ -1440,9 +1433,7 @@ func (e *Exchange) wsProcessExecutions(ctx context.Context, msg *wsChannelMessag
 			continue
 		}
 		e.addSpotFees(&executions[i], d, msg.Type == wsTypeSnapshot)
-		errs = common.AppendError(errs, e.Websocket.DataHandler.Send(ctx, d))
-		// A finished order is read even when its update was not relayed, as the read relays it again
-		e.finishSpotOrder(ctx, &executions[i])
+		// The fill is built before the order is relayed, as the receiver may change the order it is given
 		if executions[i].ExecutionType == "trade" && e.IsFillsFeedEnabled() {
 			fills = append(fills, fill.Data{
 				ID:            executions[i].ExecutionID,
@@ -1458,6 +1449,9 @@ func (e *Exchange) wsProcessExecutions(ctx context.Context, msg *wsChannelMessag
 				Amount:        executions[i].LastQuantity,
 			})
 		}
+		errs = common.AppendError(errs, e.Websocket.DataHandler.Send(ctx, d))
+		// A finished order is read even when its update was not relayed, as the read relays it again
+		e.finishSpotOrder(ctx, &executions[i])
 	}
 	return common.AppendError(errs, e.Websocket.Fills.Update(fills...))
 }

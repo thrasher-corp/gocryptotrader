@@ -776,7 +776,7 @@ func TestUpdateTickers(t *testing.T) {
 	t.Parallel()
 	require.ErrorIs(t, e.UpdateTickers(t.Context(), asset.Margin), asset.ErrNotSupported, "UpdateTickers must reject an unsupported asset")
 	errEx := newErrorReplyTestExchange(t)
-	assert.ErrorIs(t, errEx.UpdateTickers(t.Context(), asset.Spot), errAPIResponse, "UpdateTickers should return the error seeding the asset names")
+	assert.ErrorIs(t, errEx.UpdateTickers(t.Context(), asset.Spot), errAPIResponse, "UpdateTickers should return the spot request's error with the assets unseeded")
 	assert.ErrorIs(t, errEx.UpdateTickers(t.Context(), asset.Futures), errAPIResponse, "UpdateTickers should return the futures request's error")
 	seedTestAssetNames(errEx)
 	assert.ErrorIs(t, errEx.UpdateTickers(t.Context(), asset.Spot), errAPIResponse, "UpdateTickers should return the spot request's error")
@@ -796,6 +796,7 @@ func TestUpdateTickers(t *testing.T) {
 			t.Parallel()
 			started := time.Now()
 			require.NoError(t, ex.UpdateTickers(t.Context(), tc.a), "UpdateTickers must not error")
+			assert.False(t, ex.assetNames.seeded(), "UpdateTickers should leave the asset names unseeded")
 			result := storedTickers(t, ex.Name, tc.a)
 			if !mockTests || ex.HTTPRecording {
 				assert.NotEmpty(t, result, "UpdateTickers should store tickers")
@@ -4380,7 +4381,6 @@ func ordersStopLossLimitDetail(exch string) order.Detail {
 		Fee:                  29.26219,
 		FeeAsset:             currency.USD,
 		Date:                 openTime,
-		LastUpdated:          openTime,
 	}
 }
 
@@ -6608,33 +6608,11 @@ func newRESTCancelTestExchange(t *testing.T, handler http.HandlerFunc) *Exchange
 }
 
 // newConnectingRESTCancelTestExchange returns an exchange as newRESTCancelTestExchange does, but with its websocket still
-// connecting, as it is through a reconnection: the public connection's first step, seeding the asset names, is held
-// until the test ends
+// connecting until the test ends, as it is through a reconnection
 func newConnectingRESTCancelTestExchange(t *testing.T, handler http.HandlerFunc) *Exchange {
 	t.Helper()
-	held := make(chan struct{})
-	ex := newHTTPTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/0/public/Assets" {
-			select {
-			case <-held:
-			case <-r.Context().Done():
-			}
-			http.Error(w, "unavailable", http.StatusServiceUnavailable)
-			return
-		}
-		handler(w, r)
-	})
-	useTestWebsocket(t, ex, newMockWebsocketURL(t, func(testing.TB, []byte, *gws.Conn) error { return nil }), wsPublicConnection)
-	ex.Websocket.SetSubscriptionsNotRequired()
-	connectErr := make(chan error, 1)
-	go func() { connectErr <- ex.Websocket.Connect(t.Context()) }()
-	// Cleanups run last first, so the held request is let go and Connect has returned before the websocket is disabled
-	t.Cleanup(func() {
-		close(held)
-		err := awaitError(t, connectErr, "Connect must return once the test has ended")
-		assert.Error(t, err, "Connect should fail once the test has ended")
-	})
-	require.Eventually(t, ex.Websocket.IsConnecting, testWaitTimeout, time.Millisecond, "the websocket must be connecting while the asset names are seeded")
+	ex := newHTTPTestExchange(t, handler)
+	connectHeldWebsocket(t, ex)
 	ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
 	ex.spotOrders.interval = time.Millisecond
 	return ex
@@ -9327,15 +9305,23 @@ func TestGetOrderInfo(t *testing.T) {
 			assert.ErrorIsf(t, err, errAPIResponse, "GetOrderInfo should return the %s request's error", a)
 		})
 	}
+	var asked atomic.Bool
 	ex := newHTTPTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/0/private/QueryTrades" {
+			assert.JSONEq(t, `{"txid":"TVDNBH-CIQGX-SO4L12"}`, tradingRequestBody(t, r), "GetOrderInfo should ask for the order's trades")
+			asked.Store(true)
 			_, _ = w.Write([]byte(`{"error":["EAPI:Rate limit exceeded"]}`))
 			return
 		}
 		_, _ = w.Write([]byte(`{"error":[],"result":{"O6KIO9-Y73RV-6LFAIX":{"cl_ord_id":"gct-history-1","closetm":1791421301.0127,"cost":"3250.00000","descr":{"aclass":"forex","close":"","leverage":"none","order":"buy 0.04000000 XBTUSD @ limit 81250.0","ordertype":"limit","pair":"XBTUSD","price":"81250.0","price2":"0","type":"buy"},"expiretm":0,"fee":"8.45000","limitprice":"0.00000","misc":"","oflags":"fciq","opentm":1791421234.5512,"price":"81250.0","reason":null,"refid":null,"sender_sub_id":null,"starttm":0,"status":"closed","stopprice":"0.00000","time_in_force":"gtc","trades":["TVDNBH-CIQGX-SO4L12"],"userref":null,"vol":"0.04000000","vol_exec":"0.04000000"}}}`))
 	})
-	_, err = ex.GetOrderInfo(t.Context(), "O6KIO9-Y73RV-6LFAIX", currency.EMPTYPAIR, asset.Spot)
-	assert.ErrorIs(t, err, errAPIResponse, "GetOrderInfo should return the error of the spot order's trades request")
+	unread, err := ex.GetOrderInfo(t.Context(), "O6KIO9-Y73RV-6LFAIX", currency.EMPTYPAIR, asset.Spot)
+	require.NoError(t, err, "GetOrderInfo must not error when a spot order's trades cannot be read")
+	assert.True(t, asked.Load(), "GetOrderInfo should ask for a filled order's trades")
+	assert.Equal(t, order.Filled, unread.Status, "GetOrderInfo should return the order's status without its trades")
+	assert.Equal(t, 0.04, unread.ExecutedAmount, "GetOrderInfo should return what the order executed without its trades")
+	assert.Equal(t, 8.45, unread.Fee, "GetOrderInfo should return the order's fee without its trades")
+	assert.Equal(t, []order.TradeHistory{{TID: "TVDNBH-CIQGX-SO4L12", Exchange: ex.Name}}, unread.Trades, "GetOrderInfo should return the IDs of trades it cannot read")
 
 	for _, tc := range []struct {
 		name, altname string
@@ -9544,7 +9530,7 @@ func TestSpotOrderDetail(t *testing.T) { //nolint:tparallel // the cases share e
 			OrderFlags:     flags,
 		}
 	}
-	quoteSizedDetail := func(status order.Status, closed, updated time.Time, quoteAmount, amount, executed, remaining, average, cost float64) *order.Detail {
+	quoteSizedDetail := func(status order.Status, closed time.Time, quoteAmount, amount, executed, remaining, average, cost float64) *order.Detail {
 		return &order.Detail{
 			Exchange:             e.Name,
 			AssetType:            asset.Spot,
@@ -9563,7 +9549,7 @@ func TestSpotOrderDetail(t *testing.T) { //nolint:tparallel // the cases share e
 			FeeAsset:             currency.USD,
 			Date:                 openTime,
 			CloseTime:            closed,
-			LastUpdated:          updated,
+			LastUpdated:          closed,
 		}
 	}
 	for _, tc := range remainingAmountCases {
@@ -9585,17 +9571,17 @@ func TestSpotOrderDetail(t *testing.T) { //nolint:tparallel // the cases share e
 		info *OrderInfoResponse
 		exp  *order.Detail
 	}{
-		{name: "filled buy sized in the quote currency", info: quoteSized("closed", "viqc,fciq", closeTime, 5, 0.00007816, 63963.2, 4.99936), exp: quoteSizedDetail(order.Filled, closeTime, closeTime, 5, 0.00007816, 0.00007816, 0, 63963.2, 4.99936)},
-		{name: "filled buy sized in the quote currency with no average price", info: quoteSized("closed", "viqc", closeTime, 5, 0.00007816, 0, 4.99936), exp: quoteSizedDetail(order.Filled, closeTime, closeTime, 5, 0.00007816, 0.00007816, 0, 0, 4.99936)},
-		{name: "partly filled open buy sized in the quote currency", info: quoteSized("open", "nompp,fciq,viqc", time.Time{}, 24000, 0.1, 80000, 8000), exp: quoteSizedDetail(order.PartiallyFilled, time.Time{}, openTime, 24000, 0, 0.1, 0, 80000, 8000)},
-		{name: "partly filled open buy sized in the quote currency with no average price", info: quoteSized("open", "viqc,fciq", time.Time{}, 100, 0.0005, 0, 0), exp: quoteSizedDetail(order.PartiallyFilled, time.Time{}, openTime, 100, 0, 0.0005, 0, 0, 0)},
-		{name: "partly filled cancelled buy sized in the quote currency", info: quoteSized("canceled", "viqc", closeTime, 24000, 0.1, 80000, 8000), exp: quoteSizedDetail(order.PartiallyFilledCancelled, closeTime, closeTime, 24000, 0.3, 0.1, 0.2, 80000, 8000)},
-		{name: "partly filled expired buy sized in the quote currency at a price below 1", info: quoteSized("expired", "fciq,viqc,nompp", closeTime, 100, 160, 0.25, 40), exp: quoteSizedDetail(order.Expired, closeTime, closeTime, 100, 400, 160, 240, 0.25, 40)},
-		{name: "cancelled buy sized in the quote currency that filled to its volume at a rounded price", info: quoteSized("canceled", "viqc,fciq", closeTime, 100, 0.00125, 80000.1, 100), exp: quoteSizedDetail(order.PartiallyFilledCancelled, closeTime, closeTime, 100, 0.00125, 0.00125, 0, 80000.1, 100)},
-		{name: "partly filled cancelled buy sized in the quote currency with no average price", info: quoteSized("canceled", "viqc,fciq", closeTime, 100, 0.0005, 0, 0), exp: quoteSizedDetail(order.PartiallyFilledCancelled, closeTime, closeTime, 100, 0, 0.0005, 0, 0, 0)},
-		{name: "open buy sized in the quote currency with nothing filled", info: quoteSized("open", "viqc,fciq", time.Time{}, 5, 0, 0, 0), exp: quoteSizedDetail(order.Open, time.Time{}, openTime, 5, 0, 0, 0, 0, 0)},
-		{name: "cancelled buy sized in the quote currency with nothing filled", info: quoteSized("canceled", "viqc,fciq", closeTime, 5, 0, 0, 0), exp: quoteSizedDetail(order.Cancelled, closeTime, closeTime, 5, 0, 0, 0, 0, 0)},
-		{name: "partly filled open market buy sized in the base currency", info: quoteSized("open", "fciq", time.Time{}, 0.3, 0.1, 80000, 8000), exp: quoteSizedDetail(order.PartiallyFilled, time.Time{}, openTime, 0, 0.3, 0.1, 0.2, 80000, 8000)},
+		{name: "filled buy sized in the quote currency", info: quoteSized("closed", "viqc,fciq", closeTime, 5, 0.00007816, 63963.2, 4.99936), exp: quoteSizedDetail(order.Filled, closeTime, 5, 0.00007816, 0.00007816, 0, 63963.2, 4.99936)},
+		{name: "filled buy sized in the quote currency with no average price", info: quoteSized("closed", "viqc", closeTime, 5, 0.00007816, 0, 4.99936), exp: quoteSizedDetail(order.Filled, closeTime, 5, 0.00007816, 0.00007816, 0, 0, 4.99936)},
+		{name: "partly filled open buy sized in the quote currency", info: quoteSized("open", "nompp,fciq,viqc", time.Time{}, 24000, 0.1, 80000, 8000), exp: quoteSizedDetail(order.PartiallyFilled, time.Time{}, 24000, 0, 0.1, 0, 80000, 8000)},
+		{name: "partly filled open buy sized in the quote currency with no average price", info: quoteSized("open", "viqc,fciq", time.Time{}, 100, 0.0005, 0, 0), exp: quoteSizedDetail(order.PartiallyFilled, time.Time{}, 100, 0, 0.0005, 0, 0, 0)},
+		{name: "partly filled cancelled buy sized in the quote currency", info: quoteSized("canceled", "viqc", closeTime, 24000, 0.1, 80000, 8000), exp: quoteSizedDetail(order.PartiallyFilledCancelled, closeTime, 24000, 0.3, 0.1, 0.2, 80000, 8000)},
+		{name: "partly filled expired buy sized in the quote currency at a price below 1", info: quoteSized("expired", "fciq,viqc,nompp", closeTime, 100, 160, 0.25, 40), exp: quoteSizedDetail(order.Expired, closeTime, 100, 400, 160, 240, 0.25, 40)},
+		{name: "cancelled buy sized in the quote currency that filled to its volume at a rounded price", info: quoteSized("canceled", "viqc,fciq", closeTime, 100, 0.00125, 80000.1, 100), exp: quoteSizedDetail(order.PartiallyFilledCancelled, closeTime, 100, 0.00125, 0.00125, 0, 80000.1, 100)},
+		{name: "partly filled cancelled buy sized in the quote currency with no average price", info: quoteSized("canceled", "viqc,fciq", closeTime, 100, 0.0005, 0, 0), exp: quoteSizedDetail(order.PartiallyFilledCancelled, closeTime, 100, 0, 0.0005, 0, 0, 0)},
+		{name: "open buy sized in the quote currency with nothing filled", info: quoteSized("open", "viqc,fciq", time.Time{}, 5, 0, 0, 0), exp: quoteSizedDetail(order.Open, time.Time{}, 5, 0, 0, 0, 0, 0)},
+		{name: "cancelled buy sized in the quote currency with nothing filled", info: quoteSized("canceled", "viqc,fciq", closeTime, 5, 0, 0, 0), exp: quoteSizedDetail(order.Cancelled, closeTime, 5, 0, 0, 0, 0, 0)},
+		{name: "partly filled open market buy sized in the base currency", info: quoteSized("open", "fciq", time.Time{}, 0.3, 0.1, 80000, 8000), exp: quoteSizedDetail(order.PartiallyFilled, time.Time{}, 0, 0.3, 0.1, 0.2, 80000, 8000)},
 		{
 			name: "partly filled open post only order",
 			info: &OrderInfoResponse{
@@ -9631,7 +9617,6 @@ func TestSpotOrderDetail(t *testing.T) { //nolint:tparallel // the cases share e
 				Fee:                  1.3,
 				FeeAsset:             currency.USD,
 				Date:                 openTime,
-				LastUpdated:          openTime,
 			},
 		},
 		{
@@ -9764,7 +9749,6 @@ func TestSpotOrderDetail(t *testing.T) { //nolint:tparallel // the cases share e
 				CostAsset:       currency.EUR,
 				FeeAsset:        currency.EUR,
 				Date:            trailingOpenTime,
-				LastUpdated:     trailingOpenTime,
 			}
 			assert.Equalf(t, exp, got, "spotOrderDetail should convert a %s", tc.name)
 		})
@@ -9801,11 +9785,11 @@ func TestSpotOrderDetail(t *testing.T) { //nolint:tparallel // the cases share e
 
 func TestSpotOrderTrades(t *testing.T) {
 	t.Parallel()
-	ids := make([]string, 21)
+	ids := make([]string, 41)
 	for i := range ids {
-		ids[i] = "TNPSC" + string(rune('A'+i)) + "-HV7VA-9AD78E"
+		ids[i] = "TNP" + strconv.Itoa(100+i*7%41) + "-HV7VA-9AD78E" // unsorted, so that sorting them shows
 	}
-	// The reply leaves this trade out, which spotOrderTrades skips
+	// The reply leaves this trade out, so only its ID is known
 	missing := ids[6]
 	var (
 		mu        sync.Mutex
@@ -9837,11 +9821,11 @@ func TestSpotOrderTrades(t *testing.T) {
 		_, _ = w.Write(resp)
 	})
 	d := &order.Detail{Type: order.Limit, Side: order.Buy, FeeAsset: currency.USD}
-	got, err := ex.spotOrderTrades(t.Context(), &OrderInfoResponse{TradeIDs: ids}, d)
-	require.NoError(t, err, "spotOrderTrades must not error")
-	exp := make([]order.TradeHistory, 0, len(ids)-1)
+	got := ex.spotOrderTrades(t.Context(), &OrderInfoResponse{TradeIDs: slices.Clone(ids)}, d)
+	exp := make([]order.TradeHistory, 0, len(ids))
 	for i, id := range ids {
 		if id == missing {
+			exp = append(exp, order.TradeHistory{TID: id, Exchange: ex.Name})
 			continue
 		}
 		exp = append(exp, order.TradeHistory{
@@ -9858,25 +9842,20 @@ func TestSpotOrderTrades(t *testing.T) {
 			Total:     810,
 		})
 	}
-	assert.Equal(t, exp, got, "spotOrderTrades should return each trade Kraken returned, in the order's order")
+	assert.Equal(t, exp, got, "spotOrderTrades should return each trade in the order's order, by its ID alone when Kraken leaves it out")
 	mu.Lock()
-	assert.Equal(t, []string{strings.Join(ids[:20], ","), ids[20]}, requested, "spotOrderTrades should query the trades 20 at a time")
+	assert.Equal(t, []string{strings.Join(ids[:20], ","), strings.Join(ids[20:40], ","), ids[40]}, requested, "spotOrderTrades should query the trades 20 at a time")
 	mu.Unlock()
 
-	named := make([]order.TradeHistory, len(ids))
-	for i := range ids {
-		named[i].TID = ids[i]
-	}
 	for _, tc := range []struct {
-		refusal string
+		refusal string // Kraken's error, or Bad Gateway for a request that fails with that status
 		first   string // the reply to the first request, if it is not refused too
-		exp     []order.TradeHistory
-		err     error
 	}{
-		{refusal: "EGeneral:Permission denied", exp: named},
-		{refusal: "EGeneral:Permission denied", first: `{"error":[],"result":{"` + ids[0] + `":{"price":"81000.00000","vol":"0.01000000"}}}`, exp: named},
-		{refusal: "EGeneral:Invalid arguments", err: errAPIResponse},
-		{refusal: "EAPI:Invalid nonce", err: errAPIResponse},
+		{refusal: "EGeneral:Permission denied"},
+		{refusal: "EGeneral:Permission denied", first: `{"error":[],"result":{"` + ids[0] + `":{"price":"81000.00000","vol":"0.01000000"}}}`},
+		{refusal: "EGeneral:Invalid arguments"},
+		{refusal: "EAPI:Invalid nonce"},
+		{refusal: "Bad Gateway", first: `{"error":[],"result":{"` + ids[0] + `":{"price":"81000.00000","vol":"0.01000000"}}}`},
 	} {
 		t.Run(fmt.Sprintf("%s, after a reply %t", tc.refusal, tc.first != ""), func(t *testing.T) {
 			t.Parallel()
@@ -9886,11 +9865,22 @@ func TestSpotOrderTrades(t *testing.T) {
 					_, _ = w.Write([]byte(tc.first))
 					return
 				}
+				if tc.refusal == "Bad Gateway" {
+					http.Error(w, tc.refusal, http.StatusBadGateway)
+					return
+				}
 				_, _ = w.Write([]byte(`{"error":["` + tc.refusal + `"]}`))
 			})
-			got, err := ex.spotOrderTrades(t.Context(), &OrderInfoResponse{TradeIDs: ids}, d)
-			require.ErrorIs(t, err, tc.err, "spotOrderTrades must return Query Trades Info's error, but for an API key that may not query trades")
-			assert.Equal(t, tc.exp, got, "spotOrderTrades should return the IDs alone of every trade once the API key may not query one")
+			exp, asked := make([]order.TradeHistory, len(ids)), int32(1)
+			for i, id := range ids {
+				exp[i] = order.TradeHistory{TID: id, Exchange: ex.Name}
+			}
+			if tc.first != "" {
+				exp[0] = order.TradeHistory{TID: ids[0], Price: 81000, Amount: 0.01, FeeAsset: "USD", Exchange: ex.Name, Type: order.Limit, Side: order.Buy}
+				asked = 2
+			}
+			assert.Equal(t, exp, ex.spotOrderTrades(t.Context(), &OrderInfoResponse{TradeIDs: ids}, d), "spotOrderTrades should return the IDs alone of the trades it cannot read")
+			assert.Equal(t, asked, requests.Load(), "spotOrderTrades should ask for no more trades once a request fails")
 		})
 	}
 }
@@ -11649,7 +11639,6 @@ func TestGetActiveOrders(t *testing.T) {
 		Fee:                  8.48224,
 		FeeAsset:             currency.USD,
 		Date:                 openTime,
-		LastUpdated:          openTime,
 	}
 	futuresStop := order.Detail{
 		Exchange:        e.Name,
@@ -14483,9 +14472,14 @@ func TestSetup(t *testing.T) {
 		subs    subscription.List
 		futures bool
 	}{
+		{name: "wallets of all assets, not marked authenticated, between futures candles and a spot ticker", subs: subscription.List{{Enabled: true, Asset: asset.Futures, Channel: subscription.CandlesChannel, Interval: kline.OneMin}, {Enabled: true, Asset: asset.All, Channel: subscription.MyWalletChannel}, {Enabled: true, Asset: asset.Spot, Channel: subscription.TickerChannel}}, futures: true},
+		{name: "futures orders naming a pair, after a spot ticker", subs: subscription.List{{Enabled: true, Asset: asset.Spot, Channel: subscription.TickerChannel}, {Enabled: true, Asset: asset.Futures, Channel: subscription.MyOrdersChannel, Pairs: currency.Pairs{futuresTestPair}, Authenticated: true}}, futures: true},
+		{name: "orders of all assets alone", subs: subscription.List{{Enabled: true, Asset: asset.All, Channel: subscription.MyOrdersChannel, Authenticated: true}}, futures: true},
 		{name: "the default subscriptions", subs: defaultSubscriptions, futures: true},
 		{name: "subscriptions saved before futures had any", subs: defaultSubscriptions[:6]},
 		{name: "subscriptions for futures switched off", subs: subscription.List{{Enabled: true, Asset: asset.Spot, Channel: subscription.TickerChannel}, {Asset: asset.Futures, Channel: subscription.OrderbookChannel}}},
+		{name: "futures candles, which GCT does not stream, beside a spot ticker", subs: subscription.List{{Enabled: true, Asset: asset.Spot, Channel: subscription.TickerChannel}, {Enabled: true, Asset: asset.Futures, Channel: subscription.CandlesChannel, Interval: kline.OneMin}}},
+		{name: "a futures ticker beside a spot ticker", subs: subscription.List{{Enabled: true, Asset: asset.Spot, Channel: subscription.TickerChannel}, {Enabled: true, Asset: asset.Futures, Channel: subscription.TickerChannel}}, futures: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -14519,14 +14513,30 @@ func TestSubscribesFutures(t *testing.T) {
 		exp  bool
 	}{
 		{name: "futures tickers", sub: &subscription.Subscription{Asset: asset.Futures, Channel: subscription.TickerChannel}, exp: true},
+		{name: "futures trades", sub: &subscription.Subscription{Asset: asset.Futures, Channel: subscription.AllTradesChannel}, exp: true},
+		{name: "orders with spot as their asset", sub: &subscription.Subscription{Asset: asset.Spot, Channel: subscription.MyOrdersChannel}},
 		{name: "a futures order book", sub: &subscription.Subscription{Asset: asset.Futures, Channel: subscription.OrderbookChannel}, exp: true},
 		{name: "a futures order book by Kraken's name", sub: &subscription.Subscription{Asset: asset.Futures, Channel: wsFuturesFeedBook}, exp: true},
 		{name: "one product's futures order book", sub: &subscription.Subscription{Asset: asset.Futures, Channel: subscription.OrderbookChannel, Pairs: currency.Pairs{futuresTestPair}}, exp: true},
 		{name: "a futures order book at a depth", sub: &subscription.Subscription{Asset: asset.Futures, Channel: subscription.OrderbookChannel, Levels: 1000}},
 		{name: "futures candles", sub: &subscription.Subscription{Asset: asset.Futures, Channel: subscription.CandlesChannel}},
 		{name: "futures orders", sub: &subscription.Subscription{Asset: asset.Futures, Channel: subscription.MyOrdersChannel}, exp: true},
+		{name: "futures fills", sub: &subscription.Subscription{Asset: asset.Futures, Channel: subscription.MyTradesChannel, Authenticated: true}, exp: true},
+		{name: "futures wallets", sub: &subscription.Subscription{Asset: asset.Futures, Channel: subscription.MyWalletChannel, Authenticated: true}, exp: true},
+		{name: "futures positions", sub: &subscription.Subscription{Asset: asset.Futures, Channel: wsFuturesFeedOpenPositions, Authenticated: true}, exp: true},
+		{name: "futures notifications", sub: &subscription.Subscription{Asset: asset.Futures, Channel: wsFuturesFeedNotifications, Authenticated: true}, exp: true},
+		{name: "futures orders by Kraken's name", sub: &subscription.Subscription{Asset: asset.Futures, Channel: wsFuturesFeedOpenOrders, Authenticated: true}, exp: true},
+		{name: "futures fills by Kraken's name", sub: &subscription.Subscription{Asset: asset.Futures, Channel: wsFuturesFeedFills, Authenticated: true}, exp: true},
+		{name: "futures wallets by Kraken's name", sub: &subscription.Subscription{Asset: asset.Futures, Channel: wsFuturesFeedBalances, Authenticated: true}, exp: true},
 		{name: "orders of all assets", sub: &subscription.Subscription{Asset: asset.All, Channel: subscription.MyOrdersChannel}, exp: true},
 		{name: "fills of all assets by Kraken's name", sub: &subscription.Subscription{Asset: asset.All, Channel: wsFuturesFeedFills}, exp: true},
+		{name: "fills of all assets", sub: &subscription.Subscription{Asset: asset.All, Channel: subscription.MyTradesChannel, Authenticated: true}, exp: true},
+		{name: "wallets of all assets", sub: &subscription.Subscription{Asset: asset.All, Channel: subscription.MyWalletChannel, Authenticated: true}, exp: true},
+		{name: "positions of all assets", sub: &subscription.Subscription{Asset: asset.All, Channel: wsFuturesFeedOpenPositions, Authenticated: true}, exp: true},
+		{name: "notifications of all assets", sub: &subscription.Subscription{Asset: asset.All, Channel: wsFuturesFeedNotifications, Authenticated: true}, exp: true},
+		{name: "orders of all assets by Kraken's name", sub: &subscription.Subscription{Asset: asset.All, Channel: wsFuturesFeedOpenOrders, Authenticated: true}, exp: true},
+		{name: "wallets of all assets by Kraken's name", sub: &subscription.Subscription{Asset: asset.All, Channel: wsFuturesFeedBalances, Authenticated: true}, exp: true},
+		{name: "orders of all assets that name a pair", sub: &subscription.Subscription{Asset: asset.All, Channel: subscription.MyOrdersChannel, Pairs: currency.Pairs{wsTestPair}, Authenticated: true}, exp: true},
 		{name: "tickers of all assets", sub: &subscription.Subscription{Asset: asset.All, Channel: subscription.TickerChannel}},
 		{name: "spot orders", sub: &subscription.Subscription{Channel: subscription.MyOrdersChannel}},
 		{name: "spot tickers", sub: &subscription.Subscription{Asset: asset.Spot, Channel: subscription.TickerChannel}},

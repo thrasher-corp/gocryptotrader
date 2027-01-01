@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -1204,34 +1203,12 @@ func TestRefreshSpotBalances(t *testing.T) {
 
 func TestWebsocketActive(t *testing.T) {
 	t.Parallel()
-	release := make(chan struct{})
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		<-release
-		http.Error(w, "unavailable", http.StatusServiceUnavailable)
-	}))
-	t.Cleanup(server.Close)
 	ex := newTestExchange(t)
-	seedTestAssetNames(ex)
-	useTestWebsocket(t, ex, "ws"+strings.TrimPrefix(server.URL, "http"), wsPublicConnection)
-	ex.Websocket.SetSubscriptionsNotRequired()
-	var releaseOnce sync.Once
-	releaseServer := func() { releaseOnce.Do(func() { close(release) }) }
-	// Cleanups run last first, so the held dial is let go before the websocket is disabled and the server closes
-	t.Cleanup(releaseServer)
 	assert.False(t, ex.websocketActive(), "websocketActive should report a websocket not connected inactive")
-
-	connectErr := make(chan error, 1)
-	go func() { connectErr <- ex.Websocket.Connect(t.Context()) }()
-	require.Eventually(t, ex.Websocket.IsConnecting, testWaitTimeout, time.Millisecond, "the websocket must be connecting while the server holds its connection")
+	refuse := connectHeldWebsocket(t, ex)
 	// The manager is connecting until its last connection connects, while the connections before it stream messages
 	assert.True(t, ex.websocketActive(), "websocketActive should report a websocket still connecting active")
-	releaseServer()
-	select {
-	case err := <-connectErr:
-		require.Error(t, err, "Connect must error when the server refuses the connection")
-	case <-time.After(testWaitTimeout):
-		require.FailNow(t, "Connect must return once the server refuses the connection")
-	}
+	refuse()
 	assert.False(t, ex.websocketActive(), "websocketActive should report a websocket that failed to connect inactive")
 
 	connected := newTestExchange(t)
@@ -1773,7 +1750,7 @@ func TestReadFinishedSpotOrders(t *testing.T) {
 		assert.Equal(t, []string{finishedSpotOrderID}, ex.readFinishedSpotOrders(t.Context(), []string{finishedSpotOrderID}), "readFinishedSpotOrders should read again an order REST reports without a status, as one it reports unfinished")
 		assert.Empty(t, relayed(ex), "readFinishedSpotOrders should relay nothing of an order REST reports without a status")
 	})
-	t.Run("a finished order without a close time relayed as last updated when it opened", func(t *testing.T) {
+	t.Run("a finished order without a close time", func(t *testing.T) {
 		t.Parallel()
 		server := &finishedSpotOrdersServer{replies: []string{finishedOrdersReply([2]string{finishedSpotOrderID, `{"status":"closed","opentm":1695378785.7,"vol":"10","vol_exec":"10","cost":"265999","fee":"0.6916","price":"26599.9","descr":{"pair":"XBTUSD","type":"buy","ordertype":"limit","price":"26599.9"}}`})}}
 		ex := newHTTPTestExchange(t, server.handle(t))
@@ -1783,7 +1760,7 @@ func TestReadFinishedSpotOrders(t *testing.T) {
 		d, ok := payloads[0].(*order.Detail)
 		require.Truef(t, ok, "readFinishedSpotOrders must relay an order detail, not %T", payloads[0])
 		assert.Zero(t, d.CloseTime, "readFinishedSpotOrders should relay no close time for an order REST gives none")
-		assert.Equal(t, time.UnixMilli(1695378785700), d.LastUpdated, "readFinishedSpotOrders should relay an order REST gives no close time as last updated when it opened")
+		assert.Zero(t, d.LastUpdated, "readFinishedSpotOrders should relay no update time for an order REST gives no close time")
 	})
 	t.Run("a finished order relayed though the subscribed key has since been replaced and revoked", func(t *testing.T) {
 		t.Parallel()

@@ -23,7 +23,6 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/ticker"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/trade"
-	"github.com/thrasher-corp/gocryptotrader/log"
 	"github.com/thrasher-corp/gocryptotrader/types/decimal"
 )
 
@@ -93,9 +92,6 @@ type futuresChallenge struct {
 
 // wsFuturesConnect dials the futures connection and pings it, as Kraken closes a connection not pinged within a minute
 func (e *Exchange) wsFuturesConnect(ctx context.Context, conn websocket.Connection) error {
-	if err := e.ensureAssetNames(ctx); err != nil {
-		log.Warnf(log.WebsocketMgr, "%s futures websocket uses its built-in asset names, as Kraken's cannot be read: %s", e.Name, err)
-	}
 	if err := conn.Dial(ctx, &gws.Dialer{}, http.Header{}, nil); err != nil {
 		return err
 	}
@@ -558,11 +554,13 @@ func (e *Exchange) wsFuturesProcessOpenOrders(ctx context.Context, conn websocke
 // relayFuturesOrder relays a futures order update, recording when it carries the order's quantity that an order store
 // can now hold the order's amount
 func (e *Exchange) relayFuturesOrder(ctx context.Context, d *order.Detail) error {
+	// Read first, as the receiver may keep the order it is given and change it, as the order manager does
+	orderID, hasQuantity := d.OrderID, d.Amount > 0
 	if err := e.Websocket.DataHandler.Send(ctx, d); err != nil {
 		return err
 	}
-	if d.Amount > 0 {
-		e.futuresOrders.relayedQuantities(d.OrderID)
+	if hasQuantity {
+		e.futuresOrders.relayedQuantities(orderID)
 	}
 	return nil
 }

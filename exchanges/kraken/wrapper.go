@@ -435,9 +435,6 @@ func (e *Exchange) UpdateTickers(ctx context.Context, a asset.Item) error {
 	var prices []ticker.Price
 	switch a {
 	case asset.Spot:
-		if err := e.ensureAssetNames(ctx); err != nil {
-			return err
-		}
 		tickers, err := e.GetTickerInformation(ctx, &TickerInformationRequest{DisplayNames: true})
 		if err != nil {
 			return err
@@ -2302,7 +2299,7 @@ func listedOrderType(t order.Type) order.Type {
 	}
 }
 
-// GetOrderInfo returns information on a current open order
+// GetOrderInfo returns order information based on order ID
 func (e *Exchange) GetOrderInfo(ctx context.Context, orderID string, _ currency.Pair, a asset.Item) (*order.Detail, error) {
 	ctx = e.pinCredentials(ctx)
 	if orderID == "" {
@@ -2322,9 +2319,7 @@ func (e *Exchange) GetOrderInfo(ctx context.Context, orderID string, _ currency.
 		if err != nil {
 			return nil, err
 		}
-		if d.Trades, err = e.spotOrderTrades(ctx, &info, d); err != nil {
-			return nil, err
-		}
+		d.Trades = e.spotOrderTrades(ctx, &info, d)
 		return d, nil
 	case asset.Futures:
 		return e.futuresOrderInfo(ctx, orderID)
@@ -2469,7 +2464,7 @@ func (e *Exchange) spotOrderDetail(orderID string, info *OrderInfoResponse, pair
 		FeeAsset:    pair.Quote,
 		Date:        info.OpenTime.Time(),
 		CloseTime:   info.CloseTime.Time(),
-		LastUpdated: info.OpenTime.Time(),
+		LastUpdated: info.CloseTime.Time(), // unset for an open order, as Kraken does not say when it last changed
 	}
 	if slices.Contains(flags, "viqc") {
 		// The flag sizes the volume in the quote currency, while REST documents what executed in the base currency. The
@@ -2499,49 +2494,45 @@ func (e *Exchange) spotOrderDetail(orderID string, info *OrderInfoResponse, pair
 	default:
 		d.Price = price
 	}
-	if !d.CloseTime.IsZero() {
-		d.LastUpdated = d.CloseTime
-	}
 	return d, nil
 }
 
-// spotOrderTrades returns a spot order's fills, by their IDs alone when the API key may not query trades, which takes a
-// permission that reading an open order does not
-func (e *Exchange) spotOrderTrades(ctx context.Context, info *OrderInfoResponse, d *order.Detail) ([]order.TradeHistory, error) {
-	resp := make([]order.TradeHistory, 0, len(info.TradeIDs))
+// spotOrderTrades returns a spot order's fills, by their IDs alone for those it cannot read, as the order's status,
+// quantities and fee are known without them. An API key that may read an open order may not query its trades
+func (e *Exchange) spotOrderTrades(ctx context.Context, info *OrderInfoResponse, d *order.Detail) []order.TradeHistory {
+	trades := make(map[string]TradeInfoResponse, len(info.TradeIDs))
 	for chunk := range slices.Chunk(info.TradeIDs, 20) {
-		trades, err := e.QueryTradesInfo(ctx, &QueryTradesRequest{TradeIDs: chunk})
-		if errors.Is(err, errPermissionDenied) {
-			named := make([]order.TradeHistory, len(info.TradeIDs))
-			for i, id := range info.TradeIDs {
-				named[i].TID = id
-			}
-			return named, nil
-		}
+		read, err := e.QueryTradesInfo(ctx, &QueryTradesRequest{TradeIDs: chunk})
 		if err != nil {
-			return nil, err
-		}
-		for _, id := range chunk {
-			t, ok := trades[id]
-			if !ok {
-				continue
+			if !errors.Is(err, errPermissionDenied) {
+				log.Warnf(log.ExchangeSys, "%s cannot read all the trades of spot order %s, so gives the IDs alone of the rest: %v", e.Name, d.OrderID, err)
 			}
-			resp = append(resp, order.TradeHistory{
-				TID:       id,
-				Price:     t.Price.Float64(),
-				Amount:    t.Volume.Float64(),
-				Fee:       t.Fee.Float64(),
-				FeeAsset:  d.FeeAsset.String(),
-				Exchange:  e.Name,
-				Type:      d.Type,
-				Side:      d.Side,
-				Timestamp: t.Time.Time(),
-				IsMaker:   t.Maker,
-				Total:     t.Cost.Float64(),
-			})
+			break
+		}
+		maps.Copy(trades, read)
+	}
+	resp := make([]order.TradeHistory, len(info.TradeIDs))
+	for i, id := range info.TradeIDs {
+		t, ok := trades[id]
+		if !ok {
+			resp[i] = order.TradeHistory{TID: id, Exchange: e.Name}
+			continue
+		}
+		resp[i] = order.TradeHistory{
+			TID:       id,
+			Price:     t.Price.Float64(),
+			Amount:    t.Volume.Float64(),
+			Fee:       t.Fee.Float64(),
+			FeeAsset:  d.FeeAsset.String(),
+			Exchange:  e.Name,
+			Type:      d.Type,
+			Side:      d.Side,
+			Timestamp: t.Time.Time(),
+			IsMaker:   t.Maker,
+			Total:     t.Cost.Float64(),
 		}
 	}
-	return resp, nil
+	return resp
 }
 
 // futuresOrderInfo returns a futures order, from the open orders, the orders closed within the last 5 seconds, or the

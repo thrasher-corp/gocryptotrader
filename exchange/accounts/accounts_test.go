@@ -444,6 +444,40 @@ func TestAccountsSave(t *testing.T) { //nolint:tparallel // Save's internal test
 			}
 		})
 	}
+
+	// These have stores of their own, as the table's last case removes the shared one's mux
+	for _, snapshot := range []bool{false, true} {
+		t.Run(fmt.Sprintf("SubscriberChangesPublished/snapshot=%t", snapshot), func(t *testing.T) {
+			a := accountsFixture(t)
+			require.NoError(t, dispatch.EnsureRunning(dispatch.DefaultMaxWorkers, dispatch.DefaultJobsLimit), "dispatch.EnsureRunning must not error")
+			p, err := a.Subscribe()
+			require.NoError(t, err, "Subscribe must not error")
+			t.Cleanup(func() { assert.NoError(t, p.Release(), "Release should not error") })
+			given := SubAccounts{
+				{AssetType: asset.Spot, ID: "1a", Balances: CurrencyBalances{
+					currency.BTC: {Currency: currency.BTC, Total: 5, Hold: 1, Free: 4, AvailableWithoutBorrow: 3, Borrowed: 2, UpdatedAt: skynetDate},
+					currency.ETH: {Currency: currency.ETH, Total: 6, Free: 6, UpdatedAt: skynetDate},
+					currency.USD: {Currency: currency.USD, UpdatedAt: skynetDate},
+				}},
+				{AssetType: asset.Futures, ID: "1b", Balances: CurrencyBalances{currency.LTC: {Currency: currency.LTC, Total: 42, UpdatedAt: skynetDate}}},
+			}
+			exp := given.clone()
+			require.NoError(t, a.Save(DeployCredentialsToContext(t.Context(), creds1), given, snapshot), "Save must not error")
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			published := make(SubAccounts, len(given))
+			for i := range published {
+				published[i], err = p.Wait[*SubAccount](ctx)
+				require.NoError(t, err, "Save must publish each sub-account it is given")
+			}
+			assert.ElementsMatch(t, exp, published, "Save should publish the sub-accounts it is given")
+			for _, s := range published {
+				s.ID = "changed"
+				clear(s.Balances)
+			}
+			assert.Equal(t, exp, given, "a subscriber changing what Save published should not change what Save was given")
+		})
+	}
 }
 
 var skynetDate = time.Unix(872896440, 0)
