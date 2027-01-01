@@ -25,9 +25,11 @@ func (p *PlatformStatusResponse) UnmarshalJSON(data []byte) error {
 
 // TickerResponse is a trading pair's ticker; its changes, volume, high and low cover the last 24 hours
 type TickerResponse struct {
-	Bid     float64 `tuple:"0"`
+	Bid float64 `tuple:"0"`
+	// BidSize is the sum of the 25 highest bid sizes
 	BidSize float64 `tuple:"1"`
 	Ask     float64 `tuple:"2"`
+	// AskSize is the sum of the 25 lowest ask sizes
 	AskSize float64 `tuple:"3"`
 	// DailyChange is how far the last price has moved
 	DailyChange float64 `tuple:"4"`
@@ -51,12 +53,14 @@ type FundingTickerResponse struct {
 	FlashReturnRate float64 `tuple:"0"`
 	Bid             float64 `tuple:"1"`
 	// BidPeriod is in days
-	BidPeriod uint64  `tuple:"2"`
-	BidSize   float64 `tuple:"3"`
-	Ask       float64 `tuple:"4"`
+	BidPeriod uint64 `tuple:"2"`
+	// BidSize is the sum of the 25 highest bid sizes
+	BidSize float64 `tuple:"3"`
+	Ask     float64 `tuple:"4"`
 	// AskPeriod is in days
-	AskPeriod uint64  `tuple:"5"`
-	AskSize   float64 `tuple:"6"`
+	AskPeriod uint64 `tuple:"5"`
+	// AskSize is the sum of the 25 lowest ask sizes
+	AskSize float64 `tuple:"6"`
 	// DailyChange is how far the last rate has moved
 	DailyChange float64 `tuple:"7"`
 	// DailyChangeRelative is DailyChange relative to the rate it moved from, which Bitfinex seems to take as at least

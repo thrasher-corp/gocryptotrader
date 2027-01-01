@@ -649,7 +649,7 @@ func TestUpdateTickers(t *testing.T) {
 				got.LastUpdated = time.Time{}
 				dailyChangeRelative := 0.01367597
 				assert.Equal(t, ticker.Price{
-					Last: 82126, High: 82641, Low: 79821, Bid: 82109, BidSize: 1.49200629, Ask: 82121, AskSize: 1.90605581, BaseVolume: 505.79793186,
+					Last: 82126, High: 82641, Low: 79821, Bid: 82109, Ask: 82121, BaseVolume: 505.79793186,
 					Open24Hour: 82126 - 1108, PercentChange24Hour: dailyChangeRelative * 100, Pair: currency.NewPairWithDelimiter("BTC", "USD", "-"), ExchangeName: ex.Name, AssetType: a,
 				}, *got, "the stored spot ticker should be Bitfinex's, its open the last price less the daily change")
 			}
@@ -766,9 +766,9 @@ func TestTickerPrice(t *testing.T) {
 		FirstTradeTime: types.Time(time.UnixMilli(1358182043000)),
 	}, currency.NewBTCUSD(), asset.Spot)
 	assert.Equal(t, &ticker.Price{
-		ExchangeName: e.Name, Pair: currency.NewBTCUSD(), AssetType: asset.Spot, Bid: 1, BidSize: 2, Ask: 3, AskSize: 4, Last: 107, BaseVolume: 8, High: 109,
+		ExchangeName: e.Name, Pair: currency.NewBTCUSD(), AssetType: asset.Spot, Bid: 1, Ask: 3, Last: 107, BaseVolume: 8, High: 109,
 		Low: 100, Open24Hour: 102, PercentChange24Hour: 25,
-	}, got, "tickerPrice should convert the ticker, its open the last price less the daily change, and leave its first trade time out")
+	}, got, "tickerPrice should convert the ticker, its open the last price less the daily change, and leave its first trade time and its sizes out")
 }
 
 func TestFundingTickerPrice(t *testing.T) {
@@ -1402,79 +1402,57 @@ func TestGetWithdrawalsHistory(t *testing.T) {
 
 func TestGetMovementsHistory(t *testing.T) {
 	t.Parallel()
-	var mu sync.Mutex
-	var paths []string
-	ex := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		paths = append(paths, r.URL.Path)
-		mu.Unlock()
-		_, err := w.Write([]byte(`[[13293039,"ETH","ETHEREUM",null,null,1574175052000,1574181326000,null,null,"COMPLETED",null,null,"-0.24","-0.00135",null,null,"DESTINATION_ADDRESS",null,null,null,"TRANSACTION_ID",null]]`))
-		assert.NoError(t, err, "Writing the response should not error")
-	}))
-	// The cases share ex, and each checks the last path it recorded, so they run in order
-	for c, path := range map[currency.Code]string{currency.EMPTYCODE: "/v2/auth/r/movements/hist", currency.ETH: "/v2/auth/r/movements/ETH/hist"} {
-		t.Run(subtestName(c.String()), func(t *testing.T) {
-			got, err := ex.getMovementsHistory(t.Context(), c)
-			require.NoErrorf(t, err, "getMovementsHistory must not error for currency %q", c)
-			require.Lenf(t, got, 1, "getMovementsHistory must return the movement for currency %q", c)
-			assert.Equalf(t, uint64(13293039), got[0].ID, "getMovementsHistory should return the movement for currency %q", c)
-			mu.Lock()
-			assert.Equalf(t, path, paths[len(paths)-1], "getMovementsHistory should read the movements of currency %q", c)
-			mu.Unlock()
-		})
-	}
 	_, err := newRefusingServerExchange(t, `["error",10020,"symbol: invalid"]`).getMovementsHistory(t.Context(), currency.ETH)
 	var apiErr *APIError
 	assert.ErrorAs(t, err, &apiErr, "getMovementsHistory should return the error Bitfinex reports")
 
-	// Deposits and withdrawals alternate, served newest first, two to a millisecond so that a page can end inside one.
-	// Those milliseconds are an hour apart and each movement started 10 minutes before its last update, by which the
-	// pager steps back, so a bound taken from when a movement started leaves older ones out. A request gets those last
-	// updated within its start and end, at most its limit or 25 without one, and a limit past the 1,000 Bitfinex
-	// documents is refused, as Bitfinex refuses one past a public history's maximum
-	for held, exp := range map[int][]uint64{999: {1000}, 1002: {1000, 1000}} {
+	// Deposits and withdrawals alternate, up to four to a millisecond, so that a page can end inside one, and two of a kind
+	// there differ only by ID. Those milliseconds are an hour and a millisecond apart, so that most aren't whole seconds.
+	// Each movement started 10 minutes before its last update, by which the pager steps back, so a bound taken from when
+	// one started would leave out the rest of its millisecond. A page holds 1,000, the most Bitfinex documents
+	updatedAt := func(id int) int64 { return 1574181326000 + int64(id/4)*3600001 }
+	for held, exp := range map[int][][2]int64{
+		0:    {{0, 0}},
+		1:    {{0, 0}},
+		999:  {{0, 0}},
+		1000: {{0, 0}, {0, updatedAt(1)}},
+		1001: {{0, 0}, {0, updatedAt(2)}},
+		1002: {{0, 0}, {0, updatedAt(3)}},
+		2002: {{0, 0}, {0, updatedAt(1003)}, {0, updatedAt(4)}},
+	} {
 		t.Run(strconv.Itoa(held)+" movements", func(t *testing.T) {
 			t.Parallel()
-			var requestLimits []uint64
-			paged := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				var req struct {
-					Start int64  `json:"start"`
-					End   int64  `json:"end"`
-					Limit uint64 `json:"limit"`
+			times, rows := make([]int64, held), make([]string, held)
+			for i := range rows {
+				id := held - i
+				times[i] = updatedAt(id)
+				amount, fee, address := "-0.24", "-0.00135", "DESTINATION_ADDRESS"
+				if id%2 == 0 {
+					amount, fee, address = "0.24", "0", "DEPOSIT_ADDRESS"
 				}
-				if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&req), "Decoding the request should not error") {
-					http.Error(w, "undecodable", http.StatusBadRequest)
-					return
-				}
-				mu.Lock()
-				requestLimits = append(requestLimits, req.Limit)
-				mu.Unlock()
-				reply := `["error",10020,"limit: invalid"]`
-				if req.Limit > 1000 {
-					w.WriteHeader(http.StatusInternalServerError)
-				} else {
-					rows := make([]string, 0, cmp.Or(req.Limit, 25))
-					for id := held; id > 0 && len(rows) < cap(rows); id-- {
-						if at := 1574181326000 + int64(id/2)*3600000; at >= req.Start && (req.End == 0 || at <= req.End) {
-							amount, fee, address := "-0.24", "-0.00135", "DESTINATION_ADDRESS"
-							if id%2 == 0 {
-								amount, fee, address = "0.24", "0", "DEPOSIT_ADDRESS"
-							}
-							started, updated := strconv.FormatInt(at-600000, 10), strconv.FormatInt(at, 10)
-							rows = append(rows, `[`+strconv.Itoa(id)+`,"ETH","ETHEREUM",null,null,`+started+`,`+updated+`,null,null,"COMPLETED",null,null,"`+amount+`","`+fee+`",null,null,"`+address+`",null,null,null,"TRANSACTION_ID",null]`)
-						}
-					}
-					reply = `[` + strings.Join(rows, ",") + `]`
-				}
-				_, err := w.Write([]byte(reply))
-				assert.NoError(t, err, "Writing the response should not error")
+				started, updated := strconv.FormatInt(times[i]-600000, 10), strconv.FormatInt(times[i], 10)
+				rows[i] = `[` + strconv.Itoa(id) + `,"ETH","ETHEREUM",null,null,` + started + `,` + updated + `,null,null,"COMPLETED",null,null,"` + amount + `","` + fee + `",null,null,"` + address + `",null,null,null,"TRANSACTION_ID",null]`
+			}
+			var served []MovementResponse
+			require.NoError(t, json.Unmarshal([]byte(testRecords(rows...)), &served), "Unmarshal must not error for the movements held")
+			row := func(i int) string { return rows[i] }
+			var allWindows, ethWindows [][2]int64
+			ex := newTestServerExchange(t, historyHandler(t, map[string]historyFixture{
+				"/v2/auth/r/movements/hist":     {times: times, row: row, windows: &allWindows, limit: 1000},
+				"/v2/auth/r/movements/ETH/hist": {times: times, row: row, windows: &ethWindows, limit: 1000},
 			}))
-			got, err := paged.getMovementsHistory(t.Context(), currency.ETH)
-			require.NoErrorf(t, err, "getMovementsHistory must not error for %d movements", held)
-			assert.Lenf(t, got, held, "getMovementsHistory should return %d movements", held)
-			mu.Lock()
-			assert.Equalf(t, exp, requestLimits, "getMovementsHistory should ask for 1,000 movements a page, the most Bitfinex documents, for %d movements", held)
-			mu.Unlock()
+			// The cases share ex, so each also checks that a call keeps nothing from the other
+			for c, windows := range map[currency.Code]*[][2]int64{currency.EMPTYCODE: &allWindows, currency.ETH: &ethWindows} {
+				t.Run(subtestName(c.String()), func(t *testing.T) {
+					got, err := ex.getMovementsHistory(t.Context(), c)
+					require.NoError(t, err, "getMovementsHistory must not error")
+					assert.Equal(t, exp, *windows, "getMovementsHistory should read each page back from the last one's oldest update")
+					require.Len(t, got, held, "getMovementsHistory must return every movement once")
+					for i := range served {
+						require.Equalf(t, served[i], got[i], "getMovementsHistory must return movement %d at index %d, as the server sent it", served[i].ID, i)
+					}
+				})
+			}
 		})
 	}
 }
@@ -1553,6 +1531,21 @@ func TestPageBack(t *testing.T) {
 	crowded := []record{{4, ms(20)}, {3, ms(20)}, {2, ms(20)}, {1, ms(20)}, {0, ms(10)}}
 	_, err = pageBack(time.Time{}, time.Time{}, 3, serve(crowded, false, 3, &starts, &ends), id, at)
 	assert.ErrorIs(t, err, errHistoryPageFull, "pageBack should error for a millisecond holding a page of records")
+
+	t.Run("a later page refused", func(t *testing.T) {
+		t.Parallel()
+		var pages int
+		got, err := pageBack(time.Time{}, time.Time{}, 3, func(time.Time, time.Time) ([]record, error) {
+			pages++
+			require.LessOrEqual(t, pages, 2, "pageBack must not ask again after an error")
+			if pages == 1 {
+				return history[:3], nil
+			}
+			return nil, errWindowRefused
+		}, id, at)
+		assert.ErrorIs(t, err, errWindowRefused, "pageBack should return the error of a later page")
+		assert.Empty(t, got, "pageBack should not return part of a history")
+	})
 
 	t.Run("a first page with no end whose oldest record is at the start", func(t *testing.T) {
 		t.Parallel()
@@ -5950,11 +5943,13 @@ func newHistoryWindowExchange(t *testing.T, path string, times []int64, row func
 }
 
 // historyFixture is the history a path serves: a record for each time given, newest first, row giving the record at an
-// index, and windows recording each window asked for, its start and end in milliseconds
+// index, windows recording each window asked for, its start and end in milliseconds, and limit, when set, the limit each
+// request should ask for
 type historyFixture struct {
 	times   []int64
 	row     func(i int) string
 	windows *[][2]int64
+	limit   int64
 }
 
 // historyHandler returns a handler serving each path's history as newHistoryWindowExchange serves one
@@ -5988,6 +5983,9 @@ func historyHandler(t *testing.T, histories map[string]historyFixture) http.Hand
 		mu.Lock()
 		*h.windows = append(*h.windows, [2]int64{q.Start, q.End})
 		mu.Unlock()
+		if h.limit != 0 {
+			assert.Equal(t, h.limit, q.Limit, "the request should ask for pages of the limit given")
+		}
 		if q.Start != 0 && q.End != 0 && q.End <= q.Start {
 			w.WriteHeader(http.StatusInternalServerError)
 			_, err := w.Write([]byte(`["error",10020,"time_interval: invalid"]`))

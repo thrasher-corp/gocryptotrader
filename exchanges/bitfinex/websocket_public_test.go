@@ -442,7 +442,7 @@ func TestWebsocketHandleTicker(t *testing.T) {
 	got, err := ticker.GetTicker(ex.Name, currency.NewBTCUSD(), asset.Spot)
 	require.NoError(t, err, "GetTicker must not error")
 	assert.Equal(t, ticker.Price{
-		Last: 82187, High: 82641, Low: 79821, Bid: 82191, BidSize: 2.40768183, Ask: 82200, AskSize: 1.29977942, BaseVolume: 530.82146983,
+		Last: 82187, High: 82641, Low: 79821, Bid: 82191, Ask: 82200, BaseVolume: 530.82146983,
 		Open24Hour: 82187 - 1103, PercentChange24Hour: 1.360318, Pair: currency.NewPairWithDelimiter("BTC", "USD", "-"), ExchangeName: ex.Name, AssetType: asset.Spot,
 		LastUpdated: time.UnixMilli(1792128960280),
 	}, *got, "the stored ticker should be the last update, as of the time Bitfinex sent it")
@@ -466,7 +466,7 @@ func TestWebsocketHandleTicker(t *testing.T) {
 	// first is the ticker the first event recorded for the trading pair holds, its pair written with the asset's delimiter
 	first := func(name string, a asset.Item, delimiter string) *ticker.Price {
 		return &ticker.Price{
-			Last: 82192, High: 82641, Low: 79821, Bid: 82191, BidSize: 2.9326838, Ask: 82200, AskSize: 1.3811192, BaseVolume: 530.82146983,
+			Last: 82192, High: 82641, Low: 79821, Bid: 82191, Ask: 82200, BaseVolume: 530.82146983,
 			Open24Hour: 82192 - 1108, PercentChange24Hour: 1.366484, Pair: currency.NewPairWithDelimiter("BTC", "USD", delimiter), ExchangeName: name, AssetType: a,
 			LastUpdated: time.UnixMilli(1792128955839),
 		}

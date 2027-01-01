@@ -478,16 +478,14 @@ func (e *Exchange) configuredPair(p currency.Pair, a asset.Item) (currency.Pair,
 }
 
 // tickerPrice returns a trading pair's ticker as GCT records it. Bitfinex's REST tickers carry no time; their first
-// trade time is not one
+// trade time is not one. The sizes are left out too, as each is a sum of 25, not the size at the best price
 func (e *Exchange) tickerPrice(t *TickerResponse, p currency.Pair, a asset.Item) *ticker.Price {
 	return &ticker.Price{
 		ExchangeName:        e.Name,
 		Pair:                p,
 		AssetType:           a,
 		Bid:                 t.Bid,
-		BidSize:             t.BidSize,
 		Ask:                 t.Ask,
-		AskSize:             t.AskSize,
 		Last:                t.LastPrice,
 		BaseVolume:          t.Volume,
 		High:                t.High,
@@ -497,7 +495,8 @@ func (e *Exchange) tickerPrice(t *TickerResponse, p currency.Pair, a asset.Item)
 	}
 }
 
-// fundingTickerPrice returns a funding currency's ticker as GCT records it, its rates as prices
+// fundingTickerPrice returns a funding currency's ticker as GCT records it, its rates as prices and each of its sizes a
+// sum of 25
 func (e *Exchange) fundingTickerPrice(t *FundingTickerResponse, p currency.Pair, a asset.Item) *ticker.Price {
 	price := &ticker.Price{
 		ExchangeName:          e.Name,
