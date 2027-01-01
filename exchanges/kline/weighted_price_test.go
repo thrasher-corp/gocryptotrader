@@ -96,6 +96,13 @@ func TestGetTWAP_OHLC(t *testing.T) {
 
 func TestGetTWAP(t *testing.T) {
 	t.Parallel()
+	t.Run("nil item returns error", func(t *testing.T) {
+		t.Parallel()
+		var nilItem *Item
+		_, err := nilItem.GetTWAP()
+		require.ErrorIs(t, err, errNilItem, "GetTWAP on nil Item must return errNilItem")
+	})
+
 	candles := Item{}
 	_, err := candles.GetTWAP()
 	assert.ErrorIs(t, err, errNoData, "GetTWAP should error on no data")
@@ -142,6 +149,13 @@ var expectVWAPs = []float64{245.05046666666664, 245.00156932123465, 245.07320400
 
 func TestGetVWAPs(t *testing.T) {
 	t.Parallel()
+	t.Run("nil item returns error", func(t *testing.T) {
+		t.Parallel()
+		var nilItem *Item
+		_, err := nilItem.GetVWAPs()
+		require.ErrorIs(t, err, errNilItem, "GetVWAPs on nil Item must return errNilItem")
+	})
+
 	candles := Item{}
 	_, err := candles.GetVWAPs()
 	require.ErrorIs(t, err, errNoData)
@@ -152,6 +166,36 @@ func TestGetVWAPs(t *testing.T) {
 	for i := range vwap {
 		assert.InDelta(t, expectVWAPs[i], vwap[i], accuracy10dp, "VWAPS should be correct")
 	}
+
+	t.Run("zero volume candles do not produce NaN", func(t *testing.T) {
+		t.Parallel()
+		padded := Item{
+			Candles: []Candle{
+				{Open: 100, High: 100, Low: 100, Close: 100, Volume: 0},
+				{Open: 100, High: 100, Low: 100, Close: 100, Volume: 10},
+				{Open: 200, High: 200, Low: 200, Close: 200, Volume: 0},
+				{Open: 200, High: 200, Low: 200, Close: 200, Volume: 10},
+			},
+		}
+		got, err := padded.GetVWAPs()
+		require.NoError(t, err, "GetVWAPs with zero volume must not error")
+		want := []float64{0, 100, 100, 150}
+		require.Len(t, got, len(want), "GetVWAPs must return one value per candle")
+		for i := range want {
+			assert.False(t, math.IsNaN(got[i]), "VWAP value should not be NaN")
+			assert.InDelta(t, want[i], got[i], accuracy10dp, "VWAP value should match expected cumulative VWAP")
+		}
+
+		allZero := Item{
+			Candles: []Candle{
+				{Open: 100, High: 100, Low: 100, Close: 100, Volume: 0},
+				{Open: 101, High: 101, Low: 101, Close: 101, Volume: 0},
+			},
+		}
+		gotZero, err := allZero.GetVWAPs()
+		require.NoError(t, err, "GetVWAPs with all-zero volume must not error")
+		assert.Equal(t, []float64{0, 0}, gotZero, "all-zero volume VWAPs should be zero rather than NaN")
+	})
 }
 
 func TestGetVWAPs_OHLC(t *testing.T) {
@@ -163,6 +207,44 @@ func TestGetVWAPs_OHLC(t *testing.T) {
 	ohlc = &OHLC{}
 	_, err = ohlc.GetVWAPs()
 	assert.ErrorIs(t, err, errNoData, "GetVWAP should error on no data")
+
+	t.Run("empty or mismatched volume returns error", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			name    string
+			ohlc    *OHLC
+			wantErr error
+		}{
+			{
+				name: "empty volume",
+				ohlc: &OHLC{
+					Open:  []float64{20, 21},
+					High:  []float64{20, 21},
+					Low:   []float64{20, 21},
+					Close: []float64{20, 21},
+				},
+				wantErr: errDataLengthMismatch,
+			},
+			{
+				name: "mismatched volume length",
+				ohlc: &OHLC{
+					Open:   []float64{20, 21},
+					High:   []float64{20, 21},
+					Low:    []float64{20, 21},
+					Close:  []float64{20, 21},
+					Volume: []float64{10},
+				},
+				wantErr: errDataLengthMismatch,
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				_, err := tc.ohlc.GetVWAPs()
+				require.ErrorIs(t, err, tc.wantErr, "OHLC.GetVWAPs must validate volume slice length")
+			})
+		}
+	})
 
 	ohlc.Open = append(ohlc.Open, 20)
 	ohlc.High = append(ohlc.High, 20)
@@ -180,6 +262,25 @@ func TestGetVWAPs_OHLC(t *testing.T) {
 	for i := range vwap {
 		assert.InDelta(t, expectVWAPs[i], vwap[i], accuracy10dp, "VWAPS should be correct")
 	}
+
+	t.Run("zero volume candles do not produce NaN", func(t *testing.T) {
+		t.Parallel()
+		o := &OHLC{
+			Open:   []float64{100, 100, 200, 200},
+			High:   []float64{100, 100, 200, 200},
+			Low:    []float64{100, 100, 200, 200},
+			Close:  []float64{100, 100, 200, 200},
+			Volume: []float64{0, 10, 0, 10},
+		}
+		got, err := o.GetVWAPs()
+		require.NoError(t, err, "OHLC.GetVWAPs with zero volume must not error")
+		want := []float64{0, 100, 100, 150}
+		require.Len(t, got, len(want), "OHLC.GetVWAPs must return one value per candle")
+		for i := range want {
+			assert.False(t, math.IsNaN(got[i]), "OHLC VWAP value should not be NaN")
+			assert.InDelta(t, want[i], got[i], accuracy10dp, "OHLC VWAP value should match expected cumulative VWAP")
+		}
+	})
 }
 
 func TestGetTypicalPrice_OHLC(t *testing.T) {

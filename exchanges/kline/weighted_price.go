@@ -9,6 +9,7 @@ var (
 	errInvalidElement           = errors.New("invalid element")
 	errElementExceedsDataLength = errors.New("element exceeds data length")
 	errDataLengthMismatch       = errors.New("data length mismatch")
+	errNilItem                  = errors.New("nil kline item")
 )
 
 // GetAveragePrice returns the average price from the open, high, low and close
@@ -36,6 +37,9 @@ func (o *OHLC) GetAveragePrice(element int) (float64, error) {
 // Based off: https://blog.quantinsti.com/twap/
 // Only returns one item as all other items are just the average price.
 func (k *Item) GetTWAP() (float64, error) {
+	if k == nil {
+		return 0, fmt.Errorf("get twap %w", errNilItem)
+	}
 	if len(k.Candles) == 0 {
 		return 0, fmt.Errorf("get twap %w", errNoData)
 	}
@@ -96,6 +100,9 @@ func (o *OHLC) GetTypicalPrice(element int) (float64, error) {
 // NOTE: This assumes candles are sorted by time
 // Based off: https://blog.quantinsti.com/vwap-strategy/
 func (k *Item) GetVWAPs() ([]float64, error) {
+	if k == nil {
+		return nil, fmt.Errorf("get vwap %w", errNilItem)
+	}
 	if len(k.Candles) == 0 {
 		return nil, fmt.Errorf("get vwap %w", errNoData)
 	}
@@ -104,7 +111,9 @@ func (k *Item) GetVWAPs() ([]float64, error) {
 	for x := range k.Candles {
 		cumTotal += k.Candles[x].GetTypicalPrice() * k.Candles[x].Volume
 		cumVolume += k.Candles[x].Volume
-		store[x] = cumTotal / cumVolume
+		if cumVolume > 0 {
+			store[x] = cumTotal / cumVolume
+		}
 	}
 	return store, nil
 }
@@ -118,7 +127,7 @@ func (o *OHLC) GetVWAPs() ([]float64, error) {
 	if len(o.Open) == 0 || len(o.High) == 0 || len(o.Low) == 0 || len(o.Close) == 0 {
 		return nil, fmt.Errorf("get vwap %w", errNoData)
 	}
-	if len(o.Open) != len(o.High) || len(o.Open) != len(o.Low) || len(o.Open) != len(o.Close) {
+	if len(o.Open) != len(o.High) || len(o.Open) != len(o.Low) || len(o.Open) != len(o.Close) || len(o.Open) != len(o.Volume) {
 		return nil, fmt.Errorf("get vwap %w", errDataLengthMismatch)
 	}
 
@@ -131,7 +140,9 @@ func (o *OHLC) GetVWAPs() ([]float64, error) {
 		}
 		cumTotal += typPrice * o.Volume[x]
 		cumVolume += o.Volume[x]
-		store[x] = cumTotal / cumVolume
+		if cumVolume > 0 {
+			store[x] = cumTotal / cumVolume
+		}
 	}
 	return store, nil
 }
