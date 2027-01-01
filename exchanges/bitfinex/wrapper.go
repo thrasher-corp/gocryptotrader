@@ -2032,6 +2032,10 @@ func (e *Exchange) GetHistoricCandlesExtended(ctx context.Context, p currency.Pa
 	}
 	timeSeries := make([]kline.Candle, 0, req.Size())
 	for i := range req.RangeHolder.Ranges {
+		// The last candle asked for may have yet to end, and a page that starts in the future has nothing to read
+		if req.RangeHolder.Ranges[i].Start.Time.After(time.Now()) {
+			break
+		}
 		candles, err := e.getCandles(ctx, req.Pair, req.Asset, req.ExchangeInterval, req.RangeHolder.Ranges[i].Start.Time, req.RangeHolder.Ranges[i].End.Time, req.RequestLimit)
 		if err != nil {
 			return nil, err
@@ -2397,7 +2401,8 @@ func (e *Exchange) GetFuturesPositionSummary(ctx context.Context, r *futures.Pos
 }
 
 // GetFuturesPositionOrders returns the orders of perpetual contracts placed within a window, open or closed, from up to
-// two weeks ago, which is as far back as Bitfinex's order history reaches
+// two weeks ago, which is as far back as Bitfinex's order history reaches. A window starting earlier is refused, unless
+// the request respects the order history limits: it then starts two weeks ago, and holds no orders if it ended by then
 func (e *Exchange) GetFuturesPositionOrders(ctx context.Context, r *futures.PositionsRequest) ([]futures.PositionResponse, error) {
 	if err := common.NilGuard(r); err != nil {
 		return nil, err
@@ -2424,15 +2429,17 @@ func (e *Exchange) GetFuturesPositionOrders(ctx context.Context, r *futures.Posi
 			return nil, err
 		}
 	}
-	if err := common.StartEndTimeCheck(start, r.EndDate); err != nil {
-		return nil, err
-	}
 	ctx, err := e.contextWithCredentials(ctx)
 	if err != nil {
 		return nil, err
 	}
 	resp := make([]futures.PositionResponse, len(r.Pairs))
 	for i, p := range r.Pairs {
+		resp[i] = futures.PositionResponse{Pair: p, Asset: r.Asset, ContractSettlementType: futures.Linear}
+		// A window that ended by the time the order history begins holds no order to read
+		if !start.Before(r.EndDate) {
+			continue
+		}
 		// Open orders are read before the history, so an order closing between the two reads is in the history rather than
 		// in neither, and the open orders the history lists are left out
 		open, err := e.openOrderDetails(ctx, p, r.Asset)
@@ -2448,13 +2455,8 @@ func (e *Exchange) GetFuturesPositionOrders(ctx context.Context, r *futures.Posi
 		for j := range closed {
 			closedIDs[closed[j].OrderID] = true
 		}
-		stillOpen := slices.DeleteFunc(req.Filter(e.Name, open), func(d order.Detail) bool { return closedIDs[d.OrderID] })
-		resp[i] = futures.PositionResponse{
-			Pair:                   p,
-			Asset:                  r.Asset,
-			ContractSettlementType: futures.Linear,
-			Orders:                 append(stillOpen, closed...),
-		}
+		resp[i].Orders = slices.DeleteFunc(req.Filter(e.Name, open), func(d order.Detail) bool { return closedIDs[d.OrderID] })
+		resp[i].Orders = append(resp[i].Orders, closed...)
 	}
 	return resp, nil
 }

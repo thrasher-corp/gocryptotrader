@@ -5232,12 +5232,12 @@ func newCancelTestExchange(t *testing.T, open, replied []testOrderRecord) (ex *E
 	}
 }
 
-// newRefusingTestExchange returns an exchange whose test server fails the test on any request, for calls that must
-// refuse before sending anything
+// newRefusingTestExchange returns an exchange whose test server fails the test on any request, for calls that must send
+// none
 func newRefusingTestExchange(t *testing.T) *Exchange {
 	t.Helper()
 	return newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assert.Failf(t, "the test server should receive no request for a call refused before sending anything", "%s %s", r.Method, r.URL.Path)
+		assert.Failf(t, "the test server should receive no request", "%s %s", r.Method, r.URL.Path)
 		http.Error(w, "unexpected request", http.StatusBadRequest)
 	}))
 }
@@ -8476,6 +8476,30 @@ func TestGetHistoricCandlesExtended(t *testing.T) {
 			assert.Equal(t, expWindows, windows, "GetHistoricCandlesExtended should ask for each part of the window once")
 		})
 	}
+	for name, ends := range map[string]time.Duration{"in a day": 24 * time.Hour, "half an hour ago": -30 * time.Minute} {
+		t.Run("pages that start in the future, for a window ending "+name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				// Four-hour candles are made from hourly ones, one to a request here. The second hour of the last one opens now, so
+				// its page is asked for, by a window that ended in the first hour too, and the pages of the two hours after it
+				// start in the future
+				time.Sleep(time.Until(time.Date(2026, 10, 15, 13, 0, 0, 0, time.UTC)))
+				times := make([]int64, 6)
+				for i := range times {
+					times[i] = time.Now().Add(-time.Duration(i) * time.Hour).UnixMilli()
+				}
+				var windows [][2]int64
+				paged := newHistoryWindowExchange(t, "/v2/candles/trade:1h:tBTCUSD/hist", times, func(i int) string {
+					return `[` + strconv.FormatInt(times[i], 10) + `,7200,7200,7201,7199,1]`
+				}, &windows)
+				paged.Features.Enabled.Kline.GlobalResultLimit = 1
+				item, err := paged.GetHistoricCandlesExtended(t.Context(), currency.NewBTCUSD(), asset.Spot, kline.FourHour, time.UnixMilli(times[5]), time.Now().Add(ends))
+				require.NoError(t, err, "GetHistoricCandlesExtended must not error for pages that start in the future")
+				assert.Equal(t, [][2]int64{{times[5], times[4]}, {times[4], times[3]}, {times[3], times[2]}, {times[2], times[1]}, {times[1], times[0]}, {times[0], times[0] + 1}}, windows, "GetHistoricCandlesExtended should ask only for the pages that have started")
+				assert.Equal(t, []kline.Candle{{Time: time.UnixMilli(times[5]), Open: 7200, High: 7201, Low: 7199, Close: 7200, Volume: 4}}, item.Candles, "GetHistoricCandlesExtended should return the candles of the pages it read")
+			})
+		})
+	}
 	t.Run("a refused request", func(t *testing.T) {
 		t.Parallel()
 		_, err := newResponseServerExchange(t, `["error",10020,"symbol: invalid"]`).GetHistoricCandlesExtended(t.Context(), currency.NewBTCUSD(), asset.Spot, kline.OneHour, start, end)
@@ -9654,6 +9678,8 @@ func TestGetFuturesPositionOrders(t *testing.T) {
 		{name: "no pairs", r: futures.PositionsRequest{Asset: asset.USDTMarginedFutures, StartDate: now.Add(-time.Hour), EndDate: now}, err: currency.ErrCurrencyPairsEmpty},
 		{name: "start after end", r: futures.PositionsRequest{Asset: asset.USDTMarginedFutures, Pairs: currency.Pairs{testDerivativePair}, StartDate: now, EndDate: now.Add(-time.Hour)}, err: common.ErrStartAfterEnd},
 		{name: "no start", r: futures.PositionsRequest{Asset: asset.USDTMarginedFutures, Pairs: currency.Pairs{testDerivativePair}, EndDate: now, RespectOrderHistoryLimits: true}, err: common.ErrDateUnset},
+		{name: "no end", r: futures.PositionsRequest{Asset: asset.USDTMarginedFutures, Pairs: currency.Pairs{testDerivativePair}, StartDate: now.Add(-time.Hour), RespectOrderHistoryLimits: true}, err: common.ErrDateUnset},
+		{name: "start equal to end", r: futures.PositionsRequest{Asset: asset.USDTMarginedFutures, Pairs: currency.Pairs{testDerivativePair}, StartDate: now, EndDate: now, RespectOrderHistoryLimits: true}, err: common.ErrStartEqualsEnd},
 		{name: "too long a window", r: futures.PositionsRequest{Asset: asset.USDTMarginedFutures, Pairs: currency.Pairs{testDerivativePair}, StartDate: now.AddDate(0, 0, -20), EndDate: now}, err: futures.ErrOrderHistoryTooLarge},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -9727,19 +9753,46 @@ func TestGetFuturesPositionOrders(t *testing.T) {
 		assert.Equal(t, float64(ended.UnixMilli()), historyBodies[0]["end"], "the order history should be read to the window's end")
 	})
 
+	for name, tc := range map[string]struct {
+		a     asset.Item
+		pairs currency.Pairs
+		ended time.Duration
+	}{
+		"a window ending before the order history's reach":                        {a: asset.USDTMarginedFutures, pairs: currency.Pairs{testDerivativePair}, ended: 20 * 24 * time.Hour},
+		"a coin margined contract's window ending where the order history begins": {a: asset.CoinMarginedFutures, pairs: currency.Pairs{testCoinMarginedPair}, ended: 14 * 24 * time.Hour},
+		"three contracts' window ending before the order history's reach":         {a: asset.USDTMarginedFutures, pairs: currency.Pairs{currency.NewPairWithDelimiter("BTCF0", "USTF0", "-"), currency.NewPairWithDelimiter("ETHF0", "USTF0", "-"), currency.NewPairWithDelimiter("SOLF0", "USTF0", "-")}, ended: 20 * 24 * time.Hour},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			// The bubble's clock stands still, so the order history begins at the same instant for the test and the call
+			synctest.Test(t, func(t *testing.T) {
+				end := time.Now().Add(-tc.ended)
+				asked := futures.PositionsRequest{Asset: tc.a, Pairs: tc.pairs, StartDate: end.AddDate(0, 0, -10), EndDate: end, RespectOrderHistoryLimits: true}
+				r := asked
+				r.Pairs = slices.Clone(tc.pairs)
+				got, err := newRefusingTestExchange(t).GetFuturesPositionOrders(t.Context(), &r)
+				require.NoError(t, err, "GetFuturesPositionOrders must not error for a window before the order history when the request respects its limits")
+				assert.Equal(t, asked, r, "GetFuturesPositionOrders should leave the request as it was asked")
+				exp := make([]futures.PositionResponse, len(tc.pairs))
+				for i, p := range tc.pairs {
+					exp[i] = futures.PositionResponse{Pair: p, Asset: tc.a, ContractSettlementType: futures.Linear}
+				}
+				assert.Equal(t, exp, got, "GetFuturesPositionOrders should return each pair without orders for a window before the order history")
+			})
+		})
+	}
+
 	t.Run("a request refused before any order is read", func(t *testing.T) {
 		t.Parallel()
-		unsent := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			assert.Failf(t, "GetFuturesPositionOrders should read no orders for a request it refuses", "%s %s", r.Method, r.URL.Path)
-			http.Error(w, "unexpected request", http.StatusBadRequest)
-		}))
+		unsent := newRefusingTestExchange(t)
 		ethPair := currency.NewPair(currency.NewCode("ETHF0"), currency.NewCode("USTF0"))
 		for _, tc := range []struct {
 			name string
 			r    futures.PositionsRequest
 			err  error
 		}{
-			{name: "a window ending before the order history's reach", r: futures.PositionsRequest{Asset: asset.USDTMarginedFutures, Pairs: currency.Pairs{testDerivativePair}, StartDate: now.AddDate(0, 0, -30), EndDate: now.AddDate(0, 0, -20), RespectOrderHistoryLimits: true}, err: common.ErrStartAfterEnd},
+			{name: "a window ending before the order history's reach, without respecting its limits", r: futures.PositionsRequest{Asset: asset.USDTMarginedFutures, Pairs: currency.Pairs{testDerivativePair}, StartDate: now.AddDate(0, 0, -30), EndDate: now.AddDate(0, 0, -20)}, err: futures.ErrOrderHistoryTooLarge},
+			{name: "a reversed window before the order history's reach", r: futures.PositionsRequest{Asset: asset.USDTMarginedFutures, Pairs: currency.Pairs{testDerivativePair}, StartDate: now.AddDate(0, 0, -20), EndDate: now.AddDate(0, 0, -30), RespectOrderHistoryLimits: true}, err: common.ErrStartAfterEnd},
 			{name: "an empty pair", r: futures.PositionsRequest{Asset: asset.USDTMarginedFutures, Pairs: currency.Pairs{currency.EMPTYPAIR}, StartDate: now.Add(-time.Hour), EndDate: now}, err: currency.ErrCurrencyPairEmpty},
 			{name: "an empty pair and a window ending before the order history's reach", r: futures.PositionsRequest{Asset: asset.USDTMarginedFutures, Pairs: currency.Pairs{currency.EMPTYPAIR}, StartDate: now.AddDate(0, 0, -30), EndDate: now.AddDate(0, 0, -20), RespectOrderHistoryLimits: true}, err: currency.ErrCurrencyPairEmpty},
 			{name: "a spot pair and a window ending before the order history's reach", r: futures.PositionsRequest{Asset: asset.USDTMarginedFutures, Pairs: currency.Pairs{currency.NewBTCUSD()}, StartDate: now.AddDate(0, 0, -30), EndDate: now.AddDate(0, 0, -20), RespectOrderHistoryLimits: true}, err: errPairNotOfAsset},
@@ -9805,6 +9858,7 @@ func TestGetFuturesPositionOrders(t *testing.T) {
 	}{
 		{name: "the order history refused", req: req, replies: map[string]string{"/v2/auth/r/orders/tBTCF0:USTF0": openOrders, "/v2/auth/r/orders/tBTCF0:USTF0/hist": refusal}},
 		{name: "the open orders refused", req: req, replies: map[string]string{"/v2/auth/r/orders/tBTCF0:USTF0": refusal}},
+		{name: "a second contract's open orders refused", req: &both, replies: map[string]string{"/v2/auth/r/orders/tETHF0:USTF0": refusal}},
 		{name: "a second contract's order history refused", req: &both, replies: map[string]string{"/v2/auth/r/orders/tETHF0:USTF0/hist": refusal}},
 		{name: "a second contract's order history refused, the first having an order", req: &both, replies: map[string]string{"/v2/auth/r/orders/tBTCF0:USTF0": openOrders, "/v2/auth/r/orders/tETHF0:USTF0/hist": refusal}},
 	} {
@@ -9854,20 +9908,21 @@ func TestGetFuturesPositionOrders(t *testing.T) {
 		// first request and closed for every later one, whichever list each reads, and orders 104, 103 and 99 close
 		// alongside it: 104 fills, 103 is refused for want of balance in the millisecond of its last update, and 99, last
 		// updated on an earlier day, is cancelled; order 106 was placed in the same millisecond as order 105 and order 102
-		// earlier, and both stay open; order 107 filled before either read, order 110 is open but newer than the window,
-		// and order 101 closed on an earlier day, under the client order ID order 106 has since reused, as Bitfinex's are
-		// unique within a day
+		// earlier, and both stay open, as does order 108, placed as the window ends and partly filled since; order 107
+		// filled before either read, order 110 is open but newer than the window, and order 101 closed on an earlier day,
+		// under the client order ID order 106 has since reused, as Bitfinex's are unique within a day
 		const symbol = "tBTCF0:USTF0"
 		end, placed, before := now.Add(-5*time.Minute), now.Add(-20*time.Minute), now.Add(-30*time.Hour)
 		refused, longAgo := now.Add(-time.Minute), now.Add(-40*time.Hour)
 		open := func(closed bool) string {
-			newer := record(symbol, 110, 1010, now.Add(-2*time.Minute), now.Add(-2*time.Minute), 0.1, "ACTIVE")
+			latest := record(symbol, 110, 1010, now.Add(-2*time.Minute), now.Add(-2*time.Minute), 0.1, "ACTIVE") + `,` +
+				record(symbol, 108, 880, end, now.Add(-time.Minute), 0.05, "PARTIALLY FILLED @ 80000.0(0.05)")
 			opened := record(symbol, 106, 777, placed, placed, 0.1, "ACTIVE")
 			older := record(symbol, 102, 808, now.Add(-50*time.Minute), now.Add(-50*time.Minute), 0.1, "ACTIVE")
 			if closed {
-				return `[` + newer + `,` + opened + `,` + older + `]`
+				return `[` + latest + `,` + opened + `,` + older + `]`
 			}
-			return `[` + newer + `,` + opened + `,` + record(symbol, 105, 505, placed, placed.Add(time.Minute), 0.05, "PARTIALLY FILLED @ 80000.0(0.05)") + `,` +
+			return `[` + latest + `,` + opened + `,` + record(symbol, 105, 505, placed, placed.Add(time.Minute), 0.05, "PARTIALLY FILLED @ 80000.0(0.05)") + `,` +
 				record(symbol, 104, 909, now.Add(-25*time.Minute), now.Add(-25*time.Minute), 0.1, "ACTIVE") + `,` +
 				record(symbol, 103, 303, now.Add(-40*time.Minute), refused, 0.1, "ACTIVE") + `,` + older + `,` +
 				record(symbol, 99, 990, longAgo, longAgo, 0.1, "ACTIVE") + `]`
@@ -9914,6 +9969,7 @@ func TestGetFuturesPositionOrders(t *testing.T) {
 				require.NoError(t, err, "GetFuturesPositionOrders must not error for an order closing between its reads")
 				require.Len(t, got, 1, "GetFuturesPositionOrders must return the pair's orders")
 				assert.Equal(t, []string{
+					"108 " + order.PartiallyFilled.String() + " 0.05",
 					"106 " + order.Active.String() + " 0.1",
 					"102 " + order.Active.String() + " 0.1",
 					"107 " + order.Filled.String() + " 0",
