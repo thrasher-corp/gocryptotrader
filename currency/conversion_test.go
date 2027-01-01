@@ -2,9 +2,11 @@ package currency
 
 import (
 	"fmt"
+	"math"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestNewConversionFromString(t *testing.T) {
@@ -21,6 +23,13 @@ func TestNewConversionFromString(t *testing.T) {
 	r, err = conv.GetRate()
 	assert.NoError(t, err, "GetRate should not error")
 	assert.Positive(t, r, "Should provide correct conversion rate")
+
+	t.Run("short pair returns error without panicking", func(t *testing.T) {
+		for _, pair := range []string{"", "AU", "AUD", "AUDU"} {
+			_, err := NewConversionFromString(pair)
+			require.ErrorIs(t, err, errInvalidConversionPair, "NewConversionFromString must reject short pair strings")
+		}
+	})
 }
 
 func TestNewConversionFromStrings(t *testing.T) {
@@ -162,6 +171,81 @@ func TestConversionsRatesSystem(t *testing.T) {
 			expectedInverseRate,
 			inverseR)
 	}
+
+	t.Run("subsequent update refreshes registered handles and full rates", func(t *testing.T) {
+		var rates ConversionRates
+		require.NoError(t, rates.Update(map[string]float64{"USDJPY": 150.0}), "initial Update must not error")
+
+		handle, err := rates.Register(USD, JPY)
+		require.NoError(t, err, "Register must not error")
+
+		rate, err := handle.GetRate()
+		require.NoError(t, err, "GetRate must not error")
+		require.InDelta(t, 150.0, rate, 1e-12, "initial rate must match")
+
+		invRate, err := handle.GetInversionRate()
+		require.NoError(t, err, "GetInversionRate must not error")
+		require.InDelta(t, 1.0/150.0, invRate, 1e-12, "initial inverse rate must match")
+
+		fullBefore := rates.GetFullRates()
+		require.NotEmpty(t, fullBefore, "GetFullRates must return entries")
+		var fullUSDJPY Conversion
+		for _, entry := range fullBefore {
+			if entry.From.Equal(USD) && entry.To.Equal(JPY) {
+				fullUSDJPY = entry
+				break
+			}
+		}
+		require.False(t, fullUSDJPY.IsInvalid(), "full rates must contain USDJPY")
+		fullInv, err := fullUSDJPY.GetInversionRate()
+		require.NoError(t, err, "GetInversionRate on GetFullRates entry must not error")
+		require.InDelta(t, 1.0/150.0, fullInv, 1e-12, "full rate inverse must match")
+
+		require.NoError(t, rates.Update(map[string]float64{"USDJPY": 160.0}), "refresh Update must not error")
+
+		updatedRate, err := handle.GetRate()
+		require.NoError(t, err, "GetRate after Update must not error")
+		assert.InDelta(t, 160.0, updatedRate, 1e-12, "registered handle rate should reflect updated value")
+
+		updatedInv, err := handle.GetInversionRate()
+		require.NoError(t, err, "GetInversionRate after Update must not error")
+		assert.InDelta(t, 1.0/160.0, updatedInv, 1e-12, "registered handle inverse rate should reflect updated value")
+
+		updatedFullRate, err := fullUSDJPY.GetRate()
+		require.NoError(t, err, "GetFullRates entry GetRate after Update must not error")
+		assert.InDelta(t, 160.0, updatedFullRate, 1e-12, "GetFullRates entry rate should reflect updated value")
+
+		updatedFullInv, err := fullUSDJPY.GetInversionRate()
+		require.NoError(t, err, "GetFullRates entry GetInversionRate after Update must not error")
+		assert.InDelta(t, 1.0/160.0, updatedFullInv, 1e-12, "GetFullRates entry inverse rate should reflect updated value")
+	})
+
+	t.Run("rejects malformed keys and non-positive rates without clearing existing rates", func(t *testing.T) {
+		var rates ConversionRates
+		require.NoError(t, rates.Update(map[string]float64{"USDJPY": 150.0}), "initial Update must not error")
+
+		for name, tc := range map[string]struct {
+			bad     map[string]float64
+			wantErr error
+		}{
+			"empty key":       {bad: map[string]float64{"": 1.0}, wantErr: errInvalidConversionPair},
+			"short key":       {bad: map[string]float64{"USD": 1.0}, wantErr: errInvalidConversionPair},
+			"five-byte key":   {bad: map[string]float64{"USDJP": 1.0}, wantErr: errInvalidConversionPair},
+			"zero rate":       {bad: map[string]float64{"USDJPY": 0}, wantErr: errInvalidConversionRate},
+			"negative rate":   {bad: map[string]float64{"USDJPY": -1.5}, wantErr: errInvalidConversionRate},
+			"NaN rate":        {bad: map[string]float64{"USDJPY": math.NaN()}, wantErr: errInvalidConversionRate},
+			"positive inf":    {bad: map[string]float64{"USDJPY": math.Inf(1)}, wantErr: errInvalidConversionRate},
+			"negative inf":    {bad: map[string]float64{"USDJPY": math.Inf(-1)}, wantErr: errInvalidConversionRate},
+			"mixed valid+bad": {bad: map[string]float64{"USDJPY": 155.0, "USDEUR": 0}, wantErr: errInvalidConversionRate},
+		} {
+			t.Run(name, func(t *testing.T) {
+				require.ErrorIs(t, rates.Update(tc.bad), tc.wantErr, "Update must reject invalid rate entries")
+				got, err := rates.GetRate(USD, JPY)
+				require.NoError(t, err, "existing rate must remain intact after rejected Update")
+				assert.InDelta(t, 150.0, got, 1e-12, "existing rate should be preserved")
+			})
+		}
+	})
 }
 
 func TestGetRate(t *testing.T) {
@@ -232,4 +316,17 @@ func TestGetRate(t *testing.T) {
 	if convRate != 1 {
 		t.Errorf("Expected rate to be 1")
 	}
+
+	t.Run("missing mutex or inverse rate returns error without panicking", func(t *testing.T) {
+		r := 1.25
+		noMutex := Conversion{From: USD, To: JPY, rate: &r}
+		_, err := noMutex.GetRate()
+		require.ErrorIs(t, err, errMutexCopyFailure, "GetRate with nil mutex must return errMutexCopyFailure")
+
+		var rates ConversionRates
+		require.NoError(t, rates.Update(map[string]float64{"USDJPY": 150.0}), "Update must not error")
+		missingInverse := Conversion{From: USD, To: JPY, rate: &r, mtx: &rates.mtx}
+		_, err = missingInverse.GetInversionRate()
+		require.ErrorIs(t, err, errInverseRateUndefined, "GetInversionRate with nil inverseRate must return errInverseRateUndefined")
+	})
 }
