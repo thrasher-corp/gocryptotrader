@@ -817,7 +817,7 @@ func TestUpdateAccountBalancesPublishesUnderSpot(t *testing.T) {
 		wallet, ok := published.(*accounts.SubAccount)
 		require.True(t, ok, "the store must publish a sub account")
 		assert.Equal(t, asset.Spot, wallet.AssetType, "the store should publish the wallet under spot, whichever asset asks")
-		assert.Equal(t, asset.Margin, got[0].AssetType, "UpdateAccountBalances should still label its copy for the asset that asked")
+		assert.Equal(t, asset.Margin, got[0].AssetType, "UpdateAccountBalances should still label the wallet it returns for the asset that asked")
 	case <-time.After(time.Minute):
 		require.Fail(t, "the store must publish the wallet it saves")
 	}

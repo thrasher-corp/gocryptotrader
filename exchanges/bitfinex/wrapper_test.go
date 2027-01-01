@@ -8896,6 +8896,7 @@ func TestGetFuturesContractDetails(t *testing.T) {
 		for i := range contracts {
 			leverages[contracts[i].Name.String()] = contracts[i].MaxLeverage
 		}
+		assert.Len(t, contracts, len(leverages), "GetFuturesContractDetails should return each USDT margined contract once")
 		assert.Equal(t, map[string]float64{"AAVEF0:USTF0": 100, "ADAF0:USTF0": 100, "ALGF0:USTF0": 100, "ALLOF0:USTF0": 20, "APEF0:USTF0": 100, "BTCF0:USTF0": 100}, leverages, "GetFuturesContractDetails should give every USDT margined contract recorded its own leverage")
 	}
 }

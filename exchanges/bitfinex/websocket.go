@@ -893,7 +893,7 @@ func wsUnsubscribeSignature(channelID uint64) string {
 }
 
 // isConnectionClosed reports whether a connection reports itself disconnected; the manager's connections do
-var isConnectionClosed = func(conn websocket.Connection) bool {
+func isConnectionClosed(conn websocket.Connection) bool {
 	c, ok := conn.(interface{ IsConnected() bool })
 	return ok && !c.IsConnected()
 }

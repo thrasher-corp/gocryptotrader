@@ -295,7 +295,8 @@ func (e *Exchange) wsHandleAccountTrade(ctx context.Context, eventType string, r
 	if err := f.UnmarshalJSON(respRaw); err != nil {
 		return err
 	}
-	if err := e.Websocket.DataHandler.Send(ctx, &f.Data); err != nil {
+	// A copy is relayed, as its receiver may change it before the fill is built
+	if err := e.Websocket.DataHandler.Send(ctx, new(f.Data)); err != nil {
 		return err
 	}
 	if eventType != "tu" || !e.IsFillsFeedEnabled() {

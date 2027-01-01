@@ -1058,7 +1058,8 @@ func TestWebsocketHandleAccountTrade(t *testing.T) {
 
 	updated := executed
 	updated.Fee, updated.FeeCurrency, updated.ClientOrderID = -0.061668, currency.USD, 1714466193700
-	require.NoError(t, ex.wsHandleAccountTrade(t.Context(), "tu", []byte(`[0,"tu",[402088407,"tETHUST",1574963975602,34938060782,-0.2,153.57,"MARKET",0,-1,-0.061668,"USD",1714466193700]]`)), "wsHandleAccountTrade must not error for a trade's execution update")
+	updateFrame := []byte(`[0,"tu",[402088407,"tETHUST",1574963975602,34938060782,-0.2,153.57,"MARKET",0,-1,-0.061668,"USD",1714466193700]]`)
+	require.NoError(t, ex.wsHandleAccountTrade(t.Context(), "tu", updateFrame), "wsHandleAccountTrade must not error for a trade's execution update")
 	assert.Equal(t, []any{&updated, []fill.Data{{
 		ID: "402088407", Timestamp: time.UnixMilli(1574963975602), Exchange: ex.Name, AssetType: asset.Margin, CurrencyPair: ethUST, Side: order.Sell,
 		OrderID: "34938060782", ClientOrderID: "1714466193700", TradeID: "402088407", Price: 153.57, Amount: 0.2,
@@ -1087,7 +1088,7 @@ func TestWebsocketHandleAccountTrade(t *testing.T) {
 	}
 	relayedPayloads(ex)
 	ex.Features.Enabled.FillsFeed = false
-	require.NoError(t, ex.wsHandleAccountTrade(t.Context(), "tu", []byte(`[0,"tu",[402088407,"tETHUST",1574963975602,34938060782,-0.2,153.57,"MARKET",0,-1,-0.061668,"USD",1714466193700]]`)), "wsHandleAccountTrade must not error with the fills feed off")
+	require.NoError(t, ex.wsHandleAccountTrade(t.Context(), "tu", updateFrame), "wsHandleAccountTrade must not error with the fills feed off")
 	assert.Equal(t, []any{&updated}, relayedPayloads(ex), "wsHandleAccountTrade should relay a trade's execution update alone with the fills feed off")
 	errFull := fillRelay(t, ex)
 	assert.ErrorIs(t, ex.wsHandleAccountTrade(t.Context(), eventType, executedFrame), errFull, "wsHandleAccountTrade should report a trade it cannot relay")
@@ -1128,13 +1129,20 @@ func TestWebsocketHandleAccountTrade(t *testing.T) {
 			OrderID: "34938060785", TradeID: "402088411", Price: 153.57, Amount: 0.1,
 		}}}, relayedPayloads(ex), "wsHandleAccountTrade should relay a maker's sell, and its fill as a sell as of its execution rather than its event")
 	})
+	t.Run("a trade its receiver changes", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			ex, _ := newAccountTestExchange(t)
+			assertRelaysUnshared(t, ex, func() error { return ex.wsHandleAccountTrade(t.Context(), "tu", updateFrame) })
+		})
+	})
 	t.Run("a fill it cannot relay", func(t *testing.T) {
 		t.Parallel()
 		ex, _ := newAccountTestExchange(t)
 		full := stream.NewRelay(1)
 		require.NoError(t, full.Send(t.Context(), "full"), "the fills' relay must fill")
 		ex.Websocket.Fills.Setup(true, full)
-		assert.ErrorContains(t, ex.wsHandleAccountTrade(t.Context(), "tu", []byte(`[0,"tu",[402088407,"tETHUST",1574963975602,34938060782,-0.2,153.57,"MARKET",0,-1,-0.061668,"USD",1714466193700]]`)), "[]fill.Data", "wsHandleAccountTrade should report a fill it cannot relay")
+		assert.ErrorContains(t, ex.wsHandleAccountTrade(t.Context(), "tu", updateFrame), "[]fill.Data", "wsHandleAccountTrade should report a fill it cannot relay")
 		assert.Equal(t, []any{&updated}, relayedPayloads(ex), "wsHandleAccountTrade should relay a trade before its fill")
 	})
 }

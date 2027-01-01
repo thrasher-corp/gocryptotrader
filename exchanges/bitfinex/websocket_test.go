@@ -299,6 +299,37 @@ func relayedPayloads(ex *Exchange) []any {
 	}
 }
 
+// assertRelaysUnshared checks that the second payload a handler relays stays the same when a receiver changes the first,
+// which it may do while the handler still runs. The race detector reports a handler that reads the first once it has
+// relayed it. Call it in a synctest bubble, as it waits for the receiver
+func assertRelaysUnshared(t *testing.T, ex *Exchange, handle func() error) {
+	t.Helper()
+	require.NoError(t, handle(), "the handler must not error")
+	exp := relayedPayloads(ex)
+	require.Len(t, exp, 2, "the handler must relay two payloads")
+	go func() {
+		select {
+		case p := <-ex.Websocket.DataHandler.C:
+			switch got := p.Data.(type) {
+			case *AccountTradeResponse:
+				*got = AccountTradeResponse{}
+			case *ticker.Price:
+				*got = ticker.Price{}
+			case kline.Item:
+				for i := range got.Candles { // One by one, as the race detector does not see a slice cleared
+					got.Candles[i] = kline.Candle{}
+				}
+			default:
+				assert.Failf(t, "the first payload should be one the receiver changes", "%T", got)
+			}
+		case <-t.Context().Done():
+		}
+	}()
+	require.NoError(t, handle(), "the handler must not error for a receiver that changes the first payload")
+	synctest.Wait()
+	assert.Equal(t, exp[1:], relayedPayloads(ex), "the second payload should be the same when a receiver changes the first")
+}
+
 // fillRelay replaces an exchange's data handler with a relay already full, returning the error it refuses the next relay
 // with, which the stream package does not export
 func fillRelay(t *testing.T, ex *Exchange) error {
@@ -1371,6 +1402,24 @@ func TestWebsocketSubscribeSignature(t *testing.T) {
 func TestWebsocketUnsubscribeSignature(t *testing.T) {
 	t.Parallel()
 	assert.Equal(t, "unsubscribe:14", wsUnsubscribeSignature(14), "wsUnsubscribeSignature should name the request by its channel ID, apart from a subscribe request's")
+}
+
+func TestIsConnectionClosed(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		conn   websocket.Connection
+		closed bool
+	}{
+		{name: "connected", conn: &stateConnection{connected: true}},
+		{name: "disconnected", conn: &stateConnection{}, closed: true},
+		{name: "not saying whether it is connected", conn: &sentConnection{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.closed, isConnectionClosed(tc.conn), "isConnectionClosed should report only a connection that says it is disconnected")
+		})
+	}
 }
 
 func TestGenerateSubscriptions(t *testing.T) { //nolint:tparallel // Other tests sharing the CPU could push this one past its time limits, so only its cases run in parallel

@@ -574,10 +574,9 @@ func (e *Exchange) UpdateAccountBalances(ctx context.Context, a asset.Item) (acc
 	if err != nil {
 		return nil, err
 	}
-	// The store publishes the wallet it saves to its subscribers, so the asset that asked labels a copy
-	subAcct := *wallet
-	subAcct.AssetType = a
-	return accounts.SubAccounts{&subAcct}, nil
+	// The store keeps and publishes copies, so this labels only the wallet returned
+	wallet.AssetType = a
+	return accounts.SubAccounts{wallet}, nil
 }
 
 // countWalletSave counts a save of the wallet of credentials, whether or not it errored, as a save can change some

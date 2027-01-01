@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/buger/jsonparser"
@@ -253,6 +254,20 @@ func TestWebsocketHandleSharedChannels(t *testing.T) {
 	assert.Equal(t, trades[asset.Spot], trades[asset.Margin], "the shared channel's trades should be relayed for margin as well as spot")
 	assert.NotZero(t, candles[asset.Spot], "the shared channel's candles should be relayed for spot")
 	assert.Equal(t, candles[asset.Spot], candles[asset.Margin], "the shared channel's candles should be relayed for margin as well as spot")
+
+	for _, k := range []string{"ticker:tBTCUSD", "candles:trade:1m:tBTCUSD"} {
+		t.Run(k+", spot's changed by its receiver", func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				ex, conn := newChannelTestExchange(t)
+				s := subscribeFixtureChannel(t, ex, conn, k)
+				s.QualifiedChannel = k
+				ex.wsSharedChannels.set(map[string]*subscription.Subscription{k: s})
+				frame := mustPublicFixture(t).frames[k][0]
+				assertRelaysUnshared(t, ex, func() error { return ex.wsHandleData(t.Context(), conn, frame) })
+			})
+		})
+	}
 }
 
 func TestWebsocketHandleSharedChannelMarginJoins(t *testing.T) {
@@ -504,14 +519,49 @@ func TestWebsocketHandleTicker(t *testing.T) {
 			assert.Equalf(t, exp, got, "wsHandleTicker should store the ticker for %s when margin shares the channel", exp.AssetType)
 		}
 		assert.Equal(t, []any{spot, margin}, relayedPayloads(ex), "wsHandleTicker should relay the ticker for spot and for margin")
+		// Serial, as the next case replaces the relay this one reads
+		t.Run("without its time", func(t *testing.T) {
+			require.NoError(t, ex.wsHandleTicker(t.Context(), s, bytes.Replace(frame, []byte(",1792128955839]"), []byte("]"), 1)), "wsHandleTicker must not error for a ticker without its time")
+			got, err := ticker.GetTicker(ex.Name, currency.NewBTCUSD(), asset.Spot)
+			require.NoError(t, err, "GetTicker must not error for spot")
+			spot.LastUpdated, margin.LastUpdated = got.LastUpdated, got.LastUpdated
+			assert.Equal(t, []any{spot, margin}, relayedPayloads(ex), "wsHandleTicker should give spot's and margin's tickers one time when Bitfinex sends none")
+		})
 		t.Run("and it cannot relay", func(t *testing.T) {
 			t.Parallel()
-			errFull := fillRelay(t, ex)
-			err := ex.wsHandleTicker(t.Context(), s, frame)
-			require.ErrorIs(t, err, errFull, "wsHandleTicker must report tickers it cannot relay")
-			assert.Equal(t, 2, strings.Count(err.Error(), errFull.Error()), "wsHandleTicker should report both spot's ticker and margin's that it cannot relay")
+			testSharedUnrelayed(t, ex, func(ctx context.Context) error { return ex.wsHandleTicker(ctx, s, frame) })
 		})
 	})
+}
+
+// testSharedUnrelayed checks that handling a frame that spot and margin share reports each of their payloads the exchange
+// cannot relay
+func testSharedUnrelayed(t *testing.T, ex *Exchange, handle func(ctx context.Context) error) {
+	t.Helper()
+	errFull := fillRelay(t, ex)
+	full := ex.Websocket.DataHandler
+	// The cases share the exchange's relay, so they run serially
+	for _, tc := range []struct {
+		name         string
+		spot, margin *stream.Relay
+		unrelayed    int
+	}{
+		{name: "either", spot: full, margin: full, unrelayed: 2},
+		{name: "margin's", spot: stream.NewRelay(1), margin: full, unrelayed: 1},
+		{name: "spot's", spot: full, margin: stream.NewRelay(1), unrelayed: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Relaying spot's reads a value from the context, whose hook then puts margin's relay in place of spot's. The
+			// exchange's pointer to its relay stays the same, as Go may read that for both before it relays either
+			relay := *tc.spot
+			ex.Websocket.DataHandler = &relay
+			err := handle(&hookedContext{Context: t.Context(), hook: func() { relay = *tc.margin }})
+			require.ErrorIs(t, err, errFull, "the handler must report what it cannot relay")
+			assert.Equal(t, tc.unrelayed, strings.Count(err.Error(), errFull.Error()), "the handler should report each payload it cannot relay")
+			assert.Len(t, tc.spot.C, 1, "spot's relay should hold only what it had room for")
+			assert.Len(t, tc.margin.C, 1, "margin's relay should hold only what it had room for")
+		})
+	}
 }
 
 func TestWebsocketStoreTicker(t *testing.T) {
@@ -566,7 +616,7 @@ func TestWebsocketStoreTicker(t *testing.T) {
 		assert.Empty(t, relayedPayloads(ex), "wsStoreTicker should not relay a ticker whose pair it cannot write")
 		_, err := ticker.GetTicker(ex.Name, currency.NewBTCUSD(), asset.Spot)
 		assert.ErrorIs(t, err, ticker.ErrTickerNotFound, "wsStoreTicker should not store a ticker whose pair it cannot write")
-		assert.Equal(t, exp, unnamed, "wsStoreTicker should leave a ticker whose pair it cannot write as it was, for margin's to copy")
+		assert.Equal(t, exp, unnamed, "wsStoreTicker should leave a ticker whose pair it cannot write as it was")
 	})
 }
 
@@ -923,10 +973,9 @@ func TestWebsocketHandleCandles(t *testing.T) {
 			assert.Equalf(t, item(asset.Margin), relayed[1], "wsHandleCandles should relay margin candles that a change to spot's leaves alone for %s", tc.name)
 			t.Run("and it cannot relay", func(t *testing.T) {
 				t.Parallel()
-				errFull := fillRelay(t, ex)
-				err := ex.wsHandleCandles(t.Context(), s, wsFrameData(tc.frame), tc.frame)
-				require.ErrorIs(t, err, errFull, "wsHandleCandles must report candles it cannot relay")
-				assert.Equal(t, 2, strings.Count(err.Error(), errFull.Error()), "wsHandleCandles should report both spot's candles and margin's that it cannot relay")
+				testSharedUnrelayed(t, ex, func(ctx context.Context) error {
+					return ex.wsHandleCandles(ctx, s, wsFrameData(tc.frame), tc.frame)
+				})
 			})
 		})
 	}

@@ -402,8 +402,11 @@ func TestSendAuthenticatedHTTPRequest(t *testing.T) {
 			assert.IsIncreasing(t, nonces, "SendAuthenticatedHTTPRequest should send increasing nonces, a retry's too")
 			// A key keeps the largest nonce it has seen, and the nonces GCT signed with were the time in nanoseconds
 			assert.Greater(t, nonces[0], time.Now().Add(-time.Hour).UnixNano(), "SendAuthenticatedHTTPRequest should send nanosecond nonces")
-			account = &accounts.Credentials{Key: "other", Secret: "other-secret"}
-			assert.NoError(t, ex.SendAuthenticatedHTTPRequest(accounts.DeployCredentialsToContext(t.Context(), account), walletsEPL, "auth/r/wallets", nil, nil), "SendAuthenticatedHTTPRequest should not error for an account in its context")
+			// Serial, as it changes the account the server expects
+			t.Run("an account in the context", func(t *testing.T) {
+				account = &accounts.Credentials{Key: "other", Secret: "other-secret"}
+				assert.NoError(t, ex.SendAuthenticatedHTTPRequest(accounts.DeployCredentialsToContext(t.Context(), account), walletsEPL, "auth/r/wallets", nil, nil), "SendAuthenticatedHTTPRequest should not error for an account in its context")
+			})
 		})
 	}
 

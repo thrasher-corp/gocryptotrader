@@ -144,22 +144,22 @@ func (e *Exchange) wsHandleTicker(ctx context.Context, s *subscription.Subscript
 			return err
 		}
 		t = e.fundingTickerPrice(&f.Data, s.Pairs[0], s.Asset)
-		t.LastUpdated = f.Time.Time()
+		t.LastUpdated = wsEventTime(f.Time)
 	} else {
 		var f wsDataFrame[TickerResponse]
 		if err := f.UnmarshalJSON(respRaw); err != nil {
 			return err
 		}
 		t = e.tickerPrice(&f.Data, s.Pairs[0], s.Asset)
-		t.LastUpdated = f.Time.Time()
+		t.LastUpdated = wsEventTime(f.Time)
 	}
-	err := e.wsStoreTicker(ctx, t)
 	if !e.wsSharedChannels.carriesMargin(s) {
-		return err
+		return e.wsStoreTicker(ctx, t)
 	}
+	// Copied before spot's is relayed, as its receiver may change it
 	m := *t
 	m.AssetType = asset.Margin
-	return common.AppendError(err, e.wsStoreTicker(ctx, &m))
+	return common.AppendError(e.wsStoreTicker(ctx, t), e.wsStoreTicker(ctx, &m))
 }
 
 // wsStoreTicker stores a ticker under its configured pair, then relays it
@@ -310,13 +310,13 @@ func (e *Exchange) wsHandleCandles(ctx context.Context, s *subscription.Subscrip
 		c := &candles[len(candles)-1-i]
 		item.Candles[i] = kline.Candle{Time: c.Time.Time(), Open: c.Open, High: c.High, Low: c.Low, Close: c.Close, Volume: c.Volume}
 	}
-	err := e.Websocket.DataHandler.Send(ctx, item)
 	if !e.wsSharedChannels.carriesMargin(s) {
-		return err
+		return e.Websocket.DataHandler.Send(ctx, item)
 	}
-	item.Asset = asset.Margin
-	item.Candles = slices.Clone(item.Candles)
-	return common.AppendError(err, e.Websocket.DataHandler.Send(ctx, item))
+	// Copied before spot's are relayed, as their receiver may change them
+	m := item
+	m.Asset, m.Candles = asset.Margin, slices.Clone(item.Candles)
+	return common.AppendError(e.Websocket.DataHandler.Send(ctx, item), e.Websocket.DataHandler.Send(ctx, m))
 }
 
 // isRawBook reports whether a book subscription asks for a book of orders, or of funding offers, rather than of
