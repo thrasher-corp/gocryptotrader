@@ -170,12 +170,36 @@ func TestPlaceOrderRequestPayload(t *testing.T) {
 		require.ErrorIs(t, err, errLimitPriceRequired, "Payload must reject a limit take profit without its limit price")
 		assert.Nil(t, body, "Payload should return no body for an order it rejects")
 	})
-	t.Run("required parameters alone", func(t *testing.T) {
-		t.Parallel()
-		body, err := (&PlaceOrderRequest{Category: cLinear, Symbol: "BTCUSDT", Side: "Buy", OrderType: "Market", Quantity: 0.01}).Payload()
-		require.NoError(t, err, "Payload must not error")
-		assert.Equal(t, map[string]any{"category": "linear", "symbol": "BTCUSDT", "side": "Buy", "orderType": "Market", "qty": "0.01"}, body, "Payload should leave out what the order does not set")
-	})
+	for _, tc := range []struct {
+		name string
+		req  *PlaceOrderRequest
+		exp  map[string]any
+	}{
+		{name: "required parameters alone", req: &PlaceOrderRequest{Category: cLinear, Symbol: "BTCUSDT", Side: "Buy", OrderType: "Market", Quantity: 0.01}, exp: map[string]any{"category": "linear", "symbol": "BTCUSDT", "side": "Buy", "orderType": "Market", "qty": "0.01"}},
+		{
+			name: "numbers with decimals, and a trigger direction unlike the position index",
+			req: &PlaceOrderRequest{
+				Category: cLinear, Symbol: "BTCUSDT", Side: "Buy", OrderType: "Limit", Quantity: 0.01, SlippageTolerance: 0.25, Price: 28000.5,
+				TriggerDirection: 2, TriggerPrice: 28100.5, OrderImpliedVolatility: 0.125, PositionIndex: 1, TakeProfit: 35000.5, StopLoss: 27000.5,
+				TakeProfitStopLossMode: "Partial", TPLimitPrice: 34900.5, SLLimitPrice: 26900.5, TPOrderType: "Limit", SLOrderType: "Limit",
+			},
+			exp: map[string]any{
+				"category": "linear", "symbol": "BTCUSDT", "side": "Buy", "orderType": "Limit", "qty": "0.01", "slippageTolerance": "0.25",
+				"price": "28000.5", "triggerDirection": uint64(2), "triggerPrice": "28100.5", "orderIv": "0.125", "positionIdx": uint64(1),
+				"takeProfit": "35000.5", "stopLoss": "27000.5", "tpslMode": "Partial", "tpLimitPrice": "34900.5", "slLimitPrice": "26900.5",
+				"tpOrderType": "Limit", "slOrderType": "Limit",
+			},
+		},
+		{name: "reduce-only alone", req: &PlaceOrderRequest{Category: cLinear, Symbol: "BTCUSDT", Side: "Sell", OrderType: "Market", Quantity: 0.01, ReduceOnly: true}, exp: map[string]any{"category": "linear", "symbol": "BTCUSDT", "side": "Sell", "orderType": "Market", "qty": "0.01", "reduceOnly": true}},
+		{name: "market maker protection alone", req: &PlaceOrderRequest{Category: cOption, Symbol: "BTC-24SEP27-170000-C-USDT", Side: "Sell", OrderType: "Limit", Quantity: 0.01, Price: 700, OrderLinkID: "option-test-01", MarketMakerProtection: true}, exp: map[string]any{"category": "option", "symbol": "BTC-24SEP27-170000-C-USDT", "side": "Sell", "orderType": "Limit", "qty": "0.01", "price": "700", "orderLinkId": "option-test-01", "mmp": true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			body, err := tc.req.Payload()
+			require.NoError(t, err, "Payload must not error")
+			assert.Equal(t, tc.exp, body, "Payload should send each parameter the order sets in full and leave out the rest")
+		})
+	}
 
 	r := &PlaceOrderRequest{
 		Category: cLinear, Symbol: "BTCUSDT", IsLeverage: true, Side: "Buy", OrderType: "Limit", Quantity: 0.01,
@@ -259,6 +283,7 @@ func TestAmendOrderRequestPayload(t *testing.T) {
 	}{
 		{name: "price alone, by order ID", req: &AmendOrderRequest{Category: cLinear, Symbol: "ETHUSDT", OrderID: "fd4300ae-7847-404e-b947-b46980a4d140", Price: 2450}, exp: map[string]any{"category": "linear", "symbol": "ETHUSDT", "orderId": "fd4300ae-7847-404e-b947-b46980a4d140", "price": "2450"}},
 		{name: "quantity alone, by order link ID", req: &AmendOrderRequest{Category: cLinear, Symbol: "ETHUSDT", OrderLinkID: "test-000005", Quantity: 0.2}, exp: map[string]any{"category": "linear", "symbol": "ETHUSDT", "orderLinkId": "test-000005", "qty": "0.2"}},
+		{name: "numbers with decimals", req: &AmendOrderRequest{Category: cLinear, Symbol: "ETHUSDT", OrderLinkID: "test-000005", OrderImpliedVolatility: 0.325, TriggerPrice: 2500.5, Quantity: 0.225, Price: 2450.5, TakeProfitStopLossMode: "Partial", TakeProfit: new(2600.25), StopLoss: new(2300.5), TPLimitPrice: 2590.5, SLLimitPrice: 2290.5}, exp: map[string]any{"category": "linear", "symbol": "ETHUSDT", "orderLinkId": "test-000005", "orderIv": "0.325", "triggerPrice": "2500.5", "qty": "0.225", "price": "2450.5", "tpslMode": "Partial", "takeProfit": "2600.25", "stopLoss": "2300.5", "tpLimitPrice": "2590.5", "slLimitPrice": "2290.5"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -412,6 +437,13 @@ func TestGetOpenOrders(t *testing.T) {
 			assert.ErrorIs(t, err, tc.err, "GetOpenOrders should return the expected error")
 		})
 	}
+	t.Run("a reduce-only order that does not close on trigger", func(t *testing.T) {
+		t.Parallel()
+		ex := restReplyTestInstance(t, map[string]string{"/v5/order/realtime": `{"retCode":0,"result":{"list":[{"reduceOnly":true,"closeOnTrigger":false}]}}`})
+		result, err := ex.GetOpenOrders(t.Context(), &OpenOrdersRequest{Category: cLinear, Symbol: "BTCUSDT"})
+		require.NoError(t, err, "GetOpenOrders must not error")
+		assert.Equal(t, []OpenOrder{{ReduceOnly: true}}, result.List, "GetOpenOrders should read the order as reduce-only")
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	for _, tc := range []struct {
@@ -1385,12 +1417,36 @@ func TestBatchPlaceOrderItemPayload(t *testing.T) {
 			assert.ErrorIs(t, err, tc.err, "Payload should return the expected error")
 		})
 	}
-	t.Run("required parameters alone", func(t *testing.T) {
-		t.Parallel()
-		body, err := (&BatchPlaceOrderItem{Symbol: "BTCUSDT", Side: "Buy", OrderType: "Market", Quantity: 0.01}).Payload()
-		require.NoError(t, err, "Payload must not error")
-		assert.Equal(t, map[string]any{"symbol": "BTCUSDT", "side": "Buy", "orderType": "Market", "qty": "0.01"}, body, "Payload should leave out what the order does not set")
-	})
+	for _, tc := range []struct {
+		name string
+		item *BatchPlaceOrderItem
+		exp  map[string]any
+	}{
+		{name: "required parameters alone", item: &BatchPlaceOrderItem{Symbol: "BTCUSDT", Side: "Buy", OrderType: "Market", Quantity: 0.01}, exp: map[string]any{"symbol": "BTCUSDT", "side": "Buy", "orderType": "Market", "qty": "0.01"}},
+		{name: "reduce-only alone", item: &BatchPlaceOrderItem{Symbol: "BTCUSDT", Side: "Sell", OrderType: "Market", Quantity: 0.01, ReduceOnly: true}, exp: map[string]any{"symbol": "BTCUSDT", "side": "Sell", "orderType": "Market", "qty": "0.01", "reduceOnly": true}},
+		{name: "market maker protection alone", item: &BatchPlaceOrderItem{Symbol: "BTC-24SEP27-170000-C-USDT", Side: "Sell", OrderType: "Limit", Quantity: 0.01, Price: 700, OrderLinkID: "option-test-01", MarketMakerProtection: true}, exp: map[string]any{"symbol": "BTC-24SEP27-170000-C-USDT", "side": "Sell", "orderType": "Limit", "qty": "0.01", "price": "700", "orderLinkId": "option-test-01", "mmp": true}},
+		{name: "limit take profit and market stop loss", item: &BatchPlaceOrderItem{Symbol: "BTCUSDT", Side: "Buy", OrderType: "Market", Quantity: 0.01, TakeProfit: 35000, StopLoss: 27000, TakeProfitStopLossMode: "Partial", TPLimitPrice: 34900, TPOrderType: "Limit", SLOrderType: "Market"}, exp: map[string]any{"symbol": "BTCUSDT", "side": "Buy", "orderType": "Market", "qty": "0.01", "takeProfit": "35000", "stopLoss": "27000", "tpslMode": "Partial", "tpLimitPrice": "34900", "tpOrderType": "Limit", "slOrderType": "Market"}},
+		{
+			name: "prices with decimals, and a trigger direction unlike the position index",
+			item: &BatchPlaceOrderItem{
+				Symbol: "BTCUSDT", Side: "Buy", OrderType: "Limit", Quantity: 0.01, Price: 28000.5, TriggerDirection: 2, TriggerPrice: 28100.5,
+				PositionIndex: 1, TakeProfit: 35000.5, StopLoss: 27000.5, TakeProfitStopLossMode: "Partial", TPLimitPrice: 34900.5,
+				SLLimitPrice: 26900.5, TPOrderType: "Limit", SLOrderType: "Limit",
+			},
+			exp: map[string]any{
+				"symbol": "BTCUSDT", "side": "Buy", "orderType": "Limit", "qty": "0.01", "price": "28000.5", "triggerDirection": uint64(2),
+				"triggerPrice": "28100.5", "positionIdx": uint64(1), "takeProfit": "35000.5", "stopLoss": "27000.5", "tpslMode": "Partial",
+				"tpLimitPrice": "34900.5", "slLimitPrice": "26900.5", "tpOrderType": "Limit", "slOrderType": "Limit",
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			body, err := tc.item.Payload()
+			require.NoError(t, err, "Payload must not error")
+			assert.Equal(t, tc.exp, body, "Payload should send each parameter the order sets in full and leave out the rest")
+		})
+	}
 
 	item := &BatchPlaceOrderItem{
 		Symbol: "BTCUSDT", IsLeverage: true, Side: "Sell", OrderType: "Market", ReduceOnly: true, CloseOnTrigger: true,
@@ -1567,6 +1623,18 @@ func TestBatchAmendOrderItemPayload(t *testing.T) {
 	body, err = (&BatchAmendOrderItem{Symbol: "ETHUSDT", OrderLinkID: "test-000004", Price: 1595}).Payload()
 	require.NoError(t, err, "Payload must not error for an order named by its link ID")
 	assert.Equal(t, map[string]any{"symbol": "ETHUSDT", "orderLinkId": "test-000004", "price": "1595"}, body, "Payload should leave out what the amendment does not set")
+	t.Run("numbers with decimals", func(t *testing.T) {
+		t.Parallel()
+		body, err := (&BatchAmendOrderItem{
+			Symbol: "ETHUSDT", OrderLinkID: "test-000004", OrderImpliedVolatility: 0.425, TriggerPrice: 1590.5, Quantity: 0.325, Price: 1595.5,
+			TakeProfitStopLossMode: "Partial", TakeProfit: new(2450.5), StopLoss: new(1450.5), TPLimitPrice: 2440.5, SLLimitPrice: 1440.5,
+		}).Payload()
+		require.NoError(t, err, "Payload must not error")
+		assert.Equal(t, map[string]any{
+			"symbol": "ETHUSDT", "orderLinkId": "test-000004", "orderIv": "0.425", "triggerPrice": "1590.5", "qty": "0.325", "price": "1595.5",
+			"tpslMode": "Partial", "takeProfit": "2450.5", "stopLoss": "1450.5", "tpLimitPrice": "2440.5", "slLimitPrice": "1440.5",
+		}, body, "Payload should send each number in full")
+	})
 }
 
 func TestCancelBatchOrder(t *testing.T) {
@@ -1704,7 +1772,7 @@ func TestSendBatchOrderRequest(t *testing.T) {
 	}}
 	assert.Equal(t, expResult, result, "sendBatchOrderRequest should decode the result into the given value")
 	expOutcomes := []BatchOrderOutcome{{Message: "OK"}, {Code: 110001, Message: "order not exists or too late to replace"}}
-	assert.Equal(t, expOutcomes, outcomes, "sendBatchOrderRequest should return each order's outcome from retExtInfo in request order")
+	assert.Equal(t, expOutcomes, outcomes, "sendBatchOrderRequest should return each order's outcome from retExtInfo in the result's order")
 
 	for _, tc := range []struct {
 		name    string

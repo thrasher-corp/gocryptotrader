@@ -44,9 +44,14 @@ const (
 	mainnetStreamOrigin = "wss://stream.bybit.com"
 	testnetStreamOrigin = "wss://stream-testnet.bybit.com"
 
-	// subscriptionBatchSize is the most topics spot accepts in one request; the other streams accept more, but share the
+	// subscriptionBatchSize is the most topics spot accepts in one request. The futures streams accept more, but share the
 	// limit so a rejected request costs at most ten topics a resend
 	subscriptionBatchSize = 10
+
+	// optionSubscriptionBatchSize is the most topics one option request carries. Bybit accepts more, and its reply lists
+	// any topics it rejects, so the others need no resend. While the requests are answered one after another, the manager
+	// connects no other stream and websocket orders wait, so a few large ones hold them up less than many small ones
+	optionSubscriptionBatchSize = 200
 
 	// publicConnectionTopicLength is the most characters the topics of one connection to the spot, futures or option
 	// stream can add up to, the limit Bybit sets for every public connection:
@@ -110,22 +115,9 @@ var (
 	errWebsocketAuthFailed        = errors.New("websocket authentication failed")
 	errContractGroupNotSupported  = errors.New("topic has no contract group for asset")
 	errOptionTradesNotOneBaseCoin = errors.New("option trade subscriptions must share one base coin")
-	errNoStreamOrigin             = errors.New("websocket URL has no scheme and host")
 	errOrderbookDepthConflict     = errors.New("orderbook subscriptions of a symbol must share one depth")
 	errBookUnsubscribed           = errors.New("orderbook topic unsubscribed")
 )
-
-// streamOrigin returns the scheme and host of a websocket URL
-func streamOrigin(rawURL string) (string, error) {
-	u, err := url.Parse(rawURL)
-	if err != nil {
-		return "", fmt.Errorf("%w: %w", errNoStreamOrigin, err)
-	}
-	if u.Scheme == "" || u.Host == "" {
-		return "", fmt.Errorf("%w: %q", errNoStreamOrigin, rawURL)
-	}
-	return u.Scheme + "://" + u.Host, nil
-}
 
 // regionalStreamHosts are the stream hosts of Bybit's regional sites: those its docs give accounts registered with them,
 // and the UAE site's, whose REST host api.bybit.ae the docs name. Those that resolve answer 404 for the RFQ and
@@ -140,9 +132,9 @@ var regionalStreamHosts = []string{
 // configured spot stream to testnet or another server, but stays on mainnet when that is one of Bybit's regional hosts,
 // and on testnet when it is one of their testnet hosts
 func auxiliaryStreamURL(spotURL, path string) (string, error) {
-	origin, err := streamOrigin(spotURL)
-	if err != nil {
-		return "", err
+	origin := common.URLOrigin(spotURL)
+	if origin == "" || origin == common.InvalidURL {
+		return "", common.ErrInvalidURL
 	}
 	if u, err := url.Parse(origin); err == nil {
 		host, fallback := strings.ToLower(u.Hostname()), mainnetStreamOrigin
@@ -288,7 +280,7 @@ func (e *Exchange) sendCommandSubscriptions(ctx context.Context, conn websocket.
 	}
 	subs, marks, errs := e.shareTopics(conn, operation, subs)
 	defer e.keepHolders(marks)
-	for _, batch := range topicBatches(subs, subscriptionBatchSize) {
+	for _, batch := range topicBatches(subs, optionSubscriptionBatchSize) {
 		errs = common.AppendError(errs, e.sendCommandSubscriptionBatch(ctx, conn, operation, batch))
 	}
 	return errs

@@ -21,6 +21,7 @@ import (
 	"time"
 	"uuid"
 
+	"github.com/buger/jsonparser"
 	gws "github.com/gorilla/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -599,6 +600,16 @@ func TestDeriveSubmitOrderArguments(t *testing.T) {
 			}
 			require.NoError(t, err, "deriveSubmitOrderArguments must not error")
 			assert.Equal(t, tc.exp, got, "deriveSubmitOrderArguments should derive the expected request")
+		})
+	}
+
+	// The RPC server takes only the first of these errors for a mistake in the order, and the second tells what it lacks
+	for _, orderType := range []order.Type{order.Stop, order.StopLimit, order.StopMarket} {
+		t.Run(orderType.String()+" without a trigger price", func(t *testing.T) {
+			t.Parallel()
+			_, err := e.deriveSubmitOrderArguments(&order.Submit{Exchange: e.GetName(), Pair: currency.NewBTCUSDT(), AssetType: asset.Spot, Side: order.Sell, Type: orderType, Amount: 1, Price: 80000})
+			require.ErrorIs(t, err, order.ErrTypeIsInvalid, "deriveSubmitOrderArguments must refuse the order")
+			assert.ErrorIs(t, err, errTriggerPriceRequired, "deriveSubmitOrderArguments should name what the order lacks")
 		})
 	}
 
@@ -1209,19 +1220,19 @@ func TestSetup(t *testing.T) {
 			name: "no private stream URL", configure: withoutURL(exchange.WebsocketPrivate), err: exchange.ErrEndpointPathNotFound, errText: exchange.WebsocketPrivate.String(),
 		},
 		{
-			// The spot connection is registered first, so it is refused only by a websocket manager that cannot take one
-			name: "spot connection refused", configure: func(_ *testing.T, ex *Exchange, _ *config.Exchange) { ex.Websocket.TrafficAlert = nil }, errText: "traffic alert is nil",
+			// The private connection is registered first, so it is refused only by a websocket manager that cannot take one
+			name: "private connection refused", configure: func(_ *testing.T, ex *Exchange, _ *config.Exchange) { ex.Websocket.TrafficAlert = nil }, errText: "traffic alert is nil",
 		},
-		{name: "options stream on the spot URL", configure: withURL(exchange.WebsocketOptions, spotPublic), errText: "duplicate connection setup", registered: []string{spotPublic}},
-		{name: "coin margined stream on the spot URL", configure: withURL(exchange.WebsocketCoinMargined, spotPublic), errText: "duplicate connection setup", registered: []string{spotPublic, optionPublic, linearPublic}},
+		{name: "options stream on the spot URL", configure: withURL(exchange.WebsocketOptions, spotPublic), errText: "duplicate connection setup", registered: []string{websocketPrivate, spotPublic}},
+		{name: "coin margined stream on the spot URL", configure: withURL(exchange.WebsocketCoinMargined, spotPublic), errText: "duplicate connection setup", registered: []string{websocketPrivate, spotPublic, optionPublic, linearPublic}},
 		{
 			// The RFQ connection is one of those that subscribe only to the channels a user configures
 			name: "coin margined stream on the RFQ URL", configure: withURL(exchange.WebsocketCoinMargined, mainnetStreamOrigin+rfqPublicPath), errText: "duplicate connection setup",
-			registered: []string{spotPublic, optionPublic, linearPublic, mainnetStreamOrigin + rfqPublicPath, mainnetStreamOrigin + advancedEarnPath},
+			registered: []string{websocketPrivate, spotPublic, optionPublic, linearPublic, mainnetStreamOrigin + rfqPublicPath, mainnetStreamOrigin + advancedEarnPath},
 		},
 		{
 			// The streams without an endpoint of their own are placed on the spot stream's origin
-			name: "spot stream URL without a host", configure: withURL(exchange.WebsocketSpot, "/v5/public/spot"), err: errNoStreamOrigin, errText: exchange.WebsocketSpot.String(),
+			name: "spot stream URL without a host", configure: withURL(exchange.WebsocketSpot, "/v5/public/spot"), err: common.ErrInvalidURL, errText: exchange.WebsocketSpot.String(),
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1254,11 +1265,12 @@ func TestSetup(t *testing.T) {
 		require.NoError(t, ex.Setup(cfg), "Setup must not error")
 		registered, err := ex.Websocket.GetConfiguredWebsocketURLs()
 		require.NoError(t, err, "GetConfiguredWebsocketURLs must not error")
+		// The manager connects the streams in this order, one after another, so the account's comes first
 		exp := []string{
-			spotPublic, optionPublic, linearPublic, inversePublic, mainnetStreamOrigin + advancedEarnPath,
-			mainnetStreamOrigin + rfqPublicPath, mainnetStreamOrigin + eventPublicPath, websocketTrade, websocketPrivate,
+			websocketPrivate, spotPublic, optionPublic, linearPublic, inversePublic, mainnetStreamOrigin + advancedEarnPath,
+			mainnetStreamOrigin + rfqPublicPath, mainnetStreamOrigin + eventPublicPath, websocketTrade,
 		}
-		assert.ElementsMatch(t, exp, registered, "Setup should register a connection to every stream")
+		assert.Equal(t, exp, registered, "Setup should register a connection to every stream, the account's first")
 		// USDT and USDC margined futures share the linear stream, so their connections are told apart by message filter
 		for filter, url := range map[any]string{
 			asset.USDTMarginedFutures:    linearPublic,
@@ -1396,8 +1408,9 @@ func TestSetup(t *testing.T) {
 		}
 	})
 
-	// Each public connection subscribes to its asset's topics, and handles and unsubscribes them as that asset; the
-	// pushes are live frames from each stream
+	// The account's topics are subscribed to before any public ones. Each public connection subscribes to its asset's
+	// topics and handles them as that asset, and the two linear ones unsubscribe only their own; the pushes are live
+	// frames from each stream
 	t.Run("streams", func(t *testing.T) {
 		t.Parallel()
 		ex := new(Exchange)
@@ -1408,6 +1421,7 @@ func TestSetup(t *testing.T) {
 		cfg.Features = &config.FeaturesConfig{Enabled: config.FeaturesEnabledConfig{Websocket: true}}
 		require.NoError(t, ex.Setup(cfg), "Setup must not error")
 		ex.Name = t.Name()
+		withMockCredentials(ex).Websocket.SetCanUseAuthenticatedEndpoints(true)
 		// Spot subscribes only to the channels configured; the other connections subscribe to their pairs' defaults
 		ex.Features.Subscriptions = subscription.List{{Enabled: true, Asset: asset.Spot, Channel: subscription.TickerChannel}}
 		pairs := map[asset.Item]currency.Pair{
@@ -1427,7 +1441,12 @@ func TestSetup(t *testing.T) {
 			require.NoError(t, json.Unmarshal(frame, &push), "Unmarshal must not error")
 			pushes[push.Topic] = frame
 		}
+		logins := new(tradeStreamMock)
+		first := make(chan []string, 1) // The topics first subscribed to
 		server := httptest.NewTestServer(t, mockws.CurryWsMockUpgrader(t, func(_ testing.TB, msg []byte, c *gws.Conn) error {
+			if operation, err := jsonparser.GetString(msg, "op"); err != nil || operation == authOperation {
+				return logins.handle(t, msg, c)
+			}
 			var req SubscriptionRequest
 			if err := json.Unmarshal(msg, &req); err != nil {
 				return err
@@ -1435,10 +1454,17 @@ func TestSetup(t *testing.T) {
 			if req.Operation != subscribeOperation && req.Operation != unsubscribeOperation {
 				return nil
 			}
+			select {
+			case first <- req.Arguments:
+			default:
+			}
 			reply := &SubscriptionResponse{Success: true, ConnectionID: "d9avrat34tmf5pih98i0-gsmne", RequestID: req.RequestID, Operation: req.Operation}
 			if slices.Contains(req.Arguments, "tickers.BTC-24SEP27-170000-P-USDT") {
 				// The option stream answers with the topics it applied rather than the request ID
 				reply = &SubscriptionResponse{Success: true, ConnectionID: "aa01fbfffe80af37-00000001-000b37b9-7147f432704fd28c-00e1c172", Type: commandResponseType, Data: SubscriptionTopics{FailTopics: []string{}, SuccessTopics: req.Arguments}}
+			}
+			if slices.Contains(req.Arguments, "wallet") {
+				reply.Success = logins.private == c // Only a connection that has logged in gets the account's topics
 			}
 			if err := c.WriteJSON(reply); err != nil {
 				return err
@@ -1456,6 +1482,8 @@ func TestSetup(t *testing.T) {
 		require.NoError(t, ex.Websocket.SetAllConnectionURLs("ws"+strings.TrimPrefix(server.URL, "http")), "SetAllConnectionURLs must not error")
 		t.Cleanup(func() { stopWebsocket(t, ex) })
 		require.NoError(t, ex.Websocket.Connect(context.WithoutCancel(t.Context())), "Connect must not error")
+		require.Len(t, first, 1, "Connect must subscribe to topics")
+		assert.Equal(t, []string{"position", "execution", "order", "wallet"}, <-first, "Connect should subscribe to the account's topics before any public ones")
 
 		subscribed := func() map[asset.Item][]string {
 			topics := make(map[asset.Item][]string)
@@ -1468,6 +1496,7 @@ func TestSetup(t *testing.T) {
 			return topics
 		}
 		expTopics := map[asset.Item][]string{
+			asset.All:                 {"execution", "order", "position", "wallet"},
 			asset.Spot:                {"tickers.ETHUSDT"},
 			asset.USDTMarginedFutures: {"orderbook.50.BTCUSDT", "publicTrade.BTCUSDT", "tickers.BTCUSDT"},
 			asset.USDCMarginedFutures: {"orderbook.50.BTCPERP", "publicTrade.BTCPERP", "tickers.BTCPERP"},
@@ -3832,7 +3861,7 @@ func TestCancelBatchOrders(t *testing.T) {
 	refused, err := restReplyTestInstance(t, nil).CancelBatchOrders(t.Context(), []order.Cancel{{OrderID: "3f8a2c1e-5b7d-4e9f-a1c3-5e7f9a1b3c01", Pair: option, AssetType: asset.Options}})
 	require.ErrorIs(t, err, errAPIResponse, "CancelBatchOrders must return Bybit's refusal")
 	assert.Nil(t, refused, "CancelBatchOrders should return no response when Bybit refuses the request")
-	// Bybit reports each order's outcome in request order, so a reply that leaves orders out cannot be matched to them
+	// Bybit gives one result and one outcome for each order, so a reply that leaves one out cannot be matched to them
 	short := restReplyTestInstance(t, map[string]string{"/v5/order/cancel-batch": `{"retCode":0,"retMsg":"OK","result":{"list":[{"category":"option","symbol":"BTC-26NOV24-92000-C","orderId":"3f8a2c1e-5b7d-4e9f-a1c3-5e7f9a1b3c01","orderLinkId":""}]},"retExtInfo":{"list":[{"code":0,"msg":"OK"}]},"time":1760000000000}`})
 	unmatched, err := short.CancelBatchOrders(t.Context(), []order.Cancel{
 		{OrderID: "3f8a2c1e-5b7d-4e9f-a1c3-5e7f9a1b3c01", Pair: option, AssetType: asset.Options},
@@ -3893,11 +3922,13 @@ func TestCancelBatchOrders(t *testing.T) {
 		ids     []string
 		trail   []order.Cancel
 		refused map[int][2]string
+		replied []int // The places in the request of the orders that the reply lists, if not in request order
 		sizes   []int
 		err     error
 		shared  string // The ID that err names, for errBatchIDShared
 	}{
 		{name: "five options in one request", asset: asset.Options, pair: option, ids: []string{"c5", "a1", "gct-e4", "b2", "gct-d3"}, sizes: []int{5}},
+		{name: "five options answered out of request order, one refused", asset: asset.Options, pair: option, ids: []string{"c5", "a1", "gct-e4", "b2", "gct-d3"}, refused: map[int][2]string{1: {"110001", "Order does not exist"}}, replied: []int{4, 0, 3, 2, 1}, sizes: []int{5}},
 		{name: "ten spot orders in one request, two refused", asset: asset.Spot, pair: currency.NewBTCUSDT(), ids: []string{"1321003749386327561", "gct-b", "1321003749386327552", "1321003749386327580", "gct-a", "1321003749386327553", "1321003749386327599", "gct-c", "1321003749386327570", "1321003749386327555"}, refused: map[int][2]string{2: {"170213", "Order does not exist."}, 6: {"170142", "Order has been cancelled"}}, sizes: []int{10}},
 		{name: "eleven spot orders, refused", asset: asset.Spot, pair: currency.NewBTCUSDT(), ids: []string{"1321003749386327561", "gct-b", "1321003749386327552", "1321003749386327580", "gct-a", "1321003749386327553", "1321003749386327599", "gct-c", "1321003749386327570", "1321003749386327555", "gct-d"}, err: errBatchTooLarge},
 		{name: "twenty spot orders, refused", asset: asset.Spot, pair: currency.NewBTCUSDT(), ids: orderIDs(20), err: errBatchTooLarge},
@@ -3920,6 +3951,7 @@ func TestCancelBatchOrders(t *testing.T) {
 		{name: "a spot order and a USDC margined futures order, refused", asset: asset.Spot, pair: currency.NewBTCUSDT(), ids: orderIDs(1), trail: usdcFuturesOrders(1), err: errBatchCategoriesMixed},
 		{name: "two spot orders, both refused", asset: asset.Spot, pair: currency.NewBTCUSDT(), ids: orderIDs(2), refused: map[int][2]string{0: {"170213", "Order does not exist."}, 1: {"170142", "Order has been cancelled"}}, sizes: []int{2}},
 		{name: "one spot order, refused", asset: asset.Spot, pair: currency.NewBTCUSDT(), ids: []string{"gct-x"}, refused: map[int][2]string{0: {"170213", "Order does not exist."}}, sizes: []int{1}},
+		{name: "one spot order, refused with a negative code", asset: asset.Spot, pair: currency.NewBTCUSDT(), ids: []string{"gct-x"}, refused: map[int][2]string{0: {"-1", "request expired"}}, sizes: []int{1}},
 		{name: "a spot order named by a numeric client order ID", asset: asset.Spot, pair: currency.NewBTCUSDT(), ids: []string{"1321003749386327561", "|1666800494330512129"}, sizes: []int{2}},
 		{name: "two spot orders naming one twice, refused", asset: asset.Spot, pair: currency.NewBTCUSDT(), ids: []string{"1321003749386327600", "1321003749386327600"}, err: errBatchIDShared, shared: "1321003749386327600"},
 		{name: "two spot orders naming one client order ID twice, refused", asset: asset.Spot, pair: currency.NewBTCUSDT(), ids: []string{"gct-x", "gct-x"}, err: errBatchIDShared, shared: "gct-x"},
@@ -3989,6 +4021,12 @@ func TestCancelBatchOrders(t *testing.T) {
 						}
 						results = append(results, `{"orderId":"`+orderID+`","orderLinkId":"`+clientOrderID+`"}`)
 						outcomes = append(outcomes, outcome)
+					}
+					if tc.replied != nil {
+						sentResults, sentOutcomes := slices.Clone(results), slices.Clone(outcomes)
+						for i, place := range tc.replied {
+							results[i], outcomes[i] = sentResults[place], sentOutcomes[place]
+						}
 					}
 				}
 				_, err := fmt.Fprint(w, `{"retCode":0,"retMsg":"OK","result":{"list":[`+strings.Join(results, ",")+`]},"retExtInfo":{"list":[`+strings.Join(outcomes, ",")+`]},"time":1760000000000}`)
@@ -4170,6 +4208,59 @@ func TestCancelBatchOrders(t *testing.T) {
 	})
 }
 
+func TestMatchBatchResults(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		// orders holds the order ID, client order ID and symbol each order is sent with, and results those each result
+		// gives. The symbol is BTCUSDT where it is left out. The orders' own IDs are a and w, b and x, and c and y
+		orders, results [][3]string
+		exp             []int // The place of each order's result
+	}{
+		{name: "results in request order", orders: [][3]string{{"a", ""}, {"", "x"}}, results: [][3]string{{"a", "w"}, {"b", "x"}}, exp: []int{0, 1}},
+		{name: "results out of request order", orders: [][3]string{{"a", ""}, {"", "x"}, {"c", "y"}}, results: [][3]string{{"c", "y"}, {"b", "x"}, {"a", "w"}}, exp: []int{2, 1, 0}},
+		{name: "refused orders by their client order IDs alone", orders: [][3]string{{"a", "w"}, {"b", "x"}, {"", "y"}}, results: [][3]string{{"", "y"}, {"", "x"}, {"", "w"}}, exp: []int{2, 1, 0}},
+		{name: "a refused order without its IDs", orders: [][3]string{{"a", ""}, {"b", ""}, {"", "y"}}, results: [][3]string{{"c", "y"}, {"", ""}, {"a", "w"}}, exp: []int{2, 1, 0}},
+		{name: "refused orders without their IDs in turn", orders: [][3]string{{"a", ""}, {"b", ""}, {"c", ""}}, results: [][3]string{{"", ""}, {"c", "y"}, {"", ""}}, exp: []int{0, 2, 1}},
+		{name: "a refused order whose result gives a client order ID it was not sent with", orders: [][3]string{{"a", ""}, {"b", "x"}}, results: [][3]string{{"", "w"}, {"", ""}}, exp: []int{0, 1}},
+		{name: "an order whose result gives only an order ID it was not sent with", orders: [][3]string{{"", "w"}, {"b", ""}}, results: [][3]string{{"b", "x"}, {"a", ""}}, exp: []int{1, 0}},
+		{name: "an order sent with the client order ID of another", orders: [][3]string{{"a", "x"}, {"b", ""}}, results: [][3]string{{"b", "x"}, {"", ""}}, exp: []int{1, 0}},
+		{name: "an order sent with the client order ID that the one before was sent by", orders: [][3]string{{"", "x"}, {"a", "x"}}, results: [][3]string{{"", "x"}, {"b", "x"}}, exp: []int{1, 0}},
+		{name: "an order sent with the client order ID that the one after was sent by", orders: [][3]string{{"a", "x"}, {"", "x"}}, results: [][3]string{{"b", "x"}, {"", "x"}}, exp: []int{1, 0}},
+		{name: "two refused orders sent with one client order ID", orders: [][3]string{{"a", "x"}, {"", "x"}}, results: [][3]string{{"", ""}, {"", "x"}}, exp: []int{0, 1}},
+		{name: "an order sent with the order ID of another pair's", orders: [][3]string{{"", "w"}, {"a", "", "ETHUSDT"}}, results: [][3]string{{"a", "w"}, {"", "", "ETHUSDT"}}, exp: []int{0, 1}},
+		{name: "an order sent with the client order ID of another pair's", orders: [][3]string{{"a", ""}, {"", "w", "ETHUSDT"}}, results: [][3]string{{"", "w"}, {"", "", "ETHUSDT"}}, exp: []int{0, 1}},
+		{name: "refused orders without their IDs by their symbols", orders: [][3]string{{"a", ""}, {"b", "", "ETHUSDT"}}, results: [][3]string{{"", "", "ETHUSDT"}, {"", ""}}, exp: []int{1, 0}},
+		{name: "a result for a symbol that no order was sent with", orders: [][3]string{{"a", ""}}, results: [][3]string{{"a", "w", "ETHUSDT"}}, exp: []int{0}},
+		{name: "an order by its order ID in a result without a symbol", orders: [][3]string{{"a", ""}, {"b", ""}}, results: [][3]string{{"", ""}, {"a", "w", "none"}}, exp: []int{1, 0}},
+		{name: "an order by its client order ID in a result without a symbol", orders: [][3]string{{"", "w"}, {"b", ""}}, results: [][3]string{{"", ""}, {"a", "w", "none"}}, exp: []int{1, 0}},
+		{name: "a refused order without its IDs or symbol", orders: [][3]string{{"a", ""}, {"b", "", "ETHUSDT"}}, results: [][3]string{{"", "", "none"}, {"", ""}}, exp: []int{1, 0}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			orders := make([]BatchCancelOrderItem, len(tc.orders))
+			for i, ids := range tc.orders {
+				orders[i] = BatchCancelOrderItem{Symbol: cmp.Or(ids[2], "BTCUSDT"), OrderID: ids[0], OrderLinkID: ids[1]}
+			}
+			results := make([]BatchOrderResult, len(tc.results))
+			for i, ids := range tc.results {
+				results[i] = BatchOrderResult{Symbol: cmp.Or(ids[2], "BTCUSDT"), OrderID: ids[0], OrderLinkID: ids[1]}
+				if ids[2] == "none" {
+					results[i].Symbol = ""
+				}
+				if ids[0] == "" {
+					results[i].Code = 110001 // The order Bybit's example refuses has no order ID
+				}
+			}
+			matched := matchBatchResults(orders, results)
+			require.Len(t, matched, len(tc.exp), "matchBatchResults must return one result for each order")
+			for i, place := range tc.exp {
+				assert.Samef(t, &results[place], matched[i], "matchBatchResults should give order %d its result", i)
+			}
+		})
+	}
+}
+
 func TestBatchOrderSize(t *testing.T) {
 	t.Parallel()
 	for category, exp := range map[string]int{cOption: 5, cSpot: 10, cLinear: 10, cInverse: 10} {
@@ -4199,6 +4290,14 @@ func TestCancelAllOrders(t *testing.T) {
 	refusing := newTransportTestExchange(t, func(_ http.ResponseWriter, r *http.Request) {
 		assert.Failf(t, "nothing should be sent", "%s %s was sent for a cancellation CancelAllOrders refuses", r.Method, r.URL.Path)
 	})
+	for name, c := range map[string]order.Cancel{"order ID": {OrderID: "1"}, "client order ID": {ClientOrderID: "1"}} {
+		t.Run(name+" refused", func(t *testing.T) {
+			t.Parallel()
+			c.AssetType, c.Pair = asset.USDTMarginedFutures, currency.NewBTCUSDT()
+			_, err := refusing.CancelAllOrders(t.Context(), &c)
+			assert.ErrorIs(t, err, order.ErrCancelAllByOrderID, "CancelAllOrders should refuse to cancel by order ID")
+		})
+	}
 	sides := []order.Side{order.Buy | order.Bid, order.Sell | order.Ask, order.Buy | order.Sell, order.Long | order.Short, order.AnySide | order.Buy, order.AnySide | order.Sell}
 	for side := order.Side(1); side != 0; side <<= 1 {
 		if side != order.AnySide {
@@ -4664,8 +4763,8 @@ func TestGetOrderInfo(t *testing.T) {
 
 	// An order whose contract has expired or been delisted since keeps the pair it was requested by, though its symbol is
 	// no longer an available pair; one of another symbol does not
-	emptyList := `{"retCode":0,"retMsg":"OK","result":{"category":"%s","nextPageCursor":"","list":[]},"retExtInfo":{},"time":1792700000000}`
-	closedOrder := `{"retCode":0,"retMsg":"OK","result":{"category":"%s","nextPageCursor":"","list":[{"orderId":"d1c2b8f4-5a6e-4f3b-9c7d-2e1f0a9b8c7d","orderLinkId":"","symbol":"%s","side":"Buy","orderType":"Limit","timeInForce":"GTC","orderStatus":"Filled","qty":"0.1","price":"100","avgPrice":"100","cumExecQty":"0.1","cumExecValue":"10","leavesQty":"0","cumExecFee":"0.05","createdTime":"1792108800000","updatedTime":"1792108801000"}]},"retExtInfo":{},"time":1792700000000}`
+	emptyList := `{"retCode":0,"retMsg":"OK","result":{"category":%q,"nextPageCursor":"","list":[]},"retExtInfo":{},"time":1792700000000}`
+	closedOrder := `{"retCode":0,"retMsg":"OK","result":{"category":%q,"nextPageCursor":"","list":[{"orderId":"d1c2b8f4-5a6e-4f3b-9c7d-2e1f0a9b8c7d","orderLinkId":"","symbol":%q,"side":"Buy","orderType":"Limit","timeInForce":"GTC","orderStatus":"Filled","qty":"0.1","price":"100","avgPrice":"100","cumExecQty":"0.1","cumExecValue":"10","leavesQty":"0","cumExecFee":"0.05","createdTime":"1792108800000","updatedTime":"1792108801000"}]},"retExtInfo":{},"time":1792700000000}`
 	expiredOption := currency.NewPairWithDelimiter("BTC", "16OCT26-70000-C", "-")
 	ctx := t.Context()
 	for _, tc := range []struct {
@@ -6792,7 +6891,7 @@ func TestGetOrderHistory(t *testing.T) {
 
 	// An order of a requested pair whose contract has expired or been delisted since keeps that pair, as GetOrderInfo's
 	// does, though its symbol is no longer an available pair, and an order of a listed pair keeps its own match
-	historyOrder := `{"orderId":"%s","orderLinkId":"","symbol":"%s","side":"Buy","orderType":"Limit","timeInForce":"GTC","orderStatus":"Filled","qty":"0.1","price":"100","avgPrice":"100","cumExecQty":"0.1","cumExecValue":"10","leavesQty":"0","cumExecFee":"0.05","createdTime":"1792108800000","updatedTime":"1792108801000"}`
+	historyOrder := `{"orderId":%q,"orderLinkId":"","symbol":%q,"side":"Buy","orderType":"Limit","timeInForce":"GTC","orderStatus":"Filled","qty":"0.1","price":"100","avgPrice":"100","cumExecQty":"0.1","cumExecValue":"10","leavesQty":"0","cumExecFee":"0.05","createdTime":"1792108800000","updatedTime":"1792108801000"}`
 	historyOrders := make([]string, 0, 11)
 	for _, o := range [][2]string{
 		{"expired-order", "BTCUSDT-16OCT26"},

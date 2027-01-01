@@ -24,6 +24,16 @@ func TestSpotSubscribe(t *testing.T) {
 	assert.Equal(t, []string{"tickers.BTCUSDT"}, req.Arguments, "SpotSubscribe should send the expanded topic")
 	assert.Equal(t, []string{"tickers.BTCUSDT"}, ex.Websocket.GetSubscriptions().QualifiedChannels(), "SpotSubscribe should store the subscription")
 	require.ErrorIs(t, ex.SpotSubscribe(t.Context(), conn, subscription.List{{Asset: asset.Spot, Channel: subscription.CandlesChannel, Pairs: currency.Pairs{currency.NewBTCUSDT()}}}), kline.ErrUnsupportedInterval, "SpotSubscribe must reject a subscription without a topic")
+
+	t.Run("subscriptions expanded beforehand, as the websocket manager passes them", func(t *testing.T) {
+		t.Parallel()
+		ex := websocketTestInstance(t)
+		expanded, err := subs.ExpandTemplates(ex)
+		require.NoError(t, err, "ExpandTemplates must not error")
+		require.NoError(t, ex.SpotSubscribe(t.Context(), &FixtureConnection{}, expanded), "SpotSubscribe must not error")
+		assert.Same(t, expanded[0], ex.Websocket.GetSubscription(expanded[0]), "SpotSubscribe should store the subscription it was passed")
+		assert.Equal(t, subscription.SubscribedState, expanded[0].State(), "SpotSubscribe should mark the subscription it was passed subscribed")
+	})
 }
 
 func TestHandleSpotSubscription(t *testing.T) {

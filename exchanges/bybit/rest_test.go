@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"runtime"
 	"slices"
 	"strconv"
@@ -28,6 +29,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/margin"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
@@ -183,6 +185,97 @@ func testSignedWithCredentials(t *testing.T, call func(context.Context, *Exchang
 				ex.SetCredentials(nil)
 			}
 			assert.NoError(t, call(t.Context(), ex), "the call should not error")
+		})
+	}
+}
+
+// fillArgument gives an argument of a request method, and the fields of its request type, a value, the text for a string.
+// Kinds that no method needs, such as a time, stay empty
+func fillArgument(v reflect.Value, text string) {
+	switch arg := v.Addr().Interface().(type) {
+	case *currency.Code:
+		*arg = currency.BTC
+	case *kline.Interval:
+		*arg = kline.OneMin
+	case *time.Time: // No method needs one
+	default:
+		switch v.Kind() {
+		case reflect.Pointer:
+			v.Set(reflect.New(v.Type().Elem()))
+			fillArgument(v.Elem(), text)
+		case reflect.Slice:
+			v.Set(reflect.MakeSlice(v.Type(), 1, 1))
+			fillArgument(v.Index(0), text)
+		case reflect.Struct:
+			for _, field := range v.Fields() {
+				fillArgument(field, text)
+			}
+		case reflect.String:
+			v.SetString(text)
+		case reflect.Uint64:
+			v.SetUint(1)
+		case reflect.Float64:
+			v.SetFloat(1)
+		}
+	}
+}
+
+// TestRequestMethods checks that the Get methods that take a context and that IBotExchange lacks, bar those in untested,
+// each send one request and return Bybit's refusal of it, with credentials and without, or send nothing without them
+// and say that they need them
+func TestRequestMethods(t *testing.T) {
+	t.Parallel()
+	untested := []string{
+		"GetAuthenticationPayload", "GetCachedOpenInterest", // Send no request
+		"GetFileUploadSign", // Checks the file's digest; its own test covers the refusal
+	}
+	wrapper := reflect.TypeFor[exchange.IBotExchange]()
+	for method := range reflect.TypeFor[*Exchange]().Methods() {
+		in := slices.Collect(method.Type.Ins())
+		if _, ok := wrapper.MethodByName(method.Name); ok || !strings.HasPrefix(method.Name, "Get") || slices.Contains(untested, method.Name) || len(in) < 2 || in[1] != reflect.TypeFor[context.Context]() {
+			continue
+		}
+		t.Run(method.Name, func(t *testing.T) {
+			t.Parallel()
+			var requests atomic.Int64
+			ex := newTransportTestExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+				requests.Add(1)
+				_, err := fmt.Fprint(w, marketErrorReply)
+				assert.NoError(t, err, "writing the reply should not error")
+			})
+			require.NoError(t, ex.DisableRateLimiter(), "DisableRateLimiter must not error")
+			call := method.Func.Call
+			if method.Type.IsVariadic() {
+				call = method.Func.CallSlice
+			}
+			send := func() (errs error) {
+				requests.Store(0)
+				// One method takes only a category it knows. Given that text for every string, two others refuse it as a
+				// side and one as a second ID
+				for _, text := range []string{"linear", ""} {
+					args := []reflect.Value{reflect.ValueOf(ex), reflect.ValueOf(t.Context())}
+					for _, arg := range in[2:] {
+						v := reflect.New(arg).Elem()
+						fillArgument(v, text)
+						args = append(args, v)
+					}
+					out := call(args)
+					err, _ := reflect.TypeAssert[error](out[len(out)-1])
+					if errs = common.AppendError(errs, err); requests.Load() != 0 {
+						break
+					}
+				}
+				return errs
+			}
+			require.ErrorIs(t, send(), errAPIResponse, "the method must return Bybit's refusal")
+			assert.EqualValues(t, 1, requests.Load(), "the method should send one request")
+			ex.SetCredentials(nil)
+			if err := send(); requests.Load() == 0 {
+				assert.ErrorIs(t, err, exchange.ErrCredentialsAreEmpty, "a method that sends no request without credentials should say that it needs them")
+			} else {
+				assert.ErrorIs(t, err, errAPIResponse, "the method should return Bybit's refusal without credentials")
+				assert.EqualValues(t, 1, requests.Load(), "the method should send one request without credentials")
+			}
 		})
 	}
 }
@@ -1088,6 +1181,7 @@ func TestRestResponseAPIError(t *testing.T) {
 		exp  error
 	}{
 		{name: "success", resp: RestResponse{ReturnMessage: "OK"}},
+		{name: "negative code", resp: RestResponse{ReturnCode: -1, ReturnMessage: "request expired"}, exp: &APIError{Code: -1, Message: "request expired"}},
 		{name: "camel case", resp: RestResponse{ReturnCode: 10001, ReturnMessage: "params error", Result: json.RawMessage(`{}`), ReturnExtendedInfo: json.RawMessage(`{}`)}, exp: &APIError{Code: 10001, Message: "params error", ExtendedInfo: json.RawMessage(`{}`), Result: json.RawMessage(`{}`)}},
 		{name: "snake case", resp: RestResponse{SnakeReturnCode: 912100005, SnakeReturnMessage: "item not exist"}, exp: &APIError{Code: 912100005, Message: "item not exist"}},
 	} {

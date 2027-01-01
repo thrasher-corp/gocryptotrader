@@ -25,14 +25,13 @@ type rateLimitBudget struct {
 
 // ipBudgets are the windows of Bybit's HTTP IP limit, which counts every REST request whatever its endpoint and bans
 // the IP for ten minutes when exceeded. They keep 5% under its 600 requests in any 5 seconds, as its docs advise
-// against running at the edge, and spread a burst over 100 ms windows of 12, so that delivery jitter cannot crowd one
-// window's requests into the next
+// against running at the edge, and spread a burst over 100 ms windows of 12, so that delivery jitter has few requests to
+// bunch together
 var ipBudgets = []rateLimitBudget{{5 * time.Second, 570}, {100 * time.Millisecond, 12}}
 
-// orderBudgetMargin lengthens each order entry budget's window beyond Bybit's rolling second, so that orders sent a
-// window apart still reach Bybit a second apart when the first is delayed more on its way than the second; it keeps 5%
-// in hand, as the IP limit does
-const orderBudgetMargin = 50 * time.Millisecond
+// budgetMargin lengthens each endpoint budget's window beyond Bybit's rolling one: with a budget of a second, requests
+// sent 1.05 seconds apart still reach Bybit a second apart when the first spends up to 50 ms longer on its way
+const budgetMargin = 50 * time.Millisecond
 
 // Endpoint limits. They start after request.UnAuth, so a stray request.Unset, request.Auth or request.UnAuth finds no
 // Bybit limiter instead of silently using one. REST limits follow the order of the docs' rate limit table
@@ -855,14 +854,14 @@ func rateLimitDefinitions() request.RateLimitDefinitions {
 	for _, budgets := range websocketOrderBudgets {
 		for _, b := range []orderBudget{budgets.derivatives, budgets.option, budgets.spot} {
 			budget := endpointBudgets[b.rest]
-			orders := request.NewWindowBudget(budget.interval+orderBudgetMargin, budget.requests)
+			orders := request.NewWindowBudget(budget.interval+budgetMargin, budget.requests)
 			definitions[b.rest] = request.GetRateLimiterWithWindowBudget(orders, 1, ip...)
 			definitions[b.websocket] = request.GetRateLimiterWithWindowBudget(orders, 1)
 		}
 	}
 	for epl, budget := range endpointBudgets {
 		if _, isOrderEntry := definitions[epl]; !isOrderEntry {
-			definitions[epl] = request.GetRateLimiterWithShared(request.NewRateLimit(budget.interval, budget.requests), 1, ip...)
+			definitions[epl] = request.GetRateLimiterWithShared(request.NewRateLimit(budget.interval+budgetMargin, budget.requests), 1, ip...)
 		}
 	}
 	// A nil limiter leaves these messages to the connection's own limiter, and Bybit's connections have none

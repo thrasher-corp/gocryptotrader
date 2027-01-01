@@ -37,8 +37,8 @@ type WebsocketTradeResponse[T any] struct {
 	ConnectionID       string                       `json:"connId"`
 }
 
-// WebsocketTradeExtraInfo holds the outcome of each order of a batch request, in the order the request listed them;
-// it is empty for other requests
+// WebsocketTradeExtraInfo holds the outcome of each order of a batch request, in the order of the reply's data; it is
+// empty for other requests
 type WebsocketTradeExtraInfo struct {
 	List []WebsocketBatchOrderStatus `json:"list"`
 }
@@ -75,7 +75,8 @@ type WebsocketBatchOrderAcknowledgement struct {
 	CreateAt types.Time `json:"createAt"`
 }
 
-// WebsocketBatchOrderResult is the result and outcome of one order of a batch request
+// WebsocketBatchOrderResult is the result and outcome of one order of a batch request. Bybit can list them out of request
+// order, so match each to its order as BatchPlaceOrderResponse and BatchOrderResponse describe
 type WebsocketBatchOrderResult struct {
 	Category    string
 	Symbol      string

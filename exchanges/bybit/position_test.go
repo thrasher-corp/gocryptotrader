@@ -285,6 +285,9 @@ func TestSetLeverageLevel(t *testing.T) {
 	requireRefusal(t, func(ex *Exchange) error {
 		return ex.SetLeverageLevel(t.Context(), &SetLeverageRequest{Category: cLinear, Symbol: "BTCUSDT", BuyLeverage: 3, SellLeverage: 3})
 	})
+	testRequestBody(t, "a leverage for each side of an isolated hedge mode position", `{"category":"linear","symbol":"BTCUSDT","buyLeverage":"2","sellLeverage":"2.5"}`, func(ex *Exchange) error {
+		return ex.SetLeverageLevel(t.Context(), &SetLeverageRequest{Category: cLinear, Symbol: "BTCUSDT", BuyLeverage: 2, SellLeverage: 2.5})
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	err = e.SetLeverageLevel(t.Context(), &SetLeverageRequest{Category: cLinear, Symbol: "BTCUSDT", BuyLeverage: 3, SellLeverage: 3})
@@ -363,6 +366,15 @@ func TestSetTradingStop(t *testing.T) {
 	require.ErrorIs(t, err, errTakeProfitOrStopLossModeMissing, "SetTradingStop must reject a request without a TP/SL mode")
 	requireRefusal(t, func(ex *Exchange) error {
 		return ex.SetTradingStop(t.Context(), &TradingStopRequest{Category: cLinear, Symbol: "BTCUSDT", TakeProfitStopLossMode: "Full"})
+	})
+	testRequestBody(t, "trailing stop", `{"category":"linear","symbol":"BTCUSDT","tpslMode":"Full","positionIdx":0,"trailingStop":"0.5","activePrice":"65000.5"}`, func(ex *Exchange) error {
+		return ex.SetTradingStop(t.Context(), &TradingStopRequest{Category: cLinear, Symbol: "BTCUSDT", TakeProfitStopLossMode: "Full", TrailingStop: new(0.5), ActivePrice: 65000.5})
+	})
+	testRequestBody(t, "limit take profit and market stop loss", `{"category":"linear","symbol":"BTCUSDT","tpslMode":"Partial","positionIdx":0,"takeProfit":"66000.5","tpSize":"0.1","tpOrderType":"Limit","tpLimitPrice":"65999.5","stopLoss":"64000.25","slSize":"0.1","slOrderType":"Market"}`, func(ex *Exchange) error {
+		return ex.SetTradingStop(t.Context(), &TradingStopRequest{Category: cLinear, Symbol: "BTCUSDT", TakeProfitStopLossMode: "Partial", TakeProfit: new(66000.5), TPSize: 0.1, TPOrderType: "Limit", TPLimitPrice: 65999.5, StopLoss: new(64000.25), SLSize: 0.1, SLOrderType: "Market"})
+	})
+	testRequestBody(t, "limit stop loss", `{"category":"linear","symbol":"BTCUSDT","tpslMode":"Partial","positionIdx":0,"stopLoss":"64000.5","slSize":"0.1","slOrderType":"Limit","slLimitPrice":"63999.5"}`, func(ex *Exchange) error {
+		return ex.SetTradingStop(t.Context(), &TradingStopRequest{Category: cLinear, Symbol: "BTCUSDT", TakeProfitStopLossMode: "Partial", StopLoss: new(64000.5), SLSize: 0.1, SLOrderType: "Limit", SLLimitPrice: 63999.5})
 	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
@@ -696,6 +708,9 @@ func TestGetClosedOptionsPositions(t *testing.T) {
 func TestMovePositions(t *testing.T) {
 	t.Parallel()
 	leg := MovePositionLeg{Category: cSpot, Symbol: "BTCUSDT", Price: 100, Side: "Sell", Quantity: 0.01}
+	second := func(l MovePositionLeg) *MovePositionsRequest {
+		return &MovePositionsRequest{FromUID: 100307601, ToUID: 592324, List: []MovePositionLeg{leg, l, leg}}
+	}
 	for _, tc := range []struct {
 		name string
 		req  *MovePositionsRequest
@@ -710,6 +725,11 @@ func TestMovePositions(t *testing.T) {
 		{name: "no price", req: &MovePositionsRequest{FromUID: 100307601, ToUID: 592324, List: []MovePositionLeg{{Category: cSpot, Symbol: "BTCUSDT"}}}, err: limits.ErrPriceBelowMin},
 		{name: "no side", req: &MovePositionsRequest{FromUID: 100307601, ToUID: 592324, List: []MovePositionLeg{{Category: cSpot, Symbol: "BTCUSDT", Price: 100}}}, err: order.ErrSideIsInvalid},
 		{name: "no quantity", req: &MovePositionsRequest{FromUID: 100307601, ToUID: 592324, List: []MovePositionLeg{leg, {Category: cSpot, Symbol: "BTCUSDT", Price: 100, Side: "Sell"}}}, err: limits.ErrAmountBelowMin},
+		{name: "no category in the second of three legs", req: second(MovePositionLeg{}), err: errCategoryNotSet},
+		{name: "no symbol in the second of three legs", req: second(MovePositionLeg{Category: cSpot}), err: errSymbolMissing},
+		{name: "no price in the second of three legs", req: second(MovePositionLeg{Category: cSpot, Symbol: "BTCUSDT"}), err: limits.ErrPriceBelowMin},
+		{name: "no side in the second of three legs", req: second(MovePositionLeg{Category: cSpot, Symbol: "BTCUSDT", Price: 100}), err: order.ErrSideIsInvalid},
+		{name: "no quantity in the second of three legs", req: second(MovePositionLeg{Category: cSpot, Symbol: "BTCUSDT", Price: 100, Side: "Sell"}), err: limits.ErrAmountBelowMin},
 		{name: "26 legs", req: &MovePositionsRequest{FromUID: 100307601, ToUID: 592324, List: slices.Repeat([]MovePositionLeg{leg}, 26)}, err: errTooManyLegs},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -739,6 +759,14 @@ func TestMovePositions(t *testing.T) {
 		for i := range body.List {
 			assert.Equalf(t, strconv.Itoa(100+i), body.List[i].Price, "MovePositions should send leg %d in its place", i+1)
 		}
+	})
+	testRequestBody(t, "three futures legs, the second reducing a short position", `{"fromUid":"100307601","toUid":"592324","list":[{"category":"linear","symbol":"BTCUSDT","price":"49470.5","side":"Sell","qty":"0.01"},{"category":"linear","symbol":"ETHUSDT","price":"1615.5","side":"Buy","qty":"0.2","reduceOnly":true},{"category":"linear","symbol":"SOLUSDT","price":"60.5","side":"Sell","qty":"3"}]}`, func(ex *Exchange) error {
+		_, err := ex.MovePositions(t.Context(), &MovePositionsRequest{FromUID: 100307601, ToUID: 592324, List: []MovePositionLeg{
+			{Category: cLinear, Symbol: "BTCUSDT", Price: 49470.5, Side: "Sell", Quantity: 0.01},
+			{Category: cLinear, Symbol: "ETHUSDT", Price: 1615.5, Side: "Buy", Quantity: 0.2, ReduceOnly: true},
+			{Category: cLinear, Symbol: "SOLUSDT", Price: 60.5, Side: "Sell", Quantity: 3},
+		}})
+		return err
 	})
 	accepted := &MovePositionsRequest{FromUID: 100307601, ToUID: 592324, List: []MovePositionLeg{leg}}
 	requireRefusal(t, func(ex *Exchange) error {

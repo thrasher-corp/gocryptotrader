@@ -58,6 +58,11 @@ func LoadData(ctx context.Context, timeToRetrieve time.Time, exch exchange.IBotE
 		if err != nil {
 			return nil, err
 		}
+		if len(trades) == 0 {
+			// An interval nobody traded in has no candle, which must not end a live strategy
+			candles = &kline.Item{Pair: pFmt, Asset: a, Interval: kline.Interval(interval)}
+			break
+		}
 
 		candles, err = trade.ConvertTradesToCandles(kline.Interval(interval), trades...)
 		if err != nil {

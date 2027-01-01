@@ -346,40 +346,6 @@ func liveStreamFrames(tb testing.TB, streamURL string, wait time.Duration, perTo
 	}
 }
 
-func TestStreamOrigin(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		url string
-		exp string
-		err error
-	}{
-		{url: spotPublic, exp: mainnetStreamOrigin},
-		{url: "wss://stream-testnet.bybit.com/v5/public/spot", exp: "wss://stream-testnet.bybit.com"},
-		{url: "wss://stream.bybit.eu/v5/public/spot", exp: "wss://stream.bybit.eu"},
-		{url: "ws://127.0.0.1:8443/bybit/v5/public/spot?region=eu#spot", exp: "ws://127.0.0.1:8443"},
-		{url: "", err: errNoStreamOrigin},
-		{url: "/v5/public/spot", err: errNoStreamOrigin},
-		{url: "//stream.bybit.com/v5/public/spot", err: errNoStreamOrigin},
-		{url: "wss:///v5/public/spot", err: errNoStreamOrigin},
-		{url: "wss:stream.bybit.com/v5/public/spot", err: errNoStreamOrigin},
-		{url: "wss://stream.bybit.com:port/v5/public/spot", err: errNoStreamOrigin},
-		{url: "wss://stream bybit.com/v5/public/spot", err: errNoStreamOrigin},
-	} {
-		t.Run(strconv.Quote(tc.url), func(t *testing.T) {
-			t.Parallel()
-			got, err := streamOrigin(tc.url)
-			if tc.err != nil {
-				assert.ErrorIsf(t, err, tc.err, "streamOrigin should reject %q", tc.url)
-				assert.ErrorContainsf(t, err, tc.url, "streamOrigin should name the URL %q it rejects", tc.url)
-				assert.Emptyf(t, got, "streamOrigin should return no origin for %q", tc.url)
-				return
-			}
-			require.NoErrorf(t, err, "streamOrigin must not error for %q", tc.url)
-			assert.Equalf(t, tc.exp, got, "streamOrigin should return the scheme and host of %q", tc.url)
-		})
-	}
-}
-
 func TestAuxiliaryStreamURL(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -390,6 +356,7 @@ func TestAuxiliaryStreamURL(t *testing.T) {
 		{url: spotPublic, exp: mainnetStreamOrigin},
 		{url: "wss://stream-testnet.bybit.com/v5/public/spot", exp: "wss://stream-testnet.bybit.com"},
 		{url: "ws://127.0.0.1:8443/v5/public/spot", exp: "ws://127.0.0.1:8443"},
+		{url: "ws://127.0.0.1:8443/bybit/v5/public/spot?region=eu#spot", exp: "ws://127.0.0.1:8443"},
 		{url: "wss://stream.bybit.tr/v5/public/spot", exp: mainnetStreamOrigin},
 		{url: "wss://stream.bybit.kz/v5/public/spot", exp: mainnetStreamOrigin},
 		{url: "wss://stream.bybit.ae/v5/public/spot", exp: mainnetStreamOrigin},
@@ -409,7 +376,14 @@ func TestAuxiliaryStreamURL(t *testing.T) {
 		{url: "wss://STREAM.BYBIT.EU/v5/public/spot", exp: mainnetStreamOrigin},
 		{url: "ws://stream.localhost:8443/v5/public/spot", exp: "ws://stream.localhost:8443"},
 		{url: "wss://stream-testnet.bybits.org/v5/public/spot", exp: "wss://stream-testnet.bybits.org"},
-		{url: "/v5/public/spot", err: errNoStreamOrigin},
+		{url: "", err: common.ErrInvalidURL},
+		{url: "/v5/public/spot", err: common.ErrInvalidURL},
+		{url: "//stream.bybit.com/v5/public/spot", err: common.ErrInvalidURL},
+		{url: "wss:///v5/public/spot", err: common.ErrInvalidURL},
+		{url: "wss:stream.bybit.com/v5/public/spot", err: common.ErrInvalidURL},
+		{url: "wss://stream.bybit.com:port/v5/public/spot", err: common.ErrInvalidURL},
+		{url: "wss://stream bybit.com/v5/public/spot", err: common.ErrInvalidURL},
+		{url: "wss://stream.bybit.com/v5/public/spot@eu", err: common.ErrInvalidURL},
 	} {
 		t.Run(strconv.Quote(tc.url), func(t *testing.T) {
 			t.Parallel()
@@ -1156,8 +1130,8 @@ func TestTopicLength(t *testing.T) {
 
 // TestPublicConnectionTopicLength checks through the websocket manager that the spot, futures and option public
 // connections each take every topic generated for them while their topics come to at most 21,000 characters, and
-// spread them over connections past that, each topic on one connection, when connecting and when flushing, in
-// requests of at most ten topics
+// spread them over connections past that, each topic on one connection, when connecting and, for spot, when flushing,
+// and that a spot request carries at most ten topics
 func TestPublicConnectionTopicLength(t *testing.T) {
 	t.Parallel()
 	ex, stream := topicLengthTestInstance(t)
@@ -1175,8 +1149,8 @@ func TestPublicConnectionTopicLength(t *testing.T) {
 	optionSubs, err := ex.GenerateOptionsDefaultSubscriptions(t.Context())
 	require.NoError(t, err, "GenerateOptionsDefaultSubscriptions must not error")
 	optionTopics := optionSubs.QualifiedChannels()
-	// loads returns the number of topics each spot and option connection holds, the most topics a request carried, and
-	// any topic held more than once
+	// loads returns the number of topics each spot and option connection holds, the most topics a spot request carried,
+	// and any topic held more than once
 	loads := func() (spotLoads, optionLoads []int, requestSize int, repeated []string) {
 		seen := make(map[string]bool)
 		for _, topics := range stream.held() {
@@ -1193,7 +1167,7 @@ func TestPublicConnectionTopicLength(t *testing.T) {
 			}
 		}
 		slices.Sort(spotLoads)
-		return spotLoads, optionLoads, stream.largestRequest(), repeated
+		return spotLoads, optionLoads, stream.largestRequest(false), repeated
 	}
 
 	require.NoError(t, ex.Websocket.Connect(context.WithoutCancel(t.Context())), "Connect must not error")
@@ -1201,6 +1175,7 @@ func TestPublicConnectionTopicLength(t *testing.T) {
 	assert.Equal(t, []int{150}, spotLoads, "Connect should keep every spot topic on one connection")
 	assert.Equal(t, []int{len(optionTopics)}, optionLoads, "Connect should keep every option topic on one connection")
 	assert.LessOrEqual(t, requestSize, 10, "Connect should send at most the 10 topics a request that Bybit's spot stream accepts")
+	assert.Equal(t, len(optionTopics), stream.largestRequest(true), "Connect should send the option topics in one request")
 	assert.Empty(t, repeated, "Connect should subscribe each topic on one connection only")
 
 	enableTestPairs(t, ex, asset.Spot, spot)
@@ -1355,7 +1330,7 @@ func TestPublicConnectionTopicLength(t *testing.T) {
 type topicStream struct {
 	mu      sync.Mutex
 	topics  map[*gws.Conn][]string
-	largest int
+	largest map[bool]int // By whether the request is for options
 }
 
 // held returns the topics of each connection that holds any
@@ -1371,11 +1346,11 @@ func (s *topicStream) held() [][]string {
 	return held
 }
 
-// largestRequest returns the most topics a request has carried
-func (s *topicStream) largestRequest() int {
+// largestRequest returns the most topics a request has carried, for options or for anything else
+func (s *topicStream) largestRequest(options bool) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.largest
+	return s.largest[options]
 }
 
 // topicLengthTestInstance returns an exchange of its own with no asset enabled and every connection to a mock stream
@@ -1388,7 +1363,7 @@ func topicLengthTestInstance(t *testing.T) (*Exchange, *topicStream) {
 		require.NoErrorf(t, ex.CurrencyPairs.SetAssetEnabled(a, false), "SetAssetEnabled must not error for %s", a)
 	}
 	ex.Features.Subscriptions = nil
-	stream := &topicStream{topics: make(map[*gws.Conn][]string)}
+	stream := &topicStream{topics: make(map[*gws.Conn][]string), largest: make(map[bool]int)}
 	s := httptest.NewTestServer(t, mockws.CurryWsMockUpgrader(t, func(_ testing.TB, msg []byte, c *gws.Conn) error {
 		var req SubscriptionRequest
 		if err := json.Unmarshal(msg, &req); err != nil {
@@ -1397,8 +1372,9 @@ func topicLengthTestInstance(t *testing.T) (*Exchange, *topicStream) {
 		if req.Operation != subscribeOperation && req.Operation != unsubscribeOperation {
 			return nil
 		}
+		options := slices.ContainsFunc(req.Arguments, func(topic string) bool { return strings.HasSuffix(topic, "-C-USDT") || topic == "publicTrade.BTC" })
 		stream.mu.Lock()
-		stream.largest = max(stream.largest, len(req.Arguments))
+		stream.largest[options] = max(stream.largest[options], len(req.Arguments))
 		for _, topic := range req.Arguments {
 			if req.Operation == subscribeOperation {
 				stream.topics[c] = append(stream.topics[c], topic)
@@ -1408,7 +1384,7 @@ func topicLengthTestInstance(t *testing.T) (*Exchange, *topicStream) {
 		}
 		stream.mu.Unlock()
 		// The option stream answers with the topics it applied, and the others with the request ID
-		if slices.ContainsFunc(req.Arguments, func(topic string) bool { return strings.HasSuffix(topic, "-C-USDT") || topic == "publicTrade.BTC" }) {
+		if options {
 			return c.WriteJSON(&CommandResponse{Success: true, ConnectionID: "dat42tru7geqm1secqg0-1k55h", Type: commandResponseType, Data: CommandResponseTopics{FailTopics: []string{}, SuccessTopics: req.Arguments}})
 		}
 		return c.WriteJSON(&SubscriptionResponse{Success: true, ConnectionID: "d9avrat34tmf5pih98i0-gsmne", RequestID: req.RequestID, Operation: req.Operation})
@@ -1855,7 +1831,7 @@ func TestSendCommandSubscriptions(t *testing.T) {
 						if !ok {
 							return nil, errUnexpectedRequest
 						}
-						if r.Operation == ahead && slices.Equal(r.Arguments, topics[:subscriptionBatchSize]) && !started {
+						if r.Operation == ahead && slices.Equal(r.Arguments, topics[:optionSubscriptionBatchSize]) && !started {
 							started = true
 							var id string
 							var err error
@@ -1875,11 +1851,11 @@ func TestSendCommandSubscriptions(t *testing.T) {
 					}
 					if ahead == unsubscribeOperation {
 						require.NoError(t, ex.sendCommandSubscriptions(t.Context(), conn, subscribeOperation, aheadSubs), "sendCommandSubscriptions must not error")
-						exp = append(exp, subscribeOperation+" "+strings.Join(topics[:subscriptionBatchSize], ","), subscribeOperation+" "+topics[subscriptionBatchSize])
+						exp = append(exp, subscribeOperation+" "+strings.Join(topics[:optionSubscriptionBatchSize], ","), subscribeOperation+" "+topics[optionSubscriptionBatchSize])
 					}
 					require.NoError(t, ex.sendCommandSubscriptions(t.Context(), conn, ahead, aheadSubs), "sendCommandSubscriptions must not error")
 					require.NoError(t, awaitError(t, second, "the second request must end once the first is recorded"), "the second request must not error")
-					exp = append(exp, ahead+" "+strings.Join(topics[:subscriptionBatchSize], ","), ahead+" "+topics[subscriptionBatchSize], waiter+" tickers.BTC-24SEP27-170000-P-USDT")
+					exp = append(exp, ahead+" "+strings.Join(topics[:optionSubscriptionBatchSize], ","), ahead+" "+topics[optionSubscriptionBatchSize], waiter+" tickers.BTC-24SEP27-170000-P-USDT")
 					assert.Equal(t, exp, sentRequests(t, conn), "sendCommandSubscriptions should send every batch of a request before the request waiting its turn")
 				})
 			}
@@ -1919,7 +1895,7 @@ func TestSendCommandSubscriptions(t *testing.T) {
 						if !ok {
 							return nil, errUnexpectedRequest
 						}
-						if r.Operation == ahead && slices.Equal(r.Arguments, topics[:subscriptionBatchSize]) && !started {
+						if r.Operation == ahead && slices.Equal(r.Arguments, topics[:optionSubscriptionBatchSize]) && !started {
 							started = true
 							var id string
 							var err error
@@ -1939,11 +1915,11 @@ func TestSendCommandSubscriptions(t *testing.T) {
 					}
 					if ahead == unsubscribeOperation {
 						require.NoError(t, ex.sendCommandSubscriptions(t.Context(), conn, subscribeOperation, aheadSubs), "sendCommandSubscriptions must not error")
-						exp = append(exp, "first subscribe "+strings.Join(topics[:subscriptionBatchSize], ","), "first subscribe "+topics[subscriptionBatchSize])
+						exp = append(exp, "first subscribe "+strings.Join(topics[:optionSubscriptionBatchSize], ","), "first subscribe "+topics[optionSubscriptionBatchSize])
 					}
 					require.NoError(t, ex.sendCommandSubscriptions(t.Context(), conn, ahead, aheadSubs), "sendCommandSubscriptions must not error")
 					require.NoError(t, awaitError(t, second, "the request on the other connection must end once the first is recorded"), "the request on the other connection must not error")
-					exp = append(exp, "first "+ahead+" "+strings.Join(topics[:subscriptionBatchSize], ","), "first "+ahead+" "+topics[subscriptionBatchSize], "other "+waiter+" tickers.BTC-24SEP27-170000-P-USDT")
+					exp = append(exp, "first "+ahead+" "+strings.Join(topics[:optionSubscriptionBatchSize], ","), "first "+ahead+" "+topics[optionSubscriptionBatchSize], "other "+waiter+" tickers.BTC-24SEP27-170000-P-USDT")
 					mu.Lock()
 					defer mu.Unlock()
 					assert.Equal(t, exp, sent, "sendCommandSubscriptions should take turns across the exchange's connections")
@@ -1974,7 +1950,7 @@ func TestSendCommandSubscriptions(t *testing.T) {
 					t.Parallel()
 					ex := websocketTestInstance(t)
 					subs, topics := optionTickerBatches(len(tc.refused))
-					batches := slices.Collect(slices.Chunk(topics, subscriptionBatchSize))
+					batches := slices.Collect(slices.Chunk(topics, optionSubscriptionBatchSize))
 					var sent int // The request's batches sent, whose replies are made one at a time
 					conn := &FixtureConnection{reply: func(req any) ([]byte, error) {
 						r, ok := req.(*SubscriptionRequest)
@@ -2039,17 +2015,17 @@ func TestSendCommandSubscriptions(t *testing.T) {
 					}
 					return json.Marshal(&SubscriptionResponse{Success: true, ConnectionID: "dat43eb07optjqfk6030-1k2ih", Type: commandResponseType, Data: SubscriptionTopics{FailTopics: []string{}, SuccessTopics: r.Arguments}})
 				}}
-				exp := []string{subscribeOperation + " " + strings.Join(topics[:subscriptionBatchSize], ",")}
-				expStored := topics[:subscriptionBatchSize]
+				exp := []string{subscribeOperation + " " + strings.Join(topics[:optionSubscriptionBatchSize], ",")}
+				expStored := topics[:optionSubscriptionBatchSize]
 				if operation == unsubscribeOperation {
 					require.NoError(t, ex.sendCommandSubscriptions(t.Context(), conn, subscribeOperation, ahead), "sendCommandSubscriptions must not error")
-					exp = append(exp, subscribeOperation+" "+topics[subscriptionBatchSize], unsubscribeOperation+" "+strings.Join(topics[:subscriptionBatchSize], ","))
-					expStored = topics[subscriptionBatchSize:]
+					exp = append(exp, subscribeOperation+" "+topics[optionSubscriptionBatchSize], unsubscribeOperation+" "+strings.Join(topics[:optionSubscriptionBatchSize], ","))
+					expStored = topics[optionSubscriptionBatchSize:]
 				}
 				err := ex.sendCommandSubscriptions(ending, conn, operation, ahead)
 				require.ErrorIs(t, err, context.Canceled, "sendCommandSubscriptions must return the context's error")
 				assert.ErrorIs(t, err, websocket.ErrSubscriptionFailure, "sendCommandSubscriptions should report a subscription failure")
-				assert.ErrorContains(t, err, topics[subscriptionBatchSize], "error should name the topic not sent")
+				assert.ErrorContains(t, err, topics[optionSubscriptionBatchSize], "error should name the topic not sent")
 				assert.Equal(t, exp, sentRequests(t, conn), "sendCommandSubscriptions should send no batch once its context has ended")
 				assert.ElementsMatch(t, expStored, ex.Websocket.GetSubscriptions().QualifiedChannels(), "sendCommandSubscriptions should record only the batch sent")
 			})
@@ -2181,10 +2157,10 @@ func optionTickers(contract string) subscription.List {
 // optionTickerBatches returns the ticker subscriptions of BTC option contracts that a request sends in the given number
 // of batches, the last taking one contract, and their topics in order
 func optionTickerBatches(batches int) (subs subscription.List, topics []string) {
-	topics = make([]string, (batches-1)*subscriptionBatchSize+1)
+	topics = make([]string, (batches-1)*optionSubscriptionBatchSize+1)
 	subs = make(subscription.List, 0, len(topics))
 	for i := range topics {
-		contract := strconv.Itoa(i+1) + "DEC26-90000-C-USDT"
+		contract := "25DEC26-" + strconv.Itoa(100000+500*i) + "-C-USDT"
 		subs = append(subs, optionTickers(contract)...)
 		topics[i] = "tickers.BTC-" + contract
 	}

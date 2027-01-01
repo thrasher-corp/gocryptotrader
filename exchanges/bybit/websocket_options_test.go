@@ -121,11 +121,11 @@ func TestOptionsSharedTradeTopic(t *testing.T) {
 		{name: "both contracts unsubscribed with the first as stored and the other copied", copyCall: true},
 		{name: "both contracts unsubscribed with the second as stored and the other copied", copyPut: true},
 		{name: "copies of both contracts unsubscribed", copyPut: true, copyCall: true},
-		{name: "both contracts with nine tickers between them", tickers: subscriptionBatchSize - 1},
-		{name: "both contracts followed by nine tickers", tickers: subscriptionBatchSize - 1, adjacent: true},
-		{name: "both contracts with ten tickers between them", tickers: subscriptionBatchSize},
-		{name: "both contracts after ten tickers", leading: subscriptionBatchSize, adjacent: true},
-		{name: "both contracts after ten tickers with nine tickers between them", leading: subscriptionBatchSize, tickers: subscriptionBatchSize - 1},
+		{name: "both contracts with the rest of a request between them", tickers: optionSubscriptionBatchSize - 1},
+		{name: "both contracts followed by the rest of a request", tickers: optionSubscriptionBatchSize - 1, adjacent: true},
+		{name: "both contracts with a full request's tickers between them", tickers: optionSubscriptionBatchSize},
+		{name: "both contracts after a full request", leading: optionSubscriptionBatchSize, adjacent: true},
+		{name: "both contracts after a full request with the rest of the next between them", leading: optionSubscriptionBatchSize, tickers: optionSubscriptionBatchSize - 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -142,7 +142,7 @@ func TestOptionsSharedTradeTopic(t *testing.T) {
 				subs = append(subs, call)
 			}
 			topics := slices.Concat(tickerTopics[:tc.leading], []string{"publicTrade.BTC"}, tickerTopics[tc.leading:tc.leading+tc.tickers])
-			batches := slices.Collect(slices.Chunk(topics, subscriptionBatchSize))
+			batches := slices.Collect(slices.Chunk(topics, optionSubscriptionBatchSize))
 			require.NoError(t, ex.OptionsSubscribe(t.Context(), conn, subs), "OptionsSubscribe must not error")
 			for _, s := range subs {
 				require.Same(t, s, ex.Websocket.GetSubscription(s), "OptionsSubscribe must store each subscription")
@@ -156,7 +156,7 @@ func TestOptionsSharedTradeTopic(t *testing.T) {
 			}
 			require.NoError(t, ex.OptionsUnsubscribe(t.Context(), conn, unsubscribe), "OptionsUnsubscribe must not error")
 			assert.Empty(t, ex.Websocket.GetSubscriptions(), "OptionsUnsubscribe should remove every subscription")
-			require.Len(t, conn.sent, 2*len(batches), "OptionsSubscribe and OptionsUnsubscribe must each send one request for every ten topics")
+			require.Len(t, conn.sent, 2*len(batches), "OptionsSubscribe and OptionsUnsubscribe must each send as few requests as their topics take")
 			for i, sent := range conn.sent {
 				req, ok := sent.(*SubscriptionRequest)
 				require.True(t, ok, "the connection must send only SubscriptionRequests")

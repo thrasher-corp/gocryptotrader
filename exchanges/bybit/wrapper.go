@@ -82,7 +82,7 @@ func (e *Exchange) deriveSubmitOrderArguments(s *order.Submit) (*PlaceOrderReque
 		return nil, err
 	}
 	if conditional && s.TriggerPrice <= 0 {
-		return nil, fmt.Errorf("%w for a %s order", errTriggerPriceRequired, s.Type)
+		return nil, fmt.Errorf("%w: %w for a %s order", order.ErrTypeIsInvalid, errTriggerPriceRequired, s.Type)
 	}
 	// Submit.Validate asks only Limit orders for their price, not StopLimit ones
 	if !market && s.Price <= 0 {
@@ -554,6 +554,21 @@ func (e *Exchange) Setup(exch *config.Exchange) error {
 	// Every URL has resolved before any connection is registered, so a missing URL or one that cannot be built
 	// registers none
 	for _, setup := range []*websocket.ConnectionSetup{
+		// Private - Inbound private data connection for authenticated data. It comes first, as the manager connects one
+		// stream after another, and the orders, fills and balances Bybit pushes before this one's turn are lost
+		{
+			URL:                   wsPrivateURL,
+			ResponseCheckTimeout:  exch.WebsocketResponseCheckTimeout,
+			ResponseMaxLimit:      exch.WebsocketResponseMaxLimit,
+			Authenticated:         true,
+			Connector:             e.WebsocketConnect,
+			GenerateSubscriptions: e.generateAuthSubscriptions,
+			Subscriber:            e.authSubscribe,
+			Unsubscriber:          e.authUnsubscribe,
+			Handler:               e.wsHandleAuthenticatedData,
+			Authenticate:          e.WebsocketAuthenticatePrivateConnection,
+			MessageFilter:         InboundPrivateConnection,
+		},
 		// Spot - Inbound public data.
 		{
 			URL:                   wsSpotURL,
@@ -661,20 +676,6 @@ func (e *Exchange) Setup(exch *config.Exchange) error {
 			MessageFilter:            OutboundTradeConnection,
 			SubscriptionsNotRequired: true,
 			AuthenticatedOnly:        true,
-		},
-		// Private - Inbound private data connection for authenticated data
-		{
-			URL:                   wsPrivateURL,
-			ResponseCheckTimeout:  exch.WebsocketResponseCheckTimeout,
-			ResponseMaxLimit:      exch.WebsocketResponseMaxLimit,
-			Authenticated:         true,
-			Connector:             e.WebsocketConnect,
-			GenerateSubscriptions: e.generateAuthSubscriptions,
-			Subscriber:            e.authSubscribe,
-			Unsubscriber:          e.authUnsubscribe,
-			Handler:               e.wsHandleAuthenticatedData,
-			Authenticate:          e.WebsocketAuthenticatePrivateConnection,
-			MessageFilter:         InboundPrivateConnection,
 		},
 	} {
 		if err := e.Websocket.SetupNewConnection(setup); err != nil {
@@ -1438,15 +1439,54 @@ func (e *Exchange) CancelBatchOrders(ctx context.Context, o []order.Cancel) (*or
 		return nil, err
 	}
 	resp := &order.CancelBatchResponse{Status: make(map[string]string, len(o))}
-	// Bybit reports each order's outcome in request order; a rejected order may come back without its IDs
-	for i := range result.List {
-		status := "success"
-		if result.List[i].Code != 0 {
-			status = result.List[i].Message
+	for i, r := range matchBatchResults(items, result.List) {
+		resp.Status[keys[i]] = "success"
+		if r.Code != 0 {
+			resp.Status[keys[i]] = r.Message
 		}
-		resp.Status[keys[i]] = status
 	}
 	return resp, nil
+}
+
+// matchBatchResults returns the result of each order of a batch cancellation, in the order they were sent, which
+// Bybit's reply need not follow. CancelBatchOrder has checked that there is one for each. An order takes the result
+// with its order ID, which Bybit goes by first, or else the one with its client order ID, unless it names another
+// symbol. A client order ID that several orders were sent with counts only for the one sent without an order ID, and in
+// a result that has one, as an accepted order's does. Bybit's example of a refused order's result has no order ID, so
+// one sent without a client order ID may lack both: the results left over go to the orders left over in turn, those of
+// their symbol first
+func matchBatchResults(orders []BatchCancelOrderItem, results []BatchOrderResult) []*BatchOrderResult {
+	links := make(map[string]int, len(orders))
+	for i := range orders {
+		links[orders[i].OrderLinkID]++
+	}
+	unmatched := make([]*BatchOrderResult, len(results))
+	for i := range results {
+		unmatched[i] = &results[i]
+	}
+	matched := make([]*BatchOrderResult, len(orders))
+	for _, belongs := range []func(*BatchOrderResult, *BatchCancelOrderItem) bool{
+		func(r *BatchOrderResult, o *BatchCancelOrderItem) bool {
+			return r.OrderID != "" && r.OrderID == o.OrderID && (r.Symbol == "" || r.Symbol == o.Symbol)
+		},
+		func(r *BatchOrderResult, o *BatchCancelOrderItem) bool {
+			return r.OrderLinkID != "" && r.OrderLinkID == o.OrderLinkID && (r.Symbol == "" || r.Symbol == o.Symbol) &&
+				(links[r.OrderLinkID] == 1 || r.OrderID != "" && o.OrderID == "")
+		},
+		func(r *BatchOrderResult, o *BatchCancelOrderItem) bool { return r.Symbol == o.Symbol },
+		func(*BatchOrderResult, *BatchCancelOrderItem) bool { return true },
+	} {
+		for i := range orders {
+			if matched[i] != nil {
+				continue
+			}
+			if j := slices.IndexFunc(unmatched, func(r *BatchOrderResult) bool { return belongs(r, &orders[i]) }); j != -1 {
+				matched[i] = unmatched[j]
+				unmatched = slices.Delete(unmatched, j, j+1)
+			}
+		}
+	}
+	return matched
 }
 
 // batchOrderSize returns how many orders a batch order request of a category may hold: Bybit takes 5 options or 10 spot
@@ -1465,7 +1505,7 @@ var spotOrderFilters = []string{"Order", "tpslOrder", "StopOrder", "OcoOrder", "
 // CancelAllOrders cancels every open order of an asset, or of one pair when the cancellation names one. Coin margined
 // futures need a pair, since Bybit cancels them by symbol, base coin or settle coin
 func (e *Exchange) CancelAllOrders(ctx context.Context, orderCancellation *order.Cancel) (order.CancelAllResponse, error) {
-	if err := orderCancellation.Validate(); err != nil {
+	if err := orderCancellation.Validate(orderCancellation.NoOrderID()); err != nil {
 		return order.CancelAllResponse{}, err
 	}
 	// Bybit's Cancel All Orders takes no side, no limit or market type, no time in force and no margin type, so it would

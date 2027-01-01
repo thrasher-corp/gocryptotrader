@@ -258,7 +258,7 @@ func (e *Exchange) CancelBatchOrder(ctx context.Context, r *BatchCancelOrderRequ
 }
 
 // sendBatchOrderRequest sends a batch order request, decodes its result into result and returns Bybit's verdict on
-// each order, which it reports in retExtInfo in request order
+// each order, which it reports in retExtInfo in the result's order
 func (e *Exchange) sendBatchOrderRequest(ctx context.Context, path string, body map[string]any, f request.EndpointLimit, result any) ([]BatchOrderOutcome, error) {
 	envelope := new(RestResponse)
 	if err := e.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodPost, path, nil, body, envelope, f); err != nil {
@@ -291,7 +291,7 @@ func applyBatchOrderOutcomes(resp *BatchOrderResponse, outcomes []BatchOrderOutc
 }
 
 // checkBatchCounts returns an error unless a batch order reply holds one result and one outcome for each order sent, as
-// Bybit answers, in request order, since otherwise neither can be matched to its order
+// Bybit answers, since otherwise they cannot be matched to the orders
 func checkBatchCounts(orders, results, outcomes int) error {
 	if results != orders || outcomes != orders {
 		return fmt.Errorf("%w: %d orders, %d results, %d outcomes", errBatchOutcomeMismatch, orders, results, outcomes)

@@ -490,10 +490,8 @@ func TestRateLimitDefinitions(t *testing.T) {
 		}
 		assert.Len(t, twins, 36, "each of the six websocket order entry operations should share its three category budgets with REST")
 		for epl, budget := range endpointBudgets {
-			exp := request.NewRateLimit(budget.interval, budget.requests).Limit()
+			exp := request.NewRateLimit(budget.interval+50*time.Millisecond, budget.requests).Limit() // Bybit counts in a rolling window
 			if twin, ok := twins[epl]; ok {
-				// Order entry budgets keep a margin beyond Bybit's rolling second
-				exp = request.NewRateLimit(budget.interval+orderBudgetMargin, budget.requests).Limit()
 				assert.Equalf(t, exp, definitions[twin].Limit(), "websocket endpoint limit %d should allow its REST budget", twin)
 			}
 			assert.Equalf(t, exp, definitions[epl].Limit(), "endpoint limit %d should allow its budget", epl)
@@ -676,7 +674,7 @@ func TestRateLimitDefinitions(t *testing.T) {
 					assert.ErrorIsf(t, definitions[budget.websocket].RateLimit(noDelay), request.ErrDelayNotAllowed, "%s websocket limit %d should still wait a second after its budget filled", operation, budget.websocket)
 				}
 			}
-			time.Sleep(orderBudgetMargin)
+			time.Sleep(budgetMargin)
 			for operation, budgets := range websocketOrderBudgets {
 				for _, budget := range []orderBudget{budgets.derivatives, budgets.option, budgets.spot} {
 					for range endpointBudgets[budget.rest].requests {
@@ -1043,7 +1041,7 @@ func linearCancellations(n int) *BatchCancelOrderRequest {
 
 func TestBatchOrderSendTimes(t *testing.T) {
 	// orderWindow is an order entry budget's window, Bybit's rolling second and the margin kept in hand
-	const orderWindow = time.Second + orderBudgetMargin
+	const orderWindow = time.Second + budgetMargin
 	t.Parallel()
 	place := func(ctx context.Context, ex *Exchange, orders int) error {
 		item := BatchPlaceOrderItem{Symbol: "BTCUSDT", Side: "Buy", OrderType: "Limit", Quantity: 0.01, Price: 60000}

@@ -1324,6 +1324,11 @@ func TestWebsocketProcessOrder(t *testing.T) { //nolint:tparallel // Subtests sh
 		assert.Equal(t, []any{[]order.Detail{linearCumExecFee}, []order.Detail{spotUnreported}}, relayed(ex), "wsProcessOrder should take the fees of an order without cumFeeDetail from cumExecFee only if linear")
 	})
 
+	t.Run("a reduce-only order that does not close on trigger", func(t *testing.T) {
+		require.NoError(t, ex.wsProcessOrder(t.Context(), bytes.Replace(frames[0], []byte(`"closeOnTrigger":true`), []byte(`"closeOnTrigger":false`), 1)), "wsProcessOrder must not error for a reduce-only order")
+		assert.Equal(t, []any{[]order.Detail{linear}}, relayed(ex), "wsProcessOrder should relay the order as reduce-only")
+	})
+
 	ctx := t.Context()
 	// Block trade orders, and orders Bybit names no type for, read back as GetOrderHistory reads them. Cases share ex,
 	// which the calls after the loop use too, so they run one at a time

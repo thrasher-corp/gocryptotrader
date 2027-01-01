@@ -729,7 +729,7 @@ func (r *BatchPlaceOrderItem) Payload() (map[string]any, error) {
 	return body, nil
 }
 
-// BatchOrderExtInfo is the retExtInfo of a batch order request: Bybit's verdict on each order, in request order
+// BatchOrderExtInfo is the retExtInfo of a batch order request: Bybit's verdict on each order, in the result's order
 type BatchOrderExtInfo struct {
 	List []BatchOrderOutcome `json:"list"`
 }
@@ -740,7 +740,8 @@ type BatchOrderOutcome struct {
 	Message string `json:"msg"`
 }
 
-// BatchPlaceOrderResponse holds the outcome of each order of a Batch Place Order request, in request order
+// BatchPlaceOrderResponse holds the outcome of each order of a Batch Place Order request. Bybit can list them out of
+// request order, so give each order an OrderLinkID of its own to match its outcome by
 type BatchPlaceOrderResponse struct {
 	List []BatchPlacedOrder `json:"list"`
 }
@@ -871,8 +872,9 @@ func (r *BatchAmendOrderItem) Payload() (map[string]any, error) {
 	return body, nil
 }
 
-// BatchOrderResponse holds the outcome of each order of a Batch Amend Order or Batch Cancel Order request, in request
-// order
+// BatchOrderResponse holds the outcome of each order of a Batch Amend Order or Batch Cancel Order request. Bybit can list
+// them out of request order, so match each to its order by OrderID, or else by an OrderLinkID that no other order was
+// sent with, unless it names another Symbol. A refused order's outcome can lack either ID
 type BatchOrderResponse struct {
 	List []BatchOrderResult `json:"list"`
 }
