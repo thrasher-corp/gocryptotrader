@@ -2,6 +2,7 @@ package websocket
 
 import (
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"crypto/tls"
@@ -1768,6 +1769,128 @@ func TestConnect(t *testing.T) {
 		assert.Equal(t, int32(2), a.dials.Load(), "FlushChannels should redial a lost authenticated only setup with authentication")
 		assert.Equal(t, int32(2), a.authentications.Load(), "FlushChannels should authenticate the redialled setup's connection")
 		assert.Equal(t, []any{"private"}, restoredFilters(t, a.m), "FlushChannels should report the authenticated only setup restored once it reconnects")
+	})
+
+	t.Run("subscribes a setup that keeps its connection once every setup has had its turn", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name string
+			// change turns a kept setup of two channels, set up before an optional account's, into the case's
+			change func(m *Manager, kept, account *ConnectionSetup)
+			// refused is the dial that fails, counted from one
+			refused int
+			steps   []string
+			// held are the kept setup's channels afterwards
+			held []string
+			// failed is why each setup fails, by the name it has in Connect's error
+			failed map[string]error
+			down   bool
+		}{
+			{
+				name:  "account connected",
+				steps: []string{"dial kept", "dial account", "subscribe orders", "subscribe first", "subscribe second"}, held: []string{"first", "second"},
+			},
+			{
+				name: "account refused", refused: 2,
+				steps: []string{"dial kept", "dial account", "subscribe first", "subscribe second"}, held: []string{"first", "second"},
+			},
+			{
+				name: "required account refused", change: func(_ *Manager, _, account *ConnectionSetup) { account.Optional = false }, refused: 2,
+				steps: []string{"dial kept", "dial account"}, failed: map[string]error{"[conn:2]": errDastardlyReason}, down: true,
+			},
+			{name: "kept connection refused", refused: 1, steps: []string{"dial kept"}, failed: map[string]error{"[conn:1]": errDastardlyReason}, down: true},
+			{
+				name: "channel refused", change: func(m *Manager, kept, _ *ConnectionSetup) {
+					refuseChannel(m, kept, "second", func() error { return errDastardlyReason })
+				},
+				steps: []string{"dial kept", "dial account", "subscribe orders", "subscribe first", "subscribe second"}, held: []string{"first"}, failed: map[string]error{"[conn:1]": errDastardlyReason},
+			},
+			{
+				name: "channel refused for good", change: func(m *Manager, kept, _ *ConnectionSetup) {
+					refuseChannel(m, kept, "second", func() error { return fmt.Errorf("%w: %w", common.ErrFatal, errDastardlyReason) })
+				},
+				steps: []string{"dial kept", "dial account", "subscribe orders", "subscribe first", "subscribe second"}, failed: map[string]error{"[conn:1]": errDastardlyReason}, down: true,
+			},
+			{
+				name: "account's channel refused", change: func(m *Manager, _, account *ConnectionSetup) {
+					refuseChannel(m, account, "orders", func() error { return errDastardlyReason })
+				},
+				steps: []string{"dial kept", "dial account", "subscribe orders", "subscribe first", "subscribe second"}, held: []string{"first", "second"}, failed: map[string]error{"[conn:2]": errDastardlyReason},
+			},
+			{
+				name: "both setups' channels refused", change: func(m *Manager, kept, account *ConnectionSetup) {
+					refuseChannel(m, kept, "second", func() error { return subscription.ErrNotSupported })
+					refuseChannel(m, account, "orders", func() error { return errDastardlyReason })
+				},
+				steps: []string{"dial kept", "dial account", "subscribe orders", "subscribe first", "subscribe second"}, held: []string{"first"}, failed: map[string]error{"[conn:1]": subscription.ErrNotSupported, "[conn:2]": errDastardlyReason},
+			},
+			{
+				name: "further connection refused", change: func(_ *Manager, kept, _ *ConnectionSetup) { kept.MaxSubscriptions = 1 }, refused: 3,
+				steps: []string{"dial kept", "dial account", "subscribe orders", "subscribe first", "dial kept"}, failed: map[string]error{"[conn:1]": errDastardlyReason}, down: true,
+			},
+			{
+				name: "account's connection kept too and its channel refused", change: func(m *Manager, _, account *ConnectionSetup) {
+					account.Optional, account.SubscriptionsNotRequired = false, true
+					refuseChannel(m, account, "orders", func() error { return errDastardlyReason })
+				},
+				steps: []string{"dial kept", "dial account", "subscribe first", "subscribe second", "subscribe orders"}, held: []string{"first", "second"}, failed: map[string]error{"[conn:2]": errDastardlyReason},
+			},
+			{
+				name: "account's connection kept too and nothing generated before it", change: func(_ *Manager, kept, account *ConnectionSetup) {
+					account.Optional, account.SubscriptionsNotRequired = false, true
+					kept.GenerateSubscriptions = func(context.Context) (subscription.List, error) { return nil, nil }
+				},
+				steps: []string{"dial kept", "dial account", "subscribe orders"},
+			},
+			{
+				name: "optional", change: func(_ *Manager, kept, _ *ConnectionSetup) { kept.Optional = true },
+				steps: []string{"dial kept", "subscribe first", "subscribe second", "dial account", "subscribe orders"}, held: []string{"first", "second"},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				wsURL, dial := lifecycleTestServer(t)
+				var steps []string
+				var dials int
+				var m *Manager
+				named := func(name string, channels ...string) *ConnectionSetup {
+					return lifecycleTestSetup(&m, wsURL, name, func(ctx context.Context, conn Connection) error {
+						steps = append(steps, "dial "+name)
+						dials++
+						if dials == tc.refused {
+							return errDastardlyReason
+						}
+						return dial(ctx, conn)
+					}, func(context.Context) (subscription.List, error) { return channelSubscriptions(channels...), nil })
+				}
+				kept, account := named("kept", "first", "second"), named("account", "orders")
+				kept.SubscriptionsNotRequired, account.Optional = true, true
+				m = newLifecycleTestManager(t, kept, account)
+				if tc.change != nil {
+					tc.change(m, kept, account)
+				}
+				for _, setup := range []*ConnectionSetup{kept, account} {
+					subscriber := setup.Subscriber
+					setup.Subscriber = func(ctx context.Context, conn Connection, subs subscription.List) error {
+						for _, s := range subs {
+							steps = append(steps, "subscribe "+s.Channel)
+						}
+						return subscriber(ctx, conn, subs)
+					}
+				}
+				err := m.Connect(t.Context())
+				if len(tc.failed) == 0 {
+					require.NoError(t, err, "Connect must not error when no required setup or channel fails")
+				}
+				for name, cause := range tc.failed {
+					require.ErrorIs(t, err, cause, "Connect must return what a required setup or a channel failed with")
+					assert.ErrorContains(t, err, name+" [URL:"+wsURL+"]", "Connect should name each connection that failed")
+				}
+				assert.Equal(t, tc.steps, steps, "Connect should subscribe the kept setup after the account's turn")
+				assert.Equal(t, !tc.down, m.IsConnected(), "Connect should leave the websocket connected unless a required setup failed")
+				assert.ElementsMatch(t, subscribedStates(tc.held...), subscriptionStates(m.connectionManager[0].subscriptions), "Connect should hold the channels the venue took")
+			})
+		}
 	})
 
 	t.Run("connects an authenticated only setup by authentication when its turn comes", func(t *testing.T) {
@@ -5045,6 +5168,8 @@ func TestConnectSetup(t *testing.T) {
 		dials       int32
 		connections int
 		subscribed  []string
+		// deferred are the channels returned for Connect to subscribe
+		deferred subscription.List
 	}{
 		{name: "subscribes the generated channels on one connection", dials: 1, connections: 1, subscribed: []string{"first", "second"}},
 		{
@@ -5061,7 +5186,33 @@ func TestConnectSetup(t *testing.T) {
 			change: func(_ *Manager, setup *ConnectionSetup) {
 				setup.GenerateSubscriptions, setup.SubscriptionsNotRequired = generate(nil), true
 			},
-			dials: 1, connections: 1,
+			dials: 1, connections: 1, deferred: subscription.List{},
+		},
+		{
+			name:   "returns the channels of a setup whose subscriptions are not required",
+			change: func(_ *Manager, setup *ConnectionSetup) { setup.SubscriptionsNotRequired = true },
+			dials:  1, connections: 1, deferred: channelSubscriptions("first", "second"),
+		},
+		{
+			name: "returns the channels of a partial generation whose subscriptions are not required and reports it",
+			change: func(_ *Manager, setup *ConnectionSetup) {
+				setup.GenerateSubscriptions, setup.SubscriptionsNotRequired = generate(ErrSubscriptionPartial, "first"), true
+			},
+			subscriptionErrs: []error{ErrSubscriptionPartial}, message: "[conn:3]", dials: 1, connections: 1, deferred: channelSubscriptions("first"),
+		},
+		{
+			name: "subscribes the channels of an optional setup whose subscriptions are not required",
+			change: func(_ *Manager, setup *ConnectionSetup) {
+				setup.Optional, setup.SubscriptionsNotRequired = true, true
+			},
+			dials: 1, connections: 1, subscribed: []string{"first", "second"},
+		},
+		{
+			name: "connects an optional setup generating nothing whose subscriptions are not required",
+			change: func(_ *Manager, setup *ConnectionSetup) {
+				setup.GenerateSubscriptions, setup.Optional, setup.SubscriptionsNotRequired = generate(nil), true, true
+			},
+			dials: 1, connections: 1, deferred: subscription.List{},
 		},
 		{
 			name: "connects a setup without a generator whose subscriptions are not required",
@@ -5122,6 +5273,13 @@ func TestConnectSetup(t *testing.T) {
 			fatalErr: ErrSubscriptionFailure, message: errDastardlyReason.Error(),
 		},
 		{
+			name: "fails when generation fails before it dials a connection that needs no subscriptions",
+			change: func(_ *Manager, setup *ConnectionSetup) {
+				setup.GenerateSubscriptions, setup.SubscriptionsNotRequired = generate(errDastardlyReason, "first"), true
+			},
+			fatalErr: ErrSubscriptionFailure, message: errDastardlyReason.Error(),
+		},
+		{
 			name:     "fails without a connector",
 			change:   func(_ *Manager, setup *ConnectionSetup) { setup.Connector = nil },
 			fatalErr: errNoConnectFunc, message: "[conn:3]",
@@ -5144,6 +5302,13 @@ func TestConnectSetup(t *testing.T) {
 			},
 			refused: true, fatalErr: errDastardlyReason, message: "[conn:3]", dials: 1,
 		},
+		{
+			name: "fails when the dial of a setup whose subscriptions are not required is refused and reports its partial generation",
+			change: func(_ *Manager, setup *ConnectionSetup) {
+				setup.GenerateSubscriptions, setup.SubscriptionsNotRequired = generate(ErrSubscriptionPartial, "first"), true
+			},
+			refused: true, subscriptionErrs: []error{ErrSubscriptionPartial}, fatalErr: errDastardlyReason, message: "[conn:3]", dials: 1,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -5157,7 +5322,7 @@ func TestConnectSetup(t *testing.T) {
 			}
 			m.setState(connectedState) // As the retry of an optional setup finds it, and so the test's end closes what is dialled
 			m.m.Lock()
-			subscriptionErr, fatalErr := m.connectSetup(t.Context(), 2, ws)
+			deferred, subscriptionErr, fatalErr := m.connectSetup(t.Context(), 2, ws)
 			m.m.Unlock()
 			require.ErrorIs(t, fatalErr, tc.fatalErr, "connectSetup must return a fatal error only when the setup cannot be connected")
 			for _, err := range tc.subscriptionErrs {
@@ -5172,9 +5337,145 @@ func TestConnectSetup(t *testing.T) {
 			assert.Equal(t, tc.dials, dials.Load(), "connectSetup should dial only the connections it needs")
 			assert.Len(t, m.snapshotManagedConnections(ws), tc.connections, "connectSetup should leave the connections it made up")
 			assert.ElementsMatch(t, subscribedStates(tc.subscribed...), subscriptionStates(ws.subscriptions), "connectSetup should hold the channels subscribed")
+			assert.Equal(t, tc.deferred, deferred, "connectSetup should return the channels it leaves to its caller")
 			for resubscribing := range m.resubscribing {
 				assert.NotSame(t, resubscribing.List()[0], ws.subscriptions.Get(resubscribing.List()[0]), "connectSetup should tell the channels it subscribes from ones being resubscribed")
 			}
+		})
+	}
+}
+
+func TestSubscribeGenerated(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		// kept is whether the setup has a connection without subscriptions already, and down whether it can't dial another
+		kept, down bool
+		// limit is how many channels a connection holds, one unless it is set, and inherited whether the manager sets it
+		limit     int
+		inherited bool
+		// channels are those generated, first and second unless they are set
+		channels []string
+		// tracked are the channels the setup's connections carry without subscribing them, which asking a connection finds
+		// one at a time, and trackErr is what asking fails with
+		tracked  []string
+		trackErr error
+		// refused are the venue's answers for the channels it doesn't take
+		refused map[string]error
+		dials   int
+		// held are the channels of each connection
+		held             [][]string
+		subscriptionErrs []error
+		fatalErr         error
+	}{
+		{name: "a connection for each batch", dials: 2, held: [][]string{{"first"}, {"second"}}},
+		{name: "the first batch on a connection without subscriptions", kept: true, dials: 2, held: [][]string{{"first"}, {"second"}}},
+		{name: "a batch after one refused", kept: true, refused: map[string]error{"first": errDastardlyReason}, dials: 2, held: [][]string{{}, {"second"}}, subscriptionErrs: []error{ErrSubscriptionFailure, errDastardlyReason}},
+		{name: "every batch refused", kept: true, refused: map[string]error{"first": errDastardlyReason, "second": subscription.ErrNotSupported}, dials: 2, held: [][]string{{}, {}}, subscriptionErrs: []error{errDastardlyReason, subscription.ErrNotSupported}},
+		{name: "a batch refused for good", kept: true, refused: map[string]error{"first": common.ErrFatal}, dials: 1, held: [][]string{{}}, fatalErr: common.ErrFatal},
+		{name: "a further connection refused", kept: true, down: true, dials: 2, held: [][]string{{"first"}}, fatalErr: errDastardlyReason},
+		{name: "a batch beside a tracked channel", kept: true, limit: 2, inherited: true, tracked: []string{"first"}, dials: 1, held: [][]string{{"first", "second"}}},
+		{name: "a batch with a channel tracked beside another", kept: true, limit: 3, channels: []string{"first", "second", "third"}, tracked: []string{"first", "second"}, dials: 1, held: [][]string{{"first", "second", "third"}}},
+		{name: "a batch without room beside a tracked channel", kept: true, limit: 2, channels: []string{"first", "second", "third", "fourth"}, tracked: []string{"first"}, dials: 2, held: [][]string{{"first", "fourth"}, {"second", "third"}}},
+		{name: "a batch with a channel tracked on the connection before it", limit: 2, channels: []string{"first", "second", "third", "fourth"}, tracked: []string{"third"}, dials: 2, held: [][]string{{"first", "second", "third"}, {"fourth"}}},
+		{name: "a channel that can't be tracked", kept: true, trackErr: errDastardlyReason, dials: 1, held: [][]string{{}}, subscriptionErrs: []error{errDastardlyReason}},
+		{name: "a channel that can't be tracked after a batch refused", refused: map[string]error{"first": subscription.ErrNotSupported}, trackErr: errDastardlyReason, dials: 1, held: [][]string{{}}, subscriptionErrs: []error{subscription.ErrNotSupported, errDastardlyReason}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			wsURL, dial := lifecycleTestServer(t)
+			var dials int
+			var m *Manager
+			m = newLifecycleTestManager(t, lifecycleTestSetup(&m, wsURL, "feeds", refusingDial(dial, func() bool { dials++; return tc.down && dials > 1 }), channelGenerator("feeds")))
+			ws := m.connectionManager[0]
+			ws.setup.MaxSubscriptions = cmp.Or(tc.limit, 1)
+			if tc.inherited {
+				m.MaxSubscriptionsPerConnection, ws.setup.MaxSubscriptions = ws.setup.MaxSubscriptions, 0
+			}
+			var sent []string
+			subscriber := ws.setup.Subscriber
+			ws.setup.Subscriber = func(ctx context.Context, conn Connection, subs subscription.List) error {
+				sent = append(sent, channelNames(subs)...)
+				if err := tc.refused[subs[0].Channel]; err != nil {
+					return err
+				}
+				return subscriber(ctx, conn, subs)
+			}
+			ws.setup.TrackOnExistingConnection = func(_ context.Context, _ Connection, incoming subscription.List) (remaining, tracked subscription.List, err error) {
+				for _, s := range incoming {
+					if len(tracked) == 0 && slices.Contains(tc.tracked, s.Channel) {
+						tracked = append(tracked, s)
+					} else {
+						remaining = append(remaining, s)
+					}
+				}
+				return remaining, tracked, tc.trackErr
+			}
+			m.setState(connectedState) // So the test's end closes what is dialled
+			if tc.kept {
+				require.NoError(t, m.createConnectAndSubscribe(t.Context(), ws, nil), "createConnectAndSubscribe must not error")
+			}
+			channels := tc.channels
+			if channels == nil {
+				channels = []string{"first", "second"}
+			}
+			subscriptionErr, fatalErr := m.subscribeGenerated(t.Context(), 2, ws, channelSubscriptions(channels...), m.snapshotManagedConnections(ws))
+			require.ErrorIs(t, fatalErr, tc.fatalErr, "subscribeGenerated must return a fatal error only when a connection cannot be made")
+			for _, err := range tc.subscriptionErrs {
+				require.ErrorIs(t, subscriptionErr, err, "subscribeGenerated must return why each channel isn't held")
+			}
+			if len(tc.subscriptionErrs) == 0 {
+				require.NoError(t, subscriptionErr, "subscribeGenerated must not return a subscription error when no channel is refused")
+			}
+			if err := common.AppendError(subscriptionErr, fatalErr); err != nil {
+				assert.ErrorContains(t, err, "[conn:3]", "subscribeGenerated should name the setup that failed")
+			}
+			assert.Equal(t, tc.held, connectionChannels(m.snapshotManagedConnections(ws)), "subscribeGenerated should put each batch on a connection with room for it")
+			assert.Equal(t, tc.dials, dials, "subscribeGenerated should dial only the connections the setup lacks")
+			for _, channel := range tc.tracked {
+				assert.NotContains(t, sent, channel, "subscribeGenerated should not subscribe a channel tracked on a connection")
+			}
+		})
+	}
+}
+
+func TestSubscribeNewConnection(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		// leftOut is the channel the venue doesn't take, and refusal what it answers for it
+		leftOut string
+		refusal error
+		// recorded are the channels the connection's store holds already
+		recorded subscription.List
+		held     []string
+		errs     []error
+	}{
+		{name: "every channel taken", held: []string{"first", "second"}},
+		{name: "a channel refused", leftOut: "second", refusal: errDastardlyReason, held: []string{"first"}, errs: []error{ErrSubscriptionFailure, errDastardlyReason}},
+		{name: "a channel left out without an error", leftOut: "second", held: []string{"first"}, errs: []error{ErrSubscriptionFailure, ErrSubscriptionsNotAdded}},
+		{name: "a channel the connection's store holds already", recorded: channelSubscriptions("second"), held: []string{"first", "second"}, errs: []error{ErrSubscriptionFailure, subscription.ErrDuplicate}},
+		{name: "a channel refused beside one the connection's store holds already", leftOut: "second", refusal: errDastardlyReason, recorded: channelSubscriptions("first"), held: []string{"first"}, errs: []error{errDastardlyReason, subscription.ErrDuplicate}},
+		{name: "a channel left out beside one the connection's store holds already", leftOut: "second", recorded: channelSubscriptions("first"), held: []string{"first"}, errs: []error{ErrSubscriptionsNotAdded, subscription.ErrDuplicate}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			m, conn := NewManager(), &fakeConnection{subscriptions: subscription.NewStore()}
+			ws := &websocket{subscriptions: subscription.NewStore(), setup: new(ConnectionSetup)}
+			m.trackConnection(conn, ws)
+			for _, s := range tc.recorded {
+				require.NoError(t, conn.Subscriptions().Add(s), "Add must not error")
+			}
+			refuseChannel(m, ws.setup, tc.leftOut, func() error { return tc.refusal })
+			err := m.subscribeNewConnection(t.Context(), ws, conn, channelSubscriptions("first", "second"))
+			for _, exp := range tc.errs {
+				require.ErrorIs(t, err, exp, "subscribeNewConnection must return why a channel isn't held")
+			}
+			if len(tc.errs) == 0 {
+				require.NoError(t, err, "subscribeNewConnection must not error when the venue takes every channel")
+			}
+			assert.ElementsMatch(t, tc.held, channelNames(ws.subscriptions.List()), "subscribeNewConnection should hold the channels taken")
+			assert.ElementsMatch(t, tc.held, channelNames(conn.Subscriptions().List()), "subscribeNewConnection should record the channels taken on the connection")
 		})
 	}
 }
@@ -5442,11 +5743,12 @@ func channelNames(subs subscription.List) []string {
 	return names
 }
 
-// connectionChannels returns the channels of each connection's subscriptions
+// connectionChannels returns the channels of each connection's subscriptions, sorted
 func connectionChannels(connections []Connection) [][]string {
 	names := make([][]string, len(connections))
 	for i, conn := range connections {
 		names[i] = channelNames(conn.Subscriptions().List())
+		slices.Sort(names[i])
 	}
 	return names
 }

@@ -122,7 +122,7 @@ type pairMapping struct {
 type fetchedMarkets struct {
 	pairs    currency.Pairs
 	mappings []pairMapping
-	// delisted holds a perpetual fetch's delisted markets, which only lookups by coin resolve
+	// delisted holds a perpetual fetch's delisted markets, which only lookups by coin and cancels resolve
 	delisted []pairMapping
 }
 
@@ -407,7 +407,8 @@ func (e *Exchange) cacheMarketsLocked(a asset.Item, markets *fetchedMarkets) {
 }
 
 // fetchPerpetualPairMappings maps every active perpetual market, quoted in its DEX's collateral token, and returns the
-// delisted markets apart, which only lookups by coin resolve, so the orders and fills of a delisted market still convert
+// delisted markets apart, which only lookups by coin and cancels resolve, so the orders and fills of a delisted market
+// still convert
 func (e *Exchange) fetchPerpetualPairMappings(ctx context.Context) (candidates, delisted []pairMapping, err error) {
 	dexes, err := e.getPerpetualDEXNames(ctx)
 	if err != nil {
@@ -1235,7 +1236,8 @@ func (e *Exchange) CancelBatchOrders(ctx context.Context, cancels []order.Cancel
 
 // CancelAllOrders cancels every open order of an asset type, optionally limited to one pair and one side; HIP-4 outcome
 // orders, which the first perpetual DEX lists beside spot and perpetual orders, are left open, as no supported asset type
-// covers them
+// covers them. It sends each DEX's cancels before it reads the next one's orders, and goes on after a read or a cancel
+// that fails
 func (e *Exchange) CancelAllOrders(ctx context.Context, cancel *order.Cancel) (order.CancelAllResponse, error) {
 	if err := cancel.Validate(cancel.NoOrderID()); err != nil {
 		return order.CancelAllResponse{}, err
@@ -1265,53 +1267,73 @@ func (e *Exchange) CancelAllOrders(ctx context.Context, cancel *order.Cancel) (o
 	if err != nil {
 		return order.CancelAllResponse{}, err
 	}
-	dexes, err := e.openOrderDEXes(ctx, cancel.AssetType)
-	if err != nil {
-		return order.CancelAllResponse{}, err
-	}
-	var openOrders []BasicOrderResponse
-	for _, dex := range dexes {
-		orders, err := e.GetOpenOrders(ctx, address, dex)
-		if err != nil {
-			return order.CancelAllResponse{}, err
-		}
-		openOrders = append(openOrders, orders...)
-	}
-	cancels := make([]order.Cancel, 0, len(openOrders))
+	// The orders of a tradable pair whose market is cached are on that market's DEX under its coin, so no other DEX is
+	// read, and no other order's market is fetched
+	requested, known := e.lookupPairMapping(cancel.Pair, cancel.AssetType)
+	dexes, canFetch := []string{requested.dex}, true
 	var errs error
-	for i := range openOrders {
-		if isOutcomeCoin(openOrders[i].Coin) {
-			continue
+	if !known {
+		if dexes, err = e.openOrderDEXes(ctx, cancel.AssetType); err != nil {
+			// The first DEX has no name, so its open orders can be read without the list, but fetching a market reads the list
+			dexes, canFetch, errs = []string{""}, false, fmt.Errorf("perpetual DEXs: %w", err)
 		}
-		mapping, a, err := e.getPairMappingByCoin(ctx, openOrders[i].Coin)
-		if err != nil {
-			errs = common.AppendError(errs, fmt.Errorf("order %d: %w", openOrders[i].OrderID, err))
-			continue
-		}
-		if a != cancel.AssetType || (!cancel.Pair.IsEmpty() && !mapping.pair.Equal(cancel.Pair)) {
-			continue
-		}
-		if oneSide {
-			side, err := parseSide(openOrders[i].Side)
-			if err != nil {
-				errs = common.AppendError(errs, fmt.Errorf("order %d: %w", openOrders[i].OrderID, err))
-				continue
-			}
-			if side.IsLong() != cancel.Side.IsLong() {
-				continue
-			}
-		}
-		cancels = append(cancels, order.Cancel{
-			OrderID:   strconv.FormatUint(openOrders[i].OrderID, 10),
-			AssetType: a,
-			Pair:      mapping.pair,
-		})
 	}
-	statuses := make(map[string]string, len(cancels))
-	for chunk := range slices.Chunk(cancels, maximumActionBatchSize) {
-		batchStatuses, err := e.cancelOrderBatch(ctx, chunk)
-		maps.Copy(statuses, batchStatuses)
-		errs = common.AppendError(errs, err)
+	statuses := make(map[string]string)
+	for _, dex := range dexes {
+		openOrders, err := e.GetOpenOrders(ctx, address, dex)
+		if err != nil {
+			errs = common.AppendError(errs, fmt.Errorf("DEX %q open orders: %w", dex, err))
+			continue
+		}
+		// Fetching a market reads every market, so the orders whose market isn't cached wait until the others are cancelled
+		for fetch := false; len(openOrders) != 0; fetch = true {
+			var uncached []BasicOrderResponse
+			cancels := make([]order.Cancel, 0, len(openOrders))
+			for i := range openOrders {
+				if isOutcomeCoin(openOrders[i].Coin) || (known && openOrders[i].Coin != requested.coin) {
+					continue
+				}
+				mapping, a, err := e.lookupPairMappingByCoin(openOrders[i].Coin)
+				if canFetch && errors.Is(err, errCoinMappingNotFound) {
+					if !fetch {
+						uncached = append(uncached, openOrders[i])
+						continue
+					}
+					mapping, a, err = e.getPairMappingByCoin(ctx, openOrders[i].Coin)
+				}
+				if err != nil {
+					errs = common.AppendError(errs, fmt.Errorf("order %d: %w", openOrders[i].OrderID, err))
+					continue
+				}
+				if a != cancel.AssetType || (!cancel.Pair.IsEmpty() && !mapping.pair.Equal(cancel.Pair)) {
+					continue
+				}
+				if oneSide {
+					side, err := parseSide(openOrders[i].Side)
+					if err != nil {
+						errs = common.AppendError(errs, fmt.Errorf("order %d: %w", openOrders[i].OrderID, err))
+						continue
+					}
+					if side.IsLong() != cancel.Side.IsLong() {
+						continue
+					}
+				}
+				cancels = append(cancels, order.Cancel{
+					OrderID:   strconv.FormatUint(openOrders[i].OrderID, 10),
+					AssetType: a,
+					Pair:      mapping.pair,
+				})
+			}
+			// The request limiter spaces the DEXs' reads out, so one DEX's cancels don't wait for the next one's read
+			for chunk := range slices.Chunk(cancels, maximumActionBatchSize) {
+				batchStatuses, err := e.cancelOrderBatch(ctx, chunk)
+				maps.Copy(statuses, batchStatuses)
+				if err != nil {
+					errs = common.AppendError(errs, fmt.Errorf("DEX %q cancels: %w", dex, err))
+				}
+			}
+			openOrders = uncached
+		}
 	}
 	return order.CancelAllResponse{Status: statuses}, errs
 }
@@ -2202,7 +2224,7 @@ func (e *Exchange) getCoin(ctx context.Context, p currency.Pair, a asset.Item) (
 }
 
 // getPairMapping returns a tradable pair's mapping, fetching the asset's markets when it is not cached; a delisted
-// market's pair is refused, so it cannot be traded or subscribed to
+// market's pair is refused, so it cannot be traded or subscribed to, but its mapping comes with the error, for cancels
 func (e *Exchange) getPairMapping(ctx context.Context, p currency.Pair, a asset.Item) (pairMapping, error) {
 	if !e.SupportsAsset(a) {
 		return pairMapping{}, fmt.Errorf("%w: %s", asset.ErrNotSupported, a)
@@ -2215,24 +2237,31 @@ func (e *Exchange) getPairMapping(ctx context.Context, p currency.Pair, a asset.
 	}
 	// A market known to be delisted is refused without refetching every market, which a later refetch for another pair
 	// or a pair update still does
-	if e.isDelistedPair(p, a) {
-		return pairMapping{}, fmt.Errorf("%w: %w: %s %s", errPairMappingNotFound, errMarketDelisted, a, p)
+	if mapping, ok := e.lookupDelistedPairMapping(p, a); ok {
+		return mapping, fmt.Errorf("%w: %w: %s %s", errPairMappingNotFound, errMarketDelisted, a, p)
 	}
 	mapping, err := e.fetchPairMapping(ctx, p, a)
-	if !errors.Is(err, errPairMappingNotFound) || !e.isDelistedPair(p, a) {
+	if !errors.Is(err, errPairMappingNotFound) {
 		return mapping, err
 	}
-	return pairMapping{}, fmt.Errorf("%w: %w: %s %s", errPairMappingNotFound, errMarketDelisted, a, p)
+	if mapping, ok := e.lookupDelistedPairMapping(p, a); ok {
+		return mapping, fmt.Errorf("%w: %w: %s %s", errPairMappingNotFound, errMarketDelisted, a, p)
+	}
+	return pairMapping{}, err
 }
 
-// isDelistedPair reports whether a pair is among the delisted perpetual markets the last fetch of every market found
-func (e *Exchange) isDelistedPair(p currency.Pair, a asset.Item) bool {
+// lookupDelistedPairMapping returns a pair's mapping among the delisted perpetual markets the last fetch of every market
+// found
+func (e *Exchange) lookupDelistedPairMapping(p currency.Pair, a asset.Item) (pairMapping, bool) {
 	if a != asset.PerpetualContract {
-		return false
+		return pairMapping{}, false
 	}
 	e.pairMappingsMu.RLock()
 	defer e.pairMappingsMu.RUnlock()
-	return slices.ContainsFunc(e.delistedPairMappings, func(m pairMapping) bool { return m.pair.Equal(p) })
+	if i := slices.IndexFunc(e.delistedPairMappings, func(m pairMapping) bool { return m.pair.Equal(p) }); i >= 0 {
+		return e.delistedPairMappings[i], true
+	}
+	return pairMapping{}, false
 }
 
 func (e *Exchange) lookupPairMapping(p currency.Pair, a asset.Item) (pairMapping, bool) {
@@ -2935,8 +2964,9 @@ func (e *Exchange) cancelOrderBatch(ctx context.Context, cancels []order.Cancel)
 	var clientOrderIDs []string
 	fastOrderIDs, fastClientOrderIDs := true, true
 	for i := range cancels {
+		// A market that was delisted when the markets were last fetched may have been listed since, with orders to cancel
 		mapping, err := e.getPairMapping(ctx, cancels[i].Pair, cancels[i].AssetType)
-		if err != nil {
+		if err != nil && !errors.Is(err, errMarketDelisted) {
 			return nil, err
 		}
 		if ids[i] != 0 {

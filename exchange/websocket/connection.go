@@ -77,7 +77,8 @@ type ConnectionSetup struct {
 	Authenticated         bool // unused for multi-connection websocket
 	// SubscriptionsNotRequired makes subscriptions optional: a connection is dialled even when there are none, and one is
 	// kept when they are all removed, so requests can always be sent on it. GenerateSubscriptions may then be left unset
-	// for a connection that only carries requests; when set, its subscriptions are generated and refreshed as usual
+	// for a connection that only carries requests; when set, its subscriptions are generated and refreshed as usual, but
+	// Connect subscribes them once every other setup has had its turn to connect, unless the setup is Optional
 	SubscriptionsNotRequired bool
 	// Optional marks a setup the other connections do not depend on: a failure to connect it, or the loss of one of its
 	// connections, leaves them up, and the connection monitor retries it after the monitor delay, doubling the delay

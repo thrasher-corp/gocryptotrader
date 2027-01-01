@@ -36,7 +36,7 @@ type Exchange struct {
 	pairMappingsFetchMu sync.Mutex
 	pairMappings        map[asset.Item][]pairMapping
 	pairMappingMisses   map[string]time.Time
-	// delistedPairMappings holds delisted perpetual markets, resolved only by coin; pairMappingsMu guards it
+	// delistedPairMappings holds delisted perpetual markets, resolved only by coin and for cancels; pairMappingsMu guards it
 	delistedPairMappings []pairMapping
 	// pairMappingCaches counts the times each asset's markets were cached, so the account connection's load can tell
 	// whether another fetch cached an asset's markets while it fetched them; pairMappingsMu guards it

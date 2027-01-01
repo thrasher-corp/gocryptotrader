@@ -487,7 +487,7 @@ func (m *Manager) SubscribeToSetup(ctx context.Context, messageFilter any, subs 
 		// A failed setup is reconnected with its generated subscriptions, as the connection monitor's retry would; the
 		// monitor retries only a setup without connections, so it would not add them once a connection is dialled here
 		var fatalErr error
-		if recoveryErr, fatalErr = m.connectSetup(ctx, i, ws); fatalErr != nil {
+		if _, recoveryErr, fatalErr = m.connectSetup(ctx, i, ws); fatalErr != nil {
 			return common.AppendError(recoveryErr, m.optionalSetupFailed(i, ws, fatalErr))
 		}
 		if len(m.snapshotManagedConnections(ws)) != 0 {

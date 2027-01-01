@@ -596,8 +596,10 @@ func TestFetchTradablePairs(t *testing.T) {
 	_, a, err := relisted.lookupPairMappingByCoin("MATIC")
 	require.NoError(t, err, "lookupPairMappingByCoin must find a relisted perpetual market")
 	assert.Equal(t, asset.PerpetualContract, a, "FetchTradablePairs should map a relisted perpetual market")
-	assert.False(t, relisted.isDelistedPair(testDelistedMapping.pair, asset.PerpetualContract), "FetchTradablePairs should drop the delisting a relisted market replaces")
-	assert.True(t, relisted.isDelistedPair(currency.NewPair(currency.NewCode("FTM"), currency.USDC), asset.PerpetualContract), "FetchTradablePairs should cache the delisted perpetual markets it fetched")
+	_, ok = relisted.lookupDelistedPairMapping(testDelistedMapping.pair, asset.PerpetualContract)
+	assert.False(t, ok, "FetchTradablePairs should drop the delisting a relisted market replaces")
+	_, ok = relisted.lookupDelistedPairMapping(currency.NewPair(currency.NewCode("FTM"), currency.USDC), asset.PerpetualContract)
+	assert.True(t, ok, "FetchTradablePairs should cache the delisted perpetual markets it fetched")
 
 	t.Run("spot market listed since the markets were cached", func(t *testing.T) {
 		t.Parallel()
@@ -621,7 +623,8 @@ func TestFetchTradablePairs(t *testing.T) {
 		assert.Empty(t, pairs, "FetchTradablePairs should list no perpetual market when every one is delisted")
 		_, active := delisted.lookupPairMapping(testDelistedMapping.pair, asset.PerpetualContract)
 		assert.False(t, active, "FetchTradablePairs should replace the cached markets with a fetch that finds none active")
-		assert.True(t, delisted.isDelistedPair(testDelistedMapping.pair, asset.PerpetualContract), "FetchTradablePairs should cache the delistings of a fetch that finds no market active")
+		_, cached := delisted.lookupDelistedPairMapping(testDelistedMapping.pair, asset.PerpetualContract)
+		assert.True(t, cached, "FetchTradablePairs should cache the delistings of a fetch that finds no market active")
 	})
 
 	failed := newUnavailableServerExchange(t)
@@ -717,13 +720,16 @@ func TestCacheMarketsLocked(t *testing.T) {
 	ex.cacheMarketsLocked(asset.PerpetualContract, &fetchedMarkets{mappings: []pairMapping{testPerpetualMapping}, delisted: []pairMapping{testDelistedMapping}})
 	_, ok := ex.lookupPairMapping(perpetualPair, asset.PerpetualContract)
 	assert.True(t, ok, "cacheMarketsLocked should cache the active perpetual markets on an exchange without a cache")
-	assert.True(t, ex.isDelistedPair(testDelistedMapping.pair, asset.PerpetualContract), "cacheMarketsLocked should cache the delisted perpetual markets")
+	_, ok = ex.lookupDelistedPairMapping(testDelistedMapping.pair, asset.PerpetualContract)
+	assert.True(t, ok, "cacheMarketsLocked should cache the delisted perpetual markets")
 	ex.cacheMarketsLocked(asset.Spot, &fetchedMarkets{mappings: []pairMapping{testSpotMapping}})
 	_, ok = ex.lookupPairMapping(spotPair, asset.Spot)
 	assert.True(t, ok, "cacheMarketsLocked should cache the spot markets")
-	assert.True(t, ex.isDelistedPair(testDelistedMapping.pair, asset.PerpetualContract), "cacheMarketsLocked should keep the delisted perpetual markets when it caches spot")
+	_, ok = ex.lookupDelistedPairMapping(testDelistedMapping.pair, asset.PerpetualContract)
+	assert.True(t, ok, "cacheMarketsLocked should keep the delisted perpetual markets when it caches spot")
 	ex.cacheMarketsLocked(asset.PerpetualContract, &fetchedMarkets{mappings: []pairMapping{testPerpetualMapping}})
-	assert.False(t, ex.isDelistedPair(testDelistedMapping.pair, asset.PerpetualContract), "cacheMarketsLocked should replace the delisted perpetual markets with the fetch's")
+	_, ok = ex.lookupDelistedPairMapping(testDelistedMapping.pair, asset.PerpetualContract)
+	assert.False(t, ok, "cacheMarketsLocked should replace the delisted perpetual markets with the fetch's")
 	_, ok = ex.lookupPairMapping(spotPair, asset.Spot)
 	assert.True(t, ok, "cacheMarketsLocked should keep the spot markets when it caches perpetual contracts")
 	ex.cacheMarketsLocked(asset.PerpetualContract, &fetchedMarkets{})
@@ -1088,34 +1094,38 @@ func TestGetPairMapping(t *testing.T) {
 	// Each refetch maps every DEX's markets, so a pair known to be delisted is refused without one, even once its miss
 	// expires
 	counted, requests := newCountingServerExchange(t, map[string]string{"meta:": `{"universe":[{"name":"BTC","szDecimals":5},{"name":"MATIC","szDecimals":1,"isDelisted":true}]}`})
-	_, err = counted.getPairMapping(t.Context(), testDelistedMapping.pair, asset.PerpetualContract)
+	expDelisted := pairMapping{pair: testDelistedMapping.pair, coin: "MATIC", assetID: 1, sizeDecimals: 1}
+	refused, err := counted.getPairMapping(t.Context(), testDelistedMapping.pair, asset.PerpetualContract)
 	require.ErrorIs(t, err, errMarketDelisted, "getPairMapping must refuse a delisted market's pair")
+	assert.Equal(t, expDelisted, refused, "getPairMapping should return the mapping of a market it finds delisted with its refusal")
 	fetched := requests()
 	clear(counted.pairMappingMisses)
-	_, err = counted.getPairMapping(t.Context(), testDelistedMapping.pair, asset.PerpetualContract)
+	refused, err = counted.getPairMapping(t.Context(), testDelistedMapping.pair, asset.PerpetualContract)
 	assert.ErrorIs(t, err, errMarketDelisted, "getPairMapping should refuse a delisted market's pair again")
+	assert.Equal(t, expDelisted, refused, "getPairMapping should return the mapping of a market known to be delisted with its refusal")
 	assert.ErrorIs(t, err, errPairMappingNotFound, "getPairMapping should report a pair known to be delisted as unmapped")
 	_, err = counted.getPairMapping(t.Context(), currency.NewPair(currency.MATIC, currency.USDC), asset.PerpetualContract)
 	assert.ErrorIs(t, err, errMarketDelisted, "getPairMapping should refuse a delisted market's pair written without a delimiter")
 	assert.Equal(t, fetched, requests(), "getPairMapping should refuse a pair known to be delisted without refetching every market")
 }
 
-func TestIsDelistedPair(t *testing.T) {
+func TestLookupDelistedPairMapping(t *testing.T) {
 	t.Parallel()
 	ex := new(Exchange)
-	assert.False(t, ex.isDelistedPair(testDelistedMapping.pair, asset.PerpetualContract), "isDelistedPair should report no pair before a fetch finds delisted markets")
+	_, ok := ex.lookupDelistedPairMapping(testDelistedMapping.pair, asset.PerpetualContract)
+	assert.False(t, ok, "lookupDelistedPairMapping should find no pair before a fetch finds delisted markets")
 	ex.delistedPairMappings = []pairMapping{testDelistedMapping, testLowerCaseMapping}
 	for _, tc := range []struct {
 		name  string
 		pair  currency.Pair
 		asset asset.Item
-		exp   bool
+		exp   pairMapping
 	}{
-		{name: "delisted market", pair: testDelistedMapping.pair, asset: asset.PerpetualContract, exp: true},
-		{name: "delisted market in lower case with a delimiter", pair: testDelistedMapping.pair.Format(typedFormat), asset: asset.PerpetualContract, exp: true},
-		{name: "delisted market without a delimiter", pair: currency.NewPair(currency.MATIC, currency.USDC), asset: asset.PerpetualContract, exp: true},
-		{name: "delisted market in lower case without a delimiter", pair: testDelistedMapping.pair.Format(currency.EMPTYFORMAT), asset: asset.PerpetualContract, exp: true},
-		{name: "delisted market with a lower-case name in upper case", pair: testLowerCaseMapping.pair.Upper(), asset: asset.PerpetualContract, exp: true},
+		{name: "delisted market", pair: testDelistedMapping.pair, asset: asset.PerpetualContract, exp: testDelistedMapping},
+		{name: "delisted market in lower case with a delimiter", pair: testDelistedMapping.pair.Format(typedFormat), asset: asset.PerpetualContract, exp: testDelistedMapping},
+		{name: "delisted market without a delimiter", pair: currency.NewPair(currency.MATIC, currency.USDC), asset: asset.PerpetualContract, exp: testDelistedMapping},
+		{name: "delisted market in lower case without a delimiter", pair: testDelistedMapping.pair.Format(currency.EMPTYFORMAT), asset: asset.PerpetualContract, exp: testDelistedMapping},
+		{name: "delisted market with a lower-case name in upper case", pair: testLowerCaseMapping.pair.Upper(), asset: asset.PerpetualContract, exp: testLowerCaseMapping},
 		{name: "listed market", pair: perpetualPair, asset: asset.PerpetualContract},
 		{name: "delisted market's reversed pair", pair: testDelistedMapping.pair.Swap(), asset: asset.PerpetualContract},
 		{name: "market of a delisted market's base in another quote", pair: currency.NewPair(testDelistedMapping.pair.Base, currency.USDT), asset: asset.PerpetualContract},
@@ -1124,7 +1134,9 @@ func TestIsDelistedPair(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			assert.Equalf(t, tc.exp, ex.isDelistedPair(tc.pair, tc.asset), "isDelistedPair should report whether %s %s is delisted", tc.asset, tc.pair)
+			mapping, ok := ex.lookupDelistedPairMapping(tc.pair, tc.asset)
+			assert.Equalf(t, tc.exp != pairMapping{}, ok, "lookupDelistedPairMapping should report whether %s %s is delisted", tc.asset, tc.pair)
+			assert.Equalf(t, tc.exp, mapping, "lookupDelistedPairMapping should return the mapping of %s %s only when it is delisted", tc.asset, tc.pair)
 		})
 	}
 }
@@ -1289,7 +1301,8 @@ func TestLoadPairMappings(t *testing.T) {
 			"spotMeta": markets["spotMeta"],
 		})
 		require.NoError(t, ex.loadPairMappings(t.Context()), "loadPairMappings must not error")
-		assert.True(t, ex.isDelistedPair(testDelistedMapping.pair, asset.PerpetualContract), "loadPairMappings should cache the delisted perpetual markets with the active ones")
+		_, cached := ex.lookupDelistedPairMapping(testDelistedMapping.pair, asset.PerpetualContract)
+		assert.True(t, cached, "loadPairMappings should cache the delisted perpetual markets with the active ones")
 	})
 	// loadWhileFetching fetches a's pairs while loadPairMappings waits for its held reply, and returns the load's error
 	loadWhileFetching := func(t *testing.T, ex *Exchange, a asset.Item, held, release chan struct{}) error {
@@ -1327,7 +1340,8 @@ func TestLoadPairMappings(t *testing.T) {
 		require.NoError(t, loadWhileFetching(t, ex, asset.PerpetualContract, held, release), "loadPairMappings must not error")
 		_, active := ex.lookupPairMapping(testDelistedMapping.pair, asset.PerpetualContract)
 		assert.False(t, active, "loadPairMappings should not restore a market a later reply found delisted")
-		assert.True(t, ex.isDelistedPair(testDelistedMapping.pair, asset.PerpetualContract), "loadPairMappings should keep the delisting a later reply cached while its own was held")
+		_, cached := ex.lookupDelistedPairMapping(testDelistedMapping.pair, asset.PerpetualContract)
+		assert.True(t, cached, "loadPairMappings should keep the delisting a later reply cached while its own was held")
 	})
 	t.Run("perpetual markets a pair update delists entirely while they load", func(t *testing.T) {
 		t.Parallel()
@@ -1339,7 +1353,8 @@ func TestLoadPairMappings(t *testing.T) {
 		require.NoError(t, loadWhileFetching(t, ex, asset.PerpetualContract, held, release), "loadPairMappings must not error")
 		_, active := ex.lookupPairMapping(testDelistedMapping.pair, asset.PerpetualContract)
 		assert.False(t, active, "loadPairMappings should not restore a market a later reply left with no active market found delisted")
-		assert.True(t, ex.isDelistedPair(testDelistedMapping.pair, asset.PerpetualContract), "loadPairMappings should keep every delisting a later reply cached while its own was held")
+		_, cached := ex.lookupDelistedPairMapping(testDelistedMapping.pair, asset.PerpetualContract)
+		assert.True(t, cached, "loadPairMappings should keep every delisting a later reply cached while its own was held")
 	})
 	t.Run("spot markets a pair update caches while their load fails", func(t *testing.T) {
 		t.Parallel()
@@ -1381,7 +1396,8 @@ func TestLoadPairMappings(t *testing.T) {
 			`{"universe":[{"name":"BTC","szDecimals":5,"isDelisted":true},{"name":"MATIC","szDecimals":1,"maxLeverage":20,"isDelisted":true}]}`,
 			map[string]string{"spotMeta": markets["spotMeta"]})
 		assert.NoError(t, loadWhileFetching(t, ex, asset.PerpetualContract, held, release), "loadPairMappings should not fail for perpetual markets a pair update cached while its own fetch failed, none of them active")
-		assert.True(t, ex.isDelistedPair(testDelistedMapping.pair, asset.PerpetualContract), "loadPairMappings should keep the delistings the pair update cached")
+		_, cached := ex.lookupDelistedPairMapping(testDelistedMapping.pair, asset.PerpetualContract)
+		assert.True(t, cached, "loadPairMappings should keep the delistings the pair update cached")
 	})
 }
 
@@ -4940,14 +4956,17 @@ func TestCancelBatchOrders(t *testing.T) {
 
 func TestCancelOrderBatch(t *testing.T) {
 	t.Parallel()
+	record := func(actions *[]string) func(action map[string]any) string {
+		return func(action map[string]any) string {
+			encoded, err := json.Marshal(action)
+			assert.NoError(t, err, "Encoding the action should not error")
+			*actions = append(*actions, string(encoded))
+			cancels, _ := action["cancels"].([]any)
+			return statusesResponse("cancel", slices.Repeat([]string{`"success"`}, len(cancels))...)
+		}
+	}
 	var actions []string
-	ex := newTradingServerExchange(t, nil, func(action map[string]any) string {
-		encoded, err := json.Marshal(action)
-		assert.NoError(t, err, "Encoding the action should not error")
-		actions = append(actions, string(encoded))
-		cancels, _ := action["cancels"].([]any)
-		return statusesResponse("cancel", slices.Repeat([]string{`"success"`}, len(cancels))...)
-	})
+	ex := newTradingServerExchange(t, nil, record(&actions))
 	statuses, err := ex.cancelOrderBatch(t.Context(), nil)
 	require.NoError(t, err, "cancelOrderBatch must not error for no cancels")
 	assert.Empty(t, statuses, "cancelOrderBatch should return no statuses for no cancels")
@@ -4998,6 +5017,25 @@ func TestCancelOrderBatch(t *testing.T) {
 		`{"cancels":[{"asset":10107,"cloid":"` + testClientOrderID + `"}],"type":"cancelByCloid"}`,
 	}, actions, "cancelOrderBatch should cancel order IDs and client order IDs in one action each")
 
+	for name, cached := range map[string][]pairMapping{"cached as delisted": {testDelistedMapping}, "its look-up finds delisted": nil} {
+		t.Run("orders in a market "+name, func(t *testing.T) {
+			t.Parallel()
+			var sent []string
+			ex := newTradingServerExchange(t, map[string]string{"meta:": `{"universe":[{"name":"BTC"},{"name":"ETH"},{"name":"MATIC","isDelisted":true}]}`}, record(&sent))
+			ex.delistedPairMappings = cached
+			result, err := ex.cancelOrderBatch(t.Context(), []order.Cancel{
+				{OrderID: "7", Pair: perpetualPair, AssetType: asset.PerpetualContract},
+				{OrderID: "9", Pair: testDelistedMapping.pair, AssetType: asset.PerpetualContract},
+				{ClientOrderID: testClientOrderID, Pair: testDelistedMapping.pair, AssetType: asset.PerpetualContract},
+			})
+			require.NoError(t, err, "cancelOrderBatch must not refuse an order in a delisted market, or the others with it")
+			assert.Equal(t, map[string]string{"7": "success", "9": "success", testClientOrderID: "success"}, result, "cancelOrderBatch should return the status of every cancel")
+			assert.Equal(t, []string{
+				`{"cancels":[{"a":0,"o":7},{"a":2,"o":9}],"type":"cancel"}`,
+				`{"cancels":[{"asset":2,"cloid":"` + testClientOrderID + `"}],"type":"cancelByCloid"}`,
+			}, sent, "cancelOrderBatch should cancel orders in a delisted market by its asset ID")
+		})
+	}
 	statuses, err = newTradingServerExchange(t, nil, respondWith(`{"status":"err","response":"cancel failed"}`)).cancelOrderBatch(t.Context(), []order.Cancel{
 		{OrderID: "7", Pair: perpetualPair, AssetType: asset.PerpetualContract},
 		{ClientOrderID: testClientOrderID, Pair: perpetualPair, AssetType: asset.PerpetualContract},
@@ -5191,6 +5229,7 @@ func TestCancelAllOrders(t *testing.T) {
 	result, err = ex.CancelAllOrders(t.Context(), &order.Cancel{AssetType: asset.PerpetualContract, Pair: currency.NewPair(currency.ETH, currency.USDC)})
 	assert.ErrorIs(t, err, errCoinMappingNotFound, "CancelAllOrders should report an order without a market")
 	assert.Empty(t, result.Status, "CancelAllOrders should cancel only the requested pair's orders")
+	upperCaseDEX := pairMapping{pair: currency.NewPairWithDelimiter("XYZ:HIGH", "USDC", "-"), coin: "XYZ:HIGH", dex: "XYZ", assetID: 130000}
 	for _, tc := range []struct {
 		name string
 		pair currency.Pair
@@ -5200,25 +5239,191 @@ func TestCancelAllOrders(t *testing.T) {
 		{name: "the pair without a delimiter", pair: currency.NewBTCUSDC(), exp: map[string]string{"7": "success"}},
 		{name: "the pair in lower case without a delimiter", pair: perpetualPair.Format(currency.EMPTYFORMAT), exp: map[string]string{"7": "success"}},
 		{name: "the pair of a market with a lower-case name in upper case", pair: testLowerCaseMapping.pair.Upper(), exp: map[string]string{"8": "success"}},
+		{name: "a builder DEX pair in another quote without a delimiter", pair: currency.NewPair(currency.NewCode("flx:TSLA"), currency.NewCode("USDH")), exp: map[string]string{"9": "success"}},
+		{name: "a pair of a DEX with its name in upper case", pair: upperCaseDEX.pair, exp: map[string]string{"10": "success"}},
 		{name: "the reversed pair", pair: perpetualPair.Swap(), exp: map[string]string{}},
 		{name: "the base in another quote", pair: currency.NewBTCUSD(), exp: map[string]string{}},
+		{name: "a pair of spot alone", pair: spotPair, exp: map[string]string{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			ex := newTradingServerExchange(t, map[string]string{"openOrders": `[{"coin":"BTC","oid":7},{"coin":"abc","oid":8}]`}, successes)
-			ex.setPairMappings(asset.PerpetualContract, []pairMapping{testPerpetualMapping, testLowerCaseMapping})
+			responses := map[string]string{"openOrders": `[{"coin":"BTC","oid":7},{"coin":"abc","oid":8},{"coin":"@107","oid":11}]`, "openOrders:flx": `[{"coin":"flx:TSLA","oid":9}]`, "openOrders:XYZ": `[{"coin":"XYZ:HIGH","oid":10}]`}
+			if len(tc.exp) != 0 {
+				// A listed pair's DEX and coin are known however the pair is written, so no other order's market is looked up
+				responses["perpDexs"], responses["openOrders"] = `{`, `[{"coin":"btc","oid":5},{"coin":"BTCDOM","oid":6},{"coin":"BTC","oid":7},{"coin":"abc","oid":8}]`
+			}
+			ex := newTradingServerExchange(t, responses, successes)
+			ex.setPairMappings(asset.PerpetualContract, append([]pairMapping{testLowerCaseMapping, upperCaseDEX}, testPerpetualMappings...))
 			cancelled, err := ex.CancelAllOrders(t.Context(), &order.Cancel{AssetType: asset.PerpetualContract, Pair: tc.pair})
 			require.NoError(t, err, "CancelAllOrders must not error")
 			assert.Equalf(t, tc.exp, cancelled.Status, "CancelAllOrders should cancel only the orders of %s", tc.pair)
 		})
 	}
-	t.Run("an order on each DEX", func(t *testing.T) {
+	for a, orderID := range map[asset.Item]string{asset.Spot: "8", asset.PerpetualContract: "7"} {
+		t.Run("a pair of both assets for "+a.String(), func(t *testing.T) {
+			t.Parallel()
+			ex := newTradingServerExchange(t, map[string]string{"openOrders": `[{"coin":"MISSING","oid":6},{"coin":"HYPE","oid":7},{"coin":"@107","oid":8}]`}, successes)
+			ex.setPairMappings(asset.PerpetualContract, []pairMapping{{pair: spotPair, coin: "HYPE", assetID: 159}})
+			cancelled, err := ex.CancelAllOrders(t.Context(), &order.Cancel{AssetType: a, Pair: spotPair})
+			require.NoError(t, err, "CancelAllOrders must not error")
+			assert.Equal(t, map[string]string{orderID: "success"}, cancelled.Status, "CancelAllOrders should leave the other asset's orders for the same pair")
+		})
+	}
+	t.Run("an order on each DEX, one with the largest order ID", func(t *testing.T) {
 		t.Parallel()
-		each := newTradingServerExchange(t, map[string]string{"openOrders": `[{"coin":"BTC","side":"B","oid":7}]`, "openOrders:xyz": `[{"coin":"xyz:XYZ100","side":"A","oid":10}]`}, successes)
+		each := newTradingServerExchange(t, map[string]string{"openOrders": `[{"coin":"BTC","side":"B","oid":7}]`, "openOrders:xyz": `[{"coin":"xyz:XYZ100","side":"A","oid":18446744073709551615}]`}, successes)
 		cancelled, err := each.CancelAllOrders(t.Context(), &order.Cancel{AssetType: asset.PerpetualContract})
 		require.NoError(t, err, "CancelAllOrders must not error")
-		assert.Equal(t, order.CancelAllResponse{Status: map[string]string{"7": "success", "10": "success"}}, cancelled, "CancelAllOrders should cancel the orders of every DEX")
+		assert.Equal(t, order.CancelAllResponse{Status: map[string]string{"7": "success", "18446744073709551615": "success"}}, cancelled, "CancelAllOrders should cancel the orders of every DEX")
 	})
+	for _, tc := range []struct {
+		name      string
+		side      order.Side
+		responses map[string]string
+		unread    string // the info request that fails until an order is cancelled
+		reply     string
+		exp       map[string]string
+		sent      []any
+	}{
+		{
+			name:      "each DEX's orders before the next DEX is read",
+			responses: map[string]string{"perpDexs": `[null,{"name":"xyz"}]`, "openOrders:": `[{"coin":"BTC","side":"B","oid":7}]`},
+			unread:    "openOrders:xyz", reply: `[{"coin":"xyz:XYZ100","side":"A","oid":10}]`,
+			exp:  map[string]string{"7": "success", "10": "success"},
+			sent: []any{[]any{map[string]any{"a": 0., "o": 7.}}, []any{map[string]any{"a": 110000., "o": 10.}}},
+		},
+		{
+			name:      "orders with a cached market before the others' markets are fetched",
+			responses: map[string]string{"openOrders": `[{"coin":"ETH","oid":5},{"coin":"BTC","oid":7},{"coin":"ETH","oid":8},{"coin":"BTC","oid":9}]`, "spotMeta": `{"universe":[],"tokens":[]}`},
+			unread:    "meta", reply: `{"universe":[{"name":"BTC"},{"name":"ETH"}]}`,
+			exp:  map[string]string{"5": "success", "7": "success", "8": "success", "9": "success"},
+			sent: []any{[]any{map[string]any{"a": 0., "o": 7.}, map[string]any{"a": 0., "o": 9.}}, []any{map[string]any{"a": 1., "o": 5.}, map[string]any{"a": 1., "o": 8.}}},
+		},
+		{
+			name:      "one side's orders, one of them on a later DEX whose market must be fetched",
+			side:      order.Buy,
+			responses: map[string]string{"perpDexs": `[null,{"name":"xyz"}]`, "openOrders:": `[{"coin":"BTC","side":"B","oid":7}]`, "openOrders:xyz": `[{"coin":"xyz:TSLA","side":"A","oid":9},{"coin":"xyz:TSLA","side":"B","oid":10}]`, "meta:": `{"universe":[{"name":"BTC"}]}`, "spotMeta": `{"universe":[],"tokens":[]}`},
+			unread:    "meta:xyz", reply: `{"universe":[{"name":"xyz:XYZ100"},{"name":"xyz:TSLA"}]}`,
+			exp:  map[string]string{"7": "success", "10": "success"},
+			sent: []any{[]any{map[string]any{"a": 0., "o": 7.}}, []any{map[string]any{"a": 110001., "o": 10.}}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var sent []any
+			ex := newInfoServerExchange(t, tc.responses, func(action map[string]any) string {
+				tc.responses[tc.unread] = tc.reply
+				sent = append(sent, action["cancels"])
+				return successes(action)
+			})
+			ex.setPairMappings(asset.PerpetualContract, []pairMapping{testPerpetualMapping, testBuilderMapping})
+			cancelled, err := ex.CancelAllOrders(t.Context(), &order.Cancel{AssetType: asset.PerpetualContract, Side: tc.side})
+			require.NoErrorf(t, err, "CancelAllOrders must cancel an order before it sends the %s request", tc.unread)
+			assert.Equal(t, order.CancelAllResponse{Status: tc.exp}, cancelled, "CancelAllOrders should cancel every order")
+			assert.Equal(t, tc.sent, sent, "CancelAllOrders should cancel each order once")
+		})
+	}
+	for _, tc := range []struct {
+		name    string
+		pair    currency.Pair
+		builder string // the builder DEX's orders, when they aren't only its usual one
+		unread  []string
+		refused map[any]string // by order ID, the replies to cancels that fail
+		exp     map[string]string
+		errs    []string
+		causes  []error
+	}{
+		{name: "a first DEX pair while no other DEX can be read", pair: perpetualPair, unread: []string{"perpDexs", "openOrders:xyz"}, exp: map[string]string{"7": "success"}},
+		{name: "a builder DEX pair while no other DEX can be read", pair: testBuilderPair, unread: []string{"perpDexs", "openOrders"}, exp: map[string]string{"10": "success"}},
+		{name: "a pair whose DEX cannot be read", pair: perpetualPair, unread: []string{"openOrders"}, exp: map[string]string{}, errs: []string{`DEX "" open orders`}},
+		{name: "every pair while the list of DEXs cannot be read", unread: []string{"perpDexs"}, exp: map[string]string{"7": "success"}, errs: []string{"perpetual DEXs: "}, causes: []error{errUnexpectedResponseLength}},
+		{name: "every pair while the list of DEXs cannot be read and the first DEX's cancels are refused", unread: []string{"perpDexs"}, refused: map[any]string{7.: rejectedActionResponse}, exp: map[string]string{}, errs: []string{"perpetual DEXs: ", `DEX "" cancels`}, causes: []error{errUnexpectedResponseLength, errActionResponse}},
+		{name: "every pair while the first DEX cannot be read", unread: []string{"openOrders"}, exp: map[string]string{"10": "success"}, errs: []string{`DEX "" open orders`}},
+		{name: "every pair while a builder DEX cannot be read", unread: []string{"openOrders:xyz"}, exp: map[string]string{"7": "success"}, errs: []string{`DEX "xyz" open orders`}},
+		{name: "every pair while neither DEX can be read", unread: []string{"openOrders", "openOrders:xyz"}, exp: map[string]string{}, errs: []string{`DEX "" open orders`, `DEX "xyz" open orders`}},
+		{name: "every pair while the first DEX's cancels are refused", refused: map[any]string{7.: rejectedActionResponse}, exp: map[string]string{"10": "success"}, errs: []string{`DEX "" cancels`}},
+		{name: "every pair while both DEXs' cancels fail", refused: map[any]string{7.: rejectedActionResponse, 10.: statusesResponse("cancel", `{"error":"refused"}`)}, exp: map[string]string{"10": "refused"}, errs: []string{`DEX "" cancels`, `DEX "xyz" cancels`}},
+		{name: "every pair while the first DEX's cancels are refused and another's order has no market", builder: `[{"coin":"xyz:MISSING","oid":11},{"coin":"xyz:XYZ100","side":"A","oid":10}]`, refused: map[any]string{7.: rejectedActionResponse}, exp: map[string]string{"10": "success"}, errs: []string{`DEX "" cancels`, "order 11: "}, causes: []error{errActionResponse, errCoinMappingNotFound}},
+		{name: "every pair while the first DEX cannot be read, another's order has no market and its cancels fail", builder: `[{"coin":"xyz:MISSING","oid":11},{"coin":"xyz:XYZ100","side":"A","oid":10}]`, unread: []string{"openOrders"}, refused: map[any]string{10.: statusesResponse("cancel", `{"error":"refused"}`)}, exp: map[string]string{"10": "refused"}, errs: []string{`DEX "" open orders`, "order 11: ", `DEX "xyz" cancels: 10: `}, causes: []error{errCoinMappingNotFound, errActionResponse}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			responses := map[string]string{"openOrders": `[{"coin":"BTC","side":"B","oid":7}]`, "openOrders:xyz": cmp.Or(tc.builder, `[{"coin":"xyz:XYZ100","side":"A","oid":10}]`)}
+			for _, reply := range tc.unread {
+				responses[reply] = `[{"coin":"BTC","side":"B","oid":9},{"oid":"x"}]` // Its first order decodes
+			}
+			cancelled, err := newTradingServerExchange(t, responses, func(action map[string]any) string {
+				cancels, _ := action["cancels"].([]any)
+				first, _ := cancels[0].(map[string]any)
+				return cmp.Or(tc.refused[first["o"]], successes(action))
+			}).CancelAllOrders(t.Context(), &order.Cancel{AssetType: asset.PerpetualContract, Pair: tc.pair})
+			if len(tc.errs) == 0 {
+				require.NoError(t, err, "CancelAllOrders must read only the DEX of the requested pair")
+			}
+			for _, expected := range tc.errs {
+				assert.ErrorContains(t, err, expected, "CancelAllOrders should name each DEX it cannot read or whose cancels fail, and each order without a market")
+			}
+			for _, cause := range tc.causes {
+				assert.ErrorIs(t, err, cause, "CancelAllOrders should keep the cause of each failure")
+			}
+			assert.Equal(t, tc.exp, cancelled.Status, "CancelAllOrders should cancel the orders it can read")
+		})
+	}
+	for _, tc := range []struct {
+		name string
+		pair currency.Pair
+		exp  []any
+	}{
+		{name: "every pair", exp: []any{map[string]any{"a": 0., "o": 7.}, map[string]any{"a": 2., "o": 8.}}},
+		{name: "one pair", pair: testDelistedMapping.pair, exp: []any{map[string]any{"a": 2., "o": 8.}}},
+	} {
+		t.Run(tc.name+" with an order in a market cached as delisted", func(t *testing.T) {
+			t.Parallel()
+			var sent []any
+			ex := newTradingServerExchange(t, map[string]string{"openOrders": `[{"coin":"BTC","oid":7},{"coin":"MATIC","oid":8}]`}, func(action map[string]any) string {
+				sent = append(sent, action["cancels"])
+				return successes(action)
+			})
+			ex.delistedPairMappings = []pairMapping{testDelistedMapping}
+			cancelled, err := ex.CancelAllOrders(t.Context(), &order.Cancel{AssetType: asset.PerpetualContract, Pair: tc.pair})
+			require.NoError(t, err, "CancelAllOrders must not error")
+			assert.Equal(t, []any{tc.exp}, sent, "CancelAllOrders should cancel the order by its market's asset ID, and the others with it")
+			assert.Len(t, cancelled.Status, len(tc.exp), "CancelAllOrders should return the status of each cancel")
+		})
+	}
+	t.Run("one side of every pair while the list of DEXs cannot be read", func(t *testing.T) {
+		t.Parallel()
+		ex := newTradingServerExchange(t, map[string]string{"perpDexs": `[]`, "openOrders": `[{"coin":"ETH","side":"B","oid":5},{"coin":"BTC","side":"X","oid":6},{"coin":"BTC","side":"B","oid":7}]`}, successes)
+		cancelled, err := ex.CancelAllOrders(t.Context(), &order.Cancel{AssetType: asset.PerpetualContract, Side: order.Buy})
+		for failure, cause := range map[string]error{"perpetual DEXs: ": errUnexpectedResponseLength, "order 5: " + errCoinMappingNotFound.Error(): errCoinMappingNotFound, "order 6: ": order.ErrSideIsInvalid} {
+			require.ErrorIs(t, err, cause, "CancelAllOrders must keep the cause of each failure")
+			assert.ErrorContains(t, err, failure, "CancelAllOrders should name each failure, and not fetch a market without the list")
+		}
+		assert.Equal(t, map[string]string{"7": "success"}, cancelled.Status, "CancelAllOrders should cancel the order with a cached market")
+	})
+	t.Run("every pair while the first DEX's cancels and another's read are refused", func(t *testing.T) {
+		t.Parallel()
+		ex := newInfoServerExchange(t, map[string]string{"perpDexs": `[null,{"name":"xyz"}]`, "openOrders:": `[{"coin":"BTC","side":"B","oid":7}]`}, respondWith(rejectedActionResponse))
+		ex.setPairMappings(asset.PerpetualContract, []pairMapping{testPerpetualMapping})
+		cancelled, err := ex.CancelAllOrders(t.Context(), &order.Cancel{AssetType: asset.PerpetualContract})
+		for dex, cause := range map[string]error{`DEX "" cancels`: errActionResponse, `DEX "xyz" open orders`: request.ErrBadStatus} {
+			require.ErrorIs(t, err, cause, "CancelAllOrders must keep the cause of each failure")
+			assert.ErrorContains(t, err, dex, "CancelAllOrders should name each DEX it cannot read or whose cancels fail")
+		}
+		assert.Empty(t, cancelled.Status, "CancelAllOrders should return no status for an order it did not cancel")
+	})
+	for name, pair := range map[string]currency.Pair{"every pair": currency.EMPTYPAIR, "one pair": perpetualPair} {
+		t.Run(name+" with its context cancelled", func(t *testing.T) {
+			t.Parallel()
+			ex, requests := newCountingServerExchange(t, nil)
+			ex.setPairMappings(asset.PerpetualContract, []pairMapping{testPerpetualMapping})
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			_, err := ex.CancelAllOrders(ctx, &order.Cancel{AssetType: asset.PerpetualContract, Pair: pair})
+			require.ErrorIs(t, err, context.Canceled, "CancelAllOrders must return why it stopped")
+			assert.Empty(t, requests(), "CancelAllOrders should send nothing once its context is cancelled")
+		})
+	}
 	t.Run("spot orders while the list of DEXs cannot be read", func(t *testing.T) {
 		t.Parallel()
 		spot := newTradingServerExchange(t, map[string]string{"openOrders": `[{"coin":"@107","side":"B","oid":8}]`, "perpDexs": `{`}, successes)
@@ -5369,9 +5574,10 @@ func TestCancelAllOrders(t *testing.T) {
 	t.Run("an order listed after ones it leaves", func(t *testing.T) {
 		t.Parallel()
 		var action string
-		listed := `[{"coin":"#90700","oid":1},{"coin":"MISSING","oid":2},{"coin":"@107","oid":3},{"coin":"BTC","oid":4}]`
+		listed := `[{"coin":"#90700","oid":1},{"coin":"MISSING","oid":2},{"oid":5},{"coin":"@107","oid":3},{"coin":"BTC","oid":4}]`
 		cancelled, err := newTradingServerExchange(t, map[string]string{"openOrders": listed}, captureAction(t, &action, statusesResponse("cancel", `"success"`))).CancelAllOrders(t.Context(), &order.Cancel{AssetType: asset.PerpetualContract})
 		assert.ErrorIs(t, err, errCoinMappingNotFound, "CancelAllOrders should report an order without a market")
+		assert.ErrorIs(t, err, errCoinRequired, "CancelAllOrders should report an order without a coin")
 		assert.Equal(t, order.CancelAllResponse{Status: map[string]string{"4": "success"}}, cancelled, "CancelAllOrders should cancel an order listed after ones it leaves")
 		assert.JSONEq(t, `{"type":"cancel","cancels":[{"a":0,"o":4}]}`, action, "CancelAllOrders should send only the orders it cancels")
 	})
@@ -5381,6 +5587,7 @@ func TestCancelAllOrders(t *testing.T) {
 			unknownSide := newTradingServerExchange(t, map[string]string{"openOrders": `[{"coin":"BTC","side":"X","oid":1},{"coin":"BTC","side":"` + code + `","oid":2}]`}, successes)
 			cancelled, err := unknownSide.CancelAllOrders(t.Context(), &order.Cancel{AssetType: asset.PerpetualContract, Side: side})
 			assert.ErrorIs(t, err, order.ErrSideIsInvalid, "CancelAllOrders should report an order whose side it cannot read")
+			assert.ErrorContains(t, err, "order 1: ", "CancelAllOrders should name the order whose side it cannot read")
 			assert.Equal(t, order.CancelAllResponse{Status: map[string]string{"2": "success"}}, cancelled, "CancelAllOrders should leave an order whose side it cannot read")
 		})
 	}
@@ -5396,6 +5603,12 @@ func TestCancelAllOrders(t *testing.T) {
 	result, err = otherAsset.CancelAllOrders(t.Context(), &order.Cancel{AssetType: asset.PerpetualContract, Side: order.Buy})
 	require.NoError(t, err, "CancelAllOrders must not read the side of an order of another asset")
 	assert.Equal(t, order.CancelAllResponse{Status: map[string]string{"2": "success"}}, result, "CancelAllOrders should cancel only the requested asset's side")
+	t.Run("an order of another pair with an unknown side", func(t *testing.T) {
+		t.Parallel()
+		ex := newTradingServerExchange(t, map[string]string{"openOrders": `[{"coin":"BTC","side":"X","oid":1}]`}, successes)
+		_, err := ex.CancelAllOrders(t.Context(), &order.Cancel{AssetType: asset.PerpetualContract, Pair: currency.NewPair(currency.ETH, currency.USDC), Side: order.Buy})
+		require.NoError(t, err, "CancelAllOrders must not read the side of an order of another pair")
+	})
 
 	orders := make([]string, maximumActionBatchSize+1)
 	for i := range orders {
@@ -5416,6 +5629,20 @@ func TestCancelAllOrders(t *testing.T) {
 		cancelled, err := ex.CancelAllOrders(t.Context(), &order.Cancel{AssetType: asset.PerpetualContract})
 		assert.ErrorIs(t, err, errActionResponse, "CancelAllOrders should report a refused batch")
 		assert.Equal(t, order.CancelAllResponse{Status: map[string]string{strconv.Itoa(len(orders)): "success"}}, cancelled, "CancelAllOrders should send the batches after a refused one")
+	})
+	t.Run("its context cancelled by the first of two batches", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithCancel(t.Context())
+		var sent atomic.Int64
+		ex := newTradingServerExchange(t, map[string]string{"openOrders": `[{"coin":"ETH","oid":5000},` + strings.Join(orders, ",") + `]`}, func(map[string]any) string {
+			sent.Add(1)
+			cancel()
+			return ""
+		})
+		_, err := ex.CancelAllOrders(ctx, &order.Cancel{AssetType: asset.PerpetualContract})
+		require.ErrorIs(t, err, context.Canceled, "CancelAllOrders must return why it stopped")
+		assert.EqualValues(t, 1, sent.Load(), "CancelAllOrders should send no batch once its context is cancelled")
+		assert.NotErrorIs(t, err, errCoinMappingNotFound, "CancelAllOrders should fetch no market once its context is cancelled")
 	})
 	// Serial, so the cases run before the CancelAllOrders calls that follow
 	for _, a := range []asset.Item{asset.Spot, asset.PerpetualContract} {

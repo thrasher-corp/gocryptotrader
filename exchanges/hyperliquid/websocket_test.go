@@ -733,6 +733,22 @@ func TestConnectAccountWebsocket(t *testing.T) {
 		assert.False(t, unavailable.Websocket.CanUseAuthenticatedEndpoints(), "connectAccountWebsocket should not make account feeds usable without the markets")
 		assert.Nil(t, unavailable.websocketAccountConnection, "connectAccountWebsocket should not hold a connection without the markets")
 	})
+	t.Run("account feeds beside market feeds", func(t *testing.T) {
+		t.Parallel()
+		// Hyperliquid doesn't send an account's order updates and trades again, so each market feed subscribed before the
+		// account's would add to those missed
+		ex, venue := newLocalWebsocketTestExchange(t, defaultSubscriptions.Clone())
+		require.NoError(t, ex.Websocket.Enable(t.Context()), "Enable must connect to the local websocket")
+		received := venue.received()
+		require.Greater(t, len(received), 2, "the market feeds must be subscribed")
+		feeds := make([]string, 2)
+		for i := range feeds {
+			var req websocketVenueRequest
+			require.NoErrorf(t, json.Unmarshal([]byte(received[i]), &req), "the request %s must decode", received[i])
+			feeds[i] = req.Subscription.Type
+		}
+		assert.ElementsMatch(t, []string{wsChannelOrderUpdates, wsSubscriptionUserEvents}, feeds, "the account feeds should be subscribed first")
+	})
 	t.Run("account feeds after a start without a pair update", func(t *testing.T) {
 		t.Parallel()
 		// The account feeds convert rows and fills from the cached markets alone, which nothing else loads

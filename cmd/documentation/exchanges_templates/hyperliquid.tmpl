@@ -104,7 +104,10 @@ custom endpoints are kept, so `useSandbox` must match the environment behind a c
   IDs in another. `CancelAllOrders` never sets the flag, as `openOrders` lists no order type.
 + `CancelAllOrders` cancels the orders `openOrders` lists for the requested asset, pair and side, and as it lists no
   order type, time in force or margin mode, refuses a request that sets a `Type` other than `order.AnyType`, a
-  `TimeInForce` or a `MarginType`. It also refuses an `OrderID` or `ClientOrderID`, which `CancelOrder` takes.
+  `TimeInForce` or a `MarginType`. It also refuses an `OrderID` or `ClientOrderID`, which `CancelOrder` takes. It goes
+  through the DEXs `GetActiveOrders` would read, or the first alone when their list cannot be read, sending the cancels
+  for each one's orders before it reads the next one's. It goes on past one it cannot read or whose cancels fail, so its
+  `Status` can hold cancelled orders beside an error.
 + `GetOrderHistory` covers the account's 2000 most recent order status changes, and returns each order once, with its
   latest status and, for a triggered order, the trigger price and placement time of its earlier changes. An open order
   keeps the sizes of its latest status change, which can predate its partial fills; `GetActiveOrders` gives its
@@ -125,7 +128,8 @@ custom endpoints are kept, so `useSandbox` must match the environment behind a c
   still keeps a fill of the account from before the order was placed, and so all of the order's. Such an order that
   executed something takes its executed and remaining sizes as its size; one that executed nothing keeps its original
   size, as the engine's order store keeps an executed size it holds when a lookup lowers it to zero.
-+ Delisted perpetual markets are neither tradable nor subscribable, but their orders and fills still convert.
++ Delisted perpetual markets are neither tradable nor subscribable, but their orders and fills still convert. Their
+  orders can be cancelled too, as Hyperliquid may have listed the market since GCT last fetched the markets.
 
 ### Balances
 
@@ -175,7 +179,9 @@ and held ones are removed when account feeds are added; any other market feed is
 room for the configured account feeds not yet held. When the account connection cannot connect or is lost, the public
 feeds stay up, and the manager retries it after a connection monitor cycle, then at intervals doubling up to a minute,
 or staying at the monitor delay when that is longer, as Hyperliquid accepts 30 new connections a minute from an IP
-address; the interval carries over reconnections until the account connection connects.
+address; the interval carries over reconnections until the account connection connects. When the websocket connects, the
+market feeds are subscribed once the account connection has had its turn, as neither `orderUpdates` nor `userEvents`
+replays what the account did before it was subscribed.
 
 Hyperliquid closes the connection, dropping every feed on it, when a subscription fails validation, so coins, DEXs and
 options are validated first. Subscriptions complete when Hyperliquid acknowledges them, and are rolled back when it

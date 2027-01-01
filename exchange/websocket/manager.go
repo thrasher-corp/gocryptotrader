@@ -604,6 +604,10 @@ func (m *Manager) connect(ctx context.Context) error {
 	// subscriptionError is a non-fatal error that does not shutdown connections
 	var subscriptionError error
 
+	// deferred holds the subscriptions of each setup connected without them. They follow once every setup has had its
+	// turn, as an account's orders and trades on a later setup's connection are missed until it subscribes
+	deferred := make([]subscription.List, len(connectionManager))
+
 	// TODO: Implement concurrency below.
 	for i, ws := range connectionManager {
 		if !m.canUseSetup(ws.setup) {
@@ -615,7 +619,8 @@ func (m *Manager) connect(ctx context.Context) error {
 			}
 			continue
 		}
-		setupSubscriptionError, fatalErr := m.connectSetup(ctx, i, ws)
+		subs, setupSubscriptionError, fatalErr := m.connectSetup(ctx, i, ws)
+		deferred[i] = subs
 		subscriptionError = common.AppendError(subscriptionError, setupSubscriptionError)
 		switch {
 		case fatalErr == nil:
@@ -629,6 +634,15 @@ func (m *Manager) connect(ctx context.Context) error {
 		if multiConnectFatalError != nil {
 			break
 		}
+	}
+
+	for i, ws := range connectionManager {
+		if multiConnectFatalError != nil || len(deferred[i]) == 0 {
+			continue
+		}
+		setupSubscriptionError, fatalErr := m.subscribeGenerated(ctx, i, ws, deferred[i], m.snapshotManagedConnections(ws))
+		subscriptionError = common.AppendError(subscriptionError, setupSubscriptionError)
+		multiConnectFatalError = fatalErr
 	}
 
 	if multiConnectFatalError != nil {
@@ -654,11 +668,12 @@ func (m *Manager) connect(ctx context.Context) error {
 	return subscriptionError
 }
 
-// connectSetup dials a setup's connections and subscribes its generated subscriptions. A fatal error means the setup
-// could not be connected; a subscription error leaves its connections up. The caller must hold m.m
-func (m *Manager) connectSetup(ctx context.Context, i int, ws *websocket) (subscriptionError, fatalErr error) {
+// connectSetup dials a setup's connections and subscribes its generated subscriptions, or returns them for the caller to
+// subscribe when the setup is required and keeps a connection without any. A fatal error fails the setup; a subscription
+// error leaves its connections up. The caller must hold m.m
+func (m *Manager) connectSetup(ctx context.Context, i int, ws *websocket) (deferred subscription.List, subscriptionError, fatalErr error) {
 	if ws.setup.GenerateSubscriptions == nil && !ws.setup.SubscriptionsNotRequired {
-		return nil, fmt.Errorf("cannot connect to [conn:%d] [URL:%s]: %w ", i+1, ws.setup.URL, errWebsocketSubscriptionsGeneratorUnset)
+		return nil, nil, fmt.Errorf("cannot connect to [conn:%d] [URL:%s]: %w ", i+1, ws.setup.URL, errWebsocketSubscriptionsGeneratorUnset)
 	}
 	var subs subscription.List
 	if ws.setup.GenerateSubscriptions != nil {
@@ -670,7 +685,7 @@ func (m *Manager) connectSetup(ctx context.Context, i int, ws *websocket) (subsc
 		}
 		subscriptionError, fatalErr = collectSubscriptionGenerationError(nil, generationError)
 		if fatalErr != nil {
-			return nil, fmt.Errorf("%s websocket: %w", m.exchangeName, common.AppendError(ErrSubscriptionFailure, err))
+			return nil, nil, fmt.Errorf("%s websocket: %w", m.exchangeName, common.AppendError(ErrSubscriptionFailure, err))
 		}
 
 		if len(subs) == 0 && !ws.setup.SubscriptionsNotRequired {
@@ -678,43 +693,52 @@ func (m *Manager) connectSetup(ctx context.Context, i int, ws *websocket) (subsc
 			if m.verbose {
 				log.Debugf(log.WebsocketMgr, "%s websocket: no subscriptions generated for [conn:%d] [URL:%s], skipping", m.exchangeName, i+1, ws.setup.URL)
 			}
-			return subscriptionError, nil
+			return nil, subscriptionError, nil
 		}
 	}
 
 	if ws.setup.Connector == nil {
-		return subscriptionError, fmt.Errorf("cannot connect to [conn:%d] [URL:%s]: %w ", i+1, ws.setup.URL, errNoConnectFunc)
+		return nil, subscriptionError, fmt.Errorf("cannot connect to [conn:%d] [URL:%s]: %w ", i+1, ws.setup.URL, errNoConnectFunc)
 	}
 	if ws.setup.Handler == nil {
-		return subscriptionError, fmt.Errorf("cannot connect to [conn:%d] [URL:%s]: %w ", i+1, ws.setup.URL, errWebsocketDataHandlerUnset)
+		return nil, subscriptionError, fmt.Errorf("cannot connect to [conn:%d] [URL:%s]: %w ", i+1, ws.setup.URL, errWebsocketDataHandlerUnset)
 	}
 	if ws.setup.Subscriber == nil && ws.setup.GenerateSubscriptions != nil {
-		return subscriptionError, fmt.Errorf("cannot connect to [conn:%d] [URL:%s]: %w ", i+1, ws.setup.URL, errWebsocketSubscriberUnset)
+		return nil, subscriptionError, fmt.Errorf("cannot connect to [conn:%d] [URL:%s]: %w ", i+1, ws.setup.URL, errWebsocketSubscriberUnset)
 	}
 
-	if len(subs) == 0 {
+	if len(subs) == 0 || (ws.setup.SubscriptionsNotRequired && !ws.setup.Optional) {
 		if err := m.createConnectAndSubscribe(ctx, ws, nil); err != nil {
-			return subscriptionError, fmt.Errorf("cannot connect to [conn:%d] [URL:%s]: %w ", i+1, ws.setup.URL, err)
+			return nil, subscriptionError, fmt.Errorf("cannot connect to [conn:%d] [URL:%s]: %w ", i+1, ws.setup.URL, err)
 		}
 		if m.verbose {
 			log.Debugf(log.WebsocketMgr, "%s websocket: [URL:%s] connected", m.exchangeName, ws.setup.URL)
 		}
-		return subscriptionError, nil
+		return subs, subscriptionError, nil
 	}
 
+	subscribeError, fatalErr := m.subscribeGenerated(ctx, i, ws, subs, nil)
+	return nil, common.AppendError(subscriptionError, subscribeError), fatalErr
+}
+
+// subscribeGenerated subscribes a setup's generated subscriptions in batches, each on the next of the unsubscribed
+// connections it is given if that has room for it, or else on a connection it dials. A fatal error fails the setup; a
+// subscription error leaves its connections up. The caller must hold m.m
+func (m *Manager) subscribeGenerated(ctx context.Context, i int, ws *websocket, subs subscription.List, unsubscribed []Connection) (subscriptionError, fatalErr error) {
 	// Pre-pass: absorb trackable logical subscriptions onto already-managed connections before batching/capacity routing to avoid misplacement.
 	remainingSubs, err := m.absorbTrackableSubscriptionsAndValidate(ctx, ws, m.copyResubscribing(subs))
 	if err != nil {
-		return common.AppendError(subscriptionError, fmt.Errorf("subscription error on [conn:%d] [URL:%s]: %w ", i+1, ws.setup.URL, err)), nil
+		return fmt.Errorf("subscription error on [conn:%d] [URL:%s]: %w ", i+1, ws.setup.URL, err), nil
 	}
 	if len(remainingSubs) == 0 {
 		if m.verbose {
 			log.Debugf(log.WebsocketMgr, "%s websocket: [URL:%s] tracked logical subscriptions on existing connection. [Total Subs: %d] [Tracked: %d]", m.exchangeName, ws.setup.URL, len(subs), len(subs))
 		}
-		return subscriptionError, nil
+		return nil, nil
 	}
 
-	for _, batchCandidates := range common.Batch(remainingSubs, m.maxSubscriptions(ws)) {
+	maxSubs := m.maxSubscriptions(ws)
+	for _, batchCandidates := range common.Batch(remainingSubs, maxSubs) {
 		batchRemainingSubs, err := m.absorbTrackableSubscriptionsAndValidate(ctx, ws, batchCandidates)
 		if err != nil {
 			subscriptionError = common.AppendError(subscriptionError, fmt.Errorf("subscription error on [conn:%d] [URL:%s]: %w ", i+1, ws.setup.URL, err))
@@ -726,7 +750,14 @@ func (m *Manager) connectSetup(ctx context.Context, i int, ws *websocket) (subsc
 			}
 			continue
 		}
-		if err := m.createConnectAndSubscribe(ctx, ws, batchRemainingSubs); err != nil {
+		// Subscriptions tracked on a connection take up its room too
+		if len(unsubscribed) != 0 && (maxSubs <= 0 || unsubscribed[0].Subscriptions().Len()+len(batchRemainingSubs) <= maxSubs) {
+			err = m.subscribeNewConnection(ctx, ws, unsubscribed[0], batchRemainingSubs)
+			unsubscribed = unsubscribed[1:]
+		} else {
+			err = m.createConnectAndSubscribe(ctx, ws, batchRemainingSubs)
+		}
+		if err != nil {
 			if errors.Is(err, common.ErrFatal) {
 				return subscriptionError, fmt.Errorf("cannot connect to [conn:%d] [URL:%s]: %w ", i+1, ws.setup.URL, err)
 			}
@@ -848,7 +879,7 @@ func (m *Manager) retryOptionalSetups(ctx context.Context) {
 		if !ws.setup.Optional || !m.canUseSetup(ws.setup) || ws.retryFailures == 0 || time.Now().Before(ws.retryAt) || len(m.snapshotManagedConnections(ws)) != 0 {
 			continue
 		}
-		subscriptionError, fatalErr := m.connectSetup(ctx, i, ws)
+		_, subscriptionError, fatalErr := m.connectSetup(ctx, i, ws)
 		if fatalErr != nil {
 			log.Warnln(log.WebsocketMgr, m.optionalSetupFailed(i, ws, fatalErr))
 			continue
@@ -999,7 +1030,11 @@ func (m *Manager) createConnectAndSubscribe(ctx context.Context, ws *websocket, 
 	if len(subs) == 0 {
 		return nil // A connection kept without subscriptions
 	}
+	return m.subscribeNewConnection(ctx, ws, conn, subs)
+}
 
+// subscribeNewConnection sends the first subscriptions over a connection and records them on it
+func (m *Manager) subscribeNewConnection(ctx context.Context, ws *websocket, conn Connection, subs subscription.List) error {
 	if err := ws.setup.Subscriber(ctx, conn, subs); err != nil {
 		return common.AppendError(fmt.Errorf("%w: %w", ErrSubscriptionFailure, err), recordConnectionSubscriptions(conn.Subscriptions(), ws.subscriptions, subs))
 	}

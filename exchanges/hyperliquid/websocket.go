@@ -1757,9 +1757,8 @@ func (e *Exchange) expandWebsocketSubscriptions(account bool) (subscription.List
 }
 
 // generatePublicSubscriptions returns the configured market feeds, which the public connection subscribes, first noting
-// the account feeds they leave room for, as the public connection subscribes before the account connection. The market
-// feeds past that room are left out, so that a flush removes held ones to make way for account feeds the configuration
-// adds
+// the account feeds they leave room for, as those are generated after the market feeds. The market feeds past that room
+// are left out, so that a flush removes held ones to make way for account feeds the configuration adds
 func (e *Exchange) generatePublicSubscriptions(_ context.Context) (subscription.List, error) {
 	reserved := e.reserveAccountFeeds(context.TODO())
 	subs, err := e.expandWebsocketSubscriptions(false)
