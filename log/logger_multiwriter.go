@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"slices"
 	"time"
 
@@ -45,8 +46,7 @@ func loggerWorker() {
 			structuredOutbound[subLoggerName] = j.SubLoggerName
 			structuredOutbound[botName] = j.Instance
 			for k, v := range j.StructuredFields {
-				_, ok := structuredOutbound[k]
-				if ok {
+				if isReservedStructuredKey(k) {
 					// Disallow overwriting of key values
 					displayError(fmt.Errorf("structured logging: cannot overwrite key [%s]", k))
 					continue
@@ -54,12 +54,19 @@ func loggerWorker() {
 				structuredOutbound[k] = v
 			}
 			buffer, err = json.Marshal(structuredOutbound)
-			if err != nil {
-				log.Println("log: failed to marshal structured log data:", err)
-			}
 			for k := range j.StructuredFields {
+				if isReservedStructuredKey(k) {
+					continue
+				}
 				// Delete non-persistent structured fields
 				delete(structuredOutbound, k)
+			}
+			if err != nil {
+				log.Println("log: failed to marshal structured log data:", err)
+				buffer = buffer[:0]
+				j.StructuredFields = nil
+				jobsPool.Put(j)
+				continue
 			}
 			buffer = append(buffer, '\n')
 		} else {
@@ -90,7 +97,17 @@ func loggerWorker() {
 			}
 		}
 		buffer = buffer[:0] // Clean buffer for next use
+		j.StructuredFields = nil
 		jobsPool.Put(j)
+	}
+}
+
+func isReservedStructuredKey(k Key) bool {
+	switch k {
+	case message, timestamp, severity, subLoggerName, botName:
+		return true
+	default:
+		return false
 	}
 }
 
@@ -111,7 +128,11 @@ func (mw *multiWriterHolder) StageLogEvent(fn deferral, header, slName, spacer, 
 	newJob.Spacer = spacer
 	newJob.TimestampFormat = timestampFormat
 	newJob.Instance = instance
-	newJob.StructuredFields = fields
+	if structuredLog && len(fields) != 0 {
+		newJob.StructuredFields = maps.Clone(fields)
+	} else {
+		newJob.StructuredFields = nil
+	}
 	newJob.StructuredLogging = structuredLog
 	newJob.Severity = level
 

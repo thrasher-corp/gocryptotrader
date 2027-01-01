@@ -1305,7 +1305,6 @@ type testCapture struct {
 }
 
 func TestWithFields(t *testing.T) {
-	t.Parallel()
 	writer := newTestBuffer()
 	mwh := &multiWriterHolder{writers: []io.Writer{writer}}
 
@@ -1318,71 +1317,108 @@ func TestWithFields(t *testing.T) {
 
 	id := uuid.NewV4()
 
+	unmarshalFresh := func(raw []byte) testCapture {
+		var c testCapture
+		err := json.Unmarshal(raw, &c)
+		require.NoErrorf(t, err, "json.Unmarshal must not error: %s", string(raw))
+		return c
+	}
+
 	ErrorlnWithFields(nil, ExtraFields{"id": id}, "nilerinos")
 	ErrorlnWithFields(sl, ExtraFields{"id": id}, "hello")
 	<-writer.Finished
-	var captured testCapture
 	bro := writer.ReadRaw()
-	err = json.Unmarshal(bro, &captured)
-	require.NoErrorf(t, err, "json.Unmarshal must not error: %s", string(bro))
+	captured := unmarshalFresh(bro)
 	checkCapture(t, &captured, id, "hello", "error")
 
 	ErrorWithFieldsf(nil, ExtraFields{"id": id}, "%v", "nilerinos")
 	ErrorWithFieldsf(sl, ExtraFields{"id": id}, "%v", "good")
 	<-writer.Finished
-	err = json.Unmarshal(writer.ReadRaw(), &captured)
-	require.NoError(t, err, "json.Unmarshal must not error")
+	captured = unmarshalFresh(writer.ReadRaw())
 	checkCapture(t, &captured, id, "good", "error")
 
 	DebuglnWithFields(nil, ExtraFields{"id": id}, "nilerinos")
 	DebuglnWithFields(sl, ExtraFields{"id": id}, "sir")
 	<-writer.Finished
-	err = json.Unmarshal(writer.ReadRaw(), &captured)
-	require.NoError(t, err, "json.Unmarshal must not error")
+	captured = unmarshalFresh(writer.ReadRaw())
 	checkCapture(t, &captured, id, "sir", "debug")
 
 	DebugWithFieldsf(nil, ExtraFields{"id": id}, "%v", "nilerinos")
 	DebugWithFieldsf(sl, ExtraFields{"id": id}, "%v", "how")
 	<-writer.Finished
-	err = json.Unmarshal(writer.ReadRaw(), &captured)
-	require.NoError(t, err, "json.Unmarshal must not error")
+	captured = unmarshalFresh(writer.ReadRaw())
 	checkCapture(t, &captured, id, "how", "debug")
 
 	WarnlnWithFields(nil, ExtraFields{"id": id}, "nilerinos")
 	WarnlnWithFields(sl, ExtraFields{"id": id}, "are")
 	<-writer.Finished
-	err = json.Unmarshal(writer.ReadRaw(), &captured)
-	require.NoError(t, err, "json.Unmarshal must not error")
+	captured = unmarshalFresh(writer.ReadRaw())
 	checkCapture(t, &captured, id, "are", "warn")
 
 	WarnWithFieldsf(nil, ExtraFields{"id": id}, "%v", "nilerinos")
 	WarnWithFieldsf(sl, ExtraFields{"id": id}, "%v", "you")
 	<-writer.Finished
-	err = json.Unmarshal(writer.ReadRaw(), &captured)
-	require.NoError(t, err, "json.Unmarshal must not error")
+	captured = unmarshalFresh(writer.ReadRaw())
 	checkCapture(t, &captured, id, "you", "warn")
 
 	InfolnWithFields(nil, ExtraFields{"id": id}, "nilerinos")
 	InfolnWithFields(sl, ExtraFields{"id": id}, "today")
 	<-writer.Finished
-	err = json.Unmarshal(writer.ReadRaw(), &captured)
-	require.NoError(t, err, "json.Unmarshal must not error")
+	captured = unmarshalFresh(writer.ReadRaw())
 	checkCapture(t, &captured, id, "today", "info")
 
 	InfoWithFieldsf(nil, ExtraFields{"id": id}, "%v", "nilerinos")
 	InfoWithFieldsf(sl, ExtraFields{"id": id}, "%v", "?")
 	<-writer.Finished
-	err = json.Unmarshal(writer.ReadRaw(), &captured)
-	require.NoError(t, err, "json.Unmarshal must not error")
+	captured = unmarshalFresh(writer.ReadRaw())
 	checkCapture(t, &captured, id, "?", "info")
 
-	// Conflicting fields
-	InfoWithFieldsf(nil, ExtraFields{botName: "lol"}, "%v", "nilerinos")
-	InfoWithFieldsf(sl, ExtraFields{botName: "lol"}, "%v", "?")
-	<-writer.Finished
-	err = json.Unmarshal(writer.ReadRaw(), &captured)
-	require.NoError(t, err, "json.Unmarshal must not error")
-	require.Equal(t, "test", captured.BotName, "BotName must match expected value")
+	t.Run("conflicting reserved keys do not delete built-in fields", func(t *testing.T) {
+		var nilID uuid.UUID
+		for _, reserved := range []Key{botName, message, timestamp, severity, subLoggerName} {
+			InfoWithFieldsf(sl, ExtraFields{reserved: "override", "custom": "val"}, "%v", "conflict")
+			<-writer.Finished
+			c := unmarshalFresh(writer.ReadRaw())
+			checkCapture(t, &c, nilID, "conflict", "info")
+
+			InfolnWithFields(sl, nil, "after conflict")
+			<-writer.Finished
+			c = unmarshalFresh(writer.ReadRaw())
+			checkCapture(t, &c, nilID, "after conflict", "info")
+		}
+	})
+
+	t.Run("marshal failure does not write or leak fields", func(t *testing.T) {
+		var nilID uuid.UUID
+		InfolnWithFields(sl, ExtraFields{"good_key": "leaked", "bad_key": make(chan int)}, "unmarshalable")
+		drainBenchmarkLoggerJobs()
+		select {
+		case <-writer.Finished:
+			require.Failf(t, "marshal failure must not write to output", "wrote: %s", string(writer.ReadRaw()))
+		default:
+		}
+		InfolnWithFields(sl, nil, "after marshal failure")
+		<-writer.Finished
+		raw := writer.ReadRaw()
+		var m map[string]any
+		require.NoErrorf(t, json.Unmarshal(raw, &m), "json.Unmarshal must not error: %s", string(raw))
+		c := unmarshalFresh(raw)
+		checkCapture(t, &c, nilID, "after marshal failure", "info")
+		assert.NotContains(t, m, "good_key", "failed event fields should not leak into subsequent entries")
+	})
+
+	t.Run("mutating caller fields map does not race with worker", func(t *testing.T) {
+		extra := ExtraFields{"tag": "initial"}
+		InfolnWithFields(sl, extra, "snapshot")
+		extra["tag"] = "mutated"
+		extra["injected"] = true
+		<-writer.Finished
+		raw := writer.ReadRaw()
+		var m map[string]any
+		require.NoErrorf(t, json.Unmarshal(raw, &m), "json.Unmarshal must not error: %s", string(raw))
+		assert.Equal(t, "initial", m["tag"], "logged field should keep its value at call time")
+		assert.NotContains(t, m, "injected", "keys added after logging should not appear")
+	})
 }
 
 func checkCapture(t *testing.T, c *testCapture, expID uuid.UUID, expMessage, expSeverity string) {

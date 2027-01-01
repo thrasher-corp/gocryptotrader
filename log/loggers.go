@@ -261,6 +261,7 @@ func (l *fields) stage(header string, deferFunc deferral) {
 			l.structuredLogging,
 			l.structuredFields)
 	}
+	l.structuredFields = nil
 	logFieldsPool.Put(l)
 }
 
