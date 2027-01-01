@@ -7092,10 +7092,11 @@ func TestGetOrderHistory(t *testing.T) { //nolint:tparallel // Other tests shari
 	for i := range overAPage {
 		overAPage[i] = createdFrom + int64(ordersHistoryPageLimit-i)
 	}
+	tomorrow := time.Now().Add(24 * time.Hour).Truncate(time.Millisecond)
 	for _, tc := range []struct {
-		name  string
-		times []int64
-		end   time.Time
+		name       string
+		times      []int64
+		start, end time.Time
 		// after is how many of the orders were created after the end
 		after   int
 		windows [][2]int64
@@ -7103,6 +7104,9 @@ func TestGetOrderHistory(t *testing.T) { //nolint:tparallel // Other tests shari
 		{name: "pages back through every order", times: overAPage, windows: [][2]int64{{0, 0}, {0, createdFrom + 1}}},
 		{name: "one short of a page, all created at one time", times: slices.Repeat([]int64{createdFrom}, ordersHistoryPageLimit-1), windows: [][2]int64{{0, 0}}},
 		{name: "an end with no start", times: []int64{createdFrom + 1, createdFrom}, end: time.UnixMilli(createdFrom), after: 1, windows: [][2]int64{{0, createdFrom}}},
+		{name: "an end at the Unix epoch, as an unset protobuf timestamp gives", times: []int64{createdFrom + 1, createdFrom}, end: time.Unix(0, 0), windows: [][2]int64{{0, 0}}},
+		{name: "a full page with an order created after an end still to come", times: slices.Concat([]int64{tomorrow.Add(time.Hour).UnixMilli()}, overAPage), end: tomorrow, after: 1, windows: [][2]int64{{0, 0}, {0, createdFrom + 2}}},
+		{name: "a full page, all created in the millisecond of a start still to come", times: slices.Repeat([]int64{tomorrow.UnixMilli()}, ordersHistoryPageLimit), start: tomorrow.Add(750 * time.Microsecond), windows: [][2]int64{{tomorrow.UnixMilli(), 0}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -7111,7 +7115,7 @@ func TestGetOrderHistory(t *testing.T) { //nolint:tparallel // Other tests shari
 				t.Run(subtestName(pairs.Join()), func(t *testing.T) {
 					t.Parallel()
 					var windows [][2]int64
-					history, err := newHistoryWindowExchange(t, path, tc.times, row, &windows).GetOrderHistory(t.Context(), &order.MultiOrderRequest{AssetType: asset.Spot, Pairs: pairs, EndTime: tc.end, Side: order.AnySide, Type: order.AnyType})
+					history, err := newHistoryWindowExchange(t, path, tc.times, row, &windows).GetOrderHistory(t.Context(), &order.MultiOrderRequest{AssetType: asset.Spot, Pairs: pairs, StartTime: tc.start, EndTime: tc.end, Side: order.AnySide, Type: order.AnyType})
 					require.NoErrorf(t, err, "GetOrderHistory must not error for pairs %s", pairs)
 					assert.Equalf(t, ids[tc.after:], orderIDs(history), "GetOrderHistory should return every order to the end, if any, once, newest first, for pairs %s", pairs)
 					assert.Equalf(t, tc.windows, windows, "GetOrderHistory should read on after a full page alone, back from its oldest order, for pairs %s", pairs)
@@ -7119,6 +7123,21 @@ func TestGetOrderHistory(t *testing.T) { //nolint:tparallel // Other tests shari
 			}
 		})
 	}
+
+	t.Run("two pairs, the second with nothing but an order created after an end still to come", func(t *testing.T) {
+		t.Parallel()
+		row, ids := cancelledOrders("tETHUSD", uint64(len(overAPage)), overAPage)
+		late := []int64{tomorrow.UnixMilli() + 1}
+		lateRow, _ := cancelledOrders("tBTCUSD", 1, late)
+		var windows [][2]int64
+		history, err := newTestServerExchange(t, historyHandler(t, map[string]historyFixture{
+			"/v2/auth/r/orders/tETHUSD/hist": {times: overAPage, row: row, windows: &windows},
+			"/v2/auth/r/orders/tBTCUSD/hist": {times: late, row: lateRow, windows: &windows},
+		})).GetOrderHistory(t.Context(), &order.MultiOrderRequest{AssetType: asset.Spot, Pairs: currency.Pairs{testETHUSD, currency.NewBTCUSD()}, EndTime: tomorrow, Side: order.AnySide, Type: order.AnyType})
+		require.NoError(t, err, "GetOrderHistory must not error for two pairs")
+		assert.Equal(t, [][2]int64{{0, 0}, {0, createdFrom + 1}, {0, 0}}, windows, "GetOrderHistory should leave an end still to come out of each pair's first request")
+		assert.Equal(t, ids, orderIDs(history), "GetOrderHistory should return the first pair's orders alone")
+	})
 
 	t.Run("a full page whose oldest order is at the start", func(t *testing.T) {
 		t.Parallel()
@@ -7133,18 +7152,21 @@ func TestGetOrderHistory(t *testing.T) { //nolint:tparallel // Other tests shari
 		want := ids[:ordersHistoryPageLimit+1]
 		for path, pairs := range histories {
 			for _, w := range []struct {
-				name    string
-				end     time.Time
-				wireEnd int64
+				name     string
+				fraction time.Duration
+				end      time.Time
+				wireEnd  int64
 			}{
 				{name: "ending an hour after the start", end: start.Add(time.Hour), wireEnd: start.Add(time.Hour).UnixMilli()},
 				{name: "with no end"},
+				{name: "ending in 2500", end: time.Date(2500, time.January, 1, 0, 0, 0, 0, time.UTC)},
+				{name: "starting between two milliseconds, ending in 2500", fraction: 750 * time.Microsecond, end: time.Date(2500, time.January, 1, 0, 0, 0, 0, time.UTC)},
 			} {
 				t.Run(subtestName(pairs.Join())+", "+w.name, func(t *testing.T) {
 					t.Parallel()
 					var windows [][2]int64
 					ex := newHistoryWindowExchange(t, path, times, row, &windows)
-					req := &order.MultiOrderRequest{AssetType: asset.Spot, Pairs: slices.Clone(pairs), StartTime: start, EndTime: w.end, Side: order.AnySide, Type: order.AnyType}
+					req := &order.MultiOrderRequest{AssetType: asset.Spot, Pairs: slices.Clone(pairs), StartTime: start.Add(w.fraction), EndTime: w.end, Side: order.AnySide, Type: order.AnyType}
 					asked := *req
 					asked.Pairs = slices.Clone(req.Pairs)
 					history, err := ex.GetOrderHistory(t.Context(), req)
@@ -7228,6 +7250,52 @@ func TestGetOrderHistory(t *testing.T) { //nolint:tparallel // Other tests shari
 				assert.Nil(t, history, "GetOrderHistory should return no orders of the first pair without the second's")
 			})
 		})
+	})
+
+	t.Run("a window around the present", func(t *testing.T) {
+		t.Parallel()
+		// Bitfinex's clock is ahead of this computer's, so its newest orders were created after the present. It takes a second
+		// to send each, so an end in a second has passed by the time they are read
+		now := time.Date(2026, 10, 15, 13, 0, 0, 123_750_000, time.UTC)
+		present := now.UnixMilli()
+		soon := time.UnixMilli(present + 1000)
+		times := []int64{present + 1001, present + 1000, present + 500, present, present - 1}
+		orders, ids := cancelledOrders("tETHUSD", 5, times)
+		row := func(i int) string { time.Sleep(time.Second); return orders(i) }
+		for name, tc := range map[string]struct {
+			start, end time.Time
+			windows    [][2]int64
+			exp        []string
+			err        error
+		}{
+			"ending now":                               {start: now.Add(-time.Millisecond), end: now, windows: [][2]int64{{present - 1, present}}, exp: ids[3:]},
+			"ending in under a millisecond":            {start: now.Add(-time.Microsecond), end: now.Add(time.Microsecond), windows: [][2]int64{{present, 0}}, exp: ids[3:4]},
+			"ending in a second":                       {start: now, end: soon, windows: [][2]int64{{present, 0}}, exp: ids[1:4]},
+			"ending in a second, between milliseconds": {start: now, end: soon.Add(750 * time.Microsecond), windows: [][2]int64{{present, 0}}, exp: ids[1:4]},
+			"ending in a second, with no start":        {end: soon, windows: [][2]int64{{0, 0}}, exp: ids[1:]},
+			"ending in a second, from the Unix epoch":  {start: time.Unix(0, 0), end: soon, exp: []string{}, err: common.ErrDateUnset},
+			"starting in a second, with no end":        {start: soon, windows: [][2]int64{{present + 1000, 0}}, exp: ids[:2]},
+			"starting in under a millisecond":          {start: now.Add(time.Microsecond), end: soon, exp: []string{}, err: common.ErrStartAfterTimeNow},
+			"starting and ending in a second":          {start: soon, end: soon, exp: []string{}, err: common.ErrStartEqualsEnd},
+			"ending in a second, reversed":             {start: soon.Add(time.Second), end: soon, exp: []string{}, err: common.ErrStartAfterEnd},
+		} {
+			for path, pairs := range histories {
+				t.Run(name+", for "+subtestName(pairs.Join()), func(t *testing.T) {
+					t.Parallel()
+					synctest.Test(t, func(t *testing.T) {
+						time.Sleep(time.Until(now))
+						var windows [][2]int64
+						req := &order.MultiOrderRequest{AssetType: asset.Spot, Pairs: pairs, StartTime: tc.start, EndTime: tc.end, Side: order.AnySide, Type: order.AnyType}
+						asked := *req
+						history, err := newHistoryWindowExchange(t, path, times, row, &windows).GetOrderHistory(t.Context(), req)
+						require.ErrorIs(t, err, tc.err, "GetOrderHistory must refuse only a window it cannot read")
+						assert.Equal(t, tc.windows, windows, "GetOrderHistory should ask for the expected windows")
+						assert.Equal(t, tc.exp, orderIDs(history), "GetOrderHistory should return only the expected orders, newest first")
+						assert.Equal(t, asked, *req, "GetOrderHistory should leave the request as it was asked")
+					})
+				})
+			}
+		}
 	})
 
 	t.Run("every name for a side", func(t *testing.T) {
@@ -9751,6 +9819,26 @@ func TestGetFuturesPositionOrders(t *testing.T) {
 		assert.Empty(t, got[0].Orders, "GetFuturesPositionOrders should leave out the orders placed after the window's end and before the order history's reach")
 		require.Len(t, historyBodies, 1, "GetFuturesPositionOrders must read the order history for a window ending four days ago")
 		assert.Equal(t, float64(ended.UnixMilli()), historyBodies[0]["end"], "the order history should be read to the window's end")
+	})
+
+	t.Run("a window ending in a day", func(t *testing.T) {
+		t.Parallel()
+		var openWindows, windows [][2]int64
+		end := now.Add(24 * time.Hour)
+		// The newer order was created a minute after the end, and is of a type GCT cannot read, which should not matter
+		late, closed := end.Add(time.Minute), now.Add(-30*time.Minute)
+		rows := []string{strings.Replace(orderArray(3, late, "EXECUTED @ 80000.0(0.1)"), "LIMIT", "UNKNOWN", 1), orderArray(2, closed, "EXECUTED @ 80000.0(0.1)")}
+		got, err := newTestServerExchange(t, historyHandler(t, map[string]historyFixture{
+			"/v2/auth/r/orders/tBTCF0:USTF0": {windows: &openWindows},
+			"/v2/auth/r/orders/tBTCF0:USTF0/hist": {
+				times: []int64{late.UnixMilli(), closed.UnixMilli()}, windows: &windows,
+				row: func(i int) string { return rows[i] },
+			},
+		})).GetFuturesPositionOrders(t.Context(), &futures.PositionsRequest{Asset: asset.USDTMarginedFutures, Pairs: currency.Pairs{testDerivativePair}, StartDate: now.Add(-time.Hour), EndDate: end})
+		require.NoError(t, err, "GetFuturesPositionOrders must not error for a window ending in a day")
+		require.Len(t, got, 1, "GetFuturesPositionOrders must return the pair's orders for a window ending in a day")
+		assert.Equal(t, []string{"2"}, orderIDs(got[0].Orders), "GetFuturesPositionOrders should return the order created before the end alone")
+		assert.Equal(t, [][2]int64{{now.Add(-time.Hour).UnixMilli(), 0}}, windows, "GetFuturesPositionOrders should read the order history without an end still to come")
 	})
 
 	for name, tc := range map[string]struct {

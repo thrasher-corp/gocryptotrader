@@ -1636,15 +1636,27 @@ func (e *Exchange) GetOrderHistory(ctx context.Context, req *order.MultiOrderReq
 	if err := req.Validate(); err != nil {
 		return nil, err
 	}
+	if err := common.StartEndTimeCheckSkipZero(req.StartTime, req.EndTime); err != nil {
+		return nil, err
+	}
 	ctx, err := e.contextWithCredentials(ctx)
 	if err != nil {
 		return nil, err
+	}
+	// Bitfinex may refuse a window ending after the current UTC day, as most of its public histories do, so an end still to
+	// come is left out of each history's first request, and the orders created after it are dropped. Ending the window now
+	// instead, as historyEnd does, could lose the newest orders while this computer's clock is behind Bitfinex's. Those
+	// dropped take up places, so a full page can end in the start's millisecond with more of its orders to read, and
+	// pageBack would stop there unless the start is cut to that millisecond, as it is sent
+	windowStart, windowEnd := req.StartTime, req.EndTime
+	if windowEnd.After(time.Now()) {
+		windowStart, windowEnd = windowStart.Truncate(time.Millisecond), time.Time{}
 	}
 	orderID := func(o *OrderResponse) uint64 { return o.ID }
 	createdAt := func(o *OrderResponse) time.Time { return o.CreatedAt.Time() }
 	var orders []OrderResponse
 	if len(req.Pairs) == 0 {
-		orders, err = pageBack(req.StartTime, req.EndTime, ordersHistoryPageLimit, func(start, end time.Time) ([]OrderResponse, error) {
+		orders, err = pageBack(windowStart, windowEnd, ordersHistoryPageLimit, func(start, end time.Time) ([]OrderResponse, error) {
 			return e.GetOrdersHistory(ctx, &OrdersHistoryRequest{Start: start, End: end, Limit: ordersHistoryPageLimit})
 		}, orderID, createdAt)
 		if err != nil {
@@ -1656,13 +1668,16 @@ func (e *Exchange) GetOrderHistory(ctx context.Context, req *order.MultiOrderReq
 		if err != nil {
 			return nil, err
 		}
-		pairOrders, err := pageBack(req.StartTime, req.EndTime, ordersHistoryPageLimit, func(start, end time.Time) ([]OrderResponse, error) {
+		pairOrders, err := pageBack(windowStart, windowEnd, ordersHistoryPageLimit, func(start, end time.Time) ([]OrderResponse, error) {
 			return e.GetOrdersHistoryBySymbol(ctx, &OrdersHistoryBySymbolRequest{Symbol: symbol, Start: start, End: end, Limit: ordersHistoryPageLimit})
 		}, orderID, createdAt)
 		if err != nil {
 			return nil, err
 		}
 		orders = append(orders, pairOrders...)
+	}
+	if !windowEnd.Equal(req.EndTime) {
+		orders = slices.DeleteFunc(orders, func(o OrderResponse) bool { return o.CreatedAt.Time().After(req.EndTime) })
 	}
 	details, err := e.orderDetails(orders, req.AssetType)
 	if err != nil {
