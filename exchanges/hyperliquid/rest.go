@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"reflect"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/thrasher-corp/gocryptotrader/common"
@@ -118,8 +119,7 @@ func (e *Exchange) SendSignedAction(ctx context.Context, action any, opts *L1Act
 	if opts.BatchLength > maximumActionBatchSize {
 		return nil, fmt.Errorf("%w: maximum %d, got %d", errActionBatchTooLarge, maximumActionBatchSize, opts.BatchLength)
 	}
-	expiresAfter, err := expiresAfterMilli(opts.ExpiresAfter)
-	if err != nil {
+	if _, err := expiresAfterMilli(opts.ExpiresAfter); err != nil {
 		return nil, err
 	}
 	credentials, vaultAddress, err := e.getSigningCredentials(ctx)
@@ -133,29 +133,36 @@ func (e *Exchange) SendSignedAction(ctx context.Context, action any, opts *L1Act
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", request.ErrAuthRequestFailed, err)
 	}
-	nonce := opts.Nonce
-	if nonce == 0 {
-		nonce = e.nextNonce()
-	}
-	if opts.SetNonce != nil {
-		opts.SetNonce(nonce)
-	}
-	signature, err := signL1Action(credentials.Secret, action, vaultAddress, nonce, expiresAfter, e.isMainnetEnvironment())
-	if err != nil {
-		return nil, err
-	}
-	payload := &SignedActionRequest{
-		Action:       action,
-		Nonce:        nonce,
-		Signature:    signature,
-		VaultAddress: vaultAddress,
-		ExpiresAfter: expiresAfter,
+	sign := func() (*SignedActionRequest, error) {
+		// The expiry can pass during the wait for the rate limit
+		expiresAfter, err := expiresAfterMilli(opts.ExpiresAfter)
+		if err != nil {
+			return nil, err
+		}
+		nonce := opts.Nonce
+		if nonce == 0 {
+			nonce = e.nextNonce()
+		}
+		if opts.SetNonce != nil {
+			opts.SetNonce(nonce)
+		}
+		signature, err := signL1Action(credentials.Secret, action, vaultAddress, nonce, expiresAfter, e.isMainnetEnvironment())
+		if err != nil {
+			return nil, err
+		}
+		return &SignedActionRequest{
+			Action:       action,
+			Nonce:        nonce,
+			Signature:    signature,
+			VaultAddress: vaultAddress,
+			ExpiresAfter: expiresAfter,
+		}, nil
 	}
 	var response json.RawMessage
 	if opts.Websocket {
-		response, err = e.sendWebsocketAction(ctx, payload)
+		response, err = e.sendWebsocketAction(ctx, sign)
 	} else {
-		response, err = e.sendExchangeRequest(ctx, exchangeActionEndpointLimit(opts.BatchLength), payload)
+		response, err = e.sendExchangeRequest(ctx, exchangeActionEndpointLimit(opts.BatchLength), sign)
 	}
 	if err != nil {
 		if errors.Is(err, errSignerRejected) {
@@ -166,18 +173,33 @@ func (e *Exchange) SendSignedAction(ctx context.Context, action any, opts *L1Act
 	return response, nil
 }
 
-// sendExchangeRequest posts a signed action to the exchange endpoint and unwraps its status envelope
-func (e *Exchange) sendExchangeRequest(ctx context.Context, epl request.EndpointLimit, payload *SignedActionRequest) (json.RawMessage, error) {
+// sendExchangeRequest posts the action sign returns to the exchange endpoint and unwraps its status envelope. sign runs
+// after the wait for the rate limit, as Hyperliquid refuses a nonce that has fallen behind its signer's 100 highest, and
+// only once, as a retry under a new nonce could carry the action out twice
+func (e *Exchange) sendExchangeRequest(ctx context.Context, epl request.EndpointLimit, sign func() (*SignedActionRequest, error)) (json.RawMessage, error) {
 	endpoint, err := e.API.Endpoints.GetURL(exchange.RestSpot)
 	if err != nil {
 		return nil, err
 	}
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return nil, err
-	}
+	var expiresAfter *uint64
+	signedBody := sync.OnceValues(func() ([]byte, error) {
+		payload, err := sign()
+		if err != nil {
+			return nil, err
+		}
+		expiresAfter = payload.ExpiresAfter
+		return json.Marshal(payload)
+	})
 	var resp *ExchangeActionResponse
 	if err := e.SendPayload(ctx, epl, func() (*request.Item, error) {
+		body, err := signedBody()
+		if err != nil {
+			return nil, err
+		}
+		// A retry's wait can outlast the expiry too
+		if expiresAfter != nil && uint64(time.Now().UnixMilli()) > *expiresAfter {
+			return nil, fmt.Errorf("%w: it passed before this attempt could be sent", errExpiresAfterPassed)
+		}
 		return &request.Item{
 			Method:                 http.MethodPost,
 			Path:                   endpoint + "/exchange",

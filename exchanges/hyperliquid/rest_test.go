@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -443,11 +444,11 @@ func TestDecodeInfoResponse(t *testing.T) {
 	}
 }
 
-//nolint:tparallel // The cases send payload in order before the requests after them, which send it too
 func TestSendExchangeRequest(t *testing.T) {
 	t.Parallel()
-	payload := &SignedActionRequest{Action: CancelAction{Type: "cancel"}, Nonce: 1}
-	// The cases send payload, as the requests after them do through sendExchangeRequest, so they run in order before them
+	sign := func() (*SignedActionRequest, error) {
+		return &SignedActionRequest{Action: CancelAction{Type: "cancel"}, Nonce: 1}, nil
+	}
 	for _, tc := range []struct {
 		name    string
 		body    string
@@ -462,6 +463,7 @@ func TestSendExchangeRequest(t *testing.T) {
 		{name: "a null response", body: `null`, err: common.ErrNoResponse},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			ex := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				assert.Equal(t, http.MethodPost, r.Method, "sendExchangeRequest should send a POST request")
 				assert.Equal(t, "/exchange", r.URL.Path, "sendExchangeRequest should request the exchange endpoint")
@@ -469,7 +471,7 @@ func TestSendExchangeRequest(t *testing.T) {
 				_, err := w.Write([]byte(tc.body))
 				assert.NoError(t, err, "Writing the response should not error")
 			}))
-			response, err := ex.sendExchangeRequest(t.Context(), exchangeActionEndpointLimit(1), payload)
+			response, err := ex.sendExchangeRequest(t.Context(), exchangeActionEndpointLimit(1), sign)
 			require.ErrorIsf(t, err, tc.err, "sendExchangeRequest must return the expected error for %s", tc.body)
 			if tc.message != "" {
 				assert.ErrorContainsf(t, err, tc.message, "sendExchangeRequest should report the rejection for %s", tc.body)
@@ -478,16 +480,63 @@ func TestSendExchangeRequest(t *testing.T) {
 		})
 	}
 
-	_, err := newUnavailableServerExchange(t).sendExchangeRequest(t.Context(), exchangeActionEndpointLimit(1), payload)
+	retryAfter := request.DefaultBackoff()(1)
+	for _, tc := range []struct {
+		name      string
+		expiresIn time.Duration
+		requests  int
+		err       error
+	}{
+		{name: "a retry of the action signed first", requests: 2},
+		{name: "a retry in the millisecond of the expiry", expiresIn: retryAfter, requests: 2},
+		{name: "an action that expires before its retry", expiresIn: retryAfter - time.Millisecond, requests: 1, err: errExpiresAfterPassed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				var sent []string
+				ex := newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					body, err := io.ReadAll(r.Body)
+					assert.NoError(t, err, "Reading the request should not error")
+					sent = append(sent, string(body))
+					if len(sent) == 1 {
+						w.WriteHeader(http.StatusTooManyRequests)
+						return
+					}
+					_, err = w.Write([]byte(defaultActionResponse))
+					assert.NoError(t, err, "Writing the response should not error")
+				}))
+				// Off a whole millisecond, as the expiry is sent in milliseconds
+				synctest.Sleep(time.Millisecond / 2)
+				signed := &SignedActionRequest{Action: EmptyAction{Type: "noop"}}
+				if tc.expiresIn != 0 {
+					signed.ExpiresAfter = new(uint64(time.Now().Add(tc.expiresIn).UnixMilli()))
+				}
+				_, err := ex.sendExchangeRequest(t.Context(), exchangeActionEndpointLimit(1), func() (*SignedActionRequest, error) {
+					signed.Nonce++
+					return signed, nil
+				})
+				require.ErrorIs(t, err, tc.err, "sendExchangeRequest must retry only an action that has not expired")
+				require.Equal(t, uint64(1), signed.Nonce, "sendExchangeRequest must sign the action once")
+				exp, err := json.Marshal(signed)
+				require.NoError(t, err, "Marshal must not error")
+				assert.Equal(t, slices.Repeat([]string{string(exp)}, tc.requests), sent, "sendExchangeRequest should send the same signed action each time")
+			})
+		})
+	}
+
+	_, err := newUnavailableServerExchange(t).sendExchangeRequest(t.Context(), exchangeActionEndpointLimit(1), sign)
 	assert.ErrorIs(t, err, request.ErrBadStatus, "sendExchangeRequest should return a request failure")
 	assert.ErrorIs(t, err, request.ErrAuthRequestFailed, "sendExchangeRequest should report a request failure as an authentication failure")
 
-	_, err = e.sendExchangeRequest(t.Context(), exchangeActionEndpointLimit(1), &SignedActionRequest{Action: make(chan int)})
+	_, err = e.sendExchangeRequest(t.Context(), exchangeActionEndpointLimit(1), func() (*SignedActionRequest, error) {
+		return &SignedActionRequest{Action: make(chan int)}, nil
+	})
 	assert.Error(t, err, "sendExchangeRequest should error for a payload that cannot be marshalled")
 	ex := new(Exchange)
 	ex.SetDefaults()
 	ex.API.Endpoints = ex.NewEndpoints()
-	_, err = ex.sendExchangeRequest(t.Context(), exchangeActionEndpointLimit(1), payload)
+	_, err = ex.sendExchangeRequest(t.Context(), exchangeActionEndpointLimit(1), sign)
 	assert.ErrorIs(t, err, exchange.ErrEndpointPathNotFound, "sendExchangeRequest should error without an endpoint")
 }
 
@@ -619,10 +668,37 @@ func TestSendSignedAction(t *testing.T) {
 		assert.NoError(t, err, "SendSignedAction should weigh an action by its batch length")
 	})
 
+	for _, tc := range []struct {
+		name      string
+		expiresIn time.Duration
+		err       error
+	}{
+		{name: "signed after the wait for the rate limit", expiresIn: time.Minute + time.Millisecond},
+		{name: "expired once the wait for the rate limit ends", expiresIn: time.Minute, err: errExpiresAfterPassed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				var queued SignedActionRequest
+				ex := newActionServerExchange(t, signingCredentials(), &queued, defaultActionResponse)
+				delayFirstAction(t, ex)
+				start := time.Now()
+				_, err := ex.SendSignedAction(t.Context(), action, &L1ActionOptionsRequest{ExpiresAfter: start.Add(tc.expiresIn)})
+				require.ErrorIs(t, err, tc.err, "SendSignedAction must reject only an action that expires before it is sent")
+				if tc.err != nil {
+					assert.Nil(t, queued.Action, "SendSignedAction should not send an expired action")
+					return
+				}
+				assert.Equal(t, uint64(start.Add(time.Minute).UnixMilli()), queued.Nonce, "SendSignedAction should take its nonce when it sends the action")
+			})
+		})
+	}
+
 	lastNonce := accepted.lastNonce.Load()
-	_, err = accepted.SendSignedAction(t.Context(), action, &L1ActionOptionsRequest{BatchLength: 1, Nonce: 1700000000000})
+	_, err = accepted.SendSignedAction(t.Context(), action, &L1ActionOptionsRequest{BatchLength: 1, Nonce: 1700000000000, SetNonce: func(nonce uint64) { boundNonce = nonce }})
 	require.NoError(t, err, "SendSignedAction must not error with an explicit nonce")
 	assert.Equal(t, uint64(1700000000000), captured.Nonce, "SendSignedAction should sign with the explicit nonce")
+	assert.Equal(t, captured.Nonce, boundNonce, "SendSignedAction should pass the action an explicit nonce too")
 	assert.Equal(t, lastNonce, accepted.lastNonce.Load(), "SendSignedAction should not consume a nonce when given one")
 
 	accepted.Config.UseSandbox = true
@@ -673,6 +749,15 @@ func TestSendSignedAction(t *testing.T) {
 		})
 	}
 
+	t.Run("a noop through the shared exchange", func(t *testing.T) {
+		t.Parallel()
+		sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
+		skipLiveWithoutPrivateKey(t, e)
+		response, err := e.SendSignedAction(t.Context(), EmptyAction{Type: "noop"}, nil)
+		require.NoError(t, err, "SendSignedAction must not error")
+		assert.JSONEq(t, `{"type":"default"}`, string(response), "SendSignedAction should return Hyperliquid's response")
+	})
+
 	// The exchange endpoint counts what it receives, so the case shows the websocket option bypasses it, and that a signer
 	// rejected over the websocket invalidates the cached authority
 	t.Run("over the websocket instead of REST", func(t *testing.T) {
@@ -684,6 +769,8 @@ func TestSendSignedAction(t *testing.T) {
 		})
 		connection := &websocketConnectionFixture{exchange: ex, reply: replyToPost(`{"type":"action","payload":{"status":"ok","response":{"type":"default"}}}`)}
 		ex.websocketPostConnection = connection
+		_, err := ex.SendSignedAction(t.Context(), make(chan int), &L1ActionOptionsRequest{Websocket: true})
+		assert.ErrorContains(t, err, "encoding action as msgpack", "SendSignedAction should return why it cannot sign an action for the websocket")
 		response, err := ex.SendSignedAction(t.Context(), EmptyAction{Type: "noop"}, &L1ActionOptionsRequest{Websocket: true})
 		require.NoError(t, err, "SendSignedAction must not error over the websocket")
 		assert.JSONEq(t, `{"type":"default"}`, string(response), "SendSignedAction should return the websocket response")

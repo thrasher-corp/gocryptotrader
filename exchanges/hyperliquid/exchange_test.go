@@ -135,6 +135,14 @@ func newActionServerExchange(t *testing.T, credentials *accounts.Credentials, ca
 	return ex
 }
 
+// delayFirstAction makes ex's first action wait a minute for the rate limit, as the lookup of its signer's role goes first
+func delayFirstAction(t *testing.T, ex *Exchange) {
+	t.Helper()
+	limit := request.NewRateLimitWithWeight(time.Minute, 1, 1)
+	request.WithLimiter(request.RateLimitDefinitions{infoUserRoleEPL: limit, exchangeActionEndpointLimit(1): limit})(ex.Requester)
+	require.NoError(t, ex.EnableRateLimiter(), "EnableRateLimiter must not error")
+}
+
 // signingCredentials returns credentials holding the mock signing account's own key
 func signingCredentials() *accounts.Credentials {
 	return &accounts.Credentials{Key: testAccountAddress, Secret: testPrivateKey}
@@ -2981,6 +2989,19 @@ func TestSendUserSignedAction(t *testing.T) {
 	})
 	require.NoError(t, err, "signUserSignedAction must not error")
 	assert.Equal(t, signature, captured.Signature, "sendUserSignedAction should sign the chain, fields and nonce it sends, in order")
+
+	t.Run("signed after the wait for the rate limit", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			var queued SignedActionRequest
+			ex := newActionServerExchange(t, signingCredentials(), &queued, defaultActionResponse)
+			delayFirstAction(t, ex)
+			start := time.Now()
+			_, err := ex.sendUserSignedAction(t.Context(), signingCredentials(), &USDSendAction{Destination: testWithdrawalAddress, Amount: "1"})
+			require.NoError(t, err, "sendUserSignedAction must not error")
+			assert.Equal(t, uint64(start.Add(time.Minute).UnixMilli()), queued.Nonce, "sendUserSignedAction should take its nonce when it sends the action")
+		})
+	})
 
 	rejected := newActionServerExchange(t, signingCredentials(), new(SignedActionRequest), `{"status":"err","response":"Insufficient balance."}`)
 	_, err = rejected.sendUserSignedAction(t.Context(), signingCredentials(), &USDSendAction{Destination: testWithdrawalAddress, Amount: "1"})

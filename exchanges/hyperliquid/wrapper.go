@@ -300,6 +300,7 @@ func (e *Exchange) Setup(exch *config.Exchange) error {
 		UseMultiConnectionManagement: true,
 		TradeFeed:                    exch.Features.Enabled.TradeFeed,
 		FillsFeed:                    exch.Features.Enabled.FillsFeed,
+		RateLimitDefinitions:         request.RateLimitDefinitions{request.Unset: websocketRateLimit, websocketPostEPL: request.RateLimitNotRequired},
 	}); err != nil {
 		return err
 	}
@@ -307,7 +308,6 @@ func (e *Exchange) Setup(exch *config.Exchange) error {
 	e.Websocket.SetCanUseAuthenticatedEndpoints(false)
 	if err := e.Websocket.SetupNewConnection(&websocket.ConnectionSetup{
 		URL:                      wsURL,
-		RateLimit:                websocketRateLimit,
 		ResponseCheckTimeout:     exch.WebsocketResponseCheckTimeout,
 		ResponseMaxLimit:         exch.WebsocketResponseMaxLimit,
 		Connector:                e.connectPublicWebsocket,
@@ -325,7 +325,6 @@ func (e *Exchange) Setup(exch *config.Exchange) error {
 	// it with a backoff that keeps within the 30 new connections a minute Hyperliquid accepts from an IP address
 	return e.Websocket.SetupNewConnection(&websocket.ConnectionSetup{
 		URL:                   wsURL,
-		RateLimit:             websocketRateLimit,
 		ResponseCheckTimeout:  exch.WebsocketResponseCheckTimeout,
 		ResponseMaxLimit:      exch.WebsocketResponseMaxLimit,
 		Connector:             e.connectAccountWebsocket,

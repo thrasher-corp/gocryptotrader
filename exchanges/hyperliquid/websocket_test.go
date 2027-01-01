@@ -4813,9 +4813,11 @@ func TestSendWebsocketAction(t *testing.T) {
 	t.Parallel()
 	ex := newWebsocketTestExchange(t)
 	connection := publicConn(t, ex)
-	action := &SignedActionRequest{Action: EmptyAction{Type: "noop"}, Nonce: 1}
+	sign := func() (*SignedActionRequest, error) {
+		return &SignedActionRequest{Action: EmptyAction{Type: "noop"}, Nonce: 1}, nil
+	}
 	connection.reply = replyToPost(`{"type":"action","payload":{"status":"ok","response":{"type":"default"}}}`)
-	response, err := ex.sendWebsocketAction(t.Context(), action)
+	response, err := ex.sendWebsocketAction(t.Context(), sign)
 	require.NoError(t, err, "sendWebsocketAction must not error")
 	assert.JSONEq(t, `{"type":"default"}`, string(response), "sendWebsocketAction should return the accepted action's response")
 	assert.Equal(t, []string{
@@ -4823,24 +4825,24 @@ func TestSendWebsocketAction(t *testing.T) {
 	}, connection.sentRequests(), "sendWebsocketAction should post the signed action request as an action")
 
 	connection.reply = replyToPost(`{"type":"action","payload":{"status":"err","response":"Order has invalid price."}}`)
-	_, err = ex.sendWebsocketAction(t.Context(), action)
+	_, err = ex.sendWebsocketAction(t.Context(), sign)
 	assert.ErrorIs(t, err, errActionResponse, "sendWebsocketAction should return a rejected action's error")
 	assert.NotErrorIs(t, err, errSignerRejected, "sendWebsocketAction should not report another rejection as the signer's")
 
 	connection.reply = replyToPost(`{"type":"action","payload":{"status":"err","response":"User or API Wallet 0x0000000000000000000000000000000000000001 does not exist."}}`)
-	_, err = ex.sendWebsocketAction(t.Context(), action)
+	_, err = ex.sendWebsocketAction(t.Context(), sign)
 	assert.ErrorIs(t, err, errSignerRejected, "sendWebsocketAction should report a rejected signer")
 
 	connection.reply = replyToPost(`{"type":"action","payload":null}`)
-	_, err = ex.sendWebsocketAction(t.Context(), action)
+	_, err = ex.sendWebsocketAction(t.Context(), sign)
 	assert.ErrorIs(t, err, common.ErrNoResponse, "sendWebsocketAction should reject an empty action response")
 
 	connection.reply = replyToPost(`{"type":"action","payload":"invalid"}`)
-	_, err = ex.sendWebsocketAction(t.Context(), action)
+	_, err = ex.sendWebsocketAction(t.Context(), sign)
 	assert.ErrorContains(t, err, "decoding action response", "sendWebsocketAction should reject an undecodable action response")
 
 	connection.reply = replyToPost(`{"type":"error","payload":"422 Unprocessable Entity"}`)
-	_, err = ex.sendWebsocketAction(t.Context(), action)
+	_, err = ex.sendWebsocketAction(t.Context(), sign)
 	assert.ErrorIs(t, err, errWebsocketPost, "sendWebsocketAction should return a rejected post's error")
 }
 
@@ -4868,8 +4870,9 @@ func TestSendMessageReturnResponse(t *testing.T) {
 
 func TestSendWebsocketPost(t *testing.T) {
 	// Not parallel, as other tests sharing the CPU could push it past its time limits
+	newBookRequest := func() (any, error) { return &InfoRequest{Type: "l2Book", Coin: "BTC"}, nil }
 	venue, _ := newVenueWebsocketTestExchange(t)
-	payload, err := venue.sendWebsocketPost(t.Context(), wsPostTypeInfo, &InfoRequest{Type: "l2Book", Coin: "BTC"})
+	payload, err := venue.sendWebsocketPost(t.Context(), wsPostTypeInfo, newBookRequest)
 	require.NoError(t, err, "sendWebsocketPost must not error")
 	if mockTests {
 		assert.JSONEq(t, `{"type":"l2Book","data":{"coin":"BTC","time":1791279151499,"levels":[[{"px":"85895.0","sz":"0.00271","n":2}],[{"px":"85896.0","sz":"8.0337","n":32}]]}}`, string(payload), "sendWebsocketPost should return the response payload")
@@ -4881,10 +4884,12 @@ func TestSendWebsocketPost(t *testing.T) {
 		require.NotNil(t, book, "sendWebsocketPost must return the BTC book")
 		assert.NotEmpty(t, book.Levels, "sendWebsocketPost should return the BTC book's levels")
 	}
-	_, err = venue.sendWebsocketPost(t.Context(), wsPostTypeInfo, &InfoRequest{Type: "bogusInfoType"})
+	_, err = venue.sendWebsocketPost(t.Context(), wsPostTypeInfo, func() (any, error) { return &InfoRequest{Type: "bogusInfoType"}, nil })
 	assert.ErrorIs(t, err, errWebsocketPost, "sendWebsocketPost should return the error of a request the server cannot parse")
 	assert.ErrorContains(t, err, wsErrorParseFailure, "sendWebsocketPost should return the server's parse error")
-	_, err = venue.sendWebsocketPost(t.Context(), wsPostTypeInfo, &InfoRequest{Type: "l2Book", Coin: "BTC", NumberOfSignificantFigures: 7})
+	_, err = venue.sendWebsocketPost(t.Context(), wsPostTypeInfo, func() (any, error) {
+		return &InfoRequest{Type: "l2Book", Coin: "BTC", NumberOfSignificantFigures: 7}, nil
+	})
 	assert.ErrorIs(t, err, errWebsocketPost, "sendWebsocketPost should return a rejected request's error")
 	assert.ErrorContains(t, err, "500 Internal Server Error", "sendWebsocketPost should return the server's message")
 
@@ -4893,11 +4898,13 @@ func TestSendWebsocketPost(t *testing.T) {
 	ex := newWebsocketTestExchange(t)
 	connection := publicConn(t, ex)
 	connection.reply = replyToPost(`{"type":"info","payload":{"type":"l2Book","data":null}}`)
-	_, err = ex.sendWebsocketPost(t.Context(), wsPostTypeInfo, &InfoRequest{Type: "l2Book", Coin: "BTC"})
+	_, err = ex.sendWebsocketPost(t.Context(), wsPostTypeInfo, newBookRequest)
 	require.NoError(t, err, "sendWebsocketPost must not error")
-	action := &SignedActionRequest{Action: EmptyAction{Type: "noop"}, Nonce: 1}
+	newAction := func() (any, error) {
+		return &SignedActionRequest{Action: EmptyAction{Type: "noop"}, Nonce: 1}, nil
+	}
 	connection.reply = replyToPost(`{"type":"action","payload":{"status":"ok","response":{"type":"default"}}}`)
-	payload, err = ex.sendWebsocketPost(t.Context(), wsPostTypeAction, action)
+	payload, err = ex.sendWebsocketPost(t.Context(), wsPostTypeAction, newAction)
 	require.NoError(t, err, "sendWebsocketPost must not error for an action")
 	assert.JSONEq(t, `{"status":"ok","response":{"type":"default"}}`, string(payload), "sendWebsocketPost should return an action's response payload")
 	assert.Equal(t, []string{
@@ -4906,28 +4913,28 @@ func TestSendWebsocketPost(t *testing.T) {
 	}, connection.sentRequests(), "sendWebsocketPost should send each post with a new ID and its request type")
 
 	connection.reply = replyToPost(`{"type":"info","payload":{}}`)
-	_, err = ex.sendWebsocketPost(t.Context(), wsPostTypeAction, action)
+	_, err = ex.sendWebsocketPost(t.Context(), wsPostTypeAction, newAction)
 	assert.ErrorIs(t, err, errWebsocketPost, "sendWebsocketPost should reject an info response to an action")
 	assert.ErrorContains(t, err, `unexpected response type "info"`, "sendWebsocketPost should name the unexpected response type")
 
 	connection.reply = replyToPost(`{"type":"error","payload":"422 Unprocessable Entity"}`)
-	_, err = ex.sendWebsocketPost(t.Context(), wsPostTypeAction, action)
+	_, err = ex.sendWebsocketPost(t.Context(), wsPostTypeAction, newAction)
 	assert.ErrorIs(t, err, errWebsocketPost, "sendWebsocketPost should return a rejected action's error")
 	assert.ErrorContains(t, err, "422 Unprocessable Entity", "sendWebsocketPost should return the server's message for an action")
 
 	connection.reply = replyToPost(`{"type":"action","payload":{}}`)
-	_, err = ex.sendWebsocketPost(t.Context(), wsPostTypeInfo, &InfoRequest{Type: "l2Book", Coin: "BTC"})
+	_, err = ex.sendWebsocketPost(t.Context(), wsPostTypeInfo, newBookRequest)
 	assert.ErrorIs(t, err, errWebsocketPost, "sendWebsocketPost should reject an action response to an info request")
 	assert.ErrorContains(t, err, `unexpected response type "action"`, "sendWebsocketPost should name the unexpected response type")
 
 	connection.reply = replyToPost(`{"type":"error","payload":{"code":500}}`)
-	_, err = ex.sendWebsocketPost(t.Context(), wsPostTypeInfo, &InfoRequest{Type: "l2Book", Coin: "BTC"})
+	_, err = ex.sendWebsocketPost(t.Context(), wsPostTypeInfo, newBookRequest)
 	assert.ErrorIs(t, err, errWebsocketPost, "sendWebsocketPost should return a rejected request's error")
 	assert.ErrorContains(t, err, `{"code":500}`, "sendWebsocketPost should return a structured error as it was sent")
 
 	connection.reply = replyToPost(`{"type":"info","payload":{"type":"l2Book","data":null}}`)
 	ex.websocketPostID.Store(math.MaxUint64 - 1)
-	_, err = ex.sendWebsocketPost(t.Context(), wsPostTypeInfo, &InfoRequest{Type: "l2Book", Coin: "BTC"})
+	_, err = ex.sendWebsocketPost(t.Context(), wsPostTypeInfo, newBookRequest)
 	require.NoError(t, err, "sendWebsocketPost must match the largest request ID")
 	sent := connection.sentRequests()
 	var post websocketVenueRequest
@@ -4935,25 +4942,39 @@ func TestSendWebsocketPost(t *testing.T) {
 	assert.Equal(t, uint64(math.MaxUint64), post.ID, "sendWebsocketPost should send the largest request ID")
 
 	connection.reply = nil
-	_, err = ex.sendWebsocketPost(t.Context(), wsPostTypeInfo, &InfoRequest{Type: "l2Book", Coin: "BTC"})
+	_, err = ex.sendWebsocketPost(t.Context(), wsPostTypeInfo, newBookRequest)
 	assert.ErrorIs(t, err, websocket.ErrSignatureTimeout, "sendWebsocketPost should time out without a response")
 
 	connection.sendErr = errWebsocketFixture
-	_, err = ex.sendWebsocketPost(t.Context(), wsPostTypeInfo, &InfoRequest{Type: "l2Book", Coin: "BTC"})
+	_, err = ex.sendWebsocketPost(t.Context(), wsPostTypeInfo, newBookRequest)
 	assert.ErrorIs(t, err, errWebsocketFixture, "sendWebsocketPost should return a send error")
 	assert.ErrorContains(t, err, "posting info request", "sendWebsocketPost should name the request it could not post")
 
 	// The normal dispatcher decodes this envelope first; exercise the defensive decode at the connection boundary.
 	ex.websocketPostConnection = &postResponseConnection{response: []byte(`[]`)}
-	_, err = ex.sendWebsocketPost(t.Context(), wsPostTypeInfo, &InfoRequest{Type: "l2Book", Coin: "BTC"})
+	_, err = ex.sendWebsocketPost(t.Context(), wsPostTypeInfo, newBookRequest)
 	assert.ErrorContains(t, err, "decoding post response", "sendWebsocketPost should report invalid connection response JSON")
 	ex.websocketPostConnection = &postResponseConnection{response: []byte(`null`)}
-	_, err = ex.sendWebsocketPost(t.Context(), wsPostTypeInfo, &InfoRequest{Type: "l2Book", Coin: "BTC"})
+	_, err = ex.sendWebsocketPost(t.Context(), wsPostTypeInfo, newBookRequest)
 	assert.ErrorIs(t, err, common.ErrNoResponse, "sendWebsocketPost should reject an empty connection response")
 
-	ex.websocketPostConnection = nil
-	_, err = ex.sendWebsocketPost(t.Context(), wsPostTypeInfo, &InfoRequest{Type: "l2Book", Coin: "BTC"})
-	assert.ErrorIs(t, err, websocket.ErrNotConnected, "sendWebsocketPost should require a connection")
+	t.Run("a wait for the rate limit refused", func(t *testing.T) {
+		// Serial, as it sets the limiter every websocket post waits for
+		limit := request.NewWeightedRateLimitByDuration(time.Hour)
+		require.NoError(t, limit.RateLimit(t.Context()), "RateLimit must admit the first message")
+		setWebsocketRateLimit(t, limit)
+		ctx := request.WithDelayNotAllowed(t.Context())
+		tooEarly := func() (any, error) {
+			assert.Fail(t, "sendWebsocketPost should make a payload only once it can post it")
+			return nil, errWebsocketFixture
+		}
+		_, err := ex.sendWebsocketPost(ctx, wsPostTypeInfo, tooEarly)
+		assert.ErrorIs(t, err, request.ErrDelayNotAllowed, "sendWebsocketPost should return a failure to wait for the rate limit")
+		assert.ErrorContains(t, err, "posting info request", "sendWebsocketPost should name the request that could not wait")
+		ex.websocketPostConnection = nil
+		_, err = ex.sendWebsocketPost(ctx, wsPostTypeInfo, tooEarly)
+		assert.ErrorIs(t, err, websocket.ErrNotConnected, "sendWebsocketPost should require a connection before it waits")
+	})
 }
 
 func TestWebsocketHandlePostResponse(t *testing.T) {

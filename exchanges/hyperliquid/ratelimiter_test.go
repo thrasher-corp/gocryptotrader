@@ -16,6 +16,15 @@ import (
 // productionWebsocketRateLimit is the limiter websocket connections use outside mock tests, whose TestMain lifts it
 var productionWebsocketRateLimit = websocketRateLimit
 
+// setWebsocketRateLimit sets the limiter that websocket posts wait for, and that an exchange set up after it gives its
+// connections, until the test ends, so a test that calls it cannot run in parallel
+func setWebsocketRateLimit(t *testing.T, limit *request.RateLimiterWithWeight) {
+	t.Helper()
+	previous := websocketRateLimit
+	websocketRateLimit = limit
+	t.Cleanup(func() { websocketRateLimit = previous })
+}
+
 func TestRateLimits(t *testing.T) {
 	t.Parallel()
 	limits := rateLimits

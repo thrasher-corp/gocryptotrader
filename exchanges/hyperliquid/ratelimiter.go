@@ -21,6 +21,8 @@ const (
 	infoTWAPHistoryEPL
 	candleEPLBase         request.EndpointLimit = 100
 	exchangeActionEPLBase request.EndpointLimit = 200
+	// websocketPostEPL is for a post that has already waited for websocketRateLimit
+	websocketPostEPL request.EndpointLimit = 300
 
 	restRateLimitInterval   = time.Minute
 	restRateLimitWeight     = 1200

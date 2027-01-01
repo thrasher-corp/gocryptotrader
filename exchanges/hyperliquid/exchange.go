@@ -1134,21 +1134,20 @@ func (e *Exchange) sendUserSignedAction(ctx context.Context, credentials *accoun
 	if err != nil {
 		return 0, fmt.Errorf("%w: %w", request.ErrAuthRequestFailed, err)
 	}
-	nonce := e.nextNonce()
-	chain := "Testnet"
-	if e.isMainnetEnvironment() {
-		chain = "Mainnet"
-	}
-	action.setEnvelope(chain, nonce)
-	primaryType, fields := action.signingFields()
-	signature, err := signUserSignedAction(credentials.Secret, primaryType, fields)
-	if err != nil {
-		return 0, err
-	}
-	if _, err := e.sendExchangeRequest(ctx, exchangeActionEndpointLimit(1), &SignedActionRequest{
-		Action:    action,
-		Nonce:     nonce,
-		Signature: signature,
+	var nonce uint64
+	if _, err := e.sendExchangeRequest(ctx, exchangeActionEndpointLimit(1), func() (*SignedActionRequest, error) {
+		nonce = e.nextNonce()
+		chain := "Testnet"
+		if e.isMainnetEnvironment() {
+			chain = "Mainnet"
+		}
+		action.setEnvelope(chain, nonce)
+		primaryType, fields := action.signingFields()
+		signature, err := signUserSignedAction(credentials.Secret, primaryType, fields)
+		if err != nil {
+			return nil, err
+		}
+		return &SignedActionRequest{Action: action, Nonce: nonce, Signature: signature}, nil
 	}); err != nil {
 		if errors.Is(err, errSignerRejected) {
 			e.invalidateAuthority(&validationKey)

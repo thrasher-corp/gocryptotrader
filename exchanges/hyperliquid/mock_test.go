@@ -41,7 +41,7 @@ var mockTests = true
 
 func TestMain(m *testing.M) {
 	// Every exchange shares this limiter, which would hold the messages of parallel tests' mock websockets back
-	websocketRateLimit = request.RateLimitNotRequired
+	websocketRateLimit = request.NewRateLimitWithWeight(0, 0, 1)
 	e = new(Exchange)
 	if err := setupMockExchange(e); err != nil {
 		log.Fatal(err)
@@ -165,6 +165,7 @@ func TestActionTestsSendNoRequestsWhileRecording(t *testing.T) {
 				"TestPlaceTrailingStopOrder":         TestPlaceTrailingStopOrder,
 				"TestReserveRequestWeight":           TestReserveRequestWeight,
 				"TestScheduleCancel":                 TestScheduleCancel,
+				"TestSendSignedAction":               TestSendSignedAction,
 				"TestSetLeverage":                    TestSetLeverage,
 				"TestSplitOutcome":                   TestSplitOutcome,
 				"TestSubmitOrder":                    TestSubmitOrder,

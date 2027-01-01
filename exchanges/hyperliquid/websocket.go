@@ -1614,7 +1614,7 @@ func (w WebsocketAPI) PostInfo(ctx context.Context, payload, result any) error {
 	if err := common.NilGuard(payload, result); err != nil {
 		return err
 	}
-	response, err := w.e.sendWebsocketPost(ctx, wsPostTypeInfo, payload)
+	response, err := w.e.sendWebsocketPost(ctx, wsPostTypeInfo, func() (any, error) { return payload, nil })
 	if err != nil {
 		return err
 	}
@@ -1661,9 +1661,9 @@ func (w WebsocketAPI) ModifyOrders(ctx context.Context, arg *ModifyOrdersRequest
 	return w.e.modifyOrders(ctx, arg, true)
 }
 
-// sendWebsocketAction posts a signed action over the public websocket connection and unwraps its status envelope
-func (e *Exchange) sendWebsocketAction(ctx context.Context, payload *SignedActionRequest) (json.RawMessage, error) {
-	response, err := e.sendWebsocketPost(ctx, wsPostTypeAction, payload)
+// sendWebsocketAction posts the action sign returns over the public websocket connection and unwraps its status envelope
+func (e *Exchange) sendWebsocketAction(ctx context.Context, sign func() (*SignedActionRequest, error)) (json.RawMessage, error) {
+	response, err := e.sendWebsocketPost(ctx, wsPostTypeAction, func() (any, error) { return sign() })
 	if err != nil {
 		return nil, err
 	}
@@ -1674,17 +1674,25 @@ func (e *Exchange) sendWebsocketAction(ctx context.Context, payload *SignedActio
 	return actionResponseData(resp)
 }
 
-// sendWebsocketPost posts an info request or a signed action, as requestType says, and returns its response payload; a
-// rejected request returns the server's error
-func (e *Exchange) sendWebsocketPost(ctx context.Context, requestType string, payload any) (json.RawMessage, error) {
+// sendWebsocketPost posts the info request or signed action newPayload returns, as requestType says, and returns its
+// response payload; a rejected request returns the server's error. It waits for the rate limit itself and then calls
+// newPayload, so that an action is signed after the wait, as the connection would encode the message before waiting
+func (e *Exchange) sendWebsocketPost(ctx context.Context, requestType string, newPayload func() (any, error)) (json.RawMessage, error) {
 	e.websocketConnectionsMu.Lock()
 	connection := e.websocketPostConnection
 	e.websocketConnectionsMu.Unlock()
 	if connection == nil {
 		return nil, websocket.ErrNotConnected
 	}
+	if err := websocketRateLimit.RateLimit(ctx); err != nil {
+		return nil, fmt.Errorf("posting %s request: %w", requestType, err)
+	}
+	payload, err := newPayload()
+	if err != nil {
+		return nil, err
+	}
 	id := e.websocketPostID.Add(1)
-	raw, err := connection.SendMessageReturnResponse(ctx, request.Unset, id, &WebsocketPostRequest{
+	raw, err := connection.SendMessageReturnResponse(ctx, websocketPostEPL, id, &WebsocketPostRequest{
 		Method:  wsMethodPost,
 		ID:      id,
 		Request: WebsocketPostRequestBody{Type: requestType, Payload: payload},

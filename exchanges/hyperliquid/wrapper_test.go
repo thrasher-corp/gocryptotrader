@@ -321,7 +321,21 @@ func TestSetDefaults(t *testing.T) {
 	assert.NotNil(t, ex.websocketPending, "SetDefaults should initialise the pending websocket operations")
 }
 
-//nolint:tparallel // The message budget subtest must run alone, so this test is serial
+// dialInMemory dials ex's public or account connection, as role says, to the in-memory server dialer reaches, and closes
+// it when the test ends
+func dialInMemory(t *testing.T, ex *Exchange, role websocketConnectionRole, serverURL string, dialer *gws.Dialer) websocket.Connection {
+	t.Helper()
+	require.NoError(t, ex.Websocket.SetAllConnectionURLs(serverURL), "SetAllConnectionURLs must not error")
+	conn, err := ex.Websocket.CreateTestConnection(role)
+	require.NoError(t, err, "CreateTestConnection must not error")
+	// The in-memory server is reached through dialer, never a proxy
+	conn.SetProxy("")
+	require.NoError(t, conn.Dial(t.Context(), dialer, nil, nil), "Dial must reach the in-memory server")
+	t.Cleanup(func() { assert.NoError(t, conn.Shutdown(), "Shutdown should close the connection") })
+	return conn
+}
+
+//nolint:tparallel // The message budget subtests must run alone, so this test is serial
 func TestSetup(t *testing.T) {
 	newConfig := func(t *testing.T) (*Exchange, *config.Exchange) {
 		t.Helper()
@@ -443,8 +457,7 @@ func TestSetup(t *testing.T) {
 		}
 		// Serial, as it puts back the limiter TestMain lifts, which every Setup reads. Each profile applies to every instance,
 		// as instances on one host must share a budget, whichever host it is
-		websocketRateLimit = productionWebsocketRateLimit
-		t.Cleanup(func() { websocketRateLimit = request.RateLimitNotRequired })
+		setWebsocketRateLimit(t, productionWebsocketRateLimit)
 		for _, profile := range []struct {
 			name      string
 			configure func(cfg *config.Exchange, serverURL string)
@@ -495,14 +508,7 @@ func TestSetup(t *testing.T) {
 						}
 						profile.configure(instanceConfig, serverURL)
 						require.NoError(t, instance.Setup(instanceConfig), "Setup must not error")
-						require.NoError(t, instance.Websocket.SetAllConnectionURLs(serverURL), "SetAllConnectionURLs must not error")
-						conn, err := instance.Websocket.CreateTestConnection(tc.role)
-						require.NoError(t, err, "CreateTestConnection must not error")
-						// The in-memory server is reached through its dialer, never a proxy
-						conn.SetProxy("")
-						require.NoError(t, conn.Dial(t.Context(), dialer, nil, nil), "Dial must reach the in-memory server")
-						t.Cleanup(func() { assert.NoError(t, conn.Shutdown(), "Shutdown should close the connection") })
-						connections = append(connections, conn)
+						connections = append(connections, dialInMemory(t, instance, tc.role, serverURL, dialer))
 					}
 					ping := []byte(`{"method":"ping"}`)
 					// The first send settles reservations made outside the bubble, and waiting two intervals refills any burst
@@ -528,6 +534,33 @@ func TestSetup(t *testing.T) {
 				})
 			})
 		}
+	})
+
+	t.Run("a websocket action waits once for the message budget and is then signed", func(t *testing.T) {
+		// Serial, as it sets the limiter every websocket post waits for
+		setWebsocketRateLimit(t, request.NewWeightedRateLimitByDuration(time.Minute))
+		synctest.Test(t, func(t *testing.T) {
+			answer := replyToPost(`{"type":"action","payload":` + defaultActionResponse + `}`)
+			server, dialer := mockws.NewTestServer(t, mockws.CurryWsMockUpgrader(t, func(_ testing.TB, msg []byte, conn *gws.Conn) error {
+				return conn.WriteMessage(gws.TextMessage, []byte(answer(msg)[0]))
+			}))
+			ex := newActionServerExchange(t, signingCredentials(), new(SignedActionRequest), defaultActionResponse)
+			conn := dialInMemory(t, ex, websocketPublicConnection, "ws"+strings.TrimPrefix(server.URL, "http"), dialer)
+			ex.websocketPostConnection = conn
+			go func() {
+				for msg := conn.ReadMessage(); msg.Raw != nil; msg = conn.ReadMessage() {
+					assert.NoError(t, ex.wsHandleData(t.Context(), conn, msg.Raw), "wsHandleData should match each answer to its action")
+				}
+			}()
+			start := time.Now()
+			for i := range 3 {
+				var nonce uint64
+				_, err := ex.SendSignedAction(t.Context(), EmptyAction{Type: "noop"}, &L1ActionOptionsRequest{Websocket: true, SetNonce: func(n uint64) { nonce = n }})
+				require.NoError(t, err, "SendSignedAction must not error")
+				assert.Equal(t, time.Duration(i)*time.Minute, time.Since(start), "each action should use one message of the budget")
+				assert.Equal(t, uint64(time.Now().UnixMilli()), nonce, "each action should take its nonce after its wait")
+			}
+		})
 	})
 }
 
