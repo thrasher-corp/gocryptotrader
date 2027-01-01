@@ -190,6 +190,7 @@ func TestPlaceOrderRequestPayload(t *testing.T) {
 				"tpOrderType": "Limit", "slOrderType": "Limit",
 			},
 		},
+		{name: "market order with a limit take profit", req: &PlaceOrderRequest{Category: cLinear, Symbol: "BTCUSDT", Side: "Buy", OrderType: "Market", Quantity: 0.01, TakeProfit: 35000, StopLoss: 27000, TakeProfitStopLossMode: "Partial", TPLimitPrice: 34900, TPOrderType: "Limit", SLOrderType: "Market"}, exp: map[string]any{"category": "linear", "symbol": "BTCUSDT", "side": "Buy", "orderType": "Market", "qty": "0.01", "takeProfit": "35000", "stopLoss": "27000", "tpslMode": "Partial", "tpLimitPrice": "34900", "tpOrderType": "Limit", "slOrderType": "Market"}},
 		{name: "reduce-only alone", req: &PlaceOrderRequest{Category: cLinear, Symbol: "BTCUSDT", Side: "Sell", OrderType: "Market", Quantity: 0.01, ReduceOnly: true}, exp: map[string]any{"category": "linear", "symbol": "BTCUSDT", "side": "Sell", "orderType": "Market", "qty": "0.01", "reduceOnly": true}},
 		{name: "market maker protection alone", req: &PlaceOrderRequest{Category: cOption, Symbol: "BTC-24SEP27-170000-C-USDT", Side: "Sell", OrderType: "Limit", Quantity: 0.01, Price: 700, OrderLinkID: "option-test-01", MarketMakerProtection: true}, exp: map[string]any{"category": "option", "symbol": "BTC-24SEP27-170000-C-USDT", "side": "Sell", "orderType": "Limit", "qty": "0.01", "price": "700", "orderLinkId": "option-test-01", "mmp": true}},
 	} {
@@ -443,6 +444,13 @@ func TestGetOpenOrders(t *testing.T) {
 		result, err := ex.GetOpenOrders(t.Context(), &OpenOrdersRequest{Category: cLinear, Symbol: "BTCUSDT"})
 		require.NoError(t, err, "GetOpenOrders must not error")
 		assert.Equal(t, []OpenOrder{{ReduceOnly: true}}, result.List, "GetOpenOrders should read the order as reduce-only")
+	})
+	t.Run("filtered linear orders of a base coin", func(t *testing.T) {
+		t.Parallel()
+		requireQuery(t, "baseCoin=BTC&category=linear&orderFilter=Order", func(ex *Exchange) error {
+			_, err := ex.GetOpenOrders(t.Context(), &OpenOrdersRequest{Category: cLinear, BaseCoin: currency.BTC, OrderFilter: "Order"})
+			return err
+		})
 	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
@@ -781,6 +789,13 @@ func TestGetTradeOrderHistory(t *testing.T) {
 	require.ErrorIs(t, err, errCategoryNotSet, "GetTradeOrderHistory must reject a request without a category")
 	_, err = e.GetTradeOrderHistory(t.Context(), &OrderHistoryRequest{Category: cSpot, StartTime: time.UnixMilli(1788739200000), EndTime: time.UnixMilli(1788220800000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetTradeOrderHistory must reject a start time after the end time")
+	t.Run("category alone", func(t *testing.T) {
+		t.Parallel()
+		requireQuery(t, "category=linear", func(ex *Exchange) error {
+			_, err := ex.GetTradeOrderHistory(t.Context(), &OrderHistoryRequest{Category: cLinear})
+			return err
+		})
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	for _, tc := range []struct {

@@ -150,6 +150,10 @@ func TestRequestQuote(t *testing.T) {
 		_, err := ex.RequestQuote(t.Context(), &RequestQuoteRequest{AccountType: "eb_convert_uta", FromCoin: currency.XRP, ToCoin: currency.USDT, RequestAmount: 1})
 		return err
 	})
+	testRequestBody(t, "no to coin type", `{"accountType":"eb_convert_uta","fromCoin":"XRP","fromCoinType":"crypto","toCoin":"USDT","requestCoin":"XRP","requestAmount":"1"}`, func(ex *Exchange) error {
+		_, err := ex.RequestQuote(t.Context(), &RequestQuoteRequest{AccountType: "eb_convert_uta", FromCoin: currency.XRP, FromCoinType: "crypto", ToCoin: currency.USDT, RequestAmount: 1})
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	arg.RequestAmount = 0.0088

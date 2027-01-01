@@ -591,6 +591,10 @@ func TestGetAllP2POrders(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetAllP2POrders(t.Context(), nil)
 	require.ErrorIs(t, err, common.ErrNilPointer, "GetAllP2POrders must reject a nil request")
+	testRequestBody(t, "page and size alone", `{"page":1,"size":10}`, func(ex *Exchange) error {
+		_, err := ex.GetAllP2POrders(t.Context(), &P2POrderListRequest{Page: 1, Size: 10})
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetAllP2POrders(t.Context(), &P2POrderListRequest{
@@ -702,6 +706,14 @@ func TestP2POrderListBody(t *testing.T) {
 		"side":      uint64(0),
 	}
 	assert.Equal(t, exp, body, "p2pOrderListBody should send side as an integer and times as millisecond strings")
+
+	t.Run("no side", func(t *testing.T) {
+		t.Parallel()
+		body, err := p2pOrderListBody(&P2POrderListRequest{Page: 2, Size: 30, BeginTime: r.BeginTime, EndTime: r.EndTime, TokenID: currency.USDT})
+		require.NoError(t, err, "p2pOrderListBody must not error")
+		exp := map[string]any{"page": uint64(2), "size": uint64(30), "beginTime": "1741651200000", "endTime": "1741910400000", "tokenId": "USDT"}
+		assert.Equal(t, exp, body, "p2pOrderListBody should return the other parameters without a side")
+	})
 }
 
 var p2pPaymentConfigItems = []P2PPaymentConfigItem{

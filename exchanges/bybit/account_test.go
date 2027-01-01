@@ -680,6 +680,10 @@ func TestManualRepayBody(t *testing.T) {
 	exp := map[string]any{"coin": "BTC", "amount": "0.01", "repaymentType": "ALL"}
 	assert.Equal(t, exp, manualRepayBody(&ManualRepayRequest{Coin: currency.NewCode("btc"), Amount: 0.01, RepaymentType: "ALL"}), "manualRepayBody should send every set parameter")
 	assert.Empty(t, manualRepayBody(&ManualRepayRequest{}), "manualRepayBody should omit unset parameters")
+	t.Run("repayment type alone", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, map[string]any{"repaymentType": "ALL"}, manualRepayBody(&ManualRepayRequest{RepaymentType: "ALL"}), "manualRepayBody should return the repayment type and nothing else")
+	})
 }
 
 func TestGetFeeRate(t *testing.T) {

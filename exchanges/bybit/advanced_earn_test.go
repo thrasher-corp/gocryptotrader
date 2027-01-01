@@ -1819,6 +1819,8 @@ func TestAddLiquidity(t *testing.T) {
 	}{
 		{name: "a quote amount alone", req: &AddLiquidityRequest{QuoteAmount: 200, QuoteAccountType: "FUND"}, exp: `{"productId":"36","orderLinkId":"lm-002","quoteAmount":"200","quoteAccountType":"FUND"}`},
 		{name: "a base amount alone", req: &AddLiquidityRequest{BaseAmount: 0.5, BaseAccountType: "UNIFIED"}, exp: `{"productId":"36","orderLinkId":"lm-002","baseAmount":"0.5","baseAccountType":"UNIFIED"}`},
+		{name: "a quote amount with leverage", req: &AddLiquidityRequest{QuoteAmount: 200, QuoteAccountType: "FUND", Leverage: 2}, exp: `{"productId":"36","orderLinkId":"lm-002","quoteAmount":"200","quoteAccountType":"FUND","leverage":"2"}`},
+		{name: "a base amount with leverage", req: &AddLiquidityRequest{BaseAmount: 0.5, BaseAccountType: "UNIFIED", Leverage: 2}, exp: `{"productId":"36","orderLinkId":"lm-002","baseAmount":"0.5","baseAccountType":"UNIFIED","leverage":"2"}`},
 		{name: "a negative base amount beside a quote amount", req: &AddLiquidityRequest{QuoteAmount: 200, QuoteAccountType: "FUND", BaseAmount: -7, BaseAccountType: "UNIFIED"}, exp: `{"productId":"36","orderLinkId":"lm-002","quoteAmount":"200","quoteAccountType":"FUND","baseAmount":"-7","baseAccountType":"UNIFIED"}`},
 		{name: "a negative quote amount beside a base amount", req: &AddLiquidityRequest{QuoteAmount: -7, QuoteAccountType: "FUND", BaseAmount: 0.5, BaseAccountType: "UNIFIED"}, exp: `{"productId":"36","orderLinkId":"lm-002","quoteAmount":"-7","quoteAccountType":"FUND","baseAmount":"0.5","baseAccountType":"UNIFIED"}`},
 		{name: "a NaN base amount alone", req: &AddLiquidityRequest{BaseAmount: math.NaN(), BaseAccountType: "UNIFIED"}, exp: `{"productId":"36","orderLinkId":"lm-002","baseAmount":"NaN","baseAccountType":"UNIFIED"}`},
@@ -2032,6 +2034,30 @@ func TestGetLiquidityMiningOrderInfo(t *testing.T) {
 	require.ErrorIs(t, err, errLiquidityMiningOrderIDsExclusive, "GetLiquidityMiningOrderInfo must reject both an order ID and an order link ID")
 	_, err = e.GetLiquidityMiningOrderInfo(t.Context(), &LiquidityMiningOrderInfoRequest{StartTime: time.UnixMilli(1775200000000), EndTime: time.UnixMilli(1775100000000)})
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetLiquidityMiningOrderInfo must reject a start time after the end time")
+	for query, req := range map[string]*LiquidityMiningOrderInfoRequest{
+		"productId=36":            {ProductID: "36"},
+		"orderType=AddLiquidity":  {OrderType: "AddLiquidity"},
+		"status=Success":          {Status: "Success"},
+		"startTime=1775100000000": {StartTime: time.UnixMilli(1775100000000)},
+		"endTime=1775200000000":   {EndTime: time.UnixMilli(1775200000000)},
+		"limit=1":                 {Limit: 1},
+		"cursor=next":             {Cursor: "next"},
+	} {
+		t.Run(query, func(t *testing.T) {
+			t.Parallel()
+			requireQuery(t, query, func(ex *Exchange) error {
+				_, err := ex.GetLiquidityMiningOrderInfo(t.Context(), req)
+				return err
+			})
+		})
+	}
+	t.Run("no filter", func(t *testing.T) {
+		t.Parallel()
+		requireRefusal(t, func(ex *Exchange) error {
+			_, err := ex.GetLiquidityMiningOrderInfo(t.Context(), &LiquidityMiningOrderInfoRequest{})
+			return err
+		})
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	for _, tc := range []struct {

@@ -632,6 +632,14 @@ func TestExecuteWeb3LPStake(t *testing.T) {
 		_, err := ex.ExecuteWeb3LPStake(t.Context(), r)
 		return err
 	})
+	testRequestBody(t, "upper range and lower price", `{"positionId":0,"poolAddress":"`+web3PoolAddress+`","payTokenAmount":"1000","payTokenCode":"CEX_1","rangeUpper":"2000","priceLower":"1800"}`, func(ex *Exchange) error {
+		_, err := ex.ExecuteWeb3LPStake(t.Context(), &Web3LPStakeRequest{PoolAddress: web3PoolAddress, PayTokenAmount: 1000, PayTokenCode: "CEX_1", RangeUpper: 2000, PriceLower: 1800})
+		return err
+	})
+	testRequestBody(t, "lower range and upper price", `{"positionId":0,"poolAddress":"`+web3PoolAddress+`","payTokenAmount":"1000","payTokenCode":"CEX_1","rangeLower":"1800","priceUpper":"2000"}`, func(ex *Exchange) error {
+		_, err := ex.ExecuteWeb3LPStake(t.Context(), &Web3LPStakeRequest{PoolAddress: web3PoolAddress, PayTokenAmount: 1000, PayTokenCode: "CEX_1", RangeLower: 1800, PriceUpper: 2000})
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	for _, tc := range []struct {

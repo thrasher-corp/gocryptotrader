@@ -8048,6 +8048,38 @@ func TestUpdateOrderExecutionLimitsLeavesNonOptionsStatusHandlingUnchanged(t *te
 	assert.Equal(t, "1000", queries[0].Get("limit"), "UpdateOrderExecutionLimits should request the expected page size")
 }
 
+func TestCheckOrderExecutionLimits(t *testing.T) {
+	t.Parallel()
+	p := currency.NewBTCUSDT()
+	for _, a := range []asset.Item{asset.Spot, asset.USDTMarginedFutures, asset.USDCMarginedFutures, asset.CoinMarginedFutures, asset.Options} {
+		ex := new(Exchange)
+		ex.Name = t.Name() + " " + a.String()
+		require.NoError(t, limits.Load([]limits.MinMaxLevel{{Key: key.NewExchangeAssetPair(ex.Name, a, p), MinPrice: 0.1, MaximumBaseAmount: 1500, MarketMaxQty: 150}}), "Load must not error")
+		for _, tc := range []struct {
+			orderType order.Type
+			maximum   float64
+			amountErr error
+			priceErr  error
+		}{
+			{orderType: order.Limit, maximum: 1500, amountErr: limits.ErrAmountExceedsMax, priceErr: limits.ErrPriceBelowMin},
+			{orderType: order.StopLimit, maximum: 1500, amountErr: limits.ErrAmountExceedsMax, priceErr: limits.ErrPriceBelowMin},
+			{orderType: order.TakeProfit, maximum: 1500, amountErr: limits.ErrAmountExceedsMax, priceErr: limits.ErrPriceBelowMin}, // Not a type Bybit takes
+			{orderType: order.Market, maximum: 150, amountErr: limits.ErrMarketAmountExceedsMax},
+			{orderType: order.Stop, maximum: 150, amountErr: limits.ErrMarketAmountExceedsMax},
+			{orderType: order.StopMarket, maximum: 150, amountErr: limits.ErrMarketAmountExceedsMax},
+		} {
+			t.Run(a.String()+" "+tc.orderType.String(), func(t *testing.T) {
+				t.Parallel()
+				assert.NoError(t, ex.CheckOrderExecutionLimits(a, p, 80000, tc.maximum, tc.orderType), "CheckOrderExecutionLimits should accept an order of its type's maximum")
+				assert.ErrorIs(t, ex.CheckOrderExecutionLimits(a, p, 80000, tc.maximum+0.1, tc.orderType), tc.amountErr, "CheckOrderExecutionLimits should refuse an order above its type's maximum")
+				for _, price := range []float64{0, 0.01} {
+					assert.ErrorIs(t, ex.CheckOrderExecutionLimits(a, p, price, tc.maximum, tc.orderType), tc.priceErr, "CheckOrderExecutionLimits should check the price unless the order is sent as a market order")
+				}
+			})
+		}
+	}
+}
+
 func TestSetLeverage(t *testing.T) {
 	t.Parallel()
 	err := e.SetLeverage(t.Context(), asset.Spot, currency.NewBTCUSDT(), margin.Multi, 5, order.UnknownSide)

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -29,7 +30,6 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
-	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/margin"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
@@ -189,57 +189,247 @@ func testSignedWithCredentials(t *testing.T, call func(context.Context, *Exchang
 	}
 }
 
-// fillArgument gives an argument of a request method, and the fields of its request type, a value, the text for a string.
-// Kinds that no method needs, such as a time, stay empty
-func fillArgument(v reflect.Value, text string) {
+// argument is an argument of a request method or a field of one, its name, the value that it is given and the number of
+// parameters that it gives a request
+type argument struct {
+	reflect.Value
+	name       string
+	given      reflect.Value
+	parameters int
+}
+
+// String returns the argument's name, for a failed check to show
+func (a argument) String() string {
+	return a.name
+}
+
+// fillArgument gives v, an argument of a request method or a field of one, a value: text for a string, and one that goes
+// by number for most others. It returns arguments with v added, called name, after its fields when it has several
+func fillArgument(v reflect.Value, name, text string, number uint8, arguments []argument) []argument {
+	n := len(arguments)
 	switch arg := v.Addr().Interface().(type) {
 	case *currency.Code:
-		*arg = currency.BTC
-	case *kline.Interval:
-		*arg = kline.OneMin
-	case *time.Time: // No method needs one
+		*arg = currency.NewCode("COIN" + strconv.Itoa(int(number)))
+	case *time.Time:
+		*arg = time.Unix(0, 0).UTC().AddDate(0, 0, 4*n+int(number)) // Some are sent as dates, and a window's end comes after its start
 	default:
 		switch v.Kind() {
 		case reflect.Pointer:
 			v.Set(reflect.New(v.Type().Elem()))
-			fillArgument(v.Elem(), text)
+			arguments = fillArgument(v.Elem(), name, text, number, arguments)
 		case reflect.Slice:
 			v.Set(reflect.MakeSlice(v.Type(), 1, 1))
-			fillArgument(v.Index(0), text)
+			arguments = fillArgument(v.Index(0), name, text, number, arguments)
+		case reflect.Array:
+			v.Index(0).SetUint(uint64(number)) // A transfer's ID
 		case reflect.Struct:
-			for _, field := range v.Fields() {
-				fillArgument(field, text)
+			for field, value := range v.Fields() {
+				arguments = fillArgument(value, field.Name, text, number, arguments)
 			}
+		case reflect.Bool:
+			v.SetBool(true)
 		case reflect.String:
 			v.SetString(text)
 		case reflect.Uint64:
-			v.SetUint(1)
+			v.SetUint(uint64(number))
+		case reflect.Int64:
+			v.SetInt(int64(number) * int64(time.Minute))
 		case reflect.Float64:
-			v.SetFloat(1)
+			v.SetFloat(float64(number))
+		}
+	}
+	parameters := 0
+	for _, field := range arguments[n:] {
+		if field.parameters == 1 {
+			parameters++
+		}
+	}
+	if parameters < 2 {
+		arguments, parameters = arguments[:n], 1
+	}
+	return append(arguments, argument{v, name, reflect.ValueOf(v.Interface()), parameters})
+}
+
+// sentParameters adds each parameter in v, which a request sends as name, to parameters by its full name. To ignore a
+// withdrawal's default timestamp, it skips numbers that read as Unix milliseconds less than an hour ago or in the future
+func sentParameters(parameters map[string]string, name string, v any) {
+	if text, ok := v.(string); ok {
+		var object map[string]any
+		if json.Unmarshal([]byte(text), &object) == nil {
+			v = object // A questionnaire is sent as JSON text
+		}
+	}
+	switch v := v.(type) {
+	case map[string]any:
+		for key, value := range v {
+			sentParameters(parameters, name+"."+key, value)
+		}
+	case []any:
+		if len(v) == 0 {
+			parameters[name] = "[]"
+		}
+		for _, value := range v {
+			sentParameters(parameters, name, value)
+		}
+	default:
+		if ms, ok := v.(float64); ok && time.Since(time.UnixMilli(int64(ms))) < time.Hour {
+			return
+		}
+		parameters[name] += fmt.Sprint(v)
+	}
+}
+
+// testArguments checks what each argument of method gives a request. sent is the request that send sends and returns
+// with all of them. A request that is still sent without an argument must lack as many parameters as the argument gives
+// and have the others unchanged, though one in kept may change instead. If nothing is sent without an argument that
+// gives one parameter, a request with another value for it, when one is sent, must differ in one parameter. A request
+// must also be sent without the bool arguments, without the time.Time ones and without both, bar BatchCreateTaxReports,
+// which needs its times. Last, the times together, and then the arguments that give one parameter one by one, are left
+// out where the request can do without them, from each end of the list. With any one of these given back, a request must
+// be sent, bar those in paired, and the first check must hold for it
+func testArguments(t *testing.T, method string, arguments []argument, sent []map[string]string, send func() ([]map[string]string, error)) {
+	t.Helper()
+	kept := []string{ // Sent without their argument too, such as a zero quantity, which closes a position
+		"BatchCreateTaxReports.items.number", "BatchSetCollateralCoin.request.collateralSwitch", "CommitComplianceAppeal.decisionType",
+		"CreatePrivateWealthManagementCustomisedInvestmentPlan.products", "CreatePrivateWealthManagementFund.managementFeeRate",
+		"CreatePrivateWealthManagementFund.profitShareRate", "CreateStrategyOrder.povParams.mode",
+		"CreateStrategyOrder.povParams.participationRate", "CreateSubUIDAPIKey.readOnly", "ExecutePredictionBuy.slippage",
+		"ExecutePredictionSell.slippage", "ExecuteWeb3Purchase.quoteMode", "ExecuteWeb3Purchase.slippage", "ExecuteWeb3Redeem.quoteMode",
+		"ExecuteWeb3Redeem.slippage", "FreezeSubUID.frozen", "GetConvertCoinList.side", "GetLaunchpoolProjectList.status",
+		"GetP2PChatMessageList.lastId", "GetP2PChatSessionList.lastId", "GetP2PChatSessionList.readStatus", "GetPuzzleProjectList.status",
+		"GetTokenSplashProjectList.status", "ModifyEarnPosition.autoReinvest", "PlaceBatchOrder.request.qty", "PlaceOrder.qty",
+		"PostP2PAd.premium", "PostP2PAd.price", "PostP2PAd.remark", "PostP2PAd.tradingPreferenceSet", "PreCheckOrder.qty",
+		"SetAutoAddMargin.autoAddMargin", "SetCollateralCoin.collateralSwitch", "SetDeltaNeutralMode.deltaEnable",
+		"SetFlexibleSavingAutoSavings.isSelected", "SetMarketMakerProtection.frozenPeriod", "SetPriceLimitBehaviour.modifyEnable",
+		"SetSpotHedging.setHedgingMode", "SetSpotMarginAutoRepayMode.autoRepayMode", "SetSpotMarginTradeAutoRepay.autoRepay",
+		"SetTradingStop.positionIdx", "SwitchPositionMode.mode", "ToggleMarginTrade.spotMarginMode", "UpdateP2PAd.premium",
+		"UpdateP2PAd.price", "UpdateP2PAd.remark", "UpdateP2PAd.tradingPreferenceSet",
+	}
+	paired := []string{ // Need another argument that the request can do without, such as a start that needs an end
+		"CreateSpotGridBot.InvestMode", "GetAffiliateSubAffiliateList.EndDate", "GetAffiliateSubAffiliateList.StartDate",
+		"GetExchangeBrokerEarning.Begin", "GetExchangeBrokerEarning.End", "GetFixedSavingOrderList.ProductID",
+		"GetFundingAccountTransactionHistory.EndTime", "GetFundingAccountTransactionHistory.StartTime", "GetFundingRateHistory.StartTime",
+		"GetHistoricalVolatility.EndTime", "GetHistoricalVolatility.StartTime", "GetLaunchpoolUserActivityLog.EndTime",
+		"GetLaunchpoolUserActivityLog.StartTime", "GetLaunchpoolUserHistory.EndTime", "GetLaunchpoolUserHistory.StartTime",
+		"GetPreUpgradeOrderHistory.EndTime", "GetPreUpgradeOrderHistory.StartTime", "GetSingleCoinBalance.WithLoanToValueTransferSafeAmount",
+		"GetSpotMarginHistoricalInterestRate.EndTime", "GetSpotMarginHistoricalInterestRate.StartTime",
+	}
+	// differs sends a request without some arguments, or with the values they have now if out is false, and then gives them
+	// back their first ones. As many of sent's parameters as they give must be gone, or have another value where they may,
+	// and no other may be new or have changed. It reports whether there was a request
+	differs := func(out bool, some ...argument) bool {
+		parameters := 0
+		for _, v := range some {
+			if out {
+				v.SetZero()
+			}
+			parameters += v.parameters
+		}
+		other, _ := send()
+		for _, v := range some {
+			v.Set(v.given)
+		}
+		if len(other) == 0 {
+			return false
+		}
+		maps.DeleteFunc(other[0], func(name, now string) bool {
+			was, ok := sent[0][name]
+			return ok && was != now && (!out || slices.ContainsFunc(kept, func(k string) bool { return strings.HasPrefix(name+".", k+".") }))
+		})
+		assert.Subsetf(t, sent[0], other[0], "no other parameter should depend on %v", some)
+		assert.Lenf(t, other[0], len(sent[0])-parameters, "%d parameters should depend on %v", parameters, some)
+		return true
+	}
+	for i, v := range arguments {
+		if !differs(true, v) && v.parameters == 1 {
+			fillArgument(v.Value, v.name, "3", 3, slices.Clip(arguments[:i]))
+			differs(false, v)
+		}
+	}
+	of := func(types ...reflect.Type) []argument {
+		return slices.DeleteFunc(slices.Clone(arguments), func(v argument) bool { return !slices.Contains(types, v.Type()) })
+	}
+	flag, date := reflect.TypeFor[bool](), reflect.TypeFor[time.Time]()
+	for _, some := range [][]argument{of(flag), of(date), of(flag, date)} {
+		assert.Truef(t, differs(true, some...) || method == "BatchCreateTaxReports", "a request should be sent without these arguments: %v", some)
+	}
+	// leaveOut leaves some arguments out if the request can do without them
+	leaveOut := func(some ...argument) {
+		for _, v := range some {
+			v.SetZero()
+		}
+		if other, _ := send(); len(other) == 0 {
+			for _, v := range some {
+				v.Set(v.given)
+			}
+		}
+	}
+	for range 2 { // From each end, as an argument may be needed only with another, or only without it
+		slices.Reverse(arguments)
+		leaveOut(of(date)...) // Together first, as a start may need an end
+		for _, v := range arguments {
+			if v.parameters == 1 {
+				leaveOut(v)
+			}
+		}
+		for _, v := range arguments {
+			if v.parameters == 1 && v.IsZero() {
+				v.Set(v.given)
+				if sent, _ = send(); len(sent) != 0 {
+					differs(true, v)
+				} else {
+					assert.Contains(t, paired, method+"."+v.name, "an argument should need no other that the request can do without")
+				}
+				v.SetZero()
+			}
+		}
+		for _, v := range arguments {
+			v.Set(v.given)
 		}
 	}
 }
 
-// TestRequestMethods checks that the Get methods that take a context and that IBotExchange lacks, bar those in untested,
-// each send one request and return Bybit's refusal of it, with credentials and without, or send nothing without them
-// and say that they need them
+// TestRequestMethods checks the methods that take a context and that IBotExchange lacks, bar those in untested, those
+// that use the websocket and those that take a function or an interface. Each must send one request and return Bybit's
+// refusal of it, and its arguments must pass testArguments. Without credentials, each must also send one request and
+// return its refusal, or send nothing and say that it needs them
 func TestRequestMethods(t *testing.T) {
 	t.Parallel()
 	untested := []string{
-		"GetAuthenticationPayload", "GetCachedOpenInterest", // Send no request
-		"GetFileUploadSign", // Checks the file's digest; its own test covers the refusal
+		// Send no request
+		"AreCredentialsValid", "GenerateInverseDefaultSubscriptions", "GenerateOptionsDefaultSubscriptions", "GetAuthenticationPayload",
+		"GetCachedOpenInterest", "InitiateRateLimit",
+		// Take values of their own, refuse some arguments together, or send a form or two parameters for one; their own tests
+		// cover them
+		"AddLiquidity", "ConstructOrderDetails", "ExecuteWeb3LPStake", "GetFileUploadSign", "GetLiquidityMiningOrderInfo",
+		"PlaceRealWorldAssetOrder", "RequestQuote", "UploadP2PChatFile",
 	}
 	wrapper := reflect.TypeFor[exchange.IBotExchange]()
 	for method := range reflect.TypeFor[*Exchange]().Methods() {
 		in := slices.Collect(method.Type.Ins())
-		if _, ok := wrapper.MethodByName(method.Name); ok || !strings.HasPrefix(method.Name, "Get") || slices.Contains(untested, method.Name) || len(in) < 2 || in[1] != reflect.TypeFor[context.Context]() {
+		if len(in) < 2 || in[1] != reflect.TypeFor[context.Context]() || strings.HasPrefix(method.Name, "Websocket") || slices.Contains(untested, method.Name) {
+			continue
+		}
+		if _, ok := wrapper.MethodByName(method.Name); ok || slices.ContainsFunc(in[2:], func(arg reflect.Type) bool { return arg.Kind() == reflect.Func || arg.Kind() == reflect.Interface }) {
 			continue
 		}
 		t.Run(method.Name, func(t *testing.T) {
 			t.Parallel()
-			var requests atomic.Int64
-			ex := newTransportTestExchange(t, func(w http.ResponseWriter, _ *http.Request) {
-				requests.Add(1)
+			var mu sync.Mutex
+			var requests []map[string]string
+			ex := newTransportTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+				parameters := make(map[string]string)
+				for name, values := range r.URL.Query() {
+					parameters[method.Name+"."+name] = strings.Join(values, ",")
+				}
+				if r.Header.Get("Content-Type") == "application/json" {
+					var body any
+					assert.NoError(t, json.NewDecoder(r.Body).Decode(&body), "decoding the request body should not error")
+					sentParameters(parameters, method.Name, body)
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				requests = append(requests, parameters)
 				_, err := fmt.Fprint(w, marketErrorReply)
 				assert.NoError(t, err, "writing the reply should not error")
 			})
@@ -248,33 +438,42 @@ func TestRequestMethods(t *testing.T) {
 			if method.Type.IsVariadic() {
 				call = method.Func.CallSlice
 			}
-			send := func() (errs error) {
-				requests.Store(0)
-				// One method takes only a category it knows. Given that text for every string, two others refuse it as a
-				// side and one as a second ID
-				for _, text := range []string{"linear", ""} {
-					args := []reflect.Value{reflect.ValueOf(ex), reflect.ValueOf(t.Context())}
-					for _, arg := range in[2:] {
-						v := reflect.New(arg).Elem()
-						fillArgument(v, text)
-						args = append(args, v)
-					}
-					out := call(args)
-					err, _ := reflect.TypeAssert[error](out[len(out)-1])
-					if errs = common.AppendError(errs, err); requests.Load() != 0 {
-						break
-					}
-				}
-				return errs
+			var args []reflect.Value
+			var values []argument
+			send := func() ([]map[string]string, error) {
+				mu.Lock()
+				requests = nil
+				mu.Unlock()
+				out := call(args)
+				err, _ := reflect.TypeAssert[error](out[len(out)-1])
+				assert.Error(t, err, "a call that Bybit refuses, or that sends nothing, should return an error")
+				mu.Lock()
+				defer mu.Unlock()
+				return requests, err
 			}
-			require.ErrorIs(t, send(), errAPIResponse, "the method must return Bybit's refusal")
-			assert.EqualValues(t, 1, requests.Load(), "the method should send one request")
+			var sent []map[string]string
+			var err error
+			for _, text := range []string{"linear", "1"} { // One method takes only a known category, and three take a number as text
+				args, values = []reflect.Value{reflect.ValueOf(ex), reflect.ValueOf(t.Context())}, nil
+				for i, arg := range in[2:] {
+					v := reflect.New(arg).Elem()
+					values = fillArgument(v, "argument "+strconv.Itoa(i+1), text, 1, values)
+					args = append(args, v)
+				}
+				if sent, err = send(); len(sent) != 0 {
+					break
+				}
+			}
+			require.ErrorIs(t, err, errAPIResponse, "the method must return Bybit's refusal")
+			require.Len(t, sent, 1, "the method must send one request")
+			testArguments(t, method.Name, values, sent, send)
+
 			ex.SetCredentials(nil)
-			if err := send(); requests.Load() == 0 {
+			if sent, err = send(); len(sent) == 0 {
 				assert.ErrorIs(t, err, exchange.ErrCredentialsAreEmpty, "a method that sends no request without credentials should say that it needs them")
 			} else {
 				assert.ErrorIs(t, err, errAPIResponse, "the method should return Bybit's refusal without credentials")
-				assert.EqualValues(t, 1, requests.Load(), "the method should send one request without credentials")
+				assert.Len(t, sent, 1, "the method should send one request without credentials")
 			}
 		})
 	}

@@ -1913,11 +1913,11 @@ func (b *Base) GetOrderExecutionLimits(a asset.Item, cp currency.Pair) (limits.M
 }
 
 // CheckOrderExecutionLimits checks if the order execution limits are within the defined limits from storage
-func (b *Base) CheckOrderExecutionLimits(a asset.Item, cp currency.Pair, amount, price float64, orderType order.Type) error {
+func (b *Base) CheckOrderExecutionLimits(a asset.Item, cp currency.Pair, price, amount float64, orderType order.Type) error {
 	return limits.CheckOrderExecutionLimits(
 		key.NewExchangeAssetPair(b.Name, a, cp),
-		amount,
 		price,
+		amount,
 		orderType,
 	)
 }

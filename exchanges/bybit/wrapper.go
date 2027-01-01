@@ -2552,6 +2552,15 @@ func (e *Exchange) UpdateOrderExecutionLimits(ctx context.Context, a asset.Item)
 	return limits.Load(l)
 }
 
+// CheckOrderExecutionLimits checks an order against its pair's limits. Bybit places Stop and StopMarket orders as market
+// orders, so a market order's limits apply to them
+func (e *Exchange) CheckOrderExecutionLimits(a asset.Item, cp currency.Pair, price, amount float64, orderType order.Type) error {
+	if t, _, err := bybitOrderType(orderType); err == nil && t == orderTypeMarket {
+		orderType = order.Market
+	}
+	return e.Base.CheckOrderExecutionLimits(a, cp, price, amount, orderType)
+}
+
 // SetLeverage sets the account's initial leverage for the asset type and pair. Bybit takes both sides' leverage in one
 // request, so an isolated margin request naming a side sends the other side's current leverage when Bybit lists it
 func (e *Exchange) SetLeverage(ctx context.Context, item asset.Item, pair currency.Pair, marginType margin.Type, amount float64, orderSide order.Side) error {

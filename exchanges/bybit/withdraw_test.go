@@ -259,6 +259,13 @@ func TestWithdrawCurrency(t *testing.T) {
 		_, err := ex.WithdrawCurrency(t.Context(), &WithdrawalRequest{Coin: currency.LTC, Address: "234234234", Amount: 0.1, Timestamp: time.UnixMilli(1760000000123), ForceChain: forceChainUID, AccountType: "FUND"})
 		return err
 	})
+	testRequestBody(t, "no chain", `{"coin":"LTC","address":"234234234","tag":"1","amount":"0.1","timestamp":1760000000123,"forceChain":2,"accountType":"FUND","feeType":1,"requestId":"test-01","questionnaire":"{\"sameEconomicGroup\":\"no\",\"transactionPurposeCategory\":\"giftDonation\"}"}`, func(ex *Exchange) error {
+		_, err := ex.WithdrawCurrency(t.Context(), &WithdrawalRequest{
+			Coin: currency.LTC, Address: "234234234", Tag: "1", Amount: 0.1, Timestamp: time.UnixMilli(1760000000123), ForceChain: forceChainUID, AccountType: "FUND",
+			FeeType: 1, RequestID: "test-01", Questionnaire: &TravelRuleQuestionnaire{SameEconomicGroup: new(false), TransactionPurposeCategory: "giftDonation"},
+		})
+		return err
+	})
 
 	t.Run("Brazil questionnaires", func(t *testing.T) {
 		t.Parallel()
