@@ -142,9 +142,8 @@ type BrokerIPRestrictionUpdateResponse struct {
 type BrokerSubAccountDepositHistoryRequest struct {
 	SubAccountID string
 	Coin         currency.Code
-	// Status is 0 pending, 6 credited but cannot withdraw or 1 success; it is a string so 0 can be sent, and every
-	// status is returned when it is empty
-	Status string
+	// Status is 0 pending, 6 credited but cannot withdraw or 1 success; nil leaves it out of the request
+	Status *uint64
 	// StartTime and EndTime are at most 7 days apart
 	StartTime time.Time
 	EndTime   time.Time

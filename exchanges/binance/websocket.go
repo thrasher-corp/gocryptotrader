@@ -130,6 +130,7 @@ func (e *Exchange) WebsocketConnect(ctx context.Context, conn websocket.Connecti
 	dialer := gws.Dialer{
 		HandshakeTimeout: e.Config.HTTPTimeout,
 		Proxy:            http.ProxyFromEnvironment,
+		WriteBufferSize:  64 << 10, // Keeps Subscribe's longest request in one frame, as Binance refuses a split one
 	}
 	if err := conn.Dial(ctx, &dialer, http.Header{}, nil); err != nil {
 		return fmt.Errorf("%s unable to connect to the market data streams: %w", e.Name, err)
@@ -607,11 +608,15 @@ func channelName(s *subscription.Subscription) (string, error) {
 	return "", fmt.Errorf("%w: %q", errUnsupportedChannel, s.Channel)
 }
 
-// Subscribe subscribes to a set of channels
+// Subscribe subscribes to a set of channels, up to a whole connection's in one request, as the accounts' connections wait
+// for it when the websocket connects. A set with a channel in it twice is refused before any of its channels is registered
 func (e *Exchange) Subscribe(ctx context.Context, conn websocket.Connection, channels subscription.List) error {
+	if _, err := subscription.NewStoreFromList(channels); err != nil {
+		return err
+	}
 	return e.ParallelChanOp(ctx, channels, func(ctx context.Context, l subscription.List) error {
 		return e.manageSubs(ctx, conn, wsSubscribeMethod, l)
-	}, 50)
+	}, e.Websocket.MaxSubscriptionsPerConnection)
 }
 
 // Unsubscribe unsubscribes from a set of channels

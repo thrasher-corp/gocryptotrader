@@ -274,6 +274,7 @@ func newCurrencyPairSyncAgent(k key.ExchangeAssetPair) *currencyPairSyncAgent {
 		Pair:     currency.NewPair(k.Base.Currency(), k.Quote.Currency()),
 		Created:  time.Now(),
 		locks:    make([]sync.Mutex, SyncItemTrade+1),
+		polls:    make([]sync.Mutex, SyncItemTrade+1),
 		trackers: make([]*syncBase, SyncItemTrade+1),
 	}
 }
@@ -573,19 +574,24 @@ func (m *SyncManager) downgradeToREST(c *currencyPairSyncAgent, e exchange.IBotE
 	}
 }
 
+// pollDue reports whether a pair's item is due a REST request, switching it to REST first if its stream has stopped
+func (m *SyncManager) pollDue(c *currencyPairSyncAgent, e exchange.IBotExchange, item syncItemType, channel string) bool {
+	c.locks[item].Lock()
+	defer c.locks[item].Unlock()
+	m.downgradeToREST(c, e, item, channel)
+	s := c.trackers[item]
+	return s.IsUsingREST && time.Since(s.LastUpdated) > m.config.TimeoutREST
+}
+
 func (m *SyncManager) syncTicker(ctx context.Context, c *currencyPairSyncAgent, e exchange.IBotExchange) {
-	if !c.locks[SyncItemTicker].TryLock() {
+	if !c.polls[SyncItemTicker].TryLock() {
 		return
 	}
-	defer c.locks[SyncItemTicker].Unlock()
+	defer c.polls[SyncItemTicker].Unlock()
 
 	exchangeName := e.GetName()
 
-	s := c.trackers[SyncItemTicker]
-
-	m.downgradeToREST(c, e, SyncItemTicker, subscription.TickerChannel)
-
-	if s.IsUsingREST && time.Since(s.LastUpdated) > m.config.TimeoutREST {
+	if m.pollDue(c, e, SyncItemTicker, subscription.TickerChannel) {
 		restCounter, admitted := m.tryAcquireExchangeREST(exchangeName)
 		if restCounter != nil {
 			defer restCounter.Add(-1)
@@ -634,7 +640,9 @@ func (m *SyncManager) syncTicker(ctx context.Context, c *currencyPairSyncAgent, 
 				c.Key.Asset)
 		}
 		m.PrintTickerSummary(result, "REST", err)
+		c.locks[SyncItemTicker].Lock()
 		updateErr := m.update(c, SyncItemTicker, err)
+		c.locks[SyncItemTicker].Unlock()
 		if updateErr != nil {
 			log.Errorln(log.SyncMgr, updateErr)
 		}
@@ -642,16 +650,12 @@ func (m *SyncManager) syncTicker(ctx context.Context, c *currencyPairSyncAgent, 
 }
 
 func (m *SyncManager) syncOrderbook(ctx context.Context, c *currencyPairSyncAgent, e exchange.IBotExchange) {
-	if !c.locks[SyncItemOrderbook].TryLock() {
+	if !c.polls[SyncItemOrderbook].TryLock() {
 		return
 	}
-	defer c.locks[SyncItemOrderbook].Unlock()
+	defer c.polls[SyncItemOrderbook].Unlock()
 
-	s := c.trackers[SyncItemOrderbook]
-
-	m.downgradeToREST(c, e, SyncItemOrderbook, subscription.OrderbookChannel)
-
-	if s.IsUsingREST && time.Since(s.LastUpdated) > m.config.TimeoutREST {
+	if m.pollDue(c, e, SyncItemOrderbook, subscription.OrderbookChannel) {
 		restCounter, ok := m.tryAcquireExchangeREST(e.GetName())
 		if !ok {
 			return
@@ -664,7 +668,9 @@ func (m *SyncManager) syncOrderbook(ctx context.Context, c *currencyPairSyncAgen
 			c.Pair,
 			c.Key.Asset)
 		m.PrintOrderbookSummary(result, "REST", err)
+		c.locks[SyncItemOrderbook].Lock()
 		updateErr := m.update(c, SyncItemOrderbook, err)
+		c.locks[SyncItemOrderbook].Unlock()
 		if updateErr != nil {
 			log.Errorln(log.SyncMgr, updateErr)
 		}

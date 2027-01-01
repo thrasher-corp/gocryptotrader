@@ -134,7 +134,7 @@ func (e *Exchange) processOptionsTicker(ctx context.Context, data []byte) error 
 		VolumeWeightedAveragePrice: resp.WeightedAveragePrice.Float64(),
 		High:                       resp.HighPrice.Float64(),
 		Low:                        resp.LowPrice.Float64(),
-		BaseVolume:                 resp.TradingVolumeInContracts.Float64(),
+		BaseVolume:                 e.optionsBaseVolume(resp.TradingVolumeInContracts, pair),
 		QuoteVolume:                resp.TradeAmountInQuoteAsset.Float64(),
 		Open:                       resp.OpenPrice.Float64(),
 		PercentChange24Hour:        resp.PriceChangePercent.Float64() * 100,

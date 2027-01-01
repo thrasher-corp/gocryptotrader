@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -5011,10 +5012,11 @@ func testRequestFields(t *testing.T, want exactRequest, send func(context.Contex
 }
 
 // argumentFiller fills the arguments of a method and the fields of its request type, and keeps text to look for in the
-// request, such as a pair's base. Some values, such as flags, have none
+// request, such as a pair's base. Some values, such as flags that aren't optional, have none
 type argumentFiller struct {
 	flag    bool           // The value of every flag
 	without []reflect.Type // Types left empty, as some arguments cannot be sent together
+	omit    int            // The place in sent of one argument to leave empty, counted from 1, or 0 for none
 	sent    []string
 }
 
@@ -5048,10 +5050,18 @@ func (f *argumentFiller) fill(v reflect.Value) {
 		case reflect.Pointer:
 			v.Set(reflect.New(v.Type().Elem()))
 			f.fill(v.Elem())
+			if v.Elem().Kind() == reflect.Bool && len(f.sent) != f.omit {
+				f.sent[n] = strconv.FormatBool(f.flag) // Sent when false too, as Binance's default can be true
+			} else if v.Elem().IsZero() {
+				v.SetZero()
+			}
 			return
 		case reflect.Slice:
 			v.Set(reflect.MakeSlice(v.Type(), 1, 1))
 			f.fill(v.Index(0))
+			if v.Index(0).IsZero() {
+				v.SetZero()
+			}
 			return
 		case reflect.Struct:
 			for _, field := range v.Fields() {
@@ -5071,12 +5081,17 @@ func (f *argumentFiller) fill(v reflect.Value) {
 			sent = strconv.FormatFloat(v.Float(), 'f', -1, 64)
 		}
 	}
+	if n+1 == f.omit {
+		v.SetZero()
+		sent = ""
+	}
 	f.sent = append(f.sent, sent)
 }
 
 // TestRequestMethods checks that the exported request methods which IBotExchange lacks, apart from those that take an
-// interface or a function, return a refusal, simulated over HTTP or the WebSocket API. The request of each method that
-// isn't in partial must also hold the text argumentFiller keeps
+// interface or a function, return a refusal, simulated over HTTP or the WebSocket API. No request may hold a blank or a
+// zero value but those in zeros. The request of each method that isn't in partial must also hold the text argumentFiller
+// keeps, and so must those it sends with one argument left out
 func TestRequestMethods(t *testing.T) {
 	t.Parallel()
 	const refusal = `{"code":-1102,"msg":"refused"}`
@@ -5089,6 +5104,8 @@ func TestRequestMethods(t *testing.T) {
 		"GetEOptionsOpenInterests", // Sends a date
 		"MarginAccountBorrowRepay", // Sends a symbol for isolated margin alone
 	}
+	// A countdown of 0 turns it off, a transaction type and an hour can be 0, and the market maker protection's times are always sent
+	zeros := regexp.MustCompile(`\b(countdownTime|transactionType|subscriptionStartTime|windowTimeInMilliseconds|frozenTimeInMilliseconds)=0\b`)
 	attempts := [][]reflect.Type{
 		nil,
 		{reflect.TypeFor[string]()},
@@ -5113,10 +5130,15 @@ func TestRequestMethods(t *testing.T) {
 			t.Run(fmt.Sprintf("%s/flag %t", method.Name, flag), func(t *testing.T) {
 				t.Parallel()
 				requests := make(chan string, 100) // As many as newTradingTestExchange lets through
+				record := func(got string) {
+					// Matches a query's key=value and a WebSocket request's key:value
+					assert.NotRegexp(t, `[=:][0.]*([] &]|$)`, zeros.ReplaceAllString(got, ""), "a request should leave out the key of an empty argument")
+					requests <- got
+				}
 				ex := newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
 					got, err := url.QueryUnescape(r.URL.String())
 					assert.NoError(t, err, "QueryUnescape should not error")
-					requests <- got
+					record(got)
 					w.WriteHeader(http.StatusBadRequest)
 					_, err = w.Write([]byte(refusal))
 					assert.NoError(t, err, "Write should not error")
@@ -5125,14 +5147,11 @@ func TestRequestMethods(t *testing.T) {
 					useMockWebsocket(t, ex, ex.spotWebsocketAPIConnectionSetup(ex.Config), wsAPIMock)
 					require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
 					ex.wsAPI.set(&answeredConnection{answer: func(_ context.Context, _ request.EndpointLimit, _, payload any) ([]byte, error) {
-						requests <- fmt.Sprint(payload)
+						record(fmt.Sprint(payload))
 						return []byte(`{"status":400,"error":` + refusal + `}`), nil
 					}}, time.Minute)
 				}
-				var arguments *argumentFiller
-				var out []reflect.Value
-				for i := 0; i < len(attempts) && len(requests) == 0; i++ {
-					arguments = &argumentFiller{flag: flag, without: attempts[i]}
+				call := func(arguments *argumentFiller) []reflect.Value {
 					args := []reflect.Value{reflect.ValueOf(ex), reflect.ValueOf(t.Context())}
 					for _, arg := range in[2:] {
 						v := reflect.New(arg).Elem()
@@ -5140,10 +5159,15 @@ func TestRequestMethods(t *testing.T) {
 						args = append(args, v)
 					}
 					if method.Type.IsVariadic() {
-						out = method.Func.CallSlice(args)
-					} else {
-						out = method.Func.Call(args)
+						return method.Func.CallSlice(args)
 					}
+					return method.Func.Call(args)
+				}
+				var arguments *argumentFiller
+				var out []reflect.Value
+				for i := 0; i < len(attempts) && len(requests) == 0; i++ {
+					arguments = &argumentFiller{flag: flag, without: attempts[i]}
+					out = call(arguments)
 				}
 				require.Len(t, requests, 1, "one request must be sent")
 				err, _ := reflect.TypeAssert[error](out[len(out)-1])
@@ -5154,6 +5178,27 @@ func TestRequestMethods(t *testing.T) {
 				got := <-requests
 				for _, arg := range arguments.sent {
 					assert.Contains(t, got, arg, "the request should hold the text kept for its arguments")
+				}
+				flagsSent, falseSent := strings.Count(strings.ToLower(got), "true"), strings.Count(got, "false")
+				if !flag && method.Name != "EnableFuturesForSubAccount" { // Has no flag, and always sends true
+					assert.Zero(t, flagsSent, "the request should not set a flag that is false")
+				}
+				for i, omitted := range arguments.sent {
+					rest := &argumentFiller{flag: flag, without: arguments.without, omit: i + 1}
+					call(rest)
+					if len(requests) == 0 { // Some requests need the argument
+						continue
+					}
+					got := <-requests
+					for _, arg := range rest.sent {
+						assert.Containsf(t, got, arg, "the request without argument %d should hold the text kept for the others", rest.omit)
+					}
+					if omitted == "false" { // An optional flag
+						assert.Equalf(t, falseSent-1, strings.Count(got, omitted), "the request without argument %d should leave out its flag", rest.omit)
+					}
+					if !flag || omitted != "" { // With its flag set, only the flag itself has no text
+						assert.Equalf(t, flagsSent, strings.Count(strings.ToLower(got), "true"), "the request without argument %d should keep its flags", rest.omit)
+					}
 				}
 			})
 		}

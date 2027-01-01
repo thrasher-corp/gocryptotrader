@@ -25,7 +25,10 @@ type currencyPairSyncAgent struct {
 	Pair     currency.Pair
 	Created  time.Time
 	trackers []*syncBase
-	locks    []sync.Mutex
+	// locks guard the trackers. None is held for a REST request, as the exchange's websocket data would wait for it
+	locks []sync.Mutex
+	// polls let one worker at a time sync an item
+	polls []sync.Mutex
 }
 
 // tickerBatchRefreshGuard serialises batch ticker refreshes per exchange and asset.

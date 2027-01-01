@@ -385,11 +385,14 @@ func (e *Exchange) resubscribeUserData(ctx, keepAliveCtx context.Context, conn w
 }
 
 // subscribeUserDataKeptAlive registers a subscription, subscribes it under ctx and keeps its listen key alive under
-// keepAliveCtx. A subscription already unsubscribing or unsubscribed and no longer registered, such as the websocket
-// manager's resubscription passes, is subscribed afresh. One that fails stays registered, for its caller to try again
-// or remove
+// keepAliveCtx. A subscription no longer registered is subscribed afresh, whether it is already unsubscribing or
+// unsubscribed, as the websocket manager's resubscription passes it, or still marked subscribed, as a shutdown leaves
+// it. One that fails stays registered, for its caller to try again or remove
 func (e *Exchange) subscribeUserDataKeptAlive(ctx, keepAliveCtx context.Context, conn websocket.Connection, s *subscription.Subscription) error {
-	if isUnsubscribedState(s.State()) && e.Websocket.GetSubscription(s) != s {
+	state := s.State()
+	// GetSubscription can return an equal subscription of another connection while s is in use, so saved looks for s itself
+	saved := state == subscription.SubscribedState && !slices.Contains(e.Websocket.GetSubscriptions(), s)
+	if saved || isUnsubscribedState(state) && e.Websocket.GetSubscription(s) != s {
 		// SetState refuses only the state the subscription is in already, which is the one wanted here
 		_ = s.SetState(subscription.SubscribingState)
 	}

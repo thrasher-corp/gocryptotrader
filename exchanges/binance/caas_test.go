@@ -358,7 +358,10 @@ func TestGetSubAccountDepositHistoryWithBroker(t *testing.T) {
 	require.ErrorIs(t, err, common.ErrStartAfterEnd, "GetSubAccountDepositHistoryWithBroker must reject a reversed window")
 
 	testRequestFields(t, exactRequest{"signed GET sapi.test/sapi/v1/broker/subAccount/depositHist?coin=BTC&limit=100&offset=2&status=1&subAccountId=3", "[]"}, func(ctx context.Context, ex *Exchange) (any, error) {
-		return ex.GetSubAccountDepositHistoryWithBroker(ctx, &BrokerSubAccountDepositHistoryRequest{SubAccountID: "3", Coin: currency.BTC, Status: "1", Limit: 100, Offset: 2})
+		return ex.GetSubAccountDepositHistoryWithBroker(ctx, &BrokerSubAccountDepositHistoryRequest{SubAccountID: "3", Coin: currency.BTC, Status: new(uint64(1)), Limit: 100, Offset: 2})
+	})
+	testRequestFields(t, exactRequest{"signed GET sapi.test/sapi/v1/broker/subAccount/depositHist?status=0", "[]"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.GetSubAccountDepositHistoryWithBroker(ctx, &BrokerSubAccountDepositHistoryRequest{Status: new(uint64(0))})
 	})
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	arg.StartTime, arg.EndTime = startTime, endTime
@@ -442,6 +445,9 @@ func TestGetSubAccountMarginAssetInfo(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetSubAccountMarginAssetInfo(t.Context(), "", 1, 0)
 	require.ErrorIs(t, err, errSubAccountIDOrSizeRequired, "GetSubAccountMarginAssetInfo must reject a missing sub-account ID and size")
+	testRequestFields(t, exactRequest{"signed GET sapi.test/sapi/v1/broker/subAccount/marginSummary?subAccountId=1", "{}"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.GetSubAccountMarginAssetInfo(ctx, "1", 0, 0)
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSubAccountMarginAssetInfo(t.Context(), "", 1, 20)
@@ -470,6 +476,12 @@ func TestGetSubAccountSpotAssetInfo(t *testing.T) {
 	t.Parallel()
 	_, err := e.GetSubAccountSpotAssetInfo(t.Context(), "", 1, 0)
 	require.ErrorIs(t, err, errSubAccountIDOrSizeRequired, "GetSubAccountSpotAssetInfo must reject a missing sub-account ID and size")
+	testRequestFields(t, exactRequest{"signed GET sapi.test/sapi/v1/broker/subAccount/spotSummary?subAccountId=1", "{}"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.GetSubAccountSpotAssetInfo(ctx, "1", 0, 0)
+	})
+	testRequestFields(t, exactRequest{"signed GET sapi.test/sapi/v1/broker/subAccount/spotSummary?size=10", "{}"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.GetSubAccountSpotAssetInfo(ctx, "", 0, 10)
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetSubAccountSpotAssetInfo(t.Context(), "1", 1, 10)

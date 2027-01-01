@@ -751,10 +751,34 @@ func TestCoinMarginedFuturesTickerPrice(t *testing.T) {
 	}
 }
 
+func TestOptionsBaseVolume(t *testing.T) {
+	t.Parallel()
+	ex := new(Exchange)
+	ex.Name = t.Name()
+	hundredCoins, unsized := currency.NewPairWithDelimiter("XRP", "270108-0.85-C", currency.DashDelimiter), currency.NewPairWithDelimiter("XRP", "270108-0.85-P", currency.DashDelimiter)
+	require.NoError(t, limits.Load([]limits.MinMaxLevel{{Key: key.NewExchangeAssetPair(ex.Name, asset.Options, hundredCoins), MultiplierDecimal: 100}, {Key: key.NewExchangeAssetPair(ex.Name, asset.Options, unsized)}}), "Load must not error")
+	for _, tc := range []struct {
+		name string
+		pair currency.Pair
+		exp  float64
+	}{
+		{"contract of 100 coins", hundredCoins, 100050},
+		{"limits without a size", unsized, 1000.5},
+		{"no limits", testOptionsPair, 1000.5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.exp, ex.optionsBaseVolume(1000.5, tc.pair), "optionsBaseVolume should count coins, a contract of no known size as one")
+		})
+	}
+}
+
 func TestOptionsTickerPrice(t *testing.T) {
 	t.Parallel()
 	ex := new(Exchange)
 	ex.Name = t.Name()
+	hundredCoins := currency.NewPairWithDelimiter("XRP", "270108-0.85-C", currency.DashDelimiter)
+	require.NoError(t, limits.Load([]limits.MinMaxLevel{{Key: key.NewExchangeAssetPair(ex.Name, asset.Options, hundredCoins), MultiplierDecimal: 100}}), "Load must not error")
 	openTime, closeTime := types.Time(time.UnixMilli(1791210563967)), types.Time(time.UnixMilli(1791296963967))
 	for _, tc := range []struct {
 		name  string
@@ -786,6 +810,11 @@ func TestOptionsTickerPrice(t *testing.T) {
 			name:  "quoted without trades",
 			stats: &EOptionTickerResponse{Symbol: "BTC-261030-85000-C", BidPrice: 7165, AskPrice: 7240, StrikePrice: 85000, ExercisePrice: 86110.7},
 			exp:   ticker.Price{Bid: 7165, Ask: 7240, Pair: testOptionsPair},
+		},
+		{
+			name:  "contract of 100 coins",
+			stats: &EOptionTickerResponse{Symbol: "XRP-270108-0.85-C", VolumeInContracts: 1000.5, AmountInQuoteAsset: 216.1},
+			exp:   ticker.Price{BaseVolume: 100050, QuoteVolume: 216.1, Pair: hundredCoins},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -895,15 +924,34 @@ func TestUpdateOrderbook(t *testing.T) {
 				assert.NotEmpty(t, result.Bids, "UpdateOrderbook should return bids")
 				return
 			}
-			tc.exp.Exchange, tc.exp.Asset, tc.exp.ValidateOrderbook, tc.exp.RestSnapshot = ex.Name, tc.a, true, true
-			assert.WithinRange(t, result.InsertedAt, started, time.Now(), "UpdateOrderbook should insert the book now")
-			tc.exp.InsertedAt = result.InsertedAt
+			tc.exp.Exchange, tc.exp.Asset, tc.exp.ValidateOrderbook, tc.exp.RestSnapshot, tc.exp.DeferToWebsocketWithin = ex.Name, tc.a, true, true, 10*time.Second
 			if tc.a == asset.Spot || tc.a == asset.Margin {
 				// Spot order books have no timestamp, so they are stamped when stored
 				assert.WithinRange(t, result.LastUpdated, started, time.Now(), "UpdateOrderbook should stamp a spot book when it is stored")
 				tc.exp.LastUpdated = result.LastUpdated
 			}
 			assert.Equal(t, tc.exp, result, "UpdateOrderbook should return every level of the book")
+		})
+
+		t.Run(tc.a.String()+" beside the websocket's book", func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				ex := newTradingTestExchange(t, func(w http.ResponseWriter, _ *http.Request) {
+					_, err := w.Write([]byte(`{"lastUpdateId":2,"T":1589436922959,"bids":[["2","1"]],"asks":[["3","1"]]}`))
+					assert.NoError(t, err, "Write should not error")
+				})
+				require.NoError(t, ex.Websocket.Orderbook.LoadSnapshot(t.Context(), &orderbook.Book{Exchange: ex.Name, Pair: pairs[tc.a], Asset: tc.a, Bids: orderbook.Levels{{Price: 1, Amount: 1}}, LastUpdated: time.Now(), LastUpdateID: 1}), "LoadSnapshot must not error")
+				time.Sleep(9 * time.Second)
+				for _, kept := range []int64{1, 2} {
+					book, err := ex.UpdateOrderbook(t.Context(), pairs[tc.a], tc.a)
+					require.NoError(t, err, "UpdateOrderbook must not error")
+					assert.Equal(t, int64(2), book.LastUpdateID, "UpdateOrderbook should return the book that it requested")
+					stored, err := orderbook.Get(ex.Name, pairs[tc.a], tc.a)
+					require.NoError(t, err, "Get must not error")
+					assert.Equal(t, kept, stored.LastUpdateID, "UpdateOrderbook should store its book once the websocket's is ten seconds old")
+					time.Sleep(time.Second)
+				}
+			})
 		})
 	}
 }
@@ -1001,8 +1049,8 @@ func TestUpdateTradablePairs(t *testing.T) { //nolint:tparallel // the cases cap
 	products := map[asset.Item]struct{ path, reply, pair string }{
 		asset.Spot:                {"/api/v3/exchangeInfo", `{"symbols":[{"symbol":"NEWUSDT","status":"TRADING","baseAsset":"NEW","quoteAsset":"USDT","isSpotTradingAllowed":true,"isMarginTradingAllowed":true}]}`, "NEW-USDT"},
 		asset.USDTMarginedFutures: {"/fapi/v1/exchangeInfo", `{"symbols":[{"symbol":"NEWUSDT","status":"TRADING","baseAsset":"NEW","quoteAsset":"USDT"},{"symbol":"ENDUSDT","status":"SETTLING","baseAsset":"END","quoteAsset":"USDT"}]}`, "NEW_USDT"},
-		asset.CoinMarginedFutures: {"/dapi/v1/exchangeInfo", `{"symbols":[{"symbol":"NEWUSD_PERP","contractStatus":"TRADING"},{"symbol":"ENDUSD_270101","contractStatus":"DELIVERING"},{"symbol":"UNSPLIT","contractStatus":"TRADING"}]}`, "NEWUSD_PERP"},
-		asset.Options:             {"/eapi/v1/exchangeInfo", `{"optionSymbols":[{"symbol":"NEW-270101-1-C","status":"TRADING"},{"symbol":"END-270101-1-C","status":"SETTLING"},{"symbol":"UNSPLIT","status":"TRADING"}]}`, "NEW-270101-1-C"},
+		asset.CoinMarginedFutures: {"/dapi/v1/exchangeInfo", `{"symbols":[{"symbol":"ENDUSD_270101","contractStatus":"DELIVERING"},{"symbol":"UNSPLIT","contractStatus":"TRADING"},{"symbol":"NEWUSD_PERP","contractStatus":"TRADING"}]}`, "NEWUSD_PERP"},
+		asset.Options:             {"/eapi/v1/exchangeInfo", `{"optionSymbols":[{"symbol":"END-270101-1-C","status":"SETTLING"},{"symbol":"UNSPLIT","status":"TRADING"},{"symbol":"NEW-270101-1-C","status":"TRADING"}]}`, "NEW-270101-1-C"},
 	}
 	products[asset.Margin] = products[asset.Spot]
 	for _, failing := range []asset.Item{asset.Spot, asset.Margin, asset.USDTMarginedFutures, asset.CoinMarginedFutures, asset.Options} {
@@ -16497,8 +16545,8 @@ func TestCancelBatchOrders(t *testing.T) {
 				entries: []order.Cancel{{OrderID: "algo-77"}, {OrderID: "77"}},
 			},
 			{
-				name:    "ID of an order and an algo order",
-				entries: []order.Cancel{{OrderID: "77"}, {OrderID: "1"}},
+				name:    "ID of an order and an algo order, named twice",
+				entries: []order.Cancel{{OrderID: "77"}, {OrderID: "077"}, {OrderID: "1"}},
 				steps: []cancelStep{
 					lookup("/fapi/v1/algoOrder", map[string]string{"algoId": "77"}, algo(77, "gct-algo")),
 					lookup("/fapi/v1/order", map[string]string{"orderId": "77"}, `{"orderId":77,"symbol":"BTCUSDT","status":"NEW","clientOrderId":"gct-order","price":"3000","origQty":"0.01","executedQty":"0","type":"LIMIT","side":"BUY","time":1791284980615,"updateTime":1791284980615}`),
@@ -16811,6 +16859,11 @@ func TestCancelBatchOrders(t *testing.T) {
 				name: "USDⓈ-M algo order named twice", a: asset.USDTMarginedFutures, pair: currency.NewBTCUSDT(),
 				entries: []order.Cancel{{Type: order.Stop, OrderID: "77"}, {Type: order.Stop, OrderID: "77"}},
 				err:     common.ErrFunctionNotSupported,
+			},
+			{
+				name: "USDⓈ-M order ID that cannot be parsed beside an order", a: asset.USDTMarginedFutures, pair: currency.NewBTCUSDT(),
+				entries: []order.Cancel{{OrderID: "1"}, {OrderID: "abc"}},
+				err:     errInvalidOrderID,
 			},
 			{
 				name: "USDⓈ-M algo order IDs that cannot be parsed beside an order", a: asset.USDTMarginedFutures, pair: currency.NewBTCUSDT(),
@@ -18440,6 +18493,12 @@ func TestGetAvailableTransferChains(t *testing.T) {
 	require.NoError(t, err, "GetAvailableTransferChains must not error")
 	if mockTests && !e.HTTPRecording {
 		assert.Equal(t, []string{"BTC", "BSC"}, result, "GetAvailableTransferChains should return every network of the coin")
+		t.Run("coin listed after another", func(t *testing.T) {
+			t.Parallel()
+			chains, err := e.GetAvailableTransferChains(t.Context(), currency.XRP)
+			require.NoError(t, err, "GetAvailableTransferChains must not error")
+			assert.Equal(t, []string{"XRP"}, chains, "GetAvailableTransferChains should return the coin's own networks")
+		})
 		return
 	}
 	assert.NotEmpty(t, result, "GetAvailableTransferChains should return chains")
@@ -18631,6 +18690,7 @@ func TestUpdateOrderExecutionLimits(t *testing.T) {
 				MinPrice:                1375,
 				MaxPrice:                12360,
 				PriceStepIncrementSize:  5,
+				MultiplierDecimal:       1,
 				MinimumBaseAmount:       0.01,
 				MaximumBaseAmount:       200,
 				AmountStepIncrementSize: 0.01,
@@ -18968,6 +19028,7 @@ func TestFetchOptionsExchangeLimits(t *testing.T) {
 			MinPrice:                965,
 			MaxPrice:                8675,
 			PriceStepIncrementSize:  5,
+			MultiplierDecimal:       1,
 			MinimumBaseAmount:       0.01,
 			MaximumBaseAmount:       200,
 			AmountStepIncrementSize: 0.01,
@@ -18977,6 +19038,7 @@ func TestFetchOptionsExchangeLimits(t *testing.T) {
 			MinPrice:                1375,
 			MaxPrice:                12360,
 			PriceStepIncrementSize:  5,
+			MultiplierDecimal:       1,
 			MinimumBaseAmount:       0.01,
 			MaximumBaseAmount:       200,
 			AmountStepIncrementSize: 0.01,
@@ -18991,6 +19053,18 @@ func TestFetchOptionsExchangeLimits(t *testing.T) {
 		require.NoError(t, err, "FetchOptionsExchangeLimits must not error")
 		exp := []limits.MinMaxLevel{{Key: key.NewExchangeAssetPair(ex.Name, asset.Options, currency.NewPair(currency.NewCode("XAG"), currency.NewCode("270101-47-P"))), MinimumBaseAmount: 0.01, MaximumBaseAmount: 3000, AmountStepIncrementSize: 0.1}}
 		assert.Equal(t, exp, result, "FetchOptionsExchangeLimits should keep the smallest amount and the step apart")
+	})
+
+	t.Run("contracts of 1,000 and 100 coins", func(t *testing.T) {
+		t.Parallel()
+		ex := newRoutedTestExchange(t, map[string]string{"/eapi/v1/exchangeInfo": `{"optionSymbols":[{"symbol":"DOGE-270108-0.15-C","unit":1000},{"symbol":"XRP-270108-0.85-C","unit":100}]}`})
+		result, err := ex.FetchOptionsExchangeLimits(t.Context())
+		require.NoError(t, err, "FetchOptionsExchangeLimits must not error")
+		exp := []limits.MinMaxLevel{
+			{Key: key.NewExchangeAssetPair(ex.Name, asset.Options, currency.NewPair(currency.DOGE, currency.NewCode("270108-0.15-C"))), MultiplierDecimal: 1000},
+			{Key: key.NewExchangeAssetPair(ex.Name, asset.Options, currency.NewPair(currency.XRP, currency.NewCode("270108-0.85-C"))), MultiplierDecimal: 100},
+		}
+		assert.Equal(t, exp, result, "FetchOptionsExchangeLimits should keep each contract's own size")
 	})
 }
 
@@ -19165,8 +19239,9 @@ func TestGetHistoricalFundingRates(t *testing.T) {
 							}
 							reply = "[" + strings.Join(rates, ",") + "]"
 						case "premiumIndex":
-							reply = fmt.Sprintf(`[{"symbol":%q,"lastFundingRate":"0.0001","nextFundingTime":1791302400000,"time":1791273600000}]`, symbol)
+							reply = fmt.Sprintf(`[{"symbol":%q,"lastFundingRate":"0.0001","nextFundingTime":1791302400000,"time":1791295200000}]`, symbol)
 						case "fundingInfo":
+							reply = fmt.Sprintf(`[{"symbol":%q,"fundingIntervalHours":4}]`, symbol)
 						default:
 							assert.Failf(t, "unexpected request", "%s should not be requested", r.URL.Path)
 						}
@@ -19179,6 +19254,7 @@ func TestGetHistoricalFundingRates(t *testing.T) {
 					require.NoError(t, ex.API.Endpoints.SetRunningURL(exchange.RestCoinMargined.String(), serverURL), "SetRunningURL must not error")
 					result, err := ex.GetHistoricalFundingRates(t.Context(), &fundingrate.HistoricalRatesRequest{Asset: product.a, Pair: product.pair, StartDate: start, EndDate: end, IncludePayments: tc.includePayments})
 					require.NoError(t, err, "GetHistoricalFundingRates must not error")
+					assert.Equal(t, time.UnixMilli(1791288000000), result.LatestRate.Time, "GetHistoricalFundingRates should date the latest rate a funding interval before the next")
 					if !tc.lastRate.IsZero() {
 						assert.Len(t, result.FundingRates, fundingRatePageLimit, "GetHistoricalFundingRates should keep every rate fetched")
 					}
@@ -22533,14 +22609,16 @@ func TestContractEndDate(t *testing.T) {
 func TestFuturesContractType(t *testing.T) {
 	t.Parallel()
 	for contractType, exp := range map[string]futures.ContractType{
-		"PERPETUAL":            futures.Perpetual,
-		"TRADIFI_PERPETUAL":    futures.Perpetual,
-		"PERPETUAL_DELIVERING": futures.Perpetual,
-		"CURRENT_MONTH":        futures.Monthly,
-		"NEXT_MONTH":           futures.Monthly,
-		"CURRENT_QUARTER":      futures.Quarterly,
-		"NEXT_QUARTER":         futures.Quarterly,
-		"UNDOCUMENTED":         futures.Unknown,
+		"PERPETUAL":                  futures.Perpetual,
+		"TRADIFI_PERPETUAL":          futures.Perpetual,
+		"PERPETUAL_DELIVERING":       futures.Perpetual,
+		"CURRENT_MONTH":              futures.Monthly,
+		"NEXT_MONTH":                 futures.Monthly,
+		"CURRENT_QUARTER":            futures.Quarterly,
+		"NEXT_QUARTER":               futures.Quarterly,
+		"CURRENT_QUARTER_DELIVERING": futures.Quarterly,
+		"NEXT_QUARTER_DELIVERING":    futures.Quarterly,
+		"UNDOCUMENTED":               futures.Unknown,
 	} {
 		t.Run(subtestName(contractType), func(t *testing.T) {
 			t.Parallel()

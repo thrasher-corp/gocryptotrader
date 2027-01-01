@@ -15,9 +15,11 @@ import (
 	"github.com/buger/jsonparser"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/thrasher-corp/gocryptotrader/common/key"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
+	"github.com/thrasher-corp/gocryptotrader/exchange/order/limits"
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/futures"
@@ -464,6 +466,16 @@ func TestProcessOptionsTicker(t *testing.T) {
 			}, got, "the stored ticker should take its best bid and ask from a usable order book")
 		})
 	}
+
+	t.Run("contract of 100 coins", func(t *testing.T) {
+		t.Parallel()
+		ex := newDerivativesTestExchange(t)
+		require.NoError(t, limits.Load([]limits.MinMaxLevel{{Key: key.NewExchangeAssetPair(ex.Name, asset.Options, testOptionsPair), MultiplierDecimal: 100}}), "Load must not error")
+		require.NoError(t, ex.wsHandleOptionsData(t.Context(), nil, []byte(frame)), "wsHandleOptionsData must not error")
+		got, err := ticker.GetTicker(ex.Name, testOptionsPair, asset.Options)
+		require.NoError(t, err, "GetTicker must not error")
+		assert.Equal(t, 17500.0, got.BaseVolume, "processOptionsTicker should count the base volume in coins")
+	})
 
 	t.Run("disabled pair", func(t *testing.T) {
 		t.Parallel()

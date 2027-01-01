@@ -2767,6 +2767,9 @@ func TestUSDTMarginedFuturesAccountTradesHistory(t *testing.T) {
 	testRequestFields(t, exactRequest{"signed GET fapi.test/fapi/v1/userTrades?fromId=1234&limit=5&orderId=678&symbol=BTCUSDT", "[]"}, func(ctx context.Context, ex *Exchange) (any, error) {
 		return ex.USDTMarginedFuturesAccountTradesHistory(ctx, &USDTMarginedFuturesAccountTradeListRequest{Symbol: currency.NewBTCUSDT(), OrderID: 678, FromID: 1234, Limit: 5})
 	})
+	testRequestFields(t, exactRequest{"signed GET fapi.test/fapi/v1/userTrades?orderId=678&symbol=BTCUSDT", "[]"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.USDTMarginedFuturesAccountTradesHistory(ctx, &USDTMarginedFuturesAccountTradeListRequest{Symbol: currency.NewBTCUSDT(), OrderID: 678})
+	})
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.USDTMarginedFuturesAccountTradesHistory(t.Context(), &USDTMarginedFuturesAccountTradeListRequest{Symbol: currency.NewBTCUSDT(), StartTime: startTime, EndTime: endTime, Limit: 5})
 	require.NoError(t, err, "USDTMarginedFuturesAccountTradesHistory must not error")
@@ -2879,6 +2882,9 @@ func TestUSDTMarginedFuturesQueryAlgoOrder(t *testing.T) {
 	t.Parallel()
 	_, err := e.USDTMarginedFuturesQueryAlgoOrder(t.Context(), 0, "")
 	require.ErrorIs(t, err, order.ErrOrderIDNotSet, "USDTMarginedFuturesQueryAlgoOrder must reject a missing algo ID")
+	testRequestFields(t, exactRequest{"signed GET fapi.test/fapi/v1/algoOrder?clientAlgoId=c-1", "{}"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.USDTMarginedFuturesQueryAlgoOrder(ctx, 0, "c-1")
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.USDTMarginedFuturesQueryAlgoOrder(t.Context(), 2146760, "")

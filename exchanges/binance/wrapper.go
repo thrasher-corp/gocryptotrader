@@ -768,6 +768,13 @@ func (e *Exchange) coinMarginedFuturesTickerPrice(t *CoinMarginedFuturesPriceCha
 	}
 }
 
+// optionsBaseVolume converts a volume in contracts to coins. The option's limits hold how many coins a contract stands for,
+// and without them each counts as one
+func (e *Exchange) optionsBaseVolume(contracts types.Number, pair currency.Pair) float64 {
+	level, _ := e.GetOrderExecutionLimits(asset.Options, pair)
+	return contracts.Float64() * cmp.Or(level.MultiplierDecimal, 1)
+}
+
 // optionsTickerPrice converts an options 24hr ticker. Its price change percent is a fraction, and its close time is the
 // time of the last trade rather than of the statistics, so the ticker is stamped when it is stored
 func (e *Exchange) optionsTickerPrice(t *EOptionTickerResponse, pair currency.Pair) ticker.Price {
@@ -778,7 +785,7 @@ func (e *Exchange) optionsTickerPrice(t *EOptionTickerResponse, pair currency.Pa
 		Low:                 t.Low.Float64(),
 		Bid:                 t.BidPrice.Float64(),
 		Ask:                 t.AskPrice.Float64(),
-		BaseVolume:          t.VolumeInContracts.Float64(),
+		BaseVolume:          e.optionsBaseVolume(t.VolumeInContracts, pair),
 		QuoteVolume:         t.AmountInQuoteAsset.Float64(),
 		Open:                t.Open.Float64(),
 		PercentChange24Hour: t.PriceChangePercent.Float64() * 100,
@@ -788,7 +795,8 @@ func (e *Exchange) optionsTickerPrice(t *EOptionTickerResponse, pair currency.Pa
 	}
 }
 
-// UpdateOrderbook updates and returns the orderbook for a currency pair
+// UpdateOrderbook requests and returns the orderbook for a currency pair, and stores it unless the websocket keeps a valid
+// one that it has updated within ten seconds, as its next update can withdraw a REST one
 func (e *Exchange) UpdateOrderbook(ctx context.Context, p currency.Pair, a asset.Item) (*orderbook.Book, error) {
 	if p.IsEmpty() {
 		return nil, currency.ErrCurrencyPairEmpty
@@ -822,10 +830,11 @@ func (e *Exchange) UpdateOrderbook(ctx context.Context, p currency.Pair, a asset
 	default:
 		return nil, fmt.Errorf("%w %q", asset.ErrNotSupported, a)
 	}
+	book.DeferToWebsocketWithin = 10 * time.Second
 	if err := book.Process(); err != nil {
 		return nil, err
 	}
-	return orderbook.Get(e.Name, p, a)
+	return book, nil
 }
 
 // UpdateAccountBalances retrieves an account's currency balances over REST, stores them and returns them as Binance gives
@@ -5485,7 +5494,8 @@ func (e *Exchange) FetchOptionsExchangeLimits(ctx context.Context) ([]limits.Min
 			continue
 		}
 		mml := limits.MinMaxLevel{
-			Key: key.NewExchangeAssetPair(e.Name, asset.Options, pair),
+			Key:               key.NewExchangeAssetPair(e.Name, asset.Options, pair),
+			MultiplierDecimal: float64(s.Unit),
 		}
 		for j := range s.Filters {
 			f := &s.Filters[j]
@@ -6772,7 +6782,7 @@ func (e *Exchange) futuresContractType(contractType, symbol string) futures.Cont
 		return futures.Perpetual
 	case "CURRENT_MONTH", "NEXT_MONTH":
 		return futures.Monthly
-	case "CURRENT_QUARTER", "NEXT_QUARTER":
+	case "CURRENT_QUARTER", "NEXT_QUARTER", "CURRENT_QUARTER_DELIVERING", "NEXT_QUARTER_DELIVERING":
 		return futures.Quarterly
 	default:
 		log.Warnf(log.ExchangeSys, "%s contract %s has unknown contract type %q", e.Name, symbol, contractType)

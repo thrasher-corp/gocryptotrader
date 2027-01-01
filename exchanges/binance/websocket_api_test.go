@@ -5004,6 +5004,9 @@ func TestSpotBalancesOrderedByAccountUpdateTime(t *testing.T) {
 		{"snapshot predating a stored event", []step{
 			{updateTime: base + 2000, balances: `{"a":"BTC","f":"0.5","l":"0.5"}`}, {poll: true, updateTime: base + 1000},
 		}, map[currency.Code]accounts.Balance{currency.BTC: btc(0.5, 0.5), currency.USDT: usdt}},
+		{"snapshot between two stored events", []step{
+			{updateTime: base + 1000, balances: `{"a":"BTC","f":"0.25","l":"0.5"}`}, {updateTime: base + 3000, balances: `{"a":"BTC","f":"0.5","l":"0.5"}`}, {poll: true, updateTime: base + 2000},
+		}, map[currency.Code]accounts.Balance{currency.BTC: btc(0.5, 0.5), currency.USDT: usdt}},
 		{"snapshot that lists nothing, predating a stored event", []step{
 			{poll: true, updateTime: base + 500}, {updateTime: base + 2000, balances: `{"a":"BTC","f":"0.5","l":"0.5"}`}, {poll: true, empty: true, updateTime: base + 1000},
 		}, map[currency.Code]accounts.Balance{currency.BTC: btc(0.5, 0.5)}},
@@ -7694,6 +7697,11 @@ func TestServerShutdownLeavesReconnectedWebsocket(t *testing.T) {
 
 func TestWebsocketConnectAPI(t *testing.T) {
 	t.Parallel()
+	t.Run("dials and answers pings", func(t *testing.T) {
+		t.Parallel()
+		testConnectsAsSpot(t, (*Exchange).WebsocketConnectAPI)
+	})
+
 	// A server shutdown waits for the requests in flight on the WebSocket API connection as long as they wait for their
 	// responses, which a configured response limit can lengthen
 	for _, tc := range []struct {

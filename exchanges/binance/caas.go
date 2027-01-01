@@ -211,8 +211,8 @@ func (e *Exchange) GetSubAccountDepositHistoryWithBroker(ctx context.Context, ar
 	if !arg.Coin.IsEmpty() {
 		params.Set("coin", arg.Coin.Upper().String())
 	}
-	if arg.Status != "" {
-		params.Set("status", arg.Status)
+	if arg.Status != nil {
+		params.Set("status", strconv.FormatUint(*arg.Status, 10))
 	}
 	if arg.Limit > 0 {
 		params.Set("limit", strconv.FormatUint(arg.Limit, 10))

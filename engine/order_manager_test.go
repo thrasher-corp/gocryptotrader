@@ -592,6 +592,12 @@ func TestStoreModifyExisting(t *testing.T) {
 			exp:    &order.Detail{OrderID: "902", Status: order.Filled, Price: 16, Amount: 3},
 		},
 		{
+			name:   "a new order without a status in place of an open one",
+			stored: order.Detail{OrderID: "901", Status: order.New, Price: 8, Amount: 2, RemainingAmount: 2},
+			reply:  order.ModifyResponse{OrderID: "902", Price: 16},
+			exp:    &order.Detail{OrderID: "902", Status: order.New, Price: 16, Amount: 2, RemainingAmount: 2},
+		},
+		{
 			name:   "a new order without a status or an amount in place of a cancelled one",
 			stored: order.Detail{OrderID: "901", Status: order.Cancelled, Price: 8, Amount: 2},
 			reply:  order.ModifyResponse{OrderID: "902", Price: 16},

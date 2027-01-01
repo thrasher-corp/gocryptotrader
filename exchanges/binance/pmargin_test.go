@@ -2015,6 +2015,9 @@ func TestNewPortfolioMarginMarginOrder(t *testing.T) {
 	_, err = e.NewPortfolioMarginMarginOrder(t.Context(), arg)
 	require.ErrorIs(t, err, order.ErrTypeIsInvalid, "NewPortfolioMarginMarginOrder must reject an empty order type")
 
+	testRequestFields(t, exactRequest{"signed POST papi.test/papi/v1/margin/order?autoRepayAtCancel=true&quantity=1&side=SELL&symbol=BTCUSDT&type=MARKET", "{}"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.NewPortfolioMarginMarginOrder(ctx, &PortfolioMarginMarginOrderRequest{Symbol: currency.NewBTCUSDT(), Side: order.Sell, OrderType: "MARKET", Quantity: 1, AutoRepayAtCancel: new(true)})
+	})
 	t.Run("negative values", func(t *testing.T) {
 		t.Parallel()
 		ex, sent := newExactRequestsExchange(t, exactRequest{"signed POST papi.test/papi/v1/margin/order?icebergQty=-0.0005&price=-60000&quantity=-0.001&quoteOrderQty=-100&side=SELL&stopPrice=-60100&symbol=BTCUSDT&type=STOP_LOSS_LIMIT", `{"code":-1100,"msg":"Illegal characters found in a parameter."}`})

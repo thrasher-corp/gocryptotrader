@@ -41,8 +41,8 @@ func TestAdjustCrossMarginMaxLeverage(t *testing.T) {
 
 func TestGetIsolatedMarginAccountInfo(t *testing.T) {
 	t.Parallel()
-	testRequestFields(t, exactRequest{"signed GET sapi.test/sapi/v1/margin/isolated/account?symbols=BTCUSDT", "{}"}, func(ctx context.Context, ex *Exchange) (any, error) {
-		return ex.GetIsolatedMarginAccountInfo(ctx, currency.Pairs{currency.NewBTCUSDT()})
+	testRequestFields(t, exactRequest{"signed GET sapi.test/sapi/v1/margin/isolated/account?symbols=BTCUSDT%2CETHUSDT", "{}"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.GetIsolatedMarginAccountInfo(ctx, currency.Pairs{currency.NewBTCUSDT(), currency.NewPair(currency.ETH, currency.USDT)})
 	})
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	result, err := e.GetIsolatedMarginAccountInfo(t.Context(), currency.Pairs{currency.NewBTCUSDT()})
@@ -881,7 +881,7 @@ func TestStartMarginUserDataStream(t *testing.T) {
 	result, err := e.StartMarginUserDataStream(t.Context())
 	require.NoError(t, err, "StartMarginUserDataStream must not error")
 	if mockTests {
-		exp := &MarginListenKeyResponse{ListenKey: "T3ee22BIYuWqmvne0HNq2A2WsFlEtLhvWCtItw6ffhhd"}
+		exp := &MarginListenKeyResponse{ListenKey: testMarginListenKey}
 		assert.Equal(t, exp, result, "StartMarginUserDataStream should decode every field")
 		return
 	}
@@ -1311,8 +1311,8 @@ func TestPostMarginAccountOrder(t *testing.T) {
 	_, err = e.PostMarginAccountOrder(t.Context(), req)
 	require.ErrorIs(t, err, order.ErrTypeIsInvalid, "PostMarginAccountOrder must reject an empty order type")
 
-	testRequestFields(t, exactRequest{"signed POST sapi.test/sapi/v1/margin/order?icebergQty=0.001&price=65000&quantity=0.01&side=SELL&symbol=BTCUSDT&timeInForce=GTC&trailingDelta=100&type=STOP_LOSS_LIMIT", "{}"}, func(ctx context.Context, ex *Exchange) (any, error) {
-		return ex.PostMarginAccountOrder(ctx, &MarginAccountOrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideSell, OrderType: OrderTypeStopLossLimit, Quantity: 0.01, Price: 65000, IcebergQuantity: 0.001, TimeInForce: TimeInForceGoodTillCancel, TrailingDeltaInBasisPoints: 100})
+	testRequestFields(t, exactRequest{"signed POST sapi.test/sapi/v1/margin/order?autoRepayAtCancel=true&icebergQty=0.001&price=65000&quantity=0.01&side=SELL&symbol=BTCUSDT&timeInForce=GTC&trailingDelta=100&type=STOP_LOSS_LIMIT", "{}"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.PostMarginAccountOrder(ctx, &MarginAccountOrderRequest{Symbol: currency.NewBTCUSDT(), Side: SideSell, OrderType: OrderTypeStopLossLimit, Quantity: 0.01, Price: 65000, IcebergQuantity: 0.001, TimeInForce: TimeInForceGoodTillCancel, TrailingDeltaInBasisPoints: 100, AutoRepayAtCancel: new(true)})
 	})
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	result, err := e.PostMarginAccountOrder(t.Context(), &MarginAccountOrderRequest{
@@ -1428,9 +1428,9 @@ func TestNewMarginAccountOneCancelsTheOtherOrder(t *testing.T) {
 	_, err = e.NewMarginAccountOneCancelsTheOtherOrder(t.Context(), req)
 	require.ErrorIs(t, err, order.ErrInvalidTimeInForce, "NewMarginAccountOneCancelsTheOtherOrder must reject a stop limit price without a time in force")
 
-	testRequestFields(t, exactRequest{"signed POST sapi.test/sapi/v1/margin/order/oco?autoRepayAtCancel=false&limitClientOrderId=limit-1&limitIcebergQty=0.001&listClientOrderId=list-1&price=70000&quantity=0.01&selfTradePreventionMode=EXPIRE_MAKER&side=SELL&sideEffectType=MARGIN_BUY&stopClientOrderId=stop-1&stopIcebergQty=0.002&stopLimitPrice=59900&stopLimitTimeInForce=GTC&stopPrice=60000&symbol=BTCUSDT", "{}"}, func(ctx context.Context, ex *Exchange) (any, error) {
+	testRequestFields(t, exactRequest{"signed POST sapi.test/sapi/v1/margin/order/oco?autoRepayAtCancel=true&limitClientOrderId=limit-1&limitIcebergQty=0.001&listClientOrderId=list-1&price=70000&quantity=0.01&selfTradePreventionMode=EXPIRE_MAKER&side=SELL&sideEffectType=MARGIN_BUY&stopClientOrderId=stop-1&stopIcebergQty=0.002&stopLimitPrice=59900&stopLimitTimeInForce=GTC&stopPrice=60000&symbol=BTCUSDT", "{}"}, func(ctx context.Context, ex *Exchange) (any, error) {
 		return ex.NewMarginAccountOneCancelsTheOtherOrder(ctx, &MarginOneCancelsTheOtherOrderRequest{
-			Symbol: currency.NewBTCUSDT(), Side: SideSell, Quantity: 0.01, ListClientOrderID: "list-1", SideEffectType: SideEffectTypeMarginBuy, SelfTradePreventionMode: "EXPIRE_MAKER", AutoRepayAtCancel: new(bool),
+			Symbol: currency.NewBTCUSDT(), Side: SideSell, Quantity: 0.01, ListClientOrderID: "list-1", SideEffectType: SideEffectTypeMarginBuy, SelfTradePreventionMode: "EXPIRE_MAKER", AutoRepayAtCancel: new(true),
 			LimitClientOrderID: "limit-1", Price: 70000, LimitIcebergQuantity: 0.001,
 			StopClientOrderID: "stop-1", StopPrice: 60000, StopLimitPrice: 59900, StopIcebergQuantity: 0.002, StopLimitTimeInForce: TimeInForceGoodTillCancel,
 		})

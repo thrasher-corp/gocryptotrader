@@ -409,6 +409,23 @@ func (c *dialRecordingConnection) SetupPingHandler(epl request.EndpointLimit, ha
 	c.pingRate, c.pingHandler = epl, &handler
 }
 
+// testConnectsAsSpot checks that a connector dials, and answers pings, as WebsocketConnect does, whose settings
+// TestWebsocketConnect checks
+func testConnectsAsSpot(t *testing.T, connect func(*Exchange, context.Context, websocket.Connection) error) {
+	t.Helper()
+	ex := newTestExchange(t)
+	ex.Config.HTTPTimeout = 7 * time.Second
+	exp, got := &dialRecordingConnection{}, &dialRecordingConnection{}
+	require.NoError(t, ex.WebsocketConnect(t.Context(), exp), "WebsocketConnect must not error")
+	require.NoError(t, connect(ex, t.Context(), got), "the connector must not error")
+	require.NotNil(t, got.dialer, "the connector must dial the connection")
+	assert.Equal(t, reflect.ValueOf(exp.dialer.Proxy).Pointer(), reflect.ValueOf(got.dialer.Proxy).Pointer(), "the connector should use the environment's proxy")
+	for _, conn := range []*dialRecordingConnection{exp, got} {
+		conn.dialer.Proxy, conn.dialer.WriteBufferSize = nil, 0 // Each connection's buffer may have a size of its own
+	}
+	assert.Equal(t, exp, got, "the connector should dial with the configured timeout and without extras, and answer the server's pings with pongs")
+}
+
 func TestWebsocketConnect(t *testing.T) {
 	t.Parallel()
 	t.Run("dials and answers pings", func(t *testing.T) {
@@ -421,7 +438,7 @@ func TestWebsocketConnect(t *testing.T) {
 		assert.Equal(t, reflect.ValueOf(http.ProxyFromEnvironment).Pointer(), reflect.ValueOf(conn.dialer.Proxy).Pointer(), "WebsocketConnect should dial through the environment's proxy")
 		dialer := *conn.dialer
 		dialer.Proxy = nil
-		assert.Equal(t, gws.Dialer{HandshakeTimeout: 7 * time.Second}, dialer, "WebsocketConnect should time the handshake out after the configured HTTP timeout")
+		assert.Equal(t, gws.Dialer{HandshakeTimeout: 7 * time.Second, WriteBufferSize: 64 << 10}, dialer, "WebsocketConnect should time the handshake out after the configured HTTP timeout, with a write buffer that holds a request for every channel")
 		assert.Equal(t, http.Header{}, conn.header, "WebsocketConnect should dial without extra headers")
 		assert.Nil(t, conn.params, "WebsocketConnect should dial without query parameters")
 		assert.Equal(t, wsConnectionMessageRate, conn.pingRate, "WebsocketConnect should rate limit pongs as the connection's messages")
@@ -874,6 +891,11 @@ func TestProcessOrderbookUpdate(t *testing.T) {
 					LastUpdateID: 110, LastUpdated: spotDepthFrameTime(110),
 				}
 				assert.Equal(t, exp, got, "an overlapping spot event should apply")
+				require.NoError(t, ex.processOrderbookUpdate(ctx, 110, update(115)), "processOrderbookUpdate must not error for an event that starts at the book's last update")
+				got, err = storedOrderbookState(ex, pair, a)
+				require.NoError(t, err, "a spot event that starts at the book's last update must leave the book valid")
+				exp.Bids, exp.LastUpdateID, exp.LastUpdated = orderbook.Levels{{Price: 100, Amount: 115}}, 115, spotDepthFrameTime(115)
+				assert.Equal(t, exp, got, "a spot event that starts at the book's last update should apply")
 				assert.Equal(t, int32(1), fetches.Load(), "an overlapping spot event should not take a new snapshot")
 			})
 		}
@@ -1885,8 +1907,9 @@ func TestGenerateSubscriptions(t *testing.T) {
 		&subscription.Subscription{Channel: subscription.AllTradesChannel, QualifiedChannel: "trade"},
 	), subs)
 
-	// Subscriptions without an asset are spot's, and the other assets' are left to their own connections
+	// Subscriptions without an asset are spot's, and the user's orders and the other assets' are left to their own connections
 	ex.Features.Subscriptions = subscription.List{
+		{Enabled: true, Channel: subscription.MyOrdersChannel, Asset: asset.Spot, Authenticated: true},
 		{Enabled: true, Channel: subscription.TickerChannel},
 		{Enabled: true, Channel: subscription.TickerChannel, Asset: asset.USDTMarginedFutures},
 		{Enabled: true, Channel: subscription.CandlesChannel, Asset: asset.Spot, Interval: kline.OneDay},
@@ -2329,7 +2352,7 @@ func TestDistinctSubscriptions(t *testing.T) {
 
 	t.Run("a duplicate of the first after many others", func(t *testing.T) {
 		t.Parallel()
-		// Binance takes 50 streams a subscription message and 1,024 a connection, and a list can run past both
+		// Binance takes 1,024 streams a connection, and a list can run past that
 		book := func(levels int) *subscription.Subscription {
 			return &subscription.Subscription{Enabled: true, Channel: subscription.OrderbookChannel, Asset: asset.Spot, Pairs: currency.Pairs{currency.NewBTCUSDT()}, QualifiedChannel: "btcusdt@depth", Levels: levels, Interval: kline.HundredMilliseconds}
 		}
@@ -2471,6 +2494,46 @@ func TestSubscribe(t *testing.T) {
 	require.NoError(t, err, "GetConnection must not error")
 	require.NoError(t, ex.Websocket.UnsubscribeChannels(t.Context(), conn, subs), "UnsubscribeChannels must not error")
 	assert.Empty(t, ex.Websocket.GetSubscriptions(), "UnsubscribeChannels should remove every subscription")
+
+	t.Run("one stream more than a connection can hold", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestExchange(t)
+		limit := ex.Websocket.MaxSubscriptionsPerConnection
+		streams := make(subscription.List, limit+1)
+		for i := range streams {
+			name := fmt.Sprintf("btcusdt@%04d", i)
+			streams[i] = &subscription.Subscription{Channel: name, QualifiedChannel: name}
+		}
+		ctx, conn := newRepliedConnection(t, func(string) (string, error) { return `{"result":null,"id":<id>}`, nil })
+		require.NoError(t, ex.Subscribe(ctx, conn, streams), "Subscribe must not error")
+		exp := make([]string, 0, 2)
+		for _, l := range []subscription.List{streams[:limit], streams[limit:]} {
+			exp = append(exp, `{"method":"SUBSCRIBE","params":["`+strings.Join(l.QualifiedChannels(), `","`)+`"],"id":<id>}`)
+		}
+		assert.ElementsMatch(t, exp, conn.sent(), "one request should name as many streams as a connection can hold")
+	})
+
+	for name, tc := range map[string]struct {
+		last *subscription.Subscription
+		err  error
+	}{
+		"stream listed twice": {&subscription.Subscription{Channel: subscription.TickerChannel, QualifiedChannel: "btcusdt@ticker"}, subscription.ErrDuplicate},
+		"nil entry":           {nil, common.ErrNilPointer},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ex := newTestExchange(t)
+			ctx, conn := newRepliedConnection(t, func(string) (string, error) { return `{"result":null,"id":<id>}`, nil })
+			streams := subscription.List{
+				{Channel: subscription.TickerChannel, QualifiedChannel: "btcusdt@ticker"},
+				{Channel: subscription.AllTradesChannel, QualifiedChannel: "btcusdt@trade"},
+				tc.last,
+			}
+			require.ErrorIs(t, ex.Subscribe(ctx, conn, streams), tc.err, "Subscribe must refuse the list")
+			assert.Empty(t, conn.sent(), "Subscribe should send nothing for a list it refuses")
+			require.NoError(t, ex.Subscribe(ctx, conn, streams[:2]), "Subscribe must not error for the same list without its last entry")
+		})
+	}
 }
 
 func TestSubscribeBadResp(t *testing.T) {

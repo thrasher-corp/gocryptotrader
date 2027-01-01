@@ -468,8 +468,13 @@ func testSubscriptionBatches(t *testing.T, method string, manage func(*Exchange,
 	}
 }
 
-func TestWebsocketDerivativesConnect(t *testing.T) { //nolint:tparallel // the cases share ex, so they run in order while the test runs in parallel
+func TestWebsocketDerivativesConnect(t *testing.T) {
 	t.Parallel()
+	t.Run("dials and answers pings", func(t *testing.T) {
+		t.Parallel()
+		testConnectsAsSpot(t, (*Exchange).WebsocketDerivativesConnect)
+	})
+
 	err := e.WebsocketDerivativesConnect(t.Context(), failingDialConnection{})
 	assert.ErrorIs(t, err, errTestDial, "WebsocketDerivativesConnect should return the dial error")
 
@@ -2591,26 +2596,29 @@ func TestSubscribeUserData(t *testing.T) {
 	ex := newDerivativesWsTestExchange(t, recorder)
 	// The cases share ex and the recorder, of whose requests each checks its own, so they run in order
 	for _, tc := range []struct {
-		filter string
-		a      asset.Item
+		a                 asset.Item
+		filter, listenKey string
 	}{
-		{usdtmPrivateFilter, asset.USDTMarginedFutures},
-		{coinmPrivateFilter, asset.CoinMarginedFutures},
-		{optionsPrivateFilter, asset.Options},
+		{asset.USDTMarginedFutures, usdtmPrivateFilter, testListenKey},
+		{asset.CoinMarginedFutures, coinmPrivateFilter, testListenKey},
+		{asset.Options, optionsPrivateFilter, testListenKey},
+		{asset.Margin, marginPrivateFilter, testMarginListenKey},
 	} {
 		t.Run(tc.a.String(), func(t *testing.T) {
 			before := len(recorder.recorded())
 			conn, err := ex.Websocket.GetConnection(tc.filter)
 			require.NoErrorf(t, err, "GetConnection must not error for %s", tc.filter)
 			subs := subscription.List{{Channel: userDataStreamChannel, Asset: tc.a, Authenticated: true}}
+			require.NoError(t, subs[0].SetState(subscription.SubscribedState), "SetState must not error") // As a shutdown leaves it
 			require.NoErrorf(t, ex.SubscribeUserData(t.Context(), conn, subs), "SubscribeUserData must not error for %s", tc.a)
-			assert.Equalf(t, subscription.SubscribedState, subs[0].State(), "%s user data should be subscribed", tc.a)
+			require.ErrorIsf(t, ex.SubscribeUserData(t.Context(), conn, subs), subscription.ErrDuplicate, "SubscribeUserData must refuse %s user data it has subscribed", tc.a)
+			assert.Equalf(t, subscription.SubscribedState, subs[0].State(), "%s user data should stay subscribed", tc.a)
 			require.NoErrorf(t, ex.UnsubscribeUserData(t.Context(), conn, subs), "UnsubscribeUserData must not error for %s", tc.a)
 			assert.Equalf(t, subscription.UnsubscribedState, subs[0].State(), "%s user data should be unsubscribed", tc.a)
 			requests := recorder.recorded()[before:]
 			require.Len(t, requests, 2, "each subscribe and unsubscribe must send one request")
 			for i, method := range []string{"SUBSCRIBE", "UNSUBSCRIBE"} {
-				assert.Equal(t, DerivativesStreamRequest{Method: method, Params: []any{testListenKey}, ID: requests[i].ID}, requests[i], "user data requests should name the listen key as the stream")
+				assert.Equal(t, DerivativesStreamRequest{Method: method, Params: []any{tc.listenKey}, ID: requests[i].ID}, requests[i], "user data requests should name the listen key as the stream")
 			}
 		})
 	}
@@ -2659,6 +2667,25 @@ func TestSubscribeUserData(t *testing.T) {
 		assert.Equal(t, subscription.SubscribedState, s.State(), "the resubscribed stream should be subscribed")
 	})
 
+	t.Run("goes on with the rest of its list after each stream", func(t *testing.T) {
+		t.Parallel()
+		ex := newRoutedTestExchange(t, map[string]string{"/sapi/v2/margin/listen-key": `{"listenKey":"margin-key"}`, "/fapi/v1/listenKey": `{"listenKey":"futures-key"}`})
+		recorder := &streamRequestRecorder{}
+		conn := connectUserData(t, ex, recorder.handle)
+		subs := make(subscription.List, 0, 4)
+		for _, a := range []asset.Item{asset.Spot, asset.Margin, asset.Margin, asset.USDTMarginedFutures} {
+			subs = append(subs, &subscription.Subscription{Channel: userDataStreamChannel, Asset: a, Authenticated: true})
+		}
+		err := ex.SubscribeUserData(t.Context(), conn, subs)
+		assert.ErrorIs(t, err, asset.ErrNotSupported, "SubscribeUserData should report the asset without a user data stream")
+		assert.ErrorIs(t, err, subscription.ErrDuplicate, "SubscribeUserData should report the duplicate")
+		streams := make([]any, 0, 2)
+		for _, req := range recorder.recorded() {
+			streams = append(streams, req.Params...)
+		}
+		assert.Equal(t, []any{"margin-key", "futures-key"}, streams, "every other stream of the list should be subscribed")
+	})
+
 	t.Run("refused as a duplicate while the stream's failed subscription is tried again", func(t *testing.T) {
 		t.Parallel()
 		// Listen key request 1 is the first subscription's and 2 the retry's, made once the duplicate is refused
@@ -2698,6 +2725,31 @@ func TestSubscribeUserData(t *testing.T) {
 		assert.Eventually(t, func() bool { return v.keepalives.Load() > sent+1 }, 30*time.Second, time.Millisecond, "the listen key should be kept alive after the caller's context ends")
 		assert.Equal(t, []string{"context-key"}, v.sentAPIKeys(), "every listen key request should use the context's account")
 	})
+
+	for name, refused := range map[string]bool{"subscribed afresh": false, "tried again once refused": true} {
+		t.Run("subscription of an earlier connection "+name, func(t *testing.T) {
+			t.Parallel()
+			// Listen key request 1 is the earlier connection's and 2 the next one's
+			v := &userDataRetryVenue{refuseKey: func(n int32) bool { return refused && n == 2 }}
+			ex, conn := newUserDataVenueConnection(t, v)
+			ex.userDataRetry.delay = 20 * time.Millisecond
+			ex.userDataRetry.keepalive = 500 * time.Millisecond
+			s := &subscription.Subscription{Channel: userDataStreamChannel, Asset: asset.USDTMarginedFutures, Authenticated: true}
+			require.NoError(t, ex.SubscribeUserData(t.Context(), conn, subscription.List{s}), "SubscribeUserData must not error")
+			require.NoError(t, ex.Websocket.Shutdown(), "Shutdown must not error")
+			require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
+			conn, err := ex.Websocket.GetConnection(usdtmPrivateFilter)
+			require.NoError(t, err, "GetConnection must not error")
+			sent := v.keepalives.Load()
+			err = ex.SubscribeUserData(t.Context(), conn, subscription.List{s})
+			if refused {
+				require.ErrorIs(t, err, websocket.ErrSubscriptionFailure, "SubscribeUserData must report the refused subscription")
+			} else {
+				require.NoError(t, err, "SubscribeUserData must not error for the subscription of an earlier connection")
+			}
+			assert.Eventually(t, func() bool { return v.keepalives.Load() > sent }, 30*time.Second, time.Millisecond, "the stream should be subscribed and its listen key kept alive")
+		})
+	}
 
 	t.Run("tried again after its caller's context ends", func(t *testing.T) {
 		t.Parallel()
@@ -3949,6 +4001,44 @@ func TestSubscribeUserDataKeptAlive(t *testing.T) {
 		})
 	}
 
+	for name, downFirst := range map[string]bool{
+		"subscribes a subscription that failed on a connection that is down":                 true,
+		"leaves a subscription in use subscribed once it fails on a connection that is down": false,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ex, down := newUserDataVenueConnection(t, &userDataRetryVenue{})
+			require.NoError(t, ex.Websocket.Shutdown(), "Shutdown must not error")
+			require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
+			conn, err := ex.Websocket.GetConnection(usdtmPrivateFilter)
+			require.NoError(t, err, "GetConnection must not error")
+			s := &subscription.Subscription{Channel: userDataStreamChannel, Asset: asset.USDTMarginedFutures, Authenticated: true}
+			if downFirst {
+				require.ErrorIs(t, ex.subscribeUserDataKeptAlive(t.Context(), t.Context(), down, s), websocket.ErrSubscriptionFailure, "subscribeUserDataKeptAlive must report the connection that is down")
+			}
+			require.NoError(t, ex.subscribeUserDataKeptAlive(t.Context(), t.Context(), conn, s), "subscribeUserDataKeptAlive must not error on the next connection")
+			if !downFirst {
+				require.ErrorIs(t, ex.subscribeUserDataKeptAlive(t.Context(), t.Context(), down, s), websocket.ErrSubscriptionFailure, "subscribeUserDataKeptAlive must report the connection that is down")
+			}
+			assert.Equal(t, subscription.SubscribedState, s.State(), "the stream should be subscribed on the next connection")
+		})
+	}
+
+	t.Run("leaves a subscription in use subscribed while an equal one of another connection hides it", func(t *testing.T) {
+		t.Parallel()
+		ex := newDerivativesWsTestExchange(t, &streamRequestRecorder{})
+		conn, err := ex.Websocket.GetConnection(coinmPrivateFilter)
+		require.NoError(t, err, "GetConnection must not error")
+		other, err := ex.Websocket.GetConnection(usdtmPrivateFilter)
+		require.NoError(t, err, "GetConnection must not error for the other connection")
+		s := &subscription.Subscription{Channel: userDataStreamChannel, Asset: asset.CoinMarginedFutures, Authenticated: true}
+		require.NoError(t, ex.subscribeUserDataKeptAlive(t.Context(), t.Context(), conn, s), "subscribeUserDataKeptAlive must not error")
+		require.NoError(t, ex.Websocket.AddSubscriptions(other, s.Clone()), "AddSubscriptions must not error for an equal subscription")
+		require.NotSame(t, s, ex.Websocket.GetSubscription(s), "the equal subscription must hide the one in use")
+		assert.ErrorIs(t, ex.subscribeUserDataKeptAlive(t.Context(), t.Context(), conn, s), subscription.ErrDuplicate, "subscribeUserDataKeptAlive should refuse a subscription in use")
+		assert.Equal(t, subscription.SubscribedState, s.State(), "the stream should stay subscribed")
+	})
+
 	// heldListenKeys returns an exchange whose listen key request numbered heldRequest is answered only once release is
 	// closed, and the others at once
 	heldListenKeys := func(t *testing.T, heldRequest int32) (ex *Exchange, conn websocket.Connection, recorder *streamRequestRecorder, entered, release chan struct{}) {
@@ -4127,6 +4217,27 @@ func TestSubscribeListenKey(t *testing.T) {
 		assert.Equal(t, subscription.SubscribedState, s.State(), "the subscription should be marked subscribed")
 		assert.Equal(t, []string{"SUBSCRIBE"}, v.methods(), "the listen key should be subscribed")
 		assert.Eventually(t, func() bool { return v.keepalives.Load() > 0 }, 30*time.Second, time.Millisecond, "the listen key should be kept alive")
+	})
+
+	t.Run("subscribes a new listen key on its connection once a keepalive is refused", func(t *testing.T) {
+		t.Parallel()
+		held := newHeldRequest()
+		v := &userDataRetryVenue{
+			refuseKeepalive: true,
+			heldKeys:        map[int32]*heldRequest{3: held},
+			listenKey:       func(n int32) string { return fmt.Sprintf("key%d", n) },
+		}
+		ex, conn := newUserDataVenueConnection(t, v)
+		ex.userDataRetry.keepalive = 20 * time.Millisecond
+		keepAliveCtx, endKeepalives := context.WithCancel(t.Context())
+		defer endKeepalives()
+		require.NoError(t, ex.subscribeListenKey(t.Context(), keepAliveCtx, conn, register(t, ex, conn)), "subscribeListenKey must not error")
+		waitFor(t, held.entered, "the next refused keepalive must request another listen key")
+		requests := v.recorder.recorded()
+		require.Len(t, requests, 2, "the connection must subscribe twice")
+		assert.Equal(t, DerivativesStreamRequest{Method: "SUBSCRIBE", Params: []any{"key2"}, ID: requests[1].ID}, requests[1], "the connection should subscribe the new listen key")
+		endKeepalives()
+		close(held.release)
 	})
 
 	t.Run("answers an expiry awaiting a ListenKeyRenewed once subscribed", func(t *testing.T) {
@@ -5284,7 +5395,7 @@ func TestRenewUserDataStream(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		fails func(n int32) bool
-		// end, when set, leaves the stream no longer subscribed once a retry has failed
+		// end, when set, leaves the stream no longer subscribed, or its connection down, once a retry has failed
 		end func(*testing.T, *Exchange, websocket.Connection, *subscription.Subscription)
 	}{
 		{"renewed after a failure", func(n int32) bool { return n == 2 }, nil},
@@ -5307,6 +5418,10 @@ func TestRenewUserDataStream(t *testing.T) {
 			t.Helper()
 			// A subscription of the stream under way subscribes its own listen key
 			require.NoError(t, s.SetState(subscription.SubscribingState), "SetState must not error")
+		}},
+		{"given up once its connection is down", func(n int32) bool { return n > 1 }, func(t *testing.T, _ *Exchange, conn websocket.Connection, _ *subscription.Subscription) {
+			t.Helper()
+			require.NoError(t, conn.Shutdown(), "Shutdown must not error for the connection")
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

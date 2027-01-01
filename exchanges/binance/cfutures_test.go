@@ -1606,6 +1606,9 @@ func TestCoinMarginedFuturesTradeHistory(t *testing.T) {
 	testRequestFields(t, exactRequest{"signed GET dapi.test/dapi/v1/userTrades?fromId=1234&limit=5&orderId=678&symbol=BTCUSD_PERP", "[]"}, func(ctx context.Context, ex *Exchange) (any, error) {
 		return ex.CoinMarginedFuturesTradeHistory(ctx, &CoinMarginedFuturesAccountTradeListRequest{Symbol: testCoinMarginedFuturesPair, OrderID: 678, FromID: 1234, Limit: 5})
 	})
+	testRequestFields(t, exactRequest{"signed GET dapi.test/dapi/v1/userTrades?orderId=678&symbol=BTCUSD_PERP", "[]"}, func(ctx context.Context, ex *Exchange) (any, error) {
+		return ex.CoinMarginedFuturesTradeHistory(ctx, &CoinMarginedFuturesAccountTradeListRequest{Symbol: testCoinMarginedFuturesPair, OrderID: 678})
+	})
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	// The endpoint also returns USDⓈ-M trades since the integration, which carry a quote quantity instead of a base one
 	for _, tc := range []struct {

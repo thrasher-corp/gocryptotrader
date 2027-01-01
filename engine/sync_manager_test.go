@@ -201,14 +201,7 @@ func TestSyncManagerSyncTicker(t *testing.T) {
 		runtimeCtx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 
-		pair := currency.NewBTCUSD()
-		agent := &currencyPairSyncAgent{
-			Key:      key.NewExchangeAssetPair(wrapped.GetName(), asset.Spot, pair),
-			Pair:     pair,
-			Created:  time.Now().Add(-time.Minute),
-			trackers: make([]*syncBase, 3),
-			locks:    make([]sync.Mutex, 3),
-		}
+		agent := newCurrencyPairSyncAgent(key.NewExchangeAssetPair(wrapped.GetName(), asset.Spot, currency.NewBTCUSD()))
 		agent.trackers[SyncItemTicker] = &syncBase{IsUsingREST: true}
 
 		done := make(chan struct{})
@@ -274,12 +267,12 @@ func TestSyncManagerSyncTicker(t *testing.T) {
 			c := m.add(key.NewExchangeAssetPair("Bitstamp", asset.Spot, currency.NewBTCUSD()), syncBase{IsUsingREST: true})
 			e := &restTickerSyncExchange{batches: tc.batches, fail: tc.fail, slot: held}
 
-			syncTickerWithin(t, m, c, e)
+			syncWithin(t, m.syncTicker, c, e)
 			require.Zero(t, e.requests.Load(), "no REST request must be made while the exchange's REST calls are taken")
 			require.Equal(t, tc.updatedWhileTaken, c.trackers[SyncItemTicker].HaveData, "the ticker must only be updated from a fresh batch while the REST calls are taken")
 
 			held.Add(-1)
-			syncTickerWithin(t, m, c, e)
+			syncWithin(t, m.syncTicker, c, e)
 			assert.Equal(t, tc.requests, e.requests.Load(), "REST requests should be made once a REST call is free")
 			assert.Equal(t, tc.requests, e.requestsHoldingSlot.Load(), "each REST request should hold the exchange's REST call")
 			assert.Equal(t, tc.cacheReads, e.cacheReads.Load(), "the batch cache should be read as expected")
@@ -302,6 +295,71 @@ func TestSyncManagerSyncTicker(t *testing.T) {
 	})
 
 	testSyncTickerBatchGuard(t)
+	testUpdateDuringRequest(t, SyncItemTicker, false)
+	testUpdateDuringRequest(t, SyncItemTicker, true)
+}
+
+// testUpdateDuringRequest has the websocket update an item, and another worker reach it, while a worker requests it
+func testUpdateDuringRequest(t *testing.T, item syncItemType, batched bool) {
+	t.Helper()
+	name := "a websocket update during the request"
+	if batched {
+		name += " of a batch"
+	}
+	t.Run(name, func(t *testing.T) {
+		t.Parallel()
+		m, c := newQuietPair(t, currency.NewBTCUSD(), time.Hour, time.Hour)
+		s := c.trackers[item]
+		*s = syncBase{IsUsingREST: true}
+		syncItem := m.syncTicker
+		if item == SyncItemOrderbook {
+			syncItem = m.syncOrderbook
+		}
+		var e exchange.IBotExchange
+		requests := 0
+		during := func() {
+			requests++
+			if requests > 1 {
+				return
+			}
+			syncWithin(t, syncItem, c, e)
+			for other := range c.polls {
+				if syncItemType(other) != item && assert.Truef(t, c.polls[other].TryLock(), "the request should leave the pair's %s to other workers", syncItemType(other)) {
+					c.polls[other].Unlock()
+				}
+			}
+			require.True(t, c.locks[item].TryLock(), "the request must leave the item's lock free")
+			c.locks[item].Unlock()
+			require.NoError(t, m.WebsocketUpdate(c.Key.Exchange, c.Pair, c.Key.Asset, item, nil), "WebsocketUpdate must not error during the request")
+			assert.True(t, s.IsUsingWebsocket && s.HaveData, "the websocket's update should be recorded during the request")
+			c.locks[item].Lock()
+			updated := s.LastUpdated
+			time.AfterFunc(20*time.Millisecond, func() {
+				assert.Equal(t, updated, s.LastUpdated, "the reply should not be recorded while the item's lock is held")
+				c.locks[item].Unlock()
+			})
+		}
+		e = isolatedRESTSyncExchange{
+			updateTickerFn: func(context.Context, currency.Pair, asset.Item) (*ticker.Price, error) {
+				during()
+				return &ticker.Price{}, nil
+			},
+			updateOrderbookFn: func(context.Context, currency.Pair, asset.Item) (*orderbook.Book, error) {
+				during()
+				return &orderbook.Book{}, nil
+			},
+		}
+		if batched {
+			e = &batchTickerFuncExchange{IBotExchange: e, updateTickers: func(context.Context) error {
+				during()
+				return nil
+			}}
+		}
+		syncItem(t.Context(), c, e)
+		require.Eventually(t, c.locks[item].TryLock, 5*time.Second, time.Millisecond, "the item's lock must be free once the reply is recorded")
+		assert.Equal(t, 1, requests, "one worker at a time should request the item")
+		assert.True(t, s.IsUsingWebsocket, "the reply should leave the item to the websocket")
+	})
 }
 
 // streamTestExchange records the pairs whose tickers and order books it is asked for over REST
@@ -479,8 +537,53 @@ func TestSyncManagerDowngradeToREST(t *testing.T) {
 	}
 }
 
+func TestNewCurrencyPairSyncAgent(t *testing.T) {
+	t.Parallel()
+	started := time.Now()
+	k := key.NewExchangeAssetPair(websocketTestExchangeName, asset.Spot, currency.NewBTCUSD())
+	c := newCurrencyPairSyncAgent(k)
+	assert.Equal(t, k, c.Key, "newCurrencyPairSyncAgent should keep the key")
+	assert.Equal(t, currency.NewBTCUSD(), c.Pair, "newCurrencyPairSyncAgent should take the pair from the key")
+	assert.WithinRange(t, c.Created, started, time.Now(), "newCurrencyPairSyncAgent should date the agent now")
+	for _, item := range []syncItemType{SyncItemTicker, SyncItemOrderbook, SyncItemTrade} {
+		assert.Nilf(t, c.trackers[item], "newCurrencyPairSyncAgent should leave %s without a tracker", item)
+		assert.Truef(t, c.locks[item].TryLock() && c.polls[item].TryLock(), "newCurrencyPairSyncAgent should give %s its own locks", item)
+	}
+}
+
+func TestSyncManagerPollDue(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		onREST bool
+		quiet  time.Duration
+		due    bool
+	}{
+		{name: "on REST, quiet for less than its timeout", onREST: true, quiet: 5 * time.Minute},
+		{name: "on REST, quiet for longer", onREST: true, quiet: 15 * time.Minute, due: true},
+		{name: "streamed, quiet for less than the websocket timeout", quiet: 30 * time.Minute},
+		{name: "streamed, quiet for longer", quiet: 2 * time.Hour, due: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			m, c := newQuietPair(t, currency.NewBTCUSD(), tc.quiet, time.Hour)
+			s := c.trackers[SyncItemTicker]
+			s.IsUsingWebsocket, s.IsUsingREST = !tc.onREST, tc.onREST
+			e := &streamTestExchange{websocketErr: errExpectedTestError}
+			var due bool
+			waitOnLock(t, &c.locks[SyncItemTicker], func() {
+				due = m.pollDue(c, e, SyncItemTicker, subscription.TickerChannel)
+			})()
+			assert.Equal(t, tc.due, due, "pollDue should report whether the item is due a request")
+			assert.Equal(t, tc.onREST || tc.due, s.IsUsingREST, "pollDue should switch an item to REST once its stream has stopped")
+			assert.True(t, c.locks[SyncItemTicker].TryLock(), "pollDue should release the item's lock")
+		})
+	}
+}
+
 func TestSyncManagerSyncOrderbook(t *testing.T) {
 	t.Parallel()
+	testUpdateDuringRequest(t, SyncItemOrderbook, false)
 	pair := currency.NewBTCUSD()
 	for _, tc := range []struct {
 		name string
@@ -861,6 +964,20 @@ func TestSyncManagerWebsocketUpdate(t *testing.T) {
 		}()
 		waitForClose(t, finished, "adds and updates must finish")
 	})
+
+	t.Run("waits for a worker that holds the item's lock", func(t *testing.T) {
+		t.Parallel()
+		m, c := newQuietPair(t, currency.NewBTCUSD(), time.Hour, time.Hour)
+		var err error
+		release := waitOnLock(t, &c.locks[SyncItemOrderbook], func() {
+			err = m.WebsocketUpdate(c.Key.Exchange, c.Pair, c.Key.Asset, SyncItemOrderbook, nil)
+		})
+		require.Eventually(t, m.mux.TryLock, 5*time.Second, time.Millisecond, "an update that waits must leave the manager's lock to the workers")
+		m.mux.Unlock()
+		release()
+		require.NoError(t, err, "WebsocketUpdate must not error once the lock is free")
+		assert.WithinDuration(t, time.Now(), c.trackers[SyncItemOrderbook].LastUpdated, time.Minute, "the update should be recorded")
+	})
 }
 
 type isolatedRESTSyncExchange struct {
@@ -1153,15 +1270,36 @@ func waitForClose(t *testing.T, ch <-chan struct{}, msg string) {
 	}
 }
 
-// syncTickerWithin runs syncTicker and fails the test if it has not returned within waitForClose's bound
-func syncTickerWithin(t *testing.T, m *SyncManager, c *currencyPairSyncAgent, e exchange.IBotExchange) {
+// waitOnLock holds lock, checks that fn waits for it, and returns a function that frees it and waits for fn to return
+func waitOnLock(t *testing.T, lock sync.Locker, fn func()) (release func()) {
+	t.Helper()
+	lock.Lock()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		fn()
+	}()
+	select {
+	case <-done:
+		assert.Fail(t, "the lock should be waited for")
+	case <-time.After(20 * time.Millisecond): // Gives fn time to reach the lock
+	}
+	return func() {
+		t.Helper()
+		lock.Unlock()
+		waitForClose(t, done, "the call must return once the lock is free")
+	}
+}
+
+// syncWithin runs a worker's pass over an item and fails the test if it has not returned within waitForClose's bound
+func syncWithin(t *testing.T, syncItem func(context.Context, *currencyPairSyncAgent, exchange.IBotExchange), c *currencyPairSyncAgent, e exchange.IBotExchange) {
 	t.Helper()
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		m.syncTicker(t.Context(), c, e)
+		syncItem(t.Context(), c, e)
 	}()
-	waitForClose(t, done, "syncTicker must return")
+	waitForClose(t, done, "the worker's pass over the item must return")
 }
 
 func testSyncTickerBatchGuard(t *testing.T) {
@@ -1265,12 +1403,12 @@ func testSyncTickerBatchGuard(t *testing.T) {
 		waitForClose(t, batching.started, "batch request must start")
 
 		refused := newAgent(batching.GetName(), asset.Spot, currency.NewPair(currency.ETH, currency.USDT))
-		syncTickerWithin(t, m, refused, batching)
+		syncWithin(t, m.syncTicker, refused, batching)
 		assert.False(t, refused.trackers[SyncItemTicker].HaveData, "a refused worker should leave its ticker to a later pass")
 
 		close(batching.release)
 		waitForClose(t, done, "first worker must return once the batch request returns")
-		syncTickerWithin(t, m, refused, batching)
+		syncWithin(t, m.syncTicker, refused, batching)
 		assert.True(t, refused.trackers[SyncItemTicker].HaveData, "a later pass should sync the ticker from the batch cache")
 		assert.Zero(t, refused.trackers[SyncItemTicker].NumErrors, "a later pass should read the batch cache without error")
 		assert.Equal(t, int32(1), batching.updateCount.Load(), "one batch request should cover both pairs")
@@ -1459,52 +1597,15 @@ func testSyncTickerBatchGuard(t *testing.T) {
 			assert.Zero(t, early.Load(), "batch should not be requested again within the REST timeout of its last return")
 		})
 	}
-
-	t.Run("a websocket update waiting on the pair leaves the batch path free", func(t *testing.T) {
-		t.Parallel()
-		m := newManager(t, time.Minute)
-		m.initSyncStarted.Store(true)
-		pair := currency.NewBTCUSDT()
-		agent := m.add(key.NewExchangeAssetPair(exch.GetName(), asset.Spot, pair), syncBase{IsUsingREST: true})
-		entered, gate := make(chan struct{}), make(chan struct{})
-		var opened sync.Once
-		openGate := func() { opened.Do(func() { close(gate) }) }
-		t.Cleanup(openGate)
-		gated := &batchTickerFuncExchange{IBotExchange: exch, entered: entered, gate: gate, updateTickers: func(context.Context) error { return nil }}
-		done := syncTicker(t, m, agent, gated)
-		waitForClose(t, entered, "syncTicker must reach the batch path holding the pair's lock")
-		updated := make(chan error, 1)
-		go func() {
-			updated <- m.WebsocketUpdate(exch.GetName(), pair, asset.Spot, SyncItemTicker, nil)
-		}()
-		// Gives the update time to reach the pair's lock before the worker moves on to the batch refresh guard.
-		time.Sleep(20 * time.Millisecond)
-		openGate()
-		waitForClose(t, done, "syncTicker must return while a websocket update waits on its pair")
-		select {
-		case err := <-updated:
-			assert.NoError(t, err, "WebsocketUpdate should not error for a registered pair")
-		case <-time.After(5 * time.Second):
-			require.FailNow(t, "WebsocketUpdate must return once the worker releases the pair")
-		}
-	})
 }
 
 type batchTickerFuncExchange struct {
 	exchange.IBotExchange
 	updateTickers func(context.Context) error
 	cacheErr      error
-	entered, gate chan struct{}
-	enter         sync.Once
 }
 
-func (b *batchTickerFuncExchange) SupportsRESTTickerBatchUpdates() bool {
-	if b.gate != nil {
-		b.enter.Do(func() { close(b.entered) })
-		<-b.gate
-	}
-	return true
-}
+func (b *batchTickerFuncExchange) SupportsRESTTickerBatchUpdates() bool { return true }
 
 func (b *batchTickerFuncExchange) UpdateTickers(ctx context.Context, _ asset.Item) error {
 	return b.updateTickers(ctx)
