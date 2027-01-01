@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"net/url"
 	"slices"
 	"strings"
@@ -14,7 +15,6 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency/forexprovider/base"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
-	"github.com/thrasher-corp/gocryptotrader/log"
 )
 
 // Setup sets appropriate values for CurrencyLayer
@@ -32,54 +32,27 @@ func (c *CurrencyConverter) Setup(config base.Settings) error {
 	return err
 }
 
-// GetRates is a wrapper function to return rates
+// GetRates returns the base currency's rate against each comma-separated symbol, named as the currency store reads it,
+// such as USDAUD
 func (c *CurrencyConverter) GetRates(baseCurrency, symbols string) (map[string]float64, error) {
-	splitSymbols := strings.Split(symbols, ",")
-
-	if len(splitSymbols) == 1 {
-		return c.Convert(baseCurrency, symbols)
+	pairs := strings.Split(symbols, ",")
+	for i := range pairs {
+		pairs[i] = baseCurrency + "_" + pairs[i]
 	}
-
-	completedStrings := make([]string, len(splitSymbols))
-	for x := range splitSymbols {
-		completedStrings[x] = baseCurrency + "_" + splitSymbols[x]
+	batchSize := len(pairs)
+	if c.APIKey == "" || c.APIKey == defaultAPIKey {
+		batchSize = 2 // ConvertMany takes no more without a key
 	}
-
-	if (c.APIKey != "" && c.APIKey != "Key") || len(completedStrings) == 2 {
-		return c.ConvertMany(completedStrings)
-	}
-
-	rates := make(map[string]float64)
-	processBatch := func(length int) {
-		for i := 0; i < length; i += 2 {
-			batch := completedStrings[i : i+2]
-			result, err := c.ConvertMany(batch)
-			if err != nil {
-				log.Errorf(log.Global, "Failed to get batch err: %s\n", err)
-				continue
-			}
-			for k, v := range result {
-				rates[strings.ReplaceAll(k, "_", "")] = v
-			}
+	rates := make(map[string]float64, len(pairs))
+	for batch := range slices.Chunk(pairs, batchSize) {
+		result, err := c.ConvertMany(batch)
+		if err != nil {
+			return nil, err
+		}
+		for pair, rate := range result {
+			rates[strings.ReplaceAll(pair, "_", "")] = rate
 		}
 	}
-
-	currLen := len(completedStrings)
-	if mod := currLen % 2; mod == 0 {
-		processBatch(currLen)
-		return rates, nil
-	}
-
-	processBatch(currLen - 1)
-	result, err := c.ConvertMany(completedStrings[currLen-1:])
-	if err != nil {
-		return nil, err
-	}
-
-	for k, v := range result {
-		rates[strings.ReplaceAll(k, "_", "")] = v
-	}
-
 	return rates, nil
 }
 
@@ -144,23 +117,16 @@ func (c *CurrencyConverter) GetCountries() (map[string]CountryItem, error) {
 	return result.Results, nil
 }
 
-// SendHTTPRequest sends a HTTP request, if account is not free it automatically
-// upgrades request to SSL.
+// SendHTTPRequest sends a GET request to an endpoint of the paid API, or of the free API without a key
 func (c *CurrencyConverter) SendHTTPRequest(endPoint string, values url.Values, result any) error {
-	var path string
-	var auth request.AuthType
-	if c.APIKey == "" || c.APIKey == defaultAPIKey {
-		path = fmt.Sprintf("%s%s/%s?", APIEndpointFreeURL, APIEndpointVersion, endPoint)
-		auth = request.AuthenticatedRequest
-	} else {
-		path = fmt.Sprintf("%s%s%s?", APIEndpointURL, APIEndpointVersion, endPoint)
+	address, auth := APIEndpointFreeURL, request.AuthType(request.UnauthenticatedRequest)
+	if c.APIKey != "" && c.APIKey != defaultAPIKey {
+		address, auth = APIEndpointURL, request.AuthenticatedRequest
 		values.Set("apiKey", c.APIKey)
-		auth = request.UnauthenticatedRequest
 	}
-
-	path += values.Encode()
 	item := &request.Item{
-		Method:  path,
+		Method:  http.MethodGet,
+		Path:    common.EncodeURLValues(address+APIEndpointVersion+"/"+endPoint, values),
 		Result:  result,
 		Verbose: c.Verbose,
 	}
@@ -168,9 +134,7 @@ func (c *CurrencyConverter) SendHTTPRequest(endPoint string, values url.Values, 
 		return item, nil
 	}, auth)
 	if err != nil {
-		return fmt.Errorf("currency converter API SendHTTPRequest error %s with path %s",
-			err,
-			path)
+		return fmt.Errorf("currency converter API: %s request error: %w", endPoint, err)
 	}
 	return nil
 }

@@ -18,7 +18,7 @@ func (e *Exchange) SpotUnsubscribe(ctx context.Context, conn websocket.Connectio
 }
 
 func (e *Exchange) handleSpotSubscription(ctx context.Context, conn websocket.Connection, operation string, subs subscription.List) error {
-	subs, err := subs.ExpandTemplates(e)
+	subs, err := subs.ExpandTemplatesIfNeeded(e)
 	if err != nil {
 		return err
 	}

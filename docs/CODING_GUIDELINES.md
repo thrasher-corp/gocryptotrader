@@ -19,6 +19,10 @@ This document outlines the coding, formatting, and testing standards for impleme
     times, numbers or currencies, check `common`, `types` and `currency` for
     one. When a second package needs a helper, move it to a shared package
     rather than copying it.
+- Quote a string in formatted text with `%q` rather than by putting quotes or
+    backticks around `%s`.
+- Write an invisible character, such as a zero-width space or a combining
+    accent, as an escape, so that readers can see it.
 
 ### External dependencies
 
@@ -256,7 +260,7 @@ Verify all tests pass by:
 
 ### Assertion Usage
 
-Use `require` and `assert` appropriately:
+Use `require` and `assert` appropriately, as below. `make misc_checks` rejects a message with only the other function's word, an `f` variant with nothing to format and a format verb without the `f` variant, but not a message with neither word.
 
 #### require
 
@@ -287,6 +291,7 @@ Use `require` and `assert` appropriately:
 #### Sentinel error coverage
 
 - When returning sentinel errors directly or wrapped, add direct `assert.ErrorIs` or `require.ErrorIs` coverage for that path.
+- Check an error with `ErrorIs` or `NotErrorIs`, not with an `if` or `case` on `errors.Is` that fails the test.
 - For validation and custom unmarshalling helpers, prefer a focused test for the exact sentinel error path rather than relying only on indirect endpoint coverage.
 
 ### Test Coverage
@@ -437,6 +442,7 @@ func TestUpdateAccountBalances(t *testing.T) {
 
 ### Benchmarks
 
+- Put benchmarks, and any helpers only they use, in a `_bench_test.go` file named after the source file they measure, such as `depth_bench_test.go` for `depth.go`, rather than among its tests. `make misc_checks` rejects a benchmark in any other test file.
 - Benchmarks in the packages listed in `benchmarks/packages.txt` are gated on their allocations by `make bench`, which CI runs on every pull request. See the [benchcheck README](../cmd/benchcheck/README.md).
 - A change that raises a benchmark's allocations fails the check until `benchmarks/baseline.json` records it, and one that lowers them is reported so the same change can lower the budget: run `make bench_update` on linux/amd64, or fold in the `bench-output` artifact the `benchmarks` workflow uploads with `make bench_apply BENCH_OUT=<file>`.
 - A new benchmark in a listed package needs a baseline entry, and a package that declares its first benchmark must be listed in `benchmarks/packages.txt`, or excluded there with a reason.
@@ -512,7 +518,8 @@ This ensures proper formatting across the codebase.
 - Checks for structured formats such as Markdown, JSON, YAML and Go should use
     an appropriate parser where practical. Scan tracked source files and
     templates, ignore examples inside code blocks and add a regression fixture
-    that proves the prohibited form is detected.
+    that proves the prohibited form is detected. Checks of the repository's
+    files belong in `cmd/repocheck`, which reads each one once.
 - When a repository check requires a tool or runtime, provision that dependency
     explicitly in its CI workflow and document the local prerequisite. Local
     and CI execution must use the same check entry point, and a missing
@@ -524,7 +531,7 @@ Run the following to check for linting issues:
     make lint
 ```
 
-Run the miscellaneous repository checks locally with:
+Run the miscellaneous repository checks locally with the following, after `git add` for any new files, as it reads only those git tracks:
 
 ```console
     make misc_checks

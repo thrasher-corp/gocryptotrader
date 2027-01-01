@@ -125,13 +125,6 @@ func TestGetInstrumentIDCode(t *testing.T) {
 	}
 }
 
-func BenchmarkMessageID(b *testing.B) {
-	e := new(Exchange)
-	for b.Loop() {
-		_ = e.MessageID()
-	}
-}
-
 // TestGetOpenInterestSingleOptionsKey guards the options branch of the
 // single-key open interest query: OKX rejects a family that doesn't match the
 // instrument with 51002, so only the instrument's own family is queried, with

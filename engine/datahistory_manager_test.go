@@ -483,7 +483,7 @@ func TestValidateJob(t *testing.T) {
 
 	dhj.DataType = dataHistoryTradeDataType
 	err = m.validateJob(dhj)
-	assert.NoError(t, err)
+	assert.ErrorIs(t, err, kline.ErrInvalidInterval, "validateJob should refuse a trade job with an interval of a day")
 
 	dhj.DataType = dataHistoryCandleValidationSecondarySourceType
 	err = m.validateJob(dhj)
@@ -722,6 +722,30 @@ func TestValidateJob(t *testing.T) {
 				assert.NoError(t, err, "validateJob should accept a request size it can run")
 			})
 		}
+	}
+
+	for _, tc := range []struct {
+		name     string
+		interval kline.Interval
+		wantErr  error
+	}{
+		{name: "trade interval unset", wantErr: kline.ErrInvalidInterval},
+		{name: "trade interval below zero", interval: -kline.OneHour, wantErr: kline.ErrInvalidInterval},
+		{name: "trade interval of 59 seconds", interval: kline.OneMin - kline.Interval(time.Second), wantErr: kline.ErrInvalidInterval},
+		{name: "trade interval a nanosecond below 1 minute", interval: kline.OneMin - 1, wantErr: kline.ErrInvalidInterval},
+		{name: "trade interval of 1 minute", interval: kline.OneMin},
+		{name: "trade interval of 61 seconds", interval: kline.OneMin + kline.Interval(time.Second)},
+		{name: "trade interval of 4 hours", interval: kline.FourHour},
+		{name: "trade interval a nanosecond above 4 hours", interval: kline.FourHour + 1, wantErr: kline.ErrInvalidInterval},
+		{name: "trade interval a second above 4 hours", interval: kline.FourHour + kline.Interval(time.Second), wantErr: kline.ErrInvalidInterval},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			job := newJob(dataHistoryTradeDataType)
+			job.Interval = tc.interval
+			assert.ErrorIs(t, m.validateJob(job), tc.wantErr, "validateJob should accept a trade interval from 1 minute to 4 hours only")
+			assert.Equal(t, tc.interval, job.Interval, "validateJob should not replace a trade job's interval")
+		})
 	}
 
 	t.Run("trade conversion interval of whole seconds", func(t *testing.T) {
@@ -2445,10 +2469,9 @@ func TestConvertCandleData(t *testing.T) {
 			name:        "source candles without volume",
 			source:      append(minutes(0, 5*time.Minute, 1, 0), minutes(5*time.Minute, 10*time.Minute, 1337, 1337)...),
 			end:         10 * time.Minute,
-			wantStatus:  dataHistoryStatusFailed,
-			wantResult:  "missing 1 of 2 converted candles",
-			wantSaves:   [][]time.Time{{start.Add(5 * time.Minute)}},
-			wantTargets: map[time.Duration]ohlcv{5 * time.Minute: {1337, 1337, 1337, 1337, 6685}},
+			wantStatus:  dataHistoryStatusComplete,
+			wantSaves:   [][]time.Time{{start, start.Add(5 * time.Minute)}},
+			wantTargets: map[time.Duration]ohlcv{0: {1, 1, 1, 1, 0}, 5 * time.Minute: {1337, 1337, 1337, 1337, 6685}},
 		},
 		{
 			name:        "source candles starting after the batch start",
@@ -2507,13 +2530,23 @@ func TestConvertCandleData(t *testing.T) {
 		},
 		{
 			name:        "interval without a converted candle between two with",
-			source:      append(append(minutes(0, 5*time.Minute, 1337, 1337), minutes(5*time.Minute, 10*time.Minute, 1, 0)...), minutes(10*time.Minute, 15*time.Minute, 1337, 1337)...),
+			source:      append(append(minutes(0, 5*time.Minute, 1337, 1337), minutes(5*time.Minute, 10*time.Minute, 0, 0)...), minutes(10*time.Minute, 15*time.Minute, 1337, 1337)...),
 			existing:    []kline.Candle{candleAt(5*time.Minute, 777, 777)},
 			overwrite:   true,
 			end:         15 * time.Minute,
 			wantStatus:  dataHistoryStatusComplete,
 			wantSaves:   [][]time.Time{{start}, {start.Add(10 * time.Minute)}},
 			wantTargets: map[time.Duration]ohlcv{0: {1337, 1337, 1337, 1337, 6685}, 5 * time.Minute: {777, 777, 777, 777, 777}, 10 * time.Minute: {1337, 1337, 1337, 1337, 6685}},
+		},
+		{
+			name:        "untraded interval overwriting a stored candle between two with trades",
+			source:      append(append(minutes(0, 5*time.Minute, 1337, 1337), minutes(5*time.Minute, 10*time.Minute, 1, 0)...), minutes(10*time.Minute, 15*time.Minute, 1337, 1337)...),
+			existing:    []kline.Candle{candleAt(5*time.Minute, 777, 777)},
+			overwrite:   true,
+			end:         15 * time.Minute,
+			wantStatus:  dataHistoryStatusComplete,
+			wantSaves:   [][]time.Time{{start, start.Add(5 * time.Minute), start.Add(10 * time.Minute)}},
+			wantTargets: map[time.Duration]ohlcv{0: {1337, 1337, 1337, 1337, 6685}, 5 * time.Minute: {1, 1, 1, 1, 0}, 10 * time.Minute: {1337, 1337, 1337, 1337, 6685}},
 		},
 		{
 			name:        "converted candle another job saved",
@@ -2536,11 +2569,19 @@ func TestConvertCandleData(t *testing.T) {
 		},
 		{
 			name:        "no converted candles",
-			source:      minutes(0, 10*time.Minute, 1, 0),
+			source:      minutes(0, 10*time.Minute, 0, 0),
 			end:         10 * time.Minute,
 			wantStatus:  dataHistoryStatusFailed,
 			wantResult:  "missing 2 of 2 converted candles",
 			wantTargets: map[time.Duration]ohlcv{},
+		},
+		{
+			name:        "converted candles without trades",
+			source:      minutes(0, 10*time.Minute, 1, 0),
+			end:         10 * time.Minute,
+			wantStatus:  dataHistoryStatusComplete,
+			wantSaves:   [][]time.Time{{start, start.Add(5 * time.Minute)}},
+			wantTargets: map[time.Duration]ohlcv{0: {1, 1, 1, 1, 0}, 5 * time.Minute: {1, 1, 1, 1, 0}},
 		},
 		{
 			name:      "saved candles cannot be read",
