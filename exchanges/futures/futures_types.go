@@ -135,10 +135,15 @@ type PositionTracker struct {
 	collateralCurrency        currency.Code
 	offlinePNLCalculation     bool
 	PNLCalculation
-	exchange           string
-	asset              asset.Item
-	contractPair       currency.Pair
-	underlying         currency.Code
+	exchange     string
+	asset        asset.Item
+	contractPair currency.Pair
+	underlying   currency.Code
+	positionState
+}
+
+// positionState is the part of a position tracker that orders, prices and funding rates change
+type positionState struct {
 	exposure           decimal.Decimal
 	openingDirection   order.Side
 	openingPrice       decimal.Decimal
@@ -226,6 +231,7 @@ type PNLCalculatorRequest struct {
 	Time             time.Time
 	OrderID          string
 	Fee              decimal.Decimal
+	// PNLHistory is shared with the position's tracker, so its entries are only for reading
 	PNLHistory       []PNLResult
 	Exposure         decimal.Decimal
 	OrderDirection   order.Side
@@ -250,6 +256,9 @@ type PNLResult struct {
 	// FeesDeducted is whether UnrealisedPNL had the fees taken off, even if they were zero, so that a fee reported later is
 	// taken off as well
 	FeesDeducted bool
+	// closed is whether the order left the position without a size. Direction can't tell, as a calculator can give
+	// ClosePosition for an order that reversed the position as well
+	closed bool
 	// orderID finds the entries of an order that is reported again, as its date can change
 	orderID string
 }
@@ -287,8 +296,9 @@ type Position struct {
 	LastUpdated      time.Time
 	CloseDate        time.Time
 	Orders           []order.Detail
-	PNLHistory       []PNLResult
-	FundingRates     fundingrate.HistoricalRates
+	// PNLHistory is shared with the position's tracker, so its entries are only for reading
+	PNLHistory   []PNLResult
+	FundingRates fundingrate.HistoricalRates
 }
 
 // PositionSummaryRequest is used to request a summary of an open position

@@ -994,6 +994,22 @@ func TestGetLatestPNLForEvent(t *testing.T) {
 	latest, err := p.GetLatestPNLForEvent(ev)
 	require.NoError(t, err, "GetLatestPNLForEvent must not error")
 	assert.NotNil(t, latest, "GetLatestPNLForEvent should return a non-nil result")
+
+	t.Run("a close dated before the last price", func(t *testing.T) {
+		t.Parallel()
+		now := time.Now()
+		_, err := s.FuturesTracker.UpdateOpenPositionUnrealisedPNL(3, now.Add(time.Hour))
+		require.NoError(t, err, "UpdateOpenPositionUnrealisedPNL must not error")
+		err = s.FuturesTracker.TrackNewOrder(&gctorder.Detail{Exchange: ev.GetExchange(), AssetType: ev.AssetType, Pair: ev.Pair(), Amount: 1, Price: 5, OrderID: "two", Date: now.Add(time.Minute), Side: gctorder.Sell})
+		require.NoError(t, err, "TrackNewOrder must not error for the close")
+		latest, err := p.GetLatestPNLForEvent(ev)
+		require.NoError(t, err, "GetLatestPNLForEvent must not error")
+		assert.Equal(t, gctorder.Closed, latest.GetPositionStatus(), "the position should be closed")
+		assert.Equal(t, gctorder.ClosePosition, latest.GetDirection(), "the direction should be that of a closed position")
+		assert.Equal(t, "4", latest.GetRealisedPNL().PNL.String(), "the profit should be realised")
+		assert.Equal(t, "0", latest.GetUnrealisedPNL().PNL.String(), "no profit should be left open")
+		assert.Equal(t, "0", latest.GetExposure().String(), "no size should be left open")
+	})
 }
 
 func TestGetFuturesSettingsFromEvent(t *testing.T) {
