@@ -522,6 +522,7 @@ func (ask *askLevels) liftAsksByNominalSlippage(slippage, refPrice float64) (*Mo
 		nominal.Purchased += ask.Levels[x].Amount
 		nominal.NominalPercentage = percent
 		if slippage == percent {
+			nominal.FullBookSideConsumed = x+1 >= len(ask.Levels)
 			return nominal, nil
 		}
 		cumulativeAmounts = currentAmounts

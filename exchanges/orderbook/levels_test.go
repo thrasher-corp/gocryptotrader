@@ -1594,6 +1594,21 @@ func TestGetQuoteAmountFromNominalSlippage(t *testing.T) {
 			},
 		},
 		{
+			Name:            "exact slippage consumes full liquidity",
+			AskLiquidity:    Levels{{Price: 10000, Amount: 2}, {Price: 10100, Amount: 7}, {Price: 10200, Amount: 3}},
+			NominalSlippage: 1.0833333333333395,
+			ReferencePrice:  10000,
+			ExpectedShift: &Movement{
+				Sold:                 121300,
+				Purchased:            12,
+				AverageOrderCost:     10108.333333333334,
+				NominalPercentage:    1.0833333333333395,
+				StartPrice:           10000,
+				EndPrice:             10200,
+				FullBookSideConsumed: true,
+			},
+		},
+		{
 			Name:            "consume full liquidity",
 			AskLiquidity:    Levels{{Price: 10000, Amount: 2}, {Price: 10100, Amount: 7}, {Price: 10200, Amount: 3}},
 			NominalSlippage: 10,
