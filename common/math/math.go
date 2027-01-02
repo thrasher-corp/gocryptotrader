@@ -345,6 +345,9 @@ func SortinoRatio(movementPerCandle []float64, riskFreeRatePerInterval, average 
 			totalNegativeResultsSquared += math.Pow(movementPerCandle[x]-riskFreeRatePerInterval, 2)
 		}
 	}
+	if totalNegativeResultsSquared == 0 {
+		return 0, ErrNoNegativeResults
+	}
 	averageDownsideDeviation := math.Sqrt(totalNegativeResultsSquared / float64(len(movementPerCandle)))
 
 	return (average - riskFreeRatePerInterval) / averageDownsideDeviation, nil
