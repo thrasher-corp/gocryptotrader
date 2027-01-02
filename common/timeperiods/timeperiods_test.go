@@ -1,6 +1,7 @@
 package timeperiods
 
 import (
+	"sync"
 	"testing"
 	"time"
 
@@ -83,24 +84,124 @@ func TestFindTimeRangesContainingData(t *testing.T) {
 }
 
 func TestFindTimeRangesContainingDataOrderedRanges(t *testing.T) {
-	start := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
-	ranges, err := FindTimeRangesContainingData(
-		start,
-		start.Add(5*time.Minute),
-		time.Minute,
-		[]time.Time{
-			start.Add(3*time.Minute + 30*time.Second),
-			start.Add(30 * time.Second),
-		},
-	)
-	require.NoError(t, err, "FindTimeRangesContainingData must not error")
-	expected := []TimeRange{
-		{StartOfRange: start, EndOfRange: start.Add(time.Minute), HasDataInRange: true},
-		{StartOfRange: start.Add(time.Minute), EndOfRange: start.Add(3 * time.Minute)},
-		{StartOfRange: start.Add(3 * time.Minute), EndOfRange: start.Add(4 * time.Minute), HasDataInRange: true},
-		{StartOfRange: start.Add(4 * time.Minute), EndOfRange: start.Add(5 * time.Minute)},
-	}
-	assert.Equal(t, expected, ranges, "FindTimeRangesContainingData should return correctly ordered ranges")
+	t.Parallel()
+
+	t.Run("unordered comparison times", func(t *testing.T) {
+		t.Parallel()
+		start := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+		ranges, err := FindTimeRangesContainingData(
+			start,
+			start.Add(5*time.Minute),
+			time.Minute,
+			[]time.Time{
+				start.Add(3*time.Minute + 30*time.Second),
+				start.Add(30 * time.Second),
+			},
+		)
+		require.NoError(t, err, "FindTimeRangesContainingData must not error")
+		expected := []TimeRange{
+			{StartOfRange: start, EndOfRange: start.Add(time.Minute), HasDataInRange: true},
+			{StartOfRange: start.Add(time.Minute), EndOfRange: start.Add(3 * time.Minute)},
+			{StartOfRange: start.Add(3 * time.Minute), EndOfRange: start.Add(4 * time.Minute), HasDataInRange: true},
+			{StartOfRange: start.Add(4 * time.Minute), EndOfRange: start.Add(5 * time.Minute)},
+		}
+		assert.Equal(t, expected, ranges, "FindTimeRangesContainingData should return correctly ordered ranges")
+	})
+
+	t.Run("cross-word and sorted-fallback boundaries", func(t *testing.T) {
+		t.Parallel()
+		for _, count := range []int64{1, 2, 63, 64, 65, 127, 128, 129, 256, 8192, 8193} {
+			start := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+			end := start.Add(time.Duration(count) * time.Minute)
+
+			// All periods populated
+			allTimes := make([]time.Time, count)
+			for i := range count {
+				allTimes[i] = start.Add(time.Duration(i)*time.Minute + 10*time.Second)
+			}
+			allRanges, err := FindTimeRangesContainingData(start, end, time.Minute, allTimes)
+			require.NoErrorf(t, err, "FindTimeRangesContainingData must not error for all-populated count %d", count)
+			assert.Equalf(t, []TimeRange{{StartOfRange: start, EndOfRange: end, HasDataInRange: true}}, allRanges, "all-populated count %d should merge into one range", count)
+
+			// Run crossing the 64-period word boundary when count > 64
+			if count > 65 {
+				cross := []time.Time{
+					start.Add(62*time.Minute + 59*time.Second),
+					start.Add(63*time.Minute + 10*time.Second),
+					start.Add(64*time.Minute + 20*time.Second),
+					start.Add(65*time.Minute + 30*time.Second),
+					end.Add(-10 * time.Second),
+				}
+				got, err := FindTimeRangesContainingData(start, end, time.Minute, cross)
+				require.NoErrorf(t, err, "FindTimeRangesContainingData must not error for cross-word count %d", count)
+				expected := []TimeRange{
+					{StartOfRange: start, EndOfRange: start.Add(62 * time.Minute)},
+					{StartOfRange: start.Add(62 * time.Minute), EndOfRange: start.Add(66 * time.Minute), HasDataInRange: true},
+					{StartOfRange: start.Add(66 * time.Minute), EndOfRange: end.Add(-time.Minute)},
+					{StartOfRange: end.Add(-time.Minute), EndOfRange: end, HasDataInRange: true},
+				}
+				assert.Equalf(t, expected, got, "cross-word count %d should merge across word boundaries", count)
+			}
+		}
+	})
+
+	t.Run("sub-second boundary, timezone, pre-1970 and duplicates", func(t *testing.T) {
+		t.Parallel()
+		loc := time.FixedZone("offset", 5*3600+30*60)
+		start := time.Date(1969, time.December, 31, 23, 58, 15, 0, time.UTC).In(loc)
+		end := start.Add(3 * time.Minute)
+		startTrunc := start.Truncate(time.Minute)
+		endTrunc := end.Truncate(time.Minute)
+		comparisons := []time.Time{
+			startTrunc.Add(-time.Nanosecond),                      // strictly before window
+			start.Add(10 * time.Second),                           // bucket 0
+			startTrunc.Add(59*time.Second + 999*time.Millisecond), // duplicate bucket 0
+			endTrunc.Add(-time.Millisecond),                       // inside final bucket 2
+			endTrunc,                                              // excluded final boundary
+		}
+		got, err := FindTimeRangesContainingData(start, end, time.Minute, comparisons)
+		require.NoError(t, err, "FindTimeRangesContainingData must not error for boundary timestamps")
+		expected := []TimeRange{
+			{StartOfRange: startTrunc, EndOfRange: startTrunc.Add(time.Minute), HasDataInRange: true},
+			{StartOfRange: startTrunc.Add(time.Minute), EndOfRange: startTrunc.Add(2 * time.Minute)},
+			{StartOfRange: startTrunc.Add(2 * time.Minute), EndOfRange: endTrunc, HasDataInRange: true},
+		}
+		assert.Equal(t, expected, got, "FindTimeRangesContainingData should preserve truncation and timezone boundaries")
+	})
+
+	t.Run("multi-century span overflows duration safely", func(t *testing.T) {
+		t.Parallel()
+		start := time.Date(1700, time.January, 1, 0, 0, 0, 0, time.UTC)
+		end := time.Date(2100, time.January, 1, 0, 0, 0, 0, time.UTC)
+		mid := time.Date(1900, time.January, 1, 12, 0, 0, 0, time.UTC)
+		got, err := FindTimeRangesContainingData(start, end, 24*time.Hour, []time.Time{mid})
+		require.NoError(t, err, "FindTimeRangesContainingData must not error across a 400-year span")
+		expected := []TimeRange{
+			{StartOfRange: start, EndOfRange: mid.Truncate(24 * time.Hour)},
+			{StartOfRange: mid.Truncate(24 * time.Hour), EndOfRange: mid.Truncate(24 * time.Hour).Add(24 * time.Hour), HasDataInRange: true},
+			{StartOfRange: mid.Truncate(24 * time.Hour).Add(24 * time.Hour), EndOfRange: end},
+		}
+		assert.Equal(t, expected, got, "FindTimeRangesContainingData should handle spans exceeding time.Duration")
+	})
+
+	t.Run("concurrent calls are race-free", func(t *testing.T) {
+		t.Parallel()
+		start := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+		end := start.Add(24 * time.Hour)
+		samples := make([]time.Time, 288)
+		for i := range samples {
+			samples[i] = start.Add(time.Duration(i)*5*time.Minute + 15*time.Second)
+		}
+		var wg sync.WaitGroup
+		for range 8 {
+			wg.Go(func() {
+				got, err := FindTimeRangesContainingData(start, end, time.Minute, samples)
+				assert.NoError(t, err, "concurrent FindTimeRangesContainingData should not error")
+				assert.Len(t, got, 576, "concurrent FindTimeRangesContainingData should return consistent ranges")
+			})
+		}
+		wg.Wait()
+	})
 }
 
 func TestCalculateTimePeriodsInRange(t *testing.T) {
