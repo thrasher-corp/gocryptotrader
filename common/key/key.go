@@ -58,6 +58,11 @@ type PairAsset struct {
 	Asset asset.Item
 }
 
+// NewPairAsset is a helper function to expand a Pair into a PairAsset
+func NewPairAsset(a asset.Item, cp currency.Pair) PairAsset {
+	return PairAsset{Base: cp.Base.Item, Quote: cp.Quote.Item, Asset: a}
+}
+
 // Pair combines the base and quote into a pair
 func (k PairAsset) Pair() currency.Pair {
 	return currency.NewPair(k.Base.Currency(), k.Quote.Currency())

@@ -1,6 +1,7 @@
 package path
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -20,6 +21,9 @@ func TestRootPathFromCWD(t *testing.T) {
 
 	// Ensure there are no other license files in sub-directories
 	err = filepath.WalkDir(r, func(p string, d fs.DirEntry, err error) error {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil // Another package's test can remove a directory it made here once the walk has listed it
+		}
 		if err != nil {
 			return err
 		}

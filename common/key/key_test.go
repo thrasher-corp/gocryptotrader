@@ -93,3 +93,10 @@ func TestNewExchangePairAssetKey(t *testing.T) {
 	k = NewExchangeAssetPair(e, a, p)
 	assert.Equal(t, a, k.Asset, "NewExchangeAssetPair should not alter an invalid asset")
 }
+
+func TestNewPairAsset(t *testing.T) {
+	t.Parallel()
+	p := currency.NewBTCUSDT()
+	assert.Equal(t, PairAsset{Base: p.Base.Item, Quote: p.Quote.Item, Asset: asset.Spot}, NewPairAsset(asset.Spot, p), "NewPairAsset should hold the pair's base and quote beside the asset")
+	assert.Equal(t, PairAsset{}, NewPairAsset(0, currency.EMPTYPAIR), "NewPairAsset should not alter an empty pair or an invalid asset")
+}

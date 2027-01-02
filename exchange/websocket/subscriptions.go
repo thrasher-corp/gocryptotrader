@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
@@ -116,10 +117,14 @@ func (m *Manager) initSubscriptionStore(conn Connection) *subscription.Store {
 
 // ResubscribeToChannel resubscribes to channel
 // Sets state to Resubscribing, and exchanges which want to maintain a lock on it can respect this state and not RemoveSubscription
-// Errors if subscription is already subscribing
+// Errors if subscription is already resubscribing, or if multi-connection management does not hold the connection
 // Unlike UnsubscribeChannels and SubscribeToChannels, it leaves a managed connection's store as it is, because the subscription stays on that connection,
 // even when it fails, as another resubscribe of the subscription can still be waiting on its subscribe
 func (m *Manager) ResubscribeToChannel(ctx context.Context, conn Connection, s *subscription.Subscription) error {
+	// After a reconnect the subscription can be the new connection's, whose state must stay as it is
+	if _, ok := m.managedWebsocket(conn); m.useMultiConnectionManagement && !ok {
+		return fmt.Errorf("%w: resubscribing to %s", errConnectionNotFound, s)
+	}
 	l := subscription.List{s}
 	if err := s.SetState(subscription.ResubscribingState); err != nil {
 		return fmt.Errorf("%w: %s", err, s)
@@ -339,6 +344,8 @@ func (m *Manager) checkSubscriptions(conn Connection, subs subscription.List) er
 
 // FlushChannels flushes channel subscriptions when there is a pair/asset change
 func (m *Manager) FlushChannels(ctx context.Context) error {
+	m.connectMu.Lock()
+	defer m.connectMu.Unlock()
 	m.m.Lock()
 	defer m.m.Unlock()
 	return m.flushChannels(ctx)
@@ -375,26 +382,62 @@ func (m *Manager) flushChannels(ctx context.Context) error {
 
 	var subscriptionError error
 	for i, ws := range m.snapshotConnectionManager() {
+		// A cancelled flush leaves the setups it has not reached as they are
 		if err := ctx.Err(); err != nil {
 			return common.AppendError(subscriptionError, err)
 		}
-		if ws.setup.SubscriptionsNotRequired || (ws.setup.AuthenticatedOnly && !m.CanUseAuthenticatedEndpoints()) {
+		if ws.setup.SubscriptionsNotRequired || !m.setupEligible(ws) {
 			continue
+		}
+		connections := m.snapshotManagedConnections(ws)
+		unconnected := len(connections) == 0
+		if ws.setup.Optional && unconnected && time.Now().Before(ws.retryAt) {
+			continue // The connection monitor retries it when due
 		}
 
 		newSubs, err := ws.setup.GenerateSubscriptions(ctx)
 		var fatalErr error
 		subscriptionError, fatalErr = collectSubscriptionGenerationError(subscriptionError, err)
 		if fatalErr != nil {
-			return common.AppendError(subscriptionError, fatalErr)
-		}
-
-		// Case if there is nothing to unsubscribe from and the connection is nil
-		if len(newSubs) == 0 && len(m.snapshotManagedConnections(ws)) == 0 {
+			if !ws.setup.Optional {
+				return common.AppendError(subscriptionError, fatalErr)
+			}
+			// The other setups are flushed whatever becomes of an optional one
+			if unconnected {
+				log.Warnln(log.WebsocketMgr, m.optionalSetupFailed(i, ws, fatalErr))
+			} else {
+				subscriptionError = common.AppendError(subscriptionError, fatalErr)
+			}
 			continue
 		}
 
-		if err := m.scaleConnectionsToSubscriptions(ctx, ws, newSubs); err != nil {
+		// Case if there is nothing to unsubscribe from and the connection is nil
+		if len(newSubs) == 0 && unconnected {
+			continue
+		}
+
+		// The flush keeps a connection that holds a subscription it keeps, and the first when it takes an added one, unless
+		// TrackOnExistingConnection could give that to another. This is settled before it starts, as resubscribing takes a
+		// subscription out of its connection's store until the subscriber returns, so the connection can look unused
+		added, _ := ws.subscriptions.Diff(newSubs)
+		refilled := len(added) != 0 && ws.setup.TrackOnExistingConnection == nil
+		var kept []Connection
+		for j, conn := range connections {
+			if j == 0 && refilled || len(conn.Subscriptions().Contained(newSubs)) != 0 {
+				kept = append(kept, conn)
+			}
+		}
+		// As in a retry, GetConnection does not wait for the setup's host, and gets neither a first connection the flush
+		// brings up nor one it may close
+		ws.settling = unconnected || !slices.Contains(kept, connections[0])
+		m.m.Unlock()
+		err = m.scaleConnectionsToSubscriptions(ctx, ws, newSubs, kept...)
+		m.m.Lock()
+		ws.settling = false
+		if !ws.setup.Optional {
+			if err == nil {
+				continue
+			}
 			// A failed login must not stop later setups from flushing
 			if errors.Is(err, errFailedToAuthenticate) {
 				subscriptionError = common.AppendError(subscriptionError, err)
@@ -406,6 +449,14 @@ func (m *Manager) flushChannels(ctx context.Context) error {
 			subscriptionError = common.AppendError(subscriptionError, fmt.Errorf("subscription error on [conn:%d] [URL:%s]: %w ", i+1, ws.setup.URL, err))
 			continue
 		}
+		if unconnected && errors.Is(err, common.ErrFatal) {
+			log.Warnln(log.WebsocketMgr, m.optionalSetupFailed(i, ws, err))
+			continue
+		}
+		if unconnected && len(m.snapshotManagedConnections(ws)) != 0 {
+			ws.retryFailures, ws.retryAt = 0, time.Time{}
+		}
+		subscriptionError = common.AppendError(subscriptionError, err)
 	}
 	return subscriptionError
 }
@@ -512,8 +563,9 @@ func (m *Manager) absorbTrackableSubscriptionsAndValidate(ctx context.Context, w
 	return remaining, nil
 }
 
-// scaleConnectionsToSubscriptions scales connections to subscriptions based off current subscription list and subscription limit
-func (m *Manager) scaleConnectionsToSubscriptions(ctx context.Context, ws *websocket, incoming subscription.List) error {
+// scaleConnectionsToSubscriptions scales connections to subscriptions based off current subscription list and subscription limit,
+// and closes the connections left without any, except those in kept
+func (m *Manager) scaleConnectionsToSubscriptions(ctx context.Context, ws *websocket, incoming subscription.List, kept ...Connection) error {
 	if err := common.NilGuard(ws); err != nil {
 		return err
 	}
@@ -589,7 +641,7 @@ func (m *Manager) scaleConnectionsToSubscriptions(ctx context.Context, ws *webso
 	clean := make([]Connection, 0, len(connections))
 	stale := make([]Connection, 0, len(connections))
 	for _, conn := range connections {
-		if conn.Subscriptions().Len() != 0 {
+		if conn.Subscriptions().Len() != 0 || slices.Contains(kept, conn) {
 			clean = append(clean, conn)
 			continue
 		}

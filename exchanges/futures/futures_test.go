@@ -2,6 +2,7 @@ package futures
 
 import (
 	"context"
+	"strconv"
 	"testing"
 	"time"
 
@@ -67,6 +68,52 @@ func TestUpsertPNLEntry(t *testing.T) {
 	if !results[0].Fee.Equal(result.Fee) {
 		t.Errorf("expected %v received %v", result.Fee, results[0].Fee)
 	}
+}
+
+func TestPositionControllerTrackNewOrder(t *testing.T) {
+	t.Parallel()
+	pair := currency.NewPair(currency.BTC, currency.NewCode("1231"))
+	for _, tc := range []struct {
+		name string
+		od   order.Detail
+		err  error
+	}{
+		{name: "spot order", od: order.Detail{Exchange: "Test", AssetType: asset.Spot, Pair: pair}, err: ErrNotFuturesAsset},
+		{name: "no underlying", od: order.Detail{Exchange: "Test", AssetType: asset.Futures, Pair: currency.Pair{Quote: pair.Quote}}, err: errEmptyUnderlying},
+		{name: "no side", od: order.Detail{Exchange: "Test", AssetType: asset.Futures, Pair: pair, OrderID: "1"}, err: order.ErrSideIsInvalid},
+		{name: "no date", od: order.Detail{Exchange: "Test", AssetType: asset.Futures, Pair: pair, OrderID: "1", Side: order.Long}, err: errTimeUnset},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := SetupPositionController()
+			od := tc.od
+			assert.ErrorIs(t, c.TrackNewOrder(&od), tc.err, "TrackNewOrder should return the expected error")
+			assert.Equal(t, tc.od, od, "TrackNewOrder should leave a refused order as it is")
+			_, err := c.GetAllOpenPositions()
+			assert.ErrorIs(t, err, ErrNoPositionsFound, "TrackNewOrder should leave no open position for a refused order")
+		})
+	}
+
+	c := SetupPositionController()
+	od := &order.Detail{
+		Exchange:  "Test",
+		AssetType: asset.Futures,
+		Pair:      pair,
+		OrderID:   "2",
+		Side:      order.Long,
+		Amount:    1,
+		Price:     1,
+		Date:      time.Now(),
+		Trades:    []order.TradeHistory{{TID: "1", Amount: 1}},
+	}
+	exp := od.Copy()
+	require.NoError(t, c.TrackNewOrder(od), "TrackNewOrder must not error")
+	assert.Equal(t, &exp, od, "TrackNewOrder should leave the caller's order as it is, as an order store matches orders by the exchange's own name")
+	positions, err := c.GetPositionsForExchange("Test", asset.Futures, pair)
+	require.NoError(t, err, "GetPositionsForExchange must not error")
+	require.Len(t, positions, 1, "the order must open a position")
+	require.Len(t, positions[0].Orders, 1, "the position must hold the order")
+	assert.Equal(t, "test", positions[0].Orders[0].Exchange, "the position should hold its copy under the lowercase exchange name")
 }
 
 func TestTrackNewOrder(t *testing.T) {
@@ -384,6 +431,30 @@ func TestMultiPositionTrackerTrackNewOrder(t *testing.T) {
 		Amount:    2,
 	})
 	assert.ErrorIs(t, err, common.ErrNilPointer)
+
+	t.Run("first orders refused before others", func(t *testing.T) {
+		t.Parallel()
+		m, err := SetupMultiPositionTracker(&MultiPositionTrackerSetup{Exchange: exch, Asset: item, Pair: pair, Underlying: pair.Base, ExchangePNLCalculation: &FakePNL{}})
+		require.NoError(t, err, "SetupMultiPositionTracker must not error")
+		track := func(orderID string, side order.Side, date time.Time) error {
+			return m.TrackNewOrder(&order.Detail{Date: date, Exchange: exch, AssetType: item, Pair: pair, Side: side, OrderID: orderID, Amount: 1})
+		}
+		// An order that follows a closed position is a first order too, so the second round starts from one
+		for i, opened := range []time.Time{tt, tt.Add(time.Hour)} {
+			n := strconv.Itoa(i)
+			require.ErrorIs(t, track("refused"+n, order.Long, time.Time{}), errTimeUnset, "TrackNewOrder must refuse an order without a date")
+			require.Len(t, m.GetPositions(), i, "TrackNewOrder must leave no position for the order it refused")
+			require.NoError(t, track("opening"+n, order.Short, opened), "TrackNewOrder must accept a dated order")
+			positions := m.GetPositions()
+			require.Len(t, positions, i+1, "the accepted order must open one position")
+			assert.Equal(t, order.Short, positions[i].OpeningDirection, "the position should open in the accepted order's direction")
+			assert.Equal(t, opened, positions[i].OpeningDate, "the position should open when the accepted order was placed")
+			require.NoError(t, track("closing"+n, order.Long, opened.Add(time.Minute)), "TrackNewOrder must accept the order that closes the position")
+			positions = m.GetPositions()
+			require.Len(t, positions, i+1, "the closing order must not open or remove a position")
+			require.Equal(t, order.Closed, positions[i].Status, "the position must close")
+		}
+	})
 }
 
 func TestSetupPositionControllerReal(t *testing.T) {
