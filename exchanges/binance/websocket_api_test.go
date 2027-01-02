@@ -96,9 +96,7 @@ func wsAPIMock(tb testing.TB, msg []byte, w *gws.Conn) error {
 		delete(params, "signature")
 		payload, err := websocketParams(params).signaturePayload()
 		require.NoError(tb, err, "signaturePayload must not error")
-		mac := hmac.New(sha256.New, []byte("mock-api-secret"))
-		mac.Write([]byte(payload))
-		assert.Equalf(tb, hex.EncodeToString(mac.Sum(nil)), signature, "%s signature should cover every other parameter", req.Method)
+		assert.Equalf(tb, hmacSignature("mock-api-secret", payload), signature, "%s signature should cover every other parameter", req.Method)
 		assert.Equalf(tb, "mock-api-key", params["apiKey"], "%s should send the API key", req.Method)
 		assert.Positivef(tb, params["timestamp"], "%s should send a timestamp", req.Method)
 		delete(params, "apiKey")
@@ -226,6 +224,13 @@ func configuredAccount(ex *Exchange, a asset.Item) *assetAccount {
 	return &assetAccount{creds: *ex.GetDefaultCredentials(), asset: a}
 }
 
+// hmacSignature returns the signature Binance expects of a payload, made without the package's own signing code
+func hmacSignature(secret, payload string) string {
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte(payload))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
 func TestSignWebsocketAPIParams(t *testing.T) {
 	t.Parallel()
 	ex := newTestExchange(t)
@@ -241,9 +246,7 @@ func TestSignWebsocketAPIParams(t *testing.T) {
 	assert.Equal(t, "mock-api-key", params["apiKey"], "apiKey should be the API key")
 	payload := "apiKey=mock-api-key&omitZeroBalances=true&price=52000.00&quantity=0.01000000&recvWindow=100&side=SELL" +
 		`&symbol=BTCUSDT&symbols=["BTCUSDT","ETHUSDT"]&timeInForce=GTC&timestamp=` + strconv.FormatInt(timestamp, 10) + "&type=LIMIT"
-	mac := hmac.New(sha256.New, []byte("mock-api-secret"))
-	mac.Write([]byte(payload))
-	assert.Equal(t, hex.EncodeToString(mac.Sum(nil)), params["signature"], "signature should sign the parameters sorted by name")
+	assert.Equal(t, hmacSignature("mock-api-secret", payload), params["signature"], "signature should sign the parameters sorted by name")
 
 	// Signing the same parameters again, as a retry does, must not sign the earlier signature
 	require.NoError(t, ex.signWebsocketAPIParams(t.Context(), params), "signWebsocketAPIParams must not error signing again")
@@ -251,9 +254,7 @@ func TestSignWebsocketAPIParams(t *testing.T) {
 	delete(unsigned, "signature")
 	payload, err := unsigned.signaturePayload()
 	require.NoError(t, err, "signaturePayload must not error")
-	mac = hmac.New(sha256.New, []byte("mock-api-secret"))
-	mac.Write([]byte(payload))
-	assert.Equal(t, hex.EncodeToString(mac.Sum(nil)), params["signature"], "signing again should sign every parameter but the signature")
+	assert.Equal(t, hmacSignature("mock-api-secret", payload), params["signature"], "signing again should sign every parameter but the signature")
 
 	assert.ErrorIs(t, ex.signWebsocketAPIParams(t.Context(), websocketParams{"symbol": func() {}}), errWebsocketAPIRequestFailed, "signWebsocketAPIParams should error for a parameter that it cannot sign")
 
@@ -261,6 +262,17 @@ func TestSignWebsocketAPIParams(t *testing.T) {
 	ex.API.AuthenticatedSupport = true
 	ex.SetCredentials(&accounts.Credentials{})
 	assert.ErrorIs(t, ex.signWebsocketAPIParams(t.Context(), websocketParams{}), exchange.ErrCredentialsAreEmpty, "signWebsocketAPIParams should error without credentials")
+
+	t.Run("caller with an account of its own", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestExchange(t)
+		sharedtestvalues.SetTestCredentials(ex, &accounts.Credentials{Key: "mock-api-key", Secret: "mock-api-secret"})
+		params := websocketParams{"symbol": "BTCUSDT"}
+		require.NoError(t, ex.signWebsocketAPIParams(clientContexts["another account's credentials"](t.Context()), params), "signWebsocketAPIParams must not error")
+		assert.Equal(t, "other-key", params["apiKey"], "apiKey should be the caller's API key")
+		payload := fmt.Sprintf("apiKey=other-key&symbol=BTCUSDT&timestamp=%d", params["timestamp"])
+		assert.Equal(t, hmacSignature("other-secret", payload), params["signature"], "signature should be made with the caller's secret")
+	})
 }
 
 func TestRateLimitAndSignWebsocketAPIParams(t *testing.T) {
@@ -3636,9 +3648,8 @@ func TestSubscribeUserDataStream(t *testing.T) {
 		timestamp, ok := requests[0].Params["timestamp"].(int64)
 		require.True(t, ok, "timestamp must be an integer")
 		assert.WithinRange(t, time.UnixMilli(timestamp), before, time.Now(), "timestamp should be the time of signing")
-		mac := hmac.New(sha256.New, []byte("mock-api-secret"))
-		mac.Write([]byte("apiKey=mock-api-key&timestamp=" + strconv.FormatInt(timestamp, 10)))
-		exp := map[string]any{"apiKey": "mock-api-key", "timestamp": timestamp, "signature": hex.EncodeToString(mac.Sum(nil))}
+		signature := hmacSignature("mock-api-secret", "apiKey=mock-api-key&timestamp="+strconv.FormatInt(timestamp, 10))
+		exp := map[string]any{"apiKey": "mock-api-key", "timestamp": timestamp, "signature": signature}
 		assert.Equal(t, exp, requests[0].Params, "subscribeUserDataStream should send the signed parameters alone")
 
 		got, err = ex.subscribeUserDataStream(ctx, conn)
@@ -4176,13 +4187,20 @@ func TestWebsocketAuthenticateAPI(t *testing.T) {
 		})
 	}
 
-	for name, enabledWith := range clientContexts {
+	const unconfigured = "another account's credentials and no configured account"
+	clients := maps.Clone(clientContexts)
+	clients[unconfigured] = clientContexts["another account's credentials"]
+	for name, enabledWith := range clients {
 		t.Run("enabled with "+name, func(t *testing.T) {
 			t.Parallel()
 			ex := newTestExchange(t)
 			ex.SkipAuthCheck = false
-			configured := &accounts.Credentials{Key: "mock-api-key", Secret: "mock-api-secret"}
-			sharedtestvalues.SetTestCredentials(ex, configured)
+			account := &accounts.Credentials{Key: "mock-api-key", Secret: "mock-api-secret"}
+			sharedtestvalues.SetTestCredentials(ex, account)
+			if name == unconfigured {
+				ex.SetCredentials(nil)
+				account = &accounts.Credentials{Key: "other-key", Secret: "other-secret"}
+			}
 			ex.userDataRetry.delay = time.Millisecond
 			// The first subscription is refused, so that the second is its retry's, and the third follows the stream's end
 			signers := make(chan string, 3)
@@ -4210,15 +4228,18 @@ func TestWebsocketAuthenticateAPI(t *testing.T) {
 				return func() bool { return maps.Equal(userDataAssets(ex), map[uint64]asset.Item{id: asset.Spot}) }
 			}
 			require.Eventually(t, subscribed(2), 30*time.Second, time.Millisecond, "the refused subscription must be made again")
+			// The stream's end starts a retry of its own only once this one has ended
+			require.Eventually(t, func() bool { return !userDataRetrying(ex, asset.Spot) }, 30*time.Second, time.Millisecond, "the retry must end")
+			assert.Len(t, relayedPayloads(ex), 1, "only the refusal should be reported")
 			conn := ex.wsAPI.get()
 			require.NoError(t, ex.wsHandleSpotAPIData(ctx, conn, []byte(`{"subscriptionId":2,"event":{"e":"outboundAccountPosition","E":1791285058231,"u":1791285058230,"B":[{"a":"BTC","f":"1","l":"0"}]}}`)), "the balance event must be handled")
-			stored, err := ex.Accounts.GetBalance("", configured, asset.Spot, currency.BTC)
-			require.NoError(t, err, "the event must be stored for the configured account")
+			stored, err := ex.Accounts.GetBalance("", account, asset.Spot, currency.BTC)
+			require.NoError(t, err, "the event must be stored for the stream's account")
 			assert.Equal(t, 1.0, stored.Total, "the event's balance should be stored")
 			require.NoError(t, ex.wsHandleSpotAPIData(ctx, conn, []byte(`{"subscriptionId":2,"event":{"e":"eventStreamTerminated","E":1791285058232}}`)), "the stream's end must be handled")
 			require.Eventually(t, subscribed(3), 30*time.Second, time.Millisecond, "the stream must be subscribed again")
 			for range 3 {
-				assert.Equal(t, configured.Key, <-signers, "each subscription should be the configured account's")
+				assert.Equal(t, account.Key, <-signers, "each subscription should use the key of the stream's account")
 			}
 		})
 	}

@@ -387,19 +387,42 @@ func (e *Exchange) resubscribeUserData(ctx, keepAliveCtx context.Context, conn w
 // subscribeUserDataKeptAlive registers a subscription, subscribes it under ctx and keeps its listen key alive under
 // keepAliveCtx. A subscription no longer registered is subscribed afresh, whether it is already unsubscribing or
 // unsubscribed, as the websocket manager's resubscription passes it, or still marked subscribed, as a shutdown leaves
-// it. One that fails stays registered, for its caller to try again or remove
+// it. One registered for a connection that the manager does not know, such as one it has replaced, moves to conn. One
+// that fails stays registered, for its caller to try again or remove
 func (e *Exchange) subscribeUserDataKeptAlive(ctx, keepAliveCtx context.Context, conn websocket.Connection, s *subscription.Subscription) error {
 	state := s.State()
-	// GetSubscription can return an equal subscription of another connection while s is in use, so saved looks for s itself
-	saved := state == subscription.SubscribedState && !slices.Contains(e.Websocket.GetSubscriptions(), s)
-	if saved || isUnsubscribedState(state) && e.Websocket.GetSubscription(s) != s {
+	// GetSubscription can return an equal subscription of another connection while s is in use, so listed looks for s itself
+	listed := slices.Contains(e.Websocket.GetSubscriptions(), s)
+	if !listed && (state == subscription.SubscribedState || isUnsubscribedState(state)) {
 		// SetState refuses only the state the subscription is in already, which is the one wanted here
 		_ = s.SetState(subscription.SubscribingState)
 	}
 	if err := e.Websocket.AddSubscriptions(conn, s); err != nil {
 		return err
 	}
+	// An unsubscription still under way is left to finish
+	if listed && state != subscription.UnsubscribingState {
+		// Left in the manager's store for connections it does not know, s would still look registered once it is unsubscribed
+		// or conn is lost. RemoveSubscriptions marks what it is given as unsubscribed, so it gets only the key of s, and its
+		// error only means that nothing was stored there under that key
+		key := s.EnsureKeyed()
+		if matchable, ok := key.(subscription.MatchableKey); ok {
+			key = storedKey{matchable}
+		}
+		_ = e.Websocket.RemoveSubscriptions(nil, &subscription.Subscription{Key: key})
+		if state == subscription.UnsubscribedState {
+			_ = s.SetState(subscription.SubscribingState)
+		}
+	}
 	return e.subscribeListenKey(ctx, keepAliveCtx, conn, s)
+}
+
+// storedKey matches only a subscription stored with the very key that it holds, where that key would match an equal one too
+type storedKey struct{ subscription.MatchableKey }
+
+// Match implements subscription.MatchableKey
+func (k storedKey) Match(key subscription.MatchableKey) bool {
+	return key == k.MatchableKey
 }
 
 // subscribeListenKey subscribes a connection under ctx to the account's active listen key for a registered user data

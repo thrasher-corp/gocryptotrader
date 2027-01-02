@@ -3,9 +3,6 @@ package binance
 import (
 	"cmp"
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
 	"flag"
 	"fmt"
 	"go/ast"
@@ -5091,7 +5088,8 @@ func (f *argumentFiller) fill(v reflect.Value) {
 // TestRequestMethods checks that the exported request methods which IBotExchange lacks, apart from those that take an
 // interface or a function, return a refusal, simulated over HTTP or the WebSocket API. No request may hold a blank or a
 // zero value but those in zeros. The request of each method that isn't in partial must also hold the text argumentFiller
-// keeps, and so must those it sends with one argument left out
+// keeps, and so must those it sends with one argument left out. Each call has a caller's key, and no request may hold the
+// exchange's own
 func TestRequestMethods(t *testing.T) {
 	t.Parallel()
 	const refusal = `{"code":-1102,"msg":"refused"}`
@@ -5133,12 +5131,16 @@ func TestRequestMethods(t *testing.T) {
 				record := func(got string) {
 					// Matches a query's key=value and a WebSocket request's key:value
 					assert.NotRegexp(t, `[=:][0.]*([] &]|$)`, zeros.ReplaceAllString(got, ""), "a request should leave out the key of an empty argument")
+					assert.NotContains(t, got, "test-key", "a request should not hold the exchange's own key")
 					requests <- got
 				}
 				ex := newTradingTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
 					got, err := url.QueryUnescape(r.URL.String())
 					assert.NoError(t, err, "QueryUnescape should not error")
-					record(got)
+					record(r.Header.Get("X-MBX-APIKEY") + " " + got)
+					if payload, signature, signed := strings.Cut(r.URL.RawQuery, "&signature="); signed {
+						assert.Equal(t, hmacSignature("other-secret", payload), signature, "a request should be signed with its caller's secret")
+					}
 					w.WriteHeader(http.StatusBadRequest)
 					_, err = w.Write([]byte(refusal))
 					assert.NoError(t, err, "Write should not error")
@@ -5151,8 +5153,9 @@ func TestRequestMethods(t *testing.T) {
 						return []byte(`{"status":400,"error":` + refusal + `}`), nil
 					}}, time.Minute)
 				}
+				ctx := clientContexts["another account's credentials"](t.Context())
 				call := func(arguments *argumentFiller) []reflect.Value {
-					args := []reflect.Value{reflect.ValueOf(ex), reflect.ValueOf(t.Context())}
+					args := []reflect.Value{reflect.ValueOf(ex), reflect.ValueOf(ctx)}
 					for _, arg := range in[2:] {
 						v := reflect.New(arg).Elem()
 						arguments.fill(v)
@@ -5469,10 +5472,7 @@ func TestSendAuthHTTPRequest(t *testing.T) {
 				assert.Equal(t, "test-api-key", r.Header.Get("X-MBX-APIKEY"), "SendAuthHTTPRequest should send the API key")
 				payload, signature, found := strings.Cut(r.URL.RawQuery, "&signature=")
 				assert.True(t, found, "SendAuthHTTPRequest should send the signature last")
-				mac := hmac.New(sha256.New, []byte("test-api-secret"))
-				_, err := mac.Write([]byte(payload))
-				assert.NoError(t, err, "Write should not error")
-				assert.Equal(t, hex.EncodeToString(mac.Sum(nil)), signature, "SendAuthHTTPRequest should sign the encoded parameters with HMAC-SHA256")
+				assert.Equal(t, hmacSignature("test-api-secret", payload), signature, "SendAuthHTTPRequest should sign the encoded parameters with HMAC-SHA256")
 				assert.Contains(t, payload, url.Values{"symbols": {`["BTCUSDT","ETHUSDT"]`}}.Encode(), "SendAuthHTTPRequest should sign and send the percent-encoded parameters")
 				query := r.URL.Query()
 				assert.Equal(t, `["BTCUSDT","ETHUSDT"]`, query.Get("symbols"), "SendAuthHTTPRequest should send the parameters")

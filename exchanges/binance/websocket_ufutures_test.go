@@ -2482,8 +2482,7 @@ func TestConfiguredAccountContext(t *testing.T) {
 // account's, or without one the client's, whichever client enabled the websocket
 func TestUserDataStreamsOfConfiguredAccount(t *testing.T) {
 	t.Parallel()
-	margin := userDataRetryProduct{asset.Margin, marginPrivateFilter, "/sapi/v2/margin/listen-key", (*Exchange).generateMarginUserDataSubscriptions, (*Exchange).wsHandleMarginUserData}
-	for _, p := range append([]userDataRetryProduct{margin}, userDataRetryProducts...) {
+	for _, p := range userDataRetryProducts {
 		for name, tc := range map[string]struct {
 			configured *accounts.Credentials
 			refused    bool // the first listen key request, so that the stream is its retry's
@@ -2725,6 +2724,26 @@ func TestSubscribeUserData(t *testing.T) {
 		assert.Eventually(t, func() bool { return v.keepalives.Load() > sent+1 }, 30*time.Second, time.Millisecond, "the listen key should be kept alive after the caller's context ends")
 		assert.Equal(t, []string{"context-key"}, v.sentAPIKeys(), "every listen key request should use the context's account")
 	})
+
+	for _, p := range userDataRetryProducts {
+		t.Run(p.a.String()+" subscription first tried on a replaced connection can be subscribed again", func(t *testing.T) {
+			t.Parallel()
+			v := &userDataRetryVenue{}
+			ex := newUserDataRetryExchange(t, p, v, time.Minute)
+			require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
+			replaced, err := ex.Websocket.GetConnection(p.filter)
+			require.NoError(t, err, "GetConnection must not error")
+			require.NoError(t, ex.Websocket.Shutdown(), "Shutdown must not error")
+			require.NoError(t, ex.Websocket.Connect(t.Context()), "Connect must not error")
+			conn, err := ex.Websocket.GetConnection(p.filter)
+			require.NoError(t, err, "GetConnection must not error for the next connection")
+			s := &subscription.Subscription{Channel: userDataStreamChannel, Asset: p.a, Authenticated: true}
+			require.NoError(t, ex.SubscribeUserData(t.Context(), replaced, subscription.List{s}), "SubscribeUserData must not error while the next connection has the stream")
+			require.NoError(t, ex.UnsubscribeUserData(t.Context(), conn, subscription.List{s}), "UnsubscribeUserData must not error")
+			require.NoError(t, ex.SubscribeUserData(t.Context(), conn, subscription.List{s}), "SubscribeUserData must not error for the restarted stream")
+			assert.Equal(t, []string{"SUBSCRIBE", "SUBSCRIBE", "UNSUBSCRIBE", "SUBSCRIBE"}, v.methods(), "the restarted stream should be subscribed again")
+		})
+	}
 
 	for name, refused := range map[string]bool{"subscribed afresh": false, "tried again once refused": true} {
 		t.Run("subscription of an earlier connection "+name, func(t *testing.T) {
@@ -3140,8 +3159,7 @@ func TestSubscribeUserDataRetried(t *testing.T) { //nolint:tparallel // the case
 	assert.False(t, retrying(asset.Spot), "an asset without user data streams should not be tried again")
 }
 
-// userDataRetryProduct is a derivatives product whose private connection the user data retry cases set up as Setup
-// does
+// userDataRetryProduct is a product whose private connection the user data retry cases set up as Setup does
 type userDataRetryProduct struct {
 	a        asset.Item
 	filter   string
@@ -3154,6 +3172,7 @@ var userDataRetryProducts = []userDataRetryProduct{
 	{asset.USDTMarginedFutures, usdtmPrivateFilter, "/fapi/v1/listenKey", (*Exchange).generateUSDTMarginedFuturesUserDataSubscriptions, (*Exchange).wsHandleUSDTMarginedFuturesUserData},
 	{asset.CoinMarginedFutures, coinmPrivateFilter, "/dapi/v1/listenKey", (*Exchange).generateCoinMarginedFuturesUserDataSubscriptions, (*Exchange).wsHandleCoinMarginedFuturesUserData},
 	{asset.Options, optionsPrivateFilter, "/eapi/v1/listenKey", (*Exchange).generateOptionsUserDataSubscriptions, (*Exchange).wsHandleOptionsUserData},
+	{asset.Margin, marginPrivateFilter, "/sapi/v2/margin/listen-key", (*Exchange).generateMarginUserDataSubscriptions, (*Exchange).wsHandleMarginUserData},
 }
 
 // heldRequest is a mock venue request held until release is closed; entered is closed once the request arrives
@@ -4021,8 +4040,65 @@ func TestSubscribeUserDataKeptAlive(t *testing.T) {
 				require.ErrorIs(t, ex.subscribeUserDataKeptAlive(t.Context(), t.Context(), down, s), websocket.ErrSubscriptionFailure, "subscribeUserDataKeptAlive must report the connection that is down")
 			}
 			assert.Equal(t, subscription.SubscribedState, s.State(), "the stream should be subscribed on the next connection")
+			// Passing a clone unregisters s without changing its state, as a loss of the connection does
+			require.NoError(t, ex.Websocket.RemoveSubscriptions(conn, s.Clone()), "RemoveSubscriptions must not error")
+			assert.NoError(t, ex.subscribeUserDataKeptAlive(t.Context(), t.Context(), conn, s), "subscribeUserDataKeptAlive should not error after a loss of the next connection")
 		})
 	}
+
+	for name, tc := range map[string]struct {
+		key             any
+		state           subscription.State // Unsubscribed by default
+		managed, hidden bool
+	}{
+		"leaves one entry for each caller when a subscription with a key of its own moves":                                   {key: "another key"},
+		"leaves one entry for each caller when a subscription moves while an equal one of another connection hides it":       {hidden: true},
+		"leaves one entry for each caller when a subscription with a channel key moves":                                      {key: subscription.MustChannelKey(userDataStreamChannel), hidden: true},
+		"leaves one entry for each caller when a subscription being resubscribed moves":                                      {state: subscription.ResubscribingState, hidden: true},
+		"keeps another caller's equal subscription when the same object is registered on two connections":                    {managed: true},
+		"keeps another caller's equal subscription when the same object is registered on two connections with a channel key": {key: subscription.MustChannelKey(userDataStreamChannel), managed: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ex := newDerivativesWsTestExchange(t, &streamRequestRecorder{})
+			conn, err := ex.Websocket.GetConnection(coinmPrivateFilter)
+			require.NoError(t, err, "GetConnection must not error")
+			second, err := ex.Websocket.GetConnection(usdtmPrivateFilter)
+			require.NoError(t, err, "GetConnection must not error for the other connection")
+			s := &subscription.Subscription{Key: tc.key, Channel: userDataStreamChannel, Asset: asset.CoinMarginedFutures, Authenticated: true}
+			other := s.Clone()
+			want := subscription.List{s, other}
+			// A nil connection stands for one that the websocket manager does not know
+			var from, others websocket.Connection
+			if tc.hidden {
+				others = second
+			}
+			if tc.managed {
+				from, want = second, append(want, s)
+			}
+			require.NoError(t, ex.Websocket.AddSubscriptions(others, other), "AddSubscriptions must not error for the other caller")
+			require.NoError(t, ex.Websocket.AddSubscriptions(from, s), "AddSubscriptions must not error")
+			require.NoError(t, s.SetState(cmp.Or(tc.state, subscription.UnsubscribedState)), "SetState must not error")
+			require.NoError(t, ex.subscribeUserDataKeptAlive(t.Context(), t.Context(), conn, s), "subscribeUserDataKeptAlive must not error")
+			assert.NotEqual(t, subscription.UnsubscribedState, s.State(), "the subscription should not stay unsubscribed")
+			assert.ElementsMatch(t, want, ex.Websocket.GetSubscriptions(), "only the old entry of a subscription that moves should be removed")
+		})
+	}
+
+	t.Run("leaves a subscription still marked unsubscribing as it is", func(t *testing.T) {
+		t.Parallel()
+		recorder := &streamRequestRecorder{}
+		ex := newDerivativesWsTestExchange(t, recorder)
+		conn, err := ex.Websocket.GetConnection(coinmPrivateFilter)
+		require.NoError(t, err, "GetConnection must not error")
+		s := &subscription.Subscription{Channel: userDataStreamChannel, Asset: asset.CoinMarginedFutures, Authenticated: true}
+		require.NoError(t, ex.Websocket.AddSubscriptions(nil, s), "AddSubscriptions must not error")
+		require.NoError(t, s.SetState(subscription.UnsubscribingState), "SetState must not error")
+		require.NoError(t, ex.subscribeUserDataKeptAlive(t.Context(), t.Context(), conn, s), "subscribeUserDataKeptAlive must not error")
+		assert.Empty(t, recorder.recorded(), "the stream should not be subscribed")
+		assert.Equal(t, subscription.UnsubscribingState, s.State(), "the subscription should stay unsubscribing")
+		assert.NoError(t, ex.Websocket.RemoveSubscriptions(nil, s), "the unsubscription should find the subscription where it was")
+	})
 
 	t.Run("leaves a subscription in use subscribed while an equal one of another connection hides it", func(t *testing.T) {
 		t.Parallel()
@@ -4174,6 +4250,15 @@ func TestSubscribeUserDataKeptAlive(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestStoredKeyMatch(t *testing.T) {
+	t.Parallel()
+	s := &subscription.Subscription{Channel: userDataStreamChannel, Asset: asset.USDTMarginedFutures, Authenticated: true}
+	key := &subscription.ExactKey{Subscription: s}
+	assert.True(t, storedKey{key}.Match(key), "Match should find the key itself")
+	assert.False(t, storedKey{key}.Match(&subscription.ExactKey{Subscription: s.Clone()}), "Match should not find an equal subscription's key")
+	assert.False(t, storedKey{key}.Match(&subscription.ExactKey{Subscription: s}), "Match should not find another key of the same subscription")
 }
 
 // newUserDataVenueConnection returns an exchange connected, without subscriptions, to a USDⓈ-M private connection served
@@ -5483,6 +5568,19 @@ func TestRenewUserDataStream(t *testing.T) {
 			assert.Equal(t, []any{"key3"}, v.recorder.recorded()[1].Params, "the retry should subscribe the listen key it was given")
 		})
 	}
+
+	t.Run("renewed on a retry with its context's key", func(t *testing.T) {
+		t.Parallel()
+		// Listen key request 1 is the first subscription's, 2 the renewal's, which is refused, and 3 its retry's
+		ex, conn, _, recorder, _ := newRenewalTestExchange(t, func(n int32, w http.ResponseWriter, r *http.Request) {
+			if n > 1 {
+				assert.Equal(t, "other-key", r.Header.Get("X-MBX-APIKEY"), "the renewal and its retry should use the context's API key")
+			}
+			writeListenKeyReply(t, w, n == 2)
+		})
+		ex.renewUserDataStream(clientContexts["another account's credentials"](t.Context()), conn, asset.USDTMarginedFutures, errTestRetryAttempt)
+		require.Eventually(t, func() bool { return len(recorder.recorded()) == 2 }, 30*time.Second, time.Millisecond, "the retry must subscribe the renewed stream")
+	})
 
 	t.Run("tried again after the context that asked for it ends", func(t *testing.T) {
 		t.Parallel()
