@@ -3274,6 +3274,29 @@ func TestWriteToConn(t *testing.T) {
 	// definitions set but connection rate limiter not set
 	wc.RateLimit = nil
 	require.ErrorIs(t, wc.writeToConn(ctx, request.Unset, func() error { return nil }), errRateLimitNotFound)
+
+	for _, tc := range []struct {
+		name      string
+		rateLimit *request.RateLimiterWithWeight
+	}{
+		{name: "ended context without a limiter does not write"},
+		{name: "ended context with a free token does not write", rateLimit: request.NewWeightedRateLimitByDuration(time.Hour)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			wc := connection{RateLimit: tc.rateLimit}
+			wc.setConnectedStatus(true)
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			written := false
+			err := wc.writeToConn(ctx, request.Unset, func() error {
+				written = true
+				return nil
+			})
+			require.ErrorIs(t, err, context.Canceled, "writeToConn must return the context's error")
+			assert.False(t, written, "writeToConn should not write for an ended context")
+		})
+	}
 }
 
 func TestWriteToConnRateLimitBarrierWithoutLimiter(t *testing.T) {
