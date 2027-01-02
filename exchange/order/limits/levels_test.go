@@ -9,7 +9,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/types/decimal"
 )
 
-func TestConforms(t *testing.T) {
+func TestValidate(t *testing.T) {
 	t.Parallel()
 	tt := &MinMaxLevel{}
 	err := tt.Validate(0, 0, order.Limit)
@@ -73,6 +73,26 @@ func TestConforms(t *testing.T) {
 	tt = nil
 	err = tt.Validate(0, 0, order.Limit)
 	assert.NoError(t, err)
+
+	level := &MinMaxLevel{MinPrice: 1, MaximumBaseAmount: 10, AmountStepIncrementSize: 0.5, MarketMinQty: 2, MarketMaxQty: 5, MarketStepIncrementSize: 1}
+	for _, orderType := range []order.Type{order.Market, order.StopMarket, order.TakeProfitMarket} {
+		t.Run(orderType.String(), func(t *testing.T) {
+			t.Parallel()
+			for _, price := range []float64{0, 0.5} {
+				assert.NoError(t, level.Validate(price, 5, orderType), "Validate should accept a market order's maximum at any price")
+			}
+			assert.ErrorIs(t, level.Validate(1, 1, orderType), ErrMarketAmountBelowMin, "Validate should refuse an amount below a market order's minimum")
+			assert.ErrorIs(t, level.Validate(1, 6, orderType), ErrMarketAmountExceedsMax, "Validate should refuse an amount above a market order's maximum")
+			assert.ErrorIs(t, level.Validate(1, 2.5, orderType), ErrMarketAmountExceedsStep, "Validate should refuse an amount off a market order's step")
+		})
+	}
+	for _, orderType := range []order.Type{order.Limit, order.StopLimit, order.TakeProfitLimit, order.Stop} {
+		t.Run(orderType.String(), func(t *testing.T) {
+			t.Parallel()
+			assert.NoError(t, level.Validate(1, 10, orderType), "Validate should accept the general maximum")
+			assert.ErrorIs(t, level.Validate(0, 5, orderType), ErrPriceBelowMin, "Validate should check the price")
+		})
+	}
 }
 
 func TestConformToDecimalAmount(t *testing.T) {

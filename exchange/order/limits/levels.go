@@ -47,7 +47,7 @@ func (m *MinMaxLevel) Validate(price, amount float64, orderType order.Type) erro
 
 		 If order type is Market we do not need to do price checks
 	*/
-	if orderType != order.Market {
+	if !orderType.Is(order.Market) {
 		if m.MinPrice != 0 && price < m.MinPrice {
 			return fmt.Errorf("%w min: %.8f supplied %.8f", ErrPriceBelowMin, m.MinPrice, price)
 		}

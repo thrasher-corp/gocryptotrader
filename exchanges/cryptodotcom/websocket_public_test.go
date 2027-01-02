@@ -27,6 +27,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/orderbook"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/ticker"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/trade"
@@ -278,9 +279,8 @@ func TestWebsocketCandleTimeframe(t *testing.T) { //nolint:tparallel // the case
 	for _, interval := range timeframes {
 		served[interval] = true
 	}
-	// kline.SupportedIntervals lists some intervals twice and leaves out these, which kline also declares
-	intervals := append(slices.Clone(kline.SupportedIntervals), kline.Raw, kline.TenMilliseconds, kline.TwentyMilliseconds, kline.TwoHundredAndFiftyMilliseconds, kline.ThirtySecond, kline.TwoDay, kline.ThreeWeek, kline.NineMonth)
-	for _, interval := range slices.Compact(slices.Sorted(slices.Values(intervals))) {
+	// kline.SupportedIntervals leaves out these, which kline also declares
+	for _, interval := range append(slices.Clone(kline.SupportedIntervals), kline.Raw, kline.TenMilliseconds, kline.TwentyMilliseconds, kline.TwoHundredAndFiftyMilliseconds, kline.NineMonth) {
 		if !served[interval] {
 			t.Run("unsupported "+interval.Short(), func(t *testing.T) {
 				_, err := websocketCandleTimeframe(interval)
@@ -896,13 +896,16 @@ func TestWebsocketBookSubscriptionRetry(t *testing.T) {
 
 // bookRetryConnection stands in for a connection to the mock websocket in the synctest bubbles timing
 // retryBookSubscription, as the reader of a connection to the mock blocks on its socket, which would keep a bubble's
-// clock from moving; it counts how often it is asked whether it is connected, and holds the subscriptions stored
-// against it
+// clock from moving; it counts how often it is asked whether it is connected, answers a subscribe request with what
+// answer returns, acknowledges an unsubscribe request, and holds the subscriptions stored against it
 type bookRetryConnection struct {
 	websocket.Connection
 	connected     bool
 	connectChecks uint64
+	answer        func() string
 	subscriptions *subscription.Store
+	// onStored, if set, runs once, when the subscriptions are looked up with a channel stored among them
+	onStored func()
 }
 
 // IsConnected reports whether the connection is connected, counting each check
@@ -911,9 +914,33 @@ func (c *bookRetryConnection) IsConnected() bool {
 	return c.connected
 }
 
+// SendMessageReturnResponsesWithInspector answers a subscribe request
+func (c *bookRetryConnection) SendMessageReturnResponsesWithInspector(context.Context, request.EndpointLimit, any, any, int, websocket.Inspector) ([][]byte, error) {
+	return [][]byte{[]byte(c.answer())}, nil
+}
+
+// SendMessageReturnResponse acknowledges an unsubscribe request
+func (*bookRetryConnection) SendMessageReturnResponse(context.Context, request.EndpointLimit, any, any) ([]byte, error) {
+	return []byte(`{"id":2,"method":"unsubscribe","code":0}`), nil
+}
+
 // Subscriptions returns the subscriptions stored against the connection
 func (c *bookRetryConnection) Subscriptions() *subscription.Store {
+	if c.onStored != nil && c.subscriptions.Len() != 0 {
+		onStored := c.onStored
+		c.onStored = nil
+		onStored()
+	}
 	return c.subscriptions
+}
+
+// manageMarketDataConnection has a new manager, set up for an exchange but not connected, manage conn as one of its
+// market data connections
+func manageMarketDataConnection(t *testing.T, ex *Exchange, conn websocket.Connection) {
+	t.Helper()
+	ex.Websocket = websocket.NewManager()
+	require.NoError(t, ex.setupWebsocket(ex.Config), "setupWebsocket must not error")
+	require.NoError(t, ex.Websocket.TrackTestConnection(websocketMarketDataConnection, conn), "TrackTestConnection must not error")
 }
 
 func TestRetryBookSubscription(t *testing.T) {
@@ -947,8 +974,10 @@ func TestRetryBookSubscription(t *testing.T) {
 	})
 
 	const delay = 50 * time.Millisecond
-	refuse := func(*Exchange, *bookRetryConnection) error {
-		return &APIError{Code: 42901, Message: "TOO_MANY_REQUESTS"}
+	acknowledgement := string(marketDataFrame(t, recordedBookChannel, 0))
+	acknowledge := func(*Exchange, *bookRetryConnection) string { return acknowledgement }
+	refuse := func(*Exchange, *bookRetryConnection) string {
+		return `{"id":1,"method":"subscribe","code":42901,"message":"TOO_MANY_REQUESTS"}`
 	}
 	for _, tc := range []struct {
 		name      string
@@ -957,8 +986,10 @@ func TestRetryBookSubscription(t *testing.T) {
 		connected bool
 		// held has the book channel held again, and storedBefore stored against its connection already
 		held, storedBefore bool
+		// unsubscribed has the book channel unsubscribed, as a flush does, once it is stored against its connection
+		unsubscribed bool
 		// answer answers each attempt's subscription, and can change what the retry checks before its next attempt
-		answer        func(*Exchange, *bookRetryConnection) error
+		answer        func(*Exchange, *bookRetryConnection) string
 		elapsed       time.Duration
 		connectChecks uint64
 		// subscribed holds when each attempt subscribed, from the retry's start
@@ -971,13 +1002,14 @@ func TestRetryBookSubscription(t *testing.T) {
 		{name: "context done while waiting", doneAfter: delay / 2, connected: true, answer: refuse, elapsed: delay / 2},
 		// The attempts wait 1, 2, 4, 8 and 16 times the first delay
 		{name: "attempts run out", connected: true, answer: refuse, elapsed: 31 * delay, connectChecks: bookResubscribeAttempts, subscribed: []time.Duration{delay, 3 * delay, 7 * delay, 15 * delay, 31 * delay}},
-		{name: "subscribed", connected: true, answer: func(*Exchange, *bookRetryConnection) error { return nil }, elapsed: delay, connectChecks: 1, subscribed: []time.Duration{delay}, stored: true},
-		{name: "subscribed while stored against its connection already", connected: true, storedBefore: true, answer: func(*Exchange, *bookRetryConnection) error { return nil }, elapsed: delay, connectChecks: 1, subscribed: []time.Duration{delay}, stored: true},
-		{name: "configuration removed after a refusal", connected: true, answer: func(ex *Exchange, conn *bookRetryConnection) error {
+		{name: "subscribed", connected: true, answer: acknowledge, elapsed: delay, connectChecks: 1, subscribed: []time.Duration{delay}, stored: true},
+		{name: "subscribed while stored against its connection already", connected: true, storedBefore: true, answer: acknowledge, elapsed: delay, connectChecks: 1, subscribed: []time.Duration{delay}, stored: true},
+		{name: "subscribed, then unsubscribed", connected: true, unsubscribed: true, answer: acknowledge, elapsed: delay, connectChecks: 1, subscribed: []time.Duration{delay}},
+		{name: "configuration removed after a refusal", connected: true, answer: func(ex *Exchange, conn *bookRetryConnection) string {
 			ex.Features.Subscriptions = nil
 			return refuse(ex, conn)
 		}, elapsed: 3 * delay, connectChecks: 2, subscribed: []time.Duration{delay}},
-		{name: "connection lost after a refusal", connected: true, answer: func(ex *Exchange, conn *bookRetryConnection) error {
+		{name: "connection lost after a refusal", connected: true, answer: func(ex *Exchange, conn *bookRetryConnection) string {
 			conn.connected = false
 			return refuse(ex, conn)
 		}, elapsed: 3 * delay, connectChecks: 2, subscribed: []time.Duration{delay}},
@@ -991,21 +1023,26 @@ func TestRetryBookSubscription(t *testing.T) {
 			// stall of the test adds nothing to the time measured. The manager is made in the bubble, as a channel made
 			// outside it that the retry waited on would keep the clock from moving
 			synctest.Test(t, func(t *testing.T) {
-				ex.Websocket = websocket.NewManager()
 				conn := &bookRetryConnection{connected: tc.connected, subscriptions: subscription.NewStore()}
+				manageMarketDataConnection(t, ex, conn)
 				start := time.Now()
 				var subscribed []time.Duration
-				ex.Websocket.Subscriber = func(subscription.List) error {
+				conn.answer = func() string {
 					subscribed = append(subscribed, time.Since(start))
 					return tc.answer(ex, conn)
 				}
 				s := &subscription.Subscription{QualifiedChannel: recordedBookChannel}
 				require.True(t, ex.isConfiguredMarketDataChannel(t.Context(), s.QualifiedChannel), "the book channel must be configured, so that only the stop under test can end the retry")
 				if tc.held {
-					require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(nil, s), "AddSuccessfulSubscriptions must not error")
+					require.NoError(t, ex.Websocket.AddSuccessfulSubscriptions(conn, s), "AddSuccessfulSubscriptions must not error")
 				}
 				if tc.storedBefore {
 					require.NoError(t, conn.subscriptions.Add(s), "Add must not error")
+				}
+				if tc.unsubscribed {
+					conn.onStored = func() {
+						assert.NoError(t, ex.Websocket.UnsubscribeChannels(t.Context(), conn, subscription.List{s}), "UnsubscribeChannels should not error")
+					}
 				}
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
@@ -1019,7 +1056,7 @@ func TestRetryBookSubscription(t *testing.T) {
 				assert.Equal(t, tc.elapsed, time.Since(start), "retryBookSubscription should stop after waiting as long as expected")
 				assert.Equal(t, tc.connectChecks, conn.connectChecks, "retryBookSubscription should check its connection as often as expected")
 				assert.Equal(t, tc.subscribed, subscribed, "retryBookSubscription should subscribe the book channel when expected")
-				assert.Equal(t, tc.stored, conn.subscriptions.Get(s) != nil, "retryBookSubscription should store only a book channel it subscribed against its connection")
+				assert.Equal(t, tc.stored, conn.Subscriptions().Get(s) != nil, "only a book channel that is subscribed should be stored against its connection")
 			})
 		})
 	}
@@ -1030,18 +1067,20 @@ func TestRetryBookSubscription(t *testing.T) {
 		ex.Features.Subscriptions = recordedBookChannelSubscription()
 		ex.bookResubscribeDelay = delay
 		synctest.Test(t, func(t *testing.T) {
-			ex.Websocket = websocket.NewManager()
-			conn := newScriptedConnection()
+			conn := &bookRetryConnection{subscriptions: subscription.NewStore()}
+			// Embedding only the interface hides the connection's IsConnected
+			unknown := &struct{ websocket.Connection }{conn}
+			manageMarketDataConnection(t, ex, unknown)
 			start := time.Now()
 			var subscribed []time.Duration
-			ex.Websocket.Subscriber = func(subscription.List) error {
+			conn.answer = func() string {
 				subscribed = append(subscribed, time.Since(start))
-				return nil
+				return acknowledgement
 			}
 			s := &subscription.Subscription{QualifiedChannel: recordedBookChannel}
-			ex.retryBookSubscription(t.Context(), conn, s)
+			ex.retryBookSubscription(t.Context(), unknown, s)
 			assert.Equal(t, []time.Duration{delay}, subscribed, "retryBookSubscription should subscribe the book channel over a connection that cannot say whether it is connected")
-			assert.Same(t, s, conn.subscriptions.Get(s), "retryBookSubscription should store the book channel it subscribed against its connection")
+			assert.Same(t, s, conn.subscriptions.Get(s), "the book channel should be stored against its connection")
 		})
 	})
 
