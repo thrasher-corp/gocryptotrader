@@ -172,6 +172,10 @@ func TestGetVWAPs_OHLC(t *testing.T) {
 	_, err = ohlc.GetVWAPs()
 	assert.ErrorIs(t, err, errDataLengthMismatch, "GetVWAP should error on length mismatch")
 
+	ohlc.Close = ohlc.Close[:1]
+	_, err = ohlc.GetVWAPs()
+	assert.ErrorIs(t, err, errDataLengthMismatch, "GetVWAP should error on volume length mismatch")
+
 	ohlc = (&Item{Candles: vwapdataset}).GetOHLC()
 
 	vwap, err := ohlc.GetVWAPs()

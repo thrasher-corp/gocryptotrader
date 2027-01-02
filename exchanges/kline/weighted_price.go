@@ -118,7 +118,7 @@ func (o *OHLC) GetVWAPs() ([]float64, error) {
 	if len(o.Open) == 0 || len(o.High) == 0 || len(o.Low) == 0 || len(o.Close) == 0 {
 		return nil, fmt.Errorf("get vwap %w", errNoData)
 	}
-	if len(o.Open) != len(o.High) || len(o.Open) != len(o.Low) || len(o.Open) != len(o.Close) {
+	if len(o.Open) != len(o.High) || len(o.Open) != len(o.Low) || len(o.Open) != len(o.Close) || len(o.Open) != len(o.Volume) {
 		return nil, fmt.Errorf("get vwap %w", errDataLengthMismatch)
 	}
 
