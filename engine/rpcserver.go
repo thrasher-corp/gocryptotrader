@@ -598,7 +598,8 @@ func accountBalanceResp(eName string, s accounts.SubAccounts) *gctrpc.GetAccount
 	subAccts := make([]*gctrpc.Account, len(s))
 	for i, sa := range s {
 		subAccts[i] = &gctrpc.Account{
-			Id: sa.ID,
+			Id:    sa.ID,
+			Asset: sa.AssetType.String(),
 		}
 		for curr, bal := range sa.Balances {
 			if bal.Total == 0 && bal.Hold == 0 && bal.Free == 0 && bal.AvailableWithoutBorrow == 0 && bal.Borrowed == 0 {
@@ -929,6 +930,7 @@ func (s *RPCServer) GetOrders(ctx context.Context, r *gctrpc.GetOrdersRequest) (
 			OrderType:     resp[x].Type.String(),
 			Status:        resp[x].Status.String(),
 			Price:         resp[x].Price,
+			TriggerPrice:  resp[x].TriggerPrice,
 			Amount:        resp[x].Amount,
 			OpenVolume:    resp[x].Amount - resp[x].ExecutedAmount,
 			Fee:           resp[x].Fee,
@@ -1020,6 +1022,7 @@ func (s *RPCServer) GetManagedOrders(_ context.Context, r *gctrpc.GetOrdersReque
 			OrderType:     resp[x].Type.String(),
 			Status:        resp[x].Status.String(),
 			Price:         resp[x].Price,
+			TriggerPrice:  resp[x].TriggerPrice,
 			Amount:        resp[x].Amount,
 			OpenVolume:    resp[x].Amount - resp[x].ExecutedAmount,
 			Fee:           resp[x].Fee,
@@ -1099,6 +1102,7 @@ func (s *RPCServer) GetOrder(ctx context.Context, r *gctrpc.GetOrderRequest) (*g
 		CreationTime:  creationTime,
 		Status:        result.Status.String(),
 		Price:         result.Price,
+		TriggerPrice:  result.TriggerPrice,
 		Amount:        result.Amount,
 		OpenVolume:    result.RemainingAmount,
 		Fee:           result.Fee,
@@ -3726,6 +3730,7 @@ func (s *RPCServer) buildFuturePosition(position *futures.Position, getFundingPa
 				CreationTime:  position.Orders[i].Date.Format(common.SimpleTimeFormatWithTimezone),
 				Status:        position.Orders[i].Status.String(),
 				Price:         position.Orders[i].Price,
+				TriggerPrice:  position.Orders[i].TriggerPrice,
 				Amount:        position.Orders[i].Amount,
 				OpenVolume:    position.Orders[i].RemainingAmount,
 				Fee:           position.Orders[i].Fee,
@@ -4070,6 +4075,7 @@ func (s *RPCServer) GetFuturesPositionsOrders(ctx context.Context, r *gctrpc.Get
 				UpdateTime:     positionDetails[i].Orders[j].LastUpdated.Format(common.SimpleTimeFormatWithTimezone),
 				Status:         positionDetails[i].Orders[j].Status.String(),
 				Price:          positionDetails[i].Orders[j].Price,
+				TriggerPrice:   positionDetails[i].Orders[j].TriggerPrice,
 				Amount:         positionDetails[i].Orders[j].Amount,
 				OpenVolume:     positionDetails[i].Orders[j].RemainingAmount,
 				Fee:            positionDetails[i].Orders[j].Fee,

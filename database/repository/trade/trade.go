@@ -75,6 +75,8 @@ func Insert(trades ...Data) error {
 // VerifyTradeInIntervals will query for ONE trade within each kline interval and verify if data exists
 // if it does, it will set the range holder property "HasData" to true
 func VerifyTradeInIntervals(exchangeName, assetType, base, quote string, irh *kline.IntervalRangeHolder) error {
+	// Trades are saved with their asset type in lower case and their currencies in upper case
+	assetType, base, quote = strings.ToLower(assetType), strings.ToUpper(base), strings.ToUpper(quote)
 	ctx := context.TODO()
 	ctx = boil.SkipTimestamps(ctx)
 

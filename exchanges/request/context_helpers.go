@@ -235,3 +235,16 @@ func hasRetryNotAllowed(ctx context.Context) bool {
 	_, ok := ctx.Value(retryNotAllowedKey{}).(struct{})
 	return ok
 }
+
+type confidentialResponseKey struct{}
+
+// WithConfidentialResponse adds a value to the context that keeps a request's response body out of the logs, mock
+// recordings and errors. It suits a response holding a credential that no field name marks, such as one in an array.
+func WithConfidentialResponse(ctx context.Context) context.Context {
+	return context.WithValue(ctx, confidentialResponseKey{}, struct{}{})
+}
+
+func hasConfidentialResponse(ctx context.Context) bool {
+	_, ok := ctx.Value(confidentialResponseKey{}).(struct{})
+	return ok
+}

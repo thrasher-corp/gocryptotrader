@@ -16,6 +16,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/thrasher-corp/gocryptotrader/internal/testing/logtest"
 	"github.com/thrasher-corp/gocryptotrader/internal/testing/standin"
 	gctlog "github.com/thrasher-corp/gocryptotrader/log"
 )
@@ -891,6 +892,114 @@ func TestEvaluateRetryRedactsURLOnAllReturns(t *testing.T) {
 			assert.False(t, retry, "evaluateRetry should not retry on this return path")
 			assert.NotContains(t, err.Error(), "returned-secret", "evaluateRetry should not return URL credentials")
 			assert.Contains(t, err.Error(), "signature=[REDACTED]", "evaluateRetry should retain redacted URL structure")
+		})
+	}
+}
+
+func TestExecuteRequest(t *testing.T) {
+	// Not parallel, as most cases capture the process-wide logger
+	const (
+		path  = "https://example.com/token"
+		reply = `["unnamed-credential"]`
+	)
+	newRequester := func(t *testing.T, status int, body string) *Requester {
+		t.Helper()
+		r, err := New("test", &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			return &http.Response{Status: http.StatusText(status), StatusCode: status, Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
+		})})
+		require.NoError(t, err, "New must not error")
+		t.Cleanup(func() { assert.NoError(t, r.Shutdown(), "Shutdown should not error") })
+		return r
+	}
+	for _, tc := range []struct {
+		name string
+		item Item
+		line string
+	}{
+		{name: "verbose", item: Item{Verbose: true}, line: "test raw response: "},
+		{name: "HTTP debugging", item: Item{HTTPDebugging: true}, line: "DumpResponse Body (" + path + "):\n "},
+	} {
+		t.Run("a confidential response in "+tc.name+" logs", func(t *testing.T) {
+			r := newRequester(t, http.StatusOK, reply)
+			logged := logtest.Capture(t)
+			marked := WithConfidentialResponse(t.Context())
+			for i, ctx := range []context.Context{marked, marked, t.Context()} {
+				var result []string
+				item := tc.item
+				item.Method, item.Path, item.Result = http.MethodPost, path, &result
+				req, err := http.NewRequestWithContext(ctx, item.Method, path, http.NoBody)
+				require.NoError(t, err, "http.NewRequestWithContext must not error")
+				_, err = r.executeRequest(ctx, &item, req, i+1, item.Verbose)
+				require.NoError(t, err, "executeRequest must not error")
+				assert.Equal(t, []string{"unnamed-credential"}, result, "the caller should receive the response either way")
+			}
+			var responses []string
+			var shown int
+			for _, l := range logged() {
+				shown += strings.Count(l.Message, "unnamed-credential")
+				if body, ok := strings.CutPrefix(l.Message, tc.line); ok {
+					responses = append(responses, strings.TrimSpace(body))
+				}
+			}
+			assert.Equal(t, []string{"[REDACTED]", "[REDACTED]", reply}, responses, "only a marked context's response should stay out of the logs, whichever attempt it answers")
+			assert.Equal(t, 1, shown, "no other line should hold a response")
+		})
+	}
+	t.Run("a confidential response with recording on", func(t *testing.T) {
+		r := newRequester(t, http.StatusOK, reply)
+		// A response is recorded whether or not it decodes, and fails to be here, as the requester has no mock file
+		item := &Item{Method: http.MethodPost, Path: path, Result: new([]time.Time), HTTPRecording: true}
+		req, err := http.NewRequestWithContext(t.Context(), item.Method, path, http.NoBody)
+		require.NoError(t, err, "http.NewRequestWithContext must not error")
+		_, err = r.executeRequest(t.Context(), item, req, 1, false)
+		require.ErrorContains(t, err, "mock recording failure", "executeRequest must try to record an unmarked context's response")
+		var result []string
+		item.Result = &result
+		_, err = r.executeRequest(WithConfidentialResponse(t.Context()), item, req, 1, false)
+		require.NoError(t, err, "executeRequest must not record a marked context's response")
+		assert.Equal(t, []string{"unnamed-credential"}, result, "the caller should receive a marked context's response")
+	})
+	for _, tc := range []struct {
+		name, reply string
+		status      int
+		result      any
+		err         error
+		// marked and unmarked are what the error holds for a context with the mark and for one without it
+		marked, unmarked string
+	}{
+		{name: "a failing status", reply: reply, status: http.StatusBadRequest, result: new([]time.Time), err: ErrBadStatus, marked: "400 raw response: [REDACTED]", unmarked: "400 raw response: " + reply},
+		{name: "a failing status, its response not asked for", reply: reply, status: http.StatusBadRequest, err: ErrBadStatus, marked: "400 raw response: [REDACTED]", unmarked: "400 raw response: " + reply},
+		// A time's decoding error quotes the text it was given
+		{name: "a response that doesn't decode", reply: reply, status: http.StatusOK, result: new([]time.Time), err: errConfidentialResponse, marked: "could not be decoded", unmarked: "unnamed-credential"},
+		{name: "a response that isn't JSON", reply: "unnamed-credential", status: http.StatusOK, result: new([]time.Time), err: errConfidentialResponse, marked: "could not be decoded", unmarked: "invalid char"},
+	} {
+		t.Run("a confidential response in the error for "+tc.name, func(t *testing.T) {
+			r := newRequester(t, tc.status, tc.reply)
+			logged := logtest.Capture(t)
+			item := &Item{Method: http.MethodPost, Path: path, Result: tc.result}
+			req, err := http.NewRequestWithContext(t.Context(), item.Method, path, http.NoBody)
+			require.NoError(t, err, "http.NewRequestWithContext must not error")
+			for name, on := range map[string]bool{"logged": true, "not logged": false} {
+				t.Run(name, func(t *testing.T) {
+					item.HTTPDebugging = on
+					_, err := r.executeRequest(WithConfidentialResponse(t.Context()), item, req, 1, on)
+					require.ErrorIs(t, err, tc.err, "executeRequest must return the error expected")
+					assert.ErrorContains(t, err, tc.marked, "a marked context's error should say what was wrong")
+					assert.NotContains(t, err.Error(), "unnamed", "a marked context's error should not hold the response")
+				})
+			}
+			for _, l := range logged() {
+				assert.NotContains(t, l.Message, "unnamed", "the logs should not hold a marked context's response")
+			}
+			item.HTTPDebugging = false
+			_, err = r.executeRequest(t.Context(), item, req, 1, false)
+			assert.ErrorContains(t, err, tc.unmarked, "an unmarked context's error should say what was wrong with the response, logged or not")
+			assert.NotErrorIs(t, err, errConfidentialResponse, "an unmarked context's error should not be a marked one's")
+			if tc.status == http.StatusOK {
+				assert.NotErrorIs(t, err, ErrBadStatus, "an unmarked context's error should be ErrBadStatus only for a failing status")
+			} else {
+				assert.ErrorIs(t, err, ErrBadStatus, "an unmarked context's error should be ErrBadStatus for a failing status")
+			}
 		})
 	}
 }

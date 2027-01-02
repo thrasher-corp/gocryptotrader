@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"strings"
@@ -753,7 +754,149 @@ func TestSubmitOrderAlreadyInStore(t *testing.T) {
 	}
 }
 
+func TestProcessSubmittedOrder(t *testing.T) {
+	t.Parallel()
+	_, err := OrdersSetup(t).processSubmittedOrder(nil)
+	require.ErrorIs(t, err, order.ErrOrderDetailIsNil, "processSubmittedOrder must refuse a nil response")
+
+	stopLimit := order.SubmitResponse{
+		Exchange: testExchange, OrderID: "18", Pair: btcusdPair, AssetType: asset.Spot, Price: 95, TriggerPrice: 90.25, Amount: 1, QuoteAmount: 2,
+		Side: order.Sell, Type: order.StopLimit, Date: time.Date(2026, 12, 29, 1, 2, 3, 0, time.UTC),
+	}
+	stop, trailing, limit := stopLimit, stopLimit, stopLimit
+	stop.Type, stop.Price, stop.TriggerPrice = order.Stop, 0, 90.12345678
+	trailing.Type, trailing.Price, trailing.TriggerPrice = order.TrailingStop, 0, 88.125
+	limit.Type, limit.TriggerPrice = order.Limit, 0
+	for _, tc := range []struct {
+		name      string
+		submitted *order.SubmitResponse
+		streamed  bool
+		prices    string
+	}{
+		{name: "a stop limit", submitted: &stopLimit, prices: "price=95 triggerPrice=90.25"},
+		{name: "a stop, which has no price of its own", submitted: &stop, prices: "price=0 triggerPrice=90.12345678"},
+		{name: "a trailing stop", submitted: &trailing, prices: "price=0 triggerPrice=88.125"},
+		{name: "a limit, which has no trigger price", submitted: &limit, prices: "price=95 triggerPrice=0"},
+		{name: "a stop limit the websocket stored first", submitted: &stopLimit, streamed: true, prices: "price=97 triggerPrice=92.5"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			m, comms := OrdersSetup(t), new(testCommsManager)
+			m.orderStore.commsManager = comms
+			if tc.streamed {
+				streamed, err := tc.submitted.DeriveDetail(uuid.NewV4())
+				require.NoError(t, err, "DeriveDetail must not error")
+				streamed.Price, streamed.TriggerPrice = 97, 92.5
+				require.NoError(t, m.orderStore.add(streamed), "add must not error")
+			}
+			resp, err := m.processSubmittedOrder(tc.submitted)
+			require.NoError(t, err, "processSubmittedOrder must not error")
+			assert.Equal(t, []base.Event{{
+				Type: orderEventType,
+				Message: "Exchange " + testExchange + " submitted order ID=18 [Ours: " + resp.InternalOrderID +
+					"] pair=BTCUSD " + tc.prices + " amount=1 quoteAmount=2 side=SELL type=" + tc.submitted.Type.String() + " for time 2026-12-29 01:02:03 +0000 UTC.",
+			}}, comms.events, "processSubmittedOrder should report the order once, with the price it triggers at beside its own")
+		})
+	}
+}
+
 func TestOrderManager_Modify(t *testing.T) {
+	// Parallel, so the scenarios run with the package's parallel tests once this test turns parallel below, as they did
+	// when they were tests of their own, and registered first, so they still run when this test's own cases stop it early
+	t.Run("scenarios", func(t *testing.T) {
+		t.Parallel()
+
+		t.Run("failures", func(t *testing.T) {
+			// The cases share one modification, which Modify fills in from the stored order, so they run in turn
+			ctx := t.Context()
+			stored := func() *order.Detail {
+				return &order.Detail{Exchange: testExchange, AssetType: asset.Spot, Pair: btcusdPair, OrderID: "fake_order_id", Price: 8, Amount: 128}
+			}
+			mod := &order.Modify{Exchange: testExchange, AssetType: asset.Spot, Pair: btcusdPair, OrderID: "fake_order_id"}
+			t.Run("a nil order manager", func(t *testing.T) {
+				var nilManager *OrderManager
+				_, err := nilManager.Modify(ctx, mod)
+				assert.ErrorIs(t, err, ErrNilSubsystem, "Modify should refuse a nil order manager")
+			})
+
+			t.Run("an order manager that has not started", func(t *testing.T) {
+				m := newModifyTestManager(t, stored(), nil)
+				m.started.Store(false)
+				_, err := m.Modify(ctx, mod)
+				assert.ErrorIs(t, err, ErrSubSystemNotStarted, "Modify should refuse an order manager that has not started")
+			})
+
+			t.Run("an order it does not hold", func(t *testing.T) {
+				_, err := newModifyTestManager(t, stored(), nil).Modify(ctx, &order.Modify{Exchange: testExchange, OrderID: "another order"})
+				assert.ErrorIs(t, err, ErrOrderNotFound, "Modify should return that it holds no such order")
+			})
+
+			t.Run("an order whose exchange is not loaded", func(t *testing.T) {
+				_, err := newModifyTestManager(t, stored(), nil).Modify(ctx, mod)
+				assert.ErrorIs(t, err, ErrExchangeNotFound, "Modify should return that the order's exchange is not loaded")
+			})
+
+			exch, err := NewExchangeManager().NewExchangeByName(testExchange)
+			require.NoError(t, err, "NewExchangeByName must not error")
+			exch.SetDefaults()
+			t.Run("an exchange error", func(t *testing.T) {
+				_, err := newModifyTestManager(t, stored(), modifyReplyExchange{IBotExchange: exch, err: errExpectedTestError}).Modify(ctx, mod)
+				assert.ErrorIs(t, err, errExpectedTestError, "Modify should return the exchange's error")
+			})
+
+			t.Run("a modification it cannot store", func(t *testing.T) {
+				resp, err := newModifyTestManager(t, stored(), modifyReplyExchange{IBotExchange: exch, reply: &order.ModifyResponse{Exchange: "another exchange", OrderID: "fake_order_id"}}).Modify(ctx, mod)
+				assert.ErrorIs(t, err, ErrExchangeNotFound, "Modify should return that it could not store the modification")
+				require.NotNil(t, resp, "Modify must return the modified order's ID when it could not store the modification")
+				assert.Equal(t, "fake_order_id", resp.OrderID, "Modify should return the modified order's ID when it could not store the modification")
+			})
+		})
+
+		t.Run("fills from the stored order", func(t *testing.T) {
+			for _, tc := range []struct {
+				name                string
+				stored, given       asset.Item
+				exp                 asset.Item
+				amountOptional      bool
+				amount, expAmount   float64
+				price, triggerPrice float64
+			}{
+				{name: "another asset given", stored: asset.Margin, given: asset.Spot, exp: asset.Margin, expAmount: 128},
+				{name: "the stored order's asset given", stored: asset.Margin, given: asset.Margin, exp: asset.Margin, expAmount: 128},
+				{name: "no asset given", stored: asset.Margin, exp: asset.Margin, expAmount: 128},
+				{name: "a stored order without an asset", given: asset.Spot, exp: asset.Spot, expAmount: 128},
+				{name: "an amount given", stored: asset.Margin, exp: asset.Margin, amount: 0.5, expAmount: 0.5},
+				{name: "a price alone", stored: asset.Margin, exp: asset.Margin, price: 9, expAmount: 128},
+				{name: "a price alone for an exchange that needs no amount", stored: asset.Margin, exp: asset.Margin, amountOptional: true, price: 9},
+				{name: "no amount given for an exchange that needs none", stored: asset.Margin, exp: asset.Margin, amountOptional: true},
+				{name: "a trigger price alone for an exchange that needs no amount", stored: asset.Margin, exp: asset.Margin, amountOptional: true, triggerPrice: 9},
+				{name: "an amount given for an exchange that needs none", stored: asset.Margin, exp: asset.Margin, amountOptional: true, amount: 256, expAmount: 256},
+				{name: "an amount and a price given for an exchange that needs no amount", stored: asset.Margin, exp: asset.Margin, amountOptional: true, amount: 256, expAmount: 256, price: 9},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					t.Parallel()
+					exch, err := NewExchangeManager().NewExchangeByName(testExchange)
+					require.NoError(t, err, "NewExchangeByName must not error")
+					exch.SetDefaults()
+					exch.GetBase().Features.Supports.ModifyOrderAmountOptional = tc.amountOptional
+					var received order.Modify
+					m := newModifyTestManager(t, &order.Detail{
+						Exchange: testExchange, AssetType: tc.stored, Pair: btcusdPair, Side: order.Sell, TimeInForce: order.PostOnly, OrderID: "fake_order_id", Price: 8, Amount: 128,
+					}, modifyRecordingExchange{IBotExchange: exch, received: &received})
+					_, err = m.Modify(t.Context(), &order.Modify{Exchange: testExchange, AssetType: tc.given, Pair: currency.NewBTCUSDT(), Side: order.Buy, TimeInForce: order.GoodTillCancel, OrderID: "fake_order_id", Amount: tc.amount, Price: tc.price, TriggerPrice: tc.triggerPrice})
+					require.NoError(t, err, "Modify must not error")
+					assert.Equal(t, order.Modify{
+						Exchange: testExchange, AssetType: tc.exp, Pair: btcusdPair, Side: order.Sell, TimeInForce: order.PostOnly, OrderID: "fake_order_id", Price: cmp.Or(tc.price, 8), Amount: tc.expAmount, TriggerPrice: tc.triggerPrice,
+					}, received, "Modify should send what it holds of the stored order, the amount and prices given in place of its own, and none of its own amount to an exchange that needs none")
+					stored, err := m.orderStore.getByExchangeAndID(testExchange, "modified_order_id")
+					require.NoError(t, err, "getByExchangeAndID must not error")
+					assert.Equal(t, tc.exp, stored.AssetType, "Modify should leave the stored order the asset the exchange was sent")
+					assert.Equal(t, cmp.Or(tc.expAmount, 128), stored.Amount, "Modify should store the amount given, or leave the stored order its own")
+				})
+			}
+		})
+	})
+
 	pair := currency.Pair{
 		Base:  currency.NewCode("XXXXX"),
 		Quote: currency.NewCode("YYYYY"),
@@ -840,6 +983,45 @@ func TestOrderManager_Modify(t *testing.T) {
 	five.Price = 0
 	five.Amount = 0
 	f(five, false, 8, 128)
+
+	// Parallel only now, so the cases above still run with the package's serial tests
+	t.Parallel()
+}
+
+// modifyReplyExchange answers modifications with a fixed reply and error
+type modifyReplyExchange struct {
+	omfExchange
+	reply *order.ModifyResponse
+	err   error
+}
+
+func (f modifyReplyExchange) ModifyOrder(context.Context, *order.Modify) (*order.ModifyResponse, error) {
+	return f.reply, f.err
+}
+
+// modifyRecordingExchange records each modification as it receives it
+type modifyRecordingExchange struct {
+	omfExchange
+	received *order.Modify
+}
+
+func (f modifyRecordingExchange) ModifyOrder(ctx context.Context, action *order.Modify) (*order.ModifyResponse, error) {
+	*f.received = *action
+	return f.omfExchange.ModifyOrder(ctx, action)
+}
+
+// newModifyTestManager returns a started order manager holding the order, whose only exchange is the one given, or none
+func newModifyTestManager(t *testing.T, stored *order.Detail, ex exchange.IBotExchange) *OrderManager {
+	t.Helper()
+	em := NewExchangeManager()
+	if ex != nil {
+		require.NoError(t, em.Add(ex), "Add must not error")
+	}
+	m, err := SetupOrderManager(em, &CommunicationManager{}, &sync.WaitGroup{}, &config.OrderManager{})
+	require.NoError(t, err, "SetupOrderManager must not error")
+	m.started.Store(true)
+	m.orderStore.Orders[strings.ToLower(stored.Exchange)] = []*order.Detail{stored}
+	return m
 }
 
 func TestProcessOrders(t *testing.T) {
@@ -1471,6 +1653,62 @@ func TestUpdateExisting(t *testing.T) {
 
 	if len(pos) != 1 {
 		t.Error("expected 1")
+	}
+}
+
+func TestUpsertOrder(t *testing.T) {
+	t.Parallel()
+	_, err := (*OrderManager)(nil).UpsertOrder(nil)
+	require.ErrorIs(t, err, ErrNilSubsystem, "UpsertOrder must refuse a nil manager")
+	_, err = new(OrderManager).UpsertOrder(nil)
+	require.ErrorIs(t, err, ErrSubSystemNotStarted, "UpsertOrder must refuse a manager that has not started")
+
+	id := uuid.NewV4()
+	stopLimit := order.Detail{
+		Exchange: testExchange, OrderID: "18", InternalOrderID: id, Pair: btcusdPair, AssetType: asset.Spot, Price: 95, TriggerPrice: 90.25, Amount: 1,
+		Side: order.Sell, Type: order.StopLimit, Status: order.Active,
+	}
+	stop, limit, repriced, retriggered, elsewhere := stopLimit, stopLimit, stopLimit, stopLimit, stopLimit
+	stop.Type, stop.Price, stop.TriggerPrice = order.Stop, 0, 90.12345678
+	limit.Type, limit.TriggerPrice = order.Limit, 0
+	repriced.Price, repriced.TriggerPrice, repriced.Amount = 97, 0, 0
+	retriggered.Price, retriggered.TriggerPrice, retriggered.Amount = 0, 92.5, 0
+	elsewhere.Exchange, elsewhere.TriggerPrice = "elsewhere", 90.12345678
+	report := func(action, prices, end string) []base.Event {
+		return []base.Event{{
+			Type:    orderEventType,
+			Message: "Exchange " + action + " order ID=18 internal ID=" + id.String() + " pair=BTCUSD " + prices + " amount=1.00000000 side=SELL type=" + end,
+		}}
+	}
+	for _, tc := range []struct {
+		name   string
+		stored bool
+		od     *order.Detail
+		err    error
+		exp    []base.Event
+	}{
+		{name: "no order", err: errNilOrder},
+		{name: "a new stop limit", od: &stopLimit, exp: report(testExchange+" added", "price=95.00000000 triggerPrice=90.25000000", "STOP LIMIT status=ACTIVE.")},
+		{name: "a new stop, which has no price of its own", od: &stop, exp: report(testExchange+" added", "price=0.00000000 triggerPrice=90.12345678", "STOP status=ACTIVE.")},
+		{name: "a new limit, which has no trigger price", od: &limit, exp: report(testExchange+" added", "price=95.00000000 triggerPrice=0.00000000", "LIMIT status=ACTIVE.")},
+		{name: "an update of the price alone", stored: true, od: &repriced, exp: report(testExchange+" updated", "price=97.00000000 triggerPrice=90.25000000", "STOP LIMIT status=ACTIVE.")},
+		{name: "an update of the trigger price alone", stored: true, od: &retriggered, exp: report(testExchange+" updated", "price=95.00000000 triggerPrice=92.50000000", "STOP LIMIT status=ACTIVE.")},
+		{name: "an exchange that is not loaded", od: &elsewhere, err: ErrExchangeNotFound, exp: report("elsewhere unable to upsert", "price=95.00000000 triggerPrice=90.12345678", "STOP LIMIT status=ACTIVE: exchange manager: elsewhere exchange not found")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			m, comms := OrdersSetup(t), new(testCommsManager)
+			m.orderStore.commsManager = comms
+			if tc.stored {
+				require.NoError(t, m.orderStore.add(stopLimit.CopyToPointer()), "add must not error")
+			}
+			resp, err := m.UpsertOrder(tc.od)
+			require.ErrorIs(t, err, tc.err, "UpsertOrder must return the expected error")
+			assert.Equal(t, tc.exp, comms.events, "UpsertOrder should report an order once, with the price it triggers at beside its own, and nothing without an order")
+			if tc.err == nil {
+				assert.Equal(t, !tc.stored, resp.IsNewOrder, "UpsertOrder should return whether the order is new")
+			}
+		})
 	}
 }
 

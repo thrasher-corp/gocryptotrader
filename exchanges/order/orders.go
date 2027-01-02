@@ -38,6 +38,7 @@ var (
 	ErrUnknownPriceType            = errors.New("unknown price type")
 	ErrAmountMustBeSet             = errors.New("amount must be set")
 	ErrClientOrderIDMustBeSet      = errors.New("client order ID must be set")
+	ErrCancelAllByOrderID          = fmt.Errorf("%w: cancelling all orders by order ID or client order ID", common.ErrFunctionNotSupported)
 	ErrUnknownSubmissionAmountType = errors.New("unknown submission amount type")
 	ErrUnrecognisedOrderType       = errors.New("unrecognised order type")
 	ErrPositionSideUnsupported     = errors.New("position side unsupported")
@@ -418,15 +419,16 @@ func (d *Detail) MatchFilter(f *Filter) bool {
 // IsActive returns true if an order has a status that indicates it is currently
 // available on the exchange
 func (d *Detail) IsActive() bool {
+	// A resize can leave an open order's amount at or below what's recorded as executed, so what remains counts too
 	return d.Status != UnknownStatus &&
-		d.Amount > max(0, d.ExecutedAmount) &&
+		(d.RemainingAmount > 0 || d.Amount > max(0, d.ExecutedAmount)) &&
 		activeStatuses&d.Status == d.Status
 }
 
 // IsInactive returns true if an order has a status that indicates it is
 // currently not available on the exchange
 func (d *Detail) IsInactive() bool {
-	return d.Amount <= max(0, d.ExecutedAmount) ||
+	return (d.RemainingAmount <= 0 && d.Amount <= max(0, d.ExecutedAmount)) ||
 		d.Status.IsInactive()
 }
 
@@ -1268,6 +1270,17 @@ func (c *Cancel) PairAssetRequired() validate.Checker {
 
 		if c.AssetType == asset.Empty {
 			return ErrAssetNotSet
+		}
+		return nil
+	})
+}
+
+// NoOrderID is a validation check for a request to cancel every order, which
+// an order ID or client order ID would not narrow to one
+func (c *Cancel) NoOrderID() validate.Checker {
+	return validate.Check(func() error {
+		if c.OrderID != "" || c.ClientOrderID != "" {
+			return ErrCancelAllByOrderID
 		}
 		return nil
 	})

@@ -177,6 +177,8 @@ type FeaturesSupported struct {
 	MaximumOrderHistory        time.Duration
 	FuturesCapabilities        FuturesCapabilities
 	OfflineFuturesCapabilities FuturesCapabilities
+	// ModifyOrderAmountOptional marks an exchange whose ModifyOrder leaves an order's amount as it is when given none
+	ModifyOrderAmountOptional bool
 }
 
 // FuturesCapabilities stores the exchange's futures capabilities

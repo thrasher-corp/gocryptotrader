@@ -195,18 +195,19 @@ func tradeSQLTester(t *testing.T) {
 		t.Error("Bad get!")
 	}
 
-	ranges, err := kline.CalculateCandleDateRanges(firstTime, firstTime.Add(20*time.Minute), kline.OneMin, 100)
-	if err != nil {
-		t.Error(err)
-	}
-	err = VerifyTradeInIntervals(testExchanges[0].Name,
-		asset.Spot.String(),
-		currency.BTC.String(),
-		currency.USD.String(),
-		ranges)
-	if err != nil {
-		t.Error(err)
-	}
+	// Not parallel, as the trades are deleted after it
+	t.Run("VerifyTradeInIntervals", func(t *testing.T) {
+		for _, tc := range []struct{ assetType, base, quote string }{
+			{asset.Spot.String(), currency.BTC.String(), currency.USD.String()},
+			{"Spot", "btc", "usd"},
+		} {
+			ranges, err := kline.CalculateCandleDateRanges(firstTime.Add(-time.Minute), firstTime.Add(20*time.Minute), kline.OneMin, 100)
+			require.NoError(t, err, "CalculateCandleDateRanges must not error")
+			require.NoError(t, VerifyTradeInIntervals(testExchanges[0].Name, tc.assetType, tc.base, tc.quote, ranges), "VerifyTradeInIntervals must not error")
+			assert.Falsef(t, ranges.HasDataAtDate(firstTime.Add(-time.Minute)), "the minute before the trades should have no data for %s", tc)
+			assert.Truef(t, ranges.HasDataAtDate(trades[0].Timestamp), "the first trade's minute should have data for %s", tc)
+		}
+	})
 
 	err = DeleteTrades(trades...)
 	if err != nil {

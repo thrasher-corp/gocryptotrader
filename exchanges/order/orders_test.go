@@ -1106,6 +1106,27 @@ func TestClassificationError_Error(t *testing.T) {
 	assert.Equal(t, "Exchange test: classification error: test error", class.Error())
 }
 
+func TestNoOrderID(t *testing.T) {
+	t.Parallel()
+	assert.ErrorIs(t, ErrCancelAllByOrderID, common.ErrFunctionNotSupported, "ErrCancelAllByOrderID should be an unsupported function")
+	for _, tc := range []struct {
+		name   string
+		cancel *Cancel
+		err    error
+	}{
+		{name: "nil request", err: ErrCancelOrderIsNil},
+		{name: "no order ID", cancel: &Cancel{AccountID: "1", ClientID: "1"}},
+		{name: "order ID", cancel: &Cancel{OrderID: "1"}, err: ErrCancelAllByOrderID},
+		{name: "client order ID", cancel: &Cancel{ClientOrderID: "1"}, err: ErrCancelAllByOrderID},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			err := tc.cancel.Validate(tc.cancel.NoOrderID())
+			assert.ErrorIs(t, err, tc.err, "Validate should return the expected error")
+		})
+	}
+}
+
 func TestValidationOnOrderTypes(t *testing.T) {
 	var cancelMe *Cancel
 	require.ErrorIs(t, cancelMe.Validate(), ErrCancelOrderIsNil)
@@ -1233,37 +1254,56 @@ func TestMatchFilter(t *testing.T) {
 	}
 }
 
-func TestDetail_IsActive(t *testing.T) {
-	orders := map[int]Detail{
-		0: {Amount: 0.0, Status: Active},
-		1: {Amount: 1.0, ExecutedAmount: 0.9, Status: Active},
-		2: {Amount: 1.0, ExecutedAmount: 1.0, Status: Active},
-		3: {Amount: 1.0, ExecutedAmount: 1.1, Status: Active},
-	}
+// activityTests are the orders IsActive and IsInactive are both tested with. An order of unknown status can be neither
+var activityTests = []struct {
+	name             string
+	order            Detail
+	active, inactive bool
+}{
+	{name: "no amount", order: Detail{Amount: 0.0, Status: Active}, inactive: true},
+	{name: "no amount, some remaining", order: Detail{QuoteAmount: 100, ExecutedAmount: 0.5, RemainingAmount: 50, Status: PartiallyFilled}, active: true},
+	{name: "nothing executed", order: Detail{Amount: 1.0, Status: Active}, active: true},
+	{name: "nothing executed, unknown status", order: Detail{Amount: 1.0, Status: UnknownStatus}},
+	{name: "nothing executed, closed", order: Detail{Amount: 1.0, Status: Closed}, inactive: true},
+	{name: "partly executed", order: Detail{Amount: 1.0, ExecutedAmount: 0.9, Status: Active}, active: true},
+	{name: "partly executed, partially filled", order: Detail{Amount: 1.0, ExecutedAmount: 0.9, Status: PartiallyFilled}, active: true},
+	{name: "wholly executed", order: Detail{Amount: 1.0, ExecutedAmount: 1.0, Status: Active}, inactive: true},
+	{name: "wholly executed, unknown status", order: Detail{Amount: 1.0, ExecutedAmount: 1.0, Status: UnknownStatus}, inactive: true},
+	{name: "executed past its amount", order: Detail{Amount: 1.0, ExecutedAmount: 1.1, Status: Active}, inactive: true},
+	{name: "executed past its amount, a negative amount remaining", order: Detail{Amount: 1.0, ExecutedAmount: 1.1, RemainingAmount: -0.1, Status: Active}, inactive: true},
+	{name: "resized to its recorded execution", order: Detail{Amount: 8, ExecutedAmount: 8, RemainingAmount: 2, Status: PartiallyFilled}, active: true},
+	{name: "resized below its recorded execution", order: Detail{Amount: 7, ExecutedAmount: 8, RemainingAmount: 1, Status: PartiallyFilled}, active: true},
+	{name: "resized below its recorded execution, unknown status", order: Detail{Amount: 7, ExecutedAmount: 8, RemainingAmount: 1, Status: UnknownStatus}},
+	{name: "resized below its recorded execution, then filled", order: Detail{Amount: 7, ExecutedAmount: 8, RemainingAmount: 1, Status: Filled}, inactive: true},
+	{name: "replaced after a partial fill", order: Detail{Amount: 1, ExecutedAmount: 3, RemainingAmount: 1, Status: New}, active: true},
+}
 
-	amountTests := map[int]struct {
-		o              Detail
-		expectedResult bool
-	}{
-		0: {orders[0], false},
-		1: {orders[1], true},
-		2: {orders[2], false},
-		3: {orders[3], false},
-	}
-	for num, tt := range amountTests {
-		assert.Equalf(t, tt.expectedResult, tt.o.IsActive(), "amountTests[%v] failed", num)
+func TestDetail_IsActive(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range activityTests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.active, tc.order.IsActive(), "IsActive should return the expected value")
+		})
 	}
 
 	for _, s := range []Status{
 		New, Open, Pending, Active, PartiallyFilled, PendingCancel, AutoDeleverage, Hidden,
 	} {
-		assert.True(t, (&Detail{Amount: 1.0, Status: s}).IsActive(), s)
+		t.Run(s.String(), func(t *testing.T) {
+			t.Parallel()
+			assert.True(t, (&Detail{Amount: 1.0, Status: s}).IsActive(), "IsActive should be true for an open status")
+		})
 	}
 
 	for _, s := range []Status{
 		PartiallyCancelled, Filled, Cancelled, InsufficientBalance, MarketUnavailable, Rejected, Expired, AnyStatus, UnknownStatus, Closed,
 	} {
-		assert.False(t, (&Detail{Amount: 1.0, Status: s}).IsActive(), s)
+		t.Run(s.String(), func(t *testing.T) {
+			t.Parallel()
+			assert.False(t, (&Detail{Amount: 1.0, Status: s}).IsActive(), "IsActive should be false for any other status")
+		})
 	}
 }
 
@@ -1272,21 +1312,11 @@ func TestDetail_IsActive(t *testing.T) {
 func TestDetail_IsInactive(t *testing.T) {
 	t.Parallel()
 
-	for _, d := range []Detail{
-		{Amount: 1.0, Status: Closed, ClientID: "Closed Status"},
-		{Amount: 0.0, Status: Active, ClientID: "Amount = 0"},
-		{Amount: 1.0, ExecutedAmount: 1.0, Status: Active, ClientID: "Amount = ExecutedAmount"},
-		{Amount: 1.0, ExecutedAmount: 1.1, Status: Active, ClientID: "Amount < ExecutedAmount"},
-	} {
-		assert.True(t, d.IsInactive(), d.ClientID+" should be Inactive")
-	}
-
-	for _, d := range []Detail{
-		{Amount: 1.0, Status: Active, ClientID: "Amount > 0"},
-		{Amount: 1.0, ExecutedAmount: 0.9, Status: PartiallyFilled, ClientID: "Amount > ExecutedAmount"},
-		{Amount: 1.0, Status: UnknownStatus, ClientID: "Regression: UnknownStatus"},
-	} {
-		assert.False(t, d.IsInactive(), d.ClientID+" should not be Inactive")
+	for _, tc := range activityTests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.inactive, tc.order.IsInactive(), "IsInactive should return the expected value")
+		})
 	}
 }
 

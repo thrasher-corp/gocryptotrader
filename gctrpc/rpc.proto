@@ -199,6 +199,7 @@ message GetAccountBalancesRequest {
 message Account {
   string id = 1;
   repeated AccountCurrencyInfo currencies = 2;
+  string asset = 3;
 }
 
 message AccountCurrencyInfo {
@@ -334,6 +335,7 @@ message OrderDetails {
   repeated TradeHistory trades = 17;
   double contract_amount = 18;
   string fee_currency = 19;
+  double trigger_price = 23;
 }
 
 message TradeHistory {

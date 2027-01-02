@@ -505,7 +505,7 @@ func (m *WebsocketRoutineManager) printOrderSummary(o *order.Detail, isUpdate bo
 	}
 
 	log.Debugf(log.WebsocketMgr,
-		"%s %s %s %s %s %s %s OrderID:%s ClientOrderID:%s Price:%f Average Executed Price:%f Amount:%f Executed Amount:%f Remaining Amount:%f TimeInForce:%s ReduceOnly:%t",
+		"%s %s %s %s %s %s %s OrderID:%s ClientOrderID:%s Price:%.8f Trigger Price:%.8f Average Executed Price:%.8f Amount:%.8f Executed Amount:%.8f Remaining Amount:%.8f TimeInForce:%s ReduceOnly:%t",
 		orderNotif,
 		o.Exchange,
 		o.AssetType,
@@ -516,6 +516,7 @@ func (m *WebsocketRoutineManager) printOrderSummary(o *order.Detail, isUpdate bo
 		o.OrderID,
 		o.ClientOrderID,
 		o.Price,
+		o.TriggerPrice,
 		o.AverageExecutedPrice,
 		o.Amount,
 		o.ExecutedAmount,

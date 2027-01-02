@@ -49,6 +49,7 @@ func TestGetFilteredHeader(t *testing.T) {
 			kept    []string
 		}{
 			{name: "Binance", blanked: []string{"X-Mbx-Apikey"}},
+			{name: "Bitfinex", blanked: []string{"Bfx-Apikey", "Bfx-Signature"}, kept: []string{"Bfx-Nonce"}},
 			{name: "Bitstamp", blanked: []string{"X-Auth", "X-Auth-Signature"}, kept: []string{"X-Auth-Nonce", "X-Auth-Timestamp", "X-Auth-Version"}},
 			{name: "BTSE", blanked: []string{"Btse-Api", "Btse-Sign"}, kept: []string{"Btse-Nonce"}},
 			{name: "Bybit", blanked: []string{"X-Bapi-Api-Key", "X-Bapi-Sign"}, kept: []string{"X-Bapi-Timestamp", "X-Bapi-Sign-Type", "X-Bapi-Recv-Window"}},

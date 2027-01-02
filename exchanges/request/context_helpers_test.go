@@ -153,3 +153,15 @@ func TestWithRetryNotAllowed(t *testing.T) {
 	assert.False(t, hasRetryNotAllowed(t.Context()))
 	assert.False(t, hasRetryNotAllowed(WithDelayNotAllowed(WithVerbose(t.Context()))))
 }
+
+func TestWithConfidentialResponse(t *testing.T) {
+	t.Parallel()
+	marked := WithConfidentialResponse(t.Context())
+	assert.True(t, hasConfidentialResponse(marked), "a marked context should keep the response out of the logs")
+	assert.True(t, hasConfidentialResponse(WithVerbose(marked)), "a context derived from a marked one should stay marked")
+}
+
+func TestHasConfidentialResponse(t *testing.T) {
+	t.Parallel()
+	assert.False(t, hasConfidentialResponse(WithRetryNotAllowed(WithVerbose(t.Context()))), "other values should not mark a context")
+}

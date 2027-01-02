@@ -4477,6 +4477,9 @@
             "type": "object",
             "$ref": "#/definitions/gctrpcAccountCurrencyInfo"
           }
+        },
+        "asset": {
+          "type": "string"
         }
       }
     },
@@ -6520,6 +6523,10 @@
         },
         "feeCurrency": {
           "type": "string"
+        },
+        "triggerPrice": {
+          "type": "number",
+          "format": "double"
         }
       }
     },

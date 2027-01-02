@@ -173,6 +173,7 @@ func (f fExchange) GetFuturesPositionOrders(_ context.Context, req *futures.Posi
 				{
 					Exchange:        f.GetName(),
 					Price:           1337,
+					TriggerPrice:    1336,
 					Amount:          1337,
 					Fee:             0.25,
 					FeeAsset:        currency.USDT,
@@ -188,6 +189,7 @@ func (f fExchange) GetFuturesPositionOrders(_ context.Context, req *futures.Posi
 					LastUpdated:     tt,
 					Pair:            req.Pairs[i],
 				},
+				{OrderID: "1338", TriggerPrice: 1335},
 			},
 		}
 	}
@@ -2062,18 +2064,52 @@ func TestAccountBalanceResp(t *testing.T) {
 		})
 	}
 
-	t.Run("each account keeps its own balances", func(t *testing.T) {
-		t.Parallel()
-		resp := accountBalanceResp("Binance", accounts.SubAccounts{
-			{ID: "first", Balances: accounts.CurrencyBalances{currency.XRP: {Currency: currency.XRP, Total: 7, UpdatedAt: updatedAt}}},
-			{ID: "second", Balances: accounts.CurrencyBalances{currency.XRP: {Currency: currency.XRP, Total: 8, UpdatedAt: updatedAt}}},
+	type account struct {
+		id, asset string
+		totals    []float64
+	}
+	ripple := func(total float64) accounts.CurrencyBalances {
+		return accounts.CurrencyBalances{currency.XRP: {Currency: currency.XRP, Total: total, UpdatedAt: updatedAt}}
+	}
+	for _, tc := range []struct {
+		name  string
+		accts accounts.SubAccounts
+		exp   []account
+	}{
+		{
+			name:  "each account keeps its own balances",
+			accts: accounts.SubAccounts{{ID: "first", Balances: ripple(7)}, {ID: "second", Balances: ripple(8)}},
+			exp:   []account{{id: "first", totals: []float64{7}}, {id: "second", totals: []float64{8}}},
+		},
+		{
+			name: "each account keeps its own asset",
+			accts: accounts.SubAccounts{
+				{ID: "first", AssetType: asset.Spot, Balances: ripple(7)},
+				{ID: "second", AssetType: asset.Margin, Balances: ripple(8)},
+				{AssetType: asset.MarginFunding, Balances: ripple(9)},
+				{AssetType: asset.USDTMarginedFutures},
+			},
+			exp: []account{
+				{id: "first", asset: "spot", totals: []float64{7}},
+				{id: "second", asset: "margin", totals: []float64{8}},
+				{asset: "marginfunding", totals: []float64{9}},
+				{asset: "usdtmarginedfutures"},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var got []account
+			for _, a := range accountBalanceResp("Binance", tc.accts).Accounts {
+				acct := account{id: a.GetId(), asset: a.GetAsset()}
+				for _, c := range a.GetCurrencies() {
+					acct.totals = append(acct.totals, c.GetTotalValue())
+				}
+				got = append(got, acct)
+			}
+			assert.Equal(t, tc.exp, got, "each account should have the ID, asset and balances it holds, and no other's")
 		})
-		require.Len(t, resp.Accounts, 2, "response must hold both accounts")
-		for i, total := range []float64{7, 8} {
-			require.Lenf(t, resp.Accounts[i].Currencies, 1, "account %d must hold one currency", i)
-			assert.Equalf(t, total, resp.Accounts[i].Currencies[0].TotalValue, "account %d total should be its own", i)
-		}
-	})
+	}
 }
 
 func TestGetOrders(t *testing.T) {
@@ -2224,6 +2260,15 @@ func TestGetOrders(t *testing.T) {
 			assert.Equal(t, tc.wantCode, rpcStatusCode(err), "GetOrders should report a request problem only for its own checks")
 		})
 	}
+
+	t.Run("two stops' trigger prices", func(t *testing.T) {
+		t.Parallel()
+		s, exch := newUpstreamErrorServer(t, nil)
+		resp, err := s.GetOrders(t.Context(), &gctrpc.GetOrdersRequest{Exchange: exch.GetName(), AssetType: asset.Spot.String(), Pair: &gctrpc.CurrencyPair{Base: "BTC", Quote: "USD"}})
+		require.NoError(t, err, "GetOrders must not error")
+		require.Len(t, resp.Orders, 2, "GetOrders must return both open orders")
+		assert.Equal(t, []float64{90, 80}, []float64{resp.Orders[0].TriggerPrice, resp.Orders[1].TriggerPrice}, "GetOrders should return the price each stop triggers at")
+	})
 
 	t.Run("every request error from the exchange", func(t *testing.T) {
 		t.Parallel()
@@ -2405,6 +2450,14 @@ func TestGetOrder(t *testing.T) {
 		})
 		require.ErrorIs(t, err, errExpectedTestError, "GetOrder must return the exchange's error")
 		assert.ErrorContains(t, err, "order 1337", "GetOrder should name the order it could not retrieve")
+	})
+
+	t.Run("a stop's trigger price", func(t *testing.T) {
+		t.Parallel()
+		s, exch := newUpstreamErrorServer(t, nil)
+		resp, err := s.GetOrder(t.Context(), &gctrpc.GetOrderRequest{Exchange: exch.GetName(), OrderId: "1", Pair: &gctrpc.CurrencyPair{Base: "BTC", Quote: "USD"}, Asset: asset.Spot.String()})
+		require.NoError(t, err, "GetOrder must not error")
+		assert.Equal(t, 90.0, resp.TriggerPrice, "GetOrder should return the price a stop triggers at")
 	})
 
 	t.Run("every request error from the exchange", func(t *testing.T) {
@@ -2861,21 +2914,23 @@ func TestGetManagedOrders(t *testing.T) {
 
 	tradeTime := time.Unix(1_643_640_186, 123_456_789).UTC()
 	o := order.Detail{
-		Price:     100000,
-		Amount:    0.002,
-		Fee:       0.25,
-		FeeAsset:  currency.USDT,
-		Exchange:  "Binance",
-		Type:      order.Limit,
-		Side:      order.Sell,
-		Status:    order.New,
-		AssetType: asset.Spot,
-		Pair:      currency.NewBTCUSDT(),
-		Trades:    []order.TradeHistory{{Timestamp: tradeTime}},
+		Price:        100000,
+		TriggerPrice: 99000,
+		Amount:       0.002,
+		Fee:          0.25,
+		FeeAsset:     currency.USDT,
+		Exchange:     "Binance",
+		Type:         order.Limit,
+		Side:         order.Sell,
+		Status:       order.New,
+		AssetType:    asset.Spot,
+		Pair:         currency.NewBTCUSDT(),
+		Trades:       []order.TradeHistory{{Timestamp: tradeTime}},
 	}
-	err = om.Add(&o)
-	if err != nil {
-		t.Errorf("Error: %v", err)
+	second := o
+	second.OrderID, second.TriggerPrice = "2", 98000
+	for _, d := range []*order.Detail{&o, &second} {
+		require.NoError(t, om.Add(d), "Add must not error")
 	}
 
 	oo, err := s.GetManagedOrders(t.Context(), &gctrpc.GetOrdersRequest{
@@ -2885,7 +2940,7 @@ func TestGetManagedOrders(t *testing.T) {
 	})
 	require.NoError(t, err, "GetManagedOrders must not error")
 	require.NotNil(t, oo, "GetManagedOrders must return a response")
-	require.Len(t, oo.GetOrders(), 1, "GetManagedOrders must return the stored order")
+	require.Len(t, oo.GetOrders(), 2, "GetManagedOrders must return both stored orders")
 	require.Len(t, oo.GetOrders()[0].GetTrades(), 1, "GetManagedOrders must return the stored trade")
 	creationTime := oo.GetOrders()[0].GetTrades()[0].GetCreationTime()
 	require.NotNil(t, creationTime, "GetManagedOrders must return the trade timestamp")
@@ -2893,6 +2948,18 @@ func TestGetManagedOrders(t *testing.T) {
 	got := oo.GetOrders()[0]
 	assert.InDelta(t, 0.25, got.GetFee(), 1e-9, "the managed order should carry its fee")
 	assert.Equal(t, "USDT", got.GetFeeCurrency(), "the managed order should carry its fee currency from the stored order")
+	assert.Equal(t, []float64{99000, 98000}, []float64{got.GetTriggerPrice(), oo.GetOrders()[1].GetTriggerPrice()}, "each managed order should carry its own trigger price")
+
+	// Serial, as it adds a third order to those stored above
+	t.Run("an order without a trigger price", func(t *testing.T) {
+		untriggered := o
+		untriggered.OrderID, untriggered.TriggerPrice = "3", 0
+		require.NoError(t, om.Add(&untriggered), "Add must not error")
+		oo, err := s.GetManagedOrders(t.Context(), &gctrpc.GetOrdersRequest{Exchange: exchName, AssetType: "spot", Pair: p})
+		require.NoError(t, err, "GetManagedOrders must not error")
+		require.Len(t, oo.GetOrders(), 3, "GetManagedOrders must return every stored order")
+		assert.Equal(t, []float64{99000, 98000, 0}, []float64{oo.GetOrders()[0].GetTriggerPrice(), oo.GetOrders()[1].GetTriggerPrice(), oo.GetOrders()[2].GetTriggerPrice()}, "an order without a trigger price should not be given its price, or another's trigger")
+	})
 }
 
 func TestTickerResponse(t *testing.T) {
@@ -3385,8 +3452,10 @@ func TestGetFuturesPositionsOrders(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.NotEmpty(t, resp.GetPositions(), "positions must be returned")
-	require.NotEmpty(t, resp.GetPositions()[0].GetOrders(), "position orders must be returned")
-	assert.Equal(t, "USDT", resp.GetPositions()[0].GetOrders()[0].GetFeeCurrency(), "the position order should carry its fee currency")
+	orders := resp.GetPositions()[0].GetOrders()
+	require.Len(t, orders, 2, "both position orders must be returned")
+	assert.Equal(t, "USDT", orders[0].GetFeeCurrency(), "the position order should carry its fee currency")
+	assert.Equal(t, []float64{1336, 1335}, []float64{orders[0].GetTriggerPrice(), orders[1].GetTriggerPrice()}, "each position order should carry its own trigger price")
 
 	_, err = s.GetFuturesPositionsOrders(t.Context(), &gctrpc.GetFuturesPositionsOrdersRequest{
 		Exchange: fakeExchangeName,
@@ -3398,6 +3467,17 @@ func TestGetFuturesPositionsOrders(t *testing.T) {
 		},
 	})
 	assert.ErrorIs(t, err, futures.ErrNotFuturesAsset)
+
+	t.Run("an order without a trigger price", func(t *testing.T) {
+		t.Parallel()
+		s, exch := newUpstreamErrorServer(t, nil)
+		resp, err := s.GetFuturesPositionsOrders(t.Context(), &gctrpc.GetFuturesPositionsOrdersRequest{Exchange: exch.GetName(), Asset: asset.Futures.String(), Pair: &gctrpc.CurrencyPair{Base: "BTC", Quote: "USD"}})
+		require.NoError(t, err, "GetFuturesPositionsOrders must not error")
+		require.Len(t, resp.GetPositions(), 1, "GetFuturesPositionsOrders must return the pair's position")
+		require.Len(t, resp.GetPositions()[0].GetOrders(), 1, "GetFuturesPositionsOrders must return the position's order")
+		got := resp.GetPositions()[0].GetOrders()[0]
+		assert.Equal(t, []float64{1, 0}, []float64{got.GetPrice(), got.GetTriggerPrice()}, "a position order without a trigger price should not be given its price as one")
+	})
 
 	t.Run("sync without an order manager", func(t *testing.T) {
 		t.Parallel()
@@ -5675,11 +5755,13 @@ func TestGetCurrencyTradeURL(t *testing.T) {
 type batchCancelRPCFake struct {
 	fExchange
 	cancelsReceived []order.Cancel
+	calls           int
 	resp            *order.CancelBatchResponse
 	err             error
 }
 
 func (f *batchCancelRPCFake) CancelBatchOrders(_ context.Context, o []order.Cancel) (*order.CancelBatchResponse, error) {
+	f.calls++
 	f.cancelsReceived = append(f.cancelsReceived, o...)
 	return f.resp, f.err
 }
@@ -5741,6 +5823,98 @@ func TestCancelBatchOrders(t *testing.T) {
 		assert.Equal(t, order.Cancelled.String(), status["1"])
 		assert.Equal(t, "failed to cancel", status["2"])
 		assert.Equal(t, order.UnknownStatus.String(), status["3"], "an omitted status is reported as unknown")
+	})
+
+	type batchCancelCase struct {
+		name     string
+		ordersID string
+		modify   func(*gctrpc.CancelBatchOrdersRequest)
+		resp     *order.CancelBatchResponse
+		err      error
+		refusal  error
+		exp      map[string]string
+	}
+	// Built afresh for each parallel run below, so no two runs share a response
+	newCases := func() []batchCancelCase {
+		return []batchCancelCase{
+			{
+				name: "pending, refused and omitted orders", ordersID: "1,2,3",
+				resp: &order.CancelBatchResponse{Status: map[string]string{"1": order.PendingCancel.String(), "2": "refused"}},
+				exp:  map[string]string{"1": order.PendingCancel.String(), "2": "refused", "3": order.UnknownStatus.String()},
+			},
+			{name: "no response", ordersID: "none,2", exp: map[string]string{"none": order.Cancelled.String(), "2": order.Cancelled.String()}},
+			{name: "an exchange error", ordersID: "fail", err: errExpectedTestError},
+			{name: "an unknown asset", ordersID: "1", modify: func(r *gctrpc.CancelBatchOrdersRequest) { r.AssetType = "novel" }, refusal: asset.ErrNotSupported},
+			{name: "an unknown exchange", ordersID: "1", modify: func(r *gctrpc.CancelBatchOrdersRequest) { r.Exchange = "novel" }, refusal: ErrExchangeNotFound},
+			{name: "a pair the exchange does not list", ordersID: "1", modify: func(r *gctrpc.CancelBatchOrdersRequest) { r.Pair.Base = "ETH" }, refusal: errCurrencyPairInvalid},
+			{name: "an unknown side", ordersID: "1", modify: func(r *gctrpc.CancelBatchOrdersRequest) { r.Side = "novel" }, refusal: order.ErrSideIsInvalid},
+		}
+	}
+	check := func(ctx context.Context, t *testing.T, server *RPCServer, fake *batchCancelRPCFake, tc batchCancelCase) {
+		t.Helper()
+		r := &gctrpc.CancelBatchOrdersRequest{Exchange: fakeExchangeName, OrdersId: tc.ordersID, AssetType: "spot", Side: "BUY", Pair: &gctrpc.CurrencyPair{Base: "BTC", Quote: "USDT"}}
+		if tc.modify != nil {
+			tc.modify(r)
+		}
+		fake.resp, fake.err, fake.cancelsReceived, fake.calls = tc.resp, tc.err, nil, 0
+		res, err := server.CancelBatchOrders(ctx, r)
+		if tc.refusal != nil {
+			assert.ErrorIsf(t, err, tc.refusal, "CancelBatchOrders should refuse %s", tc.name)
+			assert.Emptyf(t, fake.cancelsReceived, "CancelBatchOrders should send nothing for %s", tc.name)
+			assert.Zerof(t, fake.calls, "CancelBatchOrders should not call the exchange for %s", tc.name)
+			return
+		}
+		var sent []order.Cancel
+		for id := range strings.SplitSeq(tc.ordersID, ",") {
+			sent = append(sent, order.Cancel{OrderID: id, Side: order.Buy, Pair: currency.NewBTCUSDT(), AssetType: asset.Spot})
+		}
+		assert.Equal(t, sent, fake.cancelsReceived, "CancelBatchOrders should send the exchange each order once, in the order given")
+		assert.Equal(t, 1, fake.calls, "CancelBatchOrders should send the exchange every order in one request")
+		if tc.err != nil {
+			assert.ErrorIs(t, err, tc.err, "CancelBatchOrders should return the exchange's error")
+			return
+		}
+		require.NoError(t, err, "CancelBatchOrders must not error")
+		require.Len(t, res.Orders, 1, "CancelBatchOrders must report the exchange's orders")
+		assert.Equal(t, tc.exp, res.Orders[0].OrderStatus, "CancelBatchOrders should report each order as the exchange did, unknown for one it left out, and cancelled when it returned no response")
+	}
+
+	// Every case also goes to one server in turn, as the test these cases come from sent them, with the two responses
+	// in table order on one server and reversed on another, as that test's map ran them in no fixed order. Serial, so
+	// it runs before the parallel cases and no other request falls between two of a server's
+	t.Run("on one server in turn", func(t *testing.T) {
+		for _, run := range []struct {
+			name  string
+			order []int
+		}{
+			{name: "responses in table order", order: []int{0, 1, 2, 3, 4, 5, 6}},
+			{name: "responses reversed", order: []int{1, 0, 2, 3, 4, 5, 6}},
+		} {
+			t.Run(run.name, func(t *testing.T) {
+				ctx := t.Context()
+				cases := newCases()
+				fake := &batchCancelRPCFake{}
+				server := setupBatchCancelServer(t, fake)
+				for _, i := range run.order {
+					t.Run(cases[i].name, func(t *testing.T) {
+						check(ctx, t, server, fake, cases[i])
+					})
+				}
+			})
+		}
+	})
+
+	t.Run("reports the exchange's response and refuses an invalid request", func(t *testing.T) {
+		t.Parallel()
+
+		for _, tc := range newCases() {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+
+				fake := &batchCancelRPCFake{}
+				check(t.Context(), t, setupBatchCancelServer(t, fake), fake, tc)
+			})
+		}
 	})
 
 	t.Run("defaults when wrapper reports no status", func(t *testing.T) {
@@ -6474,17 +6648,24 @@ func TestBuildFuturePosition(t *testing.T) {
 		assert.Equal(t, 2.0, response.GetOrders()[0].GetAmount(), "order amount should retain its quantity")
 		assert.Equal(t, 52.0, response.GetOrders()[0].GetCost(), "order cost should retain its separate value")
 	})
+	t.Run("an order without a trigger price", func(t *testing.T) {
+		t.Parallel()
+		response := new(RPCServer).buildFuturePosition(&futures.Position{Orders: []order.Detail{{Price: 70}}}, false, false, true, false)
+		require.Len(t, response.GetOrders(), 1, "position must include its order")
+		assert.Equal(t, []float64{70, 0}, []float64{response.GetOrders()[0].GetPrice(), response.GetOrders()[0].GetTriggerPrice()}, "an order without a trigger price should not be given its price as one")
+	})
 
 	position := &futures.Position{
 		Exchange: testExchange,
 		Asset:    asset.Futures,
 		Pair:     currency.NewBTCUSD(),
-		Orders:   []order.Detail{{OrderID: "1", Pair: currency.NewBTCUSD(), Amount: 2, Cost: 200, Price: 100}},
+		Orders:   []order.Detail{{OrderID: "1", Pair: currency.NewBTCUSD(), Amount: 2, Cost: 200, Price: 100, TriggerPrice: 90}, {OrderID: "2", TriggerPrice: 80}},
 	}
 	resp := (&RPCServer{}).buildFuturePosition(position, false, false, true, false)
-	require.Len(t, resp.Orders, 1, "buildFuturePosition must include the order")
+	require.Len(t, resp.Orders, 2, "buildFuturePosition must include both orders")
 	assert.Equal(t, 2.0, resp.Orders[0].Amount, "order amount should come from the order's amount")
 	assert.Equal(t, 200.0, resp.Orders[0].Cost, "order cost should come from the order's cost")
+	assert.Equal(t, []float64{90, 80}, []float64{resp.Orders[0].TriggerPrice, resp.Orders[1].TriggerPrice}, "each order's trigger price should come from its own trigger price")
 }
 
 func TestGetExchangePairs(t *testing.T) {
@@ -7240,9 +7421,9 @@ func TestUpstreamErrorUnwrap(t *testing.T) {
 }
 
 // upstreamErrorExchange answers order lookups, open order requests, balance updates and position order requests with the
-// error given, as an exchange does when it cannot parse the venue's reply. Without one, it reports a position order of
-// the side given for each pair requested, and answers the ticker lookup that tracking the position leads to with
-// tickerErr
+// error given, as an exchange does when it cannot parse the venue's reply. Without one, it reports the stop order looked
+// up, two open stop orders and a position order of the side given for each pair requested, and answers the ticker lookup
+// that tracking the position leads to with tickerErr
 type upstreamErrorExchange struct {
 	exchange.IBotExchange
 	err           error
@@ -7251,12 +7432,21 @@ type upstreamErrorExchange struct {
 	tickerLookups int
 }
 
-func (e *upstreamErrorExchange) GetOrderInfo(context.Context, string, currency.Pair, asset.Item) (*order.Detail, error) {
-	return nil, e.err
+func (e *upstreamErrorExchange) GetOrderInfo(_ context.Context, orderID string, p currency.Pair, a asset.Item) (*order.Detail, error) {
+	if e.err != nil {
+		return nil, e.err
+	}
+	return &order.Detail{Exchange: e.GetName(), OrderID: orderID, Pair: p, AssetType: a, Type: order.Stop, Side: order.Sell, Status: order.Active, Amount: 1, RemainingAmount: 1, TriggerPrice: 90}, nil
 }
 
-func (e *upstreamErrorExchange) GetActiveOrders(context.Context, *order.MultiOrderRequest) (order.FilteredOrders, error) {
-	return nil, e.err
+func (e *upstreamErrorExchange) GetActiveOrders(ctx context.Context, req *order.MultiOrderRequest) (order.FilteredOrders, error) {
+	stop, err := e.GetOrderInfo(ctx, "1", currency.NewBTCUSD(), req.AssetType)
+	if err != nil {
+		return nil, err
+	}
+	second := *stop
+	second.OrderID, second.TriggerPrice = "2", 80
+	return order.FilteredOrders{*stop, second}, nil
 }
 
 func (e *upstreamErrorExchange) UpdateAccountBalances(context.Context, asset.Item) (accounts.SubAccounts, error) {

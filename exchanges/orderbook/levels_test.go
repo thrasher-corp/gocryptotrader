@@ -296,6 +296,81 @@ func TestUpdateInsertByPrice(t *testing.T) {
 		}
 	})
 
+	checkSides := func(t *testing.T, updates, asks, bids, expAsks, expBids Levels) {
+		t.Helper()
+		a, b := askLevels{}, bidLevels{}
+		a.load(asks)
+		b.load(bids)
+		a.updateInsertByPrice(updates, 0)
+		b.updateInsertByPrice(updates, 0)
+		assert.Equal(t, expAsks, a.Levels, "updateInsertByPrice should tell the asks at a price apart by the periods the updates give")
+		assert.Equal(t, expBids, b.Levels, "updateInsertByPrice should tell the bids at a price apart by the periods the updates give")
+	}
+
+	t.Run("levels sharing a price", func(t *testing.T) {
+		t.Parallel()
+		// More periods than searchPrice checks in turn, and out of order, as a new one follows the others at its price
+		periods := []int64{2, 3, 4, 5, 6, 30, 8, 9, 10, 120, 7}
+		asks, bids := make(Levels, 0, 20*len(periods)), make(Levels, 0, 20*len(periods))
+		for i := range 20 {
+			for _, period := range periods {
+				asks = append(asks, Level{Price: float64(i + 1), Period: period, Amount: 1})
+				bids = append(bids, Level{Price: float64(20 - i), Period: period, Amount: 1})
+			}
+		}
+		for i := range 20 {
+			t.Run(strconv.Itoa(i+1), func(t *testing.T) {
+				t.Parallel()
+				price := float64(i + 1)
+				updates := Levels{
+					{Price: price, Period: 120, Amount: 0}, // deletes a level between others at the price
+					{Price: price, Period: 2, Amount: 4},   // amends the first level at the price
+					{Price: price, Period: 7, Amount: 5},   // amends the last level at the price
+					{Price: price, Period: 14, Amount: 6},  // inserts a period after the others at the price
+					{Price: price, Period: 60, Amount: 0},  // deletes nothing, as the price does not hold the period
+				}
+				updated := func(book Levels) Levels {
+					first := slices.IndexFunc(book, func(l Level) bool { return l.Price == price })
+					return slices.Concat(book[:first], updates[1:2], book[first+1:first+9], updates[2:4], book[first+len(periods):])
+				}
+				checkSides(t, updates, asks, bids, updated(asks), updated(bids))
+			})
+		}
+	})
+
+	for _, tc := range []struct {
+		name                 string
+		updates, levels, exp Levels
+	}{
+		{
+			name:    "an update that gives its period",
+			updates: Levels{{Price: 1, Period: 2, Amount: 3}},
+			levels:  Levels{{Price: 1, Period: 30, Amount: 1}, {Price: 1, Period: 2, Amount: 1}},
+			exp:     Levels{{Price: 1, Period: 30, Amount: 1}, {Price: 1, Period: 2, Amount: 3}},
+		},
+		{
+			name:    "an update that gives no period",
+			updates: Levels{{Price: 1, Amount: 3}}, // amends the first level at the price, whatever its period
+			levels:  Levels{{Price: 1, Period: 30, Amount: 1}, {Price: 1, Period: 2, Amount: 1}},
+			exp:     Levels{{Price: 1, Period: 30, Amount: 3}, {Price: 1, Period: 2, Amount: 1}},
+		},
+		{
+			name: "updates that give no period before one that does",
+			updates: Levels{
+				{Price: 1, Amount: 0},            // deletes the first level at the price, whatever its period
+				{Price: 1, Amount: 3},            // amends the first level left at the price
+				{Price: 1, Period: 7, Amount: 4}, // gives its period, so it passes over the levels before
+			},
+			levels: Levels{{Price: 1, Period: 30, Amount: 1}, {Price: 1, Period: 2, Amount: 1}, {Price: 1, Amount: 1}, {Price: 1, Period: 7, Amount: 1}},
+			exp:    Levels{{Price: 1, Period: 2, Amount: 3}, {Price: 1, Amount: 1}, {Price: 1, Period: 7, Amount: 4}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			checkSides(t, tc.updates, tc.levels, tc.levels, tc.exp, tc.exp)
+		})
+	}
+
 	t.Run("order count", func(t *testing.T) {
 		t.Parallel()
 		for _, tc := range []struct {

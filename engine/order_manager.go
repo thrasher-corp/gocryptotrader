@@ -426,21 +426,26 @@ func (m *OrderManager) Modify(ctx context.Context, mod *order.Modify) (*order.Mo
 	mod.Pair = det.Pair
 	mod.Side = det.Side
 	mod.TimeInForce = det.TimeInForce
+	if det.AssetType != asset.Empty {
+		mod.AssetType = det.AssetType
+	}
+
+	exch, err := m.orderStore.exchangeManager.GetExchangeByName(mod.Exchange)
+	if err != nil {
+		return nil, err
+	}
 
 	// Following is just a precaution to not modify orders by mistake if exchange
 	// implementations do not check fields of the Modify struct for zero values.
-	if mod.Amount == 0 {
+	// An amount left out stays out for an exchange that needs none, as the one
+	// held can be from before the order's last fills.
+	if mod.Amount == 0 && !exch.GetSupportedFeatures().ModifyOrderAmountOptional {
 		mod.Amount = det.Amount
 	}
 	if mod.Price == 0 {
 		mod.Price = det.Price
 	}
 
-	// Get exchange instance and submit order modification request.
-	exch, err := m.orderStore.exchangeManager.GetExchangeByName(mod.Exchange)
-	if err != nil {
-		return nil, err
-	}
 	res, err := exch.ModifyOrder(ctx, mod)
 	if err != nil {
 		message := fmt.Sprintf(
@@ -628,12 +633,13 @@ func (m *OrderManager) processSubmittedOrder(newOrderResp *order.SubmitResponse)
 		log.Errorf(log.OrderMgr, "Unable to add %v order %v to orderStore: %s", detail.Exchange, detail.OrderID, err)
 	}
 
-	msg := fmt.Sprintf("Exchange %s submitted order ID=%v [Ours: %v] pair=%v price=%v amount=%v quoteAmount=%v side=%v type=%v for time %v.",
+	msg := fmt.Sprintf("Exchange %s submitted order ID=%v [Ours: %v] pair=%v price=%v triggerPrice=%v amount=%v quoteAmount=%v side=%v type=%v for time %v.",
 		detail.Exchange,
 		detail.OrderID,
 		detail.InternalOrderID.String(),
 		detail.Pair,
 		detail.Price,
+		detail.TriggerPrice,
 		detail.Amount,
 		detail.QuoteAmount,
 		detail.Side,
@@ -933,8 +939,8 @@ func (m *OrderManager) UpsertOrder(od *order.Detail) (resp *OrderUpsertResponse,
 	upsertResponse, err := m.orderStore.upsert(od)
 	if err != nil {
 		msg = fmt.Sprintf(
-			"Exchange %s unable to upsert order ID=%v internal ID=%v pair=%v price=%.8f amount=%.8f side=%v type=%v status=%v: %s",
-			od.Exchange, od.OrderID, od.InternalOrderID, od.Pair, od.Price, od.Amount, od.Side, od.Type, od.Status, err)
+			"Exchange %s unable to upsert order ID=%v internal ID=%v pair=%v price=%.8f triggerPrice=%.8f amount=%.8f side=%v type=%v status=%v: %s",
+			od.Exchange, od.OrderID, od.InternalOrderID, od.Pair, od.Price, od.TriggerPrice, od.Amount, od.Side, od.Type, od.Status, err)
 		return nil, err
 	}
 
@@ -942,9 +948,9 @@ func (m *OrderManager) UpsertOrder(od *order.Detail) (resp *OrderUpsertResponse,
 	if upsertResponse.IsNewOrder {
 		status = "added"
 	}
-	msg = fmt.Sprintf("Exchange %s %s order ID=%v internal ID=%v pair=%v price=%.8f amount=%.8f side=%v type=%v status=%v.",
+	msg = fmt.Sprintf("Exchange %s %s order ID=%v internal ID=%v pair=%v price=%.8f triggerPrice=%.8f amount=%.8f side=%v type=%v status=%v.",
 		upsertResponse.OrderDetails.Exchange, status, upsertResponse.OrderDetails.OrderID, upsertResponse.OrderDetails.InternalOrderID,
-		upsertResponse.OrderDetails.Pair, upsertResponse.OrderDetails.Price, upsertResponse.OrderDetails.Amount,
+		upsertResponse.OrderDetails.Pair, upsertResponse.OrderDetails.Price, upsertResponse.OrderDetails.TriggerPrice, upsertResponse.OrderDetails.Amount,
 		upsertResponse.OrderDetails.Side, upsertResponse.OrderDetails.Type, upsertResponse.OrderDetails.Status)
 	if upsertResponse.IsNewOrder {
 		log.Infoln(log.OrderMgr, msg)
