@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math"
 	"math/big"
+	"math/rand/v2"
 	"strconv"
 	"strings"
 	"testing"
@@ -1240,6 +1241,9 @@ func TestIntegerDigitCount(t *testing.T) {
 		{name: "integer and fraction", value: "5432.987", expected: 4},
 		{name: "negative integer", value: "-5432", expected: 4},
 		{name: "beyond parser cap", value: "1" + strings.Repeat("0", maxStringDigits), expected: maxStringDigits + 1},
+		{name: "u64 boundary", value: "18446744073709551615", expected: 20},
+		{name: "u64 plus one", value: "18446744073709551616", expected: 20},
+		{name: "max u128", value: "340282366920938463463374607431768211455", expected: 39},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1247,5 +1251,257 @@ func TestIntegerDigitCount(t *testing.T) {
 			require.NoError(t, err, "parseUdecimal must parse the value")
 			assert.Equal(t, tc.expected, integerDigitCount(value), "integerDigitCount should count the integer digits")
 		})
+	}
+}
+
+func TestDecimalFloat64ExactParity(t *testing.T) {
+	t.Parallel()
+	values := []string{
+		"0",
+		"-0",
+		"1",
+		"-1",
+		"0.5",
+		"-0.5",
+		"0.25",
+		"0.75",
+		"0.125",
+		"1.5",
+		"2.5",
+		"12.5",
+		"0.1",
+		"-0.1",
+		"0.3",
+		"12345.6789012345",
+		"9007199254740991",
+		"9007199254740992",
+		"9007199254740993",
+		"9007199254740994",
+		"18446744073709551615",
+		"18446744073709551616",
+		"36893488147419103232",
+		"1267650600228229401496703205376",
+		"340282366920938463463374607431768211455",
+		"0.0000000000000000001",
+		"0.000000000000000001",
+		"0.000003814697265625",
+		"0.0000019073486328125",
+		"99999999999999999999.9999999999999999999",
+		"1" + strings.Repeat("0", 100),
+		"5" + strings.Repeat("0", 307),
+		"1" + strings.Repeat("0", 309),
+		"-" + "1" + strings.Repeat("0", 309),
+		"179769313486231570814527423731704356798070567525844996598917476803157260780028538760589558632766878171540458953514382464234321326889464182768467546703537516986049910576551282076245490090389328944075868508455133942304583236903222948165808559332123348274797826204144723168738177180919299881250404026184124858368",
+	}
+	// Add exact powers of two representable within udecimal's 19 fractional digits
+	// and across the full positive float64 exponent range (including Inf overflow).
+	for exp := -maxPrecision; exp <= 1050; exp++ {
+		if exp < 0 {
+			v := new(big.Rat).SetFrac(big.NewInt(1), new(big.Int).Lsh(big.NewInt(1), uint(-exp)))
+			s := strings.TrimRight(strings.TrimRight(v.FloatString(maxPrecision), "0"), ".")
+			values = append(values, s)
+		} else {
+			v := new(big.Int).Lsh(big.NewInt(1), uint(exp))
+			values = append(values, v.String())
+		}
+	}
+
+	for _, s := range values {
+		d := MustFromString(s)
+		gotF, gotExact := d.Float64()
+		rat, ok := new(big.Rat).SetString(d.String())
+		require.Truef(t, ok, "big.Rat must parse %s", d.String())
+		wantF, wantExact := rat.Float64()
+		assert.Equalf(t, math.Float64bits(wantF), math.Float64bits(gotF), "Float64 bits should match for %s", s)
+		assert.Equalf(t, wantExact, gotExact, "Float64 exactness should match for %s", s)
+		assert.Equalf(t, math.Float64bits(wantF), math.Float64bits(d.InexactFloat64()), "InexactFloat64 bits should match for %s", s)
+	}
+
+	// Deterministic pseudo-random u128 values across all precisions 0..19.
+	rng := rand.New(rand.NewPCG(1, 2)) //nolint:gosec // Deterministic seed for reproducible parity tests.
+	for range 2000 {
+		hi := rng.Uint64()
+		lo := rng.Uint64()
+		// Bias half the cases toward hi == 0 and lo <= 2^53 to exercise the fast path heavily.
+		if rng.IntN(2) == 0 {
+			hi = 0
+			lo >>= 12
+		}
+		neg := rng.IntN(2) == 1
+		prec := uint8(rng.IntN(maxPrecision + 1)) //nolint:gosec // Bounded by maxPrecision + 1 (20).
+		u, err := udecimal.NewFromHiLo(neg, hi, lo, prec)
+		require.NoError(t, err, "NewFromHiLo must succeed")
+		d := Decimal{value: u}
+		gotF, gotExact := d.Float64()
+		rat, ok := new(big.Rat).SetString(d.String())
+		require.Truef(t, ok, "big.Rat must parse %s", d.String())
+		wantF, wantExact := rat.Float64()
+		assert.Equalf(t, math.Float64bits(wantF), math.Float64bits(gotF), "Float64 bits should match for random %s", d.String())
+		assert.Equalf(t, wantExact, gotExact, "Float64 exactness should match for random %s", d.String())
+	}
+}
+
+func TestDecimalMustFromFloatAndParseParity(t *testing.T) {
+	t.Parallel()
+	floats := []float64{
+		0,
+		math.Copysign(0, -1),
+		1,
+		-1,
+		2,
+		100,
+		0.5,
+		-0.5,
+		0.25,
+		0.125,
+		12.5,
+		100.25,
+		0.1,
+		0.3,
+		1e15,
+		1e16,
+		float64(1 << 52),
+		float64((1 << 52) + 1),
+		float64((1 << 53) - 1),
+		float64(1 << 53),
+		float64(1 << 62),
+		1e20,
+		1e-18,
+		1e-19,
+		1e-20,
+		1.23456789e-15,
+		1.2345678901234567e-18,
+		math.SmallestNonzeroFloat64,
+		math.MaxFloat64,
+		-math.MaxFloat64,
+		math.Ldexp(1, -20),
+		math.Ldexp(3, -10),
+	}
+	for _, f := range floats {
+		got, err := newUdecimalFromFloat(f, 64)
+		require.NoErrorf(t, err, "newUdecimalFromFloat must accept %v", f)
+		want, err := newUdecimalFromFloatSlow(strconv.FormatFloat(f, 'g', -1, 64))
+		require.NoErrorf(t, err, "slow float path must accept %v", f)
+		assert.Equalf(t, want.String(), got.String(), "newUdecimalFromFloat string should match for %v", f)
+		assert.Truef(t, got.Equal(want), "newUdecimalFromFloat value should match for %v", f)
+		// Truncated sub-precision floats must also match exact stored precision.
+		if _, _, _, prec, ok := got.ToHiLo(); ok && prec == maxPrecision {
+			gotBin, err := got.MarshalBinary()
+			require.NoError(t, err, "MarshalBinary must succeed for got")
+			wantBin, err := want.MarshalBinary()
+			require.NoError(t, err, "MarshalBinary must succeed for want")
+			assert.Equalf(t, wantBin, gotBin, "newUdecimalFromFloat truncated binary should match for %v", f)
+		}
+	}
+
+	rng := rand.New(rand.NewPCG(3, 4)) //nolint:gosec // Deterministic seed for reproducible parity tests.
+	for range 2000 {
+		bits := rng.Uint64()
+		f := math.Float64frombits(bits)
+		if math.IsNaN(f) || math.IsInf(f, 0) {
+			continue
+		}
+		got, err := newUdecimalFromFloat(f, 64)
+		require.NoErrorf(t, err, "newUdecimalFromFloat must accept random float %v", f)
+		want, err := newUdecimalFromFloatSlow(strconv.FormatFloat(f, 'g', -1, 64))
+		require.NoErrorf(t, err, "slow float path must accept random float %v", f)
+		assert.Equalf(t, want.String(), got.String(), "newUdecimalFromFloat string should match for random %v", f)
+		assert.Truef(t, got.Equal(want), "newUdecimalFromFloat value should match for random %v", f)
+	}
+}
+
+func TestDecimalIntPartAndStringFixedParity(t *testing.T) {
+	t.Parallel()
+	for _, s := range []string{
+		"0",
+		"12.9",
+		"-12.9",
+		"9223372036854775807.99",
+		"-9223372036854775808.99",
+		"18446744073709551615.5",
+		"-18446744073709551615.5",
+		"340282366920938463463374607431768211455.123",
+		"-340282366920938463463374607431768211455.123",
+		"1" + strings.Repeat("0", 40) + ".99",
+		"-" + "1" + strings.Repeat("0", 40) + ".99",
+	} {
+		d := MustFromString(s)
+		text := strings.TrimPrefix(d.String(), "-")
+		if dot := strings.IndexByte(text, '.'); dot >= 0 {
+			text = text[:dot]
+		}
+		bi, ok := new(big.Int).SetString(text, 10)
+		require.Truef(t, ok, "big.Int must parse %s", text)
+		if d.IsNegative() {
+			bi.Neg(bi)
+		}
+		assert.Equalf(t, bi.Int64(), d.IntPart(), "IntPart should match for %s", s)
+	}
+
+	// StringFixed across zero, integer, trailing zero, negative places, and large places > 64.
+	for _, tc := range []struct {
+		input  string
+		places int32
+		want   string
+	}{
+		{input: "0", places: 0, want: "0"},
+		{input: "0", places: 4, want: "0.0000"},
+		{input: "0", places: 80, want: "0." + strings.Repeat("0", 80)},
+		{input: "1.25", places: 1, want: "1.3"},
+		{input: "1.25", places: 5, want: "1.25000"},
+		{input: "1.25", places: 80, want: "1.25" + strings.Repeat("0", 78)},
+		{input: "100", places: 4, want: "100.0000"},
+		{input: "100", places: 80, want: "100." + strings.Repeat("0", 80)},
+		{input: "-0.001", places: 2, want: "0.00"},
+		{input: "15", places: -1, want: "20"},
+	} {
+		assert.Equalf(t, tc.want, MustFromString(tc.input).StringFixed(tc.places), "StringFixed(%d) should match for %s", tc.places, tc.input)
+	}
+
+	for k := range pow10U64 {
+		p := pow10U64[k]
+		assert.Equalf(t, int64(k+1), decimalDigitCountU64(p), "decimalDigitCountU64 should match for 10^%d", k)
+		if p > 1 {
+			assert.Equalf(t, int64(k), decimalDigitCountU64(p-1), "decimalDigitCountU64 should match for 10^%d-1", k)
+		}
+		if p <= math.MaxUint64/10 {
+			assert.Equalf(t, int64(k+1), decimalDigitCountU64(p*10-1), "decimalDigitCountU64 should match for 10^%d-1", k+1)
+		}
+	}
+	for b := range uint(64) {
+		assert.Equalf(t, decimalDigitCountU128(u128Pair{lo: uint64(1) << b}), decimalDigitCountU64(uint64(1)<<b), "decimalDigitCountU64 should match for 2^%d", b)
+	}
+	assert.Equal(t, int64(20), decimalDigitCountU64(math.MaxUint64), "decimalDigitCountU64 should return 20 for MaxUint64")
+
+	// Pow(3) precision parity when 2*prec > 19 (falls back to exact PowInt32).
+	v := MustFromString("100.0000000000000009")
+	wantPow, err := v.value.PowToIntPart(NewFromInt(3).value)
+	require.NoError(t, err, "PowToIntPart must succeed")
+	assert.Equal(t, wantPow, v.Pow(NewFromInt(3)).value,
+		"Pow(3) should preserve 19-place truncation parity when 2*prec > 19")
+
+	// Float64 exactness for u128 values with hi != 0 and 0 < k < 64 (e.g. 2 / 1 = 20e18 * 1e-19).
+	for _, d := range []Decimal{
+		NewFromInt(2).Div(NewFromInt(1)),
+		NewFromInt(4).Div(NewFromInt(2)),
+		MustFromString("4.1").Add(MustFromString("2.1")).Div(NewFromInt(2)),
+		MustFromString("2").Mul(MustFromString("10000000000000000000")),
+		MustFromString("20000000000000000000"),
+		MustFromString("200000000000000000000000000000000000000"),
+	} {
+		got, exact := d.Float64()
+		r, _ := new(big.Rat).SetString(d.String())
+		wantF, wantExact := r.Float64()
+		assert.Equalf(t, wantF, got, "Float64 value should match big.Rat for %s", d)
+		assert.Equalf(t, wantExact, exact, "Float64 exactness should match big.Rat for %s", d)
+	}
+	for exp := 63; exp <= 127; exp++ {
+		val := new(big.Int).Lsh(big.NewInt(1), uint(exp))
+		d := MustFromString(val.String())
+		got, exact := d.Float64()
+		r, _ := new(big.Rat).SetString(d.String())
+		wantF, wantExact := r.Float64()
+		assert.Equalf(t, wantF, got, "Float64 value should match big.Rat for 2^%d", exp)
+		assert.Equalf(t, wantExact, exact, "Float64 exactness should match big.Rat for 2^%d", exp)
 	}
 }
