@@ -1479,4 +1479,29 @@ func TestDecimalIntPartAndStringFixedParity(t *testing.T) {
 	require.NoError(t, err, "PowToIntPart must succeed")
 	assert.Equal(t, wantPow, v.Pow(NewFromInt(3)).value,
 		"Pow(3) should preserve 19-place truncation parity when 2*prec > 19")
+
+	// Float64 exactness for u128 values with hi != 0 and 0 < k < 64 (e.g. 2 / 1 = 20e18 * 1e-19).
+	for _, d := range []Decimal{
+		NewFromInt(2).Div(NewFromInt(1)),
+		NewFromInt(4).Div(NewFromInt(2)),
+		MustFromString("4.1").Add(MustFromString("2.1")).Div(NewFromInt(2)),
+		MustFromString("2").Mul(MustFromString("10000000000000000000")),
+		MustFromString("20000000000000000000"),
+		MustFromString("200000000000000000000000000000000000000"),
+	} {
+		got, exact := d.Float64()
+		r, _ := new(big.Rat).SetString(d.String())
+		wantF, wantExact := r.Float64()
+		assert.Equalf(t, wantF, got, "Float64 value should match big.Rat for %s", d)
+		assert.Equalf(t, wantExact, exact, "Float64 exactness should match big.Rat for %s", d)
+	}
+	for exp := 63; exp <= 127; exp++ {
+		val := new(big.Int).Lsh(big.NewInt(1), uint(exp))
+		d := MustFromString(val.String())
+		got, exact := d.Float64()
+		r, _ := new(big.Rat).SetString(d.String())
+		wantF, wantExact := r.Float64()
+		assert.Equalf(t, wantF, got, "Float64 value should match big.Rat for 2^%d", exp)
+		assert.Equalf(t, wantExact, exact, "Float64 exactness should match big.Rat for 2^%d", exp)
+	}
 }

@@ -358,8 +358,8 @@ func (d Decimal) Float64() (float64, bool) {
 	if lo&((uint64(1)<<shift)-1) != 0 {
 		return f, false
 	}
-	cHi := (hi >> shift) | (lo << (64 - shift))
-	cLo := lo >> shift
+	cHi := hi >> shift
+	cLo := (lo >> shift) | (hi << (64 - shift))
 	return f, cHi == p5Hi && cLo == p5Lo
 }
 
