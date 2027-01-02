@@ -419,15 +419,16 @@ func (d *Detail) MatchFilter(f *Filter) bool {
 // IsActive returns true if an order has a status that indicates it is currently
 // available on the exchange
 func (d *Detail) IsActive() bool {
+	// A resize can leave an open order's amount at or below what's recorded as executed, so what remains counts too
 	return d.Status != UnknownStatus &&
-		d.Amount > max(0, d.ExecutedAmount) &&
+		(d.RemainingAmount > 0 || d.Amount > max(0, d.ExecutedAmount)) &&
 		activeStatuses&d.Status == d.Status
 }
 
 // IsInactive returns true if an order has a status that indicates it is
 // currently not available on the exchange
 func (d *Detail) IsInactive() bool {
-	return d.Amount <= max(0, d.ExecutedAmount) ||
+	return (d.RemainingAmount <= 0 && d.Amount <= max(0, d.ExecutedAmount)) ||
 		d.Status.IsInactive()
 }
 

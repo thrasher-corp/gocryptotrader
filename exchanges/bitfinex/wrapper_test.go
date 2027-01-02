@@ -4095,6 +4095,10 @@ func TestModifyOrder(t *testing.T) { //nolint:tparallel // Other tests sharing t
 			}
 			filled := trades(&o, "0.2", "0.2", "0.1")
 			own := testRecords(filled...)
+			// The nearly filled order, placed for 1 and lowered to 0.8 too, executed 0.6, of which its status lists 0.4. A list of
+			// orders reports it as 1 with 0.8 executed
+			nearly := o
+			nearly.status, nearly.amount = "... 100.0(0.2), PARTIALLY FILLED @ 100.0(0.2), PARTIALLY FILLED @ 100.0(0.2)", 0.2
 			// The account's trades hold another order's too
 			other := testOrderRecord{id: 99, symbol: "tBTCUSD", orderType: "LIMIT"}
 			account := testRecords(append([]string{other.trade("4", o.updatedAt, "5")}, filled...)...)
@@ -4151,6 +4155,8 @@ func TestModifyOrder(t *testing.T) { //nolint:tparallel // Other tests sharing t
 				{name: "the whole amount the order has, by its trades", o: o, own: own, amount: 0.8, reads: [2]int{1, 0}},
 				{name: "a new whole amount, less what its trades executed", o: o, own: own, amount: 1.2, sent: 0.7, reads: [2]int{1, 0}},
 				{name: "a new whole amount alone", o: o, own: own, amount: 1.2, amountOnly: true, sent: 0.7, reads: [2]int{1, 0}},
+				{name: "a new whole amount below what the order is reported to have executed", o: o, own: own, amount: 0.6, sent: 0.1, reads: [2]int{1, 0}},
+				{name: "the whole amount a nearly filled order has, as much as it's reported to have executed", o: nearly, own: testRecords(trades(&nearly, "0.2", "0.2", "0.2")...), amount: 0.8, reads: [2]int{1, 0}},
 				{name: "the whole amount the order has, its own trades empty", o: o, own: `[]`, account: account, amount: 0.8, reads: [2]int{1, 1}},
 				{name: "a new whole amount, its own trades empty", o: o, own: `[]`, account: account, amount: 1.2, sent: 0.7, reads: [2]int{1, 1}},
 				{name: "a new whole amount, its own trades empty and the account's one short of a page", o: o, own: `[]`, account: testRecords(busy...), amount: 1.2, sent: 0.7, reads: [2]int{1, 1}},
@@ -4215,6 +4221,9 @@ func TestModifyOrder(t *testing.T) { //nolint:tparallel // Other tests sharing t
 					if tc.sent != 0 {
 						exp["amount"] = strconv.FormatFloat(tc.sent, 'f', -1, 64)
 					}
+					stored, err := ex.GetActiveOrders(t.Context(), &order.MultiOrderRequest{AssetType: asset.Margin, Side: order.AnySide, Type: order.AnyType})
+					require.NoError(t, err, "GetActiveOrders must not error")
+					require.Len(t, stored, 1, "GetActiveOrders must return the order")
 					resp, err := ex.ModifyOrder(t.Context(), m)
 					mu.Lock()
 					defer mu.Unlock()
@@ -4238,7 +4247,11 @@ func TestModifyOrder(t *testing.T) { //nolint:tparallel // Other tests sharing t
 					require.NoError(t, err, "ModifyOrder must not error")
 					assert.Equal(t, []map[string]any{exp}, updates, "ModifyOrder should send one update, giving what remains only for a new amount")
 					assert.Equal(t, math.Abs(tc.sent), resp.RemainingAmount, "ModifyOrder should report what remains only of an amount it sends")
+					assert.Equal(t, tc.amount, resp.Amount, "ModifyOrder should report the whole amount it was given")
 					assert.Equal(t, id, resp.OrderID, "ModifyOrder should return the order modified")
+					stored[0].UpdateOrderFromModifyResponse(resp)
+					// The order manager looks up an order of unknown status too, as the raised one is
+					assert.True(t, stored[0].IsActive() || stored[0].Status == order.UnknownStatus, "An open order should stay eligible for a lookup once its record takes the reply")
 				})
 			}
 		})
