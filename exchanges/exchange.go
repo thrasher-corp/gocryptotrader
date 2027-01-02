@@ -537,10 +537,12 @@ func (b *Base) SetupDefaults(exch *config.Exchange) error {
 
 	if exch.CurrencyPairs == nil {
 		exch.CurrencyPairs = &b.CurrencyPairs
-		a := exch.CurrencyPairs.GetAssetTypes(false)
-		for i := range a {
-			if err := exch.CurrencyPairs.SetAssetEnabled(a[i], true); err != nil {
-				return err
+		// An exchange that turns on only some of its assets by default keeps that choice
+		if len(exch.CurrencyPairs.GetAssetTypes(true)) == 0 {
+			for _, a := range exch.CurrencyPairs.GetAssetTypes(false) {
+				if err := exch.CurrencyPairs.SetAssetEnabled(a, true); err != nil {
+					return err
+				}
 			}
 		}
 	}
@@ -1315,6 +1317,8 @@ func (u URL) String() string {
 		return restUSDTMarginedFuturesURL
 	case RestCoinMargined:
 		return restCoinMarginedFuturesURL
+	case RestOptions:
+		return restOptionsURL
 	case RestFutures:
 		return restFuturesURL
 	case RestFuturesSupplementary:
@@ -1373,6 +1377,8 @@ func getURLTypeFromString(ep string) (URL, error) {
 		return RestUSDTMargined, nil
 	case restCoinMarginedFuturesURL:
 		return RestCoinMargined, nil
+	case restOptionsURL:
+		return RestOptions, nil
 	case restFuturesURL:
 		return RestFutures, nil
 	case restFuturesSupplementaryURL:

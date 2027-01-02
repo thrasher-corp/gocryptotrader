@@ -2797,6 +2797,7 @@ func TestGetDataHistoryJobSummary(t *testing.T) {
 }
 
 func TestGetManagedOrders(t *testing.T) {
+	t.Parallel()
 	exchName := "Binance"
 	engerino := &Engine{}
 	em := NewExchangeManager()
@@ -2893,6 +2894,28 @@ func TestGetManagedOrders(t *testing.T) {
 	got := oo.GetOrders()[0]
 	assert.InDelta(t, 0.25, got.GetFee(), 1e-9, "the managed order should carry its fee")
 	assert.Equal(t, "USDT", got.GetFeeCurrency(), "the managed order should carry its fee currency from the stored order")
+
+	for _, tc := range []struct {
+		name                                  string
+		amount, executed, remaining, expected float64
+	}{
+		{"part filled", 5, 3, 0, 2},
+		{"filled", 4, 4, 0, 0},
+		{"placed without an amount and filled", 0, 4, 0, 0},
+		{"stored without its amount before it executes", 0, 0, 3, 3},
+		{"stored without its amount and part filled", 0, 1, 3, 3},
+		{"stored with negative amounts", -4, -1, 0, -3},
+	} {
+		t.Run("open volume of an order "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			require.NoError(t, om.Add(&order.Detail{Exchange: exchName, OrderID: tc.name, AssetType: asset.Spot, Pair: currency.NewBTCUSDT(), Amount: tc.amount, ExecutedAmount: tc.executed, RemainingAmount: tc.remaining}), "Add must not error")
+			resp, err := s.GetManagedOrders(t.Context(), &gctrpc.GetOrdersRequest{Exchange: exchName, AssetType: "spot", Pair: p})
+			require.NoError(t, err, "GetManagedOrders must not error")
+			i := slices.IndexFunc(resp.GetOrders(), func(o *gctrpc.OrderDetails) bool { return o.GetId() == tc.name })
+			require.NotEqual(t, -1, i, "GetManagedOrders must return the stored order")
+			assert.InDelta(t, tc.expected, resp.GetOrders()[i].GetOpenVolume(), 1e-9, "GetManagedOrders should return what is left of the order's amount")
+		})
+	}
 }
 
 func TestTickerResponse(t *testing.T) {

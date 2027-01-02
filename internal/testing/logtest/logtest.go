@@ -34,16 +34,36 @@ func Capture(tb testing.TB) func() []Line {
 	pcs := make([]uintptr, 1)
 	caller, _ := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs)]).Next()
 	require.NotEmpty(tb, caller.Function, "Capture must find its caller")
+	return captureLines(tb, func() bool { return running(caller.Function) }, "")
+}
+
+// CaptureText is Capture for the lines whose message contains text, whichever goroutine logs them, as when the code
+// under test logs from goroutines it starts. Goroutines that other tests leave running can log such lines too, so text
+// should be one that only the lines wanted hold, such as an exchange named after the test
+func CaptureText(tb testing.TB, text string) func() []Line {
+	tb.Helper()
+	return captureLines(tb, func() bool { return true }, text)
+}
+
+// captureLines sends the process-wide logger's lines that keep accepts and whose message contains text to the returned
+// function until the test ends, when logging is disabled again. keep is called on the goroutine that logs the line, and
+// the message is formatted only for a line it accepts, and once
+func captureLines(tb testing.TB, keep func() bool, text string) func() []Line {
+	tb.Helper()
 	var mu sync.Mutex
 	var logged []Line
 	require.NoError(tb, log.SetGlobalLogConfig(log.GenDefaultSettings()), "SetGlobalLogConfig must not error")
 	require.NoError(tb, log.SetupGlobalLogger(tb.Name(), false), "SetupGlobalLogger must not error")
 	log.SetCustomLogHook(func(header, subLogger string, a ...any) bool {
-		if !running(caller.Function) {
+		if !keep() {
+			return true
+		}
+		line := Line{Header: header, SubLogger: subLogger, Message: fmt.Sprint(a...)}
+		if !strings.Contains(line.Message, text) {
 			return true
 		}
 		mu.Lock()
-		logged = append(logged, Line{Header: header, SubLogger: subLogger, Message: fmt.Sprint(a...)})
+		logged = append(logged, line)
 		mu.Unlock()
 		return true
 	})

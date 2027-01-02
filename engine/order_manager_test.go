@@ -1,8 +1,10 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -18,6 +20,7 @@ import (
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/futures"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/margin"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/protocol"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/ticker"
@@ -45,6 +48,54 @@ func (f gracefulShutdownCtxExchange) CancelOrder(ctx context.Context, _ *order.C
 	_, hasDeadline := ctx.Deadline()
 	f.seenCtx <- gracefulShutdownCtxObservation{err: ctx.Err(), hasDeadline: hasDeadline}
 	return ctx.Err()
+}
+
+// sweepExchange lists its open orders by asset, apart from an unlisted asset's, and records the orders looked up and the
+// assets whose positions are requested
+type sweepExchange struct {
+	omfExchange
+	pairs    map[asset.Item]currency.Pairs
+	features exchange.FeaturesSupported
+	open     order.FilteredOrders
+	unlisted asset.Item
+	listErr  error // of the unlisted asset
+	tracked  asset.Items
+	trackErr error
+	m        sync.Mutex
+	lookups  []string
+}
+
+func (f *sweepExchange) GetAssetTypes(bool) asset.Items {
+	return asset.Items{asset.Futures, asset.Spot}
+}
+
+func (f *sweepExchange) GetEnabledPairs(a asset.Item) (currency.Pairs, error) {
+	return f.pairs[a], nil
+}
+
+func (f *sweepExchange) GetSupportedFeatures() exchange.FeaturesSupported {
+	return f.features
+}
+
+func (f *sweepExchange) GetActiveOrders(_ context.Context, req *order.MultiOrderRequest) (order.FilteredOrders, error) {
+	if req.AssetType == f.unlisted {
+		return nil, f.listErr
+	}
+	return slices.DeleteFunc(slices.Clone(f.open), func(o order.Detail) bool {
+		return o.AssetType != req.AssetType || !req.Pairs.Contains(o.Pair, true)
+	}), nil
+}
+
+func (f *sweepExchange) GetFuturesPositionOrders(_ context.Context, req *futures.PositionsRequest) ([]futures.PositionResponse, error) {
+	f.tracked = append(f.tracked, req.Asset)
+	return nil, f.trackErr
+}
+
+func (f *sweepExchange) GetOrderInfo(ctx context.Context, orderID string, pair currency.Pair, assetType asset.Item) (*order.Detail, error) {
+	f.m.Lock()
+	defer f.m.Unlock()
+	f.lookups = append(f.lookups, orderID)
+	return f.omfExchange.GetOrderInfo(ctx, orderID, pair, assetType)
 }
 
 var btcusdPair = currency.NewBTCUSD()
@@ -106,6 +157,19 @@ func (f omfExchange) GetOrderInfo(_ context.Context, orderID string, pair curren
 			Status:      order.Cancelled,
 			LastUpdated: time.Now().Add(-time.Hour),
 			OrderID:     "Order2-active-to-inactive",
+		}, nil
+	case "4", "5":
+		// Position tracking takes only a futures order with its side and date
+		return &order.Detail{
+			Exchange:    testExchange,
+			Pair:        pair,
+			AssetType:   assetType,
+			Amount:      2.0,
+			Side:        order.Short,
+			Status:      order.Cancelled,
+			Date:        time.Now(),
+			LastUpdated: time.Now(),
+			OrderID:     orderID,
 		}, nil
 	}
 
@@ -358,7 +422,8 @@ func TestExists(t *testing.T) {
 	}
 }
 
-func TestStore_modifyOrder(t *testing.T) {
+func TestStoreModifyExisting(t *testing.T) {
+	t.Parallel()
 	m := OrdersSetup(t)
 	pair := currency.Pair{
 		Base:  currency.NewCode("XXXXX"),
@@ -403,6 +468,188 @@ func TestStore_modifyOrder(t *testing.T) {
 			det.OrderID, det.Price, det.Amount,
 			"another_fake_order_id", 16., 256.,
 		)
+	}
+
+	for _, tc := range []struct {
+		name   string
+		stored order.Detail
+		reply  order.ModifyResponse
+		// exp is the order once modified, none when it must stay as stored
+		exp *order.Detail
+	}{
+		{
+			name:   "a reply that comes after the stream reported the order filled",
+			stored: order.Detail{OrderID: "901", Status: order.Filled, Price: 16, Amount: 2, ExecutedAmount: 2},
+			reply:  order.ModifyResponse{OrderID: "901", Status: order.New, Price: 16, Amount: 2, RemainingAmount: 2},
+		},
+		{
+			name:   "a reply without an ID that comes after the stream reported the order cancelled",
+			stored: order.Detail{OrderID: "901", Status: order.Cancelled, Price: 8, Amount: 2, ExecutedAmount: 1},
+			reply:  order.ModifyResponse{Status: order.PartiallyFilled, Price: 16, Amount: 3, RemainingAmount: 2},
+		},
+		{
+			name:   "a reply that comes after the stream reported the order cancelled with an amount remaining",
+			stored: order.Detail{OrderID: "901", Status: order.Cancelled, Price: 8, Amount: 2, RemainingAmount: 1},
+			reply:  order.ModifyResponse{OrderID: "901", Status: order.New, Price: 16, Amount: 3, RemainingAmount: 3},
+		},
+		{
+			name:   "a reply that comes after the stream reported the order part filled, then cancelled",
+			stored: order.Detail{OrderID: "901", Status: order.PartiallyFilledCancelled, Price: 8, Amount: 2, ExecutedAmount: 1},
+			reply:  order.ModifyResponse{OrderID: "901", Status: order.PartiallyFilled, Price: 16, Amount: 3, RemainingAmount: 2},
+		},
+		{
+			name:   "a reply that comes after the stream reported the order closed",
+			stored: order.Detail{OrderID: "901", Status: order.Closed, Price: 8, Amount: 2, ExecutedAmount: 2},
+			reply:  order.ModifyResponse{OrderID: "901", Status: order.New, Price: 16, Amount: 3, RemainingAmount: 3},
+		},
+		{
+			name:   "a reply that comes after the stream reported the order rejected",
+			stored: order.Detail{OrderID: "901", Status: order.Rejected, Price: 8, Amount: 2},
+			reply:  order.ModifyResponse{OrderID: "901", Status: order.New, Price: 16, Amount: 3, RemainingAmount: 3},
+		},
+		{
+			name:   "a reply that reports another end than the stream did",
+			stored: order.Detail{OrderID: "901", Status: order.Expired, Price: 16, Amount: 2, ExecutedAmount: 1},
+			reply:  order.ModifyResponse{OrderID: "901", Status: order.Cancelled, Price: 16, Amount: 2, RemainingAmount: 1},
+		},
+		{
+			name:   "a reply without a status that comes after the stream reported the order filled",
+			stored: order.Detail{OrderID: "901", Status: order.Filled, Price: 16, Amount: 2, ExecutedAmount: 2},
+			reply:  order.ModifyResponse{OrderID: "901", Price: 17},
+		},
+		{
+			name:   "a reply that comes after the stream reported a fill",
+			stored: order.Detail{OrderID: "901", Status: order.PartiallyFilled, Price: 16, Amount: 4, ExecutedAmount: 1, RemainingAmount: 3},
+			reply:  order.ModifyResponse{OrderID: "901", Status: order.New, Price: 16, Amount: 4, RemainingAmount: 4},
+		},
+		{
+			name:   "a reply without an ID that comes after the stream reported a fill",
+			stored: order.Detail{OrderID: "901", Status: order.PartiallyFilled, Price: 16, Amount: 4, ExecutedAmount: 1, RemainingAmount: 3},
+			reply:  order.ModifyResponse{Status: order.New, Price: 16, Amount: 4, RemainingAmount: 4},
+		},
+		{
+			name:   "a reply that comes after the second fill",
+			stored: order.Detail{OrderID: "901", Status: order.PartiallyFilled, Price: 16, Amount: 4, ExecutedAmount: 3.5, RemainingAmount: 0.5},
+			reply:  order.ModifyResponse{OrderID: "901", Status: order.PartiallyFilled, Price: 16, Amount: 4, RemainingAmount: 3},
+		},
+		{
+			name:   "a reply that comes after a fill known by its remainder alone",
+			stored: order.Detail{OrderID: "901", Status: order.PartiallyFilled, Price: 16, Amount: 4, RemainingAmount: 3},
+			reply:  order.ModifyResponse{OrderID: "901", Status: order.New, Price: 16, Amount: 4, RemainingAmount: 4},
+		},
+		{
+			name:   "a new price for a part filled order",
+			stored: order.Detail{OrderID: "901", Status: order.PartiallyFilled, Price: 8, Amount: 4, ExecutedAmount: 1, RemainingAmount: 3},
+			reply:  order.ModifyResponse{OrderID: "901", Status: order.PartiallyFilled, Price: 16, Amount: 4, RemainingAmount: 3},
+			exp:    &order.Detail{OrderID: "901", Status: order.PartiallyFilled, Price: 16, Amount: 4, ExecutedAmount: 1, RemainingAmount: 3},
+		},
+		{
+			name:   "a new amount for a part filled order",
+			stored: order.Detail{OrderID: "901", Status: order.PartiallyFilled, Price: 16, Amount: 4, ExecutedAmount: 1, RemainingAmount: 3},
+			reply:  order.ModifyResponse{OrderID: "901", Status: order.PartiallyFilled, Price: 16, Amount: 5, RemainingAmount: 4},
+			exp:    &order.Detail{OrderID: "901", Status: order.PartiallyFilled, Price: 16, Amount: 5, ExecutedAmount: 1, RemainingAmount: 4},
+		},
+		{
+			name:   "a new price for a part filled order, without its remainder",
+			stored: order.Detail{OrderID: "901", Status: order.PartiallyFilled, Price: 8, Amount: 4, ExecutedAmount: 1, RemainingAmount: 3},
+			reply:  order.ModifyResponse{OrderID: "901", Price: 16, Amount: 4},
+			exp:    &order.Detail{OrderID: "901", Status: order.PartiallyFilled, Price: 16, Amount: 4, ExecutedAmount: 1, RemainingAmount: 3},
+		},
+		{
+			name:   "a reply with a fill the stream has yet to report",
+			stored: order.Detail{OrderID: "901", Status: order.New, Price: 8, Amount: 4, RemainingAmount: 4},
+			reply:  order.ModifyResponse{OrderID: "901", Status: order.PartiallyFilled, Price: 16, Amount: 4, RemainingAmount: 3},
+			exp:    &order.Detail{OrderID: "901", Status: order.PartiallyFilled, Price: 16, Amount: 4, RemainingAmount: 3},
+		},
+		{
+			name:   "a new price for a part filled order whose remainder is not known",
+			stored: order.Detail{OrderID: "901", Status: order.PartiallyFilled, Price: 8, Amount: 4, ExecutedAmount: 1},
+			reply:  order.ModifyResponse{OrderID: "901", Status: order.PartiallyFilled, Price: 16, Amount: 4, RemainingAmount: 3},
+			exp:    &order.Detail{OrderID: "901", Status: order.PartiallyFilled, Price: 16, Amount: 4, ExecutedAmount: 1, RemainingAmount: 3},
+		},
+		{
+			name:   "a new price for an order whose remainder is not known",
+			stored: order.Detail{OrderID: "901", Status: order.New, Price: 8, Amount: 4},
+			reply:  order.ModifyResponse{OrderID: "901", Status: order.New, Price: 16, Amount: 4, RemainingAmount: 4},
+			exp:    &order.Detail{OrderID: "901", Status: order.New, Price: 16, Amount: 4, RemainingAmount: 4},
+		},
+		{
+			name:   "a new order in place of a part filled one",
+			stored: order.Detail{OrderID: "901", Status: order.PartiallyFilled, Price: 8, Amount: 4, RemainingAmount: 3},
+			reply:  order.ModifyResponse{OrderID: "902", Status: order.New, Price: 16, Amount: 4, RemainingAmount: 4},
+			exp:    &order.Detail{OrderID: "902", Status: order.New, Price: 16, Amount: 4, RemainingAmount: 4},
+		},
+		{
+			name:   "a new order in place of a cancelled one",
+			stored: order.Detail{OrderID: "901", Status: order.Cancelled, Price: 8, Amount: 2},
+			reply:  order.ModifyResponse{OrderID: "902", Status: order.New, Price: 16, Amount: 3, RemainingAmount: 3},
+			exp:    &order.Detail{OrderID: "902", Status: order.New, Price: 16, Amount: 3, RemainingAmount: 3},
+		},
+		{
+			name:   "an order that filled at once in place of a cancelled one",
+			stored: order.Detail{OrderID: "901", Status: order.Cancelled, Price: 8, Amount: 2},
+			reply:  order.ModifyResponse{OrderID: "902", Status: order.Filled, Price: 16, Amount: 3},
+			exp:    &order.Detail{OrderID: "902", Status: order.Filled, Price: 16, Amount: 3},
+		},
+		{
+			name:   "a new order without a status in place of an open one",
+			stored: order.Detail{OrderID: "901", Status: order.New, Price: 8, Amount: 2, RemainingAmount: 2},
+			reply:  order.ModifyResponse{OrderID: "902", Price: 16},
+			exp:    &order.Detail{OrderID: "902", Status: order.New, Price: 16, Amount: 2, RemainingAmount: 2},
+		},
+		{
+			name:   "a new order without a status or an amount in place of a cancelled one",
+			stored: order.Detail{OrderID: "901", Status: order.Cancelled, Price: 8, Amount: 2},
+			reply:  order.ModifyResponse{OrderID: "902", Price: 16},
+			exp:    &order.Detail{OrderID: "902", Price: 16, Amount: 2},
+		},
+		{
+			name:   "a new order without a status or an amount in place of one cancelled after executing in part",
+			stored: order.Detail{OrderID: "901", Status: order.Cancelled, Price: 8, Amount: 2, ExecutedAmount: 1, RemainingAmount: 1},
+			reply:  order.ModifyResponse{OrderID: "902", Price: 16},
+			exp:    &order.Detail{OrderID: "902", Price: 16, Amount: 2, ExecutedAmount: 1, RemainingAmount: 1},
+		},
+		{
+			name:   "a new order without a status in place of a filled one",
+			stored: order.Detail{OrderID: "901", Status: order.Filled, Price: 8, Amount: 2},
+			reply:  order.ModifyResponse{OrderID: "902", Price: 16, Amount: 3, RemainingAmount: 3},
+			exp:    &order.Detail{OrderID: "902", Price: 16, Amount: 3, RemainingAmount: 3},
+		},
+		{
+			name:   "a new order without a status in place of an expired one",
+			stored: order.Detail{OrderID: "901", Status: order.Expired, Price: 8, Amount: 2},
+			reply:  order.ModifyResponse{OrderID: "902", Price: 16, Amount: 3, RemainingAmount: 3},
+			exp:    &order.Detail{OrderID: "902", Price: 16, Amount: 3, RemainingAmount: 3},
+		},
+		{
+			name:   "an order that is still open",
+			stored: order.Detail{OrderID: "901", Status: order.PartiallyFilled, Price: 8, Amount: 2, ExecutedAmount: 1, RemainingAmount: 1},
+			reply:  order.ModifyResponse{OrderID: "901", Status: order.PartiallyFilled, Price: 16, Amount: 3, RemainingAmount: 2},
+			exp:    &order.Detail{OrderID: "901", Status: order.PartiallyFilled, Price: 16, Amount: 3, ExecutedAmount: 1, RemainingAmount: 2},
+		},
+		{
+			name:   "an open order stored without an amount",
+			stored: order.Detail{OrderID: "901", Status: order.New, Price: 8},
+			reply:  order.ModifyResponse{OrderID: "901", Status: order.New, Price: 16, Amount: 3, RemainingAmount: 3},
+			exp:    &order.Detail{OrderID: "901", Status: order.New, Price: 16, Amount: 3, RemainingAmount: 3},
+		},
+	} {
+		for _, clientOrderID := range []string{"", "client-901"} {
+			t.Run(tc.name+map[string]string{"client-901": ", stored with a client order ID"}[clientOrderID], func(t *testing.T) {
+				t.Parallel()
+				stored, reply := tc.stored, tc.reply
+				stored.ClientOrderID, reply.Exchange = clientOrderID, testExchange
+				s := store{Orders: map[string][]*order.Detail{strings.ToLower(testExchange): {{OrderID: "900", Status: order.Filled}, &stored}}}
+				exp := stored
+				require.NoError(t, s.modifyExisting("901", &reply), "modifyExisting must not error")
+				if tc.exp != nil {
+					exp = *tc.exp
+					exp.ClientOrderID, exp.LastUpdated = clientOrderID, stored.LastUpdated
+				}
+				assert.Equal(t, exp, stored, "modifyExisting should leave the expected order")
+				assert.Equal(t, tc.exp == nil, stored.LastUpdated.IsZero(), "modifyExisting should date the order only when it modifies it")
+			})
+		}
 	}
 }
 
@@ -753,6 +1000,292 @@ func TestSubmitOrderAlreadyInStore(t *testing.T) {
 	}
 }
 
+func TestOrderManagerProcessSubmittedOrder(t *testing.T) {
+	t.Parallel()
+	// An order the WS stored before processSubmittedOrder, from an update without the values submitted, as an order
+	// list's updates are, takes them from the submission while keeping its own status, fills and times
+	t.Run("streamed without submitted values", func(t *testing.T) {
+		t.Parallel()
+		streamedAt := time.Date(2026, 10, 16, 1, 2, 3, 0, time.UTC)
+		submitted := &order.SubmitResponse{
+			Exchange:      testExchange,
+			OrderID:       "1930",
+			ClientOrderID: "submitted-client",
+			ClientID:      "gct",
+			Type:          order.Limit,
+			Side:          order.Sell,
+			TimeInForce:   order.GoodTillCancel,
+			Pair:          btcusdPair,
+			AssetType:     asset.Spot,
+			Price:         3,
+			Amount:        2,
+			QuoteAmount:   6,
+			TriggerPrice:  1,
+			Leverage:      1,
+			Status:        order.New,
+			Date:          streamedAt.Add(-time.Second),
+			LastUpdated:   streamedAt.Add(-time.Second),
+			Fee:           0.2,
+			Cost:          9,
+			Trades:        []order.TradeHistory{{TID: "submitted-trade", Price: 3, Amount: 2}},
+		}
+		for _, tc := range []struct {
+			name     string
+			streamed *order.Detail
+			exp      *order.Detail
+			active   int
+			typed    bool // whether the update carries the order's margin type
+		}{
+			{
+				name: "order list",
+				streamed: &order.Detail{
+					Exchange:       testExchange,
+					OrderID:        "1930",
+					ClientOrderID:  "streamed-list",
+					Type:           order.OCO,
+					Status:         order.Active,
+					AssetType:      asset.Spot,
+					Pair:           btcusdPair,
+					ExecutedAmount: 0.5,
+					Date:           streamedAt,
+					LastUpdated:    streamedAt,
+				},
+				exp: &order.Detail{
+					Exchange:       testExchange,
+					OrderID:        "1930",
+					ClientOrderID:  "streamed-list",
+					ClientID:       "gct",
+					Type:           order.OCO,
+					Side:           order.Sell,
+					TimeInForce:    order.GoodTillCancel,
+					Status:         order.Active,
+					AssetType:      asset.Spot,
+					Pair:           btcusdPair,
+					Price:          3,
+					Amount:         2,
+					QuoteAmount:    6,
+					TriggerPrice:   1,
+					Leverage:       1,
+					ExecutedAmount: 0.5,
+					Date:           streamedAt,
+					LastUpdated:    streamedAt,
+				},
+				active: 1,
+			},
+			{
+				name:  "order without a type, its pair formatted otherwise",
+				typed: true,
+				streamed: &order.Detail{
+					Exchange:             testExchange,
+					OrderID:              "1930",
+					ClientID:             "streamed-client",
+					Side:                 order.Buy,
+					TimeInForce:          order.ImmediateOrCancel,
+					Status:               order.PartiallyFilled,
+					AssetType:            asset.Spot,
+					Pair:                 btcusdPair.Format(currency.PairFormat{Delimiter: "/"}),
+					Price:                5,
+					Amount:               4,
+					QuoteAmount:          20,
+					TriggerPrice:         7,
+					Leverage:             2,
+					ExecutedAmount:       1,
+					AverageExecutedPrice: 5,
+					Cost:                 5,
+					Fee:                  0.01,
+					Trades:               []order.TradeHistory{{TID: "streamed-trade", Price: 5, Amount: 1}},
+					Date:                 streamedAt,
+					LastUpdated:          streamedAt,
+				},
+				exp: &order.Detail{
+					Exchange:             testExchange,
+					OrderID:              "1930",
+					ClientOrderID:        "submitted-client",
+					ClientID:             "streamed-client",
+					Type:                 order.Limit,
+					Side:                 order.Buy,
+					TimeInForce:          order.ImmediateOrCancel,
+					Status:               order.PartiallyFilled,
+					AssetType:            asset.Spot,
+					Pair:                 btcusdPair.Format(currency.PairFormat{Delimiter: "/"}),
+					Price:                5,
+					Amount:               4,
+					QuoteAmount:          20,
+					TriggerPrice:         7,
+					Leverage:             2,
+					ExecutedAmount:       1,
+					AverageExecutedPrice: 5,
+					Cost:                 5,
+					Fee:                  0.01,
+					Trades:               []order.TradeHistory{{TID: "streamed-trade", Price: 5, Amount: 1}},
+					Date:                 streamedAt,
+					LastUpdated:          streamedAt,
+				},
+				active: 1,
+			},
+			{
+				name: "filled order without its side or amounts",
+				streamed: &order.Detail{
+					Exchange:             testExchange,
+					OrderID:              "1930",
+					Type:                 order.Limit,
+					Status:               order.Filled,
+					AssetType:            asset.Spot,
+					Pair:                 btcusdPair,
+					ExecutedAmount:       2,
+					AverageExecutedPrice: 3,
+					Cost:                 6,
+					Fee:                  0.1,
+					Trades:               []order.TradeHistory{{TID: "streamed-fill", Price: 3, Amount: 2}},
+					Date:                 streamedAt,
+					LastUpdated:          streamedAt,
+				},
+				exp: &order.Detail{
+					Exchange:             testExchange,
+					OrderID:              "1930",
+					ClientOrderID:        "submitted-client",
+					ClientID:             "gct",
+					Type:                 order.Limit,
+					Side:                 order.Sell,
+					TimeInForce:          order.GoodTillCancel,
+					Status:               order.Filled,
+					AssetType:            asset.Spot,
+					Pair:                 btcusdPair,
+					Price:                3,
+					Amount:               2,
+					QuoteAmount:          6,
+					TriggerPrice:         1,
+					Leverage:             1,
+					ExecutedAmount:       2,
+					AverageExecutedPrice: 3,
+					Cost:                 6,
+					Fee:                  0.1,
+					Trades:               []order.TradeHistory{{TID: "streamed-fill", Price: 3, Amount: 2}},
+					Date:                 streamedAt,
+					LastUpdated:          streamedAt,
+				},
+			},
+		} {
+			for _, account := range []struct {
+				name                string
+				asset               asset.Item
+				submitted, streamed margin.Type
+			}{
+				{name: "spot", asset: asset.Spot},
+				{name: "cross margin", asset: asset.Margin, submitted: margin.Multi, streamed: margin.Isolated},
+				{name: "isolated margin", asset: asset.Margin, submitted: margin.Isolated, streamed: margin.Multi},
+			} {
+				t.Run(tc.name+", "+account.name, func(t *testing.T) {
+					t.Parallel()
+					submission, streamed, exp := *submitted, tc.streamed.CopyToPointer(), tc.exp.CopyToPointer()
+					submission.AssetType, streamed.AssetType, exp.AssetType = account.asset, account.asset, account.asset
+					submission.MarginType, exp.MarginType = account.submitted, account.submitted
+					if tc.typed {
+						streamed.MarginType, exp.MarginType = account.streamed, account.streamed
+					}
+					m := OrdersSetup(t)
+					require.NoError(t, m.orderStore.add(streamed), "add must not error")
+					exp.InternalOrderID = streamed.InternalOrderID
+					resp, err := m.processSubmittedOrder(&submission)
+					require.NoError(t, err, "processSubmittedOrder must not error")
+					stored, err := m.orderStore.getByExchangeAndID(testExchange, "1930")
+					require.NoError(t, err, "getByExchangeAndID must not error")
+					assert.Equal(t, exp, stored, "the stored order should take only the submitted values the stream left unset")
+					assert.Equal(t, exp, resp.Detail, "processSubmittedOrder should return the stored order")
+					assert.Len(t, m.orderStore.getActiveOrders(nil), tc.active, "the order should be active only while it is open")
+					resp.Detail.Price = 99
+					after, err := m.orderStore.getByExchangeAndID(testExchange, "1930")
+					require.NoError(t, err, "reading the stored order after changing the response must not error")
+					assert.Equal(t, exp, after, "changing the returned copy should leave the stored order unchanged")
+				})
+			}
+		}
+	})
+
+	// A submission whose ID a stored order of another asset or pair has, as venues number some orders alike and streams
+	// can label an order with another asset, leaves that order as it is stored and returns it, as the order manager did
+	// before submissions filled in streamed orders
+	t.Run("stored for another asset or pair", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name  string
+			asset asset.Item
+			pair  currency.Pair
+		}{
+			{name: "another asset", asset: asset.Futures, pair: btcusdPair},
+			{name: "another pair", asset: asset.Spot, pair: currency.NewPair(currency.ETH, currency.USD)},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				m := OrdersSetup(t)
+				streamed := &order.Detail{Exchange: testExchange, OrderID: "77", ClientOrderID: "spot-list", Type: order.OCO, Status: order.Active, AssetType: asset.Spot, Pair: btcusdPair}
+				require.NoError(t, m.orderStore.add(streamed.CopyToPointer()), "add must not error")
+				resp, err := m.processSubmittedOrder(&order.SubmitResponse{Exchange: testExchange, OrderID: "77", ClientOrderID: "submitted", Type: order.Limit, Side: order.Sell, AssetType: tc.asset, Pair: tc.pair, Price: 3, Amount: 2, Status: order.New})
+				require.NoError(t, err, "processSubmittedOrder must not error")
+				stored, err := m.orderStore.getByExchangeAndID(testExchange, "77")
+				require.NoError(t, err, "getByExchangeAndID must not error")
+				streamed.InternalOrderID = stored.InternalOrderID
+				assert.Equal(t, streamed, stored, "the stored order should be left as it is")
+				assert.Equal(t, streamed, resp.Detail, "processSubmittedOrder should return the stored order")
+				resp.Detail.Price = 99
+				after, err := m.orderStore.getByExchangeAndID(testExchange, "77")
+				require.NoError(t, err, "reading the stored order after changing the response must not error")
+				assert.Equal(t, streamed, after, "changing the returned copy should leave the stored order unchanged")
+			})
+		}
+	})
+
+	// A submission filling in an order a websocket update stored first leaves the order the websocket handler added
+	// alone, as the handler reads it after storing it
+	t.Run("streamed first", func(t *testing.T) {
+		t.Parallel()
+		m := OrdersSetup(t)
+		wr, err := setupWebsocketRoutineManager(m.orderStore.exchangeManager, m, &SyncManager{}, &currency.Config{CurrencyPairFormat: &currency.PairFormat{}}, false)
+		require.NoError(t, err, "setupWebsocketRoutineManager must not error")
+		wr.state.Store(readyState)
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			streamed := &order.Detail{Exchange: testExchange, OrderID: "1930", Type: order.OCO, Status: order.Active, AssetType: asset.Spot, Pair: btcusdPair}
+			assert.NoError(t, wr.websocketDataHandler(testExchange, streamed), "websocketDataHandler should not error")
+		})
+		wg.Go(func() {
+			// The submission returns once the stream has stored the order, whether or not the handler has finished with it
+			if !assert.Eventually(t, func() bool {
+				return m.orderStore.exists(&order.Detail{Exchange: testExchange, OrderID: "1930"})
+			}, 5*time.Second, time.Millisecond, "the websocket handler should store the order") {
+				return
+			}
+			_, err := m.processSubmittedOrder(&order.SubmitResponse{Exchange: testExchange, OrderID: "1930", Type: order.OCO, Side: order.Sell, AssetType: asset.Spot, Pair: btcusdPair, Price: 3, Amount: 2, Status: order.Active})
+			assert.NoError(t, err, "processSubmittedOrder should not error")
+		})
+		wg.Wait()
+	})
+}
+
+// TestStoreFillSubmitted ensures that a submission fills the stored order under the store's lock, as updates do
+func TestStoreFillSubmitted(t *testing.T) {
+	t.Parallel()
+	m := OrdersSetup(t)
+	require.NoError(t, m.orderStore.add(&order.Detail{Exchange: testExchange, OrderID: "1930", Status: order.Active, AssetType: asset.Spot, Pair: btcusdPair}), "add must not error")
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		<-start
+		// Each update changes the price, so it writes the stored order the submission reads
+		for i := range 100 {
+			assert.NoError(t, m.orderStore.updateExisting(&order.Detail{Exchange: testExchange, OrderID: "1930", Status: order.Active, AssetType: asset.Spot, Pair: btcusdPair, Side: order.Buy, Price: float64(i + 1), Amount: 2}), "updateExisting should not error")
+		}
+	})
+	wg.Go(func() {
+		<-start
+		for range 100 {
+			assert.NotNil(t, m.orderStore.fillSubmitted(&order.Detail{Exchange: testExchange, OrderID: "1930", AssetType: asset.Spot, Pair: btcusdPair, Type: order.Limit, Side: order.Buy, Price: 3, Amount: 2}), "fillSubmitted should find the stored order")
+		}
+	})
+	close(start)
+	wg.Wait()
+}
+
 func TestOrderManager_Modify(t *testing.T) {
 	pair := currency.Pair{
 		Base:  currency.NewCode("XXXXX"),
@@ -843,6 +1376,7 @@ func TestOrderManager_Modify(t *testing.T) {
 }
 
 func TestProcessOrders(t *testing.T) {
+	t.Parallel()
 	var wg sync.WaitGroup
 	em := NewExchangeManager()
 	exch, err := em.NewExchangeByName(testExchange)
@@ -978,6 +1512,17 @@ func TestProcessOrders(t *testing.T) {
 	}); err != nil {
 		t.Error(err)
 	}
+	require.NoError(t, m.orderStore.add(&order.Detail{
+		Exchange:    testExchange,
+		Pair:        pairs[0],
+		AssetType:   asset.Futures,
+		Type:        order.StopMarket,
+		Side:        order.Short,
+		Status:      order.New,
+		LastUpdated: time.Now().Add(-time.Hour),
+		OrderID:     "5",
+		Date:        time.Now(),
+	}), "add must not error")
 
 	m.processOrders(t.Context())
 
@@ -1017,6 +1562,87 @@ func TestProcessOrders(t *testing.T) {
 	}
 	if res[0].Status != order.Active {
 		t.Errorf("Order 3 should be active, but status is %s", res[0].Status)
+	}
+
+	// Order 4 is a futures order, whose exchange name position tracking lower-cases, and is not returned by
+	// exch.GetActiveOrders(). It will be fetched by exch.GetOrderInfo(), which will say it is cancelled
+	res, err = m.GetOrdersFiltered(&order.Filter{OrderID: "4"})
+	require.NoError(t, err, "GetOrdersFiltered must not error")
+	require.Len(t, res, 1, "GetOrdersFiltered must return the futures order")
+	assert.Equal(t, "bitstamp", res[0].Exchange, "position tracking should lower-case the futures order's exchange name")
+	assert.Equal(t, order.Cancelled, res[0].Status, "processOrders should update the futures order")
+
+	// Order 5 is a futures stop that closes a whole position, so it has no amount. exch.GetActiveOrders() no longer
+	// returns it, and exch.GetOrderInfo() will say it is cancelled
+	res, err = m.GetOrdersFiltered(&order.Filter{OrderID: "5"})
+	require.NoError(t, err, "GetOrdersFiltered must not error")
+	require.Len(t, res, 1, "GetOrdersFiltered must return the futures stop")
+	assert.Equal(t, order.Cancelled, res[0].Status, "processOrders should update a futures stop without an amount")
+
+	spotOnly, futuresOnly := currency.NewPair(currency.LTC, currency.USD), currency.NewPair(currency.ETH, currency.USD)
+	shared := map[asset.Item]currency.Pairs{asset.Spot: {pairs[0], spotOnly}, asset.Futures: {pairs[0], futuresOnly}}
+	for _, tc := range []struct {
+		name     string
+		pairs    map[asset.Item]currency.Pairs
+		unlisted asset.Item
+		listErr  error
+		tracked  asset.Items // whose positions' orders the exchange doesn't give
+		trackErr error
+		noLookup bool
+		exp      []string
+		added    bool // the listed order that isn't stored yet
+	}{
+		{name: "every listing answers", pairs: shared, exp: []string{"spot", "futures", "no asset", "asset not enabled", "pair of spot alone", "pair of futures alone"}, added: true},
+		{name: "the futures listing fails", pairs: shared, unlisted: asset.Futures, listErr: common.ErrNoResponse, exp: []string{"spot", "futures", "listed futures", "no asset", "asset not enabled", "pair of spot alone"}, added: true},
+		{name: "the futures listing is empty", pairs: shared, unlisted: asset.Futures, exp: []string{"spot", "futures", "listed futures", "listed on a pair of futures alone", "no asset", "asset not enabled", "pair of spot alone", "pair of futures alone"}, added: true},
+		{name: "the futures positions' orders are not given", pairs: shared, tracked: asset.Items{asset.Futures}, trackErr: common.ErrNotYetImplemented, exp: []string{"spot", "futures", "no asset", "asset not enabled", "pair of spot alone", "pair of futures alone"}, added: true},
+		{name: "the futures positions' orders are refused", pairs: shared, tracked: asset.Items{asset.Futures}, trackErr: common.ErrNoResponse, exp: []string{"spot", "futures", "no asset", "asset not enabled", "pair of spot alone", "pair of futures alone"}, added: true},
+		{name: "the exchange looks up no orders", pairs: shared, noLookup: true, added: true},
+		{name: "one order on one pair with none listed", pairs: map[asset.Item]currency.Pairs{asset.Spot: {spotOnly}}, exp: []string{"pair of spot alone"}},
+	} {
+		t.Run("orders on pairs that assets share/"+tc.name, func(t *testing.T) {
+			t.Parallel()
+			sweep := &sweepExchange{omfExchange: fakeExchange, pairs: tc.pairs, unlisted: tc.unlisted, listErr: tc.listErr, trackErr: tc.trackErr}
+			sweep.features.RESTCapabilities.GetOrder = !tc.noLookup
+			sweep.features.FuturesCapabilities.OrderManagerPositionTracking = tc.tracked != nil
+			em := NewExchangeManager()
+			require.NoError(t, em.Add(sweep), "Add must not error")
+			other, err := em.NewExchangeByName("Bitfinex")
+			require.NoError(t, err, "NewExchangeByName must not error")
+			other.SetDefaults()
+			require.NoError(t, em.Add(other), "Add must not error")
+			m, err := SetupOrderManager(em, &CommunicationManager{}, &wg, &config.OrderManager{ActivelyTrackFuturesPositions: tc.tracked != nil, FuturesTrackingSeekDuration: time.Hour})
+			require.NoError(t, err, "SetupOrderManager must not error")
+			m.started.Store(true)
+			for _, o := range []order.Detail{
+				{OrderID: "another exchange's", Exchange: other.GetName(), AssetType: asset.Spot, Pair: pairs[0]},
+				{OrderID: "listed spot", AssetType: asset.Spot, Pair: pairs[0]},
+				{OrderID: "listed spot not stored", AssetType: asset.Spot, Pair: pairs[0]},
+				{OrderID: "listed futures", AssetType: asset.Futures, Pair: pairs[0]},
+				{OrderID: "listed on a pair of futures alone", AssetType: asset.Futures, Pair: futuresOnly},
+				{OrderID: "spot", AssetType: asset.Spot, Pair: pairs[0]},
+				{OrderID: "futures", AssetType: asset.Futures, Pair: pairs[0]},
+				{OrderID: "no asset", Pair: pairs[0]},
+				{OrderID: "asset not enabled", AssetType: asset.Margin, Pair: pairs[0]},
+				{OrderID: "pair of spot alone", AssetType: asset.Futures, Pair: spotOnly},
+				{OrderID: "pair of futures alone", AssetType: asset.Spot, Pair: futuresOnly},
+			} {
+				o.Exchange = cmp.Or(o.Exchange, testExchange)
+				o.Amount, o.Side, o.Status = 2, order.Buy, order.Open
+				o.Date, o.LastUpdated = time.Now().Add(-time.Hour), time.Now().Add(-time.Hour)
+				if strings.HasPrefix(o.OrderID, "listed ") {
+					sweep.open = append(sweep.open, o)
+				}
+				if o.OrderID != "listed spot not stored" {
+					require.NoError(t, m.orderStore.add(&o), "add must not error")
+				}
+			}
+
+			m.processOrders(t.Context())
+			assert.ElementsMatch(t, tc.exp, sweep.lookups, "processOrders should look up once each order that no listing shows")
+			assert.Equal(t, tc.tracked, sweep.tracked, "processOrders should request the positions of each futures asset it tracks")
+			assert.Equal(t, tc.added, m.Exists(&order.Detail{Exchange: testExchange, OrderID: "listed spot not stored"}), "processOrders should store each order a listing shows")
+		})
 	}
 }
 
@@ -1210,6 +1836,7 @@ func TestFetchAndUpdateExchangeOrder(t *testing.T) {
 }
 
 func TestGetActiveOrders(t *testing.T) {
+	t.Parallel()
 	m := OrdersSetup(t)
 	var err error
 	orders := []order.Detail{
@@ -1244,6 +1871,104 @@ func TestGetActiveOrders(t *testing.T) {
 	res = m.orderStore.getActiveOrders(&order.Filter{Side: order.Buy})
 	if len(res) != 0 {
 		t.Errorf("Test_getActiveOrders - Expected 0 results, got: %d", len(res))
+	}
+
+	for _, tc := range []struct {
+		name             string
+		asset            asset.Item
+		amount, executed float64
+		status           order.Status
+		exp              int
+	}{
+		{name: "resting spot order", asset: asset.Spot, amount: 1, status: order.New, exp: 1},
+		{name: "resting spot order without an amount", asset: asset.Spot, status: order.New},
+		{name: "resting futures order without an amount", asset: asset.USDTMarginedFutures, status: order.New, exp: 1},
+		{name: "finished futures order without an amount", asset: asset.USDTMarginedFutures, status: order.Closed},
+		{name: "futures order of unknown status", asset: asset.USDTMarginedFutures, amount: 1, exp: 1},
+		{name: "futures order of unknown status without an amount", asset: asset.USDTMarginedFutures, exp: 1},
+		{name: "futures order of unknown status executed in part", asset: asset.USDTMarginedFutures, amount: 3, executed: 1, exp: 1},
+		{name: "futures order of unknown status wholly executed", asset: asset.USDTMarginedFutures, amount: 3, executed: 3, exp: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			m := OrdersSetup(t)
+			d := &order.Detail{Exchange: testExchange, AssetType: tc.asset, Pair: currency.NewBTCUSDT(), Type: order.StopMarket, Side: order.Sell, Status: tc.status, Amount: tc.amount, ExecutedAmount: tc.executed, OrderID: "Test1", Date: time.Now()}
+			require.NoError(t, m.orderStore.add(d), "add must not error")
+			assert.Len(t, m.orderStore.getActiveOrders(nil), tc.exp, "getActiveOrders should return an order while it is open or its status unknown")
+			for _, f := range []struct {
+				name    string
+				filter  order.Filter
+				matches bool
+			}{
+				{name: "nothing else", matches: true},
+				{name: "its side", filter: order.Filter{Side: order.Sell}, matches: true},
+				{name: "any side, type and status", filter: order.Filter{Side: order.AnySide, Type: order.AnyType, Status: order.AnyStatus}, matches: true},
+				{name: "another side", filter: order.Filter{Side: order.Buy}},
+				{name: "another pair", filter: order.Filter{Pair: currency.NewBTCUSD()}},
+				{name: "another asset", filter: order.Filter{AssetType: asset.CoinMarginedFutures}},
+				{name: "another type", filter: order.Filter{Type: order.Limit}},
+				{name: "another status", filter: order.Filter{Status: order.PartiallyFilled}},
+				{name: "another order ID", filter: order.Filter{OrderID: "Test2"}},
+				{name: "another client order ID", filter: order.Filter{ClientOrderID: "Test2"}},
+				{name: "another client ID", filter: order.Filter{ClientID: "Test2"}},
+				{name: "another internal order ID", filter: order.Filter{InternalOrderID: uuid.New()}},
+				{name: "another account ID", filter: order.Filter{AccountID: "Test2"}},
+			} {
+				for _, exchange := range []string{"", testExchange} {
+					t.Run(f.name+map[bool]string{false: " on any exchange", true: " on its exchange"}[exchange != ""], func(t *testing.T) {
+						t.Parallel()
+						filter, exp := f.filter, 0
+						filter.Exchange = exchange
+						if f.matches {
+							exp = tc.exp
+						}
+						assert.Len(t, m.orderStore.getActiveOrders(&filter), exp, "getActiveOrders should return an order that matches the filter while it is open or its status unknown")
+					})
+				}
+			}
+		})
+	}
+}
+
+func TestIsOpen(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		d    order.Detail
+		exp  bool
+	}{
+		{name: "part filled", d: order.Detail{Amount: 2, ExecutedAmount: 1, Status: order.PartiallyFilled}, exp: true},
+		{name: "wholly executed futures stop", d: order.Detail{AssetType: asset.CoinMarginedFutures, Type: order.StopMarket, Amount: 2, ExecutedAmount: 2, Status: order.Active}},
+		{name: "cancelled", d: order.Detail{Amount: 2, Status: order.Cancelled}},
+		{name: "resting futures stop without an amount", d: order.Detail{AssetType: asset.CoinMarginedFutures, Type: order.StopMarket, Status: order.New}, exp: true},
+		{name: "resting futures take profit without an amount", d: order.Detail{AssetType: asset.USDTMarginedFutures, Type: order.TakeProfitMarket, Status: order.New}, exp: true},
+		{name: "triggered futures take profit without an amount", d: order.Detail{AssetType: asset.USDTMarginedFutures, Type: order.TakeProfitMarket, Status: order.Active, ExecutedAmount: 1}, exp: true},
+		{name: "filled futures take profit without an amount", d: order.Detail{AssetType: asset.USDTMarginedFutures, Type: order.TakeProfitMarket, Status: order.Filled, ExecutedAmount: 1}},
+		{name: "futures stop without an amount being triggered", d: order.Detail{AssetType: asset.USDTMarginedFutures, Type: order.StopMarket, Status: order.Pending}, exp: true},
+		{name: "open futures stop without an amount", d: order.Detail{AssetType: asset.USDTMarginedFutures, Type: order.StopMarket, Status: order.Open}, exp: true},
+		{name: "futures stop without an amount being cancelled", d: order.Detail{AssetType: asset.USDTMarginedFutures, Type: order.StopMarket, Status: order.PendingCancel}, exp: true},
+		{name: "futures stop without an amount partly filled", d: order.Detail{AssetType: asset.USDTMarginedFutures, Type: order.StopMarket, Status: order.PartiallyFilled, ExecutedAmount: 1}, exp: true},
+		{name: "cancelled futures stop without an amount", d: order.Detail{AssetType: asset.CoinMarginedFutures, Type: order.StopMarket, Status: order.Cancelled}},
+		{name: "expired futures stop without an amount", d: order.Detail{AssetType: asset.CoinMarginedFutures, Type: order.StopMarket, Status: order.Expired}},
+		{name: "futures stop without an amount or a status", d: order.Detail{AssetType: asset.CoinMarginedFutures, Type: order.StopMarket}},
+		{name: "futures limit order without an amount", d: order.Detail{AssetType: asset.CoinMarginedFutures, Type: order.Limit, Status: order.New}},
+		{name: "futures market order without an amount", d: order.Detail{AssetType: asset.CoinMarginedFutures, Type: order.Market, Status: order.New}},
+		{name: "spot order list without an amount", d: order.Detail{AssetType: asset.Spot, Type: order.OCO, Status: order.Active}, exp: true},
+		{name: "margin order list without an amount", d: order.Detail{AssetType: asset.Margin, Type: order.OCO, Status: order.New}, exp: true},
+		{name: "finished order list without an amount", d: order.Detail{AssetType: asset.Spot, Type: order.OCO, Status: order.Closed}},
+		{name: "rejected order list without an amount", d: order.Detail{AssetType: asset.Spot, Type: order.OCO, Status: order.Rejected}},
+		{name: "order list without an amount or a status", d: order.Detail{AssetType: asset.Spot, Type: order.OCO}},
+		{name: "wholly executed order list", d: order.Detail{AssetType: asset.Spot, Type: order.OCO, Amount: 2, ExecutedAmount: 2, Status: order.Active}},
+		{name: "spot stop without an amount", d: order.Detail{AssetType: asset.Spot, Type: order.StopMarket, Status: order.New}},
+		{name: "futures stop of another type without an amount", d: order.Detail{AssetType: asset.Futures, Type: order.Stop, Status: order.New}},
+		{name: "futures take profit of another type without an amount", d: order.Detail{AssetType: asset.Futures, Type: order.TakeProfit, Status: order.New}},
+		{name: "futures stop limit without an amount", d: order.Detail{AssetType: asset.Futures, Type: order.StopLimit, Status: order.New}},
+		{name: "futures trailing stop without an amount", d: order.Detail{AssetType: asset.Futures, Type: order.TrailingStop, Status: order.New}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.exp, isOpen(&tc.d), "isOpen should return whether the order can still change")
+		})
 	}
 }
 

@@ -2002,13 +2002,22 @@ func TestSubmitOrder(t *testing.T) {
 		})
 	}
 
-	for _, leverage := range []float64{-1, 1.5, math.NaN(), math.Inf(1), math.Exp2(64)} {
-		t.Run(fmt.Sprintf("invalid integral leverage %v", leverage), func(t *testing.T) {
+	for _, tc := range []struct {
+		leverage float64
+		expErr   error
+	}{
+		{-1, errInvalidLeverage},
+		{1.5, errInvalidLeverage},
+		{math.NaN(), order.ErrValueNotFinite},
+		{math.Inf(1), order.ErrValueNotFinite},
+		{math.Exp2(64), errInvalidLeverage},
+	} {
+		t.Run(fmt.Sprintf("invalid integral leverage %v", tc.leverage), func(t *testing.T) {
 			t.Parallel()
 			h := new(Exchange)
 			require.NoError(t, testexch.Setup(h), "HTX setup must succeed")
-			_, err := h.SubmitOrder(t.Context(), &order.Submit{Exchange: h.Name, Pair: btccwPair, AssetType: asset.Futures, Side: order.Buy, Type: order.Limit, Price: 100, Amount: 1, Leverage: leverage})
-			require.ErrorIs(t, err, errInvalidLeverage, "SubmitOrder must reject leverage that cannot be represented as a non-negative integer before I/O")
+			_, err := h.SubmitOrder(t.Context(), &order.Submit{Exchange: h.Name, Pair: btccwPair, AssetType: asset.Futures, Side: order.Buy, Type: order.Limit, Price: 100, Amount: 1, Leverage: tc.leverage})
+			require.ErrorIs(t, err, tc.expErr, "SubmitOrder must reject leverage that cannot be represented as a non-negative integer before I/O")
 		})
 	}
 

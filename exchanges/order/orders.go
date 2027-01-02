@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/margin"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/protocol"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/validate"
 	"github.com/thrasher-corp/gocryptotrader/internal/bsonwire"
@@ -38,9 +40,11 @@ var (
 	ErrUnknownPriceType            = errors.New("unknown price type")
 	ErrAmountMustBeSet             = errors.New("amount must be set")
 	ErrClientOrderIDMustBeSet      = errors.New("client order ID must be set")
+	ErrCancelAllByOrderID          = fmt.Errorf("%w: cancelling all orders by order ID or client order ID", common.ErrFunctionNotSupported)
 	ErrUnknownSubmissionAmountType = errors.New("unknown submission amount type")
 	ErrUnrecognisedOrderType       = errors.New("unrecognised order type")
 	ErrPositionSideUnsupported     = errors.New("position side unsupported")
+	ErrValueNotFinite              = errors.New("order value must be a finite number")
 )
 
 var (
@@ -88,6 +92,25 @@ func (s *Submit) Validate(requirements protocol.TradingRequirements, opt ...vali
 
 	if !s.TimeInForce.IsValid() {
 		return ErrInvalidTimeInForce
+	}
+
+	if err := checkFinite(
+		numericField{"Leverage", s.Leverage},
+		numericField{"Price", s.Price},
+		numericField{"Amount", s.Amount},
+		numericField{"QuoteAmount", s.QuoteAmount},
+		numericField{"TriggerPrice", s.TriggerPrice},
+		numericField{"TrackingValue", s.TrackingValue},
+		numericField{"LimitTrackingValue", s.LimitTrackingValue},
+		numericField{"RiskManagementModes.TakeProfit.Price", s.RiskManagementModes.TakeProfit.Price},
+		numericField{"RiskManagementModes.TakeProfit.LimitPrice", s.RiskManagementModes.TakeProfit.LimitPrice},
+		numericField{"RiskManagementModes.StopLoss.Price", s.RiskManagementModes.StopLoss.Price},
+		numericField{"RiskManagementModes.StopLoss.LimitPrice", s.RiskManagementModes.StopLoss.LimitPrice},
+		numericField{"RiskManagementModes.StopEntry.Price", s.RiskManagementModes.StopEntry.Price},
+		numericField{"RiskManagementModes.StopEntry.LimitPrice", s.RiskManagementModes.StopEntry.LimitPrice},
+		numericField{"SlippageTolerance", s.SlippageTolerance},
+	); err != nil {
+		return err
 	}
 
 	if s.Amount == 0 && s.QuoteAmount == 0 {
@@ -235,6 +258,10 @@ func (d *Detail) UpdateOrderFromDetail(m *Detail) error {
 		d.ClientOrderID = m.ClientOrderID
 		updated = true
 	}
+	if m.TriggeredOrderID != "" && m.TriggeredOrderID != d.TriggeredOrderID {
+		d.TriggeredOrderID = m.TriggeredOrderID
+		updated = true
+	}
 	if m.Type != UnknownType && m.Type != d.Type {
 		d.Type = m.Type
 		updated = true
@@ -249,6 +276,10 @@ func (d *Detail) UpdateOrderFromDetail(m *Detail) error {
 	}
 	if m.AssetType != asset.Empty && m.AssetType != d.AssetType {
 		d.AssetType = m.AssetType
+		updated = true
+	}
+	if m.MarginType != margin.Unset && m.MarginType != d.MarginType {
+		d.MarginType = m.MarginType
 		updated = true
 	}
 	if !m.CloseTime.IsZero() && !m.CloseTime.Equal(d.CloseTime) {
@@ -301,8 +332,12 @@ func (d *Detail) UpdateOrderFromDetail(m *Detail) error {
 		}
 	}
 	// Do not derive RemainingAmount from Trades: trade lists may be cumulative
-	// or from a different snapshot. A supplied non-zero value is preserved.
-	if m.RemainingAmount > 0 && m.RemainingAmount != d.RemainingAmount {
+	// or from a different snapshot. A supplied positive value is taken, and a
+	// zero one only from a filled order or a closed one that has executed its
+	// whole amount, since a detail which does not know its remainder leaves it
+	// zero.
+	nothingRemains := m.RemainingAmount == 0 && (m.Status == Filled || m.Status == Closed && d.Amount > 0 && d.ExecutedAmount >= d.Amount)
+	if (m.RemainingAmount > 0 || nothingRemains) && m.RemainingAmount != d.RemainingAmount {
 		d.RemainingAmount = m.RemainingAmount
 		updated = true
 	}
@@ -312,6 +347,11 @@ func (d *Detail) UpdateOrderFromDetail(m *Detail) error {
 		} else {
 			d.LastUpdated = m.LastUpdated
 		}
+	}
+	if m.Date.Unix() > 0 && m.Date.Before(d.Date) {
+		// A stream that gives no creation time dates an order by an update, which can come after its creation. A creation
+		// time left out of a reply can be the Unix epoch here instead of unset
+		d.Date = m.Date
 	}
 	if d.Exchange == "" {
 		d.Exchange = m.Exchange
@@ -385,10 +425,11 @@ func (d *Detail) UpdateOrderFromModifyResponse(m *ModifyResponse) {
 }
 
 // MatchFilter will return true if a detail matches the filter criteria
-// empty elements are ignored
+// empty elements are ignored. Exchange names match in any case, as exchanges are looked up by name in any case and
+// futures position tracking lower-cases the name of each order it tracks
 func (d *Detail) MatchFilter(f *Filter) bool {
 	switch {
-	case f.Exchange != "" && d.Exchange != f.Exchange:
+	case f.Exchange != "" && !strings.EqualFold(d.Exchange, f.Exchange):
 		return false
 	case f.AssetType != asset.Empty && d.AssetType != f.AssetType:
 		return false
@@ -595,6 +636,7 @@ func (s *SubmitResponse) DeriveDetail(internal uuid.UUID) (*Detail, error) {
 		TriggerPrice:  s.TriggerPrice,
 		ClientID:      s.ClientID,
 		ClientOrderID: s.ClientOrderID,
+		MarginType:    s.MarginType,
 
 		InternalOrderID: internal,
 
@@ -673,6 +715,7 @@ func (d *Detail) DeriveCancel() (*Cancel, error) {
 		Side:          d.Side,
 		Pair:          d.Pair,
 		AssetType:     d.AssetType,
+		MarginType:    d.MarginType,
 	}, nil
 }
 
@@ -1273,6 +1316,17 @@ func (c *Cancel) PairAssetRequired() validate.Checker {
 	})
 }
 
+// NoOrderID is a validation check for a request to cancel every order, which
+// an order ID or client order ID would not narrow to one
+func (c *Cancel) NoOrderID() validate.Checker {
+	return validate.Check(func() error {
+		if c.OrderID != "" || c.ClientOrderID != "" {
+			return ErrCancelAllByOrderID
+		}
+		return nil
+	})
+}
+
 // Validate checks internal struct requirements
 func (c *Cancel) Validate(opt ...validate.Checker) error {
 	if c == nil {
@@ -1346,6 +1400,21 @@ func (m *Modify) Validate(opt ...validate.Checker) error {
 		return ErrAssetNotSet
 	}
 
+	if err := checkFinite(
+		numericField{"Price", m.Price},
+		numericField{"Amount", m.Amount},
+		numericField{"TriggerPrice", m.TriggerPrice},
+		numericField{"RiskManagementModes.TakeProfit.Price", m.RiskManagementModes.TakeProfit.Price},
+		numericField{"RiskManagementModes.TakeProfit.LimitPrice", m.RiskManagementModes.TakeProfit.LimitPrice},
+		numericField{"RiskManagementModes.StopLoss.Price", m.RiskManagementModes.StopLoss.Price},
+		numericField{"RiskManagementModes.StopLoss.LimitPrice", m.RiskManagementModes.StopLoss.LimitPrice},
+		numericField{"RiskManagementModes.StopEntry.Price", m.RiskManagementModes.StopEntry.Price},
+		numericField{"RiskManagementModes.StopEntry.LimitPrice", m.RiskManagementModes.StopEntry.LimitPrice},
+		numericField{"SlippageTolerance", m.SlippageTolerance},
+	); err != nil {
+		return err
+	}
+
 	var errs error
 	for _, o := range opt {
 		err := o.Check()
@@ -1358,6 +1427,17 @@ func (m *Modify) Validate(opt ...validate.Checker) error {
 	}
 	if m.ClientOrderID == "" && m.OrderID == "" {
 		return ErrOrderIDNotSet
+	}
+	return nil
+}
+
+// checkFinite returns an error naming the first of fields which is NaN or infinite. NaN compares false with every
+// number, so range checks alone let it through
+func checkFinite(fields ...numericField) error {
+	for _, f := range fields {
+		if math.IsNaN(f.value) || math.IsInf(f.value, 0) {
+			return fmt.Errorf("%w: %s is %v", ErrValueNotFinite, f.name, f.value)
+		}
 	}
 	return nil
 }

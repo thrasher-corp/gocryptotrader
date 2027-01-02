@@ -19,6 +19,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/currencystate"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/fundingrate"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/futures"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/margin"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/log"
 	"github.com/thrasher-corp/gocryptotrader/types/decimal"
@@ -595,8 +596,8 @@ func (m *OrderManager) GetOrdersFiltered(f *order.Filter) ([]order.Detail, error
 	return m.orderStore.getFilteredOrders(f)
 }
 
-// GetOrdersActive returns a snapshot of all orders in the order store
-// that have a status that indicates it's currently tradable
+// GetOrdersActive returns a snapshot of the orders in the order store that match the filter and are open or have an
+// unknown status
 func (m *OrderManager) GetOrdersActive(f *order.Filter) ([]order.Detail, error) {
 	if m == nil {
 		return nil, fmt.Errorf("order manager %w", ErrNilSubsystem)
@@ -621,8 +622,11 @@ func (m *OrderManager) processSubmittedOrder(newOrderResp *order.SubmitResponse)
 	}
 
 	if err := m.orderStore.add(detail.CopyToPointer()); errors.Is(err, ErrOrdersAlreadyExists) {
-		// Streamed by ws before we got here. Details from ws supersede since they are more recent.
-		detail = m.orderStore.getByDetail(detail)
+		// Streamed by ws before we got here. Details from ws supersede since they are more recent, but an update need not
+		// carry what was submitted, so that is filled in where the stream left it unset
+		if stored := m.orderStore.fillSubmitted(detail); stored != nil {
+			detail = stored
+		}
 	} else if err != nil {
 		// Non-fatal error: Unable to store order, but error does not need to be returned to caller
 		log.Errorf(log.OrderMgr, "Unable to add %v order %v to orderStore: %s", detail.Exchange, detail.OrderID, err)
@@ -671,6 +675,10 @@ func (m *OrderManager) processOrders(ctx context.Context) {
 				exchanges[x].GetName())
 		}
 		enabledAssets := exchanges[x].GetAssetTypes(true)
+		var sweepPairs currency.Pairs
+		listed := make(map[uuid.UUID]struct{})
+		supportedFeatures := exchanges[x].GetSupportedFeatures()
+		getOrder := supportedFeatures.RESTCapabilities.GetOrder
 		for y := range enabledAssets {
 			var pairs currency.Pairs
 			pairs, err = exchanges[x].GetEnabledPairs(enabledAssets[y])
@@ -693,9 +701,6 @@ func (m *OrderManager) processOrders(ctx context.Context) {
 				continue
 			}
 
-			filter := &order.Filter{Exchange: exchanges[x].GetName()}
-			orders := m.orderStore.getActiveOrders(filter)
-			order.FilterOrdersByPairs(&orders, pairs)
 			var result []order.Detail
 			result, err = exchanges[x].GetActiveOrders(ctx, &order.MultiOrderRequest{
 				Side:      order.AnySide,
@@ -711,6 +716,9 @@ func (m *OrderManager) processOrders(ctx context.Context) {
 					err)
 				continue
 			}
+			if getOrder {
+				sweepPairs = append(sweepPairs, pairs...)
+			}
 			for z := range result {
 				var upsertResponse *OrderUpsertResponse
 				upsertResponse, err = m.UpsertOrder(&result[z])
@@ -718,22 +726,11 @@ func (m *OrderManager) processOrders(ctx context.Context) {
 					log.Errorln(log.OrderMgr, err)
 					continue
 				}
-				for i := range orders {
-					if orders[i].InternalOrderID != upsertResponse.OrderDetails.InternalOrderID {
-						continue
-					}
-					orders[i] = orders[len(orders)-1]
-					orders = orders[:len(orders)-1]
-					break
+				if getOrder {
+					listed[upsertResponse.OrderDetails.InternalOrderID] = struct{}{}
 				}
 			}
 
-			if exchanges[x].GetBase().GetSupportedFeatures().RESTCapabilities.GetOrder {
-				wg.Add(1)
-				go m.processMatchingOrders(ctx, exchanges[x], orders, &wg)
-			}
-
-			supportedFeatures := exchanges[x].GetSupportedFeatures()
 			if m.activelyTrackFuturesPositions && enabledAssets[y].IsFutures() && supportedFeatures.FuturesCapabilities.OrderManagerPositionTracking {
 				var positions []futures.PositionResponse
 				var sd time.Time
@@ -755,7 +752,7 @@ func (m *OrderManager) processOrders(ctx context.Context) {
 					if !errors.Is(err, common.ErrNotYetImplemented) {
 						log.Errorln(log.OrderMgr, err)
 					}
-					return
+					continue
 				}
 				for z := range positions {
 					if len(positions[z].Orders) == 0 {
@@ -766,6 +763,20 @@ func (m *OrderManager) processOrders(ctx context.Context) {
 						log.Errorf(log.OrderMgr, "unable to process future positions for %v %v %v. err: %v", exchanges[x].GetName(), positions[z].Asset, positions[z].Pair, err)
 					}
 				}
+			}
+		}
+		if len(sweepPairs) != 0 {
+			// Orders may omit their asset or share a pair across assets. Check
+			// every successful listing before polling a missing ID once.
+			orders := m.orderStore.getActiveOrders(&order.Filter{Exchange: exchanges[x].GetName()})
+			order.FilterOrdersByPairs(&orders, sweepPairs)
+			orders = slices.DeleteFunc(orders, func(o order.Detail) bool {
+				_, ok := listed[o.InternalOrderID]
+				return ok
+			})
+			if len(orders) != 0 {
+				wg.Add(1)
+				go m.processMatchingOrders(ctx, exchanges[x], orders, &wg)
 			}
 		}
 	}
@@ -1027,6 +1038,18 @@ func (s *store) modifyExisting(id string, mod *order.ModifyResponse) error {
 		if r[x].OrderID != id {
 			continue
 		}
+		ended := r[x].Status.IsInactive()
+		if mod.OrderID == "" || mod.OrderID == id {
+			// A stream can report the order's end or a fill before the modification's reply comes, which is then out of
+			// date. A reply that lacks the fill has more of the same amount remaining
+			lacksFill := mod.Amount == r[x].Amount && r[x].RemainingAmount > 0 && mod.RemainingAmount > r[x].RemainingAmount
+			if ended || lacksFill {
+				return nil
+			}
+		} else if ended {
+			// The new ID names the order that replaced this one, whose status is unknown when the reply gives none
+			r[x].Status = order.UnknownStatus
+		}
 		r[x].UpdateOrderFromModifyResponse(mod)
 		if !r[x].AssetType.IsFutures() {
 			return nil
@@ -1103,6 +1126,68 @@ func (s *store) getByDetail(det *order.Detail) *order.Detail {
 	return nil
 }
 
+// fillSubmitted returns a copy of the stored order with det's exchange and ID, or nil when there is none, having filled
+// in the submitted values it lacks, as an order list's updates carry no side, amounts or prices. The stored order's
+// status, fills and times stand, since an update streamed before the submission returned is as new. Only an order of
+// det's asset and pair is filled in: venues number some orders alike, such as Binance's spot order lists and
+// derivatives orders, while a stream can label the submitted order with another asset, as Bitfinex's can a margin one,
+// so an order that differs is returned as it is stored
+func (s *store) fillSubmitted(det *order.Detail) *order.Detail {
+	if det == nil {
+		return nil
+	}
+	s.m.Lock()
+	defer s.m.Unlock()
+	orders := s.Orders[strings.ToLower(det.Exchange)]
+	for i, stored := range orders {
+		if stored.OrderID != det.OrderID {
+			continue
+		}
+		if stored.AssetType != det.AssetType || !stored.Pair.Equal(det.Pair) {
+			return stored.CopyToPointer()
+		}
+		// The stored order can be the one a websocket handler added and still reads, so the submitted values go into a
+		// copy that takes its place
+		o := stored.CopyToPointer()
+		if o.Side == order.UnknownSide {
+			o.Side = det.Side
+		}
+		if o.Type == order.UnknownType {
+			o.Type = det.Type
+		}
+		if o.TimeInForce == order.UnknownTIF {
+			o.TimeInForce = det.TimeInForce
+		}
+		if o.Price == 0 {
+			o.Price = det.Price
+		}
+		if o.Amount == 0 {
+			o.Amount = det.Amount
+		}
+		if o.QuoteAmount == 0 {
+			o.QuoteAmount = det.QuoteAmount
+		}
+		if o.TriggerPrice == 0 {
+			o.TriggerPrice = det.TriggerPrice
+		}
+		if o.Leverage == 0 {
+			o.Leverage = det.Leverage
+		}
+		if o.ClientOrderID == "" {
+			o.ClientOrderID = det.ClientOrderID
+		}
+		if o.ClientID == "" {
+			o.ClientID = det.ClientID
+		}
+		if o.MarginType == margin.Unset {
+			o.MarginType = det.MarginType
+		}
+		orders[i] = o
+		return o.CopyToPointer()
+	}
+	return nil
+}
+
 // add adds an order to the orderStore for tracking the lifecycle
 func (s *store) add(det *order.Detail) error {
 	if det == nil {
@@ -1165,7 +1250,7 @@ func (s *store) getFilteredOrders(f *order.Filter) ([]order.Detail, error) {
 	return os, nil
 }
 
-// getActiveOrders returns copy of the orders that are active
+// getActiveOrders returns copies of the orders that match the filter and are open or have an unknown status
 func (s *store) getActiveOrders(f *order.Filter) []order.Detail {
 	s.m.RLock()
 	defer s.m.RUnlock()
@@ -1175,7 +1260,7 @@ func (s *store) getActiveOrders(f *order.Filter) []order.Detail {
 	case f == nil:
 		for _, e := range s.Orders {
 			for i := range e {
-				if e[i].Status != order.UnknownStatus && !e[i].IsActive() {
+				if e[i].Status != order.UnknownStatus && !isOpen(e[i]) {
 					continue
 				}
 				orders = append(orders, e[i].Copy())
@@ -1185,7 +1270,7 @@ func (s *store) getActiveOrders(f *order.Filter) []order.Detail {
 		// optimisation if Exchange is filtered
 		if e, ok := s.Orders[strings.ToLower(f.Exchange)]; ok {
 			for i := range e {
-				if e[i].Status != order.UnknownStatus && (!e[i].IsActive() || !e[i].MatchFilter(f)) {
+				if !e[i].MatchFilter(f) || (e[i].Status != order.UnknownStatus && !isOpen(e[i])) {
 					continue
 				}
 				orders = append(orders, e[i].Copy())
@@ -1194,7 +1279,7 @@ func (s *store) getActiveOrders(f *order.Filter) []order.Detail {
 	default:
 		for _, e := range s.Orders {
 			for i := range e {
-				if e[i].Status != order.UnknownStatus && (!e[i].IsActive() || !e[i].MatchFilter(f)) {
+				if !e[i].MatchFilter(f) || (e[i].Status != order.UnknownStatus && !isOpen(e[i])) {
 					continue
 				}
 				orders = append(orders, e[i].Copy())
@@ -1203,4 +1288,12 @@ func (s *store) getActiveOrders(f *order.Filter) []order.Detail {
 	}
 
 	return orders
+}
+
+// isOpen returns whether an order can still change on its exchange. Its status alone tells for a futures stop or take
+// profit market order without an amount, which closes a whole position when it triggers, and for an OCO order list whose
+// exchange reports none
+func isOpen(d *order.Detail) bool {
+	reportsNoAmount := d.Type == order.OCO || (d.AssetType.IsFutures() && (d.Type == order.StopMarket || d.Type == order.TakeProfitMarket))
+	return d.IsActive() || (d.Amount == 0 && reportsNoAmount && d.Status != order.UnknownStatus && !d.Status.IsInactive())
 }

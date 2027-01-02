@@ -81,6 +81,25 @@ type ConnectionSetup struct {
 	// limit differs from the manager's. Zero uses the manager's MaxSubscriptionsPerConnection. Multi-connection
 	// management only; SetupNewConnection rejects a positive value otherwise.
 	MaxSubscriptions int
+	// Optional lets the websocket connect without this setup's connections when they cannot be established, so that an
+	// order API's host, or that of one asset's streams, cannot take the other connections down with it. While the
+	// websocket is connected, the connection monitor tries the setup again, generating its subscriptions afresh. When one
+	// of its connections is lost, the monitor releases them all and replaces them on their own once their readers have
+	// returned; its handler therefore must not wait on the websocket's ShutdownC, which shutting a connection down leaves
+	// open. If a fault dropped one, the monitor reports ConnectionLost as it releases them, and it reports
+	// ConnectionRestored once it replaces connections reported lost, with the websocket or on their own; those shut down
+	// before a fault drops one are replaced unreported, as a websocket shut down is. MissingSubscription tells what the
+	// websocket is connected without. A websocket with nothing but optional streams is disconnected once all of them are
+	// down and none is being connected. Only a multi-connection setup can be optional.
+	//
+	// A setup that is down is dialled, logged in and subscribed alongside any other optional setup and without the
+	// websocket's lock, so a server slow to answer holds up only Connect, which Enable calls. With nothing but optional
+	// streams, the lock is held until the first of them is up or all have failed. GetConnection finds a setup's connection
+	// once all of them are up. Unless it restarts the websocket, a flush connects a setup that has subscriptions and is down
+	// without waiting for it, and holds the lock while it changes those of one that is up, as it does for any other setup.
+	// Shutting a connection or the websocket down ends the context its Handler is given, and the one its Connector,
+	// Authenticate and Subscriber are given as it is made; shutting the websocket down waits for them to return
+	Optional bool
 	// AuthenticatedOnly skips connecting and flushing subscriptions while authenticated endpoints cannot be used, for a
 	// connection that only carries authenticated requests and whose failure would otherwise stop the public connections
 	AuthenticatedOnly bool
@@ -148,11 +167,15 @@ type connection struct {
 	ResponseMaxLimit     time.Duration
 	Traffic              chan struct{}
 	readMessageErrors    chan error
+	// stopRoutines closes shutdown when the connection owns it, as one released while the websocket stays connected does
+	stopRoutines func()
+	// readerReturned is set once a managed connection's reader has returned, after any fault it found was reported
+	readerReturned atomic.Bool
 }
 
 // Dial sets proxy URLs and then connects to the websocket.
 // The dialer is copied so the caller's dialer is left unmodified, and the handshake is bounded by defaultHandshakeTimeout
-// when the dialer does not set a HandshakeTimeout.
+// when the dialer does not set a HandshakeTimeout. A cancelled ctx ends the handshake at once.
 func (c *connection) Dial(ctx context.Context, dialer *gws.Dialer, headers http.Header, values url.Values) error {
 	if err := common.NilGuard(dialer); err != nil {
 		return err
@@ -170,8 +193,35 @@ func (c *connection) Dial(ctx context.Context, dialer *gws.Dialer, headers http.
 		d.HandshakeTimeout = defaultHandshakeTimeout
 	}
 
+	netDial := d.NetDialContext
+	if netDial == nil {
+		netDial = new(net.Dialer).DialContext
+		if d.NetDial != nil {
+			netDial = func(_ context.Context, network, addr string) (net.Conn, error) { return d.NetDial(network, addr) }
+		}
+	}
+	// gorilla waits for the reply to the upgrade, or to a proxy's CONNECT, until the handshake's deadline even once ctx is
+	// cancelled, so the network connection is closed to end that wait
+	stop := func() bool { return true }
+	closeOnceCancelled := func(dial func(context.Context, string, string) (net.Conn, error)) func(context.Context, string, string) (net.Conn, error) {
+		return func(dialCtx context.Context, network, addr string) (net.Conn, error) {
+			netConn, err := dial(dialCtx, network, addr)
+			if err == nil {
+				stop = context.AfterFunc(ctx, func() { _ = netConn.Close() })
+			}
+			return netConn, err
+		}
+	}
+	d.NetDialContext = closeOnceCancelled(netDial)
+	if d.NetDialTLSContext != nil {
+		d.NetDialTLSContext = closeOnceCancelled(d.NetDialTLSContext)
+	}
+
 	path := common.EncodeURLValues(c.URL, values)
 	conn, resp, err := d.DialContext(ctx, path, headers)
+	if !stop() {
+		err = ctx.Err() // The network connection is closed, even if the upgrade was answered first
+	}
 	if err != nil {
 		if resp != nil {
 			_ = resp.Body.Close()
@@ -374,7 +424,13 @@ func parseBinaryResponse(resp []byte) ([]byte, error) {
 // deadline that any write starting meanwhile clears. Taking writeControl afterwards waits for a write in progress to
 // return, so a reconnect cannot replace c.Connection underneath it.
 func (c *connection) Shutdown() error {
-	if c == nil || c.Connection == nil {
+	if c == nil {
+		return nil
+	}
+	if c.stopRoutines != nil {
+		defer c.stopRoutines() // Last, as ending the context of a login under way shuts the connection down too
+	}
+	if c.Connection == nil {
 		return nil // Allow Shutdown to be called during early startup/teardown when the socket hasn't been created yet.
 	}
 	c.setConnectedStatus(false)

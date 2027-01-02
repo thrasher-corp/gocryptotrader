@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
@@ -217,13 +218,17 @@ func (m *Manager) RemoveSubscriptions(conn Connection, subs ...*subscription.Sub
 	if subscriptionStore == nil {
 		return fmt.Errorf("%w: RemoveSubscriptions called on uninitialised Websocket", common.ErrNilPointer)
 	}
+	return removeFromStore(subscriptionStore, subs...)
+}
 
+// removeFromStore removes subscriptions from store and sets their status to Unsubscribed
+func removeFromStore(store *subscription.Store, subs ...*subscription.Subscription) error {
 	var errs error
 	for _, s := range subs {
 		if err := s.SetState(subscription.UnsubscribedState); err != nil {
 			errs = common.AppendError(errs, fmt.Errorf("%w: %s", err, s))
 		}
-		if err := subscriptionStore.Remove(s); err != nil {
+		if err := store.Remove(s); err != nil {
 			errs = common.AppendError(errs, err)
 		}
 	}
@@ -356,10 +361,7 @@ func (m *Manager) flushChannels(ctx context.Context) error {
 	// If the exchange does not support subscribing and or unsubscribing the full connection needs to be flushed to
 	// maintain consistency.
 	if !m.features.Subscribe || !m.features.Unsubscribe {
-		if err := m.shutdown(); err != nil {
-			return err
-		}
-		return m.connect(ctx)
+		return m.restart(ctx)
 	}
 
 	if !m.useMultiConnectionManagement {
@@ -378,15 +380,31 @@ func (m *Manager) flushChannels(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return common.AppendError(subscriptionError, err)
 		}
-		if ws.setup.SubscriptionsNotRequired || (ws.setup.AuthenticatedOnly && !m.CanUseAuthenticatedEndpoints()) {
+		if ws.setup.SubscriptionsNotRequired || m.lacksAuthentication(ws) {
 			continue
+		}
+		if ws.setup.Optional {
+			if ws.optionalAttempt == nil {
+				m.releaseLostOptional(ctx, ws)
+			}
+			if ws.optionalAttempt != nil || len(m.snapshotManagedConnections(ws)) == 0 {
+				// It is down, so it is connected below for what it is to stream now
+				endOptionalAttempts(ws)
+				subscriptionError = m.dropOptionalConnection(ws, subscriptionError)
+				ws.optionalRetryAt = time.Time{}
+				continue
+			}
 		}
 
 		newSubs, err := ws.setup.GenerateSubscriptions(ctx)
 		var fatalErr error
 		subscriptionError, fatalErr = collectSubscriptionGenerationError(subscriptionError, err)
 		if fatalErr != nil {
-			return common.AppendError(subscriptionError, fatalErr)
+			subscriptionError = common.AppendError(subscriptionError, fatalErr)
+			if ws.setup.Optional {
+				continue
+			}
+			return subscriptionError
 		}
 
 		// Case if there is nothing to unsubscribe from and the connection is nil
@@ -394,19 +412,30 @@ func (m *Manager) flushChannels(ctx context.Context) error {
 			continue
 		}
 
-		if err := m.scaleConnectionsToSubscriptions(ctx, ws, newSubs); err != nil {
+		err = m.scaleConnectionsToSubscriptions(ctx, ws, newSubs)
+		if ws.setup.Optional {
+			m.setMissing(ws, ws.subscriptions.Missing(newSubs))
+		}
+		if err != nil {
+			if errors.Is(err, errAuthenticatedEndpointsUnavailable) {
+				continue
+			}
 			// A failed login must not stop later setups from flushing
 			if errors.Is(err, errFailedToAuthenticate) {
 				subscriptionError = common.AppendError(subscriptionError, err)
 				continue
 			}
-			if errors.Is(err, common.ErrFatal) {
+			if errors.Is(err, common.ErrFatal) && !ws.setup.Optional {
 				return common.AppendError(subscriptionError, err)
 			}
 			subscriptionError = common.AppendError(subscriptionError, fmt.Errorf("subscription error on [conn:%d] [URL:%s]: %w ", i+1, ws.setup.URL, err))
 			continue
 		}
 	}
+
+	var optional common.ErrorCollector
+	m.connectOptional(context.WithoutCancel(ctx), &optional)
+	go logOptionalFailures(&optional)
 	return subscriptionError
 }
 

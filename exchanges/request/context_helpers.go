@@ -65,7 +65,9 @@ func WithDelayNotAllowed(ctx context.Context) context.Context {
 	return context.WithValue(ctx, delayNotAllowedKey{}, struct{}{})
 }
 
-func hasDelayNotAllowed(ctx context.Context) bool {
+// HasDelayNotAllowed reports whether WithDelayNotAllowed marked the context, for a caller that would delay a request
+// before its rate limit does.
+func HasDelayNotAllowed(ctx context.Context) bool {
 	_, ok := ctx.Value(delayNotAllowedKey{}).(struct{})
 	return ok
 }
