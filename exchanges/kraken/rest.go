@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/thrasher-corp/gocryptotrader/common"
+	"github.com/thrasher-corp/gocryptotrader/common/cache"
 	"github.com/thrasher-corp/gocryptotrader/common/crypto"
 	"github.com/thrasher-corp/gocryptotrader/common/key"
 	"github.com/thrasher-corp/gocryptotrader/currency"
@@ -78,8 +79,8 @@ type Exchange struct {
 	// read requested before it is not stored over them
 	spotBalancesRequested   map[accounts.Credentials]uint64
 	spotBalancesRequestedMu sync.Mutex
-	// spotOrders reads spot orders over REST once the executions channel reports them finished after fills, as its
-	// messages carry each fill's fee but not the order's
+	// spotOrders reads spot orders over REST once the executions channel reports them finished after fills, or a snapshot
+	// lists them by their fills alone, as its messages carry each fill's fee but not the order's
 	spotOrders accountRefreshers
 	// futuresOrders holds what the futures feeds have reported of each order, as Kraken names only the order when it
 	// leaves the open orders, and reports its fills on a feed of their own
@@ -88,6 +89,9 @@ type Exchange struct {
 	// update reports the order finished or a snapshot leaves the order out
 	spotFees   map[string]spotOrderFees
 	spotFeesMu sync.Mutex
+	// finishedSpotOrders holds the IDs of the latest spot orders reported finished after fills, looked up as finished, or
+	// cancelled over REST, as a snapshot can list their fills again
+	finishedSpotOrders *cache.LRUCache
 	// futuresMarginCurrencies holds, by credentials, the currency of each single-collateral margin account the latest
 	// requested futures REST read listed, by its REST name, which the balances feed's accounts are matched against
 	futuresMarginCurrencies   map[accounts.Credentials]futuresMarginRead

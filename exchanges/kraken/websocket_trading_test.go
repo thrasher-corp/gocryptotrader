@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/currency"
+	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
 	"github.com/thrasher-corp/gocryptotrader/exchange/websocket"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/order"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
@@ -1089,6 +1090,46 @@ func TestWebsocketPrivateRequests(t *testing.T) {
 				synctest.Wait()
 				assert.Equal(t, []string{`{"method":"cancel_all","params":{"token":"` + wsTradingTestToken + `"}}`}, requests, "wsPrivateRequests should have sent the request")
 			})
+		})
+	}
+	o := WebsocketOrder{OrderType: "limit", Side: "buy", Quantity: 1, LimitPrice: 26500}
+	for name, call := range map[string]func(context.Context, *Exchange) (any, error){
+		"WebsocketAddOrder": func(ctx context.Context, ex *Exchange) (any, error) {
+			return ex.WebsocketAddOrder(ctx, &WebsocketAddOrderRequest{Pair: spotTestPair, Order: o})
+		},
+		"WebsocketEditOrder": func(ctx context.Context, ex *Exchange) (any, error) {
+			return ex.WebsocketEditOrder(ctx, &WebsocketEditOrderRequest{Pair: spotTestPair, OrderID: "a"})
+		},
+		"WebsocketAmendOrder": func(ctx context.Context, ex *Exchange) (any, error) {
+			return ex.WebsocketAmendOrder(ctx, &WebsocketAmendOrderRequest{OrderID: "a"})
+		},
+		"WebsocketCancelOrders": func(ctx context.Context, ex *Exchange) (any, error) {
+			return ex.WebsocketCancelOrders(ctx, &WebsocketCancelOrdersRequest{OrderIDs: []string{"a"}})
+		},
+		"WebsocketCancelAllOpenOrders": func(ctx context.Context, ex *Exchange) (any, error) {
+			return ex.WebsocketCancelAllOpenOrders(ctx)
+		},
+		"WebsocketCancelAllOrdersAfter": func(ctx context.Context, ex *Exchange) (any, error) {
+			return ex.WebsocketCancelAllOrdersAfter(ctx, time.Minute)
+		},
+		"WebsocketBatchAddOrders": func(ctx context.Context, ex *Exchange) (any, error) {
+			return ex.WebsocketBatchAddOrders(ctx, &WebsocketBatchAddOrdersRequest{Pair: spotTestPair, Orders: []WebsocketOrder{o, o}})
+		},
+		"WebsocketBatchCancelOrders": func(ctx context.Context, ex *Exchange) (any, error) {
+			return ex.WebsocketBatchCancelOrders(ctx, &WebsocketBatchCancelOrdersRequest{Orders: []string{"a", "b"}})
+		},
+	} {
+		t.Run(name+" for another account", func(t *testing.T) {
+			t.Parallel()
+			ex := newHTTPTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, "another-key /0/private/GetWebSocketsToken", r.Header.Get("API-Key")+" "+r.URL.Path, "a token alone should be asked for, with the caller's key")
+				_, err := w.Write([]byte(`{"error":["EGeneral:Permission denied"]}`))
+				assert.NoError(t, err, "Write should not error")
+			})
+			// It holds the configured account's token and expects no request
+			useOrdersTestWebsocket(t, ex)
+			_, err := call(accounts.DeployCredentialsToContext(t.Context(), &accounts.Credentials{Key: "another-key", Secret: testSecret}), ex)
+			assert.ErrorIsf(t, err, request.ErrAuthRequestFailed, "%s should send nothing without a token of its caller's", name)
 		})
 	}
 }

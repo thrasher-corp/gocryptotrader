@@ -758,7 +758,7 @@ func futuresTicker(exchangeName string) *ticker.Price {
 		Bid: 81782, BidSize: 0.0225, Ask: 81784, AskSize: 0.0873, BaseVolume: 8076.6192, QuoteVolume: 661565749.685,
 		Open: 83241, PercentChange24Hour: -1.75, OpenInterest: 2357.1126, MarkPrice: 81780.434623335, IndexPrice: 81770.17,
 		Pair: futuresTestPair, ExchangeName: exchangeName, AssetType: asset.Futures,
-		LastUpdated: time.Date(2026, 10, 9, 0, 34, 6, 429728331, time.UTC),
+		LastUpdated: futuresTradingTestTime(0, 34, 8, 878),
 	}
 }
 
@@ -857,7 +857,7 @@ func TestUpdateTickers(t *testing.T) {
 				Bid: 1.1218, BidSize: 336, Ask: 1.12603, AskSize: 24644, BaseVolume: 356, QuoteVolume: 399.90192,
 				Open: 1.12301, PercentChange24Hour: 0.03, OpenInterest: 4330, MarkPrice: 1.12250993857, IndexPrice: 1.121,
 				Pair: pfEURUSDPair, ExchangeName: severalEx.Name, AssetType: asset.Futures,
-				LastUpdated: time.Date(2026, 10, 8, 16, 17, 57, 933075667, time.UTC),
+				LastUpdated: futuresTradingTestTime(0, 34, 8, 878),
 			},
 			futuresTicker(severalEx.Name),
 			{
@@ -865,7 +865,7 @@ func TestUpdateTickers(t *testing.T) {
 				Bid: 81746, BidSize: 81, Ask: 81904.5, AskSize: 95, QuoteVolume: 596102,
 				Open: 83224, PercentChange24Hour: -1.9, OpenInterest: 2162910, MarkPrice: 81807.156629089, IndexPrice: 81738.9,
 				Pair: piXBTUSDPair, ExchangeName: severalEx.Name, AssetType: asset.Futures,
-				LastUpdated: time.Date(2026, 10, 9, 0, 3, 26, 32848197, time.UTC),
+				LastUpdated: futuresTradingTestTime(0, 34, 8, 878),
 			},
 		}, storedTickers(t, severalEx.Name, asset.Futures), "UpdateTickers should store each available contract's own ticker")
 	})
@@ -2025,30 +2025,85 @@ func TestPrivateWebsocketAvailable(t *testing.T) {
 			_, err := ex.CancelAllOrders(ctx, &order.Cancel{Exchange: ex.Name, AssetType: asset.Spot})
 			return err
 		},
+		"SubmitOrder, futures": func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.SubmitOrder(ctx, &order.Submit{Exchange: ex.Name, AssetType: asset.Futures, Pair: futuresTestPair, Side: order.Buy, Type: order.Market, Amount: 0.5})
+			return err
+		},
+		"ModifyOrder, futures": func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.ModifyOrder(ctx, &order.Modify{Exchange: ex.Name, AssetType: asset.Futures, Pair: futuresTestPair, OrderID: "1c4bb72a-7afe-4b9b-9b9b-50e772c06e89", Amount: 0.5})
+			return err
+		},
+		"CancelOrder, futures": func(ctx context.Context, ex *Exchange) error {
+			return ex.CancelOrder(ctx, &order.Cancel{Exchange: ex.Name, AssetType: asset.Futures, Pair: futuresTestPair, OrderID: "1c4bb72a-7afe-4b9b-9b9b-50e772c06e89"})
+		},
+		"CancelAllOrders, futures": func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.CancelAllOrders(ctx, &order.Cancel{Exchange: ex.Name, AssetType: asset.Futures})
+			return err
+		},
+		"GetActiveOrders": func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.GetActiveOrders(ctx, &order.MultiOrderRequest{AssetType: asset.Spot, Type: order.AnyType, Side: order.AnySide})
+			return err
+		},
+		"GetActiveOrders, futures": func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.GetActiveOrders(ctx, &order.MultiOrderRequest{AssetType: asset.Futures, Type: order.AnyType, Side: order.AnySide})
+			return err
+		},
+		"GetWithdrawalsHistory": func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.GetWithdrawalsHistory(ctx, currency.XBT, asset.Spot)
+			return err
+		},
+		"WithdrawCryptocurrencyFunds": func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.WithdrawCryptocurrencyFunds(ctx, &withdraw.Request{Exchange: "Kraken", Currency: currency.XBT, Amount: 0.725, Type: withdraw.Crypto, TradePassword: "btc-wallet-1", Crypto: withdraw.CryptoRequest{Address: "bc1qxdsh4sdd29h6ldehz0se5c61asq8cgwyjf2y3z"}})
+			return err
+		},
+		"WithdrawFiatFundsToInternationalBank": func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.WithdrawFiatFundsToInternationalBank(ctx, &withdraw.Request{Exchange: "Kraken", Currency: currency.USD, Amount: 2500, Type: withdraw.Fiat, TradePassword: "swift-business", Fiat: withdraw.FiatRequest{Bank: accountTestBankAccount(currency.USD)}})
+			return err
+		},
 	} {
-		t.Run(name+" for another account", func(t *testing.T) {
-			t.Parallel()
-			var m sync.Mutex
-			var signed []string
-			ex := newHTTPTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
-				assert.NotEqualf(t, "/0/private/GetWebSocketsToken", r.URL.Path, "%s should not ask for a websocket token", name)
+		for _, tc := range []struct {
+			name, key string
+			down      bool
+		}{
+			{name: "for another account", key: "another-key"},
+			{name: "with only the public connection up", key: "test-key", down: true},
+		} {
+			t.Run(name+" "+tc.name, func(t *testing.T) {
+				t.Parallel()
+				var m sync.Mutex
+				var signed []string
+				ex := newHTTPTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+					assert.NotEqualf(t, "/0/private/GetWebSocketsToken", r.URL.Path, "%s should not ask for a websocket token", name)
+					m.Lock()
+					signed = append(signed, r.Header.Get("API-Key")+r.Header.Get("APIKey"))
+					m.Unlock()
+					reply := `{"error":["EGeneral:Permission denied"]}`
+					if strings.HasPrefix(r.URL.Path, "/derivatives/") {
+						reply = `{"result":"error","error":"authenticationError"}`
+					}
+					_, err := w.Write([]byte(reply))
+					assert.NoError(t, err, "Write should not error")
+				})
+				if tc.down {
+					// It still holds the token
+					seedTestAssetNames(ex)
+					useTestWebsocketToken(ex)
+					connectTestWebsocket(t, ex, wsPublicConnection, new(mockSubscriptionServer).handle)
+					ex.Websocket.SetCanUseAuthenticatedEndpoints(true)
+				} else {
+					// It expects no request
+					useOrdersTestWebsocket(t, ex)
+				}
+				err := call(accounts.DeployCredentialsToContext(t.Context(), &accounts.Credentials{Key: tc.key, Secret: testSecret}), ex)
+				require.ErrorIsf(t, err, request.ErrAuthRequestFailed, "%s must return the REST refusal", name)
 				m.Lock()
-				signed = append(signed, r.Header.Get("API-Key"))
-				m.Unlock()
-				_, err := w.Write([]byte(`{"error":["EGeneral:Permission denied"]}`))
-				assert.NoError(t, err, "Write should not error")
+				defer m.Unlock()
+				require.NotEmptyf(t, signed, "%s must go over REST", name)
+				for _, k := range signed {
+					assert.Equalf(t, tc.key, k, "%s should be signed with its own account's key", name)
+				}
 			})
-			// It expects no request
-			useOrdersTestWebsocket(t, ex)
-			err := call(accounts.DeployCredentialsToContext(t.Context(), another), ex)
-			require.ErrorIsf(t, err, request.ErrAuthRequestFailed, "%s must return the REST refusal", name)
-			m.Lock()
-			defer m.Unlock()
-			require.NotEmptyf(t, signed, "%s must go over REST beside another account's private connection", name)
-			for _, k := range signed {
-				assert.Equalf(t, "another-key", k, "%s should be signed with its own account's key", name)
-			}
-		})
+		}
 	}
 }
 
@@ -2172,6 +2227,9 @@ func TestPinCredentials(t *testing.T) {
 		// stored is the asset and account the call stores a balance for
 		stored     asset.Item
 		subAccount string
+		// replies are the call's own, by path, in place of those above
+		replies map[string]string
+		err     error
 	}{
 		{
 			name: "UpdateAccountBalances, spot",
@@ -2209,6 +2267,16 @@ func TestPinCredentials(t *testing.T) {
 			signed: []string{"/0/private/DepositMethods", "/0/private/DepositAddresses"},
 		},
 		{
+			name: "GetDepositAddress, no address yet",
+			call: func(ctx context.Context, ex *Exchange) error {
+				_, err := ex.GetDepositAddress(ctx, currency.XBT, "", "")
+				return err
+			},
+			signed:  []string{"/0/private/DepositMethods", "/0/private/DepositAddresses", "/0/private/DepositAddresses"},
+			replies: map[string]string{"/0/private/DepositAddresses": `{"error":[],"result":[]}`},
+			err:     common.ErrNoResponse,
+		},
+		{
 			name: "CancelOrder, spot",
 			call: func(ctx context.Context, ex *Exchange) error {
 				return ex.CancelOrder(ctx, &order.Cancel{Exchange: ex.Name, OrderID: finishedSpotOrderID, AssetType: asset.Spot, Pair: spotTestPair})
@@ -2225,6 +2293,22 @@ func TestPinCredentials(t *testing.T) {
 				return err
 			},
 			signed: []string{"/0/private/CancelOrder", "/0/private/QueryOrders", "/derivatives/api/v3/batchorder"},
+		},
+		{
+			name: "CancelBatchOrders, two spot orders",
+			call: func(ctx context.Context, ex *Exchange) error {
+				_, err := ex.CancelBatchOrders(ctx, []order.Cancel{{OrderID: finishedSpotOrderID, AssetType: asset.Spot}, {OrderID: "OAIYAU-LGI3M-PFM5VW", AssetType: asset.Spot}})
+				return err
+			},
+			// The batch cancels one order and the look-up shows which, so the other is sent by itself
+			signed: []string{"/0/private/CancelOrderBatch", "/0/private/QueryOrders", "/0/private/CancelOrder", "/0/private/QueryOrders"},
+			replies: map[string]string{
+				"/0/private/CancelOrderBatch": `{"error":[],"result":{"count":1}}`,
+				"/0/private/QueryOrders": finishedOrdersReply(
+					[2]string{finishedSpotOrderID, `{"status":"canceled","descr":{"pair":"XBTUSD","type":"buy","ordertype":"limit","price":"26599.9"},"vol":"1","vol_exec":"0"}`},
+					[2]string{"OAIYAU-LGI3M-PFM5VW", `{"status":"closed","descr":{"pair":"XBTUSD","type":"buy","ordertype":"limit","price":"26599.9"},"vol":"1","vol_exec":"1"}`},
+				),
+			},
 		},
 		{
 			name: "CancelAllOrders, spot buys",
@@ -2276,7 +2360,11 @@ func TestPinCredentials(t *testing.T) {
 		},
 	} {
 		// The credentials change as the call's first signed request is answered, set on the exchange or given in the context
-		for changed, inContext := range map[string]bool{"the exchange's credentials changed": false, "the context's credentials changed": true} {
+		for changed, held := range map[string]struct{ inContext, alone bool }{
+			"the exchange's credentials changed":                   {},
+			"the context's credentials changed":                    {inContext: true},
+			"the context's credentials changed, the only ones set": {inContext: true, alone: true},
+		} {
 			t.Run(tc.name+", "+changed, func(t *testing.T) {
 				t.Parallel()
 				first := &accounts.Credentials{Key: "first-key", Secret: testSecret}
@@ -2297,10 +2385,17 @@ func TestPinCredentials(t *testing.T) {
 					if len(signed) == 1 {
 						change()
 					}
+					if own := tc.replies[r.URL.Path]; own != "" {
+						reply = own
+					}
 					_, _ = w.Write([]byte(reply))
 				})
 				ctx := boundedContext(t)
-				if inContext {
+				if held.alone {
+					ex.SetCredentials(nil)
+					ex.SkipAuthCheck = false
+				}
+				if held.inContext {
 					store := new(accounts.ContextCredentialsStore)
 					store.Load(first)
 					ctx = context.WithValue(ctx, accounts.ContextCredentialsFlag, store)
@@ -2309,7 +2404,7 @@ func TestPinCredentials(t *testing.T) {
 					ex.SetCredentials(first)
 					change = func() { ex.SetCredentials(second) }
 				}
-				require.NoError(t, tc.call(ctx, ex), "the call must not error")
+				require.ErrorIs(t, tc.call(ctx, ex), tc.err, "the call must return the expected error")
 				exp := make([]string, len(tc.signed))
 				for i, path := range tc.signed {
 					exp[i] = "first-key " + path
@@ -5091,6 +5186,14 @@ func TestSubmitOrder(t *testing.T) {
 				exp:     &order.SubmitResponse{Type: order.Limit, Side: order.Sell, TimeInForce: order.PostOnly, Price: 90000, Amount: 0.5, ClientOrderID: "gct-post-1", Status: order.New, OrderID: "OIPJSD-XXGKZ-RTDNG1"},
 			},
 			{
+				name:    "spot post only good till cancelled order",
+				submit:  &order.Submit{AssetType: asset.Spot, Type: order.Limit, Side: order.Sell, Price: 90000, Amount: 0.5, TimeInForce: order.GoodTillCancel | order.PostOnly},
+				path:    "/0/private/AddOrder",
+				request: `{"oflags":"post","ordertype":"limit","pair":"XBTUSD","price":"90000","type":"sell","volume":"0.5"}`,
+				reply:   spotPlaced("OIPJSD-XXGKZ-RTDNG2", "sell 0.50000000 XBTUSD @ limit 90000.0"),
+				exp:     &order.SubmitResponse{Type: order.Limit, Side: order.Sell, TimeInForce: order.GoodTillCancel | order.PostOnly, Price: 90000, Amount: 0.5, Status: order.New, OrderID: "OIPJSD-XXGKZ-RTDNG2"},
+			},
+			{
 				name:    "spot immediate or cancel order",
 				submit:  &order.Submit{AssetType: asset.Spot, Type: order.Limit, Side: order.Buy, Price: 81000, Amount: 0.5, TimeInForce: order.ImmediateOrCancel},
 				path:    "/0/private/AddOrder",
@@ -5496,6 +5599,20 @@ func TestSubmitSpotOrder(t *testing.T) {
 			params:  `"order_type":"market","side":"sell","order_qty":0.25`,
 			orderID: "OL51OD-S5OLC-C50IJ7",
 			exp:     &order.SubmitResponse{Type: order.Market, Side: order.Sell, Amount: 0.25, Status: order.Filled},
+		},
+		{
+			name:    "post only order",
+			submit:  &order.Submit{Type: order.Limit, Side: order.Sell, Price: 90000, Amount: 0.5, TimeInForce: order.PostOnly},
+			params:  `"order_type":"limit","side":"sell","order_qty":0.5,"limit_price":90000,"post_only":true`,
+			orderID: "OWHZKD-EBBFR-15PV06",
+			exp:     &order.SubmitResponse{Type: order.Limit, Side: order.Sell, TimeInForce: order.PostOnly, Price: 90000, Amount: 0.5, Status: order.New},
+		},
+		{
+			name:    "good till cancelled order",
+			submit:  &order.Submit{Type: order.Limit, Side: order.Sell, Price: 90000, Amount: 0.5, TimeInForce: order.GoodTillCancel},
+			params:  `"order_type":"limit","side":"sell","order_qty":0.5,"limit_price":90000`,
+			orderID: "OWHZKD-EBBFR-15PV07",
+			exp:     &order.SubmitResponse{Type: order.Limit, Side: order.Sell, TimeInForce: order.GoodTillCancel, Price: 90000, Amount: 0.5, Status: order.New},
 		},
 		{
 			name:    "post only good till cancelled order",
@@ -6698,9 +6815,11 @@ func TestCancelOrder(t *testing.T) {
 			cancelReply string
 			err         error
 			connecting  bool
+			down        bool
 			read        bool
 		}{
 			{name: "by order ID", cancel: order.Cancel{OrderID: finishedSpotOrderID}, read: true},
+			{name: "by order ID while the websocket is not connected", cancel: order.Cancel{OrderID: finishedSpotOrderID}, down: true},
 			{name: "by order ID while the websocket is still connecting", cancel: order.Cancel{OrderID: finishedSpotOrderID}, connecting: true, read: true},
 			{name: "by order ID with a client order ID", cancel: order.Cancel{OrderID: finishedSpotOrderID, ClientOrderID: "6d1b345e-2821-40e2-ad83-4ecb18a06876"}, read: true},
 			{name: "by client order ID", cancel: order.Cancel{ClientOrderID: "6d1b345e-2821-40e2-ad83-4ecb18a06876"}},
@@ -6709,15 +6828,19 @@ func TestCancelOrder(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
-				var reads atomic.Int32
+				var cancels, reads atomic.Int32
 				newExchange := newRESTCancelTestExchange
-				if tc.connecting {
+				switch {
+				case tc.connecting:
 					newExchange = newConnectingRESTCancelTestExchange
+				case tc.down:
+					newExchange = newHTTPTestExchange
 				}
 				ex := newExchange(t, func(w http.ResponseWriter, r *http.Request) {
 					_ = tradingRequestBody(t, r)
 					switch r.URL.Path {
 					case "/0/private/CancelOrder":
+						cancels.Add(1)
 						_, _ = w.Write([]byte(cmp.Or(tc.cancelReply, `{"error":[],"result":{"count":1}}`)))
 					case "/0/private/QueryOrders":
 						reads.Add(1)
@@ -6728,6 +6851,8 @@ func TestCancelOrder(t *testing.T) {
 				})
 				tc.cancel.Exchange, tc.cancel.AssetType, tc.cancel.Pair = ex.Name, asset.Spot, spotTestPair
 				require.ErrorIs(t, ex.CancelOrder(t.Context(), &tc.cancel), tc.err, "CancelOrder must return the cancellation's error")
+				assert.EqualValues(t, 1, cancels.Load(), "CancelOrder should call Cancel Order once")
+				assert.Equal(t, tc.read || tc.down, ex.finishedSpotOrders.Contains(finishedSpotOrderID), "CancelOrder should remember only an order Kraken cancelled by its ID")
 				if !tc.read {
 					ex.spotOrders.mu.Lock()
 					defer ex.spotOrders.mu.Unlock()
@@ -7963,6 +8088,9 @@ func TestCancelSpotOrders(t *testing.T) {
 		status := make(map[string]string)
 		require.NoError(t, ex.cancelSpotOrders(t.Context(), ids, status), "cancelSpotOrders must not error")
 		assert.Equal(t, allCancelled(ids), status, "cancelSpotOrders should record each order as cancelled")
+		for _, id := range ids {
+			assert.Truef(t, ex.finishedSpotOrders.Contains(id), "cancelSpotOrders should remember cancelled order %s, though no websocket is connected", id)
+		}
 		mu.Lock()
 		defer mu.Unlock()
 		assert.Equal(t, []string{"/0/private/CancelOrderBatch", "/0/private/CancelOrderBatch"}, paths, "cancelSpotOrders should cancel no order on its own")
@@ -8114,17 +8242,19 @@ func TestCancelSpotOrders(t *testing.T) {
 			})
 			status := make(map[string]string)
 			require.ErrorIs(t, ex.cancelSpotOrders(t.Context(), orderIDs, status), errAPIResponse, "cancelSpotOrders must return the failing batch's error")
-			require.Eventually(t, func() bool { return len(server.readOrders()) != 0 }, testWaitTimeout, time.Millisecond, "the orders cancelled must be read")
-			assert.Equal(t, [][]string{slices.Sorted(slices.Values(ids[:50]))}, server.readOrders(), "the read should ask for the orders the first batch cancelled alone")
+			assert.Equal(t, [][]string{slices.Sorted(slices.Values(ids[:50]))}, server.allReads(t, ex), "the read should ask for the orders the first batch cancelled alone")
 		})
 
 		t.Run("orders a batch left open, each cancelled on its own", func(t *testing.T) {
 			t.Parallel()
-			var (
-				mu      sync.Mutex
-				queried [][]string
-			)
+			// The orders are looked up before each is cancelled on its own; the read that follows finds the one cancelled
+			server := &finishedSpotOrdersServer{replies: []string{`{"error":[],"result":{}}`, strings.ReplaceAll(queryOrdersReply(t, "canceled", 0, 0), finishedSpotOrderID, ids[0])}}
+			read := server.handle(t)
 			ex := newRESTCancelTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/0/private/QueryOrders" {
+					read(w, r)
+					return
+				}
 				body := tradingRequestBody(t, r)
 				switch r.URL.Path {
 				case "/0/private/CancelOrderBatch":
@@ -8135,35 +8265,13 @@ func TestCancelSpotOrders(t *testing.T) {
 						return
 					}
 					_, _ = w.Write([]byte(`{"error":[],"result":{"count":1}}`))
-				case "/0/private/QueryOrders":
-					var query struct {
-						OrderIDs string `json:"txid"`
-					}
-					assert.NoError(t, json.Unmarshal([]byte(body), &query), "Unmarshal should not error")
-					mu.Lock()
-					queried = append(queried, strings.Split(query.OrderIDs, ","))
-					lookup := len(queried) == 1
-					mu.Unlock()
-					// The batch's orders are looked up before they are cancelled on their own; the read that follows
-					// finds the one cancelled
-					if lookup {
-						_, _ = w.Write([]byte(`{"error":[],"result":{}}`))
-						return
-					}
-					_, _ = w.Write([]byte(strings.ReplaceAll(queryOrdersReply(t, "canceled", 0, 0), finishedSpotOrderID, ids[0])))
 				default:
 					assert.Failf(t, "only Cancel Order Batch, Cancel Order and Query Orders Info should be called", "%s", r.URL.Path)
 				}
 			})
-			queriedOrders := func() [][]string {
-				mu.Lock()
-				defer mu.Unlock()
-				return slices.Clone(queried)
-			}
 			status := make(map[string]string)
 			require.NoError(t, ex.cancelSpotOrders(t.Context(), ids[:2], status), "cancelSpotOrders must not error")
-			require.Eventually(t, func() bool { return len(queriedOrders()) == 2 }, testWaitTimeout, time.Millisecond, "the order cancelled must be read")
-			assert.Equal(t, [][]string{{ids[0], ids[1]}, {ids[0]}}, queriedOrders(), "the orders should be looked up together, then the one cancelled read alone")
+			assert.Equal(t, [][]string{{ids[0], ids[1]}, {ids[0]}}, server.allReads(t, ex), "the orders should be looked up together, then the one cancelled read alone")
 		})
 
 		t.Run("an order Kraken reported pending cancellation", func(t *testing.T) {
@@ -8182,8 +8290,7 @@ func TestCancelSpotOrders(t *testing.T) {
 			status := make(map[string]string)
 			require.NoError(t, ex.cancelSpotOrders(t.Context(), []string{finishedSpotOrderID}, status), "cancelSpotOrders must not error")
 			assert.Equal(t, map[string]string{finishedSpotOrderID: order.PendingCancel.String()}, status, "cancelSpotOrders should record the order pending cancellation")
-			require.Eventually(t, func() bool { return len(server.readOrders()) != 0 }, testWaitTimeout, time.Millisecond, "the order pending cancellation must be read")
-			assert.Equal(t, [][]string{{finishedSpotOrderID}}, server.readOrders(), "the read should ask for the order pending cancellation")
+			assert.Equal(t, [][]string{{finishedSpotOrderID}}, server.allReads(t, ex), "the read should ask for the order pending cancellation")
 		})
 
 		t.Run("a batch cancelled while the websocket is still connecting", func(t *testing.T) {
@@ -8201,8 +8308,7 @@ func TestCancelSpotOrders(t *testing.T) {
 			})
 			status := make(map[string]string)
 			require.NoError(t, ex.cancelSpotOrders(t.Context(), ids[:2], status), "cancelSpotOrders must not error")
-			require.Eventually(t, func() bool { return len(server.readOrders()) != 0 }, testWaitTimeout, time.Millisecond, "the orders cancelled must be read")
-			assert.Equal(t, [][]string{slices.Sorted(slices.Values(ids[:2]))}, server.readOrders(), "the read should ask for the orders the batch cancelled")
+			assert.Equal(t, [][]string{slices.Sorted(slices.Values(ids[:2]))}, server.allReads(t, ex), "the read should ask for the orders the batch cancelled")
 		})
 	})
 
@@ -8234,8 +8340,7 @@ func TestCancelSpotOrders(t *testing.T) {
 			status := make(map[string]string)
 			require.NoError(t, ex.cancelSpotOrders(t.Context(), append(slices.Clone(ids[:50]), ids[0]), status), "cancelSpotOrders must not error")
 			assert.Equal(t, allCancelled(ids[:50]), status, "cancelSpotOrders should record the repeated order as cancelled")
-			require.Eventually(t, func() bool { return len(server.readOrders()) != 0 }, testWaitTimeout, time.Millisecond, "the orders cancelled must be read")
-			assert.Equal(t, [][]string{slices.Sorted(slices.Values(ids[:50]))}, server.readOrders(), "the read should ask for each cancelled order, the repeated one included")
+			assert.Equal(t, [][]string{slices.Sorted(slices.Values(ids[:50]))}, server.allReads(t, ex), "the read should ask for each cancelled order, the repeated one included")
 			mu.Lock()
 			defer mu.Unlock()
 			assert.Equal(t, []string{"/0/private/CancelOrderBatch", "/0/private/QueryOrders"}, paths, "cancelSpotOrders should not cancel the repeated order again")
@@ -8329,6 +8434,7 @@ func TestCancelEverySpotOrder(t *testing.T) {
 				assert.ErrorContains(t, err, "EGeneral:Internal error", "cancelEverySpotOrder should return the websocket's refusal too")
 			}
 			assert.Equal(t, tc.exp, status, "cancelEverySpotOrder should record as many orders cancelled as Kraken reports, those listed first")
+			assert.Equal(t, tc.trips == nil && len(tc.listed) != 0, ex.finishedSpotOrders.Contains(listed), "cancelEverySpotOrder should remember an order listed once REST has cancelled every order")
 		})
 	}
 
@@ -8355,7 +8461,7 @@ func TestCancelEverySpotOrder(t *testing.T) {
 			read(w, r)
 		})
 		require.NoError(t, ex.cancelEverySpotOrder(t.Context(), []string{finishedSpotOrderID}, make(map[string]string)), "cancelEverySpotOrder must not error")
-		assert.Eventually(t, func() bool { return len(server.readOrders()) != 0 }, testWaitTimeout, time.Millisecond, "an order cancelled over REST should be read")
+		assert.Equal(t, [][]string{{finishedSpotOrderID}}, server.allReads(t, ex), "an order cancelled over REST should be read")
 	})
 }
 
@@ -9355,6 +9461,17 @@ func TestGetOrderInfo(t *testing.T) {
 		})
 	}
 
+	for status, finished := range map[string]bool{"open": false, "closed": true, "canceled": true, "expired": true} {
+		t.Run("a spot order Kraken lists as "+status, func(t *testing.T) {
+			t.Parallel()
+			server := &finishedSpotOrdersServer{replies: []string{queryOrdersReply(t, status, 4, 0.2766)}}
+			spot := newHTTPTestExchange(t, server.handle(t))
+			_, err := spot.GetOrderInfo(t.Context(), finishedSpotOrderID, spotTestPair, asset.Spot)
+			require.NoError(t, err, "GetOrderInfo must not error")
+			assert.Equal(t, finished, spot.finishedSpotOrders.Contains(finishedSpotOrderID), "GetOrderInfo should remember only an order that has finished")
+		})
+	}
+
 	ex = newOrdersFillsExchange(t, "", ordersFuturesFills, newHistoryListing([]string{}))
 	got, err := ex.GetOrderInfo(t.Context(), ordersFillsOrderID, currency.EMPTYPAIR, asset.Futures)
 	require.NoError(t, err, "GetOrderInfo must not error for a futures order known by its fills alone")
@@ -10029,6 +10146,23 @@ func TestFuturesOrderInfo(t *testing.T) {
 			ex := newOrdersFillsExchange(t, "", strings.ReplaceAll(ordersFuturesFills, tc.field, tc.value), newHistoryListing([]string{}))
 			_, err := ex.futuresOrderInfo(t.Context(), ordersFillsOrderID)
 			assert.ErrorIsf(t, err, tc.err, "futuresOrderInfo should return the error of a fill without a valid %s", tc.name)
+		})
+	}
+	for _, tc := range []struct {
+		name, open, status string
+		err                error
+	}{
+		{"an open order of an unknown type", `{"order_id":"o-1","symbol":"PF_XBTUSD","side":"buy","orderType":"odd","status":"untouched"}`, "", errUnknownOrderType},
+		{"an order of an unknown status", "", `{"order":{"orderId":"o-1","symbol":"PF_XBTUSD","side":"buy","type":"ORDER"},"status":"ODD"}`, errUnknownOrderStatus},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ex := newRouteTestExchange(t, map[string][]byte{
+				"/derivatives/api/v3/openorders":    []byte(`{"result":"success","openOrders":[` + tc.open + `]}`),
+				"/derivatives/api/v3/orders/status": []byte(`{"result":"success","orders":[` + tc.status + `]}`),
+			})
+			_, err := ex.futuresOrderInfo(t.Context(), "o-1")
+			assert.ErrorIs(t, err, tc.err, "futuresOrderInfo should return why it cannot convert the order")
 		})
 	}
 	t.Run("listed last of the open orders", func(t *testing.T) {
@@ -14155,6 +14289,12 @@ func TestAddFuturesExecutions(t *testing.T) {
 			exp:       order.SubmitResponse{Amount: 0.3, ExecutedAmount: 0.1, RemainingAmount: 0.2, AverageExecutedPrice: 100, Status: order.PartiallyFilledCancelled, Trades: []order.TradeHistory{executedTrade("e-1", 0.1, 100)}},
 		},
 		{
+			name:      "market order partly executed by two executions",
+			orderType: "mkt",
+			events:    []FuturesOrderEvent{execution("o-1", "e-1", 0.3, 0, 0.1, 100), execution("o-1", "e-2", 0.3, 0.1, 0.1, 100.5)},
+			exp:       order.SubmitResponse{Amount: 0.3, ExecutedAmount: 0.2, RemainingAmount: 0.1, AverageExecutedPrice: 100.25, Status: order.PartiallyFilledCancelled, Trades: []order.TradeHistory{executedTrade("e-1", 0.1, 100), executedTrade("e-2", 0.1, 100.5)}},
+		},
+		{
 			name:      "executions of other orders",
 			orderType: "lmt",
 			events:    []FuturesOrderEvent{execution("o-2", "e-1", 0.3, 0, 0.1, 100), {Type: "EXECUTION", ExecutionID: "e-2", ExecutedAmount: 0.1, ExecutionPrice: 100}, placed(0.3, 0)},
@@ -14176,6 +14316,12 @@ func TestAddFuturesExecutions(t *testing.T) {
 			orderType: "lmt",
 			events:    []FuturesOrderEvent{{Type: "EXECUTION", ExecutionID: "e-1", ExecutionPrice: 100, ExecutedAmount: 0.2, TakerReducedQuantity: 0.1, OrderPriorExecution: &FuturesOrder{OrderID: "o-1", Quantity: 0.2}}},
 			exp:       order.SubmitResponse{Amount: 0.2, ExecutedAmount: 0.2, AverageExecutedPrice: 100, Status: order.Filled, Trades: []order.TradeHistory{executedTrade("e-1", 0.2, 100)}},
+		},
+		{
+			name:      "market order reduced to fit the position, then partly executed",
+			orderType: "mkt",
+			events:    []FuturesOrderEvent{{Type: "EXECUTION", ExecutionID: "e-1", ExecutionPrice: 100, ExecutedAmount: 0.1, TakerReducedQuantity: 0.1, OrderPriorExecution: &FuturesOrder{OrderID: "o-1", Quantity: 0.2, ReduceOnly: true}}},
+			exp:       order.SubmitResponse{Amount: 0.2, ExecutedAmount: 0.1, RemainingAmount: 0.1, AverageExecutedPrice: 100, Status: order.PartiallyFilledCancelled, Trades: []order.TradeHistory{executedTrade("e-1", 0.1, 100)}},
 		},
 		{
 			name:      "reduce-only order reduced as placed, without executing",
@@ -14222,6 +14368,8 @@ func TestAddFuturesEditedOrder(t *testing.T) {
 	executed := func(orderID string, quantity, filled, amount float64) FuturesOrderEvent {
 		return FuturesOrderEvent{Type: "EXECUTION", ExecutedAmount: amount, OrderPriorExecution: &FuturesOrder{OrderID: orderID, Quantity: quantity, FilledQuantity: filled}}
 	}
+	reduced := edited("o-1", "", 0.6, 0)
+	reduced.ReducedQuantity, reduced.NewOrder.ReduceOnly = 0.1, true
 	for _, tc := range []struct {
 		name          string
 		orderID       string
@@ -14237,6 +14385,9 @@ func TestAddFuturesEditedOrder(t *testing.T) {
 		{name: "edited by its client order ID", clientOrderID: "c-1", requested: 0.7, status: "edited", events: []FuturesOrderEvent{edited("o-1", "c-1", 0.7, 0.4)}, exp: order.ModifyResponse{Amount: 0.7, ExecutedAmount: 0.4, RemainingAmount: 0.3}},
 		// Kraken takes what does not fit the position off a reduce-only order
 		{name: "edited and reduced to fit the position", orderID: "o-1", requested: 0.7, status: "edited", events: []FuturesOrderEvent{edited("o-1", "", 0.6, 0.4)}, exp: order.ModifyResponse{Amount: 0.6, ExecutedAmount: 0.4, RemainingAmount: 0.2}},
+		{name: "edited and reduced to fit the position before any of it filled", orderID: "o-1", requested: 0.7, status: "edited", events: []FuturesOrderEvent{reduced}, exp: order.ModifyResponse{Amount: 0.6, RemainingAmount: 0.6}},
+		{name: "reduced to fit the position and filled by the edit", orderID: "o-1", requested: 0.7, status: "filled", events: []FuturesOrderEvent{reduced, {Type: "EXECUTION", ExecutedAmount: 0.6, OrderPriorExecution: reduced.NewOrder}}, exp: order.ModifyResponse{Amount: 0.6, ExecutedAmount: 0.6, Status: order.Filled}},
+		{name: "edited in price alone before any of it filled", orderID: "o-1", status: "edited", events: []FuturesOrderEvent{edited("o-1", "", 0.7, 0)}, exp: order.ModifyResponse{Amount: 0.7, RemainingAmount: 0.7}},
 		{name: "edited in price alone", orderID: "o-1", status: "edited", events: []FuturesOrderEvent{edited("o-1", "", 0.7, 0.4)}, exp: order.ModifyResponse{Amount: 0.7, ExecutedAmount: 0.4, RemainingAmount: 0.3}},
 		{name: "edited, then executing in part", orderID: "o-1", requested: 0.7, status: "edited", events: []FuturesOrderEvent{edited("o-1", "", 0.7, 0.4), executed("o-1", 0.7, 0.4, 0.1)}, exp: order.ModifyResponse{Amount: 0.7, ExecutedAmount: 0.5, RemainingAmount: 0.2}},
 		{name: "edited, then executing in part, which adds up as decimals", orderID: "o-1", requested: 0.7, status: "edited", events: []FuturesOrderEvent{edited("o-1", "", 0.7, 0.1), executed("o-1", 0.7, 0.1, 0.2)}, exp: order.ModifyResponse{Amount: 0.7, ExecutedAmount: 0.3, RemainingAmount: 0.4}},
@@ -14442,6 +14593,10 @@ func TestSetDefaults(t *testing.T) { //nolint:tparallel // the cases share ex in
 	assert.Equal(t, defaultSubscriptions.Clone(), ex.Features.Subscriptions, "SetDefaults should set the default subscriptions")
 	assert.NotNil(t, ex.Websocket, "SetDefaults should create the websocket manager")
 	assert.NotNil(t, ex.Requester, "SetDefaults should create the requester")
+	for i := range finishedSpotOrdersCapacity + 1 {
+		ex.finishedSpotOrders.Add(i, nil)
+	}
+	assert.EqualValues(t, finishedSpotOrdersCapacity, ex.finishedSpotOrders.Len(), "SetDefaults should have as many finished spot orders remembered as the capacity")
 	assert.Equal(t, exchange.DefaultWebsocketResponseMaxLimit, ex.WebsocketResponseMaxLimit, "SetDefaults should set the websocket response limit")
 }
 
@@ -14610,6 +14765,7 @@ func TestReadCancelledSpotOrders(t *testing.T) {
 			}
 			ex.Websocket.SetCanUseAuthenticatedEndpoints(tc.authenticated)
 			ex.readCancelledSpotOrders(t.Context(), finishedSpotOrderID)
+			assert.True(t, ex.finishedSpotOrders.Contains(finishedSpotOrderID), "readCancelledSpotOrders should remember the order whether it is read or not")
 			if !tc.read {
 				ex.spotOrders.mu.Lock()
 				defer ex.spotOrders.mu.Unlock()
@@ -14626,9 +14782,22 @@ func TestReadCancelledSpotOrders(t *testing.T) {
 				return fee != 0
 			}, testOperationTimeout, time.Millisecond, "the read should relay the cancelled order")
 			assert.Equal(t, 0.2766, fee, "the read should relay the order's fee")
-			assert.Equal(t, reads, server.readOrders(), "the cancelled order should be read until a read finds it finished")
+			assert.Equal(t, reads, server.allReads(t, ex), "the cancelled order should be read until a read finds it finished")
 		})
 	}
+
+	t.Run("more orders than a snapshot lists fills", func(t *testing.T) {
+		t.Parallel()
+		ex := newTestExchange(t)
+		orderIDs := make([]string, 101)
+		for i := range orderIDs {
+			orderIDs[i] = strconv.Itoa(i)
+		}
+		ex.readCancelledSpotOrders(t.Context(), orderIDs...)
+		for _, id := range orderIDs {
+			assert.Truef(t, ex.finishedSpotOrders.Contains(id), "readCancelledSpotOrders should remember order %s", id)
+		}
+	})
 }
 
 func TestFuturesCandles(t *testing.T) {

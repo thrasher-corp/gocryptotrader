@@ -170,8 +170,11 @@ the `myWallet` channel streams refreshes the stored spot balances over REST, at 
 balances are read a second time after a ledger update, as REST can lag it. An order the private connection reports
 finished after fills, or cancelled or expired without saying how much of it filled, is likewise read over REST for its
 fee, as execution reports carry each fill's fee alone, and so is a spot order cancelled over REST by its order ID while
-the private connection is unavailable or streams another account, as it may not report the cancellation. Those cancelled
-over REST are read, and any of these reads retried, only while the websocket is connected, or still connecting.
+the private connection is unavailable or streams another account, as it may not report the cancellation. With `myTrades`
+subscribed, each new private connection lists the latest 50 fills again, and an order it lists by its fills alone is
+read too, unless such a read found it finished, or was refused, within the last minute, as it may have filled further,
+or finished, while the connection was down. Those cancelled over REST are read, and any of these reads retried, only
+while the websocket is connected, or still connecting.
 
 + The futures balances feed names single-collateral margin accounts differently from REST, so one is stored only
 under the REST account it matches, such as `fi_xbtusd` for `F-XBT:USD`, once `UpdateAccountBalances` has stored that

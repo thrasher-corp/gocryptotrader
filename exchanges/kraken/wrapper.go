@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/thrasher-corp/gocryptotrader/common"
+	"github.com/thrasher-corp/gocryptotrader/common/cache"
 	"github.com/thrasher-corp/gocryptotrader/common/key"
 	"github.com/thrasher-corp/gocryptotrader/config"
 	"github.com/thrasher-corp/gocryptotrader/currency"
@@ -215,6 +216,7 @@ func (e *Exchange) SetDefaults() {
 	e.WebsocketResponseCheckTimeout = exchange.DefaultWebsocketResponseCheckTimeout
 	e.spotBalances.active, e.spotOrders.active = e.websocketActive, e.websocketActive
 	e.spotOrders.settledRetention = spotOrderReadRetention
+	e.finishedSpotOrders = cache.New(finishedSpotOrdersCapacity)
 }
 
 // websocketActive reports whether the websocket is connected, or connecting, as it is until every connection has
@@ -502,7 +504,7 @@ func (e *Exchange) UpdateTickers(ctx context.Context, a asset.Item) error {
 				Pair:                       pair,
 				ExchangeName:               e.Name,
 				AssetType:                  a,
-				LastUpdated:                t.LastTime,
+				LastUpdated:                tickers.ServerTime,
 			})
 		}
 	default:
@@ -2085,12 +2087,16 @@ func (e *Exchange) holdsWebsocketToken(ctx context.Context) bool {
 	return sameAPIKey(creds, &e.wsToken.credentials)
 }
 
-// readCancelledSpotOrders reads spot orders cancelled over REST for their totals. Unless every order is cancelled at once,
-// orders are cancelled over REST only while the private websocket connection cannot take their cancellation, so it may
-// not report it to have them read, and the fills it reported before may give an order no fee. Without an authenticated
-// websocket no fills were reported, and the read relays the orders through the websocket, so nothing is read unless it is
-// connected, or still connecting
+// readCancelledSpotOrders remembers spot orders cancelled over REST, as the next snapshot can list their fills, and reads
+// them for their totals. Unless every order is cancelled at once, orders are cancelled over REST only while the private
+// websocket connection cannot take their cancellation, so it may not report it to have them read, and the fills it
+// reported before may give an order no fee. Without an authenticated websocket no fills were reported, and the read relays
+// the orders through the websocket, so nothing is read unless it is connected, or still connecting. An order left unread is
+// read once a snapshot lists its fills alone
 func (e *Exchange) readCancelledSpotOrders(ctx context.Context, orderIDs ...string) {
+	for _, id := range orderIDs {
+		e.finishedSpotOrders.Add(id, nil)
+	}
 	if e.Websocket.CanUseAuthenticatedEndpoints() && e.websocketActive() {
 		e.refreshSpotOrders(ctx, orderIDs...)
 	}
@@ -2318,6 +2324,9 @@ func (e *Exchange) GetOrderInfo(ctx context.Context, orderID string, _ currency.
 		d, err := e.spotOrderDetail(orderID, &info, e.spotOrderPairs(ctx, nil))
 		if err != nil {
 			return nil, err
+		}
+		if d.Status.IsInactive() {
+			e.finishedSpotOrders.Add(orderID, nil)
 		}
 		d.Trades = e.spotOrderTrades(ctx, &info, d)
 		return d, nil

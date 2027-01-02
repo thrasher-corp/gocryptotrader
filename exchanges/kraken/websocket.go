@@ -1408,24 +1408,31 @@ func (e *Exchange) wsProcessInstruments(ctx context.Context, msg *wsChannelMessa
 
 // wsProcessExecutions relays order updates, with a trade event's fill as the order's trade, and the fills themselves
 // when the fills feed is enabled. An order that finishes after fills, or is cancelled or expires without a report of
-// how much of it filled, is then read over REST for its totals. An update that cannot be converted or relayed does not
-// hold back the others, and is reported once the message is processed
+// how much of it filled, is then read over REST for its totals, as is one that a snapshot lists by its fills alone. An
+// update that cannot be converted or relayed does not hold back the others, and is reported once the message is processed
 func (e *Exchange) wsProcessExecutions(ctx context.Context, msg *wsChannelMessage) error {
 	var executions []WebsocketExecution
 	if err := json.Unmarshal(msg.Data, &executions); err != nil {
 		return err
 	}
+	// listedOrders holds the orders a snapshot lists by themselves besides their fills, as it does those still open, and
+	// whether each is reduce-only
+	listedOrders := make(map[string]bool)
 	if msg.Type == wsTypeSnapshot {
 		e.keepSpotFees(executions)
 		// An order's fee is known once all its fills are counted, so a snapshot's are counted before any report is relayed
 		for i := range executions {
 			if d, err := e.executionOrderDetail(&executions[i]); err == nil {
 				e.addSpotFees(&executions[i], d, true)
+				if executions[i].ExecutionType != "trade" {
+					listedOrders[executions[i].OrderID] = d.ReduceOnly
+				}
 			}
 		}
 	}
 	var errs error
 	var fills []fill.Data
+	var toRead []string
 	for i := range executions {
 		d, err := e.executionOrderDetail(&executions[i])
 		if err != nil {
@@ -1433,8 +1440,20 @@ func (e *Exchange) wsProcessExecutions(ctx context.Context, msg *wsChannelMessag
 			continue
 		}
 		e.addSpotFees(&executions[i], d, msg.Type == wsTypeSnapshot)
+		isFill := executions[i].ExecutionType == "trade"
+		snapshotFill := isFill && msg.Type == wsTypeSnapshot
+		reduceOnly, listed := listedOrders[executions[i].OrderID]
+		// A snapshot's fill can be older than the end of its order, or than the order as the snapshot lists it, so its update
+		// holds only what does not change over an order's life, its trade and the order's fee. The order store takes whether an
+		// order is reduce-only from its first update alone, which this can be
+		if snapshotFill && (listed || e.finishedSpotOrders.Contains(executions[i].OrderID)) {
+			d = &order.Detail{
+				Exchange: d.Exchange, AssetType: d.AssetType, OrderID: d.OrderID, ClientOrderID: d.ClientOrderID, Pair: d.Pair,
+				Side: d.Side, ReduceOnly: d.ReduceOnly || reduceOnly, Fee: d.Fee, FeeAsset: d.FeeAsset, Trades: d.Trades,
+			}
+		}
 		// The fill is built before the order is relayed, as the receiver may change the order it is given
-		if executions[i].ExecutionType == "trade" && e.IsFillsFeedEnabled() {
+		if isFill && e.IsFillsFeedEnabled() {
 			fills = append(fills, fill.Data{
 				ID:            executions[i].ExecutionID,
 				Timestamp:     executions[i].Timestamp,
@@ -1451,8 +1470,12 @@ func (e *Exchange) wsProcessExecutions(ctx context.Context, msg *wsChannelMessag
 		}
 		errs = common.AppendError(errs, e.Websocket.DataHandler.Send(ctx, d))
 		// A finished order is read even when its update was not relayed, as the read relays it again
-		e.finishSpotOrder(ctx, &executions[i])
+		if (!isFill || !listed) && e.finishSpotOrder(&executions[i], snapshotFill) {
+			toRead = append(toRead, executions[i].OrderID)
+		}
 	}
+	// The read starts once every report is relayed, or an older fill could follow what the read finds of its order
+	e.refreshSpotOrders(ctx, toRead...)
 	return common.AppendError(errs, e.Websocket.Fills.Update(fills...))
 }
 
@@ -1532,14 +1555,24 @@ func (e *Exchange) keepSpotFees(snapshot []WebsocketExecution) {
 // read is given up on is not remembered, so a later report of it finishing reads it again
 const spotOrderReadRetention = time.Minute
 
-// finishSpotOrder sends an order an execution report says finished after fills for a REST read of its totals.
-// Execution reports carry each fill's fee but not the order's, which the order store takes from an order's fee alone,
-// and the store stops polling an order once it has finished, so the order's fee is otherwise stored only when addSpotFees
-// has seen all its fills
-func (e *Exchange) finishSpotOrder(ctx context.Context, x *WebsocketExecution) {
-	if x.OrderID != "" && spotExecutionFinishedAfterFills(x) {
-		e.refreshSpotOrders(ctx, x.OrderID)
+// finishedSpotOrdersCapacity is how many finished spot orders are remembered, as a snapshot lists the latest 50 fills and
+// orders cancelled over REST are remembered whether any of them filled or not
+const finishedSpotOrdersCapacity = 1000
+
+// finishSpotOrder remembers an order an execution report says finished after fills, and reports whether to read the order
+// over REST for its totals. Execution reports carry each fill's fee but not the order's, which the order store takes from
+// an order's fee alone, and the store stops polling an order once it has finished, so the order's fee is otherwise stored
+// only when addSpotFees has seen all its fills. An order that a snapshot lists by its fills alone is read whatever status
+// they give, as the snapshot lists each open order by itself, unless the websocket is subscribed to fills alone
+func (e *Exchange) finishSpotOrder(x *WebsocketExecution, fillsAlone bool) bool {
+	if x.OrderID == "" {
+		return false
 	}
+	finished := spotExecutionFinishedAfterFills(x)
+	if finished {
+		e.finishedSpotOrders.Add(x.OrderID, nil)
+	}
+	return finished || fillsAlone
 }
 
 // refreshSpotOrders has finished spot orders read for the account ctx's requests are signed for
@@ -1591,6 +1624,7 @@ func (e *Exchange) readFinishedSpotOrders(ctx context.Context, orderIDs []string
 				unsettled = append(unsettled, id)
 				continue
 			}
+			e.finishedSpotOrders.Add(id, nil)
 			d, err := e.spotOrderDetail(id, &info, pairOf)
 			if err != nil {
 				log.Errorf(log.WebsocketMgr, "%s finished spot order %s: %v", e.Name, id, err)

@@ -1324,8 +1324,14 @@ func TestSendFuturesHTTPRequest(t *testing.T) {
 	assert.ErrorIs(t, err, request.ErrBadStatus, "SendFuturesHTTPRequest should keep the status error")
 }
 
+// refusedBesideOthers are the fields that one request or another refuses beside others of the same argument
+var refusedBesideOthers = []string{
+	"ActivityDate", "AllUsers", "ClassifiedAssets", "ClassifiedPairs", "Cursor", "EndLedgerID", "EndOrderID", "EndTradeID", "FullBook",
+	"NetworkGroupID", "NetworkID", "PairName", "PairNames", "StartLedgerID", "StartOrderID", "StartTradeID", "StatusFrom", "StatusTo", "WithCursor",
+}
+
 // fillArgument gives a request method's argument, with its fields and a slice's one element, values that requests take. It
-// leaves out the fields that requests refuse beside others of the same argument
+// leaves out the fields in refusedBesideOthers
 func fillArgument(v reflect.Value, text string) {
 	switch arg := v.Addr().Interface().(type) {
 	case *currency.Pair:
@@ -1350,12 +1356,16 @@ func fillArgument(v reflect.Value, text string) {
 			fillArgument(v.Index(0), text)
 		case reflect.Struct:
 			for field, value := range v.Fields() {
-				if !slices.Contains([]string{"ActivityDate", "Cursor", "PairName"}, field.Name) {
+				if !slices.Contains(refusedBesideOthers, field.Name) {
 					fillArgument(value, text)
 				}
 			}
 		case reflect.String:
 			v.SetString(text)
+		case reflect.Bool:
+			v.SetBool(true)
+		case reflect.Int32:
+			v.SetInt(10)
 		case reflect.Uint64:
 			v.SetUint(10)
 		case reflect.Float64:
@@ -1364,16 +1374,64 @@ func fillArgument(v reflect.Value, text string) {
 	}
 }
 
-// TestRequestMethods checks that the exported REST request methods, apart from the wrapper's, return the error of a
-// refused request
+// sentParameters returns a request's endpoint and the parameters in its JSON body, query and algorithm header, without the
+// nonce
+func sentParameters(t *testing.T, r *http.Request) map[string]any {
+	t.Helper()
+	sent := map[string]any{"endpoint": r.Method + r.URL.Path}
+	body, err := io.ReadAll(r.Body)
+	assert.NoError(t, err, "ReadAll should not error")
+	if len(body) != 0 {
+		assert.NoError(t, json.Unmarshal(body, &sent), "Unmarshal should not error")
+	}
+	params := r.URL.Query()
+	if id := r.Header.Get("algoId"); id != "" {
+		params.Set("algoId", id)
+	}
+	for name := range params {
+		sent[name] = params.Get(name)
+	}
+	delete(sent, "nonce")
+	return sent
+}
+
+// requestArguments returns the arguments a request method takes after its context, each filled, and the values they hold,
+// for a test to leave out in turn
+func requestArguments(method reflect.Type, text string) (args, values []reflect.Value) {
+	for i := 2; i < method.NumIn(); i++ {
+		arg := reflect.New(method.In(i)).Elem()
+		fillArgument(arg, text)
+		args = append(args, arg)
+		if arg.Kind() != reflect.Pointer {
+			values = append(values, arg)
+			continue
+		}
+		for _, value := range arg.Elem().Fields() {
+			values = append(values, value)
+		}
+	}
+	return args, values
+}
+
+// TestRequestMethods checks that the exported REST request methods, apart from the wrapper's, carry their caller's key,
+// send nothing for an argument left out, bar those that send a zero, and return the error of a refused request
 func TestRequestMethods(t *testing.T) {
 	t.Parallel()
-	tested := []string{ // Other tests check these, as they refuse every argument this test makes
-		"AcceptFuturesRFQOffer", "AddFuturesAssignmentPreference", "AddOrder", "AddOrderBatch", "AmendOrder", "CancelExistingOrder", "CancelOrderBatch",
-		"CreateFundingAddress", "CreateFundingWithdrawal", "EditOrder", "FuturesBatchOrder", "PlaceFuturesRFQOffer", "SendFuturesAuthenticatedHTTPRequest",
-		"SendFuturesHTTPRequest",
+	tested := []string{"SendFuturesAuthenticatedHTTPRequest", "SendFuturesHTTPRequest"} // Other tests check these, as they refuse every argument this test makes
+	o := OrderParameters{OrderType: "market", Side: "buy", Volume: 1}
+	requests := map[string]any{ // These refuse them too, so each gets a request of its own, and other tests check what it sends
+		"AcceptFuturesRFQOffer":          &FuturesAcceptRFQOfferRequest{RFQUID: "a", Bid: new(1.0)},
+		"AddFuturesAssignmentPreference": &FuturesAddAssignmentPreferenceRequest{ContractType: "flex", TimeFrame: "ALL"},
+		"AddOrder":                       &AddOrderRequest{Pair: spotTestPair, Order: o},
+		"AddOrderBatch":                  &AddOrderBatchRequest{Pair: spotTestPair, Orders: []OrderParameters{o, o}},
+		"AmendOrder":                     &AmendOrderRequest{TransactionID: "a"},
+		"CancelExistingOrder":            &CancelExistingOrderRequest{TransactionID: "a"},
+		"CreateFundingWithdrawal":        &FundingWithdrawalRequest{Scope: FundingScope{MethodID: "a"}, AddressID: "a", Asset: FundingAsset{Class: "currency", Name: currency.USDC}, Amount: 5},
+		"EditOrder":                      &EditOrderRequest{TransactionID: "a", Pair: spotTestPair},
+		"FuturesBatchOrder":              &FuturesBatchOrderRequest{Instructions: []FuturesBatchInstruction{{Send: &FuturesBatchSendInstruction{OrderTag: "1", Symbol: futuresTestPair, Side: "buy", OrderType: "mkt", Size: 1}}}},
+		"PlaceFuturesRFQOffer":           &FuturesPlaceRFQOfferRequest{RFQUID: "a", Bid: new(1.0)},
 	}
-	ex := newHTTPTestExchange(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusUnauthorized) })
+	sentAsZero := []string{"address_details", "json", "limitPriceOffsetValue", "maxLeverage", "orders", "timeout"} // These carry a zero, or hold other parameters
 	wrapper, base := reflect.TypeFor[exchange.IBotExchange](), reflect.TypeFor[*exchange.Base]()
 	for method := range reflect.TypeFor[*Exchange]().Methods() {
 		_, wrapped := wrapper.MethodByName(method.Name)
@@ -1384,23 +1442,66 @@ func TestRequestMethods(t *testing.T) {
 		}
 		t.Run(method.Name, func(t *testing.T) {
 			t.Parallel()
-			var err error
-			for _, text := range []string{"", "deposit", "AA45N84GQK2VUN7A"} { // Empty arguments, then a funding direction and an IIBAN, which some requests check
-				args := []reflect.Value{reflect.ValueOf(ex), reflect.ValueOf(t.Context())}
-				for i := len(args); i < method.Type.NumIn(); i++ {
-					arg := reflect.New(method.Type.In(i)).Elem()
-					if text != "" {
-						fillArgument(arg, text)
+			synctest.Test(t, func(t *testing.T) { // Its clock stands still, so each request of a method carries the same times
+				var sent map[string]any
+				ex := newHTTPTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+					assert.Contains(t, []string{"", "another-key"}, r.Header.Get("API-Key")+r.Header.Get("APIKey"), "a signed request should carry its caller's key")
+					assert.Nil(t, sent, "a refused request should not be sent again")
+					sent = sentParameters(t, r)
+					w.WriteHeader(http.StatusUnauthorized)
+				})
+				ctx := accounts.DeployCredentialsToContext(t.Context(), &accounts.Credentials{Key: "another-key", Secret: testSecret})
+				// call returns the parameters the method sends, or nil when it refuses args
+				call := func(args ...reflect.Value) map[string]any {
+					sent = nil
+					results := method.Func.Call(append([]reflect.Value{reflect.ValueOf(ex), reflect.ValueOf(ctx)}, args...))
+					err, _ := reflect.TypeAssert[error](results[len(results)-1])
+					if sent == nil {
+						require.Error(t, err, "arguments that send no request must be refused")
+					} else {
+						require.ErrorIs(t, err, request.ErrBadStatus, "the error of a refused request must be returned")
 					}
-					args = append(args, arg)
+					return sent
 				}
-				results := method.Func.Call(args)
-				err, _ = reflect.TypeAssert[error](results[len(results)-1])
-				if err == nil || errors.Is(err, request.ErrBadStatus) {
-					break
+				if req, ok := requests[method.Name]; ok {
+					assert.NotNil(t, call(reflect.ValueOf(req)), "the request should be sent")
+					return
 				}
-			}
-			assert.ErrorIs(t, err, request.ErrBadStatus, "the error of a refused request should be returned")
+				text := "deposit"
+				args, values := requestArguments(method.Type, text)
+				empty := make([]reflect.Value, len(args))
+				for i := range args {
+					empty[i] = reflect.Zero(args[i].Type())
+				}
+				call(empty...) // Many methods take a nil request
+				every := call(args...)
+				if every == nil { // Some requests take an IIBAN
+					text = "AA45N84GQK2VUN7A"
+					args, values = requestArguments(method.Type, text)
+					every = call(args...)
+				}
+				require.NotNil(t, every, "the request must be sent")
+				if strings.HasSuffix(method.Name, "HTTPRequest") {
+					return // It sends the path and the parameters it is given
+				}
+				for i := range values {
+					args, values := requestArguments(method.Type, text)
+					if values[i].IsZero() {
+						continue
+					}
+					values[i].SetZero()
+					less := call(args...)
+					if less == nil {
+						continue // The request needs the argument
+					}
+					assert.NotEqualf(t, every, less, "the request should not be the same without argument %d", i)
+					for name, value := range less {
+						if !slices.Contains(sentAsZero, name) && value != false && value != "false" {
+							assert.Equalf(t, every[name], value, "%s should not change without argument %d", name, i)
+						}
+					}
+				}
+			})
 		})
 	}
 }

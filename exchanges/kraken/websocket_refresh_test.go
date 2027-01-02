@@ -1219,8 +1219,8 @@ func TestWebsocketActive(t *testing.T) {
 	assert.False(t, connected.websocketActive(), "websocketActive should report a websocket shut down inactive")
 }
 
-// finishedSpotOrdersServer serves Query Orders Info's replies, one for each read, recording the orders each read asks
-// for
+// finishedSpotOrdersServer serves Query Orders Info's replies, one for each read a test expects, recording the orders
+// each read asks for
 type finishedSpotOrdersServer struct {
 	mu      sync.Mutex
 	replies []string
@@ -1252,8 +1252,8 @@ func (s *finishedSpotOrdersServer) handle(t *testing.T) http.HandlerFunc {
 		assert.NoError(t, json.Unmarshal([]byte(tradingRequestBody(t, r)), &body), "Unmarshal should not error")
 		s.mu.Lock()
 		s.reads = append(s.reads, strings.Split(body.OrderIDs, ","))
-		reply := `{"error":["EGeneral:Internal error"]}`
-		if len(s.replies) != 0 {
+		reply := permissionDeniedReply
+		if assert.NotEmpty(t, s.replies, "orders should be read no more often than the test expects") {
 			reply, s.replies = s.replies[0], s.replies[1:]
 		}
 		s.mu.Unlock()
@@ -1275,8 +1275,18 @@ func (s *finishedSpotOrdersServer) readOrders() [][]string {
 	return slices.Clone(s.reads)
 }
 
+// allReads waits until ex has no order left to read, and returns the orders each read asked for
+func (s *finishedSpotOrdersServer) allReads(t *testing.T, ex *Exchange) [][]string {
+	t.Helper()
+	require.Eventually(t, func() bool { return !readingSpotOrders(ex) }, testWaitTimeout, time.Millisecond, "the reads of the orders must end")
+	return s.readOrders()
+}
+
 // finishedSpotOrderID is the order the finished spot order tests read
 const finishedSpotOrderID = "OK4GJX-KSTLS-7DZZO5"
+
+// permissionDeniedReply ends a read, as GCT does not repeat one that the API key may not make
+const permissionDeniedReply = `{"error":["EGeneral:Permission denied"]}`
 
 // queryOrdersReply returns Query Orders Info's reply for finishedSpotOrderID, an order of 10 XBT/USD bought at 26599.9,
 // with its status, executed volume and fee. Kraken gives a close time only for an order that has finished, and an
@@ -1288,8 +1298,8 @@ func queryOrdersReply(t *testing.T, status string, executed, fee float64) string
 		averagePrice = "0"
 	}
 	info := map[string]any{
-		"status": status, "opentm": 1695378785.7, "vol": "10", "vol_exec": executed, "cost": executed * 26599.9,
-		"fee": fee, "price": averagePrice, "descr": map[string]any{"pair": "XBTUSD", "type": "buy", "ordertype": "limit", "price": "26599.9"},
+		"status": status, "opentm": 1695378785.7, "vol": "10", "vol_exec": fmt.Sprint(executed), "cost": fmt.Sprint(executed * 26599.9),
+		"fee": fmt.Sprint(fee), "price": averagePrice, "descr": map[string]any{"pair": "XBTUSD", "type": "buy", "ordertype": "limit", "price": "26599.9"},
 	}
 	if status == "closed" || status == "canceled" || status == "expired" {
 		info["closetm"] = 1695378786.7
@@ -1378,7 +1388,7 @@ func TestFinishSpotOrder(t *testing.T) {
 		merge()
 		return stored.Fee != 0
 	}, testWaitTimeout, time.Millisecond, "the read should relay the order's fee")
-	assert.Equal(t, [][]string{{orderID}, {orderID}}, server.readOrders(), "an order reported finished twice should be read once, and again only while REST reports it open")
+	assert.Equal(t, [][]string{{orderID}, {orderID}}, server.allReads(t, ex), "an order reported finished twice should be read once, and again only while REST reports it open")
 	assert.Equal(t, order.Filled, stored.Status, "the order should be stored filled")
 	assert.Equal(t, 0.6916, stored.Fee, "the order should be stored with the fee Kraken reports for the whole order")
 	assert.Equal(t, 10.0, stored.ExecutedAmount, "the order should be stored filled in full")
@@ -1415,7 +1425,7 @@ func TestFinishSpotOrder(t *testing.T) {
 					merge()
 					return stored.Fee != 0
 				}, testWaitTimeout, time.Millisecond, "the read should relay the order's fee")
-				assert.Equal(t, [][]string{{orderID}}, server.readOrders(), "the order should be read once")
+				assert.Equal(t, [][]string{{orderID}}, server.allReads(t, ex), "the order should be read once")
 				assert.Equal(t, 0.2766, stored.Fee, "the order should be stored with the fee Kraken reports for the whole order")
 				assert.Equal(t, 4.0, stored.ExecutedAmount, "the order should be stored with what of it filled")
 			})
@@ -1441,72 +1451,7 @@ func TestFinishSpotOrder(t *testing.T) {
 			return fee != 0
 		}, testWaitTimeout, time.Millisecond, "an order whose read failed should be read again")
 		assert.Equal(t, 0.6916, fee, "the read made after a failed one should relay the order's fee")
-		assert.Len(t, server.readOrders(), 2, "the order should be read once more after a failed read")
-	})
-
-	t.Run("read again when REST leaves the order out", func(t *testing.T) {
-		t.Parallel()
-		// REST can leave out an order the websocket has just reported
-		server := &finishedSpotOrdersServer{replies: []string{`{"error":[],"result":{}}`, queryOrdersReply(t, "closed", 10, 0.6916)}}
-		ex := newHTTPTestExchange(t, server.handle(t))
-		seedTestAssetNames(ex)
-		ex.spotOrders.interval = time.Millisecond
-		useConnectedRefreshers(ex)
-		ex.finishSpotOrder(t.Context(), &WebsocketExecution{OrderID: orderID, ExecutionType: "filled", OrderStatus: "filled", CumulativeQuantity: 10})
-		var fee float64
-		assert.Eventually(t, func() bool {
-			for _, payload := range relayed(ex) {
-				if d, ok := payload.(*order.Detail); ok && d.Fee != 0 {
-					fee = d.Fee
-				}
-			}
-			return fee != 0
-		}, testWaitTimeout, time.Millisecond, "an order REST left out should be read again")
-		assert.Equal(t, 0.6916, fee, "the read made after REST left the order out should relay its fee")
-		assert.Len(t, server.readOrders(), 2, "the order should be read once more after REST left it out")
-	})
-
-	t.Run("read again when the relay is full", func(t *testing.T) {
-		t.Parallel()
-		server := &finishedSpotOrdersServer{replies: []string{queryOrdersReply(t, "closed", 10, 0.6916), queryOrdersReply(t, "closed", 10, 0.6916)}}
-		// The second read waits until the test has emptied the relay the first read's relay found full
-		secondRead, resume := make(chan struct{}), make(chan struct{})
-		var requests atomic.Int32
-		handle := server.handle(t)
-		ex := newHTTPTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
-			if requests.Add(1) == 2 {
-				close(secondRead)
-				<-resume
-			}
-			handle(w, r)
-		})
-		var resumeOnce sync.Once
-		resumeReads := func() { resumeOnce.Do(func() { close(resume) }) }
-		// Cleanups run last first, so a held read is let go before the server closes
-		t.Cleanup(resumeReads)
-		seedTestAssetNames(ex)
-		ex.spotOrders.interval = time.Millisecond
-		useConnectedRefreshers(ex)
-		fillRelay(t, ex)
-		ex.finishSpotOrder(t.Context(), &WebsocketExecution{OrderID: orderID, ExecutionType: "filled", OrderStatus: "filled", CumulativeQuantity: 10})
-		select {
-		case <-secondRead:
-		case <-time.After(testWaitTimeout):
-			require.FailNow(t, "an order whose relay failed must be read again")
-		}
-		relayed(ex)
-		resumeReads()
-		var fee float64
-		assert.Eventually(t, func() bool {
-			for _, payload := range relayed(ex) {
-				if d, ok := payload.(*order.Detail); ok && d.Fee != 0 {
-					fee = d.Fee
-				}
-			}
-			return fee != 0
-		}, testWaitTimeout, time.Millisecond, "an order whose relay failed should be read and relayed again")
-		assert.Equal(t, 0.6916, fee, "the order should be relayed with its fee once the relay has room")
-		assert.Len(t, server.readOrders(), 2, "the order should be read once more after its relay failed")
+		assert.Len(t, server.allReads(t, ex), 2, "the order should be read once more after a failed read")
 	})
 
 	t.Run("read once when reported finished twice", func(t *testing.T) {
@@ -1520,8 +1465,7 @@ func TestFinishSpotOrder(t *testing.T) {
 			return &wsChannelMessage{Data: json.RawMessage(`[{"order_id":"` + orderID + `","exec_type":"` + execType + `","order_status":"filled","cum_qty":10,"timestamp":"2023-09-22T10:33:05.709993Z"}]`)}
 		}
 		require.NoError(t, ex.wsProcessExecutions(t.Context(), finished("trade")), "wsProcessExecutions must not error")
-		require.Eventually(t, func() bool { return !readingSpotOrders(ex) }, testWaitTimeout, time.Millisecond, "the read of the finished order must end")
-		assert.Len(t, server.readOrders(), 1, "the finished order should be read")
+		assert.Len(t, server.allReads(t, ex), 1, "the finished order should be read")
 		// The filled event can follow the last fill once the order has already been read
 		require.NoError(t, ex.wsProcessExecutions(t.Context(), finished("filled")), "wsProcessExecutions must not error")
 		assert.False(t, readingSpotOrders(ex), "an order reported finished again should start no read")
@@ -1530,7 +1474,7 @@ func TestFinishSpotOrder(t *testing.T) {
 
 	t.Run("read only when finished after fills", func(t *testing.T) {
 		t.Parallel()
-		server := &finishedSpotOrdersServer{}
+		server := &finishedSpotOrdersServer{replies: []string{permissionDeniedReply}}
 		ex := newHTTPTestExchange(t, server.handle(t))
 		seedTestAssetNames(ex)
 		ex.spotOrders.interval = time.Millisecond
@@ -1550,33 +1494,25 @@ func TestFinishSpotOrder(t *testing.T) {
 		ex.spotOrders.mu.Lock()
 		assert.Empty(t, ex.spotOrders.accounts, "an order finished without fills, or still open, should not be read")
 		ex.spotOrders.mu.Unlock()
+		assert.Zero(t, ex.finishedSpotOrders.Len(), "an order finished without fills, or still open, should not be remembered")
 
 		require.NoError(t, ex.wsProcessExecutions(t.Context(), &wsChannelMessage{Data: json.RawMessage(`[{"order_id":"OAIYAU-LGI3M-PFM5VW","exec_type":"canceled","order_status":"canceled","cum_qty":4,"timestamp":"2023-09-22T10:33:07Z"}]`)}), "wsProcessExecutions must not error")
-		require.Eventually(t, func() bool { return len(server.readOrders()) != 0 }, testWaitTimeout, time.Millisecond, "an order cancelled after fills must be read")
-		assert.Equal(t, []string{"OAIYAU-LGI3M-PFM5VW"}, server.readOrders()[0], "the read should ask for the cancelled order")
+		assert.Equal(t, [][]string{{"OAIYAU-LGI3M-PFM5VW"}}, server.allReads(t, ex), "an order cancelled after fills should be read")
+		assert.True(t, ex.finishedSpotOrders.Contains("OAIYAU-LGI3M-PFM5VW"), "an order cancelled after fills should be remembered")
 	})
 
-	t.Run("orders finishing during a read share the next request", func(t *testing.T) {
+	t.Run("read when a snapshot lists its fills alone", func(t *testing.T) {
 		t.Parallel()
-		server := &finishedSpotOrdersServer{replies: []string{queryOrdersReply(t, "closed", 10, 0.6916)}, hold: make(chan struct{})}
-		ex := newHTTPTestExchange(t, server.handle(t))
-		// Cleanups run last first, so a held read is let go before the server closes
-		release := sync.OnceFunc(func() { close(server.hold) })
-		t.Cleanup(release)
-		seedTestAssetNames(ex)
-		ex.spotOrders.interval = time.Millisecond
-		useConnectedRefreshers(ex)
-		finished := func(id string) *WebsocketExecution {
-			return &WebsocketExecution{OrderID: id, ExecutionType: "filled", OrderStatus: "filled", CumulativeQuantity: 10}
-		}
-		ex.finishSpotOrder(t.Context(), finished(finishedSpotOrderID))
-		// Orders finishing while a read is held wait for the next read
-		require.Eventually(t, func() bool { return len(server.readOrders()) == 1 }, testWaitTimeout, time.Millisecond, "the first order must be read")
-		ex.finishSpotOrder(t.Context(), finished("OZJW0T-MIQ3C-5NATAU"))
-		ex.finishSpotOrder(t.Context(), finished("OAIYAU-LGI3M-PFM5VW"))
-		release()
-		require.Eventually(t, func() bool { return len(server.readOrders()) >= 2 }, testWaitTimeout, time.Millisecond, "the orders finished during a read must be read")
-		assert.Equal(t, []string{"OAIYAU-LGI3M-PFM5VW", "OZJW0T-MIQ3C-5NATAU"}, server.readOrders()[1], "the orders finished during a read should be read in one request, in order")
+		ex := newKeylessTestExchange(t)
+		partlyFilled := &WebsocketExecution{OrderID: orderID, ExecutionType: "trade", OrderStatus: "partially_filled"}
+		assert.True(t, ex.finishSpotOrder(partlyFilled, true), "an order that a snapshot lists by its fills alone should be read")
+		assert.False(t, ex.finishSpotOrder(partlyFilled, false), "an order reported partly filled should not be read otherwise")
+		assert.Zero(t, ex.finishedSpotOrders.Len(), "an order reported partly filled should not be remembered")
+		filled := &WebsocketExecution{OrderID: orderID, ExecutionType: "trade", OrderStatus: "filled"}
+		assert.True(t, ex.finishSpotOrder(filled, true), "an order that a snapshot lists by its fills alone should be read once filled too")
+		assert.True(t, ex.finishedSpotOrders.Contains(orderID), "an order reported filled should be remembered")
+		assert.False(t, ex.finishSpotOrder(&WebsocketExecution{ExecutionType: "trade", OrderStatus: "filled"}, true), "a fill without an order ID should have nothing read")
+		assert.Equal(t, uint64(1), ex.finishedSpotOrders.Len(), "a fill without an order ID should not be remembered")
 	})
 }
 
@@ -1619,6 +1555,8 @@ func TestRefreshSpotOrders(t *testing.T) {
 		ex.refreshSpotOrders(accounts.DeployCredentialsToContext(t.Context(), &accounts.Credentials{Key: "other-key", Secret: testSecret}), "O2")
 		assert.Eventually(t, read("test-key O1", "other-key O2"), testWaitTimeout, time.Millisecond, "refreshSpotOrders should read another account's order with that account's key")
 		release()
+		require.Eventually(t, func() bool { return !readingSpotOrders(ex) }, testWaitTimeout, time.Millisecond, "the reads of both orders must end")
+		assert.True(t, read("test-key O1", "other-key O2")(), "refreshSpotOrders should read each account's order once")
 	})
 
 	t.Run("credentials are missing", func(t *testing.T) {
@@ -1633,6 +1571,85 @@ func TestRefreshSpotOrders(t *testing.T) {
 		ex := newHTTPTestExchange(t, func(http.ResponseWriter, *http.Request) { assert.Fail(t, "no request should be sent") })
 		ex.refreshSpotOrders(t.Context())
 		assert.Empty(t, ex.spotOrders.accounts, "refreshSpotOrders should hold no refresher for an account without an order to read")
+	})
+
+	t.Run("read again when REST leaves the order out", func(t *testing.T) {
+		t.Parallel()
+		// REST can leave out an order the websocket has just reported
+		server := &finishedSpotOrdersServer{replies: []string{`{"error":[],"result":{}}`, queryOrdersReply(t, "closed", 10, 0.6916)}}
+		ex := newHTTPTestExchange(t, server.handle(t))
+		seedTestAssetNames(ex)
+		ex.spotOrders.interval = time.Millisecond
+		useConnectedRefreshers(ex)
+		ex.refreshSpotOrders(t.Context(), finishedSpotOrderID)
+		var fee float64
+		assert.Eventually(t, func() bool {
+			for _, payload := range relayed(ex) {
+				if d, ok := payload.(*order.Detail); ok && d.Fee != 0 {
+					fee = d.Fee
+				}
+			}
+			return fee != 0
+		}, testWaitTimeout, time.Millisecond, "an order REST left out should be read again")
+		assert.Equal(t, 0.6916, fee, "the read made after REST left the order out should relay its fee")
+		assert.Len(t, server.allReads(t, ex), 2, "the order should be read once more after REST left it out")
+	})
+
+	t.Run("read again when the relay is full", func(t *testing.T) {
+		t.Parallel()
+		server := &finishedSpotOrdersServer{replies: []string{queryOrdersReply(t, "closed", 10, 0.6916), queryOrdersReply(t, "closed", 10, 0.6916)}}
+		// The second read waits until the test has emptied the relay the first read's relay found full
+		secondRead, resume := make(chan struct{}), make(chan struct{})
+		var requests atomic.Int32
+		handle := server.handle(t)
+		ex := newHTTPTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+			if requests.Add(1) == 2 {
+				close(secondRead)
+				<-resume
+			}
+			handle(w, r)
+		})
+		resumeReads := sync.OnceFunc(func() { close(resume) })
+		// Cleanups run last first, so a held read is let go before the server closes
+		t.Cleanup(resumeReads)
+		seedTestAssetNames(ex)
+		ex.spotOrders.interval = time.Millisecond
+		useConnectedRefreshers(ex)
+		fillRelay(t, ex)
+		ex.refreshSpotOrders(t.Context(), finishedSpotOrderID)
+		awaitClosed(t, secondRead, "an order whose relay failed must be read again")
+		relayed(ex)
+		resumeReads()
+		var fee float64
+		assert.Eventually(t, func() bool {
+			for _, payload := range relayed(ex) {
+				if d, ok := payload.(*order.Detail); ok && d.Fee != 0 {
+					fee = d.Fee
+				}
+			}
+			return fee != 0
+		}, testWaitTimeout, time.Millisecond, "an order whose relay failed should be read and relayed again")
+		assert.Equal(t, 0.6916, fee, "the order should be relayed with its fee once the relay has room")
+		assert.Len(t, server.allReads(t, ex), 2, "the order should be read once more after its relay failed")
+	})
+
+	t.Run("orders finishing during a read share the next request", func(t *testing.T) {
+		t.Parallel()
+		server := &finishedSpotOrdersServer{replies: []string{queryOrdersReply(t, "closed", 10, 0.6916), permissionDeniedReply}, hold: make(chan struct{})}
+		ex := newHTTPTestExchange(t, server.handle(t))
+		// Cleanups run last first, so a held read is let go before the server closes
+		release := sync.OnceFunc(func() { close(server.hold) })
+		t.Cleanup(release)
+		seedTestAssetNames(ex)
+		ex.spotOrders.interval = time.Millisecond
+		useConnectedRefreshers(ex)
+		ex.refreshSpotOrders(t.Context(), finishedSpotOrderID)
+		// Orders finishing while a read is held wait for the next read
+		require.Eventually(t, func() bool { return len(server.readOrders()) == 1 }, testWaitTimeout, time.Millisecond, "the first order must be read")
+		ex.refreshSpotOrders(t.Context(), "OZJW0T-MIQ3C-5NATAU")
+		ex.refreshSpotOrders(t.Context(), "OAIYAU-LGI3M-PFM5VW")
+		release()
+		assert.Equal(t, [][]string{{finishedSpotOrderID}, {"OAIYAU-LGI3M-PFM5VW", "OZJW0T-MIQ3C-5NATAU"}}, server.allReads(t, ex), "the orders finished during a read should be read in one request, in order")
 	})
 }
 
@@ -1700,6 +1717,7 @@ func TestReadFinishedSpotOrders(t *testing.T) {
 			CloseTime:            closed,
 			LastUpdated:          closed,
 		}}, relayed(ex), "readFinishedSpotOrders should relay a partly filled order with the totals REST reports, under its own order ID")
+		assert.True(t, ex.finishedSpotOrders.Contains(orderID), "readFinishedSpotOrders should remember an order by its order ID")
 	})
 	for _, tc := range []struct {
 		status        string
@@ -1722,6 +1740,7 @@ func TestReadFinishedSpotOrders(t *testing.T) {
 			ex := newHTTPTestExchange(t, server.handle(t))
 			unsettled := ex.readFinishedSpotOrders(t.Context(), []string{finishedSpotOrderID})
 			payloads := relayed(ex)
+			assert.Equalf(t, tc.settled, ex.finishedSpotOrders.Contains(finishedSpotOrderID), "readFinishedSpotOrders should remember an order REST reports %s only if that settles it", tc.status)
 			if !tc.settled {
 				assert.Equalf(t, []string{finishedSpotOrderID}, unsettled, "readFinishedSpotOrders should read again an order REST reports %s", tc.status)
 				assert.Emptyf(t, payloads, "readFinishedSpotOrders should relay nothing of an order REST reports %s", tc.status)
@@ -1738,9 +1757,10 @@ func TestReadFinishedSpotOrders(t *testing.T) {
 	}
 	t.Run("an order the API key may not query", func(t *testing.T) {
 		t.Parallel()
-		server := &finishedSpotOrdersServer{replies: []string{`{"error":["EGeneral:Permission denied"]}`}}
+		server := &finishedSpotOrdersServer{replies: []string{permissionDeniedReply}}
 		ex := newHTTPTestExchange(t, server.handle(t))
 		assert.Empty(t, ex.readFinishedSpotOrders(t.Context(), []string{finishedSpotOrderID}), "readFinishedSpotOrders should not read again an order Kraken would refuse every time")
+		assert.Equal(t, [][]string{{finishedSpotOrderID}}, server.readOrders(), "readFinishedSpotOrders should read the order once")
 		assert.Empty(t, relayed(ex), "readFinishedSpotOrders should relay nothing of an order it cannot read")
 	})
 	t.Run("an order REST reports without a status read again", func(t *testing.T) {
@@ -1793,6 +1813,7 @@ func TestReadFinishedSpotOrders(t *testing.T) {
 		ex := newHTTPTestExchange(t, server.handle(t))
 		assert.Empty(t, ex.readFinishedSpotOrders(t.Context(), ids), "readFinishedSpotOrders should settle every recorded finished order")
 		assert.Equal(t, [][]string{ids}, server.readOrders(), "readFinishedSpotOrders should read the recorded orders in one request")
+		assert.EqualValues(t, len(ids), ex.finishedSpotOrders.Len(), "readFinishedSpotOrders should remember every recorded finished order")
 		xbtGBP, ethUSD := currency.NewPairWithDelimiter("XBT", "GBP", "_"), currency.NewPairWithDelimiter("ETH", "USD", "_")
 		assert.Equal(t, []any{
 			&order.Detail{
@@ -2033,7 +2054,7 @@ func TestReadFinishedSpotOrders(t *testing.T) {
 			for chunk := range slices.Chunk(exp, 50) {
 				expReads = append(expReads, chunk)
 			}
-			replies, expUnsettled, expRelayed := []string{`{"error":[],"result":{}}`}, exp, []string(nil)
+			replies, expUnsettled, expRelayed := []string{`{"error":[],"result":{}}`, `{"error":["EGeneral:Internal error"]}`}, exp, []string(nil)
 			info, assetPairs := closedBuy, []string(nil)
 			if tc.cancelOnly {
 				info, assetPairs = strings.ReplaceAll(closedBuy, "XBTUSD", "WAVESUSD"), []string{ordersUnavailableAssetPairs}

@@ -164,6 +164,12 @@ func assertNoFuturesSigningFields(t *testing.T, text string) {
 	}
 }
 
+// futuresBookResubscription holds the requests that resubscribe futuresTestPair's order book
+var futuresBookResubscription = []string{
+	`{"event":"unsubscribe","feed":"book","product_ids":["PF_XBTUSD"]}`,
+	`{"event":"subscribe","feed":"book","product_ids":["PF_XBTUSD"]}`,
+}
+
 // futuresSubscription returns a futures subscription to a feed, as template expansion gives it
 func futuresSubscription(channel, feed string, pairs ...currency.Pair) *subscription.Subscription {
 	return &subscription.Subscription{Enabled: true, Asset: asset.Futures, Channel: channel, QualifiedChannel: feed, Pairs: pairs, Authenticated: slices.Contains(futuresAccountFeeds, feed)}
@@ -220,6 +226,18 @@ func TestGenerateFuturesSubscriptions(t *testing.T) {
 	testsubs.EqualLists(t, exp, got)
 	for _, s := range ex.Features.Subscriptions {
 		assert.Emptyf(t, s.Pairs, "generateFuturesSubscriptions should not change the configured %s subscription", s.Channel)
+	}
+	for _, channel := range []string{subscription.MyOrdersChannel, wsFuturesFeedOpenOrders} {
+		t.Run(channel+" not marked authenticated", func(t *testing.T) {
+			t.Parallel()
+			ex := newTestExchange(t)
+			useTestCredentials(ex)
+			ex.Websocket.SetCanUseAuthenticatedEndpoints(false)
+			ex.Features.Subscriptions = subscription.List{{Enabled: true, Asset: asset.Futures, Channel: channel}}
+			got, err := ex.generateFuturesSubscriptions(t.Context())
+			require.NoError(t, err, "generateFuturesSubscriptions must not error while authenticated websocket use is off")
+			assert.Empty(t, got, "generateFuturesSubscriptions should leave out an account feed while authenticated websocket use is off")
+		})
 	}
 
 	type accountFeed struct{ channel, feed string }
@@ -1340,20 +1358,7 @@ func TestWebsocketFuturesBookSequenceGap(t *testing.T) {
 	next := `{"feed":"book","product_id":"PF_XBTUSD","side":"buy","seq":173877394,"price":82343.0,"qty":0.1228,"timestamp":1791518718754}`
 	assert.NoError(t, ex.wsFuturesHandleData(t.Context(), conn, []byte(next)), "updates to an invalid book should be dropped until a new snapshot")
 
-	exp := []string{
-		`{"event":"unsubscribe","feed":"book","product_ids":["PF_XBTUSD"]}`,
-		`{"event":"subscribe","feed":"book","product_ids":["PF_XBTUSD"]}`,
-	}
-	var got []string
-	require.Eventually(t, func() bool {
-		got = append(got, server.takeRequests()...)
-		return len(got) >= len(exp)
-	}, testWaitTimeout, 10*time.Millisecond, "an update out of sequence must resubscribe the book")
-	assert.Equal(t, exp, got, "an update out of sequence should resubscribe the book, unsubscribing first")
-	require.Eventually(t, func() bool {
-		stored := ex.Websocket.GetSubscription(s)
-		return stored != nil && stored.State() == subscription.SubscribedState
-	}, testWaitTimeout, 10*time.Millisecond, "the book must be subscribed again")
+	requireResubscribed(t, ex, server, s, futuresBookResubscription)
 	require.NoError(t, ex.wsFuturesHandleData(t.Context(), conn, []byte(snapshot)), "wsFuturesHandleData must load the new snapshot")
 	_, err = ex.Websocket.Orderbook.GetOrderbook(futuresTestPair, asset.Futures)
 	assert.NoError(t, err, "a new snapshot should restore the book")
@@ -1385,19 +1390,7 @@ func TestWebsocketFuturesResubscribeBookChannelNames(t *testing.T) {
 			server.takeRequests()
 			require.NoError(t, ex.wsFuturesHandleData(t.Context(), conn, []byte(snapshot)), "wsFuturesHandleData must load the snapshot")
 			require.ErrorIs(t, ex.wsFuturesHandleData(t.Context(), conn, []byte(tc.update)), tc.err, "wsFuturesHandleData must reject the update")
-			exp := []string{
-				`{"event":"unsubscribe","feed":"book","product_ids":["PF_XBTUSD"]}`,
-				`{"event":"subscribe","feed":"book","product_ids":["PF_XBTUSD"]}`,
-			}
-			var got []string
-			require.Eventually(t, func() bool {
-				got = append(got, server.takeRequests()...)
-				return len(got) >= len(exp)
-			}, testWaitTimeout, 10*time.Millisecond, "the book must be resubscribed")
-			assert.Equal(t, exp, got, "the book should be unsubscribed before being subscribed again")
-			require.Eventually(t, func() bool {
-				return s.State() == subscription.SubscribedState && ex.Websocket.GetSubscription(s) == s
-			}, testWaitTimeout, 10*time.Millisecond, "the subscription must be subscribed again")
+			requireResubscribed(t, ex, server, s, futuresBookResubscription)
 		})
 	}
 }
@@ -1798,20 +1791,7 @@ func TestWebsocketFuturesUpdateBook(t *testing.T) {
 	_, err = ex.Websocket.Orderbook.GetOrderbook(futuresTestPair, asset.Futures)
 	assert.ErrorIs(t, err, orderbook.ErrOrderbookInvalid, "wsFuturesUpdateBook should invalidate a book an update skips")
 	assert.NoError(t, ex.wsFuturesUpdateBook(t.Context(), conn, []byte(gap)), "wsFuturesUpdateBook should drop updates to an invalid book")
-	exp := []string{
-		`{"event":"unsubscribe","feed":"book","product_ids":["PF_XBTUSD"]}`,
-		`{"event":"subscribe","feed":"book","product_ids":["PF_XBTUSD"]}`,
-	}
-	var got []string
-	require.Eventually(t, func() bool {
-		got = append(got, server.takeRequests()...)
-		return len(got) >= len(exp)
-	}, testWaitTimeout, 10*time.Millisecond, "wsFuturesUpdateBook must resubscribe a book an update skips")
-	assert.Equal(t, exp, got, "wsFuturesUpdateBook should resubscribe a book an update skips once, unsubscribing first")
-	require.Eventually(t, func() bool {
-		stored := ex.Websocket.GetSubscription(s)
-		return stored != nil && stored.State() == subscription.SubscribedState
-	}, testWaitTimeout, 10*time.Millisecond, "the book must be subscribed again")
+	requireResubscribed(t, ex, server, s, futuresBookResubscription)
 
 	assert.ErrorIs(t, ex.wsFuturesUpdateBook(t.Context(), conn, []byte(`{"feed":"book","product_id":"PF_MOONUSD","side":"buy","seq":1}`)), currency.ErrPairNotFound, "wsFuturesUpdateBook should reject an unknown product")
 	assert.Error(t, ex.wsFuturesUpdateBook(t.Context(), conn, []byte(`{"feed":"book","product_id":"PF_XBTUSD","seq":"1"}`)), "wsFuturesUpdateBook should reject an update it cannot decode")
@@ -1837,20 +1817,7 @@ func TestWebsocketFuturesUpdateBook(t *testing.T) {
 			rejected := `{"feed":"book","product_id":"PF_XBTUSD","side":"buy","seq":173877392,"price":81529.0,"qty":1.5296}`
 			err := ex.wsFuturesUpdateBook(t.Context(), conn, []byte(rejected))
 			require.ErrorIs(t, err, orderbook.ErrLastUpdatedNotSet, "an update the book rejects must error")
-			exp := []string{
-				`{"event":"unsubscribe","feed":"book","product_ids":["PF_XBTUSD"]}`,
-				`{"event":"subscribe","feed":"book","product_ids":["PF_XBTUSD"]}`,
-			}
-			var got []string
-			require.Eventually(t, func() bool {
-				got = append(got, server.takeRequests()...)
-				return len(got) >= len(exp)
-			}, testWaitTimeout, 10*time.Millisecond, "an update the book rejects must resubscribe the book")
-			assert.Equal(t, exp, got, "an update the book rejects should resubscribe the book, unsubscribing first")
-			require.Eventually(t, func() bool {
-				stored := ex.Websocket.GetSubscription(s)
-				return stored != nil && stored.State() == subscription.SubscribedState
-			}, testWaitTimeout, 10*time.Millisecond, "the book must be subscribed again")
+			requireResubscribed(t, ex, server, s, futuresBookResubscription)
 		})
 
 		t.Run("unrelayed update", func(t *testing.T) {
@@ -2704,6 +2671,11 @@ func TestWebsocketFuturesProcessBalances(t *testing.T) {
 		b, err = ex.Accounts.GetBalance("fi_xbtusd", ex.GetDefaultCredentials(), asset.Futures, currency.XRP)
 		require.NoError(t, err, "GetBalance must not error")
 		assert.Equal(t, 9.0, b.Total, "the margin account's other currencies should be kept")
+
+		require.NoError(t, ex.wsFuturesHandleData(other, nil, []byte(update)), "wsFuturesHandleData must not error for the other credentials")
+		got = relayed(ex)
+		require.Len(t, got, 1, "an account whose REST read held no margin account must have one payload relayed")
+		assert.IsType(t, (*WebsocketFuturesBalances)(nil), got[0], "an account whose REST read held no margin account should have the message alone relayed")
 	})
 
 	t.Run("unified wallet", func(t *testing.T) {
