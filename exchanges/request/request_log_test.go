@@ -89,6 +89,7 @@ func TestIsSensitiveLogKey(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			assert.Equal(t, tc.sensitive, isSensitiveLogKey(tc.name), "key matching should preserve suffix and separator rules")
+			assert.Equal(t, tc.sensitive, isSensitiveLogKeyBytes([]byte(tc.name)), "byte key matching should match string key matching")
 		})
 	}
 }
@@ -133,6 +134,7 @@ func TestPathForLog(t *testing.T) {
 		{path: "https://example.com/api?", expected: "https://example.com/api?"},
 		{path: "https://example.com/api?symbol=BTC%2FUSD&limit=100", expected: "https://example.com/api?symbol=BTC%2FUSD&limit=100"},
 		{path: "https://example.com/api?nonce=1&key=secret", expected: "https://example.com/api?nonce=1&key=[REDACTED]"},
+		{path: "https://example.com/api?key=one&nonce=1&signature=two", expected: "https://example.com/api?key=[REDACTED]&nonce=1&signature=[REDACTED]"},
 		{path: "https://example.com/api?key=[REDACTED]", expected: "https://example.com/api?key=[REDACTED]"},
 	} {
 		t.Run(tc.path, func(t *testing.T) {
