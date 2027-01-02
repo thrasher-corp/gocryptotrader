@@ -1,6 +1,7 @@
 package types
 
 import (
+	"math"
 	"strconv"
 	"strings"
 	"testing"
@@ -228,4 +229,91 @@ func TestPreciseNumberIsZero(t *testing.T) {
 	var fromEmpty PreciseNumber
 	require.NoError(t, fromEmpty.UnmarshalJSON([]byte(`""`)), "UnmarshalJSON must not error")
 	assert.True(t, fromEmpty.IsZero(), "IsZero should return true after unmarshalling an empty string")
+}
+
+func TestPreciseNumberParityEdgeCases(t *testing.T) {
+	t.Parallel()
+
+	rejected := []string{
+		"",
+		"1_000",
+		"0x1f",
+		"NaN",
+		"Inf",
+		"+Inf",
+		"-Inf",
+		"Infinity",
+		" 1",
+		"1 ",
+		".",
+		"-",
+		"+",
+		"1e",
+		"1e+",
+		"1e-",
+		"0e20000",
+		"0e-20000",
+		"1e-20000",
+		"1e400",
+		"1" + strings.Repeat("0", 400),
+	}
+	for _, raw := range rejected {
+		_, err := NewPreciseNumberFromString(raw)
+		assert.ErrorIsf(t, err, errInvalidPreciseNumberValue, "NewPreciseNumberFromString should reject %q", raw)
+	}
+
+	accepted := []string{
+		"0",
+		"-0",
+		"-0.0",
+		"+5",
+		"0.04200074",
+		"1.",
+		".5",
+		"1e-18",
+		"\u22127.25",
+		highPrecisionValue,
+	}
+	for _, raw := range []string{"0.00000000000000000001", "1e-19", "1e-20", "1e-500", "1e-20000"} {
+		p, pErr := NewPreciseNumberFromString(raw)
+		d, dErr := decimal.NewFromString(raw)
+		if dErr != nil {
+			assert.ErrorIsf(t, pErr, errInvalidPreciseNumberValue, "NewPreciseNumberFromString should reject %q matching decimal backend", raw)
+		} else {
+			require.NoErrorf(t, pErr, "NewPreciseNumberFromString must accept %q matching decimal backend", raw)
+			assert.Equalf(t, math.Float64bits(d.InexactFloat64()), math.Float64bits(p.Float64()), "Float64 bits should match for %q", raw)
+		}
+	}
+	for _, raw := range accepted {
+		p, err := NewPreciseNumberFromString(raw)
+		require.NoErrorf(t, err, "NewPreciseNumberFromString must accept %q", raw)
+		d, decErr := decimal.NewFromString(raw)
+		require.NoErrorf(t, decErr, "decimal.NewFromString must accept %q", raw)
+		assert.Equalf(t, math.Float64bits(d.InexactFloat64()), math.Float64bits(p.Float64()),
+			"Float64 bits should match decimal.NewFromString for %q", raw)
+		assert.Equal(t, raw, p.String(), "String should preserve raw input verbatim")
+	}
+
+	int64Cases := []string{
+		"0",
+		"-0",
+		"42",
+		"42.00000064",
+		"-7.9",
+		"\u22127.9",
+		"1e2",
+		"1.5e2",
+		"-1.5e2",
+		"9223372036854775807",
+		"-9223372036854775808",
+		"18446744073709551617",
+		"-18446744073709551617",
+	}
+	for _, raw := range int64Cases {
+		p, err := NewPreciseNumberFromString(raw)
+		require.NoErrorf(t, err, "NewPreciseNumberFromString must accept %q", raw)
+		d, decErr := decimal.NewFromString(raw)
+		require.NoErrorf(t, decErr, "decimal.NewFromString must accept %q", raw)
+		assert.Equalf(t, d.IntPart(), p.Int64(), "Int64 should match decimal.IntPart for %q", raw)
+	}
 }

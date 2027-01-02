@@ -4,9 +4,13 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strconv"
+	"strings"
 
 	"github.com/thrasher-corp/gocryptotrader/types/decimal"
 )
+
+const preciseNumberMaxExponent = 9000
 
 var errInvalidPreciseNumberValue = errors.New("invalid value for PreciseNumber type")
 
@@ -40,12 +44,117 @@ func NewPreciseNumberFromString(s string) (PreciseNumber, error) {
 	return parsePreciseNumber([]byte(s))
 }
 
-// parsePreciseNumber validates data via decimal.NewFromString and returns a
-// PreciseNumber holding the original string and a derived float64 cache.
+// parsePreciseNumber validates data and returns a PreciseNumber holding the
+// original string and a derived float64 cache. Plain decimal strings within
+// range are validated directly and parsed via strconv.ParseFloat without
+// constructing an intermediate decimal.Decimal; overflow, underflow, large
+// exponents, Unicode minus signs, and any non-plain syntax fall back to
+// decimal.NewFromString for identical contract behaviour.
 //
 // Values whose magnitude overflows float64 (InexactFloat64 returns Inf) are
 // rejected so the cached float is always finite.
 func parsePreciseNumber(data []byte) (PreciseNumber, error) {
+	if raw, val, ok := parsePreciseNumberFast(data); ok {
+		return PreciseNumber{raw: raw, val: val}, nil
+	}
+	return parsePreciseNumberSlow(data)
+}
+
+func parsePreciseNumberFast(data []byte) (raw string, val float64, ok bool) {
+	n := len(data)
+	if n == 0 {
+		return "", 0, false
+	}
+	i := 0
+	if data[0] == '-' || data[0] == '+' {
+		i = 1
+		if i == n {
+			return "", 0, false
+		}
+	}
+	digits := 0
+	fracDigits := 0
+	hasDot := false
+	hasExp := false
+	expAbs := 0
+	expNeg := false
+	for ; i < n; i++ {
+		c := data[i]
+		if c >= '0' && c <= '9' {
+			digits++
+			if hasDot {
+				fracDigits++
+			}
+			continue
+		}
+		if c == '.' && !hasDot {
+			hasDot = true
+			continue
+		}
+		if c == 'e' || c == 'E' {
+			hasExp = true
+			i++
+			break
+		}
+		return "", 0, false
+	}
+	if digits == 0 {
+		return "", 0, false
+	}
+	maxFrac := int(decimal.MaxFractionalDigits)
+	if hasExp {
+		if i >= n {
+			return "", 0, false
+		}
+		switch data[i] {
+		case '-':
+			expNeg = true
+			fallthrough
+		case '+':
+			i++
+			if i >= n {
+				return "", 0, false
+			}
+		}
+		for ; i < n; i++ {
+			c := data[i]
+			if c < '0' || c > '9' {
+				return "", 0, false
+			}
+			if expAbs <= preciseNumberMaxExponent {
+				expAbs = expAbs*10 + int(c-'0')
+			}
+		}
+		if expAbs > preciseNumberMaxExponent {
+			return "", 0, false
+		}
+		if maxFrac > 0 {
+			if expNeg {
+				if int64(fracDigits)+int64(expAbs) > int64(maxFrac) {
+					return "", 0, false
+				}
+			} else if int64(fracDigits)-int64(expAbs) > int64(maxFrac) {
+				return "", 0, false
+			}
+		}
+	} else if maxFrac > 0 && fracDigits > maxFrac {
+		return "", 0, false
+	}
+
+	raw = string(data)
+	var err error
+	val, err = strconv.ParseFloat(raw, 64)
+	if err != nil {
+		return "", 0, false
+	}
+	if val == 0 {
+		// big.Rat.Float64 returns +0.0 for "-0" / "-0.0".
+		val = 0
+	}
+	return raw, val, true
+}
+
+func parsePreciseNumberSlow(data []byte) (PreciseNumber, error) {
 	s := string(data)
 	d, err := decimal.NewFromString(s)
 	if err != nil {
@@ -102,10 +211,11 @@ func (p *PreciseNumber) UnmarshalJSON(data []byte) error {
 // string as a JSON string. The zero value marshals to `""` to match the
 // existing [Number.MarshalJSON] behaviour.
 func (p PreciseNumber) MarshalJSON() ([]byte, error) {
-	if p.raw == "" {
-		return []byte(`""`), nil
-	}
-	return []byte(`"` + p.raw + `"`), nil
+	buf := make([]byte, len(p.raw)+2)
+	buf[0] = '"'
+	copy(buf[1:], p.raw)
+	buf[len(buf)-1] = '"'
+	return buf, nil
 }
 
 // Float64 returns the cached float64 form. Suitable for sorting, comparisons
@@ -128,8 +238,38 @@ func (p PreciseNumber) Int64() int64 {
 	if p.raw == "" {
 		return 0
 	}
-	d, _ := decimal.NewFromString(p.raw)
-	return d.IntPart()
+	s := p.raw
+	neg := false
+	i := 0
+	switch s[0] {
+	case '-':
+		neg = true
+		i = 1
+	case '+':
+		i = 1
+	default:
+		if len(s) >= 3 && s[0] == 0xe2 && s[1] == 0x88 && s[2] == 0x92 {
+			neg = true
+			i = 3
+		}
+	}
+	var v uint64
+	for ; i < len(s); i++ {
+		c := s[i]
+		if c >= '0' && c <= '9' {
+			v = v*10 + uint64(c-'0')
+			continue
+		}
+		if c == 'e' || c == 'E' || strings.ContainsAny(s[i+1:], "eE") {
+			d, _ := decimal.NewFromString(s)
+			return d.IntPart()
+		}
+		break
+	}
+	if neg {
+		return -int64(v)
+	}
+	return int64(v)
 }
 
 // Decimal returns the exact decimal value parsed from the original string,
