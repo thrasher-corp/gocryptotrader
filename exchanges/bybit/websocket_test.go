@@ -605,6 +605,15 @@ func TestWebsocketAuthenticationArguments(t *testing.T) {
 	require.NoError(t, err, "Write must not error")
 	exp := []any{"mock-api-key", expires, hex.EncodeToString(mac.Sum(nil))}
 	assert.Equal(t, exp, args, "websocketAuthenticationArguments should return the key, the expiry and the HMAC-SHA256 of GET/realtime and the expiry")
+
+	t.Run("an account of the exchange's own", func(t *testing.T) {
+		t.Parallel()
+		ex.SetCredentials(&accounts.Credentials{Key: "key", Secret: "secret"})
+		args, err := ex.websocketAuthenticationArguments(ctx)
+		require.NoError(t, err, "websocketAuthenticationArguments must not error")
+		require.Len(t, args, 3, "websocketAuthenticationArguments must return the key, expiry and signature")
+		assert.Equal(t, getSign(fmt.Sprint("GET/realtime", args[1]), "mock-api-secret"), args[2], "websocketAuthenticationArguments should sign with the caller's secret")
+	})
 }
 
 func TestSendSubscriptions(t *testing.T) {
@@ -4561,6 +4570,34 @@ func TestDisableUnusableSubscriptions(t *testing.T) {
 		ex.SetSubscriptionsFromConfig()
 		ex.disableUnusableSubscriptions()
 		assert.Equal(t, subscription.List{usable[0]}, ex.Features.Subscriptions, "disableUnusableSubscriptions should leave only the usable subscription enabled")
+	})
+
+	t.Run("candle subscriptions at intervals Bybit lacks", func(t *testing.T) {
+		t.Parallel()
+		ex := testInstance(t)
+		ex.Config.Features.Subscriptions = subscription.List{
+			{Enabled: true, Channel: subscription.CandlesChannel, Asset: asset.Spot, Interval: kline.OneMin},
+			{Enabled: true, Channel: subscription.CandlesChannel, Asset: asset.Spot, Interval: kline.TwelveHour},
+			{Enabled: true, Channel: subscription.CandlesChannel, Asset: asset.Spot, Interval: kline.OneMonth},
+			{Enabled: true, Channel: subscription.CandlesChannel, Asset: asset.Spot, Interval: kline.TenMin, QualifiedChannel: "kline.60.BTCUSDT"}, // A topic that is set needs no interval
+			{Enabled: true, Channel: subscription.CandlesChannel, Asset: asset.Spot, QualifiedChannel: "kline.60.BTCUSDT"},
+			{Enabled: true, Channel: subscription.TickerChannel, Asset: asset.Spot, Interval: kline.TenMin},
+			{Channel: subscription.CandlesChannel, Asset: asset.Spot, Interval: kline.TenMin},
+			{Enabled: true, Channel: subscription.CandlesChannel, Asset: asset.Spot, Interval: kline.SevenHour},
+			{Enabled: true, Channel: subscription.CandlesChannel, Asset: asset.All},
+			{Enabled: true, Channel: chanKline, Asset: asset.Spot, Interval: kline.TenMin},
+			{Enabled: true, Channel: chanKline, Asset: asset.All, Interval: kline.TenMin},
+			{Enabled: true, Channel: chanKline, Asset: asset.USDTMarginedFutures, Interval: kline.TenMin},
+		}
+		exp := ex.Config.Features.Subscriptions.Clone()
+		kept := exp[:6]
+		for _, s := range exp[len(kept):] {
+			s.Enabled = false
+		}
+		ex.SetSubscriptionsFromConfig()
+		ex.disableUnusableSubscriptions()
+		assert.Equal(t, exp, ex.Config.Features.Subscriptions, "disableUnusableSubscriptions should only disable the candles that Bybit lacks in the configuration")
+		assert.Equal(t, kept, ex.Features.Subscriptions, "disableUnusableSubscriptions should leave the others enabled")
 	})
 
 	// An authenticated subscription is disabled whether or not the websocket can authenticate, and alone is reason to

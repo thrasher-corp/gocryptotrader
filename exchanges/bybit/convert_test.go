@@ -136,26 +136,45 @@ func TestRequestQuote(t *testing.T) {
 	arg.FromCoin = currency.XRP
 	_, err = e.RequestQuote(t.Context(), arg)
 	require.ErrorIs(t, err, currency.ErrCurrencyCodeEmpty, "RequestQuote must reject an empty to coin")
-	arg.ToCoin = currency.XRP
-	_, err = e.RequestQuote(t.Context(), arg)
-	require.ErrorIs(t, err, errCurrencyCodesEqual, "RequestQuote must reject converting a coin to itself")
-	arg.ToCoin = currency.USDT
-	arg.RequestCoin = currency.WOO
-	_, err = e.RequestQuote(t.Context(), arg)
-	require.ErrorIs(t, err, errRequestCoinInvalid, "RequestQuote must reject a request coin other than the from coin")
-	arg.RequestCoin = currency.EMPTYCODE
-	_, err = e.RequestQuote(t.Context(), arg)
-	require.ErrorIs(t, err, order.ErrAmountIsInvalid, "RequestQuote must reject a zero amount")
-	testRequestBody(t, "no request coin", `{"accountType":"eb_convert_uta","fromCoin":"XRP","toCoin":"USDT","requestCoin":"XRP","requestAmount":"1"}`, func(ex *Exchange) error {
-		_, err := ex.RequestQuote(t.Context(), &RequestQuoteRequest{AccountType: "eb_convert_uta", FromCoin: currency.XRP, ToCoin: currency.USDT, RequestAmount: 1})
+	for name, tc := range map[string]struct {
+		toCoin, requestCoin currency.Code
+		amount              float64
+		err                 error
+	}{
+		"to coin that is the from coin":               {toCoin: currency.XRP, amount: 1, err: errCurrencyCodesEqual},
+		"to coin that is the from coin in lower case": {toCoin: currency.XRP.Lower(), amount: 1, err: errCurrencyCodesEqual},
+		"request coin that is neither coin":           {toCoin: currency.USDT, requestCoin: currency.WOO, amount: 1, err: errRequestCoinInvalid},
+		"request coin that is the to coin":            {toCoin: currency.USDT, requestCoin: currency.USDT, amount: 1, err: errRequestCoinInvalid},
+		"no amount":                                   {toCoin: currency.USDT, err: order.ErrAmountIsInvalid},
+		"negative amount":                             {toCoin: currency.USDT, amount: -1, err: order.ErrAmountIsInvalid},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, err := e.RequestQuote(t.Context(), &RequestQuoteRequest{AccountType: "eb_convert_uta", FromCoin: currency.XRP, ToCoin: tc.toCoin, RequestCoin: tc.requestCoin, RequestAmount: tc.amount})
+			require.ErrorIs(t, err, tc.err, "RequestQuote must reject the request")
+		})
+	}
+	testRequestBody(t, "no request coin", `{"accountType":"eb_convert_uta","fromCoin":"XRP","toCoin":"USDT","requestCoin":"XRP","requestAmount":"0.0000000123456789"}`, func(ex *Exchange) error {
+		_, err := ex.RequestQuote(t.Context(), &RequestQuoteRequest{AccountType: "eb_convert_uta", FromCoin: currency.XRP, ToCoin: currency.USDT, RequestAmount: 0.0000000123456789})
 		return err
 	})
 	testRequestBody(t, "no to coin type", `{"accountType":"eb_convert_uta","fromCoin":"XRP","fromCoinType":"crypto","toCoin":"USDT","requestCoin":"XRP","requestAmount":"1"}`, func(ex *Exchange) error {
 		_, err := ex.RequestQuote(t.Context(), &RequestQuoteRequest{AccountType: "eb_convert_uta", FromCoin: currency.XRP, FromCoinType: "crypto", ToCoin: currency.USDT, RequestAmount: 1})
 		return err
 	})
+	for name, coins := range map[string]struct{ from, request currency.Code }{
+		"lower case coins":                  {from: currency.XRP.Lower()},
+		"lower case coins and request coin": {from: currency.XRP.Lower(), request: currency.XRP.Lower()},
+		"lower case request coin":           {from: currency.XRP, request: currency.XRP.Lower()},
+	} {
+		testRequestBody(t, name, `{"accountType":"eb_convert_uta","fromCoin":"XRP","toCoin":"USDT","requestCoin":"XRP","requestAmount":"1"}`, func(ex *Exchange) error {
+			_, err := ex.RequestQuote(t.Context(), &RequestQuoteRequest{AccountType: "eb_convert_uta", FromCoin: coins.from, ToCoin: currency.USDT.Lower(), RequestCoin: coins.request, RequestAmount: 1})
+			return err
+		})
+	}
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
+	arg.ToCoin = currency.USDT
 	arg.RequestAmount = 0.0088
 	arg.FromCoinType = "crypto"
 	arg.ToCoinType = "crypto"

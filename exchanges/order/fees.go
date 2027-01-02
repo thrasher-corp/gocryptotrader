@@ -171,9 +171,10 @@ func (f Fees) IsZero() bool {
 	return !f.reported
 }
 
-// equal returns whether f and o hold the same presence, amounts and fee asset
+// equal returns whether f and o hold the same presence and amounts, and the same fee asset if o names one, as decoded
+// fees have lost theirs
 func (f Fees) equal(o Fees) bool {
-	return f.reported == o.reported && f.feeAsset.Equal(o.feeAsset) && slices.Equal(f.amounts, o.amounts)
+	return f.reported == o.reported && (o.feeAsset.IsEmpty() || f.feeAsset.Equal(o.feeAsset)) && slices.Equal(f.amounts, o.amounts)
 }
 
 // scalar returns the amount and currency a single fee field holds for f: its amount in its fee asset when it names
@@ -230,6 +231,13 @@ func (t *TradeHistory) SetFees(f Fees) {
 func (d *Detail) mergeFees(m *Detail) bool {
 	if m.Fees.reported {
 		fee, feeAsset := m.Fees.scalar()
+		if m.Fees.feeAsset.IsEmpty() {
+			// Decoded fees have lost their fee asset, which is taken to be m's settlement currency if that accounts for
+			// m's Fee and FeeAsset
+			if f, c := m.Fees.WithFeeAsset(m.SettlementCurrency).scalar(); f == m.Fee && c.Equal(m.FeeAsset) {
+				fee, feeAsset = f, c
+			}
+		}
 		if d.Fees.equal(m.Fees) && d.Fee == fee && d.FeeAsset == feeAsset {
 			return false
 		}
@@ -252,7 +260,8 @@ func (d *Detail) mergeFees(m *Detail) bool {
 }
 
 // mergeFees merges the fees of fill m into fill t and returns whether t changed. It follows Detail.mergeFees, except
-// that until t's fees have been reported, m's Fee replaces t's whatever its value, as it always has.
+// that a fill has no settlement currency to stand in for a lost fee asset, and that until t's fees have been reported,
+// m's Fee replaces t's whatever its value, while t keeps its FeeAsset, as it always has.
 func (t *TradeHistory) mergeFees(m *TradeHistory) bool {
 	if m.Fees.reported {
 		fee, feeAsset := m.Fees.scalar()

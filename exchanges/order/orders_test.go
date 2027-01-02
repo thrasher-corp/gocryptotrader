@@ -984,6 +984,31 @@ func TestUpdateOrderFromDetail(t *testing.T) {
 		assert.Equal(t, []TradeHistory{usdtFill, mxFill}, filled.Trades, "UpdateOrderFromDetail should leave the update's fills as they were")
 	})
 
+	// JSON keeps an order's Fee, FeeAsset and SettlementCurrency, but not the fee asset its Fees name
+	for name, amounts := range map[string][]FeeAmount{
+		"fee in the settlement currency":  {{Currency: currency.USDT, Amount: 0.12}},
+		"fee in another currency":         {{Currency: currency.MNT, Amount: 0.15}},
+		"zero in the settlement currency": {{Currency: currency.USDT}, {Currency: currency.MNT, Amount: 0.15}},
+		"fees in both":                    {{Currency: currency.USDT, Amount: 0.12}, {Currency: currency.MNT, Amount: 0.15}},
+	} {
+		t.Run("saved order, "+name, func(t *testing.T) {
+			t.Parallel()
+			stored := &Detail{OrderID: "1", AssetType: asset.USDTMarginedFutures, Type: Market, Side: Buy, Status: Filled, SettlementCurrency: currency.USDT, LastUpdated: time.UnixMilli(1700000000000)}
+			stored.SetFees(newTestFees(t, amounts...).WithFeeAsset(currency.USDT))
+			exp := *stored
+			b, err := json.Marshal(stored)
+			require.NoError(t, err, "Marshal must not error")
+			var saved Detail
+			require.NoError(t, json.Unmarshal(b, &saved), "Unmarshal must not error")
+			require.NoError(t, stored.UpdateOrderFromDetail(&saved), "UpdateOrderFromDetail must not error")
+			assert.Equal(t, &exp, stored, "UpdateOrderFromDetail should change nothing in the order that was saved")
+			merged := new(Detail)
+			require.NoError(t, merged.UpdateOrderFromDetail(&saved), "UpdateOrderFromDetail must not error for an order without fees")
+			assert.Equal(t, exp.Fee, merged.Fee, "UpdateOrderFromDetail should take the saved order's single fee")
+			assert.Equal(t, exp.FeeAsset, merged.FeeAsset, "UpdateOrderFromDetail should take the saved order's fee asset")
+		})
+	}
+
 	// Fills keep their own fees apart from the order's: a fill reported again replaces its fees rather than adding to
 	// them, and fills never change the order's cumulative fees
 	t.Run("fill fees", func(t *testing.T) {

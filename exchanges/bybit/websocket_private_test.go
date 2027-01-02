@@ -125,6 +125,14 @@ func TestWebsocketHandleAuthenticatedData(t *testing.T) {
 			assert.Equalf(t, tc.exp, relayed(ex), "wsHandleAuthenticatedData should relay each %s push as its topic's frame", tc.fixture)
 		})
 	}
+
+	t.Run("a funding payment on a category's execution topic", func(t *testing.T) {
+		t.Parallel()
+		ex := websocketTestInstance(t)
+		err := ex.wsHandleAuthenticatedData(ctx, nil, []byte(`{"topic":"execution.linear","data":[{"category":"linear","symbol":"BTCUSDT","side":"Sell","execType":"Funding"}]}`))
+		require.NoError(t, err, "wsHandleAuthenticatedData must not error for a funding payment")
+		assert.Empty(t, relayed(ex), "wsHandleAuthenticatedData should not relay a funding payment as a fill")
+	})
 }
 
 func TestWebsocketProcessPosition(t *testing.T) {
@@ -1629,6 +1637,16 @@ func TestWebsocketProcessWalletPushData(t *testing.T) {
 		require.NoError(t, err, "GetBalance must return the stored USDT balance")
 		stored.UpdatedAt = time.Time{}
 		assert.Equal(t, accounts.Balance{Currency: currency.USDT}, stored, "an emptied wallet push should replace the stored balance")
+	})
+	t.Run("another account in the connection's context", func(t *testing.T) {
+		t.Parallel()
+		ex := withMockCredentials(websocketTestInstance(t))
+		creds := &accounts.Credentials{Key: "caller", Secret: "secret"}
+		ctx := accounts.DeployCredentialsToContext(t.Context(), creds)
+		require.NoError(t, ex.wsHandleAuthenticatedData(ctx, nil, []byte(`{"topic":"wallet","data":[{"coin":[{"coin":"USDT","walletBalance":"5"}]}]}`)), "wsHandleAuthenticatedData must process the wallet")
+		stored, err := ex.Accounts.GetBalance("", creds, asset.Spot, currency.USDT)
+		require.NoError(t, err, "GetBalance must return the balance of the connection's account")
+		assert.Equal(t, 5.0, stored.Total, "a wallet push should be stored for the connection's account")
 	})
 	if !mockTests {
 		livePrivateSubscription(t, "wallet")

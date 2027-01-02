@@ -74,16 +74,26 @@ func TestHandleSpotSubscription(t *testing.T) {
 
 func TestSpotUnsubscribe(t *testing.T) {
 	t.Parallel()
-	ex := websocketTestInstance(t)
-	subs, err := subscription.List{{Enabled: true, Asset: asset.Spot, Channel: subscription.TickerChannel, Pairs: currency.Pairs{currency.NewBTCUSDT()}}}.ExpandTemplates(ex)
-	require.NoError(t, err, "ExpandTemplates must not error")
-	require.NoError(t, ex.SpotSubscribe(t.Context(), &FixtureConnection{}, subs), "SpotSubscribe must not error")
-	require.ErrorIs(t, ex.SpotUnsubscribe(t.Context(), &FixtureConnection{reply: replySequence("")}, subs), errFixtureSend, "SpotUnsubscribe must return the error of a request that fails")
-	conn := &FixtureConnection{}
-	require.NoError(t, ex.SpotUnsubscribe(t.Context(), conn, subs), "SpotUnsubscribe must not error")
-	require.Len(t, conn.sent, 1, "SpotUnsubscribe must send one request")
-	req, ok := conn.sent[0].(*SubscriptionRequest)
-	require.True(t, ok, "SpotUnsubscribe must send a SubscriptionRequest")
-	assert.Equal(t, unsubscribeOperation, req.Operation, "request operation should be unsubscribe")
-	assert.Empty(t, ex.Websocket.GetSubscriptions(), "SpotUnsubscribe should remove the subscription")
+	for name, expand := range map[string]bool{"a subscription with its topic": true, "a subscription without its topic": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ex := websocketTestInstance(t)
+			subs := subscription.List{{Enabled: true, Asset: asset.Spot, Channel: subscription.TickerChannel, Pairs: currency.Pairs{currency.NewBTCUSDT()}}}
+			if expand {
+				var err error
+				subs, err = subs.ExpandTemplates(ex)
+				require.NoError(t, err, "ExpandTemplates must not error")
+			}
+			require.NoError(t, ex.SpotSubscribe(t.Context(), &FixtureConnection{}, subs), "SpotSubscribe must not error")
+			require.ErrorIs(t, ex.SpotUnsubscribe(t.Context(), &FixtureConnection{reply: replySequence("")}, subs), errFixtureSend, "SpotUnsubscribe must return the error of a request that fails")
+			conn := &FixtureConnection{}
+			require.NoError(t, ex.SpotUnsubscribe(t.Context(), conn, subs), "SpotUnsubscribe must not error")
+			require.Len(t, conn.sent, 1, "SpotUnsubscribe must send one request")
+			req, ok := conn.sent[0].(*SubscriptionRequest)
+			require.True(t, ok, "SpotUnsubscribe must send a SubscriptionRequest")
+			assert.Equal(t, unsubscribeOperation, req.Operation, "request operation should be unsubscribe")
+			assert.Equal(t, []string{"tickers.BTCUSDT"}, req.Arguments, "SpotUnsubscribe should send the subscription's topic")
+			assert.Empty(t, ex.Websocket.GetSubscriptions(), "SpotUnsubscribe should remove the subscription")
+		})
+	}
 }

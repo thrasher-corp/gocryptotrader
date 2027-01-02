@@ -25,6 +25,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/thrasher-corp/gocryptotrader/common"
+	"github.com/thrasher-corp/gocryptotrader/core"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
@@ -35,6 +36,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/request"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/sharedtestvalues"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
+	"github.com/thrasher-corp/gocryptotrader/portfolio/withdraw"
 	"github.com/thrasher-corp/gocryptotrader/types"
 )
 
@@ -189,6 +191,28 @@ func testSignedWithCredentials(t *testing.T, call func(context.Context, *Exchang
 	}
 }
 
+// testSignedForCaller checks that call signs its request with the secret in its context, though the exchange has one of
+// its own
+func testSignedForCaller(t *testing.T, call func(context.Context, *Exchange) error) {
+	t.Helper()
+	t.Run("caller's secret", func(t *testing.T) {
+		t.Parallel()
+		var requests atomic.Int64
+		ex := newTransportTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+			requests.Add(1)
+			body, err := io.ReadAll(r.Body)
+			assert.NoError(t, err, "reading the request body should not error")
+			exp := getSign(r.Header.Get("X-BAPI-TIMESTAMP")+"caller"+defaultRecvWindow+r.URL.RawQuery+string(body), "caller's secret")
+			assert.Equal(t, exp, r.Header.Get("X-BAPI-SIGN"), "the request should be signed with the caller's secret")
+			_, err = fmt.Fprint(w, emptyReply)
+			assert.NoError(t, err, "writing the reply should not error")
+		})
+		ctx := accounts.DeployCredentialsToContext(t.Context(), &accounts.Credentials{Key: "caller", Secret: "caller's secret"})
+		assert.NoError(t, call(ctx, ex), "the call should not error")
+		assert.EqualValues(t, 1, requests.Load(), "the call should send one request")
+	})
+}
+
 // argument is an argument of a request method or a field of one, its name, the value that it is given and the number of
 // parameters that it gives a request
 type argument struct {
@@ -282,11 +306,12 @@ func sentParameters(parameters map[string]string, name string, v any) {
 // testArguments checks what each argument of method gives a request. sent is the request that send sends and returns
 // with all of them. A request that is still sent without an argument must lack as many parameters as the argument gives
 // and have the others unchanged, though one in kept may change instead. If nothing is sent without an argument that
-// gives one parameter, a request with another value for it, when one is sent, must differ in one parameter. A request
-// must also be sent without the bool arguments, without the time.Time ones and without both, bar BatchCreateTaxReports,
-// which needs its times. Last, the times together, and then the arguments that give one parameter one by one, are left
-// out where the request can do without them, from each end of the list. With any one of these given back, a request must
-// be sent, bar those in paired, and the first check must hold for it
+// gives one parameter, a request with another value for it, when one is sent, must differ in one parameter. A coin in
+// lower case must give the same request as in upper case, bar GetWeb3LPPoolList's token symbol, which is sent as given. A
+// request must also be sent without the bool arguments, without the time.Time ones and without both, bar
+// BatchCreateTaxReports, which needs its times. Last, the times together, and then the arguments that give one parameter
+// one by one, are left out where the request can do without them, from each end of the list. With any one of these given
+// back, a request must be sent, bar those in paired, and the first check must hold for it
 func testArguments(t *testing.T, method string, arguments []argument, sent []map[string]string, send func() ([]map[string]string, error)) {
 	t.Helper()
 	kept := []string{ // Sent without their argument too, such as a zero quantity, which closes a position
@@ -346,6 +371,28 @@ func testArguments(t *testing.T, method string, arguments []argument, sent []map
 			differs(false, v)
 		}
 	}
+	for _, v := range arguments {
+		var lower reflect.Value
+		switch coins := v.given.Interface().(type) {
+		case currency.Code:
+			lower = reflect.ValueOf(coins.Lower())
+		case []currency.Code:
+			lower = reflect.ValueOf([]currency.Code{coins[0].Lower()})
+		default:
+			continue
+		}
+		t.Run(v.name+" in lower case", func(t *testing.T) { // Not in parallel, as the cases share the request's arguments
+			v.Set(lower)
+			other, _ := send()
+			v.Set(v.given)
+			if method == "GetWeb3LPPoolList" {
+				name := method + ".tokenSymbol"
+				assert.Equal(t, []map[string]string{{name: "COIN1"}, {name: "coin1"}}, slices.Concat(sent, other), "the token symbol should be sent as given")
+			} else {
+				assert.Equal(t, sent, other, "the coin should be sent as in upper case")
+			}
+		})
+	}
 	of := func(types ...reflect.Type) []argument {
 		return slices.DeleteFunc(slices.Clone(arguments), func(v argument) bool { return !slices.Contains(types, v.Type()) })
 	}
@@ -392,7 +439,8 @@ func testArguments(t *testing.T, method string, arguments []argument, sent []map
 // TestRequestMethods checks the methods that take a context and that IBotExchange lacks, bar those in untested, those
 // that use the websocket and those that take a function or an interface. Each must send one request and return Bybit's
 // refusal of it, and its arguments must pass testArguments. Without credentials, each must also send one request and
-// return its refusal, or send nothing and say that it needs them
+// return its refusal, or send nothing and say that it needs them. A signed request must carry the API key in the caller's
+// context, when there is one, whether or not the exchange has a key of its own
 func TestRequestMethods(t *testing.T) {
 	t.Parallel()
 	untested := []string{
@@ -417,6 +465,7 @@ func TestRequestMethods(t *testing.T) {
 			t.Parallel()
 			var mu sync.Mutex
 			var requests []map[string]string
+			var key string // The last request's API key
 			ex := newTransportTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
 				parameters := make(map[string]string)
 				for name, values := range r.URL.Query() {
@@ -430,6 +479,7 @@ func TestRequestMethods(t *testing.T) {
 				mu.Lock()
 				defer mu.Unlock()
 				requests = append(requests, parameters)
+				key = r.Header.Get("X-BAPI-API-KEY")
 				_, err := fmt.Fprint(w, marketErrorReply)
 				assert.NoError(t, err, "writing the reply should not error")
 			})
@@ -466,6 +516,7 @@ func TestRequestMethods(t *testing.T) {
 			}
 			require.ErrorIs(t, err, errAPIResponse, "the method must return Bybit's refusal")
 			require.Len(t, sent, 1, "the method must send one request")
+			signed := key != ""
 			testArguments(t, method.Name, values, sent, send)
 
 			ex.SetCredentials(nil)
@@ -474,6 +525,18 @@ func TestRequestMethods(t *testing.T) {
 			} else {
 				assert.ErrorIs(t, err, errAPIResponse, "the method should return Bybit's refusal without credentials")
 				assert.Len(t, sent, 1, "the method should send one request without credentials")
+			}
+
+			args[1] = reflect.ValueOf(accounts.DeployCredentialsToContext(t.Context(), &accounts.Credentials{Key: "caller", Secret: "secret"}))
+			for _, own := range []*accounts.Credentials{nil, {Key: "key", Secret: "secret"}} {
+				// Not parallel, as the cases share the exchange
+				t.Run(fmt.Sprintf("caller's account, exchange's own account %t", own != nil), func(t *testing.T) {
+					ex.SetCredentials(own)
+					sent, err = send()
+					assert.ErrorIs(t, err, errAPIResponse, "the method should return Bybit's refusal with the caller's credentials")
+					require.Len(t, sent, 1, "the method must send one request with the caller's credentials")
+					assert.Equal(t, signed, key == "caller", "a signed request, and no other, should carry the caller's API key")
+				})
 			}
 		})
 	}
@@ -895,6 +958,10 @@ func TestSendAuthHTTPRequest(t *testing.T) {
 		assert.Equal(t, getSign(timestamps[1]+"key"+defaultRecvWindow+"category=spot", "secret"), signatures[1], "a retried request should be signed with its own timestamp")
 	})
 
+	testSignedForCaller(t, func(ctx context.Context, ex *Exchange) error {
+		return ex.SendAuthHTTPRequest(ctx, exchange.RestSpot, http.MethodGet, "/v5/account/info", url.Values{"category": {"spot"}}, nil, nil, defaultEPL)
+	})
+
 	var body string
 	var gotMethod, gotQuery, gotBody string
 	var gotHeader http.Header
@@ -1090,6 +1157,62 @@ func TestPinCredentials(t *testing.T) {
 		}},
 		{name: "SetLeverage of the sell side", replies: []string{ok(`{}`), ok(`{}`)}, call: func(ctx context.Context, ex *Exchange) error {
 			return ex.SetLeverage(ctx, asset.USDTMarginedFutures, currency.NewBTCUSDT(), margin.Isolated, 5, order.Sell)
+		}},
+		// The rest send one signed request, and TestRequestMethods leaves them out
+		{name: "SubmitOrder", replies: []string{ok(`{"orderId":"1"}`)}, call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.SubmitOrder(ctx, &order.Submit{Exchange: ex.Name, AssetType: asset.Spot, Pair: currency.NewBTCUSDT(), Side: order.Buy, Type: order.Limit, Price: 80000, Amount: 1})
+			return err
+		}},
+		{name: "ModifyOrder", replies: []string{ok(`{"orderId":"1"}`)}, call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.ModifyOrder(ctx, &order.Modify{Exchange: ex.Name, OrderID: "1", AssetType: asset.Spot, Pair: currency.NewBTCUSDT(), Price: 79000})
+			return err
+		}},
+		{name: "CancelBatchOrders", replies: []string{`{"retCode":0,"result":{"list":[{"orderId":"1"}]},"retExtInfo":{"list":[{"code":0}]}}`}, call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.CancelBatchOrders(ctx, []order.Cancel{{OrderID: "1", AssetType: asset.USDTMarginedFutures, Pair: currency.NewBTCUSDT()}})
+			return err
+		}},
+		{name: "GetDepositAddress", replies: []string{ok(`{"chains":[{"chain":"BTC"}]}`)}, call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.GetDepositAddress(ctx, currency.BTC, "", "BTC")
+			return err
+		}},
+		{name: "GetAvailableTransferChains", replies: []string{ok(`{}`)}, call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.GetAvailableTransferChains(ctx, currency.BTC)
+			return err
+		}},
+		{name: "WithdrawCryptocurrencyFunds", replies: []string{ok(`{"id":"1"}`)}, call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.WithdrawCryptocurrencyFunds(ctx, &withdraw.Request{Exchange: ex.Name, Type: withdraw.Crypto, Currency: currency.BTC, Amount: 1, Crypto: withdraw.CryptoRequest{Chain: "BTC", Address: core.BitcoinDonationAddress}})
+			return err
+		}},
+		{name: "ValidateAPICredentials", replies: []string{ok(`{"list":[{}]}`)}, call: func(ctx context.Context, ex *Exchange) error {
+			return ex.ValidateAPICredentials(ctx, asset.Spot)
+		}},
+		{name: "AddLiquidity", replies: []string{ok(`{}`)}, call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.AddLiquidity(ctx, &AddLiquidityRequest{ProductID: "36", OrderLinkID: "lm-001", QuoteAmount: 200, QuoteAccountType: "FUND"})
+			return err
+		}},
+		{name: "ExecuteWeb3LPStake", replies: []string{ok(`{}`)}, call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.ExecuteWeb3LPStake(ctx, &Web3LPStakeRequest{PoolAddress: web3PoolAddress, PayTokenAmount: 1000, PayTokenCode: "CEX_1", RangeUpper: 2000, RangeLower: 1800})
+			return err
+		}},
+		{name: "GetFileUploadSign", replies: []string{ok(`{}`)}, call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.GetFileUploadSign(ctx, &FileUploadSignRequest{FileType: "fiat-pdf", FileMD5: "1B2M2Y8AsgTpgAmY7PhCfg==", FileName: "empty.pdf", FileMimeType: "application/pdf"})
+			return err
+		}},
+		{name: "GetLiquidityMiningOrderInfo", replies: []string{ok(`{}`)}, call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.GetLiquidityMiningOrderInfo(ctx, &LiquidityMiningOrderInfoRequest{})
+			return err
+		}},
+		{name: "PlaceRealWorldAssetOrder", replies: []string{ok(`{}`)}, call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.PlaceRealWorldAssetOrder(ctx, &PlaceRealWorldAssetOrderRequest{ProductID: 3, OrderType: "Stake", Coin: currency.USDC, OrderLinkID: "my-stake-001", StakeAmount: 500})
+			return err
+		}},
+		{name: "RequestQuote", replies: []string{ok(`{}`)}, call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.RequestQuote(ctx, &RequestQuoteRequest{AccountType: "eb_convert_uta", FromCoin: currency.XRP, ToCoin: currency.USDT, RequestAmount: 1})
+			return err
+		}},
+		{name: "UploadP2PChatFile", replies: []string{ok(`{}`)}, call: func(ctx context.Context, ex *Exchange) error {
+			_, err := ex.UploadP2PChatFile(ctx, "proof.png", p2pTestPNG)
+			return err
 		}},
 	} {
 		for _, own := range []bool{true, false} {

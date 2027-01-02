@@ -893,10 +893,10 @@ func subscriptionSymbol(s *subscription.Subscription) (string, error) {
 }
 
 // disableUnusableSubscriptions disables, with a warning, each configured authenticated subscription, since the private
-// connection generates its own, and each configured event subscription without a usable symbol, and then takes
-// the enabled subscriptions from the configuration again. Setup runs it before any connection generates subscriptions:
-// a generation error would stop every connection, and changing the configuration once the websocket runs would race
-// with whatever reads it
+// connection generates its own, each configured event subscription without a usable symbol and each configured candle
+// subscription that has no topic set and an interval Bybit lacks, and then takes the enabled subscriptions from the
+// configuration again. Setup runs it before any connection generates subscriptions: a generation error would stop every
+// connection, and changing the configuration once the websocket runs would race with whatever reads it
 func (e *Exchange) disableUnusableSubscriptions() {
 	var disabled bool
 	for _, s := range e.Config.Features.Subscriptions {
@@ -909,10 +909,16 @@ func (e *Exchange) disableUnusableSubscriptions() {
 			disabled = true
 			continue
 		}
-		if !needsSymbol(s.Channel) {
-			continue
+		var err error
+		switch {
+		case needsSymbol(s.Channel):
+			_, err = subscriptionSymbol(s)
+		case s.QualifiedChannel == "" && channelName(s) == chanKline:
+			if _, err = intervalToString(s.Interval); err != nil {
+				err = fmt.Errorf("%w: %s %s %s", err, s.Asset, s.Channel, s.Interval.Short())
+			}
 		}
-		if _, err := subscriptionSymbol(s); err != nil {
+		if err != nil {
 			log.Warnf(log.WebsocketMgr, "%s disabled a subscription in config: %v. Please correct or remove it.", e.Name, err)
 			s.Enabled = false
 			disabled = true

@@ -135,6 +135,10 @@ func TestPlaceRealWorldAssetOrder(t *testing.T) {
 		_, err := ex.PlaceRealWorldAssetOrder(t.Context(), &PlaceRealWorldAssetOrderRequest{ProductID: 3, OrderType: "Stake", Coin: currency.USDC, OrderLinkID: "my-stake-001", StakeAmount: 500})
 		return err
 	})
+	testRequestBody(t, "lower case coin", `{"productId":3,"orderType":"Stake","coin":"USDC","orderLinkId":"my-stake-001","stakeAmount":"500"}`, func(ex *Exchange) error {
+		_, err := ex.PlaceRealWorldAssetOrder(t.Context(), &PlaceRealWorldAssetOrderRequest{ProductID: 3, OrderType: "Stake", Coin: currency.USDC.Lower(), OrderLinkID: "my-stake-001", StakeAmount: 500})
+		return err
+	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests, canManipulateRealOrders)
 	skipWhileRecording(t, e)

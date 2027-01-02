@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strconv"
@@ -28,6 +30,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/common"
 	"github.com/thrasher-corp/gocryptotrader/common/key"
 	"github.com/thrasher-corp/gocryptotrader/config"
+	migration "github.com/thrasher-corp/gocryptotrader/config/versions/v25"
 	"github.com/thrasher-corp/gocryptotrader/currency"
 	"github.com/thrasher-corp/gocryptotrader/encoding/json"
 	"github.com/thrasher-corp/gocryptotrader/exchange/accounts"
@@ -36,6 +39,7 @@ import (
 	exchange "github.com/thrasher-corp/gocryptotrader/exchanges"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/asset"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/deposit"
+	"github.com/thrasher-corp/gocryptotrader/exchanges/fill"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/fundingrate"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/futures"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/kline"
@@ -46,6 +50,7 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/exchanges/subscription"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/ticker"
 	"github.com/thrasher-corp/gocryptotrader/exchanges/trade"
+	"github.com/thrasher-corp/gocryptotrader/internal/testing/configversion"
 	testexch "github.com/thrasher-corp/gocryptotrader/internal/testing/exchange"
 	"github.com/thrasher-corp/gocryptotrader/internal/testing/standin"
 	testsubs "github.com/thrasher-corp/gocryptotrader/internal/testing/subscriptions"
@@ -1084,6 +1089,28 @@ func TestSetDefaults(t *testing.T) {
 		ex.SetDefaults()
 		assert.Same(t, rateLimits[defaultEPL], ex.GetRateLimiterDefinitions()[defaultEPL], "SetDefaults should hold REST requests to the limits every exchange shares")
 	})
+	t.Run("features", func(t *testing.T) {
+		t.Parallel()
+		ex := new(Exchange)
+		ex.SetDefaults()
+		supports := ex.GetSupportedFeatures()
+		// GCT checks these before it uses them: without the first, the order manager doesn't look up by itself the
+		// orders that have left the list of open orders
+		for feature, supported := range map[string]bool{
+			"order look-ups":             supports.RESTCapabilities.GetOrder,
+			"REST":                       supports.REST,
+			"pair updates":               supports.RESTCapabilities.AutoPairUpdates,
+			"deposit addresses by chain": supports.RESTCapabilities.MultiChainDeposits,
+			"funding rates":              supports.FuturesCapabilities.FundingRates,
+			"open interest":              supports.FuturesCapabilities.OpenInterest.Supported,
+			"open interest from tickers": supports.FuturesCapabilities.OpenInterest.SupportedViaTicker,
+		} {
+			t.Run(feature, func(t *testing.T) {
+				t.Parallel()
+				assert.True(t, supported, "SetDefaults should report the feature as supported")
+			})
+		}
+	})
 	t.Run("kline intervals", func(t *testing.T) {
 		t.Parallel()
 		ex := new(Exchange)
@@ -1291,6 +1318,50 @@ func TestSetup(t *testing.T) {
 		}
 	})
 
+	t.Run("default subscriptions, with the trade feed on", func(t *testing.T) {
+		t.Parallel()
+		ex := new(Exchange)
+		ex.SetDefaults()
+		cfg, err := ex.GetStandardConfig()
+		require.NoError(t, err, "GetStandardConfig must not error")
+		cfg.Features = &config.FeaturesConfig{Enabled: config.FeaturesEnabledConfig{Websocket: true, TradeFeed: true}}
+		require.NoError(t, ex.Setup(cfg), "Setup must not error")
+		testsubs.EqualLists(t, subscription.List{
+			{Enabled: true, Asset: asset.Spot, Channel: subscription.TickerChannel},
+			{Enabled: true, Asset: asset.Spot, Channel: subscription.OrderbookChannel, Levels: 50},
+			{Enabled: true, Asset: asset.Spot, Channel: subscription.AllTradesChannel},
+			{Enabled: true, Asset: asset.Spot, Channel: subscription.CandlesChannel, Interval: kline.OneHour},
+		}, ex.Features.Subscriptions)
+		trades := []trade.Data{{TID: "1"}}
+		require.NoError(t, ex.Websocket.Trade.Update(false, trades...), "Update must not error")
+		assert.Equal(t, []any{trades}, relayed(ex), "Setup should have trades relayed")
+	})
+
+	// Before the migration, a config names the interval of Bybit's twelve hour candles seven hours. Bybit has no ten minute
+	// candles, which must cost no other topic
+	saved := string(configversion.SavedConfig(t, configversion.Number(t, new(migration.Version))-1))
+	bybit := strings.Index(saved, `"name": "Bybit"`)
+	require.NotEqual(t, -1, bybit, "the saved config must hold Bybit")
+	for interval, candles := range map[string][]string{"7h": {"kline.720.BTCUSDT"}, "10m": nil} {
+		t.Run("candles saved at "+interval, func(t *testing.T) {
+			t.Parallel()
+			path := filepath.Join(t.TempDir(), "config.json")
+			edited := saved[:bybit] + strings.Replace(saved[bybit:], `"interval": "1h"`, `"interval": "`+interval+`"`, 1)
+			require.NoError(t, os.WriteFile(path, []byte(edited), 0o600), "WriteFile must not error")
+			loaded := new(config.Config)
+			require.NoError(t, loaded.ReadConfigFromFile(path, true), "ReadConfigFromFile must not error")
+			cfg, err := loaded.GetExchangeConfig("Bybit")
+			require.NoError(t, err, "GetExchangeConfig must not error")
+			ex := new(Exchange)
+			require.NoError(t, testexch.SetupWithConfig(ex, func(c *config.Exchange) { c.Features = cfg.Features }), "Setup must not error")
+			require.NoError(t, ex.CurrencyPairs.StorePairs(asset.Spot, currency.Pairs{currency.NewBTCUSDT()}, true), "StorePairs must not error")
+			subs, err := ex.generateSubscriptions(t.Context())
+			require.NoError(t, err, "generateSubscriptions must not error")
+			exp := append([]string{"tickers.BTCUSDT", "orderbook.50.BTCUSDT", "publicTrade.BTCUSDT"}, candles...)
+			assert.ElementsMatch(t, exp, subs.QualifiedChannels(), "Setup should leave every topic that Bybit has to subscribe to")
+		})
+	}
+
 	t.Run("public connections capped by the length of their topics", func(t *testing.T) {
 		t.Parallel()
 		ex := new(Exchange)
@@ -1408,9 +1479,9 @@ func TestSetup(t *testing.T) {
 		}
 	})
 
-	// The account's topics are subscribed to before any public ones. Each public connection subscribes to its asset's
-	// topics and handles them as that asset, and the two linear ones unsubscribe only their own; the pushes are live
-	// frames from each stream
+	// The account's topics are subscribed to before any public ones, and its connection relays and unsubscribes them. Each
+	// public connection subscribes to its asset's topics and handles them as that asset, and the two linear ones
+	// unsubscribe only their own; the tickers pushed are live frames from each stream
 	t.Run("streams", func(t *testing.T) {
 		t.Parallel()
 		ex := new(Exchange)
@@ -1441,6 +1512,13 @@ func TestSetup(t *testing.T) {
 			require.NoError(t, json.Unmarshal(frame, &push), "Unmarshal must not error")
 			pushes[push.Topic] = frame
 		}
+		for topic, path := range map[string]string{
+			"position": "testdata/wsPrivatePosition.jsonl", "execution": "testdata/wsPrivateExecution.jsonl",
+			"order": "testdata/wsPrivateOrder.jsonl", "wallet": "testdata/wsPrivateWallet.jsonl",
+		} {
+			pushes[topic] = fixtureFrames(t, path)[0]
+		}
+		var held sync.Map // The topics that each connection subscribed to
 		logins := new(tradeStreamMock)
 		first := make(chan []string, 1) // The topics first subscribed to
 		server := httptest.NewTestServer(t, mockws.CurryWsMockUpgrader(t, func(_ testing.TB, msg []byte, c *gws.Conn) error {
@@ -1465,6 +1543,14 @@ func TestSetup(t *testing.T) {
 			}
 			if slices.Contains(req.Arguments, "wallet") {
 				reply.Success = logins.private == c // Only a connection that has logged in gets the account's topics
+			}
+			for _, topic := range req.Arguments {
+				if req.Operation == subscribeOperation {
+					held.Store([2]any{c, topic}, topic)
+					continue
+				}
+				_, ok := held.LoadAndDelete([2]any{c, topic})
+				assert.Truef(t, ok, "an unsubscribe request should name a topic that its connection subscribed to, not %q", topic)
 			}
 			if err := c.WriteJSON(reply); err != nil {
 				return err
@@ -1507,18 +1593,22 @@ func TestSetup(t *testing.T) {
 		assert.Equal(t, expTopics, subscribed(), "each connection should subscribe to its asset's topics")
 
 		got := make(map[asset.Item]ticker.Price, len(pairs))
+		account := make(map[string]int) // How many of each of the account's updates are relayed
 		timeout := time.After(time.Minute)
-		for len(got) < len(pairs) {
+		for len(got) < len(pairs) || len(account) < 4 {
 			select {
 			case payload := <-ex.Websocket.DataHandler.C:
 				switch data := payload.Data.(type) {
 				case *ticker.Price:
+					assert.NotContains(t, got, data.AssetType, "each stream should relay its ticker once")
 					got[data.AssetType] = ticker.Price{Pair: data.Pair, AssetType: data.AssetType, Last: data.Last, MarkPrice: data.MarkPrice}
+				case []futures.Position, []fill.Data, []order.Detail, accounts.SubAccounts:
+					account[fmt.Sprintf("%T", data)] += reflect.ValueOf(data).Len()
 				case error:
 					require.NoError(t, data, "the streams must not relay errors")
 				}
 			case <-timeout:
-				require.FailNow(t, "every stream's ticker must be relayed within a minute")
+				require.FailNow(t, "every stream's ticker and the account's position, fill, order and balances must be relayed within a minute")
 			}
 		}
 		// Spot tickers carry no mark price, and the option has not traded
@@ -1530,6 +1620,14 @@ func TestSetup(t *testing.T) {
 			asset.Options:             {Pair: fixtureOptionPair, AssetType: asset.Options, MarkPrice: 83345.2503722},
 		}
 		assert.Equal(t, expTickers, got, "each connection should handle its stream's tickers as its own asset")
+		assert.Equal(t, map[string]int{"[]futures.Position": 1, "[]fill.Data": 1, "[]order.Detail": 1, "accounts.SubAccounts": 1}, account, "the account's connection should relay its position, fill, order and balances")
+
+		for _, a := range []asset.Item{asset.CoinMarginedFutures, asset.Options} {
+			require.NoErrorf(t, ex.CurrencyPairs.StorePairs(a, nil, true), "StorePairs must not error for no enabled %s pairs", a)
+			delete(expTopics, a)
+		}
+		require.NoError(t, ex.Websocket.FlushChannels(t.Context()), "FlushChannels must not error")
+		assert.Equal(t, expTopics, subscribed(), "FlushChannels should unsubscribe from the topics of pairs no longer enabled")
 
 		// USDT and USDC margined futures share the linear stream, so each must unsubscribe through its own connection
 		for _, a := range []asset.Item{asset.USDTMarginedFutures, asset.USDCMarginedFutures} {
@@ -1541,11 +1639,28 @@ func TestSetup(t *testing.T) {
 		delete(expTopics, asset.USDTMarginedFutures)
 		delete(expTopics, asset.USDCMarginedFutures)
 		assert.Equal(t, expTopics, subscribed(), "UnsubscribeChannels should unsubscribe only the topics of the connection's asset")
+
+		conn, err := ex.Websocket.GetConnection(InboundPrivateConnection)
+		require.NoError(t, err, "GetConnection must not error for the account's connection")
+		subs := make(subscription.List, 0, len(expTopics[asset.All]))
+		for _, channel := range expTopics[asset.All] {
+			subs = append(subs, &subscription.Subscription{Asset: asset.All, Channel: channel})
+		}
+		require.NoError(t, ex.Websocket.UnsubscribeChannels(t.Context(), conn, subs), "UnsubscribeChannels must not error for the account's topics")
+		delete(expTopics, asset.All)
+		assert.Equal(t, expTopics, subscribed(), "UnsubscribeChannels should unsubscribe the account's topics")
+		var left []string
+		held.Range(func(_, topic any) bool { left = append(left, fmt.Sprint(topic)); return true })
+		assert.Equal(t, expTopics[asset.Spot], left, "the server should hold only the spot topic once the others are unsubscribed")
+		assert.Empty(t, relayed(ex), "the streams should relay each update once")
 	})
 }
 
 // marketErrorReply is the envelope Bybit answers a request it refuses with
 const marketErrorReply = `{"retCode":10001,"retMsg":"params error","result":{},"retExtInfo":{},"time":1760000000000}`
+
+// noCandlesReply is Bybit's answer to a request for the candles of a period it has none for
+const noCandlesReply = `{"retCode":0,"retMsg":"OK","result":{"category":"spot","symbol":"BTCUSDT","list":[]},"retExtInfo":{},"time":1798877278116}`
 
 // btcOptionBaseCoinsReply is Bybit's reply listing the base coins of crypto options, trimmed to BTC
 const btcOptionBaseCoinsReply = `{"retCode":0,"retMsg":"success","result":{"list":[{"baseCoin":"BTC","quoteCoin":"USDT","settleCoin":"USDT","optionShowName":"BTC-Options","optionOnlineTime":1739952000000,"hasSymbol":1,"underlyingType":0}]},"retExtInfo":{},"time":1791899082770}`
@@ -2673,22 +2788,42 @@ func TestUpdateAccountBalancesKeepsNewerWalletPush(t *testing.T) { //nolint:tpar
 	}
 }
 
+// storeAccounts stores 100 USDT for the account of ex and 5 USDT for the one in the context that it returns. It also
+// stores 7 USDT under USDT margined futures, which nothing may return, since the unified account holds every asset's funds
+func storeAccounts(t *testing.T, ex *Exchange) (callerCtx context.Context, unified, caller *accounts.SubAccount) {
+	t.Helper()
+	callerCtx = accounts.DeployCredentialsToContext(t.Context(), &accounts.Credentials{Key: "caller", Secret: "secret"})
+	unified, caller = accounts.NewSubAccount(asset.Spot, ""), accounts.NewSubAccount(asset.Spot, "")
+	futuresCopy := accounts.NewSubAccount(asset.USDTMarginedFutures, "")
+	unified.Balances.Set(currency.USDT, accounts.Balance{Total: 100})
+	futuresCopy.Balances.Set(currency.USDT, accounts.Balance{Total: 7})
+	caller.Balances.Set(currency.USDT, accounts.Balance{Total: 5})
+	require.NoError(t, ex.Accounts.Save(t.Context(), accounts.SubAccounts{unified, futuresCopy}, true), "Accounts.Save must not error")
+	require.NoError(t, ex.Accounts.Save(callerCtx, accounts.SubAccounts{caller}, true), "Accounts.Save must not error for the caller's account")
+	return callerCtx, unified, caller
+}
+
 func TestGetCachedSubAccounts(t *testing.T) {
 	t.Parallel()
 	ex := withMockCredentials(websocketTestInstance(t))
 	_, err := ex.GetCachedSubAccounts(t.Context(), asset.Margin)
 	require.ErrorIs(t, err, asset.ErrNotSupported, "GetCachedSubAccounts must reject an asset Bybit does not trade")
-	unified, futuresCopy := accounts.NewSubAccount(asset.Spot, ""), accounts.NewSubAccount(asset.USDTMarginedFutures, "")
-	unified.Balances.Set(currency.USDT, accounts.Balance{Total: 100})
-	futuresCopy.Balances.Set(currency.USDT, accounts.Balance{Total: 7})
-	require.NoError(t, ex.Accounts.Save(t.Context(), accounts.SubAccounts{unified, futuresCopy}, true), "Accounts.Save must not error")
+	t.Run("account not stored", func(t *testing.T) {
+		t.Parallel()
+		_, err := withMockCredentials(websocketTestInstance(t)).GetCachedSubAccounts(t.Context(), asset.Spot)
+		require.ErrorIs(t, err, accounts.ErrNoSubAccounts, "GetCachedSubAccounts must error before the account is stored")
+	})
 	ctx := t.Context()
+	callerCtx, unified, caller := storeAccounts(t, ex)
 	for _, a := range []asset.Item{asset.All, asset.Spot, asset.USDTMarginedFutures, asset.USDCMarginedFutures, asset.CoinMarginedFutures, asset.Options} {
 		t.Run(a.String(), func(t *testing.T) {
 			t.Parallel()
 			got, err := ex.GetCachedSubAccounts(ctx, a)
 			require.NoErrorf(t, err, "GetCachedSubAccounts must not error for %s", a)
 			assert.Equalf(t, accounts.SubAccounts{unified}, got, "GetCachedSubAccounts should return the unified account for %s", a)
+			got, err = ex.GetCachedSubAccounts(callerCtx, a)
+			require.NoErrorf(t, err, "GetCachedSubAccounts must not error for %s and the caller's account", a)
+			assert.Equalf(t, accounts.SubAccounts{caller}, got, "GetCachedSubAccounts should return the caller's account for %s", a)
 		})
 	}
 }
@@ -2698,17 +2833,22 @@ func TestGetCachedCurrencyBalances(t *testing.T) {
 	ex := withMockCredentials(websocketTestInstance(t))
 	_, err := ex.GetCachedCurrencyBalances(t.Context(), asset.Margin)
 	require.ErrorIs(t, err, asset.ErrNotSupported, "GetCachedCurrencyBalances must reject an asset Bybit does not trade")
-	unified, futuresCopy := accounts.NewSubAccount(asset.Spot, ""), accounts.NewSubAccount(asset.USDTMarginedFutures, "")
-	unified.Balances.Set(currency.USDT, accounts.Balance{Total: 100})
-	futuresCopy.Balances.Set(currency.USDT, accounts.Balance{Total: 7})
-	require.NoError(t, ex.Accounts.Save(t.Context(), accounts.SubAccounts{unified, futuresCopy}, true), "Accounts.Save must not error")
+	t.Run("account not stored", func(t *testing.T) {
+		t.Parallel()
+		_, err := withMockCredentials(websocketTestInstance(t)).GetCachedCurrencyBalances(t.Context(), asset.Spot)
+		require.ErrorIs(t, err, accounts.ErrNoBalances, "GetCachedCurrencyBalances must error before the account is stored")
+	})
 	ctx := t.Context()
+	callerCtx, unified, caller := storeAccounts(t, ex)
 	for _, a := range []asset.Item{asset.All, asset.Spot, asset.USDTMarginedFutures, asset.USDCMarginedFutures, asset.CoinMarginedFutures, asset.Options} {
 		t.Run(a.String(), func(t *testing.T) {
 			t.Parallel()
 			got, err := ex.GetCachedCurrencyBalances(ctx, a)
 			require.NoErrorf(t, err, "GetCachedCurrencyBalances must not error for %s", a)
 			assert.Equalf(t, unified.Balances, got, "GetCachedCurrencyBalances should return the unified account's balances for %s", a)
+			got, err = ex.GetCachedCurrencyBalances(callerCtx, a)
+			require.NoErrorf(t, err, "GetCachedCurrencyBalances must not error for %s and the caller's account", a)
+			assert.Equalf(t, caller.Balances, got, "GetCachedCurrencyBalances should return the caller's account's balances for %s", a)
 		})
 	}
 }
@@ -2913,6 +3053,14 @@ func TestGetRecentTrades(t *testing.T) {
 			{TID: "86d2fcd3-5506-5449-9bcd-2973b332b51c", Exchange: e.Name, CurrencyPair: usdcFutures, AssetType: asset.USDCMarginedFutures, Side: order.Buy, Price: 88750.5, Amount: 0.01, Timestamp: time.UnixMilli(1766735821642)},
 		}
 		assert.Equal(t, exp, trades, "GetRecentTrades should return the contract's trades, oldest first")
+	})
+	t.Run("lower case option", func(t *testing.T) {
+		t.Parallel()
+		ex := marketReplyInstance(t, map[string]string{"/v5/market/recent-trade?baseCoin=BTC&category=option&limit=500&symbol=BTC-2JAN27-46000-P-USDT": `{"retCode":0,"retMsg":"Success","result":{"category":"option","list":[{"execId":"265a7f36-0573-514f-b34c-c3f37994d94a","symbol":"BTC-2JAN27-46000-P-USDT","price":"1","size":"0.01","side":"Buy","time":"1798875353689","isBlockTrade":false,"mP":"0.17233316","iP":"46837.04450939","mIv":"1.0078","iv":"1.2114","seq":"87742632430"}]},"retExtInfo":{},"time":1798877277767}`})
+		trades, err := ex.GetRecentTrades(t.Context(), currency.NewPairWithDelimiter("btc", "2jan27-46000-p-usdt", currency.DashDelimiter), asset.Options)
+		require.NoError(t, err, "GetRecentTrades must not error")
+		exp := []trade.Data{{TID: "265a7f36-0573-514f-b34c-c3f37994d94a", Exchange: ex.Name, CurrencyPair: currency.NewPairWithDelimiter("BTC", "2JAN27-46000-P-USDT", currency.DashDelimiter), AssetType: asset.Options, Side: order.Buy, Price: 1, Amount: 0.01, Timestamp: time.UnixMilli(1798875353689)}}
+		assert.Equal(t, exp, trades, "GetRecentTrades should return the trades of an option named in lower case")
 	})
 
 	ex := marketReplyInstance(t, nil)
@@ -4494,6 +4642,13 @@ func TestCancelAllOrders(t *testing.T) {
 			assert.Equal(t, tc.requests, requests, "CancelAllOrders should repeat a full futures reply's request only while it brings new orders")
 		})
 	}
+	t.Run("a dated USDC margined contract", func(t *testing.T) {
+		t.Parallel()
+		ex, sent := newRequestCapture(t, rest)
+		_, err := ex.CancelAllOrders(t.Context(), &order.Cancel{Exchange: ex.Name, AssetType: asset.USDCMarginedFutures, Pair: currency.NewPair(currency.BTC, currency.NewCode("26DEC25"))})
+		require.NoError(t, err, "CancelAllOrders must not error for a dated contract")
+		assert.JSONEq(t, `{"category":"linear","symbol":"BTC-26DEC25"}`, sent(), "CancelAllOrders should name the contract by its dashed symbol")
+	})
 	// Bybit cancels spot orders one kind at a time, so each kind is asked for and its orders reported. Ordinary orders are
 	// asked for again at the end, since a stop order that triggers during the call becomes one
 	var kindsMu sync.Mutex
@@ -5573,6 +5728,13 @@ func TestGetDepositAddress(t *testing.T) {
 		addr, err := ex.GetDepositAddress(t.Context(), currency.USDT, "", "TRX")
 		require.NoError(t, err, "GetDepositAddress must not error for a chain Bybit lists second")
 		assert.Equal(t, &deposit.Address{Address: "trx-address", Chain: "TRX"}, addr, "GetDepositAddress should return the address of the chain asked for")
+
+		t.Run("no chain asked for", func(t *testing.T) {
+			t.Parallel()
+			addr, err := ex.GetDepositAddress(t.Context(), currency.USDT, "", "")
+			require.NoError(t, err, "GetDepositAddress must not error without a chain")
+			assert.Equal(t, &deposit.Address{Address: "eth-address", Chain: "ETH"}, addr, "GetDepositAddress should return the first address listed")
+		})
 	})
 
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
@@ -6088,6 +6250,8 @@ func TestConstructOrderDetails(t *testing.T) {
 		{name: "spot pairs for an empty list of pairs, which asks for every pair", asset: asset.Spot, pairs: currency.Pairs{}, symbols: []string{"ZZNEWUSDT"}, exp: currency.Pairs{unlisted}, lookUps: 1},
 		{name: "spot pairs for the empty pair, which asks for every pair", asset: asset.Spot, pairs: currency.Pairs{currency.EMPTYPAIR}, symbols: []string{"ZZNEWUSDT"}, exp: currency.Pairs{unlisted}, lookUps: 1},
 		{name: "spot pairs asked for by pair, not looked up", asset: asset.Spot, pairs: currency.Pairs{bitcoin, unlisted}, symbols: []string{"ZZNEWUSDT", "ZZNEWBTC", "BTCUSDT"}, exp: currency.Pairs{unlisted, currency.EMPTYPAIR, bitcoin}},
+		{name: "spot pairs asked for by pair, neither available", asset: asset.Spot, pairs: currency.Pairs{unlisted, unlistedBitcoin}, symbols: []string{"ZZNEWUSDT", "ZZNEWBTC"}, exp: currency.Pairs{unlisted, unlistedBitcoin}},
+		{name: "spot pairs asked for the other way round, neither available", asset: asset.Spot, pairs: currency.Pairs{unlisted.Swap(), unlistedBitcoin.Swap()}, symbols: []string{"ZZNEWUSDT", "ZZNEWBTC"}, exp: currency.Pairs{unlisted, unlistedBitcoin}},
 		{name: "a spot pair beside the empty pair, not looked up", asset: asset.Spot, pairs: currency.Pairs{currency.EMPTYPAIR, unlisted}, symbols: []string{"ZZNEWBTC", "ZZNEWUSDT"}, exp: currency.Pairs{currency.EMPTYPAIR, unlisted}},
 		{name: "a spot pair asked for the other way round, in lower case", asset: asset.Spot, pairs: currency.Pairs{bitcoin, currency.NewPairWithDelimiter("usdt", "zznew", "/")}, symbols: []string{"ZZNEWUSDT"}, exp: currency.Pairs{unlisted}},
 		{name: "a spot pair asked for as currency.NewPairFromString splits its symbol", asset: asset.Spot, pairs: currency.Pairs{currency.NewPair(currency.NewCode("ZZN"), currency.NewCode("EWUSDT"))}, symbols: []string{"ZZNEWUSDT"}, exp: currency.Pairs{currency.NewPairWithDelimiter("ZZN", "EWUSDT", "_")}},
@@ -6714,6 +6878,37 @@ func TestGetOrderHistory(t *testing.T) {
 			})
 		}
 	})
+	t.Run("orders listed again by status", func(t *testing.T) {
+		t.Parallel()
+		// Orders 2 and 4 are cancelled between the two listings, so both list them, each time beside an order listed once
+		filled, cancelled := created.Add(time.Second), created.Add(time.Hour)
+		pages := map[[2]string]string{
+			{"", ""}:                               listingReply("linear", second, listing("BTCUSDT", "1", "Filled", "0.1", "0", filled), listing("BTCUSDT", "2", "New", "0", "0.1", created)),
+			{"", second}:                           listingReply("linear", "", listing("BTCUSDT", "3", "Filled", "0.1", "0", filled), listing("BTCUSDT", "4", "New", "0", "0.1", created)),
+			{"Cancelled,Rejected,Deactivated", ""}: listingReply("linear", second, listing("BTCUSDT", "4", "Cancelled", "0", "0", cancelled), listing("BTCUSDT", "5", "Rejected", "0", "0", created)),
+			{"Cancelled,Rejected,Deactivated", second}: listingReply("linear", "", listing("BTCUSDT", "6", "Deactivated", "0", "0", created), listing("BTCUSDT", "2", "Cancelled", "0", "0", cancelled)),
+		}
+		var asked sync.Map
+		repeated := newTransportTestExchange(t, func(w http.ResponseWriter, r *http.Request) {
+			key := [2]string{r.URL.Query().Get("orderStatus"), r.URL.Query().Get("cursor")}
+			reply, ok := pages[key]
+			// A page is given once, so a listing that keeps asking fails rather than waits
+			if _, again := asked.LoadOrStore(key, true); again || !ok || r.URL.Path != "/v5/order/history" {
+				reply = refusal()
+			}
+			_, err := fmt.Fprint(w, reply)
+			assert.NoError(t, err, "writing the reply should not error")
+		})
+		require.NoError(t, repeated.DisableRateLimiter(), "DisableRateLimiter must not error")
+		listed, err := repeated.GetOrderHistory(t.Context(), &order.MultiOrderRequest{AssetType: asset.USDTMarginedFutures, Side: order.AnySide, Type: order.AnyType})
+		require.NoError(t, err, "GetOrderHistory must not error for orders listed again")
+		got := make([]string, len(listed))
+		for i := range listed {
+			got[i] = fmt.Sprintf("%s %s %s", listed[i].OrderID, listed[i].Status, listed[i].LastUpdated.Sub(created))
+		}
+		exp := []string{"1 FILLED 1s", "2 CANCELLED 1h0m0s", "3 FILLED 1s", "4 CANCELLED 1h0m0s", "5 REJECTED 0s", "6 CANCELLED 0s"}
+		assert.Equal(t, exp, got, "GetOrderHistory should list each order once, where it was first listed and as it was last")
+	})
 	t.Run("order listed by two weeks", func(t *testing.T) {
 		t.Parallel()
 		// Adjacent weeks share the millisecond one ends and the next starts, so both list an order created then, the later
@@ -7326,6 +7521,16 @@ func TestGetFeeByType(t *testing.T) {
 	uncapped, err := noTier.GetFeeByType(t.Context(), &exchange.FeeBuilder{FeeType: exchange.CryptocurrencyTradeFee, Pair: optionsTradablePair, Amount: 2, PurchasePrice: 30000})
 	require.NoError(t, err, "GetFeeByType must not need the account's tier for a fee below every tier's cap")
 	assert.InDelta(t, 0.0003*82551.02154501*2, uncapped, 1e-9, "GetFeeByType should charge the fee rate on the index price below every tier's cap")
+	t.Run("a dated USDC margined contract", func(t *testing.T) {
+		t.Parallel()
+		dated := marketReplyInstance(t, map[string]string{"/v5/account/fee-rate?category=linear&symbol=BTC-26DEC25": `{"retCode":0,"retMsg":"OK","result":{"list":[{"symbol":"BTC-26DEC25","takerFeeRate":"0.00055","makerFeeRate":"0.0002"}]},"retExtInfo":{},"time":1760000000000}`})
+		dated.SkipAuthCheck = false
+		contract := currency.NewPair(currency.BTC, currency.NewCode("26DEC25"))
+		require.NoError(t, dated.CurrencyPairs.StorePairs(asset.USDCMarginedFutures, currency.Pairs{contract}, false), "StorePairs must not error")
+		fee, err := dated.GetFeeByType(t.Context(), &exchange.FeeBuilder{FeeType: exchange.CryptocurrencyTradeFee, Pair: contract, Amount: 2, PurchasePrice: 30000})
+		require.NoError(t, err, "GetFeeByType must not error for a dated contract")
+		assert.InDelta(t, 0.00055*2*30000, fee, 1e-9, "GetFeeByType should apply the contract's fee rate")
+	})
 	t.Run("option without a request format", func(t *testing.T) {
 		t.Parallel()
 		noOptionFormat := noRequestFormatTestInstance(t, asset.Options)
@@ -7605,6 +7810,13 @@ func TestGetHistoricCandles(t *testing.T) {
 	ex := marketReplyInstance(t, map[string]string{"/v5/market/kline?category=spot&end=1693094399999&interval=D&limit=1000&start=1692748800000&symbol=BTCUSDT": marketErrorReply})
 	_, err = ex.GetHistoricCandles(t.Context(), currency.NewBTCUSDT(), asset.Spot, kline.OneDay, start, end)
 	require.ErrorIs(t, err, errAPIResponse, "GetHistoricCandles must return the error of a refused request")
+
+	t.Run("a period without candles", func(t *testing.T) {
+		t.Parallel()
+		ex := marketReplyInstance(t, map[string]string{"/v5/market/kline?category=spot&end=1693094399999&interval=D&limit=1000&start=1692748800000&symbol=BTCUSDT": noCandlesReply})
+		_, err := ex.GetHistoricCandles(t.Context(), currency.NewBTCUSDT(), asset.Spot, kline.OneDay, start, end)
+		assert.ErrorIs(t, err, kline.ErrNoTimeSeriesDataToConvert, "GetHistoricCandles should return an error when Bybit has no candles")
+	})
 }
 
 func TestGetHistoricCandlesExtended(t *testing.T) {
@@ -7738,6 +7950,13 @@ func TestGetHistoricCandlesExtended(t *testing.T) {
 	ex := marketReplyInstance(t, map[string]string{"/v5/market/kline?category=spot&end=1693094399999&interval=D&limit=1000&start=1692748800000&symbol=BTCUSDT": marketErrorReply})
 	_, err = ex.GetHistoricCandlesExtended(t.Context(), currency.NewBTCUSDT(), asset.Spot, kline.OneDay, time.UnixMilli(1692748800000), time.UnixMilli(1693094400000))
 	require.ErrorIs(t, err, errAPIResponse, "GetHistoricCandlesExtended must return the error of a refused request")
+
+	t.Run("a period without candles", func(t *testing.T) {
+		t.Parallel()
+		ex := marketReplyInstance(t, map[string]string{"/v5/market/kline?category=spot&end=1693094399999&interval=D&limit=1000&start=1692748800000&symbol=BTCUSDT": noCandlesReply})
+		_, err := ex.GetHistoricCandlesExtended(t.Context(), currency.NewBTCUSDT(), asset.Spot, kline.OneDay, time.UnixMilli(1692748800000), time.UnixMilli(1693094400000))
+		assert.ErrorIs(t, err, kline.ErrNoTimeSeriesDataToConvert, "GetHistoricCandlesExtended should return an error when Bybit has no candles")
+	})
 }
 
 func TestKlineCandles(t *testing.T) {
@@ -8657,6 +8876,20 @@ func TestGetOpenInterest(t *testing.T) {
 		})
 	}
 
+	t.Run("a pair available but not enabled", func(t *testing.T) {
+		t.Parallel()
+		ex := marketReplyInstance(t, map[string]string{
+			"/v5/market/tickers?category=linear":  `{"retCode":0,"retMsg":"OK","result":{"category":"linear","list":[{"symbol":"BTCUSDT","singleOpenInterest":"28333.457"},{"symbol":"ETHUSDT","singleOpenInterest":"1"}]},"retExtInfo":{},"time":1760000000000}`,
+			"/v5/market/tickers?category=inverse": `{"retCode":0,"retMsg":"OK","result":{"category":"inverse","list":[]},"retExtInfo":{},"time":1760000000000}`,
+		})
+		require.NoError(t, ex.CurrencyPairs.StorePairs(asset.USDTMarginedFutures, currency.Pairs{currency.NewBTCUSDT(), currency.NewPair(currency.ETH, currency.USDT)}, false), "StorePairs must not error for available pairs")
+		require.NoError(t, ex.CurrencyPairs.StorePairs(asset.USDTMarginedFutures, currency.Pairs{currency.NewBTCUSDT()}, true), "StorePairs must not error for enabled pairs")
+		oi, err := ex.GetOpenInterest(t.Context())
+		require.NoError(t, err, "GetOpenInterest must not error")
+		exp := []futures.OpenInterest{{Key: key.NewExchangeAssetPair(ex.Name, asset.USDTMarginedFutures, currency.NewBTCUSDT()), OpenInterest: 28333.457}}
+		assert.Equal(t, exp, oi, "GetOpenInterest should leave out a pair that isn't enabled")
+	})
+
 	ensureTradablePairs(t)
 	usdc := key.PairAsset{Base: usdcMarginedTradablePair.Base.Item, Quote: usdcMarginedTradablePair.Quote.Item, Asset: asset.USDCMarginedFutures}
 	usdt := key.PairAsset{Base: currency.BTC.Item, Quote: currency.USDT.Item, Asset: asset.USDTMarginedFutures}
@@ -8812,15 +9045,16 @@ func TestGetCurrencyTradeURL(t *testing.T) {
 		{asset: asset.USDCMarginedFutures, pair: usdcMarginedTradablePair, exp: "https://www.bybit.com/trade/futures/usdc/ETH-PERP"},
 		{asset: asset.Options, pair: optionsTradablePair, exp: "https://www.bybit.com/trade/option/usdc/BTC"},
 	} {
-		t.Run(tc.asset.String()+" "+tc.pair.String(), func(t *testing.T) {
-			t.Parallel()
-			u, err := e.GetCurrencyTradeURL(ctx, tc.asset, tc.pair)
-			require.NoErrorf(t, err, "GetCurrencyTradeURL must not error for %s %s", tc.asset, tc.pair)
-			if e.HTTPRecording {
-				return
-			}
-			assert.Equalf(t, tc.exp, u, "GetCurrencyTradeURL should return the trade page of %s %s", tc.asset, tc.pair)
-		})
+		for _, pair := range []currency.Pair{tc.pair, tc.pair.Lower()} {
+			t.Run(tc.asset.String()+" "+pair.String(), func(t *testing.T) {
+				t.Parallel()
+				u, err := e.GetCurrencyTradeURL(ctx, tc.asset, pair)
+				require.NoErrorf(t, err, "GetCurrencyTradeURL must not error for %s %s", tc.asset, pair)
+				if !e.HTTPRecording {
+					assert.Equalf(t, tc.exp, u, "GetCurrencyTradeURL should return the trade page of %s %s", tc.asset, pair)
+				}
+			})
+		}
 	}
 }
 

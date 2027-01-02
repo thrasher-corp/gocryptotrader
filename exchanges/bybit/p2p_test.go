@@ -2,6 +2,7 @@ package bybit
 
 import (
 	"bytes"
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -1422,6 +1423,10 @@ func TestUploadP2PChatFile(t *testing.T) {
 	require.ErrorIs(t, err, exchange.ErrEndpointPathNotFound, "UploadP2PChatFile must require a REST URL")
 	requireRefusal(t, func(ex *Exchange) error {
 		_, err := ex.UploadP2PChatFile(t.Context(), "proof.png", p2pTestPNG)
+		return err
+	})
+	testSignedForCaller(t, func(ctx context.Context, ex *Exchange) error {
+		_, err := ex.UploadP2PChatFile(ctx, "proof.png", p2pTestPNG)
 		return err
 	})
 

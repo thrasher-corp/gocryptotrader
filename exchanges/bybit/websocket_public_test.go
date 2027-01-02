@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -973,6 +975,8 @@ func TestWebsocketProcessPublicTrade(t *testing.T) {
 	require.NoError(t, ex.wsProcessPublicTrade(asset.Options, noEnabledContract), "wsProcessPublicTrade must not error for an option push without an enabled contract")
 	assert.Empty(t, relayed(ex), "wsProcessPublicTrade should not relay an empty batch")
 
+	saving := fixtureStreamInstance(t)
+	saving.SetSaveTradeDataStatus(true)
 	for _, tc := range []struct {
 		name  string
 		asset asset.Item
@@ -984,16 +988,18 @@ func TestWebsocketProcessPublicTrade(t *testing.T) {
 		{name: "an option trade without a symbol", asset: asset.Options, frame: bytes.Replace(frames[2], []byte(`"s":"BTC-24SEP27-170000-P-USDT"`), []byte(`"s":""`), 1), err: currency.ErrSymbolStringEmpty},
 		{name: "an undecodable push", asset: asset.Spot, frame: []byte(`{"topic":"publicTrade.BTCUSDT","data":"bad"}`)},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			err := ex.wsProcessPublicTrade(tc.asset, tc.frame)
-			if tc.err == nil {
-				require.Errorf(t, err, "wsProcessPublicTrade must error for %s", tc.name)
-			} else {
-				require.ErrorIsf(t, err, tc.err, "wsProcessPublicTrade must error for %s", tc.name)
-			}
-			assert.Emptyf(t, relayed(ex), "wsProcessPublicTrade should relay nothing for %s", tc.name)
-		})
+		for name, ex := range map[string]*Exchange{"relaying ": ex, "saving ": saving} {
+			t.Run(name+tc.name, func(t *testing.T) {
+				t.Parallel()
+				err := ex.wsProcessPublicTrade(tc.asset, tc.frame)
+				if tc.err == nil {
+					require.Errorf(t, err, "wsProcessPublicTrade must error for %s", tc.name)
+				} else {
+					require.ErrorIsf(t, err, tc.err, "wsProcessPublicTrade must error for %s", tc.name)
+				}
+				assert.Emptyf(t, relayed(ex), "wsProcessPublicTrade should relay nothing for %s", tc.name)
+			})
+		}
 	}
 	t.Run("full data handler", func(t *testing.T) {
 		t.Parallel()
@@ -1003,6 +1009,43 @@ func TestWebsocketProcessPublicTrade(t *testing.T) {
 		ex.Websocket.Trade.Setup(true, ex.Websocket.DataHandler)
 		require.ErrorIs(t, ex.wsProcessPublicTrade(asset.Spot, frames[0]), errBufferFull, "wsProcessPublicTrade must return the data handler's error")
 	})
+	// Every exchange shares the trade store, so it only gets trades that it refuses, as they lack a price or an amount
+	for a, pair := range map[asset.Item]currency.Pair{
+		asset.Spot:                currency.NewBTCUSDT(),
+		asset.USDTMarginedFutures: currency.NewBTCUSDT(),
+		asset.USDCMarginedFutures: fixtureUSDCPerpetualPair,
+		asset.CoinMarginedFutures: currency.NewBTCUSD(),
+		asset.Options:             fixtureOptionPair,
+	} {
+		for _, feed := range []bool{false, true} {
+			t.Run(fmt.Sprintf("saving %s trades, trade feed %t", a, feed), func(t *testing.T) {
+				t.Parallel()
+				ex := fixtureStreamInstance(t)
+				ex.SetSaveTradeDataStatus(true)
+				ex.SetTradeFeedStatus(feed)
+				ex.Websocket.Trade.Setup(feed, ex.Websocket.DataHandler)
+				data := []string{
+					`{"T":1791535765237,"s":"` + pair.String() + `","S":"Sell","v":"0.1","p":"0","i":"1"}`,
+					`{"T":1791535782603,"s":"` + pair.String() + `","S":"Buy","v":"0","p":"82590.5","i":"2"}`,
+				}
+				trades := []trade.Data{
+					{TID: "1", Exchange: ex.Name, CurrencyPair: pair, AssetType: a, Side: order.Sell, Amount: 0.1, Timestamp: time.UnixMilli(1791535765237)},
+					{TID: "2", Exchange: ex.Name, CurrencyPair: pair, AssetType: a, Side: order.Buy, Price: 82590.5, Timestamp: time.UnixMilli(1791535782603)},
+				}
+				for n := 1; n <= len(trades); n++ {
+					err := ex.wsProcessPublicTrade(a, []byte(`{"data":[`+strings.Join(data[:n], ",")+`]}`))
+					for i := range trades[:n] {
+						assert.ErrorContains(t, err, fmt.Sprintf("received invalid trade data: %+v", trades[i]), "wsProcessPublicTrade should give the trade store each trade of a push")
+					}
+					var exp []any
+					if feed {
+						exp = []any{trades[:n]}
+					}
+					assert.Equal(t, exp, relayed(ex), "wsProcessPublicTrade should relay each trade once, and only with the trade feed on")
+				}
+			})
+		}
+	}
 }
 
 func TestPublicTradePair(t *testing.T) {
@@ -1758,6 +1801,7 @@ func TestPublicTopic(t *testing.T) {
 		{name: "all trades", sub: &subscription.Subscription{Channel: subscription.AllTradesChannel, Pairs: currency.Pairs{fixtureUSDCPerpetualPair}}, asset: asset.USDCMarginedFutures, exp: "publicTrade.BTCPERP"},
 		{name: "option trades of one base coin", sub: &subscription.Subscription{Channel: chanPublicTrade, Pairs: currency.Pairs{fixtureOptionPair, currency.NewPairWithDelimiter("BTC", "10OCT26-82750-C-USDT", "-")}}, asset: asset.Options, exp: "publicTrade.BTC"},
 		{name: "dated futures ticker", sub: &subscription.Subscription{Channel: subscription.TickerChannel, Pairs: currency.Pairs{fixtureUSDTFuturesPair}}, asset: asset.USDTMarginedFutures, exp: "tickers.BTCUSDT-16OCT26"},
+		{name: "dated USDC margined futures ticker", sub: &subscription.Subscription{Channel: subscription.TickerChannel, Pairs: currency.Pairs{currency.NewPairWithDelimiter("BTC", "26DEC25", "-")}}, asset: asset.USDCMarginedFutures, exp: "tickers.BTC-26DEC25"},
 		{name: "candles", sub: &subscription.Subscription{Channel: subscription.CandlesChannel, Pairs: btc, Interval: kline.FifteenMin}, asset: asset.USDTMarginedFutures, exp: "kline.15.BTCUSDT"},
 		{name: "all liquidations", sub: &subscription.Subscription{Channel: chanAllLiquidation, Pairs: btc}, asset: asset.USDTMarginedFutures, exp: "allLiquidation.BTCUSDT"},
 		{name: "price limit", sub: &subscription.Subscription{Channel: chanPriceLimit, Pairs: currency.Pairs{currency.NewBTCUSD()}}, asset: asset.CoinMarginedFutures, exp: "priceLimit.BTCUSD"},
