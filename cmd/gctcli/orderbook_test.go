@@ -3,8 +3,10 @@ package main
 import (
 	"fmt"
 	"io"
+	"math"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -626,4 +628,60 @@ func TestOrderbookRenderingDepth(t *testing.T) {
 			})
 		}
 	}
+
+	t.Run("special floats and overflow fallback parity", func(t *testing.T) {
+		t.Parallel()
+		negZero := math.Copysign(0, -1)
+		book := &gctrpc.OrderbookResponse{
+			Pair: &gctrpc.CurrencyPair{Base: "btc", Quote: "usd"},
+			Bids: []*gctrpc.OrderbookItem{
+				{Price: negZero, Amount: 0.125},
+				{StrPrice: "1e-8", StrAmount: "NaN"},
+				{StrPrice: "999999999999999.123456789", StrAmount: "+Inf"},
+			},
+			Asks: []*gctrpc.OrderbookItem{
+				{Price: 60000, Amount: 0},
+				{Price: 60000.12345, Amount: negZero},
+			},
+		}
+		for _, exchangeStyle := range []bool{false, true} {
+			var fastOut, fallbackOut strings.Builder
+			require.NoErrorf(t, renderOrderbook(&fastOut, book, exchangeStyle, 50), "fast rendering must succeed with exchangeStyle %t", exchangeStyle)
+			require.NoErrorf(t, renderOrderbookStreamFallbackTest(&fallbackOut, book, exchangeStyle, 50), "fallback rendering must succeed with exchangeStyle %t", exchangeStyle)
+			assert.Equal(t, fallbackOut.String(), fastOut.String(), "fast path should match fallback output byte for byte")
+		}
+
+		// Verify depths above the 100-level stack threshold also match the fallback byte for byte.
+		deepBook := &gctrpc.OrderbookResponse{Pair: &gctrpc.CurrencyPair{Base: "BTC", Quote: "USD"}}
+		for i := range 105 {
+			deepBook.Bids = append(deepBook.Bids, &gctrpc.OrderbookItem{Price: 60000 - float64(i)*0.5, Amount: 0.25})
+			deepBook.Asks = append(deepBook.Asks, &gctrpc.OrderbookItem{Price: 60001 + float64(i)*0.5, Amount: 1.125})
+		}
+		for _, exchangeStyle := range []bool{false, true} {
+			var deepOut, refOut strings.Builder
+			require.NoErrorf(t, renderOrderbook(&deepOut, deepBook, exchangeStyle, 105), "deep rendering must succeed with exchangeStyle %t", exchangeStyle)
+			require.NoErrorf(t, renderOrderbookStreamFallbackTest(&refOut, deepBook, exchangeStyle, 105), "deep fallback rendering must succeed with exchangeStyle %t", exchangeStyle)
+			assert.Equal(t, refOut.String(), deepOut.String(), "overflow depth should match fallback output byte for byte")
+		}
+
+		// Verify concurrent rendering is race-free across both layouts and stack/fallback paths.
+		var wg sync.WaitGroup
+		for range 8 {
+			wg.Go(func() {
+				for _, exchangeStyle := range []bool{false, true} {
+					var w orderbookCountingWriter
+					assert.NoError(t, renderOrderbook(&w, book, exchangeStyle, 50), "concurrent rendering should succeed")
+					assert.Equal(t, 1, w.writes, "concurrent rendering should complete in one write")
+				}
+			})
+		}
+		wg.Wait()
+	})
+}
+
+func renderOrderbookStreamFallbackTest(w io.Writer, book *gctrpc.OrderbookResponse, exchangeStyle bool, depthLimit int) error {
+	if exchangeStyle {
+		return renderOrderbookExchangeStyleFallback(w, book, "test", "spot", depthLimit)
+	}
+	return renderOrderbookStreamFallback(w, book, "test", depthLimit)
 }
