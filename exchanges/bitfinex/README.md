@@ -149,9 +149,10 @@ derivatives wallet, which Bitfinex keeps in the margin wallet as derivative curr
 type GCT doesn't know is left out, and a read holding one of a known type but without a currency reports it and removes
 no balance. The websocket replaces the stored wallets with the wallet snapshot Bitfinex sends the account connection
 once it authenticates, then updates them as they change; a snapshot holding a wallet of an unknown type or without a
-currency is merged into them instead, removing none. Bitfinex sends no available balance until it has calculated it, and
-until then none of the balance is free; the websocket asks Bitfinex to calculate it, and asks again when a later update
-still lacks it 10 seconds or more after the last request.
+currency is merged into them instead, removing none. A balance the websocket stores during a read is kept, as the reply
+can be older. Bitfinex sends no available balance until it has calculated it, and until then none of the balance is
+free; the websocket asks Bitfinex to calculate it, and asks again when a later update still lacks it 10 seconds or more
+after the last request.
 
 ### Deposits and withdrawals
 

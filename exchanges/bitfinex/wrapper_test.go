@@ -1165,17 +1165,86 @@ func TestContextWithCredentials(t *testing.T) {
 	}
 }
 
-func TestUpdateAccountBalances(t *testing.T) { //nolint:tparallel // The cases share ex in order
+func TestUpdateAccountBalances(t *testing.T) {
 	t.Parallel()
 	_, err := e.UpdateAccountBalances(t.Context(), asset.Options)
 	require.ErrorIs(t, err, asset.ErrNotSupported, "UpdateAccountBalances must refuse an asset Bitfinex has no wallet for")
 	_, err = newRefusingServerExchange(t, `["error",10100,"apikey: invalid"]`).UpdateAccountBalances(t.Context(), asset.Spot)
 	var apiErr *APIError
 	assert.ErrorAs(t, err, &apiErr, "UpdateAccountBalances should return the error Bitfinex reports")
-	unsaved := newResponseServerExchange(t, `[["exchange","BTC",1,0,1]]`)
-	unsaved.Accounts.Exchange = failedCredentialLookup{Exchange: unsaved}
-	_, err = unsaved.UpdateAccountBalances(t.Context(), asset.Spot)
-	assert.ErrorIs(t, err, errCredentialLookup, "UpdateAccountBalances should return the error saving the balances")
+	for name, reply := range map[string]string{
+		"a read that can't be saved":                                     `[["exchange","BTC",1,0,1]]`,
+		"a read holding a wallet without a currency that can't be saved": `[["exchange","BTC",1,0,1,null,null],["exchange","",4,0,4,null,null]]`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ex := newResponseServerExchange(t, reply)
+			ex.Accounts.Exchange = failedCredentialLookup{Exchange: ex}
+			_, err := ex.UpdateAccountBalances(t.Context(), asset.Spot)
+			assert.ErrorIs(t, err, errCredentialLookup, "UpdateAccountBalances should return the error saving the balances")
+		})
+	}
+	for name, tc := range map[string]struct {
+		reply  string
+		err    error
+		totals map[currency.Code]float64
+	}{
+		"wallet events during a read": {
+			reply:  `[["exchange","USD",60000,0,60000,null,null],["margin","XRP",5,0,5,null,null],["margin","UST",9,0,9,null,null]]`,
+			totals: map[currency.Code]float64{currency.USD: 10000, currency.BTC: 1, currency.XRP: 0, currency.UST: 9},
+		},
+		"wallet events during a read holding a wallet without a currency": {
+			reply:  `[["exchange","",4,0,4,null,null],["exchange","USD",60000,0,60000,null,null],["margin","XRP",5,0,5,null,null],["margin","UST",9,0,9,null,null]]`,
+			err:    currency.ErrCurrencyCodeEmpty,
+			totals: map[currency.Code]float64{currency.USD: 10000, currency.BTC: 1, currency.ETH: 3, currency.XRP: 0, currency.UST: 9},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			// The bubble's clock dates an event during a read after its request, as a coarse system clock may not
+			synctest.Test(t, func(t *testing.T) {
+				var ex *Exchange
+				handle := func(wallet string) {
+					time.Sleep(time.Nanosecond)
+					assert.NoErrorf(t, ex.wsHandleWalletUpdate(t.Context(), &sentConnection{}, []byte(`[0,"wu",`+wallet+`]`)), "wsHandleWalletUpdate should store %s", wallet)
+				}
+				reply, events := tc.reply, []string{`["exchange","USD",10000,0,10000,null,null]`, `["exchange","BTC",1,0,1,null,null]`, `["margin","XRP",0,0,0,null,null]`}
+				ex = newTestServerExchange(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					for _, wallet := range events {
+						handle(wallet)
+					}
+					_, err := w.Write([]byte(reply))
+					assert.NoError(t, err, "Writing the response should not error")
+				}))
+				assertTotals := func(exp map[currency.Code]float64, msg string) {
+					t.Helper()
+					stored, err := ex.Accounts.CurrencyBalances(nil, asset.All)
+					require.NoError(t, err, "CurrencyBalances must not error")
+					totals := make(map[currency.Code]float64, len(stored))
+					for c, b := range stored {
+						totals[c] = b.Total
+					}
+					assert.Equal(t, exp, totals, msg)
+				}
+
+				handle(`["exchange","ETH",3,0,3,null,null]`)
+				subAccts, err := ex.UpdateAccountBalances(t.Context(), asset.Spot)
+				require.ErrorIs(t, err, tc.err, "UpdateAccountBalances must return the expected error")
+				assert.Len(t, subAccts, 1, "UpdateAccountBalances should return one wallet")
+				assertTotals(tc.totals, "UpdateAccountBalances should keep the balances stored during the read, over the older reply's")
+				if tc.err == nil {
+					stored, err := ex.Accounts.SubAccounts(nil, asset.Spot)
+					require.NoError(t, err, "SubAccounts must not error")
+					assert.Equal(t, stored, subAccts, "UpdateAccountBalances should return the spot wallet as stored")
+				}
+
+				reply, events = `[["exchange","USD",7,0,7,null,null]]`, nil
+				_, err = ex.UpdateAccountBalances(t.Context(), asset.Spot)
+				require.NoError(t, err, "UpdateAccountBalances must not error")
+				assertTotals(map[currency.Code]float64{currency.USD: 7}, "a later read should replace the balances the events stored")
+			})
+		})
+	}
 	sharedtestvalues.SkipLiveTestIfCredentialsUnset(t, e, mockTests)
 	ex := newWrapperTestExchange(t)
 	// The cases share ex in order, so each also checks that a call keeps nothing from the last

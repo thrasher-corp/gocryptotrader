@@ -597,9 +597,10 @@ func (e *Exchange) contextWithCredentials(ctx context.Context) (context.Context,
 // exchange for spot, margin for margin and funding for margin funding. The futures assets trade from the derivatives
 // wallet, the margin wallet's derivative currencies, each from the collateral it margins. Every wallet is stored, from
 // one read in one save, as the engine's portfolio manager updates spot alone, and wallets read apart could count a
-// transfer between them twice, or not at all. A wallet of a type it doesn't know funds no asset and is left out without
-// an error, as this read also validates the credentials. One of a type it knows but without a currency is reported, and
-// the read then removes no balance, as it cannot be taken to list every one
+// transfer between them twice, or not at all. They are stored as of when they were asked for, so a balance a wallet
+// event stores during the read is kept. A wallet of a type it doesn't know funds no asset and is left out without an
+// error, as this read also validates the credentials. One of a type it knows but without a currency is reported, and the
+// read then removes no balance, as it cannot be taken to list every one
 func (e *Exchange) UpdateAccountBalances(ctx context.Context, a asset.Item) (accounts.SubAccounts, error) {
 	switch a {
 	case asset.Spot, asset.Margin, asset.MarginFunding, asset.USDTMarginedFutures, asset.CoinMarginedFutures:
@@ -610,6 +611,7 @@ func (e *Exchange) UpdateAccountBalances(ctx context.Context, a asset.Item) (acc
 	if err != nil {
 		return nil, err
 	}
+	requested := time.Now()
 	wallets, err := e.GetWallets(ctx)
 	if err != nil {
 		return nil, err
@@ -628,9 +630,15 @@ func (e *Exchange) UpdateAccountBalances(ctx context.Context, a asset.Item) (acc
 			errs = common.AppendError(errs, fmt.Errorf("%w: %s wallet", currency.ErrCurrencyCodeEmpty, wallets[i].Type))
 			continue
 		}
-		snapshot[slices.Index(walletAssets, wa)].Balances.Set(wallets[i].Currency, walletBalance(&wallets[i]))
+		balance := walletBalance(&wallets[i])
+		balance.UpdatedAt = requested // Save, unlike SaveSnapshot, would date it now and replace a newer one
+		snapshot[slices.Index(walletAssets, wa)].Balances.Set(wallets[i].Currency, balance)
 	}
-	errs = common.AppendError(errs, e.Accounts.Save(ctx, snapshot, errs == nil))
+	if errs != nil {
+		errs = common.AppendError(errs, e.Accounts.Save(ctx, snapshot, false))
+	} else {
+		errs = e.Accounts.SaveSnapshot(ctx, snapshot, requested)
+	}
 	return accounts.SubAccounts{snapshot[slices.Index(walletAssets, a)]}, errs
 }
 
