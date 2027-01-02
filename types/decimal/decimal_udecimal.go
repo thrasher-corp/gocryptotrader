@@ -9,9 +9,11 @@ import (
 	"io"
 	"math"
 	"math/big"
+	"math/bits"
 	"reflect"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/quagmt/udecimal"               //nolint:depguard // Selected implementation for the udecimal_on build.
 	shopspring "github.com/shopspring/decimal" //nolint:depguard // Scan takes the default build's own type, as the default build does.
@@ -32,7 +34,18 @@ type Decimal struct {
 // NewFromInt returns a Decimal equal to value. Udecimal's Must constructor is
 // safe here because zero precision is valid for every int64.
 func NewFromInt(value int64) Decimal {
-	return Decimal{value: udecimal.MustFromInt64(value, 0)}
+	if value == 0 {
+		return Decimal{}
+	}
+	if value < 0 {
+		if value == math.MinInt64 {
+			return Decimal{value: udecimal.MustFromInt64(value, 0)}
+		}
+		d, _ := udecimal.NewFromHiLo(true, 0, uint64(-value), 0)
+		return Decimal{value: d}
+	}
+	d, _ := udecimal.NewFromHiLo(false, 0, uint64(value), 0)
+	return Decimal{value: d}
 }
 
 // NewFromInt32 returns a Decimal equal to value.
@@ -54,6 +67,9 @@ func MustFromFloat(value float64) Decimal {
 // udecimal because its native parser does not support exponent notation. As in
 // the default build, the Unicode minus sign (U+2212) is accepted for '-'.
 func NewFromString(value string) (Decimal, error) {
+	if result, ok := parsePlainFast(value, true, true); ok {
+		return Decimal{value: result}, nil
+	}
 	// Matches the default build, where shopspring v1.6.0 reads the Unicode minus sign as '-'.
 	if strings.IndexByte(value, "\u2212"[0]) >= 0 {
 		value = strings.ReplaceAll(value, "\u2212", "-")
@@ -177,6 +193,13 @@ func (d Decimal) IsNegative() bool {
 
 // IsInteger reports whether d has no fractional component.
 func (d Decimal) IsInteger() bool {
+	if _, hi, lo, prec, ok := d.value.ToHiLo(); ok {
+		if prec == 0 {
+			return true
+		}
+		_, rem := (u128Pair{hi: hi, lo: lo}).quoRem64(pow10U64[prec])
+		return rem == 0
+	}
 	// Zero precision guarantees an integer and avoids truncation; nonzero
 	// precision may still represent one when the fractional digits are zero.
 	return d.value.Prec() == 0 || d.Equal(d.Truncate(0))
@@ -206,17 +229,54 @@ func (d Decimal) Ceil() Decimal {
 
 // String returns the canonical decimal representation of d.
 func (d Decimal) String() string {
+	if d.value.IsZero() {
+		return "0"
+	}
+	if neg, hi, lo, prec, ok := d.value.ToHiLo(); ok {
+		var buf [48]byte
+		return string(formatU128Decimal(&buf, neg, hi, lo, prec, true, false))
+	}
 	return d.value.String()
 }
 
 // StringFixed returns d rounded to places and padded with trailing zeroes.
 func (d Decimal) StringFixed(places int32) string {
-	// udecimal.StringFixed does not accept negative places or round to smaller
-	// precision, so use the Decimal rounding contract before padding.
-	rounded := d.Round(places).String()
-	if places <= 0 {
-		return rounded
+	if d.value.IsZero() {
+		if places <= 0 {
+			return "0"
+		}
+		if places <= 64 {
+			var buf [68]byte
+			buf[0] = '0'
+			buf[1] = '.'
+			for i := 2; i < int(places)+2; i++ {
+				buf[i] = '0'
+			}
+			return string(buf[:int(places)+2])
+		}
+		return "0." + strings.Repeat("0", int(places))
 	}
+
+	neg, hi, lo, prec, ok := d.value.ToHiLo()
+	if !ok || places < 0 {
+		rounded := d.Round(places).String()
+		if places <= 0 {
+			return rounded
+		}
+		return padFractionalString(rounded, places)
+	}
+
+	if places <= 64 {
+		var buf [128]byte
+		return string(formatU128DecimalFixed(buf[:0], neg, hi, lo, prec, places))
+	}
+
+	var raw [48]byte
+	formatted := formatU128Decimal(&raw, neg, hi, lo, prec, true, false)
+	return padFractionalString(string(formatted), places)
+}
+
+func padFractionalString(rounded string, places int32) string {
 	decimalPoint := strings.IndexByte(rounded, '.')
 	if decimalPoint < 0 {
 		return rounded + "." + strings.Repeat("0", int(places))
@@ -230,18 +290,115 @@ func (d Decimal) StringFixed(places int32) string {
 
 // Float64 returns the nearest float64 and whether the conversion was exact.
 func (d Decimal) Float64() (float64, bool) {
-	// String always returns canonical plain decimal text, so SetString cannot fail.
-	rational, _ := new(big.Rat).SetString(d.String())
-	return rational.Float64()
+	if d.value.IsZero() {
+		return 0, true
+	}
+	neg, hi, lo, prec, ok := d.value.ToHiLo()
+	if !ok {
+		// String always returns canonical plain decimal text, so SetString cannot fail.
+		rational, _ := new(big.Rat).SetString(d.String())
+		return rational.Float64()
+	}
+	// Both float64(lo) (for lo <= 2^53) and 10^prec (for prec <= 22, since
+	// 5^22 < 2^53) are exact in float64, so a single IEEE-754 division produces
+	// the exact nearest float64 with no double rounding. In that range,
+	// lo / (2^prec * 5^prec) is an exact dyadic float64 iff 5^prec divides lo.
+	if hi == 0 && lo <= 1<<53 && prec <= 22 {
+		f := float64(lo) / pow10Float64[prec]
+		if neg {
+			f = -f
+		}
+		return f, lo%pow5U64[prec] == 0
+	}
+	var buf [48]byte
+	out := formatU128Decimal(&buf, neg, hi, lo, prec, true, false)
+	f, _ := strconv.ParseFloat(string(out), 64)
+	if math.IsInf(f, 0) || f == 0 {
+		return f, false
+	}
+	// Exactness proof: for finite non-zero f = (-1)^sign * m * 2^e with odd m < 2^53,
+	// m * 2^e == coef / (2^prec * 5^prec) iff coef == m * 5^prec * 2^(e + prec).
+	// Since m is odd and < 2^53, prec <= 22 and e + prec >= 0 are necessary.
+	if prec > 22 {
+		return f, false
+	}
+	fbits := math.Float64bits(f)
+	exp := int((fbits >> 52) & 0x7FF)
+	m := fbits & ((1 << 52) - 1)
+	var e int
+	if exp == 0 {
+		e = -1074
+	} else {
+		m |= 1 << 52
+		e = exp - 1075
+	}
+	tz := bits.TrailingZeros64(m)
+	m >>= uint(tz)
+	e += tz
+
+	k := e + int(prec)
+	if k < 0 {
+		return f, false
+	}
+	p5Hi, p5Lo := bits.Mul64(m, pow5U64[prec])
+	if k == 0 {
+		return f, p5Hi == hi && p5Lo == lo
+	}
+	if k >= 64 {
+		if k >= 128 || lo != 0 || p5Hi != 0 {
+			return f, false
+		}
+		if k == 64 {
+			return f, hi == p5Lo
+		}
+		shift := uint(k) - 64
+		return f, hi == (p5Lo<<shift) && (p5Lo>>(64-shift)) == 0
+	}
+	shift := uint(k)
+	if lo&((uint64(1)<<shift)-1) != 0 {
+		return f, false
+	}
+	cHi := (hi >> shift) | (lo << (64 - shift))
+	cLo := lo >> shift
+	return f, cHi == p5Hi && cLo == p5Lo
 }
 
 // InexactFloat64 returns the nearest float64 representation of d.
 func (d Decimal) InexactFloat64() float64 {
-	return d.value.InexactFloat64()
+	if d.value.IsZero() {
+		return 0
+	}
+	neg, hi, lo, prec, ok := d.value.ToHiLo()
+	if !ok {
+		return d.value.InexactFloat64()
+	}
+	if hi == 0 && lo <= 1<<53 && prec <= 22 {
+		f := float64(lo) / pow10Float64[prec]
+		if neg {
+			return -f
+		}
+		return f
+	}
+	var buf [48]byte
+	out := formatU128Decimal(&buf, neg, hi, lo, prec, true, false)
+	f, _ := strconv.ParseFloat(string(out), 64)
+	return f
 }
 
 // IntPart returns the integer component of d, truncated toward zero.
 func (d Decimal) IntPart() int64 {
+	if neg, hi, lo, prec, ok := d.value.ToHiLo(); ok {
+		if prec > 0 {
+			q, _ := (u128Pair{hi: hi, lo: lo}).quoRem64(pow10U64[prec])
+			lo = q.lo
+		}
+		// Follow big.Int's wrapping conversion for values outside int64 range.
+		intPart := int64(lo) //nolint:gosec // IntPart follows big.Int's wrapping int64 conversion
+		if neg {
+			return -intPart
+		}
+		return intPart
+	}
 	// udecimal.Int64 returns an error for large values, while this established
 	// method cannot return one and follows big.Int's wrapping conversion.
 	value := d.String()
@@ -255,6 +412,16 @@ func (d Decimal) IntPart() int64 {
 
 // MarshalJSON implements json.Marshaler using a quoted decimal string.
 func (d Decimal) MarshalJSON() ([]byte, error) {
+	if d.value.IsZero() {
+		return []byte(`"0"`), nil
+	}
+	if neg, hi, lo, prec, ok := d.value.ToHiLo(); ok {
+		var buf [48]byte
+		out := formatU128Decimal(&buf, neg, hi, lo, prec, true, true)
+		res := make([]byte, len(out))
+		copy(res, out)
+		return res, nil
+	}
 	return d.value.MarshalJSON()
 }
 
@@ -273,6 +440,10 @@ func (d *Decimal) UnmarshalJSON(data []byte) error {
 	// so parse the unquoted text with its text decoder instead. The parser limit
 	// counts the JSON as received, quotes included.
 	if len(data) <= maxStringDigits {
+		if result, ok := parsePlainFast(string(text), false, false); ok {
+			d.value = result
+			return nil
+		}
 		if err := d.value.UnmarshalText(text); err == nil {
 			return nil
 		}
@@ -287,6 +458,16 @@ func (d *Decimal) UnmarshalJSON(data []byte) error {
 
 // MarshalText implements encoding.TextMarshaler.
 func (d Decimal) MarshalText() ([]byte, error) {
+	if d.value.IsZero() {
+		return []byte{'0'}, nil
+	}
+	if neg, hi, lo, prec, ok := d.value.ToHiLo(); ok {
+		var buf [48]byte
+		out := formatU128Decimal(&buf, neg, hi, lo, prec, true, false)
+		res := make([]byte, len(out))
+		copy(res, out)
+		return res, nil
+	}
 	return d.value.MarshalText()
 }
 
@@ -294,6 +475,10 @@ func (d Decimal) MarshalText() ([]byte, error) {
 // is zero after a decoding failure.
 func (d *Decimal) UnmarshalText(data []byte) error {
 	if len(data) <= maxStringDigits {
+		if result, ok := parsePlainFast(string(data), false, false); ok {
+			d.value = result
+			return nil
+		}
 		if err := d.value.UnmarshalText(data); err == nil {
 			return nil
 		}
@@ -340,8 +525,20 @@ func (d *Decimal) Scan(value any) error {
 	var text string
 	switch value := value.(type) {
 	case string:
+		if len(value) <= maxStringDigits {
+			if result, ok := parsePlainFast(value, false, false); ok {
+				d.value = result
+				return nil
+			}
+		}
 		text = value
 	case []byte:
+		if len(value) <= maxStringDigits {
+			if result, ok := parsePlainFast(string(value), false, false); ok {
+				d.value = result
+				return nil
+			}
+		}
 		text = string(value)
 	case float32:
 		// The shortest form that round-trips to float32 keeps 54.33 as 54.33
@@ -419,7 +616,7 @@ func (d *Decimal) scanBigInt(value *big.Int) error {
 
 // Value implements driver.Valuer using the canonical decimal string.
 func (d Decimal) Value() (driver.Value, error) {
-	return d.value.Value()
+	return d.String(), nil
 }
 
 // MarshalBSONValue implements the MongoDB Go driver v2's bson.ValueMarshaler
@@ -477,34 +674,129 @@ func (d *Decimal) UnmarshalBSONValue(typ byte, data []byte) error {
 func (d Decimal) Format(state fmt.State, verb rune) {
 	switch verb {
 	case 'v', 's', 'q', 'x', 'X':
-		text := d.String()
+		_, hasWidth := state.Width()
+		_, hasPrecision := state.Precision()
+		var text string
+		if !d.value.IsZero() {
+			if neg, hi, lo, prec, ok := d.value.ToHiLo(); ok {
+				var buf [48]byte
+				formatted := formatU128Decimal(&buf, neg, hi, lo, prec, true, false)
+				if (verb == 'v' || verb == 's') && !hasWidth && !hasPrecision && (verb != 'v' || !state.Flag('#')) {
+					// Println and plain %v/%s are the common case; allocate only the exact output string.
+					text = string(formatted)
+					_, _ = io.WriteString(state, text)
+					return
+				}
+				if verb == 'v' && state.Flag('#') {
+					var goBuf [128]byte
+					out := append(goBuf[:0], "decimal.MustFromString("...)
+					out = strconv.AppendQuote(out, string(formatted))
+					out = append(out, ')')
+					if !hasWidth && !hasPrecision {
+						goText := string(out)
+						_, _ = io.WriteString(state, goText)
+						return
+					}
+					_, _ = fmt.Fprintf(state, fmt.FormatString(state, 's'), string(out))
+					return
+				}
+				if !hasWidth && !hasPrecision && !state.Flag('#') && (verb == 'q' || !state.Flag(' ')) {
+					switch verb {
+					case 'q':
+						var qBuf [52]byte
+						qBuf[0] = '"'
+						copy(qBuf[1:], formatted)
+						qBuf[len(formatted)+1] = '"'
+						qText := string(qBuf[:len(formatted)+2])
+						_, _ = io.WriteString(state, qText)
+						return
+					case 'x':
+						var hBuf [96]byte
+						for i, c := range formatted {
+							hBuf[i*2] = hexDigitsLower[c>>4]
+							hBuf[i*2+1] = hexDigitsLower[c&0xF]
+						}
+						hText := string(hBuf[:len(formatted)*2])
+						_, _ = io.WriteString(state, hText)
+						return
+					case 'X':
+						var hBuf [96]byte
+						for i, c := range formatted {
+							hBuf[i*2] = hexDigitsUpper[c>>4]
+							hBuf[i*2+1] = hexDigitsUpper[c&0xF]
+						}
+						hText := string(hBuf[:len(formatted)*2])
+						_, _ = io.WriteString(state, hText)
+						return
+					}
+				}
+				text = string(formatted)
+			} else {
+				text = d.value.String()
+			}
+		} else {
+			text = "0"
+		}
 		if verb == 'v' && state.Flag('#') {
 			verb, text = 's', "decimal.MustFromString("+strconv.Quote(text)+")"
 		}
-		_, hasWidth := state.Width()
-		_, hasPrecision := state.Precision()
 		if (verb == 'v' || verb == 's') && !hasWidth && !hasPrecision {
-			// Println and plain %v are the common case; skip rebuilding the directive.
 			_, _ = io.WriteString(state, text)
 			return
 		}
 		_, _ = fmt.Fprintf(state, fmt.FormatString(state, verb), text)
 	case 'f', 'F':
-		_, _ = io.WriteString(state, d.formatFixed(state))
+		d.writeFixed(state)
 	default:
-		_, _ = fmt.Fprintf(state, "%%!%c(decimal.Decimal=%s)", verb, d.String())
+		var buf [96]byte
+		out := append(buf[:0], "%!"...)
+		out = utf8.AppendRune(out, verb)
+		out = append(out, "(decimal.Decimal="...)
+		out = append(out, d.formatPlain()...)
+		out = append(out, ')')
+		errText := string(out)
+		_, _ = io.WriteString(state, errText)
 	}
 }
 
-// formatFixed returns d in fixed-point notation with fmt's float sign, padding
-// and alignment flags applied.
-func (d Decimal) formatFixed(state fmt.State) string {
+func (d Decimal) formatPlain() string {
+	if d.value.IsZero() {
+		return "0"
+	}
+	if neg, hi, lo, prec, ok := d.value.ToHiLo(); ok {
+		var buf [48]byte
+		return string(formatU128Decimal(&buf, neg, hi, lo, prec, true, false))
+	}
+	return d.value.String()
+}
+
+// writeFixed writes d in fixed-point notation with fmt's float sign, padding
+// and alignment flags applied, keeping the intermediate text on the stack.
+func (d Decimal) writeFixed(state fmt.State) {
 	var text string
 	if precision, ok := state.Precision(); ok {
-		text = d.StringFixed(int32(precision)) //nolint:gosec // fmt caps precision far below math.MaxInt32
+		if !d.value.IsZero() {
+			if neg, hi, lo, prec, fits := d.value.ToHiLo(); fits && precision >= 0 && precision <= 64 {
+				var textBuf [128]byte
+				out := formatU128DecimalFixed(textBuf[:0], neg, hi, lo, prec, int32(precision))
+				text = string(out)
+			} else {
+				text = d.StringFixed(int32(precision)) //nolint:gosec // fmt caps precision far below math.MaxInt32
+			}
+		} else {
+			text = d.StringFixed(int32(precision)) //nolint:gosec // fmt caps precision far below math.MaxInt32
+		}
+	} else if !d.value.IsZero() {
+		if neg, hi, lo, prec, fits := d.value.ToHiLo(); fits {
+			var textBuf [48]byte
+			text = string(formatU128Decimal(&textBuf, neg, hi, lo, prec, true, false))
+		} else {
+			text = d.value.String()
+		}
 	} else {
-		text = d.String()
+		text = "0"
 	}
+
 	var sign string
 	switch {
 	case text[0] == '-':
@@ -518,12 +810,36 @@ func (d Decimal) formatFixed(state fmt.State) string {
 	padding := width - len(sign) - len(text)
 	switch {
 	case padding <= 0:
-		return sign + text
+		_, _ = io.WriteString(state, sign)
+		_, _ = io.WriteString(state, text)
 	case state.Flag('-'):
-		return sign + text + strings.Repeat(" ", padding)
+		_, _ = io.WriteString(state, sign)
+		_, _ = io.WriteString(state, text)
+		writeRepeatedByte(state, ' ', padding)
 	case state.Flag('0'):
-		return sign + strings.Repeat("0", padding) + text
+		_, _ = io.WriteString(state, sign)
+		writeRepeatedByte(state, '0', padding)
+		_, _ = io.WriteString(state, text)
 	default:
-		return strings.Repeat(" ", padding) + sign + text
+		writeRepeatedByte(state, ' ', padding)
+		_, _ = io.WriteString(state, sign)
+		_, _ = io.WriteString(state, text)
+	}
+}
+
+const (
+	spaces64 = "                                                                "
+	zeroes64 = "0000000000000000000000000000000000000000000000000000000000000000"
+)
+
+func writeRepeatedByte(w io.Writer, b byte, count int) {
+	s := spaces64
+	if b == '0' {
+		s = zeroes64
+	}
+	for count > 0 {
+		n := min(count, len(s))
+		_, _ = io.WriteString(w, s[:n])
+		count -= n
 	}
 }
