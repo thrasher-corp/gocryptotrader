@@ -1,6 +1,7 @@
 package types
 
 import (
+	"math"
 	"strconv"
 	"testing"
 	"time"
@@ -177,4 +178,65 @@ func TestDateTimeUnmarshalJSON(t *testing.T) {
 	require.ErrorAs(t, json.Unmarshal([]byte(`"2025"`), &testTime), &parseError)
 	require.NoError(t, json.Unmarshal([]byte(`"2018-08-20 19:20:46"`), &testTime))
 	assert.Equal(t, time.Date(2018, 8, 20, 19, 20, 46, 0, time.UTC), testTime.Time())
+}
+
+func TestTimeAndDateTimeCalendarBoundaries(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		input    string
+		want     time.Time
+		expError error
+	}{
+		{`"20200229"`, time.Date(2020, 2, 29, 0, 0, 0, 0, time.UTC), nil},
+		{`"20000229"`, time.Date(2000, 2, 29, 0, 0, 0, 0, time.UTC), nil},
+		{`"20210229"`, time.Time{}, ErrInvalidTimestampFormat},
+		{`"19000229"`, time.Time{}, ErrInvalidTimestampFormat},
+		{`"20200431"`, time.Time{}, ErrInvalidTimestampFormat},
+		{`"20201301"`, time.Time{}, ErrInvalidTimestampFormat},
+		{`"20200010"`, time.Time{}, ErrInvalidTimestampFormat},
+		{`"20200100"`, time.Time{}, ErrInvalidTimestampFormat},
+		{`"2020032.5"`, time.Date(2020, 3, 25, 0, 0, 0, 0, time.UTC), nil},
+		{`"0000"`, time.Time{}, ErrInvalidTimestampFormat},
+		{`"9223372036854775807"`, time.Unix(0, math.MaxInt64), nil},
+		{`"9223372036854775808"`, time.Time{}, strconv.ErrRange},
+		{`"9999999999999999999"`, time.Time{}, strconv.ErrRange},
+	} {
+		t.Run("Time/"+tc.input, func(t *testing.T) {
+			t.Parallel()
+			var got Time
+			err := got.UnmarshalJSON([]byte(tc.input))
+			require.ErrorIsf(t, err, tc.expError, "Time.UnmarshalJSON must match expected error for %q", tc.input)
+			assert.Equalf(t, tc.want, got.Time(), "Time.UnmarshalJSON should match expected time for %q", tc.input)
+		})
+	}
+
+	for _, tc := range []struct {
+		input    string
+		want     time.Time
+		expError bool
+	}{
+		{`"2020-02-29 23:59:59"`, time.Date(2020, 2, 29, 23, 59, 59, 0, time.UTC), false},
+		{`"2000-02-29 00:00:00"`, time.Date(2000, 2, 29, 0, 0, 0, 0, time.UTC), false},
+		{`"2021-02-29 00:00:00"`, time.Time{}, true},
+		{`"1900-02-29 00:00:00"`, time.Time{}, true},
+		{`"2020-13-01 00:00:00"`, time.Time{}, true},
+		{`"2020-01-01 24:00:00"`, time.Time{}, true},
+		{`"2020-01-01 00:60:00"`, time.Time{}, true},
+		{`"2020-01-01 00:00:60"`, time.Time{}, true},
+		{`null`, time.Time{}, true},
+	} {
+		t.Run("DateTime/"+tc.input, func(t *testing.T) {
+			t.Parallel()
+			var got DateTime
+			err := got.UnmarshalJSON([]byte(tc.input))
+			if tc.expError {
+				var parseError *time.ParseError
+				require.ErrorAsf(t, err, &parseError, "DateTime.UnmarshalJSON must return *time.ParseError for %q", tc.input)
+				return
+			}
+			require.NoErrorf(t, err, "DateTime.UnmarshalJSON must succeed for %q", tc.input)
+			assert.Equalf(t, tc.want, got.Time(), "DateTime.UnmarshalJSON should match expected time for %q", tc.input)
+		})
+	}
 }
