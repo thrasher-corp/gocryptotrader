@@ -52,6 +52,22 @@ func TestWaitForRateLimitBarrier(t *testing.T) {
 	go func() { errs <- WaitForRateLimitBarrier(contexts[1]) }()
 	require.NoError(t, <-errs)
 	require.NoError(t, <-errs)
+
+	for _, tc := range []struct {
+		name   string
+		parent context.Context //nolint:containedctx // Table input
+	}{
+		{name: "ended context without a barrier is refused", parent: t.Context()},
+		{name: "ended context is refused after its barrier has admitted it", parent: contexts[0]},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			require.NoError(t, WaitForRateLimitBarrier(tc.parent), "WaitForRateLimitBarrier must not error before the context ends")
+			ctx, cancel := context.WithCancel(tc.parent)
+			cancel()
+			assert.ErrorIs(t, WaitForRateLimitBarrier(ctx), context.Canceled, "WaitForRateLimitBarrier should return the context's error")
+		})
+	}
 }
 
 func TestWaitForRateLimitBarrierRejectsCancelledFinalParticipant(t *testing.T) {

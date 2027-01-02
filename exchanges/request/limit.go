@@ -163,6 +163,11 @@ func (r *RateLimiterWithWeight) RateLimit(ctx context.Context) error {
 		return errInvalidWeight
 	}
 
+	if err := common.NilGuard(r.limiter); err != nil {
+		AbortRateLimitBarrier(ctx)
+		return err
+	}
+
 	if participant := rateLimitBarrierParticipantFromContext(ctx); participant != nil {
 		admitted, err := participant.wait(ctx, r)
 		if err != nil || admitted {
@@ -170,20 +175,32 @@ func (r *RateLimiterWithWeight) RateLimit(ctx context.Context) error {
 		}
 	}
 
+	// These are the caller's methods, so read them before locking: a slow one
+	// would otherwise hold up requests on every limiter.
+	done := ctx.Done()
+	deadline, hasDeadline := ctx.Deadline()
+	delayNotAllowed := hasDelayNotAllowed(ctx)
+
 	rateLimitReservationMu.Lock()
 	r.m.Lock()
+	// Checked under the locks as the context can end while waiting for them.
+	if contextDone(done) {
+		r.m.Unlock()
+		rateLimitReservationMu.Unlock()
+		return ctx.Err()
+	}
 	tn := time.Now()
 	// Derive the delay before reserving so a refusal never consumes capacity. Cancelling
 	// reservations afterwards cannot restore it exactly because rate.Reservation.CancelAt
 	// rewinds through truncated timestamps.
 	requiredDelay := r.pendingDelayLocked(tn)
-	if requiredDelay != 0 && hasDelayNotAllowed(ctx) {
+	if requiredDelay != 0 && delayNotAllowed {
 		r.m.Unlock()
 		rateLimitReservationMu.Unlock()
 		return ErrDelayNotAllowed
 	}
 
-	if dl, ok := ctx.Deadline(); ok && requiredDelay != 0 && dl.Before(tn.Add(requiredDelay)) {
+	if hasDeadline && requiredDelay != 0 && deadline.Before(tn.Add(requiredDelay)) {
 		r.m.Unlock()
 		rateLimitReservationMu.Unlock()
 		return fmt.Errorf("rate limit delay of %s will exceed deadline: %w", requiredDelay, context.DeadlineExceeded)
@@ -212,7 +229,9 @@ func (r *RateLimiterWithWeight) RateLimit(ctx context.Context) error {
 		r.m.Unlock()
 		rateLimitReservationMu.Unlock()
 		return ctx.Err()
-	case <-time.After(finalDelay):
+	case <-time.After(time.Until(tn.Add(finalDelay))):
+		// Measured from tn, which the slot was reserved against, so that time
+		// spent since does not delay admission past it.
 		return nil
 	}
 }

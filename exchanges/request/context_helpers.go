@@ -124,13 +124,14 @@ func AbortRateLimitBarrier(ctx context.Context) {
 }
 
 // WaitForRateLimitBarrier marks a request without an active limiter as immediately available and waits for its peers.
+// Without a barrier to wait for, it returns the context's error, so that a request whose context has ended is not sent.
 func WaitForRateLimitBarrier(ctx context.Context) error {
-	participant := rateLimitBarrierParticipantFromContext(ctx)
-	if participant == nil {
-		return nil
+	if participant := rateLimitBarrierParticipantFromContext(ctx); participant != nil {
+		if admitted, err := participant.wait(ctx, nil); err != nil || admitted {
+			return err
+		}
 	}
-	_, err := participant.wait(ctx, nil)
-	return err
+	return ctx.Err()
 }
 
 func rateLimitBarrierParticipantFromContext(ctx context.Context) *rateLimitBarrierParticipant {

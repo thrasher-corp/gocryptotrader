@@ -139,7 +139,6 @@ func TestTrackingReporterLatency(t *testing.T) {
 func TestMain(m *testing.M) {
 	serverLimitInterval := time.Millisecond * 500
 	serverLimit = NewWeightedRateLimitByDuration(serverLimitInterval)
-	serverLimitRetry := NewWeightedRateLimitByDuration(serverLimitInterval)
 	sm := http.NewServeMux()
 	sm.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -161,23 +160,6 @@ func TestMain(m *testing.M) {
 	})
 	sm.HandleFunc("/rate", func(w http.ResponseWriter, _ *http.Request) {
 		if !serverLimit.limiter.Allow() {
-			http.Error(w,
-				http.StatusText(http.StatusTooManyRequests),
-				http.StatusTooManyRequests)
-			_, err := io.WriteString(w, `{"response":false}`)
-			if err != nil {
-				log.Fatal(err)
-			}
-			return
-		}
-		_, err := io.WriteString(w, `{"response":true}`)
-		if err != nil {
-			log.Fatal(err)
-		}
-	})
-	sm.HandleFunc("/rate-retry", func(w http.ResponseWriter, _ *http.Request) {
-		if !serverLimitRetry.limiter.Allow() {
-			w.Header().Add("Retry-After", strconv.Itoa(int(math.Round(serverLimitInterval.Seconds()))))
 			http.Error(w,
 				http.StatusText(http.StatusTooManyRequests),
 				http.StatusTooManyRequests)
@@ -1013,6 +995,24 @@ func TestDoRequest_NoContent(t *testing.T) {
 func TestDoRequest_Retries(t *testing.T) {
 	t.Parallel()
 
+	// Created here rather than in TestMain, so that each run starts with a full limiter.
+	const limitInterval = 500 * time.Millisecond
+	limiter := NewRateLimit(limitInterval, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if !limiter.Allow() {
+			w.Header().Add("Retry-After", strconv.Itoa(int(math.Round(limitInterval.Seconds()))))
+			http.Error(w,
+				http.StatusText(http.StatusTooManyRequests),
+				http.StatusTooManyRequests)
+			_, err := io.WriteString(w, `{"response":false}`)
+			assert.NoError(t, err, "WriteString should not error")
+			return
+		}
+		_, err := io.WriteString(w, `{"response":true}`)
+		assert.NoError(t, err, "WriteString should not error")
+	}))
+	t.Cleanup(server.Close)
+
 	r, err := New("test", new(http.Client), WithBackoff(func(int) time.Duration { return 0 }))
 	require.NoError(t, err, "New requester must not error")
 
@@ -1025,7 +1025,7 @@ func TestDoRequest_Retries(t *testing.T) {
 			itemFn := func() (*Item, error) {
 				return &Item{
 					Method: http.MethodGet,
-					Path:   testURL + "/rate-retry",
+					Path:   server.URL,
 					Result: &resp,
 				}, nil
 			}
@@ -1359,11 +1359,13 @@ func TestEnableDisableRateLimit(t *testing.T) {
 	t.Parallel()
 
 	synctest.Test(t, func(t *testing.T) { //nolint:thelper,nolintlint // false positive
+		sent := 0
 		// A stub transport keeps the test off the network: a kept-alive
 		// connection's read loop would wait on its socket inside the bubble, so
 		// the fake clock would never advance and the rate-limited request below
 		// would hang.
 		client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			sent++
 			return &http.Response{
 				StatusCode: http.StatusOK,
 				Header:     http.Header{"Content-Type": {"application/json"}},
@@ -1385,6 +1387,7 @@ func TestEnableDisableRateLimit(t *testing.T) {
 
 		// allow initial request and consume the limiter's only token
 		require.NoError(t, sendIt(), "sendIt must not error")
+		require.Equal(t, 1, sent, "initial request must be sent")
 
 		// error on redundant enable
 		assert.ErrorIs(t, r.EnableRateLimiter(), ErrRateLimiterAlreadyEnabled, "redundant enable should be rejected")
@@ -1397,6 +1400,7 @@ func TestEnableDisableRateLimit(t *testing.T) {
 		disabledStart := time.Now()
 		require.NoError(t, sendIt(), "sendIt must not error while disabled")
 		assert.Zero(t, time.Since(disabledStart), "disabled request should not wait for the limiter")
+		assert.Equal(t, 2, sent, "disabled request should be sent")
 
 		// allow when re-enabled
 		require.NoError(t, r.EnableRateLimiter(), "EnableRateLimiter must succeed")
@@ -1408,6 +1412,7 @@ func TestEnableDisableRateLimit(t *testing.T) {
 		start := time.Now()
 		require.NoError(t, sendIt(), "rate-limited request must not error")
 		assert.Equal(t, 50*time.Millisecond, time.Since(start), "request should block for exactly one refill interval")
+		assert.Equal(t, 3, sent, "rate-limited request should be sent")
 	})
 }
 

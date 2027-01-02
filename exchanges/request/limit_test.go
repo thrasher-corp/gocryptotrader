@@ -13,6 +13,32 @@ import (
 	"golang.org/x/time/rate"
 )
 
+// hookedContext runs a hook before each of its methods.
+type hookedContext struct {
+	context.Context //nolint:containedctx // Wraps a context to observe calls to its methods
+	hook            func(method string)
+}
+
+func (c *hookedContext) Deadline() (time.Time, bool) {
+	c.hook("Deadline")
+	return c.Context.Deadline()
+}
+
+func (c *hookedContext) Done() <-chan struct{} {
+	c.hook("Done")
+	return c.Context.Done()
+}
+
+func (c *hookedContext) Err() error {
+	c.hook("Err")
+	return c.Context.Err()
+}
+
+func (c *hookedContext) Value(key any) any {
+	c.hook("Value")
+	return c.Context.Value(key)
+}
+
 func TestRateLimit(t *testing.T) {
 	t.Parallel()
 
@@ -109,7 +135,8 @@ func TestRateLimit(t *testing.T) {
 			errs := make(chan error, 1)
 			go func() { errs <- triple.RateLimit(ctx) }()
 			synctest.Wait()
-			time.Sleep(730 * time.Millisecond)
+			// Off a whole millisecond, so that a cancel time rounded to one is caught below.
+			time.Sleep(730*time.Millisecond + 400*time.Microsecond)
 
 			// A later waiter's reservation moves the limiter's clock past the weighted call's reservation time (tn in
 			// RateLimit). Cancelling it first leaves the weighted call's reservations last in line, so cancelling those
@@ -135,9 +162,72 @@ func TestRateLimit(t *testing.T) {
 			}
 
 			require.NoError(t, single.RateLimit(t.Context()), "follow-up call must not error")
-			assert.InDelta(t, time.Second, time.Since(start), float64(time.Millisecond),
+			assert.InDelta(t, time.Second, time.Since(start), float64(time.Microsecond),
 				"follow-up call should be admitted one token period after the initial call")
 		})
+	})
+
+	for _, tc := range []struct {
+		name string
+		end  func(context.Context) (context.Context, context.CancelFunc)
+		err  error
+	}{
+		{name: "cancelled context is refused without spending a free token", end: context.WithCancel, err: context.Canceled},
+		{
+			name: "expired context is refused without spending a free token",
+			end: func(ctx context.Context) (context.Context, context.CancelFunc) {
+				return context.WithTimeout(ctx, 0)
+			},
+			err: context.DeadlineExceeded,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			r := NewRateLimitWithWeight(time.Hour, 1, 1)
+			ctx, cancel := tc.end(t.Context())
+			cancel()
+			require.ErrorIs(t, r.RateLimit(ctx), tc.err, "RateLimit must return the context's error")
+			assert.NoError(t, r.RateLimit(WithDelayNotAllowed(t.Context())), "the free token should still be available")
+		})
+	}
+
+	t.Run("time spent after reserving does not delay admission", func(t *testing.T) {
+		t.Parallel()
+
+		synctest.Test(t, func(t *testing.T) {
+			r := NewRateLimitWithWeight(time.Second, 1, 1)
+			start := time.Now()
+			require.NoError(t, r.RateLimit(t.Context()), "initial call must not error")
+
+			// The last Done call is the one made to wait for the reserved slot.
+			doneCalls := 0
+			ctx := &hookedContext{Context: t.Context(), hook: func(method string) {
+				if method == "Done" {
+					doneCalls++
+				}
+				if doneCalls == 2 {
+					time.Sleep(250 * time.Millisecond)
+				}
+			}}
+			require.NoError(t, r.RateLimit(ctx), "delayed call must not error")
+			require.Equal(t, 2, doneCalls, "Done must be called before reserving and again to wait")
+			assert.Equal(t, time.Second, time.Since(start), "delayed call should be admitted at its reserved slot")
+		})
+	})
+
+	t.Run("nil limiter is refused without holding its locks", func(t *testing.T) {
+		t.Parallel()
+
+		r := GetRateLimiterWithWeight(nil, 1)
+		require.ErrorIs(t, r.RateLimit(t.Context()), common.ErrNilPointer, "RateLimit must refuse a nil limiter")
+		require.True(t, r.m.TryLock(), "a refused request must release its limiter")
+		r.m.Unlock()
+
+		contexts, err := NewRateLimitBarrierContexts(t.Context(), 2)
+		require.NoError(t, err, "NewRateLimitBarrierContexts must not error")
+		require.ErrorIs(t, r.RateLimit(contexts[0]), common.ErrNilPointer, "RateLimit must refuse a nil limiter in a barrier")
+		assert.ErrorIs(t, WaitForRateLimitBarrier(contexts[1]), ErrRateLimitBarrierRejected, "the peer should not be left waiting")
 	})
 
 	for _, tc := range []struct {
@@ -510,6 +600,53 @@ func TestRateLimitReservationLock(t *testing.T) {
 			assert.NoError(t, <-errors, "reservation should complete after the limiter unlocks")
 		})
 	}
+
+	t.Run("context ending while waiting for the lock is refused without spending a token", func(t *testing.T) {
+		limiter := NewRateLimitWithWeight(time.Hour, 1, 1)
+		limiter.m.Lock()
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		errs := make(chan error, 1)
+		go func() { errs <- limiter.RateLimit(ctx) }()
+		assert.Eventually(t, func() bool {
+			if !rateLimitReservationMu.TryLock() {
+				return true
+			}
+			rateLimitReservationMu.Unlock()
+			return false
+		}, time.Second, time.Millisecond, "reservation should hold the accounting lock while waiting for the limiter")
+		cancel()
+		limiter.m.Unlock()
+		require.ErrorIs(t, <-errs, context.Canceled, "RateLimit must return the context's error")
+		assert.NoError(t, limiter.RateLimit(WithDelayNotAllowed(t.Context())), "the free token should still be available")
+	})
+
+	t.Run("context methods are called without the locks held", func(t *testing.T) {
+		limiter := NewRateLimitWithWeight(time.Hour, 1, 1)
+		parent, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var called []string
+		newContext := func(parent context.Context) context.Context {
+			return &hookedContext{Context: parent, hook: func(method string) {
+				called = append(called, method)
+				if assert.Truef(t, rateLimitReservationMu.TryLock(), "%s should be called without the accounting lock held", method) {
+					rateLimitReservationMu.Unlock()
+				}
+				if assert.Truef(t, limiter.m.TryLock(), "%s should be called without the limiter locked", method) {
+					limiter.m.Unlock()
+				}
+			}}
+		}
+		require.NoError(t, limiter.RateLimit(newContext(parent)), "first call must use the free token")
+		require.ErrorIs(t, limiter.RateLimit(newContext(WithDelayNotAllowed(parent))), ErrDelayNotAllowed, "call refusing a delay must be refused")
+		deadlineCtx, cancelDeadline := context.WithTimeout(parent, time.Minute)
+		defer cancelDeadline()
+		require.ErrorIs(t, limiter.RateLimit(newContext(deadlineCtx)), context.DeadlineExceeded, "call with a deadline before its slot must be refused")
+		time.AfterFunc(10*time.Millisecond, cancel)
+		require.ErrorIs(t, limiter.RateLimit(newContext(parent)), context.Canceled, "cancelled wait must return the context's error")
+		require.ErrorIs(t, limiter.RateLimit(newContext(parent)), context.Canceled, "call with an ended context must return its error")
+		assert.Subset(t, called, []string{"Deadline", "Done", "Err", "Value"}, "every context method should be checked")
+	})
 }
 
 func TestRateLimitBarrierCancellationDuringAdmission(t *testing.T) {
