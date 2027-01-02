@@ -280,8 +280,7 @@ func testSender(t *testing.T, sender string, send func(ctx context.Context, ex *
 	}
 }
 
-func TestSendHTTPRequest(t *testing.T) {
-	t.Parallel()
+func TestSendHTTPRequest(t *testing.T) { //nolint:tparallel // Other tests sharing the CPU could push this one past its time limits, so only its cases run in parallel
 	for name, refusals := range map[string]int64{"requests with and without a body": 0, "a request with a body, refused once for its rate": 1} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -357,8 +356,7 @@ func TestSendHTTPRequest(t *testing.T) {
 	}
 }
 
-func TestSendAuthenticatedHTTPRequest(t *testing.T) {
-	t.Parallel()
+func TestSendAuthenticatedHTTPRequest(t *testing.T) { //nolint:tparallel // Other tests sharing the CPU could push this one past its time limits, so only its cases run in parallel
 	for name, refusals := range map[string]int{"requests with and without a body": 0, "a request with a body, refused once for its rate": 1} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
