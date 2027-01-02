@@ -354,6 +354,16 @@ func TestSortinoRatio(t *testing.T) {
 	if rr := math.Round(r*10) / 10; rr != 0.2 {
 		t.Errorf("expected 0.2, received %v", rr)
 	}
+
+	t.Run("no downside deviation returns ErrNoNegativeResults", func(t *testing.T) {
+		t.Parallel()
+		// Every movement is above the risk-free rate, so there is no downside
+		// deviation to divide by. This must return ErrNoNegativeResults, as
+		// DecimalSortinoRatio does, rather than a division by zero.
+		figures := []float64{0.10, 0.04, 0.15, 0.20}
+		_, err := SortinoRatio(figures, 0.001, 0.1225)
+		assert.ErrorIs(t, err, ErrNoNegativeResults, "SortinoRatio should return ErrNoNegativeResults when there is no downside deviation")
+	})
 }
 
 func TestInformationRatio(t *testing.T) {
