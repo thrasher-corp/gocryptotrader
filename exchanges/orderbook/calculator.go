@@ -11,7 +11,14 @@ import (
 	"github.com/thrasher-corp/gocryptotrader/types/decimal"
 )
 
-const fullLiquidityUsageWarning = "[WARNING]: Full liquidity exhausted."
+const (
+	fullLiquidityUsageWarning = "[WARNING]: Full liquidity exhausted."
+
+	// maxExactFloatInt is 2^53 - 1, the largest consecutive integer exactly
+	// representable in IEEE-754 float64 whose shortest round-trip decimal form
+	// equals its integer value.
+	maxExactFloatInt = 1<<53 - 1
+)
 
 var (
 	errPriceTargetInvalid = errors.New("price target is invalid")
@@ -333,11 +340,16 @@ func (l Levels) CalculateExecution(orderAmount, multiplier decimal.Decimal) (Exe
 		return ExecutionCalculation{}, errNoLiquidity
 	}
 
+	return calculateExecutionWithPrecision(l, orderAmount, multiplier)
+}
+
+func calculateExecutionGeneric(l Levels, orderAmount, multiplier decimal.Decimal) (ExecutionCalculation, error) {
 	result := ExecutionCalculation{
 		RequestedAmount: orderAmount,
 		RemainingAmount: orderAmount,
 	}
-	var scaledQuoteAmount decimal.Decimal
+	var executed, scaledQuoteAmount decimal.Decimal
+	hasQuote := false
 	for i := range l {
 		levelAmount, err := levelDecimal(l[i].Amount, l[i].StrAmount)
 		if err != nil {
@@ -353,21 +365,43 @@ func (l Levels) CalculateExecution(orderAmount, multiplier decimal.Decimal) (Exe
 		if !levelPrice.IsPositive() {
 			return ExecutionCalculation{}, fmt.Errorf("%w: level %d has invalid price %q", ErrOrderbookInvalid, i, levelInput(l[i].Price, l[i].StrPrice))
 		}
-		used := result.RemainingAmount
-		if levelAmount.LessThan(used) {
-			used = levelAmount
-		}
-		result.ExecutedAmount = result.ExecutedAmount.Add(used)
-		result.RemainingAmount = result.RemainingAmount.Sub(used)
-		scaledQuoteAmount = scaledQuoteAmount.Add(scaleExecutionAmount(used).Mul(levelPrice))
-		result.MarginalPrice = levelPrice
-		result.LevelsUsed++
-		if result.RemainingAmount.IsZero() {
+
+		// Check whether this level completes the fill so the final iteration skips
+		// redundant ExecutedAmount and RemainingAmount arithmetic.
+		if !result.RemainingAmount.GreaterThan(levelAmount) {
+			used := result.RemainingAmount
+			levelQuote := scaleExecutionAmount(used).Mul(levelPrice)
+			if hasQuote {
+				scaledQuoteAmount = scaledQuoteAmount.Add(levelQuote)
+			} else {
+				scaledQuoteAmount = levelQuote
+			}
+			result.ExecutedAmount = orderAmount
+			result.RemainingAmount = decimal.Zero
+			result.MarginalPrice = levelPrice
+			result.LevelsUsed = uint64(i + 1)
 			result.FullLiquidityUsed = i == len(l)-1 && used.Equal(levelAmount)
 			result.setTotals(scaledQuoteAmount, multiplier)
 			return result, nil
 		}
+
+		if i == 0 {
+			executed = levelAmount
+		} else {
+			executed = executed.Add(levelAmount)
+		}
+		result.RemainingAmount = result.RemainingAmount.Sub(levelAmount)
+		levelQuote := scaleExecutionAmount(levelAmount).Mul(levelPrice)
+		if hasQuote {
+			scaledQuoteAmount = scaledQuoteAmount.Add(levelQuote)
+		} else {
+			scaledQuoteAmount = levelQuote
+			hasQuote = true
+		}
+		result.MarginalPrice = levelPrice
+		result.LevelsUsed++
 	}
+	result.ExecutedAmount = executed
 	result.FullLiquidityUsed = true
 	result.setTotals(scaledQuoteAmount, multiplier)
 	return result, fmt.Errorf("%w: requested amount %s, remaining amount %s, multiplier %s", ErrNotEnoughLiquidity, orderAmount, result.RemainingAmount, multiplier)
@@ -392,6 +426,11 @@ func levelDecimal(value float64, exact string) (decimal.Decimal, error) {
 	}
 	if stdmath.IsNaN(value) || stdmath.IsInf(value, 0) {
 		return decimal.Zero, errNonFiniteValue
+	}
+	if value >= -maxExactFloatInt && value <= maxExactFloatInt {
+		if whole := stdmath.Trunc(value); whole == value {
+			return decimal.NewFromInt(int64(whole)), nil
+		}
 	}
 	return decimal.MustFromFloat(value), nil
 }

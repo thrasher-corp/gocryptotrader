@@ -821,3 +821,186 @@ func TestLevelDecimalNonFinite(t *testing.T) {
 		})
 	}
 }
+
+func assertExecutionEqual(t *testing.T, got, want *ExecutionCalculation) {
+	t.Helper()
+	assert.Truef(t, got.RequestedAmount.Equal(want.RequestedAmount), "RequestedAmount should match: got %s want %s", got.RequestedAmount, want.RequestedAmount)
+	assert.Truef(t, got.ExecutedAmount.Equal(want.ExecutedAmount), "ExecutedAmount should match: got %s want %s", got.ExecutedAmount, want.ExecutedAmount)
+	assert.Truef(t, got.RemainingAmount.Equal(want.RemainingAmount), "RemainingAmount should match: got %s want %s", got.RemainingAmount, want.RemainingAmount)
+	assert.Truef(t, got.BaseAmount.Equal(want.BaseAmount), "BaseAmount should match: got %s want %s", got.BaseAmount, want.BaseAmount)
+	assert.Truef(t, got.QuoteAmount.Equal(want.QuoteAmount), "QuoteAmount should match: got %s want %s", got.QuoteAmount, want.QuoteAmount)
+	assert.Truef(t, got.AveragePrice.Equal(want.AveragePrice), "AveragePrice should match: got %s want %s", got.AveragePrice, want.AveragePrice)
+	assert.Truef(t, got.MarginalPrice.Equal(want.MarginalPrice), "MarginalPrice should match: got %s want %s", got.MarginalPrice, want.MarginalPrice)
+	assert.Equal(t, want.LevelsUsed, got.LevelsUsed, "LevelsUsed should match")
+	assert.Equal(t, want.FullLiquidityUsed, got.FullLiquidityUsed, "FullLiquidityUsed should match")
+}
+
+func TestLevelsCalculateExecutionFastGenericParity(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name       string
+		levels     Levels
+		amount     decimal.Decimal
+		multiplier decimal.Decimal
+	}{
+		{
+			name: "multi-level integer partial fill",
+			levels: Levels{
+				{Price: 100, Amount: 2},
+				{Price: 110, Amount: 3},
+				{Price: 120, Amount: 5},
+			},
+			amount:     decimal.NewFromInt(4),
+			multiplier: decimal.MustFromFloat(0.5),
+		},
+		{
+			name: "multi-level repeating VWAP",
+			levels: Levels{
+				{Price: 1, Amount: 1},
+				{Price: 2, Amount: 1},
+				{Price: 3, Amount: 5},
+			},
+			amount:     decimal.NewFromInt(3),
+			multiplier: decimal.NewFromInt(1),
+		},
+		{
+			name: "exact single level fill",
+			levels: Levels{
+				{Price: 100, Amount: 2},
+				{Price: 110, Amount: 3},
+			},
+			amount:     decimal.NewFromInt(2),
+			multiplier: decimal.NewFromInt(1),
+		},
+		{
+			name: "exact full book exhaustion",
+			levels: Levels{
+				{Price: 100, Amount: 2},
+				{Price: 110, Amount: 3},
+			},
+			amount:     decimal.NewFromInt(5),
+			multiplier: decimal.MustFromString("0.25"),
+		},
+		{
+			name: "insufficient liquidity partial fill",
+			levels: Levels{
+				{Price: 100, Amount: 2},
+				{Price: 110, Amount: 3},
+			},
+			amount:     decimal.NewFromInt(8),
+			multiplier: decimal.MustFromString("0.5"),
+		},
+		{
+			name: "fractional float levels and order",
+			levels: Levels{
+				{Price: 100.25, Amount: 0.5},
+				{Price: 101.75, Amount: 1.25},
+				{Price: 103.125, Amount: 2.5},
+			},
+			amount:     decimal.MustFromString("1.75"),
+			multiplier: decimal.MustFromString("0.125"),
+		},
+		{
+			name: "fractional order amount with integer levels",
+			levels: Levels{
+				{Price: 100, Amount: 2},
+				{Price: 101, Amount: 3},
+			},
+			amount:     decimal.MustFromString("2.123456789"),
+			multiplier: decimal.MustFromString("0.123456789"),
+		},
+		{
+			name: "high precision order and multiplier beyond 9 places",
+			levels: Levels{
+				{Price: 100, Amount: 2},
+				{Price: 101, Amount: 3},
+			},
+			amount:     decimal.MustFromString("2.1234567891"),
+			multiplier: decimal.MustFromString("0.1234567891"),
+		},
+		{
+			name: "string exact integer and mixed exponent levels",
+			levels: Levels{
+				{StrAmount: "2", StrPrice: "100"},
+				{StrAmount: "1.5e1", StrPrice: "1.05e2"},
+				{StrAmount: "20", StrPrice: "110"},
+			},
+			amount:     decimal.NewFromInt(25),
+			multiplier: decimal.MustFromString("0.5"),
+		},
+		{
+			name: "shopspring int64 overflow upgrade mid-book",
+			levels: Levels{
+				{Price: 100, Amount: 2},
+				{Price: 110, Amount: 3},
+				{StrAmount: "5000000000", StrPrice: "5000000000"},
+			},
+			amount:     decimal.MustFromString("5000000005"),
+			multiplier: decimal.MustFromString("0.5"),
+		},
+		{
+			name: "shopspring final-level quote overflow upgrade",
+			levels: Levels{
+				{Price: 100, Amount: 2},
+				{StrAmount: "1000000000", StrPrice: "10000000000"},
+			},
+			amount:     decimal.MustFromString("1000000002"),
+			multiplier: decimal.NewFromInt(1),
+		},
+		{
+			name: "large non-int64 order amount fallback",
+			levels: Levels{
+				{Price: 100, Amount: 2},
+				{Price: 110, Amount: 3},
+			},
+			amount:     decimal.MustFromString("100000000000000000000"),
+			multiplier: decimal.MustFromString("0.5"),
+		},
+		{
+			name: "sub-precision string levels fallback",
+			levels: Levels{
+				{StrAmount: "0.0000000000000000001", StrPrice: "0.1"},
+				{StrAmount: "0.0000000000000000001", StrPrice: "0.2"},
+			},
+			amount:     decimal.MustFromString("0.0000000000000000002"),
+			multiplier: decimal.NewFromInt(1),
+		},
+		{
+			name: "invalid level after fill is ignored",
+			levels: Levels{
+				{Price: 100, Amount: 2},
+				{Price: -5, Amount: -1},
+			},
+			amount:     decimal.NewFromInt(2),
+			multiplier: decimal.NewFromInt(1),
+		},
+		{
+			name: "invalid negative string level returns error",
+			levels: Levels{
+				{Price: 100, Amount: 2},
+				{StrAmount: "-3", StrPrice: "110"},
+			},
+			amount:     decimal.NewFromInt(4),
+			multiplier: decimal.NewFromInt(1),
+		},
+	}
+
+	for i := range cases {
+		t.Run(cases[i].name, func(t *testing.T) {
+			t.Parallel()
+			got, gotErr := cases[i].levels.CalculateExecution(cases[i].amount, cases[i].multiplier)
+			want, wantErr := calculateExecutionGeneric(cases[i].levels, cases[i].amount, cases[i].multiplier)
+			if wantErr != nil {
+				require.Error(t, gotErr, "CalculateExecution must return an error matching generic execution")
+				if strings.Contains(wantErr.Error(), ErrNotEnoughLiquidity.Error()) {
+					require.ErrorIs(t, gotErr, ErrNotEnoughLiquidity, "CalculateExecution must preserve ErrNotEnoughLiquidity")
+				} else {
+					require.ErrorIs(t, gotErr, ErrOrderbookInvalid, "CalculateExecution must preserve ErrOrderbookInvalid")
+				}
+			} else {
+				require.NoError(t, gotErr, "CalculateExecution must succeed matching generic execution")
+			}
+			assertExecutionEqual(t, &got, &want)
+		})
+	}
+}
